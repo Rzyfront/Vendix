@@ -2830,6 +2830,29 @@ export class BulkUploadSessionDto {
   file_hash?: string;
 }
 
+/** Why a variant's declared stock was not loaded by the bulk import. */
+export type BulkVariantStockSkipCode =
+  | 'VARIANT_STOCK_NO_ACK'
+  | 'VARIANT_STOCK_NOT_OVERWRITTEN'
+  | 'VARIANT_STOCK_NOT_TRACKED'
+  | 'VARIANT_STOCK_VARIANT_NOT_FOUND';
+
+/**
+ * Stock per variant of one bulk-import row (only with `allowVariantStock`):
+ * the variants that received their initial load and the ones that did not,
+ * each with its reason.
+ */
+export class BulkVariantStockResultDto {
+  loaded: { sku: string; variant_id: number; quantity: number }[];
+  not_loaded: {
+    sku: string;
+    quantity: number;
+    code: BulkVariantStockSkipCode;
+    message: string;
+    quantity_on_hand?: number;
+  }[];
+}
+
 export class BulkUploadItemResultDto {
   row_number?: number;
   product_name?: string;
@@ -2840,6 +2863,7 @@ export class BulkUploadItemResultDto {
   message: string;
   error?: string;
   error_code?: string;
+  variant_stock?: BulkVariantStockResultDto;
 }
 
 export class BulkUploadResultDto {

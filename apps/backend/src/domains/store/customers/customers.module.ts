@@ -72,6 +72,7 @@ import { CustomerCrmModule } from './crm/customer-crm.module';
   ],
   exports: [
     CustomersService,
+    CustomersBulkService,
     CustomerLookupService,
     CustomerHistoryService,
     // Consulta pública RUES/SECOP/RNT: también la usa el riel super-admin
