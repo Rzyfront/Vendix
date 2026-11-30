@@ -1233,13 +1233,39 @@ export class ReservationsService {
       ...(customer_id && { customer_id }),
       ...(product_id && { product_id }),
       ...(channel && { channel }),
-      ...((date_from || date_to) && {
-        date: {
-          ...(date_from && { gte: new Date(date_from) }),
-          ...(date_to && { lte: new Date(date_to) }),
-        },
-      }),
+
     };
+
+    // QUI-1060 — la agenda de un día también debe traer las reservas de varios
+    // días que ya empezaron: antes solo se filtraba por su día de SALIDA y la
+    // reserva desaparecía de los días siguientes. Se combina con el `OR` de la
+    // búsqueda en un `AND` para no pisarlo.
+    if (date_from || date_to) {
+      const overlap: Prisma.bookingsWhereInput = {
+        OR: [
+          {
+            date: {
+              ...(date_from && { gte: new Date(date_from) }),
+              ...(date_to && { lte: new Date(date_to) }),
+            },
+          },
+          ...(date_from && date_to
+            ? [
+                {
+                  date: { lt: new Date(date_from) },
+                  end_date: { gte: new Date(date_from) },
+                } as Prisma.bookingsWhereInput,
+              ]
+            : []),
+        ],
+      };
+      if (where.OR) {
+        where.AND = [{ OR: where.OR }, overlap];
+        delete where.OR;
+      } else {
+        Object.assign(where, overlap);
+      }
+    }
 
     let orderBy: any;
     if (sort_by) {

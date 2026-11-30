@@ -659,6 +659,12 @@ export class AvailabilityService {
         }
 
         for (const provider of compatibleProviders.get(station.id) ?? []) {
+          // QUI-1060 — un servicio de 2+ días (2880 min) no cabe en la ventana
+          // de un día, así que la rejilla normal no produce nada y la pantalla
+          // decía "No hay horarios disponibles". Se cuenta lo producido para
+          // ofrecer UNA salida al inicio de la jornada cuando no cupo nada.
+          let producedForProvider = 0;
+          let earliestStart: number | null = null;
           const providerBlocks = schedules.filter((row) => row.provider_id === provider.id && row.day_of_week === weekday);
           const providerException = providerExceptions.find((row) => row.provider_id === provider.id && this.formatDate(new Date(row.date)) === dateStr);
           if (!providerBlocks.length || providerException?.is_unavailable) continue;
@@ -690,6 +696,10 @@ export class AvailabilityService {
                   endMin: Math.min(stationWindow.endMin, providerWindow.endMin),
                 };
                 if (window.endMin <= window.startMin) continue;
+                earliestStart =
+                  earliestStart === null
+                    ? window.startMin
+                    : Math.min(earliestStart, window.startMin);
                 for (const slot of this.generateSlotSpans(window, duration, buffer)) {
                   if (slot.startMin >= ownEnd) continue;
                   if (!inRange(slot)) continue;
@@ -700,7 +710,40 @@ export class AvailabilityService {
                   const busy = stationBusy || providerBusy;
                   if (busy && include_booked === false) continue;
                   emit(slot, provider, busy);
+                  producedForProvider += 1;
                 }
+              }
+            }
+          }
+
+          // QUI-1060 — servicio de más de un día: la rejilla no cabe en la
+          // jornada, así que se ofrece una salida a la hora de apertura del
+          // profesional y se valida el tramo completo (el `end_date` lo pone
+          // `expandSlot`). Solo cuando la rejilla no produjo nada.
+          if (producedForProvider === 0 && duration > 1440 && earliestStart !== null) {
+            const slot: Span = {
+              startMin: earliestStart,
+              endMin: earliestStart + duration,
+            };
+            if (inRange(slot)) {
+              const { slotStart, slotEnd, exceptionBlocked, stationBusy } =
+                stationBusyAt(slot);
+              const providerBusy =
+                allocations.some(
+                  (allocation) =>
+                    allocation.provider_id === provider.id &&
+                    allocation.start_at < slotEnd &&
+                    allocation.end_at > slotStart,
+                ) ||
+                existingBookings.some(
+                  (booking) =>
+                    booking.provider_id === provider.id &&
+                    (!booking.expires_at || booking.expires_at > now) &&
+                    spansOverlap(bookingMinuteSpan(booking, dateStr), slot),
+                );
+              const busy = stationBusy || providerBusy;
+              if (!exceptionBlocked && (!busy || include_booked !== false)) {
+                emit(slot, provider, busy);
               }
             }
           }

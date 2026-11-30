@@ -415,6 +415,29 @@ export class ServicePlansService {
   // ---------------------------------------------------------------------------
 
   /**
+   * QUI-1060 — "Fecha libre" no revisaba días no laborales. Se toma el horario
+   * de la tienda (`store_business_hours`): si la tienda configuró horarios y el
+   * día pedido no tiene ninguno, la salida no se ofrece. Sin horarios
+   * configurados no se bloquea nada (no habría regla que aplicar).
+   */
+  private async assertStoreOpenOn(product_id: number, date: string): Promise<void> {
+    const product = await this.prisma.products.findFirst({
+      where: { id: product_id },
+      select: { store_id: true },
+    });
+    if (!product) return;
+    const hours = await this.prisma.store_business_hours.findMany({
+      where: { store_id: product.store_id, is_active: true },
+      select: { day_of_week: true },
+    });
+    if (hours.length === 0) return;
+    const weekday = new Date(`${date}T00:00:00.000Z`).getUTCDay();
+    if (!hours.some((row) => row.day_of_week === weekday)) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_028);
+    }
+  }
+
+  /**
    * Valida modo de salida, salida (lectura), grupo y precio de una reserva de plan.
    * No toca cupos: `reserveSeatsInTx` los toma dentro de la transacción de la reserva.
    */
@@ -441,6 +464,12 @@ export class ServicePlansService {
 
     let date = input.date.slice(0, 10);
     let override: number | null = null;
+    // QUI-1060 — a fecha libre la reserva caía en cualquier día, incluso uno
+    // cerrado. Solo se valida cuando la tienda tiene horarios configurados:
+    // sin configuración no hay "día no laboral" que hacer valer.
+    if (departureId == null) {
+      await this.assertStoreOpenOn(product.id, date);
+    }
     if (departureId != null) {
       const departure = await this.findDeparture(product.id, departureId);
       if (departure.status !== 'open') throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_007);
