@@ -32,6 +32,7 @@ import {
   round2 as roundMoney,
   sqlStateList,
   lineCogsSql,
+  lineCostRescaledSql,
 } from '../analytics-metrics.contract';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { isServiceDepositSale } from '../../cash-registers/movements/movements.service';
@@ -736,7 +737,9 @@ export class FinancialAnalyticsService {
     // calculation logic changes.
     // `v6` (QUI-1056): COGS is now net of restocked refunds — same shape plus
     // `restocked_cogs`; bumped so cached v5 figures stop serving the old COGS.
-    const cacheKey = `analytics:financial:profit-loss:v6:${storeId}:${query.date_preset ?? '_'}:${query.date_from ?? '_'}:${query.date_to ?? '_'}`;
+    // `v7` (QUI-1017): legacy lines whose cost was stored per price unit are
+    // rescaled (`lineUnitCostSql`) and counted in `units_cost_rescaled`.
+    const cacheKey = `analytics:financial:profit-loss:v7:${storeId}:${query.date_preset ?? '_'}:${query.date_from ?? '_'}:${query.date_to ?? '_'}`;
     const cached =
       await this.cache.get<
         Awaited<ReturnType<FinancialAnalyticsService['computeProfitLossSummary']>>
@@ -749,7 +752,7 @@ export class FinancialAnalyticsService {
   }
 
   /**
-   * Bug 5/11 — Invalida todas las entradas del cache `profit-loss:v6:*` para
+   * Bug 5/11 — Invalida todas las entradas del cache `profit-loss:v7:*` para
    * un store. Usado por `FinancialAnalyticsCacheInvalidationListener` cuando
    * llega `expense.state_changed`, `payment.received` o `refund.completed`.
    *
@@ -838,13 +841,19 @@ export class FinancialAnalyticsService {
       $queryRaw: <T>(query: any) => Promise<T>;
     };
     const rows = await untypedFinancial.$queryRaw<
-      Array<{ cogs: unknown; units: unknown; units_without_cost: unknown }>
+      Array<{
+        cogs: unknown;
+        units: unknown;
+        units_without_cost: unknown;
+        units_cost_rescaled: unknown;
+      }>
     >(
       Prisma.sql`
       SELECT
         COALESCE(SUM(${lineCogsSql()}), 0) AS cogs,
         COALESCE(SUM(oi.quantity), 0) AS units,
-        COALESCE(SUM(CASE WHEN oi.cost_price IS NULL THEN oi.quantity ELSE 0 END), 0) AS units_without_cost
+        COALESCE(SUM(CASE WHEN oi.cost_price IS NULL THEN oi.quantity ELSE 0 END), 0) AS units_without_cost,
+        COALESCE(SUM(CASE WHEN ${lineCostRescaledSql()} THEN oi.quantity ELSE 0 END), 0) AS units_cost_rescaled
       FROM order_items oi
       INNER JOIN orders o ON o.id = oi.order_id
       WHERE o.store_id = ${storeId}
@@ -863,6 +872,7 @@ export class FinancialAnalyticsService {
       coverage: buildCostCoverage(
         Number(row?.units ?? 0),
         Number(row?.units_without_cost ?? 0),
+        Number(row?.units_cost_rescaled ?? 0),
       ),
     };
   }
@@ -931,6 +941,7 @@ export class FinancialAnalyticsService {
         cogs: unknown;
         units: unknown;
         units_without_cost: unknown;
+        units_cost_rescaled: unknown;
         order_count: unknown;
       }>
     >`
@@ -963,7 +974,8 @@ export class FinancialAnalyticsService {
           oi.order_id,
           SUM(${lineCogsSql()}) AS cogs,
           SUM(oi.quantity) AS units,
-          SUM(CASE WHEN oi.cost_price IS NULL THEN oi.quantity ELSE 0 END) AS units_without_cost
+          SUM(CASE WHEN oi.cost_price IS NULL THEN oi.quantity ELSE 0 END) AS units_without_cost,
+          SUM(CASE WHEN ${lineCostRescaledSql()} THEN oi.quantity ELSE 0 END) AS units_cost_rescaled
         FROM order_items oi
         WHERE oi.order_id IN (SELECT order_id FROM paid_per_order)
           -- [resid-fiscal] — Excluir cancelados del COGS por orden.
@@ -981,7 +993,8 @@ export class FinancialAnalyticsService {
                 THEN COALESCE(o.shipping_tax_amount, 0) ELSE 0 END AS passthrough_tax,
           COALESCE(oc.cogs, 0) AS cogs,
           COALESCE(oc.units, 0) AS units,
-          COALESCE(oc.units_without_cost, 0) AS units_without_cost
+          COALESCE(oc.units_without_cost, 0) AS units_without_cost,
+          COALESCE(oc.units_cost_rescaled, 0) AS units_cost_rescaled
         FROM paid_per_order ppo
         INNER JOIN orders o ON o.id = ppo.order_id
         LEFT JOIN order_tax ot ON ot.order_id = ppo.order_id
@@ -993,6 +1006,7 @@ export class FinancialAnalyticsService {
         COALESCE(SUM(cogs * pay_ratio), 0) AS cogs,
         COALESCE(SUM(units * pay_ratio), 0) AS units,
         COALESCE(SUM(units_without_cost * pay_ratio), 0) AS units_without_cost,
+        COALESCE(SUM(units_cost_rescaled * pay_ratio), 0) AS units_cost_rescaled,
         COUNT(*) AS order_count
       FROM recognized
     `;
@@ -1005,6 +1019,7 @@ export class FinancialAnalyticsService {
       coverage: buildCostCoverage(
         Number(row?.units ?? 0),
         Number(row?.units_without_cost ?? 0),
+        Number(row?.units_cost_rescaled ?? 0),
       ),
       orderCount: Number(row?.order_count ?? 0),
     };

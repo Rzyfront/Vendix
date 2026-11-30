@@ -3,6 +3,7 @@ import { Logger } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { Prisma } from '@prisma/client';
+import { lineCogsSql } from '../analytics-metrics.contract';
 
 /**
  * Mock shape for StorePrismaService. Only the delegates touched by
@@ -500,9 +501,10 @@ describe('FinancialAnalyticsService', () => {
       // anterior y acumulado).
       expect(cogsSql.length).toBeGreaterThanOrEqual(5);
       for (const sql of cogsSql) {
-        expect(sql).toContain(
-          '(COALESCE(oi.stock_units_consumed, oi.quantity) * COALESCE(oi.cost_price, 0))',
-        );
+        // QUI-1017: costo por unidad de stock, con el costo legado guardado
+        // por unidad de precio reescalado por la escala de la línea.
+        expect(sql).toContain(lineCogsSql().sql);
+        expect(sql).toContain('SQRT(oi.price_unit_quantity::numeric)');
         expect(sql).not.toMatch(/oi\.quantity \* COALESCE\(oi\.cost_price/);
       }
     });
@@ -542,6 +544,24 @@ describe('FinancialAnalyticsService', () => {
       const result = await service.getProfitLossSummary(QUERY as any);
 
       expect(result.costs.cost_of_goods_sold).toBe(20400);
+    });
+
+    it('las unidades con costo legado reescalado viajan en cost_coverage (no se ocultan)', async () => {
+      prisma.$queryRaw.mockImplementation((...args: unknown[]) => {
+        const sql = sqlOf(args);
+        if (/AS cogs/.test(sql) && !/paid_per_order/.test(sql)) {
+          // Orden 21444: 300 g a $25.000/kg, costo legado 20.000 ⇒ 300 × 20.
+          return Promise.resolve([
+            { cogs: 6000, units: 300, units_without_cost: 0, units_cost_rescaled: 300 },
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+
+      const result = await service.getProfitLossSummary(QUERY as any);
+
+      expect(result.costs.cost_of_goods_sold).toBe(6000);
+      expect(result.costs.cost_coverage.units_cost_rescaled).toBe(300);
     });
   });
 
@@ -651,9 +671,10 @@ describe('FinancialAnalyticsService', () => {
       for (const sql of sqls) {
         expect(sql).toContain("ri.inventory_action = 'restock'");
         expect(sql).toContain('oi.cancelled_at IS NULL');
-        expect(sql).toContain(
-          '(COALESCE(oi.stock_units_consumed, oi.quantity) * COALESCE(oi.cost_price, 0))',
-        );
+        // QUI-1017: costo por unidad de stock, con el costo legado guardado
+        // por unidad de precio reescalado por la escala de la línea.
+        expect(sql).toContain(lineCogsSql().sql);
+        expect(sql).toContain('SQRT(oi.price_unit_quantity::numeric)');
         expect(sql).toContain(
           'LEAST(ri.quantity::numeric / NULLIF(oi.quantity, 0), 1)',
         );

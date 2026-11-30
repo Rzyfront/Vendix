@@ -12,6 +12,9 @@ import {
   buildCostCoverage,
   lineStockUnitsSql,
   lineCogsSql,
+  lineCostRescaledSql,
+  lineUnitCostSql,
+  resolveLineUnitCost,
   // CASH BASIS block — every symbol below MUST stay exported. Merging any
   // PR that deletes one of these will fail this spec; that is the canary
   // the per-PR merge loop relies on.
@@ -523,18 +526,108 @@ describe('Analytics-metrics contract (Anchor regression)', () => {
         'COALESCE(oi.stock_units_consumed, oi.quantity)',
       );
       expect(lineCogsSql().sql).toBe(
-        '(COALESCE(oi.stock_units_consumed, oi.quantity) * COALESCE(oi.cost_price, 0))',
+        `(COALESCE(oi.stock_units_consumed, oi.quantity) * ${lineUnitCostSql().sql})`,
       );
     });
 
     it('respeta el alias de la tabla', () => {
       expect(lineCogsSql('i').sql).toBe(
-        '(COALESCE(i.stock_units_consumed, i.quantity) * COALESCE(i.cost_price, 0))',
+        `(COALESCE(i.stock_units_consumed, i.quantity) * ${lineUnitCostSql('i').sql})`,
       );
+      expect(lineUnitCostSql('i').sql).not.toMatch(/\boi\./);
     });
 
     it('rechaza un alias que no es un identificador SQL', () => {
       expect(() => lineCogsSql('oi; DROP TABLE x')).toThrow('Invalid SQL alias');
+      expect(() => lineCostRescaledSql('x) OR (1=1')).toThrow('Invalid SQL alias');
+    });
+  });
+
+  // QUI-1017 (devuelto por QA) — costo legado guardado por unidad de PRECIO.
+  describe('lineUnitCostSql / resolveLineUnitCost — costo legado por unidad de precio', () => {
+    it('el SQL reescala solo con escala > 1, costo y cobro positivos, y costo > precio × √N', () => {
+      const sql = lineUnitCostSql().sql;
+      expect(sql).toContain('COALESCE(oi.price_unit_quantity, 1) > 1');
+      expect(sql).toContain('COALESCE(oi.cost_price, 0) > 0');
+      expect(sql).toContain('COALESCE(oi.total_price, 0) > 0');
+      expect(sql).toContain(
+        'oi.cost_price * COALESCE(oi.stock_units_consumed, oi.quantity) > oi.total_price * SQRT(oi.price_unit_quantity::numeric)',
+      );
+      expect(sql).toContain('THEN oi.cost_price / oi.price_unit_quantity');
+      expect(sql).toContain('ELSE COALESCE(oi.cost_price, 0) END');
+    });
+
+    it('caso reportado (orden 21444): 300 g a $25.000/kg con costo 20.000 guardado por kg ⇒ $6.000, no $6.000.000', () => {
+      const line = {
+        quantity: 300,
+        stock_units_consumed: null,
+        cost_price: '20000',
+        total_price: '7500',
+        price_unit_quantity: 1000,
+      };
+      const { unit_cost, rescaled } = resolveLineUnitCost(line);
+      expect(rescaled).toBe(true);
+      expect(unit_cost).toBe(20);
+      expect(unit_cost * 300).toBe(6000);
+    });
+
+    it('costo bien guardado por gramo no se toca (bandejas 1.500 g a $40/g, costo $20/g)', () => {
+      expect(
+        resolveLineUnitCost({
+          quantity: 1500,
+          stock_units_consumed: null,
+          cost_price: 20,
+          total_price: 60000,
+          price_unit_quantity: 1000,
+        }),
+      ).toEqual({ unit_cost: 20, rescaled: false });
+    });
+
+    it('venta con pérdida real o descuento fuerte no se reescala (costo 10× el precio cobrado)', () => {
+      expect(
+        resolveLineUnitCost({
+          quantity: 100,
+          stock_units_consumed: null,
+          cost_price: 400,
+          total_price: 4000,
+          price_unit_quantity: 1000,
+        }).rescaled,
+      ).toBe(false);
+    });
+
+    it('sin escala, sin costo o sin cobro no hay base para decidir: se deja el snapshot', () => {
+      const base = { quantity: 300, stock_units_consumed: null, cost_price: 20000, total_price: 7500 };
+      expect(resolveLineUnitCost({ ...base, price_unit_quantity: 1 }).rescaled).toBe(false);
+      expect(resolveLineUnitCost({ ...base, price_unit_quantity: null }).rescaled).toBe(false);
+      expect(
+        resolveLineUnitCost({ ...base, price_unit_quantity: 1000, total_price: 0 }),
+      ).toEqual({ unit_cost: 20000, rescaled: false });
+      expect(
+        resolveLineUnitCost({ ...base, price_unit_quantity: 1000, cost_price: null }),
+      ).toEqual({ unit_cost: 0, rescaled: false });
+    });
+
+    it('peso legado (stock_units_consumed) usa las unidades de stock para comparar', () => {
+      // 1 pesada de 300 g: quantity 1, 300 g consumidos, mismo costo por kg.
+      const r = resolveLineUnitCost({
+        quantity: 1,
+        stock_units_consumed: 300,
+        cost_price: 20000,
+        total_price: 7500,
+        price_unit_quantity: 1000,
+      });
+      expect(r).toEqual({ unit_cost: 20, rescaled: true });
+    });
+  });
+
+  describe('buildCostCoverage — units_cost_rescaled', () => {
+    it('lo incluye solo cuando el productor lo cuenta', () => {
+      expect(buildCostCoverage(10, 2)).toEqual({
+        units_total: 10,
+        units_without_cost: 2,
+        coverage_ratio: 0.8,
+      });
+      expect(buildCostCoverage(10, 2, 3).units_cost_rescaled).toBe(3);
     });
   });
 });

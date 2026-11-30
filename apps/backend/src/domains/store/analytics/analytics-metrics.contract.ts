@@ -254,12 +254,80 @@ export function lineStockUnitsSql(alias = 'oi'): Prisma.Sql {
 }
 
 /**
- * COGS of one order line: stock units moved × cost snapshot (NULL cost ⇒ 0;
- * coverage reports it). See {@link lineStockUnitsSql}.
+ * Línea cuyo `cost_price` quedó guardado en la escala del PRECIO (por kg) y no
+ * por unidad de STOCK (por g) — QUI-1017, datos legados.
+ *
+ * El contrato es que `order_items.cost_price` es costo por unidad de stock
+ * (la venta copia `products.cost_price`, que la recepción y el editor guardan
+ * en unidad mínima). Antes del bloqueo de recepción sin UoM, una compra de
+ * "1.000 a $20.000" sobre un producto en gramos selló `cost_price = 20000`
+ * por GRAMO, y 300 g vendidos a $7.500 sumaban $6.000.000 de costo.
+ *
+ * La línea trae su propia regla para reconocerlo, sin inventar números: con
+ * `price_unit_quantity = N > 1` (precio por N unidades de stock) el costo de la
+ * línea solo admite dos lecturas, por unidad de stock (`cost`) o por unidad de
+ * precio (`cost / N`). Se elige la que deja el costo más cerca del precio
+ * REALMENTE cobrado por unidad de stock (`total_price / unidades`) en escala
+ * logarítmica: el corte es `cost / precio_unitario > √N`. Con N = 1.000 eso es
+ * un costo 31,6 veces el precio cobrado — ninguna venta real con pérdida llega
+ * ahí, y un costo mal escalado (≈ N × margen normal) siempre lo supera.
+ *
+ * No se toca nada cuando no hay base para decidir: sin escala (N ≤ 1 o NULL),
+ * sin costo (NULL o 0) o sin dinero cobrado en la línea (`total_price <= 0`).
+ * Quien expone COGS debe contar estas líneas (`units_cost_rescaled`) para que
+ * el ajuste sea visible y no un número que cambia en silencio.
+ */
+export function lineCostRescaledSql(alias = 'oi'): Prisma.Sql {
+  const units = lineStockUnitsSql(alias).sql;
+  return Prisma.raw(
+    `(COALESCE(${alias}.price_unit_quantity, 1) > 1` +
+      ` AND COALESCE(${alias}.cost_price, 0) > 0` +
+      ` AND COALESCE(${alias}.total_price, 0) > 0` +
+      ` AND ${alias}.cost_price * ${units} > ${alias}.total_price * SQRT(${alias}.price_unit_quantity::numeric))`,
+  );
+}
+
+/**
+ * Costo por unidad de STOCK de una línea: el snapshot, o el snapshot dividido
+ * por la escala del precio cuando {@link lineCostRescaledSql} lo reconoce como
+ * costo por unidad de precio. NULL ⇒ 0 (la cobertura lo reporta).
+ */
+export function lineUnitCostSql(alias = 'oi'): Prisma.Sql {
+  return Prisma.raw(
+    `(CASE WHEN ${lineCostRescaledSql(alias).sql}` +
+      ` THEN ${alias}.cost_price / ${alias}.price_unit_quantity` +
+      ` ELSE COALESCE(${alias}.cost_price, 0) END)`,
+  );
+}
+
+/**
+ * Espejo en TypeScript de {@link lineUnitCostSql} para una línea ya leída.
+ * Misma regla, para pruebas y para quien calcule fuera de SQL.
+ */
+export function resolveLineUnitCost(line: {
+  cost_price: number | string | null | undefined;
+  total_price: number | string | null | undefined;
+  quantity: number | string;
+  stock_units_consumed?: number | string | null;
+  price_unit_quantity?: number | string | null;
+}): { unit_cost: number; rescaled: boolean } {
+  const cost = Number(line.cost_price ?? 0) || 0;
+  const total = Number(line.total_price ?? 0) || 0;
+  const scale = Number(line.price_unit_quantity ?? 1) || 1;
+  const units = Number(line.stock_units_consumed ?? line.quantity) || 0;
+  const rescaled =
+    scale > 1 && cost > 0 && total > 0 && cost * units > total * Math.sqrt(scale);
+  return { unit_cost: rescaled ? cost / scale : cost, rescaled };
+}
+
+/**
+ * COGS of one order line: stock units moved × cost per stock unit (NULL cost ⇒
+ * 0; coverage reports it). See {@link lineStockUnitsSql} and
+ * {@link lineUnitCostSql} (legacy cost stored per price unit, QUI-1017).
  */
 export function lineCogsSql(alias = 'oi'): Prisma.Sql {
   return Prisma.raw(
-    `(${lineStockUnitsSql(alias).sql} * COALESCE(${alias}.cost_price, 0))`,
+    `(${lineStockUnitsSql(alias).sql} * ${lineUnitCostSql(alias).sql})`,
   );
 }
 
@@ -279,20 +347,31 @@ export interface CostCoverage {
   units_without_cost: number;
   /** Fraction of units WITH a known cost, 0..1 (1 = fully costed). */
   coverage_ratio: number;
+  /**
+   * Units whose cost snapshot was read per PRICE unit and divided by the
+   * line's `price_unit_quantity` (legacy data, {@link lineCostRescaledSql}).
+   * Only present where the producer counts it (P&L).
+   */
+  units_cost_rescaled?: number;
 }
 
 /** Builds a {@link CostCoverage} from raw counts, safe on an empty period. */
 export function buildCostCoverage(
   unitsTotal: number,
   unitsWithoutCost: number,
+  unitsCostRescaled?: number,
 ): CostCoverage {
   const total = Number(unitsTotal) || 0;
   const uncosted = Number(unitsWithoutCost) || 0;
-  return {
+  const coverage: CostCoverage = {
     units_total: total,
     units_without_cost: uncosted,
     coverage_ratio: total > 0 ? (total - uncosted) / total : 1,
   };
+  if (unitsCostRescaled !== undefined) {
+    coverage.units_cost_rescaled = Number(unitsCostRescaled) || 0;
+  }
+  return coverage;
 }
 
 /**
