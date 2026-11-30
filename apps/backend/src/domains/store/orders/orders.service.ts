@@ -66,6 +66,7 @@ import {
   buildOrderTotalsBreakdown,
 } from './utils/order-breakdown.util';
 import { loadLinePromotionLabels } from '../promotions/utils/line-promotion-label.util';
+import { resolveProductionRecipeState } from '../production/production-recipe-state.util';
 import { resolveWeightLinesStockUnits } from '../products/services/weight-stock-units.util';
 import {
   groupRatesByProductId,
@@ -1672,6 +1673,58 @@ export class OrdersService {
   }
 
   /**
+   * Attaches `production_recipe_state` (`ok | missing | inactive`) to every
+   * `fulfillment_destination === 'production'` line in a single batched query,
+   * evaluated against the live recipe of each line's `(product_id, variant_id)`.
+   * Non-production lines receive `null`.
+   */
+  private async attachProductionRecipeStates(order: any): Promise<void> {
+    const items: any[] = order.order_items ?? [];
+    const productIds = Array.from(
+      new Set(
+        items
+          .filter(
+            (i) => i.fulfillment_destination === 'production' && i.product_id != null,
+          )
+          .map((i) => Number(i.product_id)),
+      ),
+    );
+    if (productIds.length === 0) {
+      for (const item of items) {
+        item.production_recipe_state = null;
+      }
+      return;
+    }
+    const recipesClient = (this.prisma as any).recipes;
+    const recipes =
+      typeof recipesClient?.findMany === 'function'
+        ? await recipesClient.findMany({
+            where: {
+              store_id: order.store_id,
+              product_id: { in: productIds },
+            },
+            select: {
+              id: true,
+              product_id: true,
+              product_variant_id: true,
+              is_active: true,
+              status: true,
+            },
+          })
+        : [];
+    for (const item of items) {
+      item.production_recipe_state =
+        item.fulfillment_destination === 'production'
+          ? resolveProductionRecipeState(
+              recipes,
+              item.product_id,
+              item.product_variant_id ?? null,
+            )
+          : null;
+    }
+  }
+
+  /**
    * S23 — for a scheduled order whose schedule still accepts "Enviar a
    * cocina": `scheduled_kitchen` = { schedule_id, pending_item_count } with the
    * count from the single source `kitchenPendingItemsWhere`. Null otherwise
@@ -2036,6 +2089,7 @@ export class OrdersService {
     await this.signOrderItemImages(order);
 
     this.attachProductionInfo(order);
+    await this.attachProductionRecipeStates(order);
     await this.attachScheduledKitchenInfo(order);
 
     // Final con impuesto por línea (display-only, aditivo): `unit_price`

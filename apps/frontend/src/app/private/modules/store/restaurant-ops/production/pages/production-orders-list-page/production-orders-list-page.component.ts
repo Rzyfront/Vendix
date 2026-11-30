@@ -188,6 +188,15 @@ export class ProductionOrdersListPageComponent implements OnInit {
     const isBusy = (item: ProductionOrder) => busyId === item.id;
     return [
       {
+        label: 'Crear receta',
+        icon: 'alert-triangle',
+        variant: 'secondary',
+        show: (item: ProductionOrder) =>
+          item.production_recipe_state === 'missing' ||
+          item.production_recipe_state === 'inactive',
+        action: (item: ProductionOrder) => this.openCreateRecipe(item),
+      },
+      {
         label: 'Iniciar',
         icon: 'play',
         variant: 'primary',
@@ -257,6 +266,18 @@ export class ProductionOrdersListPageComponent implements OnInit {
       },
     ],
   };
+
+  openCreateRecipe(order: ProductionOrder): void {
+    if (!order.product_id) return;
+    const variantId = order.product_variant_id ?? order.product_variant?.id ?? null;
+    void this.router.navigate(['/admin/restaurant-ops/recipes/new'], {
+      queryParams: {
+        product_id: order.product_id,
+        ...(variantId != null ? { product_variant_id: variantId } : {}),
+        returnUrl: this.router.url,
+      },
+    });
+  }
 
   ngOnInit(): void {
     this.loadOrders();

@@ -541,6 +541,8 @@ export interface OrderItem {
   fulfillment_destination?: OrderItemFulfillmentDestination | null;
   /** T13 — production order of a `production` line; null when not created yet. */
   production_order?: OrderItemProductionOrder | null;
+  /** Live recipe state for `production` lines (`ok | missing | inactive`). */
+  production_recipe_state?: 'ok' | 'missing' | 'inactive' | null;
   /**
    * Restaurant Suite — Fase K Gap 2: KDS state for this order_item.
    * Populated by GET /store/orders/:id when the item has been fired
