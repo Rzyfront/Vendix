@@ -1,4 +1,5 @@
 import type { BulkUploadType } from '../bulk-uploads/bulk-upload-log.types';
+import type { BulkVariantStockResultDto } from '../products/dto';
 
 /** Hard per-operation limit for Vex bulk imports (F1). */
 export const BULK_IMPORT_MAX_RECORDS = 500;
@@ -109,6 +110,21 @@ export interface BulkProductVariantsSummary {
   }>;
   tier_conflict_rows: number[];
   orphan_policy: OrphanVariantPolicy;
+  /** Variants (in rows that apply) declaring stock > 0, loaded as initial load. */
+  variants_with_stock?: number;
+  /** Units those variants declare; never the parent's stock spread or multiplied. */
+  variant_stock_units?: number;
+  /** Parent rows whose own stock is ignored because the product has variants. */
+  parent_stock_ignored_rows?: number[];
+}
+
+/** Variant stock outcome of an apply page (or of the whole session). */
+export interface BulkVariantStockSummary {
+  loaded_variants: number;
+  loaded_units: number;
+  not_loaded_variants: number;
+  /** Not-loaded variants per reason code (e.g. VARIANT_STOCK_NOT_OVERWRITTEN). */
+  not_loaded_by_reason: Record<string, number>;
 }
 
 export interface BulkImportColumnMapResult {
@@ -170,6 +186,7 @@ export interface BulkImportApplyPageRecord {
   updated: number;
   failed: number;
   skipped: number;
+  variant_stock?: BulkVariantStockSummary;
 }
 
 export interface BulkImportSessionRecord {
@@ -277,6 +294,8 @@ export interface BulkImportApplyRowResult {
   label?: string;
   code?: string;
   message?: string;
+  /** Products: which variants received their stock and which did not, and why. */
+  variant_stock?: BulkVariantStockResultDto;
 }
 
 export interface BulkImportApplyOptions {
@@ -307,6 +326,7 @@ export interface BulkImportApplyResult {
   next_offset: number | null;
   done: boolean;
   results: BulkImportApplyRowResult[];
+  variant_stock?: BulkVariantStockSummary;
 }
 
 export interface BulkImportEntityHandler {

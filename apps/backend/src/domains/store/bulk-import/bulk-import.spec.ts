@@ -302,8 +302,13 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
         orphan_variant_policy: 'discard',
       });
       expect(dryDiscard.status).toBe('ready');
+      // Variant stock (10 + 15) is an initial load: it asks for the ack
+      expect(dryDiscard.initial_load_requires_ack).toBe(true);
+      expect(dryDiscard.variants_summary?.variants_with_stock).toBe(2);
+      expect(dryDiscard.variants_summary?.variant_stock_units).toBe(25);
       const applyRes = await service.apply('products', PRODUCTS_APPLY, {
         session_id: dryDiscard.session_id,
+        initial_load_ack: true,
       });
       expect(applyRes.created).toBe(1);
       expect(applyRes.skipped).toBe(1);

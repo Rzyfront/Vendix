@@ -11,6 +11,7 @@ import {
   BULK_IMPORT_MAX_RECORDS,
   BulkImportApplyOptions,
   BulkImportApplyResult,
+  BulkImportApplyRowResult,
   BulkImportColumnMapResult,
   BulkImportDryRunInput,
   BulkImportEntity,
@@ -19,6 +20,7 @@ import {
   BulkImportSessionRecord,
   BulkImportSessionSummary,
   BulkPreparedRow,
+  BulkVariantStockSummary,
 } from '../bulk-import.types';
 import { BulkApplySessionDto, BulkDryRunDto, BulkMapColumnsDto } from '../dto/bulk-import.dto';
 import { BulkColumnMapperService } from './bulk-column-mapper.service';
@@ -42,6 +44,49 @@ interface ParsedSourceData {
   buffer?: Buffer;
   /** Rows the sheet parser skipped and its file-level warnings, as warnings. */
   parserIssues: BulkImportRowIssue[];
+}
+
+/**
+ * Adds up variant stock outcomes (products only): from row results of one
+ * page, or from page summaries of the whole session. Undefined when no row
+ * declared variant stock, so other entities keep their shape.
+ */
+function sumVariantStock(
+  rows: BulkImportApplyRowResult[],
+  pages: Array<BulkVariantStockSummary | undefined> = [],
+): BulkVariantStockSummary | undefined {
+  const total: BulkVariantStockSummary = {
+    loaded_variants: 0,
+    loaded_units: 0,
+    not_loaded_variants: 0,
+    not_loaded_by_reason: {},
+  };
+  let seen = false;
+  for (const row of rows) {
+    if (!row.variant_stock) continue;
+    seen = true;
+    for (const loaded of row.variant_stock.loaded) {
+      total.loaded_variants++;
+      total.loaded_units += loaded.quantity;
+    }
+    for (const skipped of row.variant_stock.not_loaded) {
+      total.not_loaded_variants++;
+      total.not_loaded_by_reason[skipped.code] =
+        (total.not_loaded_by_reason[skipped.code] ?? 0) + 1;
+    }
+  }
+  for (const page of pages) {
+    if (!page) continue;
+    seen = true;
+    total.loaded_variants += page.loaded_variants;
+    total.loaded_units += page.loaded_units;
+    total.not_loaded_variants += page.not_loaded_variants;
+    for (const [code, count] of Object.entries(page.not_loaded_by_reason)) {
+      total.not_loaded_by_reason[code] =
+        (total.not_loaded_by_reason[code] ?? 0) + count;
+    }
+  }
+  return seen ? total : undefined;
 }
 
 @Injectable()
@@ -575,6 +620,7 @@ export class BulkImportService {
       }
 
       const successful = created + updated;
+      const variantStock = sumVariantStock(allResults);
       const nextOffsetCandidate = offset + pageSlice.length;
       const done = nextOffsetCandidate >= session.rows.length;
       const remainingRows = Math.max(0, session.rows.length - nextOffsetCandidate);
@@ -597,6 +643,7 @@ export class BulkImportService {
         updated,
         failed,
         skipped,
+        ...(variantStock ? { variant_stock: variantStock } : {}),
       });
       session.status = done
         ? failed === 0
@@ -639,6 +686,7 @@ export class BulkImportService {
         next_offset: done ? null : nextOffsetCandidate,
         done,
         results: allResults,
+        ...(variantStock ? { variant_stock: variantStock } : {}),
       };
 
       // A failed batch is not cached: retrying the same key processes only
@@ -699,6 +747,10 @@ export class BulkImportService {
       applied_skipped: totalSkipped,
       remaining_rows: Math.max(0, session.rows.length - processedRows),
       variants_summary: session.variants_summary,
+      variant_stock: sumVariantStock(
+        [],
+        session.applied_pages.map((p) => p.variant_stock),
+      ),
       updated_at: session.updated_at,
     };
   }

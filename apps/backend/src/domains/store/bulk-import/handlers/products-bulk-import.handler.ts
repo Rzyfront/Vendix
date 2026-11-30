@@ -199,6 +199,8 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
     // Step 3: Validate each node & enforce variant SKU uniqueness + assertVariantsAllowed
     const preparedRows: BulkPreparedRow[] = [];
     const tierConflictRows: number[] = [];
+    const parentStockIgnoredRows: number[] = [];
+    const stockedVariantsByRow = new Map<number, ParsedVariantItem[]>();
     const occupiedVariantSkus = new Set<string>(existingSkuSet);
     let totalVariantsCount = 0;
 
@@ -482,6 +484,39 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
           }
         }
         totalVariantsCount += node.variants.length;
+
+        // Stock lives on each variant: the parent's own quantity is never
+        // spread across them, it is ignored and said so.
+        if (node.stock_quantity !== undefined && node.stock_quantity > 0) {
+          parentStockIgnoredRows.push(node.row_number);
+          rowIssues.push({
+            row: node.row_number,
+            field: 'stock_quantity',
+            code: 'PARENT_STOCK_IGNORED_WITH_VARIANTS',
+            severity: 'warning',
+            message: `Se ignoró la cantidad del producto "${node.name}" (${node.stock_quantity}): tiene variantes y el stock se carga por variante, no se reparte desde el padre.`,
+          });
+        }
+
+        const stockedVariants = node.variants.filter(
+          (v) => v.stock_quantity !== undefined && v.stock_quantity > 0,
+        );
+        const untracked =
+          node.track_inventory === false ||
+          ['servicio', 'service'].includes(
+            (node.product_type ?? '').trim().toLowerCase(),
+          );
+        if (stockedVariants.length > 0 && untracked) {
+          rowIssues.push({
+            row: node.row_number,
+            field: 'stock_quantity',
+            code: 'VARIANT_STOCK_NOT_TRACKED',
+            severity: 'warning',
+            message: `Las variantes de "${node.name}" traen stock, pero el producto es un servicio o no controla inventario: no se cargará.`,
+          });
+        } else if (stockedVariants.length > 0) {
+          stockedVariantsByRow.set(node.row_number, stockedVariants);
+        }
       }
 
       if (node.sku) occupiedVariantSkus.add(node.sku.toLowerCase());
@@ -508,6 +543,18 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
       pendingDecisions.push(orphanDecision);
     }
 
+    // Variant stock that the apply would load (rows that are not skipped
+    // or in error): it is an initial load, so it needs the ack too.
+    let variantsWithStock = 0;
+    let variantStockUnits = 0;
+    for (const row of preparedRows) {
+      if (row.action === 'skip' || row.action === 'error') continue;
+      for (const v of stockedVariantsByRow.get(row.row_number) ?? []) {
+        variantsWithStock++;
+        variantStockUnits += v.stock_quantity ?? 0;
+      }
+    }
+
     const variantsSummary: BulkProductVariantsSummary | undefined =
       totalVariantsCount > 0 ||
       orphanVariants.length > 0 ||
@@ -520,6 +567,9 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
             orphan_variants: orphanVariants,
             tier_conflict_rows: tierConflictRows,
             orphan_policy: ctx.input.orphan_variant_policy,
+            variants_with_stock: variantsWithStock,
+            variant_stock_units: variantStockUnits,
+            parent_stock_ignored_rows: parentStockIgnoredRows,
           }
         : undefined;
 
@@ -528,12 +578,14 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
       issues: allIssues,
       duplicates: dupResolution.groups,
       variants_summary: variantsSummary,
-      // Only product-level stock is ever loaded (variant stock is ignored by
-      // ProductsBulkService), so only that stock asks for confirmation.
-      initial_load_requires_ack: preparedRows.some(
-        (row) =>
-          row.action !== 'skip' && Number(row.data.stock_quantity ?? 0) > 0,
-      ),
+      // Product stock and variant stock are both an initial load: either one
+      // asks for confirmation before applying.
+      initial_load_requires_ack:
+        variantsWithStock > 0 ||
+        preparedRows.some(
+          (row) =>
+            row.action !== 'skip' && Number(row.data.stock_quantity ?? 0) > 0,
+        ),
       pending_decisions: pendingDecisions,
       orphan_decision: orphanDecision,
     };
@@ -562,6 +614,7 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
         .uploadProducts({ products: productsPayload as any }, user, {
           rowOffset: options.offset + i,
           initialLoad: options.initial_load_ack === true,
+          allowVariantStock: true,
         })
         .catch((err: unknown) => {
           out.push(...failedApplyResults(chunk, err, 'APPLY_BATCH_FAILED'));
@@ -595,6 +648,9 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
               itemRes.product?.name ??
               String((prepared.data as any)?.name ?? ''),
             message: itemRes.message,
+            ...(itemRes.variant_stock
+              ? { variant_stock: itemRes.variant_stock }
+              : {}),
           });
         } else if (itemRes.status === 'skipped') {
           out.push({
@@ -775,11 +831,11 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
             price_override:
               parent.base_price > 0 ? parent.base_price : undefined,
             cost_price: parent.cost_price,
-            stock_quantity: parent.stock_quantity,
           });
         }
-        // Stock lives on variants, not double-counted on base parent
-        parent.stock_quantity = undefined;
+        // The row's quantity is the parent's: it is never copied into each
+        // combination (that would multiply it). The dry-run reports it as
+        // ignored because the product has variants.
         nodes.push(parent);
         lastParent = parent;
         if (parent.name) {
@@ -977,6 +1033,23 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
     const stockQuantity = m['stock_quantity']
       ? (this.mapper.parseInteger(m['stock_quantity']) ?? undefined)
       : undefined;
+    // A variant quantity that is not an integer is an error, not silently
+    // "no stock" (the parent's own row already reports it when shared).
+    if (
+      m['stock_quantity'] &&
+      stockQuantity === undefined &&
+      !parent.issues.some(
+        (i) => i.row === rowNumber && i.field === 'stock_quantity',
+      )
+    ) {
+      parent.issues.push({
+        row: rowNumber,
+        field: 'stock_quantity',
+        code: 'INVALID_STOCK_FORMAT',
+        severity: 'error',
+        message: `La cantidad "${m['stock_quantity']}" de la variante debe ser un número entero.`,
+      });
+    }
 
     const rawSku = (m['sku'] ?? '').trim();
     let sku = rawSku;
