@@ -209,6 +209,31 @@ export interface Order {
   addresses_orders_billing_address_idToaddresses?: Address;
   addresses_orders_shipping_address_idToaddresses?: Address;
   payments?: Payment[];
+  /**
+   * QUI-1063 — presente solo cuando la orden nació de una reserva de hotel:
+   * dice a qué reserva pertenece y los anticipos recibidos, para poder
+   * seguirlos desde Órdenes antes del check-in.
+   */
+  lodging_folio?: {
+    id: number;
+    status: string;
+    reservation_id: number;
+    reservation: {
+      reservation_number: string;
+      status: string;
+      arrival_date: string;
+      departure_date: string;
+      total_amount: string | number;
+      deposits: Array<{
+        id: number;
+        kind: string;
+        status: string;
+        amount: string | number;
+        method: string | null;
+        created_at: string | null;
+      }>;
+    };
+  } | null;
   // Reseña de experiencia de compra (null si el cliente aún no calificó).
   order_review?: OrderReview | null;
   users?: OrderCustomer;

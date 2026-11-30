@@ -2924,6 +2924,59 @@
               </div>
             }
 
+            <!-- QUI-1063 — orden nacida de una reserva de hotel: reserva de
+                 origen y anticipos recibidos, visibles antes del check-in. -->
+            @if (orderData.lodging_folio?.reservation; as reservation) {
+              <div
+                class="mt-4 space-y-2"
+                data-testid="order-lodging-deposits"
+              >
+                <h3
+                  class="text-xs font-bold text-text-secondary uppercase tracking-wider"
+                >
+                  Reserva {{ reservation.reservation_number }}
+                </h3>
+                <div
+                  class="p-3 bg-[var(--color-surface)] rounded-lg border border-border"
+                >
+                  <div class="flex items-center justify-between">
+                    <span class="text-sm font-medium">
+                      {{ reservation.arrival_date | date: 'dd/MM/yy' }} →
+                      {{ reservation.departure_date | date: 'dd/MM/yy' }}
+                    </span>
+                    <span class="text-sm font-medium">{{
+                      reservation.total_amount | currency
+                    }}</span>
+                  </div>
+                  @if (reservation.deposits.length > 0) {
+                    <p
+                      class="text-[11px] font-semibold text-text-secondary mt-2"
+                    >
+                      Anticipos recibidos
+                    </p>
+                    @for (deposit of reservation.deposits; track deposit.id) {
+                      <div
+                        class="flex items-center justify-between mt-1 text-[11px] text-text-secondary"
+                      >
+                        <span>
+                          {{ deposit.amount | currency }}
+                          · {{ deposit.method || 'Sin método' }}
+                          @if (deposit.status !== 'completed') {
+                            · {{ deposit.status }}
+                          }
+                        </span>
+                        <span>{{ deposit.created_at | date: 'dd/MM/yy' }}</span>
+                      </div>
+                    }
+                  } @else {
+                    <p class="text-[11px] text-text-secondary mt-2">
+                      Sin anticipos registrados en la reserva.
+                    </p>
+                  }
+                </div>
+              </div>
+            }
+
             <!-- Payment History -->
             @if (orderData.payments && orderData.payments.length > 0) {
               <div class="mt-4 space-y-2">

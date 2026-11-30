@@ -48,6 +48,8 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
         findFirst: jest.fn().mockResolvedValue({ quantity_available: opts.available ?? 10 }),
       },
       workflow_definitions: { findFirst: jest.fn().mockResolvedValue(null) },
+      // QUI-1063 — sin folio de hotelería la orden se reactiva como siempre.
+      lodging_folios: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const prisma: any = {
       $transaction: jest.fn(async (cb: any) => {
@@ -117,6 +119,25 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
       service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any),
     ).rejects.toMatchObject({ errorCode: 'ORD_VALIDATE_001' });
 
+    expect(stock.reserveStock).not.toHaveBeenCalled();
+    expect(tx.orders.update).not.toHaveBeenCalled();
+    expect(emitter.emit).not.toHaveBeenCalled();
+  });
+
+  // QUI-1063 — la orden de una reserva de hotel no se reactiva desde Órdenes:
+  // su ciclo lo manda la reserva. Antes quedaba reactivable y las desincronizaba.
+  it('rechaza con ORD_RESERVATION_LOCKED_001 la orden de una reserva y no escribe', async () => {
+    const { service, tx, emitter, stock } = build();
+    tx.lodging_folios.findFirst.mockResolvedValue({ reservation_id: 77 });
+
+    await expect(
+      service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any),
+    ).rejects.toMatchObject({ errorCode: 'ORD_RESERVATION_LOCKED_001' });
+
+    expect(tx.lodging_folios.findFirst).toHaveBeenCalledWith({
+      where: { order_id: ORDER_ID, store_id: 4 },
+      select: { reservation_id: true },
+    });
     expect(stock.reserveStock).not.toHaveBeenCalled();
     expect(tx.orders.update).not.toHaveBeenCalled();
     expect(emitter.emit).not.toHaveBeenCalled();

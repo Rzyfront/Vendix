@@ -1890,6 +1890,37 @@ export class OrdersService {
             person_type: true,
           },
         },
+        // QUI-1063 — si la orden nació de una reserva de hotel, el detalle
+        // muestra a qué reserva pertenece y los anticipos ya recibidos. Sin
+        // esto el recepcionista veía la orden en Borrador con Pagado $0 y el
+        // anticipo solo existía dentro de la reserva.
+        lodging_folio: {
+          select: {
+            id: true,
+            status: true,
+            reservation_id: true,
+            reservation: {
+              select: {
+                reservation_number: true,
+                status: true,
+                arrival_date: true,
+                departure_date: true,
+                total_amount: true,
+                deposits: {
+                  select: {
+                    id: true,
+                    kind: true,
+                    status: true,
+                    amount: true,
+                    method: true,
+                    created_at: true,
+                  },
+                  orderBy: { id: 'asc' },
+                },
+              },
+            },
+          },
+        },
         order_installments: {
           orderBy: { installment_number: 'asc' },
         },

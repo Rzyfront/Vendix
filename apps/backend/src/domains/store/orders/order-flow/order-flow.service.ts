@@ -9177,6 +9177,21 @@ export class OrderFlowService {
         throw new NotFoundException(`Order #${orderId} not found`);
       }
 
+      // QUI-1063 — una orden nacida de una reserva de hotel (folio) no se
+      // reactiva desde Órdenes: su ciclo lo manda la reserva. Reactivarla
+      // dejaría la orden y la reserva desincronizadas.
+      const reservationFolio = await tx.lodging_folios.findFirst({
+        where: { order_id: orderId, store_id: order.store_id },
+        select: { reservation_id: true },
+      });
+      if (reservationFolio) {
+        throw new VendixHttpException(
+          ErrorCodes.ORD_RESERVATION_LOCKED_001,
+          `Order #${orderId} belongs to lodging reservation ` +
+            `#${reservationFolio.reservation_id}; reactivate it from the reservation.`,
+        );
+      }
+
       // 2. State guard — only cancelled orders can be reactivated.
       if ((order.state as OrderState) !== 'cancelled') {
         throw new VendixHttpException(
