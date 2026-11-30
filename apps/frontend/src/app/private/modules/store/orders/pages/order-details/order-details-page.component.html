@@ -2945,7 +2945,7 @@
                       {{ reservation.departure_date | date: 'dd/MM/yy' }}
                     </span>
                     <span class="text-sm font-medium">{{
-                      reservation.total_amount | currency
+                      (+reservation.total_amount) | currency
                     }}</span>
                   </div>
                   @if (reservation.deposits.length > 0) {
@@ -2959,7 +2959,7 @@
                         class="flex items-center justify-between mt-1 text-[11px] text-text-secondary"
                       >
                         <span>
-                          {{ deposit.amount | currency }}
+                          {{ (+deposit.amount) | currency }}
                           · {{ deposit.method || 'Sin método' }}
                           @if (deposit.status !== 'completed') {
                             · {{ deposit.status }}
