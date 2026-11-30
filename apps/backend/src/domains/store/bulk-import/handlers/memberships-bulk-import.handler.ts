@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { MemberBulkScannerService } from '../../memberships/member-bulk-scanner.service';
 import type {
-  CommitMemberInput,
-  CommitPlanInput,
+  CommitMemberDto,
+  CommitPlanDto,
   ExtractedMember,
   ExtractedPlan,
 } from '../../memberships/dto/scan-roster.dto';
@@ -56,9 +56,14 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
 
     for (const row of ctx.raw_rows) {
       const m = row.mapped;
-      const fullName =
-        (m['full_name'] || '').trim() ||
-        `${m['first_name'] ?? ''} ${m['last_name'] ?? ''}`.trim();
+      const fullName = (m['full_name'] ?? '').trim();
+      const rawFirst = (m['first_name'] ?? '').trim();
+      const rawLast = (m['last_name'] ?? '').trim();
+      // "Nombre completo" se reparte en nombre + apellido (primera palabra /
+      // resto); si la hoja ya trae nombre y apellido, se respetan tal cual.
+      const [firstName, lastName] = rawFirst
+        ? [rawFirst, rawLast]
+        : splitFullName(fullName || '');
       const planName = (m['plan_name'] || '').trim();
       const price = this.mapper.parseMoney(m['price']);
 
@@ -80,17 +85,27 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
       }
 
       extractedMembers.push({
-        full_name: fullName || undefined,
-        document_type: m['document_type']?.trim().toUpperCase() || undefined,
-        document_number: m['document_number']?.trim() || undefined,
-        email: m['email']?.trim().toLowerCase() || undefined,
-        phone: m['phone']?.trim() || undefined,
-        plan_name: planName || undefined,
-        start_date: this.mapper.parseIsoDate(m['start_date']) ?? undefined,
-        end_date: this.mapper.parseIsoDate(m['end_date']) ?? undefined,
-        status_hint: m['status']?.trim() || undefined,
-        notes: m['notes']?.trim() || undefined,
-      } as ExtractedMember);
+        first_name: firstName || null,
+        last_name: lastName || null,
+        document_type: m['document_type']?.trim().toUpperCase() || null,
+        document_number: m['document_number']?.trim() || null,
+        email: m['email']?.trim().toLowerCase() || null,
+        phone: m['phone']?.trim() || null,
+        date_of_birth: null,
+        gender: null,
+        emergency_contact_name: null,
+        emergency_contact_phone: null,
+        medical_notes: m['notes']?.trim() || null,
+        goals: null,
+        height_cm: null,
+        weight_kg: null,
+        plan_name: planName || null,
+        membership_start_date:
+          this.mapper.parseIsoDate(m['start_date']) ?? null,
+        membership_end_date: this.mapper.parseIsoDate(m['end_date']) ?? null,
+        raw_row: null,
+        source_row: row.row_number,
+      });
     }
 
     const detectedPlans = Array.from(planMap.values()).map((p) => p.plan);
@@ -109,7 +124,7 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
     );
 
     // Prepare commit-plan inputs
-    const commitPlans: CommitPlanInput[] = analysis.plans.map((pm) => {
+    const commitPlans: CommitPlanDto[] = analysis.plans.map((pm) => {
       const detected = detectedPlans[pm.ref_index];
       if (pm.status === 'existing' && pm.matched_plan_id) {
         return {
@@ -117,7 +132,7 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
           status: 'existing',
           plan_id: pm.matched_plan_id,
           name: detected?.name ?? `Plan ${pm.ref_index + 1}`,
-        } as CommitPlanInput;
+        } as CommitPlanDto;
       }
       return {
         ref_index: pm.ref_index,
@@ -125,7 +140,7 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
         name: detected?.name ?? `Plan ${pm.ref_index + 1}`,
         price: detected?.price ?? 0,
         duration_days: 30,
-      } as CommitPlanInput;
+      } as CommitPlanDto;
     });
 
     const newPlanNames = commitPlans
@@ -188,7 +203,7 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
       const planEntry = analyzed?.plan_name
         ? planMap.get(analyzed.plan_name.toLowerCase())
         : undefined;
-      if (analyzed?.plan_ref == null && planEntry === undefined) {
+      if (planEntry === undefined) {
         rowIssues.push({
           row: srcRow.row_number,
           field: 'plan_name',
@@ -204,22 +219,21 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
 
       const commitMember: Record<string, unknown> = {
         row_number: srcRow.row_number,
-        action: analyzed?.action ?? 'create',
         existing_customer_id: analyzed?.existing_customer_id ?? undefined,
-        full_name: analyzed?.full_name,
+        first_name: analyzed?.first_name ?? undefined,
+        last_name: analyzed?.last_name ?? undefined,
         document_type: analyzed?.document_type ?? 'CC',
-        document_number: analyzed?.document_number,
-        email: analyzed?.email,
-        phone: analyzed?.phone,
-        plan_ref:
-          analyzed?.plan_ref ??
-          (planEntry !== undefined ? planEntry.refIndex : null),
+        document_number: analyzed?.document_number ?? undefined,
+        email: analyzed?.email ?? undefined,
+        phone: analyzed?.phone ?? undefined,
+        plan_ref_index:
+          planEntry !== undefined ? planEntry.refIndex : undefined,
         status: analyzed?.resolved_status ?? 'active',
         period_start:
           analyzed?.resolved_period_start ??
           new Date().toISOString().slice(0, 10),
         period_end: analyzed?.resolved_period_end ?? undefined,
-        notes: analyzed?.notes,
+        medical_notes: analyzed?.medical_notes ?? undefined,
       };
 
       allIssues.push(...rowIssues);
@@ -249,9 +263,9 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
     _options: BulkImportApplyOptions,
   ): Promise<BulkImportApplyRowResult[]> {
     const commitPlans = (session.handler_meta?.commit_plans ??
-      []) as CommitPlanInput[];
-    const members: CommitMemberInput[] = rows.map(
-      (r) => r.data as unknown as CommitMemberInput,
+      []) as CommitPlanDto[];
+    const members: CommitMemberDto[] = rows.map(
+      (r) => r.data as unknown as CommitMemberDto,
     );
 
     const commitRes = await this.memberScanner.commitRoster({
@@ -262,43 +276,85 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
       file_hash: session.file_hash,
     } as any);
 
+    // La creación de planes es atómica: si alguno falla no se persiste ningún
+    // socio y `results` viene vacío. Se reporta fila por fila, sin silencios.
+    if (commitRes.plan_errors?.length) {
+      const detail = commitRes.plan_errors
+        .map((e) => `plan #${e.ref_index + 1}: ${e.error}`)
+        .join('; ');
+      return rows.map((prepared) => ({
+        row: prepared.row_number,
+        status: 'failed' as const,
+        label: rowLabel(prepared),
+        code: 'MEMBER_PLAN_COMMIT_FAILED',
+        message: `No se pudo crear el plan de membresía (${detail}). No se registró ningún socio.`,
+      }));
+    }
+
+    const byRow = new Map<number, (typeof commitRes.results)[number]>();
+    for (const item of commitRes.results ?? []) {
+      byRow.set(item.row_number, item);
+    }
+
     const out: BulkImportApplyRowResult[] = [];
-    for (let i = 0; i < rows.length; i++) {
-      const prepared = rows[i];
-      const item = commitRes.results[i];
+    for (const prepared of rows) {
+      const item = byRow.get(prepared.row_number);
       if (!item) {
         out.push({
           row: prepared.row_number,
           status: 'failed',
+          label: rowLabel(prepared),
+          code: 'MEMBER_NO_RESULT',
           message: 'Sin respuesta del servicio de membresías.',
         });
         continue;
       }
-      if (item.status === 'created' || item.status === 'updated') {
+      const reuse = prepared.data?.existing_customer_id != null;
+      if (item.status === 'success') {
         out.push({
           row: prepared.row_number,
-          status: item.status === 'updated' ? 'updated' : 'created',
-          id: (item as any).membership_id ?? (item as any).customer_id,
-          label: String(prepared.data.full_name ?? ''),
-          message: (item as any).message,
+          status: reuse ? 'updated' : 'created',
+          id: item.membership_id ?? item.customer_id,
+          label: rowLabel(prepared),
+          message: reuse
+            ? 'Membresía registrada para el socio existente.'
+            : undefined,
         });
       } else if (item.status === 'skipped') {
         out.push({
           row: prepared.row_number,
           status: 'skipped',
-          label: String(prepared.data.full_name ?? ''),
-          message: (item as any).error ?? (item as any).message,
+          label: rowLabel(prepared),
+          message: item.error,
         });
       } else {
         out.push({
           row: prepared.row_number,
           status: 'failed',
-          label: String(prepared.data.full_name ?? ''),
-          message: (item as any).error ?? 'Error al registrar socio.',
+          label: rowLabel(prepared),
+          code: 'MEMBER_COMMIT_FAILED',
+          message: item.error ?? 'Error al registrar socio.',
         });
       }
     }
 
     return out;
   }
+}
+
+/** "Nombres Apellidos" → [nombres, apellidos]; sin apellido queda vacío. */
+function splitFullName(fullName: string): [string, string] {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return ['', ''];
+  if (parts.length === 2) return [parts[0], parts[1]];
+  // ≥3 palabras: los dos últimos son apellidos (convención hispana).
+  return [parts.slice(0, -2).join(' '), parts.slice(-2).join(' ')];
+}
+
+function rowLabel(prepared: BulkPreparedRow): string {
+  const name = [prepared.data?.first_name, prepared.data?.last_name]
+    .filter((v) => typeof v === 'string' && v.trim())
+    .join(' ')
+    .trim();
+  return name || `Fila ${prepared.row_number}`;
 }
