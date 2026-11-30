@@ -9,7 +9,6 @@ import { StoresDashboardService } from '../../stores/stores-dashboard.service';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { RequestContextService } from '@common/context/request-context.service';
 import { UpdateOrganizationDto, OrganizationDashboardDto } from '../dto';
-import { NotFoundException } from '@nestjs/common';
 import { VendixHttpException } from 'src/common/errors';
 
 // Mock types
@@ -168,18 +167,22 @@ describe('OrganizationsService', () => {
     service = module.get<OrganizationsService>(OrganizationsService);
   });
 
+  // El servicio lee el contexto con `RequestContextService.getContext()`
+  // ESTÁTICO y responde con `VendixHttpException` (ORG_CONTEXT_001 /
+  // ORG_FIND_001): se espía el estático y se espera ese error, no el provider
+  // ni `NotFoundException`.
+  const mockStaticContext = (ctx: unknown) =>
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue(ctx as any);
+
   describe('getProfile', () => {
     it('should return organization profile when context exists', async () => {
-      // Arrange
       mock_prisma.organizations.findUnique.mockResolvedValue(
         mock_organization_data,
       );
 
-      // Act
       const result = await service.getProfile();
 
-      // Assert
-      expect(mock_context_service.getContext).toHaveBeenCalled();
+      expect(RequestContextService.getContext).toHaveBeenCalled();
       expect(mock_prisma.organizations.findUnique).toHaveBeenCalledWith({
         where: { id: 1 },
         include: {
@@ -191,49 +194,29 @@ describe('OrganizationsService', () => {
       expect(result.name).toBe('Test Organization');
     });
 
-    it('should throw NotFoundException when no context', async () => {
-      // Arrange
-      mock_context_service.getContext.mockReturnValue(null);
+    it('should reject with ORG_CONTEXT_001 when no context', async () => {
+      mockStaticContext(null);
 
-      // Act & Assert
-      try {
-        await service.getProfile();
-        fail('Expected NotFoundException to be thrown');
-      } catch (error) {
-        expect(error).toBeInstanceOf(NotFoundException);
-        expect(error.message).toBe('Organization context not found');
-      }
-    });
-
-    it('should throw NotFoundException when no organization_id in context', async () => {
-      // Arrange
-      mock_context_service.getContext.mockReturnValue({
-        ...mock_context,
-        organization_id: undefined,
+      await expect(service.getProfile()).rejects.toMatchObject({
+        errorCode: 'ORG_CONTEXT_001',
       });
-
-      // Act & Assert
-      try {
-        await service.getProfile();
-        fail('Expected NotFoundException to be thrown');
-      } catch (error) {
-        expect(error).toBeInstanceOf(NotFoundException);
-        expect(error.message).toBe('Organization context not found');
-      }
+      expect(mock_prisma.organizations.findUnique).not.toHaveBeenCalled();
     });
 
-    it('should throw NotFoundException when organization not found', async () => {
-      // Arrange
+    it('should reject with ORG_CONTEXT_001 when no organization_id in context', async () => {
+      mockStaticContext({ ...mock_context, organization_id: undefined });
+
+      await expect(service.getProfile()).rejects.toMatchObject({
+        errorCode: 'ORG_CONTEXT_001',
+      });
+    });
+
+    it('should reject with ORG_FIND_001 when organization not found', async () => {
       mock_prisma.organizations.findUnique.mockResolvedValue(null);
 
-      // Act & Assert
-      try {
-        await service.getProfile();
-        fail('Expected NotFoundException to be thrown');
-      } catch (error) {
-        expect(error).toBeInstanceOf(NotFoundException);
-        expect(error.message).toBe('Organization not found');
-      }
+      const error = await service.getProfile().catch((e) => e);
+      expect(error).toBeInstanceOf(VendixHttpException);
+      expect(error.errorCode).toBe('ORG_FIND_001');
     });
   });
 
@@ -244,49 +227,35 @@ describe('OrganizationsService', () => {
     };
 
     it('should update organization profile successfully', async () => {
-      // Arrange
       const updated_data = { ...mock_organization_data, ...update_dto };
       mock_prisma.organizations.update.mockResolvedValue(updated_data);
 
-      // Act
       const result = await service.updateProfile(update_dto);
 
-      // Assert
-      expect(mock_context_service.getContext).toHaveBeenCalled();
-      expect(mock_prisma.organizations.update).toHaveBeenCalled();
+      expect(RequestContextService.getContext).toHaveBeenCalled();
+      expect(mock_prisma.organizations.update).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 1 } }),
+      );
       expect(result.id).toBe(1);
       expect(result.name).toBe('Updated Organization');
     });
 
-    it('should throw NotFoundException when no context', async () => {
-      // Arrange
-      mock_context_service.getContext.mockReturnValue(null);
+    it('should reject with ORG_CONTEXT_001 when no context', async () => {
+      mockStaticContext(null);
 
-      // Act & Assert
-      try {
-        await service.updateProfile(update_dto);
-        fail('Expected NotFoundException to be thrown');
-      } catch (error) {
-        expect(error).toBeInstanceOf(NotFoundException);
-        expect(error.message).toBe('Organization context not found');
-      }
+      const error = await service.updateProfile(update_dto).catch((e) => e);
+      expect(error).toBeInstanceOf(VendixHttpException);
+      expect(error.errorCode).toBe('ORG_CONTEXT_001');
+      expect(mock_prisma.organizations.update).not.toHaveBeenCalled();
     });
 
-    it('should throw NotFoundException when no organization_id in context', async () => {
-      // Arrange
-      mock_context_service.getContext.mockReturnValue({
-        ...mock_context,
-        organization_id: undefined,
-      });
+    it('should reject with ORG_CONTEXT_001 when no organization_id in context', async () => {
+      mockStaticContext({ ...mock_context, organization_id: undefined });
 
-      // Act & Assert
-      try {
-        await service.updateProfile(update_dto);
-        fail('Expected NotFoundException to be thrown');
-      } catch (error) {
-        expect(error).toBeInstanceOf(NotFoundException);
-        expect(error.message).toBe('Organization context not found');
-      }
+      const error = await service.updateProfile(update_dto).catch((e) => e);
+      expect(error).toBeInstanceOf(VendixHttpException);
+      expect(error.errorCode).toBe('ORG_CONTEXT_001');
+      expect(mock_prisma.organizations.update).not.toHaveBeenCalled();
     });
   });
 
@@ -371,22 +340,20 @@ describe('OrganizationsService', () => {
     // El servicio lee el contexto con `RequestContextService.getContext()`
     // ESTÁTICO: hay que espiar el estático, no el provider.
     it('should reject with ORG_CONTEXT_001 when no context', async () => {
-      jest.spyOn(RequestContextService, 'getContext').mockReturnValue(null as any);
+      mockStaticContext(null);
 
-      await expect(service.getDashboard({})).rejects.toBeInstanceOf(
-        VendixHttpException,
-      );
+      await expect(service.getDashboard({})).rejects.toMatchObject({
+        errorCode: 'ORG_CONTEXT_001',
+      });
       expect(mock_stores_dashboard.getProfitLossSummary).not.toHaveBeenCalled();
     });
 
     it('should reject with ORG_CONTEXT_001 when no organization_id in context', async () => {
-      jest
-        .spyOn(RequestContextService, 'getContext')
-        .mockReturnValue({ ...mock_context, organization_id: undefined } as any);
+      mockStaticContext({ ...mock_context, organization_id: undefined });
 
-      await expect(service.getDashboard({})).rejects.toBeInstanceOf(
-        VendixHttpException,
-      );
+      await expect(service.getDashboard({})).rejects.toMatchObject({
+        errorCode: 'ORG_CONTEXT_001',
+      });
     });
   });
 });
