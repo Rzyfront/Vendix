@@ -140,6 +140,208 @@ describe('AIEngineAppsService', () => {
     );
   });
 
+  describe('testApplication: plantilla vacía, vex_classifier y agent_guardrail', () => {
+    it('app de texto sin prompt_template envía un mensaje de ejemplo en vez de vacío', async () => {
+      prisma.ai_engine_applications.findUnique.mockResolvedValueOnce({
+        ...app,
+        prompt_template: null,
+      });
+      aiEngine.getApplicationModelType.mockResolvedValueOnce('text');
+      aiEngine.run.mockResolvedValueOnce({
+        success: true,
+        content: 'OK',
+        usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 },
+      });
+
+      const result = await service.testApplication(10);
+
+      expect(aiEngine.run).toHaveBeenCalledWith(
+        'test_app',
+        expect.objectContaining({ name: 'Test', context: 'Testing' }),
+        [
+          expect.objectContaining({
+            role: 'user',
+            content: expect.stringContaining('OK'),
+          }),
+        ],
+      );
+      expect(result).toEqual({
+        success: true,
+        content: 'OK',
+        usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 },
+        error: undefined,
+        model_type: 'text',
+      });
+    });
+
+    it('app de texto con prompt_template no agrega mensaje extra', async () => {
+      prisma.ai_engine_applications.findUnique.mockResolvedValueOnce({
+        ...app,
+        prompt_template: 'Resume {{context}}',
+      });
+      aiEngine.getApplicationModelType.mockResolvedValueOnce('text');
+      aiEngine.run.mockResolvedValueOnce({
+        success: true,
+        content: 'Resumen listo',
+      });
+
+      const result = await service.testApplication(10);
+
+      expect(aiEngine.run).toHaveBeenCalledWith(
+        'test_app',
+        expect.objectContaining({ name: 'Test', context: 'Testing' }),
+      );
+      expect(result).toMatchObject({
+        success: true,
+        content: 'Resumen listo',
+        model_type: 'text',
+      });
+    });
+
+    it('vex_classifier usa VexClassifierService real y devuelve veredicto, confianza y modelo', async () => {
+      const vexClassifier = {
+        invalidate: jest.fn(),
+        readConfirmation: jest.fn().mockResolvedValue({
+          value: 'accept',
+          confidence: 1,
+          criteria_version: 'v1',
+          latency_ms: 42,
+        }),
+      };
+      const svc = new AIEngineAppsService(
+        prisma as any,
+        aiEngine as any,
+        vexClassifier as any,
+      );
+      prisma.ai_engine_applications.findUnique.mockResolvedValueOnce({
+        ...app,
+        key: 'vex_classifier',
+        output_format: 'json',
+        prompt_template: null,
+        config: { model_id: 'typesafe/jev-1.14' },
+      });
+      aiEngine.getApplicationModelType.mockResolvedValueOnce('text');
+
+      const result = await svc.testApplication(10);
+
+      expect(vexClassifier.invalidate).toHaveBeenCalledTimes(1);
+      expect(vexClassifier.readConfirmation).toHaveBeenCalledTimes(1);
+      expect(aiEngine.run).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        success: true,
+        model_type: 'text',
+      });
+      expect(result.content).toContain('accept');
+      expect(result.content).toContain('1.00');
+      expect(result.content).toContain('typesafe/jev-1.14');
+    });
+
+    it('vex_classifier degradado (unavailable) devuelve success:false con el motivo', async () => {
+      const vexClassifier = {
+        invalidate: jest.fn(),
+        readConfirmation: jest.fn().mockResolvedValue({
+          value: 'unavailable',
+          reason: 'no_api_key',
+          latency_ms: 5,
+        }),
+      };
+      const svc = new AIEngineAppsService(
+        prisma as any,
+        aiEngine as any,
+        vexClassifier as any,
+      );
+      prisma.ai_engine_applications.findUnique.mockResolvedValueOnce({
+        ...app,
+        key: 'vex_classifier',
+        output_format: 'json',
+        config: { model_id: 'typesafe/jev-1.14' },
+      });
+      aiEngine.getApplicationModelType.mockResolvedValueOnce('text');
+
+      const result = await svc.testApplication(10);
+
+      expect(result).toMatchObject({
+        success: false,
+        model_type: 'text',
+      });
+      expect(result.error).toContain('no_api_key');
+      expect(result.error).toContain('typesafe/jev-1.14');
+    });
+
+    it('agent_guardrail usa AgentGuardrailService real y devuelve veredicto, confianza y modelo', async () => {
+      const agentGuardrail = {
+        invalidate: jest.fn(),
+        testClassification: jest.fn().mockResolvedValue({
+          ok: true,
+          verdict: 'in_scope',
+          confidence: 0.98,
+          model: 'typesafe/jev-1.14',
+          usage: { promptTokens: 20, completionTokens: 1, totalTokens: 21 },
+        }),
+      };
+      const svc = new AIEngineAppsService(
+        prisma as any,
+        aiEngine as any,
+        undefined,
+        agentGuardrail as any,
+      );
+      prisma.ai_engine_applications.findUnique.mockResolvedValueOnce({
+        ...app,
+        key: 'agent_guardrail',
+        output_format: 'json',
+        prompt_template: null,
+        config: { model_id: 'typesafe/jev-1.14' },
+      });
+      aiEngine.getApplicationModelType.mockResolvedValueOnce('text');
+
+      const result = await svc.testApplication(10);
+
+      expect(agentGuardrail.testClassification).toHaveBeenCalledTimes(1);
+      expect(aiEngine.run).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        success: true,
+        model_type: 'text',
+        usage: { promptTokens: 20, completionTokens: 1, totalTokens: 21 },
+      });
+      expect(result.content).toContain('in_scope');
+      expect(result.content).toContain('0.98');
+      expect(result.content).toContain('typesafe/jev-1.14');
+    });
+
+    it('agent_guardrail fallido devuelve success:false con el motivo', async () => {
+      const agentGuardrail = {
+        invalidate: jest.fn(),
+        testClassification: jest.fn().mockResolvedValue({
+          ok: false,
+          reason: 'timeout',
+          model: 'typesafe/jev-1.14',
+        }),
+      };
+      const svc = new AIEngineAppsService(
+        prisma as any,
+        aiEngine as any,
+        undefined,
+        agentGuardrail as any,
+      );
+      prisma.ai_engine_applications.findUnique.mockResolvedValueOnce({
+        ...app,
+        key: 'agent_guardrail',
+        output_format: 'json',
+        config: { model_id: 'typesafe/jev-1.14' },
+      });
+      aiEngine.getApplicationModelType.mockResolvedValueOnce('text');
+
+      const result = await svc.testApplication(10);
+
+      expect(result).toMatchObject({
+        success: false,
+        model_type: 'text',
+      });
+      expect(result.error).toContain('timeout');
+      expect(result.error).toContain('typesafe/jev-1.14');
+    });
+  });
+
   describe('testApplication: un fallo de la prueba es un resultado, no una caída', () => {
     it('app desactivada → success:false inmediato, sin llamar al proveedor', async () => {
       prisma.ai_engine_applications.findUnique.mockResolvedValueOnce({
