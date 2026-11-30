@@ -120,7 +120,7 @@ describe('BookingSchedulingSource (agenda-unificada F1)', () => {
     };
     const source = new BookingSchedulingSource(prisma as any);
     const page = await source.fetch(
-      { store_id: 7, timezone: TZ },
+      { store_id: 7, timezone: TZ, user_id: 1, can_see_all_tasks: false },
       { order: 'desc', staff_ids: [3] },
       40,
     );

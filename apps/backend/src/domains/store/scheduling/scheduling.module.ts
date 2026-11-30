@@ -5,11 +5,12 @@ import { SchedulingController } from './scheduling.controller';
 import { SchedulingService } from './scheduling.service';
 import { BookingSchedulingSource } from './sources/booking-scheduling.source';
 import { ScheduledOrderSchedulingSource } from './sources/scheduled-order-scheduling.source';
+import { CrmTaskSchedulingSource } from './sources/crm-task-scheduling.source';
 import { BusinessHoursService } from '../reservations/business-hours/business-hours.service';
 
 /**
  * Órdenes → Programación y Agenda (agenda-unificada F1): lectura agregada de
- * reservas de servicio y pedidos programados. No importa los módulos dueños:
+ * reservas de servicio, pedidos programados y tareas del CRM. No importa los módulos dueños:
  * los adaptadores leen con el Prisma de tienda y reutilizan funciones puras.
  */
 @Module({
@@ -21,6 +22,7 @@ import { BusinessHoursService } from '../reservations/business-hours/business-ho
     SchedulingService,
     BookingSchedulingSource,
     ScheduledOrderSchedulingSource,
+    CrmTaskSchedulingSource,
     BusinessHoursService,
   ],
 })

@@ -19,23 +19,44 @@ export interface CrmViewer {
   can_see_all_tasks: boolean;
 }
 
+/** Who is asking: the part of the request context the CRM rules read. */
+export interface CrmAccessContext {
+  is_super_admin?: boolean;
+  is_owner?: boolean;
+  permissions?: string[];
+}
+
+/** Owner, super admin or `store:crm_inbox:assign`: every conversation and opportunity. */
+export function canSeeAllCrm(context: CrmAccessContext): boolean {
+  return (
+    !!context.is_super_admin ||
+    !!context.is_owner ||
+    !!context.permissions?.includes(CRM_SEE_ALL_PERMISSION)
+  );
+}
+
+/**
+ * Every task of the store: whoever sees all the CRM, or has
+ * `store:crm_tasks:read_all`. One rule for the Tareas screen and the Agenda.
+ */
+export function canSeeAllCrmTasks(context: CrmAccessContext): boolean {
+  return (
+    canSeeAllCrm(context) ||
+    !!context.permissions?.includes(CRM_TASKS_READ_ALL_PERMISSION)
+  );
+}
+
 /** Store and user of the request; `missing` is thrown when there is none. */
 export function resolveCrmViewer(missing: ErrorCodeEntry): CrmViewer {
   const context = RequestContextService.getContext();
   if (!context?.store_id || !context.user_id) {
     throw new VendixHttpException(missing);
   }
-  const can_see_all =
-    !!context.is_super_admin ||
-    !!context.is_owner ||
-    !!context.permissions?.includes(CRM_SEE_ALL_PERMISSION);
   return {
     store_id: context.store_id,
     user_id: context.user_id,
-    can_see_all,
-    can_see_all_tasks:
-      can_see_all ||
-      !!context.permissions?.includes(CRM_TASKS_READ_ALL_PERMISSION),
+    can_see_all: canSeeAllCrm(context),
+    can_see_all_tasks: canSeeAllCrmTasks(context),
   };
 }
 
