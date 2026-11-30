@@ -2778,6 +2778,59 @@ export class KitchenFireService {
     };
   }
 
+  /**
+   * QUI-1000 — adiciones vendidas por línea (`order_item_options`), para el
+   * modal de verificación. Una sola lectura para N líneas; sin filas devuelve
+   * un Map vacío y el payload queda con `addons: []`.
+   */
+  private async loadAddonsByItem(
+    orderItemIds: number[],
+  ): Promise<
+    Map<
+      number,
+      Array<{
+        group_name: string;
+        option_name: string;
+        quantity: number;
+        note: string | null;
+      }>
+    >
+  > {
+    const result = new Map<
+      number,
+      Array<{
+        group_name: string;
+        option_name: string;
+        quantity: number;
+        note: string | null;
+      }>
+    >();
+    if (orderItemIds.length === 0) return result;
+    const rows = await this.prisma.order_item_options.findMany({
+      where: { order_item_id: { in: orderItemIds } },
+      select: {
+        order_item_id: true,
+        group_name: true,
+        option_name: true,
+        quantity: true,
+        note: true,
+      },
+      orderBy: { id: 'asc' },
+    });
+    for (const row of rows) {
+      const entry = {
+        group_name: row.group_name,
+        option_name: row.option_name,
+        quantity: Number(row.quantity ?? 0),
+        note: row.note ?? null,
+      };
+      const bucket = result.get(row.order_item_id);
+      if (bucket) bucket.push(entry);
+      else result.set(row.order_item_id, [entry]);
+    }
+    return result;
+  }
+
   async previewFire(
     orderId: number,
     candidateOrderItemIds: number[],
@@ -2868,6 +2921,9 @@ export class KitchenFireService {
       notesRows.map((r) => [r.id, r.notes ?? null]),
     );
 
+    // QUI-1000 — adiciones vendidas de cada línea, para el modal de envío.
+    const addonsByItem = await this.loadAddonsByItem(allItemIds);
+
     return {
       order_id: orderId,
       items: [
@@ -2879,6 +2935,7 @@ export class KitchenFireService {
           product_name: it.orderItem.product_name,
           quantity: Number(it.orderItem.quantity || 0),
           notes: notesById.get(it.orderItem.id) ?? null,
+          addons: addonsByItem.get(it.orderItem.id) ?? [],
           has_active_recipe: true,
           components: it.bomLines.map((line) => {
             const meta = byId.get(line.component_product_id);
@@ -2904,6 +2961,7 @@ export class KitchenFireService {
           product_name: it.product_name,
           quantity: Number(it.quantity || 0),
           notes: notesById.get(it.id) ?? null,
+          addons: addonsByItem.get(it.id) ?? [],
           has_active_recipe: false,
           components: [],
         })),
@@ -2936,6 +2994,13 @@ export class KitchenFireService {
       product_name: string;
       quantity: number;
       notes: string | null;
+      /** QUI-1000 — adiciones de la línea (grupo, nombre, cantidad, nota). */
+      addons: Array<{
+        group_name: string;
+        option_name: string;
+        quantity: number;
+        note: string | null;
+      }>;
       has_active_recipe: boolean;
       excluded_component_ids: number[];
       components: Array<{
@@ -3042,40 +3107,7 @@ export class KitchenFireService {
     );
 
     // QUI-1000 — adiciones de cada línea para el modal de verificación.
-    const optionRows =
-      orderItemIds.length > 0
-        ? await this.prisma.order_item_options.findMany({
-            where: { order_item_id: { in: orderItemIds } },
-            select: {
-              order_item_id: true,
-              group_name: true,
-              option_name: true,
-              quantity: true,
-              note: true,
-            },
-            orderBy: { id: 'asc' },
-          })
-        : [];
-    const addonsByItem = new Map<
-      number,
-      Array<{
-        group_name: string;
-        option_name: string;
-        quantity: number;
-        note: string | null;
-      }>
-    >();
-    for (const row of optionRows) {
-      const bucket = addonsByItem.get(row.order_item_id);
-      const entry = {
-        group_name: row.group_name,
-        option_name: row.option_name,
-        quantity: Number(row.quantity ?? 0),
-        note: row.note ?? null,
-      };
-      if (bucket) bucket.push(entry);
-      else addonsByItem.set(row.order_item_id, [entry]);
-    }
+    const addonsByItem = await this.loadAddonsByItem(orderItemIds);
 
     for (const { item, bom } of perItem) {
       const qty = Number(item.quantity || 0);
