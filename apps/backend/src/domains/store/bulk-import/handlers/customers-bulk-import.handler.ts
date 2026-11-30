@@ -14,6 +14,7 @@ import {
   BulkImportSessionRecord,
   BulkPreparedRow,
 } from '../bulk-import.types';
+import { failedApplyResults } from '../services/bulk-import-apply-failure';
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
 
 const VALID_DOC_TYPES = new Set<string>(DOCUMENT_TYPE_CODES);
@@ -288,9 +289,15 @@ export class CustomersBulkImportHandler implements BulkImportEntityHandler {
 
     for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
       const chunk = rows.slice(i, i + CHUNK_SIZE);
-      const res = await this.customersBulk.uploadCustomers({
-        customers: chunk.map((r) => r.data as any),
-      });
+      const res = await this.customersBulk
+        .uploadCustomers({
+          customers: chunk.map((r) => r.data as any),
+        })
+        .catch((err: unknown) => {
+          out.push(...failedApplyResults(chunk, err, 'APPLY_BATCH_FAILED'));
+          return null;
+        });
+      if (!res) continue;
 
       for (let j = 0; j < chunk.length; j++) {
         const prepared = chunk[j];

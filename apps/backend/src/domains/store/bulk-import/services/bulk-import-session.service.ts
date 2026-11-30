@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type Redis from 'ioredis';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
@@ -10,12 +11,21 @@ import {
 } from '../bulk-import.types';
 
 /**
+ * Apply-lock lifetime. `BulkImportService.apply` renews it while a page runs,
+ * so a crashed process frees the session within this window.
+ */
+export const BULK_IMPORT_APPLY_LOCK_TTL_MS = 120_000;
+
+const COMPARE_AND_DELETE = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end`;
+const COMPARE_AND_PEXPIRE = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end`;
+
+/**
  * Multi-tenant ephemeral session store for Vex bulk imports (F1).
  *
  * Every session is keyed by `(store_id, user_id, session_id)` in Redis with a
  * 1-hour TTL. Foreign stores or users get 404 (never leaking existence).
- * Page applications are protected by an atomic `SET ... NX EX` idempotency
- * lock so double-clicks or network retries never write twice.
+ * Applies are serialized per session by a token lock (`SET ... NX PX` plus
+ * compare-and-delete), so two pages of one session never write at once.
  */
 @Injectable()
 export class BulkImportSessionService {
@@ -39,12 +49,8 @@ export class BulkImportSessionService {
     return `vex:bulk-import:idem-res:${storeId}:${sessionId}:${idempotencyKey}`;
   }
 
-  private idempotencyLockKey(
-    storeId: number,
-    sessionId: string,
-    idempotencyKey: string,
-  ): string {
-    return `vex:bulk-import:idem-lock:${storeId}:${sessionId}:${idempotencyKey}`;
+  private applyLockKey(storeId: number, sessionId: string): string {
+    return `vex:bulk-import:idem-lock:${storeId}:${sessionId}`;
   }
 
   private requireActor(): {
@@ -122,28 +128,49 @@ export class BulkImportSessionService {
     }
   }
 
+  /** Returns the lock token, or `null` when another apply holds the session. */
   async acquireApplyLock(
     storeId: number,
     sessionId: string,
-    idempotencyKey: string,
-  ): Promise<boolean> {
+  ): Promise<string | null> {
+    const token = randomUUID();
     const res = await this.redis.set(
-      this.idempotencyLockKey(storeId, sessionId, idempotencyKey),
-      '1',
-      'EX',
-      180,
+      this.applyLockKey(storeId, sessionId),
+      token,
+      'PX',
+      BULK_IMPORT_APPLY_LOCK_TTL_MS,
       'NX',
     );
-    return res === 'OK';
+    return res === 'OK' ? token : null;
   }
 
+  /** Extends the lock only while `token` still owns it. */
+  async renewApplyLock(
+    storeId: number,
+    sessionId: string,
+    token: string,
+  ): Promise<boolean> {
+    const res = await this.redis.eval(
+      COMPARE_AND_PEXPIRE,
+      1,
+      this.applyLockKey(storeId, sessionId),
+      token,
+      String(BULK_IMPORT_APPLY_LOCK_TTL_MS),
+    );
+    return res === 1;
+  }
+
+  /** Deletes the lock only while `token` still owns it. */
   async releaseApplyLock(
     storeId: number,
     sessionId: string,
-    idempotencyKey: string,
+    token: string,
   ): Promise<void> {
-    await this.redis.del(
-      this.idempotencyLockKey(storeId, sessionId, idempotencyKey),
+    await this.redis.eval(
+      COMPARE_AND_DELETE,
+      1,
+      this.applyLockKey(storeId, sessionId),
+      token,
     );
   }
 

@@ -14,6 +14,7 @@ import {
   BulkPreparedRow,
   BulkProductVariantsSummary,
 } from '../bulk-import.types';
+import { failedApplyResults } from '../services/bulk-import-apply-failure';
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
 
 interface ParsedVariantItem {
@@ -533,14 +534,16 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
         ...(r.data as Record<string, any>),
       }));
 
-      const uploadRes = await this.productsBulk.uploadProducts(
-        { products: productsPayload as any },
-        user,
-        {
+      const uploadRes = await this.productsBulk
+        .uploadProducts({ products: productsPayload as any }, user, {
           rowOffset: options.offset + i,
           initialLoad: hasInitialStock || options.initial_load_ack === true,
-        },
-      );
+        })
+        .catch((err: unknown) => {
+          out.push(...failedApplyResults(chunk, err, 'APPLY_BATCH_FAILED'));
+          return null;
+        });
+      if (!uploadRes) continue;
 
       for (let j = 0; j < chunk.length; j++) {
         const prepared = chunk[j];

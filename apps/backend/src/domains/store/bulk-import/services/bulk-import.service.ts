@@ -21,7 +21,11 @@ import {
 } from '../bulk-import.types';
 import { BulkApplySessionDto, BulkDryRunDto, BulkMapColumnsDto } from '../dto/bulk-import.dto';
 import { BulkColumnMapperService } from './bulk-column-mapper.service';
-import { BulkImportSessionService } from './bulk-import-session.service';
+import {
+  BULK_IMPORT_APPLY_LOCK_TTL_MS,
+  BulkImportSessionService,
+} from './bulk-import-session.service';
+import { failedApplyResults } from './bulk-import-apply-failure';
 import { hasBulkImportPermission } from './bulk-import-permissions';
 
 interface ParsedSourceData {
@@ -314,7 +318,7 @@ export class BulkImportService {
     dto: BulkApplySessionDto,
     user?: unknown,
   ): Promise<BulkImportApplyResult> {
-    const session = await this.sessions.getOrThrow(dto.session_id);
+    let session = await this.sessions.getOrThrow(dto.session_id);
     if (session.entity !== expectedEntity) {
       throw new VendixHttpException(
         ErrorCodes.SYS_VALIDATION_001,
@@ -352,11 +356,6 @@ export class BulkImportService {
         `La sesión tiene decisiones pendientes y no se aplica nada hasta resolverlas: ${openDecisions.join(' | ')}`,
       );
     }
-    if (session.orphan_decision && effectiveOrphanPolicy !== 'ask') {
-      // Saved with the page result, so later pages keep the same answer.
-      session.orphan_variant_policy = effectiveOrphanPolicy;
-      session.pending_decisions = openDecisions;
-    }
 
     const offset = Math.max(0, dto.offset ?? 0);
     const limit = Math.min(
@@ -382,19 +381,47 @@ export class BulkImportService {
       );
     }
 
-    const locked = await this.sessions.acquireApplyLock(
-      session.store_id,
-      session.session_id,
-      idempotencyKey,
-    );
-    if (!locked) {
+    // One apply per session at a time, whatever its page or idempotency key.
+    const storeId = session.store_id;
+    const sessionId = session.session_id;
+    const lockToken = await this.sessions.acquireApplyLock(storeId, sessionId);
+    if (!lockToken) {
       throw new VendixHttpException(
-        ErrorCodes.SYS_BUSY_001,
-        'Esta página de carga masiva ya se está aplicando. Espera unos segundos y consulta el estado.',
+        ErrorCodes.SYS_CONFLICT_001,
+        'Esta sesión de carga masiva ya se está aplicando en otra solicitud. Espera a que termine y consulta el estado antes de reintentar.',
       );
     }
+    const lockHeartbeat = setInterval(() => {
+      this.sessions
+        .renewApplyLock(storeId, sessionId, lockToken)
+        .catch((err: unknown) =>
+          this.logger.warn(
+            `Could not renew bulk-import apply lock ${sessionId}: ${err instanceof Error ? err.message : String(err)}`,
+          ),
+        );
+    }, BULK_IMPORT_APPLY_LOCK_TTL_MS / 4);
+    lockHeartbeat.unref?.();
 
     try {
+      // A previous apply may have finished while this one waited: read the
+      // cached result and the applied rows again under the lock.
+      const replay = await this.sessions.getCachedIdempotencyResult(
+        storeId,
+        sessionId,
+        idempotencyKey,
+      );
+      if (replay) {
+        return { ...replay, replayed: true };
+      }
+      session = await this.sessions.getOrThrow(dto.session_id);
+      if (session.orphan_decision && effectiveOrphanPolicy !== 'ask') {
+        // Saved with the page result, so later pages keep the same answer.
+        session.orphan_variant_policy = effectiveOrphanPolicy;
+        session.pending_decisions = session.pending_decisions.filter(
+          (decision) => decision !== session.orphan_decision,
+        );
+      }
+
       const handler = this.getHandler(expectedEntity);
       const skipInvalid = dto.skip_invalid !== false;
       const alreadyApplied = new Set(session.applied_row_numbers);
@@ -485,10 +512,42 @@ export class BulkImportService {
         user,
       };
 
-      const handlerResults =
-        candidates.length > 0
-          ? await handler.applyPage(session, candidates, options)
-          : [];
+      let handlerResults: BulkImportApplyResult['results'] = [];
+      let pageFailed = false;
+      if (candidates.length > 0) {
+        try {
+          handlerResults = await handler.applyPage(session, candidates, options);
+        } catch (err: unknown) {
+          this.logger.error(
+            `Bulk-import page failed (${session.entity} ${session.session_id} offset ${offset}): ${err instanceof Error ? err.message : String(err)}`,
+          );
+          handlerResults = failedApplyResults(
+            candidates,
+            err,
+            'APPLY_PAGE_FAILED',
+          );
+        }
+        // A row the handler never answered was not confirmed either.
+        const answered = new Set(handlerResults.map((result) => result.row));
+        const unanswered = candidates.filter(
+          (row) => !answered.has(row.row_number),
+        );
+        if (unanswered.length > 0) {
+          handlerResults = [
+            ...handlerResults,
+            ...failedApplyResults(
+              unanswered,
+              new Error('el servicio no devolvió resultado para la fila'),
+              'APPLY_PAGE_FAILED',
+            ),
+          ];
+        }
+        pageFailed = handlerResults.some(
+          (result) =>
+            result.code === 'APPLY_PAGE_FAILED' ||
+            result.code === 'APPLY_BATCH_FAILED',
+        );
+      }
 
       const allResults = [...preSkippedResults, ...handlerResults].sort(
         (a, b) => a.row - b.row,
@@ -579,20 +638,21 @@ export class BulkImportService {
         results: allResults,
       };
 
-      await this.sessions.saveIdempotencyResult(
-        session.store_id,
-        session.session_id,
-        idempotencyKey,
-        applyResult,
-      );
+      // A failed batch is not cached: retrying the same key processes only
+      // the rows that were not confirmed (the rest are ALREADY_APPLIED).
+      if (!pageFailed) {
+        await this.sessions.saveIdempotencyResult(
+          session.store_id,
+          session.session_id,
+          idempotencyKey,
+          applyResult,
+        );
+      }
 
       return applyResult;
     } finally {
-      await this.sessions.releaseApplyLock(
-        session.store_id,
-        session.session_id,
-        idempotencyKey,
-      );
+      clearInterval(lockHeartbeat);
+      await this.sessions.releaseApplyLock(storeId, sessionId, lockToken);
     }
   }
 

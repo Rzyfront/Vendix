@@ -5,7 +5,7 @@ import { BulkImportSessionService } from './services/bulk-import-session.service
 import { BulkImportService } from './services/bulk-import.service';
 import { ProductsBulkImportHandler } from './handlers/products-bulk-import.handler';
 
-/** Simple in-memory Redis mock supporting get/set/del with NX. */
+/** Simple in-memory Redis mock supporting get/set/del with NX and the lock scripts. */
 function createMockRedis() {
   const store = new Map<string, string>();
   return {
@@ -20,6 +20,13 @@ function createMockRedis() {
       store.delete(k);
       return 1;
     }),
+    eval: jest.fn(
+      async (script: string, _keys: number, key: string, token: string) => {
+        if (store.get(key) !== token) return 0;
+        if (script.includes("'del'")) store.delete(key);
+        return 1;
+      },
+    ),
   };
 }
 
@@ -447,6 +454,121 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
       );
       const sentDiscard = productsBulk.uploadProducts.mock.calls[1][0].products;
       expect(sentDiscard.map((p: any) => p.sku)).toEqual(['CAM-01']);
+    });
+  });
+  it('Hallazgo 6: un apply concurrente sobre la misma sesión responde 409 aunque use otra página o clave, y el lock se libera al terminar', async () => {
+    const rows = Array.from({ length: 4 }, (_, i) => ({
+      Nombre: `Producto ${i + 1}`,
+      Codigo: `P-${i + 1}`,
+      Precio: '1000',
+    }));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const realUpload = productsBulk.uploadProducts.getMockImplementation()!;
+    productsBulk.uploadProducts.mockImplementationOnce(async (...args: any[]) => {
+      await gate;
+      return realUpload(...(args as [any]));
+    });
+
+    await runWithContext(CTX, async () => {
+      const dry = await service.dryRun('products', { rows });
+      const first = service.apply('products', PRODUCTS_APPLY, {
+        session_id: dry.session_id,
+        offset: 0,
+        limit: 2,
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(productsBulk.uploadProducts).toHaveBeenCalledTimes(1);
+
+      await expect(
+        service.apply('products', PRODUCTS_APPLY, {
+          session_id: dry.session_id,
+          offset: 2,
+          limit: 2,
+          idempotency_key: 'otra-clave',
+        }),
+      ).rejects.toMatchObject({ errorCode: 'SYS_CONFLICT_001' });
+      expect(productsBulk.uploadProducts).toHaveBeenCalledTimes(1);
+
+      release();
+      const firstRes = await first;
+      expect(firstRes.created).toBe(2);
+      expect(
+        [...redis.store.keys()].some((k) => k.includes('idem-lock')),
+      ).toBe(false);
+
+      const second = await service.apply('products', PRODUCTS_APPLY, {
+        session_id: dry.session_id,
+        offset: 2,
+        limit: 2,
+      });
+      expect(second.created).toBe(2);
+    });
+  });
+
+  it('Hallazgo 7: si un lote falla, las filas confirmadas quedan aplicadas, las del lote vuelven como failed y el reintento solo procesa esas', async () => {
+    const rows = Array.from({ length: 150 }, (_, i) => ({
+      Nombre: `Producto ${i + 1}`,
+      Codigo: `P-${i + 1}`,
+      Precio: '1000',
+    }));
+    const realUpload = productsBulk.uploadProducts.getMockImplementation()!;
+    productsBulk.uploadProducts
+      .mockImplementationOnce(realUpload)
+      .mockImplementationOnce(async () => {
+        throw new Error('conexión perdida');
+      });
+
+    await runWithContext(CTX, async () => {
+      const dry = await service.dryRun('products', { rows });
+      const res = await service.apply('products', PRODUCTS_APPLY, {
+        session_id: dry.session_id,
+      });
+      expect(res.status).toBe('partial');
+      expect(res.created).toBe(100);
+      expect(res.failed).toBe(50);
+      expect(
+        res.results.filter((r) => r.code === 'APPLY_BATCH_FAILED'),
+      ).toHaveLength(50);
+
+      const status = await service.getSessionStatus(dry.session_id);
+      expect(status.applied_successful).toBe(100);
+
+      // Same (default) key: not a replay, only the 50 unconfirmed rows are sent
+      const retry = await service.apply('products', PRODUCTS_APPLY, {
+        session_id: dry.session_id,
+      });
+      expect(retry.replayed).toBe(false);
+      expect(retry.created).toBe(50);
+      expect(
+        retry.results.filter((r) => r.code === 'ALREADY_APPLIED'),
+      ).toHaveLength(100);
+      expect(productsBulk.uploadProducts.mock.calls[2][0].products).toHaveLength(50);
+    });
+  });
+
+  it('Hallazgo 7: si la página entera lanza, sus filas vuelven como failed APPLY_PAGE_FAILED y la sesión no las marca aplicadas', async () => {
+    const handler = service.getHandler('products');
+    jest
+      .spyOn(handler, 'applyPage')
+      .mockRejectedValueOnce(new Error('timeout de base de datos'));
+
+    await runWithContext(CTX, async () => {
+      const dry = await service.dryRun('products', {
+        rows: [{ Nombre: 'Lapicero', Codigo: 'LAP-1', Precio: '1500' }],
+      });
+      const res = await service.apply('products', PRODUCTS_APPLY, {
+        session_id: dry.session_id,
+      });
+      expect(res.status).toBe('failed');
+      expect(res.results).toEqual([
+        expect.objectContaining({ row: 1, status: 'failed', code: 'APPLY_PAGE_FAILED' }),
+      ]);
+      const retry = await service.apply('products', PRODUCTS_APPLY, {
+        session_id: dry.session_id,
+      });
+      expect(retry.replayed).toBe(false);
+      expect(retry.created).toBe(1);
     });
   });
 });

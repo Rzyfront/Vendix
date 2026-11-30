@@ -21,6 +21,13 @@ function createMockRedis() {
       store.delete(k);
       return 1;
     }),
+    eval: jest.fn(
+      async (script: string, _keys: number, key: string, token: string) => {
+        if (store.get(key) !== token) return 0;
+        if (script.includes("'del'")) store.delete(key);
+        return 1;
+      },
+    ),
   };
 }
 
@@ -480,5 +487,32 @@ describe('BulkImport F2 entity handlers — 500-row batches & per-row rejections
         'PRODUCT_CREATE_PERMISSION_REQUIRED',
       ]),
     );
+  });
+  it('Hallazgo 7 (clientes): un lote que lanza devuelve sus filas como failed y no tumba los lotes confirmados', async () => {
+    const rows = Array.from({ length: 150 }, (_, i) => ({
+      Nombre: `Cliente${i + 1}`,
+      Apellido: 'Prueba',
+      Documento: String(20000000 + i),
+      'Tipo Documento': 'CC',
+      Correo: `lote${i + 1}@example.com`,
+    }));
+    const realUpload = customersBulkSvc.uploadCustomers.getMockImplementation();
+    customersBulkSvc.uploadCustomers
+      .mockImplementationOnce(realUpload)
+      .mockImplementationOnce(async () => {
+        throw new Error('pool agotado');
+      });
+
+    await runWithContext(async () => {
+      const dry = await service.dryRun('customers', { rows });
+      const res = await service.apply('customers', 'store/bulk-import/customers/apply', {
+        session_id: dry.session_id,
+      });
+      expect(res.created).toBe(100);
+      expect(res.failed).toBe(50);
+      expect(
+        res.results.filter((r) => r.code === 'APPLY_BATCH_FAILED'),
+      ).toHaveLength(50);
+    });
   });
 });
