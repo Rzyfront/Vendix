@@ -3,7 +3,7 @@
  * `GET /store/scheduling/{sources,events,calendar}`.
  */
 
-export type SchedulingEventType = 'booking' | 'scheduled_order';
+export type SchedulingEventType = 'booking' | 'scheduled_order' | 'crm_task';
 
 export type SchedulingStatusGroup =
   | 'pending'
@@ -49,7 +49,10 @@ export interface SchedulingSources {
   today: string;
   types: SchedulingOption<SchedulingEventType>[];
   status_groups: SchedulingOption<SchedulingStatusGroup>[];
+  /** Prestadores de servicio (`service_providers.id`). */
   staff: { id: number; name: string }[];
+  /** Responsables de tareas (`users.id`), solo con la fuente de tareas. */
+  assignees: { id: number; name: string }[];
 }
 
 /** Filtros comunes de la tabla y el calendario. */
@@ -57,6 +60,8 @@ export interface SchedulingQuery {
   types?: SchedulingEventType[];
   status_groups?: SchedulingStatusGroup[];
   staff_ids?: number[];
+  /** Responsables de tareas (usuarios); nunca se mezcla con `staff_ids`. */
+  assignee_ids?: number[];
   search?: string;
   from?: string;
   to?: string;

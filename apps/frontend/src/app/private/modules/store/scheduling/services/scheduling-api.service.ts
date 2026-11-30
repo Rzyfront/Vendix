@@ -35,6 +35,7 @@ export function schedulingParams(query: SchedulingQuery): HttpParams {
 export const TYPE_KEY: Record<SchedulingEventType, string> = {
   booking: 'orders_reservations',
   scheduled_order: 'orders_scheduled',
+  crm_task: 'customers_tasks',
 };
 
 /** Órdenes → Agenda: lectura agregada (`/store/scheduling`). */
@@ -47,7 +48,8 @@ export class SchedulingApiService {
   /**
    * Fuentes que el backend habilita (industria, permiso, ajuste) ∩ las que el
    * panel del usuario deja abiertas (`panel_ui` de usuario y tienda, plan):
-   * reservas con `orders_reservations`, pedidos con `orders_scheduled`.
+   * reservas con `orders_reservations`, pedidos con `orders_scheduled` y
+   * tareas con `customers_tasks`.
    */
   getSources(): Observable<SchedulingSources> {
     return this.http
@@ -94,6 +96,8 @@ export class SchedulingApiService {
       types,
       // El personal es de reservas: sin reservas abiertas no se ofrece.
       staff: types.some((t) => t.value === 'booking') ? (sources?.staff ?? []) : [],
+      // Los responsables son de tareas: sin tareas abiertas no se ofrecen.
+      assignees: types.some((t) => t.value === 'crm_task') ? (sources?.assignees ?? []) : [],
     };
   }
 
