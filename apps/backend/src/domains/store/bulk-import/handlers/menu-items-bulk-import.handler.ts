@@ -377,6 +377,15 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
       }
     }
 
+    // One product per new dish across the whole session: rows of this page
+    // share the map, and dishes created by earlier pages are found in the
+    // catalog with the same sku-or-name match the dry-run uses.
+    const dishIdByKey = rows.some(
+      (r) => (r.data as Record<string, unknown>).will_create_product,
+    )
+      ? await this.loadDishIdsByKey()
+      : new Map<string, number>();
+
     for (const row of rows) {
       const d = row.data as Record<string, any>;
       try {
@@ -413,6 +422,10 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
         }
 
         let productId = d.product_id as number | null;
+        const dishKey = dishLookupKey(d.sku, d.product_name);
+        if (!productId && d.will_create_product && dishIdByKey.has(dishKey)) {
+          productId = dishIdByKey.get(dishKey)!;
+        }
         if (!productId && d.will_create_product) {
           if (!hasBulkImportPermission(PRODUCT_CREATE_PERMISSION)) {
             out.push({
@@ -434,6 +447,7 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
             is_sellable: true,
           } as any);
           productId = requireNumericId(createdProd?.id, 'plato');
+          dishIdByKey.set(dishKey, productId);
         }
 
         if (!productId) {
@@ -471,4 +485,24 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
 
     return out;
   }
+
+  private async loadDishIdsByKey(): Promise<Map<string, number>> {
+    const products = await this.prisma.products.findMany({
+      where: { state: { not: 'archived' } },
+      select: { id: true, name: true, sku: true },
+    });
+    const byKey = new Map<string, number>();
+    for (const p of products) {
+      if (p.sku) byKey.set(dishLookupKey(p.sku, p.name), p.id);
+      if (p.name) byKey.set(dishLookupKey(undefined, p.name), p.id);
+    }
+    return byKey;
+  }
+}
+
+/** `sku || name`, case-insensitive: the identity of a dish within a session. */
+function dishLookupKey(sku: unknown, name: unknown): string {
+  const skuKey = String(sku ?? '').trim().toLowerCase();
+  if (skuKey) return `sku:${skuKey}`;
+  return `name:${String(name ?? '').trim().toLowerCase()}`;
 }

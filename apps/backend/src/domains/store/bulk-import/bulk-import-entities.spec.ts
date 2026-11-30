@@ -488,6 +488,49 @@ describe('BulkImport F2 entity handlers — 500-row batches & per-row rejections
       ]),
     );
   });
+  it('Hallazgo 12 (platos): un plato nuevo repetido en varias secciones crea un solo producto, también entre páginas', async () => {
+    const rows = ['Almuerzos', 'Especiales', 'Postres'].map((Seccion) => ({
+      Menu: 'Carta',
+      Seccion,
+      Plato: 'Bandeja Paisa',
+      Precio: '30000',
+    }));
+
+    await runWithContext(async () => {
+      const dry = await service.dryRun('menu_items', {
+        rows,
+        create_missing_dishes: true,
+      });
+      expect(dry.summary.valid_rows).toBe(3);
+
+      const page1 = await service.apply('menu_items', 'store/bulk-import/menu-items/apply', {
+        session_id: dry.session_id,
+        offset: 0,
+        limit: 2,
+      });
+      expect(page1.created).toBe(2);
+      expect(productsSvc.create).toHaveBeenCalledTimes(1);
+      expect(menuSectionsSvc.addItem).toHaveBeenCalledTimes(2);
+      for (const call of menuSectionsSvc.addItem.mock.calls) {
+        expect(call[2].product_id).toBe(50);
+      }
+
+      // La página siguiente encuentra el plato que creó la anterior.
+      prisma.products.findMany.mockResolvedValue([
+        { id: 50, name: 'Bandeja Paisa', sku: null },
+      ]);
+      const page2 = await service.apply('menu_items', 'store/bulk-import/menu-items/apply', {
+        session_id: dry.session_id,
+        offset: 2,
+        limit: 2,
+      });
+      expect(page2.created).toBe(1);
+      expect(productsSvc.create).toHaveBeenCalledTimes(1);
+      expect(menuSectionsSvc.addItem).toHaveBeenCalledTimes(3);
+      expect(menuSectionsSvc.addItem.mock.calls[2][2].product_id).toBe(50);
+    });
+  });
+
   it('Hallazgo 7 (clientes): un lote que lanza devuelve sus filas como failed y no tumba los lotes confirmados', async () => {
     const rows = Array.from({ length: 150 }, (_, i) => ({
       Nombre: `Cliente${i + 1}`,
