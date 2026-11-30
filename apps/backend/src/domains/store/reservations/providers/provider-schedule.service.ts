@@ -4,12 +4,14 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { RequestContextService } from '@common/context/request-context.service';
 import {
   ProviderScheduleItemDto,
   SCHEDULE_TIME_PATTERN,
 } from './dto/upsert-provider-schedule.dto';
 import { CreateProviderExceptionDto } from './dto/create-provider-exception.dto';
 import { BusinessHoursService } from '../business-hours/business-hours.service';
+import { ProvidersService } from './providers.service';
 import {
   isOvernight,
   validateWeeklyBlocks,
@@ -30,6 +32,7 @@ export class ProviderScheduleService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly businessHours: BusinessHoursService,
+    private readonly providersService: ProvidersService,
   ) {}
 
   /**
@@ -39,13 +42,7 @@ export class ProviderScheduleService {
    * hours). Otherwise its own rows, as before, marked `inherited: false`.
    */
   async getSchedule(providerId: number) {
-    const provider = await this.prisma.service_providers.findFirst({
-      where: { id: providerId },
-      select: { id: true, uses_store_hours: true },
-    });
-    if (!provider) {
-      return [];
-    }
+    const provider = await this.providersService.assertProviderInStore(providerId);
     if (provider.uses_store_hours === true) {
       return this.businessHours.loadProviderBlocks([providerId]);
     }
@@ -57,14 +54,7 @@ export class ProviderScheduleService {
   }
 
   async upsertSchedule(providerId: number, items: ProviderScheduleItemDto[]) {
-    // Validate provider exists
-    const provider = await this.prisma.service_providers.findFirst({
-      where: { id: providerId },
-    });
-
-    if (!provider) {
-      throw new NotFoundException(`Proveedor #${providerId} no encontrado`);
-    }
+    await this.providersService.assertProviderInStore(providerId);
 
     // Validate + normalize BEFORE touching the DB: an invalid payload
     // fails with 400 while the current schedule stays intact (QUI-968).
@@ -193,6 +183,8 @@ export class ProviderScheduleService {
   }
 
   async getExceptions(providerId: number, dateFrom?: string, dateTo?: string) {
+    await this.providersService.assertProviderInStore(providerId);
+
     const where: any = { provider_id: providerId };
 
     if (dateFrom || dateTo) {
@@ -208,13 +200,7 @@ export class ProviderScheduleService {
   }
 
   async createException(providerId: number, dto: CreateProviderExceptionDto) {
-    const provider = await this.prisma.service_providers.findFirst({
-      where: { id: providerId },
-    });
-
-    if (!provider) {
-      throw new NotFoundException(`Proveedor #${providerId} no encontrado`);
-    }
+    await this.providersService.assertProviderInStore(providerId);
 
     return this.prisma.provider_exceptions.create({
       data: {
@@ -228,17 +214,30 @@ export class ProviderScheduleService {
     });
   }
 
-  async deleteException(exceptionId: number) {
+  async deleteException(exceptionId: number, providerId?: number) {
+    if (providerId !== undefined) {
+      await this.providersService.assertProviderInStore(providerId);
+    }
+
+    const storeId = RequestContextService.getContext()?.store_id;
     const exception = await this.prisma.provider_exceptions.findFirst({
-      where: { id: exceptionId },
+      where: {
+        id: exceptionId,
+        ...(providerId !== undefined && { provider_id: providerId }),
+        ...(storeId != null && { provider: { store_id: storeId } }),
+      },
     });
 
     if (!exception) {
       throw new NotFoundException(`Excepcion #${exceptionId} no encontrada`);
     }
 
-    await this.prisma.provider_exceptions.delete({
-      where: { id: exceptionId },
+    await this.prisma.provider_exceptions.deleteMany({
+      where: {
+        id: exception.id,
+        provider_id: exception.provider_id,
+        ...(storeId != null && { provider: { store_id: storeId } }),
+      },
     });
   }
 }
