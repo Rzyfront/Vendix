@@ -451,6 +451,32 @@ export class KdsTicketDetailModalComponent {
   }
 
   /**
+   * QUI-1000 — insumo de la receta de una adición, escalado a lo que de verdad
+   * se descuenta. La receta se guarda por su rendimiento (Ganache: 500 g de
+   * chocolate por 1000 g) y la adición puede ser de 250 g: sin escalar el
+   * cocinero leía "×500" donde el inventario baja 125 g.
+   *
+   * `quantity` es el insumo de la receta COMPLETA; el factor es
+   * `addon.quantity / recipe.yield_quantity`. Sin rendimiento válido se muestra
+   * el valor crudo (nunca se inventa una escala).
+   */
+  addonRecipeComponentQty(
+    addon: KitchenTicketAddon,
+    componentQuantity: number | string,
+  ): number {
+    const base = Number(componentQuantity ?? 0);
+    const state = this.addonRecipeStateFor(addon);
+    const recipe = state.status === 'ok' ? state.recipe : null;
+    const yieldQuantity = Number(recipe?.yield_quantity ?? 0);
+    const served = Number(addon.quantity ?? 0);
+    if (!Number.isFinite(yieldQuantity) || yieldQuantity <= 0) return base;
+    if (!Number.isFinite(served) || served <= 0) return base;
+    const scaled = (base * served) / yieldQuantity;
+    // Dos decimales y sin ceros de cola: 125, no 125.00.
+    return Math.round(scaled * 100) / 100;
+  }
+
+  /**
    * Paso 4 recetas-kds: invalida la cache de recetas. Sin args limpia todo
    * (el board la llama al volver del formulario de receta o tras una
    * restauración); con par limpia solo esa entrada para forzar su recarga.

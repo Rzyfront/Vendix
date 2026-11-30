@@ -2789,6 +2789,17 @@ export class KitchenFireService {
       product_name: string;
       quantity: number;
       notes: string | null;
+      /**
+       * QUI-1000 — adiciones vendidas de la línea (grupo, nombre, cantidad y
+       * nota). El modal "Verificar ticket para cocinar" las ignoraba y el
+       * cocinero preparaba el plato sin saber qué adiciones llevaba.
+       */
+      addons: Array<{
+        group_name: string;
+        option_name: string;
+        quantity: number;
+        note: string | null;
+      }>;
       has_active_recipe: boolean;
       components: Array<{
         component_product_id: number;
@@ -3030,6 +3041,42 @@ export class KitchenFireService {
       orderItems.map((r) => [r.id, r.notes ?? null]),
     );
 
+    // QUI-1000 — adiciones de cada línea para el modal de verificación.
+    const optionRows =
+      orderItemIds.length > 0
+        ? await this.prisma.order_item_options.findMany({
+            where: { order_item_id: { in: orderItemIds } },
+            select: {
+              order_item_id: true,
+              group_name: true,
+              option_name: true,
+              quantity: true,
+              note: true,
+            },
+            orderBy: { id: 'asc' },
+          })
+        : [];
+    const addonsByItem = new Map<
+      number,
+      Array<{
+        group_name: string;
+        option_name: string;
+        quantity: number;
+        note: string | null;
+      }>
+    >();
+    for (const row of optionRows) {
+      const bucket = addonsByItem.get(row.order_item_id);
+      const entry = {
+        group_name: row.group_name,
+        option_name: row.option_name,
+        quantity: Number(row.quantity ?? 0),
+        note: row.note ?? null,
+      };
+      if (bucket) bucket.push(entry);
+      else addonsByItem.set(row.order_item_id, [entry]);
+    }
+
     for (const { item, bom } of perItem) {
       const qty = Number(item.quantity || 0);
       items.push({
@@ -3040,6 +3087,7 @@ export class KitchenFireService {
         product_name: item.product?.name ?? `#${item.product_id}`,
         quantity: qty,
         notes: notesById.get(item.order_item_id) ?? item.notes ?? null,
+        addons: addonsByItem.get(item.order_item_id) ?? [],
         has_active_recipe: bom.length > 0,
         // Lo que ya venia excluido: el modal los arranca desmarcados y por lo tanto
         // TACHADOS, para que el cocinero vea "sin papas" sin leer una nota.

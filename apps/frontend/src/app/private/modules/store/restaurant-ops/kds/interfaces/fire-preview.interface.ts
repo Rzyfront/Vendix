@@ -43,12 +43,26 @@ export interface FirePreviewItem {
    */
   notes: string | null;
   /**
+   * QUI-1000 — adiciones vendidas de la línea (grupo, nombre, cantidad y nota).
+   * El modal "Verificar ticket para cocinar" no las mencionaba: el cocinero
+   * veía solo la receta del plato y se enteraba de la adición en el ticket.
+   */
+  addons?: FirePreviewAddon[];
+  /**
    * Un `prepared` sin receta activa aparece igual en el modal, con
    * `components: []`. No hay nada que desglosar pero el cocinero debe verlo y
    * poder enviarlo.
    */
   has_active_recipe: boolean;
   components: FirePreviewComponent[];
+}
+
+/** QUI-1000 — una adición de la línea, tal como la muestra el modal. */
+export interface FirePreviewAddon {
+  group_name: string;
+  option_name: string;
+  quantity: number;
+  note: string | null;
 }
 
 export interface FirePreview {
