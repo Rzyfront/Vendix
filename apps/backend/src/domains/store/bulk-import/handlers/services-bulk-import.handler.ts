@@ -394,13 +394,17 @@ export class ServicesBulkImportHandler implements BulkImportEntityHandler {
         action = 'error';
       }
 
+      // An update sends only what the row brings; the plan defaults below are
+      // for new services and must not overwrite an existing service's setup.
       const dto: Record<string, unknown> = {
         name,
         base_price: basePrice ?? 0,
-        product_type: 'service',
-        service_pricing_type: 'package',
-        track_inventory: false,
       };
+      if (action !== 'update') {
+        dto.product_type = 'service';
+        dto.service_pricing_type = 'package';
+        dto.track_inventory = false;
+      }
       if (sku) dto.sku = sku;
       if (m['description']) dto.description = m['description'].trim();
       if (durationDays !== null) dto.plan_duration_days = durationDays;

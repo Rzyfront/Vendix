@@ -531,6 +531,45 @@ describe('BulkImport F2 entity handlers — 500-row batches & per-row rejections
     });
   });
 
+  it('Hallazgo 14 (servicios): el update envía solo los campos de la fila y no fuerza paquete ni inventario', async () => {
+    prisma.products.findMany.mockResolvedValue([
+      { id: 90, name: 'Tour Cafetero', sku: null },
+    ]);
+
+    await runWithContext(async () => {
+      const dry = await service.dryRun('services', {
+        mode: 'upsert',
+        service_kind: 'plan',
+        rows: [
+          { Nombre: 'Tour Cafetero', Precio: '400000' },
+          { Nombre: 'Tour Nuevo', Precio: '150000' },
+        ],
+      });
+      expect(dry.summary.will_update).toBe(1);
+      expect(dry.summary.will_create).toBe(1);
+
+      const applied = await service.apply('services', 'store/bulk-import/services/apply', {
+        session_id: dry.session_id,
+      });
+      expect(applied.updated).toBe(1);
+      expect(applied.created).toBe(1);
+
+      expect(productsSvc.update).toHaveBeenCalledTimes(1);
+      const [updatedId, updateDto] = productsSvc.update.mock.calls[0];
+      expect(updatedId).toBe(90);
+      expect(updateDto).toEqual({ name: 'Tour Cafetero', base_price: 400000 });
+
+      expect(productsSvc.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Tour Nuevo',
+          product_type: 'service',
+          service_pricing_type: 'package',
+          track_inventory: false,
+        }),
+      );
+    });
+  });
+
   it('Hallazgo 7 (clientes): un lote que lanza devuelve sus filas como failed y no tumba los lotes confirmados', async () => {
     const rows = Array.from({ length: 150 }, (_, i) => ({
       Nombre: `Cliente${i + 1}`,
