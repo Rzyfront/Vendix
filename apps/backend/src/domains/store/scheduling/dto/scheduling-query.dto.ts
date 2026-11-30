@@ -62,6 +62,15 @@ export class SchedulingFiltersDto {
   @Min(1, { each: true })
   staff_ids?: number[];
 
+  @ApiPropertyOptional({ example: '12,15', description: 'Responsables de tareas (usuarios)' })
+  @IsOptional()
+  @Transform(csvInts)
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  assignee_ids?: number[];
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
@@ -119,6 +128,7 @@ export function toSchedulingFilters(
     types: dto.types,
     status_groups: dto.status_groups,
     staff_ids: dto.staff_ids,
+    assignee_ids: dto.assignee_ids,
     search: dto.search?.trim() || undefined,
     from: dto.from,
     to: dto.to,

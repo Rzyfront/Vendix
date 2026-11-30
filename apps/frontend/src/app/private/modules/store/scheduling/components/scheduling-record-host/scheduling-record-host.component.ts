@@ -1,5 +1,6 @@
 import { Component, DestroyRef, inject, output, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Router } from '@angular/router';
 import { DialogService, ToastService } from '../../../../../../shared/components';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { ReservationsService } from '../../../reservations/services/reservations.service';
@@ -10,6 +11,7 @@ import { QuickBookFromSlotModalComponent } from '../../../reservations/component
 import { ScheduleDetailModalComponent } from '../../../scheduled-orders/components/schedule-detail-modal/schedule-detail-modal.component';
 import { ScheduledOrderRescheduleModalComponent } from '../scheduled-order-reschedule-modal/scheduled-order-reschedule-modal.component';
 import { SchedulingEvent } from '../../interfaces/scheduling.interface';
+import { planTaskCrmLink } from '../../../reservations/utils/plan-tasks.util';
 
 /**
  * Abre el flujo propio de cada fuente desde Programación y Agenda: el detalle
@@ -76,6 +78,7 @@ import { SchedulingEvent } from '../../interfaces/scheduling.interface';
 })
 export class SchedulingRecordHostComponent {
   private readonly reservations = inject(ReservationsService);
+  private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
   private readonly destroyRef = inject(DestroyRef);
@@ -95,6 +98,12 @@ export class SchedulingRecordHostComponent {
 
   /** Abre el detalle propio del evento. */
   open(event: SchedulingEvent): void {
+    if (event.type === 'crm_task') {
+      // La tarea se edita y completa en Clientes → Tareas (`?task=<id>`).
+      const link = planTaskCrmLink(event.source_id);
+      void this.router.navigate([link.path], { queryParams: link.queryParams });
+      return;
+    }
     if (event.type === 'scheduled_order') {
       this.scheduleId.set(event.source_id);
       this.scheduleOpen.set(true);

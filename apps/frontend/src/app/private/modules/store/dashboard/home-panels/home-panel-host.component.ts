@@ -61,7 +61,9 @@ import { HomePanelService } from './home-panel.service';
     }
 
     @if (activeComponent(); as component) {
-      <ng-container *ngComponentOutlet="component" />
+      <ng-container
+        *ngComponentOutlet="component; inputs: activeInputs()"
+      />
     } @else if (loadFailed()) {
       <p class="py-8 text-center text-sm text-text-secondary">
         No se pudo cargar este panel. Intenta de nuevo en unos segundos.
@@ -127,6 +129,14 @@ export class HomePanelHostComponent {
     const id = this.activeId();
     return id ? (this.loaded()[id] ?? null) : null;
   });
+
+  /**
+   * Panel inputs: the unified agenda hides its own sticky header inside the
+   * Panel Principal (the tab bar already plays that role).
+   */
+  readonly activeInputs = computed<Record<string, unknown>>(() =>
+    this.activeId() === 'scheduling_agenda' ? { embedded: true } : {},
+  );
 
   readonly loadFailed = computed(() => {
     const id = this.activeId();

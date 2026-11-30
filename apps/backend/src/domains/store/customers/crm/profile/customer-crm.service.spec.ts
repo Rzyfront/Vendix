@@ -335,7 +335,12 @@ describe('CustomerCrmService', () => {
       types: ['message'],
       before: new Date('2026-10-29T12:00:00.000Z'),
       limit: 20,
-      viewer: { store_id: STORE, user_id: SELLER, can_see_all: false },
+      viewer: {
+        store_id: STORE,
+        user_id: SELLER,
+        can_see_all: false,
+        can_see_all_tasks: false,
+      },
     });
   });
 });

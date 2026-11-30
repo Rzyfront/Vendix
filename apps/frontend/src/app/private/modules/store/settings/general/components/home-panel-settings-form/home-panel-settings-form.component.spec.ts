@@ -13,14 +13,14 @@ import { HomePanelSettingsForm } from './home-panel-settings-form.component';
 describe('HomePanelSettingsForm', () => {
   const eligibleIds = signal<HomePanelId[]>([
     'summary',
-    'scheduled_orders_agenda',
+    'scheduling_agenda',
     'crm_pipeline',
   ]);
-  const suggested = signal<HomePanelId>('scheduled_orders_agenda');
+  const suggested = signal<HomePanelId>('scheduling_agenda');
   const canEdit = signal(true);
   const suggestedSettings: HomePanelSettings = {
-    default_panel: 'scheduled_orders_agenda',
-    enabled_panels: ['scheduled_orders_agenda', 'summary'],
+    default_panel: 'scheduling_agenda',
+    enabled_panels: ['scheduling_agenda', 'summary'],
   };
 
   function build(settings: HomePanelSettings | undefined) {
@@ -56,7 +56,7 @@ describe('HomePanelSettingsForm', () => {
 
   beforeEach(() => {
     canEdit.set(true);
-    eligibleIds.set(['summary', 'scheduled_orders_agenda', 'crm_pipeline']);
+    eligibleIds.set(['summary', 'scheduling_agenda', 'crm_pipeline']);
   });
 
   it('renders only the eligible panels as cards', () => {
@@ -64,7 +64,7 @@ describe('HomePanelSettingsForm', () => {
     const cards = Array.from(el.querySelectorAll('.home-panel-card')).map((c) =>
       c.getAttribute('data-panel'),
     );
-    expect(cards).toEqual(['summary', 'scheduled_orders_agenda', 'crm_pipeline']);
+    expect(cards).toEqual(['summary', 'scheduling_agenda', 'crm_pipeline']);
     expect(el.querySelector('[data-panel="occupancy"]')).toBeNull();
   });
 
@@ -74,7 +74,7 @@ describe('HomePanelSettingsForm', () => {
     expect(labels.length).toBe(1);
     expect(
       labels[0].closest('.home-panel-card')?.getAttribute('data-panel'),
-    ).toBe('scheduled_orders_agenda');
+    ).toBe('scheduling_agenda');
     expect(labels[0].textContent).toContain('Sugerido para tu industria');
   });
 
@@ -82,6 +82,15 @@ describe('HomePanelSettingsForm', () => {
     const { el } = build(undefined);
     const selected = el.querySelector('.home-panel-card[aria-checked="true"]');
     expect(selected?.getAttribute('data-panel')).toBe('summary');
+  });
+
+  it('a store saved on an old agenda id sees the unified Agenda selected', () => {
+    const { el } = build({
+      default_panel: 'scheduled_orders_agenda',
+      enabled_panels: ['scheduled_orders_agenda', 'summary'],
+    });
+    const selected = el.querySelector('.home-panel-card[aria-checked="true"]');
+    expect(selected?.getAttribute('data-panel')).toBe('scheduling_agenda');
   });
 
   it('selecting a card emits it first in enabled_panels', () => {
@@ -133,8 +142,8 @@ describe('HomePanelSettingsForm', () => {
     eligibleIds.set([
       'summary',
       'occupancy',
-      'reservations_agenda',
-      'scheduled_orders_agenda',
+      'production',
+      'scheduling_agenda',
       'crm_pipeline',
     ]);
     const { el } = build({
@@ -142,8 +151,8 @@ describe('HomePanelSettingsForm', () => {
       enabled_panels: [
         'summary',
         'occupancy',
-        'reservations_agenda',
-        'scheduled_orders_agenda',
+        'production',
+        'scheduling_agenda',
         'crm_pipeline',
       ],
     });
