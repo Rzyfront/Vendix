@@ -5,8 +5,13 @@ import {
   AGENT_GUARDRAIL_SCOPES,
   AGENT_GUARDRAIL_TEMPLATES,
   AgentGuardrailService,
+  GUARDRAIL_DECISIONS_CRITERIA,
   GuardrailInput,
 } from './agent-guardrail.service';
+import {
+  ClassifierHttpClient,
+  DECISIONS_ENDPOINT,
+} from '../vex-classifier.service';
 import { RequestContextService } from '../../common/context/request-context.service';
 import { redactTraceAttributes } from '../observability/agent-trace.service';
 import {
@@ -105,7 +110,12 @@ function answer(content: string, tokens = 30, cost = 0.00001) {
   };
 }
 
-function build(rows: unknown[], run: jest.Mock, redis = fakeRedis()) {
+function build(
+  rows: unknown[],
+  run: jest.Mock,
+  redis = fakeRedis(),
+  http?: jest.Mock,
+) {
   const prisma = {
     ai_engine_applications: { findMany: jest.fn().mockResolvedValue(rows) },
   };
@@ -123,8 +133,9 @@ function build(rows: unknown[], run: jest.Mock, redis = fakeRedis()) {
     redis,
     trace as any,
     quota as any,
+    http as unknown as ClassifierHttpClient,
   );
-  return { service, prisma, trace, quota, redis, run };
+  return { service, prisma, trace, quota, redis, run, http };
 }
 
 function input(overrides: Partial<GuardrailInput> = {}): GuardrailInput {
@@ -674,6 +685,330 @@ describe('AgentGuardrailService', () => {
       expect(VEX_CLASSIFIER_APPLICATION.description).toMatch(
         /^Clasificador de Vex: desempata respuestas ambiguas/,
       );
+    });
+  });
+
+  describe('decisions models (OpenRouter /api/alpha/decisions)', () => {
+    const PROVIDER_ENV = 'AI_OPENROUTER_API_KEY';
+    const savedProviderKey = process.env[PROVIDER_ENV];
+
+    beforeEach(() => {
+      delete process.env[PROVIDER_ENV];
+    });
+
+    afterEach(() => {
+      if (savedProviderKey === undefined) delete process.env[PROVIDER_ENV];
+      else process.env[PROVIDER_ENV] = savedProviderKey;
+    });
+
+    function decisionsConfig(overrides: Record<string, unknown> = {}) {
+      return {
+        id: 19,
+        is_active: true,
+        provider: 'openrouter',
+        model_id: 'typesafe/jev-1.14',
+        api_key_ref: 'sk-or-spec',
+        base_url: null,
+        ...overrides,
+      };
+    }
+
+    function decisionsOk(
+      verdict: string,
+      confidence: number | null = 0.95,
+      usage?: Record<string, unknown>,
+    ) {
+      return {
+        status: 200,
+        json: async () => ({
+          id: 'dec-1',
+          answers: {
+            verdict: {
+              type: 'choice',
+              choice: verdict,
+              ...(confidence !== null ? { confidence } : {}),
+            },
+          },
+          ...(usage ? { usage } : {}),
+        }),
+      };
+    }
+
+    it('uses POST /api/alpha/decisions with typed choice criteria and never calls chat completions for the classifier', async () => {
+      const http = jest
+        .fn()
+        .mockResolvedValue(decisionsOk('in_scope', 1, { total_tokens: 25, cost: 0.00001 }));
+      const run = jest.fn();
+      const { service, redis } = build(
+        [classifierRow({ config: decisionsConfig() })],
+        run,
+        fakeRedis(),
+        http,
+      );
+      redis.store.set(AgentGuardrailService.strikesKey('vex', 's5:u9'), '2');
+
+      const result = await service.check(
+        input({
+          message: 'el rojo',
+          history: [{ role: 'assistant', content: '¿Cuál color prefieres?' }],
+        }),
+      );
+
+      expect(result).toEqual({ action: 'pass', verdict: 'in_scope' });
+      expect(run).not.toHaveBeenCalled();
+      expect(redis.store.has(AgentGuardrailService.strikesKey('vex', 's5:u9'))).toBe(false);
+
+      expect(http).toHaveBeenCalledTimes(1);
+      const [url, init] = http.mock.calls[0];
+      expect(url).toBe(DECISIONS_ENDPOINT);
+      expect(init.method).toBe('POST');
+      expect(init.redirect).toBe('error');
+      expect(init.headers.Authorization).toBe('Bearer sk-or-spec');
+
+      const payload = JSON.parse(init.body);
+      expect(payload.model).toBe('typesafe/jev-1.14');
+      expect(payload.state).toContain('¿Cuál color prefieres?');
+      expect(payload.state).toContain('el rojo');
+      expect(payload.questions.verdict.type).toBe('choice');
+      expect(Object.keys(payload.questions.verdict.criteria).sort()).toEqual([
+        'abuse',
+        'in_scope',
+        'off_topic',
+        'unclear',
+      ]);
+      expect(payload.questions.verdict.criteria).toEqual(GUARDRAIL_DECISIONS_CRITERIA);
+      expect(payload.questions.verdict.criteria.in_scope).toContain('el rojo');
+      expect(payload.questions.verdict.instructions).toContain('nunca cortes algo que podría ser de la tienda');
+    });
+
+    it('redirects, counts strikes, calls chat responder and records guardrail span with the decisions model', async () => {
+      const http = jest
+        .fn()
+        .mockResolvedValue(
+          decisionsOk('off_topic', 0.94, {
+            prompt_tokens: 18,
+            completion_tokens: 2,
+            total_tokens: 20,
+            cost: 0.00001,
+          }),
+        );
+      const run = jest
+        .fn()
+        .mockResolvedValue(
+          answer('Te ayudo con tu tienda en Vendix. ¿Qué revisamos?', 40, 0.00002),
+        );
+      const { service, trace } = build(
+        [classifierRow({ config: decisionsConfig() }), responderRow()],
+        run,
+        fakeRedis(),
+        http,
+      );
+
+      const decision = await inStore(() => service.check(input()));
+
+      expect(decision).toMatchObject({
+        action: 'redirect',
+        verdict: 'off_topic',
+        reply: 'Te ayudo con tu tienda en Vendix. ¿Qué revisamos?',
+        reply_source: 'model',
+        strikes: 1,
+        tokens: 60,
+      });
+      // Chat engine called only once: for the responder, never for the classifier.
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(run.mock.calls[0][0]).toBe(AGENT_GUARDRAIL_RESPONDER_APP_KEY);
+
+      const end = trace.endSpan.mock.calls[0][1];
+      expect(JSON.stringify(end)).not.toContain(SECRET_TEXT);
+      expect(redactTraceAttributes(end.attributes)).toMatchObject({
+        guardrail_agent: 'vex',
+        guardrail_verdict: 'off_topic',
+        guardrail_action: 'redirect',
+        guardrail_reply_source: 'model',
+        guardrail_strikes: 1,
+        classifier_model: 'typesafe/jev-1.14',
+        main_skipped: true,
+        guardrail_tokens: 60,
+      });
+    });
+
+    it('enforces min_confidence on decisions answers (fail-open on low confidence)', async () => {
+      const http = jest.fn().mockResolvedValue(decisionsOk('off_topic', 0.4));
+      const { service } = build(
+        [classifierRow({ config: decisionsConfig() })],
+        jest.fn(),
+        fakeRedis(),
+        http,
+      );
+      await expect(service.check(input())).resolves.toMatchObject({
+        action: 'pass',
+        verdict: 'off_topic',
+        reason: 'low_confidence',
+      });
+    });
+
+    it.each([
+      ['choice fuera de los cuatro veredictos', { answers: { verdict: { type: 'choice', choice: 'spam', confidence: 0.99 } } }],
+      ['refusal', { answers: { verdict: { type: 'refusal' } } }],
+      ['tipo distinto de choice', { answers: { verdict: { type: 'numeric', value: 1 } } }],
+      ['sin answers', { id: 'd1' }],
+    ])('fails open with invalid_response on malformed decisions payload: %s', async (_label, body) => {
+      const http = jest.fn().mockResolvedValue({ status: 200, json: async () => body });
+      const { service } = build(
+        [classifierRow({ config: decisionsConfig() })],
+        jest.fn(),
+        fakeRedis(),
+        http,
+      );
+      await expect(service.check(input())).resolves.toMatchObject({
+        action: 'pass',
+        verdict: 'unavailable',
+        reason: 'invalid_response',
+      });
+    });
+
+    it('fails open with provider_error on HTTP 4xx/5xx or network failure', async () => {
+      const http500 = jest.fn().mockResolvedValue({ status: 502, json: async () => ({}) });
+      const s500 = build(
+        [classifierRow({ config: decisionsConfig() })],
+        jest.fn(),
+        fakeRedis(),
+        http500,
+      );
+      await expect(s500.service.check(input())).resolves.toMatchObject({
+        action: 'pass',
+        verdict: 'unavailable',
+        reason: 'provider_error',
+      });
+
+      const httpErr = jest.fn().mockRejectedValue(new Error('redirect blocked'));
+      const sErr = build(
+        [classifierRow({ config: decisionsConfig() })],
+        jest.fn(),
+        fakeRedis(),
+        httpErr,
+      );
+      await expect(sErr.service.check(input())).resolves.toMatchObject({
+        action: 'pass',
+        verdict: 'unavailable',
+        reason: 'provider_error',
+      });
+    });
+
+    it('fails open with timeout without waiting past timeout_ms', async () => {
+      const http = jest.fn(
+        (_url: string, _init: { signal: AbortSignal }) =>
+          new Promise(() => undefined),
+      );
+      const { service } = build(
+        [classifierRow({ config: decisionsConfig(), retry_config: { timeout_ms: 200 } })],
+        jest.fn(),
+        fakeRedis(),
+        http,
+      );
+      const started = Date.now();
+      await expect(service.check(input())).resolves.toMatchObject({
+        action: 'pass',
+        verdict: 'unavailable',
+        reason: 'timeout',
+      });
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect(http.mock.calls[0][1].signal.aborted).toBe(true);
+    });
+
+    it('uses resolveConfigApiKey fallback and enforces allowed hosts on base_url', async () => {
+      process.env[PROVIDER_ENV] = 'sk-from-env';
+      const http = jest.fn().mockResolvedValue(decisionsOk('in_scope', 0.99));
+      const envBuilt = build(
+        [
+          classifierRow({
+            config: decisionsConfig({
+              api_key_ref: null,
+              base_url: 'https://openrouter.ai/api/v1',
+            }),
+          }),
+        ],
+        jest.fn(),
+        fakeRedis(),
+        http,
+      );
+      await expect(envBuilt.service.check(input())).resolves.toEqual({
+        action: 'pass',
+        verdict: 'in_scope',
+      });
+      expect(http.mock.calls[0][0]).toBe(DECISIONS_ENDPOINT);
+      expect(http.mock.calls[0][1].headers.Authorization).toBe('Bearer sk-from-env');
+
+      // Disallowed host fails open without sending any HTTP request.
+      const blockedHttp = jest.fn();
+      const blocked = build(
+        [
+          classifierRow({
+            config: decisionsConfig({ base_url: 'https://evil.example.com/api/v1' }),
+          }),
+        ],
+        jest.fn(),
+        fakeRedis(),
+        blockedHttp,
+      );
+      await expect(blocked.service.check(input())).resolves.toMatchObject({
+        action: 'pass',
+        verdict: 'unavailable',
+        reason: 'config_error',
+      });
+      expect(blockedHttp).not.toHaveBeenCalled();
+
+      // Missing API key fails open without sending any HTTP request.
+      delete process.env[PROVIDER_ENV];
+      const noKeyHttp = jest.fn();
+      const noKey = build(
+        [classifierRow({ config: decisionsConfig({ api_key_ref: null }) })],
+        jest.fn(),
+        fakeRedis(),
+        noKeyHttp,
+      );
+      await expect(noKey.service.check(input())).resolves.toMatchObject({
+        action: 'pass',
+        verdict: 'unavailable',
+        reason: 'config_error',
+      });
+      expect(noKeyHttp).not.toHaveBeenCalled();
+    });
+
+    it('keeps chat path unchanged for non-decisions models and never touches the decisions HTTP client', async () => {
+      const http = jest.fn();
+      const run = jest
+        .fn()
+        .mockResolvedValue(answer('{"verdict":"in_scope","confidence":0.95}'));
+      const { service } = build([classifierRow()], run, fakeRedis(), http);
+
+      await expect(service.check(input())).resolves.toEqual({
+        action: 'pass',
+        verdict: 'in_scope',
+      });
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(http).not.toHaveBeenCalled();
+    });
+
+    it('testClassification runs the real classifier without touching Redis strikes', async () => {
+      const http = jest.fn().mockResolvedValue(decisionsOk('off_topic', 0.91));
+      const { service, redis } = build(
+        [classifierRow({ config: decisionsConfig() })],
+        jest.fn(),
+        fakeRedis(),
+        http,
+      );
+
+      await expect(
+        service.testClassification('¿Qué productos hay disponibles?'),
+      ).resolves.toMatchObject({
+        ok: true,
+        verdict: 'off_topic',
+        confidence: 0.91,
+        model: 'typesafe/jev-1.14',
+      });
+      expect(redis.multi).not.toHaveBeenCalled();
+      expect(redis.get).not.toHaveBeenCalled();
     });
   });
 });
