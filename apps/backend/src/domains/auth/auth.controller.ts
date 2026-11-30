@@ -16,6 +16,7 @@ import { ApiOperation, ApiBearerAuth, ApiResponse } from '@nestjs/swagger';
 import { Request } from 'express';
 import { AuthService } from './auth.service';
 import { EnvironmentSwitchService } from './environment-switch.service';
+import { StreamTicketService } from './stream-ticket.service';
 import { LoginDto } from './dto/login.dto';
 import { LoginCustomerDto } from './dto/login-customer.dto';
 import { RegisterOwnerDto } from './dto/register-owner.dto';
@@ -37,6 +38,7 @@ import { Roles } from './decorators/roles.decorator';
 import { RolesGuard } from './guards/roles.guard';
 import { UserRole } from './enums/user-role.enum';
 import { ResponseService } from '@common/responses/response.service';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { AuthenticatedRequest } from '@common/interfaces/authenticated-request.interface';
 
 @Controller('auth')
@@ -44,6 +46,7 @@ export class AuthController {
   constructor(
     private readonly authService: AuthService,
     private readonly environmentSwitchService: EnvironmentSwitchService,
+    private readonly streamTicketService: StreamTicketService,
     private readonly responseService: ResponseService,
   ) {}
 
@@ -726,5 +729,38 @@ export class AuthController {
         error.status || 400,
       );
     }
+  }
+
+  // ===== SSE STREAM TICKET (QUI-1040) =====
+
+  @Post('stream-ticket')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Emitir ticket efímero de un solo uso para streams SSE',
+    description:
+      'Genera un ticket opaco válido por 60 segundos y de un solo uso para autenticar conexiones EventSource sin exponer el JWT en la URL.',
+  })
+  @ApiBearerAuth()
+  @ApiResponse({
+    status: 200,
+    description: 'Ticket SSE emitido exitosamente',
+  })
+  async issueStreamTicket(@Req() req: AuthenticatedRequest) {
+    const authHeader = (req as unknown as Request).headers?.authorization;
+    const match =
+      typeof authHeader === 'string'
+        ? authHeader.match(/^Bearer\s+(.+)$/i)
+        : null;
+    const jwt = match?.[1]?.trim();
+
+    if (!jwt) {
+      throw new VendixHttpException(ErrorCodes.AUTH_TOKEN_001);
+    }
+
+    const result = await this.streamTicketService.issueTicket(jwt);
+    return this.responseService.success(
+      result,
+      'Ticket de stream generado exitosamente',
+    );
   }
 }

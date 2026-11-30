@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { EnvironmentSwitchService } from './environment-switch.service';
+import { StreamTicketService } from './stream-ticket.service';
 import { ResponseService } from '@common/responses/response.service';
 import { ConflictException, BadRequestException } from '@nestjs/common';
 import { Request } from 'express';
@@ -35,6 +36,10 @@ describe('AuthController - Owner Registration Flow', () => {
         {
           provide: EnvironmentSwitchService,
           useValue: mockEnvironmentSwitchService,
+        },
+        {
+          provide: StreamTicketService,
+          useValue: { issueTicket: jest.fn() },
         },
         { provide: ResponseService, useValue: mockResponseService },
       ],

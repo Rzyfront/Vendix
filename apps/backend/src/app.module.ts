@@ -40,6 +40,7 @@ import { DefaultPanelUIModule } from './common/services/default-panel-ui.module'
 import { StaffProvisioningModule } from './common/services/staff-provisioning.module';
 import { HelpersModule } from './common/helpers/helpers.module';
 import { DomainResolverMiddleware } from './common/middleware/domain-resolver.middleware';
+import { StreamTicketMiddleware } from './common/middleware/stream-ticket.middleware';
 import { DomainCacheInvalidatorListener } from './common/middleware/domain-cache-invalidator.listener';
 import { AIEngineModule } from './ai-engine/ai-engine.module';
 import { EncryptionModule } from './common/services/encryption.module';
@@ -264,7 +265,7 @@ function resolveThrottleSetting(
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
     consumer
-      .apply(DomainResolverMiddleware)
+      .apply(StreamTicketMiddleware, DomainResolverMiddleware)
       .forRoutes({ path: '*', method: RequestMethod.ALL });
   }
 }
