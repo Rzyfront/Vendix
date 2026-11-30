@@ -809,7 +809,8 @@ export class ProductionOrdersService {
       const picked = pickLiveRecipeForTarget(candidates, order.product_id, variantId);
       if (picked) {
         activeRecipe = picked as unknown as typeof order.recipe;
-        attachedRecipeId = picked.id;
+        // `RecipeStateCandidate.id` es opcional: solo enlazamos cuando viene informado.
+        if (picked.id != null) attachedRecipeId = picked.id;
       }
     }
 
