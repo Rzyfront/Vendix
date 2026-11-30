@@ -5972,6 +5972,44 @@ export class OrderDetailsPageComponent {
     }
   }
 
+  /** Color classes per fulfillment destination with light/dark contrast. */
+  destinationBadgeClass(item: OrderItem): string {
+    switch (item.fulfillment_destination) {
+      case 'kds':
+        return 'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-500/15 dark:text-amber-200 dark:border-amber-500/40';
+      case 'production':
+        return 'bg-violet-50 text-violet-800 border-violet-300 dark:bg-violet-500/15 dark:text-violet-200 dark:border-violet-500/40';
+      case 'stock':
+      default:
+        return 'bg-muted text-text-secondary border-border';
+    }
+  }
+
+  /** True when a production line has no active/live recipe (missing or inactive). */
+  hasMissingProductionRecipe(item: OrderItem): boolean {
+    return (
+      item.fulfillment_destination === 'production' &&
+      (item.production_recipe_state === 'missing' ||
+        item.production_recipe_state === 'inactive')
+    );
+  }
+
+  /**
+   * Opens the recipe form preloaded with this line's product (and variant when
+   * present), returning to this order detail once saved or cancelled.
+   */
+  openCreateRecipeForItem(item: OrderItem): void {
+    if (!item.product_id) return;
+    const variantId = item.product_variant_id ?? null;
+    void this.router.navigate(['/admin/restaurant-ops/recipes/new'], {
+      queryParams: {
+        product_id: item.product_id,
+        ...(variantId != null ? { product_variant_id: variantId } : {}),
+        returnUrl: this.router.url,
+      },
+    });
+  }
+
   /** KDS state only shows on `kds` lines; legacy (NULL) lines keep it. */
   managedByKitchen(item: OrderItem): boolean {
     return !item.fulfillment_destination || item.fulfillment_destination === 'kds';
