@@ -19,6 +19,6 @@ import { ShippingModule } from '../shipping/shipping.module'; // ShippingTaxServ
     RateWindowsService,
     RentalQuoteService,
   ],
-  exports: [RentalQuoteService],
+  exports: [RentalQuoteService, ServiceStationsService],
 })
 export class ServiceStationsModule {}

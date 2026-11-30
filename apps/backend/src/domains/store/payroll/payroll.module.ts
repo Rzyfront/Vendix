@@ -84,6 +84,7 @@ import { DaviviendaBatchBuilder } from './bank-export/builders/davivienda-batch.
   ],
   exports: [
     EmployeesService,
+    EmployeesBulkService,
     // Flujos: a rejected payroll approval request cancels the run.
     PayrollFlowService,
     PayrollRunsService,
