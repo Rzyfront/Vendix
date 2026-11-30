@@ -327,26 +327,28 @@ export class ManufacturingOrdersService {
       };
 
       if (qtyChanged && dto.planned_qty !== undefined) {
-        // Sin producción aún: se recalculan líneas y costo planificado.
-        const recipe = await this.loadRecipeForRequirements(order.recipe_id);
-        const cost = await this.formulas.calculateCost(order.recipe_id);
-        const requirements = this.productionOrders.computeComponentRequirements(
-          recipe,
-          dto.planned_qty,
-        );
         data.planned_qty = new Prisma.Decimal(dto.planned_qty);
-        data.planned_cost = new Prisma.Decimal(
-          (cost.unit_cost * dto.planned_qty).toFixed(4),
-        );
-        await tx.production_order_lines.deleteMany({ where: { order_id: id } });
-        await tx.production_order_lines.createMany({
-          data: requirements.map((r, index) => ({
-            order_id: id,
-            component_product_id: r.component_product_id,
-            planned_qty: new Prisma.Decimal(r.quantity),
-            sort_order: index,
-          })),
-        });
+        // Sin producción aún: si la orden tiene receta, se recalculan líneas y costo planificado.
+        if (order.recipe_id != null) {
+          const recipe = await this.loadRecipeForRequirements(order.recipe_id);
+          const cost = await this.formulas.calculateCost(order.recipe_id);
+          const requirements = this.productionOrders.computeComponentRequirements(
+            recipe,
+            dto.planned_qty,
+          );
+          data.planned_cost = new Prisma.Decimal(
+            (cost.unit_cost * dto.planned_qty).toFixed(4),
+          );
+          await tx.production_order_lines.deleteMany({ where: { order_id: id } });
+          await tx.production_order_lines.createMany({
+            data: requirements.map((r, index) => ({
+              order_id: id,
+              component_product_id: r.component_product_id,
+              planned_qty: new Prisma.Decimal(r.quantity),
+              sort_order: index,
+            })),
+          });
+        }
       }
       await tx.production_orders.update({ where: { id }, data });
     });
@@ -413,6 +415,9 @@ export class ManufacturingOrdersService {
   async shortages(id: number): Promise<ShortageLine[]> {
     this.requireStoreId();
     const order = await this.loadOrder(id);
+    if (order.recipe_id == null) {
+      return [];
+    }
     const recipe = await this.loadRecipeForRequirements(order.recipe_id);
     const settings = await this.settingsService.get();
     // QUI-1013: shortages are read in the plant's input location.

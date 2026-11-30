@@ -1372,7 +1372,7 @@ describe('ProductsService', () => {
       );
     });
 
-    it('QUI-999: el listado POS marca is_producible (lote + receta activa) sin consultas extra', async () => {
+    it('QUI-999: el listado POS marca is_producible solo por is_batch_produced (sin requerir receta activa)', async () => {
       const rows = [
         { id: 1, name: 'Torta', stock_levels: [], is_batch_produced: true, _count: { recipes: 1 } },
         { id: 2, name: 'Sopa', stock_levels: [], is_batch_produced: false, _count: { recipes: 1 } },
@@ -1396,7 +1396,7 @@ describe('ProductsService', () => {
       expect(pos.data.map((p: any) => p.is_producible)).toEqual([
         true,
         false,
-        false,
+        true,
         false,
       ]);
       // One batched query: the recipe flag rides on the listing `_count`.
@@ -1440,7 +1440,7 @@ describe('ProductsService', () => {
         ['retail', ['retail']],
         ['sin industrias (default retail)', []],
         ['restaurante sin recetas todavía', ['restaurant']],
-      ])('%s sin recetas activas: ni el listado ni el POS piden recetas y el POS conserva is_producible en false', async (_n, industries) => {
+      ])('%s sin recetas activas: ni el listado ni el POS piden recetas y el POS conserva is_producible por is_batch_produced', async (_n, industries) => {
         for (const query of [{}, { pos_optimized: true }]) {
           const { res, args } = await list(industries, null, query);
           expect(mockPrismaService.recipes.findFirst).toHaveBeenCalledWith({
@@ -1450,7 +1450,7 @@ describe('ProductsService', () => {
           expect(args.include._count.select).not.toHaveProperty('recipes');
           expect(args.include).not.toHaveProperty('recipes');
           if (query.pos_optimized) {
-            expect((res.data[0] as any).is_producible).toBe(false);
+            expect((res.data[0] as any).is_producible).toBe(true);
           }
         }
       });
