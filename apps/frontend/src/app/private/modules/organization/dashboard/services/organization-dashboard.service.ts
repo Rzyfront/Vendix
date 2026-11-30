@@ -8,6 +8,11 @@ export interface DashboardStatItem {
   value: number;
   sub_value: number;
   sub_label: string;
+  /**
+   * `cash` en `stats.revenue`: es la GANANCIA del mes en caja (`cash.net_profit`),
+   * la misma cifra de Mis Tiendas → Ganancias (QUI-1034).
+   */
+  basis?: 'cash';
 }
 
 export interface ProfitTrendPoint {
@@ -61,6 +66,12 @@ export interface OrganizationDashboardStats {
   };
   store_activity?: OrganizationActivityRecord[];
   recent_audit?: OrganizationActivityRecord[];
+  /** Tiendas que no entraron en la Ganancia del mes (QUI-987/QUI-1034). */
+  failed_stores?: Array<{ id: number; name: string }>;
+  /**
+   * Ventas finalizadas por mes (fecha del pedido): ingreso operativo, costo de
+   * lo vendido y margen bruto. No es la Ganancia en caja de la tarjeta.
+   */
   profit_trend: ProfitTrendPoint[];
   store_distribution: StoreDistributionPoint[];
   // Keep existing fields if they are still needed by other parts or mark as optional
