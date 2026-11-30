@@ -28,6 +28,7 @@ import {
   PopProductConfigModalComponent,
   PopProductConfigResult,
 } from './pop-product-config-modal.component';
+import { configResultCartFields } from '../utils/config-result-cart-fields.util';
 
 @Component({
   selector: 'app-pop-product-selection',
@@ -434,6 +435,8 @@ export class PopProductSelectionComponent {
               ? Number(variant.cost_price)
               : result.unit_cost,
             lot_info: result.lot_info,
+            // QUI-978: sin esto «Compra = kg» se perdía y 1000 kg entraban como 1000 g.
+            ...configResultCartFields(result),
           })
           .subscribe();
       });
@@ -453,6 +456,8 @@ export class PopProductSelectionComponent {
           quantity: result.quantity,
           unit_cost: result.unit_cost,
           lot_info: result.lot_info,
+          // QUI-978: unidad de compra/inventario y configuración de venta del modal.
+          ...configResultCartFields(result),
         })
         .subscribe();
 

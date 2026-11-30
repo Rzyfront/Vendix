@@ -41,7 +41,9 @@ import {
   fromProduct as saleUnitFromProduct,
   isMassPrincipal,
   PIECE,
+  principalAsPurchaseUomId,
   SaleUnitFormState,
+  stockIsMassOrVolume,
   SaleUnitPayload,
   toPayload as saleUnitToPayload,
   violations as saleUnitViolations,
@@ -453,6 +455,7 @@ export type { PopProductConfigResult };
                 [initialStockUomId]="stockUomId()"
                 [externalUnits]="ingredientMode() ? null : sectionUnits()"
                 [initialUnitCost]="initialUnitCost()"
+                [initialCostPerStockUnit]="initialCostIsPerStockUnit()"
                 [initialQuantity]="configureMode() ? 1 : createQuantity()"
                 (changed)="onUomCaptureChanged($event)"
               ></app-pop-uom-capture>
@@ -981,8 +984,13 @@ export class PopProductConfigModalComponent {
   /** Costo del paquete = costo unitario × factor, para derivar el margen. */
   readonly saleUnitPackageCost = computed(() => {
     const factor = Number(this.saleUnitFactor() ?? 0);
+    // QUI-978: la captura queda en unidad de compra ($20.000 el kg) y el
+    // factor de la presentación cuenta unidades de inventario: se lleva a costo
+    // por unidad de inventario antes de multiplicar.
+    const captured = this.capturedUnitCost();
+    const ratio = captured != null ? this.purchaseToStockRatio() : null;
     const unitCost = Number(
-      this.capturedUnitCost() ??
+      (captured != null && ratio != null ? captured / ratio : captured) ??
         this.identityForm?.get('unitCost')?.value ??
         this.product()?.cost ??
         this.product()?.cost_price ??
@@ -1122,7 +1130,11 @@ export class PopProductConfigModalComponent {
     }
     const p = this.product();
     return {
-      purchaseUomId: p?.purchase_uom_id ?? null,
+      // QUI-978: sin unidad de compra guardada manda la propuesta de la sección
+      // (la principal, ver `hydrateSaleSection`); solo con inventario guardado.
+      purchaseUomId:
+        p?.purchase_uom_id ??
+        (p?.stock_uom_id != null ? this.saleUnitState().purchaseUomId : null),
       stockUomId: p?.stock_uom_id ?? null,
     };
   });
@@ -1271,10 +1283,34 @@ export class PopProductConfigModalComponent {
       return;
     }
     const p = this.product();
-    this.saleUnitState.set(
-      this.createMode() || !p ? emptySaleUnitState() : saleUnitFromProduct(p, catalog),
-    );
+    const state =
+      this.createMode() || !p ? emptySaleUnitState() : saleUnitFromProduct(p, catalog);
+    this.saleUnitState.set(this.withDefaultPurchase(state, p));
     this.saleScaleCode.set(p?.scale_code ?? null);
+  }
+
+  /**
+   * QUI-978 — Producto que ya cuenta su inventario en masa/volumen pero no
+   * tiene unidad de compra: se propone la principal («Compra = kg»). Sin ella
+   * la línea viajaba sin unidad, la recepción tomaba la cantidad en gramos y el
+   * costo del kilo quedaba como costo del gramo (hoy la recepción se bloquea).
+   * Solo con `stock_uom_id` guardado: un legado sin unidad de inventario sigue
+   * igual. La persona la ve en «Compra» y la puede cambiar.
+   */
+  private withDefaultPurchase(
+    state: SaleUnitFormState,
+    product: PopProduct | null,
+  ): SaleUnitFormState {
+    if (
+      !product ||
+      product.stock_uom_id == null ||
+      state.purchaseUomId != null ||
+      !stockIsMassOrVolume(state, this.saleCatalog())
+    ) {
+      return state;
+    }
+    const purchaseUomId = principalAsPurchaseUomId(state, this.saleCatalog());
+    return purchaseUomId == null ? state : { ...state, purchaseUomId };
   }
 
   /** Live create quantity (read from the form, kept in sync). */
@@ -1290,7 +1326,24 @@ export class PopProductConfigModalComponent {
       return suggestedNet;
     }
     const p: any = this.product();
+    if (this.initialCostIsPerStockUnit()) return Number(p.cost_price);
     return Number(p?.cost || p?.cost_price || 0);
+  });
+
+  /**
+   * QUI-978 — En un producto de venta el costo inicial es el `cost_price`, que
+   * se guarda por unidad de INVENTARIO ($20 el gramo). La captura lo lleva a
+   * la unidad de compra ($20.000 el kg). El insumo y el costo sugerido por la
+   * factura escaneada ya vienen en unidad de compra y no se tocan.
+   */
+  readonly initialCostIsPerStockUnit = computed<boolean>(() => {
+    if (this.ingredientMode()) return false;
+    const suggestedNet = this.suggestedUnitCostNet();
+    if (suggestedNet != null && Number.isFinite(suggestedNet) && suggestedNet > 0) {
+      return false;
+    }
+    const p: any = this.product();
+    return Number(p?.cost_price ?? 0) > 0;
   });
 
   // Tab state
@@ -1626,7 +1679,10 @@ export class PopProductConfigModalComponent {
       p.purchase_uom_id ??
       (ingredientFlow && catalog.length > 0
         ? catalog.find((u: any) => u.id === stockId)?.id ?? stockId
-        : null);
+        : // QUI-978: retail toma la compra propuesta por la sección.
+          ingredientFlow
+          ? null
+          : this.sectionUnits().purchaseUomId);
     this.stockUomId.set(stockId ?? null);
     this.purchaseUomId.set(purchaseId ?? null);
   }
@@ -1828,6 +1884,42 @@ export class PopProductConfigModalComponent {
   }
 
   /**
+   * QUI-978 — Costo de la línea cuando la captura no emitió nada: el del
+   * producto, llevado a la unidad de compra si viene por unidad de inventario
+   * (mismo cálculo que `pop-uom-capture`). Sin unidades resolubles queda igual
+   * que antes.
+   */
+  private fallbackUnitCost(): number {
+    const p: any = this.product();
+    const base = Number(p?.cost || p?.cost_price || 0);
+    if (!this.initialCostIsPerStockUnit()) return base;
+    const ratio = this.purchaseToStockRatio();
+    return ratio == null
+      ? base
+      : Math.round(Number(p.cost_price) * ratio * 100) / 100;
+  }
+
+  /**
+   * QUI-978 — Unidades de inventario por unidad de compra (kg→g = 1000), con
+   * las unidades elegidas en el modal. `null` si no se pueden resolver o son de
+   * dimensiones distintas.
+   */
+  private purchaseToStockRatio(): number | null {
+    const stockId = this.stockUomId();
+    const purchaseId = this.purchaseUomId() ?? stockId;
+    if (stockId == null || purchaseId == null) return null;
+    const catalog = this.uomCatalog();
+    const stock = catalog.find((u) => Number(u.id) === Number(stockId));
+    const purchase = catalog.find((u) => Number(u.id) === Number(purchaseId));
+    if (!stock || !purchase || stock.dimension !== purchase.dimension) {
+      return null;
+    }
+    const sf = Number(stock.factor_to_base);
+    const pf = Number(purchase.factor_to_base);
+    return sf > 0 && pf > 0 ? pf / sf : null;
+  }
+
+  /**
    * F1: contenido por envase validado (entero ≥1) o `undefined` cuando no
    * aplica. Reutilizado por todas las ramas de `onConfirm`.
    */
@@ -1998,8 +2090,7 @@ export class PopProductConfigModalComponent {
               variants: createdVariants,
               quantity: this.capturedQuantity() ?? 1,
               unit_cost:
-                this.capturedUnitCost() ??
-                Number(this.product()?.cost || this.product()?.cost_price || 0),
+                this.capturedUnitCost() ?? this.fallbackUnitCost(),
               pricing_type: pricingType,
               lot_info: lotInfo,
               purchase_uom_id: this.purchaseUomId(),
@@ -2052,8 +2143,7 @@ export class PopProductConfigModalComponent {
           variants: selectedVariants,
           quantity: this.capturedQuantity() ?? 1,
           unit_cost:
-            this.capturedUnitCost() ??
-            Number(this.product()?.cost || this.product()?.cost_price || 0),
+            this.capturedUnitCost() ?? this.fallbackUnitCost(),
           pricing_type: pricingType,
           lot_info: lotInfo,
           purchase_uom_id: this.purchaseUomId(),
@@ -2067,8 +2157,7 @@ export class PopProductConfigModalComponent {
         mode: 'configure',
         quantity: this.capturedQuantity() ?? 1,
         unit_cost:
-          this.capturedUnitCost() ??
-          Number(this.product()?.cost || this.product()?.cost_price || 0),
+          this.capturedUnitCost() ?? this.fallbackUnitCost(),
         pricing_type: pricingType,
         lot_info: lotInfo,
         purchase_uom_id: this.purchaseUomId(),

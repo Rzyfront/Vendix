@@ -996,6 +996,36 @@ export class PurchaseOrdersService {
    * Estática y pura a propósito: si tuviera acceso a `this` alguien acabaría
    * volviendo a meterle una consulta dentro.
    */
+  /**
+   * QUI-978 — El producto con las unidades capturadas en la línea encima de las
+   * guardadas, igual que `receiptUomBlockMessages` y que la recepción (que las
+   * sella antes de convertir). Sin unidades en la línea devuelve el mismo
+   * producto: el resto del catálogo no cambia.
+   */
+  private static withLineUoms<T extends object>(
+    product: T | null | undefined,
+    line: { purchase_uom_id?: number | null; stock_uom_id?: number | null },
+    uoms: ReadonlyMap<number, PurchaseUomLite>,
+  ): T | null | undefined {
+    if (!product) return product;
+    const purchase =
+      line.purchase_uom_id != null
+        ? uoms.get(Number(line.purchase_uom_id))
+        : undefined;
+    const stock =
+      line.stock_uom_id != null ? uoms.get(Number(line.stock_uom_id)) : undefined;
+    if (!purchase && !stock) return product;
+    return {
+      ...product,
+      ...(purchase
+        ? { purchase_uom_id: Number(line.purchase_uom_id), purchase_uom: purchase }
+        : {}),
+      ...(stock
+        ? { stock_uom_id: Number(line.stock_uom_id), stock_uom: stock }
+        : {}),
+    };
+  }
+
   private static applyUoMConversion(
     product:
       | {
@@ -7334,6 +7364,28 @@ export class PurchaseOrdersService {
       : [];
     const productById = new Map(productRows.map((p) => [p.id, p]));
 
+    // QUI-978 — unidades capturadas en las líneas (compra = kg), en UNA
+    // consulta para todo el lote. `receive()` las sella en el producto antes de
+    // convertir (`syncIngredientConfigOnReceipt`), así que la vista previa
+    // convierte con ellas y no con las que el producto tenga guardadas.
+    const lineUomIds = Array.from(
+      new Set(
+        dto.items
+          .flatMap((i) => [i.purchase_uom_id, i.stock_uom_id])
+          .filter((v): v is number => v != null)
+          .map(Number),
+      ),
+    );
+    const lineUomById = new Map<number, PurchaseUomLite>();
+    if (lineUomIds.length > 0) {
+      const uomRows: Array<PurchaseUomLite & { id: number }> =
+        await this.prisma.units_of_measure.findMany({
+          where: { id: { in: lineUomIds } },
+          select: { id: true, code: true, dimension: true, factor_to_base: true },
+        });
+      for (const row of uomRows) lineUomById.set(Number(row.id), row);
+    }
+
     // Variants carry their own price_override (NOT base_price) and
     // profit_margin. We read both so the margin UX reflects the variant
     // pricing when a variant is involved.
@@ -7594,7 +7646,11 @@ export class PurchaseOrdersService {
       const {
         stockQuantity: incomingStockQty,
         stockUnitCost: incomingStockUnitCost,
-      } = PurchaseOrdersService.applyUoMConversion(product, quantity, costUnit);
+      } = PurchaseOrdersService.applyUoMConversion(
+        PurchaseOrdersService.withLineUoms(product, item, lineUomById),
+        quantity,
+        costUnit,
+      );
 
       const newStock = globalStock + incomingStockQty;
       // D.2 (ya aterrizado) — `globalStock` NO cuenta stock de productos

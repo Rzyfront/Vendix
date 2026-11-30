@@ -31,6 +31,7 @@ import { DialogService } from '../../../../../shared/components/dialog/dialog.se
 import { PurchaseOrdersService } from '../services';
 import { UomService } from '../services/uom.service';
 import { cartReceiptUomBlocks } from './utils/receipt-uom-block.util';
+import { previewLineUnits } from './utils/config-result-cart-fields.util';
 import { DispatchNotesService } from '../../dispatch-notes/services/dispatch-notes.service';
 import { ProductsService } from '../../products/services/products.service';
 
@@ -2397,6 +2398,11 @@ export class PopComponent implements OnInit, OnDestroy {
         ...(state.has_vat && item.prices_include_tax !== undefined
           ? { prices_include_tax: item.prices_include_tax }
           : {}),
+        // QUI-978: la unidad de la línea (la misma precedencia que
+        // `cartToPurchaseOrderRequest`) para que la vista previa convierta
+        // kg→g como la recepción. Sin ella el costo del kilo se trataba como
+        // costo del gramo y el margen salía en −99,9 %.
+        ...previewLineUnits(item),
       }));
 
     // Flete a 2 decimales: la columna es `Decimal(12,2)` y el DTO rechaza el
