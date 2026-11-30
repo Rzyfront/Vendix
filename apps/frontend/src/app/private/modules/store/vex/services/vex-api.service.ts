@@ -7,6 +7,7 @@ import {
   replayStreamUrl,
   VexiReplayCursor,
 } from '../../../../../core/services/vexi-stream-transport';
+import { StreamTicketService } from '../../../../../core/services/stream-ticket.service';
 import type { VexiToolExecution } from '../../../../../core/services/vexi-api.service';
 import { environment } from '../../../../../../environments/environment';
 import {
@@ -367,6 +368,7 @@ export interface VexConversationsPage {
 @Injectable({ providedIn: 'root' })
 export class VexApiService {
   private readonly http = inject(HttpClient);
+  private readonly streamTicket = inject(StreamTicketService);
   private readonly voiceSafety = inject(VexiVoiceSafetyService);
   private readonly replayStreams = new Set<string>();
   private readonly chatBase = `${environment.apiUrl}/store/ai-chat`;
@@ -627,8 +629,11 @@ export class VexApiService {
   ): Observable<VexStreamChunk> {
     return replayEventSource<VexStreamChunk>(
       streamId,
-      (cursor) =>
-        replayStreamUrl(this.getStreamUrl(conversationId, streamId), cursor),
+      async (cursor) =>
+        replayStreamUrl(
+          await this.getStreamUrl(conversationId, streamId),
+          cursor,
+        ),
       this.replayStreams.has(streamId),
       undefined,
       () => this.voiceSafety.invalidate(),
@@ -868,23 +873,12 @@ export class VexApiService {
   }
 
   /**
-   * Returns `''` when there is no usable token — the caller must treat that as
-   * "cannot stream" rather than opening an EventSource on a malformed URL.
+   * Issues a fresh single-use stream ticket and returns the authenticated SSE URL.
    */
-  getStreamUrl(conversationId: number, streamId: string): string {
-    const auth_state = localStorage.getItem('vendix_auth_state');
-    if (!auth_state) {
-      return '';
-    }
-    let token: string | undefined;
-    try {
-      token = JSON.parse(auth_state)?.tokens?.access_token;
-    } catch {
-      token = undefined;
-    }
-    if (!token) {
-      return '';
-    }
-    return `${this.chatBase}/conversations/${conversationId}/stream?token=${token}&stream_id=${encodeURIComponent(streamId)}`;
+  getStreamUrl(conversationId: number, streamId: string): Promise<string> {
+    return this.streamTicket.streamUrl(
+      `${this.chatBase}/conversations/${conversationId}/stream`,
+      { stream_id: streamId },
+    );
   }
 }

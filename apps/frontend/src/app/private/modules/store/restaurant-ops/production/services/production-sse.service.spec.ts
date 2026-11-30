@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { StreamTicketService } from '../../../../../../core/services/stream-ticket.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import {
   PRODUCTION_RECONNECT_WINDOW_MS,
@@ -18,6 +19,8 @@ describe('ProductionSseService — S21', () => {
   let service: ProductionSseService;
   let instances: EventSourceStub[];
   let permissions: string[];
+  let ticketCounter: number;
+  let streamUrlSpy: jasmine.Spy;
 
   class EventSourceStub {
     onopen: ((ev?: unknown) => void) | null = null;
@@ -29,9 +32,9 @@ describe('ProductionSseService — S21', () => {
     }
   }
 
-  /** Deja correr las promesas pendientes (el sondeo de estado es asíncrono). */
+  /** Deja correr las promesas pendientes (ticket y sondeo de estado son asíncronos). */
   const flush = async () => {
-    for (let i = 0; i < 5; i++) await Promise.resolve();
+    for (let i = 0; i < 6; i++) await Promise.resolve();
   };
 
   const probe = (status: number | null) =>
@@ -40,17 +43,31 @@ describe('ProductionSseService — S21', () => {
   beforeEach(() => {
     instances = [];
     permissions = [];
+    ticketCounter = 0;
     (globalThis as unknown as { EventSource: unknown }).EventSource = EventSourceStub;
-    localStorage.setItem(
-      'vendix_auth_state',
-      JSON.stringify({ tokens: { access_token: 'fake-jwt' } }),
-    );
+    streamUrlSpy = jasmine
+      .createSpy('streamUrl')
+      .and.callFake((url: string) =>
+        Promise.resolve(`${url}?stream_ticket=ticket-${++ticketCounter}`),
+      );
     TestBed.configureTestingModule({
       providers: [
         {
           provide: AuthFacade,
           useValue: {
             hasAnyPermission: (list: string[]) => list.some((p) => permissions.includes(p)),
+          },
+        },
+        {
+          provide: StreamTicketService,
+          useValue: {
+            streamUrl: streamUrlSpy,
+            isAuthError: (err: unknown) =>
+              typeof err === 'object' &&
+              err !== null &&
+              'status' in err &&
+              ((err as { status?: unknown }).status === 401 ||
+                (err as { status?: unknown }).status === 403),
           },
         },
       ],
@@ -64,7 +81,6 @@ describe('ProductionSseService — S21', () => {
     jasmine.clock().uninstall();
     service.ngOnDestroy();
     delete (globalThis as unknown as { EventSource?: unknown }).EventSource;
-    localStorage.removeItem('vendix_auth_state');
   });
 
   it('canStream: sin permisos de producción no se debe abrir el stream', () => {
@@ -87,7 +103,10 @@ describe('ProductionSseService — S21', () => {
     const signals: ProductionStreamSignal[] = [];
     service.signals$.subscribe((s) => signals.push(s));
     const release = service.acquire();
+    await flush();
     expect(instances.length).toBe(1);
+    expect(instances[0].url).toContain('stream_ticket=ticket-1');
+    expect(instances[0].url).not.toContain('token=');
 
     instances[0].onerror?.();
     await flush();
@@ -95,6 +114,7 @@ describe('ProductionSseService — S21', () => {
     expect(service.forbidden()).toBeTrue();
     expect(service.connectionState()).toBe('closed');
     jasmine.clock().tick(PRODUCTION_RECONNECT_WINDOW_MS + 60_000);
+    await flush();
     expect(instances.length).toBe(1);
     expect(service.mode()).toBe('live');
     expect(signals.filter((s) => s.type === 'refresh').length).toBe(0);
@@ -104,22 +124,37 @@ describe('ProductionSseService — S21', () => {
   it('un 401 también lo detiene', async () => {
     probe(401);
     const release = service.acquire();
+    await flush();
     instances[0].onerror?.();
     await flush();
     jasmine.clock().tick(60_000);
+    await flush();
     expect(service.forbidden()).toBeTrue();
     expect(instances.length).toBe(1);
     release();
   });
 
-  it('un fallo de red (sin status) sí reconecta con backoff', async () => {
+  it('un 401 al pedir el ticket también lo detiene sin abrir EventSource', async () => {
+    streamUrlSpy.and.returnValue(Promise.reject({ status: 401 }));
+    const release = service.acquire();
+    await flush();
+    expect(service.forbidden()).toBeTrue();
+    expect(service.connectionState()).toBe('closed');
+    expect(instances.length).toBe(0);
+    release();
+  });
+
+  it('un fallo de red (sin status) sí reconecta con backoff pidiendo ticket nuevo', async () => {
     probe(null);
     const release = service.acquire();
+    await flush();
     instances[0].onerror?.();
     await flush();
     expect(service.forbidden()).toBeFalse();
     jasmine.clock().tick(1_000);
+    await flush();
     expect(instances.length).toBe(2);
+    expect(instances[1].url).toContain('stream_ticket=ticket-2');
     release();
   });
 
@@ -128,9 +163,11 @@ describe('ProductionSseService — S21', () => {
     const signals: ProductionStreamSignal[] = [];
     service.signals$.subscribe((s) => signals.push(s));
     const release = service.acquire();
+    await flush();
     instances[0].onerror?.();
     await flush();
     jasmine.clock().tick(1_000);
+    await flush();
     expect(instances.length).toBe(2);
 
     // Pasada la ventana de reconexión, el siguiente fallo cae a polling.
@@ -141,6 +178,7 @@ describe('ProductionSseService — S21', () => {
     expect(signals.some((s) => s.type === 'refresh')).toBeTrue();
 
     window.dispatchEvent(new Event('online'));
+    await flush();
     expect(instances.length).toBe(3);
     instances[2].onopen?.();
     expect(service.mode()).toBe('live');
@@ -151,15 +189,18 @@ describe('ProductionSseService — S21', () => {
   it('en modo manual también vuelve a vivo al recuperar el foco', async () => {
     probe(null);
     const release = service.acquire();
+    await flush();
     instances[0].onerror?.();
     await flush();
     jasmine.clock().tick(1_000);
+    await flush();
     jasmine.clock().mockDate(new Date(PRODUCTION_RECONNECT_WINDOW_MS + 2_000));
     instances[1].onerror?.();
     await flush();
     expect(service.mode()).toBe('manual');
 
     window.dispatchEvent(new Event('focus'));
+    await flush();
     expect(instances.length).toBe(3);
     release();
   });

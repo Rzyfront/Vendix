@@ -9,6 +9,7 @@ import * as NotificationsActions from './notifications.actions';
 import * as AuthActions from '../auth/auth.actions';
 import * as SubscriptionActions from '../subscription/subscription.actions';
 import { NotificationsApiService } from '../../services/notifications.service';
+import { StreamTicketService } from '../../services/stream-ticket.service';
 import { PushSubscriptionService } from '../../services/push-subscription.service';
 import { AuthFacade } from '../auth/auth.facade';
 import { NotificationSoundPlayerService } from '../../services/notification-sound-player.service';
@@ -41,11 +42,22 @@ describe('NotificationsEffects (demo hotel/canchas S14, S15)', () => {
   let appType: string;
   const originalEventSource = (window as any).EventSource;
 
+  let ticketCounter = 0;
+  let getSseUrlMock: jasmine.Spy;
+
   beforeEach(() => {
     actions$ = new Subject<Action>();
     appType = 'STORE_ADMIN';
+    ticketCounter = 0;
     FakeEventSource.instances = [];
     (window as any).EventSource = FakeEventSource;
+    getSseUrlMock = jasmine
+      .createSpy('getSseUrl')
+      .and.callFake(() =>
+        Promise.resolve(
+          `https://api.test/store/notifications/stream?stream_ticket=ticket-${++ticketCounter}`,
+        ),
+      );
 
     TestBed.configureTestingModule({
       providers: [
@@ -54,7 +66,18 @@ describe('NotificationsEffects (demo hotel/canchas S14, S15)', () => {
         provideMockStore({}),
         {
           provide: NotificationsApiService,
-          useValue: { getSseUrl: () => 'https://api.test/store/notifications/stream?token=t' },
+          useValue: { getSseUrl: getSseUrlMock },
+        },
+        {
+          provide: StreamTicketService,
+          useValue: {
+            isAuthError: (err: unknown) =>
+              typeof err === 'object' &&
+              err !== null &&
+              'status' in err &&
+              ((err as { status?: unknown }).status === 401 ||
+                (err as { status?: unknown }).status === 403),
+          },
         },
         { provide: PushSubscriptionService, useValue: {} },
         {
@@ -135,12 +158,15 @@ describe('NotificationsEffects (demo hotel/canchas S14, S15)', () => {
     expect(afterLogin()).toEqual([NotificationsActions.disconnectSse()]);
   });
 
-  it('forwards subscription.updated from the shared stream instead of a second connection', () => {
+  it('forwards subscription.updated from the shared stream instead of a second connection', async () => {
     const emitted: Action[] = [];
     const sub = effects.connectSse$.subscribe((a) => emitted.push(a));
     actions$.next(NotificationsActions.connectSse());
+    await Promise.resolve();
 
     expect(FakeEventSource.instances.length).toBe(1);
+    expect(FakeEventSource.instances[0].url).toContain('stream_ticket=ticket-1');
+    expect(FakeEventSource.instances[0].url).not.toContain('token=');
     FakeEventSource.instances[0].emit({ type: 'subscription.updated', data: { state: 'active' } });
 
     expect(emitted).toContain(
@@ -150,5 +176,51 @@ describe('NotificationsEffects (demo hotel/canchas S14, S15)', () => {
       false,
     );
     sub.unsubscribe();
+  });
+
+  it('closes EventSource on error and reconnects with backoff using a fresh stream ticket', async () => {
+    jasmine.clock().install();
+    try {
+      const emitted: Action[] = [];
+      const sub = effects.connectSse$.subscribe((a) => emitted.push(a));
+      actions$.next(NotificationsActions.connectSse());
+      await Promise.resolve();
+
+      expect(FakeEventSource.instances.length).toBe(1);
+      FakeEventSource.instances[0].onerror?.();
+      expect(FakeEventSource.instances[0].closed).toBe(true);
+      expect(emitted).toContain(NotificationsActions.sseDisconnected());
+
+      jasmine.clock().tick(2_000);
+      await Promise.resolve();
+
+      expect(FakeEventSource.instances.length).toBe(2);
+      expect(FakeEventSource.instances[1].url).toContain('stream_ticket=ticket-2');
+      sub.unsubscribe();
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
+  it('stops retrying when requesting the stream ticket fails with 401', async () => {
+    jasmine.clock().install();
+    try {
+      getSseUrlMock.and.returnValue(Promise.reject({ status: 401 }));
+      const emitted: Action[] = [];
+      const sub = effects.connectSse$.subscribe((a) => emitted.push(a));
+      actions$.next(NotificationsActions.connectSse());
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(FakeEventSource.instances.length).toBe(0);
+      expect(emitted).toContain(NotificationsActions.sseDisconnected());
+
+      jasmine.clock().tick(60_000);
+      await Promise.resolve();
+      expect(getSseUrlMock).toHaveBeenCalledTimes(1);
+      sub.unsubscribe();
+    } finally {
+      jasmine.clock().uninstall();
+    }
   });
 });
