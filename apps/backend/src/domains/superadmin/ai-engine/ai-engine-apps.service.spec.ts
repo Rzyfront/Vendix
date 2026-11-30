@@ -4,7 +4,8 @@ import {
   AI_APP_TEST_TIMEOUT_MS,
 } from './ai-engine-apps.service';
 import { agentDeadlineContext } from '../../../ai-engine/tasks/agent-deadline';
-import { VendixHttpException } from '../../../common/errors';
+import { RequestContextService } from '../../../common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 
 describe('AIEngineAppsService', () => {
   let service: AIEngineAppsService;
@@ -339,6 +340,275 @@ describe('AIEngineAppsService', () => {
       });
       expect(result.error).toContain('timeout');
       expect(result.error).toContain('typesafe/jev-1.14');
+    });
+
+    it('registra con logger.warn una línea diagnóstica para vex_classifier (éxito y fallo sin texto)', async () => {
+      const vexClassifier = {
+        invalidate: jest.fn(),
+        readConfirmation: jest
+          .fn()
+          .mockResolvedValueOnce({
+            value: 'accept',
+            confidence: 0.95,
+            criteria_version: 'v1',
+            latency_ms: 40,
+          })
+          .mockResolvedValueOnce({
+            value: 'unavailable',
+            reason: 'http_error',
+            latency_ms: 15,
+          }),
+      };
+      const svc = new AIEngineAppsService(
+        prisma as any,
+        aiEngine as any,
+        vexClassifier as any,
+      );
+      const warnSpy = jest
+        .spyOn((svc as any).logger, 'warn')
+        .mockImplementation(() => undefined);
+
+      prisma.ai_engine_applications.findUnique
+        .mockResolvedValueOnce({
+          ...app,
+          key: 'vex_classifier',
+          output_format: 'json',
+          config: { model_id: 'typesafe/jev-1.14' },
+        })
+        .mockResolvedValueOnce({
+          ...app,
+          key: 'vex_classifier',
+          output_format: 'json',
+          config: { model_id: 'typesafe/jev-1.14' },
+        });
+      aiEngine.getApplicationModelType
+        .mockResolvedValueOnce('text')
+        .mockResolvedValueOnce('text');
+
+      await svc.testApplication(44);
+      await svc.testApplication(44);
+
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      const okLine = String(warnSpy.mock.calls[0][0]);
+      expect(okLine).toContain('app=vex_classifier');
+      expect(okLine).toContain('success=true');
+      expect(okLine).toContain('model=typesafe/jev-1.14');
+      expect(okLine).toMatch(/latency_ms=\d+/);
+      expect(okLine).not.toContain('reason=');
+      expect(okLine).not.toContain('aplícalo');
+
+      const failLine = String(warnSpy.mock.calls[1][0]);
+      expect(failLine).toContain('app=vex_classifier');
+      expect(failLine).toContain('success=false');
+      expect(failLine).toContain('reason=http_error');
+      expect(failLine).toContain('model=typesafe/jev-1.14');
+      expect(failLine).toMatch(/latency_ms=\d+/);
+    });
+
+    it('registra con logger.warn el resultado de agent_guardrail y agent_guardrail_responder', async () => {
+      const agentGuardrail = {
+        invalidate: jest.fn(),
+        testClassification: jest.fn().mockResolvedValueOnce({
+          ok: false,
+          reason: 'provider_error',
+          model: 'typesafe/jev-1.14',
+        }),
+      };
+      const svc = new AIEngineAppsService(
+        prisma as any,
+        aiEngine as any,
+        undefined,
+        agentGuardrail as any,
+      );
+      const warnSpy = jest
+        .spyOn((svc as any).logger, 'warn')
+        .mockImplementation(() => undefined);
+
+      prisma.ai_engine_applications.findUnique
+        .mockResolvedValueOnce({
+          ...app,
+          key: 'agent_guardrail',
+          output_format: 'json',
+          config: { model_id: 'typesafe/jev-1.14' },
+        })
+        .mockResolvedValueOnce({
+          ...app,
+          key: 'agent_guardrail_responder',
+          output_format: 'text',
+          prompt_template: null,
+          config: { model_id: 'openai/gpt-4o-mini' },
+        })
+        .mockResolvedValueOnce({
+          ...app,
+          key: 'agent_guardrail_responder',
+          output_format: 'text',
+          prompt_template: null,
+          config: { model_id: 'openai/gpt-4o-mini' },
+        });
+      aiEngine.getApplicationModelType
+        .mockResolvedValueOnce('text')
+        .mockResolvedValueOnce('text')
+        .mockResolvedValueOnce('text');
+      aiEngine.run
+        .mockResolvedValueOnce({
+          success: false,
+          error: '400 typesafe/jev-1.14 is a decisions model',
+          model: 'typesafe/jev-1.14',
+        })
+        .mockRejectedValueOnce(new VendixHttpException(ErrorCodes.AI_CONFIG_001));
+
+      await svc.testApplication(45);
+      await svc.testApplication(46);
+      await svc.testApplication(46);
+
+      expect(warnSpy).toHaveBeenCalledTimes(3);
+      expect(String(warnSpy.mock.calls[0][0])).toContain('app=agent_guardrail');
+      expect(String(warnSpy.mock.calls[0][0])).toContain('success=false');
+      expect(String(warnSpy.mock.calls[0][0])).toContain('reason=provider_error');
+      expect(String(warnSpy.mock.calls[0][0])).toContain('model=typesafe/jev-1.14');
+
+      expect(String(warnSpy.mock.calls[1][0])).toContain(
+        'app=agent_guardrail_responder',
+      );
+      expect(String(warnSpy.mock.calls[1][0])).toContain('success=false');
+      expect(String(warnSpy.mock.calls[1][0])).toContain(
+        'reason=decisions_model_unsupported',
+      );
+      expect(String(warnSpy.mock.calls[1][0])).toContain('model=typesafe/jev-1.14');
+
+      expect(String(warnSpy.mock.calls[2][0])).toContain(
+        'app=agent_guardrail_responder',
+      );
+      expect(String(warnSpy.mock.calls[2][0])).toContain('reason=AI_CONFIG_001');
+      expect(String(warnSpy.mock.calls[2][0])).toContain(
+        'model=openai/gpt-4o-mini',
+      );
+    });
+
+    it.each(['turn_cap', 'timeout'] as const)(
+      'vex_classifier reintenta UNA vez con una llamada fresca cuando devuelve %s',
+      async (transientReason) => {
+        const seenRequestIds: Array<string | undefined> = [];
+        const vexClassifier = {
+          invalidate: jest.fn(),
+          readConfirmation: jest
+            .fn()
+            .mockImplementationOnce(async () => {
+              seenRequestIds.push(RequestContextService.getRequestId());
+              return {
+                value: 'unavailable',
+                reason: transientReason,
+                latency_ms: 800,
+              };
+            })
+            .mockImplementationOnce(async () => {
+              seenRequestIds.push(RequestContextService.getRequestId());
+              return {
+                value: 'accept',
+                confidence: 0.99,
+                criteria_version: 'v1',
+                latency_ms: 95,
+              };
+            }),
+        };
+        const svc = new AIEngineAppsService(
+          prisma as any,
+          aiEngine as any,
+          vexClassifier as any,
+        );
+        const warnSpy = jest
+          .spyOn((svc as any).logger, 'warn')
+          .mockImplementation(() => undefined);
+        prisma.ai_engine_applications.findUnique.mockResolvedValueOnce({
+          ...app,
+          key: 'vex_classifier',
+          output_format: 'json',
+          config: { model_id: 'typesafe/jev-1.14' },
+        });
+        aiEngine.getApplicationModelType.mockResolvedValueOnce('text');
+
+        const result = await RequestContextService.runIsolated(
+          {
+            is_super_admin: true,
+            is_owner: false,
+            request_id: 'req-original-1',
+          },
+          () => svc.testApplication(44),
+        );
+
+        expect(vexClassifier.readConfirmation).toHaveBeenCalledTimes(2);
+        expect(seenRequestIds[0]).toBe('req-original-1');
+        expect(seenRequestIds[1]).toBeDefined();
+        expect(seenRequestIds[1]).not.toBe('req-original-1');
+        expect(result.success).toBe(true);
+        expect(result.content).toContain('accept');
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(String(warnSpy.mock.calls[0][0])).toContain('success=true');
+      },
+    );
+
+    it('vex_classifier no reintenta más de una vez si el reintento también falla por timeout', async () => {
+      const vexClassifier = {
+        invalidate: jest.fn(),
+        readConfirmation: jest.fn().mockResolvedValue({
+          value: 'unavailable',
+          reason: 'timeout',
+          latency_ms: 800,
+        }),
+      };
+      const svc = new AIEngineAppsService(
+        prisma as any,
+        aiEngine as any,
+        vexClassifier as any,
+      );
+      const warnSpy = jest
+        .spyOn((svc as any).logger, 'warn')
+        .mockImplementation(() => undefined);
+      prisma.ai_engine_applications.findUnique.mockResolvedValueOnce({
+        ...app,
+        key: 'vex_classifier',
+        output_format: 'json',
+        config: { model_id: 'typesafe/jev-1.14' },
+      });
+      aiEngine.getApplicationModelType.mockResolvedValueOnce('text');
+
+      const result = await svc.testApplication(44);
+
+      expect(vexClassifier.readConfirmation).toHaveBeenCalledTimes(2);
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('timeout');
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(String(warnSpy.mock.calls[0][0])).toContain('success=false');
+      expect(String(warnSpy.mock.calls[0][0])).toContain('reason=timeout');
+    });
+
+    it('vex_classifier no reintenta en fallos no transitorios (p. ej. no_api_key)', async () => {
+      const vexClassifier = {
+        invalidate: jest.fn(),
+        readConfirmation: jest.fn().mockResolvedValue({
+          value: 'unavailable',
+          reason: 'no_api_key',
+          latency_ms: 5,
+        }),
+      };
+      const svc = new AIEngineAppsService(
+        prisma as any,
+        aiEngine as any,
+        vexClassifier as any,
+      );
+      prisma.ai_engine_applications.findUnique.mockResolvedValueOnce({
+        ...app,
+        key: 'vex_classifier',
+        output_format: 'json',
+        config: { model_id: 'typesafe/jev-1.14' },
+      });
+      aiEngine.getApplicationModelType.mockResolvedValueOnce('text');
+
+      const result = await svc.testApplication(44);
+
+      expect(vexClassifier.readConfirmation).toHaveBeenCalledTimes(1);
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('no_api_key');
     });
   });
 
