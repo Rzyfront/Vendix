@@ -482,7 +482,7 @@ export class CrmTasksService {
     dto: UpdateCrmTaskDto,
   ): void {
     if (
-      viewer.can_see_all ||
+      viewer.can_see_all_tasks ||
       current.assigned_user_id === viewer.user_id ||
       current.created_by_user_id === viewer.user_id
     ) {
@@ -514,7 +514,7 @@ export class CrmTasksService {
   }
 
   private visibility(viewer: CrmViewer): Prisma.crm_tasksWhereInput {
-    return viewer.can_see_all
+    return viewer.can_see_all_tasks
       ? {}
       : {
           OR: [
@@ -589,8 +589,8 @@ export class CrmTasksService {
     assigneeId: number | null,
   ): Promise<void> {
     if (assigneeId === viewer.user_id) return;
-    // Without see-all a seller cannot hand a task off, not even to nobody.
-    if (!viewer.can_see_all) {
+    // Without see-all-tasks a seller cannot hand a task off, not even to nobody.
+    if (!viewer.can_see_all_tasks) {
       throw new VendixHttpException(ErrorCodes.CRM_ASSIGN_001);
     }
     if (assigneeId === null) return;

@@ -10,11 +10,13 @@ import { StorePrismaService } from '../../../../../prisma/services/store-prisma.
  * only see what is assigned to them.
  */
 export const CRM_SEE_ALL_PERMISSION = 'store:crm_inbox:assign';
+export const CRM_TASKS_READ_ALL_PERMISSION = 'store:crm_tasks:read_all';
 
 export interface CrmViewer {
   store_id: number;
   user_id: number;
   can_see_all: boolean;
+  can_see_all_tasks: boolean;
 }
 
 /** Store and user of the request; `missing` is thrown when there is none. */
@@ -23,13 +25,17 @@ export function resolveCrmViewer(missing: ErrorCodeEntry): CrmViewer {
   if (!context?.store_id || !context.user_id) {
     throw new VendixHttpException(missing);
   }
+  const can_see_all =
+    !!context.is_super_admin ||
+    !!context.is_owner ||
+    !!context.permissions?.includes(CRM_SEE_ALL_PERMISSION);
   return {
     store_id: context.store_id,
     user_id: context.user_id,
-    can_see_all:
-      !!context.is_super_admin ||
-      !!context.is_owner ||
-      !!context.permissions?.includes(CRM_SEE_ALL_PERMISSION),
+    can_see_all,
+    can_see_all_tasks:
+      can_see_all ||
+      !!context.permissions?.includes(CRM_TASKS_READ_ALL_PERMISSION),
   };
 }
 

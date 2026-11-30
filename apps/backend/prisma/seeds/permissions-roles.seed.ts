@@ -1546,13 +1546,20 @@ export async function seedPermissionsAndRoles(
       method: 'PATCH',
     },
 
-    // CRM 360, tareas y pipeline (PLAN-CRM §4.5-§4.6). Igual que la bandeja,
-    // sin `crm_inbox:assign` cada quien ve solo sus tareas y oportunidades.
+    // CRM 360, tareas y pipeline (PLAN-CRM §4.5-§4.6). En tareas,
+    // `store:crm_tasks:read_all` (o compatibilidad `crm_inbox:assign`) permite
+    // ver todas las tareas del equipo; sin él cada quien ve solo las suyas.
     {
       name: 'store:crm_tasks:manage',
       description: 'Crear, asignarse y completar tareas del CRM',
       path: '/api/store/customers/crm/tasks',
       method: 'POST',
+    },
+    {
+      name: 'store:crm_tasks:read_all',
+      description: 'Ver todas las tareas del equipo',
+      path: '/api/store/customers/crm/tasks',
+      method: 'GET',
     },
     {
       name: 'store:crm_pipeline:read',

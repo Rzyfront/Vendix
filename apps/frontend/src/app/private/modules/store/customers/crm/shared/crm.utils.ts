@@ -16,6 +16,15 @@ export function crmCanSeeAll(auth: AuthFacade): boolean {
   return auth.isOwner() || auth.hasPermission('store:crm_inbox:assign');
 }
 
+/** Owner or anyone with `store:crm_tasks:read_all` (or legacy `store:crm_inbox:assign`) sees all store tasks. */
+export function crmCanSeeAllTasks(auth: AuthFacade): boolean {
+  return (
+    auth.isOwner() ||
+    auth.hasPermission('store:crm_tasks:read_all') ||
+    auth.hasPermission('store:crm_inbox:assign')
+  );
+}
+
 export const CRM_SOURCE_LABELS: Record<CrmCustomerSource, string> = {
   pos: 'Punto de venta',
   ecommerce: 'Tienda en línea',

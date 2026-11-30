@@ -24,7 +24,7 @@ import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmService } from '../shared/crm.service';
 import { CrmTask, CrmTaskStats, CrmTasksQuery, personName } from '../shared/crm.interface';
 import {
-  crmCanSeeAll,
+  crmCanSeeAllTasks,
   formatDateTime,
   isTaskSupporter,
   supportLine,
@@ -292,7 +292,7 @@ export class TasksComponent {
   /** Asks whether to move the customer's opportunity when completing. */
   private readonly completer = viewChild.required(TaskCompleteModalComponent);
 
-  protected readonly canSeeAll = computed(() => crmCanSeeAll(this.auth));
+  protected readonly canSeeAll = computed(() => crmCanSeeAllTasks(this.auth));
   /** Whose tasks the counters count: the same filter as the list. */
   private readonly statsScope = computed<AssignedFilter>(() =>
     this.canSeeAll() ? this.assigned() : 'me',
