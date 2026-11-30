@@ -37,6 +37,8 @@ function runWithContext<T>(
   return RequestContextService.asyncLocalStorage.run(ctx as any, fn);
 }
 
+const PRODUCTS_APPLY = 'store/bulk-import/products/apply';
+
 describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandler (F1/F4/F7)', () => {
   let redis: ReturnType<typeof createMockRedis>;
   let mapper: BulkColumnMapperService;
@@ -155,7 +157,7 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
       expect(skus.has('20008-9')).toBe(true);
 
       // 3. Apply creates all 77 products and logs to bulk_upload_logs
-      const applyRes = await service.apply('products', {
+      const applyRes = await service.apply('products', PRODUCTS_APPLY, {
         session_id: secondDry.session_id,
         idempotency_key: 'oria-apply-1',
       });
@@ -173,7 +175,7 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
       );
 
       // 4. Replay with same idempotency_key does not write again
-      const replayRes = await service.apply('products', {
+      const replayRes = await service.apply('products', PRODUCTS_APPLY, {
         session_id: secondDry.session_id,
         idempotency_key: 'oria-apply-1',
       });
@@ -253,7 +255,7 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
 
       // Applying without resolving orphan policy is blocked
       await expect(
-        service.apply('products', { session_id: dryAsk.session_id }),
+        service.apply('products', PRODUCTS_APPLY, { session_id: dryAsk.session_id }),
       ).rejects.toThrow(/orphan_variant_policy/i);
 
       // With orphan_variant_policy='discard', parent->variants applies cleanly
@@ -263,7 +265,7 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
         orphan_variant_policy: 'discard',
       });
       expect(dryDiscard.status).toBe('ready');
-      const applyRes = await service.apply('products', {
+      const applyRes = await service.apply('products', PRODUCTS_APPLY, {
         session_id: dryDiscard.session_id,
       });
       expect(applyRes.created).toBe(1);
@@ -361,5 +363,27 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
         },
       );
     });
+  });
+  it('Permisos (hallazgo 1): apply exige la ruta de la sesión y el permiso exacto de esa ruta', async () => {
+    const dry = await runWithContext(CTX, () =>
+      service.dryRun('products', {
+        rows: [{ Nombre: 'Lapicero', Codigo: 'LAP-1', Precio: '1500' }],
+      }),
+    );
+    expect(dry.status).toBe('ready');
+
+    await runWithContext(CTX, async () => {
+      await expect(
+        service.apply('products', 'store/bulk-import/services/apply', {
+          session_id: dry.session_id,
+        }),
+      ).rejects.toMatchObject({ errorCode: 'SYS_FORBIDDEN_001' });
+    });
+    await runWithContext({ ...CTX, permissions: ['store:customers:create'] }, async () => {
+      await expect(
+        service.apply('products', PRODUCTS_APPLY, { session_id: dry.session_id }),
+      ).rejects.toMatchObject({ errorCode: 'SYS_FORBIDDEN_001' });
+    });
+    expect(productsBulk.uploadProducts).not.toHaveBeenCalled();
   });
 });

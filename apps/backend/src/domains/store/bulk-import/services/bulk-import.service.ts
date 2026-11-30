@@ -7,6 +7,7 @@ import { SheetParserService } from '@common/ai-ingest/sheets/sheet-parser.servic
 import { VexiAttachmentsService } from '../../vexi/vexi-attachments.service';
 import { BulkUploadLogsService } from '../../bulk-uploads/bulk-upload-logs.service';
 import {
+  BULK_IMPORT_APPLY_PERMISSIONS,
   BULK_IMPORT_MAX_RECORDS,
   BulkImportApplyOptions,
   BulkImportApplyResult,
@@ -21,6 +22,7 @@ import {
 import { BulkApplySessionDto, BulkDryRunDto, BulkMapColumnsDto } from '../dto/bulk-import.dto';
 import { BulkColumnMapperService } from './bulk-column-mapper.service';
 import { BulkImportSessionService } from './bulk-import-session.service';
+import { hasBulkImportPermission } from './bulk-import-permissions';
 
 interface ParsedSourceData {
   fileName: string;
@@ -299,9 +301,15 @@ export class BulkImportService {
    * Idempotent apply for a previously validated session (F1).
    * Always called through the permission-gated HTTP apply endpoint (and from Vex
    * exclusively via `write_endpoint` after human approval).
+   *
+   * `applyEndpoint` is the route being executed. It must be the session's own
+   * `apply_endpoint`, and the caller must hold that route's permission: two
+   * routes can share an entity (`services/apply` and `service-stations/apply`)
+   * while requiring different permissions.
    */
   async apply(
     expectedEntity: BulkImportEntity,
+    applyEndpoint: string,
     dto: BulkApplySessionDto,
     user?: unknown,
   ): Promise<BulkImportApplyResult> {
@@ -310,6 +318,19 @@ export class BulkImportService {
       throw new VendixHttpException(
         ErrorCodes.SYS_VALIDATION_001,
         `La sesión pertenece a "${session.entity}", no a "${expectedEntity}".`,
+      );
+    }
+    if (session.apply_endpoint !== applyEndpoint) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_FORBIDDEN_001,
+        `Esta sesión solo se puede aplicar por "${session.apply_endpoint}", no por "${applyEndpoint}".`,
+      );
+    }
+    const requiredPermission = BULK_IMPORT_APPLY_PERMISSIONS[applyEndpoint];
+    if (!requiredPermission || !hasBulkImportPermission(requiredPermission)) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_FORBIDDEN_001,
+        `Aplicar esta carga exige el permiso "${requiredPermission ?? applyEndpoint}" y tu rol no lo tiene.`,
       );
     }
 

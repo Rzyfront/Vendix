@@ -22,6 +22,24 @@ export const BULK_IMPORT_ENTITIES = [
 
 export type BulkImportEntity = (typeof BULK_IMPORT_ENTITIES)[number];
 
+/**
+ * Live permission each apply route requires. The route decorator enforces it
+ * through `PermissionsGuard`; `BulkImportService.apply` re-checks it against
+ * the session's own `apply_endpoint`, so a session staged for one route can
+ * never be written through another route with a weaker permission.
+ */
+export const BULK_IMPORT_APPLY_PERMISSIONS: Readonly<Record<string, string>> = {
+  'store/bulk-import/products/apply': 'store:products:create',
+  'store/bulk-import/customers/apply': 'store:customers:create',
+  'store/bulk-import/suppliers/apply': 'store:inventory:suppliers:create',
+  'store/bulk-import/menu-items/apply': 'store:menus:update',
+  'store/bulk-import/recipes/apply': 'store:recipes:create',
+  'store/bulk-import/services/apply': 'store:products:create',
+  'store/bulk-import/service-stations/apply': 'store:reservations:update',
+  'store/bulk-import/employees/apply': 'store:payroll:employees:bulk:upload',
+  'store/bulk-import/memberships/apply': 'store:memberships:bulk_import',
+};
+
 export const BULK_IMPORT_MODES = ['create', 'update', 'upsert'] as const;
 export type BulkImportMode = (typeof BULK_IMPORT_MODES)[number];
 

@@ -84,7 +84,12 @@ export class BulkImportController {
     @Body() dto: BulkApplySessionDto,
     @Req() req: AuthenticatedRequest,
   ) {
-    const result = await this.bulkImportService.apply('products', dto, req.user);
+    const result = await this.bulkImportService.apply(
+      'products',
+      'store/bulk-import/products/apply',
+      dto,
+      req.user,
+    );
     return this.responseService.success(result);
   }
 
@@ -113,7 +118,12 @@ export class BulkImportController {
     @Body() dto: BulkApplySessionDto,
     @Req() req: AuthenticatedRequest,
   ) {
-    const result = await this.bulkImportService.apply('customers', dto, req.user);
+    const result = await this.bulkImportService.apply(
+      'customers',
+      'store/bulk-import/customers/apply',
+      dto,
+      req.user,
+    );
     return this.responseService.success(result);
   }
 
@@ -142,7 +152,12 @@ export class BulkImportController {
     @Body() dto: BulkApplySessionDto,
     @Req() req: AuthenticatedRequest,
   ) {
-    const result = await this.bulkImportService.apply('suppliers', dto, req.user);
+    const result = await this.bulkImportService.apply(
+      'suppliers',
+      'store/bulk-import/suppliers/apply',
+      dto,
+      req.user,
+    );
     return this.responseService.success(result);
   }
 
@@ -173,6 +188,7 @@ export class BulkImportController {
   ) {
     const result = await this.bulkImportService.apply(
       'menu_items',
+      'store/bulk-import/menu-items/apply',
       dto,
       req.user,
     );
@@ -204,7 +220,12 @@ export class BulkImportController {
     @Body() dto: BulkApplySessionDto,
     @Req() req: AuthenticatedRequest,
   ) {
-    const result = await this.bulkImportService.apply('recipes', dto, req.user);
+    const result = await this.bulkImportService.apply(
+      'recipes',
+      'store/bulk-import/recipes/apply',
+      dto,
+      req.user,
+    );
     return this.responseService.success(result);
   }
 
@@ -233,7 +254,12 @@ export class BulkImportController {
     @Body() dto: BulkApplySessionDto,
     @Req() req: AuthenticatedRequest,
   ) {
-    const result = await this.bulkImportService.apply('services', dto, req.user);
+    const result = await this.bulkImportService.apply(
+      'services',
+      'store/bulk-import/services/apply',
+      dto,
+      req.user,
+    );
     return this.responseService.success(result);
   }
 
@@ -247,7 +273,12 @@ export class BulkImportController {
     @Body() dto: BulkApplySessionDto,
     @Req() req: AuthenticatedRequest,
   ) {
-    const result = await this.bulkImportService.apply('services', dto, req.user);
+    const result = await this.bulkImportService.apply(
+      'services',
+      'store/bulk-import/service-stations/apply',
+      dto,
+      req.user,
+    );
     return this.responseService.success(result);
   }
 
@@ -276,7 +307,12 @@ export class BulkImportController {
     @Body() dto: BulkApplySessionDto,
     @Req() req: AuthenticatedRequest,
   ) {
-    const result = await this.bulkImportService.apply('employees', dto, req.user);
+    const result = await this.bulkImportService.apply(
+      'employees',
+      'store/bulk-import/employees/apply',
+      dto,
+      req.user,
+    );
     return this.responseService.success(result);
   }
 
@@ -307,6 +343,7 @@ export class BulkImportController {
   ) {
     const result = await this.bulkImportService.apply(
       'memberships',
+      'store/bulk-import/memberships/apply',
       dto,
       req.user,
     );

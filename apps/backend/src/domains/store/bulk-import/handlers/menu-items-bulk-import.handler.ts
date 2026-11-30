@@ -14,6 +14,11 @@ import {
   BulkPreparedRow,
 } from '../bulk-import.types';
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
+import { hasBulkImportPermission } from '../services/bulk-import-permissions';
+
+/** Creating what the file references needs the same permissions as the native flow. */
+const MENU_CREATE_PERMISSION = 'store:menus:create';
+const PRODUCT_CREATE_PERMISSION = 'store:products:create';
 
 /**
  * F2: los servicios de menús devuelven el registro de Prisma, cuyo `id` está
@@ -97,6 +102,18 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
       if (p.name) productByName.set(p.name.trim().toLowerCase(), p);
     }
 
+    const existingMenuNames = new Set(
+      existingMenus.map((menu) => menu.name.trim().toLowerCase()),
+    );
+    const canCreateMenus = hasBulkImportPermission(
+      MENU_CREATE_PERMISSION,
+      ctx.permissions,
+    );
+    const canCreateProducts = hasBulkImportPermission(
+      PRODUCT_CREATE_PERMISSION,
+      ctx.permissions,
+    );
+
     const existingSectionItems = new Set<string>();
     for (const menu of existingMenus) {
       for (const sec of menu.sections) {
@@ -152,6 +169,17 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
           code: 'MENU_NAME_TOO_LONG',
           severity: 'error',
           message: 'El nombre del menú no puede superar 100 caracteres.',
+        });
+      } else if (
+        !existingMenuNames.has(menuName.toLowerCase()) &&
+        !canCreateMenus
+      ) {
+        rowIssues.push({
+          row: row.row_number,
+          field: 'menu_name',
+          code: 'MENU_CREATE_PERMISSION_REQUIRED',
+          severity: 'error',
+          message: `El menú "${menuName}" no existe y crearlo exige el permiso ${MENU_CREATE_PERMISSION}, que tu rol no tiene. Usa un menú existente o pide ese permiso.`,
         });
       }
 
@@ -254,6 +282,14 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
               message:
                 'El plato no existe en el catálogo; para crearlo automáticamente indica un precio válido (>= 0).',
             });
+          } else if (!canCreateProducts) {
+            rowIssues.push({
+              row: row.row_number,
+              field: 'product_name',
+              code: 'PRODUCT_CREATE_PERMISSION_REQUIRED',
+              severity: 'error',
+              message: `El plato "${productName || sku}" no existe y crearlo exige el permiso ${PRODUCT_CREATE_PERMISSION}, que tu rol no tiene.`,
+            });
           } else {
             willCreateProduct = true;
           }
@@ -347,6 +383,16 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
         const menuKey = String(d.menu_name).trim().toLowerCase();
         let menuId = menuByName.get(menuKey) ?? 0;
         if (!menuId) {
+          if (!hasBulkImportPermission(MENU_CREATE_PERMISSION)) {
+            out.push({
+              row: row.row_number,
+              status: 'failed',
+              code: 'MENU_CREATE_PERMISSION_REQUIRED',
+              label: String(d.product_name ?? ''),
+              message: `El menú "${d.menu_name}" no existe y crearlo exige el permiso ${MENU_CREATE_PERMISSION}.`,
+            });
+            continue;
+          }
           const createdMenu = await this.menusService.create({
             name: d.menu_name,
             is_active: true,
@@ -368,6 +414,16 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
 
         let productId = d.product_id as number | null;
         if (!productId && d.will_create_product) {
+          if (!hasBulkImportPermission(PRODUCT_CREATE_PERMISSION)) {
+            out.push({
+              row: row.row_number,
+              status: 'failed',
+              code: 'PRODUCT_CREATE_PERMISSION_REQUIRED',
+              label: String(d.product_name ?? ''),
+              message: `El plato "${d.product_name}" no existe y crearlo exige el permiso ${PRODUCT_CREATE_PERMISSION}.`,
+            });
+            continue;
+          }
           const createdProd = await this.productsService.create({
             name: d.product_name,
             sku: d.sku,

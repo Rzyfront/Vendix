@@ -24,20 +24,26 @@ function createMockRedis() {
   };
 }
 
-function runWithContext<T>(fn: () => Promise<T>): Promise<T> {
+const ALL_PERMISSIONS = [
+  'store:inventory:suppliers:create',
+  'store:menus:update',
+  'store:menus:create',
+  'store:recipes:create',
+  'store:products:create',
+  'store:reservations:update',
+  'store:customers:create',
+];
+
+function runWithContext<T>(
+  fn: () => Promise<T>,
+  permissions: string[] = ALL_PERMISSIONS,
+): Promise<T> {
   return RequestContextService.asyncLocalStorage.run(
     {
       store_id: 10,
       organization_id: 1,
       user_id: 7,
-      permissions: [
-        'store:inventory:suppliers:create',
-        'store:menus:update',
-        'store:recipes:create',
-        'store:products:create',
-        'store:reservations:update',
-        'store:customers:create',
-      ],
+      permissions,
     } as any,
     fn,
   );
@@ -171,7 +177,7 @@ describe('BulkImport F2 entity handlers — 500-row batches & per-row rejections
       expect(dry.summary.invalid_rows).toBe(0);
       expect(dry.apply_endpoint).toBe('store/bulk-import/suppliers/apply');
 
-      const applyRes = await service.apply('suppliers', {
+      const applyRes = await service.apply('suppliers', 'store/bulk-import/suppliers/apply', {
         session_id: dry.session_id,
       });
       expect(applyRes.created).toBe(500);
@@ -219,7 +225,7 @@ describe('BulkImport F2 entity handlers — 500-row batches & per-row rejections
 
       const dry = await service.dryRun('menu_items', { rows });
       expect(dry.summary.valid_rows).toBe(500);
-      const applyRes = await service.apply('menu_items', {
+      const applyRes = await service.apply('menu_items', 'store/bulk-import/menu-items/apply', {
         session_id: dry.session_id,
       });
       expect(applyRes.created).toBe(500);
@@ -269,7 +275,7 @@ describe('BulkImport F2 entity handlers — 500-row batches & per-row rejections
       expect(dry.summary.valid_rows).toBe(1);
       expect((dry.rows[0].data.items as any[]).length).toBe(2);
 
-      const applyRes = await service.apply('recipes', {
+      const applyRes = await service.apply('recipes', 'store/bulk-import/recipes/apply', {
         session_id: dry.session_id,
       });
       expect(applyRes.created).toBe(1);
@@ -307,7 +313,7 @@ describe('BulkImport F2 entity handlers — 500-row batches & per-row rejections
       const dryPlans = await service.dryRun('services', { rows: planRows });
       expect(dryPlans.apply_endpoint).toBe('store/bulk-import/services/apply');
       expect(dryPlans.summary.valid_rows).toBe(500);
-      const applyPlans = await service.apply('services', {
+      const applyPlans = await service.apply('services', 'store/bulk-import/services/apply', {
         session_id: dryPlans.session_id,
       });
       expect(applyPlans.created).toBe(500);
@@ -351,12 +357,128 @@ describe('BulkImport F2 entity handlers — 500-row batches & per-row rejections
     await runWithContext(async () => {
       const dry = await service.dryRun('customers', { rows });
       expect(dry.summary.valid_rows).toBe(500);
-      const applyRes = await service.apply('customers', {
+      const applyRes = await service.apply('customers', 'store/bulk-import/customers/apply', {
         session_id: dry.session_id,
       });
       expect(applyRes.created).toBe(500);
       // 500 rows chunked in 5 calls of 100
       expect(customersBulkSvc.uploadCustomers).toHaveBeenCalledTimes(5);
     });
+  });
+  it('Permisos (hallazgo 1): una sesión de estaciones solo se aplica por service-stations/apply y con store:reservations:update', async () => {
+    const stationRows = [
+      {
+        Nombre: 'Bahía 1',
+        'Tipo Estacion': 'carro',
+        'Bloque Minutos': '60',
+        'Precio Bloque': '25000',
+      },
+    ];
+    const dry = await runWithContext(() =>
+      service.dryRun('services', { service_kind: 'station', rows: stationRows }),
+    );
+    expect(dry.apply_endpoint).toBe('store/bulk-import/service-stations/apply');
+
+    // Rol que solo tiene store:products:create (lo que exige services/apply).
+    await runWithContext(async () => {
+      await expect(
+        service.apply('services', 'store/bulk-import/services/apply', {
+          session_id: dry.session_id,
+        }),
+      ).rejects.toMatchObject({ errorCode: 'SYS_FORBIDDEN_001' });
+      await expect(
+        service.apply('services', 'store/bulk-import/service-stations/apply', {
+          session_id: dry.session_id,
+        }),
+      ).rejects.toMatchObject({ errorCode: 'SYS_FORBIDDEN_001' });
+    }, ['store:products:create']);
+
+    // Aun con todos los permisos, la ruta de planes no escribe una sesión de estaciones.
+    await runWithContext(async () => {
+      await expect(
+        service.apply('services', 'store/bulk-import/services/apply', {
+          session_id: dry.session_id,
+        }),
+      ).rejects.toThrow(/service-stations\/apply/);
+    });
+    expect(serviceStationsSvc.create).not.toHaveBeenCalled();
+    expect(serviceStationsSvc.update).not.toHaveBeenCalled();
+
+    // Ruta correcta + permiso exacto: aplica.
+    const applied = await runWithContext(() =>
+      service.apply('services', 'store/bulk-import/service-stations/apply', {
+        session_id: dry.session_id,
+      }),
+    );
+    expect(applied.created).toBe(1);
+    expect(serviceStationsSvc.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('Permisos (hallazgo 2): platos que exigen crear menú o plato quedan en error sin store:menus:create / store:products:create, y el apply lo revalida', async () => {
+    prisma.menus.findMany.mockResolvedValue([
+      {
+        id: 21,
+        name: 'Carta Principal',
+        sections: [{ id: 31, name: 'Entradas', items: [] }],
+      },
+    ]);
+    prisma.products.findMany.mockResolvedValue([
+      {
+        id: 1,
+        name: 'Plato 1',
+        sku: 'PLATO-1',
+        usage_nature: 'sale',
+        is_ingredient: false,
+        is_sellable: true,
+        lodging_unit_type: null,
+      },
+    ]);
+    const rows = [
+      // Menú inexistente → exige store:menus:create
+      { Menu: 'Carta Nueva', Seccion: 'Entradas', SKU: 'PLATO-1' },
+      // Plato inexistente → exige store:products:create
+      { Menu: 'Carta Principal', Seccion: 'Entradas', Plato: 'Plato Inventado', Precio: '15000' },
+      // Todo existe → válido
+      { Menu: 'Carta Principal', Seccion: 'Entradas', SKU: 'PLATO-1' },
+    ];
+
+    // Dry-run con solo store:menus:update
+    await runWithContext(async () => {
+      const dry = await service.dryRun('menu_items', {
+        rows,
+        create_missing_dishes: true,
+      });
+      expect(dry.summary.invalid_rows).toBe(2);
+      expect(dry.summary.valid_rows).toBe(1);
+      expect(dry.issues.map((i) => i.code)).toEqual(
+        expect.arrayContaining([
+          'MENU_CREATE_PERMISSION_REQUIRED',
+          'PRODUCT_CREATE_PERMISSION_REQUIRED',
+        ]),
+      );
+    }, ['store:menus:update']);
+
+    // Dry-run con permisos completos y apply después de perderlos: se revalida
+    const fullDry = await runWithContext(() =>
+      service.dryRun('menu_items', { rows, create_missing_dishes: true }),
+    );
+    expect(fullDry.summary.valid_rows).toBe(3);
+    const applied = await runWithContext(
+      () =>
+        service.apply('menu_items', 'store/bulk-import/menu-items/apply', {
+          session_id: fullDry.session_id,
+        }),
+      ['store:menus:update'],
+    );
+    expect(menusSvc.create).not.toHaveBeenCalled();
+    expect(productsSvc.create).not.toHaveBeenCalled();
+    expect(applied.created).toBe(1);
+    expect(applied.failed).toBe(2);
+    expect(applied.results.map((r) => r.code)).toEqual(
+      expect.arrayContaining([
+        'MENU_CREATE_PERMISSION_REQUIRED',
+        'PRODUCT_CREATE_PERMISSION_REQUIRED',
+      ]),
+    );
   });
 });
