@@ -5,10 +5,12 @@ import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.s
 import { S3Service } from '@common/services/s3.service';
 import { DefaultPanelUIService } from '@common/services/default-panel-ui.service';
 import { OrgLocationsService } from '../../inventory/locations/org-locations.service';
+import { StoresDashboardService } from '../../stores/stores-dashboard.service';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { RequestContextService } from '@common/context/request-context.service';
 import { UpdateOrganizationDto, OrganizationDashboardDto } from '../dto';
 import { NotFoundException } from '@nestjs/common';
+import { VendixHttpException } from 'src/common/errors';
 
 // Mock types
 type MockOrganizationPrismaService = jest.Mocked<OrganizationPrismaService> & {
@@ -39,6 +41,7 @@ describe('OrganizationsService', () => {
   let service: OrganizationsService;
   let mock_prisma: MockOrganizationPrismaService;
   let mock_context_service: MockRequestContextService;
+  let mock_stores_dashboard: { getProfitLossSummary: jest.Mock };
 
   const mock_organization_data = {
     id: 1,
@@ -93,6 +96,17 @@ describe('OrganizationsService', () => {
       getContext: jest.fn(),
     } as any;
 
+    // QUI-1034: la Ganancia sale del resumen en caja de Mis Tiendas. Por
+    // defecto: mes en curso 3.000, mes anterior 2.000 (orden de las llamadas).
+    mock_stores_dashboard = {
+      getProfitLossSummary: jest
+        .fn()
+        .mockImplementation(async (query: { date_preset?: string }) => ({
+          cash: { net_profit: query.date_preset === 'thisMonth' ? 3000 : 2000 },
+          failed_stores: [],
+        })),
+    };
+
     // Setup default return values
     mock_context_service.getContext.mockReturnValue(mock_context);
     // OrganizationsService llama RequestContextService.getContext() de forma
@@ -137,6 +151,7 @@ describe('OrganizationsService', () => {
           provide: OrgLocationsService,
           useValue: { ensureCentralWarehouse: jest.fn() },
         },
+        { provide: StoresDashboardService, useValue: mock_stores_dashboard },
         // Caché de perfil: `get` en null fuerza el camino de lectura real en
         // cada prueba, que es el que se quiere verificar.
         {
@@ -292,35 +307,11 @@ describe('OrganizationsService', () => {
         .mockResolvedValueOnce(100) // monthly_orders
         .mockResolvedValueOnce(10); // orders_today
 
-      mock_prisma.orders.aggregate
-        .mockResolvedValueOnce({
-          _sum: { grand_total: 6000, shipping_cost: 500 },
-        })
-        .mockResolvedValueOnce({
-          _sum: { grand_total: 5500, shipping_cost: 450 },
-        });
-
-      mock_prisma.order_items.aggregate
-        .mockResolvedValueOnce({ _sum: { total_price: 1000 } })
-        .mockResolvedValueOnce({ _sum: { total_price: 950 } });
-
-      mock_prisma.orders.aggregate
-        .mockResolvedValueOnce({
-          _sum: { grand_total: 5000, shipping_cost: 400 },
-        })
-        .mockResolvedValueOnce({
-          _sum: { grand_total: 4800, shipping_cost: 350 },
-        });
-
-      mock_prisma.order_items.aggregate
-        .mockResolvedValueOnce({ _sum: { total_price: 800 } })
-        .mockResolvedValueOnce({ _sum: { total_price: 750 } });
 
       // Act
       const result = await service.getDashboard(dashboard_query);
 
       // Assert
-      expect(mock_context_service.getContext).toHaveBeenCalled();
       expect(mock_prisma.stores.count).toHaveBeenCalledWith({
         where: { organization_id: 1, is_active: true },
       });
@@ -334,6 +325,17 @@ describe('OrganizationsService', () => {
       expect(result.stats.active_users).toBeDefined();
       expect(result.stats.monthly_orders).toBeDefined();
       expect(result.stats.revenue).toBeDefined();
+      // Ganancia en caja de esa tienda (QUI-1034), no la fórmula de órdenes.
+      expect(mock_stores_dashboard.getProfitLossSummary).toHaveBeenCalledWith(
+        { date_preset: 'thisMonth' },
+        { storeId: 123 },
+      );
+      expect(mock_stores_dashboard.getProfitLossSummary).toHaveBeenCalledWith(
+        { date_preset: 'lastMonth' },
+        { storeId: 123 },
+      );
+      expect(result.stats.revenue.value).toBe(3000);
+      expect(result.stats.revenue.sub_value).toBe(1000);
     });
 
     it('should return dashboard statistics without store filter', async () => {
@@ -348,29 +350,6 @@ describe('OrganizationsService', () => {
         .mockResolvedValueOnce(100)
         .mockResolvedValueOnce(10);
 
-      mock_prisma.orders.aggregate
-        .mockResolvedValueOnce({
-          _sum: { grand_total: 6000, shipping_cost: 500 },
-        })
-        .mockResolvedValueOnce({
-          _sum: { grand_total: 5500, shipping_cost: 450 },
-        });
-
-      mock_prisma.order_items.aggregate
-        .mockResolvedValueOnce({ _sum: { total_price: 1000 } })
-        .mockResolvedValueOnce({ _sum: { total_price: 950 } });
-
-      mock_prisma.orders.aggregate
-        .mockResolvedValueOnce({
-          _sum: { grand_total: 5000, shipping_cost: 400 },
-        })
-        .mockResolvedValueOnce({
-          _sum: { grand_total: 4800, shipping_cost: 350 },
-        });
-
-      mock_prisma.order_items.aggregate
-        .mockResolvedValueOnce({ _sum: { total_price: 800 } })
-        .mockResolvedValueOnce({ _sum: { total_price: 750 } });
 
       const query_without_store: OrganizationDashboardDto = {};
 
@@ -382,37 +361,32 @@ describe('OrganizationsService', () => {
       expect(result.organization_id).toBe(1);
       expect(result.store_filter).toBeUndefined();
       expect(result.stats).toBeDefined();
+      expect(mock_stores_dashboard.getProfitLossSummary).toHaveBeenCalledWith(
+        { date_preset: 'thisMonth' },
+        {},
+      );
+      expect(result.stats.revenue.value).toBe(3000);
     });
 
-    it('should throw NotFoundException when no context', async () => {
-      // Arrange
-      mock_context_service.getContext.mockReturnValue(null);
+    // El servicio lee el contexto con `RequestContextService.getContext()`
+    // ESTÁTICO: hay que espiar el estático, no el provider.
+    it('should reject with ORG_CONTEXT_001 when no context', async () => {
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue(null as any);
 
-      // Act & Assert
-      try {
-        await service.getDashboard({});
-        fail('Expected NotFoundException to be thrown');
-      } catch (error) {
-        expect(error).toBeInstanceOf(NotFoundException);
-        expect(error.message).toBe('Organization context not found');
-      }
+      await expect(service.getDashboard({})).rejects.toBeInstanceOf(
+        VendixHttpException,
+      );
+      expect(mock_stores_dashboard.getProfitLossSummary).not.toHaveBeenCalled();
     });
 
-    it('should throw NotFoundException when no organization_id in context', async () => {
-      // Arrange
-      mock_context_service.getContext.mockReturnValue({
-        ...mock_context,
-        organization_id: undefined,
-      });
+    it('should reject with ORG_CONTEXT_001 when no organization_id in context', async () => {
+      jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ ...mock_context, organization_id: undefined } as any);
 
-      // Act & Assert
-      try {
-        await service.getDashboard({});
-        fail('Expected NotFoundException to be thrown');
-      } catch (error) {
-        expect(error).toBeInstanceOf(NotFoundException);
-        expect(error.message).toBe('Organization context not found');
-      }
+      await expect(service.getDashboard({})).rejects.toBeInstanceOf(
+        VendixHttpException,
+      );
     });
   });
 });

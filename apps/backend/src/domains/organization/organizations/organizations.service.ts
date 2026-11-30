@@ -17,7 +17,6 @@ import {
   UpdateOperatingScopeDto,
   OrganizationOperatingScope,
 } from './dto';
-import { Prisma } from '@prisma/client';
 import {
   COMPLETED_SALE_STATES,
   OPERATING_REVENUE_SQL,
@@ -38,6 +37,8 @@ import { DefaultPanelUIService } from '../../../common/services/default-panel-ui
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { OrgLocationsService } from '../inventory/locations/org-locations.service';
+import { StoresDashboardService } from '../stores/stores-dashboard.service';
+import { DatePreset } from '../../store/analytics/dto/analytics-query.dto';
 
 // Aggregated org dashboard tolerates 1-2 min of staleness → short TTL (ms).
 const ORGANIZATION_STATS_CACHE_TTL_MS = 120_000;
@@ -51,6 +52,7 @@ export class OrganizationsService {
     private defaultPanelUIService: DefaultPanelUIService,
     private orgLocationsService: OrgLocationsService,
     @Inject(CACHE_MANAGER) private readonly cache: Cache,
+    private readonly storesDashboardService: StoresDashboardService,
   ) {}
 
   async getProfile() {
@@ -120,8 +122,6 @@ export class OrganizationsService {
       now.getDate(),
     );
     const current_month_start = new Date(now.getFullYear(), now.getMonth(), 1);
-    const last_month_start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    const last_month_end = new Date(now.getFullYear(), now.getMonth(), 0);
 
     // Usar el store_id opcional para filtrar por tienda específica
     const store_filter = store_id ? { store_id: Number(store_id) } : {};
@@ -138,9 +138,8 @@ export class OrganizationsService {
       monthly_orders,
       orders_today,
 
-      // 4. Revenue (Current Month) & Last Month
-      revenue_current_month,
-      revenue_last_month,
+      // 4. Profit (current month vs last month)
+      profit,
     ] = await Promise.all([
       // Total Stores
       this.prisma.stores.count({
@@ -188,26 +187,13 @@ export class OrganizationsService {
         },
       }),
 
-      // Revenue Current Month (Profit)
-      this.calculateOrderProfit(
-        org_id,
-        current_month_start,
-        undefined,
-        store_id ? Number(store_id) : undefined,
-      ),
-
-      // Profit Last Month (Revenue - Costs)
-      this.calculateOrderProfit(
-        org_id,
-        last_month_start,
-        last_month_end,
-        store_id ? Number(store_id) : undefined,
-      ),
+      // 4. Ganancia del mes vs mes anterior (QUI-1034): misma definición
+      // que Mis Tiendas (estado de resultados en caja por tienda).
+      this.getCashProfitComparison(store_id ? Number(store_id) : undefined),
     ]);
 
-    const current_rev = Number(revenue_current_month._sum.profit || 0);
-    const last_rev = Number(revenue_last_month._sum.profit || 0);
-    const revenue_diff = current_rev - last_rev;
+    const current_rev = profit.current;
+    const revenue_diff = profit.current - profit.previous;
 
     return {
       organization_id: org_id,
@@ -458,23 +444,6 @@ export class OrganizationsService {
       tz,
     );
     const current_month_start = localMonthStart(0);
-    const last_month_start = localMonthStart(-1);
-    // Full-day inclusive end of the previous local month (day 0 of the current
-    // local month). The prior server-local `new Date(y, m, 0)` resolved to
-    // 00:00, silently truncating almost the entire last day — fixed here.
-    const lastMonthEndCivil = new Date(
-      Date.UTC(localNow.year, localNow.month - 1, 0),
-    );
-    const last_month_end = zonedWallClockToUtc(
-      lastMonthEndCivil.getUTCFullYear(),
-      lastMonthEndCivil.getUTCMonth() + 1,
-      lastMonthEndCivil.getUTCDate(),
-      23,
-      59,
-      59,
-      999,
-      tz,
-    );
 
     // Calculate period dates for profit trend
     const monthsMap: Record<string, number> = { '6m': 6, '1y': 12, all: 24 };
@@ -494,9 +463,8 @@ export class OrganizationsService {
       monthly_orders,
       orders_today,
 
-      // 4. Revenue (Current Month) & Last Month
-      revenue_current_month,
-      revenue_last_month,
+      // 4. Profit (current month vs last month)
+      profit,
 
       // 5. Profit Trend
       profit_trend_raw,
@@ -557,11 +525,9 @@ export class OrganizationsService {
         },
       }),
 
-      // Revenue Current Month (Profit)
-      this.calculateOrderProfit(org_id, current_month_start),
-
-      // Profit Last Month (Revenue - Costs)
-      this.calculateOrderProfit(org_id, last_month_start, last_month_end),
+      // Ganancia del mes vs mes anterior (QUI-1034): el mismo resumen en caja
+      // que Mis Tiendas, nunca una fórmula paralela sobre órdenes.
+      this.getCashProfitComparison(),
 
       // Profit Trend - monthly aggregates
       (this.prisma.withoutScope() as any).$queryRaw<
@@ -625,9 +591,8 @@ export class OrganizationsService {
       `,
     ]);
 
-    const current_rev = Number(revenue_current_month._sum.profit || 0);
-    const last_rev = Number(revenue_last_month._sum.profit || 0);
-    const revenue_diff = current_rev - last_rev;
+    const current_rev = profit.current;
+    const revenue_diff = profit.current - profit.previous;
 
     // Format profit trend
     const monthNames = [
@@ -694,106 +659,58 @@ export class OrganizationsService {
           sub_value: orders_today,
           sub_label: 'orders today',
         },
+        // `revenue` conserva el nombre por compatibilidad (web y mobile), pero
+        // es la GANANCIA del mes: `cash.net_profit` del estado de resultados en
+        // caja, la misma cifra de Mis Tiendas → Ganancias (QUI-945/QUI-1034).
         revenue: {
           value: current_rev,
           sub_value: revenue_diff,
           sub_label: 'vs last month',
+          basis: 'cash',
         },
       },
+      // Tiendas que no se pudieron incluir en la Ganancia (QUI-987).
+      failed_stores: profit.failed_stores,
+      // Tendencia de VENTAS finalizadas por fecha del pedido (ingreso operativo
+      // − costo de lo vendido = margen bruto). No es la Ganancia de la tarjeta.
       profit_trend,
       store_distribution,
     };
   }
 
-  private async calculateOrderProfit(
-    organizationId: number,
-    startDate: Date,
-    endDate?: Date,
-    storeId?: number,
-  ): Promise<{ _sum: { profit: number } }> {
-    const endFilter = endDate
-      ? Prisma.sql`AND o.created_at <= ${endDate}`
-      : Prisma.empty;
-    const storeFilter = storeId
-      ? Prisma.sql`AND o.store_id = ${storeId}`
-      : Prisma.empty;
-    // Mismo recorte para la CxP del transportador. Antes se reutilizaba
-    // `storeFilter` (alias `o.`) dentro de una consulta sobre `ap`, lo que
-    // rompía la consulta en cuanto llegaba un `storeId`.
-    const apStoreFilter = storeId
-      ? Prisma.sql`AND ap.store_id = ${storeId}`
-      : Prisma.empty;
-    // Ventana del costo de transporte = la MISMA ventana de instantes que las
-    // órdenes. Se filtra por `ap.created_at` (TIMESTAMP, instante de la
-    // liquidación de la ruta) y no por `issue_date`: el escritor
-    // (`AccountsPayableService.createFromEvent`) guarda `issue_date = new Date()`
-    // en una columna DATE, es decir la fecha UTC — no la fecha local —, y una
-    // liquidación a las 19:00 en Bogotá caería en el día (y a fin de mes, en el
-    // mes) siguiente. `created_at` es el mismo instante sin esa ambigüedad.
-    const apEndFilter = endDate
-      ? Prisma.sql`AND ap.created_at <= ${endDate}`
-      : Prisma.empty;
-
-    // `revenue` es el ingreso operativo del contrato (subtotal − descuentos +
-    // base del envío): excluye el IVA/INC de las líneas y el impuesto de una
-    // tarifa de envío gravada, que son pasivo con la DIAN. Antes se usaba
-    // `grand_total`, que los contaba como ganancia.
-    const rows = await (this.prisma.withoutScope() as any).$queryRaw<
-      Array<{ revenue: unknown; cogs: unknown }>
-    >`
-      WITH order_totals AS (
-        SELECT
-          COALESCE(SUM(${OPERATING_REVENUE_SQL}), 0) AS revenue
-        FROM orders o
-        INNER JOIN stores s ON s.id = o.store_id
-        WHERE s.organization_id = ${organizationId}
-          AND o.state IN (${SALE_STATES_SQL})
-          AND o.created_at >= ${startDate}
-          ${endFilter}
-          ${storeFilter}
-      ), item_costs AS (
-        SELECT COALESCE(SUM(${lineCogsSql()}), 0) AS cogs
-        FROM order_items oi
-        INNER JOIN orders o ON o.id = oi.order_id
-        INNER JOIN stores s ON s.id = o.store_id
-        WHERE s.organization_id = ${organizationId}
-          AND o.state IN (${SALE_STATES_SQL})
-          AND o.created_at >= ${startDate}
-          ${endFilter}
-          ${storeFilter}
-      )
-      SELECT order_totals.revenue, item_costs.cogs
-      FROM order_totals, item_costs
-    `;
-
-    const row = rows[0];
-    const revenue = Number(row?.revenue ?? 0);
-    const cogs = Number(row?.cogs ?? 0);
-
-    // Plan Despacho Economía — FASE 8 paso 24. Resta el flete cobrado porque
-    // ya se contabiliza como ingreso separado (cuenta 414505). Lo recuperamos
-    // desde accounts_payable source_type='dispatch_route' como proxy del costo
-    // del transportador (suma de original_amount) — fuente operativa robusta
-    // a orgs sin fiscal flow activo.
-    const transportCostRows = await (this.prisma.withoutScope() as any).$queryRaw<
-      Array<{ transport_cost: unknown }>
-    >`
-      SELECT COALESCE(SUM(ap.original_amount), 0) AS transport_cost
-      FROM accounts_payable ap
-      WHERE ap.organization_id = ${organizationId}
-        AND ap.source_type = 'dispatch_route'
-        AND ap.created_at >= ${startDate}
-        ${apEndFilter}
-        ${apStoreFilter}
-    `;
-    const transportCost = Number(transportCostRows[0]?.transport_cost ?? 0);
-
-    // Fórmula:
-    //   profit = (producto − COGS) + (ingreso flete − costo flete)
-    // donde `revenue` (ingreso operativo) ya es producto neto de descuentos +
-    // base del flete, sin impuestos
-    // ⇒ profit = revenue − cogs − transportCost
-    return { _sum: { profit: revenue - cogs - transportCost } };
+  /**
+   * QUI-1034 — Ganancia de la organización: UNA sola definición.
+   *
+   * Es `cash.net_profit` del estado de resultados en caja (ingreso cobrado sin
+   * IVA − reembolsos netos − costo de lo vendido), sumado tienda por tienda por
+   * `StoresDashboardService`, el mismo servicio de Mis Tiendas → Ganancias.
+   * Antes el panel calculaba `revenue − cogs − transporte` sobre órdenes
+   * completadas y no cuadraba con Mis Tiendas.
+   *
+   * Mes en curso (a la fecha) contra el mes anterior completo, en la zona
+   * horaria de cada tienda.
+   */
+  private async getCashProfitComparison(storeId?: number): Promise<{
+    current: number;
+    previous: number;
+    failed_stores: Array<{ id: number; name: string }>;
+  }> {
+    const options = storeId ? { storeId } : {};
+    const [current, previous] = await Promise.all([
+      this.storesDashboardService.getProfitLossSummary(
+        { date_preset: DatePreset.THIS_MONTH },
+        options,
+      ),
+      this.storesDashboardService.getProfitLossSummary(
+        { date_preset: DatePreset.LAST_MONTH },
+        options,
+      ),
+    ]);
+    return {
+      current: Number(current.cash.net_profit) || 0,
+      previous: Number(previous.cash.net_profit) || 0,
+      failed_stores: current.failed_stores,
+    };
   }
 
   /**
