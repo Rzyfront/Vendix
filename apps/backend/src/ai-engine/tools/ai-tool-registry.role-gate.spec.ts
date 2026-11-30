@@ -87,6 +87,10 @@ const PUBLIC_TOOLS = [
   'load_recipe',
   'queue_task',
   'bulk_prepare',
+  // Vex bulk-import F3: header inspection over caller's own attachment and status
+  // of caller's own (store_id, user_id) session; never reads business tables or writes.
+  'bulk_map_columns',
+  'bulk_session_status',
   'vex_render_table',
   'vex_render_chart',
   'vex_render_kpi',

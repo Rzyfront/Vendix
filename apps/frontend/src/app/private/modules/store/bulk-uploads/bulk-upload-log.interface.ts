@@ -12,7 +12,12 @@ export type BulkUploadType =
   | 'purchase_orders'
   | 'memberships'
   | 'customers_ai'
-  | 'dispatch_notes';
+  | 'dispatch_notes'
+  | 'suppliers'
+  | 'menu_items'
+  | 'recipes'
+  | 'services'
+  | 'service_stations';
 
 /**
  * `queued`/`running` solo los tienen las cargas que corren como trabajo del
@@ -37,6 +42,11 @@ export const BULK_UPLOAD_TYPE_LABELS: Record<BulkUploadType, string> = {
   memberships: 'Padrón de miembros',
   customers_ai: 'Clientes con IA',
   dispatch_notes: 'Remisiones de compra',
+  suppliers: 'Proveedores',
+  menu_items: 'Platos y menús',
+  recipes: 'Recetas',
+  services: 'Servicios y planes',
+  service_stations: 'Estaciones de servicio',
 };
 
 export const BULK_UPLOAD_STATUS_LABELS: Record<BulkUploadStatus, string> = {

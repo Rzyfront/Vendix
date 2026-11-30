@@ -17,6 +17,11 @@ export const BULK_UPLOAD_TYPES = [
   'memberships',
   'customers_ai',
   'dispatch_notes',
+  'suppliers',
+  'menu_items',
+  'recipes',
+  'services',
+  'service_stations',
 ] as const;
 
 export type BulkUploadType = (typeof BULK_UPLOAD_TYPES)[number];
@@ -70,6 +75,11 @@ export const BULK_UPLOAD_TYPE_PERMISSIONS: Record<BulkUploadType, string> = {
   customers_ai: 'store:customers:create',
   // Excel import of a purchase-receipt dispatch note (wizard «Excel» mode).
   dispatch_notes: 'store:dispatch_notes:create',
+  suppliers: 'store:inventory:suppliers:create',
+  menu_items: 'store:menus:update',
+  recipes: 'store:recipes:create',
+  services: 'store:products:create',
+  service_stations: 'store:reservations:update',
 };
 
 export const BULK_UPLOAD_ANY_PERMISSION = Array.from(

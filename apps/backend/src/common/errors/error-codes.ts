@@ -1115,6 +1115,11 @@ export const ErrorCodes = {
     devMessage:
       'Esta carga contiene inventario inicial: debes confirmar que eres consciente de que es una carga inicial.',
   },
+  BULK_IMPORT_SHEET_NOT_FOUND_001: {
+    code: 'BULK_IMPORT_SHEET_NOT_FOUND_001',
+    httpStatus: 400,
+    devMessage: 'La hoja indicada no existe en el archivo de carga masiva.',
+  },
   PROD_CREATE_001: {
     code: 'PROD_CREATE_001',
     httpStatus: 400,

@@ -94,3 +94,5 @@ export {
   VEX_DESIGN_TOOL_NAMES,
 } from './domains/vex-design.tools';
 export type { VexDesignToolDeps } from './domains/vex-design.tools';
+export { createBulkImportTools } from './domains/bulk-import.tools';
+export type { BulkImportToolDeps } from './domains/bulk-import.tools';
