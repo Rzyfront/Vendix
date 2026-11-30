@@ -46,8 +46,10 @@ export {
 } from './crm-task-notifications';
 
 export const CRM_TASKS_PERMISSION = 'store:crm_tasks:manage';
-/** People the support picker lists per search. */
+/** People the support picker lists per search query. */
 export const CRM_TASK_STAFF_LIMIT = 20;
+/** Active staff returned when listing without a search query (multi-select filter). */
+export const CRM_TASK_STAFF_LIST_LIMIT = 50;
 
 const PERSON_SELECT = { id: true, first_name: true, last_name: true } as const;
 
@@ -250,7 +252,7 @@ export class CrmTasksService {
       },
       select: { user: { select: PERSON_SELECT } },
       orderBy: [{ user: { first_name: 'asc' } }, { user_id: 'asc' }],
-      take: CRM_TASK_STAFF_LIMIT,
+      take: words.length ? CRM_TASK_STAFF_LIMIT : CRM_TASK_STAFF_LIST_LIMIT,
     });
     return rows.map((row) => row.user);
   }
@@ -562,8 +564,9 @@ export class CrmTasksService {
   }
 
   /**
-   * `me`, `unassigned` (no assignee), `all` (no filter) or a user id. `me`
-   * and a user id match the assignee or a support person.
+   * `me`, `unassigned` (no assignee), `all` (no filter), a user id, or a
+   * comma-separated list of user ids. `me` and user ids match the assignee or
+   * a support person.
    */
   private assignedWhere(
     viewer: CrmViewer,
@@ -572,6 +575,11 @@ export class CrmTasksService {
     if (assigned === 'me') return this.involves(viewer.user_id);
     if (assigned === 'unassigned') return { assigned_user_id: null };
     if (assigned === 'all') return {};
+    if (assigned.includes(',')) {
+      const ids = [...new Set(assigned.split(',').map((id) => Number(id)))];
+      if (ids.length === 1) return this.involves(ids[0]);
+      return { OR: ids.map((id) => this.involves(id)) };
+    }
     return this.involves(Number(assigned));
   }
 

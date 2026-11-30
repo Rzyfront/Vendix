@@ -1,5 +1,4 @@
 import { Component, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import {
@@ -9,6 +8,7 @@ import {
   EmptyStateComponent,
   IconComponent,
   InputsearchComponent,
+  OptionsDropdownComponent,
   ScrollableTabsComponent,
   SpinnerComponent,
   StatsComponent,
@@ -16,13 +16,21 @@ import {
   ToastService,
 } from '../../../../../../shared/components';
 import type {
+  FilterConfig,
+  FilterValues,
   ScrollableTab,
   StickyHeaderActionButton,
 } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmService } from '../shared/crm.service';
-import { CrmTask, CrmTaskStats, CrmTasksQuery, personName } from '../shared/crm.interface';
+import {
+  CrmPerson,
+  CrmTask,
+  CrmTaskStats,
+  CrmTasksQuery,
+  personName,
+} from '../shared/crm.interface';
 import {
   crmCanSeeAllTasks,
   formatDateTime,
@@ -34,20 +42,35 @@ import {
 import { TaskCompleteModalComponent } from '../shared/task-complete-modal.component';
 import { TaskFormModalComponent } from '../shared/task-form-modal.component';
 
-type TaskTab = 'today' | 'overdue' | 'week' | 'open' | 'done';
-type AssignedFilter = 'me' | 'all' | 'unassigned';
+type TaskTab = 'all' | 'today' | 'overdue' | 'week' | 'open' | 'done';
 
 const PAGE_SIZE = 30;
+/** Key of the people multi-select inside the filters dropdown. */
+const PEOPLE_FILTER_KEY = 'assignees';
+
+/** Tabs everyone sees; «Todas» goes first only with «ver todas las tareas». */
+const BASE_TABS: ScrollableTab[] = [
+  { id: 'today', label: 'Mis tareas de hoy', icon: 'sun' },
+  { id: 'overdue', label: 'Vencidas', icon: 'alert-triangle' },
+  { id: 'week', label: 'Esta semana', icon: 'calendar' },
+  { id: 'open', label: 'Pendientes', icon: 'list' },
+  { id: 'done', label: 'Hechas', icon: 'check' },
+];
+const ALL_TAB: ScrollableTab = { id: 'all', label: 'Todas', icon: 'list-checks' };
 
 /**
  * Clientes → Tareas (PLAN-CRM §7, H4). Opens on "Mis tareas de hoy": my
  * overdue tasks (in red) and the ones due today, in the store's timezone.
+ *
+ * Who can see every task of the store (`store:crm_tasks:read_all`, owner or
+ * legacy `store:crm_inbox:assign`) also gets the «Todas» tab (the whole team,
+ * no status or date filter) and the «Personas» multi-select, which narrows
+ * every tab and the counters to one or more people.
  */
 @Component({
   selector: 'app-crm-tasks',
   standalone: true,
   imports: [
-    FormsModule,
     RouterLink,
     BadgeComponent,
     ButtonComponent,
@@ -55,6 +78,7 @@ const PAGE_SIZE = 30;
     EmptyStateComponent,
     IconComponent,
     InputsearchComponent,
+    OptionsDropdownComponent,
     ScrollableTabsComponent,
     SpinnerComponent,
     StatsComponent,
@@ -112,7 +136,7 @@ const PAGE_SIZE = 30;
       <app-card>
         <div class="mb-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <app-scrollable-tabs
-            [tabs]="tabs"
+            [tabs]="tabs()"
             [activeTab]="tab()"
             size="sm"
             ariaLabel="Filtrar tareas"
@@ -120,16 +144,15 @@ const PAGE_SIZE = 30;
           ></app-scrollable-tabs>
           <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
             @if (canSeeAll() && tab() !== 'today') {
-              <select
-                class="h-10 rounded-lg border border-[var(--color-border)] bg-surface px-3 text-sm"
-                aria-label="De quién"
-                [ngModel]="assigned()"
-                (ngModelChange)="assigned.set($event)"
-              >
-                <option value="me">Mías</option>
-                <option value="all">Todo el equipo</option>
-                <option value="unassigned">Sin responsable</option>
-              </select>
+              <app-options-dropdown
+                title="Personas"
+                [filters]="peopleFilters()"
+                [filterValues]="peopleValues()"
+                [showActions]="false"
+                (filterChange)="onPeopleChange($event)"
+                (clearAllFilters)="selectedAssignees.set([])"
+                data-testid="tasks-people-filter"
+              ></app-options-dropdown>
             }
             @if (tab() !== 'today') {
               <app-inputsearch
@@ -264,19 +287,15 @@ export class TasksComponent {
   private readonly auth = inject(AuthFacade);
   private readonly route = inject(ActivatedRoute);
 
-  protected readonly tabs: ScrollableTab[] = [
-    { id: 'today', label: 'Mis tareas de hoy', icon: 'sun' },
-    { id: 'overdue', label: 'Vencidas', icon: 'alert-triangle' },
-    { id: 'week', label: 'Esta semana', icon: 'calendar' },
-    { id: 'open', label: 'Pendientes', icon: 'list' },
-    { id: 'done', label: 'Hechas', icon: 'check' },
-  ];
   protected readonly headerActions: StickyHeaderActionButton[] = [
     { id: 'new', label: 'Nueva tarea', icon: 'plus', variant: 'primary' },
   ];
 
   protected readonly tab = signal<TaskTab>('today');
-  protected readonly assigned = signal<AssignedFilter>('me');
+  /** People chosen in «Personas» (user ids); empty = no person filter. */
+  protected readonly selectedAssignees = signal<number[]>([]);
+  /** Options of «Personas»: active staff with the tasks permission. */
+  protected readonly staff = signal<CrmPerson[]>([]);
   protected readonly search = signal('');
   protected readonly rows = signal<CrmTask[]>([]);
   protected readonly overdueCount = signal(0);
@@ -293,10 +312,36 @@ export class TasksComponent {
   private readonly completer = viewChild.required(TaskCompleteModalComponent);
 
   protected readonly canSeeAll = computed(() => crmCanSeeAllTasks(this.auth));
-  /** Whose tasks the counters count: the same filter as the list. */
-  private readonly statsScope = computed<AssignedFilter>(() =>
-    this.canSeeAll() ? this.assigned() : 'me',
+  protected readonly tabs = computed<ScrollableTab[]>(() =>
+    this.canSeeAll() ? [ALL_TAB, ...BASE_TABS] : BASE_TABS,
   );
+  /**
+   * `assigned` of the list and the counters. Without «ver todas» always `me`;
+   * with it, the chosen people (`12,15`), or with nobody chosen the whole team
+   * in «Todas» and «mías» in the other tabs.
+   */
+  protected readonly assignedParam = computed<string>(() => {
+    if (!this.canSeeAll()) return 'me';
+    const ids = this.selectedAssignees();
+    if (ids.length) return ids.join(',');
+    return this.tab() === 'all' ? 'all' : 'me';
+  });
+  protected readonly peopleFilters = computed<FilterConfig[]>(() => [
+    {
+      key: PEOPLE_FILTER_KEY,
+      label: 'Personas',
+      type: 'multi-select',
+      options: this.staff().map((person) => ({
+        value: String(person.id),
+        label: personName(person) || `Usuario #${person.id}`,
+      })),
+      // Nobody chosen: the whole team in «Todas», only mine in the other tabs.
+      placeholder: this.tab() === 'all' ? 'Todo el equipo' : 'Mías',
+    },
+  ]);
+  protected readonly peopleValues = computed<FilterValues>(() => ({
+    [PEOPLE_FILTER_KEY]: this.selectedAssignees().map(String),
+  }));
   protected readonly hasMore = computed(
     () => this.tab() !== 'today' && this.page() < this.totalPages(),
   );
@@ -311,16 +356,33 @@ export class TasksComponent {
   constructor() {
     effect(() => {
       this.tab();
-      this.assigned();
+      this.assignedParam();
       this.search();
       untracked(() => void this.load(true));
     });
-    // The counters follow "De quién", so they always match the list below.
+    // The counters follow «Personas», so they always match the list below.
     effect(() => {
-      this.statsScope();
+      this.assignedParam();
       untracked(() => void this.loadStats());
     });
+    if (this.canSeeAll()) void this.loadStaff();
     void this.openFromQuery();
+  }
+
+  /** «Personas» chose people: their ids, ignoring anything that is not one. */
+  onPeopleChange(values: FilterValues): void {
+    const raw = values[PEOPLE_FILTER_KEY];
+    const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+    const ids = list.map(Number).filter((id) => Number.isInteger(id) && id > 0);
+    this.selectedAssignees.set([...new Set(ids)]);
+  }
+
+  private async loadStaff(): Promise<void> {
+    try {
+      this.staff.set(await firstValueFrom(this.crm.taskStaff()));
+    } catch {
+      // Without options the filter stays empty; the list still works.
+    }
   }
 
   /** Enlace `?task=<id>` (p. ej. desde el detalle de una reserva): abre esa tarea una sola vez. */
@@ -406,7 +468,7 @@ export class TasksComponent {
   private query(page: number): CrmTasksQuery {
     const tab = this.tab();
     return {
-      assigned: this.canSeeAll() ? this.assigned() : 'me',
+      assigned: this.assignedParam(),
       ...(tab === 'overdue' ? { due: 'overdue' as const } : {}),
       ...(tab === 'week' ? { due: 'week' as const, status: 'pending' as const } : {}),
       ...(tab === 'open' ? { status: 'pending' as const } : {}),
@@ -424,7 +486,7 @@ export class TasksComponent {
     const request = ++this.statsRequest;
     this.statsLoading.set(true);
     try {
-      const stats = await firstValueFrom(this.crm.taskStats(this.statsScope()));
+      const stats = await firstValueFrom(this.crm.taskStats(this.assignedParam()));
       if (request === this.statsRequest) this.stats.set(stats);
     } catch {
       // The list still works; the counters stay at zero.

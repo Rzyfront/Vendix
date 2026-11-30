@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { CrmTasksService } from './crm-tasks.service';
+import { CRM_TASK_ASSIGNED_PATTERN } from './dto/crm-tasks.dto';
 
 const STORE = 10;
 const OWNER = 1;
@@ -25,7 +26,7 @@ const involves = (user: number) => ({
 });
 const person = (id: number, first_name = `U${id}`) => ({ id, first_name, last_name: null });
 
-function as(user: 'owner' | 'seller') {
+function as(user: 'owner' | 'seller' | 'tasks_read_all') {
   jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
     store_id: STORE,
     user_id: user === 'owner' ? OWNER : SELLER,
@@ -34,7 +35,9 @@ function as(user: 'owner' | 'seller') {
     permissions:
       user === 'owner'
         ? ['store:crm_tasks:manage', 'store:crm_inbox:assign']
-        : ['store:crm_tasks:manage'],
+        : user === 'tasks_read_all'
+          ? ['store:crm_tasks:manage', 'store:crm_tasks:read_all']
+          : ['store:crm_tasks:manage'],
   });
 }
 
@@ -226,6 +229,58 @@ describe('CrmTasksService', () => {
     });
   });
 
+  it('store:crm_tasks:read_all grants full task visibility and assignment without crm_inbox:assign', async () => {
+    as('tasks_read_all');
+    const { service, prisma } = setup();
+    await service.list({ assigned: 'all' });
+    expect(prisma.crm_tasks.findMany.mock.calls[0][0].where.AND).toEqual([{}]);
+    const created = await service.create({
+      title: 'Delegar',
+      assigned_user_id: STAFF,
+    });
+    expect(created.assigned_user?.id).toBe(STAFF);
+  });
+
+  it('assigned as a list of two ids builds an OR of assignee/support clauses', async () => {
+    as('tasks_read_all');
+    const { service, prisma } = setup();
+    await service.list({ assigned: `${LUIS},${MARTA}` });
+    const where = prisma.crm_tasks.findMany.mock.calls[0][0].where;
+    expect(where.AND).toEqual([{}, { OR: [involves(LUIS), involves(MARTA)] }]);
+  });
+
+  it('assigned="all" adds no assignee filter for a viewer with read_all', async () => {
+    as('tasks_read_all');
+    const { service, prisma } = setup();
+    await service.list({ assigned: 'all' });
+    expect(prisma.crm_tasks.findMany.mock.calls[0][0].where.AND).toEqual([{}]);
+  });
+
+  it('a seller without read_all requesting a list of ids stays constrained by visibility()', async () => {
+    as('seller');
+    const { service, prisma } = setup();
+    await service.list({ assigned: `${LUIS},${MARTA}` });
+    const where = prisma.crm_tasks.findMany.mock.calls[0][0].where;
+    expect(where.AND).toEqual([
+      sellerSees(SELLER),
+      { OR: [involves(LUIS), involves(MARTA)] },
+    ]);
+  });
+
+  it('CRM_TASK_ASSIGNED_PATTERN accepts up to 50 comma-separated ids and rejects spaces or >50 ids', () => {
+    expect(CRM_TASK_ASSIGNED_PATTERN.test('me')).toBe(true);
+    expect(CRM_TASK_ASSIGNED_PATTERN.test('unassigned')).toBe(true);
+    expect(CRM_TASK_ASSIGNED_PATTERN.test('all')).toBe(true);
+    expect(CRM_TASK_ASSIGNED_PATTERN.test('12')).toBe(true);
+    expect(CRM_TASK_ASSIGNED_PATTERN.test('12,15,19')).toBe(true);
+    const fifty = Array.from({ length: 50 }, (_, i) => String(i + 1)).join(',');
+    const fiftyOne = Array.from({ length: 51 }, (_, i) => String(i + 1)).join(',');
+    expect(CRM_TASK_ASSIGNED_PATTERN.test(fifty)).toBe(true);
+    expect(CRM_TASK_ASSIGNED_PATTERN.test(fiftyOne)).toBe(false);
+    expect(CRM_TASK_ASSIGNED_PATTERN.test('12, 15')).toBe(false);
+    expect(CRM_TASK_ASSIGNED_PATTERN.test('12,')).toBe(false);
+  });
+
   it('"today" is the store-local day (Bogotá, UTC-5)', async () => {
     jest.useFakeTimers({ now: new Date('2026-10-31T03:00:00Z') }); // 30 Oct 22:00 local
     as('owner');
@@ -269,6 +324,18 @@ describe('CrmTasksService', () => {
     await service.stats({ assigned: 'me' });
     for (const [args] of prisma.crm_tasks.count.mock.calls) {
       expect(args.where.AND).toContainEqual(involves(OWNER));
+    }
+  });
+
+  it('stats with a list of people count the same tasks the list shows', async () => {
+    as('tasks_read_all');
+    const { service, prisma } = setup();
+    await service.stats({ assigned: `${LUIS},${MARTA}` });
+    for (const [args] of prisma.crm_tasks.count.mock.calls) {
+      expect(args.where.AND.slice(0, 2)).toEqual([
+        {},
+        { OR: [involves(LUIS), involves(MARTA)] },
+      ]);
     }
   });
 
@@ -1029,7 +1096,7 @@ describe('CrmTasksService', () => {
       },
     };
 
-    it('lists active staff with tasks permission, only id and name, up to 20', async () => {
+    it('lists active staff with tasks permission, only id and name, up to 50 without q', async () => {
       as('seller');
       const { service, prisma } = setup();
       expect(await service.staff({})).toEqual([person(LUIS, 'Luis'), person(MARTA, 'Marta')]);
@@ -1038,10 +1105,10 @@ describe('CrmTasksService', () => {
       expect(args.select).toEqual({
         user: { select: { id: true, first_name: true, last_name: true } },
       });
-      expect(args.take).toBe(20);
+      expect(args.take).toBe(50);
     });
 
-    it('every word of q matches the first or the last name', async () => {
+    it('every word of q matches the first or the last name and caps results at 20', async () => {
       as('seller');
       const { service, prisma } = setup();
       await service.staff({ q: '  luis  pé ' });
@@ -1051,9 +1118,11 @@ describe('CrmTasksService', () => {
           { last_name: { contains: word, mode: 'insensitive' } },
         ],
       });
-      expect(prisma.store_users.findMany.mock.calls[0][0].where).toEqual({
+      const args = prisma.store_users.findMany.mock.calls[0][0];
+      expect(args.where).toEqual({
         user: { ...staffWhere, AND: [name('luis'), name('pé')] },
       });
+      expect(args.take).toBe(20);
     });
   });
   describe('due date, closing and reminders', () => {

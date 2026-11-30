@@ -30,17 +30,28 @@ const toInt = ({ value }: { value: unknown }) =>
 /** Max support people of one task. */
 export const CRM_TASK_MAX_SUPPORTERS = 10;
 
-const ASSIGNED_PATTERN = /^(me|unassigned|all|\d+)$/;
-const ASSIGNED_MESSAGE = 'assigned must be me, unassigned, all or a user id';
+/** Max user ids accepted in a comma-separated `assigned` filter. */
+export const CRM_TASK_ASSIGNED_MAX_IDS = 50;
+
+/**
+ * Shared pattern of the `assigned` filter (list and counters): `me`,
+ * `unassigned`, `all`, a user id or up to {@link CRM_TASK_ASSIGNED_MAX_IDS}
+ * comma-separated ids without spaces (`12,15,19`).
+ */
+export const CRM_TASK_ASSIGNED_PATTERN = new RegExp(
+  `^(me|unassigned|all|\\d+(?:,\\d+){0,${CRM_TASK_ASSIGNED_MAX_IDS - 1}})$`,
+);
+export const CRM_TASK_ASSIGNED_MESSAGE =
+  'assigned must be me, unassigned, all, a user id, or a comma-separated list of up to 50 user ids without spaces';
 
 /**
  * Counters of the tasks screen. With `assigned` they count the same tasks the
  * list shows for that filter; without it, everything the viewer can see.
  */
 export class CrmTaskStatsQueryDto {
-  /** `me`, `unassigned`, `all` or a user id. */
+  /** `me`, `unassigned`, `all`, a user id, or a comma-separated list of up to 50 ids. */
   @IsOptional()
-  @Matches(ASSIGNED_PATTERN, { message: ASSIGNED_MESSAGE })
+  @Matches(CRM_TASK_ASSIGNED_PATTERN, { message: CRM_TASK_ASSIGNED_MESSAGE })
   assigned?: string;
 }
 
@@ -53,9 +64,9 @@ export class CrmTaskStaffQueryDto {
 }
 
 export class CrmTasksQueryDto {
-  /** `me`, `unassigned`, `all` or a user id. */
+  /** `me`, `unassigned`, `all`, a user id, or a comma-separated list of up to 50 ids. */
   @IsOptional()
-  @Matches(ASSIGNED_PATTERN, { message: ASSIGNED_MESSAGE })
+  @Matches(CRM_TASK_ASSIGNED_PATTERN, { message: CRM_TASK_ASSIGNED_MESSAGE })
   assigned?: string;
 
   @IsOptional()
