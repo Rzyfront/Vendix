@@ -122,12 +122,25 @@ describe('TasksComponent — «Todas» tab and «Personas» filter', () => {
     expect(lastListQuery().assigned).toBe('5,6');
     expect(lastStatsScope()).toBe('5,6');
 
+    // «Sin responsable» is a filter of its own and wins over any person.
+    page().onPeopleChange({ assignees: ['unassigned'] });
+    page().onPeopleChange({ assignees: ['unassigned', '5'] });
+    await settle();
+    expect(lastListQuery().assigned).toBe('unassigned');
+    expect(lastStatsScope()).toBe('unassigned');
+
     // Nobody chosen outside «Todas» keeps "mine", as before.
     page().onPeopleChange({ assignees: [] });
     page().tab.set('open');
     await settle();
     expect(lastListQuery().assigned).toBe('me');
     expect(lastListQuery().status).toBe('pending');
+    expect(lastStatsScope()).toBe('me');
+
+    // «Hoy» always lists only mine, so its counters count only mine.
+    page().onPeopleChange({ assignees: ['5'] });
+    page().tab.set('today');
+    await settle();
     expect(lastStatsScope()).toBe('me');
   });
 });

@@ -79,9 +79,14 @@ describe('CrmTaskSchedulingSource (agenda con tareas)', () => {
     expect(prisma.crm_tasks.findMany).not.toHaveBeenCalled();
   });
 
-  it('assignee_ids filtra por responsable; staff_ids (prestadores) no aplica a tareas', async () => {
+  it('assignee_ids filtra por responsable o apoyo; staff_ids (prestadores) no aplica a tareas', async () => {
     await source.fetch(ALL, { order: 'asc', assignee_ids: [12, 15] }, 50);
-    expect(where().AND).toContainEqual({ assigned_user_id: { in: [12, 15] } });
+    expect(where().AND).toContainEqual({
+      OR: [
+        { assigned_user_id: { in: [12, 15] } },
+        { supporters: { some: { user_id: { in: [12, 15] } } } },
+      ],
+    });
 
     prisma.crm_tasks.findMany.mockClear();
     const page = await source.fetch(ALL, { order: 'asc', staff_ids: [12] }, 50);

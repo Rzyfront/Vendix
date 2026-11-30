@@ -129,7 +129,7 @@ export class HomePanelService {
         storePanel?.[key] !== false &&
         !this.menuFilter.planDeniesKey(key),
     );
-    return keysAllowed && (panel.storeCondition?.(settings) ?? true);
+    return keysAllowed && (panel.storeCondition?.(settings, industries) ?? true);
   }
 
   private isUserVisible(panel: HomePanelDefinition): boolean {

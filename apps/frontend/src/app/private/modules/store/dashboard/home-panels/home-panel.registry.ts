@@ -5,6 +5,7 @@ import {
 } from '../../../../../shared/constants/home-panels';
 import { StoreSettings } from '../../../../../core/models/store-settings.interface';
 import { IconName } from '../../../../../shared/components/icon/icons.registry';
+import { industryAllowsKey } from '../../../../../shared/constants/module-industries';
 
 /**
  * QUI-967 — curated panel of the store "Panel Principal". Closed catalog: each
@@ -26,7 +27,10 @@ export interface HomePanelDefinition {
   /** Any of these permissions lets a user see the panel (owner always). */
   permissions: readonly string[];
   /** Extra store-level condition (e.g. a module switched on in settings). */
-  storeCondition?: (settings: StoreSettings | null | undefined) => boolean;
+  storeCondition?: (
+    settings: StoreSettings | null | undefined,
+    industries: readonly string[],
+  ) => boolean;
   /** Original route for "Abrir módulo completo"; absent for the "Resumen". */
   route?: string;
   /** Lazy component rendered inside the Panel Principal. */
@@ -71,6 +75,19 @@ export const HOME_PANEL_REGISTRY: Readonly<
       'store:scheduled_orders:read',
       'store:crm_tasks:manage',
     ],
+    // At least one agenda source must be open for this store: otherwise the
+    // panel would open empty for a store suggested into it by industry.
+    storeCondition: (settings, industries) => {
+      const storePanel = settings?.panel_ui?.STORE_ADMIN;
+      const open = (key: string) =>
+        industryAllowsKey(key, industries) && storePanel?.[key] !== false;
+      return (
+        open('customers_tasks') ||
+        open('orders_reservations') ||
+        (open('orders_scheduled') &&
+          settings?.scheduled_orders?.enabled === true)
+      );
+    },
     route: '/admin/orders/agenda',
     loadComponent: () =>
       import(

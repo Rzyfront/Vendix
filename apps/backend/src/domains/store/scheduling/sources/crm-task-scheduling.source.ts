@@ -122,9 +122,10 @@ export function normalizeCrmTask(row: SchedulingTaskRow, timezone: string): Sche
  * vencimiento entran a la Agenda como eventos de 30 minutos. Las canceladas no
  * se muestran; las hechas, como completadas.
  *
- * Filtros: `assignee_ids` son usuarios responsables (`users.id`). `staff_ids`
- * son prestadores de servicio, otra entidad: con ese filtro las tareas no
- * aplican, igual que los pedidos programados.
+ * Filtros: `assignee_ids` son usuarios responsables o de apoyo (`users.id`),
+ * la misma regla que «Personas» en Tareas. `staff_ids` son prestadores de
+ * servicio, otra entidad: con ese filtro las tareas no aplican, igual que los
+ * pedidos programados.
  */
 @Injectable()
 export class CrmTaskSchedulingSource implements SchedulingSource {
@@ -154,7 +155,13 @@ export class CrmTaskSchedulingSource implements SchedulingSource {
     and.push({ due_at: { not: null, ...(range ?? {}) } });
 
     if (filters.assignee_ids?.length) {
-      and.push({ assigned_user_id: { in: filters.assignee_ids } });
+      const ids = filters.assignee_ids;
+      and.push({
+        OR: [
+          { assigned_user_id: { in: ids } },
+          { supporters: { some: { user_id: { in: ids } } } },
+        ],
+      });
     }
 
     const search = filters.search?.trim();

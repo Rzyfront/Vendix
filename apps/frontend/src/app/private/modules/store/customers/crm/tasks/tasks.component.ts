@@ -47,6 +47,8 @@ type TaskTab = 'all' | 'today' | 'overdue' | 'week' | 'open' | 'done';
 const PAGE_SIZE = 30;
 /** Key of the people multi-select inside the filters dropdown. */
 const PEOPLE_FILTER_KEY = 'assignees';
+/** Fixed option of «Personas»: tasks without an assignee. */
+const UNASSIGNED_FILTER_VALUE = 'unassigned';
 
 /** Tabs everyone sees; «Todas» goes first only with «ver todas las tareas». */
 const BASE_TABS: ScrollableTab[] = [
@@ -292,8 +294,11 @@ export class TasksComponent {
   ];
 
   protected readonly tab = signal<TaskTab>('today');
-  /** People chosen in «Personas» (user ids); empty = no person filter. */
-  protected readonly selectedAssignees = signal<number[]>([]);
+  /**
+   * People chosen in «Personas» (user ids as strings) plus the fixed
+   * `unassigned` option; empty = no person filter.
+   */
+  protected readonly selectedAssignees = signal<string[]>([]);
   /** Options of «Personas»: active staff with the tasks permission. */
   protected readonly staff = signal<CrmPerson[]>([]);
   protected readonly search = signal('');
@@ -322,8 +327,9 @@ export class TasksComponent {
    */
   protected readonly assignedParam = computed<string>(() => {
     if (!this.canSeeAll()) return 'me';
-    const ids = this.selectedAssignees();
-    if (ids.length) return ids.join(',');
+    const chosen = this.selectedAssignees();
+    if (chosen.includes(UNASSIGNED_FILTER_VALUE)) return 'unassigned';
+    if (chosen.length) return chosen.join(',');
     return this.tab() === 'all' ? 'all' : 'me';
   });
   protected readonly peopleFilters = computed<FilterConfig[]>(() => [
@@ -331,10 +337,13 @@ export class TasksComponent {
       key: PEOPLE_FILTER_KEY,
       label: 'Personas',
       type: 'multi-select',
-      options: this.staff().map((person) => ({
-        value: String(person.id),
-        label: personName(person) || `Usuario #${person.id}`,
-      })),
+      options: [
+        { value: UNASSIGNED_FILTER_VALUE, label: 'Sin responsable' },
+        ...this.staff().map((person) => ({
+          value: String(person.id),
+          label: personName(person) || `Usuario #${person.id}`,
+        })),
+      ],
       // Nobody chosen: the whole team in «Todas», only mine in the other tabs.
       placeholder: this.tab() === 'all' ? 'Todo el equipo' : 'Mías',
     },
@@ -373,8 +382,19 @@ export class TasksComponent {
   onPeopleChange(values: FilterValues): void {
     const raw = values[PEOPLE_FILTER_KEY];
     const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
-    const ids = list.map(Number).filter((id) => Number.isInteger(id) && id > 0);
-    this.selectedAssignees.set([...new Set(ids)]);
+    const chosen = list
+      .map((value) => String(value))
+      .filter(
+        (value) =>
+          value === UNASSIGNED_FILTER_VALUE ||
+          (Number.isInteger(Number(value)) && Number(value) > 0),
+      );
+    // «Sin responsable» is exclusive: it cannot be combined with people.
+    this.selectedAssignees.set(
+      chosen.includes(UNASSIGNED_FILTER_VALUE)
+        ? [UNASSIGNED_FILTER_VALUE]
+        : [...new Set(chosen)],
+    );
   }
 
   private async loadStaff(): Promise<void> {
@@ -486,7 +506,9 @@ export class TasksComponent {
     const request = ++this.statsRequest;
     this.statsLoading.set(true);
     try {
-      const stats = await firstValueFrom(this.crm.taskStats(this.assignedParam()));
+      // «Hoy» lists only my tasks, so its counters must count only mine.
+      const scope = this.tab() === 'today' ? 'me' : this.assignedParam();
+      const stats = await firstValueFrom(this.crm.taskStats(scope));
       if (request === this.statsRequest) this.stats.set(stats);
     } catch {
       // The list still works; the counters stay at zero.
