@@ -90,10 +90,14 @@ function buildDb() {
     service_plan_pax_prices: delegate(tiers),
     service_plan_activities: delegate([]),
     bookings: delegate(bookings),
-    // QUI-1060 — "fecha libre" consulta los horarios de la tienda para saber si
-    // atiende ese día. Sin filas configuradas no se bloquea nada.
+    // QUI-1060 — "fecha libre" consulta el horario de la tienda con
+    // BusinessHoursService: primero `store_settings.settings.pos.business_hours`
+    // (findUnique), luego la tabla legada. Sin nada configurado no se bloquea.
     store_business_hours: { findMany: jest.fn(async () => []) },
-    store_settings: { findFirst: jest.fn(async () => ({ settings: {}, stores: { timezone: 'America/Bogota' } })) },
+    store_settings: {
+      findFirst: jest.fn(async () => ({ settings: {}, stores: { timezone: 'America/Bogota' } })),
+      findUnique: jest.fn(async () => null),
+    },
     $executeRaw: jest.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
       await Promise.resolve();
       const sql = strings.join('?');
@@ -215,28 +219,66 @@ describe('ServicePlansService (QUI-1060)', () => {
     });
 
     // QUI-1060 — "fecha libre" no revisaba los días no laborales de la tienda.
-    it('fecha libre rechaza un día que la tienda no atiende', async () => {
+    // La fuente es `settings.pos.business_hours` (lo que escribe Configuración →
+    // Horarios); la tabla `store_business_hours` solo es fallback legado.
+    const onDemand = { ...planProduct, plan_departure_mode: 'on_demand' as const };
+    const weekdaysPos = {
+      pos: {
+        business_hours: {
+          monday: { open: '08:00', close: '18:00' },
+          tuesday: { open: '08:00', close: '18:00' },
+          wednesday: { open: '08:00', close: '18:00' },
+          thursday: { open: '08:00', close: '18:00' },
+          friday: { open: '08:00', close: '18:00' },
+          saturday: { open: '08:00', close: '18:00', is_active: false },
+        },
+      },
+    };
+
+    it('fecha libre rechaza un día que la tienda no atiende (pos.business_hours)', async () => {
       const { service, prisma } = buildDb();
-      // Tienda con horario solo de lunes a viernes (1..5).
-      prisma.store_business_hours.findMany.mockResolvedValue(
-        [1, 2, 3, 4, 5].map((d) => ({ day_of_week: d })),
-      );
+      prisma.store_settings.findUnique.mockResolvedValue({ settings: weekdaysPos });
       // 2099-07-04 es sábado.
-      await expectCode(
-        service.resolveBooking({ ...planProduct, plan_departure_mode: 'on_demand' }, { date: '2099-07-04', pax_adults: 1 }),
-        'SERVICE_PLAN_028',
-      );
+      await expectCode(service.resolveBooking(onDemand, { date: '2099-07-04', pax_adults: 1 }), 'SERVICE_PLAN_028');
+      // La tabla legada ni se consulta cuando existe el JSON.
+      expect(prisma.store_business_hours.findMany).not.toHaveBeenCalled();
     });
 
-    it('fecha libre acepta un día laboral de la tienda', async () => {
+    it('fecha libre acepta un día laboral de la tienda (pos.business_hours)', async () => {
+      const { service, prisma } = buildDb();
+      prisma.store_settings.findUnique.mockResolvedValue({ settings: weekdaysPos });
+      // 2099-07-01 es miércoles.
+      await expect(service.resolveBooking(onDemand, { date: '2099-07-01', pax_adults: 1 })).resolves.toMatchObject({
+        date: '2099-07-01',
+      });
+    });
+
+    it('filas obsoletas de store_business_hours no pisan el horario vigente', async () => {
+      const { service, prisma } = buildDb();
+      prisma.store_settings.findUnique.mockResolvedValue({ settings: weekdaysPos });
+      // Tabla vieja: abría todos los días, incluso sábado.
+      prisma.store_business_hours.findMany.mockResolvedValue(
+        [0, 1, 2, 3, 4, 5, 6].map((d) => ({ day_of_week: d, start_time: '08:00', end_time: '18:00' })),
+      );
+      await expectCode(service.resolveBooking(onDemand, { date: '2099-07-04', pax_adults: 1 }), 'SERVICE_PLAN_028');
+    });
+
+    it('sin pos.business_hours usa el fallback legado store_business_hours', async () => {
       const { service, prisma } = buildDb();
       prisma.store_business_hours.findMany.mockResolvedValue(
-        [1, 2, 3, 4, 5].map((d) => ({ day_of_week: d })),
+        [1, 2, 3, 4, 5].map((d) => ({ day_of_week: d, start_time: '08:00', end_time: '18:00' })),
       );
-      // 2099-07-01 es miércoles.
-      await expect(
-        service.resolveBooking({ ...planProduct, plan_departure_mode: 'on_demand' }, { date: '2099-07-01', pax_adults: 1 }),
-      ).resolves.toMatchObject({ date: '2099-07-01' });
+      await expectCode(service.resolveBooking(onDemand, { date: '2099-07-04', pax_adults: 1 }), 'SERVICE_PLAN_028');
+      await expect(service.resolveBooking(onDemand, { date: '2099-07-01', pax_adults: 1 })).resolves.toMatchObject({
+        date: '2099-07-01',
+      });
+    });
+
+    it('tienda sin horarios configurados sigue permitiendo reservar cualquier día', async () => {
+      const { service } = buildDb();
+      await expect(service.resolveBooking(onDemand, { date: '2099-07-04', pax_adults: 1 })).resolves.toMatchObject({
+        date: '2099-07-04',
+      });
     });
 
     it('el override de la salida reemplaza al tramo', async () => {

@@ -1,9 +1,10 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { resolveStoreTimezone, localDateString } from '@common/utils/store-timezone.util';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { BusinessHoursService } from '../business-hours/business-hours.service';
 import {
   CreatePlanActivityDto,
   CreatePlanDepartureDto,
@@ -108,7 +109,17 @@ type DepartureRow = {
 
 @Injectable()
 export class ServicePlansService {
-  constructor(private readonly prisma: StorePrismaService) {}
+  private readonly businessHours: BusinessHoursService;
+
+  constructor(
+    private readonly prisma: StorePrismaService,
+    // QUI-1060 — horario de la tienda (fuente única `settings.pos.business_hours`,
+    // con el fallback legado que ya aplica ese servicio). Opcional solo para
+    // instanciar el servicio sin DI (specs); en Nest siempre se inyecta.
+    @Optional() businessHours?: BusinessHoursService,
+  ) {
+    this.businessHours = businessHours ?? new BusinessHoursService(prisma);
+  }
 
   // ---------------------------------------------------------------------------
   // Lectura
@@ -416,25 +427,22 @@ export class ServicePlansService {
 
   /**
    * QUI-1060 — "Fecha libre" no revisaba días no laborales. Se toma el horario
-   * de la tienda (`store_business_hours`): si la tienda configuró horarios y el
-   * día pedido no tiene ninguno, la salida no se ofrece. Sin horarios
-   * configurados no se bloquea nada (no habría regla que aplicar).
+   * de la tienda con `BusinessHoursService.loadStoreWindows` (la misma fuente
+   * que lee la disponibilidad: `store_settings.settings.pos.business_hours`,
+   * y la tabla legada `store_business_hours` solo como fallback). Si la tienda
+   * tiene horarios y el día pedido no tiene ningún bloque, la salida no se
+   * ofrece. Sin horarios configurados no se bloquea nada.
    */
   private async assertStoreOpenOn(product_id: number, date: string): Promise<void> {
     const product = await this.prisma.products.findFirst({
       where: { id: product_id },
       select: { store_id: true },
     });
-    if (!product) return;
-    // Defensivo: clientes/mocks sin la tabla no bloquean nada.
-    if (!this.prisma.store_business_hours) return;
-    const hours = await this.prisma.store_business_hours.findMany({
-      where: { store_id: product.store_id, is_active: true },
-      select: { day_of_week: true },
-    });
-    if (hours.length === 0) return;
+    if (!product?.store_id) return;
+    const windows = await this.businessHours.loadStoreWindows(product.store_id);
+    if (windows.size === 0) return;
     const weekday = new Date(`${date}T00:00:00.000Z`).getUTCDay();
-    if (!hours.some((row) => row.day_of_week === weekday)) {
+    if (!(windows.get(weekday)?.length)) {
       throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_028);
     }
   }
