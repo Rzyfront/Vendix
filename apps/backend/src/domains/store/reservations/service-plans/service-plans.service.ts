@@ -426,6 +426,8 @@ export class ServicePlansService {
       select: { store_id: true },
     });
     if (!product) return;
+    // Defensivo: clientes/mocks sin la tabla no bloquean nada.
+    if (!this.prisma.store_business_hours) return;
     const hours = await this.prisma.store_business_hours.findMany({
       where: { store_id: product.store_id, is_active: true },
       select: { day_of_week: true },

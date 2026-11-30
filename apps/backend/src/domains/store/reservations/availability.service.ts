@@ -319,6 +319,13 @@ export class AvailabilityService {
                 end_time: nextException?.custom_end_time || s.end_time,
               }));
 
+        // QUI-1060 — un servicio de 2+ días no cabe en la jornada de un día:
+        // la rejilla no produce nada y la pantalla decía "No hay horarios
+        // disponibles". Se cuenta lo producido para ofrecer UNA salida al
+        // inicio de la jornada cuando no cupo nada.
+        let producedThisProviderDay = 0;
+        let earliestClamp: number | null = null;
+
         // Process each block for this day
         for (const schedule of dayBlocks) {
           // Determinar horario efectivo (exception overrides entire day if set)
@@ -337,6 +344,10 @@ export class AvailabilityService {
           );
 
           for (const clamp of clamps) {
+            earliestClamp =
+              earliestClamp === null
+                ? clamp.startMin
+                : Math.min(earliestClamp, clamp.startMin);
             for (const slot of this.generateSlotSpans(clamp, duration, buffer)) {
               if (slot.startMin >= ownEnd) continue;
               const expanded = this.expandSlot(dateStr, slot);
@@ -379,6 +390,35 @@ export class AvailabilityService {
                   is_booked: false,
                 });
               }
+              slotMap.get(key)!.providers.push({
+                id: provider.id,
+                display_name: provider.display_name || '',
+                avatar_url: provider.avatar_url,
+              });
+              producedThisProviderDay += 1;
+            }
+          }
+        }
+
+        // QUI-1060 — servicio de más de un día sin hueco en la rejilla: se
+        // ofrece la salida a la hora de apertura del profesional y se valida
+        // el tramo completo (el `end_date` lo calcula `expandSlot`).
+        if (producedThisProviderDay === 0 && duration > 1440 && earliestClamp !== null) {
+          const slot: Span = { startMin: earliestClamp, endMin: earliestClamp + duration };
+          const expanded = this.expandSlot(dateStr, slot);
+          const inRange = expanded.date >= date_from && expanded.date <= date_to;
+          const notPast = !(expanded.date === todayLocal && expanded.start_time < nowHHMM);
+          if (inRange && notPast) {
+            const providerBooked = existingBookings.some(
+              (b) =>
+                b.provider_id === provider.id &&
+                spansOverlap(bookingMinuteSpan(b, dateStr), slot),
+            );
+            const key = `${expanded.date}|${expanded.start_time}|${expanded.end_time}`;
+            if (!slotMap.has(key)) {
+              slotMap.set(key, { ...expanded, providers: [], is_booked: providerBooked });
+            }
+            if (!providerBooked) {
               slotMap.get(key)!.providers.push({
                 id: provider.id,
                 display_name: provider.display_name || '',

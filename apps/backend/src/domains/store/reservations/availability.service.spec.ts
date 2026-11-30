@@ -514,6 +514,38 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
     expect(slots.some((s) => s.end_date)).toBe(false);
   });
 
+  // QUI-1060 — servicio de 2+ días CON profesional: antes la rejilla no cabía en
+  // la jornada y la pantalla decía "No hay horarios disponibles".
+  it('QUI-1060: un servicio de 2880 min con profesional ofrece UNA salida al abrir su jornada', async () => {
+    const { service } = buildService({
+      product: { service_duration_minutes: 2880 },
+      storeHours: [{ day_of_week: 1, start_time: '08:00', end_time: '18:00' }],
+      providers: ana,
+      schedules: [{ provider_id: 5, day_of_week: 1, start_time: '09:00', end_time: '18:00', is_active: true }],
+    });
+    const slots = await service.getAvailableSlots(10, '2026-11-16', '2026-11-16');
+    expect(slots).toHaveLength(1);
+    expect(slots[0]).toMatchObject({
+      date: '2026-11-16',
+      start_time: '09:00',
+      end_time: '09:00',
+      end_date: '2026-11-18',
+    });
+    expect(slots[0].available_providers.map((p) => p.id)).toEqual([5]);
+  });
+
+  it('QUI-1060: la rejilla normal sigue igual para un servicio que cabe en el día', async () => {
+    const { service } = buildService({
+      product: { service_duration_minutes: 120 },
+      storeHours: [{ day_of_week: 1, start_time: '08:00', end_time: '12:00' }],
+      providers: ana,
+      schedules: [{ provider_id: 5, day_of_week: 1, start_time: '08:00', end_time: '12:00', is_active: true }],
+    });
+    const slots = await service.getAvailableSlots(10, '2026-11-16', '2026-11-16');
+    expect(slots.map((s) => s.start_time)).toEqual(['08:00', '10:00']);
+    expect(slots.some((s) => s.end_date)).toBe(false);
+  });
+
   describe('isSlotAvailable', () => {
     const build = () => buildService({ storeHours: nightStore, providers: ana, schedules: nightProvider });
 

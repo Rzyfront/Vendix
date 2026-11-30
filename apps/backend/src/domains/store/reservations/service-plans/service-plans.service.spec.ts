@@ -90,6 +90,9 @@ function buildDb() {
     service_plan_pax_prices: delegate(tiers),
     service_plan_activities: delegate([]),
     bookings: delegate(bookings),
+    // QUI-1060 — "fecha libre" consulta los horarios de la tienda para saber si
+    // atiende ese día. Sin filas configuradas no se bloquea nada.
+    store_business_hours: { findMany: jest.fn(async () => []) },
     store_settings: { findFirst: jest.fn(async () => ({ settings: {}, stores: { timezone: 'America/Bogota' } })) },
     $executeRaw: jest.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
       await Promise.resolve();
@@ -209,6 +212,31 @@ describe('ServicePlansService (QUI-1060)', () => {
         { date: '2099-07-01', pax_adults: 2, pax_children: 1 },
       );
       expect(result).toMatchObject({ date: '2099-07-01', endDate: '2099-07-03', departureId: null, totalPax: 3, price: 1_800_000, priceSource: 'tier' });
+    });
+
+    // QUI-1060 — "fecha libre" no revisaba los días no laborales de la tienda.
+    it('fecha libre rechaza un día que la tienda no atiende', async () => {
+      const { service, prisma } = buildDb();
+      // Tienda con horario solo de lunes a viernes (1..5).
+      prisma.store_business_hours.findMany.mockResolvedValue(
+        [1, 2, 3, 4, 5].map((d) => ({ day_of_week: d })),
+      );
+      // 2099-07-04 es sábado.
+      await expectCode(
+        service.resolveBooking({ ...planProduct, plan_departure_mode: 'on_demand' }, { date: '2099-07-04', pax_adults: 1 }),
+        'SERVICE_PLAN_028',
+      );
+    });
+
+    it('fecha libre acepta un día laboral de la tienda', async () => {
+      const { service, prisma } = buildDb();
+      prisma.store_business_hours.findMany.mockResolvedValue(
+        [1, 2, 3, 4, 5].map((d) => ({ day_of_week: d })),
+      );
+      // 2099-07-01 es miércoles.
+      await expect(
+        service.resolveBooking({ ...planProduct, plan_departure_mode: 'on_demand' }, { date: '2099-07-01', pax_adults: 1 }),
+      ).resolves.toMatchObject({ date: '2099-07-01' });
     });
 
     it('el override de la salida reemplaza al tramo', async () => {
