@@ -1,7 +1,17 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma, ai_model_type_enum } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { AIEngineService } from '../../../ai-engine/ai-engine.service';
+import type { AIResponse } from '../../../ai-engine/interfaces/ai-provider.interface';
+import {
+  VEX_CLASSIFIER_APP_KEY,
+  VexClassifierService,
+} from '../../../ai-engine/vex-classifier.service';
+import {
+  AGENT_GUARDRAIL_APP_KEY,
+  AGENT_GUARDRAIL_RESPONDER_APP_KEY,
+  AgentGuardrailService,
+} from '../../../ai-engine/guardrail/agent-guardrail.service';
 import {
   AgentDeadline,
   agentDeadlineContext,
@@ -10,6 +20,9 @@ import {
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { isSystemAppKey } from '../../../ai-engine/system-app-keys';
 import { CreateAIAppDto, UpdateAIAppDto, AIAppQueryDto } from './dto';
+
+const DEFAULT_TEXT_TEST_MESSAGE =
+  'Responde brevemente "OK" para confirmar que la aplicación funciona.';
 
 /**
  * Plazo máximo de la prueba manual de una aplicación (Super Admin › AI Engine).
@@ -45,6 +58,8 @@ export class AIEngineAppsService {
   constructor(
     private readonly prisma: GlobalPrismaService,
     private readonly aiEngine: AIEngineService,
+    @Optional() private readonly vexClassifier?: VexClassifierService,
+    @Optional() private readonly agentGuardrail?: AgentGuardrailService,
   ) {}
 
   /**
@@ -315,7 +330,7 @@ export class AIEngineAppsService {
       throw new VendixHttpException(ErrorCodes.AI_APP_005);
     }
 
-    return this.prisma.ai_engine_applications.update({
+    const updated = await this.prisma.ai_engine_applications.update({
       where: { id },
       data: {
         ...dto,
@@ -343,6 +358,23 @@ export class AIEngineAppsService {
         },
       },
     });
+
+    if (
+      existing.key === VEX_CLASSIFIER_APP_KEY ||
+      updated.key === VEX_CLASSIFIER_APP_KEY
+    ) {
+      this.vexClassifier?.invalidate();
+    }
+    if (
+      existing.key === AGENT_GUARDRAIL_APP_KEY ||
+      existing.key === AGENT_GUARDRAIL_RESPONDER_APP_KEY ||
+      updated.key === AGENT_GUARDRAIL_APP_KEY ||
+      updated.key === AGENT_GUARDRAIL_RESPONDER_APP_KEY
+    ) {
+      this.agentGuardrail?.invalidate();
+    }
+
+    return updated;
   }
 
   async remove(id: number) {
@@ -418,7 +450,7 @@ export class AIEngineAppsService {
       // honran; `deadline.run` responde a tiempo aunque alguno no la honre.
       response = await agentDeadlineContext.run(deadline, () =>
         deadline.run(() =>
-          this.executeTestByType(app.key, executionType, testVars),
+          this.executeTestByType(app, executionType, testVars),
         ),
       );
     } catch (error) {
@@ -536,17 +568,28 @@ export class AIEngineAppsService {
   }
 
   private async executeTestByType(
-    appKey: string,
+    app: {
+      key: string;
+      prompt_template?: string | null;
+      config?: { model_id?: string | null } | null;
+    },
     executionType: string,
     testVars: Record<string, string>,
   ): Promise<any> {
+    if (app.key === VEX_CLASSIFIER_APP_KEY) {
+      return this.testVexClassifier(app);
+    }
+    if (app.key === AGENT_GUARDRAIL_APP_KEY) {
+      return this.testAgentGuardrail(app);
+    }
+
     switch (executionType) {
       case 'image':
-        return this.aiEngine.runImage(appKey, testVars);
+        return this.aiEngine.runImage(app.key, testVars);
       case 'embedding':
-        return this.aiEngine.runEmbedding(appKey, testVars);
+        return this.aiEngine.runEmbedding(app.key, testVars);
       case 'audio':
-        return this.aiEngine.run(appKey, testVars, [
+        return this.aiEngine.run(app.key, testVars, [
           {
             role: 'user',
             content: [
@@ -565,12 +608,12 @@ export class AIEngineAppsService {
           },
         ]);
       case 'video':
-        return this.aiEngine.runVideo(appKey, testVars);
+        return this.aiEngine.runVideo(app.key, testVars);
       case 'speech':
-        return this.aiEngine.runSpeech(appKey, testVars);
+        return this.aiEngine.runSpeech(app.key, testVars);
       case 'transcription':
         return this.aiEngine.runTranscription(
-          appKey,
+          app.key,
           {
             inputAudio: {
               data: this.buildSilentWavBase64(),
@@ -580,15 +623,88 @@ export class AIEngineAppsService {
           testVars,
         );
       case 'rerank':
-        return this.aiEngine.runRerank(appKey, testVars, {
+        return this.aiEngine.runRerank(app.key, testVars, {
           query: 'Which document says Test?',
           documents: ['Test document', 'Unrelated document'],
           topN: 1,
         });
       case 'text':
       default:
-        return this.aiEngine.run(appKey, testVars);
+        return app.prompt_template?.trim()
+          ? this.aiEngine.run(app.key, testVars)
+          : this.aiEngine.run(app.key, testVars, [
+              {
+                role: 'user',
+                content: DEFAULT_TEXT_TEST_MESSAGE,
+              },
+            ]);
     }
+  }
+
+  private async testVexClassifier(app: {
+    config?: { model_id?: string | null } | null;
+  }): Promise<{
+    success: boolean;
+    content?: string;
+    error?: string;
+  }> {
+    if (!this.vexClassifier) {
+      return {
+        success: false,
+        error: 'El servicio del clasificador de Vex no está disponible.',
+      };
+    }
+    this.vexClassifier.invalidate();
+    const verdict = await this.vexClassifier.readConfirmation(
+      'Sí, dale, aplícalo',
+      '¿Aplico los cambios en el inventario?',
+    );
+    const model = app.config?.model_id?.trim() || 'sin modelo';
+    if (verdict.value === 'unavailable') {
+      return {
+        success: false,
+        error: `El clasificador no pudo evaluar la prueba (${verdict.reason}) · modelo: ${model}.`,
+      };
+    }
+    const confidence =
+      verdict.confidence !== null ? verdict.confidence.toFixed(2) : 'N/A';
+    return {
+      success: true,
+      content: `Veredicto: ${verdict.value} · Confianza: ${confidence} · Modelo: ${model}`,
+    };
+  }
+
+  private async testAgentGuardrail(app: {
+    config?: { model_id?: string | null } | null;
+  }): Promise<{
+    success: boolean;
+    content?: string;
+    usage?: AIResponse['usage'];
+    error?: string;
+  }> {
+    if (!this.agentGuardrail) {
+      return {
+        success: false,
+        error: 'El servicio del guardarraíl no está disponible.',
+      };
+    }
+    const result = await this.agentGuardrail.testClassification(
+      'Hola, ¿qué productos hay disponibles en la tienda?',
+    );
+    const model = result.model || app.config?.model_id?.trim() || 'sin modelo';
+    if (!result.ok) {
+      return {
+        success: false,
+        error: `El guardarraíl no pudo evaluar la prueba (${result.reason}) · modelo: ${model}.`,
+      };
+    }
+    const confidence =
+      result.confidence !== null ? result.confidence.toFixed(2) : 'N/A';
+    return {
+      success: true,
+      content: `Veredicto: ${result.verdict} · Confianza: ${confidence} · Modelo: ${model}`,
+      usage: result.usage,
+    };
   }
 
   private extractTestContent(response: any): string | undefined {
