@@ -1961,3 +1961,267 @@ describe('AIEngineService H full-batch schema boundary', () => {
     expect(consume).not.toHaveBeenCalled();
   });
 });
+
+describe('AIEngineService.testProvider (decisions vs chat)', () => {
+  const buildService = (env: Record<string, string> = {}) => {
+    const prisma = {
+      ai_engine_configs: {
+        findUnique: jest.fn(),
+        update: jest.fn().mockResolvedValue({}),
+      },
+    };
+    const service = new AIEngineService(
+      prisma as any,
+      { get: jest.fn((key: string) => env[key]) } as any,
+      { on: jest.fn() } as any,
+      {
+        calculateCost: jest.fn().mockReturnValue(0),
+        logRequest: jest.fn(),
+      } as any,
+      { emit: jest.fn() } as any,
+      {
+        canUseAIFeature: jest.fn().mockResolvedValue({ allowed: true }),
+      } as any,
+      { isEnforce: jest.fn().mockReturnValue(false) } as any,
+    );
+    return { service, prisma };
+  };
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('tests decisions models via POST /api/alpha/decisions with choice contract and updates status', async () => {
+    const { service, prisma } = buildService();
+    const secret = 'sk-or-v1-secret-should-not-leak';
+    prisma.ai_engine_configs.findUnique.mockResolvedValue({
+      id: 24,
+      provider: 'openrouter',
+      sdk_type: 'openai_compatible',
+      model_id: 'typesafe/jev-1.14',
+      base_url: 'https://openrouter.ai/api/v1',
+      api_key_ref: secret,
+      is_active: true,
+    });
+    const cachedTest = jest.fn();
+    (service as any).providers.set(24, { testConnection: cachedTest });
+
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue({
+      status: 200,
+      json: async () => ({
+        answers: {
+          status: { type: 'choice', choice: 'ok', confidence: 0.99 },
+        },
+      }),
+    } as unknown as Response);
+
+    const result = await service.testProvider(24);
+
+    expect(result.success).toBe(true);
+    expect(result.message).toContain('typesafe/jev-1.14');
+    expect(result.message).not.toContain(secret);
+    expect(cachedTest).not.toHaveBeenCalled();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(url).toBe('https://openrouter.ai/api/alpha/decisions');
+    expect(init?.method).toBe('POST');
+    expect(init?.redirect).toBe('error');
+    expect(init?.signal).toBeInstanceOf(AbortSignal);
+    expect(init?.headers).toEqual({
+      Authorization: `Bearer ${secret}`,
+      'Content-Type': 'application/json',
+    });
+    const body = JSON.parse(String(init?.body));
+    expect(body.model).toBe('typesafe/jev-1.14');
+    expect(typeof body.state).toBe('string');
+    expect(body.questions.status.type).toBe('choice');
+    expect(Object.keys(body.questions.status.criteria)).toHaveLength(2);
+
+    expect(prisma.ai_engine_configs.update).toHaveBeenCalledWith({
+      where: { id: 24 },
+      data: {
+        last_tested_at: expect.any(Date),
+        last_test_ok: true,
+      },
+    });
+  });
+
+  it('resolves API key from environment via resolveConfigApiKey when api_key_ref is empty', async () => {
+    const { service, prisma } = buildService({
+      AI_OPENROUTER_API_KEY: 'sk-env-openrouter-key',
+    });
+    prisma.ai_engine_configs.findUnique.mockResolvedValue({
+      id: 25,
+      provider: 'openrouter',
+      sdk_type: 'openai_compatible',
+      model_id: 'typesafe/jev-1.14',
+      base_url: null,
+      api_key_ref: null,
+      is_active: true,
+    });
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue({
+      status: 200,
+      json: async () => ({
+        answers: { status: { type: 'choice', choice: 'ok' } },
+      }),
+    } as unknown as Response);
+
+    const result = await service.testProvider(25);
+
+    expect(result.success).toBe(true);
+    expect(fetchSpy.mock.calls[0][1]?.headers).toEqual(
+      expect.objectContaining({
+        Authorization: 'Bearer sk-env-openrouter-key',
+      }),
+    );
+  });
+
+  it('returns actionable message on 4xx without leaking raw body or API key', async () => {
+    const { service, prisma } = buildService();
+    const secret = 'sk-or-v1-ultra-secret-999';
+    prisma.ai_engine_configs.findUnique.mockResolvedValue({
+      id: 24,
+      provider: 'openrouter',
+      sdk_type: 'openai_compatible',
+      model_id: 'typesafe/jev-1.14',
+      base_url: 'https://openrouter.ai/api/v1',
+      api_key_ref: secret,
+    });
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue({
+      status: 401,
+      text: async () => `raw provider error with ${secret}`,
+      json: async () => ({ error: `raw provider error with ${secret}` }),
+    } as unknown as Response);
+
+    const result = await service.testProvider(24);
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('401');
+    expect(result.message).not.toContain(secret);
+    expect(result.message).not.toContain('raw provider error');
+    expect(prisma.ai_engine_configs.update).toHaveBeenCalledWith({
+      where: { id: 24 },
+      data: {
+        last_tested_at: expect.any(Date),
+        last_test_ok: false,
+      },
+    });
+  });
+
+  it('returns failure on 200 when answers payload is missing or invalid', async () => {
+    const { service, prisma } = buildService();
+    prisma.ai_engine_configs.findUnique.mockResolvedValue({
+      id: 24,
+      provider: 'openrouter',
+      sdk_type: 'openai_compatible',
+      model_id: 'typesafe/jev-1.14',
+      api_key_ref: 'sk-valid',
+    });
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue({
+      status: 200,
+      json: async () => ({ answers: { status: { type: 'refusal' } } }),
+    } as unknown as Response);
+
+    const result = await service.testProvider(24);
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('typesafe/jev-1.14');
+    expect(prisma.ai_engine_configs.update).toHaveBeenCalledWith({
+      where: { id: 24 },
+      data: {
+        last_tested_at: expect.any(Date),
+        last_test_ok: false,
+      },
+    });
+  });
+
+  it('rejects disallowed hosts for decisions models before calling fetch', async () => {
+    const { service, prisma } = buildService();
+    prisma.ai_engine_configs.findUnique.mockResolvedValue({
+      id: 24,
+      provider: 'openrouter',
+      sdk_type: 'openai_compatible',
+      model_id: 'typesafe/jev-1.14',
+      base_url: 'https://evil.example.com/api/v1',
+      api_key_ref: 'sk-valid',
+    });
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+
+    const result = await service.testProvider(24);
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('openrouter.ai');
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(prisma.ai_engine_configs.update).toHaveBeenCalledWith({
+      where: { id: 24 },
+      data: {
+        last_tested_at: expect.any(Date),
+        last_test_ok: false,
+      },
+    });
+  });
+
+  it('aborts and fails cleanly when decisions test exceeds timeout', async () => {
+    const { service, prisma } = buildService();
+    (service as unknown as { decisionsTestTimeoutMs: number }).decisionsTestTimeoutMs = 25;
+    prisma.ai_engine_configs.findUnique.mockResolvedValue({
+      id: 24,
+      provider: 'openrouter',
+      sdk_type: 'openai_compatible',
+      model_id: 'typesafe/jev-1.14',
+      api_key_ref: 'sk-valid',
+    });
+    let capturedSignal: AbortSignal | undefined;
+    jest.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+      capturedSignal = init?.signal ?? undefined;
+      return new Promise(() => undefined);
+    });
+
+    const result = await service.testProvider(24);
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('tiempo límite');
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(prisma.ai_engine_configs.update).toHaveBeenCalledWith({
+      where: { id: 24 },
+      data: {
+        last_tested_at: expect.any(Date),
+        last_test_ok: false,
+      },
+    });
+  });
+
+  it('keeps testing chat models via provider.testConnection unchanged', async () => {
+    const { service, prisma } = buildService();
+    prisma.ai_engine_configs.findUnique.mockResolvedValue({
+      id: 7,
+      provider: 'openrouter',
+      sdk_type: 'openai_compatible',
+      model_id: 'openai/gpt-4o-mini',
+      api_key_ref: 'sk-chat-key',
+    });
+    const chatTest = jest.fn().mockResolvedValue({
+      success: true,
+      message: 'Connection successful. Model: openai/gpt-4o-mini',
+    });
+    (service as any).providers.set(7, { testConnection: chatTest });
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+
+    const result = await service.testProvider(7);
+
+    expect(chatTest).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      success: true,
+      message: 'Connection successful. Model: openai/gpt-4o-mini',
+    });
+    expect(prisma.ai_engine_configs.update).toHaveBeenCalledWith({
+      where: { id: 7 },
+      data: {
+        last_tested_at: expect.any(Date),
+        last_test_ok: true,
+      },
+    });
+  });
+});
