@@ -1443,9 +1443,83 @@ describe('RecipesService — vigencia + ciclo completo (recetas-kds paso 1)', ()
       const result = await inStore(() => service.restore(10));
       expect(recipes.update).toHaveBeenCalledWith({
         where: { id: 10 },
-        data: { is_active: true, updated_at: expect.any(Date) },
+        data: { is_active: true, status: 'active', updated_at: expect.any(Date) },
       });
       expect(result.is_active).toBe(true);
+    });
+
+    it('softDelete deja is_active=false y status=archived coherentes', async () => {
+      const { service, recipes } = await buildVigenciaService({
+        recipes: [
+          { id: 10, product_id: 1, product_variant_id: null, is_active: true },
+        ],
+        itemQuantities: [1],
+      });
+
+      await inStore(() => service.softDelete(10));
+      expect(recipes.update).toHaveBeenCalledWith({
+        where: { id: 10 },
+        data: { is_active: false, status: 'archived', updated_at: expect.any(Date) },
+      });
+    });
+
+    it('update(is_active=false/true) sincroniza status con is_active', async () => {
+      const { service, recipes } = await buildVigenciaService({
+        recipes: [
+          { id: 10, product_id: 1, product_variant_id: null, is_active: true },
+        ],
+        itemQuantities: [1],
+      });
+
+      await inStore(() => service.update(10, { is_active: false }));
+      expect(recipes.update).toHaveBeenCalledWith({
+        where: { id: 10 },
+        data: { is_active: false, status: 'archived', updated_at: expect.any(Date) },
+      });
+
+      recipes.update.mockClear();
+      await inStore(() => service.update(10, { is_active: true }));
+      expect(recipes.update).toHaveBeenCalledWith({
+        where: { id: 10 },
+        data: { is_active: true, status: 'active', updated_at: expect.any(Date) },
+      });
+    });
+
+    it('create sincroniza status con is_active (active por defecto, archived si is_active=false)', async () => {
+      const { service, recipes } = await buildVigenciaService({
+        recipes: [],
+        itemQuantities: [],
+      });
+
+      await inStore(() =>
+        service.create({
+          product_id: 1,
+          yield_quantity: 1,
+          yield_unit: 'und',
+          is_active: false,
+        } as any),
+      );
+      expect(recipes.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          is_active: false,
+          status: 'archived',
+        }),
+      });
+
+      recipes.create.mockClear();
+      await inStore(() =>
+        service.create({
+          product_id: 1,
+          yield_quantity: 1,
+          yield_unit: 'und',
+        } as any),
+      );
+      expect(recipes.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          is_active: true,
+          status: 'active',
+        }),
+      });
     });
 
     it('responde RECIPE_ACTIVATION_BLOCKED_INVALID_ITEMS si un ítem tiene cantidad 0', async () => {
