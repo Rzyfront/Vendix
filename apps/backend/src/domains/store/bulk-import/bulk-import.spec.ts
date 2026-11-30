@@ -140,6 +140,16 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
       expect(firstDry.duplicates[0].proposed_values[8].resolved).toBe('20008-9');
       expect(productsBulk.uploadProducts).not.toHaveBeenCalled();
 
+      // Hallazgo 10: a session that still needs a decision is never applied (409)
+      await expect(
+        service.apply('products', PRODUCTS_APPLY, {
+          session_id: firstDry.session_id,
+          orphan_variant_policy: 'discard',
+          initial_load_ack: true,
+        }),
+      ).rejects.toMatchObject({ errorCode: 'SYS_CONFLICT_001' });
+      expect(productsBulk.uploadProducts).not.toHaveBeenCalled();
+
       // 2. Confirmed suffix rule resolves all 77 rows cleanly
       const secondDry = await service.dryRun('products', {
         attachment_id: 'att_320',
@@ -253,10 +263,14 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
       expect(variants[1].price_override).toBe(48000);
       expect(variants[1].stock_quantity).toBe(15);
 
-      // Applying without resolving orphan policy is blocked
+      // Applying without resolving orphan policy is blocked (409, hallazgo 10)
+      await expect(
+        service.apply('products', PRODUCTS_APPLY, { session_id: dryAsk.session_id }),
+      ).rejects.toMatchObject({ errorCode: 'SYS_CONFLICT_001' });
       await expect(
         service.apply('products', PRODUCTS_APPLY, { session_id: dryAsk.session_id }),
       ).rejects.toThrow(/orphan_variant_policy/i);
+      expect(productsBulk.uploadProducts).not.toHaveBeenCalled();
 
       // With orphan_variant_policy='discard', parent->variants applies cleanly
       const dryDiscard = await service.dryRun('products', {
@@ -385,5 +399,54 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
       ).rejects.toMatchObject({ errorCode: 'SYS_FORBIDDEN_001' });
     });
     expect(productsBulk.uploadProducts).not.toHaveBeenCalled();
+  });
+  it('Hallazgo 9: la política de huérfanas enviada en el apply crea la fila como producto independiente o la reporta como descartada, nunca en silencio', async () => {
+    const rows = [
+      { Nombre: 'Camiseta', Codigo: 'CAM-01', Precio: '45000' },
+      {
+        Nombre: 'Pantalón L Negro',
+        Codigo: 'PANT-L',
+        'SKU Padre': 'PANT-PADRE-INEXISTENTE',
+        Talla: 'L',
+        Precio: '90000',
+      },
+    ];
+
+    await runWithContext(CTX, async () => {
+      // create_standalone at apply time
+      const dryStandalone = await service.dryRun('products', { rows });
+      expect(dryStandalone.status).toBe('needs_decision');
+      const standalone = await service.apply('products', PRODUCTS_APPLY, {
+        session_id: dryStandalone.session_id,
+        orphan_variant_policy: 'create_standalone',
+        initial_load_ack: true,
+      });
+      expect(standalone.created).toBe(2);
+      expect(standalone.skipped).toBe(0);
+      const sent = productsBulk.uploadProducts.mock.calls[0][0].products;
+      expect(sent.map((p: any) => p.sku)).toEqual(['CAM-01', 'PANT-L']);
+      expect(sent[1].variants).toBeUndefined();
+
+      // discard at apply time: explicit skipped result, nothing written
+      const dryDiscard = await service.dryRun('products', { rows });
+      const discarded = await service.apply('products', PRODUCTS_APPLY, {
+        session_id: dryDiscard.session_id,
+        orphan_variant_policy: 'discard',
+        initial_load_ack: true,
+      });
+      expect(discarded.created).toBe(1);
+      expect(discarded.skipped).toBe(1);
+      expect(discarded.results).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            row: 2,
+            status: 'skipped',
+            code: 'ORPHAN_VARIANT_DISCARDED',
+          }),
+        ]),
+      );
+      const sentDiscard = productsBulk.uploadProducts.mock.calls[1][0].products;
+      expect(sentDiscard.map((p: any) => p.sku)).toEqual(['CAM-01']);
+    });
   });
 });

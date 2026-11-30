@@ -195,6 +195,12 @@ export interface BulkImportSessionRecord {
   uniqueness_rule: UniquenessRule;
   orphan_variant_policy: OrphanVariantPolicy;
   initial_load_requires_ack?: boolean;
+  /**
+   * Verbatim entry of `pending_decisions` that asks what to do with orphan
+   * variants. It is the only decision an apply settles by itself, through
+   * `orphan_variant_policy`; every other pending decision needs a new dry-run.
+   */
+  orphan_decision?: string;
   summary: BulkImportSessionSummary;
   rows: BulkPreparedRow[];
   issues: BulkImportRowIssue[];
@@ -259,6 +265,8 @@ export interface BulkImportHandlerDryRunOutput {
   variants_summary?: BulkProductVariantsSummary;
   initial_load_requires_ack?: boolean;
   pending_decisions: string[];
+  /** See `BulkImportSessionRecord.orphan_decision`. */
+  orphan_decision?: string;
   handler_meta?: Record<string, unknown>;
 }
 

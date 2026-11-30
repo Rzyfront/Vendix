@@ -475,13 +475,13 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
       });
     }
 
+    let orphanDecision: string | undefined;
     if (
       orphanVariants.length > 0 &&
       ctx.input.orphan_variant_policy === 'ask'
     ) {
-      pendingDecisions.push(
-        `Se encontraron ${orphanVariants.length} fila(s) de variante sin producto padre en el archivo (filas ${orphanVariants.map((o) => o.row).slice(0, 5).join(', ')}). Pregunta a la persona si desea crearlas como productos independientes (orphan_variant_policy="create_standalone") o descartarlas (orphan_variant_policy="discard"). Nunca inventes el padre.`,
-      );
+      orphanDecision = `Se encontraron ${orphanVariants.length} fila(s) de variante sin producto padre en el archivo (filas ${orphanVariants.map((o) => o.row).slice(0, 5).join(', ')}). Pregunta a la persona si desea crearlas como productos independientes (orphan_variant_policy="create_standalone") o descartarlas (orphan_variant_policy="discard"). Nunca inventes el padre.`;
+      pendingDecisions.push(orphanDecision);
     }
 
     const variantsSummary: BulkProductVariantsSummary | undefined =
@@ -506,6 +506,7 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
       variants_summary: variantsSummary,
       initial_load_requires_ack: false,
       pending_decisions: pendingDecisions,
+      orphan_decision: orphanDecision,
       handler_meta: {
         has_initial_stock: hasInitialStock,
       },

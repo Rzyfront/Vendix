@@ -277,6 +277,7 @@ export class BulkImportService {
       uniqueness_rule: input.uniqueness_rule,
       orphan_variant_policy: input.orphan_variant_policy,
       initial_load_requires_ack: handlerResult.initial_load_requires_ack,
+      orphan_decision: handlerResult.orphan_decision,
       summary,
       rows: handlerResult.rows,
       issues: handlerResult.issues,
@@ -334,6 +335,29 @@ export class BulkImportService {
       );
     }
 
+    // An open decision blocks every write. The orphan-variant question is the
+    // only one an apply can answer, through `orphan_variant_policy`.
+    const effectiveOrphanPolicy =
+      dto.orphan_variant_policy ?? session.orphan_variant_policy;
+    const openDecisions = session.pending_decisions.filter(
+      (decision) =>
+        !(
+          effectiveOrphanPolicy !== 'ask' &&
+          decision === session.orphan_decision
+        ),
+    );
+    if (openDecisions.length > 0) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_CONFLICT_001,
+        `La sesión tiene decisiones pendientes y no se aplica nada hasta resolverlas: ${openDecisions.join(' | ')}`,
+      );
+    }
+    if (session.orphan_decision && effectiveOrphanPolicy !== 'ask') {
+      // Saved with the page result, so later pages keep the same answer.
+      session.orphan_variant_policy = effectiveOrphanPolicy;
+      session.pending_decisions = openDecisions;
+    }
+
     const offset = Math.max(0, dto.offset ?? 0);
     const limit = Math.min(
       BULK_IMPORT_MAX_RECORDS,
@@ -349,20 +373,6 @@ export class BulkImportService {
     );
     if (cached) {
       return { ...cached, replayed: true };
-    }
-
-    // Check unresolved blockers before acquiring write lock
-    const effectiveOrphanPolicy =
-      dto.orphan_variant_policy ?? session.orphan_variant_policy;
-    if (
-      session.variants_summary &&
-      session.variants_summary.orphan_variants.length > 0 &&
-      effectiveOrphanPolicy === 'ask'
-    ) {
-      throw new VendixHttpException(
-        ErrorCodes.SYS_VALIDATION_001,
-        'Hay variantes sin producto padre en el archivo. Indica orphan_variant_policy ("create_standalone" o "discard") antes de aplicar.',
-      );
     }
 
     if (session.initial_load_requires_ack && dto.initial_load_ack !== true) {
@@ -400,6 +410,40 @@ export class BulkImportService {
             status: 'skipped',
             code: 'ALREADY_APPLIED',
             message: 'Fila ya aplicada anteriormente en esta sesión.',
+          });
+          continue;
+        }
+        if (
+          row.action === 'error' &&
+          effectiveOrphanPolicy !== 'ask' &&
+          this.isPendingOrphanRow(row)
+        ) {
+          // The orphan question was answered at apply time: never drop the
+          // row silently.
+          if (effectiveOrphanPolicy === 'discard') {
+            preSkippedResults.push({
+              row: row.row_number,
+              status: 'skipped',
+              code: 'ORPHAN_VARIANT_DISCARDED',
+              message:
+                'Variante sin producto padre descartada por orphan_variant_policy="discard"; no se creó nada.',
+            });
+            continue;
+          }
+          candidates.push({
+            ...row,
+            action: row.existing_id ? 'update' : 'create',
+            issues: row.issues.map((issue) =>
+              issue.code === 'ORPHAN_VARIANT'
+                ? {
+                    ...issue,
+                    code: 'ORPHAN_VARIANT_STANDALONE',
+                    severity: 'warning' as const,
+                    message:
+                      'Variante sin producto padre creada como producto independiente por orphan_variant_policy="create_standalone".',
+                  }
+                : issue,
+            ),
           });
           continue;
         }
@@ -635,6 +679,15 @@ export class BulkImportService {
         issues: r.issues.map((i) => i.message),
       })),
     };
+  }
+
+  /** A row whose only blocking issue is the unanswered orphan-variant question. */
+  private isPendingOrphanRow(row: BulkPreparedRow): boolean {
+    const errors = row.issues.filter((issue) => issue.severity === 'error');
+    return (
+      errors.length > 0 &&
+      errors.every((issue) => issue.code === 'ORPHAN_VARIANT')
+    );
   }
 
   private computeSummary(rows: BulkPreparedRow[]): BulkImportSessionSummary {
