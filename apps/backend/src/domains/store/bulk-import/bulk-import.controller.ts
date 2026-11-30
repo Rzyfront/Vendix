@@ -24,9 +24,10 @@ import {
 /**
  * Generic bulk-import controller (F1 + F2).
  *
- * - Read-only endpoints: `map-columns`, `sessions/:sessionId`, and `*/dry-run`
- *   validate and stage sessions in Redis without writing any business rows.
- * - Apply endpoints (`*/apply`): each route declares the EXACT live permission
+ * - Read-only endpoints: `map-columns`, `sessions/:sessionId`, and the per-entity
+ *   `dry-run` endpoints validate and stage sessions in Redis without writing any
+ *   business rows.
+ * - Apply endpoints (`apply`): each route declares the EXACT live permission
  *   for its entity so `ApiCatalogService` + `write_endpoint` enforce
  *   `permissions ∩ role` and human confirmation before any persistence.
  */

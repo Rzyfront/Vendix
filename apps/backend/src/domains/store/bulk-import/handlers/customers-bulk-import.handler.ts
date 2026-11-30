@@ -155,7 +155,7 @@ export class CustomersBulkImportHandler implements BulkImportEntityHandler {
 
       // Reuse the exact BulkCustomerItemDto validator from CustomersBulkService
       const checked = await validateBulkRow(BulkCustomerItemDto, item.dto);
-      if (!checked.ok) {
+      if (checked.errors.length > 0) {
         for (const err of checked.errors) {
           rowIssues.push({
             row: item.row_number,

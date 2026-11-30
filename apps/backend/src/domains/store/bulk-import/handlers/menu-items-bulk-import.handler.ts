@@ -16,6 +16,19 @@ import {
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
 
 /**
+ * F2: los servicios de menús devuelven el registro de Prisma, cuyo `id` está
+ * tipado como opcional en el cliente del store. Se normaliza aquí para no
+ * propagar `undefined` a `createSection` / `addItem` (que exigen number).
+ */
+function requireNumericId(value: number | undefined | null, label: string): number {
+  const id = Number(value);
+  if (!Number.isFinite(id) || id <= 0) {
+    throw new Error(`El servicio no devolvió el identificador del ${label}.`);
+  }
+  return id;
+}
+
+/**
  * Menu items & sections bulk import handler (F2).
  *
  * Validates dishes, sections and menus with the exact same rules as
@@ -332,24 +345,24 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
       const d = row.data as Record<string, any>;
       try {
         const menuKey = String(d.menu_name).trim().toLowerCase();
-        let menuId = menuByName.get(menuKey);
+        let menuId = menuByName.get(menuKey) ?? 0;
         if (!menuId) {
           const createdMenu = await this.menusService.create({
             name: d.menu_name,
             is_active: true,
           });
-          menuId = createdMenu.id;
+          menuId = requireNumericId(createdMenu?.id, 'menú');
           menuByName.set(menuKey, menuId);
         }
 
         const secKey = `${menuId}|${String(d.section_name).trim().toLowerCase()}`;
-        let sectionId = sectionByKey.get(secKey);
+        let sectionId = sectionByKey.get(secKey) ?? 0;
         if (!sectionId) {
           const createdSec = await this.menuSectionsService.createSection(
             menuId,
             { name: d.section_name },
           );
-          sectionId = createdSec.id;
+          sectionId = requireNumericId(createdSec?.id, 'sección del menú');
           sectionByKey.set(secKey, sectionId);
         }
 
@@ -364,7 +377,7 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
             product_type: 'prepared' as any,
             is_sellable: true,
           } as any);
-          productId = createdProd.id;
+          productId = requireNumericId(createdProd?.id, 'plato');
         }
 
         if (!productId) {

@@ -451,9 +451,10 @@ export class RecipesBulkImportHandler implements BulkImportEntityHandler {
       const d = row.data as Record<string, any>;
       try {
         if (row.action === 'update' && row.existing_id) {
-          await this.recipesService.replaceItems(row.existing_id, {
-            items: d.items,
-          });
+          await this.recipesService.replaceItems(
+            row.existing_id,
+            (d.items ?? []) as any,
+          );
           out.push({
             row: row.row_number,
             status: 'updated',
@@ -471,9 +472,7 @@ export class RecipesBulkImportHandler implements BulkImportEntityHandler {
             preparation_notes: d.preparation_notes,
             is_active: false,
           } as any);
-          await this.recipesService.replaceItems(created.id, {
-            items: d.items,
-          });
+          await this.recipesService.replaceItems(created.id, (d.items ?? []) as any);
           await this.recipesService.update(created.id, {
             is_active: true,
           } as any);
