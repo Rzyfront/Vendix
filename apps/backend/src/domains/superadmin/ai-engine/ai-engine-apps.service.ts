@@ -1,6 +1,8 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { Prisma, ai_model_type_enum } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
+import { RequestContextService } from '../../../common/context/request-context.service';
 import { AIEngineService } from '../../../ai-engine/ai-engine.service';
 import type { AIResponse } from '../../../ai-engine/interfaces/ai-provider.interface';
 import {
@@ -23,6 +25,13 @@ import { CreateAIAppDto, UpdateAIAppDto, AIAppQueryDto } from './dto';
 
 const DEFAULT_TEXT_TEST_MESSAGE =
   'Responde brevemente "OK" para confirmar que la aplicación funciona.';
+
+/** Apps cuyas pruebas manuales registran siempre una línea de diagnóstico. */
+const DIAGNOSTIC_TEST_APP_KEYS: ReadonlySet<string> = new Set([
+  VEX_CLASSIFIER_APP_KEY,
+  AGENT_GUARDRAIL_APP_KEY,
+  AGENT_GUARDRAIL_RESPONDER_APP_KEY,
+]);
 
 /**
  * Plazo máximo de la prueba manual de una aplicación (Super Admin › AI Engine).
@@ -408,8 +417,20 @@ export class AIEngineAppsService {
    */
   async testApplication(id: number, clientSignal?: AbortSignal) {
     const app = await this.findOne(id);
+    const started = Date.now();
+    const isDiagnosticApp = DIAGNOSTIC_TEST_APP_KEYS.has(app.key);
+    const fallbackModel = app.config?.model_id?.trim() || 'sin modelo';
 
     if (!app.is_active) {
+      if (isDiagnosticApp) {
+        this.logDiagnosticAppTest({
+          appKey: app.key,
+          success: false,
+          reason: 'inactive',
+          model: fallbackModel,
+          latencyMs: Date.now() - started,
+        });
+      }
       return {
         success: false,
         error:
@@ -456,17 +477,34 @@ export class AIEngineAppsService {
     } catch (error) {
       const clientGone = !!clientSignal?.aborted;
       const timedOut = !clientGone && isAgentAbort(error, deadline.signal);
-      this.logger.warn(
-        `Test of AI app #${id} (${app.key}) failed: ${
-          clientGone
-            ? 'client disconnected, provider call cancelled'
-            : timedOut
-              ? `timeout after ${timeoutMs}ms`
-              : error instanceof Error
-                ? error.message
-                : String(error)
-        }`,
-      );
+      if (isDiagnosticApp) {
+        const reason = clientGone
+          ? 'cancelled'
+          : timedOut
+            ? 'timeout'
+            : error instanceof VendixHttpException
+              ? error.errorCode
+              : 'exception';
+        this.logDiagnosticAppTest({
+          appKey: app.key,
+          success: false,
+          reason,
+          model: fallbackModel,
+          latencyMs: Date.now() - started,
+        });
+      } else {
+        this.logger.warn(
+          `Test of AI app #${id} (${app.key}) failed: ${
+            clientGone
+              ? 'client disconnected, provider call cancelled'
+              : timedOut
+                ? `timeout after ${timeoutMs}ms`
+                : error instanceof Error
+                  ? error.message
+                  : String(error)
+          }`,
+        );
+      }
       return {
         success: false,
         error: clientGone
@@ -485,6 +523,21 @@ export class AIEngineAppsService {
       };
     } finally {
       deadline.dispose();
+    }
+
+    if (isDiagnosticApp) {
+      const model =
+        (typeof response?.model === 'string' && response.model.trim()) ||
+        fallbackModel;
+      this.logDiagnosticAppTest({
+        appKey: app.key,
+        success: Boolean(response?.success),
+        reason: response?.success
+          ? undefined
+          : this.extractSafeDiagnosticReason(response ?? {}),
+        model,
+        latencyMs: Date.now() - started,
+      });
     }
 
     return {
@@ -647,23 +700,46 @@ export class AIEngineAppsService {
     success: boolean;
     content?: string;
     error?: string;
+    reason?: string;
+    model?: string;
   }> {
+    const model = app.config?.model_id?.trim() || 'sin modelo';
     if (!this.vexClassifier) {
       return {
         success: false,
         error: 'El servicio del clasificador de Vex no está disponible.',
+        reason: 'service_unavailable',
+        model,
       };
     }
     this.vexClassifier.invalidate();
-    const verdict = await this.vexClassifier.readConfirmation(
+    let verdict = await this.vexClassifier.readConfirmation(
       'Sí, dale, aplícalo',
       '¿Aplico los cambios en el inventario?',
     );
-    const model = app.config?.model_id?.trim() || 'sin modelo';
+    if (
+      verdict.value === 'unavailable' &&
+      (verdict.reason === 'turn_cap' || verdict.reason === 'timeout')
+    ) {
+      const current = RequestContextService.asyncLocalStorage.getStore();
+      verdict = await RequestContextService.runIsolated(
+        {
+          ...(current ?? { is_super_admin: true, is_owner: false }),
+          request_id: randomUUID(),
+        },
+        () =>
+          this.vexClassifier!.readConfirmation(
+            'Sí, dale, aplícalo',
+            '¿Aplico los cambios en el inventario?',
+          ),
+      );
+    }
     if (verdict.value === 'unavailable') {
       return {
         success: false,
         error: `El clasificador no pudo evaluar la prueba (${verdict.reason}) · modelo: ${model}.`,
+        reason: verdict.reason,
+        model,
       };
     }
     const confidence =
@@ -671,6 +747,7 @@ export class AIEngineAppsService {
     return {
       success: true,
       content: `Veredicto: ${verdict.value} · Confianza: ${confidence} · Modelo: ${model}`,
+      model,
     };
   }
 
@@ -681,21 +758,28 @@ export class AIEngineAppsService {
     content?: string;
     usage?: AIResponse['usage'];
     error?: string;
+    reason?: string;
+    model?: string;
   }> {
+    const fallbackModel = app.config?.model_id?.trim() || 'sin modelo';
     if (!this.agentGuardrail) {
       return {
         success: false,
         error: 'El servicio del guardarraíl no está disponible.',
+        reason: 'service_unavailable',
+        model: fallbackModel,
       };
     }
     const result = await this.agentGuardrail.testClassification(
       'Hola, ¿qué productos hay disponibles en la tienda?',
     );
-    const model = result.model || app.config?.model_id?.trim() || 'sin modelo';
+    const model = result.model || fallbackModel;
     if (!result.ok) {
       return {
         success: false,
         error: `El guardarraíl no pudo evaluar la prueba (${result.reason}) · modelo: ${model}.`,
+        reason: result.reason,
+        model,
       };
     }
     const confidence =
@@ -704,7 +788,53 @@ export class AIEngineAppsService {
       success: true,
       content: `Veredicto: ${result.verdict} · Confianza: ${confidence} · Modelo: ${model}`,
       usage: result.usage,
+      model,
     };
+  }
+
+  /**
+   * Registro estructurado (sin secretos ni texto del mensaje) de las pruebas
+   * manuales del clasificador y guardarraíl para diagnosticar fallos en logs.
+   */
+  private logDiagnosticAppTest(entry: {
+    appKey: string;
+    success: boolean;
+    reason?: string;
+    model: string;
+    latencyMs: number;
+  }): void {
+    const parts = [
+      'ai_app_test',
+      `app=${entry.appKey}`,
+      `success=${entry.success}`,
+      ...(entry.success ? [] : [`reason=${entry.reason || 'unknown_error'}`]),
+      `model=${entry.model}`,
+      `latency_ms=${entry.latencyMs}`,
+    ];
+    this.logger.warn(parts.join(' '));
+  }
+
+  private extractSafeDiagnosticReason(response: {
+    reason?: unknown;
+    error_code?: unknown;
+    error?: unknown;
+  }): string {
+    if (typeof response.reason === 'string' && response.reason.trim()) {
+      return response.reason.trim();
+    }
+    if (typeof response.error_code === 'string' && response.error_code.trim()) {
+      return response.error_code.trim();
+    }
+    if (typeof response.error === 'string' && response.error.trim()) {
+      const msg = response.error.trim();
+      if (/decisions model/i.test(msg)) return 'decisions_model_unsupported';
+      const statusMatch = msg.match(/\b([45]\d{2})\b/);
+      if (statusMatch) return `http_${statusMatch[1]}`;
+      if (/timeout|timed out|aborted/i.test(msg)) return 'timeout';
+      if (/api key|unauthorized|authentication/i.test(msg)) return 'auth_error';
+      return 'provider_error';
+    }
+    return 'unknown_error';
   }
 
   private extractTestContent(response: any): string | undefined {

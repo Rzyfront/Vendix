@@ -69,7 +69,13 @@ import { AILoggingService } from './ai-logging.service';
 import { RequestContextService } from '../common/context/request-context.service';
 import { SubscriptionAccessService } from '../domains/store/subscriptions/services/subscription-access.service';
 import { AgentQuotaService } from '../domains/store/subscriptions/services/agent-quota.service';
-import { resolveConfigApiKey } from './ai-config-security';
+import { checkAiBaseUrl, resolveConfigApiKey } from './ai-config-security';
+import {
+  DECISIONS_PATH,
+  OPENROUTER_ORIGIN,
+  VEX_CLASSIFIER_ALLOWED_HOSTS,
+  supportsDecisions,
+} from './vex-classifier.service';
 import { SubscriptionGateConfig } from '../domains/store/subscriptions/config/subscription-gate.config';
 import {
   AIFeatureKey,
@@ -94,9 +100,14 @@ export function extractCacheTokens(usage: object | undefined): {
   };
 }
 
+/** Timeout corto para la prueba de conexión de modelos de decisiones (OpenRouter). */
+export const DECISIONS_TEST_TIMEOUT_MS = 8_000;
+
 @Injectable()
 export class AIEngineService implements OnModuleInit {
   private readonly logger = new Logger(AIEngineService.name);
+  /** Sobrescribible solo en specs. */
+  protected decisionsTestTimeoutMs = DECISIONS_TEST_TIMEOUT_MS;
   private providers: Map<number, AIProvider> = new Map();
   private configSettings: Map<number, Record<string, any>> = new Map();
   private configModelTypes: Map<number, AIModelType> = new Map();
@@ -486,8 +497,15 @@ export class AIEngineService implements OnModuleInit {
     // and `transcribeAudio` use raw `fetch`, so the request goes out with an
     // empty `Bearer` and the operator gets the provider's own 401: a paragraph
     // about Authorization headers for a secret that was simply never entered.
-    if (!this.resolveApiKey(config)) {
+    const apiKey = this.resolveApiKey(config).trim();
+    if (!apiKey) {
       return { success: false, message: this.missingApiKeyMessage(config) };
+    }
+
+    const modelId =
+      typeof config.model_id === 'string' ? config.model_id.trim() : '';
+    if (modelId && supportsDecisions(modelId)) {
+      return this.testDecisionsConnection(config, modelId, apiKey);
     }
 
     const cached = this.providers.get(configId);
@@ -506,6 +524,180 @@ export class AIEngineService implements OnModuleInit {
     }
 
     return fresh.testConnection();
+  }
+
+  /**
+   * Prueba de conexión para modelos de decisiones (`typesafe/*`), que hablan
+   * exclusivamente la API de decisiones de OpenRouter (`/api/alpha/decisions`)
+   * y rechazan `/chat/completions` con HTTP 400.
+   */
+  private async testDecisionsConnection(
+    config: { base_url?: string | null },
+    modelId: string,
+    apiKey: string,
+  ): Promise<{ success: boolean; message: string }> {
+    let origin = OPENROUTER_ORIGIN;
+    const baseUrl =
+      typeof config.base_url === 'string' ? config.base_url.trim() : '';
+    if (baseUrl) {
+      const check = checkAiBaseUrl(baseUrl, VEX_CLASSIFIER_ALLOWED_HOSTS);
+      if (!check.ok) {
+        return {
+          success: false,
+          message: `La URL base no está permitida para modelos de decisiones (solo se permite ${OPENROUTER_ORIGIN}).`,
+        };
+      }
+      origin = check.url.origin;
+    }
+
+    const endpoint = `${origin}${DECISIONS_PATH}`;
+    const timeoutMs = this.decisionsTestTimeoutMs;
+    const controller = new AbortController();
+    let timedOut = false;
+    let timer: NodeJS.Timeout | undefined;
+
+    const timeoutPromise = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+        resolve('timeout');
+      }, timeoutMs);
+    });
+
+    const body = JSON.stringify({
+      model: modelId,
+      state: 'Prueba de conexión del panel de administración: servicio activo.',
+      questions: {
+        status: {
+          type: 'choice',
+          instructions:
+            'Clasifica el estado de la prueba de conexión según el texto recibido.',
+          criteria: {
+            ok: 'El texto indica que el servicio está activo o funciona correctamente.',
+            fail: 'El texto indica un fallo o que el servicio no está disponible.',
+          },
+        },
+      },
+    });
+
+    const requestPromise = (async (): Promise<
+      { success: boolean; message: string } | 'timeout'
+    > => {
+      let res: Response;
+      try {
+        res = await globalThis.fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body,
+          signal: controller.signal,
+          redirect: 'error',
+        });
+      } catch {
+        if (timedOut) return 'timeout';
+        return {
+          success: false,
+          message:
+            'No se pudo conectar con la API de decisiones de OpenRouter. Verifica la conectividad de red y la URL base.',
+        };
+      }
+
+      if (res.status === 401 || res.status === 403) {
+        return {
+          success: false,
+          message: `OpenRouter rechazó la autenticación (HTTP ${res.status}). Verifica que la clave de API sea válida y tenga permisos.`,
+        };
+      }
+      if (res.status === 404) {
+        return {
+          success: false,
+          message: `El modelo "${modelId}" no se encontró en la API de decisiones de OpenRouter (HTTP 404). Verifica el ID del modelo.`,
+        };
+      }
+      if (res.status === 429) {
+        return {
+          success: false,
+          message:
+            'OpenRouter limitó temporalmente las solicitudes (HTTP 429). Intenta nuevamente en unos segundos.',
+        };
+      }
+      if (res.status >= 400 && res.status < 500) {
+        return {
+          success: false,
+          message: `OpenRouter rechazó la solicitud de prueba (HTTP ${res.status}). Verifica el modelo "${modelId}" y la configuración.`,
+        };
+      }
+      if (res.status >= 500) {
+        return {
+          success: false,
+          message: `OpenRouter devolvió un error temporal del servidor (HTTP ${res.status}). Intenta nuevamente más tarde.`,
+        };
+      }
+      if (res.status !== 200) {
+        return {
+          success: false,
+          message: `La API de decisiones de OpenRouter devolvió un estado inesperado (HTTP ${res.status}).`,
+        };
+      }
+
+      let payload: unknown;
+      try {
+        payload = await res.json();
+      } catch {
+        if (timedOut) return 'timeout';
+        return {
+          success: false,
+          message:
+            'La API de decisiones de OpenRouter devolvió una respuesta inválida (JSON malformado).',
+        };
+      }
+
+      const answers =
+        payload && typeof payload === 'object' && !Array.isArray(payload)
+          ? (payload as Record<string, unknown>).answers
+          : null;
+      const answer =
+        answers && typeof answers === 'object' && !Array.isArray(answers)
+          ? (answers as Record<string, unknown>).status
+          : null;
+      const validChoice =
+        !!answer &&
+        typeof answer === 'object' &&
+        !Array.isArray(answer) &&
+        (answer as Record<string, unknown>).type === 'choice' &&
+        typeof (answer as Record<string, unknown>).choice === 'string' &&
+        ['ok', 'fail'].includes(
+          (answer as Record<string, unknown>).choice as string,
+        );
+
+      if (!validChoice) {
+        return {
+          success: false,
+          message: `La API de decisiones respondió 200 pero sin una respuesta válida para el modelo "${modelId}".`,
+        };
+      }
+
+      return {
+        success: true,
+        message: `Conexión exitosa (API de decisiones). Modelo: ${modelId}`,
+      };
+    })();
+
+    try {
+      const outcome = await Promise.race([requestPromise, timeoutPromise]);
+      if (outcome === 'timeout') {
+        const seconds = Math.max(1, Math.round(timeoutMs / 1000));
+        return {
+          success: false,
+          message: `La prueba de decisiones excedió el tiempo límite (${seconds} s). Verifica la conectividad con OpenRouter o inténtalo más tarde.`,
+        };
+      }
+      return outcome;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private missingApiKeyMessage(config: any): string {
