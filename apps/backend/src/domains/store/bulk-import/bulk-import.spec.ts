@@ -4,6 +4,7 @@ import { BulkColumnMapperService } from './services/bulk-column-mapper.service';
 import { BulkImportSessionService } from './services/bulk-import-session.service';
 import { BulkImportService } from './services/bulk-import.service';
 import { ProductsBulkImportHandler } from './handlers/products-bulk-import.handler';
+import { ProductsBulkService } from '../products/products-bulk.service';
 
 /** Simple in-memory Redis mock supporting get/set/del with NX and the lock scripts. */
 function createMockRedis() {
@@ -166,6 +167,8 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
       expect(secondDry.summary.valid_rows).toBe(77);
       expect(secondDry.summary.invalid_rows).toBe(0);
       expect(secondDry.apply_endpoint).toBe('store/bulk-import/products/apply');
+      // Hallazgo 3: CANTIDAD > 0 asks for an explicit initial-load ack
+      expect(secondDry.initial_load_requires_ack).toBe(true);
 
       // Verify resolved SKUs are all distinct
       const skus = new Set(secondDry.rows.map((r) => String(r.data.sku)));
@@ -173,10 +176,19 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
       expect(skus.has('20008-1')).toBe(true);
       expect(skus.has('20008-9')).toBe(true);
 
+      await expect(
+        service.apply('products', PRODUCTS_APPLY, {
+          session_id: secondDry.session_id,
+          idempotency_key: 'oria-apply-1',
+        }),
+      ).rejects.toMatchObject({ errorCode: 'PROD_BULK_INITIAL_LOAD_ACK_001' });
+      expect(productsBulk.uploadProducts).not.toHaveBeenCalled();
+
       // 3. Apply creates all 77 products and logs to bulk_upload_logs
       const applyRes = await service.apply('products', PRODUCTS_APPLY, {
         session_id: secondDry.session_id,
         idempotency_key: 'oria-apply-1',
+        initial_load_ack: true,
       });
       expect(applyRes.status).toBe('completed');
       expect(applyRes.created).toBe(77);
@@ -184,6 +196,9 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
       expect(applyRes.done).toBe(true);
       expect(applyRes.replayed).toBe(false);
       expect(productsBulk.uploadProducts).toHaveBeenCalledTimes(1);
+      expect(productsBulk.uploadProducts.mock.calls[0][2]).toEqual(
+        expect.objectContaining({ initialLoad: true }),
+      );
       expect(bulkUploadLogs.trackSessionPage).toHaveBeenCalledWith(
         'products',
         secondDry.session_id,
@@ -195,6 +210,7 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
       const replayRes = await service.apply('products', PRODUCTS_APPLY, {
         session_id: secondDry.session_id,
         idempotency_key: 'oria-apply-1',
+        initial_load_ack: true,
       });
       expect(replayRes.replayed).toBe(true);
       expect(replayRes.created).toBe(77);
@@ -297,7 +313,7 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
     });
   });
 
-  it('F7: expande columnas de tallas/colores separadas por coma y rechaza variantes si el producto tiene tarifas por cantidad (assertVariantsAllowed)', async () => {
+  it('F7: expande columnas de tallas/colores separadas por ";" o "|" y rechaza variantes si el producto tiene tarifas por cantidad (assertVariantsAllowed)', async () => {
     prisma.products.findMany.mockResolvedValue([
       {
         id: 55,
@@ -311,14 +327,14 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
     });
 
     await runWithContext(CTX, async () => {
-      // 1. Multi-value expansion (Talla: S, M, L x Color: Rojo, Azul = 6 variants)
+      // 1. Multi-value expansion (Talla: S; M; L x Color: Rojo | Azul = 6 variants)
       const expanded = await service.dryRun('products', {
         rows: [
           {
             Nombre: 'Buzo Algodón',
             Codigo: 'BUZO-1',
-            Talla: 'S, M, L',
-            Color: 'Rojo, Azul',
+            Talla: 'S; M; L',
+            Color: 'Rojo | Azul',
             Precio: '85000',
             Cantidad: '5',
           },
@@ -336,7 +352,7 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
           {
             Nombre: 'Jugo Natural',
             Codigo: 'BEB-01',
-            Talla: 'Pequeño, Grande',
+            Talla: 'Pequeño; Grande',
             Precio: '8000',
           },
         ],
@@ -569,6 +585,156 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
       });
       expect(retry.replayed).toBe(false);
       expect(retry.created).toBe(1);
+    });
+  });
+  it('Hallazgo 3: el ack de carga inicial depende del stock del archivo y el apply nunca lo fuerza', async () => {
+    await runWithContext(CTX, async () => {
+      // Sin stock: no pide ack y el apply no activa la carga inicial
+      const noStock = await service.dryRun('products', {
+        rows: [{ Nombre: 'Lapicero', Codigo: 'LAP-1', Precio: '1500' }],
+      });
+      expect(noStock.initial_load_requires_ack).toBe(false);
+      await service.apply('products', PRODUCTS_APPLY, {
+        session_id: noStock.session_id,
+      });
+      expect(productsBulk.uploadProducts.mock.calls[0][2]).toEqual(
+        expect.objectContaining({ initialLoad: false }),
+      );
+
+      // Con stock: exige initial_load_ack=true antes de escribir
+      const withStock = await service.dryRun('products', {
+        rows: [
+          { Nombre: 'Cuaderno', Codigo: 'CUA-1', Precio: '5000', Cantidad: '12' },
+        ],
+      });
+      expect(withStock.initial_load_requires_ack).toBe(true);
+      await expect(
+        service.apply('products', PRODUCTS_APPLY, {
+          session_id: withStock.session_id,
+        }),
+      ).rejects.toMatchObject({ errorCode: 'PROD_BULK_INITIAL_LOAD_ACK_001' });
+      expect(productsBulk.uploadProducts).toHaveBeenCalledTimes(1);
+      await service.apply('products', PRODUCTS_APPLY, {
+        session_id: withStock.session_id,
+        initial_load_ack: true,
+      });
+      expect(productsBulk.uploadProducts.mock.calls[1][2]).toEqual(
+        expect.objectContaining({ initialLoad: true }),
+      );
+    });
+  });
+
+  it('Hallazgo 5: no inventa variantes con "1/2", "37,5" ni "Algodón/Poliéster" en una sola fila; parte solo por ";" o "|" y agrupa por nombre repetido', async () => {
+    await runWithContext(CTX, async () => {
+      const dry = await service.dryRun('products', {
+        rows: [
+          { Nombre: 'Tornillo', Codigo: 'TOR-1', Talla: '1/2', Precio: '300' },
+          { Nombre: 'Zapato', Codigo: 'ZAP-1', Talla: '37,5', Precio: '120000' },
+          { Nombre: 'Camisa', Codigo: 'CAMI-1', Material: 'Algodón/Poliéster', Precio: '60000' },
+          { Nombre: 'Medias', Codigo: 'MED-1', Talla: '10.5', Precio: '8000' },
+        ],
+      });
+      expect(dry.summary.valid_rows).toBe(4);
+      expect(dry.variants_summary).toBeUndefined();
+      for (const row of dry.rows) {
+        expect(row.data.variants).toBeUndefined();
+      }
+
+      // Same name in two rows with distinct sizes -> one parent, two variants
+      const grouped = await service.dryRun('products', {
+        rows: [
+          { Nombre: 'Camiseta Polo', Codigo: 'POLO-S', Talla: 'S', Precio: '50000' },
+          { Nombre: 'Camiseta Polo', Codigo: 'POLO-M', Talla: 'M', Precio: '50000' },
+        ],
+      });
+      expect(grouped.variants_summary?.parent_count).toBe(1);
+      expect(grouped.variants_summary?.variant_count).toBe(2);
+
+      // "|" separates values
+      const piped = await service.dryRun('products', {
+        rows: [{ Nombre: 'Gorra', Codigo: 'GOR-1', Color: 'Negro | Blanco', Precio: '30000' }],
+      });
+      expect(piped.variants_summary?.variant_count).toBe(2);
+    });
+  });
+
+  it('Hallazgo 4 (falso positivo): la expansión por columnas no carga stock por variante; ProductsBulkService descarta el stock de variantes antes de persistir', async () => {
+    await runWithContext(CTX, async () => {
+      const dry = await service.dryRun('products', {
+        rows: [
+          { Nombre: 'Buzo', Codigo: 'BUZO-9', Talla: 'S; M; L', Precio: '85000', Cantidad: '5' },
+        ],
+      });
+      // The only stock ProductsBulkService loads is product-level: none here
+      expect(dry.rows[0].data.stock_quantity).toBeUndefined();
+      expect(dry.initial_load_requires_ack).toBe(false);
+    });
+
+    // Real ProductsBulkService: variant stock never reaches persistence
+    const realBulk = new ProductsBulkService(
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    const payload: Record<string, any> = {
+      name: 'Buzo',
+      sku: 'BUZO-9',
+      variants: [
+        { sku: 'BUZO-9-S', stock_quantity: 5 },
+        { sku: 'BUZO-9-M', stock_quantity: 5 },
+        { sku: 'BUZO-9-L', stock_quantity: 5 },
+      ],
+    };
+    const ignored = (realBulk as any).stripCatalogOnlyIgnoredFields(payload);
+    expect(ignored).toContain('variants.stock_quantity');
+    expect(payload.variants.every((v: any) => v.stock_quantity === undefined)).toBe(true);
+  });
+
+  it('Hueco F7: una variante cuyo SKU Padre existe en la tienda se agrega a ese producto; si no existe en archivo ni en BD sigue huérfana', async () => {
+    prisma.products.findMany.mockResolvedValue([
+      {
+        id: 77,
+        sku: 'PANT-01',
+        name: 'Pantalón Clásico',
+        base_price: 90000,
+        has_multiple_price_tiers: false,
+      },
+    ]);
+
+    await runWithContext(CTX, async () => {
+      const rows = [
+        { Nombre: '', Codigo: 'PANT-01-L', 'SKU Padre': 'PANT-01', Talla: 'L', Precio: '' },
+        { Nombre: '', Codigo: 'PANT-01-M', 'SKU Padre': 'pant-01', Talla: 'M', Precio: '' },
+        { Nombre: 'Short', Codigo: 'SH-1', 'SKU Padre': 'NO-EXISTE', Talla: 'S', Precio: '40000' },
+      ];
+      const dry = await service.dryRun('products', { rows });
+      expect(dry.variants_summary?.orphan_variants).toEqual([
+        expect.objectContaining({ row: 3, parent_sku: 'NO-EXISTE' }),
+      ]);
+      const parentRow = dry.rows.find((r) => r.data.sku === 'PANT-01')!;
+      expect(parentRow.action).toBe('update');
+      expect(parentRow.existing_id).toBe(77);
+      expect(parentRow.data.name).toBe('Pantalón Clásico');
+      expect(parentRow.data.base_price).toBe(90000);
+      expect((parentRow.data.variants as any[]).map((v) => v.sku)).toEqual([
+        'PANT-01-L',
+        'PANT-01-M',
+      ]);
+      expect(parentRow.issues.map((i) => i.code)).toContain('VARIANT_PARENT_IN_STORE');
+      expect(dry.rows).toHaveLength(2);
+
+      const applied = await service.apply('products', PRODUCTS_APPLY, {
+        session_id: dry.session_id,
+        orphan_variant_policy: 'discard',
+      });
+      expect(applied.updated).toBe(1);
+      expect(applied.skipped).toBe(1);
+      const sent = productsBulk.uploadProducts.mock.calls[0][0].products;
+      expect(sent).toHaveLength(1);
+      expect(sent[0].sku).toBe('PANT-01');
     });
   });
 });

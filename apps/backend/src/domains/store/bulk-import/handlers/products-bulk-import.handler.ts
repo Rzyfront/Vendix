@@ -52,6 +52,16 @@ interface ParsedProductNode {
   issues: BulkImportRowIssue[];
   is_orphan_variant?: boolean;
   orphan_parent_sku?: string;
+  /** Parent already in the store: the file only adds variants to it. */
+  store_parent_id?: number;
+}
+
+interface StoreProductRef {
+  id: number;
+  sku: string;
+  name: string;
+  base_price: number;
+  has_multiple_price_tiers: boolean;
 }
 
 const DIRECT_VARIANT_AXES: Array<{ field: string; label: string }> = [
@@ -61,7 +71,13 @@ const DIRECT_VARIANT_AXES: Array<{ field: string; label: string }> = [
   { field: 'variant_material', label: 'Material' },
 ];
 
-const MULTI_VALUE_SPLIT_RE = /\s*[,;|/]\s*/;
+/**
+ * Only `;` and `|` separate several values in one cell: commas and slashes
+ * belong to real values ("37,5", "1/2", "Algodón/Poliéster").
+ */
+const MULTI_VALUE_SPLIT_RE = /\s*[;|]\s*/;
+/** A cell like "1/2", "37,5" or "10.5" is one measure, never a list. */
+const SINGLE_NUMERIC_CELL_RE = /^\d+([/,.]\d+)?$/;
 
 /**
  * Products bulk import handler (F1 + F4 + F7).
@@ -105,6 +121,7 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
           id: true,
           sku: true,
           name: true,
+          base_price: true,
           has_multiple_price_tiers: true,
         },
       }),
@@ -114,10 +131,7 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
       }),
     ]);
 
-    const existingProductBySku = new Map<
-      string,
-      { id: number; sku: string; name: string; has_multiple_price_tiers: boolean }
-    >();
+    const existingProductBySku = new Map<string, StoreProductRef>();
     const existingSkuSet = new Set<string>();
     for (const p of existingProducts) {
       if (p.sku) {
@@ -126,6 +140,7 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
           id: p.id,
           sku: p.sku,
           name: p.name,
+          base_price: Number(p.base_price ?? 0),
           has_multiple_price_tiers: Boolean(p.has_multiple_price_tiers),
         });
         existingSkuSet.add(key);
@@ -154,11 +169,11 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
       expandedFromColumns,
       attributeAxes,
       orphanVariants,
-    } = this.buildProductTree(ctx);
+    } = this.buildProductTree(ctx, existingProductBySku);
 
     // Step 2: Resolve duplicate parent SKUs (e.g. ORIA.xlsx code 20008 in 9 rows)
     const skuItems = nodes
-      .filter((n) => !n.is_orphan_variant && n.sku)
+      .filter((n) => !n.is_orphan_variant && !n.store_parent_id && n.sku)
       .map((n) => ({ row_number: n.row_number, value: n.sku }));
 
     const dupResolution = this.mapper.resolveDuplicates(
@@ -185,7 +200,6 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
     const preparedRows: BulkPreparedRow[] = [];
     const tierConflictRows: number[] = [];
     const occupiedVariantSkus = new Set<string>(existingSkuSet);
-    let hasInitialStock = false;
     let totalVariantsCount = 0;
 
     for (const node of nodes) {
@@ -312,7 +326,19 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
       let action: BulkPreparedRow['action'] = 'create';
       let existingId: number | undefined;
 
-      if (existing) {
+      if (node.store_parent_id) {
+        // The rows point at a parent that already exists in the store: only
+        // its variants are added; name and price are sent back unchanged.
+        action = 'update';
+        existingId = node.store_parent_id;
+        rowIssues.push({
+          row: node.row_number,
+          field: 'parent_sku',
+          code: 'VARIANT_PARENT_IN_STORE',
+          severity: 'warning',
+          message: `El SKU Padre "${node.sku}" no está en el archivo pero ya existe en la tienda ("${node.name}"): las variantes de las filas ${node.source_rows.join(', ')} se agregan a ese producto.`,
+        });
+      } else if (existing) {
         if (
           ctx.input.mode === 'create' &&
           ctx.input.uniqueness_rule === 'reject'
@@ -454,11 +480,8 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
               message: `El stock de la variante "${variant.name}" no puede ser negativo.`,
             });
           }
-          if ((variant.stock_quantity ?? 0) > 0) hasInitialStock = true;
         }
         totalVariantsCount += node.variants.length;
-      } else if ((node.stock_quantity ?? 0) > 0) {
-        hasInitialStock = true;
       }
 
       if (node.sku) occupiedVariantSkus.add(node.sku.toLowerCase());
@@ -505,12 +528,14 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
       issues: allIssues,
       duplicates: dupResolution.groups,
       variants_summary: variantsSummary,
-      initial_load_requires_ack: false,
+      // Only product-level stock is ever loaded (variant stock is ignored by
+      // ProductsBulkService), so only that stock asks for confirmation.
+      initial_load_requires_ack: preparedRows.some(
+        (row) =>
+          row.action !== 'skip' && Number(row.data.stock_quantity ?? 0) > 0,
+      ),
       pending_decisions: pendingDecisions,
       orphan_decision: orphanDecision,
-      handler_meta: {
-        has_initial_stock: hasInitialStock,
-      },
     };
   }
 
@@ -521,7 +546,6 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
   ): Promise<BulkImportApplyRowResult[]> {
     const CHUNK_SIZE = 100;
     const out: BulkImportApplyRowResult[] = [];
-    const hasInitialStock = Boolean(session.handler_meta?.has_initial_stock);
     const user = options.user ?? {
       id: session.user_id,
       store_id: session.store_id,
@@ -537,7 +561,7 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
       const uploadRes = await this.productsBulk
         .uploadProducts({ products: productsPayload as any }, user, {
           rowOffset: options.offset + i,
-          initialLoad: hasInitialStock || options.initial_load_ack === true,
+          initialLoad: options.initial_load_ack === true,
         })
         .catch((err: unknown) => {
           out.push(...failedApplyResults(chunk, err, 'APPLY_BATCH_FAILED'));
@@ -601,7 +625,10 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
    * - Repeated product names with distinct attribute columns (`Talla`/`Color`)
    *   group under ONE parent product with all combinations as child variants.
    */
-  private buildProductTree(ctx: BulkImportDryRunContext): {
+  private buildProductTree(
+    ctx: BulkImportDryRunContext,
+    storeProductBySku: ReadonlyMap<string, StoreProductRef>,
+  ): {
     nodes: ParsedProductNode[];
     expandedFromColumns: boolean;
     attributeAxes: Set<string>;
@@ -637,7 +664,22 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
         const parentSku = row.mapped['parent_sku']?.trim();
         if (!parentSku) continue;
         const attrs = this.extractRowAttributes(row.mapped, attributeAxes);
-        const parent = parentBySku.get(parentSku.toLowerCase());
+        let parent = parentBySku.get(parentSku.toLowerCase());
+        const storeParent = storeProductBySku.get(parentSku.toLowerCase());
+        if (!parent && storeParent) {
+          parent = {
+            row_number: row.row_number,
+            name: storeParent.name,
+            sku: storeParent.sku,
+            base_price: storeParent.base_price,
+            variants: [],
+            source_rows: [],
+            issues: [],
+            store_parent_id: storeParent.id,
+          };
+          parentBySku.set(parentSku.toLowerCase(), parent);
+          nodes.push(parent);
+        }
         if (!parent) {
           orphanVariants.push({
             row: row.row_number,
@@ -667,7 +709,13 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
     }
 
     // No explicit parent_sku column: inspect rows for contiguous variants,
-    // multi-value expansion (Talla="S, M, L"), or repeated-name combination rows.
+    // multi-value expansion (Talla="S; M; L"), or repeated-name combination rows.
+    const nameCounts = new Map<string, number>();
+    for (const row of ctx.raw_rows) {
+      const key = headerKey((row.mapped['name'] ?? '').trim());
+      if (key) nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+    }
+
     for (const row of ctx.raw_rows) {
       const m = row.mapped;
       const rowTypeNorm = m['row_type'] ? headerKey(m['row_type']) : '';
@@ -740,8 +788,9 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
         continue;
       }
 
-      // Pattern C: One row per variant combination sharing the same product name + variant attributes
-      if (name && hasAttrs) {
+      // Pattern C: one row per variant combination. Only a name repeated in
+      // two or more rows groups them; a single row keeps its attribute as data.
+      if (name && hasAttrs && (nameCounts.get(headerKey(name)) ?? 0) >= 2) {
         const nameKey = headerKey(name);
         const existingParent = groupedByName.get(nameKey);
         if (existingParent) {
@@ -993,8 +1042,9 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
     for (const axis of DIRECT_VARIANT_AXES) {
       const raw = m[axis.field]?.trim();
       if (!raw) continue;
-      const parts = raw
-        .split(MULTI_VALUE_SPLIT_RE)
+      const parts = (SINGLE_NUMERIC_CELL_RE.test(raw)
+        ? [raw]
+        : raw.split(MULTI_VALUE_SPLIT_RE))
         .map((s) => s.trim())
         .filter(Boolean);
       if (parts.length > 0) {

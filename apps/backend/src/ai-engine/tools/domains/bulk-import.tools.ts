@@ -139,11 +139,17 @@ function buildEntityTool(
         const session = await deps.bulkImport.dryRun(config.entity, dto);
         const formatted = deps.bulkImport.formatSessionForAgent(session);
 
+        const applyBody = formatted.initial_load_requires_ack
+          ? `{ session_id: "${formatted.session_id}", initial_load_ack: true }`
+          : `{ session_id: "${formatted.session_id}" }`;
+        const initialLoadNote = formatted.initial_load_requires_ack
+          ? ' El archivo trae cantidades: confirma con la persona que se registrará stock inicial en la ubicación por defecto; solo con ese sí envía initial_load_ack=true.'
+          : '';
         const nextStepNote =
           formatted.pending_decisions.length > 0
             ? `Nada se escribió todavía. Hay decisiones pendientes antes de aplicar: ${formatted.pending_decisions.join(' ')} Muestra el informe y pregunta una sola vez; tras su respuesta vuelve a validar con la regla acordada y luego propone write_endpoint sobre "${formatted.apply_endpoint}".`
             : formatted.summary.valid_rows > 0
-              ? `Nada se escribió todavía. Muestra a la persona el resumen (columnas mapeadas, ${formatted.summary.valid_rows} válidas, ${formatted.summary.invalid_rows} rechazadas y motivos). Si aprueba, aplica con write_endpoint (method="POST", path="${formatted.apply_endpoint}", body={ session_id: "${formatted.session_id}" }).`
+              ? `Nada se escribió todavía. Muestra a la persona el resumen (columnas mapeadas, ${formatted.summary.valid_rows} válidas, ${formatted.summary.invalid_rows} rechazadas y motivos). Si aprueba, aplica con write_endpoint (method="POST", path="${formatted.apply_endpoint}", body=${applyBody}).${initialLoadNote}`
               : 'Nada se escribió todavía. Ninguna fila pasó la validación; explica los motivos de rechazo por fila sin inventar columnas ni datos.';
 
         return JSON.stringify({

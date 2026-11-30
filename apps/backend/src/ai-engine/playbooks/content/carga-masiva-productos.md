@@ -223,7 +223,7 @@ Usar cuando la persona adjunte un Excel o CSV o pegue un listado pidiendo subir 
 Columnas aceptadas y sinónimos habituales:
 - **Obligatorias**: Nombre (`NOMBRE`, `Producto`, `Artículo`, `Descripción`), Precio de venta (`PRECIO DE VENTA`, `Precio`, `PVP`, `Valor`, `Tarifa`).
 - **Opcionales**: SKU (`CODIGO`, `Referencia`, `Ref`), Cantidad/Stock (`CANTIDAD`, `Stock`, `Existencia`, `Inventario`), Costo (`COSTO`, `Compra`), Código de barras (`EAN`, `Barras`), Marca (`Marca`), Categoría (`Categoría`, `Línea`), Impuestos (`IVA`, `Impuesto`).
-- **Variantes**: `SKU Padre` (`Código Padre`), `Talla`, `Color`, `Diámetro`, `Material`, `Atributo 1..3` / `Valor 1..3`, o columnas multivalor separadas por coma (ejemplo `Talla: S, M, L`).
+- **Variantes**: `SKU Padre` (`Código Padre`), `Talla`, `Color`, `Diámetro`, `Material`, `Atributo 1..3` / `Valor 1..3`, o columnas multivalor separadas por `;` o `|` (ejemplo `Talla: S; M; L`). La coma y la barra no separan valores: `37,5`, `1/2` o `Algodón/Poliéster` son un solo valor.
 
 Ejemplo de fila simple:
 `NOMBRE: Camisa Lino Blanca | CODIGO: CAM-101 | PRECIO DE VENTA: 85000 | CANTIDAD: 12 | COSTO: 42000`
