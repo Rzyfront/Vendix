@@ -286,6 +286,55 @@ describe('PurchaseOrdersService — configuración de unidades desde el POP (S13
     expect(tx.purchase_orders.create).toHaveBeenCalledTimes(1);
   });
 
+  describe('QUI-978: la unidad de compra elegida en el POP se guarda en el producto de venta', () => {
+    const retailUpdate = (tx: any) =>
+      tx.products.update.mock.calls.find(
+        ([args]: any) => args.data.purchase_uom_id !== undefined,
+      )?.[0];
+
+    it('producto con stock en g y sin unidad de compra: línea kg/g ⇒ guarda kg y factor 1000', async () => {
+      const tx = mockTx({
+        id: PRODUCT_ID,
+        stock_uom_id: G.id,
+        purchase_uom_id: null,
+        purchase_to_stock_factor: null,
+        is_ingredient: false,
+        is_sellable: true,
+      });
+      await runCreate(tx, { purchase_uom_id: KG.id, stock_uom_id: G.id });
+      expect(retailUpdate(tx)).toEqual({
+        where: { id: PRODUCT_ID },
+        data: { purchase_uom_id: KG.id, purchase_to_stock_factor: 1000 },
+      });
+      expect(tx.purchase_orders.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('la unidad de inventario de la línea no es la del producto ⇒ no toca el producto', async () => {
+      const tx = mockTx({
+        id: PRODUCT_ID,
+        stock_uom_id: KG.id,
+        purchase_uom_id: null,
+        is_ingredient: false,
+        is_sellable: true,
+      });
+      await runCreate(tx, { purchase_uom_id: KG.id, stock_uom_id: G.id });
+      expect(retailUpdate(tx)).toBeUndefined();
+    });
+
+    it('el producto ya tiene esa unidad y factor ⇒ no escribe', async () => {
+      const tx = mockTx({
+        id: PRODUCT_ID,
+        stock_uom_id: G.id,
+        purchase_uom_id: KG.id,
+        purchase_to_stock_factor: 1000,
+        is_ingredient: false,
+        is_sellable: true,
+      });
+      await runCreate(tx, { purchase_uom_id: KG.id, stock_uom_id: G.id });
+      expect(tx.products.update).not.toHaveBeenCalled();
+    });
+  });
+
   it('(e) sale_uoms [] (pieza simple) limpia las filas y deja el producto simple como el editor', async () => {
     const tx = mockTx();
     // Mismo payload que el editor envía al elegir «Pieza / unidad».

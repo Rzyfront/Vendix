@@ -2490,6 +2490,26 @@ export class PurchaseOrdersService {
             );
           }
 
+          // QUI-978 — producto de venta existente: la unidad de compra elegida
+          // en el POP («Compra = kg») se guarda en el producto. La línea de una
+          // orden `retail` no conserva sus unidades, así que sin esto la
+          // elección se perdía y la recepción quedaba bloqueada (QUI-1017).
+          if (
+            orderType !== 'ingredient' &&
+            item.product_id &&
+            finalProductId &&
+            (item as { sale_uoms?: unknown }).sale_uoms === undefined
+          ) {
+            const updated = await this.persistRetailPurchaseUomToProduct(
+              finalProductId,
+              item,
+              tx,
+              lineCtx,
+            );
+            // Solo si escribió: la precarga del lote sigue valiendo si no.
+            if (updated) preload.products.delete(finalProductId);
+          }
+
           // S13d — configuración de unidades del producto (principal +
           // adicionales, inventario, compra, escala y código de balanza) con las
           // MISMAS reglas del editor. Solo corre si la línea trae `sale_uoms`
@@ -4630,6 +4650,68 @@ export class PurchaseOrdersService {
       }
     }
     return preload;
+  }
+
+  /**
+   * QUI-978 — Guarda en un producto de venta (no insumo) la unidad de compra
+   * que la línea declara, con su factor del catálogo. Solo cuando:
+   *  - la línea trae unidad de compra Y de inventario,
+   *  - la unidad de inventario de la línea es la que ya tiene el producto
+   *    (cambiarla exige convertir existencias: eso es `sale_uoms`), y
+   *  - la conversión resuelve (`resolvePurchaseUomFactor` → `ok`).
+   * Es la misma regla que QUI-1017 aplica al producto encontrado por SKU. Sin
+   * cambios no escribe.
+   */
+  private async persistRetailPurchaseUomToProduct(
+    productId: number,
+    item: {
+      purchase_uom_id?: number | null;
+      stock_uom_id?: number | null;
+      purchase_to_stock_factor?: number | null;
+    },
+    tx: any,
+    ctx: { loadUoms: (tx: any, ids: number[]) => Promise<Map<number, any>> },
+  ): Promise<boolean> {
+    if (item.purchase_uom_id == null || item.stock_uom_id == null) return false;
+    const product = await tx.products.findFirst({
+      where: { id: productId },
+      select: {
+        id: true,
+        is_ingredient: true,
+        is_sellable: true,
+        stock_uom_id: true,
+        purchase_uom_id: true,
+        purchase_to_stock_factor: true,
+      },
+    });
+    if (!product) return false;
+    if (product.is_ingredient && product.is_sellable === false) return false;
+    if (
+      product.stock_uom_id == null ||
+      Number(product.stock_uom_id) !== Number(item.stock_uom_id)
+    ) {
+      return false;
+    }
+    const uomMap = await ctx.loadUoms(tx, [
+      Number(item.stock_uom_id),
+      Number(item.purchase_uom_id),
+    ]);
+    const resolution = resolvePurchaseUomFactor({
+      stock_uom: uomMap.get(Number(item.stock_uom_id)) ?? null,
+      purchase_uom: uomMap.get(Number(item.purchase_uom_id)) ?? null,
+      purchase_to_stock_factor: item.purchase_to_stock_factor,
+    });
+    if (resolution.kind !== 'ok') return false;
+    const data: Record<string, number> = {};
+    if (Number(product.purchase_uom_id) !== Number(item.purchase_uom_id)) {
+      data.purchase_uom_id = Number(item.purchase_uom_id);
+    }
+    if (Number(product.purchase_to_stock_factor) !== resolution.factor) {
+      data.purchase_to_stock_factor = resolution.factor;
+    }
+    if (Object.keys(data).length === 0) return false;
+    await tx.products.update({ where: { id: productId }, data });
+    return true;
   }
 
   private async persistIngredientConfigToProduct(
