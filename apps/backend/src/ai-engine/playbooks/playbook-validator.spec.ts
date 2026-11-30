@@ -38,6 +38,14 @@ const names = [
   'ajustar-inventario-conteo',
   'conciliar-banco',
   'disenar-flujo',
+  'carga-masiva-productos',
+  'carga-masiva-clientes',
+  'carga-masiva-proveedores',
+  'carga-masiva-platos',
+  'carga-masiva-recetas',
+  'carga-masiva-servicios',
+  'carga-masiva-empleados',
+  'carga-masiva-socios',
 ].sort();
 const release = (): PlaybookDocument[] =>
   readdirSync(content)
@@ -102,6 +110,26 @@ const endpoints: CatalogEntry[] = [
     ['store:orders:order_flow:read'],
   ],
   ['store/expenses', 'POST', ['store:expenses:create']],
+  ['store/bulk-import/products/apply', 'POST', ['store:products:create']],
+  ['store/bulk-import/customers/apply', 'POST', ['store:customers:create']],
+  [
+    'store/bulk-import/suppliers/apply',
+    'POST',
+    ['store:inventory:suppliers:create'],
+  ],
+  ['store/bulk-import/menu-items/apply', 'POST', ['store:menus:update']],
+  ['store/bulk-import/recipes/apply', 'POST', ['store:recipes:create']],
+  ['store/bulk-import/services/apply', 'POST', ['store:products:create']],
+  [
+    'store/bulk-import/employees/apply',
+    'POST',
+    ['store:payroll:employees:bulk:upload'],
+  ],
+  [
+    'store/bulk-import/memberships/apply',
+    'POST',
+    ['store:memberships:bulk_import'],
+  ],
 ].map(([path, method, requiredPermissions]) => ({
   path,
   method,
@@ -114,11 +142,11 @@ const endpoints: CatalogEntry[] = [
 const catalog = () => ({ tools: realRegistry().getAll(), endpoints });
 
 describe('release playbook contract against real factories (no business execution)', () => {
-  it('publishes exactly the approved 23 processes, IDs, versions, happy/sad and pure verifiers', () => {
+  it('publishes exactly the approved 31 processes, IDs, versions, happy/sad and pure verifiers', () => {
     const docs = release();
     expect(docs.map((d) => d.id).sort()).toEqual(names);
     const result = validatePlaybookCatalog(docs, catalog());
-    expect(result.playbooks).toHaveLength(23);
+    expect(result.playbooks).toHaveLength(31);
     expect(
       result.playbooks.find((d) => d.id === 'crear-producto-inventario')
         ?.contract.mode,
@@ -151,6 +179,7 @@ describe('release playbook contract against real factories (no business executio
       'orders/stock-transfers/stock-transfers.controller.ts',
       'orders/order-flow/order-flow.controller.ts',
       'expenses/expenses.controller.ts',
+      'bulk-import/bulk-import.controller.ts',
     ].flatMap((path) =>
       // A file may declare several controllers (order-flow.controller.ts
       // holds the flow and the order-refunds ones): pin each one separately.
