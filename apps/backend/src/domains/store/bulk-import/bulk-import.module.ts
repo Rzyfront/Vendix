@@ -1,5 +1,7 @@
 import { Module, OnModuleInit } from '@nestjs/common';
 import { ResponseModule } from '@common/responses/response.module';
+import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
+import { createBulkImportTools } from '../../../ai-engine/tools/domains/bulk-import.tools';
 import { BulkUploadsModule } from '../bulk-uploads/bulk-uploads.module';
 import { ProductsModule } from '../products/products.module';
 import { CustomersModule } from '../customers/customers.module';
@@ -62,6 +64,7 @@ import { MembershipsBulkImportHandler } from './handlers/memberships-bulk-import
 })
 export class BulkImportModule implements OnModuleInit {
   constructor(
+    private readonly toolRegistry: AIToolRegistry,
     private readonly bulkImportService: BulkImportService,
     private readonly productsHandler: ProductsBulkImportHandler,
     private readonly customersHandler: CustomersBulkImportHandler,
@@ -82,5 +85,8 @@ export class BulkImportModule implements OnModuleInit {
     this.bulkImportService.registerHandler(this.servicesHandler);
     this.bulkImportService.registerHandler(this.employeesHandler);
     this.bulkImportService.registerHandler(this.membershipsHandler);
+    this.toolRegistry.registerMany(
+      createBulkImportTools({ bulkImport: this.bulkImportService }),
+    );
   }
 }
