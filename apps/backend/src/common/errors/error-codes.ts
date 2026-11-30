@@ -7997,6 +7997,14 @@ export const ErrorCodes = {
     devMessage:
       'La sesión de mesa está cerrada; no se pueden agregar más items',
   },
+  // QUI-1032 — dos meseros guardando la misma nota: la segunda escritura
+  // choca contra la versión que leyó y se rechaza en vez de pisar en silencio.
+  TABLE_SESSION_NOTES_CONFLICT: {
+    code: 'TABLE_SESSION_NOTES_CONFLICT',
+    httpStatus: 409,
+    devMessage:
+      'Otro usuario guardó las notas de esta mesa; recarga antes de volver a guardar',
+  },
   TABLE_SESSION_ORDER_NOT_DRAFT: {
     code: 'TABLE_SESSION_ORDER_NOT_DRAFT',
     httpStatus: 409,

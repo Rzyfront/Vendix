@@ -1404,7 +1404,13 @@ export class TableSessionPageComponent implements OnInit {
     const trimmed = this.informalNotesText().trim();
     this.isSavingInformalNotes.set(true);
     this.tablesService
-      .updateInformalNotes(sessionId, trimmed || null)
+      .updateInformalNotes(
+        sessionId,
+        trimmed || null,
+        // QUI-1032 — la versión que el mesero tiene en pantalla; si otra
+        // persona guardó antes, el backend rechaza en vez de pisar.
+        this.session()?.informal_notes_version ?? 0,
+      )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (s) => {
@@ -1420,6 +1426,10 @@ export class TableSessionPageComponent implements OnInit {
           this.toastService.error(
             typeof err === 'string' ? err : 'Error al guardar las notas de la mesa',
           );
+          // El guardado no aplicó: se recarga la sesión para que el mesero vea
+          // la nota vigente. Su borrador se conserva para que decida qué
+          // mantener y vuelva a guardar sobre la versión nueva.
+          this.loadSession(sessionId, { silent: true });
         },
       });
   }

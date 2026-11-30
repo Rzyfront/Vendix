@@ -3199,5 +3199,77 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         expect(prismaMock.table_sessions.update).not.toHaveBeenCalled();
       });
     });
+
+    // QUI-1032 — dos meseros guardando la misma nota no deben pisarse.
+    describe('updateInformalNotes concurrencia (QUI-1032)', () => {
+      it('exige la versión leída e incrementa la versión al guardar', async () => {
+        (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({
+          ...findOneRow(),
+          informal_notes: 'Nota de A',
+          informal_notes_version: 2,
+        });
+        (prismaMock.table_sessions.updateMany as jest.Mock).mockClear();
+
+        await service.updateInformalNotes(83, 'Nota de A + B', 2);
+
+        expect(prismaMock.table_sessions.updateMany).toHaveBeenCalledWith({
+          where: { id: 83, store_id: STORE_ID, informal_notes_version: 2 },
+          data: expect.objectContaining({
+            informal_notes: 'Nota de A + B',
+            informal_notes_version: { increment: 1 },
+          }),
+        });
+      });
+
+      it('rechaza con 409 y no escribe si otro mesero ya guardó (versión vieja)', async () => {
+        (prismaMock.table_sessions.findFirst as jest.Mock)
+          // 1ª lectura: el cliente vio la versión 0
+          .mockResolvedValueOnce({
+            ...findOneRow(),
+            informal_notes: 'Nota de A',
+            informal_notes_version: 0,
+          })
+          // lectura posterior al choque: B ya escribió
+          .mockResolvedValueOnce({
+            ...findOneRow(),
+            informal_notes: 'Nota de B',
+            informal_notes_version: 1,
+          });
+        (prismaMock.table_sessions.updateMany as jest.Mock).mockResolvedValueOnce({
+          count: 0,
+        });
+
+        await expect(
+          service.updateInformalNotes(83, 'Nota de A encima de B', 0),
+        ).rejects.toMatchObject({
+          errorCode: ErrorCodes.TABLE_SESSION_NOTES_CONFLICT.code,
+          status: 409,
+        });
+
+        // La nota de B sigue intacta: el UPDATE condicional no tocó la fila.
+        expect(prismaMock.table_sessions.updateMany).toHaveBeenCalledTimes(1);
+        expect(prismaMock.table_sessions.updateMany).toHaveBeenCalledWith({
+          where: { id: 83, store_id: STORE_ID, informal_notes_version: 0 },
+          data: expect.objectContaining({
+            informal_notes: 'Nota de A encima de B',
+          }),
+        });
+        expect(prismaMock.table_sessions.update).not.toHaveBeenCalled();
+      });
+
+      it('sin expected_version mantiene el comportamiento anterior (última escritura gana)', async () => {
+        (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(
+          findOneRow(),
+        );
+        (prismaMock.table_sessions.updateMany as jest.Mock).mockClear();
+
+        await service.updateInformalNotes(83, 'Nota suelta');
+
+        expect(prismaMock.table_sessions.updateMany).toHaveBeenCalledWith({
+          where: { id: 83, store_id: STORE_ID },
+          data: expect.objectContaining({ informal_notes: 'Nota suelta' }),
+        });
+      });
+    });
   });
 });

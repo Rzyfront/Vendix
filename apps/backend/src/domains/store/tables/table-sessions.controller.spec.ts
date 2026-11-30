@@ -62,13 +62,35 @@ describe('PATCH /store/table-sessions/:id/informal-notes (QUI-898)', () => {
     await expect(
       handler.call(controller, 83, { informal_notes: 'vaso extra' }),
     ).resolves.toEqual({ data: session });
-    expect(service.updateInformalNotes).toHaveBeenCalledWith(83, 'vaso extra');
+    expect(service.updateInformalNotes).toHaveBeenCalledWith(
+      83,
+      'vaso extra',
+      undefined,
+    );
     expect(response.updated).toHaveBeenCalledWith(session, 'Notas de la mesa actualizadas');
+  });
+
+  // QUI-1032 — la versión leída viaja al servicio para la escritura optimista.
+  it('pasa expected_version al servicio cuando el cliente lo manda', async () => {
+    const session = { id: 83, informal_notes: 'vaso extra', informal_notes_version: 5 };
+    const service = { updateInformalNotes: jest.fn().mockResolvedValue(session) };
+    const response = { updated: jest.fn().mockReturnValue({ data: session }) };
+    const controller = new TableSessionsController(
+      service as any, response as any, {} as any, {} as any,
+    );
+    const handler = (controller as any).updateInformalNotes;
+
+    await handler.call(controller, 83, { informal_notes: 'vaso extra', expected_version: 4 });
+
+    expect(service.updateInformalNotes).toHaveBeenCalledWith(83, 'vaso extra', 4);
   });
 
   it('validates the DTO (max 2000, null allowed)', () => {
     const opts = { whitelist: true, forbidNonWhitelisted: true };
     expect(validateSync(plainToInstance(UpdateTableSessionInformalNotesDto, { informal_notes: null }), opts)).toHaveLength(0);
     expect(validateSync(plainToInstance(UpdateTableSessionInformalNotesDto, { informal_notes: 'a'.repeat(2001) }), opts)).toHaveLength(1);
+    // QUI-1032 — la versión es opcional, entera y no negativa.
+    expect(validateSync(plainToInstance(UpdateTableSessionInformalNotesDto, { informal_notes: 'x', expected_version: 0 }), opts)).toHaveLength(0);
+    expect(validateSync(plainToInstance(UpdateTableSessionInformalNotesDto, { informal_notes: 'x', expected_version: -1 }), opts)).toHaveLength(1);
   });
 });

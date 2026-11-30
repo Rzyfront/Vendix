@@ -359,17 +359,41 @@ export class TablesService {
   updateInformalNotes(
     sessionId: number,
     informal_notes: string | null,
+    expected_version?: number,
   ): Observable<TableSession> {
     return this.http
       .patch<ApiResponse<TableSession>>(
         `${this.apiUrl}/store/table-sessions/${sessionId}/informal-notes`,
-        { informal_notes: informal_notes ?? null },
+        {
+          informal_notes: informal_notes ?? null,
+          ...(expected_version === undefined
+            ? {}
+            : { expected_version }),
+        },
       )
       .pipe(
         map((res) => res.data),
-        catchError(this.handleError),
+        catchError(this.handleInformalNotesError),
       );
   }
+
+  /**
+   * QUI-1032 — si otro mesero guardó la nota antes, el backend responde 409.
+   * El mesero necesita saber que su texto NO se guardó y qué hacer, no un
+   * "error al guardar" genérico.
+   */
+  private handleInformalNotesError = (error: unknown): Observable<never> => {
+    const parsed = parseApiError(error);
+    if (parsed.errorCode !== 'TABLE_SESSION_NOTES_CONFLICT') {
+      return this.handleError(error);
+    }
+    return throwError(() =>
+      withApiErrorReference(
+        'Otro mesero guardó las notas de esta mesa. Revisa el texto actualizado y vuelve a guardar.',
+        parsed.request_id,
+      ),
+    );
+  };
 
   /**
    * QUI-655 — receta activa de un producto, para el picker de "sin papas" al
