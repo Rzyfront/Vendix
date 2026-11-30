@@ -60,6 +60,23 @@ export const HOME_PANEL_REGISTRY: Readonly<
         '../../hospitality/reservations/pages/rack-page/rack-page.component'
       ).then((m) => m.HospitalityRackPageComponent),
   },
+  scheduling_agenda: {
+    id: 'scheduling_agenda',
+    title: 'Agenda',
+    icon: 'calendar-days',
+    description: 'Reservas, pedidos programados y tareas en un solo calendario.',
+    moduleKeys: [],
+    permissions: [
+      'store:reservations:read',
+      'store:scheduled_orders:read',
+      'store:crm_tasks:manage',
+    ],
+    route: '/admin/orders/agenda',
+    loadComponent: () =>
+      import(
+        '../../scheduling/pages/scheduling-agenda-page/scheduling-agenda-page.component'
+      ).then((m) => m.SchedulingAgendaPageComponent),
+  },
   reservations_agenda: {
     id: 'reservations_agenda',
     title: 'Agenda de reservas',
@@ -68,10 +85,11 @@ export const HOME_PANEL_REGISTRY: Readonly<
     moduleKeys: ['orders_reservations'],
     permissions: ['store:reservations:read'],
     route: '/admin/reservations',
+    // Legacy id (normalized to `scheduling_agenda`): same unified agenda.
     loadComponent: () =>
       import(
-        '../../reservations/components/calendar/provider-day-agenda/provider-day-agenda.component'
-      ).then((m) => m.ProviderDayAgendaComponent),
+        '../../scheduling/pages/scheduling-agenda-page/scheduling-agenda-page.component'
+      ).then((m) => m.SchedulingAgendaPageComponent),
   },
   scheduled_orders_agenda: {
     id: 'scheduled_orders_agenda',
@@ -82,10 +100,11 @@ export const HOME_PANEL_REGISTRY: Readonly<
     permissions: ['store:scheduled_orders:read'],
     storeCondition: (settings) => settings?.scheduled_orders?.enabled === true,
     route: '/admin/scheduled-orders',
+    // Legacy id (normalized to `scheduling_agenda`): same unified agenda.
     loadComponent: () =>
       import(
-        '../../scheduled-orders/pages/agenda-page/agenda-page.component'
-      ).then((m) => m.AgendaPageComponent),
+        '../../scheduling/pages/scheduling-agenda-page/scheduling-agenda-page.component'
+      ).then((m) => m.SchedulingAgendaPageComponent),
   },
   production: {
     id: 'production',

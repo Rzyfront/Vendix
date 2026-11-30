@@ -9,6 +9,7 @@ import {
   HomePanelId,
   HomePanelSettings,
   isHomePanelId,
+  LEGACY_HOME_PANEL_ALIASES,
   suggestHomePanel,
   suggestHomePanelSettings,
 } from '../../../../../shared/constants/home-panels';
@@ -43,12 +44,17 @@ export class HomePanelService {
     () => this.auth.storeSettings() as StoreSettings | null | undefined,
   );
 
-  /** Panels the store may configure (industry, module, plan). */
+  /**
+   * Panels the store may configure (industry, module, plan). Legacy ids are
+   * not offered: saved values are normalized to their replacement.
+   */
   readonly eligiblePanels = computed<HomePanelDefinition[]>(() => {
     const settings = this.settings();
     const industries = this.auth.storeIndustries();
-    return HOME_PANELS.filter((panel) =>
-      this.isStoreEligible(panel, settings, industries),
+    return HOME_PANELS.filter(
+      (panel) =>
+        !(panel.id in LEGACY_HOME_PANEL_ALIASES) &&
+        this.isStoreEligible(panel, settings, industries),
     );
   });
 
@@ -140,21 +146,32 @@ export class HomePanelService {
   }
 }
 
+/** Known id with legacy ids mapped to their replacement; unknown → null. */
+function canonicalHomePanelId(value: unknown): HomePanelId | null {
+  if (!isHomePanelId(value)) return null;
+  return LEGACY_HOME_PANEL_ALIASES[value] ?? value;
+}
+
 /**
- * Sanitizes a stored `home_panel`: unknown ids are dropped without error and
- * `default_panel` always ends up first among the enabled panels. Missing or
- * empty → the "Resumen" (existing stores).
+ * Sanitizes a stored `home_panel`: unknown ids are dropped without error,
+ * legacy ids (`reservations_agenda`, `scheduled_orders_agenda`) become the
+ * unified "Agenda" before de-duplicating, and `default_panel` always ends up
+ * first among the enabled panels. Missing or empty → the "Resumen" (existing
+ * stores).
  */
 export function normalizeHomePanelSettings(
   value: Partial<HomePanelSettings> | null | undefined,
 ): HomePanelSettings {
   const enabled = Array.isArray(value?.enabled_panels)
-    ? value!.enabled_panels.filter(isHomePanelId)
+    ? value!.enabled_panels
+        .map(canonicalHomePanelId)
+        .filter((id): id is HomePanelId => id !== null)
     : [];
   const unique = [...new Set(enabled)];
-  const defaultPanel = isHomePanelId(value?.default_panel)
-    ? value!.default_panel
-    : (unique[0] ?? HOME_PANEL_FALLBACK);
+  const defaultPanel =
+    canonicalHomePanelId(value?.default_panel) ??
+    unique[0] ??
+    HOME_PANEL_FALLBACK;
   return {
     default_panel: defaultPanel,
     enabled_panels: unique.includes(defaultPanel)

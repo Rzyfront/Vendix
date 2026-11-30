@@ -8,6 +8,7 @@ import {
   normalizeHomePanelSettings,
 } from './home-panel.service';
 import { HOME_PANEL_REGISTRY } from './home-panel.registry';
+import { SchedulingAgendaPageComponent } from '../../scheduling/pages/scheduling-agenda-page/scheduling-agenda-page.component';
 import { DashboardAccessExtension } from '../../../../../core/services/dashboard-access-extension.service';
 
 /**
@@ -86,7 +87,7 @@ describe('HomePanelService (QUI-967)', () => {
     const service = setup();
     expect(service.suggestedPanel()).toBe('summary');
     industries.set(['service']);
-    expect(service.suggestedPanel()).toBe('reservations_agenda');
+    expect(service.suggestedPanel()).toBe('scheduling_agenda');
     industries.set(['hospitality']);
     expect(service.suggestedSettings()).toEqual({
       default_panel: 'occupancy',
@@ -94,12 +95,51 @@ describe('HomePanelService (QUI-967)', () => {
     });
   });
 
-  it('scheduled orders agenda needs the module switched on', () => {
+  it('a restaurant is suggested the unified Agenda, with or without scheduled orders', () => {
     industries.set(['restaurant']);
     const service = setup();
-    expect(service.suggestedPanel()).toBe('summary');
+    expect(service.suggestedPanel()).toBe('scheduling_agenda');
     settings.set({ scheduled_orders: { enabled: true } });
-    expect(service.suggestedPanel()).toBe('scheduled_orders_agenda');
+    expect(service.suggestedPanel()).toBe('scheduling_agenda');
+  });
+
+  it('offers the unified Agenda and never the old agenda ids', () => {
+    industries.set(['service', 'restaurant']);
+    settings.set({ scheduled_orders: { enabled: true } });
+    const service = setup();
+    const offered = service.eligiblePanels().map((p) => p.id);
+    expect(offered).toContain('scheduling_agenda');
+    expect(offered).not.toContain('reservations_agenda');
+    expect(offered).not.toContain('scheduled_orders_agenda');
+  });
+
+  it('a store saved on the old agenda ids opens the unified Agenda once', () => {
+    industries.set(['service']);
+    settings.set({
+      home_panel: {
+        default_panel: 'reservations_agenda',
+        enabled_panels: ['reservations_agenda', 'scheduled_orders_agenda', 'summary'],
+      },
+    });
+    const service = setup();
+    expect(ids(service)).toEqual(['scheduling_agenda', 'summary']);
+  });
+
+  it('a user who only manages tasks sees the Agenda tab', () => {
+    owner = false;
+    permissions = ['store:crm_tasks:manage'];
+    settings.set({
+      home_panel: {
+        default_panel: 'scheduling_agenda',
+        enabled_panels: ['scheduling_agenda'],
+      },
+    });
+    const service = setup();
+    expect(ids(service)).toEqual(['scheduling_agenda']);
+
+    permissions = [];
+    settings.set({ ...settings() });
+    expect(ids(service)).toEqual([]);
   });
 
   it('a hotel configured on the rack opens there, Resumen as second tab', () => {
@@ -137,7 +177,7 @@ describe('HomePanelService (QUI-967)', () => {
       },
     });
     const service = setup();
-    expect(ids(service)).toEqual(['scheduled_orders_agenda']);
+    expect(ids(service)).toEqual(['scheduling_agenda']);
   });
 
   it('falls back to the Resumen, then to empty (guard rule)', () => {
@@ -204,6 +244,27 @@ describe('HomePanelService (QUI-967)', () => {
       expect(panel.id === 'summary' || !!panel.route).toBeTrue();
     }
   });
+
+  it('the Agenda and the old agenda ids all load the unified agenda page', async () => {
+    const agenda = HOME_PANEL_REGISTRY.scheduling_agenda;
+    expect(agenda.title).toBe('Agenda');
+    expect(agenda.route).toBe('/admin/orders/agenda');
+    expect(agenda.moduleKeys).toEqual([]);
+    expect([...agenda.permissions]).toEqual([
+      'store:reservations:read',
+      'store:scheduled_orders:read',
+      'store:crm_tasks:manage',
+    ]);
+    for (const id of [
+      'scheduling_agenda',
+      'reservations_agenda',
+      'scheduled_orders_agenda',
+    ] as const) {
+      expect(await HOME_PANEL_REGISTRY[id].loadComponent()).toBe(
+        SchedulingAgendaPageComponent,
+      );
+    }
+  });
 });
 
 describe('normalizeHomePanelSettings (QUI-967)', () => {
@@ -214,6 +275,44 @@ describe('normalizeHomePanelSettings (QUI-967)', () => {
         enabled_panels: ['summary', 'widgets' as any, 'summary'],
       }),
     ).toEqual({ default_panel: 'occupancy', enabled_panels: ['occupancy', 'summary'] });
+  });
+
+  it('maps the old agenda ids to the unified Agenda, without duplicates', () => {
+    expect(
+      normalizeHomePanelSettings({
+        default_panel: 'summary',
+        enabled_panels: [
+          'summary',
+          'reservations_agenda',
+          'scheduled_orders_agenda',
+          'scheduling_agenda',
+        ],
+      }),
+    ).toEqual({
+      default_panel: 'summary',
+      enabled_panels: ['summary', 'scheduling_agenda'],
+    });
+  });
+
+  it('normalizes the default too and puts it first when it was not enabled', () => {
+    expect(
+      normalizeHomePanelSettings({
+        default_panel: 'reservations_agenda',
+        enabled_panels: ['reservations_agenda', 'summary'],
+      }),
+    ).toEqual({
+      default_panel: 'scheduling_agenda',
+      enabled_panels: ['scheduling_agenda', 'summary'],
+    });
+    expect(
+      normalizeHomePanelSettings({
+        default_panel: 'scheduled_orders_agenda',
+        enabled_panels: ['summary', 'crm_pipeline'],
+      }),
+    ).toEqual({
+      default_panel: 'scheduling_agenda',
+      enabled_panels: ['scheduling_agenda', 'summary', 'crm_pipeline'],
+    });
   });
 
   it('missing or empty → Resumen', () => {

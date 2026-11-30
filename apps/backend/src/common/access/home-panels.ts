@@ -21,6 +21,7 @@
 export const HOME_PANEL_IDS = [
   'summary',
   'occupancy',
+  'scheduling_agenda',
   'reservations_agenda',
   'scheduled_orders_agenda',
   'production',
@@ -29,6 +30,18 @@ export const HOME_PANEL_IDS = [
 ] as const;
 
 export type HomePanelId = (typeof HOME_PANEL_IDS)[number];
+
+/**
+ * Old panel ids replaced by the unified "Agenda" (`scheduling_agenda`:
+ * bookings, scheduled orders and tasks in one calendar). They stay in the
+ * catalog so saved settings keep validating, but readers normalize them to
+ * their replacement (no data migration).
+ */
+export const LEGACY_HOME_PANEL_ALIASES: Readonly<Record<string, HomePanelId>> =
+  {
+    reservations_agenda: 'scheduling_agenda',
+    scheduled_orders_agenda: 'scheduling_agenda',
+  };
 
 export interface HomePanelSettings {
   /** Panel the store opens on. Always one of `enabled_panels`. */
@@ -45,7 +58,7 @@ export const HOME_PANEL_FALLBACK: HomePanelId = 'summary';
 
 /**
  * Industry → suggested panel, in priority order for multi-industry stores:
- * Hotelería > Servicios > Pedidos programados > Administración > Resumen.
+ * Hotelería > Servicios / Restaurante (Agenda) > Administración > Resumen.
  * Any industry not listed (retail, gym, manufacturing, construction…) gets
  * the "Resumen".
  */
@@ -53,8 +66,8 @@ export const INDUSTRY_DEFAULT_HOME_PANEL: ReadonlyArray<
   readonly [string, HomePanelId]
 > = [
   ['hospitality', 'occupancy'],
-  ['service', 'reservations_agenda'],
-  ['restaurant', 'scheduled_orders_agenda'],
+  ['service', 'scheduling_agenda'],
+  ['restaurant', 'scheduling_agenda'],
   ['administration', 'workflows_board'],
 ];
 
