@@ -15,6 +15,7 @@ import {
   BulkImportDryRunInput,
   BulkImportEntity,
   BulkImportEntityHandler,
+  BulkImportRowIssue,
   BulkImportSessionRecord,
   BulkImportSessionSummary,
   BulkPreparedRow,
@@ -39,6 +40,8 @@ interface ParsedSourceData {
   hasMoreRows: boolean;
   rows: Array<{ row_number: number; raw: Record<string, string> }>;
   buffer?: Buffer;
+  /** Rows the sheet parser skipped and its file-level warnings, as warnings. */
+  parserIssues: BulkImportRowIssue[];
 }
 
 @Injectable()
@@ -284,7 +287,7 @@ export class BulkImportService {
       orphan_decision: handlerResult.orphan_decision,
       summary,
       rows: handlerResult.rows,
-      issues: handlerResult.issues,
+      issues: [...parsed.parserIssues, ...handlerResult.issues],
       duplicates: handlerResult.duplicates,
       untrusted_warnings: untrustedWarnings,
       variants_summary: handlerResult.variants_summary,
@@ -821,9 +824,37 @@ export class BulkImportService {
 
       const table = params.sheet
         ? parsed.tables.find(
-            (t) => t.sheet.toLowerCase() === params.sheet!.toLowerCase(),
-          ) ?? parsed.tables[0]
+            (t) => t.sheet.toLowerCase() === params.sheet!.trim().toLowerCase(),
+          )
         : parsed.tables[0];
+      if (!table) {
+        const available = parsed.tables.map((t) => `"${t.sheet}"`).join(', ');
+        throw new VendixHttpException(
+          ErrorCodes.BULK_IMPORT_SHEET_NOT_FOUND_001,
+          `La hoja "${params.sheet}" no existe en "${payload.original_name}". Hojas disponibles: ${available}.`,
+        );
+      }
+
+      // Single-sheet files tag no `sheet` on skipped rows; multi-sheet files
+      // tag every one, so only the chosen sheet's rows are reported.
+      const parserIssues: BulkImportRowIssue[] = [
+        ...parsed.skipped
+          .filter((s) => !s.sheet || s.sheet === table.sheet)
+          .map((s) => ({
+            row: s.row,
+            code: 'SOURCE_ROW_SKIPPED',
+            severity: 'warning' as const,
+            message: s.row_end
+              ? `Filas ${s.row} a ${s.row_end} no se leyeron: ${s.message}`
+              : `Fila ${s.row} no se leyó: ${s.message}`,
+          })),
+        ...parsed.warnings.map((message) => ({
+          row: 0,
+          code: 'SOURCE_FILE_WARNING',
+          severity: 'warning' as const,
+          message,
+        })),
+      ];
 
       const totalFileRows = table.rows.length;
       const sliceRows = table.rows.slice(
@@ -850,6 +881,7 @@ export class BulkImportService {
           raw,
         })),
         buffer: payload.buffer,
+        parserIssues,
       };
     }
 
@@ -891,6 +923,7 @@ export class BulkImportService {
           }
           return { row_number: params.rowOffset + idx + 1, raw };
         }),
+        parserIssues: [],
       };
     }
 

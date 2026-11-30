@@ -737,4 +737,55 @@ describe('BulkImportService + BulkColumnMapperService + ProductsBulkImportHandle
       expect(sent[0].sku).toBe('PANT-01');
     });
   });
+
+  it('Hallazgo 15: una hoja inexistente responde 400 con las hojas disponibles y las filas que el parser omite llegan a session.issues', async () => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        ['Nombre', 'Precio', 'Cantidad', 'Notas'],
+        ['Camisa Azul', '50000', '0', 'algodón'],
+        ['Camisa Roja', '52000', '0', 'algodón'],
+        ['TOTAL', '', '0', ''],
+      ]),
+      'Productos',
+    );
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        ['Proveedor', 'Telefono'],
+        ['Textiles SAS', '3001234567'],
+      ]),
+      'Proveedores',
+    );
+    attachments.read.mockResolvedValue({
+      buffer: XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer,
+      mime_type:
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      original_name: 'Catalogo.xlsx',
+    });
+
+    await runWithContext(CTX, async () => {
+      await expect(
+        service.dryRun('products', { attachment_id: 'att_15', sheet: 'Precios' }),
+      ).rejects.toMatchObject({
+        errorCode: 'BULK_IMPORT_SHEET_NOT_FOUND_001',
+        message: expect.stringMatching(/"Productos".*"Proveedores"/),
+      });
+
+      const dry = await service.dryRun('products', {
+        attachment_id: 'att_15',
+        sheet: 'productos',
+      });
+      expect(dry.sheet_name).toBe('Productos');
+      expect(dry.summary.total_rows).toBe(2);
+      const skippedIssue = dry.issues.find((i) => i.code === 'SOURCE_ROW_SKIPPED');
+      expect(skippedIssue).toMatchObject({
+        row: 4,
+        severity: 'warning',
+        message: expect.stringContaining('Fila de totales'),
+      });
+    });
+    expect(productsBulk.uploadProducts).not.toHaveBeenCalled();
+  });
 });
