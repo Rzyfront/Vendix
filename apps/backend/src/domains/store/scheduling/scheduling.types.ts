@@ -2,13 +2,14 @@
  * Programación y Agenda (agenda-unificada F1).
  *
  * Una sola lectura de lo que la tienda tiene programado: reservas de servicio
- * (`bookings`) y pedidos programados (`order_fulfillment_schedules`). Cada
+ * (`bookings`), pedidos programados (`order_fulfillment_schedules`) y tareas
+ * del CRM con fecha (`crm_tasks`). Cada
  * fuente tiene un adaptador que normaliza sus filas a `SchedulingEvent`; la
  * lógica de negocio (confirmar, reprogramar, enviar a cocina…) sigue en el
  * módulo dueño de cada fuente.
  */
 
-export const SCHEDULING_EVENT_TYPES = ['booking', 'scheduled_order'] as const;
+export const SCHEDULING_EVENT_TYPES = ['booking', 'scheduled_order', 'crm_task'] as const;
 export type SchedulingEventType = (typeof SCHEDULING_EVENT_TYPES)[number];
 
 /**
@@ -57,6 +58,12 @@ export const SCHEDULING_SOURCES: Record<SchedulingEventType, SchedulingSourceDes
     module_key: 'orders_scheduled',
     permission: 'store:scheduled_orders:read',
   },
+  crm_task: {
+    type: 'crm_task',
+    label: 'Tarea',
+    module_key: 'customers_tasks',
+    permission: 'store:crm_tasks:manage',
+  },
 };
 
 /** Evento normalizado que devuelven `/store/scheduling/events` y `/calendar`. */
@@ -65,7 +72,7 @@ export interface SchedulingEvent {
   id: string;
   type: SchedulingEventType;
   type_label: string;
-  /** Id del registro origen (booking o order_fulfillment_schedule). */
+  /** Id del registro origen (booking, order_fulfillment_schedule o crm_task). */
   source_id: number;
   /** Número visible (reserva o pedido). */
   reference: string;
@@ -92,7 +99,10 @@ export interface SchedulingEvent {
 export interface SchedulingFilters {
   types?: SchedulingEventType[];
   status_groups?: SchedulingStatusGroup[];
+  /** Prestadores de servicio (`service_providers.id`). */
   staff_ids?: number[];
+  /** Responsables de tareas (`users.id`); nunca se mezcla con `staff_ids`. */
+  assignee_ids?: number[];
   search?: string;
   /** `YYYY-MM-DD` locales de la tienda, inclusivos. */
   from?: string;
@@ -104,6 +114,10 @@ export interface SchedulingFilters {
 export interface SchedulingStoreContext {
   store_id: number;
   timezone: string;
+  /** Usuario de la petición (visibilidad de las tareas). */
+  user_id: number;
+  /** Ve todas las tareas de la tienda, no solo aquellas donde participa. */
+  can_see_all_tasks: boolean;
 }
 
 export interface SchedulingSourcePage {

@@ -103,6 +103,7 @@ describe('Agenda unificada F1 — pestaña Configuración', () => {
     ],
     status_groups: [],
     staff: [],
+    assignees: [],
   };
 
   function setup(sources: SchedulingSources) {

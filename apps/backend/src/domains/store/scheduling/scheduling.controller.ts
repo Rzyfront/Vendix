@@ -19,14 +19,14 @@ import {
  */
 @Controller('store/scheduling')
 @UseGuards(PermissionsGuard)
-@Permissions('store:reservations:read', 'store:scheduled_orders:read')
+@Permissions('store:reservations:read', 'store:scheduled_orders:read', 'store:crm_tasks:manage')
 export class SchedulingController {
   constructor(
     private readonly scheduling: SchedulingService,
     private readonly responseService: ResponseService,
   ) {}
 
-  /** Tipos habilitados, estados y personal para armar los filtros. */
+  /** Tipos habilitados, estados, personal y responsables de tareas para los filtros. */
   @Get('sources')
   async sources() {
     const data = await this.scheduling.getSources();

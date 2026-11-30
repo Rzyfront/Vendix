@@ -3,6 +3,7 @@ import { join } from 'path';
 import {
   HOME_PANEL_EDITOR_ROLES,
   HOME_PANEL_IDS,
+  LEGACY_HOME_PANEL_ALIASES,
   isHomePanelId,
   isHomePanelSettings,
   suggestHomePanel,
@@ -27,6 +28,7 @@ describe('home-panels (QUI-967) — parity and suggestion', () => {
     expect([...HOME_PANEL_IDS]).toEqual([
       'summary',
       'occupancy',
+      'scheduling_agenda',
       'reservations_agenda',
       'scheduled_orders_agenda',
       'production',
@@ -38,10 +40,27 @@ describe('home-panels (QUI-967) — parity and suggestion', () => {
     expect(isHomePanelId(undefined)).toBe(false);
   });
 
+  it('old agenda ids stay valid and alias the unified Agenda', () => {
+    expect(LEGACY_HOME_PANEL_ALIASES).toEqual({
+      reservations_agenda: 'scheduling_agenda',
+      scheduled_orders_agenda: 'scheduling_agenda',
+    });
+    // Saved settings with the old ids keep validating (no data migration).
+    for (const id of Object.keys(LEGACY_HOME_PANEL_ALIASES)) {
+      expect(isHomePanelId(id)).toBe(true);
+    }
+    expect(
+      isHomePanelSettings({
+        default_panel: 'reservations_agenda',
+        enabled_panels: ['reservations_agenda', 'summary'],
+      }),
+    ).toBe(true);
+  });
+
   it.each([
     [['hospitality'], 'occupancy'],
-    [['service'], 'reservations_agenda'],
-    [['restaurant'], 'scheduled_orders_agenda'],
+    [['service'], 'scheduling_agenda'],
+    [['restaurant'], 'scheduling_agenda'],
     [['administration'], 'workflows_board'],
     [['retail'], 'summary'],
     [['gym'], 'summary'],
@@ -50,13 +69,13 @@ describe('home-panels (QUI-967) — parity and suggestion', () => {
     expect(suggestHomePanel(industries)).toBe(panel);
   });
 
-  it('multi-industry priority: Hotelería > Servicios > Pedidos > Administración', () => {
+  it('multi-industry priority: Hotelería > Servicios / Restaurante > Administración', () => {
     expect(suggestHomePanel(['retail', 'service', 'hospitality'])).toBe('occupancy');
     expect(suggestHomePanel(['administration', 'restaurant', 'service'])).toBe(
-      'reservations_agenda',
+      'scheduling_agenda',
     );
     expect(suggestHomePanel(['administration', 'restaurant'])).toBe(
-      'scheduled_orders_agenda',
+      'scheduling_agenda',
     );
     expect(suggestHomePanel(null)).toBe('summary');
   });
@@ -65,6 +84,10 @@ describe('home-panels (QUI-967) — parity and suggestion', () => {
     expect(suggestHomePanelSettings(['hospitality'])).toEqual({
       default_panel: 'occupancy',
       enabled_panels: ['occupancy', 'summary'],
+    });
+    expect(suggestHomePanelSettings(['service'])).toEqual({
+      default_panel: 'scheduling_agenda',
+      enabled_panels: ['scheduling_agenda', 'summary'],
     });
     expect(suggestHomePanelSettings(['retail'])).toEqual({
       default_panel: 'summary',

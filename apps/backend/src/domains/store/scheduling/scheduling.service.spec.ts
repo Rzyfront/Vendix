@@ -46,6 +46,7 @@ describe('SchedulingService (agenda-unificada F1)', () => {
   let prisma: any;
   let bookings: ReturnType<typeof fakeSource>;
   let orders: ReturnType<typeof fakeSource>;
+  let tasks: ReturnType<typeof fakeSource>;
   let service: SchedulingService;
 
   const setStore = (industries: string[], scheduledEnabled = true) => {
@@ -54,12 +55,13 @@ describe('SchedulingService (agenda-unificada F1)', () => {
       stores: { industries, timezone: 'America/Bogota' },
     });
   };
-  const setContext = (permissions: string[], store_id: number | null = 7) => {
+  const setContext = (permissions: string[], store_id: number | null = 7, is_owner = false) => {
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
       store_id: store_id ?? undefined,
+      user_id: 9,
       permissions,
       is_super_admin: false,
-      is_owner: false,
+      is_owner,
     } as any);
   };
   const ALL = ['store:reservations:read', 'store:scheduled_orders:read'];
@@ -68,6 +70,7 @@ describe('SchedulingService (agenda-unificada F1)', () => {
     prisma = {
       store_settings: { findFirst: jest.fn() },
       service_providers: { findMany: jest.fn().mockResolvedValue([]) },
+      store_users: { findMany: jest.fn().mockResolvedValue([]) },
       provider_schedules: { findMany: jest.fn().mockResolvedValue([]) },
       provider_exceptions: { findMany: jest.fn().mockResolvedValue([]) },
     };
@@ -80,7 +83,8 @@ describe('SchedulingService (agenda-unificada F1)', () => {
       event('scheduled_order', 10, '2026-11-23T15:00:00.000Z'),
       event('scheduled_order', 11, '2026-11-24T13:00:00.000Z'),
     ]);
-    service = new SchedulingService(prisma, bookings as any, orders as any, {
+    tasks = fakeSource('crm_task', [event('crm_task', 20, '2026-11-23T14:30:00.000Z')]);
+    service = new SchedulingService(prisma, bookings as any, orders as any, tasks as any, {
       loadStoreHours: jest.fn().mockResolvedValue(
         new Map([0, 1, 2, 3, 4, 5, 6].map((d) => [d, [{ start_time: '06:00', end_time: '22:00' }]])),
       ),
@@ -134,9 +138,80 @@ describe('SchedulingService (agenda-unificada F1)', () => {
     setStore(['service']);
     await service.list({ order: 'asc' }, 1, 5);
     expect(bookings.fetch).toHaveBeenCalledWith(
-      { store_id: 42, timezone: 'America/Bogota' },
+      { store_id: 42, timezone: 'America/Bogota', user_id: 9, can_see_all_tasks: false },
       { order: 'asc' },
       5,
+    );
+  });
+
+  it('tareas: la fuente entra solo con store:crm_tasks:manage, en cualquier industria', async () => {
+    setContext(ALL);
+    setStore(['retail']);
+    expect((await service.resolveAccess()).types).toEqual([]);
+
+    setContext(['store:crm_tasks:manage']);
+    expect((await service.resolveAccess()).types).toEqual(['crm_task']);
+    setStore(['service', 'restaurant']);
+    expect((await service.resolveAccess()).types).toEqual(['crm_task']);
+
+    setContext([...ALL, 'store:crm_tasks:manage']);
+    expect((await service.resolveAccess()).types).toEqual(['booking', 'scheduled_order', 'crm_task']);
+  });
+
+  it('tareas: «ver todas» con store:crm_tasks:read_all, store:crm_inbox:assign u owner', async () => {
+    setStore(['retail']);
+    const seeAll = async () => (await service.resolveAccess()).can_see_all_tasks;
+    setContext(['store:crm_tasks:manage']);
+    expect(await seeAll()).toBe(false);
+    setContext(['store:crm_tasks:manage', 'store:crm_tasks:read_all']);
+    expect(await seeAll()).toBe(true);
+    setContext(['store:crm_tasks:manage', 'store:crm_inbox:assign']);
+    expect(await seeAll()).toBe(true);
+    setContext(['store:crm_tasks:manage'], 7, true);
+    expect(await seeAll()).toBe(true);
+
+    setContext(['store:crm_tasks:manage', 'store:crm_tasks:read_all'], 42);
+    await service.calendar({ order: 'asc', from: '2026-11-23', to: '2026-11-24' });
+    expect(tasks.fetch).toHaveBeenCalledWith(
+      { store_id: 42, timezone: 'America/Bogota', user_id: 9, can_see_all_tasks: true },
+      expect.objectContaining({ from: '2026-11-23', to: '2026-11-24' }),
+      expect.any(Number),
+    );
+  });
+
+  it('sources: responsables de tareas solo con la fuente de tareas habilitada', async () => {
+    setContext(ALL);
+    setStore(['service']);
+    expect((await service.getSources()).assignees).toEqual([]);
+    expect(prisma.store_users.findMany).not.toHaveBeenCalled();
+
+    setContext(['store:crm_tasks:manage']);
+    prisma.store_users.findMany.mockResolvedValue([
+      { user: { id: 12, first_name: 'Ana', last_name: 'Gil' } },
+      { user: { id: 15, first_name: null, last_name: null } },
+    ]);
+    const sources = await service.getSources();
+    expect(sources.types).toEqual([{ value: 'crm_task', label: 'Tarea' }]);
+    expect(sources.assignees).toEqual([
+      { id: 12, name: 'Ana Gil' },
+      { id: 15, name: 'Usuario 15' },
+    ]);
+    const args = prisma.store_users.findMany.mock.calls[0][0];
+    expect(args.take).toBe(50);
+    expect(args.orderBy).toEqual([{ user: { first_name: 'asc' } }, { user_id: 'asc' }]);
+    expect(args.where.user).toEqual(
+      expect.objectContaining({
+        state: 'active',
+        user_roles: {
+          some: {
+            roles: {
+              role_permissions: {
+                some: { permissions: { name: 'store:crm_tasks:manage', status: 'active' } },
+              },
+            },
+          },
+        },
+      }),
     );
   });
 

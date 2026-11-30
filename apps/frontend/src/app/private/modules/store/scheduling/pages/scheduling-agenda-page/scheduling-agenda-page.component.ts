@@ -73,8 +73,9 @@ function utc(ymd: string): Date {
 
 /**
  * Órdenes → Agenda (agenda-unificada F1). Un solo calendario (mes, semana,
- * día) con las reservas de servicio y los pedidos programados, con los mismos
- * filtros que Programación. Todo en la zona horaria de la tienda.
+ * día) con las reservas de servicio, los pedidos programados y las tareas con
+ * fecha, con los mismos filtros que Programación. Todo en la zona horaria de
+ * la tienda.
  */
 @Component({
   selector: 'app-scheduling-agenda-page',
@@ -98,7 +99,7 @@ function utc(ymd: string): Date {
       @if (!embedded()) {
         <app-sticky-header
           title="Agenda"
-          subtitle="Reservas y pedidos programados en un solo calendario"
+          subtitle="Reservas, pedidos programados y tareas en un solo calendario"
           icon="calendar-days"
           variant="glass"
           [actions]="headerActions()"
@@ -195,7 +196,7 @@ function utc(ymd: string): Date {
           <app-empty-state
             icon="calendar-days"
             title="No hay nada que programar"
-            description="Tu tienda no tiene reservas de servicio ni pedidos programados activos, o tu usuario no tiene permiso para verlos."
+            description="Tu tienda no tiene reservas de servicio, pedidos programados ni tareas activos, o tu usuario no tiene permiso para verlos."
             [showActionButton]="false"
           />
         } @else {
@@ -388,6 +389,7 @@ export class SchedulingAgendaPageComponent {
       types: query.types,
       status_groups: query.status_groups,
       staff_ids: query.staff_ids,
+      assignee_ids: query.assignee_ids,
     };
     if (!silent) this.loading.set(true);
     this.loadSub = this.api

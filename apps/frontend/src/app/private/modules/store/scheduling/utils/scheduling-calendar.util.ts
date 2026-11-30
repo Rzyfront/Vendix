@@ -280,15 +280,19 @@ export function filterValuesToQuery(values: FilterValues): SchedulingQuery {
   };
   const types = list('types') as SchedulingEventType[];
   const statusGroups = list('status_groups') as SchedulingStatusGroup[];
-  const staff = list('staff_ids')
-    .map(Number)
-    .filter((id) => Number.isInteger(id) && id > 0);
+  const ids = (key: string): number[] =>
+    list(key)
+      .map(Number)
+      .filter((id) => Number.isInteger(id) && id > 0);
+  const staff = ids('staff_ids');
+  const assignees = ids('assignee_ids');
   const from = (values['date_start'] as string | null) || undefined;
   const to = (values['date_end'] as string | null) || undefined;
   return {
     ...(types.length && { types }),
     ...(statusGroups.length && { status_groups: statusGroups }),
     ...(staff.length && { staff_ids: staff }),
+    ...(assignees.length && { assignee_ids: assignees }),
     ...(from && { from }),
     ...(to && { to }),
   };

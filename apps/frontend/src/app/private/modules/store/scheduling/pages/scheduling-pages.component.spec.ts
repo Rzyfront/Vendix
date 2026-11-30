@@ -50,6 +50,7 @@ const SOURCES: SchedulingSources = {
   ],
   status_groups: [{ value: 'pending', label: 'Pendiente' }],
   staff: [{ id: 3, name: 'Ana' }],
+  assignees: [],
 };
 
 const EVENT: SchedulingEvent = {

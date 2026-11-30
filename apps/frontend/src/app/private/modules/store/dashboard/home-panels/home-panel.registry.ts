@@ -5,6 +5,7 @@ import {
 } from '../../../../../shared/constants/home-panels';
 import { StoreSettings } from '../../../../../core/models/store-settings.interface';
 import { IconName } from '../../../../../shared/components/icon/icons.registry';
+import { industryAllowsKey } from '../../../../../shared/constants/module-industries';
 
 /**
  * QUI-967 — curated panel of the store "Panel Principal". Closed catalog: each
@@ -26,7 +27,10 @@ export interface HomePanelDefinition {
   /** Any of these permissions lets a user see the panel (owner always). */
   permissions: readonly string[];
   /** Extra store-level condition (e.g. a module switched on in settings). */
-  storeCondition?: (settings: StoreSettings | null | undefined) => boolean;
+  storeCondition?: (
+    settings: StoreSettings | null | undefined,
+    industries: readonly string[],
+  ) => boolean;
   /** Original route for "Abrir módulo completo"; absent for the "Resumen". */
   route?: string;
   /** Lazy component rendered inside the Panel Principal. */
@@ -60,6 +64,36 @@ export const HOME_PANEL_REGISTRY: Readonly<
         '../../hospitality/reservations/pages/rack-page/rack-page.component'
       ).then((m) => m.HospitalityRackPageComponent),
   },
+  scheduling_agenda: {
+    id: 'scheduling_agenda',
+    title: 'Agenda',
+    icon: 'calendar-days',
+    description: 'Reservas, pedidos programados y tareas en un solo calendario.',
+    moduleKeys: [],
+    permissions: [
+      'store:reservations:read',
+      'store:scheduled_orders:read',
+      'store:crm_tasks:manage',
+    ],
+    // At least one agenda source must be open for this store: otherwise the
+    // panel would open empty for a store suggested into it by industry.
+    storeCondition: (settings, industries) => {
+      const storePanel = settings?.panel_ui?.STORE_ADMIN;
+      const open = (key: string) =>
+        industryAllowsKey(key, industries) && storePanel?.[key] !== false;
+      return (
+        open('customers_tasks') ||
+        open('orders_reservations') ||
+        (open('orders_scheduled') &&
+          settings?.scheduled_orders?.enabled === true)
+      );
+    },
+    route: '/admin/orders/agenda',
+    loadComponent: () =>
+      import(
+        '../../scheduling/pages/scheduling-agenda-page/scheduling-agenda-page.component'
+      ).then((m) => m.SchedulingAgendaPageComponent),
+  },
   reservations_agenda: {
     id: 'reservations_agenda',
     title: 'Agenda de reservas',
@@ -68,10 +102,11 @@ export const HOME_PANEL_REGISTRY: Readonly<
     moduleKeys: ['orders_reservations'],
     permissions: ['store:reservations:read'],
     route: '/admin/reservations',
+    // Legacy id (normalized to `scheduling_agenda`): same unified agenda.
     loadComponent: () =>
       import(
-        '../../reservations/components/calendar/provider-day-agenda/provider-day-agenda.component'
-      ).then((m) => m.ProviderDayAgendaComponent),
+        '../../scheduling/pages/scheduling-agenda-page/scheduling-agenda-page.component'
+      ).then((m) => m.SchedulingAgendaPageComponent),
   },
   scheduled_orders_agenda: {
     id: 'scheduled_orders_agenda',
@@ -82,10 +117,11 @@ export const HOME_PANEL_REGISTRY: Readonly<
     permissions: ['store:scheduled_orders:read'],
     storeCondition: (settings) => settings?.scheduled_orders?.enabled === true,
     route: '/admin/scheduled-orders',
+    // Legacy id (normalized to `scheduling_agenda`): same unified agenda.
     loadComponent: () =>
       import(
-        '../../scheduled-orders/pages/agenda-page/agenda-page.component'
-      ).then((m) => m.AgendaPageComponent),
+        '../../scheduling/pages/scheduling-agenda-page/scheduling-agenda-page.component'
+      ).then((m) => m.SchedulingAgendaPageComponent),
   },
   production: {
     id: 'production',

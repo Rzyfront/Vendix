@@ -50,6 +50,7 @@ export const STATUS_GROUP_TONE: Record<SchedulingStatusGroup, string> = {
 export const TYPE_ICON: Record<SchedulingEvent['type'], string> = {
   booking: 'calendar-clock',
   scheduled_order: 'package',
+  crm_task: 'check-square',
 };
 
 /** Máximo de eventos por celda del mes antes de «+N más». */
