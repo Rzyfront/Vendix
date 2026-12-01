@@ -9,6 +9,7 @@ import { environment } from '../../../environments/environment';
 import { NotificationsApiService } from './notifications.service';
 import { PushSubscriptionService } from './push-subscription.service';
 import { AuthFacade } from '../store/auth/auth.facade';
+import { StreamTicketService } from './stream-ticket.service';
 
 /**
  * QUI-658 — the super-admin bell (VENDIX_ADMIN) reads the platform feed;
@@ -20,14 +21,21 @@ describe('NotificationsApiService / PushSubscriptionService base URL (QUI-658)',
   let api: NotificationsApiService;
   let push: PushSubscriptionService;
   let httpMock: HttpTestingController;
+  const streamTicket = {
+    streamUrl: jasmine
+      .createSpy('streamUrl')
+      .and.callFake((url: string) => Promise.resolve(url)),
+  };
 
   beforeEach(() => {
     appType.set('STORE_ADMIN');
+    streamTicket.streamUrl.calls.reset();
     TestBed.configureTestingModule({
       providers: [
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: AuthFacade, useValue: { selectedAppType: appType } },
+        { provide: StreamTicketService, useValue: streamTicket },
       ],
     });
     api = TestBed.inject(NotificationsApiService);
@@ -89,5 +97,16 @@ describe('NotificationsApiService / PushSubscriptionService base URL (QUI-658)',
     expect(baseUrlOf()).toBe(
       `${environment.apiUrl}/superadmin/notifications/push`,
     );
+  });
+
+  it('SSE stream URL follows the feed: superadmin vs store', async () => {
+    expect(await api.getSseUrl()).toBe(
+      `${environment.apiUrl}/store/notifications/stream`,
+    );
+    appType.set('VENDIX_ADMIN');
+    expect(await api.getSseUrl()).toBe(
+      `${environment.apiUrl}/superadmin/notifications/stream`,
+    );
+    expect(streamTicket.streamUrl).toHaveBeenCalledTimes(2);
   });
 });

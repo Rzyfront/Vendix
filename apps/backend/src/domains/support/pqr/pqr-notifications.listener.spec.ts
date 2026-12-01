@@ -83,6 +83,7 @@ describe('PqrNotificationsListener — F-006 roles canónicos', () => {
       kind: 'pqr.response_sent',
       ticket_id: 9,
       ticket_number: 'PQR-9',
+      route: '/super-admin/support/pqrs/9',
     });
     // El emisor no elige scope, tienda ni destinatario: lo fija el servicio.
     expect(input).not.toHaveProperty('scope');
@@ -118,6 +119,7 @@ describe('PqrNotificationsListener — F-006 roles canónicos', () => {
         organization_id: 5,
         store_id: null,
         pqr_type: 'COMPLAINT',
+        route: '/super-admin/support/pqrs/3',
       },
     });
     expect(prisma.notifications.createMany).not.toHaveBeenCalled();

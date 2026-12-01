@@ -118,7 +118,7 @@ export class PlatformNotificationsController {
     const user_id = this.requireUserId();
     const subject = this.sse_service.getOrCreateForUser(user_id);
 
-    req.on('close', () => {
+    req.once('close', () => {
       this.sse_service.unsubscribeUser(user_id);
     });
 

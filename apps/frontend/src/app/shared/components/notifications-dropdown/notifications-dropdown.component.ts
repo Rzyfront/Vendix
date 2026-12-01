@@ -320,6 +320,9 @@ export class NotificationsDropdownComponent {
       auto_renew_charge_failed: 'alert-octagon',
       workflow_task: 'list-checks',
       reminder_due: 'notebook-pen',
+      // QUI-658 — PQRS de plataforma (feed del superadmin).
+      pqr_new: 'inbox',
+      pqr_update: 'message-circle',
     };
     return map[type] ?? 'bell';
   }

@@ -192,6 +192,7 @@ export class PqrNotificationsListener {
           organization_id: ticket.organization_id,
           store_id: ticket.store_id,
           pqr_type: pqrType,
+          route: `/super-admin/support/pqrs/${ticket.id}`,
         },
       });
 
@@ -296,6 +297,7 @@ export class PqrNotificationsListener {
         kind: 'pqr.response_sent',
         ticket_id: ticket.id,
         ticket_number: ticket.ticket_number,
+        route: `/super-admin/support/pqrs/${ticket.id}`,
       },
     });
   }
