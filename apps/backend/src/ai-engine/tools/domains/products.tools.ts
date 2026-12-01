@@ -3,6 +3,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { VendixHttpException } from '../../../common/errors';
+import { isStoreProductImageKey } from '../../../common/helpers/s3-path.helper';
 import { ProductsService } from '../../../domains/store/products/products.service';
 import {
   ProductImageDto,
@@ -34,6 +35,28 @@ const FUZZY_SCAN_CAP = 800;
 
 /** Hard ceiling on variants embedded per product, so a 200-variant catalog product cannot blow the context window. */
 const MAX_VARIANTS_INLINE = 25;
+
+/** Ceiling on gallery images listed by `get_product`; the count is always real. */
+const MAX_IMAGES_INLINE = 20;
+
+/**
+ * The variant's own image for `get_product`: id + raw S3 key, or null when
+ * the variant has none (it then shows the product images).
+ */
+function variantImageOf(
+  variant: {
+    image_id?: number | null;
+    product_images?: { id?: number } | null;
+  },
+  imageById: Map<number, { id: number; image_url: string }>,
+): { image_id: number; s3_key: string | null } | null {
+  const imageId = variant.image_id ?? variant.product_images?.id ?? null;
+  if (!imageId) return null;
+  return {
+    image_id: imageId,
+    s3_key: imageById.get(imageId)?.image_url ?? null,
+  };
+}
 
 function deburr(value: unknown): string {
   return String(value ?? '')
@@ -299,6 +322,8 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
               sku: variant.sku,
               barcode: variant.barcode ?? null,
               attributes: parseAttributes(variant.attributes),
+              // Only when the variant has its own image (get_product lists it).
+              image_id: variant.image_id ?? undefined,
               net_price: round2(resolved.unitPrice),
               unit_price: round2(resolved.unitPriceWithTax),
               inventory_tracked: tracked,
@@ -854,7 +879,13 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
 
   // ─── O-5 manage_product_images ─────────────────────────────────────────
 
-  type ProductImageAction = 'add' | 'remove';
+  type ProductImageAction = 'add' | 'remove' | 'set' | 'clear';
+  const PRODUCT_IMAGE_ACTIONS: ProductImageAction[] = [
+    'add',
+    'remove',
+    'set',
+    'clear',
+  ];
 
   interface ProductImageChange {
     action: ProductImageAction;
@@ -864,14 +895,44 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
     imageId?: number;
     imageUrl?: string;
     isMain?: boolean;
+    /** Con variante: la imagen va a esa variante, no a la galería. */
+    variantId?: number;
+    keepPrevious?: boolean;
+    altText?: string;
     changes: ToolPreview['changes'];
     status: 'ok' | 'warning';
     message?: string;
   }
 
+  /**
+   * Rechaza lo que no se puede guardar como imagen: una URL firmada vence (la
+   * ficha quedaría rota en una hora) y cualquier clave fuera de los prefijos
+   * de esta tienda (`vexi-generated/stores/<storeId>/` u
+   * `organizations/.../stores/...-<storeId>/products/`) no se asigna aquí.
+   * Devuelve el mensaje de error o null si sirve.
+   */
+  function imageSourceProblem(
+    imageUrl: string,
+    storeId: number,
+    organizationId?: number,
+  ): string | null {
+    if (/[?&]X-Amz-(Signature|Expires|Credential)=/i.test(imageUrl)) {
+      return 'image_url es una URL firmada que vence: pasa la clave S3 (s3_key) que devolvió ai_generate_image, no image_url.';
+    }
+    const generated = /^vexi-generated\/stores\/([^/]+)\//.exec(imageUrl);
+    if (generated && generated[1] !== String(storeId)) {
+      return 'Esa imagen generada no pertenece a esta tienda.';
+    }
+    if (!isStoreProductImageKey(imageUrl, storeId, organizationId)) {
+      return 'Esa clave de imagen no pertenece a esta tienda: pasa una imagen generada para esta tienda (s3_key de ai_generate_image) o una clave de productos de esta tienda.';
+    }
+    return null;
+  }
+
   async function resolveProductImageChange(
     args: Record<string, any>,
     storeId: number | undefined,
+    organizationId?: number,
   ): Promise<WriteResolution<ProductImageChange>> {
     const label = 'Imágenes de producto';
 
@@ -883,13 +944,32 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
     }
 
     const action = String(args.action ?? '');
-    if (action !== 'add' && action !== 'remove') {
+    if (!PRODUCT_IMAGE_ACTIONS.includes(action as ProductImageAction)) {
       return writeFailure(
         label,
-        `action "${action}" inválida. Usa add (agregar) o remove (quitar).`,
+        `action "${action}" inválida. Usa add (agregar), remove (borrar), set (asignar a una variante una imagen que ya tiene el producto) o clear (dejar la variante sin imagen).`,
       );
     }
     const imageAction = action as ProductImageAction;
+
+    const hasVariant =
+      args.variant_id !== undefined &&
+      args.variant_id !== null &&
+      args.variant_id !== '';
+    if (imageAction === 'set' || imageAction === 'clear' || hasVariant) {
+      if (imageAction === 'remove') {
+        return writeFailure(
+          label,
+          'remove borra una imagen del producto y no lleva variant_id. Para quitarle la imagen solo a una variante usa clear con variant_id.',
+        );
+      }
+      return resolveVariantImageChange(
+        args,
+        storeId,
+        imageAction,
+        organizationId,
+      );
+    }
 
     if (imageAction === 'add') {
       const productId = toWritePositiveInt(args.product_id);
@@ -908,6 +988,12 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           'image_url es obligatoria para agregar una imagen.',
         );
       }
+      const sourceProblem = imageSourceProblem(
+        imageUrl,
+        storeId,
+        organizationId,
+      );
+      if (sourceProblem) return writeFailure(label, sourceProblem);
 
       let product: any;
       try {
@@ -1026,6 +1112,163 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
         message: target.is_main
           ? 'Es la imagen principal del producto: al quitarla el producto queda sin imagen destacada.'
           : 'Al confirmar se borra también el archivo de imagen guardado.',
+      },
+    };
+  }
+
+  /**
+   * Imagen de UNA variante: add (imagen nueva), set (una que ya tiene el
+   * producto) o clear (sin imagen propia). La variante debe ser del producto
+   * y, por el scope relacional, de la tienda del contexto. Lo que pasa con la
+   * imagen anterior se anuncia en el preview con la misma regla que aplica
+   * `ProductsService.setVariantImage`.
+   */
+  async function resolveVariantImageChange(
+    args: Record<string, any>,
+    storeId: number,
+    action: ProductImageAction,
+    organizationId?: number,
+  ): Promise<WriteResolution<ProductImageChange>> {
+    const label = 'Imagen de variante';
+
+    const productId = toWritePositiveInt(args.product_id);
+    if (!productId) {
+      return writeFailure(
+        label,
+        'product_id inválido: la imagen de una variante necesita el producto y la variante.',
+        'Usa find_product para obtener product_id y el product_variant_id de la variante.',
+      );
+    }
+    const variantId = toWritePositiveInt(args.variant_id);
+    if (!variantId) {
+      return writeFailure(
+        label,
+        'variant_id inválido: es el product_variant_id de la variante.',
+        'Usa find_product o get_product para ver las variantes y su product_variant_id.',
+      );
+    }
+
+    const imageUrl =
+      action === 'add' ? cleanWriteString(args.image_url) : undefined;
+    if (action === 'add') {
+      if (!imageUrl) {
+        return writeFailure(
+          label,
+          'image_url es obligatoria para agregar una imagen.',
+        );
+      }
+      const sourceProblem = imageSourceProblem(
+        imageUrl,
+        storeId,
+        organizationId,
+      );
+      if (sourceProblem) return writeFailure(label, sourceProblem);
+    }
+    const imageId =
+      action === 'set' ? toWritePositiveInt(args.image_id) : undefined;
+    if (action === 'set' && !imageId) {
+      return writeFailure(
+        label,
+        'image_id inválido: set asigna a la variante una imagen que ya tiene el producto.',
+        'Llama a get_product para ver las imágenes del producto y sus image_id.',
+      );
+    }
+    const altText =
+      action === 'add' ? cleanWriteString(args.alt_text) : undefined;
+    if (altText && altText.length > 255) {
+      return writeFailure(label, 'alt_text admite como máximo 255 caracteres.');
+    }
+
+    let product: any;
+    try {
+      product = await productsService.findOne(productId);
+    } catch {
+      return writeFailure(
+        label,
+        `No existe un producto con id ${productId} en esta tienda.`,
+        'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+      );
+    }
+    const productLabel = productTargetLabel(product);
+
+    if (action === 'add' && product.state !== 'active') {
+      return writeFailure(
+        productLabel,
+        `El producto está en estado "${product.state}": solo los productos activos admiten imágenes nuevas.`,
+      );
+    }
+
+    const variant = await productsService.findVariantImageTargetForAgent(
+      productId,
+      variantId,
+    );
+    if (!variant) {
+      return writeFailure(
+        productLabel,
+        `La variante ${variantId} no es de este producto.`,
+        'Llama a get_product para ver las variantes del producto y su product_variant_id.',
+      );
+    }
+    const targetLabel = `${productLabel} · variante ${variantLabel(variant)}`;
+    const current = variant.image;
+
+    let nextUrl: string | null = null;
+    if (action === 'add') nextUrl = imageUrl!;
+    if (action === 'set') {
+      const images = await productsService.findProductImagesForAgent(productId);
+      const chosen = images.find((image) => image.id === imageId);
+      if (!chosen) {
+        return writeFailure(
+          targetLabel,
+          `La imagen ${imageId} no es de este producto.`,
+          'Llama a get_product para ver las imágenes del producto y sus image_id.',
+        );
+      }
+      nextUrl = chosen.image_url;
+      if (current?.id === chosen.id) {
+        return writeFailure(
+          targetLabel,
+          `La variante ya tiene la imagen ${imageId}: no hay nada que cambiar.`,
+        );
+      }
+    }
+    if (action === 'clear' && !current) {
+      return writeFailure(
+        targetLabel,
+        'La variante no tiene imagen propia: no hay nada que quitar.',
+      );
+    }
+
+    const keepPrevious = args.keep_previous_image === true;
+    const previousDeleted =
+      !!current && !keepPrevious && !current.in_use_elsewhere;
+    const message = current
+      ? previousDeleted
+        ? 'La imagen anterior de la variante no la usa nada más: al confirmar se borra con su archivo. Si la quieren conservar en la galería, vuelve a proponer con keep_previous_image: true.'
+        : 'La imagen anterior de la variante se conserva en la galería del producto.'
+      : undefined;
+
+    return {
+      ok: true,
+      value: {
+        action,
+        label: targetLabel,
+        productId,
+        variantId,
+        ...(imageUrl ? { imageUrl } : {}),
+        ...(imageId ? { imageId } : {}),
+        ...(altText ? { altText } : {}),
+        keepPrevious,
+        changes: [
+          {
+            field: 'variant_image',
+            label: 'Imagen de la variante',
+            from: current?.image_url ?? null,
+            to: nextUrl,
+          },
+        ],
+        status: previousDeleted ? 'warning' : 'ok',
+        ...(message ? { message } : {}),
       },
     };
   }
@@ -1430,7 +1673,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
         max_result_bytes: 65536,
       },
       description:
-        'Ficha completa de UN producto ya identificado: precios, impuestos, categorías, marca, existencias por bodega/local, variantes y configuración (control de inventario, seriales, reserva de servicios, unidades de medida). Úsala cuando el usuario pida el detalle de un producto concreto. Requiere product_id: si solo tienes el nombre, llama primero a find_product.',
+        'Ficha completa de UN producto ya identificado: precios, impuestos, categorías, marca, existencias por bodega/local, variantes, imágenes (las del producto con su image_id y s3_key, y la imagen propia de cada variante) y configuración (control de inventario, seriales, reserva de servicios, unidades de medida). Úsala cuando el usuario pida el detalle de un producto concreto. Requiere product_id: si solo tienes el nombre, llama primero a find_product.',
       parameters: {
         type: 'object',
         properties: {
@@ -1472,6 +1715,19 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
         const taxRate = productsService.getEffectiveTaxRate(product);
         const allVariants = product.product_variants ?? [];
         const hasVariants = allVariants.length > 0;
+
+        // Raw S3 keys (findOne returns signed URLs that expire): they feed
+        // vex_render_image and manage_product_images directly. An image read
+        // failure must not cost the whole card.
+        type AgentImage = Awaited<
+          ReturnType<ProductsService['findProductImagesForAgent']>
+        >[number];
+        const images: AgentImage[] = await productsService
+          .findProductImagesForAgent(productId)
+          .catch((): AgentImage[] => []);
+        const imageById = new Map<number, AgentImage>(
+          images.map((image): [number, AgentImage] => [image.id, image]),
+        );
 
         const availableByVariant = new Map<number, number>();
         for (const level of product.stock_levels ?? []) {
@@ -1524,6 +1780,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
               buffer_minutes: variant.buffer_minutes ?? undefined,
               preparation_time_minutes:
                 variant.preparation_time_minutes ?? undefined,
+              image: variantImageOf(variant, imageById),
             };
           });
 
@@ -1591,6 +1848,20 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
               product.track_inventory === true
                 ? undefined
                 : 'Este producto no lleva control de inventario: no hay existencias que consultar y se puede vender siempre.',
+          },
+          images: {
+            count: images.length,
+            truncated: images.length > MAX_IMAGES_INLINE || undefined,
+            items: images.slice(0, MAX_IMAGES_INLINE).map((image) => ({
+              image_id: image.id,
+              s3_key: image.image_url,
+              is_main: image.is_main,
+              alt_text: image.alt_text,
+              used_by_variant_ids: image.variant_ids.length
+                ? image.variant_ids
+                : undefined,
+            })),
+            note: 'Cada variante muestra su imagen propia en variants.items[].image (null = sin imagen propia). Para verla usa vex_render_image con s3_key; para cambiarla, manage_product_images con variant_id.',
           },
           variants: {
             has_variants: hasVariants,
@@ -2612,32 +2883,45 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Agrega (add) o quita (remove) imágenes de un producto. add necesita product_id (obtenlo con find_product) e image_url, y solo procede en productos activos; remove necesita image_id (míralo en get_product) y borra también el archivo guardado. Marcar is_main mueve la imagen principal; si el producto no tiene principal, la imagen agregada queda como principal aunque no se marque.',
+        'Gestiona las imágenes de un producto Y de sus variantes. Sin variant_id: add agrega una imagen a la galería del producto (product_id + image_url, solo productos activos; is_main la deja de principal y, si el producto no tiene principal, queda como principal aunque no se marque) y remove borra una imagen por image_id con su archivo (si una variante la usaba, queda sin imagen). Con variant_id (el product_variant_id de find_product o get_product) la imagen es la de ESA variante, nunca la del producto base: add le pone una imagen nueva, set le asigna una que el producto ya tiene (image_id) y clear la deja sin imagen propia; una variante tiene una sola imagen, así que add o set la reemplazan. Si piden "la foto de la talla M" o "del color rojo", usa variant_id. Para una imagen generada o editada con ai_generate_image pasa su s3_key en image_url, nunca la URL firmada. Las imágenes actuales, sus image_id y la imagen de cada variante se ven en get_product.',
       parameters: {
         type: 'object',
         properties: {
           action: {
             type: 'string',
-            enum: ['add', 'remove'],
-            description: 'add: agregar una imagen. remove: quitarla.',
+            enum: PRODUCT_IMAGE_ACTIONS,
+            description:
+              'add: agregar una imagen nueva (con variant_id, ponerla a esa variante). remove: borrar una imagen del producto por image_id. set: asignar a la variante una imagen existente del producto (variant_id + image_id). clear: dejar la variante sin imagen propia (variant_id).',
           },
           product_id: {
             type: 'number',
             description:
-              'ID del producto, obtenido con find_product. Obligatorio para add.',
+              'ID del producto, obtenido con find_product. Obligatorio para add, set y clear.',
+          },
+          variant_id: {
+            type: 'number',
+            description:
+              'product_variant_id de la variante (find_product o get_product). Obligatorio para set y clear; con add, la imagen va a esa variante y no al producto base.',
           },
           image_url: {
             type: 'string',
-            description: 'URL o clave S3 de la imagen. Obligatoria para add.',
+            description:
+              'Clave S3 de esta tienda (la s3_key de ai_generate_image o una clave de productos de esta tienda). Obligatoria para add. Nunca una URL firmada: vence.',
           },
           image_id: {
             type: 'number',
             description:
-              'ID de la imagen a quitar. Obligatorio para remove (míralo en get_product).',
+              'ID de una imagen del producto (míralo en get_product). Obligatorio para remove (la borra) y para set (la asigna a la variante).',
+          },
+          keep_previous_image: {
+            type: 'boolean',
+            description:
+              'Con variant_id: conservar en la galería la imagen anterior de la variante. Por defecto se borra si nada más la usa (el preview lo avisa).',
           },
           is_main: {
             type: 'boolean',
-            description: 'Si la imagen agregada queda como principal (add).',
+            description:
+              'Si la imagen agregada queda como principal del producto (add sin variant_id).',
           },
           alt_text: {
             type: 'string',
@@ -2645,7 +2929,8 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           },
           sort_order: {
             type: 'number',
-            description: 'Orden de aparición de la imagen (add).',
+            description:
+              'Orden de aparición de la imagen en la galería (add sin variant_id).',
           },
         },
         required: ['action'],
@@ -2655,6 +2940,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
         const resolved = await resolveProductImageChange(
           args,
           context.store_id,
+          context.organization_id,
         );
         if (!resolved.ok) {
           return writePreviewError(
@@ -2680,11 +2966,45 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           const resolved = await resolveProductImageChange(
             args,
             context.store_id,
+            context.organization_id,
           );
           if (!resolved.ok) {
             return writeToolError(resolved.message, resolved.nextStep);
           }
           const change = resolved.value;
+
+          if (change.variantId) {
+            const saved = await productsService.setVariantImage({
+              productId: change.productId!,
+              variantId: change.variantId,
+              ...(change.action === 'add'
+                ? { imageUrl: change.imageUrl!, altText: change.altText }
+                : {}),
+              ...(change.action === 'set' ? { imageId: change.imageId! } : {}),
+              ...(change.action === 'clear' ? { clear: true } : {}),
+              keepPrevious: change.keepPrevious === true,
+            });
+            const verb =
+              change.action === 'clear'
+                ? 'imagen quitada'
+                : change.action === 'set'
+                  ? 'imagen asignada'
+                  : 'imagen nueva asignada';
+            return JSON.stringify({
+              summary: `${change.label}: ${verb}.`,
+              data: {
+                product_id: change.productId,
+                product_variant_id: saved.variant_id,
+                image_id: saved.image_id,
+                previous_image_id: saved.previous_image_id,
+                previous_image_deleted: saved.previous_image_deleted,
+              },
+              ...(change.imageUrl && {
+                next_step:
+                  'En turnos Vex puedes mostrarla con vex_render_image pasando la misma clave S3.',
+              }),
+            });
+          }
 
           if (change.action === 'add') {
             const created = await productsService.addImage(

@@ -76,6 +76,7 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'puedes mejorar la foto que te mandé',
     "hazme una imagen del producto pa' publicar",
     "genera una imagen llamativa pa'l anuncio",
+    'edítame esta foto y pónsela a la variante negra',
   ],
   ai_summarize: [
     'hazme el análisis del cierre de caja de hoy',
@@ -2045,6 +2046,11 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Borre la imagen esa del producto',
     'Agregue una imagen nueva a ese producto y déjela de principal',
     'Oe, ¿puede quitar una imagen y dejar la otra?',
+    'Ponle esa foto a la variante roja, no al producto',
+    'Cambia la imagen de la talla M de esa camiseta',
+    'Asigna la imagen que generaste a la variante azul',
+    'Quítale la foto a esa variante',
+    'Usa la segunda foto del producto para la variante grande',
   ],
   manage_product_price_tiers: [
     'aplícale la tarifa Manaure a todos mis productos',
