@@ -115,6 +115,52 @@ import type { Observable } from 'rxjs';
             tu recorrido.
           </p>
         }
+        @if (showRouteSelector()) {
+          <!-- QUI-660: elegir entre mi ruta del pool y las planillas asignadas -->
+          <div class="space-y-1.5">
+            <p class="text-xs font-semibold uppercase tracking-wide text-text-secondary">
+              Mis planillas
+            </p>
+            <div class="flex gap-2 overflow-x-auto pb-1" role="tablist">
+              @if (hasPoolRoute() || selectedRouteId() === null) {
+                <button
+                  type="button"
+                  role="tab"
+                  class="shrink-0 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors"
+                  [class.border-primary]="selectedRouteId() === null"
+                  [class.bg-primary]="selectedRouteId() === null"
+                  [class.text-white]="selectedRouteId() === null"
+                  [class.border-border]="selectedRouteId() !== null"
+                  [attr.aria-selected]="selectedRouteId() === null"
+                  (click)="selectRoute(null)"
+                >
+                  Mi ruta del pool
+                </button>
+              }
+              @for (a of assignedRoutes(); track a.id) {
+                <button
+                  type="button"
+                  role="tab"
+                  class="shrink-0 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors"
+                  [class.border-primary]="selectedRouteId() === a.id"
+                  [class.bg-primary]="selectedRouteId() === a.id"
+                  [class.text-white]="selectedRouteId() === a.id"
+                  [class.border-border]="selectedRouteId() !== a.id"
+                  [attr.aria-selected]="selectedRouteId() === a.id"
+                  (click)="selectRoute(a.id)"
+                >
+                  {{ a.route_number }} · {{ statusLabel(a.status) }}
+                </button>
+              }
+            </div>
+            @if (route() && route()!.is_carrier_route === false) {
+              <p class="flex items-center gap-1 text-xs text-text-secondary">
+                <app-icon name="user-check" [size]="12"></app-icon>
+                Asignada por la tienda
+              </p>
+            }
+          </div>
+        }
         @if (loading() && !route()) {
           <div class="py-12 text-center text-sm text-text-secondary">
             Cargando tu ruta…
@@ -585,8 +631,10 @@ export class RutaActivaPageComponent {
     untracked(() => {
       if (live && route) {
         this.publishedRouteId = route.id;
+        // QUI-660: planilla asignada → `?route_id=`; ruta del pool → sin él.
+        const routeId = this.store.selectedRouteId();
         this.publisher.start(route.id, (b) =>
-          this.repartosService.publishMyRoutePositions(b),
+          this.repartosService.publishMyRoutePositions(b, routeId),
         );
       } else if (
         this.publishedRouteId != null &&
@@ -603,6 +651,11 @@ export class RutaActivaPageComponent {
   readonly stops = this.store.stops;
   readonly payout = this.store.payout;
   readonly loading = this.store.loading;
+  // QUI-660 — planillas asignadas por la tienda.
+  readonly assignedRoutes = this.store.assignedRoutes;
+  readonly selectedRouteId = this.store.selectedRouteId;
+  readonly hasPoolRoute = this.store.hasPoolRoute;
+  readonly showRouteSelector = computed(() => this.assignedRoutes().length > 0);
 
   // ── Estado local de la página ──────────────────────────────────────────────
   readonly actionLoading = signal(false);
@@ -629,7 +682,11 @@ export class RutaActivaPageComponent {
     const stop = this.detailStop();
     if (!stop) return null;
     return (payload: DispatchNoteAddressPayload) =>
-      this.repartosService.updateStopAddress(stop.id, payload);
+      this.repartosService.updateStopAddress(
+        stop.id,
+        payload,
+        this.store.selectedRouteId(),
+      );
   });
 
   ngOnInit(): void {
@@ -929,7 +986,7 @@ export class RutaActivaPageComponent {
     }
     this.actionLoading.set(true);
     this.repartosService
-      .dispatchRoute()
+      .dispatchRoute(this.store.selectedRouteId())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
@@ -952,7 +1009,7 @@ export class RutaActivaPageComponent {
     if (!stop) return;
     this.actionLoading.set(true);
     this.repartosService
-      .settleStop(stop.id, dto)
+      .settleStop(stop.id, dto, this.store.selectedRouteId())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
@@ -973,7 +1030,7 @@ export class RutaActivaPageComponent {
     if (!stop) return;
     this.actionLoading.set(true);
     this.repartosService
-      .releaseStop(stop.id, dto)
+      .releaseStop(stop.id, dto, this.store.selectedRouteId())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
@@ -992,7 +1049,7 @@ export class RutaActivaPageComponent {
   onClose(dto: CloseDispatchRouteDto): void {
     this.actionLoading.set(true);
     this.repartosService
-      .closeRoute(dto)
+      .closeRoute(dto, this.store.selectedRouteId())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
@@ -1024,7 +1081,7 @@ export class RutaActivaPageComponent {
     this.detailNote.set(null);
     this.detailLoading.set(true);
     this.repartosService
-      .getStopDetail(stop.id)
+      .getStopDetail(stop.id, this.store.selectedRouteId())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (note) => {
@@ -1058,6 +1115,11 @@ export class RutaActivaPageComponent {
     if (stop) {
       this.openStopDetail(stop);
     }
+  }
+
+  /** QUI-660 — cambiar entre mi ruta del pool (null) y una planilla asignada. */
+  selectRoute(routeId: number | null): void {
+    this.store.select(routeId);
   }
 
   goToPool(): void {

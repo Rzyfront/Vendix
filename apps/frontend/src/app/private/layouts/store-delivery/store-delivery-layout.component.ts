@@ -1,13 +1,18 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
+  effect,
   inject,
+  untracked,
 } from '@angular/core';
 import { RouterOutlet } from '@angular/router';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { IconComponent } from '../../../shared/components/icon/icon.component';
 import { ActiveRouteStore } from '../../modules/store-delivery/state/active-route.store';
+import { PoolSseService } from '../../modules/store-delivery/services/pool-sse.service';
+import { ToastService } from '../../../shared/components/toast/toast.service';
 import { DeliveryBottomNavComponent } from './components/delivery-bottom-nav.component';
 
 /**
@@ -345,6 +350,28 @@ import { DeliveryBottomNavComponent } from './components/delivery-bottom-nav.com
 export class StoreDeliveryLayoutComponent {
   private readonly authFacade = inject(AuthFacade);
   private readonly activeRouteStore = inject(ActiveRouteStore);
+  private readonly poolSse = inject(PoolSseService);
+  private readonly toast = inject(ToastService);
+  private readonly destroyRef = inject(DestroyRef);
+
+  /**
+   * QUI-660 — aviso en vivo de planillas asignadas por la tienda (canal SSE
+   * del pool, dirigido solo a este repartidor).
+   */
+  private readonly routeAssignmentEffect = effect(() => {
+    const event = this.poolSse.routeAssigned();
+    if (!event) return;
+    untracked(() => {
+      if (event.type === 'route_assigned') {
+        this.toast.info(`Te asignaron la planilla ${event.route_number}`, 'Planillas', 5000);
+      } else {
+        this.toast.info(`La tienda te quitó la planilla ${event.route_number}`, 'Planillas', 5000);
+      }
+      // Si era la seleccionada y ya no es mía, refreshAssigned vuelve a la
+      // ruta del pool.
+      this.activeRouteStore.refreshAssigned();
+    });
+  });
 
   /** Nombre de la tienda del carrier (fallback mientras hidrata el AuthFacade). */
   readonly storeName = computed(
@@ -433,5 +460,9 @@ export class StoreDeliveryLayoutComponent {
   constructor() {
     // Hidrata "mi ruta" al montar la cáscara (idempotente).
     this.activeRouteStore.resolve();
+    // QUI-660 — stream del pool abierto mientras viva la cáscara, para recibir
+    // los avisos de planilla asignada en cualquier pestaña (idempotente).
+    this.poolSse.connect();
+    this.destroyRef.onDestroy(() => this.poolSse.disconnect());
   }
 }

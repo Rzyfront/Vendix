@@ -275,7 +275,7 @@ export class MapaPageComponent {
     const stop = this.settleStop();
     if (!stop) return;
     this.repartosService
-      .settleStop(stop.id, dto)
+      .settleStop(stop.id, dto, this.store.selectedRouteId())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
@@ -311,7 +311,7 @@ export class MapaPageComponent {
     if (this.applying()) return;
     this.applying.set(true);
     this.repartosService
-      .reorderStops(entries)
+      .reorderStops(entries, this.store.selectedRouteId())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {

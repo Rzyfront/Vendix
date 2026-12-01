@@ -18,6 +18,41 @@ export type PoolSseConnectionState =
 const POOL_RECONNECT_WINDOW_MS = 5 * 60_000;
 
 /**
+ * QUI-660 — aviso dirigido al repartidor: la tienda le asignó (o le quitó) una
+ * planilla. El backend solo lo envía a su destinatario.
+ */
+export interface RouteAssignmentEvent {
+  type: 'route_assigned' | 'route_unassigned';
+  route_id: number;
+  route_number: string;
+}
+
+/**
+ * Interpreta el `data` de un mensaje del stream. Devuelve el aviso de
+ * asignación si lo es; `null` para `pool_changed` y para cualquier otro
+ * payload (incl. no-JSON), que se tratan como "nudge" del pool.
+ */
+export function parseRouteAssignmentEvent(data: string): RouteAssignmentEvent | null {
+  try {
+    const payload = JSON.parse(data) as Partial<RouteAssignmentEvent> | null;
+    if (
+      payload &&
+      (payload.type === 'route_assigned' || payload.type === 'route_unassigned') &&
+      typeof payload.route_id === 'number'
+    ) {
+      return {
+        type: payload.type,
+        route_id: payload.route_id,
+        route_number: String(payload.route_number ?? ''),
+      };
+    }
+  } catch {
+    // payload no-JSON → nudge del pool
+  }
+  return null;
+}
+
+/**
  * SSE dedicado del pool de reparto (`GET /store/carrier/pool/stream`).
  *
  * Calco enfocado de `KdsSseService`: envuelve el `EventSource` del navegador con
@@ -56,6 +91,12 @@ export class PoolSseService {
    * inicial) para disparar el refetch.
    */
   readonly poolChanged = signal(0);
+  /**
+   * QUI-660 — último aviso de planilla asignada/desasignada (objeto nuevo en
+   * cada aviso, así un `effect` reacciona aunque se repita la misma planilla).
+   * No incrementa `poolChanged`: el pool no cambió.
+   */
+  readonly routeAssigned = signal<RouteAssignmentEvent | null>(null);
   readonly connectionState = signal<PoolSseConnectionState>('idle');
 
   /** Abre el stream. Idempotente: no-op si ya está abierto/conectando. */
@@ -137,8 +178,13 @@ export class PoolSseService {
       if (typeof event.data !== 'string') return;
       // Líneas de comentario SSE (heartbeats) empiezan con ":" — ignorar.
       if (event.data.startsWith(':')) return;
-      // Cualquier evento del stream es un "nudge": la página hace refetch.
-      // No parseamos el payload — el tipo (`pool_changed`) es informativo.
+      // QUI-660: los avisos de asignación van a su propio signal; cualquier
+      // otro evento (`pool_changed`) es un "nudge": la página hace refetch.
+      const assignment = parseRouteAssignmentEvent(event.data);
+      if (assignment) {
+        this.routeAssigned.set(assignment);
+        return;
+      }
       this.poolChanged.update((n) => n + 1);
     };
 
