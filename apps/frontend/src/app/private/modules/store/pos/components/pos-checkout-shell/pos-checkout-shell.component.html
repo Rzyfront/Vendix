@@ -96,7 +96,7 @@
             }
             <!-- QUI-576 — aviso + certificado opcional del cliente agente retenedor. -->
             <app-pos-withholding-certificate-notice
-              [withholdingAmount]="withholdingToCollect()"
+              [withholdingAmount]="saleWithholding()"
               [customerId]="cartCustomerId()"
             ></app-pos-withholding-certificate-notice>
             <app-pos-payment-step

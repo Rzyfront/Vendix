@@ -25,7 +25,8 @@ import { WithholdingReceivedCertificatesService } from './withholding-received-c
  * Permissions reuse existing keys (no seed): attaching is allowed to whoever
  * creates sales (the POS cashier, `store:orders:create`) or updates orders
  * (`store:orders:update`); the order flag asks the order's read permission;
- * the Finance list asks `withholding:read`, like the other withholding views.
+ * the Finance list and its certificate download ask `withholding:read`, like the
+ * other withholding views.
  */
 @Controller('store/withholding-tax')
 @UseGuards(PermissionsGuard)
@@ -40,6 +41,21 @@ export class WithholdingReceivedCertificatesController {
   async list(@Query() query: ReceivedCertificatesQueryDto) {
     const r = await this.service.listReceived(query);
     return this.response.paginated(r.data, r.total, r.page, r.limit);
+  }
+
+  /**
+   * Finance download: guarded by `withholding:read` (not the order's read
+   * permission), and only for a certificate filed in that order's dossier.
+   */
+  @Get('orders/:orderId/certificate/:fileId/download')
+  @Permissions('withholding:read')
+  async download(
+    @Param('orderId', ParseIntPipe) orderId: number,
+    @Param('fileId', ParseIntPipe) fileId: number,
+  ) {
+    return this.response.success(
+      await this.service.certificateDownload(orderId, fileId),
+    );
   }
 
   @Get('orders/:orderId/certificate')

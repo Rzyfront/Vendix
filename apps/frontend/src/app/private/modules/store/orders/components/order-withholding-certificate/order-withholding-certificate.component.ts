@@ -13,6 +13,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
@@ -25,6 +26,9 @@ import {
   OrderCertificateStatus,
 } from '../../../withholding-tax/interfaces/received-certificate.interface';
 import { WithholdingReceivedCertificatesService } from '../../../withholding-tax/services/withholding-received-certificates.service';
+
+/** Keys of `POST store/withholding-tax/orders/:id/certificate` (any of them). */
+export const ORDER_CERTIFICATE_UPLOAD_PERMISSIONS = ['store:orders:create', 'store:orders:update'];
 
 /**
  * QUI-576 — on the order detail: when the customer (withholding agent)
@@ -69,24 +73,26 @@ import { WithholdingReceivedCertificatesService } from '../../../withholding-tax
                 </p>
               }
             </div>
-            <div class="shrink-0">
-              <input
-                #fileInput
-                type="file"
-                class="hidden"
-                [attr.accept]="accept"
-                (change)="onFileSelected($event)"
-              />
-              <app-button
-                size="sm"
-                [variant]="s.has_certificate ? 'outline' : 'primary'"
-                [loading]="uploading()"
-                (clicked)="pick()"
-              >
-                <app-icon name="paperclip" [size]="14" slot="icon" />
-                {{ s.has_certificate ? 'Adjuntar otro certificado' : 'Adjuntar certificado de retención' }}
-              </app-button>
-            </div>
+            @if (canAttach()) {
+              <div class="shrink-0">
+                <input
+                  #fileInput
+                  type="file"
+                  class="hidden"
+                  [attr.accept]="accept"
+                  (change)="onFileSelected($event)"
+                />
+                <app-button
+                  size="sm"
+                  [variant]="s.has_certificate ? 'outline' : 'primary'"
+                  [loading]="uploading()"
+                  (clicked)="pick()"
+                >
+                  <app-icon name="paperclip" [size]="14" slot="icon" />
+                  {{ s.has_certificate ? 'Adjuntar otro certificado' : 'Adjuntar certificado de retención' }}
+                </app-button>
+              </div>
+            }
           </div>
         </div>
       }
@@ -97,6 +103,7 @@ export class OrderWithholdingCertificateComponent {
   private readonly api = inject(WithholdingReceivedCertificatesService);
   private readonly toast = inject(ToastService);
   private readonly settings = inject(StoreSettingsFacade);
+  private readonly auth = inject(AuthFacade);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly orderId = input.required<number>();
@@ -106,6 +113,13 @@ export class OrderWithholdingCertificateComponent {
   readonly status = signal<OrderCertificateStatus | null>(null);
   readonly uploading = signal(false);
   readonly accept = CERTIFICATE_FILE_ACCEPT;
+  /**
+   * Same keys as the upload endpoint (any of them): a read-only user sees the
+   * status but not the button, instead of a generic 403.
+   */
+  readonly canAttach = computed(() =>
+    this.auth.hasAnyPermission(ORDER_CERTIFICATE_UPLOAD_PERMISSIONS),
+  );
 
   private readonly timezone = computed(() => this.settings.timezone());
   private readonly fileInput = viewChild<ElementRef<HTMLInputElement>>('fileInput');
@@ -137,7 +151,7 @@ export class OrderWithholdingCertificateComponent {
   }
 
   pick(): void {
-    if (this.uploading()) return;
+    if (this.uploading() || !this.canAttach()) return;
     this.fileInput()?.nativeElement.click();
   }
 

@@ -4,6 +4,7 @@ import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import { PaginatedApiResponse } from '../interfaces/withholding.interface';
 import {
+  CertificateDownloadUrl,
   OrderCertificateStatus,
   ReceivedCertificateRow,
   ReceivedCertificatesQuery,
@@ -12,8 +13,8 @@ import {
 
 /**
  * QUI-576 — certificates of withholding agent customers, linked to the sale.
- * The download goes through `store/record-documents` (the certificate is a
- * document of the order), see `RecordDocumentsApiService.download`.
+ * Finance downloads through {@link certificateDownloadUrl} (`withholding:read`);
+ * the order detail keeps `store/record-documents` (`store:orders:read`).
  */
 @Injectable({ providedIn: 'root' })
 export class WithholdingReceivedCertificatesService {
@@ -40,6 +41,21 @@ export class WithholdingReceivedCertificatesService {
     return this.http
       .get<{ data: OrderCertificateStatus }>(
         `${this.base}/orders/${orderId}/certificate`,
+      )
+      .pipe(map((res) => res.data));
+  }
+
+  /**
+   * Signed URL (5 minutes) of a certificate of the order. The backend only
+   * signs a live `certificado_retencion` filed in that order's dossier.
+   */
+  certificateDownloadUrl(
+    orderId: number,
+    fileId: number,
+  ): Observable<CertificateDownloadUrl> {
+    return this.http
+      .get<{ data: CertificateDownloadUrl }>(
+        `${this.base}/orders/${orderId}/certificate/${fileId}/download`,
       )
       .pipe(map((res) => res.data));
   }

@@ -6,6 +6,13 @@ import { WithholdingReceivedCertificatesService } from '../../withholding-tax/se
 export const POS_CERTIFICATE_UPLOAD_FAILED_MESSAGE =
   'La venta quedó registrada; el certificado no se pudo subir. Adjúntalo desde el detalle de la orden';
 
+/**
+ * Toast when the sale has no `order_id` in its answer (online payment, e.g.
+ * Wompi): nothing is uploaded and the file stays pending.
+ */
+export const POS_CERTIFICATE_ATTACH_LATER_MESSAGE =
+  'La venta quedó registrada. Adjúntalo desde el detalle de la orden: el certificado de retención no se subió con este pago.';
+
 /** The backend accepts up to 10 MB per document (`DEFAULT_MAX_FILE_BYTES`). */
 export const POS_CERTIFICATE_MAX_BYTES = 10 * 1024 * 1024;
 const ALLOWED_MIME = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
@@ -45,19 +52,30 @@ export class PosWithholdingCertificateService {
   }
 
   /**
-   * Called once the sale succeeded. `applies` = the sale really carried the
-   * customer's withholding; otherwise the pending file is dropped silently.
+   * Called once the sale succeeded. `applies` = the sale carries the
+   * customer's suffered withholding (cart preview, not only the net charge):
+   * otherwise the pending file is dropped.
+   *
+   * Without an `order_id` (online payment answers, e.g. Wompi) nothing is
+   * uploaded: the file stays pending and the toast points to the order detail.
+   * The shell's reset clears it right after, so it never reaches the next sale.
    */
   finishSale(orderId: number | string | null | undefined, applies: boolean): void {
     const file = this.pendingFile();
-    this.pendingFile.set(null);
-    if (!file || !applies) return;
-    const id = Number(orderId);
-    if (!Number.isInteger(id) || id <= 0) {
-      this.toast.warning(POS_CERTIFICATE_UPLOAD_FAILED_MESSAGE, undefined, 7000);
+    if (!file) return;
+    if (!applies) {
+      this.pendingFile.set(null);
       return;
     }
+    const id = Number(orderId);
+    if (orderId == null || !Number.isInteger(id) || id <= 0) {
+      this.toast.warning(POS_CERTIFICATE_ATTACH_LATER_MESSAGE, undefined, 7000);
+      return;
+    }
+    this.pendingFile.set(null);
     // One-shot HTTP call: it completes by itself, nothing to tear down.
+    // A 400 WHT_ORDER_WITHOUT_SUFFERED_WITHHOLDING (preview not materialized)
+    // lands here too.
     this.api.uploadOrderCertificate(id, file).subscribe({
       next: () =>
         this.toast.success('Certificado de retención adjuntado a la venta.', undefined, 3000),

@@ -59,3 +59,11 @@ export interface UploadedOrderCertificate {
 /** Files accepted as a certificate (same MIME rules as the backend). */
 export const CERTIFICATE_FILE_ACCEPT =
   'application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp';
+
+/** Signed URL of a received certificate (Finance download, `withholding:read`). */
+export interface CertificateDownloadUrl {
+  url: string;
+  expires_in: number;
+  original_name: string;
+  mime_type: string;
+}

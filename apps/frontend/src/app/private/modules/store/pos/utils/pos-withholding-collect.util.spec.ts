@@ -1,6 +1,7 @@
 import {
   applyPosWithholding,
   resolvePosChargeRoute,
+  resolvePosSaleWithholding,
   resolvePosWithholdingToCollect,
 } from './pos-withholding-collect.util';
 
@@ -126,5 +127,50 @@ describe('applyPosWithholding (QUI-576)', () => {
   it('sin retención o retención imposible: el bruto', () => {
     expect(applyPosWithholding(100000, 0)).toBe(100000);
     expect(applyPosWithholding(100, 100)).toBe(100);
+  });
+});
+
+describe('resolvePosSaleWithholding (QUI-576 certificado, P1-1)', () => {
+  const collectBase = {
+    withholding: 2500,
+    usesPosPaymentsEndpoint: true,
+    mode: 'contado',
+    multiEnabled: false,
+    multiLegs: null,
+    method: { type: 'cash', processingMode: 'DIRECT' },
+  };
+
+  it('venta a crédito: cobra el bruto, pero la venta sí lleva la retención (aviso + certificado)', () => {
+    expect(resolvePosWithholdingToCollect({ ...collectBase, mode: 'credito' })).toBe(0);
+    expect(resolvePosSaleWithholding({ withholding: 2500, isDraft: false })).toBe(2500);
+  });
+
+  it('contra entrega: cobra el bruto, pero la venta sí lleva la retención', () => {
+    expect(
+      resolvePosWithholdingToCollect({
+        ...collectBase,
+        method: { type: 'cash_on_delivery', processingMode: 'ON_DELIVERY' },
+      }),
+    ).toBe(0);
+    expect(resolvePosSaleWithholding({ withholding: 2500, isDraft: false })).toBe(2500);
+  });
+
+  it('método no directo (Wompi): cobra el bruto, pero la venta sí lleva la retención', () => {
+    expect(
+      resolvePosWithholdingToCollect({ ...collectBase, method: { type: 'wompi' } }),
+    ).toBe(0);
+    expect(resolvePosSaleWithholding({ withholding: 2500, isDraft: false })).toBe(2500);
+  });
+
+  it('contado directo: la misma cifra que el neto a descontar', () => {
+    expect(resolvePosWithholdingToCollect(collectBase)).toBe(2500);
+    expect(resolvePosSaleWithholding({ withholding: 2500, isDraft: false })).toBe(2500);
+  });
+
+  it('borrador (is_draft) o sin retención en el preview: 0', () => {
+    expect(resolvePosSaleWithholding({ withholding: 2500, isDraft: true })).toBe(0);
+    expect(resolvePosSaleWithholding({ withholding: 0, isDraft: false })).toBe(0);
+    expect(resolvePosSaleWithholding({ withholding: null, isDraft: false })).toBe(0);
+    expect(resolvePosSaleWithholding({ withholding: -5, isDraft: false })).toBe(0);
   });
 });

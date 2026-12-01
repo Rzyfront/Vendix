@@ -83,7 +83,10 @@ export class PosWithholdingCertificateNoticeComponent {
   readonly certificates = inject(PosWithholdingCertificateService);
   private readonly toast = inject(ToastService);
 
-  /** Withholding the customer applies to this charge (0 = no notice). */
+  /**
+   * Suffered withholding the sale carries (cart preview), whether or not it
+   * reduces the charge: credit and on-delivery sales show it too. 0 = no notice.
+   */
   readonly withholdingAmount = input<number>(0);
   /** Customer of the sale: a file picked for another customer is dropped. */
   readonly customerId = input<number | null>(null);

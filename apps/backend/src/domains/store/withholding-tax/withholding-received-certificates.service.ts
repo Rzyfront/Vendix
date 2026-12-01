@@ -150,21 +150,27 @@ export class WithholdingReceivedCertificatesService {
     };
   }
 
-  /** Ids of the store's orders that already have a certificate. */
-  private async certifiedOrderIds(storeId: number): Promise<number[]> {
-    const items = await this.prisma.dossier_items.findMany({
-      where: {
-        ...this.certificateItemWhere(storeId),
-        dossier: { store_id: storeId, subject_type: 'order' },
-      },
-      select: { dossier: { select: { subject_id: true } } },
-    });
-    const ids = new Set<number>();
-    for (const item of items) {
-      const id = item.dossier?.subject_id;
-      if (typeof id === 'number') ids.add(id);
-    }
-    return [...ids];
+  /**
+   * SQL `EXISTS` over the order's live certificate (same rule as
+   * `certificateItemWhere`), bound to the store. Correlated with `o.id`, so the
+   * status filter never loads the certified ids into memory.
+   */
+  private certificateExistsSql(storeId: number): Prisma.Sql {
+    return Prisma.sql`EXISTS (
+      SELECT 1
+      FROM dossiers d
+      JOIN dossier_items di ON di.dossier_id = d.id
+      JOIN stored_files sf ON sf.id = di.file_id
+      WHERE d.store_id = ${storeId}
+        AND d.subject_type = 'order'
+        AND d.subject_id = o.id
+        AND di.store_id = ${storeId}
+        AND di.kind = 'uploaded_file'
+        AND di.field_key = ${WITHHOLDING_CERTIFICATE_FIELD_KEY}
+        AND di.status <> 'superseded'
+        AND sf.deleted_at IS NULL
+        AND sf.purged_at IS NULL
+    )`;
   }
 
   /**
@@ -278,65 +284,85 @@ export class WithholdingReceivedCertificatesService {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
 
-    const and: Prisma.ordersWhereInput[] = [
-      { withholding_calculations: { some: { role: 'suffered' } } },
+    // Ids + total in SQL: the certificate status is an `EXISTS` correlated with
+    // the order (P2-1), so nothing unbounded is loaded or bound as parameters.
+    const conds: Prisma.Sql[] = [
+      Prisma.sql`o.store_id = ${storeId}`,
+      Prisma.sql`EXISTS (
+        SELECT 1 FROM withholding_calculations wc
+        WHERE wc.order_id = o.id AND wc.role = 'suffered'
+      )`,
     ];
-    if (query.customer_id) and.push({ customer_id: query.customer_id });
-    if (query.search) {
-      const like = { contains: query.search, mode: 'insensitive' as const };
-      and.push({
-        OR: [
-          { order_number: like },
-          { users: { is: { first_name: like } } },
-          { users: { is: { last_name: like } } },
-          { users: { is: { document_number: like } } },
-        ],
-      });
+    if (query.customer_id) conds.push(Prisma.sql`o.customer_id = ${query.customer_id}`);
+    // Every word must match the order number or a customer field (legal name,
+    // first/last name, document), so «Juan Pérez» finds Juan + Pérez.
+    for (const word of (query.search ?? '').trim().split(/\s+/).filter(Boolean)) {
+      const like = `%${escapeLike(word)}%`;
+      conds.push(Prisma.sql`(
+        o.order_number ILIKE ${like}
+        OR u.legal_name ILIKE ${like}
+        OR u.first_name ILIKE ${like}
+        OR u.last_name ILIKE ${like}
+        OR u.document_number ILIKE ${like}
+      )`);
     }
     const createdAt = await this.dateRange(storeId, query.date_from, query.date_to);
-    if (createdAt) and.push({ created_at: createdAt });
-    if (query.status) {
-      const certified = await this.certifiedOrderIds(storeId);
-      and.push(
-        query.status === 'with'
-          ? { id: { in: certified } }
-          : { id: { notIn: certified } },
-      );
+    if (createdAt?.gte) conds.push(Prisma.sql`o.created_at >= ${utcTimestampSql(createdAt.gte)}`);
+    if (createdAt?.lt) conds.push(Prisma.sql`o.created_at < ${utcTimestampSql(createdAt.lt)}`);
+    if (query.status === 'with') conds.push(this.certificateExistsSql(storeId));
+    if (query.status === 'without') {
+      conds.push(Prisma.sql`NOT ${this.certificateExistsSql(storeId)}`);
     }
-    const where: Prisma.ordersWhereInput = { AND: and };
+    const from = Prisma.sql`FROM orders o LEFT JOIN users u ON u.id = o.customer_id
+      WHERE ${Prisma.join(conds, ' AND ')}`;
 
-    const [total, orders] = await Promise.all([
-      this.prisma.orders.count({ where }),
-      this.prisma.orders.findMany({
-        where,
-        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
-        skip: (page - 1) * limit,
-        take: limit,
-        select: {
-          id: true,
-          order_number: true,
-          created_at: true,
-          users: {
-            select: {
-              id: true,
-              first_name: true,
-              last_name: true,
-              document_number: true,
-            },
+    const raw = this.prisma.withoutScope();
+    const [countRows, pageRows] = await Promise.all([
+      raw.$queryRaw<Array<{ total: number }>>(
+        Prisma.sql`SELECT COUNT(*)::int AS total ${from}`,
+      ),
+      raw.$queryRaw<Array<{ id: number }>>(
+        Prisma.sql`SELECT o.id ${from}
+          ORDER BY o.created_at DESC, o.id DESC
+          LIMIT ${limit} OFFSET ${(page - 1) * limit}`,
+      ),
+    ]);
+    const total = Number(countRows[0]?.total ?? 0);
+    const ids = pageRows.map((r) => Number(r.id));
+
+    if (ids.length === 0) return { data: [], total, page, limit };
+
+    const found = await this.prisma.orders.findMany({
+      where: { id: { in: ids } },
+      select: {
+        id: true,
+        order_number: true,
+        created_at: true,
+        users: {
+          select: {
+            id: true,
+            first_name: true,
+            last_name: true,
+            legal_name: true,
+            document_number: true,
           },
         },
-      }),
-    ]);
+      },
+    });
+    // Same order as the SQL page.
+    const byId = new Map(found.map((o) => [o.id, o] as const));
+    const orders: typeof found = [];
+    for (const id of ids) {
+      const order = byId.get(id);
+      if (order) orders.push(order);
+    }
 
-    const ids = orders.map((o) => o.id);
     const [sums, certificates] = await Promise.all([
-      ids.length
-        ? this.prisma.withholding_calculations.groupBy({
-            by: ['order_id'],
-            where: { order_id: { in: ids }, role: 'suffered' },
-            _sum: { withholding_amount: true },
-          })
-        : Promise.resolve([] as Array<{ order_id: number | null; _sum: { withholding_amount: unknown } }>),
+      this.prisma.withholding_calculations.groupBy({
+        by: ['order_id'],
+        where: { order_id: { in: ids }, role: 'suffered' },
+        _sum: { withholding_amount: true },
+      }),
       this.latestCertificates(storeId, ids),
     ]);
     const amountByOrder = new Map<number, number>();
@@ -348,9 +374,6 @@ export class WithholdingReceivedCertificatesService {
 
     const data: ReceivedCertificateRow[] = orders.map((o) => {
       const certificate = certificates.get(o.id) ?? null;
-      const name = o.users
-        ? [o.users.first_name, o.users.last_name].filter(Boolean).join(' ').trim()
-        : '';
       return {
         order_id: o.id,
         order_number: o.order_number,
@@ -358,7 +381,7 @@ export class WithholdingReceivedCertificatesService {
         customer: o.users
           ? {
               id: o.users.id,
-              name: name || '—',
+              name: customerName(o.users),
               document_number: o.users.document_number ?? null,
             }
           : null,
@@ -369,6 +392,26 @@ export class WithholdingReceivedCertificatesService {
     });
 
     return { data, total, page, limit };
+  }
+
+  /**
+   * Signed download URL of a certificate, for the Finance list
+   * (`withholding:read`). The file must be a live `certificado_retencion` of
+   * that order's dossier in the current store; anything else is a 404.
+   */
+  async certificateDownload(orderId: number, fileId: number) {
+    const storeId = this.storeId();
+    const order = await this.findOrder(orderId);
+    const item = await this.prisma.dossier_items.findFirst({
+      where: {
+        ...this.certificateItemWhere(storeId),
+        file_id: fileId,
+        dossier: { store_id: storeId, subject_type: 'order', subject_id: order.id },
+      },
+      select: { file_id: true },
+    });
+    if (!item?.file_id) throw new VendixHttpException(ErrorCodes.DOCUMENT_NOT_FOUND);
+    return this.storedFiles.signedDownloadUrl(item.file_id);
   }
 
   /** `YYYY-MM-DD` bounds in the store timezone → UTC `created_at` range. */
@@ -401,4 +444,26 @@ export class WithholdingReceivedCertificatesService {
     }
     return range;
   }
+}
+
+/** Legal name for companies (withholding agents usually are), else the person's name. */
+function customerName(u: {
+  legal_name?: string | null;
+  first_name?: string | null;
+  last_name?: string | null;
+}): string {
+  const legal = u.legal_name?.trim();
+  if (legal) return legal;
+  const name = [u.first_name, u.last_name].filter(Boolean).join(' ').trim();
+  return name || '—';
+}
+
+/** Escapes LIKE wildcards so the search text is matched literally. */
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
+/** A UTC instant as a `timestamp` (the columns are `timestamp` without zone, in UTC). */
+function utcTimestampSql(date: Date): Prisma.Sql {
+  return Prisma.sql`(${date.toISOString()}::timestamptz AT TIME ZONE 'UTC')`;
 }

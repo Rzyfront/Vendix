@@ -123,6 +123,8 @@ class PaymentStub {
   readonly tipAmount = signal(0);
   readonly isWompiSelected = signal(false);
   readonly collectedIsProcessing = signal(false);
+  /** QUI-576 — neto del cobro de contado (0 = cobra el bruto). */
+  readonly withholdingToCollect = signal(0);
   advanceRet = false;
   advanceSubStepOrConfirm(): boolean {
     return this.advanceRet;
@@ -236,6 +238,12 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
   let restaurantMode: WritableSignal<boolean>;
   /** Store industries seen by the industry helper of the menu (QUI-1001). */
   let industryAllowsScheduled: WritableSignal<boolean>;
+  /** QUI-576 — certificado de retención del cliente (el real inyecta HttpClient). */
+  let certificateMock: {
+    pendingFile: WritableSignal<File | null>;
+    finishSale: jasmine.Spy;
+    clearPending: jasmine.Spy;
+  };
   let scheduledMock: {
     enabled: WritableSignal<boolean>;
     schedule: WritableSignal<unknown>;
@@ -359,6 +367,11 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       activate: () => scheduledMock.active.set(true),
     };
 
+    certificateMock = {
+      pendingFile: signal<File | null>(null),
+      finishSale: jasmine.createSpy('finishSale'),
+      clearPending: jasmine.createSpy('clearPending'),
+    };
     TestBed.configureTestingModule({
       imports: [PosCheckoutShellComponent],
       providers: [
@@ -379,10 +392,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         // shell solo lee el estado compartido del pedido programado.
         { provide: PosScheduledOrderService, useValue: scheduledMock },
         // QUI-576 — el real inyecta HttpClient (subida del certificado).
-        {
-          provide: PosWithholdingCertificateService,
-          useValue: { pendingFile: signal(null), finishSale: () => {}, clearPending: () => {} },
-        },
+        { provide: PosWithholdingCertificateService, useValue: certificateMock },
         {
           provide: MenuFilterService,
           useValue: {
@@ -792,6 +802,77 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     expect(component.entregaChoice()).toBe('mesa');
     expect(component.currentStep()).toBe(0);
     expect(component.contentEpoch()).toBe(beforeFinalize + 1);
+  });
+
+  describe('QUI-576 — certificado de retención del cliente agente retenedor', () => {
+    const withWithholding = (amount: number) =>
+      checkoutCart(new Date('2026-10-03T12:00:00.000Z'), {
+        summary: { total: 100000, withholdingAmount: amount },
+      });
+
+    it('pickup/multimétodo: finishSale recibe el order.id de la venta y luego limpia (resetState)', () => {
+      fixture.componentRef.setInput('cartState', withWithholding(2500));
+      fixture.detectChanges();
+      payStub().withholdingToCollect.set(2500);
+
+      component.onCheckoutCompleted({ order: { id: 700 } });
+
+      expect(certificateMock.finishSale).toHaveBeenCalledOnceWith(700, true);
+      expect(certificateMock.clearPending).toHaveBeenCalled();
+      expect(certificateMock.finishSale.calls.mostRecent().invocationOrder).toBeLessThan(
+        certificateMock.clearPending.calls.mostRecent().invocationOrder,
+      );
+    });
+
+    it('venta a crédito (el cobro no se reduce): el aviso y la subida usan la retención de la venta', () => {
+      fixture.componentRef.setInput('cartState', withWithholding(2500));
+      fixture.detectChanges();
+      payStub().withholdingToCollect.set(0);
+
+      expect(component.withholdingToCollect()).toBe(0);
+      expect(component.saleWithholding()).toBe(2500);
+
+      component.onCheckoutCompleted({ order: { id: 701 } });
+
+      expect(certificateMock.finishSale).toHaveBeenCalledOnceWith(701, true);
+    });
+
+    it('envío contra entrega: finishSale recibe el order.id con la retención de la venta y luego limpia', () => {
+      fixture.componentRef.setInput('cartState', withWithholding(1800));
+      fixture.detectChanges();
+      payStub().withholdingToCollect.set(0);
+
+      component.onShippingCompleted({ order: { id: 702 } });
+
+      expect(certificateMock.finishSale).toHaveBeenCalledOnceWith(702, true);
+      expect(certificateMock.clearPending).toHaveBeenCalled();
+    });
+
+    it('venta sin retención: applies=false (el archivo se descarta)', () => {
+      fixture.componentRef.setInput('cartState', withWithholding(0));
+      fixture.detectChanges();
+
+      component.onCheckoutCompleted({ order: { id: 703 } });
+
+      expect(certificateMock.finishSale).toHaveBeenCalledOnceWith(703, false);
+    });
+
+    it('Wompi (respuesta sin order): finishSale recibe undefined para no subir', () => {
+      fixture.componentRef.setInput('cartState', withWithholding(2500));
+      fixture.detectChanges();
+
+      component.onCheckoutCompleted({ success: true, transactionId: 'wompi-1' });
+
+      expect(certificateMock.finishSale).toHaveBeenCalledOnceWith(undefined, true);
+    });
+
+    it('borrador (create-draft): la venta no lleva retención', () => {
+      fixture.componentRef.setInput('mode', 'create-draft');
+      fixture.componentRef.setInput('cartState', withWithholding(2500));
+      fixture.detectChanges();
+
+      expect(component.saleWithholding()).toBe(0);
+    });
   });
 
   it('adoptar la orden del checkout abierto y abrir la mesa no reinicia su elección', () => {

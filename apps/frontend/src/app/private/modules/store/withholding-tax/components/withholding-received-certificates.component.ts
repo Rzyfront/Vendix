@@ -14,7 +14,6 @@ import {
   TableColumn,
   ToastService,
 } from '../../../../../shared/components';
-import { RecordDocumentsApiService } from '../../../../../shared/components/record-documents/record-documents-api.service';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
 import { formatStoreDate, formatStoreDateTime } from '../../../../../shared/utils/date.util';
 import {
@@ -23,14 +22,24 @@ import {
 } from '../interfaces/received-certificate.interface';
 import { WithholdingReceivedCertificatesService } from '../services/withholding-received-certificates.service';
 
-const STATUS_COLORS = { true: '#16a34a', false: '#d97706' };
+/**
+ * Certificate status colors. The table looks the badge up by `String(value)`
+ * (`true`/`false`); the mobile card maps a boolean to `active`/`inactive`.
+ */
+const STATUS_COLORS = {
+  true: '#16a34a',
+  false: '#d97706',
+  active: '#16a34a',
+  inactive: '#d97706',
+};
 
 /**
  * "Certificados recibidos de clientes" (QUI-576): sales where a withholding
  * agent customer withheld (role='suffered'), with the total withheld and
  * whether its withholding certificate was attached to the order. Search by
  * order/customer, filter by certificate status and sale date; the file is
- * downloaded through the order's documents (signed URL, 5 minutes).
+ * downloaded with this module's endpoint (`withholding:read`, signed URL, 5
+ * minutes), so an accountant without order permissions can open it.
  */
 @Component({
   selector: 'app-withholding-received-certificates',
@@ -98,7 +107,6 @@ const STATUS_COLORS = { true: '#16a34a', false: '#d97706' };
 })
 export class WithholdingReceivedCertificatesComponent {
   private readonly service = inject(WithholdingReceivedCertificatesService);
-  private readonly recordDocuments = inject(RecordDocumentsApiService);
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly settings = inject(StoreSettingsFacade);
   private readonly toast = inject(ToastService);
@@ -274,8 +282,8 @@ export class WithholdingReceivedCertificatesComponent {
     const fileId = item.certificate?.file_id;
     if (!fileId || this.downloading() !== null) return;
     this.downloading.set(item.order_id);
-    this.recordDocuments
-      .download('order', item.order_id, fileId)
+    this.service
+      .certificateDownloadUrl(item.order_id, fileId)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
@@ -308,7 +316,8 @@ export class WithholdingReceivedCertificatesComponent {
     return formatStoreDateTime(value, this.timezone());
   }
 
+  /** Store default currency format (with decimals), same as the order detail. */
   private formatCurrency(value: number | string): string {
-    return this.currencyService.format(Number(value) || 0, 0);
+    return this.currencyService.format(Number(value) || 0);
   }
 }
