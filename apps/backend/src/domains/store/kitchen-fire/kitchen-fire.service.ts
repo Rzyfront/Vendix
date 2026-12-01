@@ -34,9 +34,23 @@ import { resolveKitchenMode } from './kitchen-mode.util';
 import { closeSupersededKitchenRows } from './kitchen-superseded-rows.util';
 import {
   ConsumptionLine,
+  addonServedQuantity,
   createBatchAwareExploders,
   expandProduction,
 } from './addon-consumption';
+
+/**
+ * QUI-1000 — una adición vendida tal como la muestran los modales de envío y
+ * de verificación. `quantity` es lo que de verdad se sirve en la línea
+ * (`per_unit` ya multiplicado por la cantidad), en `uom` cuando la hay.
+ */
+export interface KitchenPreviewAddon {
+  group_name: string;
+  option_name: string;
+  quantity: number;
+  uom: string | null;
+  note: string | null;
+}
 
 /**
  * Puerto mínimo de OrderFlowService que necesita cocina para mantener
@@ -1333,7 +1347,7 @@ export class KitchenFireService {
         id: o.id,
         group_name: o.group_name,
         name: o.option_name,
-        quantity: Number(o.quantity) * (o.scope === 'per_unit' ? lineQty : 1),
+        quantity: addonServedQuantity(o.quantity, o.scope, lineQty),
         uom: o.uom ?? null,
         note: o.note ?? null,
         component_type: o.component_type,
@@ -2779,49 +2793,49 @@ export class KitchenFireService {
   }
 
   /**
-   * QUI-1000 — adiciones vendidas por línea (`order_item_options`), para el
-   * modal de verificación. Una sola lectura para N líneas; sin filas devuelve
-   * un Map vacío y el payload queda con `addons: []`.
+   * QUI-1000 — adiciones vendidas por línea (`order_item_options`), para los
+   * modales de envío y de verificación. Una sola lectura para N líneas; sin
+   * filas devuelve un Map vacío y el payload queda con `addons: []`.
+   *
+   * La cantidad sale de `addonServedQuantity`, la MISMA regla del ticket
+   * (`decorateTicketAddons`) y del descuento (`expandProduction`): una adición
+   * `per_unit` en una línea de 2 se muestra ×2. Sin eso el modal decía «×250»
+   * donde el ticket y el inventario usan 500 g.
    */
   private async loadAddonsByItem(
-    orderItemIds: number[],
-  ): Promise<
-    Map<
-      number,
-      Array<{
-        group_name: string;
-        option_name: string;
-        quantity: number;
-        note: string | null;
-      }>
-    >
-  > {
-    const result = new Map<
-      number,
-      Array<{
-        group_name: string;
-        option_name: string;
-        quantity: number;
-        note: string | null;
-      }>
-    >();
-    if (orderItemIds.length === 0) return result;
+    lines: Array<{ id: number; quantity: unknown }>,
+  ): Promise<Map<number, KitchenPreviewAddon[]>> {
+    const result = new Map<number, KitchenPreviewAddon[]>();
+    if (lines.length === 0) return result;
+    const lineQtyById = new Map<number, number>(
+      lines.map((l) => [l.id, Number(l.quantity) || 0]),
+    );
     const rows = await this.prisma.order_item_options.findMany({
-      where: { order_item_id: { in: orderItemIds } },
+      where: { order_item_id: { in: [...lineQtyById.keys()] } },
       select: {
         order_item_id: true,
         group_name: true,
         option_name: true,
+        scope: true,
         quantity: true,
+        uom: true,
         note: true,
       },
       orderBy: { id: 'asc' },
     });
     for (const row of rows) {
-      const entry = {
+      const served = addonServedQuantity(
+        row.quantity ?? 0,
+        row.scope,
+        lineQtyById.get(row.order_item_id) ?? 0,
+      );
+      const entry: KitchenPreviewAddon = {
         group_name: row.group_name,
         option_name: row.option_name,
-        quantity: Number(row.quantity ?? 0),
+        // 4 decimales (la escala de la columna): 0.1 × 3 no debe leerse
+        // 0.30000000000000004 en el modal.
+        quantity: Number.isFinite(served) ? Math.round(served * 10000) / 10000 : 0,
+        uom: row.uom ?? null,
         note: row.note ?? null,
       };
       const bucket = result.get(row.order_item_id);
@@ -2847,12 +2861,7 @@ export class KitchenFireService {
        * nota). El modal "Verificar ticket para cocinar" las ignoraba y el
        * cocinero preparaba el plato sin saber qué adiciones llevaba.
        */
-      addons: Array<{
-        group_name: string;
-        option_name: string;
-        quantity: number;
-        note: string | null;
-      }>;
+      addons: KitchenPreviewAddon[];
       has_active_recipe: boolean;
       components: Array<{
         component_product_id: number;
@@ -2922,7 +2931,14 @@ export class KitchenFireService {
     );
 
     // QUI-1000 — adiciones vendidas de cada línea, para el modal de envío.
-    const addonsByItem = await this.loadAddonsByItem(allItemIds);
+    // Con la cantidad de la línea: las `per_unit` se multiplican por ella.
+    const addonsByItem = await this.loadAddonsByItem([
+      ...ctx.preparedItems.map((i) => ({
+        id: i.orderItem.id,
+        quantity: i.orderItem.quantity,
+      })),
+      ...ctx.recipeLessItems.map((i) => ({ id: i.id, quantity: i.quantity })),
+    ]);
 
     return {
       order_id: orderId,
@@ -2995,12 +3011,7 @@ export class KitchenFireService {
       quantity: number;
       notes: string | null;
       /** QUI-1000 — adiciones de la línea (grupo, nombre, cantidad, nota). */
-      addons: Array<{
-        group_name: string;
-        option_name: string;
-        quantity: number;
-        note: string | null;
-      }>;
+      addons: KitchenPreviewAddon[];
       has_active_recipe: boolean;
       excluded_component_ids: number[];
       components: Array<{
@@ -3106,8 +3117,13 @@ export class KitchenFireService {
       orderItems.map((r) => [r.id, r.notes ?? null]),
     );
 
-    // QUI-1000 — adiciones de cada línea para el modal de verificación.
-    const addonsByItem = await this.loadAddonsByItem(orderItemIds);
+    // QUI-1000 — adiciones de cada línea para el modal de verificación, con la
+    // cantidad del renglón del ticket (la misma que usa `decorateTicketAddons`).
+    const addonsByItem = await this.loadAddonsByItem(
+      rawItems
+        .filter((i) => typeof i.order_item_id === 'number')
+        .map((i) => ({ id: i.order_item_id as number, quantity: i.quantity })),
+    );
 
     for (const { item, bom } of perItem) {
       const qty = Number(item.quantity || 0);

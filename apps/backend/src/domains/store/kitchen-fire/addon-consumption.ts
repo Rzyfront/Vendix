@@ -16,6 +16,22 @@ import {
  * is what makes the consumption identical whichever path runs first.
  */
 
+/**
+ * Quantity an add-on really serves on its line (QUI-1000): `per_unit` x the
+ * line quantity, `per_line` x 1. Single rule shared by the consumption
+ * (`expandProduction`), the KDS ticket (`decorateTicketAddons`) and the
+ * fire / verification previews (`loadAddonsByItem`), so what the cook reads
+ * is always what inventory deducts.
+ */
+export function addonServedQuantity(
+  quantity: unknown,
+  scope: string | null | undefined,
+  lineQuantity: unknown,
+): number {
+  const base = Number(quantity);
+  return base * (scope === 'per_unit' ? Number(lineQuantity) || 0 : 1);
+}
+
 /** One consumption line: leaf component x quantity in its stock unit. */
 export interface ConsumptionLine {
   product_id: number;
@@ -101,7 +117,7 @@ export async function expandProduction(
 
     if (line.addons_consumed) continue;
     for (const option of line.options) {
-      const units = option.quantity * (option.scope === 'per_unit' ? qty : 1);
+      const units = addonServedQuantity(option.quantity, option.scope, qty);
       if (option.component_type === 'recipe') {
         const recipe_id = await findRecipe(option.component_product_id, option.component_variant_id);
         if (recipe_id) {
