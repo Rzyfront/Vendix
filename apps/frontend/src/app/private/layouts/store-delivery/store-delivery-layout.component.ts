@@ -11,7 +11,10 @@ import { RouterOutlet } from '@angular/router';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { IconComponent } from '../../../shared/components/icon/icon.component';
 import { ActiveRouteStore } from '../../modules/store-delivery/state/active-route.store';
-import { PoolSseService } from '../../modules/store-delivery/services/pool-sse.service';
+import {
+  PoolSseService,
+  routeUpdatedMessage,
+} from '../../modules/store-delivery/services/pool-sse.service';
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import { DeliveryBottomNavComponent } from './components/delivery-bottom-nav.component';
 
@@ -370,6 +373,29 @@ export class StoreDeliveryLayoutComponent {
       // Si era la seleccionada y ya no es mía, refreshAssigned vuelve a la
       // ruta del pool.
       this.activeRouteStore.refreshAssigned();
+    });
+  });
+
+  /**
+   * QUI-660 r3 — la tienda cambió una planilla asignada a este repartidor.
+   * Si es la que está viendo: recargarla (o volver al pool si la anularon o
+   * cerraron) con un toast corto. Siempre re-lista los chips sin mover la
+   * selección.
+   */
+  private readonly routeUpdatedEffect = effect(() => {
+    const event = this.poolSse.routeUpdated();
+    if (!event) return;
+    untracked(() => {
+      const store = this.activeRouteStore;
+      if (store.selectedRouteId() === event.route_id) {
+        this.toast.info(routeUpdatedMessage(event), 'Planillas', 4000);
+        if (event.change === 'voided' || event.change === 'closed') {
+          store.selectPoolRoute();
+        } else {
+          store.refresh();
+        }
+      }
+      store.refreshAssigned({ keepSelection: true });
     });
   });
 

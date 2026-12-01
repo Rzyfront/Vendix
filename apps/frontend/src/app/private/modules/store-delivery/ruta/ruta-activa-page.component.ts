@@ -161,6 +161,27 @@ import type { Observable } from 'rxjs';
             }
           </div>
         }
+        @if (loadErrorMessage(); as err) {
+          <!-- QUI-660 r3: fallo de red al cargar; la planilla sigue seleccionada -->
+          <div
+            class="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface p-3"
+            role="alert"
+          >
+            <p class="flex min-w-0 items-center gap-2 text-sm text-text-primary">
+              <app-icon name="alert-triangle" [size]="16"></app-icon>
+              <span>{{ err }}</span>
+            </p>
+            <app-button
+              variant="outline"
+              size="sm"
+              [loading]="loading()"
+              (clicked)="retryLoad()"
+            >
+              <app-icon slot="icon" name="refresh-cw" [size]="14"></app-icon>
+              Reintentar
+            </app-button>
+          </div>
+        }
         @if (loading() && !route()) {
           <div class="py-12 text-center text-sm text-text-secondary">
             Cargando tu ruta…
@@ -656,6 +677,15 @@ export class RutaActivaPageComponent {
   readonly selectedRouteId = this.store.selectedRouteId;
   readonly hasPoolRoute = this.store.hasPoolRoute;
   readonly showRouteSelector = computed(() => this.assignedRoutes().length > 0);
+  /** QUI-660 r3 — fallo al cargar la ruta o la lista de planillas. */
+  readonly loadErrorMessage = computed(
+    () => this.store.loadError() ?? this.store.assignedError(),
+  );
+
+  /** QUI-660 r3 — «Reintentar» del aviso de fallo de carga. */
+  retryLoad(): void {
+    this.store.retry();
+  }
 
   // ── Estado local de la página ──────────────────────────────────────────────
   readonly actionLoading = signal(false);

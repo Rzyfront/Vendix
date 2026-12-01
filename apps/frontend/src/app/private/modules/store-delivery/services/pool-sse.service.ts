@@ -52,6 +52,81 @@ export function parseRouteAssignmentEvent(data: string): RouteAssignmentEvent | 
   return null;
 }
 
+/** QUI-660 r3 — qué cambió la tienda en una planilla ya asignada. */
+export type RouteUpdateChange =
+  | 'dispatched'
+  | 'voided'
+  | 'stops_added'
+  | 'edited'
+  | 'reordered'
+  | 'stop_updated'
+  | 'closed';
+
+const ROUTE_UPDATE_CHANGES: readonly RouteUpdateChange[] = [
+  'dispatched',
+  'voided',
+  'stops_added',
+  'edited',
+  'reordered',
+  'stop_updated',
+  'closed',
+];
+
+/**
+ * QUI-660 r3 — aviso dirigido: la tienda cambió una planilla asignada a este
+ * repartidor (despachó, anuló, agregó/reordenó paradas, editó, liquidó o
+ * liberó una parada, cerró).
+ */
+export interface RouteUpdatedEvent {
+  type: 'route_updated';
+  route_id: number;
+  route_number: string;
+  change: RouteUpdateChange;
+}
+
+/**
+ * Hermano de {@link parseRouteAssignmentEvent}: devuelve el aviso
+ * `route_updated` si lo es; `null` para cualquier otro payload. Un `change`
+ * desconocido se trata como `edited` (refresco genérico).
+ */
+export function parseRouteUpdatedEvent(data: string): RouteUpdatedEvent | null {
+  try {
+    const payload = JSON.parse(data) as
+      | (Omit<Partial<RouteUpdatedEvent>, 'change'> & { change?: unknown })
+      | null;
+    if (
+      payload &&
+      payload.type === 'route_updated' &&
+      typeof payload.route_id === 'number'
+    ) {
+      const change = ROUTE_UPDATE_CHANGES.find((c) => c === payload.change) ?? 'edited';
+      return {
+        type: 'route_updated',
+        route_id: payload.route_id,
+        route_number: String(payload.route_number ?? ''),
+        change,
+      };
+    }
+  } catch {
+    // payload no-JSON → nudge del pool
+  }
+  return null;
+}
+
+/** Texto del toast para un aviso `route_updated`. */
+export function routeUpdatedMessage(event: RouteUpdatedEvent): string {
+  switch (event.change) {
+    case 'dispatched':
+      return `La tienda despachó la planilla ${event.route_number}`;
+    case 'voided':
+      return `La tienda anuló la planilla ${event.route_number}`;
+    case 'closed':
+      return `La tienda cerró la planilla ${event.route_number}`;
+    default:
+      return `La tienda actualizó la planilla ${event.route_number}`;
+  }
+}
+
 /**
  * SSE dedicado del pool de reparto (`GET /store/carrier/pool/stream`).
  *
@@ -98,6 +173,11 @@ export class PoolSseService {
    */
   readonly routeAssigned = signal<RouteAssignmentEvent | null>(null);
   /**
+   * QUI-660 r3 — último aviso `route_updated` (objeto nuevo en cada aviso). No
+   * incrementa `poolChanged`.
+   */
+  readonly routeUpdated = signal<RouteUpdatedEvent | null>(null);
+  /**
    * QUI-660 — contador de reaperturas del stream tras una caída. Un aviso
    * emitido mientras el stream estaba caído se pierde; quien lo lea en un
    * `effect` (ignorando el 0 inicial) debe re-listar lo que dependa de avisos
@@ -133,6 +213,7 @@ export class PoolSseService {
     // El servicio es singleton: sin limpiar, al volver a montar la cáscara el
     // `effect` leería el último aviso y repetiría el toast.
     this.routeAssigned.set(null);
+    this.routeUpdated.set(null);
   }
 
   ngOnDestroy(): void {
@@ -195,6 +276,11 @@ export class PoolSseService {
       const assignment = parseRouteAssignmentEvent(event.data);
       if (assignment) {
         this.routeAssigned.set(assignment);
+        return;
+      }
+      const updated = parseRouteUpdatedEvent(event.data);
+      if (updated) {
+        this.routeUpdated.set(updated);
         return;
       }
       this.poolChanged.update((n) => n + 1);

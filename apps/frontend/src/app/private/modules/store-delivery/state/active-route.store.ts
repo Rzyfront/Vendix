@@ -1,6 +1,9 @@
 import { Injectable, computed, inject, signal, DestroyRef } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { RepartosService } from '../services/repartos.service';
+import {
+  RepartosApiError,
+  RepartosService,
+} from '../services/repartos.service';
 import type {
   CarrierActiveRouteResponse,
   CarrierPayout,
@@ -40,6 +43,17 @@ export class ActiveRouteStore {
   readonly payout = signal<CarrierPayout | null>(null);
   /** Cargando la ruta activa (primera resolución o refresh). */
   readonly loading = signal(false);
+  /**
+   * QUI-660 r3 — mensaje del último fallo al cargar la ruta (red, 5xx…). La
+   * selección y el estado previo se conservan; la página ofrece «Reintentar».
+   * `null` tras una carga correcta.
+   */
+  readonly loadError = signal<string | null>(null);
+  /**
+   * QUI-660 r3 — mensaje del último fallo al listar las planillas asignadas.
+   * La lista previa se conserva. `null` tras una carga correcta.
+   */
+  readonly assignedError = signal<string | null>(null);
 
   /**
    * Ruta seleccionada: `null` = mi ruta del pool; un id = planilla asignada.
@@ -135,6 +149,7 @@ export class ActiveRouteStore {
         next: (res) => {
           const assigned = (res.data ?? []).filter((r) => !r.is_carrier_route);
           this.assignedRoutes.set(assigned);
+          this.assignedError.set(null);
           if (options.keepSelection) return;
           const selected = this.selectedRouteId();
           if (selected !== null && !assigned.some((r) => r.id === selected)) {
@@ -144,8 +159,10 @@ export class ActiveRouteStore {
           }
           this.autoSelectAssigned();
         },
-        error: () => {
-          // Sin lista de asignadas la app sigue con la ruta del pool.
+        error: (err: unknown) => {
+          // r3 (P3-7 de r1): se conserva la lista previa (no se borran los
+          // chips por un fallo de red) y se expone el error.
+          this.assignedError.set(errorMessage(err, 'No se pudieron cargar tus planillas.'));
         },
       });
   }
@@ -153,6 +170,15 @@ export class ActiveRouteStore {
   /** Fuerza una recarga de la ruta activa desde el backend. */
   refresh(): void {
     this.load();
+  }
+
+  /**
+   * QUI-660 r3 — «Reintentar» tras un fallo de carga: recarga la ruta
+   * seleccionada y, si también falló, la lista de planillas asignadas.
+   */
+  retry(): void {
+    this.load();
+    if (this.assignedError()) this.refreshAssigned({ keepSelection: true });
   }
 
   private load(): void {
@@ -167,23 +193,29 @@ export class ActiveRouteStore {
           if (routeId !== this.selectedRouteId()) return;
           if (routeId === null) this.hasPoolRoute.set(!!res.route);
           this.applyResponse(res);
+          this.loadError.set(null);
           this.loading.set(false);
           this.resolved.set(true);
           this.autoSelectAssigned();
         },
-        error: () => {
+        error: (err: unknown) => {
           if (routeId !== this.selectedRouteId()) return;
           // El shell no debe romperse por un fallo de red: se marca resuelto
-          // y se deja el estado previo. Las páginas F3-F6 muestran su propio
-          // error (parseApiError) al accionar.
+          // y se deja el estado previo.
           this.loading.set(false);
           this.resolved.set(true);
-          // La planilla asignada ya no es operable (cerrada/desasignada):
-          // volver a la ruta del pool.
-          if (routeId !== null) {
+          // QUI-660 r3: solo un 404 CARRIER_NO_ACTIVE_ROUTE significa que la
+          // planilla asignada ya no es operable (cerrada/anulada/desasignada)
+          // → volver a la ruta del pool. Cualquier otro fallo (red, 5xx)
+          // conserva la selección: sus acciones no deben ir en silencio contra
+          // la ruta del pool. Se expone el error para «Reintentar».
+          if (routeId !== null && isNoActiveRouteError(err)) {
+            this.loadError.set(null);
             this.selectedRouteId.set(null);
             this.load();
+            return;
           }
+          this.loadError.set(errorMessage(err, 'No se pudo cargar tu ruta.'));
         },
       });
   }
@@ -221,9 +253,30 @@ export class ActiveRouteStore {
     this.stops.set([]);
     this.payout.set(null);
     this.loading.set(false);
+    this.loadError.set(null);
+    this.assignedError.set(null);
     this.resolved.set(false);
     this.selectedRouteId.set(null);
     this.assignedRoutes.set([]);
     this.hasPoolRoute.set(false);
   }
+}
+
+/**
+ * QUI-660 r3 — la planilla pedida ya no es mía o no está activa. El servicio
+ * normaliza los errores a `RepartosApiError` (`errorCode`); por si llega crudo,
+ * también se acepta un `HttpErrorResponse` 404.
+ */
+function isNoActiveRouteError(err: unknown): boolean {
+  const e = err as Partial<RepartosApiError> & { status?: number } | null;
+  if (!e) return false;
+  if (e.errorCode === 'CARRIER_NO_ACTIVE_ROUTE') return true;
+  const original = e.original as { status?: number } | undefined;
+  return e.status === 404 || original?.status === 404;
+}
+
+/** Mensaje para la UI: el `userMessage` normalizado o un texto por defecto. */
+function errorMessage(err: unknown, fallback: string): string {
+  const message = (err as { message?: unknown } | null)?.message;
+  return typeof message === 'string' && message.trim() ? message : fallback;
 }
