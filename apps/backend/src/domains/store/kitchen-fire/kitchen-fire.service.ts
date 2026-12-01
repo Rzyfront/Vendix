@@ -32,8 +32,10 @@ import { AuditResource } from '../../../common/audit/audit.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { resolveKitchenMode } from './kitchen-mode.util';
 import { closeSupersededKitchenRows } from './kitchen-superseded-rows.util';
+import type { UomRef } from '../../../common/money-kernel/uom-conversion';
 import {
   ConsumptionLine,
+  addonServedInYieldUnit,
   addonServedQuantity,
   createBatchAwareExploders,
   expandProduction,
@@ -1322,7 +1324,7 @@ export class KitchenFireService {
             }),
             this.prisma.recipes.findMany({
               where: { product_id: { in: productIds }, is_active: true },
-              select: { id: true, product_id: true, product_variant_id: true },
+              select: { id: true, product_id: true, product_variant_id: true, yield_unit: true },
             }),
           ])
         : [[], []];
@@ -1335,28 +1337,53 @@ export class KitchenFireService {
         signed.set(id, key && this.s3Service ? ((await this.s3Service.signUrl(key)) ?? null) : null);
       }),
     );
-    const recipeFor = (product_id: number, variant_id: number | null) => {
+    const recipeFor = (product_id: number, variant_id: number | null): any | null => {
       const rows = recipes.filter((r: any) => r.product_id === product_id);
       const exact = variant_id != null ? rows.find((r: any) => r.product_variant_id === variant_id) : undefined;
-      return (exact ?? rows.find((r: any) => r.product_variant_id == null))?.id ?? null;
+      return exact ?? rows.find((r: any) => r.product_variant_id == null) ?? null;
     };
+    const addonRecipe = (o: any) =>
+      o.component_type === 'recipe' ? recipeFor(o.component_product_id, o.component_variant_id ?? null) : null;
+
+    // QUI-1000 R2 — la cantidad servida de cada adición-preparación, ya en la
+    // unidad del rendimiento de su receta (`served_in_yield_unit`). El KDS la
+    // usa para escalar la receta sin leer `GET /store/uom` (exige
+    // `inventory:read`, que el rol kitchen no tiene: 403 y falso «unidades
+    // distintas»). El catálogo se lee solo si alguna adición difiere de unidad.
+    const needsUnits = withOptions.some((it: any) =>
+      it.order_item.order_item_options.some((o: any) => {
+        const from = String(o.uom ?? '').trim().toLowerCase();
+        const to = String(addonRecipe(o)?.yield_unit ?? '').trim().toLowerCase();
+        return !!from && !!to && from !== to;
+      }),
+    );
+    const units: UomRef[] = needsUnits
+      ? await this.prisma.units_of_measure.findMany({
+          where: { is_active: true },
+          select: { code: true, dimension: true, factor_to_base: true },
+        })
+      : [];
 
     for (const item of withOptions) {
       const lineQty = Number(item.quantity) || 0;
-      item.addons = item.order_item.order_item_options.map((o: any) => ({
-        id: o.id,
-        group_name: o.group_name,
-        name: o.option_name,
-        quantity: addonServedQuantity(o.quantity, o.scope, lineQty),
-        uom: o.uom ?? null,
-        note: o.note ?? null,
-        component_type: o.component_type,
-        component_product_id: o.component_product_id,
-        component_variant_id: o.component_variant_id ?? null,
-        image_url: signed.get(o.component_product_id) ?? null,
-        recipe_id:
-          o.component_type === 'recipe' ? recipeFor(o.component_product_id, o.component_variant_id ?? null) : null,
-      }));
+      item.addons = item.order_item.order_item_options.map((o: any) => {
+        const quantity = addonServedQuantity(o.quantity, o.scope, lineQty);
+        const recipe = addonRecipe(o);
+        return {
+          id: o.id,
+          group_name: o.group_name,
+          name: o.option_name,
+          quantity,
+          uom: o.uom ?? null,
+          note: o.note ?? null,
+          component_type: o.component_type,
+          component_product_id: o.component_product_id,
+          component_variant_id: o.component_variant_id ?? null,
+          image_url: signed.get(o.component_product_id) ?? null,
+          recipe_id: recipe?.id ?? null,
+          served_in_yield_unit: recipe ? addonServedInYieldUnit(quantity, o.uom, recipe.yield_unit, units) : null,
+        };
+      });
       // S15: `order_item_options` crudas se conservan (contrato previo del
       // ticket); `addons` es la vista nueva y se suma, no las reemplaza.
     }

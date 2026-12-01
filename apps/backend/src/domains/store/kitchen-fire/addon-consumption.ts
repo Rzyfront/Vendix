@@ -8,6 +8,7 @@ import {
   resolveBatchComponent,
   resolveBatchLines,
 } from '../recipes/batch-bom-resolver';
+import { type UomRef, convertAmount } from '../../../common/money-kernel/uom-conversion';
 
 /**
  * Add-on expansion shared by every path that consumes a sold add-on
@@ -30,6 +31,36 @@ export function addonServedQuantity(
 ): number {
   const base = Number(quantity);
   return base * (scope === 'per_unit' ? Number(lineQuantity) || 0 : 1);
+}
+
+/**
+ * QUI-1000 R2 — the served quantity of a preparation add-on expressed in the
+ * unit its recipe yields (250 g on a recipe that yields 1 kg → 0.25 kg), so
+ * the KDS can scale the recipe without reading the UoM catalog (`GET
+ * /store/uom` needs `inventory:read`, which the kitchen role lacks).
+ *
+ * - No unit on either side, or the same unit: the quantity as is.
+ * - Different units of the same dimension: converted with `factor_to_base`.
+ * - Unknown unit or different dimension (g vs und): `null` — the KDS shows
+ *   the full recipe with a warning, never an invented scale.
+ */
+export function addonServedInYieldUnit(
+  served: number,
+  addonUom: string | null | undefined,
+  yieldUnit: string | null | undefined,
+  units: readonly UomRef[],
+): { quantity: number; unit: string } | null {
+  const to = (yieldUnit ?? '').trim();
+  if (!to || !Number.isFinite(served)) return null;
+  const from = (addonUom ?? '').trim();
+  if (!from || from.toLowerCase() === to.toLowerCase()) return { quantity: served, unit: to };
+  const find = (code: string) =>
+    units.find((u) => u.code === code) ?? units.find((u) => u.code.toLowerCase() === code.toLowerCase());
+  const fromUnit = find(from);
+  const toUnit = find(to);
+  if (!fromUnit || !toUnit) return null;
+  const quantity = convertAmount(served, fromUnit, toUnit);
+  return quantity == null ? null : { quantity, unit: to };
 }
 
 /** One consumption line: leaf component x quantity in its stock unit. */
