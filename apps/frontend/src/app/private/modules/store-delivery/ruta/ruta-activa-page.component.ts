@@ -1005,8 +1005,20 @@ export class RutaActivaPageComponent {
 
   // ── Acciones de ruta ──────────────────────────────────────────────────────
 
+  /**
+   * QUI-660 r4 — guarda de las acciones de ruta: si la ruta en pantalla no es
+   * la seleccionada (cargando tras cambiar de planilla o falló la carga), no
+   * se llama al API y se avisa de forma neutra.
+   */
+  private ensureSelectedRouteLoaded(): boolean {
+    if (this.store.selectedRouteReady()) return true;
+    this.toast.info('Espera a que cargue la ruta y vuelve a intentar.');
+    return false;
+  }
+
   /** `draft` → inicia el recorrido (dispatch). Gateado por dirección de parada. */
   startRoute(): void {
+    if (!this.ensureSelectedRouteLoaded()) return;
     const missing = this.stopsWithoutAddress();
     if (missing.length > 0) {
       this.toast.error(
@@ -1037,6 +1049,7 @@ export class RutaActivaPageComponent {
   onSettle(dto: SettleStopDto): void {
     const stop = this.settleStopSig();
     if (!stop) return;
+    if (!this.ensureSelectedRouteLoaded()) return;
     this.actionLoading.set(true);
     this.repartosService
       .settleStop(stop.id, dto, this.store.selectedRouteId())
@@ -1058,6 +1071,7 @@ export class RutaActivaPageComponent {
   onRelease(dto: ReleaseStopDto): void {
     const stop = this.releaseStopSig();
     if (!stop) return;
+    if (!this.ensureSelectedRouteLoaded()) return;
     this.actionLoading.set(true);
     this.repartosService
       .releaseStop(stop.id, dto, this.store.selectedRouteId())
@@ -1077,6 +1091,7 @@ export class RutaActivaPageComponent {
   }
 
   onClose(dto: CloseDispatchRouteDto): void {
+    if (!this.ensureSelectedRouteLoaded()) return;
     this.actionLoading.set(true);
     this.repartosService
       .closeRoute(dto, this.store.selectedRouteId())

@@ -45,7 +45,8 @@ export class ActiveRouteStore {
   readonly loading = signal(false);
   /**
    * QUI-660 r3 — mensaje del último fallo al cargar la ruta (red, 5xx…). La
-   * selección y el estado previo se conservan; la página ofrece «Reintentar».
+   * selección se conserva; la página ofrece «Reintentar». Tras un cambio de
+   * ruta (r4) el estado está vacío: nunca quedan datos de otra ruta.
    * `null` tras una carga correcta.
    */
   readonly loadError = signal<string | null>(null);
@@ -81,6 +82,19 @@ export class ActiveRouteStore {
     const assigned = route.is_carrier_route === false || this.isAssignedSelected();
     if (!assigned) return true;
     return route.status === 'draft' || route.status === 'dispatched';
+  });
+
+  /**
+   * QUI-660 r4 — la ruta en pantalla es la seleccionada: hay ruta cargada y,
+   * con una planilla asignada elegida, su id coincide. Las acciones de la página
+   * (iniciar, liquidar, liberar, cerrar) no llaman al API si es `false`, para no
+   * mandar `route_id = X` sobre datos de otra ruta.
+   */
+  readonly selectedRouteReady = computed<boolean>(() => {
+    const route = this.activeRoute();
+    if (!route) return false;
+    const selected = this.selectedRouteId();
+    return selected === null || route.id === selected;
   });
 
   /** True una vez que la primera resolución terminó (con o sin ruta). */
@@ -119,8 +133,7 @@ export class ActiveRouteStore {
    */
   select(routeId: number | null): void {
     if (this.selectedRouteId() === routeId) return;
-    this.selectedRouteId.set(routeId);
-    this.load();
+    this.switchTo(routeId);
   }
 
   /**
@@ -128,7 +141,25 @@ export class ActiveRouteStore {
    * (p. ej. tras tomar un pedido: la parada va SIEMPRE a la ruta del pool).
    */
   selectPoolRoute(): void {
-    this.selectedRouteId.set(null);
+    if (this.selectedRouteId() !== null) {
+      this.switchTo(null);
+      return;
+    }
+    this.load();
+  }
+
+  /**
+   * QUI-660 r4 — cambia de ruta: limpia la ruta, paradas, payout y error de la
+   * ruta anterior ANTES de cargar, para que nunca se pinte una ruta distinta de
+   * la seleccionada (si la carga falla, queda el estado vacío + «Reintentar»).
+   * La lista `assignedRoutes` no se toca.
+   */
+  private switchTo(routeId: number | null): void {
+    this.selectedRouteId.set(routeId);
+    this.activeRoute.set(null);
+    this.stops.set([]);
+    this.payout.set(null);
+    this.loadError.set(null);
     this.load();
   }
 
@@ -153,8 +184,7 @@ export class ActiveRouteStore {
           if (options.keepSelection) return;
           const selected = this.selectedRouteId();
           if (selected !== null && !assigned.some((r) => r.id === selected)) {
-            this.selectedRouteId.set(null);
-            this.load();
+            this.switchTo(null);
             return;
           }
           this.autoSelectAssigned();
@@ -201,7 +231,7 @@ export class ActiveRouteStore {
         error: (err: unknown) => {
           if (routeId !== this.selectedRouteId()) return;
           // El shell no debe romperse por un fallo de red: se marca resuelto
-          // y se deja el estado previo.
+          // y se deja el estado (vacío si se acababa de cambiar de ruta).
           this.loading.set(false);
           this.resolved.set(true);
           // QUI-660 r3: solo un 404 CARRIER_NO_ACTIVE_ROUTE significa que la
@@ -210,9 +240,7 @@ export class ActiveRouteStore {
           // conserva la selección: sus acciones no deben ir en silencio contra
           // la ruta del pool. Se expone el error para «Reintentar».
           if (routeId !== null && isNoActiveRouteError(err)) {
-            this.loadError.set(null);
-            this.selectedRouteId.set(null);
-            this.load();
+            this.switchTo(null);
             return;
           }
           this.loadError.set(errorMessage(err, 'No se pudo cargar tu ruta.'));
