@@ -314,7 +314,7 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
                 formControlName="electronic_emission"
                 [options]="electronicEmissionOptions"
                 [required]="true"
-                helpText="La configuración fiscal (DIAN, resoluciones, contabilidad y nómina) queda abierta en todos los planes. Esto solo decide si el plan puede emitir."
+                helpText="Decide solo si el plan puede EMITIR (facturas y nómina electrónica). La configuración fiscal queda abierta en todos los planes. Las pantallas de Facturación y Nómina siguen dependiendo de los módulos del plan: en un plan con módulos definidos, para emitir desde esas pantallas también debe incluir esos módulos."
               ></app-selector>
             </div>
           </div>

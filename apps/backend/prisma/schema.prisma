@@ -13016,6 +13016,7 @@ model subscription_plans {
   ///   NULL  = not defined: never restricts (plans outside the matrix:
   ///           acceso-exclusivo, trial, promotional, legacy).
   /// Configuring the fiscal onboarding is never blocked by the plan.
+  /// Decides emission only; Invoicing/Payroll screens still follow plan_module_rules.
   electronic_emission_enabled Boolean?
   sort_order              Int                             @default(0)
   is_default              Boolean                         @default(false)

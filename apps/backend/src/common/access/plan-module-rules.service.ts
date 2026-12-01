@@ -51,6 +51,11 @@ export class PlanModuleRulesService {
 
   constructor(private readonly globalPrisma: GlobalPrismaService) {}
 
+  /**
+   * Drops THIS process's snapshot only. Other replicas and the worker
+   * (`vendix_backend_worker`) keep their copy until the 60 s TTL expires, so a
+   * plan change from the super-admin panel can take up to 1 min to apply there.
+   */
   invalidate(): void {
     this.snapshot = null;
   }

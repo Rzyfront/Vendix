@@ -743,6 +743,16 @@ describe('MenuFilterService — apps-module (keys opt-out y catálogo Apps)', ()
     expect(MODULE_ROUTES['ecommerce']).toBe('/admin/ecommerce');
   });
 
+  it('QUI-680: el asistente fiscal y su panel de activación resuelven a `settings`, no a `fiscal_operations`', () => {
+    for (const url of ['/admin/fiscal/wizard', '/admin/fiscal/activation']) {
+      expect(service.resolveKeysForRoute(url)).withContext(url).toEqual(['settings']);
+      expect(service.resolveGateKeysForRoute(url)).withContext(url).toEqual(['settings']);
+    }
+    // Las pestañas operativas no se vuelven `settings`.
+    expect(service.resolveKeysForRoute('/admin/fiscal/dashboard')).toEqual(['fiscal_dashboard']);
+    expect(service.resolveGateKeysForRoute('/admin/fiscal/dashboard')).not.toContain('settings');
+  });
+
   it('QUI-993: la ruta de Adiciones resuelve a su key de submódulo, no a la de Productos', () => {
     expect(service.resolveKeysForRoute('/admin/products/option-groups')).toContain(
       'products_option_groups',

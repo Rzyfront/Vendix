@@ -238,7 +238,6 @@ export async function seedPlanCommercialLines(
       is_promotional: false,
       is_popular: plan.is_popular,
       is_ai_plan: plan.is_ai_plan,
-      electronic_emission_enabled: plan.electronic_emission_enabled,
       sort_order: plan.sort_order,
       is_default: false,
       redemption_code: null,
@@ -247,7 +246,11 @@ export async function seedPlanCommercialLines(
     const saved = await client.subscription_plans.upsert({
       where: { code: plan.code },
       update: { ...data, updated_at: new Date() },
-      create: { code: plan.code, ...data },
+      create: {
+        code: plan.code,
+        ...data,
+        electronic_emission_enabled: plan.electronic_emission_enabled,
+      },
     });
     // T11 — the entitlement rows follow the JSON this seed rewrites.
     await syncSeedPlanAIEntitlements(client, saved.id, data.ai_feature_flags);
@@ -268,11 +271,13 @@ export async function seedPlanCommercialLines(
   for (const plan of plans) {
     const line = planLineForCode(plan.code);
     if (!line) continue;
-    // QUI-680b: quarterly/annual copies take the emission flag of their line.
+    // QUI-680b: plans (and quarterly/annual copies) take the emission flag of
+    // their line only while it is still NULL, so a re-seed never overwrites a
+    // value changed from the super-admin panel.
     const lineSeed = COMMERCIAL_PLANS.find((seed) => seed.line === line.id);
     if (lineSeed) {
-      await client.subscription_plans.update({
-        where: { id: plan.id },
+      await client.subscription_plans.updateMany({
+        where: { id: plan.id, electronic_emission_enabled: null },
         data: { electronic_emission_enabled: lineSeed.electronic_emission_enabled },
       });
     }

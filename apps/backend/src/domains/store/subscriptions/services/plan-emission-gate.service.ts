@@ -36,6 +36,12 @@ export interface PlanEmissionContext {
  * `family` only picks the message and the paywall copy. The paywall offers are
  * the sellable plans configured with `true`.
  *
+ * Scope of the flag (QUI-680b review, option a): it decides ONLY the emission.
+ * Access to the Invoicing and Payroll screens/endpoints is still governed by
+ * the plan module matrix (`plan_module_rules` via `PlanAccessGuard`). So a
+ * matrix plan set to `true` emits from the sale flow (POS, checkout), but to
+ * emit from the Invoicing/Payroll screens it must also include those modules.
+ *
  * Always on: it does NOT read `AccessGateModeService` (audit/enforce). The
  * module paywall rolls out in audit mode, but this check is the one thing the
  * plan blocks by business decision, so it applies from day one.

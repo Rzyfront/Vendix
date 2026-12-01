@@ -254,6 +254,10 @@ export const MODULE_ROUTE_ALIASES: Record<string, string[]> = {
   // onboarding (they were `/admin/settings/fiscal`), open on every plan:
   // `settings` is plan exempt and wins over `fiscal_operations: '/admin/fiscal'`
   // (longest prefix) in the enforced URL index and in the access gate alike.
+  // Why `settings` (also for panel_ui): the wizard is guarded by
+  // `fiscalManagementGuard`, i.e. the `*:settings:fiscal_status:write`
+  // permission, a Settings permission; whoever may run it administers
+  // Settings, not the fiscal operation tabs (`fiscal_operations`).
   settings: ['/admin/fiscal/wizard', '/admin/fiscal/activation'],
   // P5.7: the parent key also governs every child route, so switching off
   // "Flujos" or "Documentos" closes the whole group. An instance opens from
