@@ -765,8 +765,11 @@ export class ProductionOrdersService {
 
     // Missing or inactive recipe is a warning, NEVER a blocker:
     // - If the order already has a live recipe, use it.
-    // - If the order was created without a recipe (recipe_id = null), check if
-    //   a live recipe now exists for this product/variant and attach it.
+    // - If the order has no live recipe (either no recipe at all or a linked
+    //   one that died), look for a live recipe for this product/variant and
+    //   attach it. Re-linking a dead recipe matters: the state reported to the
+    //   UI is resolved per product/variant, so reporting `ok` while `complete()`
+    //   used the dead recipe would under-consume ingredients silently.
     // - If still no live recipe (or it has no items), skip base component
     //   consumption without failing or blocking.
     let activeRecipe: (typeof order.recipe) | null =
@@ -776,7 +779,6 @@ export class ProductionOrdersService {
     let attachedRecipeId: number | null = null;
     if (
       !activeRecipe &&
-      order.recipe_id == null &&
       typeof this.prisma.recipes?.findMany === 'function'
     ) {
       const candidates = await this.prisma.recipes.findMany({

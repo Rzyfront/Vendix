@@ -1894,6 +1894,94 @@ describe('ProductionOrdersService — recipe-less completion & production_recipe
     );
   });
 
+  it('re-links a live recipe when the linked one died, so completion still consumes ingredients', async () => {
+    const orderRow = {
+      id: 201,
+      store_id: 1,
+      product_id: 12153,
+      product_variant_id: null,
+      recipe_id: 999,
+      order_id: null,
+      source: 'order',
+      planned_qty: new Prisma.Decimal(2),
+      produced_qty: null,
+      status: 'in_progress',
+      product: { id: 12153, name: 'Fresas con crema', sku: 'FC', stock_unit: 'und', is_batch_produced: true },
+      recipe: { id: 999, is_active: false, status: 'active', yield_quantity: 1, yield_unit: 'und', waste_percent: 0, items: [] },
+    };
+    const tx: any = {
+      production_orders: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        update: jest.fn().mockResolvedValue({ ...orderRow, status: 'completed', produced_qty: new Prisma.Decimal(2) }),
+      },
+      production_order_lines: {
+        findMany: jest.fn().mockResolvedValue([]),
+        create: jest.fn().mockResolvedValue({ id: 900 }),
+        createMany: jest.fn().mockResolvedValue({ count: 0 }),
+        upsert: jest.fn().mockResolvedValue({ id: 900 }),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+    };
+    const prismaMock: any = {
+      production_orders: { findFirst: jest.fn().mockResolvedValue(orderRow) },
+      recipes: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 1000,
+            product_id: 12153,
+            product_variant_id: null,
+            is_active: true,
+            status: 'active',
+            yield_quantity: 1,
+            yield_unit: 'und',
+            waste_percent: 0,
+            preparation_notes: null,
+            items: [
+              {
+                component_product_id: 55,
+                quantity: 2,
+                waste_percent: 0,
+                waste_mode: null,
+                waste_absolute: null,
+                component_product: { id: 55, name: 'Leche', sku: 'LEC', stock_unit: 'ml' },
+              },
+            ],
+          },
+        ]),
+      },
+      $transaction: jest.fn(async (cb: any) => cb(tx)),
+    };
+    const stockLevelManager: any = {
+      getDefaultLocationForProduct: jest.fn().mockResolvedValue(10),
+      updateStock: jest.fn().mockResolvedValue({ cost_snapshot: null }),
+    };
+    const stockValidatorService: any = {
+      resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowIngredientOveruse: true }),
+      assertIngredientsAvailable: jest.fn().mockResolvedValue([]),
+    };
+    const eventEmitter: any = { emit: jest.fn() };
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue(ctx as any);
+
+    const service = new ProductionOrdersService(
+      prismaMock,
+      stockLevelManager,
+      stockValidatorService,
+      eventEmitter,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    const result: any = await service.complete(201, { produced_qty: 2 });
+
+    expect(result.status).toBe('completed');
+    // The dead linked recipe must be replaced by the live one, so the
+    // ingredient guard runs instead of silently consuming nothing.
+    expect(stockValidatorService.assertIngredientsAvailable).toHaveBeenCalledTimes(1);
+    expect(stockLevelManager.updateStock).toHaveBeenCalled();
+  });
+
   it('findAll and getDetail expose production_recipe_state treating incoherent (status=active, is_active=false) as inactive', async () => {
     const rows = [
       {
