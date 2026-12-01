@@ -10,17 +10,64 @@
 #     Ojo: si la función ya estaba asociada y solo se publicó código nuevo, 'rollback' quita TODA la
 #     reescritura SPA. Para deshacer solo el código, publica la versión anterior de spa-rewrite.js
 #     (git) con 'test' + 'apply'.
+#
+# Deploy automático (SEO-TECH-15, .github/workflows/deploy-s3.yml):
+#   ./apply-spa-rewrite.sh publish        pruebas locales + test-function y publica a LIVE; solo si la
+#                                         función ya está asociada al comportamiento (*). No toca la distribución.
+#   ./apply-spa-rewrite.sh verify-pages   espera a que cada ruta de MARKETING_PAGES responda 200 y la ruta
+#                                         inexistente 404 en vendix.online (reintenta mientras se propaga).
+#   CODE=<archivo> ./apply-spa-rewrite.sh restore   publica ese código sin pruebas (vuelta atrás).
 set -euo pipefail
 
 DIST_ID="${DIST_ID:-E1I27OYFJX7VYJ}"
 FN_NAME="vendix-spa-rewrite"
 DIR="$(cd "$(dirname "$0")" && pwd)"
-CODE="$DIR/spa-rewrite.js"
+CODE="${CODE:-$DIR/spa-rewrite.js}"
 WORK="$DIR/.work"
 mkdir -p "$WORK"
 export AWS_PAGER=""
 
 fn_etag() { aws cloudfront describe-function --name "$FN_NAME" --stage DEVELOPMENT --query ETag --output text; }
+fn_arn() { aws cloudfront describe-function --name "$FN_NAME" --stage DEVELOPMENT --query 'FunctionSummary.FunctionMetadata.FunctionARN' --output text; }
+
+# ¿La función ya está asociada como viewer-request al comportamiento (*) de DIST_ID?
+is_associated() {
+  aws cloudfront get-distribution-config --id "$DIST_ID" \
+    --query "DistributionConfig.DefaultCacheBehavior.FunctionAssociations.Items[?EventType=='viewer-request'].FunctionARN" \
+    --output text | tr '\t' '\n' | grep -Fqx "$(fn_arn)"
+}
+
+# Rutas exactas de MARKETING_PAGES en el código que se publica (sin /index.html).
+marketing_pages() {
+  node -e 'const src=require("fs").readFileSync(process.argv[1],"utf8");
+const pages=new Function(src+"; return MARKETING_PAGES;")();
+console.log(Object.keys(pages).filter((p)=>p!=="/index.html").join("\n"));' "$CODE"
+}
+
+# Reintenta hasta VERIFY_ATTEMPTS veces (cada VERIFY_SLEEP s) mientras el código LIVE se propaga.
+verify_pages() {
+  local attempts="${VERIFY_ATTEMPTS:-20}" pause="${VERIFY_SLEEP:-30}" host="${VERIFY_HOST:-vendix.online}" i code bad
+  local pages
+  pages=$(marketing_pages)
+  for i in $(seq 1 "$attempts"); do
+    bad=""
+    while read -r p; do
+      [ -z "$p" ] && continue
+      code=$(curl -s -o /dev/null -w '%{http_code}' "https://$host$p")
+      [ "$code" = "200" ] || bad="$bad $p=$code"
+    done <<< "$pages"
+    code=$(curl -s -o /dev/null -w '%{http_code}' "https://$host/ruta-que-no-existe-seo-smoke")
+    [ "$code" = "404" ] || bad="$bad /ruta-que-no-existe-seo-smoke=$code(esperado 404)"
+    if [ -z "$bad" ]; then
+      echo "✔ Intento $i: todas las páginas comerciales en 200 y la ruta inexistente en 404."
+      return 0
+    fi
+    echo "  Intento $i/$attempts:$bad"
+    [ "$i" -lt "$attempts" ] && sleep "$pause"
+  done
+  echo "✘ Las páginas no quedaron como se esperaba:$bad"
+  return 1
+}
 
 create_or_update() {
   if aws cloudfront describe-function --name "$FN_NAME" >/dev/null 2>&1; then
@@ -213,5 +260,27 @@ PY
     echo "✔ Asociación quitada."
     ;;
 
-  *) echo "Uso: $0 {test|baseline|apply|verify|rollback}"; exit 1 ;;
+  publish)
+    node "$DIR/spa-rewrite.test.cjs"
+    create_or_update
+    echo "→ Probando la función (etapa DEVELOPMENT):"
+    run_tests || { echo "✘ Las pruebas de test-function fallaron. No se publicó nada (LIVE sigue igual)."; exit 1; }
+    is_associated || { echo "✘ La función no está asociada a $DIST_ID. La primera asociación se hace a mano: baseline + apply."; exit 1; }
+    echo "→ Publicando DEVELOPMENT → LIVE"
+    aws cloudfront publish-function --name "$FN_NAME" --if-match "$(fn_etag)" >/dev/null
+    echo "✔ Publicada. Siguiente: $0 verify-pages"
+    ;;
+
+  verify-pages)
+    verify_pages
+    ;;
+
+  restore)
+    [ "$CODE" != "$DIR/spa-rewrite.js" ] || { echo "✘ restore necesita CODE=<archivo con la versión anterior>."; exit 1; }
+    create_or_update
+    aws cloudfront publish-function --name "$FN_NAME" --if-match "$(fn_etag)" >/dev/null
+    echo "✔ Versión anterior publicada desde $CODE."
+    ;;
+
+  *) echo "Uso: $0 {test|baseline|apply|verify|rollback|publish|verify-pages|restore}"; exit 1 ;;
 esac

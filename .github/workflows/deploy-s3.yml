@@ -19,6 +19,9 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          # SEO-TECH-15: historial para comparar spa-rewrite.js con el commit anterior a este push.
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -112,3 +115,35 @@ jobs:
           aws cloudfront create-invalidation \
             --distribution-id ${{ env.CLOUDFRONT_DISTRIBUTION_ID }} \
             --paths "/*"
+
+      # SEO-TECH-15: si este push cambió infra/cloudfront/spa-rewrite.js, publica la función
+      # vendix-spa-rewrite (ya asociada a la distribución). Va después del sync y la invalidación
+      # porque la función apunta a /marketing/index.html y /noindex/index.html.
+      # Si las pruebas fallan, no se publica nada y el job queda en rojo.
+      # Requiere en el usuario IAM del deploy: cloudfront:DescribeFunction, UpdateFunction,
+      # TestFunction, PublishFunction (vendix-spa-rewrite) y GetDistributionConfig (E1I27OYFJX7VYJ).
+      - name: Publish CloudFront function (SEO-TECH-15)
+        id: spa_rewrite
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          base="$BEFORE_SHA"
+          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then base=$(git rev-parse HEAD~1); fi
+          if git diff --quiet "$base" HEAD -- infra/cloudfront/spa-rewrite.js; then
+            echo "spa-rewrite.js sin cambios desde $base: no se toca la función."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          git show "$base:infra/cloudfront/spa-rewrite.js" > "$RUNNER_TEMP/spa-rewrite.prev.js"
+          DIST_ID=${{ env.CLOUDFRONT_DISTRIBUTION_ID }} infra/cloudfront/apply-spa-rewrite.sh publish
+
+      # Verifica que cada ruta de MARKETING_PAGES responda 200 y la inexistente 404. Si no,
+      # republica la versión anterior de spa-rewrite.js y deja el job en rojo.
+      - name: Verify marketing pages or roll back (SEO-TECH-15)
+        if: steps.spa_rewrite.outputs.changed == 'true'
+        run: |
+          if DIST_ID=${{ env.CLOUDFRONT_DISTRIBUTION_ID }} infra/cloudfront/apply-spa-rewrite.sh verify-pages; then exit 0; fi
+          echo "::error::Las páginas comerciales no responden como se esperaba; se republica la versión anterior de spa-rewrite.js."
+          CODE="$RUNNER_TEMP/spa-rewrite.prev.js" DIST_ID=${{ env.CLOUDFRONT_DISTRIBUTION_ID }} infra/cloudfront/apply-spa-rewrite.sh restore
+          exit 1
