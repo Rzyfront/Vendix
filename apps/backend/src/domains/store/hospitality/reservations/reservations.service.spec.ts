@@ -5,6 +5,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '@common/errors';
 import {
   AUTO_NO_SHOW_REASON,
+  HOLD_ALREADY_PAID_MESSAGE,
   HOLD_RECEIPT_IN_REVIEW_MESSAGE,
   LodgingReservationsService,
   nextReservationNumber,
@@ -124,7 +125,8 @@ function createFakeStore(
     (where.id === undefined || row.id === where.id) &&
     (where.store_id === undefined || row.store_id === where.store_id) &&
     (where.purpose === undefined || row.purpose === where.purpose) &&
-    (where.status === undefined || row.status === where.status);
+    (where.status === undefined ||
+      (typeof where.status === 'object' ? where.status.in.includes(row.status) : row.status === where.status));
   const tables = {
     lodging_unit_types: {
       findFirst: jest.fn(async ({ where }: any) =>
@@ -1380,14 +1382,59 @@ describe('LodgingReservationsService', () => {
       expect(deposits.deactivateLinks).toHaveBeenCalledWith([900]);
     });
 
-    it('recepción cancela un hold sin comprobante: su solicitud pendiente queda cancelada', async () => {
-      const { service, reservations, paymentRequests } = build(1);
+    it('recepción cancela un hold sin comprobante: su solicitud queda vencida (un Wompi tardío se registra) y su link se desactiva', async () => {
+      const { service, reservations, paymentRequests, deposits } = build(1);
       await service.create(sale(stay), hold);
-      paymentRequests.push(request('pending'));
+      paymentRequests.push(request('pending', 900));
 
       await service.cancel(1, 'Cliente desistió');
       expect(reservations[0].status).toBe('cancelled');
+      // `expired`, not `cancelled`: `allow_late` still settles a Wompi payment and flags it for refund.
+      expect(paymentRequests[0].status).toBe('expired');
+      expect(deposits.deactivateLinks).toHaveBeenCalledWith([900]);
+    });
+
+    it('liberar sin pedir estado (reemplazo) deja la solicitud vencida; solo `cancelled` si se pide', async () => {
+      const { service, paymentRequests } = build(1);
+      await service.create(sale(stay), hold);
+      paymentRequests.push(request('pending'));
+      expect(await service.releaseHold(1, 'Reserva web reemplazada por una nueva del mismo huésped')).toBe(true);
+      expect(paymentRequests[0].status).toBe('expired');
+    });
+
+    it('la página que no se abrió (nada se pudo pagar) se cierra como cancelada', async () => {
+      const { service, paymentRequests } = build(1);
+      await service.create(sale(stay), hold);
+      paymentRequests.push(request('pending'));
+      expect(
+        await service.releaseHold(1, 'No se pudo iniciar el pago en línea', { request_status: 'cancelled' }),
+      ).toBe(true);
       expect(paymentRequests[0].status).toBe('cancelled');
+    });
+
+    it('una solicitud ya pagada (liquidación pendiente) no se libera: recepción recibe 409 de pago y el job la conserva', async () => {
+      const { service, reservations, paymentRequests } = build(1);
+      await service.create(sale(stay), hold);
+      paymentRequests.push(request('paid'));
+
+      const body = await expectCode(service.cancel(1, 'Cliente desistió'), 'PAYMENT_REQUEST_INVALID_STATE');
+      expect(body.message).toBe(HOLD_ALREADY_PAID_MESSAGE);
+      expect(await service.releaseHold(1, 'Reserva web vencida sin pago')).toBe(false);
+      expect(reservations[0].status).toBe('tentative');
+      expect(paymentRequests[0].status).toBe('paid');
+    });
+
+    it('si la solicitud cambia a pagada entre la lectura y el cierre, el 409 dice pagada (no comprobante)', async () => {
+      const { service, prisma, paymentRequests } = build(1);
+      await service.create(sale(stay), hold);
+      paymentRequests.push(request('pending'));
+      // Wompi settles it between the `findMany` and the claim.
+      prisma.payment_requests.updateMany.mockImplementationOnce(async () => {
+        paymentRequests[0].status = 'paid';
+        return { count: 0 };
+      });
+      const body = await expectCode(service.cancel(1, 'Cliente desistió'), 'PAYMENT_REQUEST_INVALID_STATE');
+      expect(body.message).toBe(HOLD_ALREADY_PAID_MESSAGE);
     });
 
     it('una reserva confirmada (no tentativa) se cancela sin mirar solicitudes de hold', async () => {

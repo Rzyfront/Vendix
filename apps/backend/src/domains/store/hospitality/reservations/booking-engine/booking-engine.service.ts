@@ -110,6 +110,10 @@ const AMENITY_LABELS = new Map<string, string>(LODGING_AMENITIES.map((a) => [a.c
 export const ONLINE_PAYMENT_UNAVAILABLE =
   'Esta reserva en línea no está disponible por ahora: el hotel aún no tiene un medio de pago en línea activo.';
 
+/** QUI-1063 — "Pagar" on a hold that can no longer be paid (paid, expired or under review meanwhile). */
+export const RESUME_UNAVAILABLE =
+  'Esta reserva ya no tiene un pago pendiente. Recarga para ver su estado.';
+
 /** QUI-1063 — traveler status of a hold whose transfer receipt the store is checking. */
 export type WebPaymentStatus = 'pending' | 'awaiting_confirmation' | 'completed' | 'cancelled';
 
@@ -332,7 +336,8 @@ export class LodgingBookingEngineService {
       );
     }
     if (!publicToken) {
-      await this.releaseWebHold(reservation.id, 'No se pudo iniciar el pago en línea');
+      // Nothing could have been paid on a page that never opened.
+      await this.releaseWebHold(reservation.id, 'No se pudo iniciar el pago en línea', 'cancelled');
       throw new VendixHttpException(
         ErrorCodes.LODGING_BOOKING_001,
         'No pudimos iniciar el pago en línea. Intenta de nuevo o contacta al hotel.',
@@ -386,9 +391,10 @@ export class LodgingBookingEngineService {
     const departure = reservation.departure_date.toISOString().slice(0, 10);
     const payment = reservation.online_payments[0] ?? null;
     const open = reservation.status === 'tentative' && payment?.status === 'pending';
-    // QUI-1063 — a hold paid on the payment page: resume it, or wait for the receipt review.
-    const page = open && payment?.method === PAYMENT_PAGE_METHOD ? await this.openPage(reservation.id) : null;
-    const payment_status: WebPaymentStatus | null = page?.awaiting
+    // QUI-1063 — a hold paid on the payment page: resumable, or waiting for the receipt review.
+    // Read-only: the token is rotated only by `resumePayment` (an explicit POST), never by a poll.
+    const page = payment?.method === PAYMENT_PAGE_METHOD ? await this.pageState(reservation.id) : null;
+    const payment_status: WebPaymentStatus | null = open && page?.awaiting
       ? 'awaiting_confirmation'
       : ((payment?.status as WebPaymentStatus | undefined) ?? null);
     return {
@@ -408,42 +414,76 @@ export class LodgingBookingEngineService {
       payment_status,
       hold_expires_at: reservation.hold_expires_at,
       checkout_url: open ? (payment?.payment_link?.checkout_url ?? null) : null,
-      /** Payment page to resume paying; null once paid, expired or under review. */
-      payment_path: page?.payment_path ?? null,
+      /** The payment page can be resumed (`POST reservations/:id/payment`); false once paid, expired or under review. */
+      can_resume: open && (page?.can_resume ?? false),
+      /** Why the store rejected the transfer receipt, when it did (informative). */
+      rejection_reason: page?.rejection_reason ?? null,
     };
   }
 
   /**
-   * The hold's payment page: a still-pending request gets a fresh token (only
-   * its hash is stored, as the rental prepay does); a receipt under review is
-   * reported as such. Null when the request is no longer open.
+   * QUI-1063 — "Pagar" on the traveler's status: issues a fresh token of the
+   * hold's still-pending payment page (only its hash is stored, so the old
+   * link stops working) and returns its path. Only the traveler's own hold.
    */
-  private async openPage(
-    reservation_id: number,
-  ): Promise<{ awaiting: boolean; payment_path: string | null } | null> {
+  async resumePayment(id: number, customer_id: number): Promise<{ payment_path: string }> {
+    const reservation = await this.prisma.lodging_reservations.findFirst({
+      where: { id, customer_id },
+      select: {
+        id: true,
+        status: true,
+        online_payments: { select: { status: true, method: true }, orderBy: { id: 'desc' }, take: 1 },
+      },
+    });
+    if (!reservation) throw new VendixHttpException(ErrorCodes.LODGING_BOOKING_FIND_001);
+    const payment = reservation.online_payments[0];
+    const page =
+      reservation.status === 'tentative' &&
+      payment?.status === 'pending' &&
+      payment.method === PAYMENT_PAGE_METHOD
+        ? await this.pageState(reservation.id)
+        : null;
+    if (!page?.can_resume || page.request_id == null) {
+      throw new VendixHttpException(ErrorCodes.PAYMENT_REQUEST_INVALID_STATE, RESUME_UNAVAILABLE);
+    }
+    const request_id = page.request_id;
+    try {
+      const { publicToken } = await this.prisma.$transaction((tx) =>
+        this.paymentRequests.rotateTokenInTx(tx, request_id),
+      );
+      return { payment_path: paymentPath(publicToken) };
+    } catch {
+      // Paid or under review meanwhile.
+      throw new VendixHttpException(ErrorCodes.PAYMENT_REQUEST_INVALID_STATE, RESUME_UNAVAILABLE);
+    }
+  }
+
+  /**
+   * The hold's payment page as the traveler sees it (read-only): resumable
+   * while its request is pending and in time, `awaiting` while a receipt is
+   * under review, and the store's rejection reason when it gave one.
+   */
+  private async pageState(reservation_id: number): Promise<{
+    request_id: number | null;
+    awaiting: boolean;
+    can_resume: boolean;
+    rejection_reason: string | null;
+  } | null> {
     const store_id = this.requireStoreId();
     const request = await this.prisma.payment_requests.findFirst({
-      where: {
-        store_id,
-        purpose: lodgingHoldPurpose(reservation_id),
-        status: { in: ['pending', 'awaiting_confirmation'] },
-      },
-      select: { id: true, status: true, expires_at: true },
+      where: { store_id, purpose: lodgingHoldPurpose(reservation_id) },
+      select: { id: true, status: true, expires_at: true, rejection_reason: true },
       orderBy: { id: 'desc' },
     });
     if (!request) return null;
-    if (request.status === 'awaiting_confirmation') return { awaiting: true, payment_path: null };
     // Past its deadline the page would only say "expired".
-    if (request.expires_at && request.expires_at <= new Date()) return { awaiting: false, payment_path: null };
-    try {
-      const { publicToken } = await this.prisma.$transaction((tx) =>
-        this.paymentRequests.rotateTokenInTx(tx, request.id),
-      );
-      return { awaiting: false, payment_path: paymentPath(publicToken) };
-    } catch {
-      // Paid or under review meanwhile: the next poll shows it.
-      return { awaiting: false, payment_path: null };
-    }
+    const inTime = !request.expires_at || request.expires_at > new Date();
+    return {
+      request_id: request.id,
+      awaiting: request.status === 'awaiting_confirmation',
+      can_resume: request.status === 'pending' && inTime,
+      rejection_reason: request.status === 'paid' ? null : (request.rejection_reason ?? null),
+    };
   }
 
   // ---------------------------------------------------------------- payment
@@ -522,7 +562,9 @@ export class LodgingBookingEngineService {
     }
     const transfer = event.method === 'transfer';
     return this.settlePayment(pending, {
-      transaction_id: `payment_request:${event.payment_request_id}`,
+      // Wompi's own transaction id when the page was paid by Wompi (reconciliation, refunds).
+      transaction_id: event.transaction_id ?? `payment_request:${event.payment_request_id}`,
+      payment_link_id: event.payment_link_id ?? null,
       method: PAID_METHOD[event.method] ?? event.method,
       confirmReason: (paid) =>
         transfer ? `Transferencia confirmada ${paid}` : `Pago en línea recibido ${paid} (Wompi)`,
@@ -536,7 +578,13 @@ export class LodgingBookingEngineService {
    */
   private async settlePayment(
     pending: PendingWebPayment,
-    paidBy: { transaction_id: string | null; method: string; confirmReason: (paid: string) => string },
+    paidBy: {
+      transaction_id: string | null;
+      /** QUI-1063 — the payment page's Wompi link, copied to the reservation payment. */
+      payment_link_id?: number | null;
+      method: string;
+      confirmReason: (paid: string) => string;
+    },
   ): Promise<boolean> {
     const store_id = this.requireStoreId();
     const now = new Date();
@@ -547,6 +595,7 @@ export class LodgingBookingEngineService {
         method: paidBy.method,
         paid_at: now,
         transaction_id: paidBy.transaction_id?.slice(0, 255) ?? null,
+        ...(paidBy.payment_link_id != null ? { payment_link_id: paidBy.payment_link_id } : {}),
         updated_at: now,
       },
     });
@@ -581,7 +630,7 @@ export class LodgingBookingEngineService {
             from_status: current.status,
             to_status: current.status,
             reason: lost
-              ? `Pago en línea recibido ${paidText} con la reserva ya vencida: devuélvelo al huésped o crea la reserva de nuevo`
+              ? `Pago en línea recibido ${paidText} con la reserva ya cancelada o vencida: devuélvelo al huésped o crea la reserva de nuevo`
               : paidBy.confirmReason(paidText),
             user_id: null,
           },
@@ -602,7 +651,9 @@ export class LodgingBookingEngineService {
    * Unpaid web holds whose time ran out free their nights. Returns how many.
    * A hold whose transfer receipt is under review never expires (QUI-1063):
    * the store confirms it (paid) or rejects it, and a rejected one past its
-   * time is released on the next run.
+   * time is released on the next run. A hold whose payment page is already
+   * paid is never released either: its settlement is retried here
+   * (`releaseWebHold` → `settlePaidRequest`).
    */
   async expireHolds(now: Date = new Date()): Promise<number> {
     const inReview = await this.prisma.payment_requests.findMany({
@@ -635,16 +686,19 @@ export class LodgingBookingEngineService {
 
   /**
    * Cancels the hold (no penalty), its pending payment and its link. Its
-   * payment page closes with it (`LodgingReservationsService.releaseHold`):
-   * `expired` when the time ran out, so a Wompi payment made before the
-   * deadline still settles and is flagged for refund. A hold whose receipt
-   * is under review is kept (false).
+   * payment page closes with it (`LodgingReservationsService.releaseHold`)
+   * as `expired` — expiry or replacement by a new hold — so a Wompi payment
+   * still in flight settles late and is flagged for refund; `cancelled` only
+   * when the page never opened. A hold whose receipt is under review, or
+   * whose page is already paid (settled here if the first try failed), is
+   * kept (false).
    */
   private async releaseWebHold(
     reservation_id: number,
     reason: string,
-    request_status: 'cancelled' | 'expired' = 'cancelled',
+    request_status: 'cancelled' | 'expired' = 'expired',
   ): Promise<boolean> {
+    if (await this.settlePaidRequest(reservation_id)) return false;
     const released = await this.reservations.releaseHold(reservation_id, reason, { request_status });
     if (!released) return false;
     const pending = await this.prisma.lodging_reservation_payments.findMany({
@@ -664,6 +718,56 @@ export class LodgingBookingEngineService {
         where: { id: { in: linkIds }, status: 'active' },
         data: { status: 'cancelled', updated_at: now },
       });
+    }
+    return true;
+  }
+
+  /**
+   * QUI-1063 (P2-4) — `payment_request.paid` is emitted once: when its
+   * settlement failed, the reservation payment is still `pending` with the
+   * money received. Settles it again (idempotent) and reports the hold as
+   * paid (true) so it is never released. False when its page is not paid.
+   */
+  private async settlePaidRequest(reservation_id: number): Promise<boolean> {
+    const store_id = this.requireStoreId();
+    const request = await this.prisma.payment_requests.findFirst({
+      where: { store_id, purpose: lodgingHoldPurpose(reservation_id), status: 'paid' },
+      select: {
+        id: true,
+        purpose: true,
+        amount: true,
+        paid_at: true,
+        payment_link_id: true,
+        transfer_submitted_at: true,
+        confirmed_by_user_id: true,
+        payment_link: { select: { status: true, transaction_id: true } },
+      },
+      orderBy: { id: 'desc' },
+    });
+    if (!request) return false;
+    const wompi = request.payment_link?.status === 'paid';
+    const method: PaymentRequestPayMethod = wompi
+      ? 'wompi'
+      : request.transfer_submitted_at
+        ? 'transfer'
+        : 'manual';
+    try {
+      await this.completeRequestPayment({
+        store_id,
+        payment_request_id: request.id,
+        purpose: request.purpose,
+        amount: Number(request.amount),
+        method,
+        paid_at: request.paid_at ?? new Date(),
+        confirmed_by_user_id: request.confirmed_by_user_id,
+        ...(wompi
+          ? { payment_link_id: request.payment_link_id, transaction_id: request.payment_link?.transaction_id ?? null }
+          : {}),
+      });
+    } catch (err: unknown) {
+      this.logger.error(
+        `Retrying the payment of reservation ${reservation_id} failed: ${err instanceof Error ? err.message : err}`,
+      );
     }
     return true;
   }

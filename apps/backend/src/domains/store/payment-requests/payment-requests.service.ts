@@ -28,6 +28,9 @@ export interface PaymentRequestPaidEvent {
   paid_at: Date;
   /** Staff user who confirmed it (admin transfer confirmation); absent for Wompi and customer pages. */
   confirmed_by_user_id?: number | null;
+  /** Wompi only: the page's payment link and Wompi's transaction id (reconciliation, refunds). */
+  payment_link_id?: number | null;
+  transaction_id?: string | null;
 }
 
 export interface CreatePaymentRequestInput {
@@ -154,9 +157,18 @@ export class PaymentRequestsService {
     if (claimed.count !== 1) return null;
     const row = await tx.payment_requests.findFirst({
       where: { id },
-      select: { id: true, store_id: true, purpose: true, amount: true, paid_at: true },
+      select: {
+        id: true,
+        store_id: true,
+        purpose: true,
+        amount: true,
+        paid_at: true,
+        payment_link_id: true,
+        payment_link: { select: { transaction_id: true } },
+      },
     });
     if (!row) return null;
+    const wompi = options.method === 'wompi' && row.payment_link_id != null;
     return {
       store_id: row.store_id,
       payment_request_id: row.id,
@@ -165,6 +177,9 @@ export class PaymentRequestsService {
       method: options.method,
       paid_at: row.paid_at ?? paid_at,
       ...(options.confirmed_by_user_id ? { confirmed_by_user_id: options.confirmed_by_user_id } : {}),
+      ...(wompi
+        ? { payment_link_id: row.payment_link_id, transaction_id: row.payment_link?.transaction_id ?? null }
+        : {}),
     };
   }
 

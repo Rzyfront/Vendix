@@ -60,6 +60,16 @@ export class EcommerceHospitalityController {
     return { success: true, data: await this.bookingEngine.findForCustomer(id, this.customerId(req)) };
   }
 
+  /**
+   * QUI-1063 — "Pagar" on the traveler's status: a fresh link to the hold's
+   * payment page. Explicit POST: reading the status never rotates the token.
+   */
+  @Post('reservations/:id/payment')
+  @Header('Cache-Control', 'no-store')
+  async resumePayment(@Req() req: { user?: { id?: number } }, @Param('id', ParseIntPipe) id: number) {
+    return { success: true, data: await this.bookingEngine.resumePayment(id, this.customerId(req)) };
+  }
+
   /** H8.1 — online check-in: the link token is the only credential. */
   @Public()
   @Get('precheckin/:token')

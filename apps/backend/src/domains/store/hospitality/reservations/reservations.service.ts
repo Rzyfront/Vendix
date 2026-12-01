@@ -198,12 +198,21 @@ const DEFAULT_CHECK_IN_TIME = '15:00';
 export const HOLD_RECEIPT_IN_REVIEW_MESSAGE =
   'El huésped envió un comprobante de transferencia que está por confirmar. Confírmalo o recházalo en Solicitudes de pago antes de cancelar la reserva.';
 
+/** QUI-1063 — the desk tries to cancel a web hold the guest already paid (its settlement is still being recorded). */
+export const HOLD_ALREADY_PAID_MESSAGE =
+  'El huésped ya pagó esta reserva en línea y el pago se está registrando. Espera un momento y recarga la reserva.';
+
 /** Rolls back a web hold release that found a receipt under review (the hold stays). */
 class HoldReceiptInReviewAbort extends Error {}
 
 /** What a web hold release does with its open payment page (QUI-1063). */
 export interface ReleaseHoldOptions {
-  /** `expired` when the hold's time ran out (a late Wompi payment still settles it); `cancelled` otherwise. */
+  /**
+   * `expired` (default): a Wompi payment that still lands is recorded and
+   * flagged for refund — expiry, replacement by a new hold and the desk's
+   * cancellation. `cancelled` only when nothing could have been paid (the
+   * payment page failed to open).
+   */
   request_status?: 'cancelled' | 'expired';
 }
 
@@ -439,7 +448,7 @@ export class LodgingReservationsService {
       from: ['tentative'],
       penalty: false,
       receipt_in_review: 'keep',
-      hold_request_status: options.request_status ?? 'cancelled',
+      hold_request_status: options.request_status ?? 'expired',
     });
   }
 
@@ -506,7 +515,7 @@ export class LodgingReservationsService {
           current.store_id,
           id,
           options.receipt_in_review ?? 'throw',
-          options.hold_request_status ?? 'cancelled',
+          options.hold_request_status ?? 'expired',
         );
       }
       const updated = await tx.lodging_reservations.updateMany({
@@ -613,11 +622,12 @@ export class LodgingReservationsService {
 
   /**
    * QUI-1063 — closes the payment page of a web hold that is leaving
-   * `tentative` unpaid: its `pending` request becomes `cancelled` (or
-   * `expired`, so a Wompi payment made before the deadline still settles and
-   * is flagged for refund) and its Wompi link is returned to deactivate after
-   * commit. A receipt under review is real money: the desk gets a 409, the
-   * hold job keeps the hold (`keep`). Same rule as the service bookings.
+   * `tentative` unpaid: its `pending` request becomes `expired` (a Wompi
+   * payment that still lands settles through `allow_late` and is flagged for
+   * refund) or `cancelled` (nothing could have been paid), and its Wompi link
+   * is returned to deactivate after commit. A receipt under review or a
+   * request already paid (its settlement pending or failed) is real money:
+   * the desk gets a 409, the hold job keeps the hold (`keep`) and settles it.
    */
   private async closeHoldRequestInTx(
     tx: Prisma.TransactionClient,
@@ -627,18 +637,21 @@ export class LodgingReservationsService {
     status: 'cancelled' | 'expired',
   ): Promise<number[]> {
     const purpose = lodgingHoldPurpose(reservation_id);
-    const refuse = () => {
+    const refuse = (current: string): never => {
       if (inReview === 'keep') throw new HoldReceiptInReviewAbort();
+      if (current === 'paid') {
+        throw new VendixHttpException(ErrorCodes.PAYMENT_REQUEST_INVALID_STATE, HOLD_ALREADY_PAID_MESSAGE);
+      }
       throw new VendixHttpException(
         ErrorCodes.PAYMENT_REQUEST_AWAITING_CONFIRMATION,
         HOLD_RECEIPT_IN_REVIEW_MESSAGE,
       );
     };
-    const awaiting = await tx.payment_requests.findFirst({
-      where: { store_id, purpose, status: 'awaiting_confirmation' },
-      select: { id: true },
+    const held = await tx.payment_requests.findFirst({
+      where: { store_id, purpose, status: { in: ['awaiting_confirmation', 'paid'] } },
+      select: { id: true, status: true },
     });
-    if (awaiting) refuse();
+    if (held) refuse(held.status);
     const open = await tx.payment_requests.findMany({
       where: { store_id, purpose, status: 'pending' },
       select: { id: true, payment_link_id: true },
@@ -649,8 +662,16 @@ export class LodgingReservationsService {
         where: { id: row.id, status: 'pending' },
         data: { status, updated_at: new Date() },
       });
-      // The guest sent the receipt meanwhile: same answer as above.
-      if (claimed.count !== 1) refuse();
+      if (claimed.count !== 1) {
+        // It changed meanwhile: the guest sent a receipt or Wompi paid it
+        // (refuse with the right message); expired or closed by another
+        // process, it is already settled-late-able.
+        const now = await tx.payment_requests.findFirst({
+          where: { id: row.id },
+          select: { status: true },
+        });
+        if (now?.status === 'awaiting_confirmation' || now?.status === 'paid') refuse(now.status);
+      }
       if (row.payment_link_id != null) links.push(row.payment_link_id);
     }
     return links;
