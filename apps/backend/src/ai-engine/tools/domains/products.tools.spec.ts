@@ -1754,7 +1754,7 @@ describe('products.tools · contrato canónico T4', () => {
 
   // ─── manage_product_images (O-5, write) ───────────────────────────────
   describe('manage_product_images', () => {
-    const IMAGE_URL = 'products/101/foto-principal.jpg';
+    const IMAGE_URL = `organizations/org-1/stores/tienda-${STORE_ID}/products/foto-principal.jpg`;
 
     it('(b) happy add: snapshot exacto + delega en addImage', async () => {
       const deps = baseDeps();
@@ -1973,6 +1973,95 @@ describe('products.tools · contrato canónico T4', () => {
       );
       expect(deps.productsService.addImage).not.toHaveBeenCalled();
       expect(deps.productsService.setVariantImage).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        'producto de otra tienda',
+        'organizations/org-2/stores/otra-99/products/foto.png',
+      ],
+      [
+        'id de tienda que solo termina igual',
+        `organizations/org-1/stores/tienda-1${STORE_ID}/products/foto.png`,
+      ],
+      [
+        'carpeta distinta a products en la misma tienda',
+        `organizations/org-1/stores/tienda-${STORE_ID}/logos/logo.png`,
+      ],
+      ['clave sin prefijo de tienda', 'products/101/foto-principal.jpg'],
+      [
+        'path traversal desde prefijo válido',
+        `vexi-generated/stores/${STORE_ID}/../99/otra.png`,
+      ],
+      ['URL externa', 'https://cdn.example.com/foto.png'],
+    ])(
+      '(a) add (galería y variante) rechaza clave ajena o fuera de prefijo: %s',
+      async (_label, badKey) => {
+        const { deps, tools } = buildTools();
+
+        const gallery = await run(tools, 'manage_product_images', {
+          action: 'add',
+          product_id: 101,
+          image_url: badKey,
+        });
+        const variant = await run(tools, 'manage_product_images', {
+          action: 'add',
+          product_id: 101,
+          variant_id: 7,
+          image_url: badKey,
+        });
+
+        expect(gallery.error).toContain('no pertenece a esta tienda');
+        expect(variant.error).toContain('no pertenece a esta tienda');
+        expect(deps.productsService.findOne).not.toHaveBeenCalled();
+        expect(deps.productsService.addImage).not.toHaveBeenCalled();
+        expect(deps.productsService.setVariantImage).not.toHaveBeenCalled();
+      },
+    );
+
+    it('(a) add rechaza clave de otra organización cuando context trae organization_id', async () => {
+      const { deps, tools } = buildTools();
+
+      const answer = await run(
+        tools,
+        'manage_product_images',
+        {
+          action: 'add',
+          product_id: 101,
+          image_url: `organizations/otra-2/stores/tienda-${STORE_ID}/products/foto.png`,
+        },
+        { store_id: STORE_ID, organization_id: 1 },
+      );
+
+      expect(answer.error).toContain('no pertenece a esta tienda');
+      expect(deps.productsService.addImage).not.toHaveBeenCalled();
+    });
+
+    it('(b) add en galería acepta vexi-generated de la misma tienda', async () => {
+      const deps = baseDeps();
+      deps.productsService.findOne.mockResolvedValue(ACTIVE_PRODUCT_ROW);
+      deps.productsService.addImage.mockResolvedValue({
+        id: 58,
+        is_main: true,
+      });
+      const { tools } = buildTools(deps);
+      const generatedKey = `vexi-generated/stores/${STORE_ID}/ok.png`;
+
+      const answer = await run(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        image_url: generatedKey,
+      });
+
+      expect(deps.productsService.addImage).toHaveBeenCalledWith(101, {
+        image_url: generatedKey,
+        is_main: false,
+      });
+      expect(answer.data).toEqual({
+        product_id: 101,
+        image_id: 58,
+        is_main: true,
+      });
     });
   });
 

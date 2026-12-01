@@ -3,6 +3,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { VendixHttpException } from '../../../common/errors';
+import { isStoreProductImageKey } from '../../../common/helpers/s3-path.helper';
 import { ProductsService } from '../../../domains/store/products/products.service';
 import {
   ProductImageDto,
@@ -905,12 +906,15 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
 
   /**
    * Rechaza lo que no se puede guardar como imagen: una URL firmada vence (la
-   * ficha quedaría rota en una hora) y una imagen generada para OTRA tienda
-   * no se asigna aquí. Devuelve el mensaje de error o null si sirve.
+   * ficha quedaría rota en una hora) y cualquier clave fuera de los prefijos
+   * de esta tienda (`vexi-generated/stores/<storeId>/` u
+   * `organizations/.../stores/...-<storeId>/products/`) no se asigna aquí.
+   * Devuelve el mensaje de error o null si sirve.
    */
   function imageSourceProblem(
     imageUrl: string,
     storeId: number,
+    organizationId?: number,
   ): string | null {
     if (/[?&]X-Amz-(Signature|Expires|Credential)=/i.test(imageUrl)) {
       return 'image_url es una URL firmada que vence: pasa la clave S3 (s3_key) que devolvió ai_generate_image, no image_url.';
@@ -919,12 +923,16 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
     if (generated && generated[1] !== String(storeId)) {
       return 'Esa imagen generada no pertenece a esta tienda.';
     }
+    if (!isStoreProductImageKey(imageUrl, storeId, organizationId)) {
+      return 'Esa clave de imagen no pertenece a esta tienda: pasa una imagen generada para esta tienda (s3_key de ai_generate_image) o una clave de productos de esta tienda.';
+    }
     return null;
   }
 
   async function resolveProductImageChange(
     args: Record<string, any>,
     storeId: number | undefined,
+    organizationId?: number,
   ): Promise<WriteResolution<ProductImageChange>> {
     const label = 'Imágenes de producto';
 
@@ -955,7 +963,12 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           'remove borra una imagen del producto y no lleva variant_id. Para quitarle la imagen solo a una variante usa clear con variant_id.',
         );
       }
-      return resolveVariantImageChange(args, storeId, imageAction);
+      return resolveVariantImageChange(
+        args,
+        storeId,
+        imageAction,
+        organizationId,
+      );
     }
 
     if (imageAction === 'add') {
@@ -975,7 +988,11 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           'image_url es obligatoria para agregar una imagen.',
         );
       }
-      const sourceProblem = imageSourceProblem(imageUrl, storeId);
+      const sourceProblem = imageSourceProblem(
+        imageUrl,
+        storeId,
+        organizationId,
+      );
       if (sourceProblem) return writeFailure(label, sourceProblem);
 
       let product: any;
@@ -1110,6 +1127,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
     args: Record<string, any>,
     storeId: number,
     action: ProductImageAction,
+    organizationId?: number,
   ): Promise<WriteResolution<ProductImageChange>> {
     const label = 'Imagen de variante';
 
@@ -1139,7 +1157,11 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           'image_url es obligatoria para agregar una imagen.',
         );
       }
-      const sourceProblem = imageSourceProblem(imageUrl, storeId);
+      const sourceProblem = imageSourceProblem(
+        imageUrl,
+        storeId,
+        organizationId,
+      );
       if (sourceProblem) return writeFailure(label, sourceProblem);
     }
     const imageId =
@@ -2884,7 +2906,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           image_url: {
             type: 'string',
             description:
-              'Clave S3 de la imagen (la s3_key de ai_generate_image) o URL permanente. Obligatoria para add. Nunca una URL firmada: vence.',
+              'Clave S3 de esta tienda (la s3_key de ai_generate_image o una clave de productos de esta tienda). Obligatoria para add. Nunca una URL firmada: vence.',
           },
           image_id: {
             type: 'number',
@@ -2918,6 +2940,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
         const resolved = await resolveProductImageChange(
           args,
           context.store_id,
+          context.organization_id,
         );
         if (!resolved.ok) {
           return writePreviewError(
@@ -2943,6 +2966,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           const resolved = await resolveProductImageChange(
             args,
             context.store_id,
+            context.organization_id,
           );
           if (!resolved.ok) {
             return writeToolError(resolved.message, resolved.nextStep);
