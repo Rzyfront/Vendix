@@ -10,7 +10,7 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { formatDate } from '@angular/common';
+import { DOCUMENT, formatDate } from '@angular/common';
 import { extractApiErrorMessage } from '../../../../../../../core/utils/api-error-handler';
 import { DestroyRef } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
@@ -726,6 +726,18 @@ export class PoPaymentModalComponent {
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly storeSettings = inject(StoreSettingsFacade);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly document = inject(DOCUMENT);
+
+  /**
+   * QUI-713 — gesto del usuario (pointerdown o keydown) en curso y gesto en el
+   * que CUOTAS regeneró el plan. Al hacer clic en «Guardar Plan» sin salir antes
+   * de CUOTAS, el blur del `pointerdown` dispara el `change` que regenera y el
+   * `click` de ese mismo gesto guardaría un plan que el usuario no vio. Un
+   * temporizador no sirve: entre `pointerdown` (blur → `change`) y `click`
+   * pasan decenas de ms y varias macrotareas.
+   */
+  private gestureSeq = 0;
+  private regeneratedInGesture = -1;
   private readonly aiScanJobs = inject(AiScanJobService);
   /** Barra de carga del escaneo del comprobante (QUI-1020). */
   readonly aiProgress = injectAiJobProgress({ kind: 'payment_receipt' });
@@ -912,13 +924,30 @@ export class PoPaymentModalComponent {
       return !!due && due >= this.todayMin() && this.form.controls.dueDate.valid;
     }
     if (m === 'installments') {
-      return this.installmentsArray.controls.length >= 1 && this.installmentsBalanced();
+      // El backend exige `@Min(0.01)` por cuota: un reparto de un total diminuto
+      // en muchas cuotas puede dejar cuotas de 0 o una última negativa que cuadran.
+      return (
+        this.installmentsArray.controls.length >= 1 &&
+        this.installmentsArray.controls.every(
+          (g) => Number(g.controls['amount'].value ?? 0) >= 0.01,
+        ) &&
+        this.installmentsBalanced()
+      );
     }
     return false;
   });
 
   // ── Lifecycle ──────────────────────────────────────────────────────
   constructor() {
+    // Captura: corre antes del blur/foco por defecto y aunque el modal detenga
+    // la propagación (trampa de foco con Tab).
+    const nextGesture = () => this.gestureSeq++;
+    this.document.addEventListener('pointerdown', nextGesture, true);
+    this.document.addEventListener('keydown', nextGesture, true);
+    this.destroyRef.onDestroy(() => {
+      this.document.removeEventListener('pointerdown', nextGesture, true);
+      this.document.removeEventListener('keydown', nextGesture, true);
+    });
     // Reset SOLO en la transición cerrado→abierto, no cada vez que el padre
     // re-renderice con un `order` distinto. Mantiene untracked para no leer
     // `order()` dentro del effect (igual que po-configure-plan-modal).
@@ -1093,7 +1122,10 @@ export class PoPaymentModalComponent {
     const next =
       raw === '' || !Number.isFinite(parsed) ? prev : Math.max(1, Math.trunc(parsed));
     input.value = String(next);
-    if (next !== prev) this.resetInstallments(next);
+    if (next !== prev) {
+      this.resetInstallments(next);
+      this.regeneratedInGesture = this.gestureSeq;
+    }
   }
 
   onInstallmentDateChange(index: number, event: Event): void {
@@ -1371,6 +1403,17 @@ export class PoPaymentModalComponent {
   /** Submit de la vista `plan` → PATCH /payment-plan (`configurePaymentPlan`). */
   private submitPlan(o: PoPaymentModalOrder): void {
     if (!this.isPlanValid()) return;
+    if (
+      this.mode() === 'installments' &&
+      this.regeneratedInGesture === this.gestureSeq
+    ) {
+      // QUI-713 — este mismo clic confirmó CUOTAS y regeneró el plan: se muestra
+      // el plan nuevo y el siguiente clic lo guarda.
+      this.toastService.warning(
+        'Se recalcularon las cuotas. Revisa el plan y vuelve a pulsar «Guardar Plan».',
+      );
+      return;
+    }
 
     const mode = this.mode();
     const dto: ConfigurePaymentPlanDto = { payment_plan: mode };

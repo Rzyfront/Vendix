@@ -39,6 +39,7 @@ const buildToastStub = () =>
   ({
     success: (_msg: string) => undefined,
     error: (_msg: string) => undefined,
+    warning: (_msg: string) => undefined,
   }) as unknown as ToastService;
 
 /**
@@ -280,6 +281,93 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
       expect(amounts[6]).toBe(14.26);
       expect(Math.round(amounts.reduce((s, a) => s + a, 0) * 100)).toBe(10000);
       expect(component.installmentsBalanced()).toBeTrue();
+    });
+
+    it('total 1,00 en 150 cuotas cuadra pero deja cuotas < 0,01: el plan no es válido', () => {
+      fixture.componentRef.setInput('order', { ...ORDER, total_amount: 1 } as any);
+      setMode('installments');
+      component.resetInstallments(150);
+      fixture.detectChanges();
+      const amounts = component.installmentsArray.controls.map((g) =>
+        Number(g.controls['amount'].value),
+      );
+      expect(amounts[149]).toBeLessThan(0.01);
+      expect(component.installmentsBalanced()).toBeTrue();
+      expect(component.isPlanValid()).toBeFalse();
+      component.submit();
+      http.expectNone((r) => r.url.endsWith('/payment-plan'));
+
+      component.resetInstallments(100);
+      fixture.detectChanges();
+      expect(component.isPlanValid()).toBeTrue();
+    });
+
+    describe('Guardar Plan en el mismo clic que confirma CUOTAS', () => {
+      const pointerDown = () =>
+        document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      const planRequests = () =>
+        http.match((r) => r.url.endsWith('/purchase-orders/1/payment-plan'));
+
+      it('no envía el plan recién regenerado; el siguiente clic lo guarda', () => {
+        const toast = TestBed.inject(ToastService);
+        const warning = spyOn(toast, 'warning');
+        const el = openInstallments();
+        const amount = component.installmentsArray.at(0).controls['amount'];
+        amount.setValue(400);
+        fire(el, '3', 'input');
+
+        // Clic en «Guardar Plan» sin salir de CUOTAS: pointerdown → blur → change → click.
+        pointerDown();
+        fire(el, '3', 'change');
+        component.submit();
+
+        expect(planRequests().length).toBe(0);
+        expect(warning).toHaveBeenCalledTimes(1);
+        expect(component.installmentsArray.length).toBe(3);
+        expect(component.saving()).toBeFalse();
+
+        // Segundo clic, ya viendo el plan nuevo: se guarda tal cual se muestra.
+        pointerDown();
+        component.submit();
+        const reqs = planRequests();
+        expect(reqs.length).toBe(1);
+        const body = reqs[0].request.body as any;
+        expect(body.payment_installments.length).toBe(3);
+        expect(
+          Math.round(body.payment_installments.reduce((s: number, i: any) => s + i.amount, 0) * 100),
+        ).toBe(100000);
+        reqs[0].flush({ data: { id: 1, payment_plan: 'installments' } });
+        expect(warning).toHaveBeenCalledTimes(1);
+      });
+
+      it('confirmar con Enter o Tab y luego hacer clic guarda sin aviso', () => {
+        const toast = TestBed.inject(ToastService);
+        const warning = spyOn(toast, 'warning');
+        const el = openInstallments();
+        el.focus();
+        el.value = '4';
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        fixture.detectChanges();
+        expect(component.installmentsArray.length).toBe(4);
+
+        pointerDown();
+        component.submit();
+        const reqs = planRequests();
+        expect(reqs.length).toBe(1);
+        expect((reqs[0].request.body as any).payment_installments.length).toBe(4);
+        reqs[0].flush({ data: { id: 1, payment_plan: 'installments' } });
+        expect(warning).not.toHaveBeenCalled();
+      });
+
+      it('confirmar el mismo número en el clic no bloquea el guardado', () => {
+        const el = openInstallments();
+        pointerDown();
+        fire(el, '2', 'change');
+        component.submit();
+        const reqs = planRequests();
+        expect(reqs.length).toBe(1);
+        reqs[0].flush({ data: { id: 1, payment_plan: 'installments' } });
+      });
     });
   });
 
