@@ -984,6 +984,36 @@ export class PurchaseOrdersService {
   }
 
   /**
+   * QUI-978 — El producto con las unidades capturadas en la línea encima de las
+   * guardadas, igual que `receiptUomBlockMessages` y que la recepción (que las
+   * sella antes de convertir). Sin unidades en la línea devuelve el mismo
+   * producto: el resto del catálogo no cambia.
+   */
+  private static withLineUoms<T extends object>(
+    product: T | null | undefined,
+    line: { purchase_uom_id?: number | null; stock_uom_id?: number | null },
+    uoms: ReadonlyMap<number, PurchaseUomLite>,
+  ): T | null | undefined {
+    if (!product) return product;
+    const purchase =
+      line.purchase_uom_id != null
+        ? uoms.get(Number(line.purchase_uom_id))
+        : undefined;
+    const stock =
+      line.stock_uom_id != null ? uoms.get(Number(line.stock_uom_id)) : undefined;
+    if (!purchase && !stock) return product;
+    return {
+      ...product,
+      ...(purchase
+        ? { purchase_uom_id: Number(line.purchase_uom_id), purchase_uom: purchase }
+        : {}),
+      ...(stock
+        ? { stock_uom_id: Number(line.stock_uom_id), stock_uom: stock }
+        : {}),
+    };
+  }
+
+  /**
    * A.12 — la ARITMÉTICA de `resolveUoMConversion`, sin su lectura.
    *
    * `getCostPreview` resolvía la conversión línea por línea, y cada resolución
@@ -2458,6 +2488,26 @@ export class PurchaseOrdersService {
               tx,
               preload,
             );
+          }
+
+          // QUI-978 — producto de venta existente: la unidad de compra elegida
+          // en el POP («Compra = kg») se guarda en el producto. La línea de una
+          // orden `retail` no conserva sus unidades, así que sin esto la
+          // elección se perdía y la recepción quedaba bloqueada (QUI-1017).
+          if (
+            orderType !== 'ingredient' &&
+            item.product_id &&
+            finalProductId &&
+            (item as { sale_uoms?: unknown }).sale_uoms === undefined
+          ) {
+            const updated = await this.persistRetailPurchaseUomToProduct(
+              finalProductId,
+              item,
+              tx,
+              lineCtx,
+            );
+            // Solo si escribió: la precarga del lote sigue valiendo si no.
+            if (updated) preload.products.delete(finalProductId);
           }
 
           // S13d — configuración de unidades del producto (principal +
@@ -4327,8 +4377,10 @@ export class PurchaseOrdersService {
     tx: any,
     lineUnitCostNet?: number,
   ): Promise<void> {
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) return;
     const product = await tx.products.findFirst({
-      where: { id: productId },
+      where: { id: productId, store_id: storeId },
       select: {
         id: true,
         stock_uom_id: true,
@@ -4521,9 +4573,11 @@ export class PurchaseOrdersService {
       new Set([...ingredientLines, ...saleLines].map((l) => l.productId)),
     );
     if (productIds.length === 0) return preload;
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) return preload;
 
     const products = await tx.products.findMany({
-      where: { id: { in: productIds } },
+      where: { id: { in: productIds }, store_id: storeId },
       select: PERSIST_PRODUCT_SELECT,
     });
     for (const product of products) preload.products.set(product.id, product);
@@ -4602,6 +4656,70 @@ export class PurchaseOrdersService {
     return preload;
   }
 
+  /**
+   * QUI-978 — Guarda en un producto de venta (no insumo) la unidad de compra
+   * que la línea declara, con su factor del catálogo. Solo cuando:
+   *  - la línea trae unidad de compra Y de inventario,
+   *  - la unidad de inventario de la línea es la que ya tiene el producto
+   *    (cambiarla exige convertir existencias: eso es `sale_uoms`), y
+   *  - la conversión resuelve (`resolvePurchaseUomFactor` → `ok`).
+   * Es la misma regla que QUI-1017 aplica al producto encontrado por SKU. Sin
+   * cambios no escribe.
+   */
+  private async persistRetailPurchaseUomToProduct(
+    productId: number,
+    item: {
+      purchase_uom_id?: number | null;
+      stock_uom_id?: number | null;
+      purchase_to_stock_factor?: number | null;
+    },
+    tx: any,
+    ctx: { loadUoms: (tx: any, ids: number[]) => Promise<Map<number, any>> },
+  ): Promise<boolean> {
+    if (item.purchase_uom_id == null || item.stock_uom_id == null) return false;
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) return false;
+    const product = await tx.products.findFirst({
+      where: { id: productId, store_id: storeId },
+      select: {
+        id: true,
+        is_ingredient: true,
+        is_sellable: true,
+        stock_uom_id: true,
+        purchase_uom_id: true,
+        purchase_to_stock_factor: true,
+      },
+    });
+    if (!product) return false;
+    if (product.is_ingredient && product.is_sellable === false) return false;
+    if (
+      product.stock_uom_id == null ||
+      Number(product.stock_uom_id) !== Number(item.stock_uom_id)
+    ) {
+      return false;
+    }
+    const uomMap = await ctx.loadUoms(tx, [
+      Number(item.stock_uom_id),
+      Number(item.purchase_uom_id),
+    ]);
+    const resolution = resolvePurchaseUomFactor({
+      stock_uom: uomMap.get(Number(item.stock_uom_id)) ?? null,
+      purchase_uom: uomMap.get(Number(item.purchase_uom_id)) ?? null,
+      purchase_to_stock_factor: item.purchase_to_stock_factor,
+    });
+    if (resolution.kind !== 'ok') return false;
+    const data: Record<string, number> = {};
+    if (Number(product.purchase_uom_id) !== Number(item.purchase_uom_id)) {
+      data.purchase_uom_id = Number(item.purchase_uom_id);
+    }
+    if (Number(product.purchase_to_stock_factor) !== resolution.factor) {
+      data.purchase_to_stock_factor = resolution.factor;
+    }
+    if (Object.keys(data).length === 0) return false;
+    await tx.products.update({ where: { id: productId }, data });
+    return true;
+  }
+
   private async persistIngredientConfigToProduct(
     productId: number,
     item: {
@@ -4613,22 +4731,30 @@ export class PurchaseOrdersService {
     preload?: PersistPreload,
   ): Promise<void> {
     if (item.purchase_uom_id == null && item.stock_uom_id == null) return;
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) return;
 
-    const product = preload?.products.has(productId)
+    const preloaded = preload?.products.has(productId)
       ? preload.products.get(productId)
-      : await tx.products.findFirst({
-          where: { id: productId },
-          select: {
-            id: true,
-            store_id: true,
-            is_ingredient: true,
-            available_for_ecommerce: true,
-            is_featured: true,
-            purchase_uom_id: true,
-            stock_uom_id: true,
-            purchase_to_stock_factor: true,
-          },
-        });
+      : undefined;
+    const product =
+      preloaded !== undefined
+        ? Number(preloaded.store_id) === Number(storeId)
+          ? preloaded
+          : null
+        : await tx.products.findFirst({
+            where: { id: productId, store_id: storeId },
+            select: {
+              id: true,
+              store_id: true,
+              is_ingredient: true,
+              available_for_ecommerce: true,
+              is_featured: true,
+              purchase_uom_id: true,
+              stock_uom_id: true,
+              purchase_to_stock_factor: true,
+            },
+          });
     if (!product) return;
 
     const industries = preload?.industries.has(product.store_id)
@@ -7334,6 +7460,28 @@ export class PurchaseOrdersService {
       : [];
     const productById = new Map(productRows.map((p) => [p.id, p]));
 
+    // QUI-978 — unidades capturadas en las líneas (compra = kg), en UNA
+    // consulta para todo el lote. `receive()` las sella en el producto antes de
+    // convertir (`syncIngredientConfigOnReceipt`), así que la vista previa
+    // convierte con ellas y no con las que el producto tenga guardadas.
+    const lineUomIds = Array.from(
+      new Set(
+        dto.items
+          .flatMap((i) => [i.purchase_uom_id, i.stock_uom_id])
+          .filter((v): v is number => v != null)
+          .map(Number),
+      ),
+    );
+    const lineUomById = new Map<number, PurchaseUomLite>();
+    if (lineUomIds.length > 0) {
+      const uomRows: Array<PurchaseUomLite & { id: number }> =
+        await this.prisma.units_of_measure.findMany({
+          where: { id: { in: lineUomIds } },
+          select: { id: true, code: true, dimension: true, factor_to_base: true },
+        });
+      for (const row of uomRows) lineUomById.set(Number(row.id), row);
+    }
+
     // Variants carry their own price_override (NOT base_price) and
     // profit_margin. We read both so the margin UX reflects the variant
     // pricing when a variant is involved.
@@ -7594,7 +7742,11 @@ export class PurchaseOrdersService {
       const {
         stockQuantity: incomingStockQty,
         stockUnitCost: incomingStockUnitCost,
-      } = PurchaseOrdersService.applyUoMConversion(product, quantity, costUnit);
+      } = PurchaseOrdersService.applyUoMConversion(
+        PurchaseOrdersService.withLineUoms(product, item, lineUomById),
+        quantity,
+        costUnit,
+      );
 
       const newStock = globalStock + incomingStockQty;
       // D.2 (ya aterrizado) — `globalStock` NO cuenta stock de productos

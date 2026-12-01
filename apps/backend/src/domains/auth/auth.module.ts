@@ -6,6 +6,7 @@ import { JwtModuleOptions } from '@nestjs/jwt';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { EnvironmentSwitchService } from './environment-switch.service';
+import { StreamTicketService } from './stream-ticket.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { EmailModule } from '../../email/email.module';
@@ -64,8 +65,13 @@ import { TOKEN_DEFAULTS } from './constants/token.constants';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, EnvironmentSwitchService, JwtStrategy],
-  exports: [AuthService, JwtStrategy, PassportModule],
+  providers: [
+    AuthService,
+    EnvironmentSwitchService,
+    StreamTicketService,
+    JwtStrategy,
+  ],
+  exports: [AuthService, StreamTicketService, JwtStrategy, PassportModule],
 })
 export class AuthModule {
   configure(consumer: MiddlewareConsumer) {

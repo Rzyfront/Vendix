@@ -87,6 +87,88 @@ describe('ProductOptionsService.create — component_variant_id', () => {
   });
 });
 
+/**
+ * QUI-1000 R5 — la unidad de la adición debe convertirse a la unidad de
+ * inventario de su insumo; si no, se rechaza al guardar (no al vender).
+ */
+describe('ProductOptionsService.create — unidad de la adición (QUI-1000 R5)', () => {
+  const s3 = { signUrl: jest.fn() };
+  const CATALOG = [
+    { code: 'g', name: 'Gramo', dimension: 'mass', factor_to_base: '1' },
+    { code: 'kg', name: 'Kilogramo', dimension: 'mass', factor_to_base: '1000' },
+    { code: 'unit', name: 'Unidad', dimension: 'count', factor_to_base: '1' },
+  ];
+  const COMPONENTS = [
+    { id: 101, name: 'Queso', stock_unit: 'g', stock_uom: CATALOG[0] },
+    { id: 102, name: 'Vela', stock_unit: 'unit', stock_uom: CATALOG[2] },
+  ];
+
+  function build() {
+    const prisma: any = {
+      products: {
+        findMany: jest.fn(async ({ where }: any) => COMPONENTS.filter((p) => where.id.in.includes(p.id))),
+      },
+      units_of_measure: { findMany: jest.fn(async () => CATALOG) },
+      product_variants: { findMany: jest.fn(async () => []) },
+      recipes: { findMany: jest.fn(async () => []) },
+      $transaction: jest.fn(async () => ({ id: 1 })),
+      product_option_groups: { findFirst: jest.fn(async () => ({ id: 1, options: [], assignments: [] })) },
+    };
+    return { service: new ProductOptionsService(prisma, s3 as any), prisma };
+  }
+
+  function dto(component_product_id: number, uom?: string): ProductOptionGroupInputDto {
+    return {
+      name: 'Extras',
+      min_select: 0,
+      max_select: 1,
+      is_required: false,
+      scope: 'per_unit',
+      options: [
+        {
+          name: 'Extra',
+          price_delta: 1000,
+          component_type: 'ingredient',
+          component_product_id,
+          quantity: 250,
+          ...(uom ? { uom } : {}),
+        },
+      ],
+    } as ProductOptionGroupInputDto;
+  }
+
+  beforeEach(() => {
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1 } as any);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('rechaza una adición en g sobre un insumo que se cuenta en unidades', async () => {
+    const { service, prisma } = build();
+    await expect(service.create(dto(102, 'g'))).rejects.toMatchObject({
+      errorCode: 'OPT_UOM_INCOMPATIBLE',
+      message:
+        'La adición «Extra» usa la unidad g, incompatible con la unidad de inventario del insumo «Vela» (unit). Corrige la adición.',
+    });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('rechaza una unidad que no está en el catálogo', async () => {
+    const { service, prisma } = build();
+    await expect(service.create(dto(101, 'porción'))).rejects.toMatchObject({ errorCode: 'OPT_UOM_UNKNOWN' });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('acepta otra unidad de la misma dimensión (kg sobre g), un alias o ninguna unidad', async () => {
+    const { service, prisma } = build();
+    await service.create(dto(101, 'kg'));
+    await service.create(dto(102, 'unidad'));
+    await service.create(dto(101));
+    expect(prisma.$transaction).toHaveBeenCalledTimes(3);
+    // Only the kg add-on needed the catalog.
+    expect(prisma.units_of_measure.findMany).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('ProductOptionsService.isEnabled', () => {
   const s3 = { signUrl: jest.fn() };
   const ON = { product_options: { enabled: true }, scheduled_orders: { enabled: true } };

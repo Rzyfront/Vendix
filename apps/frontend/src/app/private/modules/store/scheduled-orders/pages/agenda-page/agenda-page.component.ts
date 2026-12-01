@@ -589,11 +589,10 @@ export class AgendaPageComponent {
       untracked(() => this.load(from, to));
     });
 
-    // Production state changed elsewhere: refresh the agenda silently.
-    // Without production read permission the stream would answer 403: do not open it.
-    if (this.sse.canStream()) {
-      this.sse.listen(this.destroyRef, () => this.refresh(true));
-    }
+    // Production state changed elsewhere: refresh the agenda silently, on the
+    // stream of the store industry (QUI-1001: Planta's in a manufacturing-only
+    // store). Without read permission on it nothing opens (it would answer 403).
+    this.sse.listenForStore(this.destroyRef, () => this.refresh(true));
   }
 
   // --- carga ------------------------------------------------------------

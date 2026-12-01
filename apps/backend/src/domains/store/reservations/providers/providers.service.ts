@@ -89,9 +89,33 @@ export class ProvidersService {
     });
   }
 
+  private providerInStoreWhere(id: number): Prisma.service_providersWhereInput {
+    const storeId = RequestContextService.getContext()?.store_id;
+    return storeId != null ? { id, store_id: storeId } : { id };
+  }
+
+  /**
+   * Verifies that a provider exists and belongs to the active store.
+   * Shared by provider sub-resources (schedules, exceptions, availability)
+   * so cross-tenant reads/writes always return 404 with the same rule as
+   * `findOne` / `update`.
+   */
+  async assertProviderInStore(id: number) {
+    const provider = await this.prisma.service_providers.findFirst({
+      where: this.providerInStoreWhere(id),
+      select: { id: true, store_id: true, uses_store_hours: true },
+    });
+
+    if (!provider) {
+      throw new NotFoundException(`Proveedor #${id} no encontrado`);
+    }
+
+    return provider;
+  }
+
   async findOne(id: number) {
     const provider = await this.prisma.service_providers.findFirst({
-      where: { id, store_id: this.storeId },
+      where: this.providerInStoreWhere(id),
       include: {
         ...this.PROVIDER_INCLUDE,
         schedules: { orderBy: { day_of_week: 'asc' } },

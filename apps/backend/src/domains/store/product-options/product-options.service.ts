@@ -7,6 +7,8 @@ import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { mergeStoreSettingsWithDefaults } from '../settings/defaults/default-store-settings';
 import { industryAllowsKey } from '../../../common/access/module-industries';
 import { ProductOptionGroupInputDto } from './dto/product-options.dto';
+import type { UomRef } from '../../../common/money-kernel/uom-conversion';
+import { addonUomError, checkAddonUom, sameUomCode } from '../kitchen-fire/addon-consumption';
 
 const GROUP_INCLUDE = {
   options: {
@@ -152,11 +154,17 @@ export class ProductOptionsService {
     const componentIds = [...new Set(dto.options.map((o) => o.component_product_id!))];
     const found = await this.prisma.products.findMany({
       where: { id: { in: componentIds } },
-      select: { id: true },
+      select: {
+        id: true,
+        name: true,
+        stock_unit: true,
+        stock_uom: { select: { code: true, name: true, dimension: true, factor_to_base: true } },
+      },
     });
     if (found.length !== componentIds.length) {
       throw new VendixHttpException(ErrorCodes.OPT_COMPONENT_REQUIRED);
     }
+    await this.assertOptionUnits(dto, found);
 
     // La variante debe ser de ESE componente y de la tienda (el cliente
     // scoped filtra `product_variants` por `products.store_id`).
@@ -197,6 +205,50 @@ export class ProductOptionsService {
       }
     }
     return min;
+  }
+
+  /**
+   * QUI-1000 R5 — la unidad de cada adición debe convertirse a la unidad de
+   * inventario de su insumo (misma regla que el descuento, `checkAddonUom`):
+   * `250 g` sobre un insumo en `unidad`, o una unidad fuera del catálogo, se
+   * rechazan al guardar en vez de fallar al vender. El catálogo solo se lee
+   * si alguna adición trae una unidad distinta a la de su insumo.
+   */
+  private async assertOptionUnits(
+    dto: ProductOptionGroupInputDto,
+    components: Array<{
+      id: number;
+      name?: string | null;
+      stock_unit?: string | null;
+      stock_uom?: UomRef | null;
+    }>,
+  ): Promise<void> {
+    const byId = new Map(components.map((c) => [c.id, c]));
+    const pending = dto.options
+      .map((option) => {
+        const component = byId.get(option.component_product_id!);
+        const stockCode = component?.stock_uom?.code ?? component?.stock_unit ?? null;
+        const uom = (option.uom ?? '').trim();
+        return { option, component, stockCode, uom };
+      })
+      .filter((o) => o.uom && o.stockCode && !sameUomCode(o.uom, o.stockCode));
+    if (pending.length === 0) return;
+
+    const units = (await this.prisma.units_of_measure.findMany({
+      where: { is_active: true },
+      select: { code: true, name: true, dimension: true, factor_to_base: true },
+    })) as UomRef[];
+    for (const { option, component, stockCode, uom } of pending) {
+      const check = checkAddonUom(uom, { code: stockCode, uom: component?.stock_uom ?? null }, units);
+      if (!check.ok) {
+        throw addonUomError(check, {
+          label: option.name,
+          component: component?.name,
+          addonUom: uom,
+          stockUnit: stockCode!,
+        });
+      }
+    }
   }
 
   private groupData(dto: ProductOptionGroupInputDto, min_select: number) {

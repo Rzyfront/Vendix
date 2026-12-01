@@ -17,6 +17,7 @@ import {
 import { of, Observable, EMPTY, firstValueFrom, timer } from 'rxjs';
 import { Action } from '@ngrx/store';
 import { NotificationsApiService } from '../../services/notifications.service';
+import { StreamTicketService } from '../../services/stream-ticket.service';
 import { PushSubscriptionService } from '../../services/push-subscription.service';
 import { NotificationSoundPlayerService } from '../../services/notification-sound-player.service';
 import { NotificationSoundsCatalogService } from '../../services/notification-sounds-catalog.service';
@@ -46,6 +47,7 @@ const PUBLIC_APP_TYPES = new Set<string>([
 export class NotificationsEffects {
   private actions$ = inject(Actions);
   private notificationsService = inject(NotificationsApiService);
+  private streamTicket = inject(StreamTicketService);
   private store = inject(Store);
   private pushService = inject(PushSubscriptionService);
   private authFacade = inject(AuthFacade);
@@ -55,6 +57,8 @@ export class NotificationsEffects {
   private staffScanApproval = inject(StaffScanApprovalService);
   private toast = inject(ToastService);
   private eventSource: EventSource | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private sseGeneration = 0;
 
   /**
    * Vendix Repartos: la app del transportador (app_type `STORE_DELIVERY`) está
@@ -142,77 +146,136 @@ export class NotificationsEffects {
       ofType(NotificationsActions.connectSse),
       switchMap(() => {
         return new Observable<Action>((observer) => {
-          // Close existing connection if any
-          if (this.eventSource) {
-            this.eventSource.close();
-            this.eventSource = null;
-          }
+          const generation = ++this.sseGeneration;
+          let closed = false;
+          let reconnectAttempt = 0;
 
-          const url = this.notificationsService.getSseUrl();
-          if (!url) {
-            observer.next(NotificationsActions.sseDisconnected());
-            return;
-          }
-
-          this.eventSource = new EventSource(url);
-
-          this.eventSource.onopen = () => {
-            observer.next(NotificationsActions.sseConnected());
-          };
-
-          this.eventSource.onmessage = (event: MessageEvent) => {
-            try {
-              const data = JSON.parse(event.data);
-              // Single connection per tab: the subscription banner listens on
-              // this same stream instead of opening a second EventSource.
-              if (data?.type === 'subscription.updated') {
-                observer.next(
-                  SubscriptionActions.subscriptionUpdated({
-                    subscription: data.data ?? data.subscription ?? {},
-                  }),
-                );
-                return;
-              }
-              // El hub SSE por tienda es compartido: además de notificaciones
-              // del bell puede multiplexar eventos de otros dominios (p.ej.
-              // 'membership-access' del acceso ambiental de gym). Esos no son
-              // notificaciones — se ignoran para no ensuciar la campana.
-              // CP-853-fix (paso 3): los `order.*` son telemetría, no
-              // notificaciones (defensa en profundidad; el backend ya filtra).
-              if (
-                !data?.id ||
-                data.type === 'membership-access' ||
-                (typeof data.type === 'string' && data.type.startsWith('order.'))
-              ) {
-                return;
-              }
-              const notification: AppNotification = {
-                id: data.id,
-                type: data.type,
-                title: data.title,
-                body: data.body,
-                data: data.data,
-                is_read: false,
-                created_at: data.created_at,
-              };
-              observer.next(
-                NotificationsActions.receivedNotification({ notification }),
-              );
-            } catch {
-              // Ignore malformed SSE messages
+          const clearReconnect = () => {
+            if (this.reconnectTimer) {
+              clearTimeout(this.reconnectTimer);
+              this.reconnectTimer = null;
             }
           };
 
-          this.eventSource.onerror = () => {
-            observer.next(NotificationsActions.sseDisconnected());
-            // EventSource auto-reconnects — we don't complete the observable
-          };
-
-          return () => {
+          const closeCurrent = () => {
             if (this.eventSource) {
               this.eventSource.close();
               this.eventSource = null;
             }
+          };
+
+          const scheduleReconnect = () => {
+            if (closed || generation !== this.sseGeneration) return;
+            clearReconnect();
+            reconnectAttempt += 1;
+            const delay = Math.min(2_000 * 2 ** (reconnectAttempt - 1), 30_000);
+            this.reconnectTimer = setTimeout(() => {
+              this.reconnectTimer = null;
+              void openStream();
+            }, delay);
+          };
+
+          const openStream = async () => {
+            if (closed || generation !== this.sseGeneration) return;
+            closeCurrent();
+
+            let url: string;
+            try {
+              url = await this.notificationsService.getSseUrl();
+            } catch (error) {
+              if (closed || generation !== this.sseGeneration) return;
+              observer.next(NotificationsActions.sseDisconnected());
+              if (!this.streamTicket.isAuthError(error)) {
+                scheduleReconnect();
+              }
+              return;
+            }
+
+            if (closed || generation !== this.sseGeneration) return;
+            if (!url) {
+              observer.next(NotificationsActions.sseDisconnected());
+              return;
+            }
+
+            const es = new EventSource(url);
+            this.eventSource = es;
+
+            es.onopen = () => {
+              if (closed || this.eventSource !== es) return;
+              reconnectAttempt = 0;
+              observer.next(NotificationsActions.sseConnected());
+            };
+
+            es.onmessage = (event: MessageEvent) => {
+              if (closed || this.eventSource !== es) return;
+              try {
+                const data = JSON.parse(event.data);
+                // Single connection per tab: the subscription banner listens on
+                // this same stream instead of opening a second EventSource.
+                if (data?.type === 'subscription.updated') {
+                  observer.next(
+                    SubscriptionActions.subscriptionUpdated({
+                      subscription: data.data ?? data.subscription ?? {},
+                    }),
+                  );
+                  return;
+                }
+                // El hub SSE por tienda es compartido: además de notificaciones
+                // del bell puede multiplexar eventos de otros dominios (p.ej.
+                // 'membership-access' del acceso ambiental de gym). Esos no son
+                // notificaciones — se ignoran para no ensuciar la campana.
+                // CP-853-fix (paso 3): los `order.*` son telemetría, no
+                // notificaciones (defensa en profundidad; el backend ya filtra).
+                if (
+                  !data?.id ||
+                  data.type === 'membership-access' ||
+                  (typeof data.type === 'string' && data.type.startsWith('order.'))
+                ) {
+                  return;
+                }
+                const notification: AppNotification = {
+                  id: data.id,
+                  type: data.type,
+                  title: data.title,
+                  body: data.body,
+                  data: data.data,
+                  is_read: false,
+                  created_at: data.created_at,
+                };
+                observer.next(
+                  NotificationsActions.receivedNotification({ notification }),
+                );
+              } catch {
+                // Ignore malformed SSE messages
+              }
+            };
+
+            es.onerror = () => {
+              // Single-use stream tickets cannot be reused by EventSource's
+              // native auto-reconnect: close and reconnect explicitly with backoff.
+              try {
+                es.close();
+              } catch {
+                // ignore
+              }
+              if (this.eventSource === es) {
+                this.eventSource = null;
+              }
+              if (closed || generation !== this.sseGeneration) return;
+              observer.next(NotificationsActions.sseDisconnected());
+              scheduleReconnect();
+            };
+          };
+
+          void openStream();
+
+          return () => {
+            closed = true;
+            if (generation === this.sseGeneration) {
+              this.sseGeneration += 1;
+            }
+            clearReconnect();
+            closeCurrent();
           };
         });
       }),
@@ -224,6 +287,11 @@ export class NotificationsEffects {
       this.actions$.pipe(
         ofType(NotificationsActions.disconnectSse, AuthActions.logoutSuccess),
         tap(() => {
+          this.sseGeneration += 1;
+          if (this.reconnectTimer) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+          }
           if (this.eventSource) {
             this.eventSource.close();
             this.eventSource = null;

@@ -989,18 +989,21 @@ describe('OrderStockCommitService — add-ons of a stock line (QUI-999 B1)', () 
       { isSerialized: jest.fn().mockResolvedValue(false) } as any,
       {} as unknown as InventorySerialNumbersService,
       { explodeBom: jest.fn().mockResolvedValue([]) } as any,
-      (stockValidator ?? { resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowIngredientOveruse: true }) }) as any,
+      (stockValidator ?? {
+        resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowIngredientOveruse: true, allowOversell: true }),
+      }) as any,
     );
   };
 
   /** Real validator over a catalog where the add-on product has `available` units sellable. */
-  const strictValidator = (available: number) => {
+  const strictValidator = (available: number, allowOversell = false) => {
     const real = new StockValidatorService(
       {} as any,
       {} as any,
       { getSellableLevels: jest.fn().mockResolvedValue([{ location_id: 3, quantity_available: available }]) } as any,
     );
-    jest.spyOn(real, 'resolveInventoryPolicy').mockResolvedValue({ allowOversell: false, allowIngredientOveruse: false } as any);
+    // QUI-1000 R4: ingredient overuse ON must not matter — the add-on follows the oversell policy.
+    jest.spyOn(real, 'resolveInventoryPolicy').mockResolvedValue({ allowOversell, allowIngredientOveruse: true } as any);
     return real;
   };
   const withCatalog = () => {
@@ -1010,19 +1013,43 @@ describe('OrderStockCommitService — add-ons of a stock line (QUI-999 B1)', () 
     txMock.product_variants = { findMany: jest.fn().mockResolvedValue([]) };
   };
 
-  it('S3: with ingredient overuse OFF, an add-on without stock blocks the commit naming the add-on (same format as the no-overselling rule)', async () => {
+  it('QUI-1000 R4: with oversell OFF, an add-on without stock blocks the commit with the product guard («Sin stock suficiente»)', async () => {
     setup('stock', {}, strictValidator(10));
     withCatalog();
     const failure = await service
       .commitOrderLines(1, [10], { ...OPTS, tx: txMock })
       .then(() => null, (error) => error);
     expect(failure).toMatchObject({ errorCode: 'INV_STOCK_INSUFFICIENT_LINES' });
-    expect(failure.message).toContain('Insumo sin stock suficiente: Salsa picante (requerido 100, disponible 10');
+    expect(failure.message).toContain('Sin stock suficiente: Salsa picante (pedido 100, disponible 10)');
     expect(failure.message).not.toContain('Insufficient stock available');
     expect(addonStockCalls()).toHaveLength(0);
   });
 
-  it('S3: with ingredient overuse OFF and enough add-on stock the line still consumes its add-ons as before', async () => {
+  it('QUI-1000 R4: with oversell ON, an add-on without stock is used anyway (negative stock)', async () => {
+    setup('stock', {}, strictValidator(10, true));
+    withCatalog();
+    await service.commitOrderLines(1, [10], { ...OPTS, tx: txMock });
+    const calls = addonStockCalls();
+    expect(calls).toHaveLength(1);
+    expect(calls[0][0]).toMatchObject({ quantity_change: -100, validate_availability: false, allow_negative: true });
+  });
+
+  it('QUI-1000 R4: an add-on whose component has a recipe consumes the component itself, never its recipe', async () => {
+    setup('stock', {
+      order_item_options: [
+        { scope: 'per_unit', component_type: 'recipe', component_product_id: ADDON_PRODUCT, component_variant_id: null, quantity: 50 },
+      ],
+    });
+    txMock.recipes.findMany.mockResolvedValue([{ id: 30, product_variant_id: null }]);
+    await service.commitOrderLines(1, [10], { ...OPTS, tx: txMock });
+    expect(addonStockCalls().map(([a]: any[]) => a.quantity_change)).toEqual([-100]);
+    // Only the line itself and the add-on component move: no recipe ingredient.
+    expect(
+      stockLevelManagerMock.updateStock.mock.calls.every(([a]: any[]) => [100, ADDON_PRODUCT].includes(a.product_id)),
+    ).toBe(true);
+  });
+
+  it('S3: with oversell OFF and enough add-on stock the line still consumes its add-ons as before', async () => {
     setup('stock', {}, strictValidator(500));
     withCatalog();
     await service.commitOrderLines(1, [10], { ...OPTS, tx: txMock });

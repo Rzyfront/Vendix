@@ -12,7 +12,14 @@ export interface ProductCardStockInput {
  * quantity to show. Quantities follow `formatSaleQuantity` (es-CO, up to 3
  * decimals for weight products).
  */
-export function availableStockLabel(product: ProductCardStockInput): string {
+export function availableStockLabel(
+  product: ProductCardStockInput,
+  /**
+   * QUI-978 — unidad de inventario de un producto medido ("g"): «1.000
+   * disponibles» de una carne son gramos y el cajero no lo sabía.
+   */
+  unitCode?: string | null,
+): string {
   if (
     product.effective_track_inventory === false ||
     product.track_inventory === false
@@ -23,5 +30,5 @@ export function availableStockLabel(product: ProductCardStockInput): string {
   const text = Number.isInteger(stock)
     ? stock.toLocaleString('es-CO')
     : stock.toLocaleString('es-CO', { maximumFractionDigits: 3 });
-  return `${text} disponibles`;
+  return unitCode ? `${text} ${unitCode} disponibles` : `${text} disponibles`;
 }

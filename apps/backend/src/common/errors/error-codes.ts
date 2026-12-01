@@ -44,6 +44,9 @@ export const ErrorCodes = {
   // QUI-1005: «Permitir adiciones en la tienda en línea» apagado. Solo el canal en línea.
   OPT_ONLINE_DISABLED: { code: 'OPT_ONLINE_DISABLED', httpStatus: 400, devMessage: 'Esta tienda no permite adiciones en la tienda en línea: quita las adiciones del producto para continuar.' },
   OPT_DRAFT_LINE_LOCKED: { code: 'OPT_DRAFT_LINE_LOCKED', httpStatus: 409, devMessage: 'Esta línea del borrador tiene adiciones y no se puede cambiar aquí: quítala y vuelve a agregarla con sus adiciones.' },
+  // QUI-1000 R5: la unidad de la adición debe convertirse a la unidad de inventario de su insumo.
+  OPT_UOM_INCOMPATIBLE: { code: 'OPT_UOM_INCOMPATIBLE', httpStatus: 400, devMessage: 'La unidad de la adición no se puede convertir a la unidad de inventario de su insumo. Corrige la unidad de la adición.' },
+  OPT_UOM_UNKNOWN: { code: 'OPT_UOM_UNKNOWN', httpStatus: 400, devMessage: 'La unidad de la adición no existe en el catálogo de unidades. Corrige la unidad de la adición.' },
   OPT_DRAFT_ADD_LOCKED: { code: 'OPT_DRAFT_ADD_LOCKED', httpStatus: 409, devMessage: 'Este pedido ya está guardado: no se le pueden agregar productos con adiciones. Cóbralo o cancélalo y registra las adiciones en un pedido nuevo.' },
   // API keys por tienda (/api/v1)
   API_KEY_INVALID: { code: 'API_KEY_INVALID', httpStatus: 401, devMessage: 'API key inválida o expirada.' },
@@ -729,6 +732,11 @@ export const ErrorCodes = {
     code: 'AUTH_TOKEN_001',
     httpStatus: 401,
     devMessage: 'Invalid or expired token',
+  },
+  AUTH_STREAM_TICKET_UNAVAILABLE: {
+    code: 'AUTH_STREAM_TICKET_UNAVAILABLE',
+    httpStatus: 503,
+    devMessage: 'Stream ticket service temporarily unavailable',
   },
   AUTH_CREDENTIALS_001: {
     code: 'AUTH_CREDENTIALS_001',
@@ -1422,6 +1430,14 @@ export const ErrorCodes = {
     code: 'ORD_STATUS_001',
     httpStatus: 400,
     devMessage: 'Invalid order status',
+  },
+  // QUI-1063 — la orden nace de una reserva de hotel (folio): su ciclo lo
+  // manda la reserva. Reactivarla desde Órdenes dejaría las dos desincronizadas.
+  ORD_RESERVATION_LOCKED_001: {
+    code: 'ORD_RESERVATION_LOCKED_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta orden pertenece a una reserva de hotel: se gestiona desde la reserva, no se reactiva aquí',
   },
   ORD_DELIVERED_REVERSAL_REASON_REQUIRED_001: {
     code: 'ORD_DELIVERED_REVERSAL_REASON_REQUIRED_001',
@@ -6769,6 +6785,9 @@ export const ErrorCodes = {
   SERVICE_PLAN_025: { code: 'SERVICE_PLAN_025', httpStatus: 400, devMessage: 'El título de la actividad es obligatorio.' },
   SERVICE_PLAN_026: { code: 'SERVICE_PLAN_026', httpStatus: 404, devMessage: 'La reserva no existe.' },
   SERVICE_PLAN_027: { code: 'SERVICE_PLAN_027', httpStatus: 400, devMessage: 'El proveedor elegido no está activo o no pertenece a esta tienda.' },
+  // QUI-1060 — "Fecha libre" aceptaba cualquier día, también los que la tienda
+  // tiene cerrados (sin horario configurado para ese día de la semana).
+  SERVICE_PLAN_028: { code: 'SERVICE_PLAN_028', httpStatus: 400, devMessage: 'La tienda no atiende ese día: elige una fecha de salida en un día laborable.' },
   SERVICE_BOOKING_END_DATE_001: { code: 'SERVICE_BOOKING_END_DATE_001', httpStatus: 400, devMessage: 'La fecha de fin no puede ser anterior a la fecha de inicio.' },
   STATION_BOOKING_010: { code: 'STATION_BOOKING_010', httpStatus: 409, devMessage: 'Esta estación cobra anticipo: reserva desde el flujo de reservas, no desde el carrito.' },
   STATION_BOOKING_011: { code: 'STATION_BOOKING_011', httpStatus: 400, devMessage: 'Una serie recurrente no se permite en estaciones con cobro para reservar o anticipo obligatorio.' },
@@ -7996,6 +8015,14 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'La sesión de mesa está cerrada; no se pueden agregar más items',
+  },
+  // QUI-1032 — dos meseros guardando la misma nota: la segunda escritura
+  // choca contra la versión que leyó y se rechaza en vez de pisar en silencio.
+  TABLE_SESSION_NOTES_CONFLICT: {
+    code: 'TABLE_SESSION_NOTES_CONFLICT',
+    httpStatus: 409,
+    devMessage:
+      'Otro usuario guardó las notas de esta mesa; recarga antes de volver a guardar',
   },
   TABLE_SESSION_ORDER_NOT_DRAFT: {
     code: 'TABLE_SESSION_ORDER_NOT_DRAFT',

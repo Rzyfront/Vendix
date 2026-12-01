@@ -902,12 +902,14 @@ export class ProductionOrdersService {
           serve_all_variants: serveAllVariants,
           production_order_id: order.id,
           sourceModule,
-          allowOveruse: inventoryPolicy.allowIngredientOveruse,
+          // QUI-1000 R4: an add-on is consumed as a product (oversell policy).
+          allowOversell: inventoryPolicy.allowOversell,
           inputLocationId: plantInputLocationId,
         });
         totalConsumedCost += addons.cost;
         consumedLineCount += addons.lines;
         lineConsumptions.push(...addons.consumptions);
+        if (addons.warnings.length > 0) stockWarnings = [...stockWarnings, ...addons.warnings];
       }
 
       // 1b. Credit finished-goods stock with the derived unit_cost
@@ -1071,6 +1073,10 @@ export class ProductionOrdersService {
    * Consumes the add-ons of the sale lines this order serves. Each line claims
    * `addons_consumed_at` first (updateMany where null), so the kitchen fire, the
    * scheduled start and this completion never deduct the same add-on twice.
+   *
+   * QUI-1000 R4 — an add-on takes its component's own stock (never the
+   * component's recipe) and follows the store's OVERSELL policy with the
+   * product guard: ON → negative stock + warning; OFF → «Sin stock suficiente».
    */
   private async consumeLinkedAddons(
     tx: Prisma.TransactionClient,
@@ -1082,11 +1088,17 @@ export class ProductionOrdersService {
       serve_all_variants: boolean;
       production_order_id: number;
       sourceModule: string;
-      allowOveruse: boolean;
+      /** Store's «Permitir sobreventa» (`InventoryPolicy.allowOversell`). */
+      allowOversell: boolean;
       /** QUI-1013: the plant's input location; default = each add-on's own. */
       inputLocationId?: number;
     },
-  ): Promise<{ cost: number; lines: number; consumptions: LineConsumption[] }> {
+  ): Promise<{
+    cost: number;
+    lines: number;
+    consumptions: LineConsumption[];
+    warnings: InsufficientStockItem[];
+  }> {
     const lines = await tx.order_items.findMany({
       where: {
         order_id: p.order_id,
@@ -1112,6 +1124,8 @@ export class ProductionOrdersService {
             component_product_id: true,
             component_variant_id: true,
             quantity: true,
+            uom: true,
+            option_name: true,
           },
         },
       },
@@ -1139,7 +1153,7 @@ export class ProductionOrdersService {
         })),
       });
     }
-    if (inputs.length === 0) return { cost: 0, lines: 0, consumptions: [] };
+    if (inputs.length === 0) return { cost: 0, lines: 0, consumptions: [], warnings: [] };
 
     const resolvers = createBatchAwareExploders({
       recipes: this.recipes!,
@@ -1152,8 +1166,23 @@ export class ProductionOrdersService {
       inputs,
       resolvers.findRecipe,
       resolvers.explode,
-      resolvers.explodeComponent,
+      resolvers.addonToStock,
     );
+    const warnings =
+      consumption.length > 0
+        ? await this.stockValidatorService.assertLinesAvailable(
+            consumption.map((line) => ({
+              product_id: line.product_id,
+              product_variant_id: line.variant_id ?? null,
+              quantity: line.quantity,
+            })),
+            {
+              tx,
+              allowOversell: p.allowOversell,
+              ...(p.inputLocationId != null && { consumeLocationId: p.inputLocationId }),
+            },
+          )
+        : [];
     let cost = 0;
     const consumptions: LineConsumption[] = [];
     for (const line of consumption) {
@@ -1174,8 +1203,8 @@ export class ProductionOrdersService {
           reason: `Producción #${p.production_order_id} – adiciones (pedido #${p.order_id})`,
           source_module: p.sourceModule,
           create_movement: true,
-          validate_availability: !p.allowOveruse,
-          allow_negative: p.allowOveruse,
+          validate_availability: !p.allowOversell,
+          allow_negative: p.allowOversell,
         },
         tx,
       );
@@ -1186,7 +1215,7 @@ export class ProductionOrdersService {
         cost_snapshot: result?.cost_snapshot ?? null,
       });
     }
-    return { cost, lines: consumption.length, consumptions };
+    return { cost, lines: consumption.length, consumptions, warnings };
   }
 
   /**

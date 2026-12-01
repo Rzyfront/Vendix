@@ -107,7 +107,8 @@ describe('SaleUnitSectionComponent', () => {
     expect(last).toEqual({
       pricing_type: 'weight',
       stock_uom_id: 1,
-      purchase_uom_id: null,
+      // QUI-978: sin compra elegida se propone la principal (kg).
+      purchase_uom_id: 3,
       sale_uoms: [
         { uom_id: 3, is_principal: true },
         { uom_id: 1 },
@@ -115,6 +116,36 @@ describe('SaleUnitSectionComponent', () => {
       ],
       price_unit_quantity: 1000,
     });
+  });
+
+  it('QUI-978: keeps a valid purchase unit and proposes the principal otherwise', async () => {
+    const withLb = fromProduct(
+      {
+        stock_uom_id: 1,
+        purchase_uom_id: 2,
+        sale_uoms: [{ uom_id: 1, is_principal: true }],
+      },
+      CATALOG,
+    );
+    const { cmp, emitted } = setup(withLb);
+    await cmp.onPrincipalChange(3);
+    expect(emitted[emitted.length - 1].purchase_uom_id).toBe(2);
+    await cmp.onPrincipalChange(8);
+    // lb no es volumen: se propone el litro.
+    expect(emitted[emitted.length - 1].purchase_uom_id).toBe(8);
+  });
+
+  it('QUI-978: shows the purchase selector without opening Avanzado', () => {
+    const state = fromProduct(
+      { stock_uom_id: 1, sale_uoms: [{ uom_id: 3, is_principal: true }] },
+      CATALOG,
+    );
+    const { fixture, cmp } = setup(state);
+    expect(cmp.advancedOpen()).toBeFalse();
+    const labels = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('app-selector'),
+    ).map((el) => el.getAttribute('label'));
+    expect(labels).toContain('Compra');
   });
 
   it('emits an empty sale_uoms list when going back to piece', async () => {

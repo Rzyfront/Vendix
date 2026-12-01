@@ -1380,6 +1380,10 @@ describe('PurchaseOrdersService.getCostPreview()', () => {
      * sistema tiene que poder distinguirlo y decirlo.
      */
     fiscalReadFails?: boolean;
+    /** QUI-978 — campos extra de la fila del producto (unidades, precio). */
+    productOverrides?: Record<string, unknown>;
+    /** QUI-978 — catálogo de unidades que devuelve `units_of_measure`. */
+    uomRows?: Array<Record<string, unknown>>;
   }) {
     const {
       taxResponsibilities,
@@ -1388,6 +1392,8 @@ describe('PurchaseOrdersService.getCostPreview()', () => {
       scopedAggregate,
       costingMethod = 'weighted_average',
       fiscalReadFails = false,
+      productOverrides = {},
+      uomRows = [],
     } = opts;
 
     // A.12 — la vista previa lee el catálogo por LOTE (`findMany`), no una vez
@@ -1426,10 +1432,12 @@ describe('PurchaseOrdersService.getCostPreview()', () => {
             purchase_to_stock_factor: purchaseToStockFactor,
             stock_uom_id: null,
             purchase_uom_id: null,
+            ...productOverrides,
           },
         ]),
       },
       product_variants: { findMany: jest.fn().mockResolvedValue([]) },
+      units_of_measure: { findMany: jest.fn().mockResolvedValue(uomRows) },
     };
 
     // J.1 — el universo de stock también se lee POR LOTE: una llamada para
@@ -1529,6 +1537,72 @@ describe('PurchaseOrdersService.getCostPreview()', () => {
   afterEach(() => {
     jest.clearAllMocks();
     jest.restoreAllMocks();
+  });
+
+  describe('QUI-978: la vista previa convierte con la unidad de compra de la línea', () => {
+    const G = { id: 1, code: 'g', dimension: 'mass', factor_to_base: '1' };
+    const KG = { id: 2, code: 'kg', dimension: 'mass', factor_to_base: '1000' };
+    // Carne: inventario en g, sin unidad de compra guardada, precio $25.000
+    // por kg (price_unit_quantity 1000).
+    const meat = {
+      name: 'Carne',
+      base_price: 25000,
+      profit_margin: 25,
+      price_unit_quantity: 1000,
+      stock_uom_id: 1,
+      purchase_uom_id: null,
+      stock_uom: G,
+      purchase_uom: null,
+    };
+
+    it('1000 kg a $20.000/kg ⇒ 1.000.000 g a $20/g y margen 25 % (no −99,9 %)', async () => {
+      const service = await buildPreviewService({
+        taxResponsibilities: ['O-48'],
+        isIngredient: false,
+        purchaseToStockFactor: null,
+        scopedAggregate: { quantity: 0, cost_per_unit: 0 },
+        productOverrides: meat,
+        uomRows: [G, KG],
+      });
+
+      const result: any = await service.getCostPreview({
+        location_id: LOCATION_ID,
+        items: [
+          {
+            product_id: PRODUCT_ID,
+            quantity: 1000,
+            unit_cost: 20000,
+            purchase_uom_id: 2,
+            stock_uom_id: 1,
+          },
+        ],
+      } as any);
+
+      expect(result.items[0].new_stock).toBe(1_000_000);
+      expect(result.items[0].new_cost_per_unit).toBe(20);
+      expect(result.items[0].resulting_margin).toBe(25);
+    });
+
+    it('sin unidad en la línea conserva el comportamiento previo (no consulta unidades)', async () => {
+      const service = await buildPreviewService({
+        taxResponsibilities: ['O-48'],
+        isIngredient: false,
+        purchaseToStockFactor: null,
+        scopedAggregate: { quantity: 0, cost_per_unit: 0 },
+        productOverrides: { ...meat, purchase_uom_id: 2, purchase_uom: KG },
+        uomRows: [G, KG],
+      });
+      const prisma: any = (service as any).prisma;
+
+      const result: any = await service.getCostPreview({
+        location_id: LOCATION_ID,
+        items: [{ product_id: PRODUCT_ID, quantity: 2, unit_cost: 20000 }],
+      } as any);
+
+      expect(prisma.units_of_measure.findMany).not.toHaveBeenCalled();
+      expect(result.items[0].new_stock).toBe(2000);
+      expect(result.items[0].new_cost_per_unit).toBe(20);
+    });
   });
 
   it('O-49 + IVA 19% + purchase_to_stock_factor 2: new_cost_per_unit equals what receive() persists (no 1.19 drift)', async () => {
@@ -4134,6 +4208,14 @@ describe('PurchaseOrdersService.buildPurchaseTaxGroups() — F-214', () => {
 });
 
 describe('PurchaseOrdersService.persistIngredientConfigToProduct — insumos fuera de ecommerce', () => {
+  beforeEach(() => {
+    jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(10);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   const run = async (product: Record<string, any>) => {
     const svc: any = Object.create(PurchaseOrdersService.prototype);
     const tx = {
@@ -4194,6 +4276,14 @@ describe('PurchaseOrdersService.persistIngredientConfigToProduct — insumos fue
 });
 
 describe('PurchaseOrdersService.persistIngredientConfigToProduct — precarga con dos líneas del mismo producto', () => {
+  beforeEach(() => {
+    jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(10);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it('purchase_uom 5 y luego 3 sobre el mismo producto deja 3 (la precarga se actualiza)', async () => {
     const svc: any = Object.create(PurchaseOrdersService.prototype);
     const writes: any[] = [];

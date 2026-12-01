@@ -7,6 +7,7 @@ import {
 } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
+import { StreamTicketService } from '../../../../../../core/services/stream-ticket.service';
 import { TablesService } from './tables.service';
 
 /**
@@ -179,7 +180,7 @@ export type AdminTablesEvent =
 
 /**
  * AdminTablesSseService — wrappea el `EventSource` del staff stream
- * (`/api/store/table-sessions/stream?token=…`) con reconexión
+ * (`/api/store/table-sessions/stream?stream_ticket=…`) con reconexión
  * exponencial (1s → 2s → 4s → …, max 30s) y reconciliación de
  * snapshot. Si la reconexión no vuelve a `open` dentro de
  * `ADMIN_TABLES_RECONNECT_WINDOW_MS` (5 min), cae en modo `manual`
@@ -204,12 +205,14 @@ export class AdminTablesSseService {
   private readonly apiUrl = environment.apiUrl;
   private readonly basePath = '/store/table-sessions';
   private readonly tablesService = inject(TablesService);
+  private readonly streamTicket = inject(StreamTicketService);
 
   private eventSource: EventSource | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pollingTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectAttempt = 0;
   private reconnectStartedAt: number | null = null;
+  private generation = 0;
   private destroyed = false;
 
   /**
@@ -254,9 +257,8 @@ export class AdminTablesSseService {
   connect(): void {
     if (this.destroyed) return;
     if (
-      this.eventSource &&
-      (this.connectionState() === 'open' ||
-        this.connectionState() === 'connecting')
+      this.connectionState() === 'open' ||
+      this.connectionState() === 'connecting'
     ) {
       return;
     }
@@ -265,11 +267,12 @@ export class AdminTablesSseService {
     }
     this.reconnectStartedAt = null;
     this.reconnectAttempt = 0;
-    this.openEventSource();
+    void this.openEventSource();
   }
 
   /** Close the SSE stream and cancel any pending reconnect. */
   disconnect(): void {
+    this.generation += 1;
     this.clearReconnectTimer();
     this.stopPollingInternal();
     if (this.eventSource) {
@@ -301,23 +304,32 @@ export class AdminTablesSseService {
 
   // ─── private ───────────────────────────────────────────────────────
 
-  private openEventSource(): void {
-    const token = this.readAccessToken();
-    if (!token) {
-      this.lastError.set('No hay token de autenticación');
-      this.connectionState.set('error');
-      this.consecutiveFailures.update((n) => n + 1);
-      this.scheduleReconnect('no_token');
-      return;
-    }
-
-    const url =
-      `${this.apiUrl}${this.basePath}/stream` +
-      `?token=${encodeURIComponent(token)}`;
+  private async openEventSource(): Promise<void> {
+    if (this.destroyed) return;
+    const generation = ++this.generation;
 
     this.connectionState.set(
       this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting',
     );
+
+    let url: string;
+    try {
+      url = await this.streamTicket.streamUrl(`${this.apiUrl}${this.basePath}/stream`);
+    } catch (err) {
+      if (generation !== this.generation || this.destroyed) return;
+      if (this.streamTicket.isAuthError(err)) {
+        this.lastError.set('Sesión no válida o sin permisos');
+        this.connectionState.set('closed');
+        return;
+      }
+      this.lastError.set('No se pudo autenticar el stream de mesas');
+      this.connectionState.set('error');
+      this.consecutiveFailures.update((n) => n + 1);
+      this.scheduleReconnect('ticket_failed');
+      return;
+    }
+
+    if (generation !== this.generation || this.destroyed) return;
 
     let es: EventSource;
     try {
@@ -332,6 +344,7 @@ export class AdminTablesSseService {
     this.eventSource = es;
 
     es.onopen = () => {
+      if (this.eventSource !== es) return;
       this.reconnectAttempt = 0;
       this.reconnectStartedAt = null;
       this.consecutiveFailures.set(0);
@@ -343,19 +356,21 @@ export class AdminTablesSseService {
     };
 
     es.onmessage = (event: MessageEvent) => {
+      if (this.eventSource !== es) return;
       this.handleMessage(event);
     };
 
     es.onerror = () => {
-      this.lastError.set('Reconectando con mesas…');
-      this.connectionState.set('error');
-      this.consecutiveFailures.update((n) => n + 1);
       try {
         es.close();
       } catch {
         // ignore
       }
+      if (this.eventSource !== es) return;
       this.eventSource = null;
+      this.lastError.set('Reconectando con mesas…');
+      this.connectionState.set('error');
+      this.consecutiveFailures.update((n) => n + 1);
       this.scheduleReconnect('onerror');
     };
   }
@@ -702,17 +717,6 @@ export class AdminTablesSseService {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
-    }
-  }
-
-  private readAccessToken(): string | null {
-    try {
-      const raw = localStorage.getItem('vendix_auth_state');
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      return parsed?.tokens?.access_token ?? null;
-    } catch {
-      return null;
     }
   }
 }

@@ -54,6 +54,7 @@ import {
   formatDateOnlyUTC,
   formatStoreDateTime,
 } from '../../../../../../shared/utils/date.util';
+import { productionScopeFor } from '../../../../../../shared/utils/production-site.util';
 import {
   InvoiceStatusCardComponent,
   InvoiceCardData,
@@ -409,6 +410,26 @@ export function isCodAwaitingConfirmation(
         payment.store_payment_method?.system_payment_method?.type ===
           'cash_on_delivery'),
   );
+}
+
+/**
+ * QUI-1001 — adónde lleva la pastilla de una línea en producción.
+ *
+ * El modal compartido lee `GET /store/production-orders/:id`, que lleva
+ * `@IndustryModule('restaurant_ops_production')` y desde QUI-1001 es de
+ * enforcement duro: fuera de restaurante responde 403. Por eso:
+ *  - `modal`: la tienda tiene restaurante → modal de siempre.
+ *  - `manufacturing`: solo Planta → detalle de `/admin/manufacturing/orders/:id`
+ *    (misma fila de `production_orders`, API `store:manufacturing:orders:read`).
+ *  - `null`: ninguna de las dos → la pastilla queda informativa, sin abrir nada.
+ */
+export type ProductionDetailTarget = 'modal' | 'manufacturing' | null;
+
+export function productionDetailTarget(
+  industries: readonly string[],
+): ProductionDetailTarget {
+  const scope = productionScopeFor(industries);
+  return scope === 'restaurant' ? 'modal' : scope;
 }
 
 /**
@@ -1576,9 +1597,24 @@ export class OrderDetailsPageComponent {
     }
   }
 
+  /** QUI-1001 — ver {@link productionDetailTarget}. */
+  readonly productionDetailTarget = computed<ProductionDetailTarget>(() =>
+    productionDetailTarget(this.authFacade.storeIndustries()),
+  );
+
   openProductionDetail(po: OrderItemProductionOrder): void {
-    this.productionDetailId.set(po.id);
-    this.showProductionDetail.set(true);
+    switch (this.productionDetailTarget()) {
+      case 'modal':
+        this.productionDetailId.set(po.id);
+        this.showProductionDetail.set(true);
+        return;
+      case 'manufacturing':
+        this.router.navigate(['/admin/manufacturing/orders', po.id]);
+        return;
+      default:
+        // Sin restaurante ni Planta: la API respondería 403; no se abre nada.
+        return;
+    }
   }
 
   selectProductionDisposition(value: ProductionDisposition): void {

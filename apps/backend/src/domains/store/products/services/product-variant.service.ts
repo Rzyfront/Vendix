@@ -344,6 +344,9 @@ export class ProductVariantService {
    *    que acepta cambios de imagen cuando en realidad no los aplica.
    * Si un cliente externo necesita cambiar la imagen de una variante,
    * debe usar el endpoint de producto completo (`PATCH /products/:id`).
+   * Para cambiar la imagen de UNA sola variante sin reenviar la lista
+   * completa (Vex `manage_product_images` con `variant_id`), usa
+   * `ProductsService.setVariantImage()`.
    */
   async updateVariant(
     variantId: number,

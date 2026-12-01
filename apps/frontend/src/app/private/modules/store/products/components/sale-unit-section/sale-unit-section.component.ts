@@ -24,6 +24,7 @@ import {
   compatiblePurchaseUnits,
   inventoryCandidates,
   PIECE,
+  principalAsPurchaseUomId,
   principalOptionGroups,
   SaleUnitFormState,
   SaleUnitPayload,
@@ -198,7 +199,11 @@ export class SaleUnitSectionComponent {
       principalUomId: next,
       additionalUomIds: additional,
       stockOverrideUomId: null,
-      purchaseUomId: purchaseOk ? this.state().purchaseUomId : null,
+      // QUI-978: sin una compra válida se propone la principal (se compra
+      // en kg lo que se vende en kg); la persona la puede cambiar al lado.
+      purchaseUomId: purchaseOk
+        ? this.state().purchaseUomId
+        : principalAsPurchaseUomId(draft, catalog),
     });
   }
 

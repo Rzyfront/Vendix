@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { StreamTicketService } from '../../../../../core/services/stream-ticket.service';
 import { OrdersListSseService } from './orders-list-sse.service';
 
 /**
@@ -27,6 +28,12 @@ describe('OrdersListSseService — QUI-777', () => {
   // El proyecto usa Jasmine (no Jest), así que evitamos `jest.fn()` y
   // tipamos el stub como cualquier `any` con los hooks que necesitamos.
   let lastInstance: any;
+  let ticketCounter: number;
+  let streamUrlSpy: jasmine.Spy;
+
+  const flush = async () => {
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+  };
 
   class EventSourceStub {
     url: string;
@@ -44,14 +51,32 @@ describe('OrdersListSseService — QUI-777', () => {
     // `lastInstance` es module-level: sin reset, el test "sin token" ve el
     // stub del test anterior y falla por polución entre tests.
     lastInstance = undefined;
+    ticketCounter = 0;
     // `globalThis` en vez de `global`: el spec corre en Chrome (Karma),
     // donde `global` de Node no existe y tumbaba los 13 tests en beforeEach.
     (globalThis as any).EventSource = EventSourceStub;
-    localStorage.setItem(
-      'vendix_auth_state',
-      JSON.stringify({ tokens: { access_token: 'fake-jwt' } }),
-    );
-    TestBed.configureTestingModule({ providers: [OrdersListSseService] });
+    streamUrlSpy = jasmine
+      .createSpy('streamUrl')
+      .and.callFake((url: string) =>
+        Promise.resolve(`${url}?stream_ticket=ticket-${++ticketCounter}`),
+      );
+    TestBed.configureTestingModule({
+      providers: [
+        OrdersListSseService,
+        {
+          provide: StreamTicketService,
+          useValue: {
+            streamUrl: streamUrlSpy,
+            isAuthError: (err: unknown) =>
+              typeof err === 'object' &&
+              err !== null &&
+              'status' in err &&
+              ((err as { status?: unknown }).status === 401 ||
+                (err as { status?: unknown }).status === 403),
+          },
+        },
+      ],
+    });
     service = TestBed.inject(OrdersListSseService);
   });
 
@@ -62,27 +87,32 @@ describe('OrdersListSseService — QUI-777', () => {
       // beforeEach pudo fallar antes de crear el servicio.
     }
     delete (globalThis as any).EventSource;
-    localStorage.removeItem('vendix_auth_state');
   });
 
-  it('abre el SSE con JWT en query string al conectar', () => {
+  it('abre el SSE con stream_ticket efímero en query string al conectar (nunca JWT)', async () => {
     service.connect();
+    await flush();
     expect(lastInstance).toBeTruthy();
     expect(lastInstance.url).toContain('/store/orders/stream');
-    expect(lastInstance.url).toContain('token=fake-jwt');
+    expect(lastInstance.url).toContain('stream_ticket=ticket-1');
+    expect(lastInstance.url).not.toContain('token=');
     expect(service.connectionState()).toBe('connecting');
   });
 
-  it('connect() es idempotente: llamar dos veces seguidas abre un solo EventSource', () => {
+  it('connect() es idempotente: llamar dos veces seguidas abre un solo EventSource', async () => {
     service.connect();
+    await flush();
     const firstInstance = lastInstance;
     service.connect();
+    await flush();
     // La segunda llamada es no-op (no se reemplaza el EventSource vivo).
     expect(lastInstance).toBe(firstInstance);
+    expect(streamUrlSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('onmessage con order.status_changed actualiza lastRelevantEvent', () => {
+  it('onmessage con order.status_changed actualiza lastRelevantEvent', async () => {
     service.connect();
+    await flush();
     lastInstance.onopen?.();
     lastInstance.onmessage?.({
       data: JSON.stringify({
@@ -106,8 +136,9 @@ describe('OrdersListSseService — QUI-777', () => {
     expect(evt?.data.order_number).toBe('ORD-2026-001');
   });
 
-  it('onmessage con order.created actualiza lastCreatedEvent sin tocar lastRelevantEvent', () => {
+  it('onmessage con order.created actualiza lastCreatedEvent sin tocar lastRelevantEvent', async () => {
     service.connect();
+    await flush();
     lastInstance.onopen?.();
     lastInstance.onmessage?.({
       data: JSON.stringify({
@@ -133,8 +164,9 @@ describe('OrdersListSseService — QUI-777', () => {
     expect(service.lastEvent()).toBeTruthy();
   });
 
-  it('onmessage con order.created SIN order_id numerico se ignora', () => {
+  it('onmessage con order.created SIN order_id numerico se ignora', async () => {
     service.connect();
+    await flush();
     lastInstance.onopen?.();
     lastInstance.onmessage?.({
       data: JSON.stringify({
@@ -149,8 +181,9 @@ describe('OrdersListSseService — QUI-777', () => {
     expect(service.lastEvent()).toBeNull();
   });
 
-  it('acepta ticket KDS solo con id numérico y emite hidratación separada', () => {
+  it('acepta ticket KDS solo con id numérico y emite hidratación separada', async () => {
     service.connect();
+    await flush();
     lastInstance.onopen?.();
     lastInstance.onmessage?.({
       data: JSON.stringify({
@@ -165,8 +198,9 @@ describe('OrdersListSseService — QUI-777', () => {
     expect(service.lastCreatedEvent()).toBeNull();
   });
 
-  it('acepta order.items.updated y descarta tickets desconocidos o con id inválido', () => {
+  it('acepta order.items.updated y descarta tickets desconocidos o con id inválido', async () => {
     service.connect();
+    await flush();
     lastInstance.onopen?.();
     const send = (payload: unknown) => lastInstance.onmessage?.({ data: JSON.stringify(payload) });
     send({ id: 1, type: 'ticket.created', ticket: { order_id: '99' } });
@@ -179,22 +213,26 @@ describe('OrdersListSseService — QUI-777', () => {
     expect(service.hydrationEvents()).toEqual([{ id: 3, type: 'order.items.updated', order_id: 101 }]);
   });
 
-  it('conserva eventos de órdenes distintas recibidos en ráfaga', () => {
+  it('conserva eventos de órdenes distintas recibidos en ráfaga', async () => {
     service.connect();
+    await flush();
     lastInstance.onopen?.();
     lastInstance.onmessage?.({ data: JSON.stringify({ type: 'ticket.created', ticket: { order_id: 10 } }) });
     lastInstance.onmessage?.({ data: JSON.stringify({ type: 'ticket.ready', ticket: { order_id: 11 } }) });
     expect(service.hydrationEvents().map((event) => event.order_id)).toEqual([10, 11]);
   });
 
-  it('emite una señal al recuperar la conexión después de una caída', () => {
+  it('emite una señal al recuperar la conexión después de una caída y pide ticket nuevo', async () => {
     jasmine.clock().install();
     try {
       service.connect();
+      await flush();
       lastInstance.onopen?.();
       expect(service.recoveredConnection()).toBe(0);
       lastInstance.onerror?.();
       jasmine.clock().tick(1_000);
+      await flush();
+      expect(lastInstance.url).toContain('stream_ticket=ticket-2');
       lastInstance.onopen?.();
       expect(service.recoveredConnection()).toBe(1);
     } finally {
@@ -202,17 +240,20 @@ describe('OrdersListSseService — QUI-777', () => {
     }
   });
 
-  it('no reporta reconexión por un connect intencional después de disconnect', () => {
+  it('no reporta reconexión por un connect intencional después de disconnect', async () => {
     service.connect();
+    await flush();
     lastInstance.onopen?.();
     service.disconnect();
     service.connect();
+    await flush();
     lastInstance.onopen?.();
     expect(service.recoveredConnection()).toBe(0);
   });
 
-  it('ignora otros tipos del subject compartido', () => {
+  it('ignora otros tipos del subject compartido', async () => {
     service.connect();
+    await flush();
     lastInstance.onopen?.();
     lastInstance.onmessage?.({ data: JSON.stringify({ type: 'notification.new', data: { order_id: 99 } }) });
     expect(service.lastRelevantEvent()).toBeNull();
@@ -220,16 +261,18 @@ describe('OrdersListSseService — QUI-777', () => {
     expect(service.lastEvent()).toBeNull();
   });
 
-  it('onmessage con heartbeat (línea que empieza con ":") se ignora', () => {
+  it('onmessage con heartbeat (línea que empieza con ":") se ignora', async () => {
     service.connect();
+    await flush();
     lastInstance.onopen?.();
     lastInstance.onmessage?.({ data: ': heartbeat 1234' });
     expect(service.lastRelevantEvent()).toBeNull();
     expect(service.lastEvent()).toBeNull();
   });
 
-  it('onmessage con payload malformado se ignora sin throw', () => {
+  it('onmessage con payload malformado se ignora sin throw', async () => {
     service.connect();
+    await flush();
     lastInstance.onopen?.();
     expect(() =>
       lastInstance.onmessage?.({ data: 'no es JSON' }),
@@ -237,8 +280,9 @@ describe('OrdersListSseService — QUI-777', () => {
     expect(service.lastRelevantEvent()).toBeNull();
   });
 
-  it('onmessage con new_state FUERA del union OrderState se descarta (defensivo contra typos del backend)', () => {
+  it('onmessage con new_state FUERA del union OrderState se descarta (defensivo contra typos del backend)', async () => {
     service.connect();
+    await flush();
     lastInstance.onopen?.();
     lastInstance.onmessage?.({
       data: JSON.stringify({
@@ -260,8 +304,9 @@ describe('OrdersListSseService — QUI-777', () => {
     expect(service.lastRelevantEvent()).toBeNull();
   });
 
-  it('onmessage con new_state que SÍ está en el union actualiza lastRelevantEvent', () => {
+  it('onmessage con new_state que SÍ está en el union actualiza lastRelevantEvent', async () => {
     service.connect();
+    await flush();
     lastInstance.onopen?.();
     lastInstance.onmessage?.({
       data: JSON.stringify({
@@ -282,8 +327,9 @@ describe('OrdersListSseService — QUI-777', () => {
     expect(evt?.data.new_state).toBe('shipped');
   });
 
-  it('onerror cierra la conexión y programa reconexión (backoff exponencial)', () => {
+  it('onerror cierra la conexión y programa reconexión (backoff exponencial)', async () => {
     service.connect();
+    await flush();
     lastInstance.onopen?.();
     expect(service.connectionState()).toBe('open');
 
@@ -293,15 +339,17 @@ describe('OrdersListSseService — QUI-777', () => {
     expect(lastInstance.close).toHaveBeenCalled();
   });
 
-  it('sin token en localStorage: connect() cierra silenciosamente sin abrir EventSource', () => {
-    localStorage.removeItem('vendix_auth_state');
+  it('cuando el ticket responde 401: connect() cierra silenciosamente sin abrir EventSource', async () => {
+    streamUrlSpy.and.returnValue(Promise.reject({ status: 401 }));
     service.connect();
+    await flush();
     expect(lastInstance).toBeUndefined();
     expect(service.connectionState()).toBe('idle');
   });
 
-  it('disconnect() cierra el EventSource y limpia el timer de reconexión', () => {
+  it('disconnect() cierra el EventSource y limpia el timer de reconexión', async () => {
     service.connect();
+    await flush();
     lastInstance.onopen?.();
     expect(service.connectionState()).toBe('open');
 

@@ -515,7 +515,7 @@ function isMultiTokenQuery(query: string): boolean {
                       <span
                         class="text-[9px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded-full shrink-0"
                       >
-                        {{ availableStockLabel(product) }}
+                        {{ availableStockLabel(product, stockUnitCode(product)) }}
                       </span>
                     }
                     @if (product.active_promotion) {
@@ -708,7 +708,7 @@ function isMultiTokenQuery(query: string): boolean {
                         badgeStyle="solid"
                         class="absolute top-2 right-2 z-[1]"
                       >
-                        {{ product.stock }} Disponibles
+                        {{ availableStockLabel(product, stockUnitCode(product)) }}
                       </app-badge>
                     }
                   } @else if (product.track_inventory === false) {
@@ -1257,6 +1257,15 @@ export class PosProductSelectionComponent {
   readonly lowStockThreshold = signal(10);
   /** QUI-986: label of the mobile card's availability badge. */
   readonly availableStockLabel = availableStockLabel;
+
+  /**
+   * QUI-978: unidad de inventario de un producto medido (g, ml, mm) para que
+   * la tarjeta diga «1.000 g disponibles»; vacío si va por pieza.
+   */
+  stockUnitCode(product: Product): string | null {
+    const unit = this.saleUnitService.configFor(product).stockUnit;
+    return unit && unit.dimension !== 'count' ? unit.code : null;
+  }
   readonly allowNegativeStock = computed(() => this.cartService.allowNegativeStock());
 
   // Filter configuration for the options dropdown

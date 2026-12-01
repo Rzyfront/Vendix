@@ -854,7 +854,7 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Edita una variante existente: SKU, nombre, precio propio, oferta, existencias, atributos u opciones de servicio. Solo se cambian los campos enviados (semántica PATCH). Requiere product_variant_id: obtenlo con get_product. No sirve para variantes con reservas activas; cambiar existencias de una variante repartida en varias bodegas se rechaza (hazlo desde ajustes o transferencias).',
+        'Edita una variante existente: SKU, nombre, precio propio, oferta, existencias, atributos u opciones de servicio. Solo se cambian los campos enviados (semántica PATCH). Requiere product_variant_id: obtenlo con get_product. No sirve para variantes con reservas activas; cambiar existencias de una variante repartida en varias bodegas se rechaza (hazlo desde ajustes o transferencias). La imagen de la variante no se cambia aquí: usa manage_product_images con variant_id.',
       parameters: {
         type: 'object',
         properties: {

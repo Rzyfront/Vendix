@@ -14,6 +14,22 @@
     }
   </div>
 
+  @if (failedStoresText()) {
+    <div
+      class="flex items-start gap-3 p-3 rounded-lg bg-warning-light border border-warning/30"
+      role="status"
+    >
+      <app-icon
+        name="alert-triangle"
+        [size]="16"
+        class="text-warning shrink-0 mt-0.5"
+      />
+      <p class="text-xs text-text-secondary leading-relaxed">
+        {{ failedStoresText() }}
+      </p>
+    </div>
+  }
+
   <div class="grid grid-cols-1 gap-4 lg:grid-cols-3">
     <div
       class="lg:col-span-2 bg-surface rounded-xl shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:border md:border-border overflow-hidden flex flex-col"
@@ -23,10 +39,12 @@
       >
         <div class="min-w-0">
           <h3 class="font-semibold text-text-primary text-sm">
-            Resumen de ganancias
+            Ventas y margen bruto
           </h3>
           <p class="text-xs text-text-secondary">
-            Ingresos, costos y ganancia neta por período
+            Ventas finalizadas por mes, sin IVA, menos el costo de lo vendido.
+            No descuenta gastos ni reembolsos: la Ganancia del mes es la de Mis
+            Tiendas.
           </p>
         </div>
 
@@ -56,7 +74,7 @@
         } @else if (!hasRevenueTrend()) {
           <app-empty-state
             icon="bar-chart-2"
-            title="No hay tendencia de ganancias"
+            title="No hay ventas en el período"
             description="Cuando existan ventas finalizadas se mostrará la evolución mensual."
             [showActionButton]="false"
             size="sm"
