@@ -1,4 +1,5 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from 'src/common/errors';
 import { CarrierDeliveryService } from './carrier-delivery.service';
@@ -66,7 +67,7 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
       {} as any,
       {} as any,
       routeFlow,
-      eventEmitter,
+      eventEmitter as unknown as EventEmitter2,
       {} as any,
     );
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
