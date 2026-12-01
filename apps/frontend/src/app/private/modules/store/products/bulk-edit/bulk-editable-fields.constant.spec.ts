@@ -2,7 +2,10 @@ import {
   findBulkEditableField,
   getVisibleBulkEditGroups,
 } from './bulk-editable-fields.constant';
-import { coerceBulkEditValue } from './products-bulk-edit-page.component';
+import {
+  coerceBulkEditValue,
+  extractPriceAdjustments,
+} from './products-bulk-edit-page.component';
 import {
   KDS_DEFAULT_OPTION_VALUE,
   type BulkEditFieldContext,
@@ -136,5 +139,88 @@ describe('bulk-editable-fields registry (QUI-752)', () => {
     const keys = keysOf({ targetType: 'physical', industries: ['retail'] }, 'price_tiers');
     expect(keys).toEqual(['has_multiple_price_tiers', 'price_tier_action']);
     expect(findBulkEditableField('price_tier_action')?.control).toBe('price-tier-action');
+  });
+});
+
+describe('QUI-753 — categorías y marca', () => {
+  const field = (key: Parameters<typeof findBulkEditableField>[0]) =>
+    findBulkEditableField(key)!;
+
+  it('el grupo classification ofrece categorías y marca para cualquier tipo', () => {
+    for (const targetType of ['physical', 'service', 'prepared'] as const) {
+      expect(
+        keysOf({ targetType, industries: ['restaurant', 'service'] }, 'classification'),
+      ).toEqual(['category_action', 'brand_action']);
+    }
+  });
+
+  it('category_action: modo explícito y ids limpios; sin ids no se envía', () => {
+    expect(
+      coerceBulkEditValue(field('category_action'), {
+        mode: 'replace',
+        ids: ['3', 3, 4],
+      }),
+    ).toEqual({ mode: 'replace', ids: [3, 4] });
+    expect(
+      coerceBulkEditValue(field('category_action'), { mode: 'add', ids: [] }),
+    ).toBeUndefined();
+  });
+
+  it('brand_action: set exige marca; clear viaja sin id', () => {
+    expect(
+      coerceBulkEditValue(field('brand_action'), { mode: 'set', id: '8' }),
+    ).toEqual({ mode: 'set', id: 8 });
+    expect(
+      coerceBulkEditValue(field('brand_action'), { mode: 'set', id: null }),
+    ).toBeUndefined();
+    expect(
+      coerceBulkEditValue(field('brand_action'), { mode: 'clear', id: 8 }),
+    ).toEqual({ mode: 'clear' });
+  });
+});
+
+describe('QUI-754 — extractPriceAdjustments', () => {
+  const ops = (over: Record<string, unknown> = {}) => ({
+    base_price: { op: 'set', round_to: null },
+    cost_price: { op: 'set', round_to: null },
+    sale_price: { op: 'set', round_to: null },
+    profit_margin: { op: 'set', round_to: null },
+    ...over,
+  });
+
+  it('«Fijar» deja el valor absoluto tal cual (sin regresión)', () => {
+    const payload: Record<string, unknown> = { base_price: 1500 };
+    extractPriceAdjustments(payload, ops());
+    expect(payload).toEqual({ base_price: 1500 });
+  });
+
+  it('una operación relativa viaja como instrucción, nunca como resultado', () => {
+    const payload: Record<string, unknown> = { base_price: 8, cost_price: 900 };
+    extractPriceAdjustments(
+      payload,
+      ops({ base_price: { op: 'increase_pct', round_to: 100 } }),
+    );
+    expect(payload).toEqual({
+      cost_price: 900,
+      price_adjustments: {
+        base_price: { op: 'increase_pct', value: 8, round_to: 100 },
+      },
+    });
+  });
+
+  it('valor vacío o cero con operación relativa no se envía', () => {
+    const payload: Record<string, unknown> = { sale_price: 0 };
+    extractPriceAdjustments(
+      payload,
+      ops({ sale_price: { op: 'decrease_amount', round_to: null } }),
+    );
+    expect(payload).toEqual({});
+  });
+
+  it('el registro marca como ajustables exactamente los cuatro precios', () => {
+    for (const key of ['base_price', 'cost_price', 'sale_price', 'profit_margin'] as const) {
+      expect(findBulkEditableField(key)?.adjustable).toBe(true);
+    }
+    expect(findBulkEditableField('weight')?.adjustable).toBeUndefined();
   });
 });

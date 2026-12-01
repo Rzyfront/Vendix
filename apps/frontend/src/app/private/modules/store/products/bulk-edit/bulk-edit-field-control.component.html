@@ -51,6 +51,89 @@
   <!-- Control: solo existe si el campo está activado -->
   @if (active()) {
     <div class="border-t border-border/60 p-3" [formGroup]="form()">
+      @if (field().adjustable && adjustmentGroup()) {
+        <!-- QUI-754: «Fijar» o ajuste relativo; el backend calcula el resultado -->
+        <div class="space-y-3">
+          <div [formGroup]="adjustmentGroup()!">
+            <app-input-buttons
+              formControlName="op"
+              label="Operación"
+              [options]="priceOpOptions()"
+            />
+          </div>
+
+          @if (priceOp === 'set') {
+            @if (field().control === 'currency') {
+              <app-input
+                [formControlName]="field().key"
+                [currency]="true"
+                size="sm"
+                placeholder="0"
+              />
+            } @else {
+              <app-input
+                [formControlName]="field().key"
+                type="number"
+                size="sm"
+                [min]="field().min ?? ''"
+                [max]="field().max ?? ''"
+                [placeholder]="field().suffix ? 'Valor en ' + field().suffix! : 'Valor'"
+              />
+            }
+          } @else {
+            @if (priceOpIsPercent) {
+              <app-input
+                [formControlName]="field().key"
+                type="number"
+                size="sm"
+                [min]="0"
+                label="Porcentaje (%)"
+                placeholder="Ej: 8"
+              />
+            } @else if (field().control === 'currency') {
+              <app-input
+                [formControlName]="field().key"
+                [currency]="true"
+                size="sm"
+                label="Monto"
+                placeholder="0"
+              />
+            } @else {
+              <app-input
+                [formControlName]="field().key"
+                type="number"
+                size="sm"
+                [min]="0"
+                label="Puntos"
+                placeholder="Ej: 5"
+              />
+            }
+
+            <div [formGroup]="adjustmentGroup()!">
+              <app-input
+                formControlName="round_to"
+                type="number"
+                size="sm"
+                [min]="0"
+                label="Redondear al múltiplo de (opcional)"
+                placeholder="1 = a la unidad, 100 = a la centena"
+              />
+            </div>
+
+            <div class="rounded-lg border border-blue-200 bg-blue-50/80 p-2.5 text-[11px] leading-relaxed text-blue-700">
+              <div class="flex items-start gap-1.5">
+                <app-icon name="info" [size]="13" class="mt-0.5 shrink-0" />
+                <span>
+                  El nuevo valor se calcula producto por producto sobre su valor
+                  actual. En la vista previa verás el valor actual y el
+                  resultante de cada uno. Si un resultado queda negativo, se
+                  deja en 0.
+                </span>
+              </div>
+            </div>
+          }
+        </div>
+      } @else {
       @switch (field().control) {
         @case ('toggle') {
           <app-setting-toggle
@@ -284,6 +367,78 @@
             </div>
           </div>
         }
+
+        @case ('category-action') {
+          <!-- QUI-753: modo explícito; reemplazar va marcado como destructivo -->
+          <div class="space-y-3" [formGroupName]="field().key">
+            <app-input-buttons
+              formControlName="mode"
+              label="Modo de operación"
+              [options]="taxActionModeOptions"
+            />
+
+            @switch (taxActionMode) {
+              @case ('add') {
+                <div class="rounded-lg border border-blue-200 bg-blue-50/80 p-2.5 text-[11px] leading-relaxed text-blue-700">
+                  <div class="flex items-start gap-1.5">
+                    <app-icon name="info" [size]="13" class="mt-0.5 shrink-0" />
+                    <span><b>Añadir:</b> Las categorías seleccionadas se suman a las que ya tiene cada producto.</span>
+                  </div>
+                </div>
+              }
+              @case ('remove') {
+                <div class="rounded-lg border border-amber-200 bg-amber-50/80 p-2.5 text-[11px] leading-relaxed text-amber-700">
+                  <div class="flex items-start gap-1.5">
+                    <app-icon name="alert-triangle" [size]="13" class="mt-0.5 shrink-0" />
+                    <span><b>Quitar:</b> Se quitan solo las categorías seleccionadas; las demás se mantienen.</span>
+                  </div>
+                </div>
+              }
+              @case ('replace') {
+                <div class="rounded-lg border border-rose-200 bg-rose-50/80 p-2.5 text-[11px] leading-relaxed text-rose-700">
+                  <div class="flex items-start gap-1.5">
+                    <app-icon name="alert-circle" [size]="13" class="mt-0.5 shrink-0" />
+                    <span><b>Reemplazar (destructivo):</b> Cada producto queda solo con las categorías seleccionadas; las que tenía se borran. Revisa la vista previa antes de confirmar.</span>
+                  </div>
+                </div>
+              }
+            }
+
+            <app-multi-selector
+              formControlName="ids"
+              [label]="'Categorías a ' + (taxActionMode === 'remove' ? 'quitar' : (taxActionMode === 'add' ? 'añadir' : 'dejar'))"
+              [options]="multiSelectorTaxOptions()"
+              placeholder="Selecciona una o varias categorías..."
+              size="sm"
+            />
+          </div>
+        }
+
+        @case ('brand-action') {
+          <div class="space-y-3" [formGroupName]="field().key">
+            <app-input-buttons
+              formControlName="mode"
+              label="Operación"
+              [options]="brandModeOptions"
+            />
+            @if (taxActionMode === 'clear') {
+              <div class="rounded-lg border border-amber-200 bg-amber-50/80 p-2.5 text-[11px] leading-relaxed text-amber-700">
+                <div class="flex items-start gap-1.5">
+                  <app-icon name="alert-triangle" [size]="13" class="mt-0.5 shrink-0" />
+                  <span>Los productos seleccionados quedarán sin marca.</span>
+                </div>
+              </div>
+            } @else {
+              <app-selector
+                formControlName="id"
+                [options]="options()"
+                placeholder="Selecciona la marca"
+                size="sm"
+              />
+            }
+          </div>
+        }
+      }
       }
     </div>
   }

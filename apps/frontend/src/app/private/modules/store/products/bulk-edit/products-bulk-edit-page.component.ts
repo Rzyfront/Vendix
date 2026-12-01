@@ -85,6 +85,8 @@ import {
   type TaxCategory,
 } from '../interfaces';
 import { TaxesService } from '../services/taxes.service';
+import { CategoriesService } from '../services/categories.service';
+import { BrandsService } from '../services/brands.service';
 import { BulkArchiveConfirmModalComponent } from './bulk-archive-confirm-modal.component';
 import { BulkChangesPanelComponent } from './bulk-changes-panel.component';
 import { BulkConfirmModalComponent } from './bulk-confirm-modal.component';
@@ -117,6 +119,12 @@ import {
   BulkEditableFieldKey,
   BulkRelationalPriceTierAction,
   RelationalActionMode,
+  BULK_ADJUSTABLE_PRICE_FIELDS,
+  type BulkAdjustablePriceField,
+  type BulkBrandAction,
+  type BulkPriceAdjustment,
+  type BulkPriceAdjustmentOp,
+  type BulkRelationalCategoryAction,
 } from './bulk-edit.interface';
 import {
   ProductsBulkEditService,
@@ -154,6 +162,8 @@ export class ProductsBulkEditPageComponent {
   private readonly authFacade = inject(AuthFacade);
   private readonly uomService = inject(UomService);
   private readonly taxesService = inject(TaxesService);
+  private readonly categoriesService = inject(CategoriesService);
+  private readonly brandsService = inject(BrandsService);
   private readonly priceTierCache = inject(PriceTierCacheService);
   private readonly kdsStationsService = inject(KdsStationsService);
   private readonly toastService = inject(ToastService);
@@ -351,6 +361,10 @@ export class ProductsBulkEditPageComponent {
       payload[key] = coerced;
     }
 
+    // QUI-754 — los precios con operación relativa viajan como instrucción
+    // en `price_adjustments`, nunca como valor calculado en el navegador.
+    extractPriceAdjustments(payload, value['price_adjustments']);
+
     return payload as BulkEditableChanges;
   });
 
@@ -388,6 +402,11 @@ export class ProductsBulkEditPageComponent {
   readonly priceTiers = signal<PriceTier[]>([]);
   /** `true` cuando el catálogo de tarifas ya respondió (vacío o no). */
   readonly priceTiersLoaded = signal<boolean>(false);
+
+  /** Categorías de la tienda (`optionsRef: 'categories'`). */
+  readonly categoryOptions = signal<SelectorOption[]>([]);
+  /** Marcas de la tienda (`optionsRef: 'brands'`). */
+  readonly brandOptions = signal<SelectorOption[]>([]);
 
   readonly priceTierOptions = computed<SelectorOption[]>(() =>
     this.priceTiers().map((tier) => {
@@ -479,6 +498,7 @@ export class ProductsBulkEditPageComponent {
     this.loadTemplateCatalog();
     this.loadTaxCategories();
     this.loadPriceTiers();
+    this.loadClassificationCatalogs();
 
     // Las estaciones KDS solo existen para tiendas con industria restaurante:
     // se piden una única vez, cuando la señal de industrias lo confirma.
@@ -585,6 +605,30 @@ export class ProductsBulkEditPageComponent {
       .subscribe({
         next: (taxes) => this.taxCategories.set(taxes),
         error: () => this.taxCategories.set([]),
+      });
+  }
+
+  /** Categorías y marcas de la tienda (mismo origen que el form individual). */
+  private loadClassificationCatalogs(): void {
+    this.categoriesService
+      .getAllCategories()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (categories) =>
+          this.categoryOptions.set(
+            (categories ?? []).map((cat) => ({ value: cat.id, label: cat.name })),
+          ),
+        error: () => this.categoryOptions.set([]),
+      });
+    this.brandsService
+      .getAllBrands()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (brands) =>
+          this.brandOptions.set(
+            (brands ?? []).map((brand) => ({ value: brand.id, label: brand.name })),
+          ),
+        error: () => this.brandOptions.set([]),
       });
   }
 
@@ -851,9 +895,12 @@ function buildChangesFormDefaults(): Record<string, unknown> {
       defaults[field.key] = { length: null, width: null, height: null };
     } else if (
       field.control === 'tax-action' ||
-      field.control === 'price-tier-action'
+      field.control === 'price-tier-action' ||
+      field.control === 'category-action'
     ) {
       defaults[field.key] = { mode: 'add', ids: [] };
+    } else if (field.control === 'brand-action') {
+      defaults[field.key] = { mode: 'set', id: null };
     } else if (field.control === 'toggle') {
       defaults[field.key] = false;
     } else if (field.key === 'product_type') {
@@ -864,6 +911,7 @@ function buildChangesFormDefaults(): Record<string, unknown> {
       defaults[field.key] = null;
     }
   }
+  defaults['price_adjustments'] = buildPriceAdjustmentDefaults();
   return defaults;
 }
 
@@ -886,11 +934,19 @@ function buildChangesForm(): FormGroup<{ [key: string]: AbstractControl }> {
     }
     if (
       field.control === 'tax-action' ||
-      field.control === 'price-tier-action'
+      field.control === 'price-tier-action' ||
+      field.control === 'category-action'
     ) {
       controls[field.key] = new FormGroup({
         mode: new FormControl<string>('add', { nonNullable: true }),
         ids: new FormControl<number[]>([], { nonNullable: true }),
+      });
+      continue;
+    }
+    if (field.control === 'brand-action') {
+      controls[field.key] = new FormGroup({
+        mode: new FormControl<string>('set', { nonNullable: true }),
+        id: new FormControl<number | null>(null),
       });
       continue;
     }
@@ -909,7 +965,96 @@ function buildChangesForm(): FormGroup<{ [key: string]: AbstractControl }> {
     controls[field.key] = new FormControl<string | number | null>(null);
   }
 
+  // QUI-754 — operación y redondeo de cada precio ajustable. No es un campo
+  // del registro: acompaña al control del precio (que guarda el valor).
+  const adjustments: { [key: string]: AbstractControl } = {};
+  for (const key of BULK_ADJUSTABLE_PRICE_FIELDS) {
+    adjustments[key] = new FormGroup({
+      op: new FormControl<string>('set', { nonNullable: true }),
+      round_to: new FormControl<number | null>(null),
+    });
+  }
+  controls['price_adjustments'] = new FormGroup(adjustments);
+
   return new FormGroup<{ [key: string]: AbstractControl }>(controls);
+}
+
+/** Estado inicial de las operaciones de precio: todas en «Fijar». */
+export function buildPriceAdjustmentDefaults(): Record<
+  BulkAdjustablePriceField,
+  { op: string; round_to: number | null }
+> {
+  const defaults = {} as Record<
+    BulkAdjustablePriceField,
+    { op: string; round_to: number | null }
+  >;
+  for (const key of BULK_ADJUSTABLE_PRICE_FIELDS) {
+    defaults[key] = { op: 'set', round_to: null };
+  }
+  return defaults;
+}
+
+const PRICE_ADJUSTMENT_OPS: readonly BulkPriceAdjustmentOp[] = [
+  'increase_pct',
+  'decrease_pct',
+  'increase_amount',
+  'decrease_amount',
+];
+
+/** Redondea a 2 decimales: el DTO rechaza más precisión con un 400. */
+function toTwoDecimals(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/**
+ * QUI-754 — mueve a `price_adjustments` los precios cuya operación no es
+ * «Fijar». MUTA `payload`: el campo fijo y su ajuste nunca viajan juntos.
+ *
+ * El navegador NO calcula el resultado: manda `{ op, value, round_to? }` y el
+ * backend devuelve en el preview el valor final por producto. Un valor vacío o
+ * ≤ 0 con operación relativa no se envía (el backend lo rechazaría).
+ */
+export function extractPriceAdjustments(
+  payload: Record<string, unknown>,
+  rawAdjustments: unknown,
+): void {
+  if (!rawAdjustments || typeof rawAdjustments !== 'object') return;
+  const raw = rawAdjustments as Record<string, { op?: unknown; round_to?: unknown } | undefined>;
+  const collected: Partial<Record<BulkAdjustablePriceField, BulkPriceAdjustment>> = {};
+
+  for (const key of BULK_ADJUSTABLE_PRICE_FIELDS) {
+    if (!(key in payload)) continue;
+    const op = raw[key]?.op;
+    if (
+      typeof op !== 'string' ||
+      !PRICE_ADJUSTMENT_OPS.includes(op as BulkPriceAdjustmentOp)
+    ) {
+      continue; // «Fijar»: el valor absoluto viaja como siempre.
+    }
+    const value = payload[key];
+    delete payload[key];
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+      continue;
+    }
+    const adjustment: BulkPriceAdjustment = {
+      op: op as BulkPriceAdjustmentOp,
+      value: toTwoDecimals(value),
+    };
+    const roundTo = Number(raw[key]?.round_to);
+    if (
+      raw[key]?.round_to !== null &&
+      raw[key]?.round_to !== '' &&
+      Number.isFinite(roundTo) &&
+      roundTo > 0
+    ) {
+      adjustment.round_to = toTwoDecimals(roundTo);
+    }
+    collected[key] = adjustment;
+  }
+
+  if (Object.keys(collected).length > 0) {
+    payload['price_adjustments'] = collected;
+  }
 }
 
 const RELATIONAL_MODES: readonly RelationalActionMode[] = [
@@ -940,6 +1085,20 @@ export function coerceBulkPriceTierAction(
   ];
   if (ids.length === 0) return undefined;
   return { mode, ids };
+}
+
+/**
+ * `{ mode, id }` del control de marca → cuerpo de `brand_action` (QUI-753).
+ * `set` sin marca elegida no se envía; `clear` viaja sin `id`.
+ */
+export function coerceBulkBrandAction(raw: unknown): BulkBrandAction | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const action = raw as { mode?: unknown; id?: unknown };
+  if (action.mode === 'clear') return { mode: 'clear' };
+  if (action.mode !== 'set') return undefined;
+  const id = Number(action.id);
+  if (!Number.isInteger(id) || id <= 0) return undefined;
+  return { mode: 'set', id };
 }
 
 /** Numéricos cuyo vacío significa `null` (limpiar), no "no elegí". */
@@ -975,6 +1134,14 @@ export function coerceBulkEditValue(
 
     case 'price-tier-action':
       return coerceBulkPriceTierAction(raw);
+
+    case 'category-action':
+      return coerceBulkPriceTierAction(raw) as
+        | BulkRelationalCategoryAction
+        | undefined;
+
+    case 'brand-action':
+      return coerceBulkBrandAction(raw);
 
     case 'number':
     case 'currency': {

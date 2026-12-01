@@ -263,6 +263,44 @@ export class BulkEditFieldControlComponent {
     this.writeInclusiveMap(withoutTaxFromMap(this.taxInclusiveMap(), id));
   }
 
+  /** Modos de la marca (QUI-753). */
+  readonly brandModeOptions: InputButtonOption[] = [
+    { value: 'set', label: 'Asignar marca' },
+    { value: 'clear', label: 'Quitar marca' },
+  ];
+
+  /**
+   * Operaciones de un precio ajustable (QUI-754). «Fijar» es el comportamiento
+   * de siempre. En el margen, que ya es un porcentaje, el monto son puntos.
+   */
+  readonly priceOpOptions = computed<InputButtonOption[]>(() => {
+    const unit = this.field().key === 'profit_margin' ? 'puntos' : 'monto';
+    return [
+      { value: 'set', label: 'Fijar' },
+      { value: 'increase_pct', label: 'Subir %' },
+      { value: 'decrease_pct', label: 'Bajar %' },
+      { value: 'increase_amount', label: `Subir ${unit}` },
+      { value: 'decrease_amount', label: `Bajar ${unit}` },
+    ];
+  });
+
+  /** Grupo `{ op, round_to }` del precio ajustable dentro del formulario. */
+  readonly adjustmentGroup = computed<FormGroup | null>(() =>
+    this.field().adjustable
+      ? ((this.form().get(['price_adjustments', this.field().key]) as FormGroup | null) ??
+        null)
+      : null,
+  );
+
+  /** Operación actual del precio ajustable (`set` = «Fijar»). */
+  get priceOp(): string {
+    return this.adjustmentGroup()?.get('op')?.value ?? 'set';
+  }
+
+  get priceOpIsPercent(): boolean {
+    return this.priceOp === 'increase_pct' || this.priceOp === 'decrease_pct';
+  }
+
   /** Modo actual de la acción de impuestos para renderizado condicional del aviso. */
   get taxActionMode(): string {
     const group = this.form().get(this.field().key) as FormGroup | null;

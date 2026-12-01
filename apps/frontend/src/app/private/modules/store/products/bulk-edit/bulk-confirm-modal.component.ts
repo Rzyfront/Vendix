@@ -246,6 +246,15 @@ export class BulkConfirmModalComponent {
     if (key === 'price_tiers' || key === 'price_tier_action') {
       return 'Tarifas';
     }
+    if (key === 'categories' || key === 'category_action') {
+      return 'Categorías';
+    }
+    if (key === 'brand' || key === 'brand_action') {
+      return 'Marca';
+    }
+    if (key === 'price_adjustments') {
+      return 'Ajustes de precio';
+    }
     return (
       findBulkEditableField(key as BulkEditableFieldKey)?.label ?? key
     );
@@ -342,6 +351,14 @@ export class BulkConfirmModalComponent {
       return 'Sin definir';
     }
 
+    // QUI-753 — la marca viaja como `{ id, name }` o `null` (sin marca).
+    if (field === 'brand') {
+      if (value && typeof value === 'object' && 'name' in value) {
+        return String((value as { name: unknown }).name);
+      }
+      return 'Sin marca';
+    }
+
     if (value === null || value === undefined || value === '') {
       return '—';
     }
@@ -350,7 +367,9 @@ export class BulkConfirmModalComponent {
     }
     if (Array.isArray(value)) {
       if (value.length === 0) {
-        return field === 'price_tiers' ? 'Ninguna' : 'Ninguno';
+        return field === 'price_tiers' || field === 'categories'
+          ? 'Ninguna'
+          : 'Ninguno';
       }
       // Diffs relacionales (`price_tiers`, `tax_categories`) viajan como
       // `{ id, name }`: se muestran por nombre, no como `[object Object]`.

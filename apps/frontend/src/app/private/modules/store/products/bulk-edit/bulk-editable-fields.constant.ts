@@ -217,6 +217,13 @@ export const BULK_EDIT_FIELD_GROUPS: readonly BulkEditFieldGroup[] = [
     hint: 'El tipo elegido decide qué configuraciones se pueden editar en lote.',
   },
   {
+    // QUI-753 — categorías y marca, con modo explícito por campo.
+    key: 'classification',
+    label: 'Categorías y Marca',
+    icon: 'folder',
+    hint: 'Elige si añades, quitas o reemplazas: el preview muestra cómo queda cada producto.',
+  },
+  {
     // html:182-195 — sección "Precios y Rentabilidad", icono `dollar-sign`.
     key: 'pricing',
     label: 'Precios y Rentabilidad',
@@ -332,6 +339,7 @@ export const BULK_EDITABLE_FIELDS = [
     control: 'currency',
     productTypes: ALL_TYPES,
     min: 0,
+    adjustable: true,
   },
   {
     // html:215-224.
@@ -344,6 +352,7 @@ export const BULK_EDITABLE_FIELDS = [
     productTypes: ALL_TYPES,
     suffix: '%',
     min: 0,
+    adjustable: true,
   },
   {
     // html:226-243. La etiqueta alterna a "Precio por kg (PVP)" con
@@ -356,6 +365,7 @@ export const BULK_EDITABLE_FIELDS = [
     control: 'currency',
     productTypes: ALL_TYPES,
     min: 0,
+    adjustable: true,
   },
   {
     // html:246-253. El formulario individual NO gatea este campo por tipo, así
@@ -387,6 +397,26 @@ export const BULK_EDITABLE_FIELDS = [
     productTypes: ALL_TYPES,
     min: 0,
     dependsOn: 'is_on_sale',
+    adjustable: true,
+  },
+  {
+    key: 'category_action',
+    label: 'Categorías',
+    description:
+      'Añade, quita o reemplaza categorías en los productos seleccionados.',
+    group: 'classification',
+    control: 'category-action',
+    productTypes: ALL_TYPES,
+    optionsRef: 'categories',
+  },
+  {
+    key: 'brand_action',
+    label: 'Marca',
+    description: 'Asigna una marca a los productos seleccionados o quítasela.',
+    group: 'classification',
+    control: 'brand-action',
+    productTypes: ALL_TYPES,
+    optionsRef: 'brands',
   },
   {
     key: 'tax_category_action',
