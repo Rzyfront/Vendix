@@ -242,11 +242,44 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
       expect(amount.value).toBe(123);
     });
 
-    it('Enter quita el foco para confirmar en todos los navegadores', () => {
+    it('Enter recalcula el plan sin perder el foco y el change posterior es no-op', () => {
       const el = openInstallments();
-      const blur = spyOn(el, 'blur').and.callThrough();
+      const reset = spyOn(component, 'resetInstallments').and.callThrough();
+      el.focus();
+      el.value = '5';
       el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-      expect(blur).toHaveBeenCalledTimes(1);
+      fixture.detectChanges();
+      expect(document.activeElement).toBe(el);
+      expect(el.value).toBe('5');
+      expect(component.installmentsArray.length).toBe(5);
+      expect(reset).toHaveBeenCalledTimes(1);
+      const rows = [...component.installmentsArray.controls];
+
+      fire(el, el.value, 'change');
+      expect(reset).toHaveBeenCalledTimes(1);
+      expect(component.installmentsArray.controls).toEqual(rows);
+    });
+
+    it('un negativo en CUOTAS queda en 1 cuota', () => {
+      const el = openInstallments();
+      fire(el, '-3', 'change');
+      expect(el.value).toBe('1');
+      expect(component.installmentsArray.length).toBe(1);
+    });
+
+    it('reparte con residuo en la última cuota: total 100 en 7 cuotas suma exactamente 100', () => {
+      fixture.componentRef.setInput('order', { ...ORDER, total_amount: 100 } as any);
+      setMode('installments');
+      component.resetInstallments(7);
+      fixture.detectChanges();
+      const amounts = component.installmentsArray.controls.map((g) =>
+        Number(g.controls['amount'].value),
+      );
+      expect(amounts.length).toBe(7);
+      expect(amounts.slice(0, 6).every((a) => a === 14.29)).toBeTrue();
+      expect(amounts[6]).toBe(14.26);
+      expect(Math.round(amounts.reduce((s, a) => s + a, 0) * 100)).toBe(10000);
+      expect(component.installmentsBalanced()).toBeTrue();
     });
   });
 

@@ -266,8 +266,10 @@ export class PopPaymentStepComponent {
   /**
    * Genera N cuotas cada X días repartiendo el saldo (residuo en la última para
    * que la suma cuadre exacto). Fechas en la timezone de la tienda (no UTC).
+   * Devuelve `false` si no pudo generar (fechas fuera de rango) y el plan
+   * anterior queda intacto.
    */
-  generateInstallments(): void {
+  generateInstallments(): boolean {
     const count = Math.max(1, Math.trunc(this.installmentCount()));
     const everyDays = Math.max(1, Math.trunc(this.installmentEveryDays()));
     const balance = this.pendingBalance();
@@ -280,7 +282,7 @@ export class PopPaymentStepComponent {
     // Guarda técnica: un intervalo enorme (p. ej. `1e8` días) da fechas fuera
     // del rango de `Date`; formatearlas lanza RangeError y dejaría el FormArray
     // a medio llenar. Se conserva el plan anterior sin tocarlo.
-    if (dates.some((d) => Number.isNaN(d.getTime()))) return;
+    if (dates.some((d) => Number.isNaN(d.getTime()))) return false;
     const arr = this.form.controls.installments;
     arr.clear();
     let assigned = 0;
@@ -290,6 +292,7 @@ export class PopPaymentStepComponent {
       arr.push(this.createInstallmentGroup(this.dateISOFromInstant(date), amount));
     });
     this.form.updateValueAndValidity();
+    return true;
   }
 
   addInstallmentRow(): void {
@@ -320,15 +323,19 @@ export class PopPaymentStepComponent {
 
   /**
    * QUI-713 — al confirmar el valor de CUOTAS / CADA (DÍAS) (evento `change`:
-   * blur, Enter o spinner; no cada tecla) se recalcula la plantilla. "Generar"
-   * sigue siendo el reset explícito.
+   * blur o spinner; y Enter, que llama a este mismo handler sin quitar el foco)
+   * se recalcula la plantilla. "Generar" sigue siendo el reset explícito.
    *
    * No se normaliza en `(input)`: hacerlo reescribía el campo mientras el
    * operador lo borraba (Backspace → "1" → teclear 4 → "14"). Al confirmar, un
    * valor vacío o no numérico conserva el anterior, los decimales se truncan,
-   * el mínimo es 1 y el input se reescribe con el valor realmente usado. Si el
-   * valor efectivo no cambió no se regenera (se conservan las cuotas editadas a
-   * mano), salvo que aún no haya filas.
+   * el mínimo es 1 y el input se reescribe con el valor realmente usado.
+   *
+   * Se regenera solo si hace falta: CUOTAS cuando no coincide con el número de
+   * filas; CADA (DÍAS) cuando cambió o aún no hay filas. Así se conservan las
+   * cuotas editadas a mano y el `change` que sigue a un Enter es un no-op. Si la
+   * generación falla (fechas fuera de rango), campo y valor vuelven al anterior
+   * para que el campo nunca muestre un valor que el plan no usa.
    */
   onInstallmentParamsChange(event: Event, field: 'count' | 'everyDays'): void {
     const target = this.installmentParamSignal(field);
@@ -337,21 +344,14 @@ export class PopPaymentStepComponent {
     const next = this.parseInstallmentParam(input.value, prev);
     target.set(next);
     input.value = String(next);
-    if (
-      this.form.controls.mode.value === 'installments' &&
-      (next !== prev || this.form.controls.installments.length === 0)
-    ) {
-      this.generateInstallments();
+    if (this.form.controls.mode.value !== 'installments') return;
+    const rows = this.form.controls.installments.length;
+    const needsRegen =
+      field === 'count' ? next !== rows : next !== prev || rows === 0;
+    if (needsRegen && !this.generateInstallments()) {
+      target.set(prev);
+      input.value = String(prev);
     }
-  }
-
-  /**
-   * Enter confirma el valor en todos los navegadores: fuera de un `<form>`,
-   * Firefox/Safari no disparan `change` al pulsar Enter. Quitar el foco lo
-   * dispara una sola vez (Chromium no lo repite si el valor ya se confirmó).
-   */
-  confirmOnEnter(event: Event): void {
-    (event.target as HTMLInputElement).blur();
   }
 
   private installmentParamSignal(field: 'count' | 'everyDays') {

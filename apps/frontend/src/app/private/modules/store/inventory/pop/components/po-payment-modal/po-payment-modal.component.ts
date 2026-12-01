@@ -401,7 +401,7 @@ export interface PoPaymentModalOrder {
                     [value]="installmentsCount()"
                     min="1"
                     (change)="onInstallmentsCountChange($event)"
-                    (keydown.enter)="confirmOnEnter($event)"
+                    (keydown.enter)="onInstallmentsCountChange($event)"
                   />
                   <span class="po-installments-every">cada 30 días</span>
                 </div>
@@ -1079,7 +1079,8 @@ export class PoPaymentModalComponent {
   // ── Installments FormArray ─────────────────────────────────────────
   /**
    * QUI-713 — CUOTAS se confirma en `change` (blur, Enter o spinner), no en
-   * cada tecla: normalizar en `(input)` reescribía el campo al borrarlo
+   * cada tecla (Enter llama a este handler sin quitar el foco; el `change`
+   * posterior es un no-op): normalizar en `(input)` reescribía el campo al borrarlo
    * (Backspace → "1" → teclear 4 → "14"). Vacío o no numérico conserva el
    * valor anterior, los decimales se truncan, el mínimo es 1 y el input muestra
    * el valor usado. Si no cambió, se conservan las cuotas editadas a mano.
@@ -1093,11 +1094,6 @@ export class PoPaymentModalComponent {
       raw === '' || !Number.isFinite(parsed) ? prev : Math.max(1, Math.trunc(parsed));
     input.value = String(next);
     if (next !== prev) this.resetInstallments(next);
-  }
-
-  /** Enter confirma en todos los navegadores (Firefox/Safari no emiten `change`). */
-  confirmOnEnter(event: Event): void {
-    (event.target as HTMLInputElement).blur();
   }
 
   onInstallmentDateChange(index: number, event: Event): void {
@@ -1128,7 +1124,9 @@ export class PoPaymentModalComponent {
   }
 
   /**
-   * Regenera la lista de `installments` con `count` cuotas cada 30 días.
+   * Regenera la lista de `installments` con `count` cuotas cada 30 días,
+   * repartiendo el total con el residuo en la última cuota para que la suma
+   * cuadre exacto (igual que el paso Pago del wizard).
    * Público para uso del spec y del reset del form.
    */
   resetInstallments(count: number): void {
@@ -1136,15 +1134,18 @@ export class PoPaymentModalComponent {
     arr.clear();
     const total = this.total();
     const per = round2(total / Math.max(1, count));
+    let assigned = 0;
     const today = this.todayMin();
     for (let i = 0; i < count; i++) {
       const d = new Date(today + 'T00:00:00Z');
       d.setUTCMonth(d.getUTCMonth() + i);
       const dateStr = d.toISOString().slice(0, 10);
+      const amount = i === count - 1 ? round2(total - assigned) : per;
+      assigned += per;
       arr.push(
         new FormGroup({
           scheduled_date: new FormControl<string>(dateStr, { nonNullable: true }),
-          amount: new FormControl<number>(per, { nonNullable: true }),
+          amount: new FormControl<number>(amount, { nonNullable: true }),
         }),
       );
     }

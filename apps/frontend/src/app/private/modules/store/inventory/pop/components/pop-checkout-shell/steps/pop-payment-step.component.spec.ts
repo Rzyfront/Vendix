@@ -173,8 +173,6 @@ describe('PopPaymentStepComponent — payment plan reactive bridge', () => {
     expect(component.form.controls.installments.length).toBe(0);
   });
 
-  // QUI-713 (QA prod H1/H2/H4) — el campo no se autorrellena al borrarlo, el
-  // conteo decimal no descuadra y el input muestra el valor realmente usado.
   function inputEl(value: string): HTMLInputElement {
     const el = document.createElement('input');
     el.type = 'number';
@@ -268,13 +266,37 @@ describe('PopPaymentStepComponent — payment plan reactive bridge', () => {
     expect(component.plan().payment_installments.length).toBe(1);
   });
 
-  it('(j4) QUI-713: Enter en CUOTAS / CADA (DÍAS) quita el foco para confirmar', () => {
+  it('(j4) QUI-713: Enter en CUOTAS / CADA (DÍAS) recalcula sin perder el foco y el change posterior es no-op', () => {
     const [countInput, daysInput] = openInstallmentsSection();
-    for (const el of [countInput, daysInput]) {
-      const blur = spyOn(el, 'blur').and.callThrough();
-      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-      expect(blur).toHaveBeenCalledTimes(1);
-    }
+    const generate = spyOn(component, 'generateInstallments').and.callThrough();
+
+    countInput.focus();
+    countInput.value = '5';
+    countInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    fixture.detectChanges();
+    expect(document.activeElement).toBe(countInput);
+    expect(component.installmentCount()).toBe(5);
+    expect(component.plan().payment_installments.length).toBe(5);
+    expect(generate).toHaveBeenCalledTimes(1);
+    const rowsAfterEnter = [...component.form.controls.installments.controls];
+
+    // El `change` que el navegador emite luego (blur/Enter) no recalcula otra vez.
+    commit(countInput, countInput.value);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(component.form.controls.installments.controls).toEqual(rowsAfterEnter);
+
+    daysInput.focus();
+    daysInput.value = '10';
+    daysInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    fixture.detectChanges();
+    expect(document.activeElement).toBe(daysInput);
+    expect(component.installmentEveryDays()).toBe(10);
+    const dates = component.plan().payment_installments.map((r) => r.scheduled_date);
+    expect(dates.length).toBe(5);
+    expect(Math.round((Date.parse(dates[1]) - Date.parse(dates[0])) / 86_400_000)).toBe(10);
+    expect(generate).toHaveBeenCalledTimes(2);
+    commit(daysInput, daysInput.value);
+    expect(generate).toHaveBeenCalledTimes(2);
   });
 
   it('(j5) QUI-713: confirmar el mismo valor efectivo no borra cuotas editadas a mano', () => {
@@ -297,8 +319,55 @@ describe('PopPaymentStepComponent — payment plan reactive bridge', () => {
     expect(() => commit(daysInput, '100000000')).not.toThrow();
     expect(component.plan().payment_installments).toEqual(before);
     expect(component.form.controls.installments.length).toBe(2);
+    // El campo y el valor usado vuelven al anterior: nunca muestran algo que el plan no usa.
+    expect(daysInput.value).toBe('30');
+    expect(component.installmentEveryDays()).toBe(30);
   });
 
+  it('(j7) QUI-713: CUOTAS se regenera si no coincide con las filas y no si ya coincide', () => {
+    const [countInput] = openInstallmentsSection();
+    // Quitó una fila a mano: CUOTAS muestra 2 y hay 1 fila → reconfirmar 2 regenera.
+    component.removeInstallment(1);
+    fixture.detectChanges();
+    expect(component.form.controls.installments.length).toBe(1);
+    commit(countInput, '2');
+    expect(component.form.controls.installments.length).toBe(2);
+    expect(component.installmentsBalanced()).toBeTrue();
+
+    // Agregó una fila a mano y edita un monto: confirmar 3 (= filas) las conserva.
+    component.addInstallmentRow();
+    const amount = component.form.controls.installments.at(0).controls['amount'];
+    amount.setValue(1000);
+    fixture.detectChanges();
+    commit(countInput, '3');
+    expect(component.installmentCount()).toBe(3);
+    expect(component.form.controls.installments.length).toBe(3);
+    expect(component.form.controls.installments.at(0).controls['amount']).toBe(amount);
+    expect(amount.value).toBe(1000);
+  });
+
+  it('(j8) QUI-713: "1e3" en CUOTAS se confirma como 1000 cuotas que cuadran', () => {
+    const [countInput] = openInstallmentsSection();
+    commit(countInput, '1e3');
+    expect(countInput.value).toBe('1000');
+    expect(component.installmentCount()).toBe(1000);
+    expect(component.form.controls.installments.length).toBe(1000);
+    expect(component.installmentsBalanced()).toBeTrue();
+  });
+
+  it('(j9) QUI-713: negativos en CUOTAS / CADA (DÍAS) del DOM real quedan en 1', () => {
+    const [countInput, daysInput] = openInstallmentsSection();
+    commit(countInput, '-3');
+    expect(countInput.value).toBe('1');
+    expect(component.plan().payment_installments.length).toBe(1);
+    commit(daysInput, '-10');
+    expect(daysInput.value).toBe('1');
+    expect(component.installmentEveryDays()).toBe(1);
+    expect(component.plan().payment_installments.length).toBe(1);
+  });
+
+  // QUI-713 (QA prod H1/H2/H4) — el campo no se autorrellena al borrarlo, el
+  // conteo decimal no descuadra y el input muestra el valor realmente usado.
   it('(k) QUI-713 H1: confirmar CUOTAS / CADA vacíos conserva el valor previo', () => {
     setMode('installments');
     component.generateInstallments();
