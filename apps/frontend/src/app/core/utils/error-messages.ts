@@ -312,6 +312,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ORD_VALIDATE_001: 'La validacion de la orden fallo.',
   ORD_PERM_001: 'No tiene permisos para acceder a esta orden.',
   ORD_STATUS_001: 'Estado de orden invalido.',
+  // QUI-1063 — la orden nace de una reserva de hotel: su ciclo lo manda la reserva.
+  ORD_RESERVATION_LOCKED_001:
+    'Esta orden pertenece a una reserva de hotel. Gestiónala desde la reserva en Hotelería; no se reactiva desde Órdenes.',
   ORD_CANCEL_STOCK_COMMITTED_001:
     'Esta orden tiene inventario consumido o evidencia de entrega. No se puede anular: revisa la entrega y tramita una devolución real; si es un caso anterior sin entrega, requiere conciliación de inventario.',
   ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001:

@@ -101,6 +101,20 @@ export interface OrderTotalsBreakdown {
   reconciles: boolean;
 }
 
+/** QUI-1063 — fila del libro de anticipos de la reserva, ya rotulada. */
+export interface LodgingOrderDeposit {
+  id: number;
+  kind: 'received' | 'applied' | 'retained' | string;
+  status: string;
+  amount: string | number;
+  method: string | null;
+  /** «Efectivo», «Link Wompi», «Aplicado a la cuenta», «Retenido por penalidad»… */
+  method_label: string;
+  /** «Pendiente de pago» / «Cancelado»; null cuando está completado. */
+  status_label: string | null;
+  created_at: string | null;
+}
+
 export interface Order {
   /** Desglose sin impuesto / descuento / impuesto por tipo (aditivo). */
   totals_breakdown?: OrderTotalsBreakdown | null;
@@ -224,14 +238,14 @@ export interface Order {
       arrival_date: string;
       departure_date: string;
       total_amount: string | number;
-      deposits: Array<{
-        id: number;
-        kind: string;
-        status: string;
-        amount: string | number;
-        method: string | null;
-        created_at: string | null;
-      }>;
+      /** Solo el dinero RECIBIDO (`kind: 'received'`), etiquetas en español. */
+      deposits: LodgingOrderDeposit[];
+      /**
+       * Débitos del mismo anticipo: aplicado a la cuenta en el check-in
+       * (`applied`) o retenido por penalidad (`retained`). Nunca suman como
+       * anticipo recibido.
+       */
+      deposit_movements?: LodgingOrderDeposit[];
     };
   } | null;
   // Reseña de experiencia de compra (null si el cliente aún no calificó).
