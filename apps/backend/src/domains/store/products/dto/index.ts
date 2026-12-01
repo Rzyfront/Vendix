@@ -898,9 +898,10 @@ export class UpdateProductDto {
   @Matches(PUC_ACCOUNT_CODE_REGEX, { message: PUC_ACCOUNT_CODE_MESSAGE })
   account_code?: string | null;
 
+  /** `null` quita la marca (edición masiva, QUI-753). `@IsOptional` ya admite null. */
   @IsOptional()
   @IsInt()
-  brand_id?: number;
+  brand_id?: number | null;
 
   @IsOptional()
   @IsString()

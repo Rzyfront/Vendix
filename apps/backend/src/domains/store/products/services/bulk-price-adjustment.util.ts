@@ -53,6 +53,11 @@ export interface PriceAdjustmentResult {
   next: Prisma.Decimal;
   /** `true` si el cálculo daba negativo y se cortó en 0. */
   clamped: boolean;
+  /**
+   * `true` si el valor antes del redondeo era > 0 y el redondeo lo dejó en 0
+   * (p. ej. 40 + 10 % con redondeo a 100). La fila debe avisarlo.
+   */
+  roundedToZero: boolean;
 }
 
 type DecimalInput = Prisma.Decimal | number | string;
@@ -93,8 +98,10 @@ export function applyPriceAdjustment(
   // `-0` (p. ej. 10 − 50 con redondeo a 100, o 0,01 − 140 %) se reporta igual
   // como cortado, para que la fila avise.
   if (next.isNegative() && !next.isZero()) {
-    return { next: new Prisma.Decimal(0), clamped: true };
+    return { next: new Prisma.Decimal(0), clamped: true, roundedToZero: false };
   }
+
+  const beforeRounding = next;
 
   if (instruction.round_to !== undefined && instruction.round_to !== null) {
     const step = new Prisma.Decimal(instruction.round_to);
@@ -109,5 +116,10 @@ export function applyPriceAdjustment(
   next = next.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
 
   // `-0` de Decimal se normaliza a 0.
-  return { next: next.isZero() ? new Prisma.Decimal(0) : next, clamped: false };
+  const isZero = next.isZero();
+  return {
+    next: isZero ? new Prisma.Decimal(0) : next,
+    clamped: false,
+    roundedToZero: isZero && beforeRounding.greaterThan(0),
+  };
 }

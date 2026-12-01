@@ -632,6 +632,19 @@ export class ProductsBulkEditService {
         Object.keys(adjustPlan?.values ?? {}).length === 0 &&
         Object.keys(tierPlan?.payload ?? {}).length === 0;
 
+      // QUI-754 — un ajuste cuyo resultado no cabe en la columna no se aplica.
+      // Va ANTES de detectFailure: apply() lanza el desborde antes de llamar a
+      // `update()`, así que una fila con dos problemas da el mismo código y
+      // texto en preview y apply.
+      if (adjustPlan?.error) {
+        return {
+          ...base,
+          status: 'error',
+          code: ErrorCodes.PROD_VALIDATE_001.code,
+          message: adjustPlan.error,
+        };
+      }
+
       const failure = noOpWrite
         ? null
         : this.detectFailure(
@@ -643,16 +656,6 @@ export class ProductsBulkEditService {
           );
       if (failure) {
         return { ...base, status: 'error', ...failure };
-      }
-
-      // QUI-754 — un ajuste cuyo resultado no cabe en la columna no se aplica.
-      if (adjustPlan?.error) {
-        return {
-          ...base,
-          status: 'error',
-          code: ErrorCodes.PROD_VALIDATE_001.code,
-          message: adjustPlan.error,
-        };
       }
 
       // Multi-tarifa ⊕ variantes: `update()` rechaza encender el flag sobre un
@@ -962,7 +965,7 @@ export class ProductsBulkEditService {
         if (bulkBrand && row) {
           const nextBrandId = bulkBrand.brand?.id ?? null;
           if ((row.brand_id ?? null) !== nextBrandId) {
-            (productPayload as Record<string, unknown>).brand_id = nextBrandId;
+            productPayload.brand_id = nextBrandId;
           }
         }
 
@@ -2662,7 +2665,10 @@ export class ProductsBulkEditService {
       }
       const current =
         typeof raw === 'object' ? String(raw) : (raw as number | string);
-      const { next, clamped } = applyPriceAdjustment(current, instruction);
+      const { next, clamped, roundedToZero } = applyPriceAdjustment(
+        current,
+        instruction,
+      );
       const max = new Prisma.Decimal(BULK_ADJUSTABLE_FIELD_MAX[field]);
       if (next.greaterThan(max)) {
         return {
@@ -2673,6 +2679,9 @@ export class ProductsBulkEditService {
       }
       if (clamped) {
         warnings.push(`El ajuste dejaba el ${label} en negativo: queda en 0.`);
+      }
+      if (roundedToZero) {
+        warnings.push(`El redondeo deja el ${label} en 0.`);
       }
       // Sin cambio efectivo no se escribe el campo (apply no llama a update()).
       if (next.equals(new Prisma.Decimal(current))) continue;

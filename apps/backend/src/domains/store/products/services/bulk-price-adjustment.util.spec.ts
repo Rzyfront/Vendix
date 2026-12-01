@@ -130,7 +130,8 @@ describe('applyPriceAdjustment (QUI-754)', () => {
     expect(r.clamped).toBe(true);
   });
 
-  it('un positivo pequeño que el redondeo deja en 0 no se marca como corte', () => {
+  // Review #1482 r2 P2-2: no es un corte por negativo, pero se señala aparte.
+  it('un positivo pequeño que el redondeo deja en 0 no es corte pero sí roundedToZero', () => {
     const r = applyPriceAdjustment(30, {
       op: PriceAdjustmentOp.INCREASE_AMOUNT,
       value: 10,
@@ -138,6 +139,34 @@ describe('applyPriceAdjustment (QUI-754)', () => {
     });
     expect(dec(r.next)).toBe('0.00');
     expect(r.clamped).toBe(false);
+    expect(r.roundedToZero).toBe(true);
+  });
+
+  it('roundedToZero solo cuando antes del redondeo era > 0', () => {
+    // Ya era 0 antes del redondeo (−100 % sobre 40): no es culpa del redondeo.
+    expect(
+      applyPriceAdjustment(40, {
+        op: PriceAdjustmentOp.DECREASE_PCT,
+        value: 100,
+        round_to: 100,
+      }).roundedToZero,
+    ).toBe(false);
+    // Corte por negativo: lo avisa `clamped`, no `roundedToZero`.
+    expect(
+      applyPriceAdjustment(10, {
+        op: PriceAdjustmentOp.DECREASE_AMOUNT,
+        value: 50,
+        round_to: 100,
+      }).roundedToZero,
+    ).toBe(false);
+    // Redondeo que no llega a 0.
+    expect(
+      applyPriceAdjustment(60, {
+        op: PriceAdjustmentOp.INCREASE_AMOUNT,
+        value: 10,
+        round_to: 100,
+      }).roundedToZero,
+    ).toBe(false);
   });
 
   it('declara exactamente los cuatro campos habilitados', () => {

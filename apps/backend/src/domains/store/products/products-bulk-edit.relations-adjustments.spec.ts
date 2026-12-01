@@ -156,16 +156,12 @@ describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)
       expectNoWrites();
 
       await service.apply(dto([1, 2], changes));
-      expect(productsService.update).toHaveBeenCalledWith(
-        1,
-        expect.objectContaining({ category_ids: [5] }),
-        expect.anything(),
-      );
-      expect(productsService.update).toHaveBeenCalledWith(
-        2,
-        expect.objectContaining({ category_ids: [5] }),
-        expect.anything(),
-      );
+      // Payload EXACTO que recibe update(): solo el conjunto final, nada más.
+      expect(productsService.update).toHaveBeenCalledTimes(2);
+      expect(productsService.update.mock.calls[0][0]).toBe(1);
+      expect(productsService.update.mock.calls[0][1]).toEqual({ category_ids: [5] });
+      expect(productsService.update.mock.calls[1][0]).toBe(2);
+      expect(productsService.update.mock.calls[1][1]).toEqual({ category_ids: [5] });
     });
 
     it('ADD: une sin duplicar; si el producto ya la tiene no se llama a update()', async () => {
@@ -370,6 +366,30 @@ describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)
       });
       expect(await validate(clear)).toHaveLength(0);
     });
+
+    // Review #1482 r2 P3-2: `id: null` en CLEAR no dispara el mensaje de SET.
+    it('el DTO acepta CLEAR con id null y el apply limpia la marca', async () => {
+      const clearNull = plainToInstance(BulkEditProductsDto, {
+        ids: [1],
+        changes: { brand_action: { mode: 'clear', id: null } },
+      });
+      expect(await validate(clearNull)).toHaveLength(0);
+
+      prisma.products.findMany.mockResolvedValue([product({ id: 1, brand_id: 4 })]);
+      await service.apply(
+        dto([1], { brand_action: { mode: 'clear', id: null } }),
+      );
+      expect(productsService.update.mock.calls[0][1]).toEqual({ brand_id: null });
+    });
+
+    it('el DTO sigue rechazando SET con id null', async () => {
+      const setNull = plainToInstance(BulkEditProductsDto, {
+        ids: [1],
+        changes: { brand_action: { mode: 'set', id: null } },
+      });
+      const errors = await validate(setNull);
+      expect(JSON.stringify(errors)).toContain('Debes elegir la marca a asignar');
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -442,6 +462,54 @@ describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)
       });
       await service.apply(dto([1], changes));
       expect(productsService.update.mock.calls[0][1]).toEqual({ base_price: 0 });
+    });
+
+    // Review #1482 r2 P2-2: el redondeo que deja el precio en 0 se avisa.
+    it('precio 40, +10 % con redondeo 100: queda en 0 y la fila sale warning', async () => {
+      prisma.products.findMany.mockResolvedValue([product({ base_price: 40 })]);
+      const changes = {
+        price_adjustments: {
+          base_price: { op: 'increase_pct', value: 10, round_to: 100 },
+        },
+      };
+      const preview = await service.preview(dto([1], changes));
+      expect(preview.items[0].status).toBe('warning');
+      expect(preview.items[0].message).toContain(
+        'El redondeo deja el precio base en 0.',
+      );
+      expect(preview.items[0].changes).toContainEqual({
+        field: 'base_price',
+        current: 40,
+        next: 0,
+      });
+      await service.apply(dto([1], changes));
+      expect(productsService.update.mock.calls[0][1]).toEqual({ base_price: 0 });
+    });
+
+    // Review #1482 r2 P3-1: con desborde Y otro problema, preview y apply dan
+    // el mismo código y texto (el del desborde).
+    it('desborde + reservas activas: preview y apply reportan el desborde', async () => {
+      prisma.products.findMany.mockResolvedValue([product({ profit_margin: 990 })]);
+      prisma.stock_reservations.findMany.mockResolvedValue([{ product_id: 1 }]);
+      // «Fijar» el base hace que la fila tenga algo que escribir, así que el
+      // preview también evalúa reservas (PROD_HAS_RESERVATIONS_001).
+      const changes = {
+        base_price: 1500,
+        price_adjustments: { profit_margin: { op: 'increase_amount', value: 50 } },
+      };
+      const preview = await service.preview(dto([1], changes));
+      const result = await service.apply(dto([1], changes));
+      expect(preview.items[0]).toMatchObject({
+        status: 'error',
+        code: ErrorCodes.PROD_VALIDATE_001.code,
+      });
+      expect(preview.items[0].message).toContain('supera el máximo permitido');
+      expect(result.results[0]).toMatchObject({
+        status: 'error',
+        code: preview.items[0].code,
+        message: preview.items[0].message,
+      });
+      expect(productsService.update).not.toHaveBeenCalled();
     });
 
     it('campo vacío (sin precio de oferta): no se ajusta, avisa y no llama a update()', async () => {

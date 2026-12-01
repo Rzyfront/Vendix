@@ -335,12 +335,13 @@ export class BulkBrandActionDto {
 
   @ValidateIf(
     (o: BulkBrandActionDto) =>
-      o.mode === BrandActionMode.SET || o.id !== undefined,
+      o.mode === BrandActionMode.SET ||
+      (o.id !== undefined && o.id !== null),
   )
   @IsInt({ message: 'Debes elegir la marca a asignar' })
   @Min(1, { message: 'Debes elegir la marca a asignar' })
   @Type(() => Number)
-  id?: number;
+  id?: number | null;
 }
 
 /**
