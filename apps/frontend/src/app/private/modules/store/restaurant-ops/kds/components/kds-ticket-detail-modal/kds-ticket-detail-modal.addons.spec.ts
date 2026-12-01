@@ -64,14 +64,26 @@ describe('KdsTicketDetailModalComponent — receta de adiciones (QUI-1000)', () 
     items: [{ id: 1, component_product_id: 500, quantity: '500.0000' }],
   });
 
-  function setup(opts: { yieldQty: number | string; yieldUnit: string; addon?: KitchenTicketAddon }) {
+  function setup(opts: {
+    yieldQty: number | string;
+    yieldUnit: string;
+    addon?: KitchenTicketAddon;
+    /** Fallos de `getById` antes de responder bien (corte de red breve). */
+    failures?: number;
+  }) {
     // Rol kitchen: sin `store:inventory:inventory:read` el catálogo da 403.
     const getCatalog = jasmine
       .createSpy('getCatalog')
       .and.returnValue(throwError(() => ({ status: 403, error: { message: 'Forbidden' } })));
-    const getById = jasmine
-      .createSpy('getById')
-      .and.callFake(() => of(recipe(opts.yieldQty, opts.yieldUnit)));
+    let failures = opts.failures ?? 0;
+    const getById = jasmine.createSpy('getById').and.callFake(() => {
+      if (failures > 0) {
+        failures -= 1;
+        return throwError(() => ({ status: 0 }));
+      }
+      return of(recipe(opts.yieldQty, opts.yieldUnit));
+    });
+    const recipeChanged$ = new Subject<{ productId?: number; variantId?: number | null }>();
     TestBed.configureTestingModule({
       imports: [KdsTicketDetailModalComponent],
       providers: [
@@ -80,7 +92,7 @@ describe('KdsTicketDetailModalComponent — receta de adiciones (QUI-1000)', () 
         {
           provide: RecipesService,
           useValue: {
-            recipeChanged$: new Subject(),
+            recipeChanged$,
             getById,
             getByProduct: () => of(null),
           },
@@ -96,7 +108,7 @@ describe('KdsTicketDetailModalComponent — receta de adiciones (QUI-1000)', () 
     fixture.componentRef.setInput('isOpen', true);
     fixture.componentRef.setInput('ticket', ticketWith(a));
     fixture.detectChanges();
-    return { fixture, component: fixture.componentInstance, addon: a, getCatalog, getById };
+    return { fixture, component: fixture.componentInstance, addon: a, getCatalog, getById, recipeChanged$ };
   }
 
   it('Ganache 250 g sobre receta de 1000 g: 500 g de chocolate se leen ×125', () => {
@@ -180,6 +192,52 @@ describe('KdsTicketDetailModalComponent — receta de adiciones (QUI-1000)', () 
 
     expect(component.addonRecipeComponentQty(a, 500)).toBe(500);
     expect(component.addonRecipeUnitWarning(a)).toContain('porción');
+  });
+
+  it('QUI-1000 R4: un error al cargar la receta no se queda en caché; reabrir el ticket la reintenta', () => {
+    const { fixture, component, addon: a, getById } = setup({ yieldQty: 1000, yieldUnit: 'g', failures: 1 });
+    expect(component.addonRecipeStateFor(a).status).toBe('error');
+
+    fixture.componentRef.setInput('isOpen', false);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('ticket', ticketWith(addon({ id: 3 })));
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.detectChanges();
+
+    expect(getById).toHaveBeenCalledTimes(2);
+    expect(component.addonRecipeStateFor(a).status).toBe('ok');
+  });
+
+  it('QUI-1000 R4: refreshRecipes reintenta las recetas de adiciones que fallaron', () => {
+    const { component, addon: a, getById } = setup({ yieldQty: 1000, yieldUnit: 'g', failures: 1 });
+    expect(component.addonRecipeStateFor(a).status).toBe('error');
+    component.refreshRecipes();
+    expect(getById).toHaveBeenCalledTimes(2);
+    expect(component.addonRecipeStateFor(a).status).toBe('ok');
+  });
+
+  it('QUI-1000 R4: invalidar la caché (receta editada) vuelve a cargar la receta de la adición', () => {
+    const { component, addon: a, getById, recipeChanged$ } = setup({ yieldQty: 1000, yieldUnit: 'g' });
+    expect(getById).toHaveBeenCalledTimes(1);
+    recipeChanged$.next({ productId: 900, variantId: null });
+    expect(getById).toHaveBeenCalledTimes(2);
+    expect(component.addonRecipeStateFor(a).status).toBe('ok');
+  });
+
+  it('QUI-1000 R4 (P2-3): adición en «unit» sobre receta que rinde en «unidad» escala sin aviso', () => {
+    const { component, addon: a } = setup({
+      yieldQty: 4,
+      yieldUnit: 'unidad',
+      addon: addon({ uom: 'unit', quantity: 2, served_in_yield_unit: null }),
+    });
+    expect(component.addonRecipeComponentQty(a, 500)).toBe(250);
+    expect(component.addonRecipeUnitWarning(a)).toBeNull();
+  });
+
+  it('QUI-1000 R4 (P2-4): sin cantidad no muestra «×0 g»', () => {
+    const { component } = setup({ yieldQty: 1000, yieldUnit: 'g' });
+    expect(component.addonQuantityLabel(addon({ quantity: null as unknown as number }))).toBeNull();
+    expect(component.addonQuantityLabel(addon({ quantity: '' as unknown as number }))).toBeNull();
   });
 
   it('etiqueta de cantidad: «×250 g», y nada para 1 sin unidad', () => {

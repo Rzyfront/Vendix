@@ -1,6 +1,8 @@
 import {
   addonRecipeScale,
+  canonicalUomCode,
   formatAddonQuantity,
+  sameUomCode,
   scaleRecipeComponentQty,
 } from './kds-addon.util';
 
@@ -18,6 +20,14 @@ describe('kds-addon.util (QUI-1000)', () => {
     it('omite solo «×1» sin unidad', () => {
       expect(formatAddonQuantity(1, null)).toBeNull();
       expect(formatAddonQuantity(1, '  ')).toBeNull();
+    });
+
+    it('QUI-1000 R4 (P2-4): sin cantidad (null, vacío) no muestra «×0»', () => {
+      expect(formatAddonQuantity(null, 'g')).toBeNull();
+      expect(formatAddonQuantity(undefined, 'g')).toBeNull();
+      expect(formatAddonQuantity('', 'g')).toBeNull();
+      expect(formatAddonQuantity('   ', 'kg')).toBeNull();
+      expect(formatAddonQuantity(null, null)).toBeNull();
     });
 
     it('limpia ruido de coma flotante y valores no numéricos', () => {
@@ -71,6 +81,18 @@ describe('kds-addon.util (QUI-1000)', () => {
       const scale = addonRecipeScale(500, 'ml', 1, 'l', { quantity: 0.5, unit: 'L' });
       expect(scaleRecipeComponentQty(200, scale)).toBe(100);
       expect(addonRecipeScale(250, 'G', 1000, 'g', null)).toEqual({ kind: 'scaled', factor: 0.25 });
+    });
+
+    it('QUI-1000 R4 (P2-3): «unit» y «unidad» (und, u, unidades) son la misma unidad: escala sin aviso', () => {
+      expect(addonRecipeScale(2, 'unit', 4, 'unidad', null)).toEqual({ kind: 'scaled', factor: 0.5 });
+      expect(addonRecipeScale(3, 'und', 6, 'Unidad', null)).toEqual({ kind: 'scaled', factor: 0.5 });
+      expect(addonRecipeScale(250, 'gr', 1000, 'g', null)).toEqual({ kind: 'scaled', factor: 0.25 });
+      // Conversión del backend etiquetada con un alias del rendimiento.
+      expect(addonRecipeScale(500, 'ml', 1, 'lt', { quantity: 0.5, unit: 'L' })).toEqual({ kind: 'scaled', factor: 0.5 });
+      expect(canonicalUomCode(' Unidades ')).toBe('unit');
+      expect(canonicalUomCode('porción')).toBe('porción');
+      expect(sameUomCode('u', 'unit')).toBeTrue();
+      expect(sameUomCode('g', 'kg')).toBeFalse();
     });
 
     it('sin conversión del backend, o en otra unidad que la receta cargada: unit_mismatch y valor crudo', () => {

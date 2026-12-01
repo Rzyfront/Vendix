@@ -164,6 +164,15 @@
                             }
                             @case ('ok') {
                               @if (addonState.recipe?.items?.length) {
+                                <!-- QUI-1000 R4 (aprobado por Rafael): la adición descuenta
+                                     el stock de su insumo, nunca esta receta; la receta
+                                     solo se muestra como referencia para prepararla. -->
+                                <p
+                                  class="text-[10px] uppercase tracking-wide text-[var(--color-text-secondary)] mt-0.5"
+                                  data-testid="addon-recipe-reference-label"
+                                >
+                                  Receta de referencia — se descuenta del stock del insumo
+                                </p>
                                 @let unitWarning = addonRecipeUnitWarning(addon);
                                 @if (unitWarning) {
                                   <p

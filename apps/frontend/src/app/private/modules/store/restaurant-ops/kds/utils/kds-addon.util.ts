@@ -24,6 +24,9 @@ export function formatAddonQuantity(
   quantity: number | string | null | undefined,
   uom: string | null | undefined,
 ): string | null {
+  // QUI-1000 R4 (P2-4): sin cantidad válida no se muestra nada. `Number(null)`
+  // y `Number('')` dan 0 y antes salía «×0 g».
+  if (quantity == null || (typeof quantity === 'string' && quantity.trim() === '')) return null;
   const qty = Number(quantity);
   if (!Number.isFinite(qty)) return null;
   const unit = (uom ?? '').trim();
@@ -31,6 +34,31 @@ export function formatAddonQuantity(
   // Hasta 4 decimales (escala de la columna) y sin ceros de cola.
   const rounded = Math.round(qty * 10000) / 10000;
   return unit ? `×${rounded} ${unit}` : `×${rounded}`;
+}
+
+/**
+ * Alias de unidades escritos a mano en la app (`'unidad'` en el rendimiento de
+ * las recetas, `'unit'` en el catálogo y en las adiciones, `'gr'`, `'lt'`…).
+ * Mismo mapa que el backend (`canonicalUomCode` en `addon-consumption.ts`).
+ */
+const UOM_ALIASES: Readonly<Record<string, string>> = {
+  unit: 'unit', units: 'unit', unidad: 'unit', unidades: 'unit', und: 'unit', unds: 'unit',
+  un: 'unit', ud: 'unit', uds: 'unit', u: 'unit',
+  g: 'g', gr: 'g', grs: 'g', gramo: 'g', gramos: 'g', mg: 'mg',
+  kg: 'kg', kgs: 'kg', kilo: 'kg', kilos: 'kg', kilogramo: 'kg', kilogramos: 'kg',
+  ml: 'ml', mililitro: 'ml', mililitros: 'ml', cc: 'ml',
+  l: 'L', lt: 'L', lts: 'L', litro: 'L', litros: 'L',
+};
+
+/** Código canónico de una unidad (`'Unidad'` → `'unit'`); desconocidas, tal cual. */
+export function canonicalUomCode(raw: string | null | undefined): string {
+  const trimmed = (raw ?? '').trim();
+  return UOM_ALIASES[trimmed.toLowerCase()] ?? trimmed;
+}
+
+/** Misma unidad una vez resueltos los alias (`'unit'` ≡ `'unidad'`). */
+export function sameUomCode(a: string | null | undefined, b: string | null | undefined): boolean {
+  return canonicalUomCode(a).toLowerCase() === canonicalUomCode(b).toLowerCase();
 }
 
 /** Resultado de escalar la receta de una adición a lo que se sirve. */
@@ -75,9 +103,10 @@ export function addonRecipeScale(
   const to = (yieldUnit ?? '').trim();
   // Sin unidad en alguno de los dos lados se asume la misma (contrato previo:
   // la adición se captura en la unidad mínima del rendimiento).
-  if (from && to && from.toLowerCase() !== to.toLowerCase()) {
+  // `'unit'` y `'unidad'` son la misma unidad (QUI-1000 R4, P2-3).
+  if (from && to && !sameUomCode(from, to)) {
     const convertedQty = Number(converted?.quantity);
-    const sameTarget = (converted?.unit ?? '').trim().toLowerCase() === to.toLowerCase();
+    const sameTarget = !!converted?.unit && sameUomCode(converted.unit, to);
     if (!sameTarget || !Number.isFinite(convertedQty) || convertedQty <= 0) {
       return { kind: 'unit_mismatch', addonUom: from, yieldUnit: to };
     }

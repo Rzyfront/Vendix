@@ -427,9 +427,15 @@ export class KdsTicketDetailModalComponent {
     });
   }
 
-  /** Receta de una adición-preparación; una sola carga por id de receta. */
+  /**
+   * Receta de una adición-preparación; una sola carga por id de receta. Un
+   * error no se queda en caché: la siguiente apertura o snapshot lo reintenta
+   * (QUI-1000 R4 — un corte breve dejaba «No se pudo cargar la receta» hasta
+   * recargar la página).
+   */
   private loadAddonRecipe(recipeId: number): void {
-    if (this.addonRecipeCache.has(recipeId)) return;
+    const cached = this.addonRecipeCache.get(recipeId);
+    if (cached && cached.status !== 'error') return;
     this.addonRecipeCache.set(recipeId, { status: 'loading' });
     this.recipesService
       .getById(recipeId)
@@ -519,7 +525,11 @@ export class KdsTicketDetailModalComponent {
         variantId != null ? `${productId}:${variantId}` : `${productId}`;
       this.recipeCache.delete(key);
     }
+    // Las recetas de adiciones van por id de receta (no por producto): una
+    // receta editada pudo ser la de cualquier adición, se recargan todas.
+    this.addonRecipeCache.clear();
     this.publishCache();
+    this.publishAddonRecipes();
   }
 
   /**
@@ -547,7 +557,19 @@ export class KdsTicketDetailModalComponent {
         this.loadRecipe(item.product_id, item.product_variant_id ?? null);
       }
     }
+    // QUI-1000 R4 — también las recetas de adiciones que fallaron.
+    for (const [recipeId, state] of Array.from(this.addonRecipeCache.entries())) {
+      if (state.status === 'error') this.addonRecipeCache.delete(recipeId);
+    }
+    if (t) {
+      for (const item of t.items ?? []) {
+        for (const addon of item.addons ?? []) {
+          if (addon.recipe_id != null) this.loadAddonRecipe(addon.recipe_id);
+        }
+      }
+    }
     this.publishCache();
+    this.publishAddonRecipes();
   }
 
   private loadRecipe(productId: number, variantId?: number | null): void {
