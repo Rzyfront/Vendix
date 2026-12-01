@@ -12,7 +12,12 @@ import { Prisma } from '@prisma/client';
 type MockStorePrismaService = {
   orders: { aggregate: jest.Mock; findFirst: jest.Mock };
   order_items: { findMany: jest.Mock };
-  refunds: { aggregate: jest.Mock };
+  refunds: {
+    aggregate: jest.Mock;
+    count?: jest.Mock;
+    groupBy?: jest.Mock;
+    findMany?: jest.Mock;
+  };
   expenses: { aggregate: jest.Mock; findMany: jest.Mock };
   cash_register_sessions: {
     findMany: jest.Mock;
@@ -1689,6 +1694,326 @@ describe('FinancialAnalyticsService', () => {
       expect(exportRows[0].last_expense_date).toBeInstanceOf(Date);
       expect(exportRows[0].total_amount).toBe(500.75);
       expect(typeof exportRows[0].avg_expense).toBe('number');
+    });
+  });
+
+  describe('getRefundsSummary & getRefundsList (QUI-631)', () => {
+    const sqlText = (q: any): string =>
+      Array.isArray(q) ? q.join('') : (q?.strings ?? []).join('');
+
+    /**
+     * Wires the refunds summary mocks. `current`/`previous` are the period
+     * aggregates; `revenue` the two operating-revenue aggregates (current,
+     * previous); `raw` answers each $queryRaw by its SQL shape.
+     */
+    const setupSummary = (opts: {
+      current: { amount: number; subtotal: number; tax: number; shipping: number; count: number };
+      previous: { amount: number; count: number };
+      revenue: [number, number];
+      inconsistent?: number;
+      series?: Array<{ period: string; amount: number; count: number }>;
+    }) => {
+      prisma.refunds.aggregate
+        .mockResolvedValueOnce({
+          _sum: {
+            amount: opts.current.amount,
+            subtotal_refund: opts.current.subtotal,
+            tax_refund: opts.current.tax,
+            shipping_refund: opts.current.shipping,
+          },
+          _count: { id: opts.current.count },
+        })
+        .mockResolvedValueOnce({
+          _sum: { amount: opts.previous.amount },
+          _count: { id: opts.previous.count },
+        });
+      prisma.refunds.groupBy = jest.fn().mockResolvedValue([]);
+      const revenueAgg = (subtotal: number) => ({
+        _sum: {
+          subtotal_amount: subtotal,
+          discount_amount: 0,
+          shipping_cost: 0,
+          shipping_tax_amount: 0,
+          tax_amount: 0,
+        },
+      });
+      prisma.orders.aggregate
+        .mockResolvedValueOnce(revenueAgg(opts.revenue[0]))
+        .mockResolvedValueOnce(revenueAgg(opts.revenue[1]));
+      prisma.$queryRaw.mockImplementation((q: any) => {
+        const text = sqlText(q);
+        if (text.includes('ABS(')) {
+          return Promise.resolve([{ count: BigInt(opts.inconsistent ?? 0) }]);
+        }
+        if (text.includes('AS period')) {
+          return Promise.resolve(opts.series ?? []);
+        }
+        return Promise.resolve([]); // top products
+      });
+    };
+
+    it('return_rate and previous_return_rate are null (not 0) without operating revenue', async () => {
+      setupSummary({
+        current: { amount: 500, subtotal: 500, tax: 0, shipping: 0, count: 1 },
+        previous: { amount: 0, count: 0 },
+        revenue: [0, 0],
+      });
+
+      const result = await service.getRefundsSummary(QUERY as any);
+
+      expect(result.return_rate).toBeNull();
+      expect(result.previous_return_rate).toBeNull();
+      expect(result.refunds_count).toBe(1);
+      expect(result.previous_refunds_count).toBe(0);
+      expect(result.previous_total_refunds).toBe(0);
+      // No previous refunds → no base for any growth.
+      expect(result.average_refund_growth).toBeNull();
+      expect(result.refunds_growth).toBeNull();
+    });
+
+    it('computes return_rate, previous_return_rate and average_refund_growth with a base', async () => {
+      setupSummary({
+        current: { amount: 300, subtotal: 300, tax: 0, shipping: 0, count: 2 },
+        previous: { amount: 100, count: 1 },
+        revenue: [3000, 2000],
+      });
+
+      const result = await service.getRefundsSummary(QUERY as any);
+
+      expect(result.return_rate).toBe(10); // 300 / 3000
+      expect(result.previous_return_rate).toBe(5); // 100 / 2000
+      expect(result.average_refund).toBe(150);
+      expect(result.previous_total_refunds).toBe(100);
+      expect(result.previous_refunds_count).toBe(1);
+      // avg 150 vs 100 → +50 %
+      expect(result.average_refund_growth).toBe(50);
+      expect(result.refunds_count_growth).toBe(100);
+    });
+
+    it('inconsistent_refunds counts only the rows whose split does not add up, scoped to the store', async () => {
+      // Aggregates do not add up (1000 vs 900) but only 1 row is wrong:
+      // the old logic flagged all 5 refunds.
+      setupSummary({
+        current: { amount: 1000, subtotal: 800, tax: 100, shipping: 0, count: 5 },
+        previous: { amount: 0, count: 0 },
+        revenue: [10000, 0],
+        inconsistent: 1,
+      });
+
+      const result = await service.getRefundsSummary(QUERY as any);
+
+      expect(result.inconsistent_refunds).toBe(1);
+      const inconsistentCall = prisma.$queryRaw.mock.calls.find((c) =>
+        sqlText(c[0]).includes('ABS('),
+      );
+      expect(inconsistentCall).toBeDefined();
+      const sql = inconsistentCall![0] as Prisma.Sql;
+      expect(sql.sql).toContain('o.store_id = ?');
+      expect(sql.sql).toContain('COALESCE(r.subtotal_refund, 0)');
+      expect(sql.sql).toContain("r.state IN ('completed', 'approved')");
+      expect(sql.values).toEqual(expect.arrayContaining([1]));
+    });
+
+    it('emits a zero-filled daily series in the store local calendar', async () => {
+      setupSummary({
+        current: { amount: 200, subtotal: 200, tax: 0, shipping: 0, count: 2 },
+        previous: { amount: 0, count: 0 },
+        revenue: [1000, 0],
+        series: [{ period: '2026-07-09', amount: 200, count: 2 }],
+      });
+
+      const result = await service.getRefundsSummary({
+        date_from: '2026-07-08',
+        date_to: '2026-07-10',
+      } as any);
+
+      expect(result.series).toEqual([
+        { period: '2026-07-08', amount: 0, count: 0 },
+        { period: '2026-07-09', amount: 200, count: 2 },
+        { period: '2026-07-10', amount: 0, count: 0 },
+      ]);
+      const seriesCall = prisma.$queryRaw.mock.calls.find((c) =>
+        sqlText(c[0]).includes('AS period'),
+      );
+      expect((seriesCall![0] as Prisma.Sql).sql).toContain(
+        "AT TIME ZONE 'America/Bogota'",
+      );
+    });
+
+    it('getRefundsList paginates the recognized refunds of the period, newest first', async () => {
+      const createdAt = new Date('2026-07-08T18:30:00.000Z');
+      prisma.refunds.findMany = jest.fn().mockResolvedValue([
+        {
+          id: 9,
+          created_at: createdAt,
+          order_id: 77,
+          amount: new Prisma.Decimal('1500.50'),
+          reason: 'Producto dañado',
+          state: 'completed',
+          refund_method: 'cash',
+          orders: {
+            order_number: 'ORD-77',
+            customer_alias: null,
+            users: { first_name: 'Ana', last_name: 'Pérez' },
+          },
+        },
+        {
+          id: 8,
+          created_at: createdAt,
+          order_id: 76,
+          amount: 200,
+          reason: null,
+          state: 'approved',
+          refund_method: null,
+          orders: { order_number: 'ORD-76', customer_alias: null, users: null },
+        },
+      ]);
+      prisma.refunds.count = jest.fn().mockResolvedValue(45);
+
+      const result = await service.getRefundsList({
+        ...QUERY,
+        page: 2,
+        limit: 20,
+      } as any);
+
+      const args = (prisma.refunds.findMany as jest.Mock).mock.calls[0][0];
+      expect(args.skip).toBe(20);
+      expect(args.take).toBe(20);
+      expect(args.orderBy[0]).toEqual({ created_at: 'desc' });
+      expect(args.where.state).toEqual({ in: ['completed', 'approved'] });
+      // Same tz-aware window as the cards: local day 2026-07-08 in Bogotá.
+      expect(args.where.created_at.gte.toISOString()).toBe(
+        '2026-07-08T05:00:00.000Z',
+      );
+      expect(args.where.created_at.lte.toISOString()).toBe(
+        '2026-07-09T04:59:59.999Z',
+      );
+      expect((prisma.refunds.count as jest.Mock).mock.calls[0][0]).toEqual({
+        where: args.where,
+      });
+
+      expect(result.total).toBe(45);
+      expect(result.page).toBe(2);
+      expect(result.limit).toBe(20);
+      expect(result.data[0]).toEqual({
+        id: 9,
+        created_at: '2026-07-08T18:30:00.000Z',
+        order_id: 77,
+        order_number: 'ORD-77',
+        customer_name: 'Ana Pérez',
+        amount: 1500.5,
+        reason: 'Producto dañado',
+        state: 'completed',
+        refund_method: 'cash',
+      });
+      expect(result.data[1].customer_name).toBeNull();
+    });
+
+    it('getRefundsList caps limit at 100 and defaults to page 1 / limit 20', async () => {
+      prisma.refunds.findMany = jest.fn().mockResolvedValue([]);
+      prisma.refunds.count = jest.fn().mockResolvedValue(0);
+
+      const capped = await service.getRefundsList({ ...QUERY, limit: 500 } as any);
+      expect(capped.limit).toBe(100);
+      expect((prisma.refunds.findMany as jest.Mock).mock.calls[0][0].take).toBe(100);
+
+      const defaults = await service.getRefundsList(QUERY as any);
+      expect(defaults.page).toBe(1);
+      expect(defaults.limit).toBe(20);
+      expect((prisma.refunds.findMany as jest.Mock).mock.calls[1][0].skip).toBe(0);
+    });
+
+    it('getRefundsList caps page so skip never overflows Int32, and treats limit <= 0 as the default', async () => {
+      prisma.refunds.findMany = jest.fn().mockResolvedValue([]);
+      prisma.refunds.count = jest.fn().mockResolvedValue(0);
+      const findMany = prisma.refunds.findMany as jest.Mock;
+
+      const huge = await service.getRefundsList({
+        ...QUERY,
+        page: 1_000_000_000,
+        limit: 100,
+      } as any);
+      expect(huge.page).toBe(100_000);
+      expect(findMany.mock.calls[0][0].skip).toBe(99_999 * 100);
+      expect(findMany.mock.calls[0][0].skip).toBeLessThan(2_147_483_647);
+
+      const zero = await service.getRefundsList({ ...QUERY, limit: 0 } as any);
+      const negative = await service.getRefundsList({
+        ...QUERY,
+        page: -3,
+        limit: -10,
+      } as any);
+      expect(zero.limit).toBe(20);
+      expect(negative.limit).toBe(20);
+      expect(negative.page).toBe(1);
+      expect(findMany.mock.calls[2][0].skip).toBe(0);
+      expect(findMany.mock.calls[2][0].take).toBe(20);
+    });
+
+    it('both refund endpoints reject a missing store context with STORE_CONTEXT_001 before querying', async () => {
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        organization_id: 12,
+        store_id: undefined,
+      });
+      prisma.refunds.findMany = jest.fn();
+      prisma.refunds.count = jest.fn();
+      prisma.refunds.groupBy = jest.fn();
+
+      await expect(service.getRefundsSummary(QUERY as any)).rejects.toMatchObject({
+        errorCode: 'STORE_CONTEXT_001',
+      });
+      await expect(service.getRefundsList(QUERY as any)).rejects.toMatchObject({
+        errorCode: 'STORE_CONTEXT_001',
+      });
+      expect(prisma.refunds.aggregate).not.toHaveBeenCalled();
+      expect(prisma.refunds.findMany).not.toHaveBeenCalled();
+      expect(prisma.refunds.count).not.toHaveBeenCalled();
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('scopes every raw refunds query (top products included) to the context store', async () => {
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        organization_id: 12,
+        store_id: 42,
+      });
+      setupSummary({
+        current: { amount: 0, subtotal: 0, tax: 0, shipping: 0, count: 0 },
+        previous: { amount: 0, count: 0 },
+        revenue: [0, 0],
+      });
+
+      await service.getRefundsSummary(QUERY as any);
+
+      const calls = prisma.$queryRaw.mock.calls.map((c) => c[0] as Prisma.Sql);
+      const topProducts = calls.find((q) => q.sql.includes('refund_items'));
+      expect(topProducts).toBeDefined();
+      expect(calls).toHaveLength(3);
+      for (const q of calls) {
+        expect(q.sql).toContain('o.store_id = ?');
+        expect(q.values).toContain(42);
+      }
+    });
+
+    it('by_reason merges null, empty and whitespace-only reasons into one "no reason" row', async () => {
+      setupSummary({
+        current: { amount: 600, subtotal: 600, tax: 0, shipping: 0, count: 6 },
+        previous: { amount: 0, count: 0 },
+        revenue: [6000, 0],
+      });
+      prisma.refunds.groupBy = jest.fn().mockResolvedValue([
+        { reason: 'Producto dañado', _count: { id: 2 }, _sum: { amount: 200 } },
+        { reason: null, _count: { id: 1 }, _sum: { amount: 100 } },
+        { reason: '', _count: { id: 1 }, _sum: { amount: 50.5 } },
+        { reason: '   ', _count: { id: 1 }, _sum: { amount: 49.5 } },
+        { reason: 'Producto dañado ', _count: { id: 1 }, _sum: { amount: 200 } },
+      ]);
+
+      const result = await service.getRefundsSummary(QUERY as any);
+
+      expect(result.by_reason).toEqual([
+        { reason: 'Producto dañado', count: 3, amount: 400 },
+        { reason: null, count: 3, amount: 200 },
+      ]);
     });
   });
 });
