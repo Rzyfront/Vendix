@@ -1,6 +1,7 @@
 import {
   Component,
   DestroyRef,
+  Directive,
   computed,
   inject,
   signal,
@@ -8,7 +9,7 @@ import {
 import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Observable, Subject, catchError, forkJoin, map, of, switchMap } from 'rxjs';
+import { EMPTY, Observable, Subject, catchError, forkJoin, map, of, switchMap } from 'rxjs';
 
 import {
   IconComponent,
@@ -52,7 +53,26 @@ export function isRouteAssignable(route: Pick<DispatchRoute, 'status'>): boolean
 
 /** Human label of a route: `PLN2610280001 · dividivi`. */
 export function routeDisplayLabel(route: Pick<DispatchRoute, 'route_number' | 'route_code'>): string {
-  return route.route_code ? `${route.route_number} · ${route.route_code}` : route.route_number;
+  const code = route.route_code?.trim();
+  return code ? `${route.route_number} · ${code}` : route.route_number;
+}
+
+export const ROUTES_LOAD_ERROR = 'No se pudieron cargar las rutas.';
+export const ROUTES_LOAD_MORE_ERROR = 'No se pudieron cargar más rutas.';
+
+interface RouteCardContext {
+  $implicit: DispatchRoute;
+}
+
+/** Types `let-r` of the route card template as `DispatchRoute` (strictTemplates). */
+@Directive({ selector: 'ng-template[routeCardTpl]', standalone: true })
+export class RouteCardTemplateDirective {
+  static ngTemplateContextGuard(
+    _dir: RouteCardTemplateDirective,
+    ctx: unknown,
+  ): ctx is RouteCardContext {
+    return true;
+  }
 }
 
 export const ROUTE_STATUS_LABELS: Record<DispatchRouteStatus, string> = {
@@ -100,6 +120,7 @@ interface RoutesResult {
   imports: [
     FormsModule,
     NgTemplateOutlet,
+    RouteCardTemplateDirective,
     IconComponent,
     InputComponent,
     InputsearchComponent,
@@ -154,6 +175,19 @@ interface RoutesResult {
             </p>
           }
 
+          @if (routesError(); as err) {
+            <div class="flex items-center justify-between gap-2 py-2 px-1">
+              <p class="text-xs text-[var(--color-error)]">{{ err }}</p>
+              <button
+                type="button"
+                class="text-xs font-medium text-[var(--color-primary)] shrink-0"
+                (click)="onRetry()"
+              >
+                Reintentar
+              </button>
+            </div>
+          }
+
           @if (emptyMessage(); as msg) {
             <p class="text-xs text-[var(--color-text-muted)] py-2 px-1">{{ msg }}</p>
           }
@@ -165,7 +199,19 @@ interface RoutesResult {
               ></ng-container>
             }
 
-            @if (hasMore()) {
+            @if (loadMoreError(); as err) {
+              <div class="flex items-center justify-between gap-2 py-1.5 px-1">
+                <p class="text-xs text-[var(--color-error)]">{{ err }}</p>
+                <button
+                  type="button"
+                  class="text-xs font-medium text-[var(--color-primary)] shrink-0"
+                  [disabled]="loadingMore()"
+                  (click)="onLoadMore()"
+                >
+                  Reintentar
+                </button>
+              </div>
+            } @else if (hasMore()) {
               <button
                 type="button"
                 class="w-full text-xs font-medium text-[var(--color-primary)] py-1.5 rounded-lg hover:bg-[var(--color-primary-light)] transition-colors disabled:opacity-60"
@@ -194,7 +240,7 @@ interface RoutesResult {
           }
         </div>
 
-        <ng-template #routeCard let-r>
+        <ng-template #routeCard routeCardTpl let-r>
           <button
             type="button"
             class="w-full text-left p-2 border rounded-lg transition-colors"
@@ -211,12 +257,12 @@ interface RoutesResult {
             <div class="flex items-center justify-between gap-2">
               <span class="text-sm truncate">
                 <span class="font-semibold">{{ r.route_number }}</span>
-                @if (r.route_code) {
-                  <span class="text-[var(--color-text-secondary)]"> · {{ r.route_code }}</span>
+                @if (r.route_code?.trim(); as code) {
+                  <span class="text-[var(--color-text-secondary)]"> · {{ code }}</span>
                 }
               </span>
               <span class="text-xs uppercase tracking-wider text-[var(--color-text-muted)] shrink-0">
-                {{ statusLabels[r.status] }}
+                {{ statusLabel(r) }}
               </span>
             </div>
             @if (routeMeta(r); as meta) {
@@ -285,8 +331,6 @@ export class RouteStepComponent {
     { value: 'new', label: 'Nueva ruta', description: 'Crear ruta y asignar la remisión.', icon: 'plus-circle' },
   ];
 
-  readonly statusLabels = ROUTE_STATUS_LABELS;
-
   /** Last search text sent (trimmed); reused by "Ver más" and mode re-entry. */
   readonly searchQuery = signal('');
   /** True while the current page-1 request is pending. */
@@ -300,6 +344,10 @@ export class RouteStepComponent {
   readonly nonAssignableTotal = signal(0);
   readonly page = signal(1);
   readonly totalPages = signal(1);
+  /** Page-1 failure of the assignable block (shown with "Reintentar"). */
+  readonly routesError = signal<string | null>(null);
+  /** "Ver más" failure: the loaded list stays, retry asks the same page. */
+  readonly loadMoreError = signal<string | null>(null);
 
   readonly hasMore = computed(() => this.page() < this.totalPages());
   readonly nonAssignableRemaining = computed(() =>
@@ -307,15 +355,18 @@ export class RouteStepComponent {
   );
   /** Empty-state text, or null when there is something to show / still loading. */
   readonly emptyMessage = computed<string | null>(() => {
-    if (this.loadingRoutes() || this.routes().length > 0) return null;
-    if (this.nonAssignableRoutes().length > 0) {
-      return 'No hay rutas en Borrador o Despachada.';
-    }
+    if (this.loadingRoutes() || this.routesError() || this.routes().length > 0) return null;
     const q = this.searchQuery();
+    if (this.nonAssignableRoutes().length > 0) {
+      return q
+        ? `No hay rutas en Borrador o Despachada que coincidan con "${q}".`
+        : 'No hay rutas en Borrador o Despachada.';
+    }
     return q ? `No hay rutas que coincidan con "${q}".` : 'No hay rutas registradas.';
   });
 
-  private readonly routesRequest$ = new Subject<RoutesRequest>();
+  /** `null` stops (cancels) the in-flight request, e.g. when leaving "existing". */
+  private readonly routesRequest$ = new Subject<RoutesRequest | null>();
 
   // New-route draft (mirrors the wizard service).
   readonly driverUserId = signal<number | null>(null);
@@ -326,7 +377,7 @@ export class RouteStepComponent {
   constructor() {
     this.routesRequest$
       .pipe(
-        switchMap((req) => this.loadRoutes(req)),
+        switchMap((req) => (req ? this.loadRoutes(req) : EMPTY)),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe((result) => this.applyRoutes(result));
@@ -346,10 +397,20 @@ export class RouteStepComponent {
   }
 
   onModeChange(mode: WizardRouteMode): void {
+    if (this.wizardService.routeMode() === mode) return;
     this.wizardService.setRouteMode(mode);
     if (mode === 'existing') {
       this.requestRoutes(this.searchQuery(), 1);
+    } else {
+      this.routesRequest$.next(null);
+      this.loadingRoutes.set(false);
+      this.loadingMore.set(false);
     }
+  }
+
+  /** Repeats page 1 with the current search after a failure. */
+  onRetry(): void {
+    this.requestRoutes(this.searchQuery(), 1);
   }
 
   onRouteSearch(query: string): void {
@@ -359,6 +420,10 @@ export class RouteStepComponent {
   onLoadMore(): void {
     if (!this.hasMore() || this.loadingMore() || this.loadingRoutes()) return;
     this.requestRoutes(this.searchQuery(), this.page() + 1);
+  }
+
+  statusLabel(route: DispatchRoute): string {
+    return ROUTE_STATUS_LABELS[route.status] ?? route.status;
   }
 
   isAssignable(route: DispatchRoute): boolean {
@@ -373,9 +438,10 @@ export class RouteStepComponent {
   routeMeta(route: DispatchRoute): string {
     const parts: string[] = [];
     if (route.planned_date) parts.push(formatDateOnlyUTC(route.planned_date));
-    const driver = [route.driver_user?.first_name, route.driver_user?.last_name]
-      .filter(Boolean)
-      .join(' ');
+    const driver =
+      [route.driver_user?.first_name, route.driver_user?.last_name].filter(Boolean).join(' ') ||
+      route.external_driver_name?.trim() ||
+      '';
     if (driver) parts.push(driver);
     if (route.vehicle?.plate) parts.push(route.vehicle.plate);
     return parts.join(' · ');
@@ -421,8 +487,10 @@ export class RouteStepComponent {
 
   private requestRoutes(rawQuery: string, page: number): void {
     const query = rawQuery?.trim() ?? '';
+    this.loadMoreError.set(null);
     if (page === 1) {
       this.searchQuery.set(query);
+      this.routesError.set(null);
       this.loadingRoutes.set(true);
       this.loadingMore.set(false);
     } else {
@@ -433,8 +501,9 @@ export class RouteStepComponent {
 
   /**
    * Inner observable of the switchMap: page 1 loads both blocks in parallel,
-   * "Ver más" only the assignable block. Errors are caught here so the outer stream
-   * stays alive for the next search.
+   * "Ver más" only the assignable block. Errors are caught here (assignable →
+   * null, surfaced with retry; non-assignable → null, hidden silently) so the
+   * outer stream stays alive for the next search.
    */
   private loadRoutes(request: RoutesRequest): Observable<RoutesResult> {
     const search = request.query || undefined;
@@ -468,6 +537,7 @@ export class RouteStepComponent {
   private applyRoutes({ request, assignable, nonAssignable }: RoutesResult): void {
     const assignableData = assignable?.data ?? [];
     if (request.page === 1) {
+      this.routesError.set(assignable ? null : ROUTES_LOAD_ERROR);
       this.routes.set(assignableData);
       this.page.set(1);
       this.totalPages.set(assignable?.pagination?.totalPages ?? 1);
@@ -476,9 +546,15 @@ export class RouteStepComponent {
         nonAssignable?.pagination?.total ?? nonAssignable?.data?.length ?? 0,
       );
     } else if (assignable) {
-      this.routes.update((list) => [...list, ...assignableData]);
+      // Offset pagination can repeat rows if routes are created between pages.
+      this.routes.update((list) => {
+        const seen = new Set(list.map((r) => r.id));
+        return [...list, ...assignableData.filter((r) => !seen.has(r.id))];
+      });
       this.page.set(request.page);
       this.totalPages.set(assignable.pagination?.totalPages ?? request.page);
+    } else {
+      this.loadMoreError.set(ROUTES_LOAD_MORE_ERROR);
     }
     this.loadingRoutes.set(false);
     this.loadingMore.set(false);

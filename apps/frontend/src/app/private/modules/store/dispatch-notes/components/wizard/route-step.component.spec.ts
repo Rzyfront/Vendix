@@ -5,6 +5,7 @@ import { Subject } from 'rxjs';
 import {
   RouteStepComponent,
   isRouteAssignable,
+  routeDisplayLabel,
 } from './route-step.component';
 import { PlanillasRutasService } from '../../../planillas-rutas/services/planillas-rutas.service';
 import {
@@ -209,6 +210,7 @@ describe('RouteStepComponent', () => {
     respond(lastNonAssignable(), page([]));
     expect(cmp.routes()).toEqual([]);
     expect(cmp.loadingRoutes()).toBeFalse();
+    expect(cmp.routesError()).toBe('No se pudieron cargar las rutas.');
 
     cmp.onRouteSearch('B');
     respond(lastAssignable(), page([route(5, 'draft')]));
@@ -258,12 +260,35 @@ describe('RouteStepComponent', () => {
     expect(cmp.unassignableReason(route(3, 'voided'))).toBe('Ruta cerrada o anulada.');
   });
 
-  it('shows the planned date as a date-only value, not raw ISO', () => {
+  it('shows the planned date as a date-only value (UTC day), driver and plate', () => {
     const cmp = create();
-    const meta = cmp.routeMeta(route(1, 'draft', { planned_date: '2026-10-28T00:00:00.000Z' }));
-    expect(meta).not.toContain('T00:00');
-    expect(meta).toContain('2026');
+    const meta = cmp.routeMeta(
+      route(1, 'draft', {
+        planned_date: '2026-10-28T00:00:00.000Z',
+        driver_user: { first_name: 'Ana', last_name: 'Pérez' },
+        vehicle: { plate: 'ABC123' },
+      } as Partial<DispatchRoute>),
+    );
+    expect(meta).toBe('28/10/2026 · Ana Pérez · ABC123');
     expect(cmp.routeMeta(route(2, 'draft', { planned_date: '' }))).toBe('');
+  });
+
+  it('falls back to the external driver name in the meta line', () => {
+    const cmp = create();
+    expect(
+      cmp.routeMeta(route(1, 'draft', { driver_user: null, external_driver_name: ' Luis ' })),
+    ).toBe('Luis');
+  });
+
+  it('labels routes without an orphan separator when the code is blank', () => {
+    expect(routeDisplayLabel({ route_number: 'PLN1', route_code: '   ' })).toBe('PLN1');
+    expect(routeDisplayLabel({ route_number: 'PLN1', route_code: ' r1 ' })).toBe('PLN1 · r1');
+  });
+
+  it('maps the status to a readable label', () => {
+    const cmp = create();
+    expect(cmp.statusLabel(route(1, 'dispatched'))).toBe('Despachada');
+    expect(cmp.statusLabel(route(2, 'in_transit'))).toBe('En ruta');
   });
 
   it('empty messages differ with and without a search', () => {
@@ -283,5 +308,160 @@ describe('RouteStepComponent', () => {
     respond(lastAssignable(), page([]));
     respond(lastNonAssignable(), page([route(9, 'in_transit')]));
     expect(cmp.emptyMessage()).toBe('No hay rutas en Borrador o Despachada.');
+
+    cmp.onRouteSearch('norte');
+    respond(lastAssignable(), page([]));
+    respond(lastNonAssignable(), page([route(9, 'closed')]));
+    expect(cmp.emptyMessage()).toBe(
+      'No hay rutas en Borrador o Despachada que coincidan con "norte".',
+    );
+  });
+
+  it('a new search cancels an in-flight "Ver más" (page 2 never applies)', () => {
+    const cmp = create();
+    cmp.onRouteSearch('a');
+    respond(lastAssignable(), page([route(1, 'draft')], { totalPages: 2 }));
+    respond(lastNonAssignable(), page([]));
+
+    cmp.onLoadMore();
+    const more = lastAssignable();
+    expect(cmp.loadingMore()).toBeTrue();
+
+    cmp.onRouteSearch('b');
+    expect(more.observed()).toBeFalse();
+    expect(cmp.loadingMore()).toBeFalse();
+
+    respond(lastAssignable(), page([route(7, 'draft')]));
+    respond(lastNonAssignable(), page([]));
+    respond(more, page([route(2, 'draft')], { page: 2, totalPages: 2 }));
+
+    expect(cmp.routes().map((r) => r.id)).toEqual([7]);
+    expect(cmp.page()).toBe(1);
+    expect(cmp.loadingMore()).toBeFalse();
+    expect(cmp.searchQuery()).toBe('b');
+  });
+
+  it('page-1 failure shows an error (no false empty state) and "Reintentar" reloads', () => {
+    const cmp = create();
+    cmp.onRouteSearch('x');
+    lastAssignable().res$.error(new Error('boom'));
+    respond(lastNonAssignable(), page([]));
+
+    expect(cmp.routesError()).toBe('No se pudieron cargar las rutas.');
+    expect(cmp.emptyMessage()).toBeNull();
+    expect(cmp.loadingRoutes()).toBeFalse();
+
+    const before = assignableCalls.length;
+    cmp.onRetry();
+    expect(cmp.routesError()).toBeNull();
+    expect(assignableCalls.length).toBe(before + 1);
+    expect(lastAssignable().query).toEqual(jasmine.objectContaining({ search: 'x', page: 1 }));
+
+    respond(lastAssignable(), page([route(3, 'draft')]));
+    respond(lastNonAssignable(), page([]));
+    expect(cmp.routes().map((r) => r.id)).toEqual([3]);
+    expect(cmp.routesError()).toBeNull();
+  });
+
+  it('"Ver más" failure keeps the list, warns, and retry asks the same page', () => {
+    const cmp = create();
+    cmp.onRouteSearch('');
+    respond(lastAssignable(), page([route(1, 'draft')], { totalPages: 3 }));
+    respond(lastNonAssignable(), page([]));
+
+    cmp.onLoadMore();
+    lastAssignable().res$.error(new Error('boom'));
+
+    expect(cmp.routes().map((r) => r.id)).toEqual([1]);
+    expect(cmp.loadMoreError()).toBe('No se pudieron cargar más rutas.');
+    expect(cmp.routesError()).toBeNull();
+    expect(cmp.loadingMore()).toBeFalse();
+    expect(cmp.page()).toBe(1);
+
+    cmp.onLoadMore();
+    expect(cmp.loadMoreError()).toBeNull();
+    expect(lastAssignable().query).toEqual(jasmine.objectContaining({ page: 2 }));
+    respond(lastAssignable(), page([route(2, 'draft')], { page: 2, totalPages: 3 }));
+    expect(cmp.routes().map((r) => r.id)).toEqual([1, 2]);
+    expect(cmp.page()).toBe(2);
+  });
+
+  it('"Ver más" drops rows already listed', () => {
+    const cmp = create();
+    cmp.onRouteSearch('');
+    respond(lastAssignable(), page([route(1, 'draft'), route(2, 'draft')], { totalPages: 2 }));
+    respond(lastNonAssignable(), page([]));
+
+    cmp.onLoadMore();
+    respond(lastAssignable(), page([route(2, 'draft'), route(3, 'dispatched')], { page: 2, totalPages: 2 }));
+
+    expect(cmp.routes().map((r) => r.id)).toEqual([1, 2, 3]);
+  });
+
+  it('clicking the active mode does nothing (no reload, pages kept)', () => {
+    const cmp = create();
+    cmp.onModeChange('existing');
+    respond(lastAssignable(), page([route(1, 'draft')], { totalPages: 2 }));
+    respond(lastNonAssignable(), page([]));
+    cmp.onLoadMore();
+    respond(lastAssignable(), page([route(2, 'draft')], { page: 2, totalPages: 2 }));
+    const calls = assignableCalls.length;
+
+    cmp.onModeChange('existing');
+
+    expect(assignableCalls.length).toBe(calls);
+    expect(cmp.routes().map((r) => r.id)).toEqual([1, 2]);
+    expect(cmp.page()).toBe(2);
+  });
+
+  it('leaving "existing" cancels the in-flight request and clears loading flags', () => {
+    const cmp = create();
+    cmp.onModeChange('existing');
+    const open = lastAssignable();
+    const fin = lastNonAssignable();
+    expect(cmp.loadingRoutes()).toBeTrue();
+
+    cmp.onModeChange('none');
+
+    expect(open.observed()).toBeFalse();
+    expect(fin.observed()).toBeFalse();
+    expect(cmp.loadingRoutes()).toBeFalse();
+    expect(cmp.loadingMore()).toBeFalse();
+  });
+});
+
+describe('DispatchNoteWizardService selectedRouteLabel', () => {
+  let svc: DispatchNoteWizardService;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({ providers: [DispatchNoteWizardService] });
+    svc = TestBed.inject(DispatchNoteWizardService);
+    svc.setRouteMode('existing');
+    svc.setSelectedRouteId(7, 'PLN7 · norte');
+  });
+
+  it('is kept when switching to "existing"', () => {
+    svc.setRouteMode('existing');
+    expect(svc.selectedRouteLabel()).toBe('PLN7 · norte');
+  });
+
+  it('is cleared by setRouteMode("none")', () => {
+    svc.setRouteMode('none');
+    expect(svc.selectedRouteLabel()).toBeNull();
+  });
+
+  it('is cleared by setRouteMode("new")', () => {
+    svc.setRouteMode('new');
+    expect(svc.selectedRouteLabel()).toBeNull();
+  });
+
+  it('is cleared by setSelectedRouteId(null)', () => {
+    svc.setSelectedRouteId(null);
+    expect(svc.selectedRouteLabel()).toBeNull();
+  });
+
+  it('is cleared by reset()', () => {
+    svc.reset();
+    expect(svc.selectedRouteLabel()).toBeNull();
   });
 });
