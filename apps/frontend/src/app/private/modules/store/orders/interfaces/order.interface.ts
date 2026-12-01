@@ -115,6 +115,21 @@ export interface LodgingOrderDeposit {
   created_at: string | null;
 }
 
+/**
+ * QUI-1063 — resumen del anticipo de la reserva junto al total de la orden.
+ * Strings decimales de 2 dec. Solo lectura: el anticipo sigue siendo anticipo
+ * de cliente (2805); no cambia `total_paid` ni el estado de pago.
+ */
+export interface LodgingDepositSummary {
+  received: string;
+  applied: string;
+  retained: string;
+  /** Aún retenido para la reserva: recibido − aplicado − retenido. */
+  available: string;
+  /** max(0, total − pagado − disponible): lo aplicado ya está en `total_paid`. */
+  pending_balance: string;
+}
+
 export interface Order {
   /** Desglose sin impuesto / descuento / impuesto por tipo (aditivo). */
   totals_breakdown?: OrderTotalsBreakdown | null;
@@ -251,6 +266,7 @@ export interface Order {
        * anticipo recibido.
        */
       deposit_movements?: LodgingOrderDeposit[];
+      deposit_summary?: LodgingDepositSummary;
     };
   } | null;
   // Reseña de experiencia de compra (null si el cliente aún no calificó).
@@ -1216,7 +1232,12 @@ export type OrderEventType =
   | 'item_delivery_reverted'
   | 'shipping_assigned'
   | 'invoice_issued'
-  | 'kitchen_fired';
+  | 'kitchen_fired'
+  // QUI-1063 — pasos sintéticos de solo lectura derivados del libro de
+  // anticipos de la reserva (nunca filas de `order_events`).
+  | 'lodging_deposit_received'
+  | 'lodging_deposit_applied'
+  | 'lodging_deposit_retained';
 
 /** Mirrors the backend's `OrderEventSource` (order-history.types.ts). */
 export type OrderEventSource = 'http' | 'webhook' | 'job' | 'listener' | 'system';
@@ -1228,7 +1249,8 @@ export interface OrderEventActor {
 
 /** One row from `order_events`, as mapped by `OrdersService.getTimeline`. */
 export interface OrderEvent {
-  id: number;
+  /** Numérico en filas reales; `lodging-deposit-<id>` en pasos sintéticos. */
+  id: number | string;
   event_type: OrderEventType;
   from_state: OrderState | null;
   to_state: OrderState | null;

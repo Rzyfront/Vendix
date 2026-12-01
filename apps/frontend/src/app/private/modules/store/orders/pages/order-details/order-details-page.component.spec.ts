@@ -12,6 +12,7 @@ import {
   isCodAwaitingConfirmation, isOrderEligibleForSplitCreation,
   isManualPaymentPending, isOrderSplitLocked, OrderDetailsPageComponent,
   productionDetailTarget,
+  isLodgingDepositEvent, lodgingDepositEventLabel, singleReceivedDeposit,
 } from './order-details-page.component';
 import { Order, OrderItem, OrderEvent } from '../../interfaces/order.interface';
 import {
@@ -991,5 +992,58 @@ describe('QUI-1063 — orden de reserva de hotel en el detalle', () => {
 
     expect(pipe.transform(arrival, 'dd/MM/yy', 'UTC')).toBe('01/12/26');
     expect(pipe.transform(arrival, 'dd/MM/yy', '-0500')).toBe('30/11/26');
+  });
+
+  // Fila «Anticipo de la reserva» de «Resumen de pago».
+  it('un solo anticipo recibido completado muestra su método y fecha; varios o ninguno no', () => {
+    const cash = { id: 1, kind: 'received', status: 'completed', method_label: 'Efectivo' };
+    const pending = { id: 2, kind: 'received', status: 'pending', method_label: 'Link Wompi' };
+    const transfer = { id: 3, kind: 'received', status: 'completed', method_label: 'Transferencia' };
+
+    expect(singleReceivedDeposit([cash, pending])).toBe(cash);
+    expect(singleReceivedDeposit([cash, transfer])).toBeNull();
+    expect(singleReceivedDeposit([pending])).toBeNull();
+    expect(singleReceivedDeposit(undefined)).toBeNull();
+  });
+
+  // Historial: paso sintético del libro de anticipos, en las dos ramas.
+  const depositStep = {
+    id: 'lodging-deposit-10',
+    event_type: 'lodging_deposit_received',
+    amount: '100000.00',
+    payload: {
+      reservation_number: 'H-0026',
+      method: 'cash',
+      method_label: 'Efectivo',
+      label: 'Anticipo recibido · Reserva H-0026',
+    },
+    created_at: '2026-11-28T10:00:00.000Z',
+  } as any;
+  const formatAmount = (amount: unknown) => `$${Number(amount)}`;
+
+  it('order_events (legacy:false): «Anticipo recibido · Reserva H-0026 — monto · método»', () => {
+    expect(isLodgingDepositEvent(depositStep)).toBeTrue();
+    expect(orderEventLabel(depositStep, formatAmount)).toBe(
+      'Anticipo recibido · Reserva H-0026 — $100000 · Efectivo',
+    );
+    expect(
+      lodgingDepositEventLabel(
+        {
+          ...depositStep,
+          event_type: 'lodging_deposit_applied',
+          amount: '60000.00',
+          payload: { label: 'Anticipo aplicado a la cuenta · Reserva H-0026', method_label: null },
+        },
+        formatAmount,
+      ),
+    ).toBe('Anticipo aplicado a la cuenta · Reserva H-0026 — $60000');
+  });
+
+  it('audit_logs (legacy:true): el mismo paso no cae a «Evento» ni a la acción cruda', () => {
+    const self = { currencyService: { format: formatAmount } };
+    const label = OrderDetailsPageComponent.prototype.getTimelineLabel.call(self as any, depositStep);
+
+    expect(label).toBe('Anticipo recibido · Reserva H-0026 — $100000 · Efectivo');
+    expect(isLodgingDepositEvent({ action: 'CREATE' })).toBeFalse();
   });
 });

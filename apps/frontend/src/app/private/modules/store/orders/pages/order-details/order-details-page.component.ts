@@ -987,6 +987,48 @@ export function cancelPaymentCopy(state: string | null | undefined): {
  * `isRefundAuditRow` heuristic: `event_type` already says unambiguously
  * whether a row is a refund.
  */
+/**
+ * QUI-1063 — read-only history step synthesized by the backend from the
+ * reservation deposit ledger (`lodging_deposit_*`). Comes in BOTH timeline
+ * branches (legacy audit_logs and order_events) with the same shape, so
+ * each branch checks it first. Pure for spec sin TestBed.
+ */
+export function isLodgingDepositEvent(evt: unknown): boolean {
+  const type = (evt as { event_type?: unknown } | null)?.event_type;
+  return typeof type === 'string' && type.startsWith('lodging_deposit_');
+}
+
+/**
+ * QUI-1063 — «Anticipo recibido · Reserva H-0026 — $100.000 · Efectivo».
+ * The base title comes in Spanish from the backend (`payload.label`).
+ */
+export function lodgingDepositEventLabel(
+  evt: Pick<OrderEvent, 'event_type' | 'amount' | 'payload'>,
+  formatAmount: (amount: number | string | null | undefined) => string,
+): string {
+  const rawLabel = evt.payload?.['label'];
+  const title = typeof rawLabel === 'string' ? rawLabel : 'Anticipo de la reserva';
+  const rawMethod = evt.payload?.['method_label'];
+  const method = typeof rawMethod === 'string' ? rawMethod : '';
+  const amount = evt.amount != null ? formatAmount(evt.amount) : '';
+  const suffix = [amount, method].filter(Boolean).join(' · ');
+  return suffix ? `${title} — ${suffix}` : title;
+}
+
+/**
+ * QUI-1063 — the only completed deposit received, to show its method and
+ * date next to the amount; null when there are none or several (then the
+ * list below says which).
+ */
+export function singleReceivedDeposit<
+  T extends { status: string; kind: string },
+>(deposits: readonly T[] | null | undefined): T | null {
+  const completed = (deposits ?? []).filter(
+    (deposit) => deposit.kind === 'received' && deposit.status === 'completed',
+  );
+  return completed.length === 1 ? completed[0] : null;
+}
+
 export function orderEventLabel(
   evt: Pick<
     OrderEvent,
@@ -994,6 +1036,9 @@ export function orderEventLabel(
   >,
   formatAmount: (amount: number | string | null | undefined) => string,
 ): string {
+  if (isLodgingDepositEvent(evt)) {
+    return lodgingDepositEventLabel(evt, formatAmount);
+  }
   if (evt.event_type === 'state_changed') {
     return `Estado: ${orderStateLabel(evt.from_state)} → ${orderStateLabel(evt.to_state)}`;
   }
@@ -5916,6 +5961,12 @@ export class OrderDetailsPageComponent {
   }
 
   getTimelineLabel(log: any): string {
+    // QUI-1063 — paso sintético del libro de anticipos (no es audit_log).
+    if (isLodgingDepositEvent(log)) {
+      return lodgingDepositEventLabel(log, (amount) =>
+        this.currencyService.format(amount),
+      );
+    }
     const newState = log.new_values?.state;
     const oldState = log.old_values?.state;
 
@@ -5994,6 +6045,10 @@ export class OrderDetailsPageComponent {
       this.currencyService.format(amount),
     );
   }
+
+  /** QUI-1063 — template access to the pure helpers. */
+  readonly isLodgingDepositEvent = isLodgingDepositEvent;
+  readonly singleReceivedDeposit = singleReceivedDeposit;
 
   /** Thin delegator to the pure `orderEventActorLabel()`. */
   getOrderEventActorLabel(evt: OrderEvent): string {

@@ -137,7 +137,11 @@ import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-
 import { OrderHistoryService } from './order-history/order-history.service';
 import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
 import { syncOrderPromotionUsage } from '../promotions/promotion-usage.util';
-import { splitDepositsForOrderDetail } from '../hospitality/reservations/deposits/lodging-deposit-math';
+import {
+  depositSummary,
+  depositTimelineEvents,
+  splitDepositsForOrderDetail,
+} from '../hospitality/reservations/deposits/lodging-deposit-math';
 import {
   EMPTY_SHIPPING_TAX,
   type ShippingTaxSnapshot,
@@ -2163,6 +2167,13 @@ export class OrdersService {
     // `deposit_movements`, rotulado. Etiquetas ya en español.
     const lodgingReservation = (order as any).lodging_folio?.reservation;
     if (lodgingReservation?.deposits) {
+      // Resumen (recibido/aplicado/retenido/disponible y saldo tras el
+      // anticipo) con TODAS las filas, antes de que el split deje solo
+      // `received` en `deposits`. Solo lectura: no toca `total_paid`.
+      lodgingReservation.deposit_summary = depositSummary(
+        lodgingReservation.deposits,
+        order as any,
+      );
       const { received, movements } = splitDepositsForOrderDetail(
         lodgingReservation.deposits,
       );
@@ -6855,14 +6866,26 @@ export class OrdersService {
     orderId: number,
   ): Promise<{ legacy: boolean; events: unknown[] }> {
     // Ensure order exists and belongs to store (handled by findOne/scoped prisma)
-    await this.findOne(orderId);
+    const order: any = await this.findOne(orderId);
+
+    // QUI-1063 — pasos de solo lectura derivados del libro de anticipos de la
+    // reserva (recibido / aplicado / retenido). No se escriben en
+    // `order_events` ni `audit_logs`; ids string que no chocan con los reales.
+    const reservation = order?.lodging_folio?.reservation;
+    const depositEvents = reservation
+      ? depositTimelineEvents(reservation.reservation_number, [
+          ...(reservation.deposits ?? []),
+          ...(reservation.deposit_movements ?? []),
+        ])
+      : [];
+    const byDate = (a: { created_at: unknown }, b: { created_at: unknown }) =>
+      new Date(a.created_at as string).getTime() -
+      new Date(b.created_at as string).getTime();
 
     if (this.orderHistoryService) {
       const events = await this.orderHistoryService.listForOrder(orderId);
       if (events.length > 0) {
-        return {
-          legacy: false,
-          events: events.map((evt) => ({
+        const mapped: Array<{ created_at: unknown }> = events.map((evt) => ({
             id: evt.id,
             event_type: evt.event_type,
             from_state: evt.from_state,
@@ -6879,7 +6902,10 @@ export class OrdersService {
             amount: evt.amount,
             payload: evt.payload,
             created_at: evt.created_at,
-          })),
+          }));
+        return {
+          legacy: false,
+          events: [...mapped, ...depositEvents].sort(byDate),
         };
       }
     }
@@ -6911,7 +6937,12 @@ export class OrdersService {
       },
     });
 
-    return { legacy: true, events: logs };
+    if (depositEvents.length === 0) return { legacy: true, events: logs };
+    // Rama legacy: descendente, igual que `audit_logs`.
+    return {
+      legacy: true,
+      events: [...logs, ...depositEvents].sort((a, b) => byDate(b, a)),
+    };
   }
 
   /**

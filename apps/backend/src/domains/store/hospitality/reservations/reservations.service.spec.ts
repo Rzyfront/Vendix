@@ -1355,6 +1355,8 @@ describe('LodgingReservationsService', () => {
       expect(cancelFolio).toHaveBeenCalledWith(expect.anything(), {
         store_id: 5,
         reservation_id: created.id,
+        reservation_number: created.reservation_number,
+        to: 'cancelled',
         reason: 'Cliente desistió',
         now: expect.any(Date),
       });
