@@ -658,6 +658,11 @@ export class PosPaymentService {
         : {}),
       requires_payment: true,
       payment_form: '1', // DIAN: contado
+      // QUI-576 (P1-4) — el POS web cobra el NETO a un cliente agente
+      // retenedor (total − retención) en el cobro directo de contado, igual
+      // que su preview (`resolvePosChargeRoute` → `pos_payments`). Sin la
+      // bandera el backend cobra el bruto (contrato del POS móvil).
+      collect_net_of_withholding: true,
       ...(hasMultiPayments
         ? { payments: multiPayments }
         : {
@@ -909,6 +914,9 @@ export class PosPaymentService {
       // el saldo y dejar la orden en `pending_payment` hasta el recaudo.
       sale_data['requires_payment'] = true;
       sale_data['payment_form'] = '1'; // DIAN: contado
+      // QUI-576 (P1-4) — el envío también va por `pos_payments`: cobra el
+      // NETO a un cliente agente retenedor, igual que su preview.
+      sale_data['collect_net_of_withholding'] = true;
       // B11 — cobro multimétodo de contado con envío: mismo patrón que
       // `processSaleWithPayment` (2+ tramos ⇒ `payments[]`, se omiten las
       // claves escalares de método). El collector ya impide que un tramo sea

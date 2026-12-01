@@ -3706,6 +3706,10 @@ model refunds {
   ar_payment_id         Int?               @unique
   customer_id           Int?
   amount                Decimal            @db.Decimal(12, 2)
+  // QUI-576 — retención sufrida (1355xx) que este reembolso reversó. `amount`
+  // es el valor documental (bruto); el dinero que salió es
+  // `amount - withholding_reversed`. 0 en todo reembolso sin retención.
+  withholding_reversed  Decimal            @default(0) @db.Decimal(12, 2)
   subtotal_refund       Decimal?           @default(0) @db.Decimal(12, 2)
   tax_refund            Decimal?           @default(0) @db.Decimal(12, 2)
   shipping_refund       Decimal?           @default(0) @db.Decimal(12, 2)

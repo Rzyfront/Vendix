@@ -4674,6 +4674,8 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
     expect(refundFlow.recordCancellationCashRefund).toHaveBeenCalledWith(
       prismaMock, expect.objectContaining({ id: ORDER_ID }),
       [CASH_PAYMENT_ID], new Prisma.Decimal('59.50'), DTO.reason,
+      // QUI-576 — sin retención sufrida el reembolso documental es el mismo.
+      new Prisma.Decimal(0),
     );
     expect(refundFlow.completeCancellationCashRefund).toHaveBeenCalledWith(81);
     expect(refundFlow.emitCancellationCashRefund).toHaveBeenCalledTimes(1);
@@ -5167,6 +5169,8 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
     expect(refundFlow.recordCancellationCashRefund).toHaveBeenCalledWith(
       prismaMock, expect.objectContaining({ id: ORDER_ID }),
       [COD_PAYMENT_ID], new Prisma.Decimal('59.50'), DTO.reason,
+      // QUI-576 — sin retención sufrida el reembolso documental es el mismo.
+      new Prisma.Decimal(0),
     );
     expect(refundFlow.recordCancellationPendingRefunds).not.toHaveBeenCalled();
     expect(refundFlow.completeCancellationNonCashRefunds).not.toHaveBeenCalled();

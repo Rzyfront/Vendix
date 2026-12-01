@@ -163,6 +163,106 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(movementsService.recordRefundMovement).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
+
+    it('QUI-576 (P1-1): cancelar una venta con retención documenta lo saldado, persiste la reversa y el evento saca el neto', async () => {
+      const lines = [
+        {
+          withholding_type: 'retefuente', concept_code: 'RETCOMP-025', rate: 0.025, base: 84034,
+          amount: 2100.85, role: 'suffered', account_role: 'withholding.suffered.retefuente_receivable',
+        },
+        {
+          withholding_type: 'reteica', concept_code: 'RETEICABOG-966', rate: 0.007, base: 84034,
+          amount: 588.24, role: 'suffered', account_role: 'withholding.suffered.reteica_receivable',
+        },
+      ];
+      const breakdown = {
+        amount: new Prisma.Decimal('100000.00'),
+        cash: new Prisma.Decimal('97310.91'),
+        withholdingReversal: new Prisma.Decimal('2689.09'),
+        withholdingReversalLines: lines,
+        subtotal: new Prisma.Decimal('84033.61'),
+        tax: new Prisma.Decimal('15966.39'),
+        tip: new Prisma.Decimal(0),
+        shipping: new Prisma.Decimal(0),
+        shippingTax: new Prisma.Decimal(0),
+        shippingTaxType: null,
+      };
+      mockCalculationService.calculateCancellationCashRefund = jest.fn().mockResolvedValue(breakdown);
+      mockPrisma.refunds.create.mockResolvedValue({ id: 82, state: 'processing' });
+      const order = {
+        id: 9002, store_id: 10, currency: 'COP',
+        grand_total: new Prisma.Decimal('100000.00'),
+        tax_amount: new Prisma.Decimal('15966.39'),
+        shipping_cost: new Prisma.Decimal(0),
+        shipping_tax_amount: new Prisma.Decimal(0),
+        shipping_tax_type: null,
+        payments: [{ id: 5002, state: 'succeeded' }],
+      };
+
+      const result = await service.recordCancellationCashRefund(
+        mockPrisma as any, order, [5002], new Prisma.Decimal('97310.91'), 'Cliente desistió',
+        new Prisma.Decimal('2689.09'),
+      );
+
+      expect(mockCalculationService.calculateCancellationCashRefund).toHaveBeenCalledWith(
+        9002, new Prisma.Decimal('97310.91'), mockPrisma, order, new Prisma.Decimal('2689.09'),
+      );
+      expect(mockPrisma.refunds.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          amount: breakdown.amount,
+          withholding_reversed: breakdown.withholdingReversal,
+        }),
+      });
+
+      mockPrisma.stores.findUnique.mockResolvedValue({ organization_id: 1 });
+      mockPrisma.order_items.findMany.mockResolvedValue([
+        { order_item_taxes: [{ tax_type: 'iva', tax_amount: new Prisma.Decimal('15966.39') }] },
+      ]);
+      await service.emitCancellationCashRefund(order, result);
+
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'refund.completed',
+        expect.objectContaining({
+          refund_id: 82,
+          amount: 97310.91,
+          subtotal: 84033.61,
+          tax: 15966.39,
+          is_full_refund: true,
+          effective_channel: 'cash',
+          withholding_reversal: lines,
+        }),
+      );
+      const payload = eventEmitter.emit.mock.calls[0][1];
+      // Bruto reconstruido = neto + reversa = ingreso + IVA.
+      const reversal = payload.withholding_reversal.reduce((s: number, l: { amount: number }) => s + l.amount, 0);
+      expect(Math.round((payload.amount + reversal) * 100)).toBe(
+        Math.round((payload.subtotal + payload.tax) * 100),
+      );
+    });
+
+    it('QUI-576: cancelación sin retención no lleva `withholding_reversal` y saca el total', async () => {
+      const breakdown = {
+        amount: new Prisma.Decimal('59.50'),
+        cash: new Prisma.Decimal('59.50'),
+        withholdingReversal: new Prisma.Decimal(0),
+        withholdingReversalLines: [],
+        subtotal: new Prisma.Decimal('50.00'),
+        tax: new Prisma.Decimal('9.50'),
+        tip: new Prisma.Decimal(0),
+        shipping: new Prisma.Decimal(0),
+        shippingTax: new Prisma.Decimal(0),
+        shippingTaxType: null,
+      };
+      mockPrisma.stores.findUnique.mockResolvedValue({ organization_id: 1 });
+      mockPrisma.order_items.findMany.mockResolvedValue([]);
+      await service.emitCancellationCashRefund(
+        { id: 9001, store_id: 10, grand_total: new Prisma.Decimal('59.50') },
+        { refund: { id: 81 } as any, breakdown },
+      );
+      const payload = eventEmitter.emit.mock.calls[0][1];
+      expect(payload.amount).toBe(59.5);
+      expect(payload).not.toHaveProperty('withholding_reversal');
+    });
   });
 
   describe('refund_method in event payload', () => {

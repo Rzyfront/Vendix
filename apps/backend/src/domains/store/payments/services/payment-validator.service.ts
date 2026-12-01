@@ -13,8 +13,10 @@ type OrderSettlementSnapshot = {
   payments?: ReadonlyArray<{
     state: string;
     amount: MonetaryValue;
-    /** QUI-576: retención sufrida que saldó el pago (0 si no hubo). */
-    withheld_amount?: MonetaryValue | null;
+    /** QUI-576: retención sufrida que saldó el pago (0 si no hubo).
+     * Obligatorio: todo `select` de pagos que alimente el saldo lo trae, así
+     * el compilador señala al consumidor que lo olvide. */
+    withheld_amount: MonetaryValue;
     gateway_response?: unknown;
   }>;
   refunds?: ReadonlyArray<{ state: string; amount: MonetaryValue }>;

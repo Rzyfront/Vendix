@@ -516,6 +516,16 @@ export class CreatePosPaymentDto {
   @Type(() => Number)
   bank_account_id?: number;
 
+  /**
+   * QUI-576 — el cliente declara que cobra el NETO a un cliente agente
+   * retenedor (total − retención sufrida) en un cobro directo de contado. Lo
+   * envía el POS web. Sin la bandera (POS móvil y demás clientes) el backend
+   * cobra el bruto y la retención se emite como antes de QUI-576.
+   */
+  @IsOptional()
+  @IsBoolean()
+  collect_net_of_withholding?: boolean;
+
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)

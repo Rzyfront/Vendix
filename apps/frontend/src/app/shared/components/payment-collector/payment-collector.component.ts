@@ -667,6 +667,13 @@ export class PaymentCollectorComponent implements OnInit {
   private legOneSyncedCents: number | null = null;
   /** Guarda las escrituras programáticas para que no marquen edición manual. */
   private suppressLegEdit = false;
+  /**
+   * QUI-576 (P3-5) — al pasar de 1 a 2 tramos el total puede cambiar (un solo
+   * tramo Wallet cobra el bruto; con dos tramos se cobra el neto). Si el
+   * tramo 1 no fue editado a mano, se resincroniza al nuevo
+   * `effectiveTotal()` mientras el tramo 2 siga en 0.
+   */
+  private resyncLegOneAfterAdd = false;
 
   /**
    * Per-leg controls. Created/destroyed ONLY from event-handler methods
@@ -890,8 +897,18 @@ export class PaymentCollectorComponent implements OnInit {
     effect(() => {
       const total = this.effectiveTotal();
       untracked(() => {
-        if (!this.multiEnabled() || this.legsForm.length !== 1) return;
-        if (this.manuallyEditedLegs()) return;
+        if (!this.multiEnabled()) return;
+        if (this.manuallyEditedLegs()) {
+          this.resyncLegOneAfterAdd = false;
+          return;
+        }
+        if (this.resyncLegOneAfterAdd && this.legsForm.length === 2) {
+          this.resyncLegOneAfterAdd = false;
+          const second = this.toCents(this.legsForm.at(1).controls.amount.value);
+          if (second === 0) this.writeLegOneProgrammatic(total);
+          return;
+        }
+        if (this.legsForm.length !== 1) return;
         const current = this.toCents(this.legsForm.at(0).controls.amount.value);
         if (current === this.toCents(total)) {
           this.legOneSyncedCents = current;
@@ -1130,6 +1147,7 @@ export class PaymentCollectorComponent implements OnInit {
     if (on === this.multiEnabled()) return;
     this.multiEnabled.set(on);
     this.manuallyEditedLegs.set(false);
+    this.resyncLegOneAfterAdd = false;
     if (on) this.seedFirstLeg();
     else {
       this.legsForm.clear();
@@ -1148,6 +1166,10 @@ export class PaymentCollectorComponent implements OnInit {
     const rowId = this.methodRowId(method);
     if (rowId == null) return;
     const amount = Math.max(0, this.remaining());
+    // QUI-576 (P3-5) — 1 → 2 tramos con el tramo 1 sin editar: el effect lo
+    // resincroniza si el total cambia por el número de tramos.
+    this.resyncLegOneAfterAdd =
+      this.legsForm.length === 1 && !this.manuallyEditedLegs();
     this.legsForm.push(
       this.createLegGroup({
         storePaymentMethodId: rowId,
@@ -1162,6 +1184,7 @@ export class PaymentCollectorComponent implements OnInit {
     if (!this.multiEnabled()) return;
     if (this.legsForm.length <= 1) return;
     if (index < 0 || index >= this.legsForm.length) return;
+    this.resyncLegOneAfterAdd = false;
     this.legsForm.removeAt(index);
   }
 
@@ -1744,6 +1767,7 @@ export class PaymentCollectorComponent implements OnInit {
     this.legsForm.clear();
     this.lastAppliedTipToLegs = 0;
     this.manuallyEditedLegs.set(false);
+    this.resyncLegOneAfterAdd = false;
     this.legOneSyncedCents = null;
     this.suggestedTipAccepted.set(false);
     this.subStep.set(0);

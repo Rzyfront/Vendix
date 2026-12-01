@@ -5148,6 +5148,38 @@ describe('PaymentsService', () => {
       expect(emittedEventNames()).not.toContain('payment.received');
     });
 
+    it('QUI-576 P3-1: contra entrega con cliente retenedor y la bandera crea el pago pending por el BRUTO', async () => {
+      const { tx } = arrangePosSale({
+        type: 'cash_on_delivery',
+        processing_mode: payment_processing_mode_enum.ON_DELIVERY,
+      });
+      (service as any).withholdingFlow.resolveSufferedByOperation.mockResolvedValueOnce({
+        lines: [
+          {
+            withholding_type: 'retefuente', concept_code: 'RF-COMPRAS', rate: 0.025,
+            base: 84, amount: 2.1, role: 'suffered',
+            account_role: 'withholding.suffered.retefuente_receivable',
+          },
+        ],
+        uvt_value_used: 47065,
+        counterparty_type: 'legal',
+      });
+
+      await expect(
+        service.processPosPayment(
+          buildPosDto({ collect_net_of_withholding: true }),
+          posUser,
+        ),
+      ).rejects.toThrow(STOP_AFTER_EVENTS);
+
+      const data = tx.payments.create.mock.calls[0][0].data;
+      expect(data.amount).toBe(100);
+      expect(data.state).toBe('pending');
+      expect(data.withheld_amount).toBeUndefined();
+      expect(data.gateway_response.metadata.withholding_amount).toBeUndefined();
+      expect(emittedEventNames()).not.toContain('payment.received');
+    });
+
     it('conserva el saldo completo de la orden: la parada de ruta nace con expected > 0', async () => {
       const { tx } = arrangePosSale({
         type: 'cash_on_delivery',
@@ -6378,6 +6410,7 @@ describe('PaymentsService', () => {
       const cents = (n: number) => Math.round(Number(n) * 100);
       const buildNetMultiDto = (overrides: any = {}) =>
         buildMultiDto({
+          collect_net_of_withholding: true,
           payments: [
             {
               store_payment_method_id: CASH_METHOD_ID,
@@ -6517,7 +6550,10 @@ describe('PaymentsService', () => {
         );
 
         const error = await service
-          .processPosPayment(buildMultiDto(), posUser)
+          .processPosPayment(
+            buildMultiDto({ collect_net_of_withholding: true }),
+            posUser,
+          )
           .catch((caught) => caught);
 
         expect(error).toMatchObject({
@@ -6534,6 +6570,7 @@ describe('PaymentsService', () => {
 
         const result = await service.processPosPayment(
           buildMultiDto({
+            collect_net_of_withholding: true,
             payments: undefined,
             store_payment_method_id: CASH_METHOD_ID,
             amount_received: 120000,
@@ -6585,6 +6622,7 @@ describe('PaymentsService', () => {
         const error = await service
           .processPosPayment(
             buildMultiDto({
+              collect_net_of_withholding: true,
               payments: undefined,
               store_payment_method_id: CASH_METHOD_ID,
               amount_received: 97000,
@@ -6606,6 +6644,7 @@ describe('PaymentsService', () => {
 
         await service.processPosPayment(
           buildMultiDto({
+            collect_net_of_withholding: true,
             payments: undefined,
             store_payment_method_id: CASH_METHOD_ID,
             amount_received: NET_TOTAL,
@@ -6623,6 +6662,7 @@ describe('PaymentsService', () => {
 
         const result = await service.processPosPayment(
           buildMultiDto({
+            collect_net_of_withholding: true,
             payments: undefined,
             store_payment_method_id: CASH_METHOD_ID,
             amount_received: 100000,
@@ -6649,6 +6689,7 @@ describe('PaymentsService', () => {
 
         const result = await service.processPosPayment(
           buildMultiDto({
+            collect_net_of_withholding: true,
             payments: undefined,
             store_payment_method_id: CASH_METHOD_ID,
             amount_received: 100000,
@@ -6698,6 +6739,185 @@ describe('PaymentsService', () => {
         expect(walletRow.gateway_response.metadata.withholding_amount).toBe(2136.42);
         expect(tx.payments.update).toHaveBeenCalled();
         expect(result.withholding).toMatchObject({ total: 2689.09 });
+      });
+
+      // ---- QUI-576 P1-4: sin la bandera se conserva el comportamiento histórico ----
+      it('escalar SIN collect_net_of_withholding: cobra el BRUTO, withheld_amount 0 y el evento lleva wh.lines (histórico)', async () => {
+        const { tx } = arrangeMultiLegSale();
+        (service as any).withholdingFlow.resolveSufferedByOperation.mockResolvedValueOnce(
+          { lines: WH_LINES, uvt_value_used: 47065, counterparty_type: 'legal' },
+        );
+        const result = await service.processPosPayment(
+          buildMultiDto({
+            payments: undefined,
+            store_payment_method_id: CASH_METHOD_ID,
+            amount_received: 120000,
+          }),
+          posUser,
+        );
+
+        const row = tx.payments.create.mock.calls[0][0].data;
+        expect(row.amount).toBe(100000);
+        expect(row.withheld_amount).toBe(0);
+        expect(row.gateway_response.change).toBe(20000);
+        expect(row.gateway_response.metadata.withholding_amount).toBeUndefined();
+
+        const received = receivedPayloads();
+        expect(received).toHaveLength(1);
+        expect(received[0].amount).toBe(100000);
+        expect(received[0].withholding_breakdown).toEqual(WH_LINES);
+        expect(
+          (service as any).withholdingFlow.persistWithholdingLines,
+        ).toHaveBeenCalledWith(expect.objectContaining({ lines: WH_LINES }));
+        expect(result.payment).toMatchObject({ amount: 100000, change: 20000 });
+      });
+
+      it('escalar CON collect_net_of_withholding: cobra el NETO y withheld_amount = retención', async () => {
+        const { tx } = arrangeMultiLegSale();
+        (service as any).withholdingFlow.resolveSufferedByOperation.mockResolvedValueOnce(
+          { lines: WH_LINES, uvt_value_used: 47065, counterparty_type: 'legal' },
+        );
+        await service.processPosPayment(
+          buildMultiDto({
+            collect_net_of_withholding: true,
+            payments: undefined,
+            store_payment_method_id: CASH_METHOD_ID,
+            amount_received: 120000,
+          }),
+          posUser,
+        );
+
+        const row = tx.payments.create.mock.calls[0][0].data;
+        expect(row.amount).toBe(NET_TOTAL);
+        expect(row.withheld_amount).toBe(2689.09);
+        expect(row.gateway_response.metadata.withholding_amount).toBe(2689.09);
+        expect(receivedPayloads()[0].withholding_breakdown).toEqual(WH_LINES);
+        expect(
+          (service as any).withholdingFlow.persistWithholdingLines,
+        ).toHaveBeenCalledWith(expect.objectContaining({ lines: WH_LINES }));
+      });
+
+      it('multimétodo SIN la bandera: 2 tramos que suman el BRUTO se aceptan y cada evento lleva su porción prorrateada', async () => {
+        const { tx } = arrangeMultiLegSale();
+        (service as any).withholdingFlow.resolveSufferedByOperation.mockResolvedValueOnce(
+          { lines: WH_LINES, uvt_value_used: 47065, counterparty_type: 'legal' },
+        );
+        await service.processPosPayment(buildMultiDto(), posUser);
+
+        expect(tx.payments.create).toHaveBeenCalledTimes(2);
+        const created = tx.payments.create.mock.calls.map((call: any) => call[0].data);
+        expect(created.map((row: any) => row.amount)).toEqual([20000, 80000]);
+        expect(created.map((row: any) => row.withheld_amount)).toEqual([0, 0]);
+
+        const received = receivedPayloads();
+        expect(received).toHaveLength(2);
+        // 20.000 de 100.000 = 1:5, floor hacia abajo; el último absorbe el residuo.
+        expect(received[0].withholding_breakdown).toEqual([
+          expect.objectContaining({ concept_code: 'RF-COMPRAS', amount: 420.17 }),
+          expect.objectContaining({ concept_code: 'RI-COMERCIO', amount: 117.64 }),
+        ]);
+        expect(received[1].withholding_breakdown).toEqual([
+          expect.objectContaining({ concept_code: 'RF-COMPRAS', amount: 1680.68 }),
+          expect.objectContaining({ concept_code: 'RI-COMERCIO', amount: 470.6 }),
+        ]);
+        const sumConcept = (concept: string) =>
+          received.reduce(
+            (sum, event) =>
+              sum +
+              cents(
+                (event.withholding_breakdown ?? []).find(
+                  (line: any) => line.concept_code === concept,
+                )?.amount ?? 0,
+              ),
+            0,
+          );
+        expect(sumConcept('RF-COMPRAS')).toBe(cents(2100.85));
+        expect(sumConcept('RI-COMERCIO')).toBe(cents(588.24));
+      });
+
+      it('multimétodo CON la bandera: tramos que suman el BRUTO se rechazan y los que suman el NETO pasan', async () => {
+        const first = arrangeMultiLegSale();
+        (service as any).withholdingFlow.resolveSufferedByOperation.mockResolvedValueOnce(
+          { lines: WH_LINES, uvt_value_used: 47065, counterparty_type: 'legal' },
+        );
+        const error = await service
+          .processPosPayment(
+            buildMultiDto({ collect_net_of_withholding: true }),
+            posUser,
+          )
+          .catch((caught) => caught);
+        expect(error).toMatchObject({ errorCode: 'PAY_MULTI_TENDER_SUM_MISMATCH' });
+        expect(first.tx.payments.create).not.toHaveBeenCalled();
+
+        jest.restoreAllMocks();
+        const { tx } = arrangeMultiLegSale();
+        (service as any).withholdingFlow.resolveSufferedByOperation.mockResolvedValueOnce(
+          { lines: WH_LINES, uvt_value_used: 47065, counterparty_type: 'legal' },
+        );
+        await service.processPosPayment(buildNetMultiDto(), posUser);
+        expect(tx.payments.create).toHaveBeenCalledTimes(2);
+        expect(
+          tx.payments.create.mock.calls.map((call: any) => call[0].data.amount),
+        ).toEqual([20000, 77310.91]);
+      });
+
+      // ---- QUI-576 P3-1: no-regresión con la bandera y cliente retenedor ----
+      it('P3-1 borrador con la bandera: no resuelve retención ni crea cobro', async () => {
+        const { tx } = arrangeMultiLegSale();
+        const resolve = (service as any).withholdingFlow.resolveSufferedByOperation;
+        resolve.mockClear();
+
+        await service
+          .processPosPayment(
+            buildMultiDto({
+              collect_net_of_withholding: true,
+              is_draft: true,
+              requires_payment: false,
+              payments: undefined,
+            }),
+            posUser,
+          )
+          .catch(() => undefined);
+
+        expect(resolve).not.toHaveBeenCalled();
+        expect(tx.payments.create).not.toHaveBeenCalled();
+        expect(receivedPayloads()).toHaveLength(0);
+      });
+
+      it('P3-1 Wallet escalar con la bandera: la pasarela recibe el monto BRUTO', async () => {
+        // El cobro digital corre después del commit y nunca recibe la
+        // retención; aun si la recibiera, la pasarela cobra el total: el
+        // descuento sólo aplica a los métodos directos.
+        const { tx } = arrangeMultiLegSale();
+        const gatewaySpy = jest
+          .spyOn(paymentGateway, 'processPayment')
+          .mockResolvedValue({ nextAction: null } as any);
+        tx.payments.findFirst = jest.fn().mockResolvedValue({
+          id: 9,
+          state: 'pending',
+          amount: new Prisma.Decimal(100000),
+          store_payment_method: methodsById[WALLET_METHOD_ID],
+        });
+
+        const payment = await (service as any).processPosPaymentTransaction(
+          tx,
+          { id: 4242, store_id: 1, grand_total: new Prisma.Decimal(100000) },
+          buildMultiDto({
+            collect_net_of_withholding: true,
+            payments: undefined,
+            store_payment_method_id: WALLET_METHOD_ID,
+            wallet_id: 91,
+          }),
+          false,
+          false,
+          WH_LINES,
+        );
+
+        expect(gatewaySpy).toHaveBeenCalledWith(
+          expect.objectContaining({ amount: 100000 }),
+        );
+        expect(payment.withheld_amount).toBeUndefined();
+        expect(tx.payments.create).not.toHaveBeenCalled();
       });
     });
   });

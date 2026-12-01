@@ -142,7 +142,10 @@ import {
   getSettledOrderAmount,
   isOrderFullyPaid,
 } from '../../payments/services/payment-validator.service';
-import { settledPaymentDecimal } from '../../payments/utils/payment-settled-amount.util';
+import {
+  paymentWithheldDecimal,
+  settledPaymentDecimal,
+} from '../../payments/utils/payment-settled-amount.util';
 import {
   normalizePaymentLegs,
   type NormalizedLeg,
@@ -3699,7 +3702,9 @@ export class OrderFlowService {
     const order = await this.getOrder(orderId);
     const gross = (order.payments ?? [])
       .filter((p) => SETTLED_PAYMENT_STATES.has(p.state))
-      .reduce((sum, p) => sum.plus(new Prisma.Decimal(p.amount ?? 0)), new Prisma.Decimal(0));
+      // QUI-576 — lo SALDADO (neto + retención sufrida). `refunds.amount` es el
+      // valor documental (bruto), así que se resta contra lo saldado.
+      .reduce((sum, p) => sum.plus(settledPaymentDecimal(p)), new Prisma.Decimal(0));
     const refunds = await this.prisma.refunds.findMany({
       where: { order_id: orderId, state: 'completed' },
       select: { amount: true },
@@ -8103,6 +8108,7 @@ export class OrderFlowService {
         }
         cancellationRefund = await this.refundFlowService.recordCancellationCashRefund(
           tx, freshOrder, cashReversal.paymentIds, cashReversal.amount, dto.reason,
+          cashReversal.withheld,
         );
       }
       // ADR-12: CxC fiada — anula el saldo no cobrado y convierte cada abono
@@ -8117,6 +8123,7 @@ export class OrderFlowService {
         ...nonCashLegs.map((leg) => ({
           payment_id: leg.payment_id,
           amount: leg.amount,
+          withheld_amount: leg.withheld_amount,
           method_label: `pago #${leg.payment_id} (${leg.method_type ?? 'método desconocido'})`,
           method_type: leg.method_type,
         })),
@@ -8131,7 +8138,8 @@ export class OrderFlowService {
           freshOrder,
           pendingLegs,
           dto.reason,
-          cashReversal ? cashReversal.amount : new Prisma.Decimal(0),
+          // QUI-576 — lo documental ya planeado (dinero + retención reversada).
+          cashReversal ? cashReversal.amount.plus(cashReversal.withheld) : new Prisma.Decimal(0),
         );
       }
       // ATOMIC CLAIM — the conditional UPDATE is the source of truth that
@@ -8713,6 +8721,9 @@ export class OrderFlowService {
     payments: { id: number; state: string }[];
   }, client: Prisma.TransactionClient | StorePrismaService = this.prisma): Promise<{
     amount: Prisma.Decimal;
+    /** QUI-576 — retención sufrida que saldaron esos pagos (Σ `withheld_amount`).
+     * No sale del cajón: el reembolso documental la reversa contra la 1355xx. */
+    withheld: Prisma.Decimal;
     paymentIds: number[];
     /** Desglose por pago en efectivo (un movimiento de caja por pago). */
     payments: { id: number; amount: Prisma.Decimal }[];
@@ -8731,7 +8742,7 @@ export class OrderFlowService {
           system_payment_method: { type: { in: CASH_METHOD_ENUM_VALUES } },
         },
       },
-      select: { id: true, amount: true },
+      select: { id: true, amount: true, withheld_amount: true },
     });
     if (cashPayments.length === 0) {
       return null;
@@ -8747,8 +8758,14 @@ export class OrderFlowService {
       return null;
     }
 
+    const withheld = cashPayments.reduce(
+      (acc, p) => acc.plus(paymentWithheldDecimal(p)),
+      new Prisma.Decimal(0),
+    );
+
     return {
       amount,
+      withheld,
       paymentIds: cashPayments.map((p) => p.id),
       payments: cashPayments.map((p) => ({
         id: p.id,
@@ -8772,7 +8789,7 @@ export class OrderFlowService {
    */
   private async resolveCancelNonCashLegs(order: {
     payments: { id: number; state: string }[];
-  }, tx: Prisma.TransactionClient | StorePrismaService): Promise<{ payment_id: number; amount: Prisma.Decimal; method_type: string | null }[]> {
+  }, tx: Prisma.TransactionClient | StorePrismaService): Promise<{ payment_id: number; amount: Prisma.Decimal; withheld_amount: Prisma.Decimal; method_type: string | null }[]> {
     const receivedIds = order.payments
       .filter((p) => p.state === 'succeeded' || p.state === 'captured')
       .map((p) => p.id);
@@ -8792,6 +8809,7 @@ export class OrderFlowService {
       select: {
         id: true,
         amount: true,
+        withheld_amount: true,
         store_payment_method: {
           select: { system_payment_method: { select: { type: true } } },
         },
@@ -8800,6 +8818,7 @@ export class OrderFlowService {
     return rows.map((row) => ({
       payment_id: row.id,
       amount: new Prisma.Decimal(row.amount as any),
+      withheld_amount: paymentWithheldDecimal(row),
       method_type: row.store_payment_method?.system_payment_method?.type ?? null,
     }));
   }
@@ -11870,10 +11889,8 @@ export class OrderFlowService {
 
       const paid = (order.payments ?? [])
         .filter((p) => p.state === 'succeeded' || p.state === 'captured')
-        .reduce(
-          (sum, p) => sum.plus(new Prisma.Decimal(p.amount ?? 0)),
-          new Prisma.Decimal(0),
-        );
+        // QUI-576 — lo SALDADO (neto + retención sufrida), no sólo el neto.
+        .reduce((sum, p) => sum.plus(settledPaymentDecimal(p)), new Prisma.Decimal(0));
       if (paid.lt(new Prisma.Decimal(order.grand_total ?? 0))) return;
 
       const latestInvoice = await this.prisma.invoices.findFirst({
@@ -12020,8 +12037,9 @@ export class OrderFlowService {
       const collected = (order.payments ?? []).filter(
         (p) => p.state === 'succeeded' || p.state === 'captured',
       );
+      // QUI-576 — lo SALDADO (neto + retención sufrida), no sólo el neto.
       const paid = collected.reduce(
-        (sum, p) => sum.plus(new Prisma.Decimal(p.amount ?? 0)),
+        (sum, p) => sum.plus(settledPaymentDecimal(p)),
         new Prisma.Decimal(0),
       );
       if (paid.lt(new Prisma.Decimal(order.grand_total ?? 0))) return;

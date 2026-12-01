@@ -63,7 +63,7 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
       amount?: Prisma.Decimal | number | string;
       /** QUI-576: retención sufrida que saldó el pago (`payments.withheld_amount`).
        * Lo saldado por el pago es `amount + withheld_amount`. */
-      withheld_amount?: Prisma.Decimal | number | string | null;
+      withheld_amount: Prisma.Decimal | number | string;
     }
   >;
   refunds?: ReadonlyArray<{ state?: string | null; amount?: Prisma.Decimal | number | string }>;
@@ -401,7 +401,7 @@ export interface FastTrackSnapshot {
   payments?: ReadonlyArray<{
     state: string;
     amount?: Prisma.Decimal | number | string;
-    withheld_amount?: Prisma.Decimal | number | string | null;
+    withheld_amount: Prisma.Decimal | number | string;
   }>;
   refunds?: ReadonlyArray<{ state?: string | null; amount?: Prisma.Decimal | number | string }>;
   delivery_type?: string | null;

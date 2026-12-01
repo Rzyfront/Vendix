@@ -1469,7 +1469,7 @@ export class ReservationsService {
         grand_total: true,
         payment_form: true,
         remaining_balance: true,
-        payments: { select: { amount: true, state: true } },
+        payments: { select: { amount: true, withheld_amount: true, state: true } },
       },
     });
     if (!order || order.payment_form === '2') return false;
@@ -1507,7 +1507,7 @@ export class ReservationsService {
           id: true,
           state: true,
           service_session_id: true,
-          payments: { select: { amount: true, state: true } },
+          payments: { select: { amount: true, withheld_amount: true, state: true } },
         },
       });
       if (!order || !['created', 'pending_payment', 'draft'].includes(order.state)) return;

@@ -12,7 +12,7 @@ export interface FinancialSplitSettlementSnapshot {
     state: string;
     amount?: SplitMoney | null;
     /** QUI-576: retención sufrida que saldó el pago. */
-    withheld_amount?: SplitMoney | null;
+    withheld_amount: SplitMoney;
   }> | null;
   refunds?: ReadonlyArray<{ state?: string | null; amount?: SplitMoney | null }> | null;
 }

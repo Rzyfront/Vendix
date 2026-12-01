@@ -1353,8 +1353,9 @@ export class PaymentsService {
         // adoptó arriba con mesa, promociones y cupón), así que la ruta puede
         // rechazar los tramos inválidos aquí, antes del auto-fire de cocina y
         // del inventario.
-        // QUI-576: los tramos de un multimétodo (siempre métodos directos)
-        // suman el NETO a cobrar = total − retención sufrida.
+        // QUI-576: con `collect_net_of_withholding` los tramos de un
+        // multimétodo (siempre métodos directos) suman el NETO a cobrar =
+        // total − retención sufrida. Sin la bandera, el bruto (histórico).
         const paymentRoute = await this.resolvePosPaymentRoute(
           tx,
           createPosPaymentDto,
@@ -1368,6 +1369,7 @@ export class PaymentsService {
               ),
             ),
             wh.lines,
+            createPosPaymentDto.collect_net_of_withholding === true,
           ).payable,
         );
         if (immediateSerialized) {
@@ -2256,7 +2258,19 @@ export class PaymentsService {
                 payment.leg_payments.length > 0
                   ? payment.leg_payments
                   : [payment];
-              for (const legPayment of emittedPayments) {
+              // QUI-576 — sin `collect_net_of_withholding` (POS móvil y demás
+              // clientes) se conserva el reparto histórico: la retención se
+              // prorratea entre los tramos por su monto (residuo en el último).
+              const legacyWithholdingByLeg =
+                createPosPaymentDto.collect_net_of_withholding === true
+                  ? null
+                  : splitWithholdingLines(
+                      wh.lines,
+                      emittedPayments.map((legPayment) =>
+                        Number(legPayment.amount),
+                      ),
+                    );
+              for (const [legIndex, legPayment] of emittedPayments.entries()) {
                 const share = legPayment.sale_share as
                   | PaymentReceivedSaleFields
                   | undefined;
@@ -2284,10 +2298,11 @@ export class PaymentsService {
                   // misma que redujo su cobro en `processPosPaymentTransaction`
                   // (una vez por orden, prorrateada entre tramos). Leerla de la
                   // fila garantiza DR caja (neto) + DR 1355 = CR venta (bruto).
-                  withholding_breakdown:
-                    (legPayment.withholding_breakdown as
-                      | WithholdingLine[]
-                      | undefined) ?? [],
+                  withholding_breakdown: legacyWithholdingByLeg
+                    ? (legacyWithholdingByLeg[legIndex] ?? [])
+                    : ((legPayment.withholding_breakdown as
+                        | WithholdingLine[]
+                        | undefined) ?? []),
                   // Con descuento de orden: sólo su parte de BASE (4175); el
                   // impuesto ya viene neto del descuento (misma proyección que
                   // la factura). Sin descuento = `orders.discount_amount`.
@@ -2334,10 +2349,13 @@ export class PaymentsService {
               role: 'suffered',
               counterparty_type: wh.counterparty_type,
               uvt_value_used: wh.uvt_value_used,
+              // Sin la bandera, `wh.lines` (histórico).
               lines:
-                (payment.withholding_applied_lines as
-                  | WithholdingLine[]
-                  | undefined) ?? wh.lines,
+                createPosPaymentDto.collect_net_of_withholding === true
+                  ? ((payment.withholding_applied_lines as
+                      | WithholdingLine[]
+                      | undefined) ?? wh.lines)
+                  : wh.lines,
               // `client: tx` es lo que ata estas filas a la venta. Sin él se
               // confirmaban por su cuenta y un rollback posterior (p.ej. el
               // `coupon_uses.create` de más abajo violando su unique) revertía la
@@ -7243,11 +7261,18 @@ export class PaymentsService {
    * sufrida. Devuelve también las líneas que SÍ se aplican al cobro: si la
    * retención no es un número positivo menor que el total (dato imposible),
    * se ignora y se cobra el total, como antes.
+   *
+   * Sólo descuenta con `collectNet` (`collect_net_of_withholding: true`, lo
+   * envía el POS web). Sin la bandera se cobra el bruto, como antes del PR.
    */
   private resolveDirectPayable(
     grossPayable: number,
     lines: WithholdingLine[] | undefined,
+    collectNet: boolean,
   ): { payable: number; withholding: number; lines: WithholdingLine[] } {
+    if (!collectNet) {
+      return { payable: grossPayable, withholding: 0, lines: [] };
+    }
     const applicable = (lines ?? []).filter(
       (line) => Number(line.amount || 0) > 0,
     );
@@ -7580,7 +7605,11 @@ export class PaymentsService {
     // escalar. Cada tramo crea su fila `succeeded` en esta misma transacción
     // (todo o nada); el escalar sigue el camino de abajo sin cambios.
     // QUI-576 — neto del cobro directo de contado: total − retención sufrida.
-    const direct = this.resolveDirectPayable(payableAmount, withholdingLines);
+    const direct = this.resolveDirectPayable(
+      payableAmount,
+      withholdingLines,
+      dto.collect_net_of_withholding === true,
+    );
 
     if (Array.isArray(dto.payments) && dto.payments.length > 0) {
       const multi = await this.processMultiLegDirectPayment(

@@ -23,12 +23,45 @@ describe('AutoEntryService.onRefundCompleted — reversa de retención sufrida (
     'withholding.practiced.retefuente_payable': '236525',
   };
 
-  const build = () => {
+  // Carril NC: una nota crédito POS ya posteada reversó `noteTotal` contra la
+  // cuenta de caja 110505; `refundRows` son los refunds completados de la orden.
+  type Lane = {
+    noteTotal: number;
+    refundRows: Array<{
+      id: number;
+      amount: number;
+      subtotal_refund: number;
+      tax_refund: number;
+      shipping_refund: number;
+    }>;
+  };
+
+  const build = (lane?: Lane) => {
     const prisma = {
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       chart_of_accounts: { findFirst: jest.fn().mockResolvedValue({ id: 1 }) },
       withoutScope: jest.fn().mockReturnValue({
-        accounting_entries: { findFirst: jest.fn().mockResolvedValue(null) },
+        accounting_entries: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          findMany: jest.fn().mockResolvedValue(
+            lane
+              ? [
+                  {
+                    id: 900,
+                    total_credit: lane.noteTotal,
+                    accounting_entry_lines: [
+                      { credit_amount: lane.noteTotal, account: { code: '110505' } },
+                    ],
+                  },
+                ]
+              : [],
+          ),
+        },
+        invoices: {
+          findMany: jest.fn().mockResolvedValue(lane ? [{ id: 9 }] : []),
+        },
+        refunds: { findMany: jest.fn().mockResolvedValue(lane?.refundRows ?? []) },
+        return_orders: { findMany: jest.fn().mockResolvedValue([]) },
       }),
     };
     const mapping = {
@@ -183,5 +216,181 @@ describe('AutoEntryService.onRefundCompleted — reversa de retención sufrida (
     await a.service.onRefundCompleted(base);
     await b.service.onRefundCompleted({ ...base, withholding_reversal: [] });
     expect(b.create.mock.calls[0][0]).toEqual(a.create.mock.calls[0][0]);
+  });
+
+  // ---------------------------------------------------------------------
+  // P1-1 — cancelación de una orden pagada con retención
+  // ---------------------------------------------------------------------
+  describe('cancelación de orden pagada con retención (P1-1)', () => {
+    // Lo que la venta debitó a cada 1355xx (payment.received).
+    const SALE_135515 = 2100.85;
+    const SALE_135518 = 588.24;
+    const creditTo = (lines: any[], code: string) =>
+      lines
+        .filter((l) => l.account_code === code)
+        .reduce((sum, l) => sum + cents(l.credit_amount), 0);
+
+    it('cancelación total: amount neto 97.310,91, bruto completo; la 1355 queda en cero y cuadra al centavo', async () => {
+      const { service, create } = build();
+
+      await service.onRefundCompleted({
+        refund_id: 80,
+        order_id: 500,
+        organization_id: 6,
+        store_id: 10,
+        amount: 97310.91,
+        tax_amount: 15966,
+        subtotal: 84034,
+        shipping: 0,
+        effective_channel: 'cash',
+        refund_method: 'cash',
+        withholding_reversal: [
+          suffered('retefuente', 'RETCOMP-025', SALE_135515, '2365'),
+          suffered('reteica', 'RETEICABOG-966', SALE_135518, '2368'),
+        ] as any,
+      });
+
+      const lines = postedLines(create);
+      const t = totals(lines);
+      expect(t.debit).toBe(t.credit);
+      expect(t.debit).toBe(cents(100000));
+      // Acreditado a cada 1355xx == lo que la venta debitó => saldo cero.
+      expect(creditTo(lines, '135515')).toBe(cents(SALE_135515));
+      expect(creditTo(lines, '135518')).toBe(cents(SALE_135518));
+      expect(creditTo(lines, '110505')).toBe(cents(97310.91));
+      expect(
+        lines.some((l: any) => /^(2365|2367|2368)/.test(l.account_code)),
+      ).toBe(false);
+    });
+
+    it('cancelación parcial de un tramo (60.000 de 100.000): cada tramo cuadra y, sumados, dejan la 1355 en cero', async () => {
+      const first = build();
+      await first.service.onRefundCompleted({
+        refund_id: 81,
+        order_id: 500,
+        organization_id: 6,
+        store_id: 10,
+        amount: 58386.55,
+        tax_amount: 9579.83,
+        subtotal: 50420.17,
+        shipping: 0,
+        effective_channel: 'cash',
+        withholding_reversal: [
+          suffered('retefuente', 'RETCOMP-025', 1260.51, '2365'),
+          suffered('reteica', 'RETEICABOG-966', 352.94, '2368'),
+        ] as any,
+      });
+      const second = build();
+      await second.service.onRefundCompleted({
+        refund_id: 82,
+        order_id: 500,
+        organization_id: 6,
+        store_id: 10,
+        amount: 38924.36,
+        tax_amount: 6386.17,
+        subtotal: 33613.83,
+        shipping: 0,
+        effective_channel: 'cash',
+        withholding_reversal: [
+          suffered('retefuente', 'RETCOMP-025', 840.34, '2365'),
+          suffered('reteica', 'RETEICABOG-966', 235.3, '2368'),
+        ] as any,
+      });
+
+      const l1 = postedLines(first.create);
+      const l2 = postedLines(second.create);
+      expect(totals(l1)).toEqual({ debit: cents(60000), credit: cents(60000) });
+      expect(totals(l2)).toEqual({ debit: cents(40000), credit: cents(40000) });
+      expect(creditTo(l1, '135515') + creditTo(l2, '135515')).toBe(cents(SALE_135515));
+      expect(creditTo(l1, '135518') + creditTo(l2, '135518')).toBe(cents(SALE_135518));
+    });
+  });
+
+  // ---------------------------------------------------------------------
+  // P2-4 — carril nota crédito (la NC ya reversó la venta por el bruto)
+  // ---------------------------------------------------------------------
+  describe('carril NC con retención (P2-4)', () => {
+    const noWithholdingPayable = (lines: any[]) =>
+      lines.every((l: any) => !/^(2365|2367|2368)/.test(l.account_code));
+
+    it('devolución total por el mismo canal (caja): DR 110505 bruto = CR 1355xx + CR 110505 neto', async () => {
+      const { service, create } = build({
+        noteTotal: 100000,
+        refundRows: [
+          { id: 90, amount: 100000, subtotal_refund: 84034, tax_refund: 15966, shipping_refund: 0 },
+        ],
+      });
+
+      const result: any = await service.onRefundCompleted({
+        refund_id: 90,
+        order_id: 501,
+        organization_id: 6,
+        store_id: 10,
+        amount: 97310.91,
+        tax_amount: 15966,
+        subtotal: 84034,
+        shipping: 0,
+        effective_channel: 'cash',
+        refund_method: 'cash',
+        withholding_reversal: [
+          suffered('retefuente', 'RETCOMP-025', 2100.85, '2365'),
+          suffered('reteica', 'RETEICABOG-966', 588.24, '2368'),
+        ] as any,
+      });
+
+      expect(result?.skipped).toBeUndefined();
+      expect(create.mock.calls[0][0]).toEqual(
+        expect.objectContaining({ source_type: 'refund.reclassification' }),
+      );
+      const lines = postedLines(create);
+      expect(totals(lines)).toEqual({ debit: cents(100000), credit: cents(100000) });
+      expect(lines).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ account_code: '110505', debit_amount: 100000 }),
+          expect.objectContaining({ account_code: '135515', credit_amount: 2100.85 }),
+          expect.objectContaining({ account_code: '135518', credit_amount: 588.24 }),
+          expect.objectContaining({ account_code: '110505', credit_amount: 97310.91 }),
+        ]),
+      );
+      expect(noWithholdingPayable(lines)).toBe(true);
+    });
+
+    it('devolución parcial (mitad) por banco: reclasifica el bruto, devuelve el neto por 111005 y reversa 1355xx', async () => {
+      const { service, create } = build({
+        noteTotal: 50000,
+        refundRows: [
+          { id: 91, amount: 50000, subtotal_refund: 42017, tax_refund: 7983, shipping_refund: 0 },
+        ],
+      });
+
+      await service.onRefundCompleted({
+        refund_id: 91,
+        order_id: 501,
+        organization_id: 6,
+        store_id: 10,
+        amount: 48655.45,
+        tax_amount: 7983,
+        subtotal: 42017,
+        shipping: 0,
+        effective_channel: 'bank_transfer',
+        refund_method: 'bank_transfer',
+        withholding_reversal: [
+          suffered('retefuente', 'RETCOMP-025', 1050.43, '2365'),
+          suffered('reteica', 'RETEICABOG-966', 294.12, '2368'),
+        ] as any,
+      });
+
+      const lines = postedLines(create);
+      expect(totals(lines)).toEqual({ debit: cents(50000), credit: cents(50000) });
+      expect(lines).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ account_code: '110505', debit_amount: 50000 }),
+          expect.objectContaining({ account_code: '135515', credit_amount: 1050.43 }),
+          expect.objectContaining({ account_code: '135518', credit_amount: 294.12 }),
+          expect.objectContaining({ account_code: '111005', credit_amount: 48655.45 }),
+        ]),
+      );
+      expect(noWithholdingPayable(lines)).toBe(true);
+    });
   });
 });

@@ -175,7 +175,11 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     // (UTC), no en la de la tienda. Se resuelve UNA vez por documento y se
     // pasa al mapeador, igual que el logo firmado.
     const tz = await resolveStoreTimezone(this.prisma, storeId);
-    const model = this.mapOrderToStandardModel(order, signedLogoUrl, tz);
+    // QUI-576 (P3-3) — el include canónico sólo trae pagos `succeeded`; la
+    // retención de un pago ya devuelto (parcial o total) también se imprime,
+    // así que esas filas se leen aparte (sólo lo que la retención necesita).
+    const refundedPayments = await this.loadRefundedPaymentsForWithholding(orderId);
+    const model = this.mapOrderToStandardModel(order, signedLogoUrl, tz, refundedPayments);
     // A.3 (F-047): si la orden ya tiene factura, el desglose y los totales
     // salen del snapshot fiscal. Nunca lanza: ver el método.
     await this.overrideWithInvoiceSnapshot(storeId, orderId, model);
@@ -999,13 +1003,34 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
    */
   /**
    * QUI-576 — Σ de la retención sufrida que saldó parte de la orden en los
-   * cobros POS de contado (`payments.withheld_amount`, sólo pagos
-   * liquidados). 0 sin retención.
+   * cobros POS de contado (`payments.withheld_amount`, pagos liquidados).
+   * P3-3: un pago devuelto (`partially_refunded`/`refunded`) sigue contando:
+   * la venta original sí tuvo esa retención y la reimpresión la muestra. 0
+   * sin retención.
    */
+  /** QUI-576 (P3-3) — pagos devueltos de la orden, sólo para la retención.
+   * Nunca lanza: sin ellos la tirilla imprime lo de los pagos `succeeded`. */
+  private async loadRefundedPaymentsForWithholding(orderId: number): Promise<any[]> {
+    try {
+      return await this.prisma.payments.findMany({
+        where: { order_id: orderId, state: { in: ['partially_refunded', 'refunded'] } },
+        select: { state: true, amount: true, withheld_amount: true, gateway_response: true },
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Ticket withholding: refunded payments of order #${orderId} unavailable: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return [];
+    }
+  }
+
   private resolveSufferedWithholding(payments: any[]): number {
+    const settledStates = new Set(['succeeded', 'partially_refunded', 'refunded']);
     let cents = 0;
     for (const payment of payments || []) {
-      if (!payment || payment.state !== 'succeeded') continue;
+      if (!payment || !settledStates.has(payment.state)) continue;
       // `payments.withheld_amount`; sin la columna, el metadata histórico.
       const value = paymentWithheldDecimal(payment).toNumber();
       if (value > 0) cents += Math.round(value * 100);
@@ -1099,6 +1124,8 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     order: any,
     signedLogoUrl?: string,
     tz: string = DEFAULT_STORE_TIMEZONE,
+    /** QUI-576 (P3-3) — pagos `partially_refunded`/`refunded` de la orden. */
+    refundedPayments: any[] = [],
   ): StandardPrintDataModel {
     const store = order.stores || {};
     const org = store.organizations || {};
@@ -1218,7 +1245,10 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     );
     // QUI-576 — retención que el cliente agente retenedor practicó en el
     // cobro de contado (el POS cobró el neto). Informativa: no resta del TOTAL.
-    const withholding = this.resolveSufferedWithholding(order.payments);
+    const withholding = this.resolveSufferedWithholding([
+      ...(order.payments ?? []),
+      ...(refundedPayments ?? []),
+    ]);
 
     const subtotal = Number(order.subtotal_amount || 0);
     const discount = Number(order.discount_amount || 0);

@@ -71,6 +71,30 @@ describe('pos-sale-ticket — retención sufrida en la tirilla POS (QUI-576)', (
     expect(data.totals.withholding_total).toBe(2689.09);
   });
 
+  it('P3-3: reimpresión tras una devolución — el pago devuelto sigue contando su retención', async () => {
+    // El include canónico sólo trae `succeeded`: los pagos devueltos se leen
+    // aparte (`payments.findMany`) sólo para la retención.
+    const findMany = jest.fn().mockResolvedValue([
+      { state: 'partially_refunded', amount: 48655.45, withheld_amount: '1344.55', gateway_response: {} },
+      { state: 'refunded', amount: 48655.46, withheld_amount: '1344.54', gateway_response: {} },
+    ]);
+    const provider = new PosSaleTicketDataProvider({
+      orders: { findFirst: jest.fn().mockResolvedValue(orderRow([])) },
+      payments: { findMany },
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+    } as any);
+
+    const data = await provider.fetchDocumentData(10, 7);
+
+    expect(data.totals.withholding_total).toBe(2689.09);
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { order_id: 7, state: { in: ['partially_refunded', 'refunded'] } },
+      }),
+    );
+  });
+
   it('orden facturada: la retención usa el mismo formato fiscal que el TOTAL', async () => {
     const provider = new PosSaleTicketDataProvider({
       orders: {

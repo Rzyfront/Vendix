@@ -205,7 +205,7 @@ export class PaymentGatewayService {
         include: {
           orders: { include: {
             users: { select: { email: true } },
-            payments: { select: { id: true, state: true, amount: true } },
+            payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
           } },
           store_payment_method: { include: { system_payment_method: true } },
         },

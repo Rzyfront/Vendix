@@ -489,6 +489,7 @@ describe('RefundCalculationService — retención sufrida en venta POS de contad
     orders: { findFirst: jest.fn() },
     accounts_receivable: { findMany: jest.fn() },
     withholding_calculations: { findMany: jest.fn() },
+    refunds: { findMany: jest.fn() },
   };
   const service = new RefundCalculationService(
     prisma as unknown as StorePrismaService,
@@ -693,5 +694,129 @@ describe('RefundCalculationService — retención sufrida en venta POS de contad
         include_shipping: false,
       }),
     ).resolves.toMatchObject({ total_refund: 100000 });
+  });
+
+  it('P3-4: lo ya reversado persistido (`withholding_reversed`) manda sobre la fórmula', async () => {
+    // Un reembolso previo de 50.000 que reversó 1.000 (persistido): la fórmula
+    // daría 1.344,55, pero la columna manda. La devolución que agota el techo
+    // se lleva el residuo exacto: 2.689,09 − 1.000 = 1.689,09.
+    prisma.orders.findFirst.mockResolvedValue(
+      order({
+        refunds: [
+          {
+            state: 'completed',
+            amount: new Prisma.Decimal(50000),
+            withholding_reversed: new Prisma.Decimal(1000),
+            subtotal_refund: new Prisma.Decimal(50000),
+            tax_refund: new Prisma.Decimal(0),
+            shipping_refund: new Prisma.Decimal(0),
+            refund_items: [{ order_item_id: 1, quantity: 1 }],
+          },
+        ],
+      }),
+    );
+
+    const result = await service.calculate({
+      order_id: 9001,
+      items: [item(2)],
+      include_shipping: false,
+    });
+
+    expect(result).toMatchObject({
+      total_refund: 50000,
+      withholding_reversal: 1689.09,
+      cash_refund: 48310.91,
+    });
+  });
+
+  it('P3-4: fila vieja sin columna (0) cae a la fórmula proporcional', async () => {
+    prisma.orders.findFirst.mockResolvedValue(
+      order({
+        refunds: [
+          {
+            state: 'completed',
+            amount: new Prisma.Decimal(50000),
+            withholding_reversed: new Prisma.Decimal(0),
+            subtotal_refund: new Prisma.Decimal(50000),
+            tax_refund: new Prisma.Decimal(0),
+            shipping_refund: new Prisma.Decimal(0),
+            refund_items: [{ order_item_id: 1, quantity: 1 }],
+          },
+        ],
+      }),
+    );
+
+    const result = await service.calculate({
+      order_id: 9001,
+      items: [item(2)],
+      include_shipping: false,
+    });
+
+    expect(result).toMatchObject({ withholding_reversal: 1344.54, cash_refund: 48655.46 });
+  });
+
+  describe('cancelación de una orden pagada (P1-1, regla A)', () => {
+    const totals = {
+      grand_total: new Prisma.Decimal(100000),
+      tax_amount: new Prisma.Decimal(0),
+      shipping_cost: new Prisma.Decimal(0),
+      shipping_tax_amount: new Prisma.Decimal(0),
+      shipping_tax_type: null,
+    };
+
+    it('total: documental = lo saldado, de caja sale el neto y se reversa toda la retención', async () => {
+      prisma.refunds.findMany.mockResolvedValue([]);
+      const result = await service.calculateCancellationCashRefund(
+        9001, new Prisma.Decimal('97310.91'), prisma as any, totals,
+        new Prisma.Decimal('2689.09'),
+      );
+
+      expect(result.amount.toFixed(2)).toBe('100000.00');
+      expect(result.cash.toFixed(2)).toBe('97310.91');
+      expect(result.withholdingReversal.toFixed(2)).toBe('2689.09');
+      expect(result.subtotal.toFixed(2)).toBe('100000.00');
+      expect(result.withholdingReversalLines.map((l) => [l.account_role, l.amount])).toEqual([
+        ['withholding.suffered.retefuente_receivable', 2100.85],
+        ['withholding.suffered.reteica_receivable', 588.24],
+      ]);
+      // Lo ya reversado sale de los reembolsos vivos (incluidas las piernas
+      // `processing` de la misma cancelación).
+      expect(prisma.refunds.findMany).toHaveBeenCalledWith({
+        where: { order_id: 9001, state: { in: ['completed', 'processing'] } },
+        select: { withholding_reversed: true },
+      });
+    });
+
+    it('parcial por tramos: cada pierna reversa su retención y la segunda cierra cada concepto', async () => {
+      prisma.refunds.findMany.mockResolvedValueOnce([]);
+      const first = await service.calculateCancellationRefund(
+        9001, new Prisma.Decimal('48655.45'), prisma as any, totals, undefined,
+        new Prisma.Decimal('1344.55'),
+      );
+      expect(first.amount.toFixed(2)).toBe('50000.00');
+      expect(first.cash.toFixed(2)).toBe('48655.45');
+      expect(first.withholdingReversalLines.map((l) => l.amount)).toEqual([1050.43, 294.12]);
+
+      prisma.refunds.findMany.mockResolvedValueOnce([
+        { withholding_reversed: new Prisma.Decimal('1344.55') },
+      ]);
+      const second = await service.calculateCancellationRefund(
+        9001, new Prisma.Decimal('48655.46'), prisma as any, totals, undefined,
+        new Prisma.Decimal('1344.54'),
+      );
+      expect(second.amount.toFixed(2)).toBe('50000.00');
+      expect(second.withholdingReversalLines.map((l) => l.amount)).toEqual([1050.42, 294.12]);
+    });
+
+    it('sin retención: idéntico al histórico (cash = amount, sin líneas ni consulta)', async () => {
+      const result = await service.calculateCancellationCashRefund(
+        9001, new Prisma.Decimal(100000), prisma as any, totals,
+      );
+      expect(result.amount.toFixed(2)).toBe('100000.00');
+      expect(result.cash.toFixed(2)).toBe('100000.00');
+      expect(result.withholdingReversal.toFixed(2)).toBe('0.00');
+      expect(result.withholdingReversalLines).toEqual([]);
+      expect(prisma.refunds.findMany).not.toHaveBeenCalled();
+    });
   });
 });

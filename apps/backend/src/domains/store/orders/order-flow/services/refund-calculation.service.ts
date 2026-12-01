@@ -9,7 +9,10 @@ import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { prorateShippingTaxRefundCents } from '../../../shipping/utils/shipping-tax.util';
 import { projectOrderInvoiceLines } from '../../../invoicing/utils/order-invoice-lines.util';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
-import { buildWithholdingAccountRole } from '@common/interfaces/withholding-breakdown.interface';
+import {
+  SUFFERED_WITHHOLDING_SELECT,
+  buildWithholdingReversalLines as buildWithholdingReversalLinesFromRows,
+} from '../utils/withholding-reversal-lines.util';
 import {
   paymentWithheldDecimal,
   settledPaymentDecimal,
@@ -170,7 +173,7 @@ const toCents = (value: Prisma.Decimal | number) =>
  * sobre una orden saldada por `settledCents` con `withheldCents` de retención.
  * Proporcional y redondeada al centavo (half-up), acotada a lo que queda por
  * reversar. Determinista: con ella se reconstruye lo ya reversado por las
- * devoluciones previas (no hay columna persistida).
+ * devoluciones previas anteriores a `refunds.withholding_reversed`.
  */
 function proportionalWithholdingCents(
   grossCents: number,
@@ -183,24 +186,6 @@ function proportionalWithholdingCents(
     .div(settledCents)
     .toDecimalPlaces(0, Prisma.Decimal.ROUND_HALF_UP)
     .toNumber();
-}
-
-/** Reparte `amountCents` sobre `weights` por mayor residuo; Σ = amountCents. */
-function allocateCents(amountCents: number, weights: number[]): number[] {
-  const total = weights.reduce((a, b) => a + b, 0);
-  if (total <= 0 || amountCents <= 0) return weights.map(() => 0);
-  const raw = weights.map((w) => (amountCents * w) / total);
-  const floors = raw.map((r) => Math.floor(r));
-  let left = amountCents - floors.reduce((a, b) => a + b, 0);
-  const order = raw
-    .map((r, i) => ({ i, frac: r - Math.floor(r) }))
-    .sort((a, b) => b.frac - a.frac || a.i - b.i);
-  for (const { i } of order) {
-    if (left <= 0) break;
-    floors[i] += 1;
-    left -= 1;
-  }
-  return floors;
 }
 
 export interface CalculateRefundParams {
@@ -599,13 +584,20 @@ export class RefundCalculationService {
         0,
       );
       for (const prior of order.refunds) {
+        // P3-4 — lo reversado persistido manda; las filas anteriores a la
+        // columna (0) caen a la misma fórmula proporcional sobre su `amount`.
+        const persisted_cents = toCents(
+          new Prisma.Decimal(prior.withholding_reversed ?? 0),
+        );
         prior_reversed_cents += Math.min(
           Math.max(0, withheld_cents - prior_reversed_cents),
-          proportionalWithholdingCents(
-            toCents(new Prisma.Decimal(prior.amount ?? 0)),
-            settled_cents,
-            withheld_cents,
-          ),
+          persisted_cents > 0
+            ? persisted_cents
+            : proportionalWithholdingCents(
+                toCents(new Prisma.Decimal(prior.amount ?? 0)),
+                settled_cents,
+                withheld_cents,
+              ),
         );
       }
       const remaining_cents = Math.max(0, withheld_cents - prior_reversed_cents);
@@ -700,62 +692,23 @@ export class RefundCalculationService {
   ): Promise<WithholdingLine[]> {
     const rows = await client.withholding_calculations.findMany({
       where: { order_id: orderId, role: 'suffered' },
-      select: {
-        concept_id: true,
-        withholding_type: true,
-        base_amount: true,
-        withholding_rate: true,
-        withholding_amount: true,
-        concept: { select: { code: true } },
-      },
+      select: SUFFERED_WITHHOLDING_SELECT,
       orderBy: { id: 'asc' },
     });
-    const typed = (rows ?? []).filter(
-      (row) =>
-        row.withholding_type != null && toCents(row.withholding_amount ?? 0) > 0,
+    return buildWithholdingReversalLinesFromRows(
+      rows ?? [],
+      priorReversedCents,
+      reversalCents,
     );
-    if (typed.length === 0) {
-      return [
-        {
-          withholding_type: 'retefuente',
-          concept_code: '',
-          rate: 0,
-          base: 0,
-          amount: reversalCents / 100,
-          role: 'suffered',
-          account_role: buildWithholdingAccountRole('suffered', 'retefuente'),
-        },
-      ];
-    }
-    const weights = typed.map((row) => toCents(row.withholding_amount ?? 0));
-    const before = allocateCents(priorReversedCents, weights);
-    const after = allocateCents(priorReversedCents + reversalCents, weights);
-    let shares = after.map((cents, index) => cents - before[index]);
-    // Paradoja del mayor residuo (rarísima): si el acumulado deja un concepto
-    // negativo se reparte sólo esta devolución.
-    if (shares.some((cents) => cents < 0)) {
-      shares = allocateCents(reversalCents, weights);
-    }
-    return typed
-      .map((row, index) => ({
-        withholding_type: row.withholding_type!,
-        concept_code: row.concept?.code ?? '',
-        concept_id: row.concept_id,
-        rate: Number(row.withholding_rate),
-        base: Number(row.base_amount),
-        amount: shares[index] / 100,
-        role: 'suffered' as const,
-        account_role: buildWithholdingAccountRole(
-          'suffered',
-          row.withholding_type!,
-        ),
-      }))
-      .filter((line) => line.amount > 0);
   }
 
   /** Cancellation refunds are payment-scoped, not item-return requests. Keep
    * the grand_total ceiling and prior completed refunds in the same calculator
    * used by the ordinary refund flow, under the caller's order lock/transaction.
+   *
+   * QUI-576 (regla A): `paidAmount` es el dinero que sale (Σ `payments.amount`)
+   * y `withheldAmount` la retención sufrida que esos pagos saldaron. El
+   * reembolso documental es lo saldado (`paidAmount + withheldAmount`).
    */
   async calculateCancellationCashRefund(
     orderId: number,
@@ -769,15 +722,24 @@ export class RefundCalculationService {
       shipping_tax_type: string | null;
       tip_amount?: Prisma.Decimal | null;
     },
+    withheldAmount: Prisma.Decimal.Value = 0,
   ) {
     return this.calculateCancellationRefund(
-      orderId, paidAmount, client, totals, 'Cash refund',
+      orderId, paidAmount, client, totals, 'Cash refund', withheldAmount,
     );
   }
 
   /** ADR-12 — same ceiling math for non-cash cancellation legs. Only the
    * breach message changes (`kindLabel`); the cash entry point above keeps
    * its exact message so the cash lane stays byte-identical.
+   *
+   * QUI-576 (regla A) — cancelar una orden pagada es devolverla: con
+   * `withheldAmount > 0` el reembolso documental (`amount`) es lo saldado
+   * (`paidAmount + withheldAmount`), de caja sale `cash` (= `paidAmount`) y
+   * la retención de esos pagos se reversa entera (`withholding_reversal`),
+   * repartida por concepto sobre lo ya reversado por reembolsos previos o
+   * piernas anteriores de la misma cancelación. Sin retención el resultado
+   * es idéntico al histórico (`cash === amount`, sin líneas).
    */
   async calculateCancellationRefund(
     orderId: number,
@@ -792,12 +754,18 @@ export class RefundCalculationService {
       tip_amount?: Prisma.Decimal | null;
     },
     kindLabel = 'Cancellation refund',
+    withheldAmount: Prisma.Decimal.Value = 0,
   ) {
     const ceiling = await this.calculate(
       { order_id: orderId, items: [], include_shipping: false, skip_paid_cap: true },
       client,
     );
-    const amount = new Prisma.Decimal(paidAmount);
+    const cash = new Prisma.Decimal(paidAmount);
+    const withheldRaw = new Prisma.Decimal(withheldAmount ?? 0);
+    const withholdingReversal = withheldRaw.greaterThan(0)
+      ? withheldRaw.toDecimalPlaces(2)
+      : new Prisma.Decimal(0);
+    const amount = cash.plus(withholdingReversal);
     if (amount.lessThanOrEqualTo(0) || amount.greaterThan(ceiling.max_refundable)) {
       throw new VendixHttpException(
         ErrorCodes.REF_VALIDATE_001,
@@ -809,8 +777,32 @@ export class RefundCalculationService {
     const shipping = new Prisma.Decimal(totals.shipping_cost).mul(ratio).toDecimalPlaces(2);
     const shippingTax = new Prisma.Decimal(totals.shipping_tax_amount).mul(ratio).toDecimalPlaces(2);
     const tip = new Prisma.Decimal(totals.tip_amount ?? 0).mul(ratio).toDecimalPlaces(2);
+    let withholdingReversalLines: WithholdingLine[] = [];
+    if (withholdingReversal.greaterThan(0)) {
+      // Lo ya reversado: reembolsos vivos de la orden (incluidas las piernas
+      // `processing` que esta misma cancelación creó antes en el tx).
+      const prior = await client.refunds.findMany({
+        where: { order_id: orderId, state: { in: ['completed', 'processing'] } },
+        select: { withholding_reversed: true },
+      });
+      const priorReversedCents = (prior ?? []).reduce(
+        (sum, row) => sum + toCents(new Prisma.Decimal(row.withholding_reversed ?? 0)),
+        0,
+      );
+      withholdingReversalLines = await this.buildWithholdingReversalLines(
+        orderId,
+        priorReversedCents,
+        toCents(withholdingReversal),
+        client,
+      );
+    }
     return {
       amount,
+      /** QUI-576 — dinero que sale (caja, banco, pasarela o wallet). */
+      cash,
+      /** QUI-576 — retención sufrida (1355xx) que se reversa. 0 sin retención. */
+      withholdingReversal,
+      withholdingReversalLines,
       // Product revenue excludes the voluntary tip. The refund amount still
       // includes it; replay debits the tip payable liability separately.
       subtotal: amount.minus(tax).minus(shipping).minus(tip),

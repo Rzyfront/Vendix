@@ -187,4 +187,50 @@ describe('OrderFlowService — emisión al entregar y cobrar (S2)', () => {
     await (service as any).emitPosSaleCompletedIfFullyPaid(ORDER_ID, 'pay_order.shipped');
     expect(emitted()).toHaveLength(0);
   });
+
+  /**
+   * QUI-576 (P1-2) — un cliente agente retenedor paga el NETO y su retención
+   * sufrida salda el resto: la orden está pagada por `amount + withheld_amount`.
+   */
+  describe('QUI-576 — orden saldada con retención sufrida', () => {
+    const netPayment = (withheld: number | null) => ({
+      state: 'succeeded',
+      amount: 97310.91,
+      withheld_amount: withheld,
+      created_at: new Date('2026-10-28T15:00:00Z'),
+      gateway_response: { payment_type: 'direct' },
+    });
+
+    it('domicilio POS entregado: neto + retención = total → emite la factura automática', async () => {
+      row.channel = 'pos';
+      row.payments = [netPayment(2689.09)];
+      await run();
+      expect(emitted()).toHaveLength(1);
+    });
+
+    it('domicilio POS entregado: solo el neto (sin retención) no salda → no emite', async () => {
+      row.channel = 'pos';
+      row.payments = [netPayment(0)];
+      await run();
+      expect(emitted()).toHaveLength(0);
+    });
+
+    it('venta presencial POS: neto + retención = total → emitPosSaleCompletedIfFullyPaid emite', async () => {
+      row.channel = 'pos';
+      row.delivery_type = 'direct_delivery';
+      row.state = 'finished';
+      row.payments = [netPayment(2689.09)];
+      await (service as any).emitPosSaleCompletedIfFullyPaid(ORDER_ID, 'confirm_payment');
+      expect(emitted()).toHaveLength(1);
+    });
+
+    it('venta presencial POS: solo el neto no salda → no emite', async () => {
+      row.channel = 'pos';
+      row.delivery_type = 'direct_delivery';
+      row.state = 'finished';
+      row.payments = [netPayment(0)];
+      await (service as any).emitPosSaleCompletedIfFullyPaid(ORDER_ID, 'confirm_payment');
+      expect(emitted()).toHaveLength(0);
+    });
+  });
 });

@@ -334,7 +334,7 @@ export class LodgingFolioService {
         await this.recalcTotals(tx, folio.order_id);
         const order = await tx.orders.findUnique({
           where: { id: folio.order_id },
-          include: { payments: { select: { amount: true, state: true } } },
+          include: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
         });
         if (order && toCents(getSettledOrderAmount(order)) > toCents(order.grand_total)) {
           throw new VendixHttpException(
@@ -1457,7 +1457,7 @@ export class LodgingFolioService {
     if (!locked.length) throw new VendixHttpException(ErrorCodes.LODGING_FOLIO_FIND_001);
     const order = await tx.orders.findUnique({
       where: { id: folio.order_id },
-      include: { payments: { select: { amount: true, state: true } } },
+      include: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
     });
     if (!order || order.state !== 'draft') {
       throw new VendixHttpException(ErrorCodes.LODGING_FOLIO_CLOSED_001);
@@ -1537,7 +1537,7 @@ export class LodgingFolioService {
   private async recalcTotals(tx: Tx, order_id: number): Promise<void> {
     const order = await tx.orders.findUnique({
       where: { id: order_id },
-      include: { payments: { select: { id: true, amount: true, state: true } } },
+      include: { payments: { select: { id: true, amount: true, withheld_amount: true, state: true } } },
     });
     await this.orderFlow.recalcOrderTotalsFromActiveLinesInTx(tx, order, order_id);
   }

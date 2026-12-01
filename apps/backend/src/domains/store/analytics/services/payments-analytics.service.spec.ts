@@ -160,6 +160,27 @@ describe('PaymentsAnalyticsService', () => {
     });
   });
 
+  describe('QUI-576 — reembolsado = dinero que salió', () => {
+    it('getPayments resta `refunds.withholding_reversed`: payments.amount ya es el neto', async () => {
+      prisma.$queryRaw.mockResolvedValueOnce([{ total: 1 }]).mockResolvedValueOnce([]);
+      await service.getPayments(QUERY);
+      const rows = capturedSql()[1];
+      expect(rows.text).toContain('SUM(r.amount - r.withholding_reversed) AS refunded');
+      expect(rows.text).not.toMatch(/SUM\(r\.amount\) AS refunded/);
+    });
+
+    it('getSummary usa el mismo neto en total_refunded', async () => {
+      prisma.$queryRaw
+        .mockResolvedValueOnce([{ total_collected: '0', collected_count: 0, total_amount: '0', payments_count: 0, pending_amount: '0', failed_count: 0, total_refunded: '0' }])
+        .mockResolvedValueOnce([{ total_collected: '0' }])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+      await service.getSummary(QUERY);
+      const totals = capturedSql()[0];
+      expect(totals.text).toContain('SUM(r.amount - r.withholding_reversed) AS refunded');
+    });
+  });
+
   describe('getSummary', () => {
     const totals = (over: Record<string, unknown> = {}) => ({
       total_collected: '1000',

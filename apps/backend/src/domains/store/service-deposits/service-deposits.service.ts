@@ -392,7 +392,7 @@ export class ServiceDepositsService {
     if (!locked.length) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_005);
     const order = await tx.orders.findUnique({
       where: { id: input.order_id },
-      include: { payments: { select: { amount: true, state: true } } },
+      include: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
     });
     if (!order || order.store_id !== input.store_id) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_005);
     if (!order.customer_id) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_002);

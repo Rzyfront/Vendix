@@ -70,7 +70,7 @@ const OPEN_RENTAL_ORDER_STATES = ['draft', 'created', 'pending_payment'] as cons
  * `remaining_balance`/`total_paid` are not maintained for booking orders (`OrdersService.create`
  * leaves the schema default 0), so an unpaid booking would otherwise read as settled.
  */
-function rentalOrderBalance(row: { state: string; grand_total: Prisma.Decimal | number | string | null; payments: ReadonlyArray<{ state: string; amount: Prisma.Decimal | number | string }> }) {
+function rentalOrderBalance(row: { state: string; grand_total: Prisma.Decimal | number | string | null; payments: ReadonlyArray<{ state: string; amount: Prisma.Decimal | number | string; withheld_amount: Prisma.Decimal | number | string }> }) {
   const paidCents = toCents(getSettledOrderAmount(row));
   const owedCents = row.state === 'cancelled' ? 0 : Math.max(0, toCents(row.grand_total) - paidCents);
   return { paidCents, owedCents };
@@ -1197,7 +1197,7 @@ export class ServiceSessionsService {
           if (lockedRental.state !== 'cancelled') {
             const rentalTotals = await tx.orders.findFirst({
               where: { id: rentalOrderId, store_id: storeId },
-              select: { customer_id: true, grand_total: true, payments: { select: { amount: true, state: true } } },
+              select: { customer_id: true, grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
             });
             if (rentalTotals) {
               remaining += centsToAmount(rentalOrderBalance({ ...rentalTotals, state: lockedRental.state }).owedCents);
@@ -1246,7 +1246,7 @@ export class ServiceSessionsService {
           const rental = await lockOrderLifecycle(tx, rentalOrderId, storeId);
           const rentalTotals = await tx.orders.findFirst({
             where: { id: rentalOrderId, store_id: storeId },
-            select: { grand_total: true, payments: { select: { amount: true, state: true } } },
+            select: { grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
           });
           const rentalPaidCents = rentalTotals ? rentalOrderBalance({ ...rentalTotals, state: rental.state }).paidCents : 0;
           if ((OPEN_RENTAL_ORDER_STATES as readonly string[]).includes(rental.state) && rentalPaidCents === 0) {
@@ -1587,7 +1587,7 @@ export class ServiceSessionsService {
     const rentalOrder = session.rental_order_id
       ? await this.prisma.orders.findFirst({
           where: { id: session.rental_order_id, store_id: storeId },
-          select: { id: true, state: true, grand_total: true, payments: { select: { amount: true, state: true } } },
+          select: { id: true, state: true, grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
         })
       : null;
     const rentalBalance = rentalOrder ? rentalOrderBalance(rentalOrder) : null;
