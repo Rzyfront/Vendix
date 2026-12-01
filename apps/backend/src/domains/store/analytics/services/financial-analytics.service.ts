@@ -1725,7 +1725,6 @@ export class FinancialAnalyticsService {
     const [
       currentPeriod,
       previousPeriod,
-      currentRefundCount,
       reasons,
       products,
       currentPeriodRevenue,
@@ -1758,12 +1757,6 @@ export class FinancialAnalyticsService {
           shipping_refund: true,
         },
         _count: { id: true },
-      }),
-      this.prisma.refunds.count({
-        where: {
-          state: { in: [...REFUND_RECOGNIZED_STATES] },
-          created_at: { gte: startDate, lte: endDate },
-        },
       }),
       // Grouped by the raw value: null / '' / whitespace-only reasons come back
       // as separate groups and are merged into one "no reason" row below.
@@ -1912,7 +1905,9 @@ export class FinancialAnalyticsService {
       };
     });
 
-    const refundsCount = Number(currentRefundCount || 0);
+    // One source for the period count (the aggregate's `_count`): refunds_count,
+    // average_refund and refunds_count_growth must never mix two snapshots.
+    const refundsCount = Number(currentPeriod._count.id || 0);
     const previousRefundsCount = Number(previousPeriod._count.id || 0);
 
     // `null` (not 0) without operating revenue: a rate over no base is not
@@ -1934,7 +1929,7 @@ export class FinancialAnalyticsService {
       subtotal_refunds: this.round2(subtotalRefunds),
       tax_refunds: this.round2(taxRefunds),
       shipping_refunds: this.round2(shippingRefunds),
-      refunds_count: Number(currentRefundCount || 0),
+      refunds_count: refundsCount,
       average_refund: this.round2(averageRefund),
       return_rate: returnRate === null ? null : this.round2(returnRate),
       inconsistent_refunds: inconsistentCount,
@@ -1951,11 +1946,9 @@ export class FinancialAnalyticsService {
             )
           : null,
       refunds_count_growth:
-        Number(previousPeriod._count.id || 0) > 0
+        previousRefundsCount > 0
           ? this.round2(
-              ((Number(currentPeriod._count.id || 0) -
-                Number(previousPeriod._count.id || 0)) /
-                Number(previousPeriod._count.id)) *
+              ((refundsCount - previousRefundsCount) / previousRefundsCount) *
                 100,
             )
           : null,

@@ -1727,7 +1727,6 @@ describe('FinancialAnalyticsService', () => {
           _sum: { amount: opts.previous.amount },
           _count: { id: opts.previous.count },
         });
-      prisma.refunds.count = jest.fn().mockResolvedValue(opts.current.count);
       prisma.refunds.groupBy = jest.fn().mockResolvedValue([]);
       const revenueAgg = (subtotal: number) => ({
         _sum: {

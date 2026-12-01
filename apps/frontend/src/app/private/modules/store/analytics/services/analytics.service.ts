@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable } from 'rxjs';
-import { shareReplay, tap } from 'rxjs/operators';
+import { Observable, throwError } from 'rxjs';
+import { catchError, shareReplay, tap } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
 import { registerStoreSwitchReset } from '../../../../../core/utils/store-scoped-cache';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
@@ -602,6 +602,14 @@ export class AnalyticsService {
     }
 
     const observable$ = factory().pipe(
+      // A failed request must not stay cached: shareReplay would replay the
+      // error for the whole TTL and a "Reintentar" would never hit the API.
+      catchError((err) => {
+        if (analyticsCache.get(scopedKey)?.observable === observable$) {
+          analyticsCache.delete(scopedKey);
+        }
+        return throwError(() => err);
+      }),
       shareReplay({ bufferSize: 1, refCount: false }),
       tap(() => {
         const entry = analyticsCache.get(scopedKey);

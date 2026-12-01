@@ -38,6 +38,7 @@ import {
   getDefaultEndDate,
   formatChartPeriod,
   formatStoreDateTime,
+  storeToday,
 } from '../../../../../../shared/utils/date.util';
 import { queryParamsToDateRange } from '../../../shared/utils/date-range-params.util';
 import { truncateLabel } from '../../../../../../shared/utils/chart-labels.util';
@@ -343,7 +344,9 @@ const LIST_LIMIT = 20;
           <app-card shadow="none" [padding]="false" overflow="hidden" [showHeader]="true">
             <div slot="header" class="results-header flex items-center justify-between gap-2">
               <span class="text-sm font-bold text-[var(--color-text-primary)]">Detalle de reembolsos</span>
-              <span class="text-xs text-[var(--color-text-secondary)]">{{ listTotal() }} en el período</span>
+              @if (!listLoading() && !listError()) {
+                <span class="text-xs text-[var(--color-text-secondary)]">{{ listTotal() }} en el período</span>
+              }
             </div>
             <div class="p-4 space-y-4">
               @if (listError()) {
@@ -795,7 +798,7 @@ export class RefundsSummaryComponent implements OnInit, Refreshable {
           const url = window.URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = url;
-          a.download = `reembolsos_${new Date().toISOString().split('T')[0]}.csv`;
+          a.download = `reembolsos_${storeToday(this.settingsFacade.timezone())}.xlsx`;
           a.click();
           window.URL.revokeObjectURL(url);
           this.exporting.set(false);
