@@ -131,6 +131,7 @@ model users {
   document_acceptances       document_acceptances[]
   notification_subscriptions notification_subscriptions[]
   push_subscriptions         push_subscriptions[]
+  platform_push_subscriptions platform_push_subscriptions[]
   notification_deliveries    notification_deliveries[]
   created_tickets            support_tickets[]            @relation("ticket_creator")
   assigned_tickets           support_tickets[]            @relation("ticket_assigned")
@@ -5416,11 +5417,14 @@ enum notification_type_enum {
 
 model notifications {
   id         Int                        @id @default(autoincrement())
-  // store_id is nullable to support super-admin-level notifications
-  // (e.g. "new PQR arrived on the platform"). When null, the
-  // notification is scoped to the super-admin role via the `data`
-  // JSON payload instead of a specific store. Store-scoped rows
-  // (existing behaviour) keep their FK.
+  /// QUI-658 — explicit audience. `store` rows belong to one store
+  /// (store_id NOT NULL); `platform` rows belong to the super-admin feed
+  /// (store_id NULL). The DB CHECK `notifications_scope_store_consistency_chk`
+  /// makes any other combination impossible from every emitter.
+  scope      notification_scope_enum    @default(store)
+  // store_id is set only for scope = store. Platform rows (scope = platform)
+  // keep it NULL; the store a platform fact refers to (if any) travels in
+  // `data`. Per-user targeting lives in `data.target_user_id`.
   store_id   Int?
   type       notification_type_enum
   severity   notification_severity_enum @default(info)
@@ -5438,6 +5442,9 @@ model notifications {
   @@index([store_id, created_at(sort: Desc)])
   @@index([store_id, severity, is_read])
   @@index([created_at(sort: Desc)])
+  @@index([scope, is_read])
+  @@index([scope, created_at(sort: Desc)])
+  @@index([scope, severity, is_read])
 }
 
 model store_weekly_reports {
@@ -5490,6 +5497,24 @@ model push_subscriptions {
 
   @@unique([store_id, user_id, endpoint])
   @@index([store_id, user_id])
+}
+
+/// QUI-658 — Web Push subscriptions of super-admins for the platform
+/// notification feed. Kept apart from `push_subscriptions` (which is keyed by
+/// store) so platform pushes never depend on a store context.
+model platform_push_subscriptions {
+  id         Int      @id @default(autoincrement())
+  user_id    Int
+  endpoint   String   @db.Text
+  p256dh     String   @db.Text
+  auth       String   @db.Text
+  user_agent String?  @db.VarChar(512)
+  created_at DateTime @default(now()) @db.Timestamp(6)
+  updated_at DateTime @default(now()) @db.Timestamp(6)
+  users      users    @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([user_id, endpoint])
+  @@index([user_id])
 }
 
 /// Canal de entrega de un aviso personal (odd/tasks/recordatorios-notificaciones.md §3.1c).
@@ -12929,6 +12954,13 @@ enum commission_accrual_state_enum {
   processing
   completed
   failed
+}
+
+/// QUI-658 — audience of a `notifications` row: `store` (one store's bell,
+/// store_id NOT NULL) or `platform` (super-admin feed, store_id NULL).
+enum notification_scope_enum {
+  store
+  platform
 }
 
 enum notification_severity_enum {
