@@ -2,6 +2,7 @@ import type { PopProductConfigResult } from '../interfaces/pop-cart.interface';
 import {
   configResultCartFields,
   previewLineUnits,
+  variantPurchaseUnitCost,
 } from './config-result-cart-fields.util';
 
 describe('configResultCartFields (QUI-978)', () => {
@@ -76,5 +77,52 @@ describe('previewLineUnits (QUI-978)', () => {
 
   it('sin unidades no manda nada (el DTO no acepta null)', () => {
     expect(previewLineUnits({ purchase_uom_id: null, stock_uom_id: null })).toEqual({});
+  });
+});
+
+describe('variantPurchaseUnitCost (QUI-978)', () => {
+  it('escala variant.cost_price ($/g) al costo por unidad de compra ($/kg, factor 1000)', () => {
+    expect(
+      variantPurchaseUnitCost(
+        { cost_price: 20 },
+        { unit_cost: 25000, purchase_to_stock_factor: 1000 },
+      ),
+    ).toBe(20000);
+  });
+
+  it('usa contentPerPackage si no viene purchase_to_stock_factor (envase → masa)', () => {
+    expect(
+      variantPurchaseUnitCost(
+        { cost_price: 12.5 },
+        { unit_cost: 0, contentPerPackage: 500 },
+      ),
+    ).toBe(6250);
+  });
+
+  it('sin factor o con factor 1 conserva variant.cost_price (producto simple o misma unidad)', () => {
+    expect(
+      variantPurchaseUnitCost({ cost_price: 15000 }, { unit_cost: 12000 }),
+    ).toBe(15000);
+    expect(
+      variantPurchaseUnitCost(
+        { cost_price: 20 },
+        { unit_cost: 25, purchase_to_stock_factor: 1 },
+      ),
+    ).toBe(20);
+  });
+
+  it('sin cost_price en la variante cae a result.unit_cost (ya en unidad de compra)', () => {
+    expect(
+      variantPurchaseUnitCost(
+        { cost_price: undefined },
+        { unit_cost: 20000, purchase_to_stock_factor: 1000 },
+      ),
+    ).toBe(20000);
+    expect(
+      variantPurchaseUnitCost(
+        { cost_price: 0 },
+        { unit_cost: 20000, purchase_to_stock_factor: 1000 },
+      ),
+    ).toBe(20000);
   });
 });

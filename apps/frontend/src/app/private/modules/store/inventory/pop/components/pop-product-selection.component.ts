@@ -28,7 +28,10 @@ import {
   PopProductConfigModalComponent,
   PopProductConfigResult,
 } from './pop-product-config-modal.component';
-import { configResultCartFields } from '../utils/config-result-cart-fields.util';
+import {
+  configResultCartFields,
+  variantPurchaseUnitCost,
+} from '../utils/config-result-cart-fields.util';
 
 @Component({
   selector: 'app-pop-product-selection',
@@ -431,9 +434,7 @@ export class PopProductSelectionComponent {
             product,
             variant,
             quantity: 1,
-            unit_cost: variant.cost_price
-              ? Number(variant.cost_price)
-              : result.unit_cost,
+            unit_cost: variantPurchaseUnitCost(variant, result),
             lot_info: result.lot_info,
             // QUI-978: sin esto «Compra = kg» se perdía y 1000 kg entraban como 1000 g.
             ...configResultCartFields(result),

@@ -618,6 +618,13 @@ export interface PopProductConfigResult {
    * orden. Undefined cuando el backend deriva el factor por UoM o en retail.
    */
   contentPerPackage?: number;
+  /**
+   * QUI-978 — Factor compra→stock (unidades de inventario por unidad de compra,
+   * p. ej. kg→g = 1000) resuelto en el modal para expresar `variant.cost_price`
+   * (guardado por unidad de inventario) en la unidad de compra en la ruta
+   * multivariante.
+   */
+  purchase_to_stock_factor?: number | null;
   /** S13d — sección «Unidad de venta» tocada; ausente = comportamiento legado. */
   sale_unit_config?: PopSaleUnitConfig;
   /** QUI-648 — «Precio especial por presentación». */

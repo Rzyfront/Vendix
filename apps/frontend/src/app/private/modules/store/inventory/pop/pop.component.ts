@@ -31,7 +31,10 @@ import { DialogService } from '../../../../../shared/components/dialog/dialog.se
 import { PurchaseOrdersService } from '../services';
 import { UomService } from '../services/uom.service';
 import { cartReceiptUomBlocks } from './utils/receipt-uom-block.util';
-import { previewLineUnits } from './utils/config-result-cart-fields.util';
+import {
+  previewLineUnits,
+  variantPurchaseUnitCost,
+} from './utils/config-result-cart-fields.util';
 import { DispatchNotesService } from '../../dispatch-notes/services/dispatch-notes.service';
 import { ProductsService } from '../../products/services/products.service';
 
@@ -972,9 +975,7 @@ export class PopComponent implements OnInit, OnDestroy {
                   product: p,
                   variant,
                   quantity: 1,
-                  unit_cost: variant.cost_price
-                    ? Number(variant.cost_price)
-                    : result.unit_cost,
+                  unit_cost: variantPurchaseUnitCost(variant, result),
                   lot_info: result.lot_info,
                   purchase_uom_id: result.purchase_uom_id,
                   stock_uom_id: result.stock_uom_id,
@@ -1037,9 +1038,7 @@ export class PopComponent implements OnInit, OnDestroy {
             product: p,
             variant,
             quantity: 1,
-            unit_cost: variant.cost_price
-              ? Number(variant.cost_price)
-              : result.unit_cost,
+            unit_cost: variantPurchaseUnitCost(variant, result),
             lot_info: result.lot_info,
             purchase_uom_id: result.purchase_uom_id,
             stock_uom_id: result.stock_uom_id,

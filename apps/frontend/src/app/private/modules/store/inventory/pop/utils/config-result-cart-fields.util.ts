@@ -1,6 +1,7 @@
 import type {
   AddToPopCartRequest,
   PopProductConfigResult,
+  PopProductVariant,
 } from '../interfaces/pop-cart.interface';
 
 /**
@@ -64,4 +65,32 @@ export function previewLineUnits(item: {
     ...(purchase != null ? { purchase_uom_id: Number(purchase) } : {}),
     ...(stock != null ? { stock_uom_id: Number(stock) } : {}),
   };
+}
+
+/**
+ * QUI-978 — Costo de una variante en la unidad de COMPRA de la línea.
+ *
+ * `variant.cost_price` se guarda por unidad de INVENTARIO ($20/g). Al agregar
+ * varias variantes de un producto medido con `purchase_uom_id = kg`, el
+ * backend divide el costo de la línea por el factor compra→stock al recibir:
+ * sin escalar `variant.cost_price` por ese factor, entraba 1000 veces menor.
+ *
+ * Aplica la misma aritmética que `rebaseCost` / `fallbackUnitCost`
+ * (`Math.round(cost * factor * 100) / 100`). Sin costo propio en la variante
+ * cae a `result.unit_cost` (ya expresado en unidad de compra).
+ */
+export function variantPurchaseUnitCost(
+  variant: Pick<PopProductVariant, 'cost_price'> | null | undefined,
+  result: Pick<
+    PopProductConfigResult,
+    'unit_cost' | 'purchase_to_stock_factor' | 'contentPerPackage'
+  >,
+): number {
+  const raw = variant?.cost_price ? Number(variant.cost_price) : 0;
+  if (!(raw > 0)) return result.unit_cost;
+  const factor = result.purchase_to_stock_factor ?? result.contentPerPackage;
+  if (factor != null && Number.isFinite(factor) && factor > 0 && factor !== 1) {
+    return Math.round(raw * factor * 100) / 100;
+  }
+  return raw;
 }

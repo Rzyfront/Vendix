@@ -1928,6 +1928,19 @@ export class PopProductConfigModalComponent {
     return c != null && c >= 1 ? Math.round(c) : undefined;
   }
 
+  /**
+   * QUI-978 — Factor compra→stock (unidades de inventario por unidad de compra):
+   * del catálogo en la misma dimensión (kg→g = 1000) o contenido por envase
+   * manual. Lo usan las rutas multivariante para escalar `variant.cost_price`.
+   */
+  private resolvedPurchaseToStockFactor(): number | undefined {
+    return (
+      this.purchaseToStockRatio() ??
+      this.resolvedContentPerPackage() ??
+      undefined
+    );
+  }
+
   onConfirm(): void {
     if (!this.canConfirm()) return;
 
@@ -2096,6 +2109,7 @@ export class PopProductConfigModalComponent {
               purchase_uom_id: this.purchaseUomId(),
               stock_uom_id: this.stockUomId(),
               contentPerPackage: this.resolvedContentPerPackage(),
+              purchase_to_stock_factor: this.resolvedPurchaseToStockFactor(),
               ...this.configureSaleFields(),
             });
 
@@ -2121,20 +2135,24 @@ export class PopProductConfigModalComponent {
 
       if (this.isEditing()) {
         const variant = selectedVariants[0];
+        const purchaseToStockFactor = this.resolvedPurchaseToStockFactor();
+        const variantFallbackCost = variant?.cost_price
+          ? purchaseToStockFactor != null && purchaseToStockFactor !== 1
+            ? Math.round(Number(variant.cost_price) * purchaseToStockFactor * 100) /
+              100
+            : Number(variant.cost_price)
+          : this.fallbackUnitCost();
         this.confirmed.emit({
           mode: 'configure',
           variant,
           quantity: this.capturedQuantity() ?? 1,
-          unit_cost:
-            this.capturedUnitCost() ??
-            (variant?.cost_price
-              ? Number(variant.cost_price)
-              : Number(this.product()?.cost || this.product()?.cost_price || 0)),
+          unit_cost: this.capturedUnitCost() ?? variantFallbackCost,
           pricing_type: pricingType,
           lot_info: lotInfo,
           purchase_uom_id: this.purchaseUomId(),
           stock_uom_id: this.stockUomId(),
           contentPerPackage: this.resolvedContentPerPackage(),
+          purchase_to_stock_factor: purchaseToStockFactor,
           ...this.configureSaleFields(),
         });
       } else {
@@ -2149,6 +2167,7 @@ export class PopProductConfigModalComponent {
           purchase_uom_id: this.purchaseUomId(),
           stock_uom_id: this.stockUomId(),
           contentPerPackage: this.resolvedContentPerPackage(),
+          purchase_to_stock_factor: this.resolvedPurchaseToStockFactor(),
           ...this.configureSaleFields(),
         });
       }
@@ -2163,6 +2182,7 @@ export class PopProductConfigModalComponent {
         purchase_uom_id: this.purchaseUomId(),
         stock_uom_id: this.stockUomId(),
         contentPerPackage: this.resolvedContentPerPackage(),
+        purchase_to_stock_factor: this.resolvedPurchaseToStockFactor(),
         ...this.configureSaleFields(),
       });
     }
