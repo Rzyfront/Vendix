@@ -3270,6 +3270,30 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
           data: expect.objectContaining({ informal_notes: 'Nota suelta' }),
         });
       });
+
+      it('registra y devuelve la versión real escrita, no "la leída + 1"', async () => {
+        (prismaMock.table_sessions.findFirst as jest.Mock)
+          // lo que se leyó antes de escribir
+          .mockResolvedValueOnce({ ...findOneRow(), informal_notes_version: 2 })
+          // entre la lectura y el guardado (sin expected_version) entraron
+          // otras escrituras: la fila quedó en la 5
+          .mockResolvedValueOnce({
+            ...findOneRow(),
+            informal_notes: 'Nota suelta',
+            informal_notes_version: 5,
+          });
+        const logSpy = jest
+          .spyOn((service as any).logger, 'log')
+          .mockImplementation(() => undefined);
+
+        const result = await service.updateInformalNotes(83, 'Nota suelta');
+
+        expect(result.informal_notes_version).toBe(5);
+        expect(logSpy).toHaveBeenCalledWith(
+          'Table informal notes updated: session=83 version=5',
+        );
+        logSpy.mockRestore();
+      });
     });
   });
 });

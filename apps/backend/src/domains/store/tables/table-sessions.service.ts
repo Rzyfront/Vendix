@@ -2910,13 +2910,15 @@ export class TableSessionsService {
       );
     }
 
+    // La versión se lee de la fila ya escrita: sin `expectedVersion` otra
+    // escritura pudo colarse entre `findOne` y `updateMany`, así que
+    // "la leída + 1" no siempre es la real.
+    const updated = await this.findOne(sessionId);
     this.logger.log(
-      `Table informal notes updated: session=${sessionId} version=${
-        (session.informal_notes_version ?? 0) + 1
-      }`,
+      `Table informal notes updated: session=${sessionId} version=${updated.informal_notes_version}`,
     );
 
-    return this.findOne(sessionId);
+    return updated;
   }
 
   // ------------------------------------------------------------ customer
