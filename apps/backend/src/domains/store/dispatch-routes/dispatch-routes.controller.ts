@@ -17,6 +17,7 @@ import {
   DispatchRouteQueryDto,
   AddStopsDto,
   AvailableNotesQueryDto,
+  AssignCarrierDto,
 } from './dto';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
@@ -137,6 +138,25 @@ export class DispatchRoutesController {
   ) {
     const result = await this.dispatchRoutesService.update(id, dto);
     return this.responseService.success(result, 'Ruta actualizada');
+  }
+
+  /**
+   * Asignar/reasignar/quitar el repartidor de una planilla del panel (QUI-660).
+   * `driver_user_id: null` quita el repartidor (solo en borrador).
+   */
+  @Patch(':id/carrier-assignment')
+  @Permissions('store:dispatch_routes:update')
+  async assignCarrier(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: AssignCarrierDto,
+  ) {
+    const result = await this.dispatchRoutesService.assignCarrier(id, dto);
+    return this.responseService.success(
+      result,
+      dto.driver_user_id === null
+        ? 'Repartidor quitado de la planilla'
+        : 'Planilla asignada al repartidor',
+    );
   }
 
   @Post(':id/stops')

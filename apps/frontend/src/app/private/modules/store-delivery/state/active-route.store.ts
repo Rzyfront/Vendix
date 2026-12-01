@@ -20,6 +20,12 @@ import type {
  * Zoneless-safe: todo el estado observado por plantillas vive en signals; los
  * derivados son `computed`. La suscripción HTTP se ata a `takeUntilDestroyed`
  * con el `DestroyRef` del root injector (vive lo que vive la app).
+ *
+ * QUI-660 — planillas asignadas por la tienda: `selectedRouteId` elige sobre
+ * qué ruta opera la app (null = mi ruta del pool, comportamiento histórico).
+ * `assignedRoutes` lista las planillas activas del panel asignadas a mí
+ * (`GET routes?active=true`, `is_carrier_route=false`). Si no tengo ruta del
+ * pool y sí asignadas, se autoselecciona la primera.
  */
 @Injectable({ providedIn: 'root' })
 export class ActiveRouteStore {
@@ -34,6 +40,34 @@ export class ActiveRouteStore {
   readonly payout = signal<CarrierPayout | null>(null);
   /** Cargando la ruta activa (primera resolución o refresh). */
   readonly loading = signal(false);
+
+  /**
+   * Ruta seleccionada: `null` = mi ruta del pool; un id = planilla asignada.
+   * Todas las operaciones de ruta de las páginas lo pasan al servicio.
+   */
+  readonly selectedRouteId = signal<number | null>(null);
+  /** Planillas activas del panel asignadas a mí (QUI-660). */
+  readonly assignedRoutes = signal<DispatchRoute[]>([]);
+  /**
+   * Si tengo ruta propia del pool (se conoce al cargar sin `selectedRouteId`).
+   * Decide si el selector ofrece la opción «Mi ruta del pool».
+   */
+  readonly hasPoolRoute = signal(false);
+  /** True cuando la ruta seleccionada es una planilla asignada por la tienda. */
+  readonly isAssignedSelected = computed(() => this.selectedRouteId() !== null);
+  /**
+   * Si la ruta seleccionada admite reordenar paradas («Aplicar orden óptimo»).
+   * Mismo gate que el backend (no cambia): la ruta del pool se reordena en
+   * cualquier estado activo; una planilla asignada (`is_carrier_route=false`)
+   * solo en `draft`/`dispatched` — en `in_transit` el motor responde 409.
+   */
+  readonly canReorderStops = computed<boolean>(() => {
+    const route = this.activeRoute();
+    if (!route) return false;
+    const assigned = route.is_carrier_route === false || this.isAssignedSelected();
+    if (!assigned) return true;
+    return route.status === 'draft' || route.status === 'dispatched';
+  });
 
   /** True una vez que la primera resolución terminó (con o sin ruta). */
   private readonly resolved = signal(false);
@@ -62,6 +96,58 @@ export class ActiveRouteStore {
   resolve(): void {
     if (this.resolved() || this.loading()) return;
     this.load();
+    this.refreshAssigned();
+  }
+
+  /**
+   * Elegir sobre qué ruta opera la app: `null` = mi ruta del pool, un id =
+   * planilla asignada. Recarga la ruta.
+   */
+  select(routeId: number | null): void {
+    if (this.selectedRouteId() === routeId) return;
+    this.selectedRouteId.set(routeId);
+    this.load();
+  }
+
+  /**
+   * Volver a mi ruta del pool y recargarla aunque ya estuviera seleccionada
+   * (p. ej. tras tomar un pedido: la parada va SIEMPRE a la ruta del pool).
+   */
+  selectPoolRoute(): void {
+    this.selectedRouteId.set(null);
+    this.load();
+  }
+
+  /**
+   * Recarga la lista de planillas asignadas (aviso SSE `route_assigned` /
+   * `route_unassigned` o tras cerrar una). Si la seleccionada ya no está
+   * (desasignada o cerrada), vuelve a la ruta del pool.
+   *
+   * `keepSelection`: solo actualiza la lista (chips) sin cambiar la ruta
+   * mostrada — tras cerrar una planilla la página sigue con su resumen de
+   * cierre en vez de saltar a la ruta del pool.
+   */
+  refreshAssigned(options: { keepSelection?: boolean } = {}): void {
+    this.repartosService
+      .getRouteHistory({ page: 1, limit: 50, active: true })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          const assigned = (res.data ?? []).filter((r) => !r.is_carrier_route);
+          this.assignedRoutes.set(assigned);
+          if (options.keepSelection) return;
+          const selected = this.selectedRouteId();
+          if (selected !== null && !assigned.some((r) => r.id === selected)) {
+            this.selectedRouteId.set(null);
+            this.load();
+            return;
+          }
+          this.autoSelectAssigned();
+        },
+        error: () => {
+          // Sin lista de asignadas la app sigue con la ruta del pool.
+        },
+      });
   }
 
   /** Fuerza una recarga de la ruta activa desde el backend. */
@@ -71,23 +157,47 @@ export class ActiveRouteStore {
 
   private load(): void {
     this.loading.set(true);
+    const routeId = this.selectedRouteId();
     this.repartosService
-      .getMyActiveRoute()
+      .getMyActiveRoute(routeId)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
+          // Respuesta tardía de una selección anterior: se descarta.
+          if (routeId !== this.selectedRouteId()) return;
+          if (routeId === null) this.hasPoolRoute.set(!!res.route);
           this.applyResponse(res);
           this.loading.set(false);
           this.resolved.set(true);
+          this.autoSelectAssigned();
         },
         error: () => {
+          if (routeId !== this.selectedRouteId()) return;
           // El shell no debe romperse por un fallo de red: se marca resuelto
           // y se deja el estado previo. Las páginas F3-F6 muestran su propio
           // error (parseApiError) al accionar.
           this.loading.set(false);
           this.resolved.set(true);
+          // La planilla asignada ya no es operable (cerrada/desasignada):
+          // volver a la ruta del pool.
+          if (routeId !== null) {
+            this.selectedRouteId.set(null);
+            this.load();
+          }
         },
       });
+  }
+
+  /**
+   * Sin ruta del pool resuelta y con planillas asignadas → seleccionar la
+   * primera. Solo actúa con la ruta del pool seleccionada y ya resuelta.
+   */
+  private autoSelectAssigned(): void {
+    if (this.selectedRouteId() !== null) return;
+    if (!this.resolved() || this.loading()) return;
+    if (this.activeRoute()) return;
+    const first = this.assignedRoutes()[0];
+    if (first) this.select(first.id);
   }
 
   /**
@@ -112,5 +222,8 @@ export class ActiveRouteStore {
     this.payout.set(null);
     this.loading.set(false);
     this.resolved.set(false);
+    this.selectedRouteId.set(null);
+    this.assignedRoutes.set([]);
+    this.hasPoolRoute.set(false);
   }
 }

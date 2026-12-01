@@ -47,6 +47,12 @@ export interface StoreUserSearchOptions {
    */
   excludeRole?: string;
   /**
+   * Role name the results must carry (server-side `role`). Used by pickers
+   * that only accept one role, e.g. the carrier picker of a dispatch route.
+   * Ignored in `'staff'` mode (its DTO does not accept it).
+   */
+  role?: string;
+  /**
    * B9 — `'staff'` routes the search to `GET /store/users/staff-lookup`
    * instead of `GET /store/users`. The default endpoint requires
    * `store:users:read` ("solo owner/admin"), which cashier/waiter do not
@@ -84,11 +90,11 @@ export class StoreUserLookupService {
    * Remote search against `GET /store/users?search=&limit=&state=ACTIVE`, or,
    * with `opts.mode === 'staff'`, `GET /store/users/staff-lookup?search=&limit=`
    * (see {@link StoreUserSearchOptions.mode}). The staff endpoint's DTO is
-   * whitelist-validated with only `search`/`limit`/`ids`, so `state`/`exclude_role`
+   * whitelist-validated with only `search`/`limit`/`ids`, so `state`/`exclude_role`/`role`
    * are never sent on that path — they would 400 under `forbidNonWhitelisted`.
    *
    * @param term Free-text search (matches first name / last name / email).
-   * @param opts Optional `limit`, `excludeIds`, `excludeRole`, `mode`.
+   * @param opts Optional `limit`, `excludeIds`, `excludeRole`, `role`, `mode`.
    */
   search(term: string, opts?: StoreUserSearchOptions): Observable<StoreUserOption[]> {
     const trimmed = term?.trim() ?? '';
@@ -104,6 +110,9 @@ export class StoreUserLookupService {
       params = params.set('state', 'ACTIVE');
       if (opts?.excludeRole) {
         params = params.set('exclude_role', opts.excludeRole);
+      }
+      if (opts?.role) {
+        params = params.set('role', opts.role);
       }
     }
 

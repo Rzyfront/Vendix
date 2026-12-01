@@ -262,11 +262,10 @@ export class PoolPageComponent implements OnInit {
   ngOnInit(): void {
     this.load();
     // Item 1 — abre el stream SSE del pool; el `effect` del constructor hace el
-    // refetch ante cada ping. El stream se cierra al destruir la vista para no
-    // fugar el `EventSource` (el servicio es singleton `root`, así que el
-    // consumidor es responsable del ciclo de vida connect/disconnect).
+    // refetch ante cada ping. `connect()` es idempotente. QUI-660: el layout de
+    // Repartos también lo usa (avisos de planilla asignada) y es quien lo
+    // cierra al desmontar la cáscara, así que esta vista ya no lo desconecta.
     this.poolSse.connect();
-    this.destroyRef.onDestroy(() => this.poolSse.disconnect());
   }
 
   load(): void {
@@ -314,7 +313,9 @@ export class PoolPageComponent implements OnInit {
           );
           this.totalItems.update((t) => Math.max(0, t - 1));
           // Refrescar "mi ruta" para que ruta/bottom-nav reflejen la parada.
-          this.activeRouteStore.refresh();
+          // La parada tomada va SIEMPRE a la ruta del pool (QUI-660, D2), así
+          // que se vuelve a ella aunque hubiera una planilla asignada elegida.
+          this.activeRouteStore.selectPoolRoute();
           this.toast.success('Orden agregada a tu ruta', 'Tomada');
           this.router.navigate(['/repartos/ruta']);
         },

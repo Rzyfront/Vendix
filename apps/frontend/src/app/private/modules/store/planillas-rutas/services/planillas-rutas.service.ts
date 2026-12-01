@@ -222,6 +222,19 @@ export class PlanillasRutasService {
       );
   }
 
+  /**
+   * QUI-660 — assign (or remove with `null`) the carrier of a panel route. The
+   * carrier then sees and operates it from the Repartos app. The original
+   * HttpErrorResponse is rethrown so the modal can use `parseApiError`.
+   */
+  assignCarrier(id: number, driverUserId: number | null): Observable<DispatchRoute> {
+    return this.http
+      .patch<any>(`${this.apiUrl}/store/dispatch-routes/${id}/carrier-assignment`, {
+        driver_user_id: driverUserId,
+      })
+      .pipe(map((r) => r.data as DispatchRoute));
+  }
+
   settleStop(id: number, stopId: number, dto: SettleStopDto): Observable<any> {
     return this.http
       .post<any>(

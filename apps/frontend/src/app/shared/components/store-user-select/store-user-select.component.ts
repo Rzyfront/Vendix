@@ -202,6 +202,11 @@ export class StoreUserSelectComponent implements ControlValueAccessor, OnInit {
   /** User ids to exclude from search results (e.g. an already-chosen driver). */
   readonly excludeIds = input<number[]>([]);
   /**
+   * Only list users carrying this role (server-side `role`, default mode only),
+   * e.g. `'carrier'` for the dispatch-route carrier picker. Empty = no filter.
+   */
+  readonly role = input<string | null>(null);
+  /**
    * B9 — `'staff'` routes search/resolve through the `store:pos:access`-gated
    * `staff-lookup` endpoint (see {@link StoreUserLookupService}) instead of
    * the default `store:users:read`-gated one. Use `'staff'` for any picker
@@ -293,7 +298,11 @@ export class StoreUserSelectComponent implements ControlValueAccessor, OnInit {
         tap(() => this.isLoading.set(true)),
         switchMap((term) =>
           this.lookup
-            .search(term, { excludeIds: this.excludeIds(), mode: this.lookupMode() })
+            .search(term, {
+              excludeIds: this.excludeIds(),
+              mode: this.lookupMode(),
+              ...(this.role() ? { role: this.role() ?? undefined } : {}),
+            })
             .pipe(catchError(() => of([] as StoreUserOption[]))),
         ),
         takeUntilDestroyed(this.destroyRef),
