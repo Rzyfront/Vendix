@@ -14,6 +14,13 @@ export interface CustomerSaveError {
   duplicateField: DuplicateCustomerField | null;
   /** Display name of the existing customer, informational only. */
   existingCustomerName: string | null;
+  /** Id of the existing customer the 409 points to (positive integer). */
+  existingCustomerId: number | null;
+  /**
+   * Whether the existing customer belongs to this store (`existing_customer.in_store`,
+   * only sent by the document 409); `null` when the 409 does not say.
+   */
+  inStore: boolean | null;
 }
 
 export const CUSTOMER_SAVE_FALLBACK_MESSAGE =
@@ -25,6 +32,12 @@ interface ApiErrorBody {
   message?: unknown;
   details?: unknown;
   error?: { code?: unknown; message?: unknown; details?: unknown };
+}
+
+function asPositiveInt(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0
+    ? value
+    : null;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -60,6 +73,10 @@ export function resolveCustomerSaveError(
     const existingName = existing
       ? customerDisplayName(existing as CustomerNameLike, '')
       : '';
+    const existingCustomerId =
+      asPositiveInt(details?.['existing_customer_id']) ??
+      asPositiveInt(existing?.['id']);
+    const inStore = existing?.['in_store'];
     const message =
       typeof apiMessage === 'string' && apiMessage.trim()
         ? apiMessage.trim()
@@ -68,6 +85,8 @@ export function resolveCustomerSaveError(
       message,
       duplicateField,
       existingCustomerName: existingName || null,
+      existingCustomerId,
+      inStore: typeof inStore === 'boolean' ? inStore : null,
     };
   }
 
@@ -76,5 +95,7 @@ export function resolveCustomerSaveError(
     message: translateCustomerError(err, fallback),
     duplicateField: null,
     existingCustomerName: null,
+    existingCustomerId: null,
+    inStore: null,
   };
 }

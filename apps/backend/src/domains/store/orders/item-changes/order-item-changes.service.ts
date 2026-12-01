@@ -53,7 +53,10 @@ export type ItemChangeKitchenStatus =
   | 'pending'
   | 'in_preparation'
   | 'ready'
-  | 'delivered';
+  | 'delivered'
+  // QUI-761: the kitchen row expired at the business-day close (terminal,
+  // off the board, never delivered). Not "never fired" and not live.
+  | 'expired';
 export type ItemChangeKitchenEffect = 'none' | 'fire' | 'cancel_ticket_item';
 export type ItemChangeStockEffect =
   | 'none'
@@ -785,7 +788,10 @@ export class OrderItemChangesService {
     };
     const kitchenStatusOf = (l: any): ItemChangeKitchenStatus => {
       const k = liveKti(l);
-      if (k && ['pending', 'in_preparation', 'ready', 'delivered'].includes(k.status)) {
+      if (
+        k &&
+        ['pending', 'in_preparation', 'ready', 'delivered', 'expired'].includes(k.status)
+      ) {
         return k.status;
       }
       return l.delivered_at != null ? 'delivered' : 'none';

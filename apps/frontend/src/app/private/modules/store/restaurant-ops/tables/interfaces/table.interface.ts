@@ -299,7 +299,9 @@ export type KitchenTicketItemRefStatus =
   | 'in_preparation'
   | 'ready'
   | 'delivered'
-  | 'cancelled';
+  | 'cancelled'
+  /** QUI-761 — swept at the end of the business day; terminal, not "in kitchen". */
+  | 'expired';
 
 export interface CreateTableDto {
   name: string;

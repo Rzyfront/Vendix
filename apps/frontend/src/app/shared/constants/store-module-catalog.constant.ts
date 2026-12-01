@@ -245,6 +245,11 @@ export const MODULE_ROUTES: Record<string, string> = {
  */
 export const MODULE_ROUTE_ALIASES: Record<string, string[]> = {
   ecommerce: ['/admin/apps/ecommerce'],
+  // QUI-680: the DIAN activation wizard is fiscal onboarding, open on every
+  // plan (`PLAN_ONBOARDING_KEYS`); the plan only stops the emission. Longest
+  // prefix wins over `invoicing: '/admin/invoicing'`, for the URL guard and the
+  // access gate alike.
+  invoicing_dian_config: ['/admin/invoicing/activation'],
   // P5.7: the parent key also governs every child route, so switching off
   // "Flujos" or "Documentos" closes the whole group. An instance opens from
   // "Mis tareas", the boards and the dossiers: it answers only to `flows`,
@@ -333,7 +338,10 @@ export const MODULE_GATE_ROUTES: Record<string, string[]> = {
   reports_payments: ['/admin/reports/payments'],
   reports_accounting: ['/admin/reports/accounting'],
   reports_payroll: ['/admin/reports/payroll'],
-  settings: ['/admin/settings'],
+  // QUI-680: the fiscal wizard and its activation panel are onboarding (they
+  // were `/admin/settings/fiscal`), open on every plan: `settings` is plan
+  // exempt and wins over `fiscal_operations: '/admin/fiscal'` (longest prefix).
+  settings: ['/admin/settings', '/admin/fiscal/wizard', '/admin/fiscal/activation'],
   settings_ai_agents: ['/admin/settings/ai-agents'],
   help: ['/admin/help'],
   restaurant_ops: ['/admin/restaurant-ops'],
@@ -385,10 +393,17 @@ export const ORG_MODULE_ROUTES: Record<string, string[]> = {
   fiscal_operations: ['/admin/fiscal'],
   purchase_orders: ['/admin/purchase-orders'],
   invoicing: ['/admin/invoicing'],
+  // QUI-680: fiscal onboarding (activation wizard, DIAN config, resolutions) is
+  // open on every plan (`PLAN_ONBOARDING_KEYS`); the plan only stops emission.
+  invoicing_dian_config: ['/admin/invoicing/activation', '/admin/invoicing/dian-config'],
+  invoicing_resolutions: ['/admin/invoicing/resolutions'],
   payroll: ['/admin/payroll'],
   subscription: ['/admin/subscriptions'],
   settings_operating_scope: ['/admin/settings/operating-scope'],
   settings_fiscal_scope: ['/admin/settings/fiscal-scope'],
+  // QUI-680: fiscal wizard and activation panel, open on every plan (see the
+  // store index).
+  settings: ['/admin/fiscal/wizard', '/admin/fiscal/activation'],
 };
 
 function flatten(

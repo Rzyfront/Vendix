@@ -118,6 +118,11 @@ export interface RouteHistoryQuery {
   limit?: number;
   /** Filtro opcional por estado (`closed`, `voided`, `in_transit`, …). */
   status?: string;
+  /**
+   * QUI-660 — solo rutas activas (draft/dispatched/in_transit). Se usa para
+   * listar las planillas que la tienda me asignó.
+   */
+  active?: boolean;
 }
 
 /**

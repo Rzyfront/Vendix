@@ -1,4 +1,5 @@
 import { InvoiceEmissionGateService } from './invoice-emission-gate.service';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 
 /**
  * La compuerta pertenece al acto de NUMERAR, no al tipo de documento.
@@ -159,5 +160,100 @@ describe('InvoiceEmissionGateService', () => {
     await svc.assertAreaActive({ organization_id: 6, store_id: 10 });
 
     expect(fiscalGate.isAreaEnabled).toHaveBeenCalledWith(6, 10, 'invoicing');
+  });
+});
+
+/**
+ * QUI-680: el onboarding fiscal está abierto en todos los planes; el plan sólo
+ * bloquea la EMISIÓN. Va después del área (su mensaje sigue siendo el primero)
+ * y antes de la habilitación.
+ */
+describe('InvoiceEmissionGateService — plan (QUI-680)', () => {
+  const planError = new VendixHttpException(
+    ErrorCodes.PLAN_MODULE_NOT_INCLUDED,
+    'Tu plan Emprendedor no incluye la emisión de documentos electrónicos.',
+    { module: 'invoicing', reason: 'emission' },
+  );
+
+  const construirConPlan = (opts: {
+    areaEnabled: boolean;
+    planBlocks: boolean;
+  }) => {
+    const findFirst = jest.fn().mockResolvedValue(null);
+    const prisma: any = {
+      withoutScope: () => ({ dian_configurations: { findFirst } }),
+    };
+    const fiscalScope: any = {
+      requireFiscalScope: jest.fn().mockResolvedValue('STORE'),
+    };
+    const fiscalGate: any = {
+      isAreaEnabled: jest.fn().mockResolvedValue(opts.areaEnabled),
+    };
+    const planGate: any = {
+      assertIncludes: opts.planBlocks
+        ? jest.fn().mockRejectedValue(planError)
+        : jest.fn().mockResolvedValue(undefined),
+    };
+    return {
+      svc: new InvoiceEmissionGateService(prisma, fiscalScope, fiscalGate, planGate),
+      planGate,
+      findFirst,
+    };
+  };
+
+  it('área activa + plan sin FE ⇒ PLAN_MODULE_NOT_INCLUDED, sin llegar a la habilitación', async () => {
+    const { svc, planGate, findFirst } = construirConPlan({
+      areaEnabled: true,
+      planBlocks: true,
+    });
+
+    await expect(
+      svc.assertAreaActive({ organization_id: 6, store_id: 10 }),
+    ).rejects.toMatchObject({ errorCode: 'PLAN_MODULE_NOT_INCLUDED' });
+
+    expect(planGate.assertIncludes).toHaveBeenCalledWith('invoicing', {
+      organization_id: 6,
+      store_id: 10,
+    });
+    expect(findFirst).not.toHaveBeenCalled();
+  });
+
+  it('área inactiva ⇒ sigue siendo INVOICING_AREA_001 y no consulta el plan', async () => {
+    const { svc, planGate } = construirConPlan({
+      areaEnabled: false,
+      planBlocks: true,
+    });
+
+    await expect(
+      svc.assertAreaActive({ organization_id: 6, store_id: 10 }),
+    ).rejects.toMatchObject({ errorCode: 'INVOICING_AREA_001' });
+
+    expect(planGate.assertIncludes).not.toHaveBeenCalled();
+  });
+
+  it('plan que incluye FE ⇒ pasa y sigue a la habilitación', async () => {
+    const { svc, findFirst } = construirConPlan({
+      areaEnabled: true,
+      planBlocks: false,
+    });
+
+    await expect(
+      svc.assertAreaActive({ organization_id: 6, store_id: 10 }),
+    ).resolves.toBeUndefined();
+    expect(findFirst).toHaveBeenCalledTimes(1);
+  });
+
+  it('sin plan gate inyectado ⇒ comportamiento previo (no consulta el plan)', async () => {
+    const findFirst = jest.fn().mockResolvedValue(null);
+    const svc = new InvoiceEmissionGateService(
+      { withoutScope: () => ({ dian_configurations: { findFirst } }) } as any,
+      { requireFiscalScope: jest.fn().mockResolvedValue('STORE') } as any,
+      { isAreaEnabled: jest.fn().mockResolvedValue(true) } as any,
+    );
+
+    await expect(
+      svc.assertAreaActive({ organization_id: 6, store_id: 10 }),
+    ).resolves.toBeUndefined();
+    expect(findFirst).toHaveBeenCalledTimes(1);
   });
 });

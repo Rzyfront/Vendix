@@ -36,6 +36,8 @@ import { StopReleaseModalComponent } from '../../components/stop-release-modal/s
 import { PlanillaCloseModalComponent } from '../../components/planilla-close-modal/planilla-close-modal.component';
 import { PlanillaPdfViewerComponent } from '../../components/planilla-pdf-viewer/planilla-pdf-viewer.component';
 import { VoidDispatchRouteModalComponent } from '../../components/void-dispatch-route-modal/void-dispatch-route-modal.component';
+import { AssignCarrierModalComponent } from '../../components/assign-carrier-modal/assign-carrier-modal.component';
+import { canAssignCarrier } from '../../utils/carrier-assignment.util';
 import { RouteSheetScannerModalComponent } from '../../components/route-sheet-scanner-modal/route-sheet-scanner-modal.component';
 import { StopDetailModalComponent } from '../../components/stop-detail-modal/stop-detail-modal.component';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -84,6 +86,7 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'none';
     PlanillaPdfViewerComponent,
     RouteSheetScannerModalComponent,
     VoidDispatchRouteModalComponent,
+    AssignCarrierModalComponent,
     StopDetailModalComponent,
     AddNotesModalComponent,
     EmptyStateComponent,
@@ -391,6 +394,15 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'none';
       ></app-planilla-close-modal>
     }
 
+    @if (showAssignCarrierModal() && route()) {
+      <app-assign-carrier-modal
+        [isOpen]="true"
+        (isOpenChange)="!$event && showAssignCarrierModal.set(false)"
+        [route]="route()!"
+        (assigned)="onCarrierAssigned()"
+      />
+    }
+
     @if (showVoidModal() && route()) {
       <app-void-dispatch-route-modal
         [route]="route()!"
@@ -625,6 +637,8 @@ export class PlanillaDetailPageComponent {
   readonly showCloseModal = signal(false);
   readonly showPdfViewer = signal(false);
   readonly showVoidModal = signal(false);
+  /** QUI-660 — modal to assign the route to a carrier (Repartos app). */
+  readonly showAssignCarrierModal = signal(false);
   readonly showScannerModal = signal(false);
   /** "Agregar remisiones" modal (append eligible notes to a hot route). */
   readonly showAddNotesModal = signal(false);
@@ -757,6 +771,16 @@ export class PlanillaDetailPageComponent {
         variant: 'primary',
         icon: 'check-circle',
         loading: busy,
+        disabled: busy,
+      });
+    }
+
+    if (canAssignCarrier(r)) {
+      actions.push({
+        id: 'assign-carrier',
+        label: 'Asignar a repartidor',
+        variant: 'outline',
+        icon: 'user-check',
         disabled: busy,
       });
     }
@@ -1099,7 +1123,17 @@ export class PlanillaDetailPageComponent {
       case 'void':
         this.openVoid();
         break;
+      case 'assign-carrier':
+        this.showAssignCarrierModal.set(true);
+        break;
     }
+  }
+
+  /** QUI-660 — refresh the route after assigning/removing its carrier. */
+  onCarrierAssigned(): void {
+    this.showAssignCarrierModal.set(false);
+    this.toast.success('Repartidor de la planilla actualizado');
+    this.load();
   }
 
   load() {

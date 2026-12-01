@@ -8198,6 +8198,13 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Este plato ya fue cancelado en cocina',
   },
+  // QUI-761 — el ticket venció al cerrar el día de negocio sin entregarse
+  // (estado terminal `expired`); ninguna transición de cocina lo reabre.
+  KITCHEN_TICKET_EXPIRED: {
+    code: 'KITCHEN_TICKET_EXPIRED',
+    httpStatus: 409,
+    devMessage: 'Este plato venció al cerrar el día de negocio y ya no admite cambios en cocina',
+  },
   KITCHEN_TICKET_ALREADY_IN_PREPARATION: {
     code: 'KITCHEN_TICKET_ALREADY_IN_PREPARATION',
     httpStatus: 409,

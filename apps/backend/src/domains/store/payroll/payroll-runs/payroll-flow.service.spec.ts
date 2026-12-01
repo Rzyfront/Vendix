@@ -52,7 +52,11 @@ describe('PayrollFlowService fiscal accounting gate', () => {
     ...overrides,
   });
 
-  const createService = (run: any, providerResponse: any = null) => {
+  const createService = (
+    run: any,
+    providerResponse: any = null,
+    planEmissionGate?: any,
+  ) => {
     const prisma: any = {
       // Flujos P1.1: approve/pay write the state and the event in a transaction.
       $transaction: jest.fn(async (cb: (tx: unknown) => unknown) => cb(prisma)),
@@ -115,10 +119,13 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         eventEmitter as any,
         payrollProvider as any,
         dianProvider as any,
+        undefined,
+        planEmissionGate,
       ),
       prisma,
       eventEmitter,
       payrollProvider,
+      dianProvider,
     };
   };
 
@@ -172,6 +179,93 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         approved_by: 9,
       }),
     );
+  });
+
+  it('QUI-680: a plan without electronic payroll stops send before transmitting or changing state', async () => {
+    const run = runFixture();
+    const planError = Object.assign(new Error('Tu plan no incluye la nómina electrónica.'), {
+      errorCode: 'PLAN_MODULE_NOT_INCLUDED',
+    });
+    const planEmissionGate = {
+      assertIncludes: jest.fn().mockRejectedValue(planError),
+    };
+    const { service, prisma, payrollProvider } = createService(
+      run,
+      null,
+      planEmissionGate,
+    );
+
+    await expect(
+      RequestContextService.run(
+        {
+          user_id: 9,
+          organization_id: 1,
+          store_id: 2,
+          is_owner: false,
+          is_super_admin: false,
+        },
+        () => service.send(run.id),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'PLAN_MODULE_NOT_INCLUDED' });
+
+    expect(planEmissionGate.assertIncludes).toHaveBeenCalledWith('payroll', {
+      organization_id: 1,
+      store_id: 2,
+    });
+    expect(payrollProvider.sendPayroll).not.toHaveBeenCalled();
+    expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
+  });
+
+  it('QUI-680: a plan without electronic payroll stops sendToDian before the DIAN provider', async () => {
+    const run = runFixture({ status: 'paid' });
+    const planError = Object.assign(new Error('Tu plan no incluye la nómina electrónica.'), {
+      errorCode: 'PLAN_MODULE_NOT_INCLUDED',
+    });
+    const planEmissionGate = {
+      assertIncludes: jest.fn().mockRejectedValue(planError),
+    };
+    const { service, prisma, dianProvider } = createService(
+      run,
+      null,
+      planEmissionGate,
+    );
+
+    await expect(
+      RequestContextService.run(
+        { user_id: 9, organization_id: 1, store_id: 2, is_owner: false, is_super_admin: false },
+        () => service.sendToDian(run.id),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'PLAN_MODULE_NOT_INCLUDED' });
+
+    expect(planEmissionGate.assertIncludes).toHaveBeenCalledWith('payroll', {
+      organization_id: 1,
+      store_id: 2,
+    });
+    expect(dianProvider.sendPayroll).not.toHaveBeenCalled();
+    expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
+  });
+
+  it('QUI-680: an organization payroll run (no store) is judged by the organization plan, not the session store', async () => {
+    const run = runFixture({ store_id: null });
+    const planError = Object.assign(new Error('Tu plan no incluye la nómina electrónica.'), {
+      errorCode: 'PLAN_MODULE_NOT_INCLUDED',
+    });
+    const planEmissionGate = {
+      assertIncludes: jest.fn().mockRejectedValue(planError),
+    };
+    const { service } = createService(run, null, planEmissionGate);
+
+    await expect(
+      RequestContextService.run(
+        { user_id: 9, organization_id: 1, store_id: 2, is_owner: false, is_super_admin: false },
+        () => service.send(run.id),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'PLAN_MODULE_NOT_INCLUDED' });
+
+    expect(planEmissionGate.assertIncludes).toHaveBeenCalledWith('payroll', {
+      organization_id: 1,
+      store_id: null,
+    });
   });
 
   describe('labor withholding persistence on DIAN acceptance', () => {

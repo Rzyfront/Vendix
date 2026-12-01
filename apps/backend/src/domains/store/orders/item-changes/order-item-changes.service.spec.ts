@@ -240,6 +240,22 @@ describe('OrderItemChangesService (QUI-650)', () => {
     expect(ctx.db.order_items.deleteMany).not.toHaveBeenCalled();
   });
 
+  it('QUI-761) remove de una línea con comanda vencida: kitchen_status=expired (no none) y misma comanda', async () => {
+    const expired = mkLine(1, {
+      inventory_consumed_at_fire: true,
+      products: { id: 11, name: 'Pizza', product_type: 'prepared', track_inventory: false },
+      kitchen_ticket_items: [{ id: 5, status: 'expired', kitchen_ticket_id: 7, kitchen_ticket: { id: 7, status: 'expired', daily_number: 12 } }],
+    });
+    const ctx = build([expired, mkLine(2)]);
+    ctx.orderFlow.classifyOrderItemCancellation.mockResolvedValue({
+      blocked: null, requiresCancellationType: true, wasFired: true, preparedFired: true, resolvedType: null,
+    });
+    const preview = await ctx.service.preview(ORDER_ID, { remove: [{ order_item_id: 1 }] });
+    const line = preview.lines[0];
+    expect(line.kitchen_status).toBe('expired');
+    expect(line.kitchen_ticket_number).toBe(12);
+  });
+
   it('d) reducir una línea disparada: blocked en preview y lanza en apply sin escribir', async () => {
     const fired = mkLine(1, { inventory_consumed_at_fire: true });
     const ctx = build([fired]);

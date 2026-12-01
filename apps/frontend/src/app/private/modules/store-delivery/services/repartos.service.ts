@@ -40,7 +40,12 @@ export interface RepartosApiError extends Error {
  * Fuente de verdad: `scratchpad/carrier-api-contract.md`. Todas las respuestas
  * usan el wrapper `ResponseService` → `{ success, data, ... }`, por eso cada
  * lectura hace `map(r => r.data)`. El backend resuelve "mi ruta" desde el JWT
- * (`driver_user_id = ctx.user_id`), SIN route-id en la URL.
+ * (`driver_user_id = ctx.user_id`), SIN route-id en el path.
+ *
+ * QUI-660: las operaciones de ruta aceptan `routeId` opcional para operar una
+ * planilla que la tienda asignó al repartidor; viaja como `?route_id=` solo si
+ * viene (null/undefined = ruta del pool, comportamiento histórico). El backend
+ * lo valida contra el conductor del JWT.
  */
 @Injectable({ providedIn: 'root' })
 export class RepartosService {
@@ -87,9 +92,9 @@ export class RepartosService {
    * `GET /store/carrier/route` — ruta activa (draft/dispatched/in_transit) del
    * carrier + paradas + payout estimado. `route` es `null` si no hay ruta.
    */
-  getMyActiveRoute(): Observable<CarrierActiveRouteResponse> {
+  getMyActiveRoute(routeId?: number | null): Observable<CarrierActiveRouteResponse> {
     return this.http
-      .get<any>(`${this.apiUrl}/store/carrier/route`)
+      .get<any>(this.routeUrl('store/carrier/route', routeId))
       .pipe(
         map((r) => r.data as CarrierActiveRouteResponse),
         catchError((e) => this.handleError(e)),
@@ -100,9 +105,9 @@ export class RepartosService {
    * `POST /store/carrier/route/dispatch` — inicia el recorrido (status →
    * dispatched). 404 `CARRIER_NO_ACTIVE_ROUTE` si no hay ruta.
    */
-  dispatchRoute(): Observable<DispatchRoute> {
+  dispatchRoute(routeId?: number | null): Observable<DispatchRoute> {
     return this.http
-      .post<any>(`${this.apiUrl}/store/carrier/route/dispatch`, {})
+      .post<any>(this.routeUrl('store/carrier/route/dispatch', routeId), {})
       .pipe(
         map((r) => r.data as DispatchRoute),
         catchError((e) => this.handleError(e)),
@@ -116,9 +121,10 @@ export class RepartosService {
    */
   publishMyRoutePositions(
     batch: PublishPositionPoint[],
+    routeId?: number | null,
   ): Observable<unknown> {
     return this.http.post<unknown>(
-      `${this.apiUrl}/store/carrier/route/tracking/positions`,
+      this.routeUrl('store/carrier/route/tracking/positions', routeId),
       { positions: batch },
     );
   }
@@ -129,9 +135,9 @@ export class RepartosService {
    * `POST /store/carrier/route/stops/:stopId/start` — inicia una parada.
    * 403 si `stopId` no pertenece a mi ruta.
    */
-  startStop(stopId: number): Observable<DispatchRouteStop> {
+  startStop(stopId: number, routeId?: number | null): Observable<DispatchRouteStop> {
     return this.http
-      .post<any>(`${this.apiUrl}/store/carrier/route/stops/${stopId}/start`, {})
+      .post<any>(this.routeUrl(`store/carrier/route/stops/${stopId}/start`, routeId), {})
       .pipe(
         map((r) => r.data as DispatchRouteStop),
         catchError((e) => this.handleError(e)),
@@ -142,10 +148,14 @@ export class RepartosService {
    * `POST /store/carrier/route/stops/:stopId/settle` — liquida/entrega la
    * parada. Solo `result: 'delivered' | 'rejected'` (partial bloqueado).
    */
-  settleStop(stopId: number, dto: SettleStopDto): Observable<DispatchRouteStop> {
+  settleStop(
+    stopId: number,
+    dto: SettleStopDto,
+    routeId?: number | null,
+  ): Observable<DispatchRouteStop> {
     return this.http
       .post<any>(
-        `${this.apiUrl}/store/carrier/route/stops/${stopId}/settle`,
+        this.routeUrl(`store/carrier/route/stops/${stopId}/settle`, routeId),
         dto,
       )
       .pipe(
@@ -158,10 +168,14 @@ export class RepartosService {
    * `POST /store/carrier/route/stops/:stopId/release` — libera la parada (no
    * entregada); vuelve al pool y `orders.claimed_by_carrier_user_id = null`.
    */
-  releaseStop(stopId: number, dto: ReleaseStopDto): Observable<DispatchRouteStop> {
+  releaseStop(
+    stopId: number,
+    dto: ReleaseStopDto,
+    routeId?: number | null,
+  ): Observable<DispatchRouteStop> {
     return this.http
       .post<any>(
-        `${this.apiUrl}/store/carrier/route/stops/${stopId}/release`,
+        this.routeUrl(`store/carrier/route/stops/${stopId}/release`, routeId),
         dto,
       )
       .pipe(
@@ -178,9 +192,10 @@ export class RepartosService {
    */
   reorderStops(
     order: Array<{ stopId: number; sequence: number }>,
+    routeId?: number | null,
   ): Observable<DispatchRoute> {
     return this.http
-      .post<any>(`${this.apiUrl}/store/carrier/route/reorder`, { order })
+      .post<any>(this.routeUrl('store/carrier/route/reorder', routeId), { order })
       .pipe(
         map((r) => r.data as DispatchRoute),
         catchError((e) => this.handleError(e)),
@@ -193,9 +208,12 @@ export class RepartosService {
    * `POST /store/carrier/route/close` — cierra y cuadra la ruta. Devuelve la
    * ruta cerrada, la varianza y el payout con `earned`.
    */
-  closeRoute(dto: CloseDispatchRouteDto): Observable<CarrierCloseRouteResult> {
+  closeRoute(
+    dto: CloseDispatchRouteDto,
+    routeId?: number | null,
+  ): Observable<CarrierCloseRouteResult> {
     return this.http
-      .post<any>(`${this.apiUrl}/store/carrier/route/close`, dto)
+      .post<any>(this.routeUrl('store/carrier/route/close', routeId), dto)
       .pipe(
         map((r) => r.data as CarrierCloseRouteResult),
         catchError((e) => this.handleError(e)),
@@ -212,9 +230,9 @@ export class RepartosService {
    * backend valida pertenencia por JWT (`assertStopBelongsToRoute`); 403 si la
    * parada no es de mi ruta activa.
    */
-  getStopDetail(stopId: number): Observable<DispatchNote> {
+  getStopDetail(stopId: number, routeId?: number | null): Observable<DispatchNote> {
     return this.http
-      .get<any>(`${this.apiUrl}/store/carrier/route/stops/${stopId}`)
+      .get<any>(this.routeUrl(`store/carrier/route/stops/${stopId}`, routeId))
       .pipe(
         map((r) => r.data as DispatchNote),
         catchError((e) => this.handleError(e)),
@@ -231,10 +249,11 @@ export class RepartosService {
   updateStopAddress(
     stopId: number,
     payload: DispatchNoteAddressPayload,
+    routeId?: number | null,
   ): Observable<unknown> {
     return this.http
       .patch<any>(
-        `${this.apiUrl}/store/carrier/route/stops/${stopId}/address`,
+        this.routeUrl(`store/carrier/route/stops/${stopId}/address`, routeId),
         payload,
       )
       .pipe(
@@ -301,6 +320,15 @@ export class RepartosService {
         map((r) => r.data as PublishToPoolResult),
         catchError((e) => this.handleError(e)),
       );
+  }
+
+  /**
+   * URL de una operación de ruta del carrier. Añade `?route_id=` solo cuando
+   * hay planilla asignada seleccionada (QUI-660); sin ella, la ruta del pool.
+   */
+  private routeUrl(path: string, routeId?: number | null): string {
+    const base = `${this.apiUrl}/${path}`;
+    return routeId != null ? `${base}?route_id=${routeId}` : base;
   }
 
   /**

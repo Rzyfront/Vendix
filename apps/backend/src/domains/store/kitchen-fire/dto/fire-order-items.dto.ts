@@ -129,13 +129,14 @@ export class FireOrderItemsDto {
 export class KitchenTicketQueryDto {
   @IsOptional()
   @IsString()
-  @IsIn(['pending', 'in_preparation', 'ready', 'delivered', 'cancelled'])
+  @IsIn(['pending', 'in_preparation', 'ready', 'delivered', 'cancelled', 'expired'])
   status?:
     | 'pending'
     | 'in_preparation'
     | 'ready'
     | 'delivered'
-    | 'cancelled';
+    | 'cancelled'
+    | 'expired';
 
   @IsOptional()
   @Type(() => Number)

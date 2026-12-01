@@ -1,7 +1,7 @@
 import { Injectable, signal } from '@angular/core';
 import { Observable, of, throwError } from 'rxjs';
 import { catchError, delay, map, tap } from 'rxjs/operators';
-import { HttpClient, HttpParams } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
 import { toObservable } from '@angular/core/rxjs-interop';
 import { environment } from '../../../../../../environments/environment';
 import {
@@ -11,6 +11,12 @@ import {
   PaginatedCustomersResponse,
   CustomerValidationError,
 } from '../models/customer.model';
+
+/** Result of a store-scoped lookup by id (`GET /store/customers/:id`). */
+export type PosCustomerLookup =
+  | { status: 'found'; customer: PosCustomer }
+  | { status: 'not_found' }
+  | { status: 'error' };
 
 // Re-export types for component usage
 export type {
@@ -242,6 +248,28 @@ export class PosCustomerService {
         return this.mapApiCustomerToPosCustomer(data);
       }),
       catchError(() => of(null)),
+    );
+  }
+
+  /**
+   * Like `fetchCustomerById`, but tells a customer missing from this store
+   * (404) apart from any other failure (network, 5xx), so callers can retry.
+   */
+  lookupCustomerById(id: number): Observable<PosCustomerLookup> {
+    return this.http.get<any>(`${this.apiUrl}/${id}`).pipe(
+      map((response): PosCustomerLookup => {
+        const data = response?.data ?? response;
+        return data
+          ? { status: 'found', customer: this.mapApiCustomerToPosCustomer(data) }
+          : { status: 'not_found' };
+      }),
+      catchError((err: unknown) =>
+        of<PosCustomerLookup>(
+          err instanceof HttpErrorResponse && err.status === 404
+            ? { status: 'not_found' }
+            : { status: 'error' },
+        ),
+      ),
     );
   }
 

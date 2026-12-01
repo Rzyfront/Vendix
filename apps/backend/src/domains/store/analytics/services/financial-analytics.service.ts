@@ -5,12 +5,14 @@ import { Prisma } from '@prisma/client';
 import type { PrismaClient } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
-import { AnalyticsQueryDto } from '../dto/analytics-query.dto';
+import { AnalyticsQueryDto, Granularity } from '../dto/analytics-query.dto';
 import { parseDateRange, getPreviousPeriod } from '../utils/date.util';
 import {
   DEFAULT_STORE_TIMEZONE,
   resolveStoreTimezone,
   resolveLocalDateOnlyRange,
+  localPeriodSql,
+  enumerateLocalPeriodKeys,
 } from '@common/utils/store-timezone.util';
 import {
   COMPLETED_SALE_STATES,
@@ -38,6 +40,11 @@ import { isServiceDepositSale } from '../../cash-registers/movements/movements.s
 
 // Aggregated P&L tolerates 1-2 min of staleness → short TTL (ms).
 const PROFIT_LOSS_CACHE_TTL_MS = 120_000;
+
+// QUI-631 refunds list paging bounds.
+const REFUNDS_LIST_DEFAULT_LIMIT = 20;
+const REFUNDS_LIST_MAX_LIMIT = 100;
+const REFUNDS_LIST_MAX_PAGE = 100_000;
 
 /** Grouping key for a financial-summary export row (the ReportBuilder lays out by section). */
 export type FinancialExportSection =
@@ -1689,6 +1696,14 @@ export class FinancialAnalyticsService {
   }
 
   async getRefundsSummary(query: AnalyticsQueryDto) {
+    // Fail fast without a store: `refunds` is only relationally scoped through
+    // `orders`, so a missing store_id would otherwise read every tenant.
+    const context = RequestContextService.getContext();
+    if (!context?.store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    const storeId = context.store_id;
+
     const tz = await this.getStoreTimezone();
     const { startDate, endDate } = parseDateRange(query, tz);
     const { previousStartDate, previousEndDate } = getPreviousPeriod(
@@ -1697,123 +1712,139 @@ export class FinancialAnalyticsService {
     );
 
     const states = sqlStateList(REFUND_RECOGNIZED_STATES);
+    const granularity = query.granularity || Granularity.DAY;
+    const revenueSum = {
+      subtotal_amount: true,
+      discount_amount: true,
+      shipping_cost: true,
+      shipping_tax_amount: true,
+      tax_amount: true,
+    } as const;
 
-    // Current period aggregates (count + sums + breakdown by reason).
-    const [currentPeriod, previousPeriod, currentRefundCount, reasons, products] =
-      await Promise.all([
-        this.prisma.refunds.aggregate({
-          where: {
-            state: { in: [...REFUND_RECOGNIZED_STATES] },
-            created_at: { gte: startDate, lte: endDate },
-          },
-          _sum: {
-            amount: true,
-            subtotal_refund: true,
-            tax_refund: true,
-            shipping_refund: true,
-          },
-          _count: { id: true },
-        }),
-        this.prisma.refunds.aggregate({
-          where: {
-            state: { in: [...REFUND_RECOGNIZED_STATES] },
-            created_at: { gte: previousStartDate, lte: previousEndDate },
-          },
-          _sum: {
-            amount: true,
-            subtotal_refund: true,
-            tax_refund: true,
-            shipping_refund: true,
-          },
-          _count: { id: true },
-        }),
-        // WHY a separate COUNT instead of relying on _count.id above: the
-        // `groupBy` shape (reasons) and the aggregate (currentPeriod) come
-        // from different shapes; a single aggregate with _count would still
-        // need a second query for the reasons breakdown, so this is the
-        // minimum number of round-trips. We also pull revenue for the period
-        // here so we can compute the return rate (the missing KPI).
-        this.prisma.refunds.count({
-          where: {
-            state: { in: [...REFUND_RECOGNIZED_STATES] },
-            created_at: { gte: startDate, lte: endDate },
-          },
-        }),
-        this.prisma.refunds.groupBy({
-          by: ['reason'],
-          where: {
-            state: { in: [...REFUND_RECOGNIZED_STATES] },
-            created_at: { gte: startDate, lte: endDate },
-            reason: undefined,
-          },
-          _count: { id: true },
-          _sum: { amount: true },
-          orderBy: { _count: { id: 'desc' } },
-          take: 10,
-        }),
-        // Top refunded products via refund_items → order_items → product. We
-        // skip rows whose refund has no items (status-only refunds, admin
-        // adjustments) because they have nothing per product to attribute to.
-        (async () => {
-          // We don't have a join table; we aggregate by product via SQL.
-          const raw = await this.prisma.withoutScope().$queryRaw<
-            Array<{ product_id: number; product_name: string; refund_amount: string }>
-          >(Prisma.sql`
-            SELECT
-              oi.product_id AS product_id,
-              MAX(p.name) AS product_name,
-              COALESCE(SUM(ri.refund_amount), 0)::decimal AS refund_amount
-            FROM refund_items ri
-            JOIN refunds r ON r.id = ri.refund_id
-            JOIN order_items oi ON oi.id = ri.order_item_id
-            JOIN products p ON p.id = oi.product_id
-            -- QUI-631 review: refund_items.amount no existe (es refund_amount),
-            -- y refunds.store_id no existe; llegamos al store via el join con
-            -- orders que si tiene store_id.
-            JOIN orders o ON o.id = r.order_id
-            WHERE o.store_id = ${RequestContextService.getContext()?.store_id ?? 0}
-              AND r.state IN (${states})
-              AND r.created_at >= ${startDate}
-              AND r.created_at <= ${endDate}
-            GROUP BY oi.product_id
-            ORDER BY refund_amount DESC
-            LIMIT 10
-          `);
-          return raw;
-        })(),
-      ]);
-
-    // Operating revenue for the period — the denominator of the return rate.
-    // NOTE: the revenue side already lives in getTaxSummary / getProfitLossSummary;
-    // we only re-run it when the caller asks for refunds without it. Computing
-    // it here keeps the endpoint self-contained (regression-safe: the export
-    // route hits this and only this).
-    const currentPeriodRevenue = await this.prisma.orders.aggregate({
-      where: {
-        state: { in: REVENUE_STATES },
-        created_at: { gte: startDate, lte: endDate },
-      },
-      _sum: {
-        subtotal_amount: true,
-        discount_amount: true,
-        shipping_cost: true,
-        shipping_tax_amount: true,
-        tax_amount: true,
-      },
-    });
-    const previousPeriodRevenue = await this.prisma.orders.aggregate({
-      where: {
-        state: { in: REVENUE_STATES },
-        created_at: { gte: previousStartDate, lte: previousEndDate },
-      },
-      _sum: {
-        subtotal_amount: true,
-        discount_amount: true,
-        shipping_cost: true,
-        shipping_tax_amount: true,
-        tax_amount: true,
-      },
-    });
+    // Every query below is independent of the others → one parallel round.
+    const [
+      currentPeriod,
+      previousPeriod,
+      reasons,
+      products,
+      currentPeriodRevenue,
+      previousPeriodRevenue,
+      inconsistentRows,
+      seriesRows,
+    ] = await Promise.all([
+      this.prisma.refunds.aggregate({
+        where: {
+          state: { in: [...REFUND_RECOGNIZED_STATES] },
+          created_at: { gte: startDate, lte: endDate },
+        },
+        _sum: {
+          amount: true,
+          subtotal_refund: true,
+          tax_refund: true,
+          shipping_refund: true,
+        },
+        _count: { id: true },
+      }),
+      this.prisma.refunds.aggregate({
+        where: {
+          state: { in: [...REFUND_RECOGNIZED_STATES] },
+          created_at: { gte: previousStartDate, lte: previousEndDate },
+        },
+        _sum: {
+          amount: true,
+          subtotal_refund: true,
+          tax_refund: true,
+          shipping_refund: true,
+        },
+        _count: { id: true },
+      }),
+      // Grouped by the raw value: null / '' / whitespace-only reasons come back
+      // as separate groups and are merged into one "no reason" row below.
+      this.prisma.refunds.groupBy({
+        by: ['reason'],
+        where: {
+          state: { in: [...REFUND_RECOGNIZED_STATES] },
+          created_at: { gte: startDate, lte: endDate },
+        },
+        _count: { id: true },
+        _sum: { amount: true },
+      }),
+      // Top refunded products via refund_items → order_items → product. Rows
+      // whose refund has no items have nothing per product to attribute to.
+      // refunds has no store_id: the store is reached through `orders`.
+      this.prisma.withoutScope().$queryRaw<
+        Array<{ product_id: number; product_name: string; refund_amount: string }>
+      >(Prisma.sql`
+        SELECT
+          oi.product_id AS product_id,
+          MAX(p.name) AS product_name,
+          COALESCE(SUM(ri.refund_amount), 0)::decimal AS refund_amount
+        FROM refund_items ri
+        JOIN refunds r ON r.id = ri.refund_id
+        JOIN order_items oi ON oi.id = ri.order_item_id
+        JOIN products p ON p.id = oi.product_id
+        JOIN orders o ON o.id = r.order_id
+        WHERE o.store_id = ${storeId}
+          AND r.state IN (${states})
+          AND r.created_at >= ${startDate}
+          AND r.created_at <= ${endDate}
+        GROUP BY oi.product_id
+        ORDER BY refund_amount DESC
+        LIMIT 10
+      `),
+      // Operating revenue (current + previous) — the return-rate denominator.
+      // Kept here so the endpoint is self-contained (the export route hits it).
+      this.prisma.orders.aggregate({
+        where: {
+          state: { in: REVENUE_STATES },
+          created_at: { gte: startDate, lte: endDate },
+        },
+        _sum: revenueSum,
+      }),
+      this.prisma.orders.aggregate({
+        where: {
+          state: { in: REVENUE_STATES },
+          created_at: { gte: previousStartDate, lte: previousEndDate },
+        },
+        _sum: revenueSum,
+      }),
+      // QUI-631 defect 4: count the ROWS whose split does not add up to their
+      // amount (same window + recognized states as the cards).
+      this.prisma.withoutScope().$queryRaw<Array<{ count: unknown }>>(Prisma.sql`
+        SELECT COUNT(*) AS count
+        FROM refunds r
+        JOIN orders o ON o.id = r.order_id
+        WHERE o.store_id = ${storeId}
+          AND r.state IN (${states})
+          AND r.created_at >= ${startDate}
+          AND r.created_at <= ${endDate}
+          AND ABS(
+            r.amount - (
+              COALESCE(r.subtotal_refund, 0)
+              + COALESCE(r.tax_refund, 0)
+              + COALESCE(r.shipping_refund, 0)
+            )
+          ) > 0.01
+      `),
+      // Time series by the store's LOCAL period. `refunds.created_at` is an
+      // INSTANT → bucket with localPeriodSql (tz-aware), never a raw truncation.
+      this.prisma.withoutScope().$queryRaw<
+        Array<{ period: string; amount: unknown; count: unknown }>
+      >(Prisma.sql`
+        SELECT
+          ${localPeriodSql('r.created_at', tz, granularity)} AS period,
+          COALESCE(SUM(r.amount), 0) AS amount,
+          COUNT(*) AS count
+        FROM refunds r
+        JOIN orders o ON o.id = r.order_id
+        WHERE o.store_id = ${storeId}
+          AND r.state IN (${states})
+          AND r.created_at >= ${startDate}
+          AND r.created_at <= ${endDate}
+        GROUP BY 1
+        ORDER BY 1 ASC
+      `),
+    ]);
 
     const currentRevenue = computeOperatingRevenue({
       subtotal: Number(currentPeriodRevenue._sum.subtotal_amount || 0),
@@ -1835,31 +1866,79 @@ export class FinancialAnalyticsService {
     const subtotalRefunds = Number(currentPeriod._sum.subtotal_refund || 0);
     const taxRefunds = Number(currentPeriod._sum.tax_refund || 0);
     const shippingRefunds = Number(currentPeriod._sum.shipping_refund || 0);
+    const inconsistentCount = Number(inconsistentRows?.[0]?.count ?? 0);
 
-    // QUI-631 defect 4: assert the breakdown sums to total. If it doesn't,
-    // the refund was registered with a wrong split — surface a count of
-    // inconsistent refunds so the UI can warn the operator.
-    const breakdownSum = subtotalRefunds + taxRefunds + shippingRefunds;
-    const inconsistency = Math.abs(totalRefunds - breakdownSum);
-    const inconsistentCount =
-      inconsistency > 0.01 ? Number(currentPeriod._count.id || 0) : 0;
+    // One row per normalized reason: null, '' and whitespace-only reasons are
+    // the same "no reason" bucket (reason: null), and "Daño " equals "Daño".
+    const reasonBuckets = new Map<
+      string,
+      { reason: string | null; count: number; amount: number }
+    >();
+    for (const r of reasons) {
+      const reason = r.reason?.trim() || null;
+      const key = reason ?? '';
+      const bucket = reasonBuckets.get(key) ?? { reason, count: 0, amount: 0 };
+      bucket.count += Number(r._count?.id || 0);
+      bucket.amount += Number(r._sum?.amount || 0);
+      reasonBuckets.set(key, bucket);
+    }
+    const byReason = [...reasonBuckets.values()]
+      .sort((a, b) => b.count - a.count || b.amount - a.amount)
+      .slice(0, 10)
+      .map((b) => ({ ...b, amount: this.round2(b.amount) }));
 
+    // Zero-fill every local period of the window so the chart has no holes.
+    const seriesByPeriod = new Map(
+      (seriesRows ?? []).map((row) => [String(row.period), row]),
+    );
+    const series = enumerateLocalPeriodKeys(
+      startDate,
+      endDate,
+      granularity,
+      tz,
+    ).map((period) => {
+      const row = seriesByPeriod.get(period);
+      return {
+        period,
+        amount: this.round2(Number(row?.amount ?? 0)),
+        count: Number(row?.count ?? 0),
+      };
+    });
+
+    // One source for the period count (the aggregate's `_count`): refunds_count,
+    // average_refund and refunds_count_growth must never mix two snapshots.
+    const refundsCount = Number(currentPeriod._count.id || 0);
+    const previousRefundsCount = Number(previousPeriod._count.id || 0);
+
+    // `null` (not 0) without operating revenue: a rate over no base is not
+    // "0 % returns", it is "no base" (metrics contract, growth rule).
     const returnRate =
-      currentRevenue > 0 ? (totalRefunds / currentRevenue) * 100 : 0;
-    const averageRefund =
-      Number(currentRefundCount || 0) > 0
-        ? totalRefunds / Number(currentRefundCount)
-        : 0;
+      currentRevenue > 0 ? (totalRefunds / currentRevenue) * 100 : null;
+    const previousReturnRate =
+      previousRevenue > 0 ? (previousRefunds / previousRevenue) * 100 : null;
+    const averageRefund = refundsCount > 0 ? totalRefunds / refundsCount : 0;
+    const previousAverageRefund =
+      previousRefundsCount > 0 ? previousRefunds / previousRefundsCount : 0;
+    const averageRefundGrowth = computeGrowth(
+      averageRefund,
+      previousAverageRefund,
+    );
 
     return {
       total_refunds: this.round2(totalRefunds),
       subtotal_refunds: this.round2(subtotalRefunds),
       tax_refunds: this.round2(taxRefunds),
       shipping_refunds: this.round2(shippingRefunds),
-      refunds_count: Number(currentRefundCount || 0),
+      refunds_count: refundsCount,
       average_refund: this.round2(averageRefund),
-      return_rate: this.round2(returnRate),
+      return_rate: returnRate === null ? null : this.round2(returnRate),
       inconsistent_refunds: inconsistentCount,
+      previous_refunds_count: previousRefundsCount,
+      previous_total_refunds: this.round2(previousRefunds),
+      previous_return_rate:
+        previousReturnRate === null ? null : this.round2(previousReturnRate),
+      average_refund_growth:
+        averageRefundGrowth === null ? null : this.round2(averageRefundGrowth),
       refunds_growth:
         previousRefunds > 0
           ? this.round2(
@@ -1867,11 +1946,9 @@ export class FinancialAnalyticsService {
             )
           : null,
       refunds_count_growth:
-        Number(previousPeriod._count.id || 0) > 0
+        previousRefundsCount > 0
           ? this.round2(
-              ((Number(currentPeriod._count.id || 0) -
-                Number(previousPeriod._count.id || 0)) /
-                Number(previousPeriod._count.id)) *
+              ((refundsCount - previousRefundsCount) / previousRefundsCount) *
                 100,
             )
           : null,
@@ -1880,17 +1957,96 @@ export class FinancialAnalyticsService {
         previousRevenue > 0
           ? this.round2(((currentRevenue - previousRevenue) / previousRevenue) * 100)
           : null,
-      by_reason: reasons.map((r) => ({
-        reason: r.reason,
-        count: Number(r._count.id || 0),
-        amount: this.round2(Number(r._sum.amount || 0)),
-      })),
+      by_reason: byReason,
       top_products: products.map((p) => ({
         product_id: p.product_id,
         product_name: p.product_name,
         refund_amount: this.round2(Number(p.refund_amount)),
       })),
+      series,
     };
+  }
+
+  /**
+   * QUI-631 — paginated refund rows behind the refunds cards. Same window
+   * (`parseDateRange` with the store tz) and same recognized states as
+   * {@link getRefundsSummary}, so the rows add up to "Total reembolsado".
+   * `this.prisma.refunds` is the store-scoped delegate (refunds are scoped
+   * through `orders.store_id`).
+   */
+  async getRefundsList(query: AnalyticsQueryDto) {
+    // Same fail-fast as getRefundsSummary: never list refunds without a store.
+    if (!RequestContextService.getContext()?.store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    const tz = await this.getStoreTimezone();
+    const { startDate, endDate } = parseDateRange(query, tz);
+    // Anything non-finite or < 1 falls back to the default; `page` is capped
+    // so `skip` stays far below the Int32 limit (100_000 × 100 = 1e7).
+    const rawPage = Math.floor(Number(query.page));
+    const page =
+      Number.isFinite(rawPage) && rawPage >= 1
+        ? Math.min(REFUNDS_LIST_MAX_PAGE, rawPage)
+        : 1;
+    const rawLimit = Math.floor(Number(query.limit));
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit >= 1
+        ? Math.min(REFUNDS_LIST_MAX_LIMIT, rawLimit)
+        : REFUNDS_LIST_DEFAULT_LIMIT;
+
+    const where = {
+      state: { in: [...REFUND_RECOGNIZED_STATES] },
+      created_at: { gte: startDate, lte: endDate },
+    };
+
+    const [rows, total] = await Promise.all([
+      this.prisma.refunds.findMany({
+        where,
+        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+        select: {
+          id: true,
+          created_at: true,
+          order_id: true,
+          amount: true,
+          reason: true,
+          state: true,
+          refund_method: true,
+          orders: {
+            select: {
+              order_number: true,
+              customer_alias: true,
+              users: { select: { first_name: true, last_name: true } },
+            },
+          },
+        },
+      }),
+      this.prisma.refunds.count({ where }),
+    ]);
+
+    const data = rows.map((r) => {
+      const customer = r.orders?.users;
+      const fullName = customer
+        ? [customer.first_name, customer.last_name]
+            .filter((part) => !!part && String(part).trim())
+            .join(' ')
+            .trim()
+        : '';
+      return {
+        id: r.id,
+        created_at: r.created_at ? r.created_at.toISOString() : null,
+        order_id: r.order_id,
+        order_number: r.orders?.order_number ?? null,
+        customer_name: fullName || r.orders?.customer_alias || null,
+        amount: this.round2(Number(r.amount || 0)),
+        reason: r.reason ?? null,
+        state: r.state,
+        refund_method: r.refund_method ?? null,
+      };
+    });
+
+    return { data, total, page, limit };
   }
 
   /**

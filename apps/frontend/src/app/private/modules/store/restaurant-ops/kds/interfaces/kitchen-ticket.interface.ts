@@ -12,7 +12,9 @@ export type KitchenTicketStatus =
   | 'in_preparation'
   | 'ready'
   | 'delivered'
-  | 'cancelled';
+  | 'cancelled'
+  /** QUI-761 — terminal: the business day closed without delivery (no actions). */
+  | 'expired';
 
 export type KitchenTicketItemStatus = KitchenTicketStatus;
 

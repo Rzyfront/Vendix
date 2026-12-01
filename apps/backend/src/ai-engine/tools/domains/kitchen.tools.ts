@@ -686,6 +686,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
               'ready',
               'delivered',
               'cancelled',
+              'expired',
             ],
             description: 'Filtra por estado del ticket (opcional).',
           },
@@ -739,6 +740,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
             'ready',
             'delivered',
             'cancelled',
+            'expired',
           ];
           if (status && !allowed.includes(status)) {
             return guidedError(
@@ -819,6 +821,7 @@ export function createKitchenTools(deps: KitchenToolDeps): RegisteredTool[] {
               'ready',
               'delivered',
               'cancelled',
+              'expired',
             ],
             description:
               'El estado que devolvió list_kitchen_tickets para este ticket. Sin haber llamado esa lectura, la transición no procede.',

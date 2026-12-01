@@ -825,6 +825,98 @@ describe('InvoiceFlowService support documents', () => {
     });
   });
 
+  // QUI-680: the plan only stops the EMISSION. A plan without electronic
+  // invoicing must not number (validate), transmit (send) or accept a
+  // document, and must stop before any side effect.
+  describe('plan gate of the emission (QUI-680)', () => {
+    const planDenied = Object.assign(
+      new Error('Tu plan Emprendedor no incluye la emisión de documentos electrónicos.'),
+      { errorCode: 'PLAN_MODULE_NOT_INCLUDED' },
+    );
+    const withPlanGate = (service: any, assertIncludes: jest.Mock) => {
+      service.planEmissionGate = { assertIncludes };
+      return service;
+    };
+
+    it('validate() stops before taking a consecutive when the plan lacks invoicing', async () => {
+      const numberlessDraft = {
+        ...supportDocument,
+        invoice_type: 'sales_invoice',
+        invoice_number: null,
+        resolution_id: null,
+        status: 'draft',
+      };
+      const { service, numberGenerator, prisma } = createService({
+        prisma: {
+          invoices: {
+            findFirst: jest.fn().mockResolvedValue(numberlessDraft),
+            update: jest.fn(),
+          },
+        },
+      });
+      const assertIncludes = jest.fn().mockRejectedValue(planDenied);
+      withPlanGate(service, assertIncludes);
+
+      await expect(
+        RequestContextService.run(requestContext, () => service.validate(100)),
+      ).rejects.toBe(planDenied);
+
+      expect(assertIncludes).toHaveBeenCalledWith('invoicing', {
+        organization_id: 1,
+        store_id: 2,
+      });
+      expect(numberGenerator.generateNextNumber).not.toHaveBeenCalled();
+      expect(prisma.invoices.update).not.toHaveBeenCalled();
+    });
+
+    it('send() stops before the provider when the plan lacks invoicing', async () => {
+      const { service, provider, resolver } = createService();
+      const assertIncludes = jest.fn().mockRejectedValue(planDenied);
+      withPlanGate(service, assertIncludes);
+
+      await expect(
+        RequestContextService.run(requestContext, () => service.send(100)),
+      ).rejects.toBe(planDenied);
+
+      expect(assertIncludes).toHaveBeenCalledWith('invoicing', {
+        organization_id: 1,
+        store_id: 2,
+      });
+      expect(resolver.resolve).not.toHaveBeenCalled();
+      expect(provider.sendSupportDocument).not.toHaveBeenCalled();
+    });
+
+    it('accept() stops before changing state when the plan lacks invoicing', async () => {
+      const { service, prisma } = createService();
+      const assertIncludes = jest.fn().mockRejectedValue(planDenied);
+      withPlanGate(service, assertIncludes);
+
+      await expect(
+        RequestContextService.run(requestContext, () => service.accept(100)),
+      ).rejects.toBe(planDenied);
+
+      expect(assertIncludes).toHaveBeenCalledWith('invoicing', {
+        organization_id: 1,
+        store_id: 2,
+      });
+      expect(prisma.invoices.update).not.toHaveBeenCalled();
+    });
+
+    it('a plan that includes invoicing lets send() reach the provider', async () => {
+      const { service, provider } = createService();
+      const assertIncludes = jest.fn().mockResolvedValue(undefined);
+      withPlanGate(service, assertIncludes);
+
+      await RequestContextService.run(requestContext, () => service.send(100));
+
+      expect(assertIncludes).toHaveBeenCalledWith('invoicing', {
+        organization_id: 1,
+        store_id: 2,
+      });
+      expect(provider.sendSupportDocument).toHaveBeenCalled();
+    });
+  });
+
   // Incidente Óptica Panorama SAS (NIT 800214345-7) / Pollo Árabe: una factura
   // MANUAL (`customer_id` NULL) cuyo snapshot trae NIT/31 + DV 7 + correo salió
   // transmitida a la DIAN como Cédula + persona natural, sin DV ni correo.

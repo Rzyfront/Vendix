@@ -1695,6 +1695,18 @@ export class AnalyticsController {
     return this.response_service.success(result);
   }
 
+  @Get('financial/refunds/list')
+  @Permissions('store:analytics:read')
+  async getRefundsList(@Query() query: AnalyticsQueryDto) {
+    const result = await this.financial_analytics_service.getRefundsList(query);
+    return this.response_service.paginated(
+      result.data,
+      result.total,
+      result.page,
+      result.limit,
+    );
+  }
+
   @Get('financial/refunds')
   @Permissions('store:analytics:read')
   async getRefundsSummary(@Query() query: AnalyticsQueryDto) {

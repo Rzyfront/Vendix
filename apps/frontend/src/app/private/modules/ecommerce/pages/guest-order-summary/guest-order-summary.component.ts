@@ -2676,7 +2676,7 @@ export class GuestOrderSummaryComponent implements OnInit {
     return item.kitchen_status ?? null;
   }
 
-  /** 5 labels ES, idénticos al admin. */
+  /** Labels ES, idénticos al admin (QUI-761: + vencido). */
   kitchenStateLabel(status: string): string {
     switch (status) {
       case 'pending':
@@ -2689,6 +2689,8 @@ export class GuestOrderSummaryComponent implements OnInit {
         return 'Entregado';
       case 'cancelled':
         return 'Cancelado';
+      case 'expired':
+        return 'Vencido';
       default:
         return status;
     }
@@ -2711,7 +2713,7 @@ export class GuestOrderSummaryComponent implements OnInit {
   /**
    * Paleta KDS del admin mapeada a variantes de `app-badge`:
    * pending→neutral, in_preparation→warning, ready→success,
-   * delivered→info, cancelled→error.
+   * delivered→info, cancelled→error, expired→neutral.
    */
   kitchenBadgeVariant(status: string): BadgeVariant {
     switch (status) {
@@ -2725,6 +2727,8 @@ export class GuestOrderSummaryComponent implements OnInit {
         return 'info';
       case 'cancelled':
         return 'error';
+      case 'expired':
+        return 'neutral';
       default:
         return 'neutral';
     }

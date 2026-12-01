@@ -569,7 +569,9 @@ export function kitchenHandoffBlocker(
     if (item.cancelled_at) continue;
     const latestTicketStatus = item.kitchen_ticket_items?.[0]?.status;
     if (latestTicketStatus != null) {
-      if (latestTicketStatus === 'delivered') continue;
+      // QUI-761 — an `expired` row (business day closed without delivery) is
+      // terminal: it no longer holds the order back, so it can be finished.
+      if (latestTicketStatus === 'delivered' || latestTicketStatus === 'expired') continue;
       const itemName = item.product_name || 'este producto';
       if (latestTicketStatus === 'cancelled') {
         return { reason: 'cancelled_ticket', itemName };

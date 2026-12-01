@@ -5,6 +5,10 @@ import {
 } from '@nestjs/common';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import {
+  CARRIER_ROLE_NAME,
+  carrierRoleWhere,
+} from '@common/utils/role-scope.util';
 
 @Injectable()
 export class StoreUsersService {
@@ -65,14 +69,21 @@ export class StoreUsersService {
     }
 
     if (role) {
+      // QUI-660: `carrier` se resuelve con alcance de tienda (org-wide o de
+      // ESTA tienda) para que el selector solo ofrezca repartidores que pueden
+      // operar aquí. Los demás roles conservan el filtro por nombre de siempre.
+      const store_id = RequestContextService.getContext()?.store_id;
       where.user = {
         ...where.user,
         user_roles: {
-          some: {
-            roles: {
-              name: role,
-            },
-          },
+          some:
+            role === CARRIER_ROLE_NAME && store_id
+              ? carrierRoleWhere(store_id)
+              : {
+                  roles: {
+                    name: role,
+                  },
+                },
         },
       };
     }

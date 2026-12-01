@@ -4,10 +4,10 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideMockStore } from '@ngrx/store/testing';
 import { HttpErrorResponse } from '@angular/common/http';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 
 import { PosCustomerModalComponent } from './pos-customer-modal.component';
-import { PosCustomerService } from '../services/pos-customer.service';
+import { PosCustomerLookup, PosCustomerService } from '../services/pos-customer.service';
 import { PosQueueService } from '../services/pos-queue.service';
 import { CustomersService } from '../../customers/services/customers.service';
 import { DialogService, ToastService } from '../../../../../shared/components';
@@ -98,6 +98,7 @@ describe('PosCustomerModalComponent — búsqueda con una línea por establecimi
 });
 
 describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () => {
+  let fixture: ComponentFixture<PosCustomerModalComponent>;
   let component: PosCustomerModalComponent;
   let service: jasmine.SpyObj<PosCustomerService>;
   let toast: jasmine.SpyObj<ToastService>;
@@ -123,6 +124,7 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
       'searchCustomers',
       'createCustomer',
       'updateCustomer',
+      'lookupCustomerById',
     ]);
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'info', 'warning']);
     TestBed.configureTestingModule({
@@ -142,7 +144,8 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
         { provide: ToastService, useValue: toast },
       ],
     });
-    component = TestBed.createComponent(PosCustomerModalComponent).componentInstance;
+    fixture = TestBed.createComponent(PosCustomerModalComponent);
+    component = fixture.componentInstance;
     component.customerForm.patchValue({
       email: 'ana@test.co',
       firstName: 'Ana',
@@ -248,5 +251,257 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
 
     expect(toast.error).toHaveBeenCalledWith('Ya existe un cliente con ese correo; selecciónalo.');
     expect(component.fullCreateLoading()).toBeFalse();
+  });
+  // QUI-461b — botón «Usar este cliente» en el aviso de duplicado.
+  const existingAna: PosCustomer = {
+    id: 7,
+    email: 'ana@test.co',
+    first_name: 'Ana',
+    last_name: 'Pérez',
+    name: 'Ana Pérez',
+    created_at: new Date(),
+    updated_at: new Date(),
+  };
+  const OTHER_STORE = 'Este cliente está registrado en otra tienda de la organización.';
+
+  const openCreateStep = () => {
+    fixture.componentRef.setInput('isOpen', true);
+    component.currentStep.set('create');
+    fixture.detectChanges();
+  };
+  const notice = (): HTMLElement | null =>
+    document.body.querySelector('[data-testid="use-existing-customer"]');
+  const useExistingButton = (): HTMLElement | null =>
+    document.body.querySelector('[data-testid="use-existing-customer"] button');
+  const conflictWith = (details: Record<string, unknown>) =>
+    new HttpErrorResponse({
+      status: 409,
+      error: {
+        statusCode: 409,
+        error_code: 'SYS_CONFLICT_001',
+        message: 'Ya existe un cliente con ese correo; selecciónalo.',
+        details,
+      },
+    });
+  const watch = () => {
+    const created: PosCustomer[] = [];
+    const selected: PosCustomer[] = [];
+    let closed = 0;
+    component.customerCreated.subscribe((c) => created.push(c));
+    component.customerSelected.subscribe((c) => selected.push(c));
+    component.closed.subscribe(() => closed++);
+    return { created, selected, closed: () => closed };
+  };
+  /** 409 por correo y lookup pendiente hasta que el test emita. */
+  const pendingLookup = () => {
+    service.createCustomer.and.returnValue(
+      throwError(() => conflict('email', 'Ya existe un cliente con ese correo; selecciónalo.')),
+    );
+    const response = new Subject<PosCustomerLookup>();
+    service.lookupCustomerById.and.returnValue(response);
+    return response;
+  };
+
+  it('409 por correo con cliente de la tienda: «Usar este cliente» lo selecciona y cierra', () => {
+    service.createCustomer.and.returnValue(
+      throwError(() => conflict('email', 'Ya existe un cliente con ese correo; selecciónalo.')),
+    );
+    service.lookupCustomerById.and.returnValue(of({ status: 'found', customer: existingAna }));
+    openCreateStep();
+    const events = watch();
+
+    component.onSave();
+    fixture.detectChanges();
+
+    const box = notice();
+    expect(box?.getAttribute('role')).toBe('status');
+    expect(box?.getAttribute('aria-live')).toBe('polite');
+    // El nombre ya sale en el error del campo: el aviso no lo repite.
+    expect(box?.textContent).toContain('¿Es este cliente?');
+    expect(box?.textContent).not.toContain('Ana Pérez');
+    const button = useExistingButton();
+    expect(button?.textContent).toContain('Usar este cliente');
+    button!.click();
+    fixture.detectChanges();
+
+    expect(service.lookupCustomerById).toHaveBeenCalledOnceWith(7);
+    expect(events.selected).toEqual([existingAna]);
+    expect(events.closed()).toBe(1);
+    expect(events.created).toEqual([]);
+    expect(component.existingCustomerMatch()).toBeNull();
+  });
+
+  it('doble clic mientras carga: una sola petición', () => {
+    const response = pendingLookup();
+    const events = watch();
+
+    component.onSave();
+    component.useExistingCustomer();
+    component.useExistingCustomer();
+
+    expect(service.lookupCustomerById).toHaveBeenCalledTimes(1);
+    expect(component.useExistingLoading()).toBeTrue();
+
+    response.next({ status: 'found', customer: existingAna });
+    expect(events.selected).toEqual([existingAna]);
+    expect(component.useExistingLoading()).toBeFalse();
+  });
+
+  it('cerrar el modal antes de la respuesta: no selecciona', () => {
+    const response = pendingLookup();
+    const events = watch();
+
+    component.onSave();
+    component.useExistingCustomer();
+    component.onCancel();
+    response.next({ status: 'found', customer: existingAna });
+
+    expect(events.selected).toEqual([]);
+    expect(events.closed()).toBe(1); // solo el del cierre
+    expect(component.useExistingLoading()).toBeFalse();
+  });
+
+  it('editar el campo antes de la respuesta: no selecciona ni cierra', () => {
+    const response = pendingLookup();
+    const events = watch();
+
+    component.onSave();
+    component.useExistingCustomer();
+    component.customerForm.controls['email'].setValue('otra@test.co');
+    response.next({ status: 'found', customer: existingAna });
+
+    expect(events.selected).toEqual([]);
+    expect(events.closed()).toBe(0);
+    expect(component.useExistingLoading()).toBeFalse();
+    expect(component.existingCustomerMatch()).toBeNull();
+  });
+
+  it('no encontrado en la tienda: no selecciona y el aviso dice que es de otra tienda', () => {
+    service.createCustomer.and.returnValue(
+      throwError(() => conflict('email', 'Ya existe un cliente con ese correo; selecciónalo.')),
+    );
+    service.lookupCustomerById.and.returnValue(of({ status: 'not_found' }));
+    openCreateStep();
+    const events = watch();
+
+    component.onSave();
+    fixture.detectChanges();
+    useExistingButton()!.click();
+    fixture.detectChanges();
+
+    expect(events.selected).toEqual([]);
+    expect(events.closed()).toBe(0);
+    expect(component.useExistingLoading()).toBeFalse();
+    expect(notice()?.textContent).toContain(OTHER_STORE);
+    expect(useExistingButton()).toBeNull();
+  });
+
+  it('error de red: toast de error, no selecciona y el botón sigue disponible', () => {
+    service.createCustomer.and.returnValue(
+      throwError(() => conflict('email', 'Ya existe un cliente con ese correo; selecciónalo.')),
+    );
+    service.lookupCustomerById.and.returnValue(of({ status: 'error' }));
+    openCreateStep();
+    const events = watch();
+
+    component.onSave();
+    fixture.detectChanges();
+    useExistingButton()!.click();
+    fixture.detectChanges();
+
+    expect(toast.error).toHaveBeenCalledWith('No se pudo cargar el cliente. Intenta de nuevo.');
+    expect(events.selected).toEqual([]);
+    expect(events.closed()).toBe(0);
+    expect(component.useExistingLoading()).toBeFalse();
+    expect(useExistingButton()).not.toBeNull();
+  });
+
+  it('409 por documento con in_store false: aviso de otra tienda sin botón', () => {
+    service.createCustomer.and.returnValue(
+      throwError(() =>
+        conflictWith({
+          kind: 'document',
+          existing_customer_id: 7,
+          existing_customer: { id: 7, first_name: 'Ana', last_name: 'Pérez', in_store: false },
+        }),
+      ),
+    );
+    openCreateStep();
+
+    component.onSave();
+    fixture.detectChanges();
+
+    expect(notice()?.textContent).toContain(OTHER_STORE);
+    expect(useExistingButton()).toBeNull();
+    component.useExistingCustomer();
+    expect(service.lookupCustomerById).not.toHaveBeenCalled();
+  });
+
+  it('409 sin existing_customer_id ni snapshot: no hay aviso', () => {
+    service.createCustomer.and.returnValue(
+      throwError(() => conflictWith({ kind: 'email', matched_by: ['email'] })),
+    );
+    openCreateStep();
+
+    component.onSave();
+    fixture.detectChanges();
+
+    expect(component.customerForm.controls['email'].hasError('duplicate')).toBeTrue();
+    expect(component.existingCustomerMatch()).toBeNull();
+    expect(notice()).toBeNull();
+  });
+
+  it('al editar el campo duplicado el aviso desaparece', () => {
+    service.createCustomer.and.returnValue(
+      throwError(() => conflict('document', 'Ya existe un cliente con este documento en la organización')),
+    );
+    openCreateStep();
+
+    component.onSave();
+    fixture.detectChanges();
+    expect(useExistingButton()).not.toBeNull();
+
+    component.customerForm.controls['documentNumber'].setValue('9876543210');
+    fixture.detectChanges();
+
+    expect(component.existingCustomerMatch()).toBeNull();
+    expect(notice()).toBeNull();
+  });
+
+  it('al cerrar el modal el aviso desaparece', () => {
+    service.createCustomer.and.returnValue(
+      throwError(() => conflict('email', 'Ya existe un cliente con ese correo; selecciónalo.')),
+    );
+    component.onSave();
+    expect(component.existingCustomerMatch()).not.toBeNull();
+
+    component.onModalClosed();
+
+    expect(component.existingCustomerMatch()).toBeNull();
+  });
+
+  it('en edición un 409 no muestra el aviso', () => {
+    service.updateCustomer.and.returnValue(
+      throwError(() => conflict('email', 'Ya existe un cliente con ese correo; selecciónalo.')),
+    );
+    fixture.componentRef.setInput('customer', existingAna);
+    openCreateStep();
+    component.customerForm.patchValue({
+      email: 'ana@test.co',
+      firstName: 'Ana',
+      lastName: 'Pérez',
+      phone: '3001234567',
+      documentType: 'CC',
+      documentNumber: '1234567890',
+      taxRegime: 'NO_RESPONSABLE_IVA',
+      personType: 'NATURAL',
+    });
+
+    component.onSave();
+    fixture.detectChanges();
+
+    expect(service.updateCustomer).toHaveBeenCalled();
+    expect(component.existingCustomerMatch()).toBeNull();
+    expect(notice()).toBeNull();
   });
 });
