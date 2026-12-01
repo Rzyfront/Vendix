@@ -18,7 +18,10 @@ import {
   BulkEditProductsDto,
   BulkEditResultDto,
   BulkEditResultItemDto,
+  BulkBrandActionDto,
   BulkEditableChangesDto,
+  BulkPriceAdjustmentsDto,
+  BulkRelationalCategoryActionDto,
   BulkRelationalPriceTierActionDto,
   BulkRelationalTaxActionDto,
   PROD_TAXMAP_001,
@@ -32,6 +35,7 @@ import {
 // `export *`) los recibiría `undefined` por el ciclo que swc iza al inicio del
 // módulo compilado. Ver la cabecera de `dto/product-enums.ts`.
 import { ProductState, ProductType } from './dto/product-enums';
+import { BrandActionMode } from './dto/bulk-edit-products.dto';
 import {
   applyUsageNatureRules,
   isSaleNature,
@@ -47,6 +51,49 @@ import {
   BulkPriceTierPlan,
   planBulkPriceTierUpdate,
 } from './services/bulk-price-tier-action.util';
+import {
+  applyPriceAdjustment,
+  BULK_ADJUSTABLE_FIELD_MAX,
+  BULK_ADJUSTABLE_PRICE_FIELDS,
+  type BulkAdjustablePriceField,
+  type PriceAdjustmentInstruction,
+} from './services/bulk-price-adjustment.util';
+import { Prisma } from '@prisma/client';
+
+/** Etiqueta humana de cada campo con ajuste relativo (QUI-754). */
+const ADJUSTABLE_FIELD_LABELS: Record<BulkAdjustablePriceField, string> = {
+  base_price: 'precio base',
+  cost_price: 'costo',
+  sale_price: 'precio de oferta',
+  profit_margin: 'margen de ganancia',
+};
+
+/** Contexto de LOTE de la acción de categorías: catálogo validado y scoped. */
+interface BulkCategoryContext {
+  action: BulkRelationalCategoryActionDto;
+  catalogById: Map<number, { name: string }>;
+}
+
+/** Contexto de LOTE de la acción de marca: marca validada y scoped. */
+interface BulkBrandContext {
+  /** `null` = limpiar la marca. */
+  brand: { id: number; name: string } | null;
+}
+
+/** Ajustes relativos del lote, ya validados (QUI-754). */
+type BulkAdjustments = Array<{
+  field: BulkAdjustablePriceField;
+  instruction: PriceAdjustmentInstruction;
+}>;
+
+/** Resultado por producto de aplicar los ajustes relativos. */
+interface ProductAdjustmentPlan {
+  /** Valores finales (absolutos) que viajan a `update()`. */
+  values: Record<string, number>;
+  warnings: string[];
+  /** Mensaje de error de la fila (resultado fuera del tope de la columna). */
+  error: string | null;
+}
 
 const PURCHASE_FACTOR_DERIVED_MESSAGE =
   'El factor de compra de este producto lo calcula el catálogo de unidades; cambia las unidades en vez del factor.';
@@ -358,6 +405,25 @@ export class ProductsBulkEditService {
       }
     }
 
+    // QUI-753/754 — validaciones de LOTE (fallan rápido) + estado actual.
+    const bulkCategories = await this.resolveBulkCategoryContext(
+      dto.changes.category_action,
+    );
+    const categoryState = bulkCategories
+      ? await this.loadCategoryState(editableIds)
+      : null;
+    const bulkBrand = await this.resolveBulkBrandContext(
+      dto.changes.brand_action,
+    );
+    const brandNames = bulkBrand
+      ? await this.loadBrandNames(
+          products
+            .map((product) => product.brand_id as number | null)
+            .filter((id): id is number => typeof id === 'number'),
+        )
+      : new Map<number, string>();
+    const bulkAdjust = this.resolveBulkAdjustments(dto.changes);
+
     // --- Clasificación ----------------------------------------------------
     const tierChangedIds = new Set<number>();
     const items: BulkEditPreviewItemDto[] = ids.map((id) => {
@@ -381,8 +447,17 @@ export class ProductsBulkEditService {
         };
       }
 
+      // QUI-754 — valores finales de los ajustes relativos de ESTA fila. Se
+      // inyectan ANTES de las neutralizaciones (insumo puro / naturaleza) para
+      // que el preview anuncie lo mismo que `update()` persistirá.
+      const adjustPlan = bulkAdjust
+        ? this.planPriceAdjustments(bulkAdjust, product)
+        : null;
+      const productBatch = adjustPlan
+        ? this.withAdjustedValues(batch, adjustPlan.values)
+        : batch;
       const resolved = this.resolveEffectiveChanges(
-        batch,
+        productBatch,
         product,
         ingredientCapableStores,
       );
@@ -423,6 +498,53 @@ export class ProductsBulkEditService {
             name: nameOf(tid),
           })),
         });
+      }
+
+      // QUI-753 — categorías: estado RESULTANTE con el mismo resolvedor que
+      // apply(), no la intención.
+      let nextCategoryIds: number[] | null = null;
+      let currentCategoryCount = 0;
+      if (bulkCategories && categoryState) {
+        const current = categoryState.get(product.id) ?? new Map();
+        currentCategoryCount = current.size;
+        nextCategoryIds = this.resolveRelationalTarget(
+          bulkCategories.action.mode,
+          bulkCategories.action.ids,
+          [...current.keys()],
+        );
+        const nameOf = (cid: number) =>
+          current.get(cid) ??
+          bulkCategories.catalogById.get(cid)?.name ??
+          `Categoría ${cid}`;
+        const currentIds = [...current.keys()].sort((a, b) => a - b);
+        if (!this.sameIdSet(currentIds, nextCategoryIds)) {
+          changes.push({
+            field: 'categories',
+            current: currentIds.map((cid) => ({ id: cid, name: nameOf(cid) })),
+            next: [...nextCategoryIds]
+              .sort((a, b) => a - b)
+              .map((cid) => ({ id: cid, name: nameOf(cid) })),
+          });
+        }
+      }
+
+      // QUI-753 — marca (FK escalar): asignar o limpiar.
+      if (bulkBrand) {
+        const currentBrandId = (product.brand_id as number | null) ?? null;
+        const nextBrand = bulkBrand.brand;
+        if (currentBrandId !== (nextBrand?.id ?? null)) {
+          changes.push({
+            field: 'brand',
+            current:
+              currentBrandId === null
+                ? null
+                : {
+                    id: currentBrandId,
+                    name: brandNames.get(currentBrandId) ?? `Marca ${currentBrandId}`,
+                  },
+            next: nextBrand,
+          });
+        }
       }
 
       // Estado fiscal siguiente según el MISMO resolvedor que usa apply().
@@ -488,6 +610,16 @@ export class ProductsBulkEditService {
         return { ...base, status: 'error', ...failure };
       }
 
+      // QUI-754 — un ajuste cuyo resultado no cabe en la columna no se aplica.
+      if (adjustPlan?.error) {
+        return {
+          ...base,
+          status: 'error',
+          code: ErrorCodes.PROD_VALIDATE_001.code,
+          message: adjustPlan.error,
+        };
+      }
+
       // Multi-tarifa ⊕ variantes: `update()` rechaza encender el flag sobre un
       // producto con variantes (`assertTiersAllowed`). Mismo código y texto.
       if (tierState && effective.payload.has_multiple_price_tiers === true) {
@@ -543,6 +675,17 @@ export class ProductsBulkEditService {
           );
         }
       }
+
+      if (
+        nextCategoryIds !== null &&
+        nextCategoryIds.length === 0 &&
+        currentCategoryCount > 0
+      ) {
+        warnings.push('El producto quedará sin categorías.');
+      }
+
+      // QUI-754 — piso en cero y campos vacíos que no se ajustan.
+      if (adjustPlan) warnings.push(...adjustPlan.warnings);
 
       if (tierPlan?.setChanged && tierPlan.targetIds.length === 0) {
         warnings.push(
@@ -617,6 +760,12 @@ export class ProductsBulkEditService {
         usage_nature: true,
         has_multiple_price_tiers: true,
         state: true,
+        // QUI-753/754 — marca actual y valores base de los ajustes relativos.
+        brand_id: true,
+        base_price: true,
+        cost_price: true,
+        sale_price: true,
+        profit_margin: true,
       },
     });
     // Factor de compra derivable del catálogo ⇒ la fila falla igual que en el
@@ -694,9 +843,26 @@ export class ProductsBulkEditService {
     let priceTierChanges = 0;
     const updatedIds: number[] = [];
 
+    // QUI-753/754 — mismas validaciones de LOTE que el preview + estado actual.
+    const bulkCategories = await this.resolveBulkCategoryContext(
+      dto.changes.category_action,
+    );
+    const categoryState = bulkCategories
+      ? await this.loadCategoryState(rows.map((row) => row.id))
+      : null;
+    const bulkBrand = await this.resolveBulkBrandContext(
+      dto.changes.brand_action,
+    );
+    const bulkAdjust = this.resolveBulkAdjustments(dto.changes);
+    const hasRelationalActions =
+      !!bulkTiers || !!bulkCategories || !!bulkBrand || !!bulkAdjust;
+
     const {
       tax_category_action,
       price_tier_action,
+      category_action,
+      brand_action,
+      price_adjustments,
       ...scalarChanges
     } = dto.changes;
     const results: BulkEditResultItemDto[] = [];
@@ -741,8 +907,47 @@ export class ProductsBulkEditService {
           }
         }
 
-        let tierPlan: BulkPriceTierPlan | null = null;
         const row = rowById.get(id);
+
+        // QUI-753 — categorías: MISMO resolvedor que el preview; solo viaja si
+        // el conjunto cambia (añadir lo ya asignado no reescribe nada).
+        if (bulkCategories && categoryState && row) {
+          const currentIds = [...(categoryState.get(id)?.keys() ?? [])];
+          const targetIds = this.resolveRelationalTarget(
+            bulkCategories.action.mode,
+            bulkCategories.action.ids,
+            currentIds,
+          );
+          if (!this.sameIdSet(currentIds, targetIds)) {
+            productPayload.category_ids = targetIds;
+          }
+        }
+
+        // QUI-753 — marca: asignar o limpiar, solo si cambia.
+        if (bulkBrand && row) {
+          const nextBrandId = bulkBrand.brand?.id ?? null;
+          if ((row.brand_id ?? null) !== nextBrandId) {
+            (productPayload as Record<string, unknown>).brand_id = nextBrandId;
+          }
+        }
+
+        // QUI-754 — ajustes relativos calculados en el backend contra el valor
+        // ACTUAL de la fila, con el mismo planificador que el preview.
+        if (bulkAdjust && row) {
+          const plan = this.planPriceAdjustments(
+            bulkAdjust,
+            row as unknown as ProductRow,
+          );
+          if (plan.error) {
+            throw new VendixHttpException(
+              ErrorCodes.PROD_VALIDATE_001,
+              plan.error,
+            );
+          }
+          Object.assign(productPayload, plan.values);
+        }
+
+        let tierPlan: BulkPriceTierPlan | null = null;
         if (bulkTiers && tierState && tierBatch && row) {
           const resolved = this.resolveEffectiveChanges(
             tierBatch,
@@ -760,12 +965,12 @@ export class ProductsBulkEditService {
           if (tierPlan) Object.assign(productPayload, tierPlan.payload);
         }
 
-        // Idempotencia: con la acción de tarifas, un payload vacío significa
+        // Idempotencia: con una acción relacional o un ajuste, un payload vacío significa
         // que nada cambia en este producto ⇒ no se llama a `update()`.
         // Producto ausente o archivado: se deja que `update()` lance el
         // PROD_FIND_001 que el preview ya anunció.
         if (
-          bulkTiers &&
+          hasRelationalActions &&
           row &&
           row.state !== ProductState.ARCHIVED &&
           Object.keys(productPayload).length === 0
@@ -2185,6 +2390,249 @@ export class ProductsBulkEditService {
   // ===========================================================================
   // Utilidades
   // ===========================================================================
+
+  // ===========================================================================
+  // QUI-753 — categorías y marca
+  // ===========================================================================
+
+  /**
+   * Validación de LOTE de `category_action`: ids sin repetir, todos de ESTA
+   * tienda (`categories` es store-scoped en StorePrismaService) y, en ADD y
+   * REPLACE, no archivados. Cualquier violación es 400 para todo el lote.
+   */
+  private async resolveBulkCategoryContext(
+    action: BulkRelationalCategoryActionDto | undefined,
+  ): Promise<BulkCategoryContext | null> {
+    if (!action) return null;
+
+    if (new Set(action.ids).size !== action.ids.length) {
+      throw new VendixHttpException(
+        ErrorCodes.PROD_VALIDATE_001,
+        'La lista de categorías tiene ids repetidos',
+      );
+    }
+
+    const catalog = await this.prisma.categories.findMany({
+      where: { id: { in: action.ids } },
+      select: { id: true, name: true, state: true },
+    });
+    if (catalog.length !== action.ids.length) {
+      throw new VendixHttpException(
+        ErrorCodes.PROD_VALIDATE_001,
+        'Una o más categorías seleccionadas no existen o no pertenecen a la tienda',
+      );
+    }
+
+    if (action.mode !== RelationalActionMode.REMOVE) {
+      const archived = catalog.filter((cat) => cat.state === 'archived');
+      if (archived.length > 0) {
+        throw new VendixHttpException(
+          ErrorCodes.PROD_VALIDATE_001,
+          `Estas categorías están archivadas y no se pueden asignar: ${archived
+            .map((cat) => cat.name)
+            .join(', ')}`,
+        );
+      }
+    }
+
+    return {
+      action,
+      catalogById: new Map(catalog.map((cat) => [cat.id, { name: cat.name }])),
+    };
+  }
+
+  /** Categorías actuales por producto: productId → (categoryId → nombre). */
+  private async loadCategoryState(
+    productIds: number[],
+  ): Promise<Map<number, Map<number, string>>> {
+    const state = new Map<number, Map<number, string>>();
+    if (productIds.length === 0) return state;
+    const rows = await this.prisma.product_categories.findMany({
+      where: { product_id: { in: productIds } },
+      select: {
+        product_id: true,
+        category_id: true,
+        categories: { select: { name: true } },
+      },
+    });
+    for (const row of rows) {
+      let perProduct = state.get(row.product_id);
+      if (!perProduct) {
+        perProduct = new Map();
+        state.set(row.product_id, perProduct);
+      }
+      perProduct.set(
+        row.category_id,
+        row.categories?.name ?? `Categoría ${row.category_id}`,
+      );
+    }
+    return state;
+  }
+
+  /**
+   * Validación de LOTE de `brand_action`. `set` exige una marca de ESTA tienda
+   * (`brands` es store-scoped) que no esté archivada — mismo predicado que el
+   * create individual —; `clear` no admite `id`.
+   */
+  private async resolveBulkBrandContext(
+    action: BulkBrandActionDto | undefined,
+  ): Promise<BulkBrandContext | null> {
+    if (!action) return null;
+
+    if (action.mode === BrandActionMode.CLEAR) {
+      if (action.id !== undefined && action.id !== null) {
+        throw new VendixHttpException(
+          ErrorCodes.PROD_VALIDATE_001,
+          'Para quitar la marca no se envía id',
+        );
+      }
+      return { brand: null };
+    }
+
+    const brand = action.id
+      ? await this.prisma.brands.findFirst({
+          where: { id: action.id, state: { not: 'archived' } },
+          select: { id: true, name: true },
+        })
+      : null;
+    if (!brand) {
+      throw new VendixHttpException(
+        ErrorCodes.PROD_VALIDATE_001,
+        'La marca seleccionada no existe, está archivada o no pertenece a la tienda',
+      );
+    }
+    return { brand: { id: brand.id, name: brand.name } };
+  }
+
+  /** Nombres de las marcas actuales de los productos (para el diff). */
+  private async loadBrandNames(brandIds: number[]): Promise<Map<number, string>> {
+    const ids = this.dedupeIds(brandIds);
+    if (ids.length === 0) return new Map();
+    const rows = await this.prisma.brands.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, name: true },
+    });
+    return new Map(rows.map((row) => [row.id, row.name]));
+  }
+
+  /**
+   * Conjunto destino de una acción relacional, compartido por preview y apply:
+   * ADD = unión, REMOVE = diferencia, REPLACE = exactamente `ids`.
+   */
+  private resolveRelationalTarget(
+    mode: RelationalActionMode,
+    ids: number[],
+    currentIds: number[],
+  ): number[] {
+    if (mode === RelationalActionMode.REPLACE) return [...ids];
+    if (mode === RelationalActionMode.REMOVE) {
+      const removed = new Set(ids);
+      return currentIds.filter((id) => !removed.has(id));
+    }
+    return Array.from(new Set([...currentIds, ...ids]));
+  }
+
+  private sameIdSet(a: number[], b: number[]): boolean {
+    if (a.length !== b.length) return false;
+    const set = new Set(a);
+    return b.every((id) => set.has(id));
+  }
+
+  // ===========================================================================
+  // QUI-754 — ajustes relativos de precio
+  // ===========================================================================
+
+  /**
+   * Validación de LOTE de `price_adjustments`: al menos un campo, y nunca el
+   * mismo campo fijo («fijar») y relativo en el mismo cambio.
+   */
+  private resolveBulkAdjustments(
+    changes: BulkEditableChangesDto,
+  ): BulkAdjustments | null {
+    const adjustments = changes.price_adjustments as
+      | BulkPriceAdjustmentsDto
+      | undefined;
+    if (!adjustments) return null;
+
+    const list: BulkAdjustments = [];
+    for (const field of BULK_ADJUSTABLE_PRICE_FIELDS) {
+      const instruction = adjustments[field];
+      if (!instruction) continue;
+      if ((changes as Record<string, unknown>)[field] !== undefined) {
+        throw new VendixHttpException(
+          ErrorCodes.PROD_VALIDATE_001,
+          `No puedes fijar y ajustar el ${ADJUSTABLE_FIELD_LABELS[field]} en el mismo cambio`,
+        );
+      }
+      list.push({ field, instruction });
+    }
+
+    if (list.length === 0) {
+      throw new VendixHttpException(
+        ErrorCodes.PROD_VALIDATE_001,
+        'Indica al menos un campo de precio a ajustar',
+      );
+    }
+    return list;
+  }
+
+  /**
+   * Valor final de cada ajuste para UNA fila, calculado con Decimal contra el
+   * valor actual. Campo vacío (null) ⇒ no se ajusta y se avisa; resultado
+   * negativo ⇒ piso en 0 y aviso; resultado fuera del tope de la columna ⇒
+   * error de la fila.
+   */
+  private planPriceAdjustments(
+    adjustments: BulkAdjustments,
+    product: ProductRow,
+  ): ProductAdjustmentPlan {
+    const values: Record<string, number> = {};
+    const warnings: string[] = [];
+    for (const { field, instruction } of adjustments) {
+      const label = ADJUSTABLE_FIELD_LABELS[field];
+      const raw = product[field] as unknown;
+      if (raw === null || raw === undefined) {
+        warnings.push(`El producto no tiene ${label}: no se ajusta.`);
+        continue;
+      }
+      const current =
+        typeof raw === 'object' ? String(raw) : (raw as number | string);
+      const { next, clamped } = applyPriceAdjustment(current, instruction);
+      const max = new Prisma.Decimal(BULK_ADJUSTABLE_FIELD_MAX[field]);
+      if (next.greaterThan(max)) {
+        return {
+          values: {},
+          warnings,
+          error: `El ${label} resultante (${next.toFixed(2)}) supera el máximo permitido (${max.toFixed(2)}).`,
+        };
+      }
+      if (clamped) {
+        warnings.push(`El ajuste dejaba el ${label} en negativo: queda en 0.`);
+      }
+      values[field] = next.toNumber();
+    }
+    return { values, warnings, error: null };
+  }
+
+  /**
+   * Inyecta los valores ajustados en el payload del lote y RE-aplica el
+   * sanitizer de insumo puro, para que un insumo puro siga anulando su precio
+   * aunque el ajuste lo haya calculado.
+   */
+  private withAdjustedValues(
+    batch: EffectiveChanges,
+    values: Record<string, number>,
+  ): EffectiveChanges {
+    if (Object.keys(values).length === 0) return batch;
+    const resanitized = this.sanitizeIngredientPayload({
+      ...batch.payload,
+      ...values,
+    });
+    return {
+      payload: resanitized.payload,
+      neutralized: batch.neutralized || resanitized.neutralized,
+    };
+  }
 
   private dedupeIds(ids: number[]): number[] {
     return [...new Set(ids)];

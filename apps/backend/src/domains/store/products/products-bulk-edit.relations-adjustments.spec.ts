@@ -1,0 +1,504 @@
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { Test, TestingModule } from '@nestjs/testing';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { ProductsBulkEditService } from './products-bulk-edit.service';
+import { ProductsService } from './products.service';
+import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import { AutoEntryService } from '../accounting/auto-entries/auto-entry.service';
+import { ErrorCodes } from 'src/common/errors';
+import { BulkEditProductsDto } from './dto';
+import { ProductState } from './dto/product-enums';
+import { RequestContextService } from '@common/context/request-context.service';
+
+/**
+ * QUI-753 (categorías y marca con modo explícito) y QUI-754 (ajustes relativos
+ * de precio). El preview y el apply comparten resolvedores: lo que el preview
+ * anuncia como estado resultante es lo que el apply manda a `update()`.
+ */
+const MODELS = [
+  'products',
+  'stock_reservations',
+  'product_variants',
+  'recipes',
+  'stores',
+  'kds',
+  'units_of_measure',
+  'categories',
+  'product_categories',
+  'brands',
+  'inventory_movements',
+] as const;
+
+const WRITES = ['create', 'createMany', 'update', 'updateMany', 'upsert', 'delete', 'deleteMany'];
+
+type MockPrisma = Record<string, Record<string, jest.Mock>>;
+
+function buildMockPrisma(): MockPrisma {
+  const prisma: MockPrisma = {};
+  for (const model of MODELS) {
+    prisma[model] = {
+      findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
+      count: jest.fn().mockResolvedValue(0),
+    };
+    for (const w of WRITES) prisma[model][w] = jest.fn();
+  }
+  return prisma;
+}
+
+function product(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 1,
+    store_id: 10,
+    name: 'Arroz',
+    sku: 'ARZ',
+    state: ProductState.ACTIVE,
+    product_type: 'physical',
+    is_sellable: true,
+    is_ingredient: false,
+    has_multiple_price_tiers: false,
+    track_inventory: true,
+    usage_nature: null,
+    brand_id: null,
+    base_price: 1000,
+    cost_price: 600,
+    sale_price: null,
+    profit_margin: 30,
+    ...overrides,
+  };
+}
+
+const dto = (ids: number[], changes: Record<string, unknown>) =>
+  ({ ids, changes }) as BulkEditProductsDto;
+
+describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)', () => {
+  let service: ProductsBulkEditService;
+  let prisma: MockPrisma;
+  let productsService: { update: jest.Mock };
+
+  beforeEach(async () => {
+    prisma = buildMockPrisma();
+    productsService = {
+      update: jest
+        .fn()
+        .mockImplementation(async (id: number) => ({ id, name: `P${id}` })),
+    };
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        ProductsBulkEditService,
+        { provide: StorePrismaService, useValue: prisma },
+        { provide: ProductsService, useValue: productsService },
+        { provide: EventEmitter2, useValue: { emit: jest.fn() } },
+        {
+          provide: AutoEntryService,
+          useValue: { validateProductAccountCodes: jest.fn() },
+        },
+      ],
+    }).compile();
+    service = module.get(ProductsBulkEditService);
+    jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(10);
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+      organization_id: 6,
+      store_id: 10,
+      user_id: 1,
+    } as any);
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  function expectNoWrites() {
+    for (const model of MODELS) {
+      for (const w of WRITES) expect(prisma[model][w]).not.toHaveBeenCalled();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Categorías
+  // ---------------------------------------------------------------------------
+  describe('category_action', () => {
+    /** Producto 1 con Bebidas(1) y Snacks(2); producto 2 con Lácteos(3). */
+    function seed() {
+      prisma.products.findMany.mockResolvedValue([
+        product({ id: 1 }),
+        product({ id: 2, name: 'Leche' }),
+      ]);
+      prisma.product_categories.findMany.mockResolvedValue([
+        { product_id: 1, category_id: 1, categories: { name: 'Bebidas' } },
+        { product_id: 1, category_id: 2, categories: { name: 'Snacks' } },
+        { product_id: 2, category_id: 3, categories: { name: 'Lácteos' } },
+      ]);
+    }
+    const catalog = (...rows: Array<[number, string, string?]>) =>
+      prisma.categories.findMany.mockResolvedValue(
+        rows.map(([id, name, state]) => ({ id, name, state: state ?? 'active' })),
+      );
+
+    it('REPLACE: el preview muestra el estado resultante y el apply deja exactamente las elegidas', async () => {
+      seed();
+      catalog([5, 'Ofertas']);
+      const changes = { category_action: { mode: 'replace', ids: [5] } };
+
+      const preview = await service.preview(dto([1, 2], changes));
+      expect(preview.items[0].changes).toContainEqual({
+        field: 'categories',
+        current: [
+          { id: 1, name: 'Bebidas' },
+          { id: 2, name: 'Snacks' },
+        ],
+        next: [{ id: 5, name: 'Ofertas' }],
+      });
+      expect(preview.items[1].changes).toContainEqual({
+        field: 'categories',
+        current: [{ id: 3, name: 'Lácteos' }],
+        next: [{ id: 5, name: 'Ofertas' }],
+      });
+      expectNoWrites();
+
+      await service.apply(dto([1, 2], changes));
+      expect(productsService.update).toHaveBeenCalledWith(
+        1,
+        expect.objectContaining({ category_ids: [5] }),
+        expect.anything(),
+      );
+      expect(productsService.update).toHaveBeenCalledWith(
+        2,
+        expect.objectContaining({ category_ids: [5] }),
+        expect.anything(),
+      );
+    });
+
+    it('ADD: une sin duplicar; si el producto ya la tiene no se llama a update()', async () => {
+      seed();
+      catalog([1, 'Bebidas']);
+      const changes = { category_action: { mode: 'add', ids: [1] } };
+
+      const preview = await service.preview(dto([1, 2], changes));
+      expect(
+        preview.items[0].changes.find((c) => c.field === 'categories'),
+      ).toBeUndefined();
+      expect(preview.items[1].changes).toContainEqual({
+        field: 'categories',
+        current: [{ id: 3, name: 'Lácteos' }],
+        next: [
+          { id: 1, name: 'Bebidas' },
+          { id: 3, name: 'Lácteos' },
+        ],
+      });
+
+      const result = await service.apply(dto([1, 2], changes));
+      expect(result.successful).toBe(2);
+      expect(productsService.update).toHaveBeenCalledTimes(1);
+      const [id, payload] = productsService.update.mock.calls[0];
+      expect(id).toBe(2);
+      expect([...payload.category_ids].sort()).toEqual([1, 3]);
+    });
+
+    it('REMOVE: quita solo las indicadas y no toca las demás; avisa si queda sin categorías', async () => {
+      seed();
+      catalog([1, 'Bebidas'], [3, 'Lácteos']);
+      const changes = { category_action: { mode: 'remove', ids: [1, 3] } };
+
+      const preview = await service.preview(dto([1, 2], changes));
+      expect(preview.items[0].changes).toContainEqual({
+        field: 'categories',
+        current: [
+          { id: 1, name: 'Bebidas' },
+          { id: 2, name: 'Snacks' },
+        ],
+        next: [{ id: 2, name: 'Snacks' }],
+      });
+      expect(preview.items[0].status).toBe('ok');
+      expect(preview.items[1].status).toBe('warning');
+      expect(preview.items[1].message).toContain('quedará sin categorías');
+
+      await service.apply(dto([1, 2], changes));
+      expect(productsService.update.mock.calls[0][1].category_ids).toEqual([2]);
+      expect(productsService.update.mock.calls[1][1].category_ids).toEqual([]);
+    });
+
+    it('categoría de otra tienda o inexistente ⇒ 400 para todo el lote', async () => {
+      seed();
+      catalog(); // el scope de tienda no la devuelve
+      await expect(
+        service.preview(dto([1], { category_action: { mode: 'add', ids: [99] } })),
+      ).rejects.toMatchObject({ errorCode: ErrorCodes.PROD_VALIDATE_001.code });
+      await expect(
+        service.apply(dto([1], { category_action: { mode: 'add', ids: [99] } })),
+      ).rejects.toMatchObject({ errorCode: ErrorCodes.PROD_VALIDATE_001.code });
+      expect(productsService.update).not.toHaveBeenCalled();
+    });
+
+    it('ids repetidos o categoría archivada en ADD ⇒ 400', async () => {
+      seed();
+      catalog([7, 'Vieja', 'archived']);
+      await expect(
+        service.preview(dto([1], { category_action: { mode: 'add', ids: [7, 7] } })),
+      ).rejects.toMatchObject({ errorCode: ErrorCodes.PROD_VALIDATE_001.code });
+      await expect(
+        service.preview(dto([1], { category_action: { mode: 'add', ids: [7] } })),
+      ).rejects.toMatchObject({ errorCode: ErrorCodes.PROD_VALIDATE_001.code });
+    });
+
+    it('el DTO exige un modo explícito y al menos un id', async () => {
+      const noMode = plainToInstance(
+        BulkEditProductsDto,
+        { ids: [1], changes: { category_action: { ids: [1] } } },
+      );
+      expect((await validate(noMode)).length).toBeGreaterThan(0);
+      const noIds = plainToInstance(
+        BulkEditProductsDto,
+        { ids: [1], changes: { category_action: { mode: 'add', ids: [] } } },
+      );
+      expect((await validate(noIds)).length).toBeGreaterThan(0);
+      const ok = plainToInstance(
+        BulkEditProductsDto,
+        { ids: [1], changes: { category_action: { mode: 'replace', ids: [1] } } },
+      );
+      expect(await validate(ok)).toHaveLength(0);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Marca
+  // ---------------------------------------------------------------------------
+  describe('brand_action', () => {
+    it('SET: asigna la marca y el preview muestra actual → nueva', async () => {
+      prisma.products.findMany.mockResolvedValue([product({ id: 1, brand_id: 4 })]);
+      prisma.brands.findFirst.mockResolvedValue({ id: 8, name: 'Diana' });
+      prisma.brands.findMany.mockResolvedValue([{ id: 4, name: 'Roa' }]);
+      const changes = { brand_action: { mode: 'set', id: 8 } };
+
+      const preview = await service.preview(dto([1], changes));
+      expect(preview.items[0].changes).toContainEqual({
+        field: 'brand',
+        current: { id: 4, name: 'Roa' },
+        next: { id: 8, name: 'Diana' },
+      });
+
+      await service.apply(dto([1], changes));
+      expect(productsService.update.mock.calls[0][1]).toMatchObject({ brand_id: 8 });
+    });
+
+    it('CLEAR: limpia la marca (null), y no llama a update() si ya no tenía', async () => {
+      prisma.products.findMany.mockResolvedValue([
+        product({ id: 1, brand_id: 4 }),
+        product({ id: 2, brand_id: null }),
+      ]);
+      prisma.brands.findMany.mockResolvedValue([{ id: 4, name: 'Roa' }]);
+      const changes = { brand_action: { mode: 'clear' } };
+
+      const preview = await service.preview(dto([1, 2], changes));
+      expect(preview.items[0].changes).toContainEqual({
+        field: 'brand',
+        current: { id: 4, name: 'Roa' },
+        next: null,
+      });
+      expect(preview.items[1].changes).toEqual([]);
+
+      await service.apply(dto([1, 2], changes));
+      expect(productsService.update).toHaveBeenCalledTimes(1);
+      expect(productsService.update.mock.calls[0][0]).toBe(1);
+      expect(productsService.update.mock.calls[0][1]).toEqual({ brand_id: null });
+    });
+
+    it('marca de otra tienda, archivada o inexistente ⇒ 400; CLEAR con id ⇒ 400', async () => {
+      prisma.products.findMany.mockResolvedValue([product()]);
+      prisma.brands.findFirst.mockResolvedValue(null);
+      await expect(
+        service.preview(dto([1], { brand_action: { mode: 'set', id: 99 } })),
+      ).rejects.toMatchObject({ errorCode: ErrorCodes.PROD_VALIDATE_001.code });
+      expect(prisma.brands.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 99, state: { not: 'archived' } },
+        }),
+      );
+      await expect(
+        service.apply(dto([1], { brand_action: { mode: 'clear', id: 3 } })),
+      ).rejects.toMatchObject({ errorCode: ErrorCodes.PROD_VALIDATE_001.code });
+      expect(productsService.update).not.toHaveBeenCalled();
+    });
+
+    it('el DTO exige id en SET', async () => {
+      const bad = plainToInstance(BulkEditProductsDto, {
+        ids: [1],
+        changes: { brand_action: { mode: 'set' } },
+      });
+      expect((await validate(bad)).length).toBeGreaterThan(0);
+      const clear = plainToInstance(BulkEditProductsDto, {
+        ids: [1],
+        changes: { brand_action: { mode: 'clear' } },
+      });
+      expect(await validate(clear)).toHaveLength(0);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Ajustes relativos
+  // ---------------------------------------------------------------------------
+  describe('price_adjustments', () => {
+    it('+10 % sobre $1.000: el preview muestra 1000 → 1100 y el apply manda 1100', async () => {
+      prisma.products.findMany.mockResolvedValue([product({ base_price: 1000 })]);
+      const changes = {
+        price_adjustments: { base_price: { op: 'increase_pct', value: 10 } },
+      };
+
+      const preview = await service.preview(dto([1], changes));
+      expect(preview.items[0]).toMatchObject({ status: 'ok' });
+      expect(preview.items[0].changes).toContainEqual({
+        field: 'base_price',
+        current: 1000,
+        next: 1100,
+      });
+
+      await service.apply(dto([1], changes));
+      expect(productsService.update.mock.calls[0][1]).toEqual({ base_price: 1100 });
+    });
+
+    it('cada fila se calcula contra SU valor actual (Decimal de Prisma incluido)', async () => {
+      const decimal = (v: string) => ({ toNumber: () => Number(v), toString: () => v });
+      prisma.products.findMany.mockResolvedValue([
+        product({ id: 1, cost_price: decimal('600.10') }),
+        product({ id: 2, cost_price: 2000 }),
+      ]);
+      const changes = {
+        price_adjustments: { cost_price: { op: 'decrease_amount', value: 100.2 } },
+      };
+      const preview = await service.preview(dto([1, 2], changes));
+      expect(preview.items[0].changes).toContainEqual({
+        field: 'cost_price',
+        current: 600.1,
+        next: 499.9,
+      });
+      expect(preview.items[1].changes).toContainEqual({
+        field: 'cost_price',
+        current: 2000,
+        next: 1899.8,
+      });
+    });
+
+    it('redondeo opcional a la centena', async () => {
+      prisma.products.findMany.mockResolvedValue([product({ base_price: 11433 })]);
+      const changes = {
+        price_adjustments: {
+          base_price: { op: 'increase_pct', value: 8, round_to: 100 },
+        },
+      };
+      await service.apply(dto([1], changes));
+      expect(productsService.update.mock.calls[0][1]).toEqual({ base_price: 12300 });
+    });
+
+    it('piso en cero: un monto mayor que el precio queda en 0 y la fila sale warning', async () => {
+      prisma.products.findMany.mockResolvedValue([product({ base_price: 500 })]);
+      const changes = {
+        price_adjustments: { base_price: { op: 'decrease_amount', value: 800 } },
+      };
+      const preview = await service.preview(dto([1], changes));
+      expect(preview.items[0].status).toBe('warning');
+      expect(preview.items[0].message).toContain('queda en 0');
+      expect(preview.items[0].changes).toContainEqual({
+        field: 'base_price',
+        current: 500,
+        next: 0,
+      });
+      await service.apply(dto([1], changes));
+      expect(productsService.update.mock.calls[0][1]).toEqual({ base_price: 0 });
+    });
+
+    it('campo vacío (sin precio de oferta): no se ajusta, avisa y no llama a update()', async () => {
+      prisma.products.findMany.mockResolvedValue([product({ sale_price: null })]);
+      const changes = {
+        price_adjustments: { sale_price: { op: 'increase_pct', value: 5 } },
+      };
+      const preview = await service.preview(dto([1], changes));
+      expect(preview.items[0].status).toBe('warning');
+      expect(preview.items[0].changes).toEqual([]);
+      const result = await service.apply(dto([1], changes));
+      expect(result.successful).toBe(1);
+      expect(productsService.update).not.toHaveBeenCalled();
+    });
+
+    it('margen: +50 puntos sobre 30 deja 80; un resultado fuera del tope de la columna es error de fila', async () => {
+      prisma.products.findMany.mockResolvedValue([
+        product({ id: 1, profit_margin: 30 }),
+        product({ id: 2, profit_margin: 990 }),
+      ]);
+      const changes = {
+        price_adjustments: { profit_margin: { op: 'increase_amount', value: 50 } },
+      };
+      const preview = await service.preview(dto([1, 2], changes));
+      expect(preview.items[0].changes).toContainEqual({
+        field: 'profit_margin',
+        current: 30,
+        next: 80,
+      });
+      expect(preview.items[1]).toMatchObject({
+        status: 'error',
+        code: ErrorCodes.PROD_VALIDATE_001.code,
+      });
+
+      const result = await service.apply(dto([1, 2], changes));
+      expect(result.successful).toBe(1);
+      expect(result.failed).toBe(1);
+      expect(productsService.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('fijar y ajustar el mismo campo a la vez ⇒ 400; sin campos ⇒ 400', async () => {
+      prisma.products.findMany.mockResolvedValue([product()]);
+      await expect(
+        service.preview(
+          dto([1], {
+            base_price: 2000,
+            price_adjustments: { base_price: { op: 'increase_pct', value: 5 } },
+          }),
+        ),
+      ).rejects.toMatchObject({ errorCode: ErrorCodes.PROD_VALIDATE_001.code });
+      await expect(
+        service.apply(dto([1], { price_adjustments: {} })),
+      ).rejects.toMatchObject({ errorCode: ErrorCodes.PROD_VALIDATE_001.code });
+    });
+
+    it('«fijar» sigue igual que hoy: el valor absoluto viaja tal cual', async () => {
+      prisma.products.findMany.mockResolvedValue([product({ base_price: 1000 })]);
+      const preview = await service.preview(dto([1], { base_price: 1234.5 }));
+      expect(preview.items[0].changes).toContainEqual({
+        field: 'base_price',
+        current: 1000,
+        next: 1234.5,
+      });
+      await service.apply(dto([1], { base_price: 1234.5 }));
+      expect(productsService.update.mock.calls[0][1]).toEqual({ base_price: 1234.5 });
+    });
+
+    it('ningún modo escribe inventory_movements ni toca Prisma directo en el preview', async () => {
+      prisma.products.findMany.mockResolvedValue([product()]);
+      prisma.categories.findMany.mockResolvedValue([
+        { id: 1, name: 'Bebidas', state: 'active' },
+      ]);
+      await service.preview(
+        dto([1], {
+          category_action: { mode: 'replace', ids: [1] },
+          brand_action: { mode: 'clear' },
+          price_adjustments: { cost_price: { op: 'increase_pct', value: 3 } },
+        }),
+      );
+      expectNoWrites();
+    });
+
+    it('el DTO rechaza operación desconocida, valor 0 y redondeo negativo', async () => {
+      const make = (adj: Record<string, unknown>) =>
+        plainToInstance(BulkEditProductsDto, {
+          ids: [1],
+          changes: { price_adjustments: { base_price: adj } },
+        });
+      expect((await validate(make({ op: 'multiply', value: 2 }))).length).toBeGreaterThan(0);
+      expect((await validate(make({ op: 'increase_pct', value: 0 }))).length).toBeGreaterThan(0);
+      expect(
+        (await validate(make({ op: 'increase_pct', value: 5, round_to: -1 }))).length,
+      ).toBeGreaterThan(0);
+      expect(
+        await validate(make({ op: 'decrease_amount', value: 100, round_to: 50 })),
+      ).toHaveLength(0);
+    });
+  });
+});
