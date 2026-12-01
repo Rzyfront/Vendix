@@ -28,6 +28,7 @@ import {
   DropdownComponent,
   ModalComponent,
   ItemCancellationModalComponent,
+  AlertBannerComponent,
   cancellationTypeForDestination,
 } from '../../../../../../../shared/components/index';
 import type { ItemCancellationSubmit } from '../../../../../../../shared/components/index';
@@ -48,7 +49,10 @@ import {
   SplitResult,
   TableOrderReassignmentEvidence,
 } from '../../interfaces';
-import { TablesService } from '../../services/tables.service';
+import {
+  TablesService,
+  InformalNotesConflictError,
+} from '../../services/tables.service';
 import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
 import {
   KitchenTicketsService,
@@ -156,6 +160,7 @@ interface SecondaryAction {
     QuickStatusModalComponent,
     TransferTableModalComponent,
     RoomChargeModalComponent,
+    AlertBannerComponent,
   ],
   templateUrl: './table-session-page.component.html',
   styleUrl: './table-session-page.component.scss',
@@ -233,6 +238,28 @@ export class TableSessionPageComponent implements OnInit {
     () =>
       this.informalNotesText().trim() !==
       (this.session()?.informal_notes ?? '').trim(),
+  );
+  /**
+   * QUI-1032 — el último guardado chocó (409) con la nota que guardó otro
+   * mesero. Mientras esté en `true` se muestra la nota vigente del servidor
+   * junto al borrador y «Guardar notas» queda bloqueado hasta que el mesero
+   * elija «Usar la nota actual» o «Combinar»: así nunca se pisa a ciegas una
+   * nota que no vio.
+   */
+  readonly informalNotesConflict = signal(false);
+  /** QUI-1032 — nota vigente en el servidor (la que se muestra en el conflicto). */
+  readonly informalNotesServerText = computed(
+    () => this.session()?.informal_notes ?? '',
+  );
+  readonly informalNotesTooLong = computed(
+    () => this.informalNotesText().length > this.informalNotesMaxLength,
+  );
+  readonly canSaveInformalNotes = computed(
+    () =>
+      this.informalNotesDirty() &&
+      !this.isSavingInformalNotes() &&
+      !this.informalNotesConflict() &&
+      !this.informalNotesTooLong(),
   );
   /**
    * D.4 — objetivo del modal compartido "Destino del plato" (solo preparados;
@@ -1398,8 +1425,10 @@ export class TableSessionPageComponent implements OnInit {
   /** QUI-898 — guarda las notas informales de la mesa. */
   saveInformalNotes(): void {
     const sessionId = this.session()?.id;
-    if (!sessionId || this.isClosed() || this.isSavingInformalNotes()) return;
-    if (!this.informalNotesDirty()) return;
+    if (!sessionId || this.isClosed()) return;
+    // QUI-1032 — con un conflicto sin resolver no se guarda: el mesero aún
+    // no decidió qué hacer con la nota que guardó el otro mesero.
+    if (!this.canSaveInformalNotes()) return;
 
     const trimmed = this.informalNotesText().trim();
     this.isSavingInformalNotes.set(true);
@@ -1417,21 +1446,73 @@ export class TableSessionPageComponent implements OnInit {
           this.isSavingInformalNotes.set(false);
           this.session.set(s);
           this.informalNotesDraft.set(null);
+          this.informalNotesConflict.set(false);
           this.toastService.success(
             trimmed ? 'Notas de la mesa guardadas' : 'Notas de la mesa eliminadas',
           );
         },
         error: (err: unknown) => {
           this.isSavingInformalNotes.set(false);
+          if (err instanceof InformalNotesConflictError) {
+            this.onInformalNotesConflict(sessionId, err);
+            return;
+          }
+          // Red, 403, 500…: el borrador se conserva tal cual y no hay nada
+          // nuevo que traer del servidor, así que no se recarga la sesión.
           this.toastService.error(
             typeof err === 'string' ? err : 'Error al guardar las notas de la mesa',
           );
-          // El guardado no aplicó: se recarga la sesión para que el mesero vea
-          // la nota vigente. Su borrador se conserva para que decida qué
-          // mantener y vuelva a guardar sobre la versión nueva.
-          this.loadSession(sessionId, { silent: true });
         },
       });
+  }
+
+  /**
+   * QUI-1032 — otro mesero guardó antes. Se conserva el borrador, se pone en
+   * pantalla la nota vigente del servidor (la del 409 si vino, y además se
+   * recarga la sesión) y se bloquea el guardado hasta que el mesero resuelva.
+   */
+  private onInformalNotesConflict(
+    sessionId: number,
+    err: InformalNotesConflictError,
+  ): void {
+    this.informalNotesConflict.set(true);
+    const { currentNotes, currentVersion } = err;
+    if (currentNotes !== undefined && currentVersion !== null) {
+      this.session.update((s) =>
+        s && s.id === sessionId
+          ? {
+              ...s,
+              informal_notes: currentNotes,
+              informal_notes_version: currentVersion,
+            }
+          : s,
+      );
+    }
+    this.toastService.warning(err.message);
+    this.loadSession(sessionId, { silent: true });
+  }
+
+  /** QUI-1032 — «Usar la nota actual»: descarta el borrador del mesero. */
+  useServerInformalNotes(): void {
+    this.informalNotesDraft.set(null);
+    this.informalNotesConflict.set(false);
+  }
+
+  /**
+   * QUI-1032 — «Combinar»: deja en el cuadro la nota vigente del servidor y
+   * debajo el borrador del mesero, editable. La nota del servidor va primero
+   * porque se guardó antes. Si una contiene a la otra no se duplica el texto.
+   * Queda pendiente de guardar contra la versión nueva.
+   */
+  mergeInformalNotes(): void {
+    const server = this.informalNotesServerText().trim();
+    const mine = (this.informalNotesDraft() ?? '').trim();
+    let combined: string;
+    if (!server || server === mine || mine.includes(server)) combined = mine;
+    else if (!mine || server.includes(mine)) combined = server;
+    else combined = `${server}\n${mine}`;
+    this.informalNotesDraft.set(combined);
+    this.informalNotesConflict.set(false);
   }
 
   /**
