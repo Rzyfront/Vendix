@@ -1,9 +1,12 @@
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '@common/errors';
+import type { PaymentRequestPaidEvent } from '../../../payment-requests/payment-requests.service';
 import {
   LodgingBookingEngineService,
   HOLD_PAYMENT_GRACE_MS,
+  ONLINE_PAYMENT_UNAVAILABLE,
+  PAYMENT_PAGE_METHOD,
   WEB_HOLD_EXPIRED_REASON,
   WEB_HOLD_REASON,
 } from './booking-engine.service';
@@ -35,9 +38,27 @@ const HOLD = {
   return_url: 'https://roku-shop.vendix.com/hotel/reserva',
 };
 
+/** Store payment method rows as `listOnlinePageMethods` reads them. */
+const method = (type: string, extra: Record<string, unknown> = {}) => ({
+  id: type === 'bank_transfer' ? 8 : 9,
+  display_name: null,
+  min_amount: null,
+  max_amount: null,
+  custom_config: type === 'bank_transfer' ? { bank_name: 'Bancolombia', account_number: '123' } : null,
+  system_payment_method: {
+    display_name: type,
+    type,
+    provider: null,
+    processing_mode: 'ONLINE',
+    logo_url: null,
+  },
+  ...extra,
+});
+
 function build() {
   const payments: Record<string, any>[] = [];
-  const prisma = {
+  const requests: Record<string, any>[] = [];
+  const prisma: Record<string, any> = {
     store_settings: {
       findFirst: jest.fn(async () => ({ settings: { hospitality: { booking_hold_minutes: 20 } } })),
     },
@@ -58,6 +79,9 @@ function build() {
         },
       ]),
     },
+    store_payment_methods: {
+      findMany: jest.fn(async (): Promise<unknown[]> => [method('wompi'), method('bank_transfer')]),
+    },
     lodging_reservations: {
       findMany: jest.fn(async (): Promise<Array<{ id: number }>> => []),
       findFirst: jest.fn(async (): Promise<Record<string, unknown> | null> => ({ status: 'cancelled' })),
@@ -70,9 +94,15 @@ function build() {
         return row;
       }),
       findFirst: jest.fn(async ({ where }: any) => {
-        const row = payments.find(
-          (p) => p.payment_link_id === where.payment_link_id && where.status.in.includes(p.status),
-        );
+        const row = [...payments]
+          .reverse()
+          .find(
+            (p) =>
+              (where.payment_link_id === undefined || p.payment_link_id === where.payment_link_id) &&
+              (where.reservation_id === undefined || p.reservation_id === where.reservation_id) &&
+              (where.method === undefined || p.method === where.method) &&
+              where.status.in.includes(p.status),
+          );
         return row
           ? {
               id: row.id,
@@ -92,19 +122,37 @@ function build() {
         return { count: hit.length };
       }),
     },
+    payment_requests: {
+      findFirst: jest.fn(async ({ where }: any) =>
+        [...requests].reverse().find((r) => r.purpose === where.purpose && where.status.in.includes(r.status)) ??
+        null,
+      ),
+      findMany: jest.fn(async ({ where }: any) =>
+        requests.filter((r) => r.purpose.startsWith(where.purpose.startsWith) && r.status === where.status),
+      ),
+    },
     payment_links: { updateMany: jest.fn(async () => ({ count: 1 })) },
   };
+  // One transaction: the callback runs against the same fake tables.
+  prisma.$transaction = jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma));
   const reservations = {
     quote: jest.fn(async (): Promise<typeof QUOTE> => QUOTE),
     create: jest.fn(async () => RESERVATION),
     confirmHold: jest.fn(async () => true),
-    releaseHold: jest.fn(async () => true),
+    releaseHold: jest.fn(async (_id: number, _reason: string, _options?: unknown) => true),
   };
-  const paymentLinks = {
-    isConfigured: jest.fn(async () => true),
-    create: jest.fn(async (): Promise<unknown> => ({
-      data: { id: 900, checkout_url: 'https://checkout.wompi.co/l/abc' },
-    })),
+  let tokens = 0;
+  const paymentRequests = {
+    createInTx: jest.fn(async (_tx: unknown, input: Record<string, any>): Promise<unknown> => {
+      const request = { id: 70 + requests.length, status: 'pending', expires_at: input.expires_at, ...input };
+      requests.push(request);
+      tokens += 1;
+      return { request, publicToken: `tok-${tokens}` };
+    }),
+    rotateTokenInTx: jest.fn(async (): Promise<{ publicToken: string }> => {
+      tokens += 1;
+      return { publicToken: `tok-${tokens}` };
+    }),
   };
   const email = { sendEmail: jest.fn(async () => ({ success: true })) };
   const events = { emit: jest.fn() };
@@ -113,14 +161,48 @@ function build() {
   const service = new LodgingBookingEngineService(
     prisma as any,
     reservations as any,
-    paymentLinks as any,
+    paymentRequests as any,
     s3 as any,
     email as any,
     events as any,
     runner as any,
   );
-  return { service, prisma, reservations, paymentLinks, email, events, payments, s3 };
+  return { service, prisma, reservations, paymentRequests, email, events, payments, requests, runner, s3 };
 }
+
+/** A hold created before QUI-1063: its own single-use Wompi link (900). */
+function legacyHold(payments: Record<string, any>[]) {
+  payments.push({
+    id: payments.length + 1,
+    store_id: 10,
+    reservation_id: 40,
+    status: 'pending',
+    amount: new Prisma.Decimal(225000),
+    method: 'wompi_link',
+    payment_link_id: 900,
+  });
+}
+
+/** `payment_request.paid` of the hold's payment page. */
+const paid = (method: 'wompi' | 'transfer', extra: Partial<PaymentRequestPaidEvent> = {}): PaymentRequestPaidEvent => ({
+  store_id: 10,
+  payment_request_id: 70,
+  purpose: 'lodging_hold:40',
+  amount: 225000,
+  method,
+  paid_at: NOW,
+  ...extra,
+});
+
+const CONFIRMATION_ROW = {
+  reservation_number: 'H-0040',
+  arrival_date: new Date('2026-11-20T00:00:00.000Z'),
+  departure_date: new Date('2026-11-23T00:00:00.000Z'),
+  total_amount: new Prisma.Decimal(750000),
+  customer: { email: 'huesped@example.com', first_name: 'Ana' },
+  store: { name: 'Hotel Roku' },
+  rooms: [{ adults: 2, children: 0, cancellation_policy_snapshot: null, unit_type: { name: 'Doble' } }],
+};
 
 describe('LodgingBookingEngineService (H6.6)', () => {
   beforeEach(() => {
@@ -171,9 +253,9 @@ describe('LodgingBookingEngineService (H6.6)', () => {
     });
   });
 
-  describe('hold', () => {
-    it('reserva tentativa por los minutos de la tienda y link Wompi por el depósito que vence con ella', async () => {
-      const { service, reservations, paymentLinks, payments } = build();
+  describe('hold (QUI-1063: página de pago de la tienda)', () => {
+    it('reserva tentativa por los minutos de la tienda y página de pago por el depósito que vence con ella', async () => {
+      const { service, reservations, paymentRequests, payments } = build();
       const result = await service.hold(272, HOLD);
 
       const expires_at = new Date('2026-11-01T15:20:00.000Z');
@@ -187,59 +269,90 @@ describe('LodgingBookingEngineService (H6.6)', () => {
         },
         { expires_at, reason: WEB_HOLD_REASON },
       );
-      expect(paymentLinks.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          single_use: true,
-          amount_in_cents: 22_500_000,
-          expires_at: expires_at.toISOString(),
-          redirect_url: 'https://roku-shop.vendix.com/hotel/reserva/40',
-        }),
-      );
-      // A direct payment of the reservation, never a deposit (D3).
+      expect(paymentRequests.createInTx).toHaveBeenCalledWith(expect.anything(), {
+        purpose: 'lodging_hold:40',
+        amount: expect.anything(),
+        description: 'Reserva H-0040 · Doble',
+        expires_at,
+        currency: 'COP',
+      });
+      expect(paymentRequests.createInTx.mock.calls[0][1].amount.toFixed(2)).toBe('225000.00');
+      // A direct payment of the reservation, never a deposit (D3); how it is paid is known later.
       expect(payments).toEqual([
-        expect.objectContaining({
-          store_id: 10,
-          reservation_id: 40,
-          status: 'pending',
-          method: 'wompi_link',
-          payment_link_id: 900,
-        }),
+        expect.objectContaining({ store_id: 10, reservation_id: 40, status: 'pending', method: PAYMENT_PAGE_METHOD }),
       ]);
+      expect(payments[0].payment_link_id).toBeUndefined();
       expect(payments[0].amount.toFixed(2)).toBe('225000.00');
       expect(result).toEqual({
         reservation_id: 40,
         reservation_number: 'H-0040',
         hold_expires_at: expires_at,
         amount_due: '225000.00',
-        checkout_url: 'https://checkout.wompi.co/l/abc',
+        payment_path: '/pagar/tok-1',
+        checkout_url: null,
       });
     });
 
-    it('si Wompi no crea el link la reserva se libera y el viajero ve el mensaje', async () => {
-      const { service, reservations, paymentLinks, payments } = build();
-      paymentLinks.create.mockRejectedValueOnce(new Error('Llave no válida'));
+    it('si la página de pago no se abre la reserva se libera y el viajero ve el mensaje', async () => {
+      const { service, reservations, paymentRequests, payments } = build();
+      paymentRequests.createInTx.mockRejectedValueOnce(new Error('db down'));
       const error = await service.hold(272, HOLD).catch((e) => e);
       expect(error).toBeInstanceOf(VendixHttpException);
       expect(error.message).toBe('No pudimos iniciar el pago en línea. Intenta de nuevo o contacta al hotel.');
-      expect(reservations.releaseHold).toHaveBeenCalledWith(40, 'No se pudo iniciar el pago en línea');
+      expect(reservations.releaseHold).toHaveBeenCalledWith(40, 'No se pudo iniciar el pago en línea', {
+        request_status: 'cancelled',
+      });
       expect(payments).toHaveLength(0);
     });
 
-    it('sin pago en línea activo no crea ni libera reservas y el huésped ve por qué (S8)', async () => {
-      const { service, prisma, reservations, paymentLinks, payments } = build();
-      paymentLinks.isConfigured.mockResolvedValueOnce(false);
+    it('sin medios de pago en línea no crea ni libera reservas y el huésped ve por qué (S8)', async () => {
+      const { service, prisma, reservations, paymentRequests, payments } = build();
+      prisma.store_payment_methods.findMany.mockResolvedValueOnce([]);
       prisma.lodging_reservations.findMany.mockResolvedValueOnce([{ id: 33 }]);
 
       const error = await service.hold(272, HOLD).catch((e) => e);
 
       expect(error).toBeInstanceOf(VendixHttpException);
-      expect(error.message).toBe(
-        'Esta reserva en línea no está disponible por ahora: el hotel aún no tiene el pago en línea activo.',
-      );
+      expect(error.message).toBe(ONLINE_PAYMENT_UNAVAILABLE);
       expect(reservations.create).not.toHaveBeenCalled();
       expect(reservations.releaseHold).not.toHaveBeenCalled();
-      expect(paymentLinks.create).not.toHaveBeenCalled();
+      expect(paymentRequests.createInTx).not.toHaveBeenCalled();
       expect(payments).toHaveLength(0);
+    });
+
+    it('con solo transferencia (sin Wompi) sí reserva', async () => {
+      const { service, prisma, paymentRequests } = build();
+      prisma.store_payment_methods.findMany.mockResolvedValueOnce([method('bank_transfer')]);
+      await expect(service.hold(272, HOLD)).resolves.toMatchObject({ payment_path: '/pagar/tok-1' });
+      expect(paymentRequests.createInTx).toHaveBeenCalledTimes(1);
+    });
+
+    it('usa el mismo filtro de la página de pago: métodos en línea activos, sin efectivo ni wallet', async () => {
+      const { service, prisma } = build();
+      await service.hold(272, HOLD);
+      expect(prisma.store_payment_methods.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            state: 'enabled',
+            AND: [
+              { system_payment_method: { processing_mode: { in: ['DIRECT', 'ONLINE'] } } },
+              { system_payment_method: { type: { not: 'cash' } } },
+              { system_payment_method: { NOT: { type: 'wallet' } } },
+            ],
+          },
+        }),
+      );
+    });
+
+    it('un método que no cubre el monto (máximo) o que solo da instrucciones no basta para reservar', async () => {
+      const { service, prisma, reservations } = build();
+      prisma.store_payment_methods.findMany.mockResolvedValueOnce([
+        method('wompi', { max_amount: '100000' }),
+        method('voucher', { custom_config: { voucher_instructions: 'Paga en caja' } }),
+      ]);
+      const error = await service.hold(272, HOLD).catch((e) => e);
+      expect(error.message).toBe(ONLINE_PAYMENT_UNAVAILABLE);
+      expect(reservations.create).not.toHaveBeenCalled();
     });
 
     it('un nuevo hold del mismo huésped libera el anterior sin pagar', async () => {
@@ -250,9 +363,11 @@ describe('LodgingBookingEngineService (H6.6)', () => {
         where: { customer_id: 272, status: 'tentative', hold_expires_at: { not: null } },
         select: { id: true },
       });
+      // The release keeps a hold whose receipt is under review (LodgingReservationsService.releaseHold).
       expect(reservations.releaseHold).toHaveBeenCalledWith(
         33,
         'Reserva web reemplazada por una nueva del mismo huésped',
+        { request_status: 'cancelled' },
       );
     });
 
@@ -266,22 +381,58 @@ describe('LodgingBookingEngineService (H6.6)', () => {
     });
   });
 
-  describe('pago', () => {
-    it('Wompi confirma: pago completado, asiento DR banco / CR 2805, reserva confirmada y email; repetir no duplica', async () => {
-      const { service, prisma, reservations, email, events, payments } = build();
+  describe('estado para el viajero', () => {
+    it('con la página de pago abierta devuelve un enlace nuevo para retomar el pago', async () => {
+      const { service, prisma, paymentRequests, requests } = build();
       await service.hold(272, HOLD);
       prisma.lodging_reservations.findFirst.mockResolvedValueOnce({
-        reservation_number: 'H-0040',
-        arrival_date: new Date('2026-11-20T00:00:00.000Z'),
-        departure_date: new Date('2026-11-23T00:00:00.000Z'),
-        total_amount: new Prisma.Decimal(750000),
-        customer: { email: 'huesped@example.com', first_name: 'Ana' },
-        store: { name: 'Hotel Roku' },
-        rooms: [{ adults: 2, children: 0, cancellation_policy_snapshot: null, unit_type: { name: 'Doble' } }],
+        ...CONFIRMATION_ROW,
+        id: 40,
+        status: 'tentative',
+        hold_expires_at: new Date('2026-11-01T15:20:00.000Z'),
+        rooms: [{ adults: 2, children: 0, unit_type: { name: 'Doble' } }],
+        online_payments: [
+          { status: 'pending', amount: new Prisma.Decimal(225000), method: PAYMENT_PAGE_METHOD, payment_link: null },
+        ],
       });
+      const view = await service.findForCustomer(40, 272);
+      expect(paymentRequests.rotateTokenInTx).toHaveBeenCalledWith(prisma, requests[0].id);
+      expect(view).toMatchObject({ payment_status: 'pending', payment_path: '/pagar/tok-2', checkout_url: null });
+    });
 
-      expect(await service.completePayment(900, 'wompi-tx-1')).toBe(true);
-      expect(payments[0]).toMatchObject({ status: 'completed', transaction_id: 'wompi-tx-1', paid_at: NOW });
+    it('con el comprobante en revisión lo dice y no ofrece pagar de nuevo', async () => {
+      const { service, prisma, paymentRequests, requests } = build();
+      await service.hold(272, HOLD);
+      requests[0].status = 'awaiting_confirmation';
+      prisma.lodging_reservations.findFirst.mockResolvedValueOnce({
+        ...CONFIRMATION_ROW,
+        id: 40,
+        status: 'tentative',
+        hold_expires_at: new Date('2026-11-01T15:20:00.000Z'),
+        rooms: [{ adults: 2, children: 0, unit_type: { name: 'Doble' } }],
+        online_payments: [
+          { status: 'pending', amount: new Prisma.Decimal(225000), method: PAYMENT_PAGE_METHOD, payment_link: null },
+        ],
+      });
+      const view = await service.findForCustomer(40, 272);
+      expect(paymentRequests.rotateTokenInTx).not.toHaveBeenCalled();
+      expect(view).toMatchObject({ payment_status: 'awaiting_confirmation', payment_path: null });
+    });
+  });
+
+  describe('pago por la página de pago (payment_request.paid)', () => {
+    it('Wompi: pago completado, asiento DR banco / CR 2805, reserva confirmada y email; repetir no duplica', async () => {
+      const { service, prisma, reservations, email, events, payments } = build();
+      await service.hold(272, HOLD);
+      prisma.lodging_reservations.findFirst.mockResolvedValueOnce(CONFIRMATION_ROW);
+
+      expect(await service.completeRequestPayment(paid('wompi'))).toBe(true);
+      expect(payments[0]).toMatchObject({
+        status: 'completed',
+        method: 'wompi_link',
+        transaction_id: 'payment_request:70',
+        paid_at: NOW,
+      });
       expect(events.emit).toHaveBeenCalledWith('lodging.reservation_payment.received', {
         store_id: 10,
         reservation_payment_id: 1,
@@ -300,17 +451,38 @@ describe('LodgingBookingEngineService (H6.6)', () => {
         expect.stringContaining('Reserva: H-0040'),
       );
 
-      // A repeated webhook finds it completed.
-      expect(await service.completePayment(900, 'wompi-tx-1')).toBe(false);
+      // A repeated event finds it completed.
+      expect(await service.completeRequestPayment(paid('wompi'))).toBe(false);
       expect(events.emit).toHaveBeenCalledTimes(1);
       expect(email.sendEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it('transferencia confirmada por la tienda: confirma la reserva con su motivo y el mismo asiento', async () => {
+      const { service, prisma, reservations, events, payments } = build();
+      await service.hold(272, HOLD);
+      prisma.lodging_reservations.findFirst.mockResolvedValueOnce(CONFIRMATION_ROW);
+
+      expect(await service.completeRequestPayment(paid('transfer'))).toBe(true);
+      expect(payments[0]).toMatchObject({ status: 'completed', method: 'bank_transfer' });
+      expect(events.emit).toHaveBeenCalledWith(
+        'lodging.reservation_payment.received',
+        expect.objectContaining({ reservation_payment_id: 1, amount: 225000 }),
+      );
+      expect(reservations.confirmHold).toHaveBeenCalledWith(
+        40,
+        expect.stringMatching(/^Transferencia confirmada .*225\.000$/),
+      );
     });
 
     it('si el pago llega con el hold ya vencido queda registrado y el historial pide devolverlo', async () => {
       const { service, prisma, reservations, email, payments } = build();
       await service.hold(272, HOLD);
+      prisma.lodging_reservations.findMany.mockResolvedValueOnce([{ id: 40 }]);
+      await service.expireHolds(NOW);
+      expect(payments[0].status).toBe('cancelled');
+
       reservations.confirmHold.mockResolvedValueOnce(false);
-      expect(await service.completePayment(900, null)).toBe(true);
+      expect(await service.completeRequestPayment(paid('wompi'))).toBe(true);
       expect(payments[0].status).toBe('completed');
       expect(prisma.lodging_reservation_events.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
@@ -322,64 +494,68 @@ describe('LodgingBookingEngineService (H6.6)', () => {
       });
       expect(email.sendEmail).not.toHaveBeenCalled();
     });
-  });
 
-  describe('pago de un hold confirmado a mano', () => {
-    it('no pide devolver: registra el pago y envía la confirmación', async () => {
-      const { service, prisma, reservations, email } = build();
+    it('el listener solo toma solicitudes de holds de hotel, en el contexto de su tienda', async () => {
+      const { service, runner, payments } = build();
       await service.hold(272, HOLD);
-      reservations.confirmHold.mockResolvedValueOnce(false);
-      prisma.lodging_reservations.findFirst
-        .mockResolvedValueOnce({ status: 'confirmed' })
-        .mockResolvedValueOnce({
-          reservation_number: 'H-0040',
-          arrival_date: new Date('2026-11-20T00:00:00.000Z'),
-          departure_date: new Date('2026-11-23T00:00:00.000Z'),
-          total_amount: new Prisma.Decimal(750000),
-          customer: { email: 'huesped@example.com', first_name: 'Ana' },
-          store: { name: 'Hotel Roku' },
-          rooms: [{ adults: 2, children: 0, cancellation_policy_snapshot: null, unit_type: { name: 'Doble' } }],
-        });
+      await service.onPaymentRequestPaid(paid('wompi', { purpose: 'service_rental:40' }));
+      expect(runner.runInStoreContext).not.toHaveBeenCalled();
+      expect(payments[0].status).toBe('pending');
 
-      expect(await service.completePayment(900, null)).toBe(true);
+      await service.onPaymentRequestPaid(paid('wompi'));
+      expect(runner.runInStoreContext).toHaveBeenCalledWith(10, expect.any(Function));
+      expect(payments[0].status).toBe('completed');
+    });
 
-      const { reason } = (prisma.lodging_reservation_events.create.mock.calls[0] as any)[0].data;
-      expect(reason).not.toContain('devuélvelo');
-      expect(reason).toContain('Pago en línea recibido');
-      expect(email.sendEmail).toHaveBeenCalledTimes(1);
+    it('el link Wompi de la página de pago no dispara el camino viejo (no hay fila con ese link)', async () => {
+      const { service, events, payments } = build();
+      await service.hold(272, HOLD);
+      expect(await service.completePayment(901, 'wompi-tx-page')).toBe(false);
+      expect(payments[0].status).toBe('pending');
+      expect(events.emit).not.toHaveBeenCalled();
     });
   });
 
-  describe('expiración', () => {
-    it('el hold vencido sin pago se cancela, su pago queda cancelado y su link se cierra', async () => {
-      const { service, prisma, reservations, payments } = build();
-      await service.hold(272, HOLD);
-      prisma.lodging_reservations.findMany.mockResolvedValueOnce([{ id: 40 }]);
+  describe('pago de holds anteriores a QUI-1063 (link Wompi propio)', () => {
+    it('Wompi confirma: pago completado, asiento, reserva confirmada y email; repetir no duplica', async () => {
+      const { service, prisma, reservations, email, events, payments } = build();
+      legacyHold(payments);
+      prisma.lodging_reservations.findFirst.mockResolvedValueOnce(CONFIRMATION_ROW);
 
-      expect(await service.expireHolds(NOW)).toBe(1);
-      expect(prisma.lodging_reservations.findMany).toHaveBeenLastCalledWith({
-        where: {
-          status: 'tentative',
-          // Grace for a webhook of a payment made in the link's last minute.
-          hold_expires_at: { lt: new Date(NOW.getTime() - HOLD_PAYMENT_GRACE_MS) },
-          online_payments: { none: { status: 'completed' } },
-        },
-        select: { id: true },
+      expect(await service.completePayment(900, 'wompi-tx-1')).toBe(true);
+      expect(payments[0]).toMatchObject({
+        status: 'completed',
+        method: 'wompi_link',
+        transaction_id: 'wompi-tx-1',
+        paid_at: NOW,
       });
-      expect(reservations.releaseHold).toHaveBeenCalledWith(40, WEB_HOLD_EXPIRED_REASON);
+      expect(events.emit).toHaveBeenCalledWith('lodging.reservation_payment.received', {
+        store_id: 10,
+        reservation_payment_id: 1,
+        reservation_number: 'H-0040',
+        amount: 225000,
+        customer_id: 272,
+      });
+      expect(reservations.confirmHold).toHaveBeenCalledWith(
+        40,
+        expect.stringMatching(/^Pago en línea recibido .*225\.000 \(Wompi\)$/),
+      );
+      expect(email.sendEmail).toHaveBeenCalledTimes(1);
+
+      expect(await service.completePayment(900, 'wompi-tx-1')).toBe(false);
+      expect(events.emit).toHaveBeenCalledTimes(1);
+    });
+
+    it('si Wompi confirma después de vencer el hold, el pago se registra y el historial pide devolverlo', async () => {
+      const { service, prisma, reservations, email, events, payments } = build();
+      legacyHold(payments);
+      prisma.lodging_reservations.findMany.mockResolvedValueOnce([{ id: 40 }]);
+      await service.expireHolds(NOW);
       expect(payments[0].status).toBe('cancelled');
       expect(prisma.payment_links.updateMany).toHaveBeenCalledWith({
         where: { id: { in: [900] }, status: 'active' },
         data: { status: 'cancelled', updated_at: NOW },
       });
-    });
-
-    it('si Wompi confirma después de vencer el hold, el pago se registra, se contabiliza y el historial pide devolverlo', async () => {
-      const { service, prisma, reservations, email, events, payments } = build();
-      await service.hold(272, HOLD);
-      prisma.lodging_reservations.findMany.mockResolvedValueOnce([{ id: 40 }]);
-      await service.expireHolds(NOW);
-      expect(payments[0].status).toBe('cancelled');
 
       reservations.confirmHold.mockResolvedValueOnce(false);
       expect(await service.completePayment(900, 'wompi-tx-late')).toBe(true);
@@ -392,12 +568,68 @@ describe('LodgingBookingEngineService (H6.6)', () => {
         data: expect.objectContaining({ reason: expect.stringContaining('devuélvelo al huésped') }),
       });
       expect(email.sendEmail).not.toHaveBeenCalled();
-      // Repeated webhook: counted once.
-      expect(await service.completePayment(900, 'wompi-tx-late')).toBe(false);
-      expect(events.emit).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('pago de un hold confirmado a mano', () => {
+    it('no pide devolver: registra el pago y envía la confirmación', async () => {
+      const { service, prisma, reservations, email } = build();
+      await service.hold(272, HOLD);
+      reservations.confirmHold.mockResolvedValueOnce(false);
+      prisma.lodging_reservations.findFirst
+        .mockResolvedValueOnce({ status: 'confirmed' })
+        .mockResolvedValueOnce(CONFIRMATION_ROW);
+
+      expect(await service.completeRequestPayment(paid('transfer'))).toBe(true);
+
+      const { reason } = (prisma.lodging_reservation_events.create.mock.calls[0] as any)[0].data;
+      expect(reason).not.toContain('devuélvelo');
+      expect(reason).toContain('Transferencia confirmada');
+      expect(email.sendEmail).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('expiración', () => {
+    it('el hold vencido sin pago se cancela, su pago queda cancelado y su página de pago vencida', async () => {
+      const { service, prisma, reservations, payments } = build();
+      await service.hold(272, HOLD);
+      prisma.lodging_reservations.findMany.mockResolvedValueOnce([{ id: 40 }]);
+
+      expect(await service.expireHolds(NOW)).toBe(1);
+      expect(prisma.lodging_reservations.findMany).toHaveBeenLastCalledWith({
+        where: {
+          status: 'tentative',
+          // Grace for a payment made in the page's last minute.
+          hold_expires_at: { lt: new Date(NOW.getTime() - HOLD_PAYMENT_GRACE_MS) },
+          online_payments: { none: { status: 'completed' } },
+        },
+        select: { id: true },
+      });
+      // `expired`, not `cancelled`: a Wompi payment made before the deadline still settles.
+      expect(reservations.releaseHold).toHaveBeenCalledWith(40, WEB_HOLD_EXPIRED_REASON, {
+        request_status: 'expired',
+      });
+      expect(payments[0].status).toBe('cancelled');
     });
 
-    it('un hold que otro proceso ya resolvió no se toca', async () => {
+    it('no libera un hold cuyo comprobante de transferencia está en revisión', async () => {
+      const { service, prisma, reservations, requests } = build();
+      await service.hold(272, HOLD);
+      requests[0].status = 'awaiting_confirmation';
+
+      await service.expireHolds(NOW);
+      expect(prisma.payment_requests.findMany).toHaveBeenCalledWith({
+        where: { store_id: 10, purpose: { startsWith: 'lodging_hold:' }, status: 'awaiting_confirmation' },
+        select: { purpose: true },
+      });
+      expect(prisma.lodging_reservations.findMany).toHaveBeenLastCalledWith({
+        where: expect.objectContaining({ status: 'tentative', id: { notIn: [40] } }),
+        select: { id: true },
+      });
+      expect(reservations.releaseHold).not.toHaveBeenCalled();
+    });
+
+    it('un hold que otro proceso ya resolvió (o con comprobante en revisión) no se toca', async () => {
       const { service, prisma, reservations, payments } = build();
       await service.hold(272, HOLD);
       prisma.lodging_reservations.findMany.mockResolvedValueOnce([{ id: 40 }]);

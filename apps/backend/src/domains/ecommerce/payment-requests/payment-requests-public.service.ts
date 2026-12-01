@@ -9,11 +9,7 @@ import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { PaymentLinksService } from '../../store/payment-links/payment-links.service';
 import { hashPaymentRequestToken } from '../../store/payment-requests/payment-requests.service';
-import {
-  buildPaymentMethodsWhere,
-  ONLINE_PAGE_PROCESSING_MODES,
-  toPublicPaymentMethod,
-} from '../checkout/utils/online-payment-methods.util';
+import { listOnlinePageMethods } from '../checkout/utils/online-payment-methods.util';
 import { StartWompiDto, SubmitTransferDto } from './dto/payment-requests-public.dto';
 import { SniffedBinaryMime, sniffBinaryMime } from '@common/utils/file-signature.util';
 import { resolveStoreTimezone } from '@common/utils/store-timezone.util';
@@ -21,7 +17,7 @@ import { resolveStoreTimezone } from '@common/utils/store-timezone.util';
 export const RECEIPT_MAX_BYTES = 5 * 1024 * 1024;
 const RECEIPT_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
 
-export type PublicMethodKind = 'wompi' | 'transfer' | 'info';
+export type { PublicMethodKind } from '../checkout/utils/online-payment-methods.util';
 
 /**
  * Public side of the payment page. The token (sha256-hashed) is the only
@@ -242,34 +238,7 @@ export class PaymentRequestsPublicService {
 
   /** Online methods of the store (no cash, wallet or cash-on-delivery), as the page renders them. */
   private async listMethods(amount: number) {
-    const rows = await this.prisma.store_payment_methods.findMany({
-      where: buildPaymentMethodsWhere({
-        allowedModes: ONLINE_PAGE_PROCESSING_MODES,
-        isPickup: false,
-        isAuthenticated: false,
-      }) as any,
-      include: { system_payment_method: true },
-      orderBy: { display_order: 'asc' },
-    });
-    const methods: Array<Record<string, unknown>> = [];
-    for (const row of rows) {
-      if (row.min_amount != null && amount < Number(row.min_amount)) continue;
-      if (row.max_amount != null && amount > Number(row.max_amount)) continue;
-      const m = toPublicPaymentMethod(row as any);
-      const type = m.type as string;
-      const kind: PublicMethodKind | null =
-        type === 'wompi' ? 'wompi' : type === 'bank_transfer' ? 'transfer' : m.payment_instructions ? 'info' : null;
-      if (!kind) continue;
-      methods.push({
-        // Only transfers need the id back (to say which account was paid).
-        ...(kind === 'transfer' ? { id: m.id } : {}),
-        kind,
-        name: m.name,
-        logo_url: m.logo_url,
-        ...(m.payment_instructions ? { payment_instructions: m.payment_instructions } : {}),
-      });
-    }
-    return methods;
+    return listOnlinePageMethods(this.prisma, amount);
   }
 
   /** Same key convention as checkout receipts, under `/payment-requests`. The key is stored, never a URL. */
