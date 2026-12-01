@@ -162,4 +162,48 @@ describe('OrganizationsService.getOrganizationStats — Ganancia (QUI-1034)', ()
       2,
     );
   });
+
+  it('si fallan todas las tiendas, el panel responde con ganancia 0 y todas en failed_stores', async () => {
+    analytics.getProfitLossSummary.mockRejectedValue(new Error('db timeout'));
+
+    const stats = await run(() => service.getOrganizationStats(7, {}));
+
+    expect(stats.stats.revenue.value).toBe(0);
+    expect(stats.stats.revenue.sub_value).toBe(0);
+    expect(stats.stats.revenue.basis).toBe('cash');
+    expect(stats.failed_stores).toEqual([
+      { id: 1, name: 'Centro' },
+      { id: 2, name: 'Norte' },
+    ]);
+    // El resto del panel sigue cargando (tiendas, órdenes, gráfico).
+    expect(stats.stats.total_stores.value).toBe(2);
+    expect(stats.stats.monthly_orders.value).toBe(4);
+    expect(stats.profit_trend).toEqual([]);
+    // Mis Tiendas → Ganancias conserva su comportamiento (lanza si todas fallan).
+    await expect(
+      run(() =>
+        storesDashboard.getProfitLossSummary({
+          date_preset: DatePreset.THIS_MONTH,
+        }),
+      ),
+    ).rejects.toThrow('db timeout');
+  });
+
+  it('si una tienda falla solo en el mes anterior, aparece en failed_stores sin duplicados', async () => {
+    analytics.getProfitLossSummary.mockImplementation(async (query) => {
+      const storeId = RequestContextService.getContext()?.store_id as number;
+      if (query.date_preset === DatePreset.LAST_MONTH && storeId === 2) {
+        throw new Error('last month timeout');
+      }
+      return storeSummary(NET_PROFIT[query.date_preset][storeId]);
+    });
+
+    const stats = await run(() => service.getOrganizationStats(7, {}));
+
+    expect(stats.stats.revenue.value).toBeCloseTo(
+      12_500_000.4 - 4_392_246.15,
+      2,
+    );
+    expect(stats.failed_stores).toEqual([{ id: 2, name: 'Norte' }]);
+  });
 });

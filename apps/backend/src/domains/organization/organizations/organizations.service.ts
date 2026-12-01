@@ -1,6 +1,7 @@
 import {
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
   ForbiddenException,
   BadRequestException,
@@ -45,6 +46,8 @@ const ORGANIZATION_STATS_CACHE_TTL_MS = 120_000;
 
 @Injectable()
 export class OrganizationsService {
+  private readonly logger = new Logger(OrganizationsService.name);
+
   constructor(
     private prisma: OrganizationPrismaService,
     private globalPrisma: GlobalPrismaService,
@@ -696,7 +699,7 @@ export class OrganizationsService {
     failed_stores: Array<{ id: number; name: string }>;
   }> {
     const options = storeId ? { storeId } : {};
-    const [current, previous] = await Promise.all([
+    const [currentResult, previousResult] = await Promise.allSettled([
       this.storesDashboardService.getProfitLossSummary(
         { date_preset: DatePreset.THIS_MONTH },
         options,
@@ -706,10 +709,60 @@ export class OrganizationsService {
         options,
       ),
     ]);
+
+    const failedById = new Map<number, { id: number; name: string }>();
+    const recordFailed = (stores: Array<{ id: number; name: string }>) => {
+      for (const store of stores) {
+        if (!failedById.has(store.id)) {
+          failedById.set(store.id, { id: store.id, name: store.name });
+        }
+      }
+    };
+
+    // StoresDashboardService lanza si fallan TODAS las tiendas (comportamiento
+    // de Mis Tiendas → Ganancias). En el Panel Principal degradamos solo la
+    // tarjeta a 0 + aviso de failed_stores para no tumbar el resto del panel.
+    if (
+      currentResult.status === 'rejected' ||
+      previousResult.status === 'rejected'
+    ) {
+      const reason =
+        currentResult.status === 'rejected'
+          ? currentResult.reason
+          : previousResult.reason;
+      this.logger.warn(
+        `Cash profit comparison failed for all stores ` +
+          `(current=${currentResult.status}, previous=${previousResult.status}): ` +
+          `${(reason as Error)?.message ?? String(reason)}`,
+      );
+      const activeStores = await this.prisma.stores.findMany({
+        where: {
+          is_active: true,
+          ...(storeId ? { id: storeId } : {}),
+        },
+        select: { id: true, name: true },
+        orderBy: { id: 'asc' },
+      });
+      recordFailed(activeStores);
+    }
+
+    if (currentResult.status === 'fulfilled') {
+      recordFailed(currentResult.value.failed_stores ?? []);
+    }
+    if (previousResult.status === 'fulfilled') {
+      recordFailed(previousResult.value.failed_stores ?? []);
+    }
+
     return {
-      current: Number(current.cash.net_profit) || 0,
-      previous: Number(previous.cash.net_profit) || 0,
-      failed_stores: current.failed_stores,
+      current:
+        currentResult.status === 'fulfilled'
+          ? Number(currentResult.value.cash.net_profit) || 0
+          : 0,
+      previous:
+        previousResult.status === 'fulfilled'
+          ? Number(previousResult.value.cash.net_profit) || 0
+          : 0,
+      failed_stores: Array.from(failedById.values()),
     };
   }
 
