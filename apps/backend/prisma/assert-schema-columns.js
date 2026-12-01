@@ -39,6 +39,11 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Emisión electrónica por configuración del plan (20270115120000) ---
+  // Prisma nombra todas las columnas de subscription_plans en cada SELECT:
+  // sin la migración, resolver la suscripción, el catálogo de planes y el
+  // gate de emisión dan 500.
+  'subscription_plans.electronic_emission_enabled',
   // --- Sesión de producción del día y planta por defecto (20270112120000) ---
   // Todo movimiento de inventario, toda orden de producción y las plantas
   // nombran estas columnas en su SELECT/RETURNING: sin la migración, mover

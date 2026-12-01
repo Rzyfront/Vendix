@@ -159,4 +159,38 @@ describe('PlanFormComponent: Límites de Flujos (P7.1)', () => {
       { agent_key: 'vex', capability_key: 'agent', enabled: true, cap_value: 200, on_limit: 'warn' },
     );
   });
+
+  describe('QUI-680b: emisión electrónica (tri-estado)', () => {
+    it('a new plan starts «Sin definir» and sends electronic_emission_enabled: null', () => {
+      const cmp = setup(null);
+      expect(cmp.form.controls.electronic_emission.value).toBe('undefined');
+      cmp.form.patchValue({ code: 'nuevo', name: 'Nuevo' });
+      cmp.onSubmit();
+      const payload = service.createPlan.calls.mostRecent().args[0] as Record<string, unknown>;
+      expect(payload['electronic_emission_enabled']).toBeNull();
+      expect('electronic_emission' in payload).toBeFalse();
+    });
+
+    it('a stored NULL is saved back as NULL, never as false', () => {
+      const cmp = setup('7', stored({ electronic_emission_enabled: null }));
+      expect(cmp.form.controls.electronic_emission.value).toBe('undefined');
+      cmp.onSubmit();
+      expect(service.updatePlan.calls.mostRecent().args[1]['electronic_emission_enabled']).toBeNull();
+    });
+
+    it('loads true/false and saves the option the admin picks', () => {
+      const included = setup('7', stored({ electronic_emission_enabled: true }));
+      expect(included.form.controls.electronic_emission.value).toBe('included');
+      included.form.controls.electronic_emission.setValue('not_included');
+      included.onSubmit();
+      expect(service.updatePlan.calls.mostRecent().args[1]['electronic_emission_enabled']).toBeFalse();
+
+      TestBed.resetTestingModule();
+      const notIncluded = setup('8', stored({ electronic_emission_enabled: false }));
+      expect(notIncluded.form.controls.electronic_emission.value).toBe('not_included');
+      notIncluded.form.controls.electronic_emission.setValue('included');
+      notIncluded.onSubmit();
+      expect(service.updatePlan.calls.mostRecent().args[1]['electronic_emission_enabled']).toBeTrue();
+    });
+  });
 });

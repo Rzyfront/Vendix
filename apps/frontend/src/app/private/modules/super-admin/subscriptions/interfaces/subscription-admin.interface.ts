@@ -165,6 +165,13 @@ export interface SubscriptionPlan {
   sort_order: number;
   is_default: boolean;
 
+  /**
+   * QUI-680b: emission of electronic documents and electronic payroll.
+   * `true` included, `false` not included (emission blocked), `null` not
+   * defined (never restricts).
+   */
+  electronic_emission_enabled: boolean | null;
+
   // Hierarchy / metadata (read-only)
   parent_plan_id: number | null;
   created_at: string;
@@ -438,6 +445,8 @@ export interface CreatePlanDto {
   is_ai_plan?: boolean;
   sort_order?: number;
   is_default?: boolean;
+  /** QUI-680b: tri-state; `null` = not defined (never restricts). */
+  electronic_emission_enabled?: boolean | null;
   // Feature matrices
   ai_feature_flags?: AIFeatureFlags;
   /** T9 — full set of AI capability rows; omitted = untouched. */

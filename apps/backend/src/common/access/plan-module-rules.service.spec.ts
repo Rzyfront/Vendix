@@ -14,6 +14,7 @@ const plan = (
     is_promotional: boolean;
     billing_cycle: string;
     sort_order: number;
+    electronic_emission_enabled: boolean | null;
   }> = {},
 ) => ({
   code,
@@ -25,6 +26,7 @@ const plan = (
   archived_at: extra.archived_at ?? null,
   is_promotional: extra.is_promotional ?? false,
   sort_order: extra.sort_order ?? 0,
+  electronic_emission_enabled: extra.electronic_emission_enabled ?? null,
 });
 
 const row = (p: ReturnType<typeof plan>, module_key: string, mode: Mode) => ({
@@ -53,8 +55,24 @@ describe('PlanModuleRulesService', () => {
     row(archivedIa, 'flows', 'exclusive'),
   ];
 
-  const build = (findMany: jest.Mock) => {
-    const prisma: any = { plan_module_rules: { findMany } };
+  /** Every plan of the table: the ones with rules plus some without. */
+  const accesoExclusivo = plan('acceso-exclusivo-annual', 0, {
+    billing_cycle: 'annual',
+  });
+  const PLANS = [
+    impulsa,
+    empresarial,
+    empresarialAnnual,
+    iaBusiness,
+    archivedIa,
+    accesoExclusivo,
+  ];
+
+  const build = (findMany: jest.Mock, plans: unknown[] = PLANS) => {
+    const prisma: any = {
+      plan_module_rules: { findMany },
+      subscription_plans: { findMany: jest.fn().mockResolvedValue(plans) },
+    };
     const svc = new PlanModuleRulesService(prisma);
     jest.spyOn((svc as any).logger, 'warn').mockImplementation(() => undefined);
     return svc;
@@ -145,5 +163,93 @@ describe('PlanModuleRulesService', () => {
     });
     await expect(svc.planByCode('starter')).resolves.toBeNull();
     await expect(svc.planByCode(null)).resolves.toBeNull();
+  });
+
+  describe('emission (QUI-680b: plan configuration, not matrix)', () => {
+    const withFlag = (p: ReturnType<typeof plan>, flag: boolean | null) => ({
+      ...p,
+      electronic_emission_enabled: flag,
+    });
+    const promoEmits = plan('promo-empresarial', 1, {
+      is_promotional: true,
+      electronic_emission_enabled: true,
+    });
+    const draftEmits = plan('empresarial-draft', 2, {
+      state: 'draft',
+      electronic_emission_enabled: true,
+    });
+    const FLAGGED = [
+      withFlag(impulsa, false),
+      withFlag(empresarial, true),
+      withFlag(empresarialAnnual, true),
+      withFlag(iaBusiness, true),
+      withFlag(archivedIa, true),
+      accesoExclusivo,
+      promoEmits,
+      draftEmits,
+    ];
+
+    it('emissionEnabled reads the flag of any plan, with or without rules', async () => {
+      const svc = build(jest.fn().mockResolvedValue(ROWS), FLAGGED);
+      await expect(svc.emissionEnabled('vendix-impulsa')).resolves.toBe(false);
+      await expect(svc.emissionEnabled('empresarial-pro-monthly')).resolves.toBe(true);
+      await expect(svc.emissionEnabled('acceso-exclusivo-annual')).resolves.toBeNull();
+      await expect(svc.emissionEnabled('unknown-plan')).resolves.toBeNull();
+      await expect(svc.emissionEnabled(null)).resolves.toBeNull();
+    });
+
+    it('emissionOffers: sellable plans with flag true, cheapest first', async () => {
+      const svc = build(jest.fn().mockResolvedValue(ROWS), FLAGGED);
+      const offers = await svc.emissionOffers();
+      expect(offers.map((o) => o.code)).toEqual([
+        'empresarial-pro-monthly',
+        'ia-business',
+        'empresarial-pro-annual',
+      ]);
+      expect(offers[0]).toEqual({
+        code: 'empresarial-pro-monthly',
+        name: 'EMPRESARIAL-PRO-MONTHLY',
+        price: 89900,
+        currency: 'COP',
+        cycle: 'monthly',
+      });
+    });
+
+    it('a plan without rules carries its flag and public data', async () => {
+      const svc = build(jest.fn().mockResolvedValue([]), [
+        withFlag(accesoExclusivo, true),
+      ]);
+      await expect(svc.emissionEnabled('acceso-exclusivo-annual')).resolves.toBe(true);
+      await expect(svc.planByCode('acceso-exclusivo-annual')).resolves.toMatchObject({
+        code: 'acceso-exclusivo-annual',
+        cycle: 'annual',
+      });
+      await expect(svc.blockedModules('acceso-exclusivo-annual')).resolves.toEqual([]);
+    });
+
+    it('invalidate() reloads the flag', async () => {
+      const findMany = jest.fn().mockResolvedValue(ROWS);
+      const plans = jest
+        .fn()
+        .mockResolvedValueOnce([withFlag(impulsa, false)])
+        .mockResolvedValueOnce([withFlag(impulsa, true)]);
+      const prisma: any = {
+        plan_module_rules: { findMany },
+        subscription_plans: { findMany: plans },
+      };
+      const svc = new PlanModuleRulesService(prisma);
+      await expect(svc.emissionEnabled('vendix-impulsa')).resolves.toBe(false);
+      await expect(svc.emissionEnabled('vendix-impulsa')).resolves.toBe(false);
+      expect(plans).toHaveBeenCalledTimes(1);
+      svc.invalidate();
+      await expect(svc.emissionEnabled('vendix-impulsa')).resolves.toBe(true);
+      expect(plans).toHaveBeenCalledTimes(2);
+    });
+
+    it('DB failure with no snapshot ⇒ null and no offers (fail-open)', async () => {
+      const svc = build(jest.fn().mockRejectedValue(new Error('db down')));
+      await expect(svc.emissionEnabled('vendix-impulsa')).resolves.toBeNull();
+      await expect(svc.emissionOffers()).resolves.toEqual([]);
+    });
   });
 });

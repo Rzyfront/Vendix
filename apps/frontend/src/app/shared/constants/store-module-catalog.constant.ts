@@ -250,6 +250,11 @@ export const MODULE_ROUTE_ALIASES: Record<string, string[]> = {
   // prefix wins over `invoicing: '/admin/invoicing'`, for the URL guard and the
   // access gate alike.
   invoicing_dian_config: ['/admin/invoicing/activation'],
+  // QUI-680 (review P2-1): the fiscal wizard and its activation panel are
+  // onboarding (they were `/admin/settings/fiscal`), open on every plan:
+  // `settings` is plan exempt and wins over `fiscal_operations: '/admin/fiscal'`
+  // (longest prefix) in the enforced URL index and in the access gate alike.
+  settings: ['/admin/fiscal/wizard', '/admin/fiscal/activation'],
   // P5.7: the parent key also governs every child route, so switching off
   // "Flujos" or "Documentos" closes the whole group. An instance opens from
   // "Mis tareas", the boards and the dossiers: it answers only to `flows`,
@@ -320,10 +325,9 @@ export const MODULE_GATE_ROUTES: Record<string, string[]> = {
   reports_payments: ['/admin/reports/payments'],
   reports_accounting: ['/admin/reports/accounting'],
   reports_payroll: ['/admin/reports/payroll'],
-  // QUI-680: the fiscal wizard and its activation panel are onboarding (they
-  // were `/admin/settings/fiscal`), open on every plan: `settings` is plan
-  // exempt and wins over `fiscal_operations: '/admin/fiscal'` (longest prefix).
-  settings: ['/admin/settings', '/admin/fiscal/wizard', '/admin/fiscal/activation'],
+  // The fiscal wizard routes answer to `settings` through
+  // `MODULE_ROUTE_ALIASES` (QUI-680), which this index also reads.
+  settings: ['/admin/settings'],
   settings_ai_agents: ['/admin/settings/ai-agents'],
   help: ['/admin/help'],
   restaurant_ops: ['/admin/restaurant-ops'],
@@ -379,6 +383,17 @@ export const ORG_MODULE_ROUTES: Record<string, string[]> = {
   // open on every plan (`PLAN_ONBOARDING_KEYS`); the plan only stops emission.
   invoicing_dian_config: ['/admin/invoicing/activation', '/admin/invoicing/dian-config'],
   invoicing_resolutions: ['/admin/invoicing/resolutions'],
+  // QUI-680b: accounting configuration is fiscal onboarding, open on every
+  // plan (`PLAN_ONBOARDING_KEYS`); longest prefix wins over `accounting`.
+  // Journal entries, cartera, taxes and consolidation stay on `accounting`.
+  accounting_chart_of_accounts: ['/admin/accounting/chart-of-accounts'],
+  accounting_fiscal_periods: ['/admin/accounting/fiscal-periods'],
+  accounting_account_mappings: [
+    '/admin/accounting/configuration/mappings',
+    '/admin/accounting/account-mappings',
+  ],
+  // The org payroll settings are a section of the `/admin/payroll` screen (no
+  // own route): they stay on `payroll`; the fiscal wizard configures them.
   payroll: ['/admin/payroll'],
   subscription: ['/admin/subscriptions'],
   settings_operating_scope: ['/admin/settings/operating-scope'],

@@ -13008,6 +13008,15 @@ model subscription_plans {
   redemption_code         String?                         @unique @db.VarChar(64)
   is_popular              Boolean                         @default(false)
   is_ai_plan              Boolean                         @default(false)
+  /// QUI-680b: whether the plan emits electronic documents (invoice, credit and
+  /// debit notes, support document, POS equivalent document) and electronic
+  /// payroll. Tri-state on purpose:
+  ///   true  = emits.
+  ///   false = emission blocked (403 PLAN_MODULE_NOT_INCLUDED, reason 'emission').
+  ///   NULL  = not defined: never restricts (plans outside the matrix:
+  ///           acceso-exclusivo, trial, promotional, legacy).
+  /// Configuring the fiscal onboarding is never blocked by the plan.
+  electronic_emission_enabled Boolean?
   sort_order              Int                             @default(0)
   is_default              Boolean                         @default(false)
   plan_group_code         String?                         @db.VarChar(64)

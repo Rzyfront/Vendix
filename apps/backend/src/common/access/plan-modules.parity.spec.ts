@@ -172,8 +172,12 @@ describe('plan-modules — evaluation over the seeded matrix', () => {
 
   it('QUI-680: the fiscal onboarding is open on every plan; invoicing itself stays blocked', () => {
     expect([...PLAN_ONBOARDING_KEYS].sort()).toEqual([
+      'accounting_account_mappings',
+      'accounting_chart_of_accounts',
+      'accounting_fiscal_periods',
       'invoicing_dian_config',
       'invoicing_resolutions',
+      'payroll_settings',
     ]);
     for (const code of ['vendix-impulsa', 'emprendedor-pro-monthly', 'emprendedor-pro-annual']) {
       const blocked = planBlockedModules(code, rules);
@@ -196,6 +200,79 @@ describe('plan-modules — evaluation over the seeded matrix', () => {
         'fiscal_operations',
       );
     }
+  });
+
+  it('QUI-680b: accounting and payroll configuration is open on every plan; operating stays gated', () => {
+    for (const code of ['vendix-impulsa', 'emprendedor-pro-monthly', 'emprendedor-pro-annual']) {
+      const blocked = planBlockedModules(code, rules);
+      for (const key of [
+        'accounting_chart_of_accounts',
+        'accounting_account_mappings',
+        'accounting_fiscal_periods',
+        'payroll_settings',
+      ]) {
+        expect(blocked).not.toContain(key);
+      }
+      for (const key of [
+        'accounting',
+        'accounting_journal_entries',
+        'accounting_withholding_tax',
+        'accounting_exogenous',
+        'reports_accounting',
+        'cartera_receivables',
+        'payroll',
+        'payroll_runs',
+        'payroll_settlements',
+        'payroll_novelties',
+        'payroll_pila',
+        'fiscal_operations',
+      ]) {
+        expect(blocked).toContain(key);
+      }
+    }
+  });
+
+  it('QUI-680b: every endpoint the accounting and payroll wizard steps call is open', () => {
+    const blocked = planBlockedModules('emprendedor-pro-monthly', rules);
+    const open = (path: string, method: string) => {
+      const key = planModuleForApiPath(path, method);
+      return key === null || !blocked.includes(key);
+    };
+    for (const [path, method] of [
+      // PUC step and chart-of-accounts screen.
+      ['/api/store/accounting/chart-of-accounts', 'GET'],
+      ['/api/store/accounting/chart-of-accounts/seed-default', 'POST'],
+      ['/api/organization/accounting/chart-of-accounts/seed-default', 'POST'],
+      // Account mappings step and screen.
+      ['/api/store/accounting/account-mappings', 'GET'],
+      ['/api/store/accounting/account-mappings', 'PUT'],
+      ['/api/store/accounting/account-mappings/keys', 'GET'],
+      ['/api/store/accounting/account-mappings/reset', 'POST'],
+      ['/api/organization/accounting/mappings', 'GET'],
+      ['/api/organization/accounting/mappings', 'PUT'],
+      ['/api/organization/accounting/mappings/keys', 'GET'],
+      ['/api/organization/accounting/mappings/reset', 'POST'],
+      // Fiscal period step and screen.
+      ['/api/store/accounting/fiscal-periods', 'GET'],
+      ['/api/store/accounting/fiscal-periods', 'POST'],
+      ['/api/organization/accounting/fiscal-periods', 'POST'],
+      // Payroll settings step and screen.
+      ['/api/store/payroll/settings', 'GET'],
+      ['/api/store/payroll/settings', 'PUT'],
+      ['/api/organization/payroll/settings', 'PUT'],
+      // «Configuración Nómina» screen: yearly payroll rules.
+      ['/api/store/payroll/rules', 'GET'],
+      ['/api/store/payroll/rules/2027', 'PATCH'],
+      ['/api/store/payroll/rules/2027/apply-defaults', 'POST'],
+    ]) {
+      expect(`${method} ${path} open=${open(path, method)}`).toBe(
+        `${method} ${path} open=true`,
+      );
+    }
+    // Operating the same families stays behind the plan.
+    expect(open('/api/store/accounting/journal-entries', 'POST')).toBe(false);
+    expect(open('/api/store/payroll/runs', 'POST')).toBe(false);
+    expect(open('/api/organization/payroll/runs/1/send', 'POST')).toBe(false);
   });
 
   it('Empresarial Pro includes every gated module', () => {
@@ -263,6 +340,9 @@ describe('plan-modules — API route → module', () => {
     ['/api/store/accounting/journal-entries', 'accounting_journal_entries'],
     ['/api/store/accounting/reports/balance', 'reports_accounting'],
     ['/api/store/payroll/runs/1', 'payroll'],
+    ['/api/store/payroll/settings', 'payroll_settings'],
+    ['/api/organization/payroll/settings/defaults', 'payroll_settings'],
+    ['/api/store/payroll/settingsx', 'payroll'],
     ['/api/store/reports/payroll/summary', 'reports_payroll'],
     ['/api/store/fiscal/obligations', 'fiscal_operations'],
     ['/api/organization/accounting/mappings', 'accounting_account_mappings'],

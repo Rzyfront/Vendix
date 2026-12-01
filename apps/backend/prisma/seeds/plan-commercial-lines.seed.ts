@@ -127,6 +127,11 @@ interface CommercialPlan {
   sort_order: number;
   is_ai_plan: boolean;
   is_popular: boolean;
+  /**
+   * QUI-680b: `subscription_plans.electronic_emission_enabled`. Data of the
+   * line (Empresarial Pro and IA Business emit), never a runtime constant.
+   */
+  electronic_emission_enabled: boolean;
   feature_matrix: Prisma.InputJsonValue;
 }
 
@@ -141,6 +146,7 @@ const COMMERCIAL_PLANS: CommercialPlan[] = [
     sort_order: 5,
     is_ai_plan: false,
     is_popular: false,
+    electronic_emission_enabled: false,
     feature_matrix: [
       { key: 'usuarios-limitados-a-1-por-sesion', label: 'Usuarios limitados a 1 por sesión', enabled: true },
       { key: 'industrias-limitadas-a-2-por-tienda', label: 'Industrias limitadas a 2 por tienda', enabled: true },
@@ -158,6 +164,7 @@ const COMMERCIAL_PLANS: CommercialPlan[] = [
     sort_order: 6,
     is_ai_plan: false,
     is_popular: false,
+    electronic_emission_enabled: false,
     feature_matrix: [
       { key: 'usuarios-ilimitados', label: 'Usuarios ilimitados', enabled: true },
       { key: 'industrias-ilimitadas', label: 'Industrias ilimitadas', enabled: true },
@@ -176,6 +183,7 @@ const COMMERCIAL_PLANS: CommercialPlan[] = [
     sort_order: 7,
     is_ai_plan: false,
     is_popular: true,
+    electronic_emission_enabled: true,
     feature_matrix: [
       { key: 'todo-lo-de-emprendedor', label: 'Todo lo de Emprendedor', enabled: true },
       { key: 'facturacion-electronica-ilimitada', label: 'Facturación electrónica ilimitada', enabled: true },
@@ -193,6 +201,7 @@ const COMMERCIAL_PLANS: CommercialPlan[] = [
     sort_order: 8,
     is_ai_plan: true,
     is_popular: false,
+    electronic_emission_enabled: true,
     feature_matrix: [
       { key: 'todo-lo-de-empresarial-pro', label: 'Todo lo de Empresarial Pro', enabled: true },
       { key: 'herramientas-y-agentes-de-ia-x100', label: 'Herramientas y Agentes de IA x100', enabled: true },
@@ -229,6 +238,7 @@ export async function seedPlanCommercialLines(
       is_promotional: false,
       is_popular: plan.is_popular,
       is_ai_plan: plan.is_ai_plan,
+      electronic_emission_enabled: plan.electronic_emission_enabled,
       sort_order: plan.sort_order,
       is_default: false,
       redemption_code: null,
@@ -258,6 +268,14 @@ export async function seedPlanCommercialLines(
   for (const plan of plans) {
     const line = planLineForCode(plan.code);
     if (!line) continue;
+    // QUI-680b: quarterly/annual copies take the emission flag of their line.
+    const lineSeed = COMMERCIAL_PLANS.find((seed) => seed.line === line.id);
+    if (lineSeed) {
+      await client.subscription_plans.update({
+        where: { id: plan.id },
+        data: { electronic_emission_enabled: lineSeed.electronic_emission_enabled },
+      });
+    }
     const entries = [
       ...line.blocked.map((key) => ({ key, mode: 'blocked' as const })),
       ...line.exclusive.map((key) => ({ key, mode: 'exclusive' as const })),
