@@ -1428,6 +1428,14 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Invalid order status',
   },
+  // QUI-1063 — la orden nace de una reserva de hotel (folio): su ciclo lo
+  // manda la reserva. Reactivarla desde Órdenes dejaría las dos desincronizadas.
+  ORD_RESERVATION_LOCKED_001: {
+    code: 'ORD_RESERVATION_LOCKED_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta orden pertenece a una reserva de hotel: se gestiona desde la reserva, no se reactiva aquí',
+  },
   ORD_DELIVERED_REVERSAL_REASON_REQUIRED_001: {
     code: 'ORD_DELIVERED_REVERSAL_REASON_REQUIRED_001',
     httpStatus: 400,
