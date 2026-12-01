@@ -275,14 +275,13 @@ export class PopPaymentStepComponent {
     const balance = this.pendingBalance();
     const base = round2(balance / count);
     const start = Date.now();
-    const dates: Date[] = [];
-    for (let i = 0; i < count; i++) {
-      dates.push(new Date(start + everyDays * (i + 1) * 86_400_000));
-    }
-    // Guarda técnica: un intervalo enorme (p. ej. `1e8` días) da fechas fuera
-    // del rango de `Date`; formatearlas lanza RangeError y dejaría el FormArray
-    // a medio llenar. Se conserva el plan anterior sin tocarlo.
-    if (dates.some((d) => Number.isNaN(d.getTime()))) return false;
+    const dateAt = (i: number) => new Date(start + everyDays * (i + 1) * 86_400_000);
+    // Guarda técnica antes de materializar nada: la última fecha es la mayor.
+    // Fuera del rango de `Date` (p. ej. `1e8` días) formatearla lanza
+    // RangeError; más allá del año 9999 sale un año de 5+ cifras que el
+    // validador (compara cadenas) aceptaría. Se conserva el plan anterior.
+    if (!this.isSupportedDate(dateAt(count - 1))) return false;
+    const dates = Array.from({ length: count }, (_, i) => dateAt(i));
     const arr = this.form.controls.installments;
     arr.clear();
     let assigned = 0;
@@ -293,6 +292,18 @@ export class PopPaymentStepComponent {
     });
     this.form.updateValueAndValidity();
     return true;
+  }
+
+  /** Botón «Generar»: wrapper `void` para no devolver un boolean al listener. */
+  onGenerateClick(): void {
+    this.generateInstallments();
+  }
+
+  private isSupportedDate(date: Date): boolean {
+    return (
+      !Number.isNaN(date.getTime()) &&
+      /^\d{4}-\d{2}-\d{2}$/.test(this.dateISOFromInstant(date))
+    );
   }
 
   addInstallmentRow(): void {
@@ -331,6 +342,10 @@ export class PopPaymentStepComponent {
    * valor vacío o no numérico conserva el anterior, los decimales se truncan,
    * el mínimo es 1 y el input se reescribe con el valor realmente usado.
    *
+   * Vacío o no numérico no es una confirmación: el campo vuelve al valor
+   * anterior y no se regenera nada (aunque CUOTAS no coincida con las filas
+   * agregadas o quitadas a mano).
+   *
    * Se regenera solo si hace falta: CUOTAS cuando no coincide con el número de
    * filas; CADA (DÍAS) cuando cambió o aún no hay filas. Así se conservan las
    * cuotas editadas a mano y el `change` que sigue a un Enter es un no-op. Si la
@@ -341,7 +356,11 @@ export class PopPaymentStepComponent {
     const target = this.installmentParamSignal(field);
     const input = event.target as HTMLInputElement;
     const prev = target();
-    const next = this.parseInstallmentParam(input.value, prev);
+    const next = this.parseInstallmentParam(input.value);
+    if (next === null) {
+      input.value = String(prev);
+      return;
+    }
     target.set(next);
     input.value = String(next);
     if (this.form.controls.mode.value !== 'installments') return;
@@ -358,10 +377,11 @@ export class PopPaymentStepComponent {
     return field === 'count' ? this.installmentCount : this.installmentEveryDays;
   }
 
-  private parseInstallmentParam(raw: string, previous: number): number {
-    if (raw == null || String(raw).trim() === '') return previous;
+  /** `null` = vacío o no numérico (sin confirmación). */
+  private parseInstallmentParam(raw: string): number | null {
+    if (raw == null || String(raw).trim() === '') return null;
     const n = Number(raw);
-    if (!Number.isFinite(n)) return previous;
+    if (!Number.isFinite(n)) return null;
     return Math.max(1, Math.trunc(n));
   }
 

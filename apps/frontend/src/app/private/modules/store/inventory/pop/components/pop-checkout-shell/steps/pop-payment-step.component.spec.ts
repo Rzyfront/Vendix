@@ -346,6 +346,52 @@ describe('PopPaymentStepComponent — payment plan reactive bridge', () => {
     expect(amount.value).toBe(1000);
   });
 
+  it('(j7b) QUI-713: borrar CUOTAS y salir con filas agregadas a mano no regenera', () => {
+    const [countInput] = openInstallmentsSection();
+    // CUOTAS sigue en 2, pero hay 3 filas: «Agregar cuota» no toca el campo.
+    component.addInstallmentRow();
+    const amount = component.form.controls.installments.at(2).controls['amount'];
+    amount.setValue(1000);
+    fixture.detectChanges();
+    const rows = [...component.form.controls.installments.controls];
+    const generate = spyOn(component, 'generateInstallments').and.callThrough();
+
+    type(countInput, '');
+    commit(countInput, '');
+
+    expect(generate).not.toHaveBeenCalled();
+    expect(countInput.value).toBe('2');
+    expect(component.installmentCount()).toBe(2);
+    expect(component.form.controls.installments.controls).toEqual(rows);
+    expect(component.form.controls.installments.at(2).controls['amount']).toBe(amount);
+    expect(amount.value).toBe(1000);
+  });
+
+  it('(j6b) QUI-713: CUOTAS que lleva la última fecha más allá del año 9999 conserva el plan', () => {
+    const [countInput] = openInstallmentsSection();
+    const before = component.plan().payment_installments;
+    // 100000 cuotas cada 30 días → año ~10240; se revierte sin crear filas.
+    expect(() => commit(countInput, '100000')).not.toThrow();
+    expect(component.form.controls.installments.length).toBe(2);
+    expect(component.plan().payment_installments).toEqual(before);
+    expect(countInput.value).toBe('2');
+    expect(component.installmentCount()).toBe(2);
+  });
+
+  it('(j6c) QUI-713: CADA (DÍAS) 99000000 (fecha válida en año 273000) conserva el plan', () => {
+    const [countInput, daysInput] = openInstallmentsSection();
+    commit(countInput, '1');
+    const before = component.plan().payment_installments;
+    expect(before.length).toBe(1);
+    expect(() => commit(daysInput, '99000000')).not.toThrow();
+    expect(component.plan().payment_installments).toEqual(before);
+    expect(daysInput.value).toBe('30');
+    expect(component.installmentEveryDays()).toBe(30);
+    for (const row of component.plan().payment_installments) {
+      expect(row.scheduled_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    }
+  });
+
   it('(j8) QUI-713: "1e3" en CUOTAS se confirma como 1000 cuotas que cuadran', () => {
     const [countInput] = openInstallmentsSection();
     commit(countInput, '1e3');
@@ -390,10 +436,41 @@ describe('PopPaymentStepComponent — payment plan reactive bridge', () => {
     fixture.detectChanges();
     const rows = component.plan().payment_installments;
     expect(rows.length).toBe(2);
+    expect(rows.map((r) => r.amount)).toEqual([150000, 150000]);
     const sum = rows.reduce((s, i) => s + Number(i.amount ?? 0), 0);
-    expect(Math.abs(sum - component.pendingBalance())).toBeLessThanOrEqual(0.01);
+    expect(sum).toBe(component.pendingBalance());
     expect(el.value).toBe('2');
     expect(component.installmentsBalanced()).toBeTrue();
+  });
+
+  it('(l2) QUI-713: reparto no divisible (100 en 7) suma exactamente el saldo', () => {
+    fixture.componentRef.setInput('cartState', { summary: { total: 100 } } as any);
+    fixture.detectChanges();
+    const [countInput] = openInstallmentsSection();
+    commit(countInput, '7');
+    const amounts = component.plan().payment_installments.map((r) => r.amount);
+    expect(amounts.length).toBe(7);
+    expect(amounts.slice(0, 6).every((a) => a === 14.29)).toBeTrue();
+    expect(amounts[6]).toBe(14.26);
+    expect(Math.round(amounts.reduce((s, a) => s + a, 0) * 100)).toBe(10000);
+    expect(component.installmentsTotal()).toBe(100);
+    expect(component.pendingBalance()).toBe(100);
+    expect(component.installmentsBalanced()).toBeTrue();
+    expect(component.isValid()).toBeTrue();
+  });
+
+  it('(n) QUI-713: el botón «Generar» usa un wrapper void y regenera la plantilla', () => {
+    const [countInput] = openInstallmentsSection();
+    commit(countInput, '3');
+    component.removeInstallment(0);
+    fixture.detectChanges();
+    const btn = fixture.nativeElement.querySelector('button.gen-btn') as HTMLButtonElement;
+    const event = new MouseEvent('click', { cancelable: true });
+    btn.dispatchEvent(event);
+    fixture.detectChanges();
+    expect(event.defaultPrevented).toBeFalse();
+    expect(component.onGenerateClick()).toBeUndefined();
+    expect(component.form.controls.installments.length).toBe(3);
   });
 
   it('(m) QUI-713 H4: valores negativos se normalizan a 1 y el input lo muestra', () => {
