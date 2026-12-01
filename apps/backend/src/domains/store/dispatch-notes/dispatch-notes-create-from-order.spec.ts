@@ -268,4 +268,126 @@ describe('DispatchNotesService — createFromOrder prorratea el impuesto de lín
     expect(line.tax_amount).toBe(47500);
     expect(line.total_price).toBe(150000 + 47500);
   });
+
+  /**
+   * QUI-660 r4 — una remisión que se añade a una planilla EXISTENTE es la
+   * segunda puerta de «agrega paradas»: el repartidor asignado recibe el mismo
+   * aviso `dispatch_route.carrier_route_updated` (`stops_added`) que con
+   * `DispatchRoutesService.addStops`, y solo después del commit.
+   */
+  describe('route_assignment existing — aviso al repartidor (QUI-660 r4)', () => {
+    const ROUTE_ID = 44;
+    const DRIVER_ID = 77;
+    const EVENT = 'dispatch_route.carrier_route_updated';
+
+    let routeRow: Record<string, unknown>;
+    let txRoutesUpdate: jest.Mock;
+    let emit: jest.Mock;
+
+    const carrierNotices = () =>
+      emit.mock.calls.filter(([name]: [string]) => name === EVENT);
+
+    const createOnExistingRoute = () =>
+      service.createFromOrder(ORDER_ID, {
+        items: [
+          { order_item_id: ORDER_ITEM_ID, dispatched_quantity: 5, location_id: LOCATION_ID },
+        ],
+        route_assignment: { mode: 'existing', route_id: ROUTE_ID },
+      } as any);
+
+    beforeEach(() => {
+      routeRow = {
+        id: ROUTE_ID,
+        route_number: 'PL-0044',
+        status: 'dispatched',
+        is_carrier_route: false,
+        driver_user_id: DRIVER_ID,
+        is_primary_driver_external: false,
+        stops: [],
+      };
+      txRoutesUpdate = jest.fn().mockImplementation(async () => {
+        const { stops: _stops, status: _status, ...row } = routeRow as any;
+        return row;
+      });
+      const txMock = {
+        dispatch_notes: {
+          create: txCreate,
+          findFirst: jest.fn().mockResolvedValue({
+            id: 7,
+            order_id: ORDER_ID,
+            grand_total: 297500,
+            needs_collection: true,
+            invoice: null,
+            order: { remaining_balance: 297500 },
+          }),
+          findMany: jest.fn().mockResolvedValue([]),
+        },
+        dispatch_routes: {
+          findFirst: jest.fn().mockImplementation(async () => routeRow),
+          update: txRoutesUpdate,
+        },
+        dispatch_route_stops: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockResolvedValue({ id: 1 }),
+        },
+        orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      };
+      prismaMock.$transaction = jest
+        .fn()
+        .mockImplementation((cb: any) => cb(txMock));
+      prismaMock.orders.findFirst.mockResolvedValue(orderWith([orderItem()]));
+      emit = (service as any).eventEmitter.emit;
+    });
+
+    it('planilla asignada a un repartidor → un aviso stops_added con route_id, store_id y driver_user_id', async () => {
+      await createOnExistingRoute();
+
+      expect(txRoutesUpdate).toHaveBeenCalledTimes(1);
+      expect(carrierNotices()).toEqual([
+        [
+          EVENT,
+          {
+            store_id: STORE_ID,
+            route_id: ROUTE_ID,
+            route_number: 'PL-0044',
+            driver_user_id: DRIVER_ID,
+            change: 'stops_added',
+          },
+        ],
+      ]);
+    });
+
+    it('planilla sin conductor interno → no avisa', async () => {
+      routeRow.driver_user_id = null;
+      await createOnExistingRoute();
+      expect(txRoutesUpdate).toHaveBeenCalledTimes(1);
+      expect(carrierNotices()).toHaveLength(0);
+    });
+
+    it('ruta del pool (is_carrier_route) → no avisa', async () => {
+      routeRow.is_carrier_route = true;
+      await createOnExistingRoute();
+      expect(txRoutesUpdate).toHaveBeenCalledTimes(1);
+      expect(carrierNotices()).toHaveLength(0);
+    });
+
+    it('el actor es el propio conductor → no avisa', async () => {
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        store_id: STORE_ID,
+        user_id: DRIVER_ID,
+      } as any);
+      await createOnExistingRoute();
+      expect(txRoutesUpdate).toHaveBeenCalledTimes(1);
+      expect(carrierNotices()).toHaveLength(0);
+    });
+
+    it('si la transacción falla (planilla no editable) → no avisa', async () => {
+      routeRow.status = 'closed';
+      await expect(createOnExistingRoute()).rejects.toMatchObject({
+        errorCode: 'DSP_ROUTE_NOT_EDITABLE_001',
+      });
+      expect(txRoutesUpdate).not.toHaveBeenCalled();
+      expect(carrierNotices()).toHaveLength(0);
+    });
+  });
 });

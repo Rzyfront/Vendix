@@ -83,6 +83,15 @@ export interface DispatchRouteCarrierRouteUpdatedEvent {
   change: CarrierRouteUpdateChange;
 }
 
+/** Route fields `emitCarrierRouteUpdated` needs to decide and build the notice. */
+export interface CarrierRouteNoticeRow {
+  id: number;
+  route_number: string;
+  is_carrier_route: boolean | null;
+  driver_user_id: number | null;
+  is_primary_driver_external: boolean | null;
+}
+
 /**
  * Post-commit notice to the carrier assigned to a panel route when the STORE
  * changed it (dispatch, void, stops added, edit, reorder, stop settled or
@@ -93,13 +102,7 @@ export interface DispatchRouteCarrierRouteUpdatedEvent {
 export function emitCarrierRouteUpdated(
   eventEmitter: Pick<EventEmitter2, 'emit'>,
   store_id: number,
-  route: {
-    id: number;
-    route_number: string;
-    is_carrier_route: boolean | null;
-    driver_user_id: number | null;
-    is_primary_driver_external: boolean | null;
-  },
+  route: CarrierRouteNoticeRow,
   change: CarrierRouteUpdateChange,
 ): boolean {
   if (route.is_carrier_route) return false;
