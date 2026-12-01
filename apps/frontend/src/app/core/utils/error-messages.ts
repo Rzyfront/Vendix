@@ -1293,6 +1293,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   KITCHEN_TICKET_REVERT_ORDER_FINISHED:
     'La orden ya esta finalizada; no se puede revertir la entrega del ticket.',
   KITCHEN_TICKET_NOT_FOUND: 'Ticket de cocina no encontrado.',
+  KITCHEN_TICKET_EXPIRED:
+    'Este plato venció al cerrar el día de negocio y ya no admite cambios en cocina.',
 
   // Recetas por variante (`RecipesService.create`). El rendimiento de una
   // receta es el par (plato, variante): un plato CON variantes exige indicar

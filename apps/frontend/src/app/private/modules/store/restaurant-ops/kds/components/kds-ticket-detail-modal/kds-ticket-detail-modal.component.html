@@ -373,7 +373,7 @@
         </app-button>
       } @else {
         <span class="text-[12px] text-[var(--color-text-secondary)] flex items-center gap-1">
-          <app-icon [name]="t.status === 'delivered' ? 'check-circle' : 'x-circle'" [size]="14" />
+          <app-icon [name]="t.status === 'delivered' ? 'check-circle' : t.status === 'expired' ? 'hourglass' : 'x-circle'" [size]="14" />
           {{ statusLabel() }}
         </span>
       }

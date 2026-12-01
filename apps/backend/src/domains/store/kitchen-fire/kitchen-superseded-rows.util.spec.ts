@@ -29,7 +29,7 @@ describe('kitchen-superseded-rows.util (QUI-892)', () => {
         .mockResolvedValueOnce([{ status: 'cancelled' }]);
       const res = await closeSupersededKitchenRows(c, [5]);
       expect(c.kitchen_ticket_items.updateMany).toHaveBeenCalledWith({
-        where: { order_item_id: 5, id: { lt: 20 }, status: { notIn: ['delivered', 'cancelled'] } },
+        where: { order_item_id: 5, id: { lt: 20 }, status: { notIn: ['delivered', 'cancelled', 'expired'] } },
         data: expect.objectContaining({ status: 'cancelled' }),
       });
       expect(c.kitchen_tickets.update).toHaveBeenCalledWith({
@@ -63,6 +63,15 @@ describe('kitchen-superseded-rows.util (QUI-892)', () => {
       expect(res).toEqual([7]);
     });
 
+    it('QUI-761 — nunca reescribe una fila vieja expired (queda fuera del notIn)', async () => {
+      const c = makeClient();
+      c.kitchen_ticket_items.findFirst.mockResolvedValue({ id: 20, status: 'delivered' });
+      c.kitchen_ticket_items.findMany.mockResolvedValueOnce([]);
+      expect(await closeSupersededKitchenRows(c, [5])).toEqual([]);
+      expect(c.kitchen_ticket_items.findMany.mock.calls[0][0].where.status.notIn).toContain('expired');
+      expect(c.kitchen_ticket_items.updateMany).not.toHaveBeenCalled();
+    });
+
     it('no hace nada si la última fila no está delivered', async () => {
       const c = makeClient();
       c.kitchen_ticket_items.findFirst.mockResolvedValue({ id: 20, status: 'pending' });
@@ -86,6 +95,15 @@ describe('kitchen-superseded-rows.util (QUI-892)', () => {
         order_id: 9,
         cancelled_at: null,
       });
+    });
+
+    it('QUI-761 — una línea cuya última fila venció (expired) ya no bloquea', async () => {
+      const c = makeClient();
+      c.order_items.findMany.mockResolvedValue([
+        { id: 1, product_name: 'A', kitchen_ticket_items: [{ status: 'expired', quantity: 1, variant_label: null }] },
+        { id: 2, product_name: 'B', kitchen_ticket_items: [{ status: 'cancelled', quantity: 1, variant_label: null }] },
+      ]);
+      expect(await findLinesAwaitingKitchenDelivery(c, 9)).toEqual([]);
     });
 
     it('tolera lines undefined', async () => {

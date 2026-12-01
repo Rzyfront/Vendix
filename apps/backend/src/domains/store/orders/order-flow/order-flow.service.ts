@@ -6083,6 +6083,11 @@ export class OrderFlowService {
     }
     const wasFired = base.wasFired;
     const preparedFired = wasFired && item.products?.product_type === 'prepared';
+    // QUI-761 — `expired` deliberately falls into the disposition branch, like
+    // `in_preparation`/`ready`: an expired dish may have been cooked before the
+    // business day closed, so staff choose whether to reuse or waste the
+    // ingredients. Its KDS row still yields to `cancelled` via
+    // `cancelLatestKitchenItemInTx`.
     const isPendingTicket = wasFired && base.ticketStatus === 'pending';
     const requiresCancellationType = preparedFired && !isPendingTicket;
     const result = { ...base, preparedFired, isPendingTicket, requiresCancellationType };
@@ -6091,8 +6096,11 @@ export class OrderFlowService {
         ...result,
         blocked: {
           code: ErrorCodes.TABLE_SESSION_ADD_ITEMS_INVALID,
+          // QUI-761 — an expired dish never reached the customer: own wording.
           message:
-            'El plato ya está en preparación o más avanzado: elige reutilizar los insumos o desecharlos antes de cancelar.',
+            base.latestKitchenItemStatus === 'expired'
+              ? 'El plato venció sin entregarse: elige reutilizar o desechar los insumos.'
+              : 'El plato ya está en preparación o más avanzado: elige reutilizar los insumos o desecharlos antes de cancelar.',
           phase: 'cancellation_type',
         },
       };
@@ -6604,8 +6612,13 @@ export class OrderFlowService {
   /**
    * Sincronía cancelado orden↔cocina (regla del dueño): toda cancelación de
    * una línea del lado orden deja su ÚLTIMA fila `kitchen_ticket_items` en
-   * `cancelled`, sea cual sea su estado (pending, in_preparation, ready y
-   * también `delivered`), dentro de la misma tx del llamador.
+   * `cancelled`, sea cual sea su estado (pending, in_preparation, ready,
+   * `expired` y también `delivered`), dentro de la misma tx del llamador.
+   * QUI-761 — `expired` cede aquí a propósito: es terminal para el KDS (sus
+   * transiciones, el refund y el cierre de filas superadas no lo tocan), pero
+   * cancelar la línea u orden lo pasa a `cancelled` como a cualquier fila
+   * viva; la disposición reuse/waste la elige el personal (puede haberse
+   * cocinado antes del cierre).
    *
    * `KitchenFireService.cancelTicketItemInTx` rechaza `delivered`, así que
    * acá se escribe directo la fila por PK y se recalcula el encabezado con la
@@ -8292,7 +8305,9 @@ export class OrderFlowService {
 
       // Sincronía cancelado orden↔cocina: con la orden cancelada NINGUNA fila
       // KDS puede seguir viva ni `delivered` (líneas no `prepared`, tickets ya
-      // entregados y cualquier fila que las ramas de arriba no cubrieran).
+      // entregados, filas `expired` (QUI-761: ceden a `cancelled` como
+      // cualquier fila viva, con la disposición que eligió el personal) y
+      // cualquier fila que las ramas de arriba no cubrieran).
       // Los tickets con filas vivas pasan a `cancelled` y se emiten post-commit.
       const liveKdsRows = await tx.kitchen_ticket_items.findMany({
         where: {

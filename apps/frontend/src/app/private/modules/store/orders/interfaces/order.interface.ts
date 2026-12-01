@@ -612,11 +612,11 @@ export interface OrderItem {
    */
   kitchen_ticket_items?: Array<{
     id: number;
-    status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled';
+    status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled' | 'expired';
     kitchen_ticket_id: number;
     kitchen_ticket?: {
       id: number;
-      status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled';
+      status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled' | 'expired';
       daily_number?: number | null;
       fired_at?: string | Date | null;
     };
@@ -1545,7 +1545,13 @@ export interface ItemChangesPreviewLine {
   action: 'add' | 'increase' | 'decrease' | 'remove' | 'reprice';
   quantity_before: number | null;
   quantity_after: number;
-  kitchen_status: 'none' | 'pending' | 'in_preparation' | 'ready' | 'delivered';
+  kitchen_status:
+    | 'none'
+    | 'pending'
+    | 'in_preparation'
+    | 'ready'
+    | 'delivered'
+    | 'expired';
   kitchen_ticket_number: number | null;
   kitchen_effect: 'none' | 'fire' | 'cancel_ticket_item';
   stock_effect:

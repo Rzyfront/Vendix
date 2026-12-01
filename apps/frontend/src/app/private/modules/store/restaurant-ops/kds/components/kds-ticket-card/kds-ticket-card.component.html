@@ -272,10 +272,10 @@
         <app-icon slot="icon" name="x" [size]="14" />
         Cancelar
       </app-button>
-    } @else if (showDelivered() && (ticket().status === 'delivered' || ticket().status === 'cancelled')) {
+    } @else if (showDelivered() && (ticket().status === 'delivered' || ticket().status === 'cancelled' || ticket().status === 'expired')) {
       <span class="kds-card__closed">
         <app-icon
-          [name]="ticket().status === 'delivered' ? 'check-circle' : 'x-circle'"
+          [name]="ticket().status === 'delivered' ? 'check-circle' : ticket().status === 'expired' ? 'hourglass' : 'x-circle'"
           [size]="16"
         />
         {{ statusLabel() }}

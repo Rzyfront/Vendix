@@ -666,7 +666,7 @@
                               >
                                 <app-icon name="chef-hat" [size]="11"></app-icon>
                                 {{ kitchenStatusLabel(status) }}
-                                @if (status !== 'cancelled' && ticketNumberFor(item) != null) {
+                                @if (status !== 'cancelled' && status !== 'expired' && ticketNumberFor(item) != null) {
                                   <span class="status-extra">
                                     · #{{ ticketNumberFor(item) }} · {{ firedMinutesFor(item) }} min
                                   </span>

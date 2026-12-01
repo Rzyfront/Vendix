@@ -1,5 +1,5 @@
 import { OrderItem } from '../../interfaces/order.interface';
-import { kitchenProgressLabel, summarizeOrderKitchen } from './order-kitchen-summary.util';
+import { kitchenProgressLabel, kitchenStatusLabel, summarizeOrderKitchen } from './order-kitchen-summary.util';
 
 function item(
   id: number,
@@ -97,5 +97,46 @@ describe('summarizeOrderKitchen', () => {
       }),
     ]);
     expect(summary.status).toBe('cancelled');
+  });
+
+  // QUI-761 — expired (business day closed without delivery).
+  it('labels an order with only expired dishes as vencido, not sin enviar', () => {
+    const summary = summarizeOrderKitchen([
+      item(1, {
+        inventory_consumed_at_fire: true,
+        kitchen_ticket_items: [{ id: 1, status: 'expired', kitchen_ticket_id: 10 }],
+      }),
+    ]);
+    expect(summary.status).toBe('expired');
+    expect(summary.pendingItemIds).toEqual([]);
+    expect(summary.completedQuantity).toBe(0);
+    expect(kitchenStatusLabel(summary.status)).toBe('vencido');
+  });
+
+  it('ranks expired as a bottleneck over ready/delivered regardless of line order', () => {
+    const expired = item(1, {
+      inventory_consumed_at_fire: true,
+      kitchen_ticket_items: [{ id: 1, status: 'expired', kitchen_ticket_id: 10 }],
+    });
+    const delivered = item(2, {
+      inventory_consumed_at_fire: true,
+      kitchen_ticket_items: [{ id: 2, status: 'delivered', kitchen_ticket_id: 11 }],
+    });
+    expect(summarizeOrderKitchen([expired, delivered]).status).toBe('expired');
+    expect(summarizeOrderKitchen([delivered, expired]).status).toBe('expired');
+  });
+
+  it('keeps an in-flight dish slower than an expired one', () => {
+    const summary = summarizeOrderKitchen([
+      item(1, {
+        inventory_consumed_at_fire: true,
+        kitchen_ticket_items: [{ id: 1, status: 'expired', kitchen_ticket_id: 10 }],
+      }),
+      item(2, {
+        inventory_consumed_at_fire: true,
+        kitchen_ticket_items: [{ id: 2, status: 'in_preparation', kitchen_ticket_id: 11 }],
+      }),
+    ]);
+    expect(summary.status).toBe('in_preparation');
   });
 });

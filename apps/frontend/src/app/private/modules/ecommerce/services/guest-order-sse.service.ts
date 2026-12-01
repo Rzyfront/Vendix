@@ -69,13 +69,14 @@ function kitchenItemKey(raw: {
  */
 const MAX_BACKOFF_MS = 30_000;
 
-/** Kitchen statuses the guest UI understands (5-state KDS vocabulary). */
+/** Kitchen statuses the guest UI understands (KDS vocabulary + QUI-761 `expired`). */
 const KNOWN_KITCHEN_STATUSES = new Set([
   'pending',
   'in_preparation',
   'ready',
   'delivered',
   'cancelled',
+  'expired',
 ]);
 
 /**

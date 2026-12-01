@@ -295,6 +295,8 @@ export class KdsTicketDetailModalComponent {
         return 'info';
       case 'cancelled':
         return 'error';
+      case 'expired':
+        return 'neutral';
       default:
         return 'neutral';
     }
@@ -302,7 +304,7 @@ export class KdsTicketDetailModalComponent {
 
   readonly isTerminal = computed(() => {
     const s = this.ticketDisplay()?.status;
-    return s === 'delivered' || s === 'cancelled';
+    return s === 'delivered' || s === 'cancelled' || s === 'expired';
   });
 
   /**
@@ -340,11 +342,11 @@ export class KdsTicketDetailModalComponent {
    * Un ticket es reversible desde cualquier estado distinto de
    * `pending` (que es el estado inicial y no tiene paso anterior).
    * Es decir: in_preparation / ready / delivered / cancelled SÍ;
-   * pending y sin-ticket NO.
+   * pending, expired (QUI-761: terminal sin acciones) y sin-ticket NO.
    */
   readonly canRevert = computed(() => {
     const s = this.ticketDisplay()?.status;
-    return s != null && s !== 'pending';
+    return s != null && s !== 'pending' && s !== 'expired';
   });
 
   /**
