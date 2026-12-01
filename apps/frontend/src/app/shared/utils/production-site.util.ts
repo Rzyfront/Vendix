@@ -48,3 +48,35 @@ export function productionSiteOptions(
     { value: 'plant' as const, label: 'Planta' },
   ];
 }
+
+/**
+ * QUI-1001 — qué API y pantalla de producción sirven a la tienda.
+ *
+ * Producción (`store/production-orders/*`, `/admin/restaurant-ops/production`)
+ * es de restaurante y su guard de industria (`restaurant_ops_production`) es de
+ * enforcement duro: una tienda solo manufactura recibe 403. Planta tiene su
+ * propia API (`store/manufacturing/orders/*`, guard `manufacturing_orders`) y
+ * sus propias pantallas, sobre las mismas filas de `production_orders` y el
+ * mismo stream de eventos.
+ *  - `restaurant`: la tienda tiene restaurante (también restaurante + manufactura:
+ *    su stream pasa el guard y lleva los eventos de cocina y de planta).
+ *  - `manufacturing`: solo manufactura → Planta.
+ *  - `null`: ninguna de las dos → no hay producción que abrir.
+ */
+export type ProductionScope = 'restaurant' | 'manufacturing';
+
+export function productionScopeFor(industries: Industries): ProductionScope | null {
+  if (has(industries, 'restaurant')) return 'restaurant';
+  if (has(industries, 'manufacturing')) return 'manufacturing';
+  return null;
+}
+
+/** Ruta del detalle de una orden de producción según el scope de la tienda. */
+export function productionOrderDetailRoute(
+  scope: ProductionScope | null,
+  id: number,
+): [string, number] | null {
+  if (scope === 'restaurant') return ['/admin/restaurant-ops/production/orders', id];
+  if (scope === 'manufacturing') return ['/admin/manufacturing/orders', id];
+  return null;
+}

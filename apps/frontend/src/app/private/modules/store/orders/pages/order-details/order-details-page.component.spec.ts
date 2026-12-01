@@ -11,6 +11,7 @@ import {
   cancelPaymentCopy,
   isCodAwaitingConfirmation, isOrderEligibleForSplitCreation,
   isManualPaymentPending, isOrderSplitLocked, OrderDetailsPageComponent,
+  productionDetailTarget,
 } from './order-details-page.component';
 import { Order, OrderItem, OrderEvent } from '../../interfaces/order.interface';
 import {
@@ -916,6 +917,48 @@ describe('T8 — cancelar un plato con el sistema ocupado (503)', () => {
     pending[0].error(new Error('boom'));
 
     expect(self.toastService.error).toHaveBeenCalledOnceWith('Error al cancelar el plato');
+  });
+});
+
+describe('QUI-1001 (revisión #1460) — pastilla de producción según la industria', () => {
+  const po = { id: 42, order_number: 'PO-42', status: 'in_progress' } as any;
+
+  const build = (industries: string[]) => {
+    const showProductionDetail = signal(false);
+    const productionDetailId = signal<number | null>(null);
+    const router = jasmine.createSpyObj('Router', ['navigate']);
+    const self = {
+      productionDetailTarget: () => productionDetailTarget(industries),
+      showProductionDetail,
+      productionDetailId,
+      router,
+    };
+    OrderDetailsPageComponent.prototype.openProductionDetail.call(self as any, po);
+    return { showProductionDetail, productionDetailId, router };
+  };
+
+  it('restaurante (solo o combinado): abre el modal de siempre, sin navegar', () => {
+    for (const industries of [['restaurant'], ['restaurant', 'manufacturing']]) {
+      const { showProductionDetail, productionDetailId, router } = build(industries);
+      expect(showProductionDetail()).toBeTrue();
+      expect(productionDetailId()).toBe(42);
+      expect(router.navigate).not.toHaveBeenCalled();
+    }
+  });
+
+  it('solo manufacturing: no abre el modal (su API da 403) y va al detalle de Planta', () => {
+    const { showProductionDetail, router } = build(['manufacturing']);
+    expect(showProductionDetail()).toBeFalse();
+    expect(router.navigate).toHaveBeenCalledWith(['/admin/manufacturing/orders', 42]);
+  });
+
+  it('retail/service: la pastilla es informativa, no abre ni navega', () => {
+    for (const industries of [['retail'], ['service'], []]) {
+      expect(productionDetailTarget(industries)).toBeNull();
+      const { showProductionDetail, router } = build(industries);
+      expect(showProductionDetail()).toBeFalse();
+      expect(router.navigate).not.toHaveBeenCalled();
+    }
   });
 });
 

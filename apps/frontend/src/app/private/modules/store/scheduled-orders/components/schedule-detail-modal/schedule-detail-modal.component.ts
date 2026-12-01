@@ -11,9 +11,14 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import {
+  productionOrderDetailRoute,
+  productionScopeFor,
+} from '../../../../../../shared/utils/production-site.util';
 import {
   ButtonComponent,
   ModalComponent,
@@ -197,6 +202,7 @@ export class ScheduleDetailModalComponent {
   private readonly settings = inject(StoreSettingsFacade);
   private readonly destroyRef = inject(DestroyRef);
   private readonly sse = inject(ProductionSseService);
+  private readonly auth = inject(AuthFacade);
 
   readonly scheduleId = input<number | null>(null);
   readonly isOpen = model<boolean>(false);
@@ -220,9 +226,18 @@ export class ScheduleDetailModalComponent {
     void this.router.navigate(['/admin/orders', orderId]);
   }
 
+  /**
+   * QUI-1001: restaurant opens Producción's detail; a manufacturing-only store
+   * opens Planta's (Producción answers 403 / paywall there).
+   */
   goToProduction(productionOrderId: number): void {
+    const route = productionOrderDetailRoute(
+      productionScopeFor(this.auth.storeIndustries()),
+      productionOrderId,
+    );
+    if (!route) return;
     this.isOpen.set(false);
-    void this.router.navigate(['/admin/restaurant-ops/production/orders', productionOrderId]);
+    void this.router.navigate(route);
   }
 
   productionStatus(po: ProductionOrderRef): string {
@@ -263,14 +278,13 @@ export class ScheduleDetailModalComponent {
         this.load(id);
       }
     });
-    // Production state changed elsewhere: refresh the open detail silently.
-    // Without production read permission the stream would answer 403: do not open it.
-    if (this.sse.canStream()) {
-      this.sse.listen(this.destroyRef, () => {
-        const id = this.scheduleId();
-        if (this.isOpen() && id !== null) this.load(id, true);
-      });
-    }
+    // Production state changed elsewhere: refresh the open detail silently, on
+    // the stream of the store industry (QUI-1001). Without read permission on
+    // it nothing opens (it would answer 403).
+    this.sse.listenForStore(this.destroyRef, () => {
+      const id = this.scheduleId();
+      if (this.isOpen() && id !== null) this.load(id, true);
+    });
   }
 
   private load(id: number, silent = false): void {

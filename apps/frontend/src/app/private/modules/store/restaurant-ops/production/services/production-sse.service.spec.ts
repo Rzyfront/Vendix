@@ -1,3 +1,4 @@
+import { DestroyRef } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { StreamTicketService } from '../../../../../../core/services/stream-ticket.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -19,6 +20,7 @@ describe('ProductionSseService — S21', () => {
   let service: ProductionSseService;
   let instances: EventSourceStub[];
   let permissions: string[];
+  let industries: string[];
   let ticketCounter: number;
   let streamUrlSpy: jasmine.Spy;
 
@@ -43,6 +45,7 @@ describe('ProductionSseService — S21', () => {
   beforeEach(() => {
     instances = [];
     permissions = [];
+    industries = ['restaurant'];
     ticketCounter = 0;
     (globalThis as unknown as { EventSource: unknown }).EventSource = EventSourceStub;
     streamUrlSpy = jasmine
@@ -56,6 +59,7 @@ describe('ProductionSseService — S21', () => {
           provide: AuthFacade,
           useValue: {
             hasAnyPermission: (list: string[]) => list.some((p) => permissions.includes(p)),
+            storeIndustries: () => industries,
           },
         },
         {
@@ -203,5 +207,78 @@ describe('ProductionSseService — S21', () => {
     await flush();
     expect(instances.length).toBe(3);
     release();
+  });
+
+  describe('QUI-1001 listenForStore: stream de la industria de la tienda', () => {
+    /** DestroyRef mínimo: guarda los callbacks para soltar la conexión al final. */
+    const makeDestroyRef = () => {
+      const callbacks: Array<() => void> = [];
+      return {
+        ref: {
+          onDestroy: (cb: () => void) => {
+            callbacks.push(cb);
+            return () => undefined;
+          },
+          destroyed: false,
+        } as unknown as DestroyRef,
+        destroy: () => callbacks.forEach((cb) => cb()),
+      };
+    };
+
+    /** URL base pedida al servicio de tickets (el EventSource se abre tras el ticket). */
+    const requestedStream = () => streamUrlSpy.calls.mostRecent()?.args[0] as string | undefined;
+
+    it('solo manufactura abre el stream de Planta (el de restaurante responde 403 ahí)', async () => {
+      industries = ['manufacturing'];
+      permissions = ['store:manufacturing:orders:read'];
+      const d = makeDestroyRef();
+      expect(service.listenForStore(d.ref, () => undefined)).toBeTrue();
+      await flush();
+      expect(instances.length).toBe(1);
+      expect(requestedStream()).toMatch(/\/store\/manufacturing\/orders\/stream$/);
+      expect(instances[0].url).toContain('/store/manufacturing/orders/stream?stream_ticket=');
+      d.destroy();
+    });
+
+    it('restaurante sigue en su stream, sin cambios', async () => {
+      industries = ['restaurant'];
+      permissions = ['store:production_orders:read'];
+      const d = makeDestroyRef();
+      expect(service.listenForStore(d.ref, () => undefined)).toBeTrue();
+      await flush();
+      expect(requestedStream()).toMatch(/\/store\/production-orders\/stream$/);
+      expect(instances[0].url).toContain('/store/production-orders/stream?stream_ticket=');
+      d.destroy();
+    });
+
+    it('restaurante + manufactura usa el de restaurante (mismos eventos, pasa su guard)', async () => {
+      industries = ['restaurant', 'manufacturing'];
+      permissions = ['store:manufacturing:orders:read'];
+      const d = makeDestroyRef();
+      expect(service.listenForStore(d.ref, () => undefined)).toBeTrue();
+      await flush();
+      expect(requestedStream()).toMatch(/\/store\/production-orders\/stream$/);
+      d.destroy();
+    });
+
+    it('retail o servicio no abren ningún stream', async () => {
+      permissions = ['store:production_orders:read', 'store:manufacturing:orders:read'];
+      for (const list of [['retail'], ['service']]) {
+        industries = list;
+        expect(service.listenForStore(makeDestroyRef().ref, () => undefined)).toBeFalse();
+      }
+      await flush();
+      expect(streamUrlSpy).not.toHaveBeenCalled();
+      expect(instances.length).toBe(0);
+    });
+
+    it('sin el permiso de lectura de Planta, una tienda solo manufactura no lo abre', async () => {
+      industries = ['manufacturing'];
+      permissions = ['store:production_orders:read'];
+      expect(service.listenForStore(makeDestroyRef().ref, () => undefined)).toBeFalse();
+      await flush();
+      expect(streamUrlSpy).not.toHaveBeenCalled();
+      expect(instances.length).toBe(0);
+    });
   });
 });
