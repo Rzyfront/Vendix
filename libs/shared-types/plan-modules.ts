@@ -163,11 +163,22 @@ export function planLineForCode(code: string | null | undefined): PlanLine | nul
 // ── Keys the plan layer never blocks ──────────────────────────────────────
 
 /**
- * Dashboard, subscription (where the customer pays), account settings, help
- * and support stay open on every plan, even if a rule names them.
+ * QUI-680: configuring DIAN and the numbering resolutions is open on every
+ * plan; the plan only stops the emission (backend emission gates).
+ */
+export const PLAN_ONBOARDING_KEYS: readonly string[] = [
+  'invoicing_dian_config',
+  'invoicing_resolutions',
+];
+
+/**
+ * Dashboard, subscription (where the customer pays), account settings, help,
+ * support and the fiscal onboarding (`PLAN_ONBOARDING_KEYS`) stay open on
+ * every plan, even if a rule names them.
  */
 export function isPlanExemptKey(key: string): boolean {
   return (
+    PLAN_ONBOARDING_KEYS.includes(key) ||
     key === 'dashboard' ||
     key === 'subscription' ||
     key === 'consultations' ||

@@ -288,6 +288,10 @@ export const MODULE_ROUTE_ALIASES: Record<string, string[]> = {
  * positive map and are not offered in the "Módulos del Panel" editor yet (F5).
  */
 export const MODULE_GATE_ROUTES: Record<string, string[]> = {
+  // QUI-680: the DIAN activation wizard is fiscal onboarding, open on every
+  // plan (`PLAN_ONBOARDING_KEYS`); the plan only stops the emission. Longest
+  // prefix wins over `invoicing: '/admin/invoicing'`.
+  invoicing_dian_config: ['/admin/invoicing/activation'],
   vex: ['/admin/vex'],
   subscription: ['/admin/subscription'],
   consultations: ['/admin/consultations'],
@@ -367,6 +371,10 @@ export const ORG_MODULE_ROUTES: Record<string, string[]> = {
   fiscal_operations: ['/admin/fiscal'],
   purchase_orders: ['/admin/purchase-orders'],
   invoicing: ['/admin/invoicing'],
+  // QUI-680: fiscal onboarding (activation wizard, DIAN config, resolutions) is
+  // open on every plan (`PLAN_ONBOARDING_KEYS`); the plan only stops emission.
+  invoicing_dian_config: ['/admin/invoicing/activation', '/admin/invoicing/dian-config'],
+  invoicing_resolutions: ['/admin/invoicing/resolutions'],
   payroll: ['/admin/payroll'],
   subscription: ['/admin/subscriptions'],
   settings_operating_scope: ['/admin/settings/operating-scope'],

@@ -1,4 +1,4 @@
-import { Injectable, Inject, Logger } from '@nestjs/common';
+import { Injectable, Inject, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -7,6 +7,7 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { PayrollCalculationService } from '../calculation/payroll-calculation.service';
 import { PayrollRulesService } from '../calculation/payroll-rules.service';
 import { NoveltiesService } from '../novelties/novelties.service';
+import { PlanEmissionGateService } from '../../subscriptions/services/plan-emission-gate.service';
 import {
   PAYROLL_PROVIDER,
   PayrollProviderAdapter,
@@ -89,7 +90,28 @@ export class PayrollFlowService {
     private readonly payroll_provider: PayrollProviderAdapter,
     private readonly dian_payroll_provider: DianPayrollProvider,
     private readonly novelties_service?: NoveltiesService,
+    // QUI-680: el plan bloquea transmitir la nómina electrónica si no la
+    // incluye. Opcional por los specs que construyen con `new` y contextos sin
+    // `SubscriptionsModule`; sin él no se consulta el plan.
+    @Optional()
+    private readonly plan_emission_gate?: PlanEmissionGateService,
   ) {}
+
+  /**
+   * QUI-680: transmitir la nómina electrónica exige un plan que incluya
+   * `payroll`, aunque se llegue por un camino interno que no pasa por el
+   * `PlanAccessGuard`. Va antes de cualquier transmisión o cambio de estado.
+   */
+  private async assertPlanIncludesPayroll(run: {
+    organization_id: number | null;
+    store_id: number | null;
+  }): Promise<void> {
+    const context = RequestContextService.getContext();
+    await this.plan_emission_gate?.assertIncludes('payroll', {
+      organization_id: run.organization_id ?? context?.organization_id ?? null,
+      store_id: run.store_id ?? context?.store_id ?? null,
+    });
+  }
 
   private getContext() {
     const context = RequestContextService.getContext();
@@ -465,6 +487,7 @@ export class PayrollFlowService {
    */
   async send(id: number) {
     const run = await this.getPayrollRun(id);
+    await this.assertPlanIncludesPayroll(run);
 
     this.validateTransition(run.status, 'sent');
 
@@ -630,6 +653,7 @@ export class PayrollFlowService {
    */
   async sendToDian(id: number) {
     const run = await this.getPayrollRun(id);
+    await this.assertPlanIncludesPayroll(run);
 
     // Only allow sending to DIAN from approved or paid status
     if (!['approved', 'paid'].includes(run.status)) {
@@ -749,6 +773,7 @@ export class PayrollFlowService {
     },
   ) {
     const run = await this.getPayrollRun(payroll_run_id);
+    await this.assertPlanIncludesPayroll(run);
 
     // Adjustment notes can only be sent for runs already sent/accepted/paid
     if (!['sent', 'accepted', 'paid'].includes(run.status)) {
