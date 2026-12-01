@@ -101,7 +101,8 @@ describe('expandProduction', () => {
       explode,
       addonToStock,
     );
-    expect(addonToStock).toHaveBeenCalledWith(20, 0.5, 'kg'); // 0.25 kg × 2 unidades
+    // 0.25 kg × 2 unidades; the 4th argument names the add-on in a unit error (R5).
+    expect(addonToStock).toHaveBeenCalledWith(20, 0.5, 'kg', undefined);
     expect(consumption).toEqual([{ product_id: 20, variant_id: null, quantity: 500 }]);
   });
 

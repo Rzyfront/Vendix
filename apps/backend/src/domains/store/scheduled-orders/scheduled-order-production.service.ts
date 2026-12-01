@@ -136,6 +136,7 @@ export class ScheduledOrderProductionService implements OnModuleInit {
             component_variant_id: true,
             quantity: true,
             uom: true,
+            option_name: true,
           },
         },
       },
@@ -472,11 +473,14 @@ export class ScheduledOrderProductionService implements OnModuleInit {
     const lines: ProductionLineInput[] = [];
     for (const s of pending) lines.push(...(await this.loadLines(client, store_id, s.order_id)).lines);
     // Add-ons list their own component (QUI-1000 R4), in its stock unit.
+    // QUI-1000 R5: read-only summary, so an add-on whose unit does not convert
+    // is left out instead of breaking the day's list; the consumption itself
+    // rejects it with OPT_UOM_INCOMPATIBLE / OPT_UOM_UNKNOWN.
     const { consumption } = await expandProduction(
       lines,
       this.finder(client),
       this.exploder(client),
-      createAddonStockConverter(client),
+      createAddonStockConverter(client, { strict: false }),
     );
     const products = consumption.length
       ? await client.products.findMany({

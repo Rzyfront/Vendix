@@ -127,6 +127,8 @@ export type FireAddonOption = {
   component_variant_id: number | null;
   quantity: any;
   uom?: string | null;
+  /** Snapshot name, so a unit error names the add-on (QUI-1000 R5). */
+  option_name?: string | null;
 };
 
 /**

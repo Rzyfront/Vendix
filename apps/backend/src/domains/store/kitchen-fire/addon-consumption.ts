@@ -8,6 +8,7 @@ import {
   resolveBatchLines,
 } from '../recipes/batch-bom-resolver';
 import { type UomRef, convertAmount } from '../../../common/money-kernel/uom-conversion';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 
 /**
  * Add-on expansion shared by every path that consumes a sold add-on
@@ -172,6 +173,8 @@ export interface ProductionLineInput {
     quantity: number;
     /** Unit the add-on quantity is captured in (`order_item_options.uom`). */
     uom?: string | null;
+    /** Snapshot name of the add-on, only to name it in a unit error. */
+    option_name?: string | null;
   }>;
 }
 
@@ -185,15 +188,88 @@ export type FindRecipe = (product_id: number, variant_id: number | null) => Prom
 /**
  * QUI-1000 R4 — the served quantity of an add-on expressed in the stock unit
  * of its component (0.25 kg on a component stocked in g → 250). Returns the
- * quantity untouched when there is no unit, it is already the stock unit or
- * the units cannot be converted (legacy behavior: the add-on was captured in
- * the component's stock unit).
+ * quantity untouched when the add-on has no unit, the component declares no
+ * stock unit or both are the same unit (aliases included).
+ *
+ * QUI-1000 R5 — never guesses: a unit of another dimension (250 g on a
+ * component stocked in `unit`) or a unit missing from the catalog throws a
+ * business error (`OPT_UOM_INCOMPATIBLE` / `OPT_UOM_UNKNOWN`) instead of
+ * taking the raw number as stock units. `label` names the add-on in it.
  */
 export type AddonToStock = (
   product_id: number,
   quantity: number,
   uom: string | null | undefined,
+  label?: string | null,
 ) => Promise<number>;
+
+/** Result of checking an add-on unit against its component's stock unit. */
+export type AddonUomCheck =
+  /** Nothing to convert: no unit, no stock unit or the same unit. */
+  | { ok: true; from: null; to: null }
+  /** Same dimension: convert with `factor_to_base`. */
+  | { ok: true; from: UomRef; to: UomRef }
+  /** `side` says whose unit is missing from the catalog. */
+  | { ok: false; reason: 'unknown'; side: 'addon' | 'stock' }
+  | { ok: false; reason: 'incompatible'; from: UomRef; to: UomRef };
+
+/**
+ * QUI-1000 R5 — single rule, shared by the consumption and by the add-on
+ * form validation, deciding whether an add-on unit can be expressed in the
+ * stock unit of its component. Pure: the caller loads the catalog.
+ */
+export function checkAddonUom(
+  addonUom: string | null | undefined,
+  stock: { code: string | null | undefined; uom?: UomRef | null },
+  units: readonly UomRef[],
+): AddonUomCheck {
+  const from = (addonUom ?? '').trim();
+  const stockCode = (stock.code ?? '').trim();
+  if (!from || !stockCode || sameUomCode(from, stockCode)) return { ok: true, from: null, to: null };
+  const fromUnit = findCatalogUnit(from, units);
+  if (!fromUnit) return { ok: false, reason: 'unknown', side: 'addon' };
+  const toUnit = stock.uom ?? findCatalogUnit(stockCode, units);
+  if (!toUnit) return { ok: false, reason: 'unknown', side: 'stock' };
+  if (String(fromUnit.dimension) !== String(toUnit.dimension)) {
+    return { ok: false, reason: 'incompatible', from: fromUnit, to: toUnit };
+  }
+  return { ok: true, from: fromUnit, to: toUnit };
+}
+
+/**
+ * QUI-1000 R5 — the business error for an add-on unit that cannot be
+ * expressed in its component's stock unit, in plain Spanish for the user.
+ */
+export function addonUomError(
+  check: Extract<AddonUomCheck, { ok: false }>,
+  p: { label?: string | null; component?: string | null; addonUom: string; stockUnit: string },
+): VendixHttpException {
+  const component = (p.component ?? '').trim() || 'su insumo';
+  const label = (p.label ?? '').trim() || component;
+  if (check.reason === 'incompatible') {
+    return new VendixHttpException(
+      ErrorCodes.OPT_UOM_INCOMPATIBLE,
+      `La adición «${label}» usa la unidad ${p.addonUom}, incompatible con la unidad de inventario del insumo «${component}» (${p.stockUnit}). Corrige la adición.`,
+      { addon: label, component, addon_uom: p.addonUom, stock_unit: p.stockUnit },
+    );
+  }
+  return new VendixHttpException(
+    ErrorCodes.OPT_UOM_UNKNOWN,
+    check.side === 'addon'
+      ? `La adición «${label}» usa la unidad «${p.addonUom}», que no existe en el catálogo de unidades. Corrige la adición.`
+      : `El insumo «${component}» tiene la unidad de inventario «${p.stockUnit}», que no existe en el catálogo de unidades: no se puede convertir la adición «${label}» (${p.addonUom}). Corrige la unidad del insumo o de la adición.`,
+    { addon: label, component, addon_uom: p.addonUom, stock_unit: p.stockUnit },
+  );
+}
+
+/**
+ * QUI-1000 R5 — stock is an integer of the stock unit (`stock_levels.quantity_*`
+ * are `Int`). Same rule as every other sale line (money kernel: `round` after
+ * `toFixed(6)` so binary noise never moves the rounding).
+ */
+function toStockInteger(quantity: number): number {
+  return Math.round(Number(quantity.toFixed(6)));
+}
 
 /**
  * Single expansion (S4): base recipe of the line (if `prepared` with a recipe
@@ -248,17 +324,26 @@ export async function expandProduction(
     for (const option of line.options) {
       const served = addonServedQuantity(option.quantity, option.scope, qty);
       const units = addonToStock
-        ? await addonToStock(option.component_product_id, served, option.uom)
+        ? await addonToStock(option.component_product_id, served, option.uom, option.option_name)
         : served;
       addTo(totals, option.component_product_id, option.component_variant_id, units);
       addTo(addonTotals, option.component_product_id, option.component_variant_id, units);
     }
   }
 
-  // Stock in whole units of the minimum unit, same as the kitchen fire.
+  // Stock in whole units of the stock unit (`Int` columns), same rounding as
+  // any sale line. QUI-1000 R5 — an add-on is never rounded away: a row that
+  // carries add-on demand takes at least 1 stock unit (250 g on a component
+  // stocked in kg → 1 kg, like a weighed line under half a kg), because the
+  // callers already sealed `addons_consumed_at` and a 0 would never be
+  // deducted. Rows of the dish recipe alone keep the previous rounding.
   const rounded = (bucket: Map<string, ConsumptionLine>) =>
-    [...bucket.values()]
-      .map((c) => ({ ...c, quantity: Math.round(c.quantity) }))
+    [...bucket.entries()]
+      .map(([key, c]) => {
+        const quantity = toStockInteger(c.quantity);
+        const fromAddon = (addonTotals.get(key)?.quantity ?? 0) > 0;
+        return { ...c, quantity: fromAddon && quantity < 1 ? 1 : quantity };
+      })
       .filter((c) => c.quantity > 0);
   return { consumption: rounded(totals), addon_consumption: rounded(addonTotals), consumed_line_ids };
 }
@@ -267,8 +352,18 @@ export async function expandProduction(
  * QUI-1000 R4 — converts an add-on quantity to its component's stock unit.
  * One read of the components' stock unit per product (cached for the
  * operation) and at most one read of the global UoM catalog.
+ *
+ * QUI-1000 R5 — `strict` (default) throws the business error of
+ * `checkAddonUom` on an incompatible or unknown unit, so the consuming
+ * transaction rolls back (including its `addons_consumed_at` claim). Only
+ * read-only previews pass `strict: false`: the add-on is left out (NaN is
+ * skipped by `expandProduction`), never counted with a guessed unit.
  */
-export function createAddonStockConverter(client: Prisma.TransactionClient): AddonToStock {
+export function createAddonStockConverter(
+  client: Prisma.TransactionClient,
+  opts: { strict?: boolean } = {},
+): AddonToStock {
+  const strict = opts.strict !== false;
   let catalog: Promise<UomRef[]> | null = null;
   const loadCatalog = () =>
     (catalog ??= client.units_of_measure
@@ -277,7 +372,8 @@ export function createAddonStockConverter(client: Prisma.TransactionClient): Add
         select: { code: true, name: true, dimension: true, factor_to_base: true },
       })
       .then((rows) => rows as UomRef[]));
-  const stockUnitOf = new Map<number, Promise<{ uom: UomRef | null; code: string | null }>>();
+  type StockUnit = { uom: UomRef | null; code: string | null; name: string | null };
+  const stockUnitOf = new Map<number, Promise<StockUnit>>();
   const loadStockUnit = (product_id: number) => {
     let pending = stockUnitOf.get(product_id);
     if (!pending) {
@@ -285,6 +381,7 @@ export function createAddonStockConverter(client: Prisma.TransactionClient): Add
         .findFirst({
           where: { id: product_id },
           select: {
+            name: true,
             stock_unit: true,
             stock_uom: { select: { code: true, name: true, dimension: true, factor_to_base: true } },
           },
@@ -292,21 +389,27 @@ export function createAddonStockConverter(client: Prisma.TransactionClient): Add
         .then((p) => ({
           uom: (p?.stock_uom as UomRef | null | undefined) ?? null,
           code: p?.stock_uom?.code ?? p?.stock_unit ?? null,
+          name: p?.name ?? null,
         }));
       stockUnitOf.set(product_id, pending);
     }
     return pending;
   };
-  return async (product_id, quantity, uom) => {
+  return async (product_id, quantity, uom, label) => {
     const from = (uom ?? '').trim();
     if (!from || !Number.isFinite(quantity)) return quantity;
     const stock = await loadStockUnit(product_id);
     if (!stock.code || sameUomCode(from, stock.code)) return quantity;
-    const units = await loadCatalog();
-    const fromUnit = findCatalogUnit(from, units);
-    const toUnit = stock.uom ?? findCatalogUnit(stock.code, units);
-    if (!fromUnit || !toUnit) return quantity;
-    return convertAmount(quantity, fromUnit, toUnit) ?? quantity;
+    const check = checkAddonUom(from, stock, await loadCatalog());
+    if (check.ok && !check.from) return quantity;
+    const converted = check.ok ? convertAmount(quantity, check.from!, check.to!) : null;
+    if (converted != null) return converted;
+    if (!strict) return Number.NaN;
+    // A same-dimension pair that still does not convert has a broken factor.
+    const failure: Extract<AddonUomCheck, { ok: false }> = check.ok
+      ? { ok: false, reason: 'incompatible', from: check.from!, to: check.to! }
+      : check;
+    throw addonUomError(failure, { label, component: stock.name, addonUom: from, stockUnit: stock.code });
   };
 }
 
@@ -323,6 +426,8 @@ export function createBatchAwareExploders(args: {
   stockLevelManager: Pick<StockLevelManager, 'getDefaultLocationForProduct'>;
   client: Prisma.TransactionClient;
   pool: BatchClaimPool;
+  /** Reuse one converter across operations of the same transaction (its cache). */
+  addonToStock?: AddonToStock;
 }): { findRecipe: FindRecipe; explode: Explode; addonToStock: AddonToStock } {
   const { recipes, client, pool } = args;
   const deps = {
@@ -341,5 +446,5 @@ export function createBatchAwareExploders(args: {
   };
   const explode: Explode = async (recipe_id, units) =>
     resolveBatchLines(await deps.explode(recipe_id, units), 1, pool, deps);
-  return { findRecipe, explode, addonToStock: createAddonStockConverter(client) };
+  return { findRecipe, explode, addonToStock: args.addonToStock ?? createAddonStockConverter(client) };
 }

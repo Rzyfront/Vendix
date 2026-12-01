@@ -222,6 +222,61 @@ describe('KitchenFireService — add-ons (QUI-1000)', () => {
     ]);
   });
 
+  it('QUI-1000 R5: una adición con unidad incompatible con su insumo falla con error de negocio y no mueve stock', async () => {
+    const { service, tx, stockLevelManager } = build();
+    (tx as any).products.findFirst = jest.fn().mockResolvedValue({
+      name: 'Vela',
+      stock_unit: 'unit',
+      stock_uom: { code: 'unit', name: 'Unidad', dimension: 'count', factor_to_base: '1' },
+    });
+    (tx as any).units_of_measure = {
+      findMany: jest.fn().mockResolvedValue([
+        { code: 'g', name: 'Gramo', dimension: 'mass', factor_to_base: '1' },
+        { code: 'unit', name: 'Unidad', dimension: 'count', factor_to_base: '1' },
+      ]),
+    };
+    await expect(
+      service.fireOrderItemsInTx(
+        tx as any,
+        1,
+        context([addon({ option_name: 'Vela extra', quantity: '250', uom: 'g' })]),
+      ),
+    ).rejects.toMatchObject({
+      errorCode: 'OPT_UOM_INCOMPATIBLE',
+      message: expect.stringContaining('La adición «Vela extra» usa la unidad g'),
+    });
+    // Nothing moved: neither 250 "units" of the add-on nor the dish. The claim
+    // of `addons_consumed_at` ran on this same `tx`, so the error rolls it back.
+    expect(stockLevelManager.updateStock).not.toHaveBeenCalled();
+    expect(tx.order_items.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 10, addons_consumed_at: null } }),
+    );
+  });
+
+  it('QUI-1000 R5: 250 g sobre un insumo en kg descuenta 1 kg (stock entero), nunca 0', async () => {
+    const { service, tx, stockLevelManager } = build();
+    (tx as any).products.findFirst = jest.fn().mockResolvedValue({
+      name: 'Queso',
+      stock_unit: 'kg',
+      stock_uom: { code: 'kg', name: 'Kilogramo', dimension: 'mass', factor_to_base: '1000' },
+    });
+    (tx as any).units_of_measure = {
+      findMany: jest.fn().mockResolvedValue([
+        { code: 'g', name: 'Gramo', dimension: 'mass', factor_to_base: '1' },
+        { code: 'kg', name: 'Kilogramo', dimension: 'mass', factor_to_base: '1000' },
+      ]),
+    };
+    await service.fireOrderItemsInTx(
+      tx as any,
+      1,
+      context([addon({ scope: 'per_line', quantity: '250', uom: 'g' })]),
+    );
+    expect(moves(stockLevelManager)).toEqual([
+      [201, -200, 10],
+      [700, -1, 10],
+    ]);
+  });
+
   it('sin sobreventa: el faltante del insumo de una adición bloquea con el guard de productos antes de mover stock', async () => {
     const { service, tx, stockLevelManager, stockValidator } = build({ shortage: true });
     await expect(service.fireOrderItemsInTx(tx as any, 1, context([addon()]))).rejects.toMatchObject({

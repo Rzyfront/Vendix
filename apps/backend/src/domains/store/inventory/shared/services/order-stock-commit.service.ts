@@ -20,6 +20,8 @@ import { findProductionOrderForLine } from '../../../production/production-order
 import { lineConsumesOwnStock } from '../../../orders/utils/resolve-line-destination.util';
 import { RecipesService } from '../../../recipes/recipes.service';
 import {
+  type AddonToStock,
+  createAddonStockConverter,
   createBatchAwareExploders,
   expandProduction,
 } from '../../../kitchen-fire/addon-consumption';
@@ -346,6 +348,7 @@ export class OrderStockCommitService {
                 component_variant_id: true,
                 quantity: true,
                 uom: true,
+                option_name: true,
               },
             },
           },
@@ -418,6 +421,9 @@ export class OrderStockCommitService {
 
     // One pool per commit run: two lines cannot take the same batch stock.
     const addonPool = new Map();
+    // One unit converter per commit run: its catalog / stock-unit cache is
+    // shared by every line instead of being reloaded per line (QUI-1000 R5).
+    const addonToStock = createAddonStockConverter(tx);
     const productionCogs = new Map<number, number>();
 
     for (const item of order.order_items || []) {
@@ -432,6 +438,7 @@ export class OrderStockCommitService {
         addonPool,
         tx,
         opts,
+        addonToStock,
       );
 
       const effectiveTracking =
@@ -527,6 +534,7 @@ export class OrderStockCommitService {
     pool: Map<any, any>,
     tx: Prisma.TransactionClient,
     opts: CommitOpts,
+    addonToStock?: AddonToStock,
   ): Promise<number> {
     const options: any[] = item.order_item_options ?? [];
     if (
@@ -552,6 +560,7 @@ export class OrderStockCommitService {
       stockLevelManager: this.stockLevelManager,
       client: tx,
       pool,
+      addonToStock,
     });
     // Add-ons only: the dish itself is not expanded here (`product_type: null`).
     const { consumption } = await expandProduction(

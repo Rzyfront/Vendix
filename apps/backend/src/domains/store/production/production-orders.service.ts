@@ -1125,6 +1125,7 @@ export class ProductionOrdersService {
             component_variant_id: true,
             quantity: true,
             uom: true,
+            option_name: true,
           },
         },
       },
