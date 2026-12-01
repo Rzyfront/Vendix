@@ -60,10 +60,52 @@ describe.each([false, true])('resolveLineDestination (isScheduled=%s)', (isSched
     ).toEqual({ destination: 'production', skip_kds: true, choosable: false });
   });
 
-  it('batch-produced without active recipe is not producible: prepared goes to kds', () => {
-    expect(run({ isScheduled, p: { is_batch_produced: true, has_active_recipe: false } })).toEqual({
-      destination: 'kds',
-      skip_kds: false,
+  it('producible without active recipe still routes as producible (stock choosable when in stock, production when out of stock)', () => {
+    expect(
+      run({
+        isScheduled,
+        availableStock: 0,
+        p: { is_batch_produced: true, has_active_recipe: false },
+      }),
+    ).toEqual({
+      destination: 'production',
+      skip_kds: true,
+      choosable: false,
+    });
+    expect(
+      run({
+        isScheduled,
+        availableStock: 10,
+        p: { is_batch_produced: true, has_active_recipe: false },
+      }),
+    ).toEqual({
+      destination: 'stock',
+      skip_kds: true,
+      choosable: true,
+    });
+    expect(
+      run({
+        isScheduled,
+        availableStock: 10,
+        requested: 'production',
+        p: { is_batch_produced: true, has_active_recipe: false },
+      }),
+    ).toEqual({
+      destination: 'production',
+      skip_kds: true,
+      choosable: true,
+    });
+  });
+
+  it('producible without active recipe and without inventory tracking goes to production', () => {
+    expect(
+      run({
+        isScheduled,
+        p: { is_batch_produced: true, track_inventory: false, has_active_recipe: false },
+      }),
+    ).toEqual({
+      destination: 'production',
+      skip_kds: true,
       choosable: false,
     });
   });

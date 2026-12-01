@@ -2062,3 +2062,234 @@ describe('ProductionOrdersService.start / cancel (release #1134)', () => {
     expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
 });
+
+describe('ProductionOrdersService — recipe-less completion & production_recipe_state', () => {
+  const ctx = { store_id: 1, organization_id: 1, user_id: 42, is_super_admin: false };
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('completes a production order without recipe without throwing or deducting components', async () => {
+    const orderRow = {
+      id: 200,
+      store_id: 1,
+      product_id: 12153,
+      product_variant_id: null,
+      recipe_id: null,
+      order_id: null,
+      source: 'order',
+      planned_qty: new Prisma.Decimal(2),
+      produced_qty: null,
+      status: 'in_progress',
+      product: { id: 12153, name: 'Fresas con crema', sku: 'FC', stock_unit: 'und', is_batch_produced: true },
+      recipe: null,
+    };
+    const tx: any = {
+      production_orders: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        update: jest.fn().mockResolvedValue({ ...orderRow, status: 'completed', produced_qty: new Prisma.Decimal(2) }),
+      },
+      production_order_lines: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+    };
+    const prismaMock: any = {
+      production_orders: { findFirst: jest.fn().mockResolvedValue(orderRow) },
+      recipes: { findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: jest.fn(async (cb: any) => cb(tx)),
+    };
+    const stockLevelManager: any = {
+      getDefaultLocationForProduct: jest.fn().mockResolvedValue(10),
+      updateStock: jest.fn().mockResolvedValue({ cost_snapshot: null }),
+    };
+    const stockValidatorService: any = {
+      resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowIngredientOveruse: true }),
+      assertIngredientsAvailable: jest.fn().mockResolvedValue([]),
+    };
+    const eventEmitter: any = { emit: jest.fn() };
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue(ctx as any);
+
+    const service = new ProductionOrdersService(
+      prismaMock,
+      stockLevelManager,
+      stockValidatorService,
+      eventEmitter,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    const result: any = await service.complete(200, { produced_qty: 2 });
+
+    expect(result.status).toBe('completed');
+    // No ingredient consumption occurred; only finished-goods production credit ran.
+    expect(stockValidatorService.assertIngredientsAvailable).not.toHaveBeenCalled();
+    expect(stockLevelManager.updateStock).toHaveBeenCalledTimes(1);
+    expect(stockLevelManager.updateStock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        product_id: 12153,
+        movement_type: 'production',
+        quantity_change: 2,
+      }),
+      tx,
+    );
+  });
+
+  it('re-links a live recipe when the linked one died, so completion still consumes ingredients', async () => {
+    const orderRow = {
+      id: 201,
+      store_id: 1,
+      product_id: 12153,
+      product_variant_id: null,
+      recipe_id: 999,
+      order_id: null,
+      source: 'order',
+      planned_qty: new Prisma.Decimal(2),
+      produced_qty: null,
+      status: 'in_progress',
+      product: { id: 12153, name: 'Fresas con crema', sku: 'FC', stock_unit: 'und', is_batch_produced: true },
+      recipe: { id: 999, is_active: false, status: 'active', yield_quantity: 1, yield_unit: 'und', waste_percent: 0, items: [] },
+    };
+    const tx: any = {
+      production_orders: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        update: jest.fn().mockResolvedValue({ ...orderRow, status: 'completed', produced_qty: new Prisma.Decimal(2) }),
+      },
+      production_order_lines: {
+        findMany: jest.fn().mockResolvedValue([]),
+        create: jest.fn().mockResolvedValue({ id: 900 }),
+        createMany: jest.fn().mockResolvedValue({ count: 0 }),
+        upsert: jest.fn().mockResolvedValue({ id: 900 }),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+    };
+    const prismaMock: any = {
+      production_orders: { findFirst: jest.fn().mockResolvedValue(orderRow) },
+      recipes: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 1000,
+            product_id: 12153,
+            product_variant_id: null,
+            is_active: true,
+            status: 'active',
+            yield_quantity: 1,
+            yield_unit: 'und',
+            waste_percent: 0,
+            preparation_notes: null,
+            items: [
+              {
+                component_product_id: 55,
+                quantity: 2,
+                waste_percent: 0,
+                waste_mode: null,
+                waste_absolute: null,
+                component_product: { id: 55, name: 'Leche', sku: 'LEC', stock_unit: 'ml' },
+              },
+            ],
+          },
+        ]),
+      },
+      $transaction: jest.fn(async (cb: any) => cb(tx)),
+    };
+    const stockLevelManager: any = {
+      getDefaultLocationForProduct: jest.fn().mockResolvedValue(10),
+      updateStock: jest.fn().mockResolvedValue({ cost_snapshot: null }),
+    };
+    const stockValidatorService: any = {
+      resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowIngredientOveruse: true }),
+      assertIngredientsAvailable: jest.fn().mockResolvedValue([]),
+    };
+    const eventEmitter: any = { emit: jest.fn() };
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue(ctx as any);
+
+    const service = new ProductionOrdersService(
+      prismaMock,
+      stockLevelManager,
+      stockValidatorService,
+      eventEmitter,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    const result: any = await service.complete(201, { produced_qty: 2 });
+
+    expect(result.status).toBe('completed');
+    // The dead linked recipe must be replaced by the live one, so the
+    // ingredient guard runs instead of silently consuming nothing.
+    expect(stockValidatorService.assertIngredientsAvailable).toHaveBeenCalledTimes(1);
+    expect(stockLevelManager.updateStock).toHaveBeenCalled();
+  });
+
+  it('findAll and getDetail expose production_recipe_state treating incoherent (status=active, is_active=false) as inactive', async () => {
+    const rows = [
+      {
+        id: 1,
+        store_id: 1,
+        product_id: 10,
+        product_variant_id: null,
+        recipe_id: null,
+        planned_qty: new Prisma.Decimal(1),
+        status: 'draft',
+        product: { id: 10, name: 'Sin receta' },
+        recipe: null,
+        sale_order: null,
+      },
+      {
+        id: 2,
+        store_id: 1,
+        product_id: 20,
+        product_variant_id: null,
+        recipe_id: 200,
+        planned_qty: new Prisma.Decimal(1),
+        status: 'draft',
+        product: { id: 20, name: 'Incoherente' },
+        recipe: { id: 200, is_active: false, status: 'active' },
+        sale_order: null,
+      },
+      {
+        id: 3,
+        store_id: 1,
+        product_id: 30,
+        product_variant_id: null,
+        recipe_id: 300,
+        planned_qty: new Prisma.Decimal(1),
+        status: 'draft',
+        product: { id: 30, name: 'Vigente' },
+        recipe: { id: 300, is_active: true, status: 'active' },
+        sale_order: null,
+      },
+    ];
+    const prismaMock: any = {
+      production_orders: {
+        findMany: jest.fn().mockResolvedValue(rows),
+        count: jest.fn().mockResolvedValue(rows.length),
+      },
+      recipes: {
+        findMany: jest.fn().mockResolvedValue([
+          { id: 200, product_id: 20, product_variant_id: null, is_active: false, status: 'active' },
+          { id: 300, product_id: 30, product_variant_id: null, is_active: true, status: 'active' },
+        ]),
+      },
+    };
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue(ctx as any);
+
+    const service = new ProductionOrdersService(
+      prismaMock,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    const list: any = await service.findAll({ page: 1, limit: 10 });
+    expect(list.data.map((r: any) => r.production_recipe_state)).toEqual([
+      'missing',
+      'inactive',
+      'ok',
+    ]);
+  });
+});

@@ -13691,7 +13691,7 @@ model production_orders {
   id           Int                         @id @default(autoincrement())
   store_id     Int
   product_id   Int
-  recipe_id    Int
+  recipe_id    Int?
   planned_qty  Decimal                     @db.Decimal(12, 4)
   produced_qty Decimal?                    @db.Decimal(12, 4)
   status       production_order_state_enum @default(draft)
@@ -13738,7 +13738,7 @@ model production_orders {
 
   store      stores   @relation(fields: [store_id], references: [id], onUpdate: NoAction)
   product    products @relation(fields: [product_id], references: [id], onUpdate: NoAction)
-  recipe     recipes  @relation(fields: [recipe_id], references: [id], onUpdate: NoAction)
+  recipe     recipes? @relation(fields: [recipe_id], references: [id], onUpdate: NoAction)
   sale_order orders?  @relation(fields: [order_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   product_variant product_variants? @relation(fields: [product_variant_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   plant      manufacturing_plants? @relation(fields: [plant_id], references: [id], onDelete: Restrict, onUpdate: NoAction)

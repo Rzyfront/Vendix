@@ -221,6 +221,8 @@ export class RecipeFormPageComponent implements OnInit {
    * se ofrece tal cual (`"<id>"`). Ver `buildYieldOptions`.
    */
   readonly yieldOptions = signal<SelectorOption[]>([]);
+  /** Optional safe internal route to return to after save/reactivate/cancel. */
+  private readonly returnUrl = signal<string | null>(null);
 
   /**
    * Clave de yield pedida por el deep-link del KDS
@@ -376,6 +378,11 @@ export class RecipeFormPageComponent implements OnInit {
   }
 
   ngOnInit(): void {
+    const rawReturnUrl = this.route.snapshot.queryParamMap.get('returnUrl');
+    if (rawReturnUrl && /^\/(?!\/)/.test(rawReturnUrl)) {
+      this.returnUrl.set(rawReturnUrl);
+    }
+
     const id = this.route.snapshot.paramMap.get('id');
     // La ficha de lectura no usa el catálogo: pedirlo solo cuando se va a
     // crear o editar evita una llamada inútil y un toast de error para roles
@@ -702,10 +709,19 @@ export class RecipeFormPageComponent implements OnInit {
     return this.router.url.split('?')[0].endsWith('/edit');
   }
 
+  private navigateBack(): void {
+    const target = this.returnUrl();
+    if (target) {
+      void this.router.navigateByUrl(target);
+      return;
+    }
+    void this.router.navigate(['/admin/restaurant-ops/recipes']);
+  }
+
   private cancel(): void {
-    // En lectura no hay nada que descartar: "Volver" sale a la lista.
+    // En lectura no hay nada que descartar: "Volver" sale a la lista (o al origen).
     if (this.isViewing()) {
-      this.router.navigate(['/admin/restaurant-ops/recipes']);
+      this.navigateBack();
       return;
     }
     if (this.form.dirty || this.itemsArray.dirty) {
@@ -719,17 +735,17 @@ export class RecipeFormPageComponent implements OnInit {
         })
         .then((confirmed: boolean) => {
           if (confirmed) {
-            this.router.navigate(['/admin/restaurant-ops/recipes']);
+            this.navigateBack();
           }
         });
     } else {
-      this.router.navigate(['/admin/restaurant-ops/recipes']);
+      this.navigateBack();
     }
   }
 
   /**
-   * Reactiva la receta inactiva en conflicto (banner del 409) y vuelve a la
-   * lista, donde ya aparece en Activas. Sin re-fire ni recreación manual.
+   * Reactiva la receta inactiva en conflicto (banner del 409) y vuelve al
+   * origen (o a la lista, donde ya aparece en Activas). Sin re-fire ni recreación manual.
    */
   reactivateExisting(): void {
     const id = this.conflictingRecipeId();
@@ -745,7 +761,7 @@ export class RecipeFormPageComponent implements OnInit {
           this.toastService.success(
             'Receta existente reactivada correctamente',
           );
-          this.router.navigate(['/admin/restaurant-ops/recipes']);
+          this.navigateBack();
         },
         error: (err: unknown) => {
           this.isReactivating.set(false);
@@ -892,7 +908,7 @@ export class RecipeFormPageComponent implements OnInit {
               ? 'Receta actualizada correctamente'
               : 'Receta creada correctamente',
           );
-          this.router.navigate(['/admin/restaurant-ops/recipes']);
+          this.navigateBack();
         },
         error: (err: unknown) => {
           clearTimeout(safetyTimer);

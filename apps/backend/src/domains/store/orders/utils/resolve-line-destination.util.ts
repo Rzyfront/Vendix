@@ -15,7 +15,12 @@
  * | Other, no stock                   | stock (the no-overselling guard blocks)  |
  * | Other, no inventory               | stock (the sale is only recorded)        |
  *
- * Producible = `is_batch_produced` AND an active recipe.
+ * Producible = `is_batch_produced === true`.
+ *
+ * IMPORTANT: having an active recipe is an operational WARNING, NEVER a routing
+ * condition. A batch-produced product routes to production even if its recipe is
+ * missing or inactive; the UI warns and offers "Crear receta", and component
+ * consumption is skipped without blocking.
  *
  * Manufacturing stores use the same matrix for producible products (they go to
  * production, i.e. Planta). Without restaurant there is no KDS: every other
@@ -28,7 +33,8 @@ export interface LineDestinationProductFacts {
   product_type: string | null;
   is_batch_produced: boolean;
   track_inventory: boolean;
-  has_active_recipe: boolean;
+  /** Informational only — never gates `isProducible` or line routing. */
+  has_active_recipe?: boolean;
 }
 
 export interface ResolveLineDestinationInput {
@@ -63,9 +69,9 @@ export const CHOOSABLE_DESTINATIONS: readonly FulfillmentDestination[] = [
 ];
 
 export function isProducible(
-  product: Pick<LineDestinationProductFacts, 'is_batch_produced' | 'has_active_recipe'>,
+  product: Pick<LineDestinationProductFacts, 'is_batch_produced'>,
 ): boolean {
-  return product.is_batch_produced === true && product.has_active_recipe === true;
+  return product.is_batch_produced === true;
 }
 
 /**

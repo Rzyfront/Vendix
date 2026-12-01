@@ -460,10 +460,42 @@ describe('ProductionSaleLinkService (QUI-995)', () => {
     expect(tx.production_orders.create).toHaveBeenCalledTimes(1);
   });
 
-  it('skips a product without an active recipe', async () => {
-    setup(sale([{ id: 1, product_id: 50, quantity: 1 }]), [], []);
+  it('creates a production order with recipe_id=null when the product has no active recipe (never skips)', async () => {
+    setup(sale([{ id: 1, product_id: 50, quantity: 2 }]), [], []);
+    const warn = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+
+    const result = await service.ensureForOrder(77);
+
+    expect(result).toEqual([{ id: 100 }]);
+    expect(tx.production_orders.create).toHaveBeenCalledTimes(1);
+    expect(tx.production_orders.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        store_id: 1,
+        product_id: 50,
+        recipe_id: null,
+        order_id: 77,
+        status: 'draft',
+        source: 'order',
+        lines: { create: [] },
+      }),
+      select: { id: true },
+    });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('has no active recipe'));
+  });
+
+  it('ignores an incoherent recipe (status=active, is_active=false) and still creates the order without recipe', async () => {
+    setup(sale([{ id: 1, product_id: 50, quantity: 1 }]), [], [
+      { ...recipe7, is_active: false, status: 'active' },
+    ]);
     await service.ensureForOrder(77);
-    expect(tx.production_orders.create).not.toHaveBeenCalled();
+    expect(tx.production_orders.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        product_id: 50,
+        recipe_id: null,
+        lines: { create: [] },
+      }),
+      select: { id: true },
+    });
   });
 
   it('retries once on a unique-constraint race', async () => {

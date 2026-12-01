@@ -259,6 +259,8 @@ describe('ProductionOrdersService.findDay (QUI-996)', () => {
       created_at: '2026-11-09T20:00:00.000Z',
       plant_id: null,
       plant_name: null,
+      product_variant_id: null,
+      production_recipe_state: 'missing',
     });
   });
 

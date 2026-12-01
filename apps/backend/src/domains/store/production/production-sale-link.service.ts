@@ -17,6 +17,7 @@ import {
 import { emitProductionOrderUpdated } from './production-order-events';
 import type { ProductionDisposition } from './production-disposition.util';
 import { findProductionOrderForLine } from './production-order-pairing.util';
+import { isRecipeLive } from './production-recipe-state.util';
 import { resolveProductionSite } from './production-site.util';
 import {
   ADDON_OPTIONS_SELECT,
@@ -85,9 +86,9 @@ export class ProductionSaleLinkService {
    */
   async plannedRequirements(
     tx: Prisma.TransactionClient,
-    p: { recipe: RecipeForRequirements; qty: number; items: SaleLineForPlan[] },
+    p: { recipe: RecipeForRequirements | null | undefined; qty: number; items: SaleLineForPlan[] },
   ): Promise<ComponentRequirement[]> {
-    const base = computeComponentRequirements(p.recipe, p.qty);
+    const base = p.recipe ? computeComponentRequirements(p.recipe, p.qty) : [];
     if (!this.recipes || !this.stockValidator || !this.stockLevelManager) return base;
     try {
       const addons = await expandAddonRequirements(
@@ -508,7 +509,12 @@ export class ProductionSaleLinkService {
     }
     const due_date = saleDueDate(sale);
 
-    type PlanRecipe = RecipeForRequirements & { id: number; product_variant_id: number | null };
+    type PlanRecipe = RecipeForRequirements & {
+      id: number;
+      product_variant_id: number | null;
+      is_active?: boolean | null;
+      status?: string | null;
+    };
     const recipesByProduct = new Map<number, PlanRecipe[]>();
     if (planned.size > 0) {
       const recipes = await client.recipes.findMany({
@@ -521,6 +527,8 @@ export class ProductionSaleLinkService {
           id: true,
           product_id: true,
           product_variant_id: true,
+          is_active: true,
+          status: true,
           waste_percent: RECIPE_REQUIREMENT_SELECT.waste_percent,
           yield_quantity: RECIPE_REQUIREMENT_SELECT.yield_quantity,
           items: RECIPE_REQUIREMENT_SELECT.items,
@@ -528,6 +536,7 @@ export class ProductionSaleLinkService {
         orderBy: { id: 'asc' },
       });
       for (const recipe of recipes) {
+        if (!isRecipeLive(recipe)) continue;
         const list = recipesByProduct.get(recipe.product_id) ?? [];
         // `items` is always an array for the plan (a bare mock row has none).
         list.push({ ...recipe, items: recipe.items ?? [] });
@@ -596,13 +605,16 @@ export class ProductionSaleLinkService {
         for (const [key, { product_id, variant_id, qty, items }] of planned) {
           const current = byKey.get(key);
           if (!current) {
-            const recipe = recipeFor(product_id, variant_id);
-            const recipe_id = recipe?.id;
-            if (!recipe || !recipe_id) {
+            const recipe = recipeFor(product_id, variant_id) ?? null;
+            const recipe_id = recipe?.id ?? null;
+            if (!recipe) {
+              // Missing or inactive recipe is a warning, NEVER a blocker:
+              // create the production order anyway (recipe_id = null);
+              // component consumption will skip base ingredients until a
+              // live recipe exists.
               this.logger.warn(
-                `Sale #${sale.id}: product #${product_id} has no active recipe; no production order created`,
+                `Sale #${sale.id}: product #${product_id} has no active recipe; creating production order without recipe`,
               );
-              continue;
             }
             const order_number = await this.sequences.next(tx, sale.store_id);
             const { site } = resolveProductionSite({
@@ -616,7 +628,9 @@ export class ProductionSaleLinkService {
                 store_id: sale.store_id,
                 product_id,
                 product_variant_id: variant_id,
-                recipe_id,
+                // Nullable after 20270113120000_production_order_nullable_recipe;
+                // narrow cast keeps compilation independent of a regenerated client.
+                recipe_id: recipe_id as number,
                 order_id: sale.id,
                 planned_qty: new Prisma.Decimal(qty),
                 status: 'draft',
@@ -659,13 +673,24 @@ export class ProductionSaleLinkService {
           }
           if (current.status === 'draft') {
             const qtyChanged = Number(current.planned_qty) !== qty;
+            const recipe =
+              (current.recipe_id != null
+                ? recipesByProduct.get(product_id)?.find((r) => r.id === current.recipe_id)
+                : undefined) ?? recipeFor(product_id, variant_id);
+            const attachRecipeId =
+              current.recipe_id === null && recipe?.id != null ? recipe.id : undefined;
             let claimed = true;
-            if (qtyChanged || current.due_date?.getTime() !== due_date.getTime()) {
+            if (
+              qtyChanged ||
+              current.due_date?.getTime() !== due_date.getTime() ||
+              attachRecipeId !== undefined
+            ) {
               const { count } = await tx.production_orders.updateMany({
                 where: { id: current.id, status: 'draft' },
                 data: {
                   planned_qty: new Prisma.Decimal(qty),
                   due_date,
+                  ...(attachRecipeId !== undefined && { recipe_id: attachRecipeId }),
                   updated_at: new Date(),
                 },
               });
@@ -675,19 +700,15 @@ export class ProductionSaleLinkService {
             // S1/A2: the plan follows the sale (quantity AND add-ons) while the
             // order is a draft, and never over lines that already consumed. A
             // draft from before the plan existed gets its lines here too.
-            if (claimed) {
-              // The order's own recipe, else the one a new order would pick.
-              const recipe =
-                recipesByProduct.get(product_id)?.find((r) => r.id === current.recipe_id) ??
-                recipeFor(product_id, variant_id);
-              if (recipe) {
-                const requirements = await this.plannedRequirements(tx, { recipe, qty, items });
-                if (
-                  (qtyChanged || !(await plannedLinesMatch(tx, current.id, requirements))) &&
-                  (await replacePlannedLines(tx, current.id, requirements))
-                ) {
-                  touched.add(current.id);
-                }
+            if (claimed && recipe) {
+              const requirements = await this.plannedRequirements(tx, { recipe, qty, items });
+              if (
+                (qtyChanged ||
+                  attachRecipeId !== undefined ||
+                  !(await plannedLinesMatch(tx, current.id, requirements))) &&
+                (await replacePlannedLines(tx, current.id, requirements))
+              ) {
+                touched.add(current.id);
               }
             }
           }

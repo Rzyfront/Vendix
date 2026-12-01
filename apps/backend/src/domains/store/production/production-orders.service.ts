@@ -22,6 +22,12 @@ import {
 } from './production-order-events';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { ProductionSaleLinkService } from './production-sale-link.service';
+import {
+  isRecipeLive,
+  pickLiveRecipeForTarget,
+  resolveProductionRecipeState,
+  type ProductionRecipeState,
+} from './production-recipe-state.util';
 import { type ProductionSite, productionSiteWhere } from './production-site.util';
 import {
   RECIPE_REQUIREMENT_SELECT,
@@ -345,6 +351,65 @@ export class ProductionOrdersService {
     emitProductionOrderUpdated(this.eventEmitter, this.logger, row as ProductionOrderEventRow);
   }
 
+  /**
+   * Batch-loads live recipe rows for a set of products in one query so
+   * `findAll`, `findDay` and `getDetail` can compute `production_recipe_state`
+   * without N+1 queries. Returns `null` only when `prisma.recipes.findMany` is
+   * absent in narrow unit-test mocks.
+   */
+  private async loadLiveRecipesForProducts(
+    store_id: number,
+    productIds: number[],
+  ): Promise<
+    Array<{
+      id: number;
+      product_id: number;
+      product_variant_id: number | null;
+      is_active: boolean;
+      status: string;
+    }> | null
+  > {
+    const unique = Array.from(new Set(productIds.filter((id) => Number.isFinite(id))));
+    if (unique.length === 0) return [];
+    const recipesClient = (this.prisma as any).recipes;
+    if (typeof recipesClient?.findMany !== 'function') return null;
+    return recipesClient.findMany({
+      where: { store_id, product_id: { in: unique } },
+      select: {
+        id: true,
+        product_id: true,
+        product_variant_id: true,
+        is_active: true,
+        status: true,
+      },
+    });
+  }
+
+  private recipeStateForOrder(
+    recipes: Array<{
+      id: number;
+      product_id: number;
+      product_variant_id: number | null;
+      is_active: boolean;
+      status: string;
+    }> | null,
+    row: {
+      product_id: number;
+      product_variant_id?: number | null;
+      recipe?: { is_active?: boolean | null; status?: string | null } | null;
+    },
+  ): ProductionRecipeState {
+    if (recipes !== null) {
+      return resolveProductionRecipeState(
+        recipes,
+        row.product_id,
+        row.product_variant_id ?? null,
+      );
+    }
+    if (!row.recipe) return 'missing';
+    return isRecipeLive(row.recipe) ? 'ok' : 'inactive';
+  }
+
   /** Effective estimated minutes: per-order override, else the product's preparation time. */
   private withEstimate<T extends { estimated_minutes?: number | null; product?: unknown }>(row: T) {
     const prep = (row.product as { preparation_time_minutes?: number | null } | null | undefined)
@@ -497,6 +562,8 @@ export class ProductionOrdersService {
           recipe: {
             select: {
               id: true,
+              is_active: true,
+              status: true,
               yield_quantity: true,
               yield_unit: true,
               waste_percent: true,
@@ -509,10 +576,21 @@ export class ProductionOrdersService {
       this.prisma.production_orders.count({ where }),
     ]);
 
+    const liveRecipes = await this.loadLiveRecipesForProducts(
+      store_id,
+      data.map((row) => row.product_id),
+    );
+
     return {
       data: data.map(({ sale_order, ...row }) => ({
         ...row,
         sale_order_number: sale_order?.order_number ?? null,
+        production_recipe_state: this.recipeStateForOrder(liveRecipes, {
+          product_id: row.product_id,
+          product_variant_id:
+            (row as { product_variant_id?: number | null }).product_variant_id ?? null,
+          recipe: row.recipe as { is_active?: boolean | null; status?: string | null } | null,
+        }),
       })),
       total,
     };
@@ -542,6 +620,8 @@ export class ProductionOrdersService {
         recipe: {
           select: {
             id: true,
+            is_active: true,
+            status: true,
             yield_quantity: true,
             yield_unit: true,
             waste_percent: true,
@@ -737,12 +817,6 @@ export class ProductionOrdersService {
       );
     }
 
-    const recipe = order.recipe;
-    if (!recipe || !recipe.items || recipe.items.length === 0) {
-      throw new VendixHttpException(
-        ErrorCodes.PRODUCTION_RECIPE_EMPTY,
-      );
-    }
     // QUI-995: a sale-linked order produces what was sold, not whole batches.
     const linkedOrderId = (order as { order_id?: number | null }).order_id ?? null;
     // QUI-995 F4: a sale-linked order makes ONE variant of the product (NULL for
@@ -750,11 +824,72 @@ export class ProductionOrdersService {
     // new in `production_orders` and this read must not depend on a regenerated client.
     const variantId =
       (order as { product_variant_id?: number | null }).product_variant_id ?? null;
-    if (!options?.allowPartialBatch && linkedOrderId == null) {
+
+    // Missing or inactive recipe is a warning, NEVER a blocker:
+    // - If the order already has a live recipe, use it.
+    // - If the order has no live recipe (either no recipe at all or a linked
+    //   one that died), look for a live recipe for this product/variant and
+    //   attach it. Re-linking a dead recipe matters: the state reported to the
+    //   UI is resolved per product/variant, so reporting `ok` while `complete()`
+    //   used the dead recipe would under-consume ingredients silently.
+    // - If still no live recipe (or it has no items), skip base component
+    //   consumption without failing or blocking.
+    let activeRecipe: (typeof order.recipe) | null =
+      order.recipe && isRecipeLive(order.recipe as { is_active?: boolean | null; status?: string | null })
+        ? order.recipe
+        : null;
+    let attachedRecipeId: number | null = null;
+    if (
+      !activeRecipe &&
+      typeof this.prisma.recipes?.findMany === 'function'
+    ) {
+      const candidates = await this.prisma.recipes.findMany({
+        where: { store_id, product_id: order.product_id },
+        select: {
+          id: true,
+          product_id: true,
+          product_variant_id: true,
+          is_active: true,
+          status: true,
+          yield_quantity: true,
+          yield_unit: true,
+          waste_percent: true,
+          preparation_notes: true,
+          items: {
+            include: {
+              component_product: {
+                select: {
+                  id: true,
+                  name: true,
+                  sku: true,
+                  stock_unit: true,
+                },
+              },
+            },
+          },
+        },
+        orderBy: { id: 'asc' },
+      });
+      const picked = pickLiveRecipeForTarget(candidates, order.product_id, variantId);
+      if (picked) {
+        activeRecipe = picked as unknown as typeof order.recipe;
+        // `RecipeStateCandidate.id` es opcional: solo enlazamos cuando viene informado.
+        if (picked.id != null) attachedRecipeId = picked.id;
+      }
+    }
+
+    const recipeItems = activeRecipe?.items ?? [];
+    if (!activeRecipe || recipeItems.length === 0) {
+      this.logger.warn(
+        `Production order #${order.id} (product #${order.product_id}) has no active recipe components; completing without base ingredient consumption`,
+      );
+    }
+
+    if (!options?.allowPartialBatch && linkedOrderId == null && activeRecipe) {
       this.assertWholeBatches(
         producedQty,
-        recipe.yield_quantity,
-        recipe.yield_unit,
+        activeRecipe.yield_quantity,
+        activeRecipe.yield_unit,
       );
     }
     const sourceModule = options?.sourceModule ?? 'production';
@@ -797,14 +932,14 @@ export class ProductionOrdersService {
     // uses to actually deduct, so this check can never diverge from what
     // gets consumed. Untracked ingredients are skipped by the validator
     // itself (unlimited by definition).
-    const recipeWastePctForCheck = Number(recipe.waste_percent || 0);
+    const recipeWastePctForCheck = Number(activeRecipe?.waste_percent || 0);
     const ingredientDemands: StockDemandLine[] = [];
-    for (const item of recipe.items) {
+    for (const item of recipeItems) {
       const consumedQty = this.computeConsumedQty(
         item,
         recipeWastePctForCheck,
         producedQty,
-        recipe.yield_quantity,
+        activeRecipe?.yield_quantity,
       );
       if (consumedQty <= 0) continue;
       ingredientDemands.push({
@@ -885,13 +1020,13 @@ export class ProductionOrdersService {
 
       // 1a. Consume each ingredient (sub-recipes are NOT exploded in Fase C;
       // they are consumed as their own batch stock via the same machinery).
-      for (const item of recipe.items) {
-        const recipeWastePct = Number(recipe.waste_percent || 0);
+      for (const item of recipeItems) {
+        const recipeWastePct = Number(activeRecipe?.waste_percent || 0);
         const consumedQty = this.computeConsumedQty(
           item,
           recipeWastePct,
           producedQty,
-          recipe.yield_quantity,
+          activeRecipe?.yield_quantity,
         );
         if (consumedQty <= 0) continue;
 
@@ -1015,7 +1150,7 @@ export class ProductionOrdersService {
         tx,
         order.id,
         lineConsumptions,
-        computeRequirements(recipe, Number(order.planned_qty)),
+        activeRecipe ? computeRequirements(activeRecipe, Number(order.planned_qty)) : [],
       );
 
       // 1c. Persist the order final state
@@ -1026,6 +1161,7 @@ export class ProductionOrdersService {
           produced_qty: new Prisma.Decimal(producedQty),
           produced_at: new Date(),
           updated_at: new Date(),
+          ...(attachedRecipeId != null && { recipe_id: attachedRecipeId }),
           // Una orden iniciada sin sesión (p. ej. por un pedido programado)
           // queda ligada a la jornada de quien la produce.
           ...(attribution.production_session_id != null &&
@@ -1041,6 +1177,8 @@ export class ProductionOrdersService {
           recipe: {
             select: {
               id: true,
+              is_active: true,
+              status: true,
               yield_quantity: true,
               yield_unit: true,
               waste_percent: true,
@@ -1561,10 +1699,18 @@ export class ProductionOrdersService {
     const can_restart = await this.canRestart(
       order as { id: number; status: string; order_id?: number | null },
     );
+    const liveRecipes = await this.loadLiveRecipesForProducts(store_id, [order.product_id]);
+    const production_recipe_state = this.recipeStateForOrder(liveRecipes, {
+      product_id: order.product_id,
+      product_variant_id:
+        (order as { product_variant_id?: number | null }).product_variant_id ?? null,
+      recipe: order.recipe as { is_active?: boolean | null; status?: string | null } | null,
+    });
     return {
       ...order,
       lines: supplyLines,
       can_restart,
+      production_recipe_state,
       product: { ...order.product, image_url: images.get(order.product_id) ?? null },
       base_recipe: order.recipe
         ? { id: order.recipe.id, components: recipeItems.map(component) }
@@ -1836,6 +1982,8 @@ export class ProductionOrdersService {
       status: true,
       source: true,
       product_id: true,
+      product_variant_id: true,
+      recipe_id: true,
       planned_qty: true,
       produced_qty: true,
       started_at: true,
@@ -1934,6 +2082,11 @@ export class ProductionOrdersService {
     const summary = { waiting: 0, in_progress: 0, completed: 0 };
     for (const c of statusCounts) summary[bucket(c.status as string)] += c._count._all;
 
+    const liveRecipes = await this.loadLiveRecipesForProducts(
+      store_id,
+      rows.map((r) => r.product_id),
+    );
+
     const cards = [...groups.entries()].map(([key, list]) => {
       const first = list[0];
       const anchor = list.map(anchorOf).reduce((a, b) => (b < a ? b : a));
@@ -1964,8 +2117,18 @@ export class ProductionOrdersService {
           status: r.status,
           source: r.source ?? null,
           product_id: r.product_id,
+          product_variant_id:
+            (r as { product_variant_id?: number | null }).product_variant_id ?? null,
           product_name: r.product?.name ?? `#${r.product_id}`,
           variant_name: r.product_variant?.name ?? null,
+          production_recipe_state: this.recipeStateForOrder(liveRecipes, {
+            product_id: r.product_id,
+            product_variant_id:
+              (r as { product_variant_id?: number | null }).product_variant_id ?? null,
+            recipe: (r as { recipe_id?: number | null }).recipe_id != null
+              ? { is_active: true, status: 'active' }
+              : null,
+          }),
           planned_qty: Number(r.planned_qty),
           produced_qty: r.produced_qty == null ? null : Number(r.produced_qty),
           started_at: iso(r.started_at),

@@ -431,6 +431,24 @@ const NO_TIME_KEY = 'no-time';
                                   </app-button>
                                 }
                               </div>
+                              @if (hasMissingRecipe(po)) {
+                                <div
+                                  class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200"
+                                  role="status"
+                                >
+                                  <span class="inline-flex items-center gap-1.5 font-medium">
+                                    <app-icon name="alert-triangle" [size]="13"></app-icon>
+                                    Esta línea va a producción y no tiene receta vigente
+                                  </span>
+                                  <button
+                                    type="button"
+                                    class="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 transition-colors cursor-pointer dark:border-amber-400/50 dark:bg-amber-500/20 dark:text-amber-100 dark:hover:bg-amber-500/30"
+                                    (click)="openCreateRecipe(po)"
+                                  >
+                                    Crear receta
+                                  </button>
+                                </div>
+                              }
                             </li>
                           }
                         </ul>
@@ -760,6 +778,25 @@ export class ProductionActiveComponent {
     });
     if (!ok) return;
     this.runSale(this.saleKey(card), this.service.completeSale(card.order_id), 'finalizada');
+  }
+
+  hasMissingRecipe(po: ProductionDayOrder): boolean {
+    return (
+      po.production_recipe_state === 'missing' ||
+      po.production_recipe_state === 'inactive'
+    );
+  }
+
+  openCreateRecipe(po: ProductionDayOrder): void {
+    if (!po.product_id) return;
+    const variantId = po.product_variant_id ?? null;
+    void this.router.navigate(['/admin/restaurant-ops/recipes/new'], {
+      queryParams: {
+        product_id: po.product_id,
+        ...(variantId != null ? { product_variant_id: variantId } : {}),
+        returnUrl: this.router.url,
+      },
+    });
   }
 
   async editEstimate(po: ProductionDayOrder): Promise<void> {

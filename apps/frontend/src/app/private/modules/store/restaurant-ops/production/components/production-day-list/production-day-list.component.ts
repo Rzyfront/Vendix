@@ -285,71 +285,91 @@ const NO_TIME_KEY = 'no-time';
 
                         <ul class="mt-2 flex flex-col divide-y divide-border">
                           @for (po of card.production_orders; track po.id) {
-                            <li class="flex flex-col gap-2 py-2 sm:flex-row sm:items-center sm:justify-between">
-                              <div class="flex min-w-0 items-start gap-2">
-                                <button
-                                  type="button"
-                                  class="min-w-0 text-left"
-                                  (click)="openDetail(po)"
-                                >
-                                  <span class="block truncate text-sm font-medium text-text-primary">
-                                    {{ qty(po.planned_qty) }} × {{ orderTitle(po) }}
-                                  </span>
-                                  <span class="block truncate text-xs text-text-secondary">
-                                    {{ po.order_number }}
-                                    @if (po.plant_name) {
-                                      · {{ po.plant_name }}
-                                    }
-                                  </span>
-                                </button>
-                                <app-badge [variant]="orderBadgeVariant(po.status)" size="xs">
-                                  {{ orderStatusLabel(po.status) }}
-                                </app-badge>
-                              </div>
+                            <li class="flex flex-col gap-2 py-2">
+                              <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                                <div class="flex min-w-0 items-start gap-2">
+                                  <button
+                                    type="button"
+                                    class="min-w-0 text-left"
+                                    (click)="openDetail(po)"
+                                  >
+                                    <span class="block truncate text-sm font-medium text-text-primary">
+                                      {{ qty(po.planned_qty) }} × {{ orderTitle(po) }}
+                                    </span>
+                                    <span class="block truncate text-xs text-text-secondary">
+                                      {{ po.order_number }}
+                                      @if (po.plant_name) {
+                                        · {{ po.plant_name }}
+                                      }
+                                    </span>
+                                  </button>
+                                  <app-badge [variant]="orderBadgeVariant(po.status)" size="xs">
+                                    {{ orderStatusLabel(po.status) }}
+                                  </app-badge>
+                                </div>
 
-                              <div class="flex flex-wrap items-center gap-1.5">
-                                <a
-                                  [routerLink]="[detailBase(), po.id]"
-                                  class="inline-flex h-8 items-center gap-1 rounded-[10px] px-2 text-xs font-medium text-primary hover:bg-primary/10"
-                                >
-                                  <app-icon name="arrow-right" [size]="14"></app-icon>
-                                  Ver orden
-                                </a>
-                                @if (manageInline && po.status === 'draft') {
-                                  <app-button
-                                    variant="primary"
-                                    size="sm"
-                                    [disabled]="processingId() !== null"
-                                    [loading]="processingId() === po.id"
-                                    (clicked)="startOrder(po)"
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                  <a
+                                    [routerLink]="[detailBase(), po.id]"
+                                    class="inline-flex h-8 items-center gap-1 rounded-[10px] px-2 text-xs font-medium text-primary hover:bg-primary/10"
                                   >
-                                    <app-icon slot="icon" name="play" [size]="14"></app-icon>
-                                    Iniciar
-                                  </app-button>
-                                }
-                                @if (manageInline && isRunning(po.status)) {
-                                  <app-button
-                                    variant="primary"
-                                    size="sm"
-                                    [disabled]="processingId() !== null"
-                                    [loading]="processingId() === po.id"
-                                    (clicked)="completeOrder(po)"
-                                  >
-                                    <app-icon slot="icon" name="check-circle" [size]="14"></app-icon>
-                                    Finalizar
-                                  </app-button>
-                                }
-                                @if (manageInline && (po.status === 'draft' || po.status === 'in_progress')) {
-                                  <app-button
-                                    variant="outline-danger"
-                                    size="sm"
-                                    [disabled]="processingId() !== null"
-                                    (clicked)="cancelOrder(po)"
-                                  >
-                                    Cancelar
-                                  </app-button>
-                                }
+                                    <app-icon name="arrow-right" [size]="14"></app-icon>
+                                    Ver orden
+                                  </a>
+                                  @if (manageInline && po.status === 'draft') {
+                                    <app-button
+                                      variant="primary"
+                                      size="sm"
+                                      [disabled]="processingId() !== null"
+                                      [loading]="processingId() === po.id"
+                                      (clicked)="startOrder(po)"
+                                    >
+                                      <app-icon slot="icon" name="play" [size]="14"></app-icon>
+                                      Iniciar
+                                    </app-button>
+                                  }
+                                  @if (manageInline && isRunning(po.status)) {
+                                    <app-button
+                                      variant="primary"
+                                      size="sm"
+                                      [disabled]="processingId() !== null"
+                                      [loading]="processingId() === po.id"
+                                      (clicked)="completeOrder(po)"
+                                    >
+                                      <app-icon slot="icon" name="check-circle" [size]="14"></app-icon>
+                                      Finalizar
+                                    </app-button>
+                                  }
+                                  @if (manageInline && (po.status === 'draft' || po.status === 'in_progress')) {
+                                    <app-button
+                                      variant="outline-danger"
+                                      size="sm"
+                                      [disabled]="processingId() !== null"
+                                      (clicked)="cancelOrder(po)"
+                                    >
+                                      Cancelar
+                                    </app-button>
+                                  }
+                                </div>
                               </div>
+                              @if (hasMissingRecipe(po)) {
+                                <div
+                                  class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200"
+                                  role="status"
+                                >
+                                  <span class="inline-flex items-center gap-1.5 font-medium">
+                                    <app-icon name="alert-triangle" [size]="13"></app-icon>
+                                    Esta línea va a producción y no tiene receta vigente
+                                  </span>
+                                  <button
+                                    type="button"
+                                    class="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 transition-colors cursor-pointer dark:border-amber-400/50 dark:bg-amber-500/20 dark:text-amber-100 dark:hover:bg-amber-500/30"
+                                    (click)="openCreateRecipe(po)"
+                                  >
+                                    Crear receta
+                                  </button>
+                                </div>
+                              }
                             </li>
                           }
                         </ul>
@@ -642,6 +662,25 @@ export class ProductionDayListComponent {
         this.toast.error(
           typeof err === 'string' ? err : 'No se pudo iniciar la sesión de producción',
         ),
+    });
+  }
+
+  hasMissingRecipe(po: ProductionDayOrder): boolean {
+    return (
+      po.production_recipe_state === 'missing' ||
+      po.production_recipe_state === 'inactive'
+    );
+  }
+
+  openCreateRecipe(po: ProductionDayOrder): void {
+    if (!po.product_id) return;
+    const variantId = po.product_variant_id ?? null;
+    void this.router.navigate(['/admin/restaurant-ops/recipes/new'], {
+      queryParams: {
+        product_id: po.product_id,
+        ...(variantId != null ? { product_variant_id: variantId } : {}),
+        returnUrl: this.router.url,
+      },
     });
   }
 

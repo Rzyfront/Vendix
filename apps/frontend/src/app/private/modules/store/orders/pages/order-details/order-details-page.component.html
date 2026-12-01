@@ -940,7 +940,8 @@
                            production order and shows its status. -->
                       @if (destinationLabel(item); as destination) {
                         <span
-                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1 mr-1 bg-muted text-text-secondary border border-border"
+                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1 mr-1 border"
+                          [class]="destinationBadgeClass(item)"
                           title="Destino de la línea"
                         >
                           {{ destination }}
@@ -982,6 +983,26 @@
                             </span>
                           </app-badge>
                         }
+                      }
+                      @if (hasMissingProductionRecipe(item)) {
+                        <div
+                          class="mt-1.5 flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200"
+                          role="status"
+                        >
+                          <span class="inline-flex items-center gap-1.5 font-medium">
+                            <app-icon name="alert-triangle" [size]="13" />
+                            Esta línea va a producción y no tiene receta vigente
+                          </span>
+                          @if (item.product_id) {
+                            <button
+                              type="button"
+                              class="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 transition-colors cursor-pointer dark:border-amber-400/50 dark:bg-amber-500/20 dark:text-amber-100 dark:hover:bg-amber-500/30"
+                              (click)="openCreateRecipeForItem(item)"
+                            >
+                              Crear receta
+                            </button>
+                          }
+                        </div>
                       }
                       <!-- Restaurant Suite — Fase K Gap 2: per-item KDS
                            state badge. Renders only for items that were
