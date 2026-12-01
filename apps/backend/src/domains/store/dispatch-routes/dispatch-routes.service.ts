@@ -21,7 +21,9 @@ import {
   DispatchRouteQueryDto,
   AddStopsDto,
   AvailableNotesQueryDto,
+  AssignCarrierDto,
 } from './dto';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RouteNumberGenerator } from './utils/route-number-generator';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -276,6 +278,7 @@ export class DispatchRoutesService {
     private readonly routeNumberGenerator: RouteNumberGenerator,
     private readonly geocoding: GeocodingService,
     private readonly routeFlow: RouteFlowService,
+    private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   /**
@@ -1073,6 +1076,138 @@ export class DispatchRoutesService {
         include: DISPATCH_ROUTE_INCLUDE,
       });
     });
+  }
+
+  /**
+   * Asignar (o quitar) el repartidor de una planilla armada en el panel
+   * (QUI-660, modo push). El repartidor asignado la ve y la opera desde su app
+   * Repartos (visibilidad por `driver_user_id`). NO cambia `is_carrier_route`
+   * ni el estado, así que el gate de editabilidad del panel queda intacto.
+   *
+   * Reglas:
+   *  - Las rutas armadas por el repartidor desde el pool no se asignan aquí.
+   *  - `draft`: asignar, reasignar o quitar (`driver_user_id: null`).
+   *  - `dispatched` con TODAS las paradas (no liberadas) `pending`: solo
+   *    reasignar a otro repartidor; quitar → 400 (no dejar una planilla
+   *    despachada sin conductor).
+   *  - Cualquier otro caso (parada iniciada/liquidada u otro estado) → 409.
+   *  - El destino debe estar activo, pertenecer a la tienda, tener rol
+   *    `carrier` y no figurar como auxiliar de la ruta.
+   *
+   * Emite `dispatch_route.carrier_assigned` (aviso SSE al repartidor) solo si
+   * el conductor cambió.
+   */
+  async assignCarrier(id: number, dto: AssignCarrierDto) {
+    const store_id = this.getStoreId();
+    // dispatch_routes NO es auto-scoped → store_id manual.
+    const route = await this.prisma.dispatch_routes.findFirst({
+      where: { id, store_id },
+      select: {
+        id: true,
+        route_number: true,
+        status: true,
+        is_carrier_route: true,
+        driver_user_id: true,
+        assistants: true,
+      },
+    });
+    if (!route) throw new NotFoundException(`Ruta #${id} no encontrada`);
+
+    if (route.is_carrier_route) {
+      throw new BadRequestException(
+        'Las rutas armadas por el repartidor desde el pool no se asignan desde el panel',
+      );
+    }
+
+    const next_driver = dto.driver_user_id ?? null;
+
+    if (route.status === 'dispatched') {
+      if (next_driver === null) {
+        throw new BadRequestException(
+          'No se puede quitar el repartidor de una planilla despachada; reasígnala a otro',
+        );
+      }
+      const started = await this.prisma.dispatch_route_stops.count({
+        where: {
+          route_id: route.id,
+          status: { notIn: ['pending', 'released'] },
+        },
+      });
+      if (started > 0) {
+        throw new VendixHttpException(
+          ErrorCodes.DSP_ROUTE_NOT_EDITABLE_001,
+          'No se puede reasignar: la planilla ya tiene paradas iniciadas o liquidadas',
+        );
+      }
+    } else if (route.status !== 'draft') {
+      throw new VendixHttpException(
+        ErrorCodes.DSP_ROUTE_NOT_EDITABLE_001,
+        `No se puede asignar un repartidor a una planilla en estado ${route.status}`,
+      );
+    }
+
+    if (next_driver !== null) {
+      const membership = await this.prisma.store_users.findFirst({
+        where: {
+          store_id,
+          user_id: next_driver,
+          user: {
+            state: 'active',
+            user_roles: { some: { roles: { name: 'carrier' } } },
+          },
+        },
+        select: { user_id: true },
+      });
+      if (!membership) {
+        throw new BadRequestException(
+          'El usuario seleccionado no es un repartidor activo de esta tienda',
+        );
+      }
+      const assistants = Array.isArray(route.assistants)
+        ? route.assistants
+        : [];
+      const isAssistant = assistants.some(
+        (a) =>
+          !!a &&
+          typeof a === 'object' &&
+          !Array.isArray(a) &&
+          (a as Record<string, unknown>).user_id === next_driver,
+      );
+      if (isAssistant) {
+        throw new BadRequestException(
+          'El repartidor no puede ser también auxiliar de la planilla',
+        );
+      }
+    }
+
+    const previous_driver = route.driver_user_id ?? null;
+
+    const updated = await this.prisma.dispatch_routes.update({
+      where: { id: route.id },
+      data:
+        next_driver === null
+          ? { driver_user_id: null, updated_at: new Date() }
+          : {
+              driver_user_id: next_driver,
+              is_primary_driver_external: false,
+              external_driver_name: null,
+              external_driver_id_number: null,
+              updated_at: new Date(),
+            },
+      include: DISPATCH_ROUTE_INCLUDE,
+    });
+
+    if (previous_driver !== next_driver) {
+      this.eventEmitter?.emit('dispatch_route.carrier_assigned', {
+        store_id,
+        route_id: route.id,
+        route_number: route.route_number,
+        driver_user_id: next_driver,
+        previous_driver_user_id: previous_driver,
+      });
+    }
+
+    return updated;
   }
 
   async remove(id: number) {
