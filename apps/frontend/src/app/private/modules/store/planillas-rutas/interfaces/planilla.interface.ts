@@ -170,6 +170,8 @@ export interface DispatchRoute {
   external_driver_name?: string | null;
   external_driver_id_number?: string | null;
   is_primary_driver_external: boolean;
+  /** Carrier (Repartos) route: the backend also accepts new remisiones while in_transit. */
+  is_carrier_route?: boolean;
   assistants?: any;
   origin_location_id?: number | null;
   planned_date: string;
@@ -214,7 +216,8 @@ export interface DispatchRouteQuery {
   page?: number;
   limit?: number;
   search?: string;
-  status?: DispatchRouteStatus;
+  /** One status or several (serialized comma-separated, e.g. `draft,dispatched`). */
+  status?: DispatchRouteStatus | DispatchRouteStatus[];
   vehicle_id?: number;
   driver_user_id?: number;
   date_from?: string;
