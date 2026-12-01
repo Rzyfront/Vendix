@@ -4,6 +4,10 @@ import { ROUTED_SECTOR_GUIDES } from '../../public/landing/guides/sector-guides.
 import { SECTOR_PAGES_ENABLED, SECTOR_PAGE_PATHS } from '../../public/sectors/sector-pages.config';
 import { IMPLEMENTATION_PAGE_ENABLED } from '../../public/implementation/implementation-page.config';
 import {
+  COMPARISON_PAGE_ENABLED,
+  COMPARISON_PAGE_PATH,
+} from '../../public/comparisons/comparison-page.config';
+import {
   MARGIN_CALCULATOR_ENABLED,
   MARGIN_CALCULATOR_PATH,
 } from '../../public/tools/margin-calculator/margin-calculator-page.config';
@@ -44,6 +48,19 @@ const implementationRoutes: Routes = IMPLEMENTATION_PAGE_ENABLED
     ]
   : [];
 
+// SEO-OPS-30: comparativa de POS; apagada en producción hasta la revisión legal y la firma.
+const comparisonRoutes: Routes = COMPARISON_PAGE_ENABLED
+  ? [
+      {
+        path: COMPARISON_PAGE_PATH,
+        loadComponent: () =>
+          import('../../public/comparisons/comparison-page.component').then(
+            (c) => c.ComparisonPageComponent,
+          ),
+      },
+    ]
+  : [];
+
 // SEO-TECH-19: calculadora de margen; apagada en producción hasta la revisión del contador.
 const marginCalculatorRoutes: Routes = MARGIN_CALCULATOR_ENABLED
   ? [
@@ -61,6 +78,7 @@ export const vendixLandingPublicRoutes: Routes = [
   ...sectorGuideRoutes,
   ...sectorPageRoutes,
   ...implementationRoutes,
+  ...comparisonRoutes,
   ...marginCalculatorRoutes,
   {
     path: '',
