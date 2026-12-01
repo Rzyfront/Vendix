@@ -112,6 +112,43 @@ export class BulkEditFieldControlComponent {
   readonly taxInclusiveMap = signal<TaxInclusiveMap>({});
 
   constructor() {
+    // P2-5 — `priceOp` y `actionMode` siguen al FormControl vía `valueChanges`.
+    effect((onCleanup) => {
+      const field = this.field();
+      const form = this.form();
+      this.active();
+      const opControl = field.adjustable
+        ? form.get(['price_adjustments', field.key, 'op'])
+        : null;
+      const modeControl = form.get([field.key, 'mode']);
+      const defaultMode = field.key === 'brand_action' ? 'set' : 'add';
+
+      untracked(() => {
+        this.priceOp.set(opControl?.value ?? 'set');
+        this.actionMode.set(modeControl?.value ?? defaultMode);
+      });
+
+      const opSub = opControl?.valueChanges.subscribe((next: unknown) => {
+        const previous = this.priceOp();
+        const op = typeof next === 'string' && next ? next : 'set';
+        this.priceOp.set(op);
+        // P2-4 — cambiar de familia de unidad (fijar ↔ % ↔ monto) limpia el
+        // número: 15000 en «Fijar» no puede volverse 15000 %.
+        if (priceOpFamily(previous) !== priceOpFamily(op)) {
+          form.get(field.key)?.setValue(null);
+        }
+      });
+      const modeSub = modeControl?.valueChanges.subscribe((next: unknown) => {
+        this.actionMode.set(
+          typeof next === 'string' && next ? next : defaultMode,
+        );
+      });
+      onCleanup(() => {
+        opSub?.unsubscribe();
+        modeSub?.unsubscribe();
+      });
+    });
+
     effect(() => {
       if (this.active() && this.field().key === 'tax_category_action') {
         const group = this.form().get(this.field().key) as FormGroup | null;
@@ -292,20 +329,22 @@ export class BulkEditFieldControlComponent {
       : null,
   );
 
-  /** Operación actual del precio ajustable (`set` = «Fijar»). */
-  get priceOp(): string {
-    return this.adjustmentGroup()?.get('op')?.value ?? 'set';
-  }
+  /**
+   * Operación actual del precio ajustable (`set` = «Fijar»). Señal (zoneless +
+   * OnPush): se alimenta de `valueChanges`, así que también refleja cambios
+   * programáticos (`reset`, `setValue`).
+   */
+  readonly priceOp = signal<string>('set');
 
-  get priceOpIsPercent(): boolean {
-    return this.priceOp === 'increase_pct' || this.priceOp === 'decrease_pct';
-  }
+  readonly priceOpIsPercent = computed(
+    () => priceOpFamily(this.priceOp()) === 'percent',
+  );
 
-  /** Modo actual de la acción de impuestos para renderizado condicional del aviso. */
-  get taxActionMode(): string {
-    const group = this.form().get(this.field().key) as FormGroup | null;
-    return group?.get('mode')?.value ?? 'add';
-  }
+  /**
+   * Modo actual de la acción relacional del campo (impuestos, tarifas,
+   * categorías: add/remove/replace; marca: set/clear).
+   */
+  readonly actionMode = signal<string>('add');
 
   /** Etiqueta de la industria/capacidad que exige el campo (badge de motivo). */
   readonly industryRequirement = computed<string | null>(() =>
@@ -319,4 +358,11 @@ export class BulkEditFieldControlComponent {
     const target = event.target as HTMLInputElement | null;
     this.activeChange.emit(Boolean(target?.checked));
   }
+}
+
+/** Familia de unidad de la operación de precio: valor fijo, % o monto. */
+export function priceOpFamily(op: string): 'set' | 'percent' | 'amount' {
+  if (op === 'increase_pct' || op === 'decrease_pct') return 'percent';
+  if (op === 'increase_amount' || op === 'decrease_amount') return 'amount';
+  return 'set';
 }

@@ -57,6 +57,7 @@ import {
 } from '../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { ERROR_MESSAGES } from '../../../../../core/utils/error-messages';
+import { isPresentableApiMessage } from '../../../../../core/utils/parse-api-error';
 import type { SelectorOption } from '../../../../../shared/components/index';
 import {
   PRODUCT_SAVE_ERROR_MAP,
@@ -267,13 +268,7 @@ export class BulkConfirmModalComponent {
    * mensaje del backend. Nunca se muestra un código crudo como único texto.
    */
   describeFailure(code?: string, message?: string): string {
-    if (code && PRODUCT_SAVE_ERROR_MAP[code]) {
-      return PRODUCT_SAVE_ERROR_MAP[code].reason;
-    }
-    if (code && ERROR_MESSAGES[code]) {
-      return ERROR_MESSAGES[code];
-    }
-    return message?.trim() || 'No se pudo determinar el motivo.';
+    return describeBulkFailure(code, message);
   }
 
   statusLabel(status: BulkEditItemStatus): string {
@@ -419,4 +414,46 @@ export class BulkConfirmModalComponent {
     const suffix = meta?.suffix ? ` ${meta.suffix}` : '';
     return `${String(value)}${suffix}`;
   }
+}
+
+/**
+ * Códigos que el backend reutiliza para reglas distintas: el texto curado de
+ * `PRODUCT_SAVE_ERROR_MAP` / `ERROR_MESSAGES` describe solo UNA de ellas (p. ej.
+ * `PROD_VALIDATE_001` habla de variantes y stock), así que el `message` del
+ * backend, que redacta la regla exacta, gana cuando es presentable.
+ */
+const OVERLOADED_FAILURE_CODES: ReadonlySet<string> = new Set([
+  'PROD_VALIDATE_001',
+  'PROD_TAX_COMBO_001',
+  'PROD_SALE_PRICE_001',
+]);
+
+/**
+ * Motivo traducido de un fallo o una neutralización de la edición masiva.
+ *
+ * Cascada: para códigos sobrecargados, `message` del backend si es una frase
+ * en español; luego catálogo curado de productos → catálogo global de
+ * `error_code` → mensaje del backend. Nunca un código crudo como único texto.
+ */
+export function describeBulkFailure(code?: string, message?: string): string {
+  const backendMessage = message?.trim();
+  if (
+    code &&
+    OVERLOADED_FAILURE_CODES.has(code) &&
+    backendMessage &&
+    backendMessage !== code &&
+    // El fallback de un lote caído trae el copy enlatado si el backend no dio
+    // una frase presentable: ese no desambigua, se usa el curado.
+    backendMessage !== ERROR_MESSAGES[code]?.trim() &&
+    isPresentableApiMessage(backendMessage)
+  ) {
+    return backendMessage;
+  }
+  if (code && PRODUCT_SAVE_ERROR_MAP[code]) {
+    return PRODUCT_SAVE_ERROR_MAP[code].reason;
+  }
+  if (code && ERROR_MESSAGES[code]) {
+    return ERROR_MESSAGES[code];
+  }
+  return backendMessage || 'No se pudo determinar el motivo.';
 }

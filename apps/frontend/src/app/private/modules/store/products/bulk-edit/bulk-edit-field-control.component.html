@@ -62,7 +62,7 @@
             />
           </div>
 
-          @if (priceOp === 'set') {
+          @if (priceOp() === 'set') {
             @if (field().control === 'currency') {
               <app-input
                 [formControlName]="field().key"
@@ -81,7 +81,7 @@
               />
             }
           } @else {
-            @if (priceOpIsPercent) {
+            @if (priceOpIsPercent()) {
               <app-input
                 [formControlName]="field().key"
                 type="number"
@@ -250,7 +250,7 @@
                 [options]="taxActionModeOptions"
               />
 
-              @switch (taxActionMode) {
+              @switch (actionMode()) {
                 @case ('add') {
                   <div class="rounded-lg border border-blue-200 bg-blue-50/80 p-2.5 text-[11px] leading-relaxed text-blue-700">
                     <div class="flex items-start gap-1.5">
@@ -280,12 +280,12 @@
               <div>
                 <app-multi-selector
                   formControlName="ids"
-                  [label]="'Tarifas a ' + (taxActionMode === 'remove' ? 'quitar' : (taxActionMode === 'add' ? 'añadir' : 'asignar'))"
+                  [label]="'Tarifas a ' + (actionMode() === 'remove' ? 'quitar' : (actionMode() === 'add' ? 'añadir' : 'asignar'))"
                   [options]="multiSelectorTaxOptions()"
                   placeholder="Selecciona una o varias tarifas..."
                   size="sm"
                 />
-                @if (taxActionMode !== 'remove') {
+                @if (actionMode() !== 'remove') {
                   <p class="mt-1.5 text-[10px] leading-tight text-text-secondary">
                     Asignar tarifas aquí ya activa multi-tarifa en los productos del lote.
                   </p>
@@ -307,7 +307,7 @@
               />
             </div>
 
-            @switch (taxActionMode) {
+            @switch (actionMode()) {
               @case ('add') {
                 <div class="rounded-lg border border-blue-200 bg-blue-50/80 p-2.5 text-[11px] leading-relaxed text-blue-700">
                   <div class="flex items-start gap-1.5">
@@ -336,7 +336,7 @@
 
             <div>
               <label class="mb-1.5 block text-xs font-semibold text-text-primary">
-                Impuestos a {{ taxActionMode === 'remove' ? 'quitar' : (taxActionMode === 'add' ? 'añadir' : 'asignar') }}
+                Impuestos a {{ actionMode() === 'remove' ? 'quitar' : (actionMode() === 'add' ? 'añadir' : 'asignar') }}
               </label>
               <app-multi-selector
                 formControlName="ids"
@@ -377,7 +377,7 @@
               [options]="taxActionModeOptions"
             />
 
-            @switch (taxActionMode) {
+            @switch (actionMode()) {
               @case ('add') {
                 <div class="rounded-lg border border-blue-200 bg-blue-50/80 p-2.5 text-[11px] leading-relaxed text-blue-700">
                   <div class="flex items-start gap-1.5">
@@ -406,7 +406,7 @@
 
             <app-multi-selector
               formControlName="ids"
-              [label]="'Categorías a ' + (taxActionMode === 'remove' ? 'quitar' : (taxActionMode === 'add' ? 'añadir' : 'dejar'))"
+              [label]="'Categorías a ' + (actionMode() === 'remove' ? 'quitar' : (actionMode() === 'add' ? 'añadir' : 'dejar'))"
               [options]="multiSelectorTaxOptions()"
               placeholder="Selecciona una o varias categorías..."
               size="sm"
@@ -421,7 +421,7 @@
               label="Operación"
               [options]="brandModeOptions"
             />
-            @if (taxActionMode === 'clear') {
+            @if (actionMode() === 'clear') {
               <div class="rounded-lg border border-amber-200 bg-amber-50/80 p-2.5 text-[11px] leading-relaxed text-amber-700">
                 <div class="flex items-start gap-1.5">
                   <app-icon name="alert-triangle" [size]="13" class="mt-0.5 shrink-0" />

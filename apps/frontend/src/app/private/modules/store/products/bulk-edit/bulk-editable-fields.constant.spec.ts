@@ -4,8 +4,11 @@ import {
 } from './bulk-editable-fields.constant';
 import {
   coerceBulkEditValue,
+  countChangedConfigurations,
   extractPriceAdjustments,
 } from './products-bulk-edit-page.component';
+import { describeBulkFailure } from './bulk-confirm-modal.component';
+import { priceOpFamily } from './bulk-edit-field-control.component';
 import {
   KDS_DEFAULT_OPTION_VALUE,
   type BulkEditFieldContext,
@@ -222,5 +225,97 @@ describe('QUI-754 — extractPriceAdjustments', () => {
       expect(findBulkEditableField(key)?.adjustable).toBe(true);
     }
     expect(findBulkEditableField('weight')?.adjustable).toBeUndefined();
+  });
+});
+
+// Regresiones de la review del PR #1482.
+describe('QUI-754 — redondeo antes de validar (f)', () => {
+  const ops = (over: Record<string, unknown> = {}) => ({
+    base_price: { op: 'increase_pct', round_to: null },
+    ...over,
+  });
+
+  it('un valor que redondea a 0 (0,004) no viaja', () => {
+    const payload: Record<string, unknown> = { base_price: 0.004 };
+    extractPriceAdjustments(payload, ops());
+    expect(payload).toEqual({});
+  });
+
+  it('un redondeo que redondea a 0 (0,004) no viaja; el ajuste sí', () => {
+    const payload: Record<string, unknown> = { base_price: 10 };
+    extractPriceAdjustments(
+      payload,
+      ops({ base_price: { op: 'increase_pct', round_to: 0.004 } }),
+    );
+    expect(payload).toEqual({
+      price_adjustments: { base_price: { op: 'increase_pct', value: 10 } },
+    });
+  });
+
+  it('0,005 redondea a 0,01 y sí viaja', () => {
+    const payload: Record<string, unknown> = { base_price: 0.005 };
+    extractPriceAdjustments(payload, ops());
+    expect(payload).toEqual({
+      price_adjustments: { base_price: { op: 'increase_pct', value: 0.01 } },
+    });
+  });
+});
+
+describe('QUI-754 — contador del encabezado', () => {
+  it('cada precio ajustado cuenta como una configuración', () => {
+    expect(
+      countChangedConfigurations({
+        state: 'active',
+        price_adjustments: {
+          base_price: { op: 'increase_pct', value: 5 },
+          cost_price: { op: 'decrease_amount', value: 100 },
+        },
+      }),
+    ).toBe(3);
+    expect(countChangedConfigurations({})).toBe(0);
+  });
+});
+
+describe('QUI-754 — familia de la operación de precio', () => {
+  it('fijar, % y monto son familias distintas; subir y bajar comparten', () => {
+    expect(priceOpFamily('set')).toBe('set');
+    expect(priceOpFamily('increase_pct')).toBe(priceOpFamily('decrease_pct'));
+    expect(priceOpFamily('increase_amount')).toBe('amount');
+    expect(priceOpFamily('increase_pct')).not.toBe(priceOpFamily('increase_amount'));
+  });
+});
+
+describe('Edición masiva — motivo de un fallo', () => {
+  it('PROD_VALIDATE_001 muestra el mensaje real del backend, no el de variantes', () => {
+    const message =
+      'Estas categorías están archivadas y no se pueden asignar: Vieja';
+    expect(describeBulkFailure('PROD_VALIDATE_001', message)).toBe(message);
+  });
+
+  it('PROD_SALE_PRICE_001 muestra el mensaje con los valores', () => {
+    const message =
+      'El precio de oferta (800) debe ser mayor que 0 y menor que el precio base (700).';
+    expect(describeBulkFailure('PROD_SALE_PRICE_001', message)).toBe(message);
+  });
+
+  it('PROD_VALIDATE_001 sin frase presentable cae al texto curado', () => {
+    const curated = describeBulkFailure('PROD_VALIDATE_001');
+    expect(curated).toContain('variantes');
+    expect(describeBulkFailure('PROD_VALIDATE_001', 'Validation failed')).toBe(
+      curated,
+    );
+    expect(
+      describeBulkFailure('PROD_VALIDATE_001', 'La validacion del producto fallo.'),
+    ).toBe(curated);
+  });
+
+  it('un código no sobrecargado conserva su texto curado', () => {
+    const curated = describeBulkFailure('PROD_HAS_RESERVATIONS_001');
+    expect(
+      describeBulkFailure(
+        'PROD_HAS_RESERVATIONS_001',
+        'Cannot modify product with active stock reservations. Release reservations first.',
+      ),
+    ).toBe(curated);
   });
 });

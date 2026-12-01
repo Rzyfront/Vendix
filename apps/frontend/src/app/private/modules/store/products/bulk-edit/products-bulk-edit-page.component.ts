@@ -372,6 +372,15 @@ export class ProductsBulkEditPageComponent {
     Object.keys(this.changes()),
   );
 
+  /**
+   * Configuraciones activas para el encabezado: cada precio ajustado cuenta
+   * por separado (`price_adjustments` es solo el contenedor), igual que el
+   * panel de cambios.
+   */
+  readonly changedConfigCount = computed<number>(() =>
+    countChangedConfigurations(this.changes() as Record<string, unknown>),
+  );
+
   // ───────────────────────────────────────────────────────────────────────────
   // Catálogos dinámicos
   // ───────────────────────────────────────────────────────────────────────────
@@ -477,7 +486,7 @@ export class ProductsBulkEditPageComponent {
 
   readonly headerMetadata = computed<string>(() => {
     const selected = this.selectedCount();
-    const changed = this.changedFieldKeys().length;
+    const changed = this.changedConfigCount();
     return [
       `${selected} ${selected === 1 ? 'seleccionado' : 'seleccionados'}`,
       `${changed} ${changed === 1 ? 'configuración' : 'configuraciones'}`,
@@ -1007,6 +1016,24 @@ function toTwoDecimals(value: number): number {
 }
 
 /**
+ * Cuenta las configuraciones activas del payload: `price_adjustments` aporta
+ * una por cada precio ajustado, no una sola.
+ */
+export function countChangedConfigurations(
+  changes: Record<string, unknown>,
+): number {
+  let count = 0;
+  for (const [key, value] of Object.entries(changes)) {
+    if (key === 'price_adjustments' && value && typeof value === 'object') {
+      count += Object.keys(value).length;
+    } else {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
  * QUI-754 — mueve a `price_adjustments` los precios cuya operación no es
  * «Fijar». MUTA `payload`: el campo fijo y su ajuste nunca viajan juntos.
  *
@@ -1033,21 +1060,22 @@ export function extractPriceAdjustments(
     }
     const value = payload[key];
     delete payload[key];
-    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-      continue;
-    }
+    if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+    // Se redondea ANTES de validar: 0,004 redondea a 0 y el DTO exige ≥ 0,01.
+    const roundedValue = toTwoDecimals(value);
+    if (roundedValue < 0.01) continue;
     const adjustment: BulkPriceAdjustment = {
       op: op as BulkPriceAdjustmentOp,
-      value: toTwoDecimals(value),
+      value: roundedValue,
     };
     const roundTo = Number(raw[key]?.round_to);
     if (
       raw[key]?.round_to !== null &&
       raw[key]?.round_to !== '' &&
-      Number.isFinite(roundTo) &&
-      roundTo > 0
+      Number.isFinite(roundTo)
     ) {
-      adjustment.round_to = toTwoDecimals(roundTo);
+      const roundedStep = toTwoDecimals(roundTo);
+      if (roundedStep >= 0.01) adjustment.round_to = roundedStep;
     }
     collected[key] = adjustment;
   }
