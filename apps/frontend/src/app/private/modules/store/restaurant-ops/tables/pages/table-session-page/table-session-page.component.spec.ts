@@ -385,7 +385,19 @@ describe('TableSessionPageComponent waiter delivery', () => {
         expect(component.session()?.informal_notes_version).toBe(1);
         expect(toast.warning).toHaveBeenCalled();
         expect(toast.error).not.toHaveBeenCalled();
-        // Solo el conflicto recarga la sesión.
+      });
+
+      it('un 409 con la nota y la versión vigentes no recarga la sesión', () => {
+        crashIntoConflict(conflict('Nota de A', 1));
+
+        expect(api.getSession).not.toHaveBeenCalled();
+        expect(component.informalNotesServerText()).toBe('Nota de A');
+        expect(component.session()?.informal_notes_version).toBe(1);
+      });
+
+      it('un 409 sin details sí recarga la sesión', () => {
+        crashIntoConflict(conflict(undefined, null));
+
         expect(api.getSession).toHaveBeenCalledOnceWith(7);
       });
 
@@ -454,6 +466,129 @@ describe('TableSessionPageComponent waiter delivery', () => {
         component.mergeInformalNotes();
 
         expect(component.informalNotesText()).toBe('Nota de A y una botella');
+      });
+
+      it('un GET viejo que llega tarde no retrocede la nota ni la versión', () => {
+        component.session.set({ ...session([]), informal_notes: 'Nota v2', informal_notes_version: 2 });
+        const slowGet = new Subject<TableSession>();
+        api.getSession.and.returnValue(slowGet);
+        component.loadSession(7, { silent: true });
+
+        slowGet.next({
+          ...session([]),
+          guest_count: 5,
+          informal_notes: 'Nota v1',
+          informal_notes_version: 1,
+        });
+
+        expect(component.session()?.informal_notes).toBe('Nota v2');
+        expect(component.session()?.informal_notes_version).toBe(2);
+        // El resto del snapshot sí se aplica.
+        expect(component.session()?.guest_count).toBe(5);
+      });
+
+      it('un GET con versión igual o mayor sí actualiza la nota', () => {
+        component.session.set({ ...session([]), informal_notes: 'Nota v2', informal_notes_version: 2 });
+        api.getSession.and.returnValue(
+          of({ ...session([]), informal_notes: 'Nota v3', informal_notes_version: 3 }),
+        );
+        component.loadSession(7, { silent: true });
+
+        expect(component.session()?.informal_notes).toBe('Nota v3');
+        expect(component.session()?.informal_notes_version).toBe(3);
+      });
+
+      it('una respuesta de otra acción con versión vieja tampoco retrocede la nota', () => {
+        component.session.set({ ...session([]), informal_notes: 'Nota v2', informal_notes_version: 2 });
+        api.addItems.and.returnValue(
+          of({ ...session([]), informal_notes: 'Nota v1', informal_notes_version: 1 }),
+        );
+        component.onAddItems([{ product_id: 1, quantity: 1 } as TableSessionAddItem]);
+
+        expect(component.session()?.informal_notes).toBe('Nota v2');
+        expect(component.session()?.informal_notes_version).toBe(2);
+      });
+
+      describe('versión base del borrador', () => {
+        const type = (value: string) =>
+          component.onInformalNotesInput({ target: { value } } as unknown as Event);
+
+        it('fija la base con la primera modificación y no la mueve al seguir escribiendo', () => {
+          component.session.set({ ...session([]), informal_notes: 'Nota de A', informal_notes_version: 1 });
+          type('Nota de A +');
+          component.session.update((s) => (s ? { ...s, informal_notes_version: 4 } : s));
+          type('Nota de A + botella');
+
+          expect(component.informalNotesBaseVersion()).toBe(1);
+        });
+
+        it('un refresco con versión nueva mientras hay borrador no la usa: guarda con la base y recibe 409', () => {
+          component.session.set({ ...session([]), informal_notes: 'Nota de A', informal_notes_version: 1 });
+          type('Nota de A y de B');
+
+          // Otro mesero guardó (v2) y llega un refresco por agregar un ítem/SSE.
+          api.getSession.and.returnValue(
+            of({ ...session([]), informal_notes: 'Nota de C', informal_notes_version: 2 }),
+          );
+          component.loadSession(7, { silent: true });
+          expect(component.session()?.informal_notes_version).toBe(2);
+
+          api.updateInformalNotes.and.returnValue(throwError(() => conflict('Nota de C', 2)));
+          component.saveInformalNotes();
+
+          expect(api.updateInformalNotes).toHaveBeenCalledOnceWith(7, 'Nota de A y de B', 1);
+          expect(component.informalNotesConflict()).toBeTrue();
+          expect(component.informalNotesText()).toBe('Nota de A y de B');
+        });
+
+        it('tras «Combinar» guarda con la versión del servidor', () => {
+          component.session.set({ ...session([]), informal_notes: null, informal_notes_version: 0 });
+          type('Nota de B');
+          api.updateInformalNotes.and.returnValue(throwError(() => conflict('Nota de A', 3)));
+          component.saveInformalNotes();
+
+          component.mergeInformalNotes();
+          expect(component.informalNotesBaseVersion()).toBe(3);
+
+          api.updateInformalNotes.calls.reset();
+          api.updateInformalNotes.and.returnValue(
+            of({ ...session([]), informal_notes: 'Nota de A\nNota de B', informal_notes_version: 4 }),
+          );
+          component.saveInformalNotes();
+
+          expect(api.updateInformalNotes).toHaveBeenCalledOnceWith(7, 'Nota de A\nNota de B', 3);
+        });
+
+        it('se limpia al guardar con éxito', () => {
+          component.session.set({ ...session([]), informal_notes: null, informal_notes_version: 0 });
+          type('Nota de B');
+          api.updateInformalNotes.and.returnValue(
+            of({ ...session([]), informal_notes: 'Nota de B', informal_notes_version: 1 }),
+          );
+          component.saveInformalNotes();
+
+          expect(component.informalNotesBaseVersion()).toBeNull();
+        });
+
+        it('se limpia al descartar el borrador con «Usar la nota actual»', () => {
+          component.session.set({ ...session([]), informal_notes: null, informal_notes_version: 0 });
+          type('Nota de B');
+          api.updateInformalNotes.and.returnValue(throwError(() => conflict('Nota de A', 1)));
+          component.saveInformalNotes();
+
+          component.useServerInformalNotes();
+
+          expect(component.informalNotesBaseVersion()).toBeNull();
+        });
+
+        it('sin borrador guarda con la versión vigente', () => {
+          component.session.set({ ...session([]), informal_notes: 'x', informal_notes_version: 6 });
+          api.updateInformalNotes.and.returnValue(of({ ...session([]), informal_notes: 'y', informal_notes_version: 7 }));
+          component.informalNotesDraft.set('y');
+          component.saveInformalNotes();
+
+          expect(api.updateInformalNotes).toHaveBeenCalledOnceWith(7, 'y', 6);
+        });
       });
 
       it('un error que no es conflicto no recarga la sesión ni bloquea el guardado', () => {
