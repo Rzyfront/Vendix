@@ -8,6 +8,15 @@ import { resolveKitchenBusinessDate } from '../kitchen-business-date.util';
 export const EXPIRABLE_KITCHEN_TICKET_STATES = ['pending', 'in_preparation', 'ready'] as const;
 
 /**
+ * Floor of the sweep: only tickets with `business_date >=` this date (the day
+ * the feature ships) are expired. Older live tickets are the historical stuck
+ * data, left for a separate cleanup with explicit authorization and a prior
+ * snapshot (QUI-761, out of scope).
+ */
+export const KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE = '2026-12-01';
+const EXPIRY_FLOOR = new Date(`${KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE}T00:00:00.000Z`);
+
+/**
  * QUI-761 — KDS end-of-business-day sweep. The board
  * (`getActiveTicketsSnapshot`) only shows tickets of the current business day,
  * so a ticket nobody delivered used to stay `pending`/`in_preparation`/`ready`
@@ -21,7 +30,8 @@ export const EXPIRABLE_KITCHEN_TICKET_STATES = ['pending', 'in_preparation', 're
  * delivered). Order items, inventory, COGS/journal entries and KDS sessions
  * are untouched (the consumption stays in the unattributed report). No domain
  * event is emitted: the order does not move to delivered on its own. No SSE: expired tickets are
- * already off the board. Tickets without `business_date` are left alone.
+ * already off the board. Tickets without `business_date`, or dated before
+ * `KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE` (historical data), are left alone.
  * Idempotent: a second run matches nothing.
  */
 @Injectable()
@@ -44,7 +54,7 @@ export class KitchenTicketExpiryJob {
       const stores = await this.prisma.withoutScope().kitchen_tickets.findMany({
         where: {
           status: { in: [...EXPIRABLE_KITCHEN_TICKET_STATES] },
-          business_date: { not: null },
+          business_date: { not: null, gte: EXPIRY_FLOOR },
         },
         distinct: ['store_id'],
         select: { store_id: true },
@@ -86,7 +96,11 @@ export class KitchenTicketExpiryJob {
           store_id,
           status: { in: [...EXPIRABLE_KITCHEN_TICKET_STATES] },
           // Same date encoding as `getActiveTicketsSnapshot` (@db.Date at UTC midnight).
-          business_date: { not: null, lt: new Date(`${businessDate}T00:00:00.000Z`) },
+          business_date: {
+            not: null,
+            gte: EXPIRY_FLOOR,
+            lt: new Date(`${businessDate}T00:00:00.000Z`),
+          },
         },
         select: { id: true },
       });
