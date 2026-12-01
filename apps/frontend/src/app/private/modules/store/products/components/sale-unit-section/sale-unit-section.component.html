@@ -30,6 +30,18 @@
         placeholder="Otras unidades (mayores o menores)"
         helpText="Solo unidades que se convierten exacto al inventario."
       ></app-multi-selector>
+
+      <!-- QUI-978: la unidad de compra queda a la vista (antes vivía en
+           «Avanzado» y nadie la encontraba): sin ella la compra recibe la
+           cantidad en la unidad de inventario y no se precarga al recomprar. -->
+      <app-selector
+        label="Compra"
+        [options]="purchaseOptions()"
+        [value]="state().purchaseUomId"
+        (valueChange)="onPurchaseChange($event)"
+        placeholder="Como la recibes del proveedor"
+        helpText="La unidad en que compras (kg, bulto…). Se precarga al recomprar."
+      ></app-selector>
     }
   </div>
 
@@ -72,14 +84,6 @@
             [value]="state().stockUomId"
             (valueChange)="onInventoryChange($event)"
             helpText="Se deriva sola de la unidad de venta. Solo se ofrecen unidades que no dejan ventas en cero."
-          ></app-selector>
-          <app-selector
-            label="Compra"
-            [options]="purchaseOptions()"
-            [value]="state().purchaseUomId"
-            (valueChange)="onPurchaseChange($event)"
-            placeholder="Como la recibes del proveedor"
-            helpText="Se precarga al recomprar."
           ></app-selector>
         </div>
       }
