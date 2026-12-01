@@ -940,16 +940,26 @@
                         </span>
                       }
                       @if (item.fulfillment_destination === 'production' && item.production_order; as po) {
-                        <button
-                          type="button"
-                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1 mr-1 cursor-pointer bg-muted text-text-primary border border-border hover:border-primary transition-colors"
-                          [attr.title]="'Ver la orden de producción ' + (po.order_number || '#' + po.id)"
-                          (click)="openProductionDetail(po)"
-                        >
-                          <app-icon name="flame" [size]="10" />
-                          {{ po.order_number || "#" + po.id }} · {{ productionStatusText(po) }}
-                          <app-icon name="arrow-right" [size]="10" />
-                        </button>
+                        <!-- QUI-1001: sin restaurante el modal daría 403; Planta abre su detalle y el resto solo informa. -->
+                        @if (productionDetailTarget()) {
+                          <button
+                            type="button"
+                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1 mr-1 cursor-pointer bg-muted text-text-primary border border-border hover:border-primary transition-colors"
+                            [attr.title]="'Ver la orden de producción ' + (po.order_number || '#' + po.id)"
+                            (click)="openProductionDetail(po)"
+                          >
+                            <app-icon name="flame" [size]="10" />
+                            {{ po.order_number || "#" + po.id }} · {{ productionStatusText(po) }}
+                            <app-icon name="arrow-right" [size]="10" />
+                          </button>
+                        } @else {
+                          <span
+                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1 mr-1 bg-muted text-text-primary border border-border"
+                          >
+                            <app-icon name="flame" [size]="10" />
+                            {{ po.order_number || "#" + po.id }} · {{ productionStatusText(po) }}
+                          </span>
+                        }
                       }
                       <!-- Restaurant Suite — Fase K Gap 2: per-item KDS
                            state badge. Renders only for items that were

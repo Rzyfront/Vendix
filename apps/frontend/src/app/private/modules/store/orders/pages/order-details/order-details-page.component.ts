@@ -412,6 +412,27 @@ export function isCodAwaitingConfirmation(
 }
 
 /**
+ * QUI-1001 — adónde lleva la pastilla de una línea en producción.
+ *
+ * El modal compartido lee `GET /store/production-orders/:id`, que lleva
+ * `@IndustryModule('restaurant_ops_production')` y desde QUI-1001 es de
+ * enforcement duro: fuera de restaurante responde 403. Por eso:
+ *  - `modal`: la tienda tiene restaurante → modal de siempre.
+ *  - `manufacturing`: solo Planta → detalle de `/admin/manufacturing/orders/:id`
+ *    (misma fila de `production_orders`, API `store:manufacturing:orders:read`).
+ *  - `null`: ninguna de las dos → la pastilla queda informativa, sin abrir nada.
+ */
+export type ProductionDetailTarget = 'modal' | 'manufacturing' | null;
+
+export function productionDetailTarget(
+  industries: readonly string[],
+): ProductionDetailTarget {
+  if (industries.includes('restaurant')) return 'modal';
+  if (industries.includes('manufacturing')) return 'manufacturing';
+  return null;
+}
+
+/**
  * Fase 2 (paso 8) — espejo de `requiresPaymentRegistration` del backend
  * (`order-action-policy.util.ts`): `pending_payment` con pago `pending` de
  * confirmación manual (todo lo que no es wallet/wompi ni ON_DELIVERY) o con
@@ -1556,9 +1577,24 @@ export class OrderDetailsPageComponent {
     return ProductionOrdersService.statusLabelSafe(po.status);
   }
 
+  /** QUI-1001 — ver {@link productionDetailTarget}. */
+  readonly productionDetailTarget = computed<ProductionDetailTarget>(() =>
+    productionDetailTarget(this.authFacade.storeIndustries()),
+  );
+
   openProductionDetail(po: OrderItemProductionOrder): void {
-    this.productionDetailId.set(po.id);
-    this.showProductionDetail.set(true);
+    switch (this.productionDetailTarget()) {
+      case 'modal':
+        this.productionDetailId.set(po.id);
+        this.showProductionDetail.set(true);
+        return;
+      case 'manufacturing':
+        this.router.navigate(['/admin/manufacturing/orders', po.id]);
+        return;
+      default:
+        // Sin restaurante ni Planta: la API respondería 403; no se abre nada.
+        return;
+    }
   }
 
   selectProductionDisposition(value: ProductionDisposition): void {
