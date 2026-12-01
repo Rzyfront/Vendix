@@ -219,7 +219,11 @@ export interface InventorySummaryResult {
   /** Over `total_sku_count`. */
   out_of_stock_percentage: number;
   total_quantity_on_hand: number;
-  /** Products with on-hand units that entered the value at 0 (no cost layer, no unit cost). */
+  /**
+   * SKUs (tracked products, same universe as `total_sku_count`) with on-hand
+   * units that entered the value at 0 (no cost layer, no unit cost). Untracked
+   * products still count in `coverage` units, not here.
+   */
   skus_without_cost_layer: number;
   coverage: StockValueCoverage;
   /** ISO instant the snapshot was taken. */
@@ -321,13 +325,15 @@ export class InventoryAnalyticsService {
   ): Promise<InventorySummaryResult> {
     const context = this.requireStoreContext();
     const asOf = new Date();
-    const settings = await this.loadMergedSettings();
-    const timezone = await this.getStoreTimezone();
-    const products = await this.loadScopedSummaryProducts();
-    const stockRows = await this.loadCurrentValuedStockRows(
-      context,
-      query.location_id,
-    );
+    // Independent reads: run them together (QUI-616 review, P3-2).
+    const [settings, timezone, products, stockRows] = await Promise.all([
+      this.loadMergedSettings(),
+      this.getStoreTimezone(),
+      this.loadScopedSummaryProducts(),
+      this.loadCurrentValuedStockRows(context, query.location_id),
+    ]);
+    // SKU universe of the counts: tracked products of the store.
+    const skuIds = new Set(products.map((product) => product.id));
 
     let totalValue = 0;
     let totalQuantity = 0;
@@ -340,7 +346,9 @@ export class InventoryAnalyticsService {
       totalQuantity += row.quantity;
       if (!row.costed && row.quantity > 0) {
         unitsWithoutCost += row.quantity;
-        productsWithoutCost.add(row.product_id);
+        // Only SKUs of the counts' universe; an untracked product still
+        // enters the value and the unit coverage, never a SKU figure.
+        if (skuIds.has(row.product_id)) productsWithoutCost.add(row.product_id);
       }
       quantityByProduct.set(
         row.product_id,
@@ -421,50 +429,43 @@ export class InventoryAnalyticsService {
       store_id: context.store_id,
     };
 
-    const stockLevels = await baseClient.stock_levels.findMany({
-      where: {
-        ...(locationId && { location_id: locationId }),
-        inventory_locations: locationScope,
-        // Archived/inactive products are left out of the stock value.
-        products: {
-          state: 'active',
-        },
-      },
-      include: {
-        inventory_locations: {
-          select: {
-            id: true,
-            name: true,
-            store_id: true,
+    // Both reads are independent (QUI-616 review, P3-2).
+    const [stockLevels, layers] = await Promise.all([
+      baseClient.stock_levels.findMany({
+        where: {
+          ...(locationId && { location_id: locationId }),
+          inventory_locations: locationScope,
+          // Archived/inactive products are left out of the stock value.
+          products: {
+            state: 'active',
           },
         },
-        products: {
-          select: {
-            cost_price: true,
+        // Only the location is read; catalog cost_price is never used (QUI-619).
+        include: {
+          inventory_locations: {
+            select: {
+              id: true,
+              name: true,
+              store_id: true,
+            },
           },
         },
-        product_variants: {
-          select: {
-            cost_price: true,
-          },
+      }),
+      baseClient.inventory_cost_layers.findMany({
+        where: {
+          quantity_remaining: { gt: 0 },
+          inventory_locations: locationScope,
+          ...(locationId && { location_id: locationId }),
         },
-      },
-    });
-
-    const layers = await baseClient.inventory_cost_layers.findMany({
-      where: {
-        quantity_remaining: { gt: 0 },
-        inventory_locations: locationScope,
-        ...(locationId && { location_id: locationId }),
-      },
-      select: {
-        product_id: true,
-        product_variant_id: true,
-        location_id: true,
-        quantity_remaining: true,
-        unit_cost: true,
-      },
-    });
+        select: {
+          product_id: true,
+          product_variant_id: true,
+          location_id: true,
+          quantity_remaining: true,
+          unit_cost: true,
+        },
+      }),
+    ]);
 
     const layerValueByStockKey = new Map<string, number>();
     for (const layer of layers) {

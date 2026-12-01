@@ -429,6 +429,139 @@ describe('InventoryAnalyticsService', () => {
       expect(summary.skus_without_cost_layer).toBe(1);
     });
 
+    it('regression: Valoración rows per warehouse are unchanged by the shared reader (value, unauditable units, average cost, share)', async () => {
+      mockSnapshot({
+        products: [trackedProduct(1), trackedProduct(2), trackedProduct(3)],
+        stockLevels: [
+          // Bodega 1: 5 units costed by layers (5 x 10 = 50) ...
+          stockRow({ product_id: 1, location_id: 1, quantity_on_hand: 5, cost_per_unit: 99 }),
+          // ... plus 2 units with no layer and no unit cost: value 0, unauditable.
+          stockRow({ product_id: 3, location_id: 1, quantity_on_hand: 2 }),
+          // Bodega 2: no layer, unit cost recorded: 3 x 4 = 12.
+          stockRow({ product_id: 2, location_id: 2, quantity_on_hand: 3, cost_per_unit: 4 }),
+        ],
+        layers: [
+          {
+            product_id: 1,
+            product_variant_id: null,
+            location_id: 1,
+            quantity_remaining: 5,
+            unit_cost: 10,
+          },
+        ],
+      });
+
+      const valuation = await service.getInventoryValuation({} as any);
+
+      // Same shape and figures the pre-QUI-616 inline aggregation produced,
+      // sorted by value (desc).
+      expect(valuation.rows).toEqual([
+        {
+          location_id: 1,
+          location_name: 'Bodega 1',
+          total_quantity: 7,
+          total_value: 50,
+          unauditable_quantity: 2,
+          average_cost: 50 / 7,
+          percentage_of_total: (50 / 62) * 100,
+        },
+        {
+          location_id: 2,
+          location_name: 'Bodega 2',
+          total_quantity: 3,
+          total_value: 12,
+          unauditable_quantity: 0,
+          average_cost: 4,
+          percentage_of_total: (12 / 62) * 100,
+        },
+      ]);
+      expect(valuation.totals).toEqual({
+        total_quantity: 10,
+        total_value: 62,
+        average_cost: 6.2,
+        total_locations: 2,
+      });
+    });
+
+    it('a product with no reorder_point nor min_stock_level is classified with the store settings threshold', async () => {
+      prisma.store_settings.findFirst.mockResolvedValue({
+        settings: { inventory: { low_stock_threshold: 4 } },
+      });
+      mockSnapshot({
+        // reorder_point 0 and min_stock_level 0 -> fall back to settings (4).
+        products: [trackedProduct(1, 0), trackedProduct(2, 0)],
+        stockLevels: [
+          stockRow({ product_id: 1, quantity_on_hand: 4, cost_per_unit: 1 }),
+          // 5 > 4: in stock (with the default threshold of 10 it would be low).
+          stockRow({ product_id: 2, quantity_on_hand: 5, cost_per_unit: 1 }),
+        ],
+      });
+
+      const summary = await service.getInventorySummary({} as any);
+
+      expect(summary.total_sku_count).toBe(2);
+      expect(summary.low_stock_count).toBe(1);
+      expect(summary.out_of_stock_count).toBe(0);
+      expect(summary.low_stock_percentage).toBe(50);
+    });
+
+    it('an untracked product with stock enters the value and units, never the SKU counts nor skus_without_cost_layer', async () => {
+      mockSnapshot({
+        // Only tracked products form the SKU universe (8 and 9 are untracked).
+        products: [trackedProduct(1), trackedProduct(2)],
+        stockLevels: [
+          stockRow({ product_id: 1, quantity_on_hand: 20, cost_per_unit: 1 }),
+          // Tracked, no cost: one SKU without cost.
+          stockRow({ product_id: 2, quantity_on_hand: 3 }),
+          // Untracked with cost: 6 x 2 = 12 in the value.
+          stockRow({ product_id: 9, quantity_on_hand: 6, cost_per_unit: 2 }),
+          // Untracked without cost: in the uncosted units, not a SKU.
+          stockRow({ product_id: 8, quantity_on_hand: 4 }),
+        ],
+      });
+
+      const summary = await service.getInventorySummary({} as any);
+      const valuation = await service.getInventoryValuation({} as any);
+
+      expect(summary.total_sku_count).toBe(2);
+      expect(summary.out_of_stock_count).toBe(0);
+      expect(summary.low_stock_count).toBe(1);
+      expect(summary.total_quantity_on_hand).toBe(33);
+      expect(summary.total_stock_value).toBe(32);
+      expect(summary.total_stock_value).toBe(valuation.totals.total_value);
+      expect(summary.coverage.units_without_cost).toBe(7);
+      expect(summary.skus_without_cost_layer).toBe(1);
+    });
+
+    it('starts the independent reads together instead of one after another', async () => {
+      const { costLayersFindMany } = mockSnapshot({
+        products: [trackedProduct(1)],
+        stockLevels: [],
+      });
+      let releaseStock!: (rows: unknown[]) => void;
+      const stockLevelsFindMany = jest.fn(
+        () => new Promise((resolve) => (releaseStock = resolve)),
+      );
+      prisma.withoutScope.mockReturnValue({
+        stock_levels: { findMany: stockLevelsFindMany },
+        inventory_cost_layers: { findMany: costLayersFindMany },
+      });
+
+      const pending = service.getInventorySummary({} as any);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // stock_levels has not answered yet, and every other read already ran.
+      expect(costLayersFindMany).toHaveBeenCalledTimes(1);
+      expect(prisma.products.findMany).toHaveBeenCalledTimes(1);
+      expect(prisma.store_settings.findFirst).toHaveBeenCalledTimes(2);
+
+      releaseStock([
+        stockRow({ product_id: 1, quantity_on_hand: 4, cost_per_unit: 1 }),
+      ]);
+      const summary = await pending;
+      expect(summary.total_quantity_on_hand).toBe(4);
+    });
+
     it('counts and percentages come from the SAME stock_levels universe, never products.stock_quantity', async () => {
       mockSnapshot({
         products: [
@@ -516,6 +649,10 @@ describe('InventoryAnalyticsService', () => {
       });
       expect(stockWhere.location_id).toBe(7);
       expect(stockWhere.products).toEqual({ state: 'active' });
+      // Only the location is joined; catalog cost_price is never read (QUI-619).
+      expect(stockLevelsFindMany.mock.calls[0][0].include).toEqual({
+        inventory_locations: { select: { id: true, name: true, store_id: true } },
+      });
       const layerWhere = costLayersFindMany.mock.calls[0][0].where;
       expect(layerWhere.inventory_locations).toEqual({
         organization_id: 1,
