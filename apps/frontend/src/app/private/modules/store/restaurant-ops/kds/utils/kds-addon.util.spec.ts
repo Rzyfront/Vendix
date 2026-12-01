@@ -1,5 +1,4 @@
 import {
-  KdsUomFactor,
   addonRecipeScale,
   formatAddonQuantity,
   scaleRecipeComponentQty,
@@ -7,13 +6,6 @@ import {
 
 /** QUI-1000 — reglas puras de las adiciones en el KDS. */
 describe('kds-addon.util (QUI-1000)', () => {
-  const CATALOG: KdsUomFactor[] = [
-    { code: 'g', dimension: 'mass', factor_to_base: '1.000000' },
-    { code: 'kg', dimension: 'mass', factor_to_base: '1000.000000' },
-    { code: 'ml', dimension: 'volume', factor_to_base: '1.000000' },
-    { code: 'L', dimension: 'volume', factor_to_base: '1000.000000' },
-  ];
-
   describe('formatAddonQuantity', () => {
     it('muestra cantidad y unidad, incluidas las fraccionarias', () => {
       expect(formatAddonQuantity(250, 'g')).toBe('×250 g');
@@ -65,25 +57,32 @@ describe('kds-addon.util (QUI-1000)', () => {
       expect(addonRecipeScale(250, 'g', 1000, '', null)).toEqual({ kind: 'scaled', factor: 0.25 });
     });
 
-    it('convierte g → kg con el catálogo de UoM (250 g sobre receta de 1 kg)', () => {
-      const scale = addonRecipeScale(250, 'g', 1, 'kg', CATALOG);
-      expect(scale.kind).toBe('scaled');
+    // QUI-1000 R2 — la conversión la hace el backend (`served_in_yield_unit`):
+    // el rol kitchen no puede leer el catálogo de UoM.
+    it('convierte g → kg con la cantidad que ya convirtió el backend (250 g = 0.25 kg sobre 1 kg)', () => {
+      const scale = addonRecipeScale(250, 'g', 1, 'kg', { quantity: 0.25, unit: 'kg' });
+      expect(scale).toEqual({ kind: 'scaled', factor: 0.25 });
       expect(scaleRecipeComponentQty(500, scale)).toBe(125);
+      // Decimal serializado como string.
+      expect(addonRecipeScale(250, 'g', 1, 'kg', { quantity: '0.25', unit: 'kg' })).toEqual({ kind: 'scaled', factor: 0.25 });
     });
 
     it('compara códigos sin distinguir mayúsculas (l vs L)', () => {
-      const scale = addonRecipeScale(500, 'ml', 1, 'l', CATALOG);
+      const scale = addonRecipeScale(500, 'ml', 1, 'l', { quantity: 0.5, unit: 'L' });
       expect(scaleRecipeComponentQty(200, scale)).toBe(100);
       expect(addonRecipeScale(250, 'G', 1000, 'g', null)).toEqual({ kind: 'scaled', factor: 0.25 });
     });
 
-    it('unidades no convertibles o sin catálogo: unit_mismatch y valor crudo', () => {
-      const noCatalog = addonRecipeScale(250, 'g', 1, 'kg', null);
-      expect(noCatalog).toEqual({ kind: 'unit_mismatch', addonUom: 'g', yieldUnit: 'kg' });
-      expect(scaleRecipeComponentQty(500, noCatalog)).toBe(500);
+    it('sin conversión del backend, o en otra unidad que la receta cargada: unit_mismatch y valor crudo', () => {
+      const noConversion = addonRecipeScale(250, 'g', 1, 'kg', null);
+      expect(noConversion).toEqual({ kind: 'unit_mismatch', addonUom: 'g', yieldUnit: 'kg' });
+      expect(scaleRecipeComponentQty(500, noConversion)).toBe(500);
+      expect(addonRecipeScale(250, 'g', 1, 'kg', undefined).kind).toBe('unit_mismatch');
 
-      expect(addonRecipeScale(250, 'g', 4, 'porción', CATALOG).kind).toBe('unit_mismatch');
-      expect(addonRecipeScale(250, 'g', 1, 'L', CATALOG).kind).toBe('unit_mismatch');
+      // La receta cambió de unidad después de decorar el ticket: no se mezcla.
+      expect(addonRecipeScale(250, 'g', 1, 'L', { quantity: 0.25, unit: 'kg' }).kind).toBe('unit_mismatch');
+      // Unidades incompatibles (g vs und): el backend manda null.
+      expect(addonRecipeScale(1, 'und', 1000, 'g', null)).toEqual({ kind: 'unit_mismatch', addonUom: 'und', yieldUnit: 'g' });
     });
   });
 });

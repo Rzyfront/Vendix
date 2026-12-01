@@ -297,6 +297,94 @@ describe('KitchenFireService — add-ons (QUI-1000)', () => {
       expect(ticket.items[1].addons).toEqual([]);
       expect(ticket.items[1].order_item).toEqual({ is_takeaway: true, order_item_options: [] });
     });
+
+    /**
+     * QUI-1000 R2 — el rol kitchen no puede leer `GET /store/uom`: el ticket
+     * trae la cantidad servida ya en la unidad del rendimiento de la receta.
+     */
+    describe('served_in_yield_unit', () => {
+      const GANACHE = 910;
+      const VELA = 920;
+      const units = [
+        { code: 'g', dimension: 'mass', factor_to_base: '1.000000' },
+        { code: 'kg', dimension: 'mass', factor_to_base: '1000.000000' },
+        { code: 'unit', dimension: 'count', factor_to_base: '1.000000' },
+      ];
+
+      function decorate(options: Array<Record<string, unknown>>, recipes: Array<Record<string, unknown>>) {
+        const { service } = build();
+        const prisma = {
+          products: { findMany: jest.fn().mockResolvedValue([]) },
+          recipes: { findMany: jest.fn().mockResolvedValue(recipes) },
+          units_of_measure: { findMany: jest.fn().mockResolvedValue(units) },
+        };
+        (service as any).prisma = prisma;
+        (service as any).s3Service = { signUrl: jest.fn() };
+        const ticket: any = {
+          id: 56,
+          items: [{ id: 1, quantity: 1, order_item: { is_takeaway: false, order_item_options: options } }],
+        };
+        return { prisma, ticket, run: () => (service as any).signTicketPayload(ticket) };
+      }
+
+      const option = (overrides: Record<string, unknown>) => ({
+        id: 7,
+        group_name: 'Cubierta',
+        option_name: 'Ganache',
+        scope: 'per_line',
+        component_type: 'recipe',
+        component_product_id: GANACHE,
+        component_variant_id: null,
+        quantity: '250',
+        uom: 'g',
+        note: null,
+        ...overrides,
+      });
+
+      it('250 g sobre una receta que rinde en kg llega como 0.25 kg', async () => {
+        const { ticket, run } = decorate(
+          [option({})],
+          [{ id: 77, product_id: GANACHE, product_variant_id: null, yield_unit: 'kg' }],
+        );
+        await run();
+        expect(ticket.items[0].addons[0]).toEqual(
+          expect.objectContaining({ quantity: 250, uom: 'g', recipe_id: 77, served_in_yield_unit: { quantity: 0.25, unit: 'kg' } }),
+        );
+      });
+
+      it('misma unidad: la cantidad tal cual y sin leer el catálogo de UoM', async () => {
+        const { prisma, ticket, run } = decorate(
+          [option({})],
+          [{ id: 77, product_id: GANACHE, product_variant_id: null, yield_unit: 'g' }],
+        );
+        await run();
+        expect(ticket.items[0].addons[0].served_in_yield_unit).toEqual({ quantity: 250, unit: 'g' });
+        expect(prisma.units_of_measure.findMany).not.toHaveBeenCalled();
+      });
+
+      it('unidades incompatibles (und vs g) o desconocidas: null', async () => {
+        const { ticket, run } = decorate(
+          [
+            option({ id: 8, component_product_id: VELA, uom: 'unit', quantity: '1' }),
+            option({ id: 9, uom: 'porción' }),
+          ],
+          [
+            { id: 78, product_id: VELA, product_variant_id: null, yield_unit: 'g' },
+            { id: 77, product_id: GANACHE, product_variant_id: null, yield_unit: 'kg' },
+          ],
+        );
+        await run();
+        expect(ticket.items[0].addons.map((a: any) => a.served_in_yield_unit)).toEqual([null, null]);
+      });
+
+      it('adiciones que no son preparación no llevan conversión', async () => {
+        const { ticket, run } = decorate([option({ component_type: 'ingredient' })], []);
+        await run();
+        expect(ticket.items[0].addons[0]).toEqual(
+          expect.objectContaining({ recipe_id: null, served_in_yield_unit: null }),
+        );
+      });
+    });
   });
 
   describe('remake por merma', () => {
