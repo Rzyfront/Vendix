@@ -722,14 +722,15 @@ export class OrganizationsService {
     // StoresDashboardService lanza si fallan TODAS las tiendas (comportamiento
     // de Mis Tiendas → Ganancias). En el Panel Principal degradamos solo la
     // tarjeta a 0 + aviso de failed_stores para no tumbar el resto del panel.
-    if (
-      currentResult.status === 'rejected' ||
-      previousResult.status === 'rejected'
-    ) {
-      const reason =
-        currentResult.status === 'rejected'
-          ? currentResult.reason
-          : previousResult.reason;
+    const rejected =
+      currentResult.status === 'rejected'
+        ? currentResult
+        : previousResult.status === 'rejected'
+          ? previousResult
+          : null;
+
+    if (rejected) {
+      const reason: unknown = rejected.reason;
       this.logger.warn(
         `Cash profit comparison failed for all stores ` +
           `(current=${currentResult.status}, previous=${previousResult.status}): ` +
