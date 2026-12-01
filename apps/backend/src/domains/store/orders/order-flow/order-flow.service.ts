@@ -5392,44 +5392,22 @@ export class OrderFlowService {
   }
 
   /**
-   * Publica por SSE el cambio de estado que hizo
-   * {@link syncOrderDeliveryFromItems} en un camino síncrono (entrega o
-   * cancelación por ítem). Los caminos de cocina publican desde sus
-   * listeners. Best-effort: nunca rompe la respuesta.
-   */
-  private pushDeliverySyncStatusChanged(
-    storeId: number | null | undefined,
-    orderId: number,
-    result: KitchenBridgeResult | null,
-  ): void {
-    if (!result?.transitioned || !result.order || storeId == null) return;
-    try {
-      this.orderSse?.pushOrderEvent(storeId, orderId, 'order.status_changed', {
-        old_state: result.previousState,
-        new_state: result.order.state,
-        order_number: result.order.order_number ?? '',
-      });
-    } catch (error) {
-      this.logger.warn(
-        `Delivery sync SSE failed for order #${orderId}: ${(error as Error).message}`,
-      );
-    }
-  }
-
-  /**
-   * Evalúa la regla única después de un cambio por ítem ya commiteado y
-   * publica el SSE si hubo transición. Best-effort: el hecho del ítem ya
-   * quedó; si la transición falla (p.ej. el commit de inventario de
-   * `delivered`), se registra y la orden se queda donde estaba.
+   * Evalúa la regla única después de un cambio por ítem ya commiteado.
+   * Best-effort: el hecho del ítem ya quedó; si la transición falla (p.ej. el
+   * commit de inventario de `delivered`), se registra y la orden se queda
+   * donde estaba.
+   *
+   * No publica SSE por su cuenta: `updateOrderState` emite
+   * `order.status_changed` tras el commit y `OrdersService.onOrderStatusChanged`
+   * lo empuja al canal de la tienda. Publicar aquí también duplicaba el
+   * evento (dos refrescos del detalle por una sola transición).
    */
   async syncOrderDeliveryAfterItemChange(
     orderId: number,
-    storeId: number | null | undefined,
     direction: OrderDeliverySyncDirection,
   ): Promise<void> {
     try {
-      const result = await this.syncOrderDeliveryFromItems(orderId, direction);
-      this.pushDeliverySyncStatusChanged(storeId, orderId, result);
+      await this.syncOrderDeliveryFromItems(orderId, direction);
     } catch (error) {
       this.logger.warn(
         `Delivery sync (${direction}) failed for order #${orderId}: ${(error as Error).message}`,
@@ -5675,11 +5653,7 @@ export class OrderFlowService {
     //     TODOS los ítems activos (mesa / mostrador / para recoger), la orden
     //     pasa a `delivered` aquí mismo, tenga o no platos de cocina. La
     //     respuesta de abajo ya trae el estado nuevo. Best-effort.
-    await this.syncOrderDeliveryAfterItemChange(
-      orderId,
-      (order as any)?.store_id ?? null,
-      'advance',
-    );
+    await this.syncOrderDeliveryAfterItemChange(orderId, 'advance');
 
     // 6. Devolver la vista de la orden actualizada (forma `getOrder`,
     //    igual que `shipOrder` / `markKitchenOrderDelivered`). `stock_warnings`
@@ -6241,11 +6215,7 @@ export class OrderFlowService {
     // 5b. Regla única orden↔ítems: quitar la última línea pendiente puede
     //     dejar entregados todos los ítems activos → la orden pasa a
     //     `delivered` (solo desde `processing`, nunca a domicilio).
-    await this.syncOrderDeliveryAfterItemChange(
-      orderId,
-      order.store_id,
-      'advance',
-    );
+    await this.syncOrderDeliveryAfterItemChange(orderId, 'advance');
 
     // 6. Devolver la vista de la orden actualizada (forma `getOrder`,
     //    igual que `deliverOrderItem`).

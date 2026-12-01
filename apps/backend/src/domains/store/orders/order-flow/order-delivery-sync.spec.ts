@@ -1,5 +1,7 @@
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { OrderFlowService } from './order-flow.service';
+import { OrdersService } from '../orders.service';
 import {
   OrderDeliverySyncItem,
   areAllActiveItemsDelivered,
@@ -174,6 +176,13 @@ describe('OrderFlowService.syncOrderDeliveryAfterItemChange — escritura + SSE'
   const ORDER_ID = 501;
   const STORE_ID = 4;
 
+  /**
+   * `updateOrderState` se reemplaza por un doble que respeta su contrato real:
+   * tras el commit emite `order.status_changed` (con `store_id`) por el
+   * EventEmitter. El listener real `OrdersService.onOrderStatusChanged` queda
+   * conectado a ese emisor, así el test cuenta los SSE que de verdad llegan al
+   * canal de la tienda por cada transición.
+   */
   const buildService = (
     order: { state: string; delivery_type?: string | null },
     items: OrderDeliverySyncItem[],
@@ -202,23 +211,34 @@ describe('OrderFlowService.syncOrderDeliveryAfterItemChange — escritura + SSE'
     );
     const orderSse = { pushOrderEvent: jest.fn() };
     (service as any).orderSse = orderSse;
+    const emitter = new EventEmitter2();
+    emitter.on('order.status_changed', (payload) =>
+      OrdersService.prototype.onOrderStatusChanged.call({ orderSse }, payload),
+    );
+    (service as any).eventEmitter = emitter;
     const updateSpy = jest
       .spyOn(service as any, 'updateOrderState')
-      .mockImplementation(async (_id: unknown, state: unknown) => ({
-        id: ORDER_ID,
-        order_number: 'ORD-501',
-        state,
-      }));
+      .mockImplementation(async (_id: unknown, state: unknown) => {
+        emitter.emit('order.status_changed', {
+          store_id: STORE_ID,
+          order_id: ORDER_ID,
+          order_number: 'ORD-501',
+          old_state: order.state,
+          new_state: state,
+          source: 'kitchen_bridge',
+        });
+        return { id: ORDER_ID, order_number: 'ORD-501', state };
+      });
     return { service, prismaMock, orderSse, updateSpy };
   };
 
-  it('entregar el último ítem en mostrador → Entregado y avisa por SSE', async () => {
+  it('entregar el último ítem en mostrador → Entregado y un solo order.status_changed por SSE', async () => {
     const { service, orderSse, updateSpy } = buildService({ state: 'processing' }, [
       delivered(),
       delivered(),
     ]);
 
-    await service.syncOrderDeliveryAfterItemChange(ORDER_ID, STORE_ID, 'advance');
+    await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance');
 
     expect(updateSpy).toHaveBeenCalledWith(
       ORDER_ID,
@@ -226,6 +246,7 @@ describe('OrderFlowService.syncOrderDeliveryAfterItemChange — escritura + SSE'
       expect.objectContaining({ delivered_at: expect.any(Date), all_items_delivered: true }),
       { source: 'kitchen_bridge' },
     );
+    expect(orderSse.pushOrderEvent).toHaveBeenCalledTimes(1);
     expect(orderSse.pushOrderEvent).toHaveBeenCalledWith(
       STORE_ID,
       ORDER_ID,
@@ -240,20 +261,20 @@ describe('OrderFlowService.syncOrderDeliveryAfterItemChange — escritura + SSE'
       [delivered()],
     );
 
-    await service.syncOrderDeliveryAfterItemChange(ORDER_ID, STORE_ID, 'advance');
+    await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance');
 
     expect(updateSpy).not.toHaveBeenCalled();
     expect(orderSse.pushOrderEvent).not.toHaveBeenCalled();
   });
 
-  it('línea nueva en una orden Entregada → vuelve a processing por la arista del puente', async () => {
+  it('línea nueva en una orden Entregada → vuelve a processing con un solo order.status_changed', async () => {
     const { service, orderSse, updateSpy } = buildService({ state: 'delivered' }, [
       delivered(),
       pending(),
     ]);
     const validateSpy = jest.spyOn(service as any, 'validateTransition');
 
-    await service.syncOrderDeliveryAfterItemChange(ORDER_ID, STORE_ID, 'reopen');
+    await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'reopen');
 
     expect(validateSpy).toHaveBeenCalledWith('delivered', 'processing', 'kitchen_bridge');
     expect(updateSpy).toHaveBeenCalledWith(
@@ -262,6 +283,7 @@ describe('OrderFlowService.syncOrderDeliveryAfterItemChange — escritura + SSE'
       expect.objectContaining({ items_pending_delivery: true }),
       { source: 'kitchen_bridge' },
     );
+    expect(orderSse.pushOrderEvent).toHaveBeenCalledTimes(1);
     expect(orderSse.pushOrderEvent).toHaveBeenCalledWith(
       STORE_ID,
       ORDER_ID,
@@ -275,7 +297,7 @@ describe('OrderFlowService.syncOrderDeliveryAfterItemChange — escritura + SSE'
     updateSpy.mockRejectedValueOnce(new Error('INV_STOCK_002'));
 
     await expect(
-      service.syncOrderDeliveryAfterItemChange(ORDER_ID, STORE_ID, 'advance'),
+      service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance'),
     ).resolves.toBeUndefined();
     expect(orderSse.pushOrderEvent).not.toHaveBeenCalled();
   });

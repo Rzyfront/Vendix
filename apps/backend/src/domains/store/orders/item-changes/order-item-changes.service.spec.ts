@@ -503,7 +503,6 @@ describe('OrderItemChangesService (QUI-650)', () => {
     await applyV(ctx, { add: [{ product_id: 11, quantity: 1 }] });
     expect(ctx.orderFlow.syncOrderDeliveryAfterItemChange).toHaveBeenCalledWith(
       ORDER_ID,
-      4,
       'reopen',
     );
 

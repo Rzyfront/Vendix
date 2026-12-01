@@ -588,7 +588,6 @@ export class OrderItemChangesService {
     if (plan.adds.length > 0) {
       await this.orderFlowService.syncOrderDeliveryAfterItemChange(
         orderId,
-        storeId,
         'reopen',
       );
     }
