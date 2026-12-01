@@ -5,6 +5,7 @@ import { CRM_SEGMENTS_DISCOVERY_QUERIES_ES } from './domains/crm-segments.discov
 import { CRM_TAGS_DISCOVERY_QUERIES_ES } from './domains/crm-tags.discovery.es';
 import { HELP_DISCOVERY_QUERIES_ES } from './domains/help.discovery.es';
 import { CRM_TASKS_CAMPAIGNS_DISCOVERY_QUERIES_ES } from './domains/crm-tasks-campaigns.discovery.es';
+import { BULK_IMPORT_DISCOVERY_QUERIES_ES } from './domains/bulk-import.discovery.es';
 
 /**
  * Consultas sintéticas versionadas (español colombiano) con las que un comerciante pide
@@ -75,6 +76,7 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'puedes mejorar la foto que te mandé',
     "hazme una imagen del producto pa' publicar",
     "genera una imagen llamativa pa'l anuncio",
+    'edítame esta foto y pónsela a la variante negra',
   ],
   ai_summarize: [
     'hazme el análisis del cierre de caja de hoy',
@@ -2044,6 +2046,19 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Borre la imagen esa del producto',
     'Agregue una imagen nueva a ese producto y déjela de principal',
     'Oe, ¿puede quitar una imagen y dejar la otra?',
+    'Ponle esa foto a la variante roja, no al producto',
+    'Cambia la imagen de la talla M de esa camiseta',
+    'Asigna la imagen que generaste a la variante azul',
+    'Quítale la foto a esa variante',
+    'Usa la segunda foto del producto para la variante grande',
+  ],
+  manage_product_price_tiers: [
+    'aplícale la tarifa Manaure a todos mis productos',
+    'ponle la tarifa mayorista a estos productos',
+    'asígnale la tarifa de bulto a las bebidas',
+    'quítale la tarifa mayorista a esos productos',
+    'habilita la tarifa en todos los productos de la tienda',
+    'que todos los productos queden con la tarifa nueva',
   ],
   manage_production_order: [
     'Haz una orden de producción',
@@ -2283,6 +2298,12 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Valida la receta y el stock antes de mandar a cocina',
     'Simula el despacho de esos renglones a la cocina',
     'Cuántos insumos se gastan si saco esos platos ya',
+  ],
+  preview_product_price_tiers: [
+    'cuántos productos ya tienen la tarifa Manaure',
+    'cuáles productos no tienen la tarifa mayorista',
+    'qué pasaría si le pongo la tarifa a todos los productos',
+    'revisa qué productos faltan por la tarifa nueva',
   ],
   preview_refund: [
     '¿Cuánto puedo devolver de ese pedido que ya se entregó?',
@@ -3265,4 +3286,5 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
   ...CRM_PIPELINE_DISCOVERY_QUERIES_ES,
   ...CRM_TASKS_CAMPAIGNS_DISCOVERY_QUERIES_ES,
   ...DOCUMENTS_DISCOVERY_QUERIES_ES,
+  ...BULK_IMPORT_DISCOVERY_QUERIES_ES,
 };

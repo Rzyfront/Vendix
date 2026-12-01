@@ -97,7 +97,7 @@ export class SchedulingConfigTabComponent {
       .subscribe({
         next: (sources) => this.sources.set(sources),
         // Sin fuentes legibles: se muestra el estado vacío.
-        error: () => this.sources.set({ timezone: '', today: '', types: [], status_groups: [], staff: [] }),
+        error: () => this.sources.set({ timezone: '', today: '', types: [], status_groups: [], staff: [], assignees: [] }),
       });
   }
 }

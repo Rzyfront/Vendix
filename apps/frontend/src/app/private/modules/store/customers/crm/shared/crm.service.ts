@@ -230,8 +230,9 @@ export class CrmService {
   /**
    * Active staff of the store for the task support picker, by name. Gated by
    * the tasks permission, so a seller without POS access finds them too.
+   * Without `q` it lists up to 50 people (the «Personas» filter of Tareas).
    */
-  taskStaff(q: string): Observable<CrmPerson[]> {
+  taskStaff(q = ''): Observable<CrmPerson[]> {
     return this.http
       .get<ApiResponse<CrmPerson[]>>(`${this.base}/crm/tasks/staff`, {
         params: toParams({ q: q.trim() }),

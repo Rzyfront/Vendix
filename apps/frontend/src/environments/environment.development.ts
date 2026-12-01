@@ -11,6 +11,8 @@ export const environment = {
   implementationPageEnabled: true,
   // SEO-OPS-30: comparativa de POS en vista previa (noindex).
   comparisonPageEnabled: true,
+  // SEO-TECH-19: calculadora de margen en vista previa (noindex).
+  marginCalculatorEnabled: true,
 
   // Configuración para desarrollo
   debugDomainDetection: true,

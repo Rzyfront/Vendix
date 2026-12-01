@@ -1,5 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { provideRouter } from '@angular/router';
+import { CurrencyFormatService } from '../../shared/pipes/currency';
 import type { AppPageDocument, PageAppKind } from '../../private/modules/store/apps/templates/app-page.types';
 import { APP_PAGE_VARIANTS } from '../../private/modules/store/apps/templates';
 import { AppPageViewComponent } from './app-page-view.component';
@@ -43,7 +45,14 @@ describe('AppPageViewComponent (apps-f2 T3)', () => {
   beforeEach(() =>
     TestBed.configureTestingModule({
       imports: [AppPageViewComponent],
-      providers: [provideZonelessChangeDetection()],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        {
+          provide: CurrencyFormatService,
+          useValue: { currencyCode: signal('COP'), format: (v: number) => `$${v}`, loadCurrency: () => {} },
+        },
+      ],
     }),
   );
 
@@ -796,6 +805,151 @@ describe('AppPageViewComponent (apps-f2 T3)', () => {
         expect(section.style.backgroundImage).toBe('');
         expect(section.querySelector('[data-testid="block-overlay"]')).toBeNull();
       }
+    });
+
+    it('renderiza el bloque products en product_page respetando orden manual, variantes con precio y diseño', () => {
+      fixture = TestBed.createComponent(AppPageViewComponent);
+      fixture.componentRef.setInput('kind', 'product_page');
+      fixture.componentRef.setInput('preview', true);
+      fixture.componentRef.setInput('previewProducts', [
+        {
+          id: 1,
+          slug: 'crema',
+          name: 'Crema',
+          image_url: null,
+          final_price: 40000,
+          variants: [
+            { id: 11, name: '50 ml', final_price: 40000 },
+            { id: 12, name: '100 ml', final_price: 72000 },
+          ],
+        },
+        {
+          id: 2,
+          slug: 'jabon',
+          name: 'Jabón',
+          image_url: null,
+          final_price: 18000,
+          variants: [],
+        },
+      ]);
+      fixture.componentRef.setInput('page', {
+        schema_version: 1,
+        blocks: [
+          {
+            id: 'productos_destacados',
+            type: 'products',
+            enabled: true,
+            props: {
+              title: 'Nuestros favoritos',
+              selection: 'manual',
+              product_ids: [2, 1],
+              show_variants: true,
+              layout: 'list',
+            },
+          },
+        ],
+      });
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      expect(el.querySelector('[data-testid="products-layout-list"]')).not.toBeNull();
+      const cards = Array.from(el.querySelectorAll('[data-testid="product-block-card"]'));
+      expect(cards.map((c) => c.getAttribute('data-product-id'))).toEqual(['2', '1']);
+      expect(cards[1].querySelector('[data-testid="product-card-price"]')?.textContent?.trim()).toBe('$40000');
+
+      (cards[1].querySelector('[data-testid="variant-option-12"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(cards[1].querySelector('[data-testid="product-card-price"]')?.textContent?.trim()).toBe('$72000');
+    });
+  });
+  describe('stay_detail y visible_when (apps-booking-detail)', () => {
+    const stayFacts = {
+      check_in: 'Desde las 3:00 p. m.',
+      check_out: 'Hasta las 12:00 m.',
+      cancellation: 'Flexible: gratis hasta 48 h antes de la llegada',
+      max_guests: 4,
+      deposit_percent: 30,
+      has_photos: true,
+      has_availability: true,
+    };
+    const facts = { has_photos: true, has_availability: true, sells: false };
+
+    const renderBooking = (doc: AppPageDocument, stay: typeof stayFacts | null = stayFacts, f = facts) => {
+      fixture = TestBed.createComponent(AppPageViewComponent);
+      fixture.componentRef.setInput('kind', 'booking');
+      fixture.componentRef.setInput('page', doc);
+      fixture.componentRef.setInput('stayFacts', stay);
+      fixture.componentRef.setInput('facts', f);
+      fixture.detectChanges();
+      return fixture.nativeElement as HTMLElement;
+    };
+    const stayBlock = (props: Record<string, unknown>): AppPageDocument => ({
+      schema_version: 1,
+      blocks: [{ id: 'stay', type: 'stay_detail', enabled: true, props }],
+    });
+
+    it('con sus valores por defecto muestra horarios, capacidad y cancelación reales; anticipo y nota no', () => {
+      const el = renderBooking(stayBlock({ title: 'Tu estadía' }));
+      const parts = Array.from(el.querySelectorAll('[data-stay]')).map((n) => n.getAttribute('data-stay'));
+      expect(parts).toEqual(['duration', 'capacity', 'cancellation']);
+      expect(el.textContent).toContain('Tu estadía');
+      expect(el.textContent).toContain('Por noches: entrada desde las 3:00 p. m. · salida hasta las 12:00 m.');
+      expect(el.textContent).toContain('Hasta 4 huéspedes por habitación.');
+      expect(el.textContent).toContain('Flexible: gratis hasta 48 h antes de la llegada');
+      expect(el.querySelector('[data-testid="stay-detail-cards"]')).not.toBeNull();
+    });
+
+    it('muestra qué incluye, anticipo y nota cuando el dueño los activa, en diseño de lista', () => {
+      const el = renderBooking(
+        stayBlock({
+          show_duration: false,
+          show_capacity: false,
+          show_cancellation: false,
+          inclusions: ['Desayuno', 'Wifi'],
+          show_deposit: true,
+          show_note: true,
+          note: 'Mascotas bienvenidas',
+          layout: 'list',
+        }),
+      );
+      expect(el.querySelector('[data-testid="stay-detail-list"]')).not.toBeNull();
+      const parts = Array.from(el.querySelectorAll('[data-stay]')).map((n) => n.getAttribute('data-stay'));
+      expect(parts).toEqual(['inclusions', 'deposit', 'note']);
+      expect(el.textContent).toContain('Desayuno, Wifi');
+      expect(el.textContent).toContain('anticipo del 30 % del valor de la estadía');
+      expect(el.textContent).toContain('Mascotas bienvenidas');
+    });
+
+    it('sin nada que mostrar el bloque no se pinta (sin hueco)', () => {
+      const el = renderBooking(stayBlock({ show_note: true }), null);
+      expect(el.querySelector('[data-block="stay_detail"]')).toBeNull();
+    });
+
+    it('visible_when oculta los bloques cuyas condiciones no coinciden con los datos de la página', () => {
+      const el = renderBooking(
+        {
+          schema_version: 1,
+          blocks: [
+            { id: 'a', type: 'amenities', enabled: true, props: { items: ['Wifi'], visible_when: { has_photos: true } } },
+            { id: 'b', type: 'faq', enabled: true, props: { items: [{ question: 'Q', answer: 'A' }], visible_when: { sells: true } } },
+            {
+              id: 'c',
+              type: 'location',
+              enabled: true,
+              props: { address: 'Calle 1', visible_when: { has_photos: true, has_availability: false } },
+            },
+          ],
+        },
+        stayFacts,
+      );
+      const order = Array.from(el.querySelectorAll('[data-block]')).map((n) => n.getAttribute('data-block'));
+      expect(order).toEqual(['amenities']);
+    });
+
+    it('sin datos (facts null) un documento viejo se ve igual', () => {
+      const el = render(page());
+      const order = Array.from(el.querySelectorAll('[data-block]')).map((n) => n.getAttribute('data-block'));
+      expect(order).toEqual(['benefits', 'testimonials', 'cta']);
     });
   });
 });

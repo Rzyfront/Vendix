@@ -616,6 +616,35 @@ const RULES: Record<string, Rule> = {
         ) &&
           !!read(obs, 'export', 'export_report').s3_key)),
   },
+  ...Object.fromEntries(
+    (
+      [
+        ['carga-masiva-productos', 'products'],
+        ['carga-masiva-clientes', 'customers'],
+        ['carga-masiva-proveedores', 'suppliers'],
+        ['carga-masiva-platos', 'menu_items'],
+        ['carga-masiva-recetas', 'recipes'],
+        ['carga-masiva-servicios', 'services'],
+        ['carga-masiva-empleados', 'employees'],
+        ['carga-masiva-socios', 'memberships'],
+      ] as const
+    ).map(([playbookId, entity]) => [
+      playbookId,
+      {
+        tool: 'bulk_session_status',
+        id: 'session_id',
+        identity: (d: Data) => d.session_id,
+        required: ['session_id'],
+        effects: [['apply', 'write_endpoint']] as Array<[string, string]>,
+        predicate: (d: Data, i: Data) =>
+          same(d.session_id, i.session_id) &&
+          d.entity === entity &&
+          (d.status === 'completed' || d.status === 'partial') &&
+          positive(d.applied_successful) &&
+          number(d.remaining_rows) === 0,
+      },
+    ]),
+  ),
 };
 function objectPresent(value: unknown): boolean {
   return !!value && typeof value === 'object' && !Array.isArray(value);

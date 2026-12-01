@@ -1,5 +1,6 @@
-import { Injectable, signal } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 import { environment } from '../../../../../../environments/environment';
+import { StreamTicketService } from '../../../../../core/services/stream-ticket.service';
 import { OrderState } from '../interfaces/order.interface';
 
 /**
@@ -128,10 +129,12 @@ const BACKOFF_MAX_MS = 30_000;
 export class OrdersListSseService {
   private readonly apiUrl = environment.apiUrl;
   private readonly basePath = '/store/orders/stream';
+  private readonly streamTicket = inject(StreamTicketService);
 
   private eventSource: EventSource | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
+  private generation = 0;
   private hasOpened = false;
   private recoveryPending = false;
   private destroyed = false;
@@ -162,17 +165,17 @@ export class OrdersListSseService {
   connect(): void {
     if (this.destroyed) return;
     if (
-      this.eventSource &&
-      (this.connectionState() === 'open' ||
-        this.connectionState() === 'connecting')
+      this.connectionState() === 'open' ||
+      this.connectionState() === 'connecting'
     ) {
       return;
     }
     this.disconnect();
-    this.openEventSource();
+    void this.openEventSource();
   }
 
   disconnect(): void {
+    this.generation += 1;
     this.clearReconnectTimer();
     this.recoveryPending = false;
     if (this.eventSource) {
@@ -189,16 +192,27 @@ export class OrdersListSseService {
 
   // === internals =========================================================
 
-  private openEventSource(): void {
-    const token = this.readAuthToken();
-    if (!token) {
-      // Sin token no abrimos; el page debería pedir login antes. Cerramos
-      // silenciosamente para no spamear intentos.
-      this.connectionState.set('idle');
+  private async openEventSource(): Promise<void> {
+    if (this.destroyed) return;
+    const generation = ++this.generation;
+    this.connectionState.set('connecting');
+
+    let url: string;
+    try {
+      url = await this.streamTicket.streamUrl(`${this.apiUrl}${this.basePath}`);
+    } catch (err) {
+      if (generation !== this.generation || this.destroyed) return;
+      if (this.streamTicket.isAuthError(err)) {
+        this.connectionState.set('idle');
+        return;
+      }
+      this.recoveryPending = this.hasOpened;
+      this.scheduleReconnect();
       return;
     }
-    this.connectionState.set('connecting');
-    const url = `${this.apiUrl}${this.basePath}?token=${encodeURIComponent(token)}`;
+
+    if (generation !== this.generation || this.destroyed) return;
+
     let es: EventSource;
     try {
       es = new EventSource(url);
@@ -210,6 +224,7 @@ export class OrdersListSseService {
     this.eventSource = es;
 
     es.onopen = () => {
+      if (this.eventSource !== es) return;
       this.reconnectAttempt = 0;
       this.connectionState.set('open');
       if (this.recoveryPending) this.recoveredConnection.update((n) => n + 1);
@@ -218,6 +233,7 @@ export class OrdersListSseService {
     };
 
     es.onmessage = (ev) => {
+      if (this.eventSource !== es) return;
       this.handleMessage(ev.data);
     };
 
@@ -229,6 +245,7 @@ export class OrdersListSseService {
       } catch {
         // ignore
       }
+      if (this.eventSource !== es) return;
       this.eventSource = null;
       this.recoveryPending = this.hasOpened;
       this.scheduleReconnect();
@@ -366,22 +383,6 @@ export class OrdersListSseService {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
-    }
-  }
-
-  /**
-   * Lee el JWT de auth_state para adjuntarlo como `?token=`. EventSource
-   * no puede setear Authorization header.
-   */
-  private readAuthToken(): string | null {
-    if (typeof localStorage === 'undefined') return null;
-    try {
-      const raw = localStorage.getItem('vendix_auth_state');
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      return parsed?.tokens?.access_token ?? null;
-    } catch {
-      return null;
     }
   }
 }

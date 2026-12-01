@@ -22,6 +22,7 @@ import {
   BulkInitialLoadSummaryDto,
   BulkProductAnalysisItemDto,
   BulkVariantAnalysisItemDto,
+  BulkVariantStockResultDto,
   BulkValidationMessage,
   ProductState,
 } from './dto';
@@ -43,6 +44,13 @@ type UomCatalogEntry = {
   name: string;
   is_stock_eligible: boolean;
 };
+
+/** Stock a variant declares in the file (bulk import with `allowVariantStock`). */
+interface VariantStockEntry {
+  sku: string;
+  quantity: number;
+  unitCost: number | null;
+}
 
 interface BarcodeOwner {
   kind: 'product' | 'variant' | 'presentation';
@@ -992,6 +1000,183 @@ export class ProductsBulkService {
       { approvedByUserId: params.userId, initialLoadFallback: true },
     );
     return !initialLoad || adjustment.adjustment_type === 'count_variance';
+  }
+
+  /** Fila con al menos una variante que declara stock > 0. */
+  private hasVariantStockQuantity(product: Record<string, any>): boolean {
+    if (!Array.isArray(product?.variants)) return false;
+    return product.variants.some((variant: any) => {
+      const raw = variant?.stock_quantity;
+      if (raw === undefined || raw === null || raw === '') return false;
+      if (raw === this.NULL_MARKER) return false;
+      const n = typeof raw === 'number' ? raw : Number(raw);
+      return Number.isFinite(n) && n > 0;
+    });
+  }
+
+  /**
+   * Retira de cada variante su `stock_quantity` (nunca llega a
+   * `ProductsService`: el stock entra sólo por el ajuste `initial_load`) y lo
+   * devuelve con su costo unitario de la fila. Una cantidad inválida rechaza
+   * la fila antes de escribir nada si la carga inicial está confirmada.
+   */
+  private takeVariantStock(
+    product: Record<string, any>,
+    initialLoad: boolean,
+  ): VariantStockEntry[] {
+    if (!Array.isArray(product?.variants)) return [];
+    const entries: VariantStockEntry[] = [];
+    for (const variant of product.variants) {
+      if (!variant || typeof variant !== 'object') continue;
+      const raw = variant.stock_quantity;
+      delete variant.stock_quantity;
+      if (raw === undefined || raw === null || raw === '') continue;
+      if (raw === this.NULL_MARKER) continue;
+      const sku = this.cleanCellText(variant.sku);
+      const quantity = typeof raw === 'number' ? raw : Number(raw);
+      if (!Number.isFinite(quantity) || quantity < 0) {
+        if (!initialLoad) continue;
+        throw new BadRequestException(
+          `Variante ${sku}: la cantidad inicial debe ser un número mayor o igual a 0`,
+        );
+      }
+      const cost =
+        variant.cost_price === undefined ||
+        variant.cost_price === null ||
+        variant.cost_price === this.NULL_MARKER
+          ? null
+          : parseMoneyCell(variant.cost_price);
+      entries.push({
+        sku,
+        quantity,
+        unitCost: cost !== null && cost >= 0 ? cost : null,
+      });
+    }
+    return entries;
+  }
+
+  /**
+   * ¿La carga inicial aplica a este producto? Servicios y productos que no
+   * controlan inventario la ignoran. Lo que trae el archivo manda; si no lo
+   * trae, el producto existente; si es nuevo, físico y controlado.
+   */
+  private isTrackedForInitialLoad(
+    productData: Record<string, any>,
+    existingProduct: Record<string, any> | null,
+  ): boolean {
+    const fileTracked = productData.track_inventory;
+    const tracked =
+      fileTracked !== undefined &&
+      fileTracked !== null &&
+      fileTracked !== this.NULL_MARKER
+        ? this.normalizeBooleanValue(fileTracked)
+        : (existingProduct?.track_inventory ?? true);
+    const fileType = productData.product_type;
+    const isService =
+      fileType !== undefined && fileType !== null
+        ? fileType === 'service'
+        : existingProduct?.product_type === 'service';
+    return tracked && !isService;
+  }
+
+  /**
+   * Carga inicial por variante: escribe `stock_levels` de la variante (con
+   * `product_id` del padre) en la bodega de la carga, sólo si la variante no
+   * tenía existencia. Nunca sobrescribe: con existencia previa distinta de 0
+   * la deja igual y lo informa. Una consulta de variantes y una de stock por
+   * producto; el ajuste usa el mismo circuito que el producto (`initial_load`,
+   * capa de costo y evento contable), sin degradar a conteo.
+   */
+  private async applyVariantInitialStock(params: {
+    productId: number;
+    entries: VariantStockEntry[];
+    locationId: number;
+    userId: number | undefined;
+  }): Promise<BulkVariantStockResultDto> {
+    const result: BulkVariantStockResultDto = { loaded: [], not_loaded: [] };
+    const variants = await this.prisma.product_variants.findMany({
+      where: { product_id: params.productId },
+      select: { id: true, sku: true },
+    });
+    const idBySku = new Map<string, number>();
+    for (const v of variants ?? []) {
+      idBySku.set(String(v.sku).trim().toLowerCase(), v.id);
+    }
+    const variantIds = params.entries
+      .map((e) => idBySku.get(e.sku.toLowerCase()))
+      .filter((id): id is number => id !== undefined);
+    const levels =
+      variantIds.length > 0
+        ? await this.prisma.stock_levels.findMany({
+            where: {
+              product_id: params.productId,
+              location_id: params.locationId,
+              product_variant_id: { in: variantIds },
+            },
+            select: { product_variant_id: true, quantity_on_hand: true },
+          })
+        : [];
+    const onHand = new Map<number, number>();
+    for (const level of levels ?? []) {
+      if (level.product_variant_id === null) continue;
+      onHand.set(level.product_variant_id, Number(level.quantity_on_hand));
+    }
+
+    for (const entry of params.entries) {
+      const variantId = idBySku.get(entry.sku.toLowerCase());
+      if (variantId === undefined) {
+        if (entry.quantity > 0) {
+          result.not_loaded.push({
+            sku: entry.sku,
+            quantity: entry.quantity,
+            code: 'VARIANT_STOCK_VARIANT_NOT_FOUND',
+            message: `No se encontró la variante ${entry.sku} del producto: su stock (${entry.quantity}) no se cargó.`,
+          });
+        }
+        continue;
+      }
+      const current = onHand.get(variantId) ?? 0;
+      if (current !== 0) {
+        result.not_loaded.push({
+          sku: entry.sku,
+          quantity: entry.quantity,
+          code: 'VARIANT_STOCK_NOT_OVERWRITTEN',
+          quantity_on_hand: current,
+          message: `La variante ${entry.sku} ya tenía ${current} unidades: no se sobrescribió con ${entry.quantity}. Corrígela con un ajuste de inventario.`,
+        });
+        continue;
+      }
+      if (entry.quantity === 0) continue;
+
+      try {
+        await this.inventoryAdjustmentsService.createAdjustment(
+          {
+            product_id: params.productId,
+            product_variant_id: variantId,
+            location_id: params.locationId,
+            type: 'initial_load',
+            quantity_after: entry.quantity,
+            ...(entry.unitCost !== null ? { unit_cost: entry.unitCost } : {}),
+            description: this.INITIAL_LOAD_DESCRIPTION,
+          } as any,
+          { approvedByUserId: params.userId },
+        );
+      } catch (adjustError: any) {
+        const detail =
+          typeof adjustError?.message === 'string'
+            ? adjustError.message
+            : 'error desconocido';
+        throw new BadRequestException(
+          `El producto se guardó, pero no se pudo registrar la carga inicial de la variante ${entry.sku}: ${detail}`,
+        );
+      }
+      result.loaded.push({
+        sku: entry.sku,
+        variant_id: variantId,
+        quantity: entry.quantity,
+      });
+    }
+    return result;
   }
 
   private stripCatalogOnlyIgnoredFields(
@@ -3214,6 +3399,12 @@ export class ProductsBulkService {
       rowOffset?: number;
       initialLoad?: boolean;
       initialLoadLocationId?: number;
+      /**
+       * Sólo la carga masiva nueva (`bulk-import`): carga el stock que trae
+       * cada variante como carga inicial. Sin la opción (import CSV clásico)
+       * el stock de variante se ignora como siempre.
+       */
+      allowVariantStock?: boolean;
     } = {},
   ): Promise<BulkUploadResultDto> {
     const { products } = bulkUploadDto;
@@ -3243,9 +3434,17 @@ export class ProductsBulkService {
     const initialLoadEnabled =
       options.initialLoad === true &&
       (products as any[]).some((p) => this.hasInitialLoadQuantity(p));
+    const allowVariantStock = options.allowVariantStock === true;
+    const variantStockEnabled =
+      allowVariantStock &&
+      options.initialLoad === true &&
+      (products as any[]).some((p) => this.hasVariantStockQuantity(p));
     let initialLoadLocationId: number | null =
       options.initialLoadLocationId ?? null;
-    if (initialLoadEnabled && initialLoadLocationId === null) {
+    if (
+      (initialLoadEnabled || variantStockEnabled) &&
+      initialLoadLocationId === null
+    ) {
       const defaultLocation =
         await this.locationsService.getDefaultLocation(storeId);
       if (!defaultLocation?.id) {
@@ -3353,6 +3552,15 @@ export class ProductsBulkService {
             : null;
         const initialCost = this.resolveInitialCost(productData as any);
 
+        // Stock por variante (sólo carga masiva nueva): se retira de las
+        // variantes antes del strip, que en el import clásico lo ignora.
+        const variantStock = allowVariantStock
+          ? this.takeVariantStock(
+              productData as any,
+              options.initialLoad === true,
+            )
+          : [];
+
         const ignoredCatalogFields = this.stripCatalogOnlyIgnoredFields(
           productData as any,
         );
@@ -3403,19 +3611,12 @@ export class ProductsBulkService {
         // muerta, QUI-486).
         let loadQty: number | null = initialQty;
         if (loadQty !== null && existingProduct) {
-          const fileTracked = (productData as any).track_inventory;
-          const tracked =
-            fileTracked !== undefined &&
-            fileTracked !== null &&
-            fileTracked !== this.NULL_MARKER
-              ? this.normalizeBooleanValue(fileTracked)
-              : ((existingProduct as any).track_inventory ?? true);
-          const fileType = (productData as any).product_type;
-          const isService =
-            fileType !== undefined && fileType !== null
-              ? fileType === 'service'
-              : (existingProduct as any).product_type === 'service';
-          if (!tracked || isService) {
+          if (
+            !this.isTrackedForInitialLoad(
+              productData as any,
+              existingProduct as any,
+            )
+          ) {
             loadQty = null;
           } else {
             const dbVariant = await this.prisma.product_variants.findMany({
@@ -3488,6 +3689,53 @@ export class ProductsBulkService {
           }
         };
 
+        // Stock por variante: sin confirmación de carga inicial o en un
+        // producto que no controla inventario no se escribe, y cada variante
+        // afectada queda informada con su motivo (nada de descartes mudos).
+        let variantStockResult: BulkVariantStockResultDto | undefined;
+        const applyVariantStock = async (productId: number) => {
+          if (variantStock.length === 0) return;
+          const declared = variantStock.filter((e) => e.quantity > 0);
+          const skipAll = (
+            code: 'VARIANT_STOCK_NO_ACK' | 'VARIANT_STOCK_NOT_TRACKED',
+            reason: string,
+          ): BulkVariantStockResultDto => ({
+            loaded: [],
+            not_loaded: declared.map((e) => ({
+              sku: e.sku,
+              quantity: e.quantity,
+              code,
+              message: `La variante ${e.sku} trae ${e.quantity} unidades, pero no se cargaron: ${reason}`,
+            })),
+          });
+          if (options.initialLoad !== true) {
+            variantStockResult = skipAll(
+              'VARIANT_STOCK_NO_ACK',
+              'falta confirmar la carga inicial de inventario (initial_load_ack).',
+            );
+          } else if (
+            !this.isTrackedForInitialLoad(
+              productData as any,
+              existingProduct as any,
+            )
+          ) {
+            variantStockResult = skipAll(
+              'VARIANT_STOCK_NOT_TRACKED',
+              'el producto es un servicio o no controla inventario.',
+            );
+          } else if (initialLoadLocationId !== null) {
+            variantStockResult = await this.applyVariantInitialStock({
+              productId,
+              entries: variantStock,
+              locationId: initialLoadLocationId,
+              userId: user?.id,
+            });
+          }
+          for (const skippedVariant of variantStockResult?.not_loaded ?? []) {
+            rowWarnings.push(skippedVariant.message);
+          }
+        };
+
         if (existingProduct && existingProduct.state === 'archived') {
           resultProduct = await this.reactivateArchivedProduct(
             existingProduct,
@@ -3495,6 +3743,7 @@ export class ProductsBulkService {
             storeId,
           );
           await applyInitialLoad(existingProduct.id);
+          await applyVariantStock(existingProduct.id);
 
           results.push({
             product: resultProduct,
@@ -3527,6 +3776,7 @@ export class ProductsBulkService {
             productData.base_price,
           );
           await applyInitialLoad(existingProduct.id);
+          await applyVariantStock(existingProduct.id);
 
           results.push({
             product: resultProduct,
@@ -3546,6 +3796,9 @@ export class ProductsBulkService {
           if (loadQty !== null && resultProduct?.id !== undefined) {
             await applyInitialLoad(Number(resultProduct.id));
           }
+          if (resultProduct?.id !== undefined) {
+            await applyVariantStock(Number(resultProduct.id));
+          }
 
           results.push({
             product: resultProduct,
@@ -3555,6 +3808,9 @@ export class ProductsBulkService {
           });
         }
 
+        if (variantStockResult) {
+          results[results.length - 1].variant_stock = variantStockResult;
+        }
         if (rowWarnings.length > 0) {
           results[results.length - 1].message +=
             ` Advertencia: ${rowWarnings.join(' ')}`;

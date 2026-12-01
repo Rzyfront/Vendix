@@ -3,6 +3,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { VendixHttpException } from '../../../common/errors';
+import { isStoreProductImageKey } from '../../../common/helpers/s3-path.helper';
 import { ProductsService } from '../../../domains/store/products/products.service';
 import {
   ProductImageDto,
@@ -34,6 +35,28 @@ const FUZZY_SCAN_CAP = 800;
 
 /** Hard ceiling on variants embedded per product, so a 200-variant catalog product cannot blow the context window. */
 const MAX_VARIANTS_INLINE = 25;
+
+/** Ceiling on gallery images listed by `get_product`; the count is always real. */
+const MAX_IMAGES_INLINE = 20;
+
+/**
+ * The variant's own image for `get_product`: id + raw S3 key, or null when
+ * the variant has none (it then shows the product images).
+ */
+function variantImageOf(
+  variant: {
+    image_id?: number | null;
+    product_images?: { id?: number } | null;
+  },
+  imageById: Map<number, { id: number; image_url: string }>,
+): { image_id: number; s3_key: string | null } | null {
+  const imageId = variant.image_id ?? variant.product_images?.id ?? null;
+  if (!imageId) return null;
+  return {
+    image_id: imageId,
+    s3_key: imageById.get(imageId)?.image_url ?? null,
+  };
+}
 
 function deburr(value: unknown): string {
   return String(value ?? '')
@@ -67,6 +90,19 @@ function round2(value: number): number {
 }
 
 const PRODUCT_STATES = ['active', 'inactive', 'archived'] as const;
+
+/**
+ * F5 (conversation 314): one card deletes up to this many products. More is
+ * split into batches and the person is told so.
+ */
+export const MAX_PRODUCTS_PER_DELETION = 100;
+/** Shown on every product-deletion card (Rafael: deletions are final). */
+export const DELETION_IS_FINAL = 'Esta acción no se puede deshacer.';
+const PRODUCT_STATE_LABELS: Record<string, string> = {
+  active: 'Activo',
+  inactive: 'Inactivo',
+  archived: 'Eliminado',
+};
 const PRODUCT_TYPES = ['physical', 'service', 'prepared'] as const;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -286,6 +322,8 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
               sku: variant.sku,
               barcode: variant.barcode ?? null,
               attributes: parseAttributes(variant.attributes),
+              // Only when the variant has its own image (get_product lists it).
+              image_id: variant.image_id ?? undefined,
               net_price: round2(resolved.unitPrice),
               unit_price: round2(resolved.unitPriceWithTax),
               inventory_tracked: tracked,
@@ -374,7 +412,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
     } catch {
       return writeFailure(
         label,
-        `No existe un producto activo con id ${productId} en esta tienda (los archivados no se editan).`,
+        `No existe un producto activo con id ${productId} en esta tienda (los eliminados no se editan).`,
         'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
       );
     }
@@ -564,7 +602,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
     } catch {
       return writeFailure(
         label,
-        `No existe un producto con id ${productId} en esta tienda (los archivados no se desactivan: ya están fuera del catálogo).`,
+        `No existe un producto con id ${productId} en esta tienda (los eliminados no se desactivan: ya están fuera del catálogo).`,
         'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
       );
     }
@@ -625,12 +663,12 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
     args: Record<string, any>,
     storeId: number | undefined,
   ): Promise<WriteResolution<ArchiveContext>> {
-    const label = 'Archivado de producto';
+    const label = 'Eliminación de producto';
 
     if (!storeId) {
       return writeFailure(
         label,
-        'Sin tienda en contexto: los productos se archivan siempre dentro de una tienda.',
+        'Sin tienda en contexto: los productos se eliminan siempre dentro de una tienda.',
       );
     }
 
@@ -639,7 +677,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
       return writeFailure(
         label,
         'product_id inválido.',
-        'Usa find_product para obtener el product_id antes de archivar.',
+        'Usa find_product para obtener el product_id antes de eliminar.',
       );
     }
 
@@ -648,7 +686,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
     if (!context?.product || !context?.plan) {
       return writeFailure(
         label,
-        `No existe un producto archivable con id ${productId} en esta tienda (inexistente o ya archivado).`,
+        `No existe un producto que se pueda eliminar con id ${productId} en esta tienda (inexistente o ya eliminado).`,
         'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
       );
     }
@@ -688,8 +726,8 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
     const confirmedValue = toWriteNumber(args.confirmed_total_value);
     if (confirmedUnits === null || confirmedValue === null) {
       return writeFailure(
-        'Archivado de producto',
-        'Todo archivado exige preview_archive_product primero: llama a esa lectura y pasa sus confirmed_total_units y confirmed_total_value tal cual.',
+        'Eliminación de producto',
+        'Toda eliminación exige preview_archive_product primero: llama a esa lectura y pasa sus confirmed_total_units y confirmed_total_value tal cual.',
         'Llama preview_archive_product con el product_id y reintenta con las cifras que devuelva.',
       );
     }
@@ -701,7 +739,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
     if (context.hasActiveReservations) {
       return writeFailure(
         context.label,
-        'El producto tiene reservas de stock activas (pedidos en curso apartando unidades). Libéralas antes de archivarlo: el archivado nunca destruye existencia comprometida.',
+        'El producto tiene reservas de stock activas (pedidos en curso apartando unidades). Libéralas antes de eliminarlo: la eliminación nunca destruye existencia comprometida.',
         'Despacha o cancela esos pedidos y repite preview_archive_product.',
       );
     }
@@ -712,7 +750,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
         .join(', ');
       return writeFailure(
         context.label,
-        `El producto tiene ${context.plan.out_of_scope_units} unidades en ubicaciones fuera de esta tienda (${where}). Transfiérelas o ajústalas desde Inventario antes de archivarlo.`,
+        `El producto tiene ${context.plan.out_of_scope_units} unidades en ubicaciones fuera de esta tienda (${where}). Transfiérelas o ajústalas desde Inventario antes de eliminarlo.`,
       );
     }
 
@@ -733,9 +771,121 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
     };
   }
 
+  /** One product of a deletion preview list (F5). */
+  interface ArchivePreviewRow {
+    product_id: number;
+    name: string | null;
+    total_units: number;
+    total_value: number;
+    archivable: boolean;
+    blocked_reason: string | null;
+  }
+
+  /** Validates a 1..100 list of positive ids; duplicates collapse. */
+  function deletionIdList(
+    raw: unknown,
+    field: string,
+  ): WriteResolution<number[]> {
+    const label = 'Eliminación de productos';
+    if (!Array.isArray(raw) || raw.length === 0)
+      return writeFailure(label, `${field} debe ser una lista con al menos un producto.`);
+    if (raw.length > MAX_PRODUCTS_PER_DELETION)
+      return writeFailure(
+        label,
+        `Una tarjeta elimina como máximo ${MAX_PRODUCTS_PER_DELETION} productos y llegaron ${raw.length}.`,
+        `Parte la lista en tandas de hasta ${MAX_PRODUCTS_PER_DELETION}, propón la primera y dile a la persona que el resto irá en otra tarjeta.`,
+      );
+    const ids: number[] = [];
+    for (const value of raw) {
+      const id = toWritePositiveInt(
+        value && typeof value === 'object'
+          ? (value as Record<string, unknown>).product_id
+          : value,
+      );
+      if (!id)
+        return writeFailure(
+          label,
+          `${field} trae un product_id inválido.`,
+          'Usa find_product para obtener los product_id antes de eliminar.',
+        );
+      ids.push(id);
+    }
+    return { ok: true, value: ids };
+  }
+
+  async function previewArchiveRow(
+    productId: number,
+    storeId: number | undefined,
+  ): Promise<ArchivePreviewRow> {
+    const resolved = await resolveArchiveContext(
+      { product_id: productId },
+      storeId,
+    );
+    if (!resolved.ok)
+      return {
+        product_id: productId,
+        name: null,
+        total_units: 0,
+        total_value: 0,
+        archivable: false,
+        blocked_reason: resolved.message,
+      };
+    const { label, plan, hasActiveReservations } = resolved.value;
+    const blocked_reason = hasActiveReservations
+      ? 'Tiene reservas de stock activas (pedidos en curso): despáchalos o cancélalos antes de eliminarlo.'
+      : plan.out_of_scope_units > 0
+        ? `Tiene ${plan.out_of_scope_units} unidades fuera de esta tienda: transfiérelas o ajústalas desde Inventario antes de eliminarlo.`
+        : null;
+    return {
+      product_id: productId,
+      name: label,
+      total_units: plan.total_units,
+      total_value: round2(plan.total_value),
+      archivable: blocked_reason === null,
+      blocked_reason,
+    };
+  }
+
+  /**
+   * F5: the N products of ONE deletion card. Every item is re-verified
+   * against the current plan; if any fails, the whole batch fails and nothing
+   * is deleted (no half batches).
+   */
+  async function resolveProductArchiveBatch(
+    args: Record<string, any>,
+    storeId: number | undefined,
+  ): Promise<WriteResolution<ProductArchive[]>> {
+    const ids = deletionIdList(args.items, 'items');
+    if (!ids.ok) return ids;
+    if (new Set(ids.value).size !== ids.value.length)
+      return writeFailure(
+        'Eliminación de productos',
+        'items repite un mismo producto.',
+        'Deja cada product_id una sola vez y vuelve a proponer el lote.',
+      );
+    const archives: ProductArchive[] = [];
+    for (const item of args.items as Array<Record<string, any>>) {
+      const resolved = await resolveProductArchive(item, storeId);
+      if (!resolved.ok)
+        return writeFailure(
+          'Eliminación de productos',
+          `No se eliminó ninguno de los ${ids.value.length} productos: ${resolved.label}: ${resolved.message}`,
+          'Repite preview_archive_product con product_ids de todo el lote y vuelve a proponer archive_product con las cifras nuevas.',
+        );
+      archives.push(resolved.value);
+    }
+    return { ok: true, value: archives };
+  }
+
   // ─── O-5 manage_product_images ─────────────────────────────────────────
 
-  type ProductImageAction = 'add' | 'remove';
+  type ProductImageAction = 'add' | 'remove' | 'set' | 'clear';
+  const PRODUCT_IMAGE_ACTIONS: ProductImageAction[] = [
+    'add',
+    'remove',
+    'set',
+    'clear',
+  ];
 
   interface ProductImageChange {
     action: ProductImageAction;
@@ -745,14 +895,44 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
     imageId?: number;
     imageUrl?: string;
     isMain?: boolean;
+    /** Con variante: la imagen va a esa variante, no a la galería. */
+    variantId?: number;
+    keepPrevious?: boolean;
+    altText?: string;
     changes: ToolPreview['changes'];
     status: 'ok' | 'warning';
     message?: string;
   }
 
+  /**
+   * Rechaza lo que no se puede guardar como imagen: una URL firmada vence (la
+   * ficha quedaría rota en una hora) y cualquier clave fuera de los prefijos
+   * de esta tienda (`vexi-generated/stores/<storeId>/` u
+   * `organizations/.../stores/...-<storeId>/products/`) no se asigna aquí.
+   * Devuelve el mensaje de error o null si sirve.
+   */
+  function imageSourceProblem(
+    imageUrl: string,
+    storeId: number,
+    organizationId?: number,
+  ): string | null {
+    if (/[?&]X-Amz-(Signature|Expires|Credential)=/i.test(imageUrl)) {
+      return 'image_url es una URL firmada que vence: pasa la clave S3 (s3_key) que devolvió ai_generate_image, no image_url.';
+    }
+    const generated = /^vexi-generated\/stores\/([^/]+)\//.exec(imageUrl);
+    if (generated && generated[1] !== String(storeId)) {
+      return 'Esa imagen generada no pertenece a esta tienda.';
+    }
+    if (!isStoreProductImageKey(imageUrl, storeId, organizationId)) {
+      return 'Esa clave de imagen no pertenece a esta tienda: pasa una imagen generada para esta tienda (s3_key de ai_generate_image) o una clave de productos de esta tienda.';
+    }
+    return null;
+  }
+
   async function resolveProductImageChange(
     args: Record<string, any>,
     storeId: number | undefined,
+    organizationId?: number,
   ): Promise<WriteResolution<ProductImageChange>> {
     const label = 'Imágenes de producto';
 
@@ -764,13 +944,32 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
     }
 
     const action = String(args.action ?? '');
-    if (action !== 'add' && action !== 'remove') {
+    if (!PRODUCT_IMAGE_ACTIONS.includes(action as ProductImageAction)) {
       return writeFailure(
         label,
-        `action "${action}" inválida. Usa add (agregar) o remove (quitar).`,
+        `action "${action}" inválida. Usa add (agregar), remove (borrar), set (asignar a una variante una imagen que ya tiene el producto) o clear (dejar la variante sin imagen).`,
       );
     }
     const imageAction = action as ProductImageAction;
+
+    const hasVariant =
+      args.variant_id !== undefined &&
+      args.variant_id !== null &&
+      args.variant_id !== '';
+    if (imageAction === 'set' || imageAction === 'clear' || hasVariant) {
+      if (imageAction === 'remove') {
+        return writeFailure(
+          label,
+          'remove borra una imagen del producto y no lleva variant_id. Para quitarle la imagen solo a una variante usa clear con variant_id.',
+        );
+      }
+      return resolveVariantImageChange(
+        args,
+        storeId,
+        imageAction,
+        organizationId,
+      );
+    }
 
     if (imageAction === 'add') {
       const productId = toWritePositiveInt(args.product_id);
@@ -789,6 +988,12 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           'image_url es obligatoria para agregar una imagen.',
         );
       }
+      const sourceProblem = imageSourceProblem(
+        imageUrl,
+        storeId,
+        organizationId,
+      );
+      if (sourceProblem) return writeFailure(label, sourceProblem);
 
       let product: any;
       try {
@@ -907,6 +1112,163 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
         message: target.is_main
           ? 'Es la imagen principal del producto: al quitarla el producto queda sin imagen destacada.'
           : 'Al confirmar se borra también el archivo de imagen guardado.',
+      },
+    };
+  }
+
+  /**
+   * Imagen de UNA variante: add (imagen nueva), set (una que ya tiene el
+   * producto) o clear (sin imagen propia). La variante debe ser del producto
+   * y, por el scope relacional, de la tienda del contexto. Lo que pasa con la
+   * imagen anterior se anuncia en el preview con la misma regla que aplica
+   * `ProductsService.setVariantImage`.
+   */
+  async function resolveVariantImageChange(
+    args: Record<string, any>,
+    storeId: number,
+    action: ProductImageAction,
+    organizationId?: number,
+  ): Promise<WriteResolution<ProductImageChange>> {
+    const label = 'Imagen de variante';
+
+    const productId = toWritePositiveInt(args.product_id);
+    if (!productId) {
+      return writeFailure(
+        label,
+        'product_id inválido: la imagen de una variante necesita el producto y la variante.',
+        'Usa find_product para obtener product_id y el product_variant_id de la variante.',
+      );
+    }
+    const variantId = toWritePositiveInt(args.variant_id);
+    if (!variantId) {
+      return writeFailure(
+        label,
+        'variant_id inválido: es el product_variant_id de la variante.',
+        'Usa find_product o get_product para ver las variantes y su product_variant_id.',
+      );
+    }
+
+    const imageUrl =
+      action === 'add' ? cleanWriteString(args.image_url) : undefined;
+    if (action === 'add') {
+      if (!imageUrl) {
+        return writeFailure(
+          label,
+          'image_url es obligatoria para agregar una imagen.',
+        );
+      }
+      const sourceProblem = imageSourceProblem(
+        imageUrl,
+        storeId,
+        organizationId,
+      );
+      if (sourceProblem) return writeFailure(label, sourceProblem);
+    }
+    const imageId =
+      action === 'set' ? toWritePositiveInt(args.image_id) : undefined;
+    if (action === 'set' && !imageId) {
+      return writeFailure(
+        label,
+        'image_id inválido: set asigna a la variante una imagen que ya tiene el producto.',
+        'Llama a get_product para ver las imágenes del producto y sus image_id.',
+      );
+    }
+    const altText =
+      action === 'add' ? cleanWriteString(args.alt_text) : undefined;
+    if (altText && altText.length > 255) {
+      return writeFailure(label, 'alt_text admite como máximo 255 caracteres.');
+    }
+
+    let product: any;
+    try {
+      product = await productsService.findOne(productId);
+    } catch {
+      return writeFailure(
+        label,
+        `No existe un producto con id ${productId} en esta tienda.`,
+        'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+      );
+    }
+    const productLabel = productTargetLabel(product);
+
+    if (action === 'add' && product.state !== 'active') {
+      return writeFailure(
+        productLabel,
+        `El producto está en estado "${product.state}": solo los productos activos admiten imágenes nuevas.`,
+      );
+    }
+
+    const variant = await productsService.findVariantImageTargetForAgent(
+      productId,
+      variantId,
+    );
+    if (!variant) {
+      return writeFailure(
+        productLabel,
+        `La variante ${variantId} no es de este producto.`,
+        'Llama a get_product para ver las variantes del producto y su product_variant_id.',
+      );
+    }
+    const targetLabel = `${productLabel} · variante ${variantLabel(variant)}`;
+    const current = variant.image;
+
+    let nextUrl: string | null = null;
+    if (action === 'add') nextUrl = imageUrl!;
+    if (action === 'set') {
+      const images = await productsService.findProductImagesForAgent(productId);
+      const chosen = images.find((image) => image.id === imageId);
+      if (!chosen) {
+        return writeFailure(
+          targetLabel,
+          `La imagen ${imageId} no es de este producto.`,
+          'Llama a get_product para ver las imágenes del producto y sus image_id.',
+        );
+      }
+      nextUrl = chosen.image_url;
+      if (current?.id === chosen.id) {
+        return writeFailure(
+          targetLabel,
+          `La variante ya tiene la imagen ${imageId}: no hay nada que cambiar.`,
+        );
+      }
+    }
+    if (action === 'clear' && !current) {
+      return writeFailure(
+        targetLabel,
+        'La variante no tiene imagen propia: no hay nada que quitar.',
+      );
+    }
+
+    const keepPrevious = args.keep_previous_image === true;
+    const previousDeleted =
+      !!current && !keepPrevious && !current.in_use_elsewhere;
+    const message = current
+      ? previousDeleted
+        ? 'La imagen anterior de la variante no la usa nada más: al confirmar se borra con su archivo. Si la quieren conservar en la galería, vuelve a proponer con keep_previous_image: true.'
+        : 'La imagen anterior de la variante se conserva en la galería del producto.'
+      : undefined;
+
+    return {
+      ok: true,
+      value: {
+        action,
+        label: targetLabel,
+        productId,
+        variantId,
+        ...(imageUrl ? { imageUrl } : {}),
+        ...(imageId ? { imageId } : {}),
+        ...(altText ? { altText } : {}),
+        keepPrevious,
+        changes: [
+          {
+            field: 'variant_image',
+            label: 'Imagen de la variante',
+            from: current?.image_url ?? null,
+            to: nextUrl,
+          },
+        ],
+        status: previousDeleted ? 'warning' : 'ok',
+        ...(message ? { message } : {}),
       },
     };
   }
@@ -1116,7 +1478,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           include_archived: {
             type: 'boolean',
             description:
-              'Incluir productos archivados. Por defecto false; úsalo solo si el usuario pregunta expresamente por uno dado de baja.',
+              'Incluir productos eliminados. Por defecto false; úsalo solo si el usuario pregunta expresamente por uno eliminado.',
           },
         },
         required: ['query'],
@@ -1311,7 +1673,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
         max_result_bytes: 65536,
       },
       description:
-        'Ficha completa de UN producto ya identificado: precios, impuestos, categorías, marca, existencias por bodega/local, variantes y configuración (control de inventario, seriales, reserva de servicios, unidades de medida). Úsala cuando el usuario pida el detalle de un producto concreto. Requiere product_id: si solo tienes el nombre, llama primero a find_product.',
+        'Ficha completa de UN producto ya identificado: precios, impuestos, categorías, marca, existencias por bodega/local, variantes, imágenes (las del producto con su image_id y s3_key, y la imagen propia de cada variante) y configuración (control de inventario, seriales, reserva de servicios, unidades de medida). Úsala cuando el usuario pida el detalle de un producto concreto. Requiere product_id: si solo tienes el nombre, llama primero a find_product.',
       parameters: {
         type: 'object',
         properties: {
@@ -1344,7 +1706,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           product = await productsService.findOne(productId);
         } catch {
           return JSON.stringify({
-            error: `No existe un producto activo con id ${productId} en esta tienda (los archivados no se devuelven).`,
+            error: `No existe un producto activo con id ${productId} en esta tienda (los eliminados no se devuelven).`,
             next_step:
               'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
           });
@@ -1353,6 +1715,19 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
         const taxRate = productsService.getEffectiveTaxRate(product);
         const allVariants = product.product_variants ?? [];
         const hasVariants = allVariants.length > 0;
+
+        // Raw S3 keys (findOne returns signed URLs that expire): they feed
+        // vex_render_image and manage_product_images directly. An image read
+        // failure must not cost the whole card.
+        type AgentImage = Awaited<
+          ReturnType<ProductsService['findProductImagesForAgent']>
+        >[number];
+        const images: AgentImage[] = await productsService
+          .findProductImagesForAgent(productId)
+          .catch((): AgentImage[] => []);
+        const imageById = new Map<number, AgentImage>(
+          images.map((image): [number, AgentImage] => [image.id, image]),
+        );
 
         const availableByVariant = new Map<number, number>();
         for (const level of product.stock_levels ?? []) {
@@ -1405,6 +1780,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
               buffer_minutes: variant.buffer_minutes ?? undefined,
               preparation_time_minutes:
                 variant.preparation_time_minutes ?? undefined,
+              image: variantImageOf(variant, imageById),
             };
           });
 
@@ -1473,6 +1849,20 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
                 ? undefined
                 : 'Este producto no lleva control de inventario: no hay existencias que consultar y se puede vender siempre.',
           },
+          images: {
+            count: images.length,
+            truncated: images.length > MAX_IMAGES_INLINE || undefined,
+            items: images.slice(0, MAX_IMAGES_INLINE).map((image) => ({
+              image_id: image.id,
+              s3_key: image.image_url,
+              is_main: image.is_main,
+              alt_text: image.alt_text,
+              used_by_variant_ids: image.variant_ids.length
+                ? image.variant_ids
+                : undefined,
+            })),
+            note: 'Cada variante muestra su imagen propia en variants.items[].image (null = sin imagen propia). Para verla usa vex_render_image con s3_key; para cambiarla, manage_product_images con variant_id.',
+          },
           variants: {
             has_variants: hasVariants,
             count: allVariants.length,
@@ -1524,7 +1914,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
             type: 'string',
             enum: PRODUCT_STATES,
             description:
-              'Por defecto se excluyen los archivados y se muestran activos e inactivos.',
+              'Por defecto se excluyen los eliminados y se muestran activos e inactivos.',
           },
           track_inventory: {
             type: 'boolean',
@@ -2148,7 +2538,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
       domain: 'products',
       readOnly: true,
       description:
-        'Calcula, SIN ESCRIBIR NADA, qué existencias se darían de baja si se archiva el producto: unidades y valor por ubicación y variante, unidades sin costo conocido, y existencias fuera de la tienda que bloquearían el archivado. Es el paso OBLIGATORIO antes de archive_product: ese write exige las cifras confirmed_total_units y confirmed_total_value que esta lectura devuelve. Requiere product_id: obtenlo con find_product.',
+        'Calcula, SIN ESCRIBIR NADA, qué existencias salen del inventario si se elimina el producto: unidades y valor por ubicación y variante, unidades sin costo conocido, y existencias fuera de la tienda que bloquearían la eliminación. Es el paso OBLIGATORIO antes de archive_product: ese write exige las cifras confirmed_total_units y confirmed_total_value que esta lectura devuelve. Un producto: product_id. Varios (hasta 100): product_ids en UNA sola llamada; devuelve cada producto con sus cifras, los bloqueados y los items listos para archive_product. Obtén los ids con find_product.',
       parameters: {
         type: 'object',
         properties: {
@@ -2156,14 +2546,60 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
             type: 'number',
             description: 'ID del producto, obtenido con find_product.',
           },
+          product_ids: {
+            type: 'array',
+            items: { type: 'number' },
+            minItems: 1,
+            maxItems: MAX_PRODUCTS_PER_DELETION,
+            description:
+              'Para eliminar varios productos (1 a 100): sus IDs, en lugar de product_id. Una sola llamada para todo el lote.',
+          },
         },
-        required: ['product_id'],
+        required: [],
       },
       // `admin_delete` y no `read`, igual que el endpoint: es el ensayo de
       // una operación irreversible y enumera existencias con su valoración.
       // Quien no puede archivar no necesita saber cuánto se destruiría.
       requiredPermissions: ['store:products:admin_delete'],
       handler: async (args, context) => {
+        if (args.product_ids !== undefined && args.product_ids !== null) {
+          const ids = deletionIdList(args.product_ids, 'product_ids');
+          if (!ids.ok) return writeToolError(ids.message, ids.nextStep);
+          const products: ArchivePreviewRow[] = [];
+          for (const id of [...new Set(ids.value)])
+            products.push(await previewArchiveRow(id, context.store_id));
+          const archivable = products.filter((p) => p.archivable);
+          const blocked = products
+            .filter((p) => !p.archivable)
+            .map((p) => ({
+              product_id: p.product_id,
+              name: p.name,
+              reason: p.blocked_reason,
+            }));
+          return JSON.stringify({
+            products,
+            confirmed_total_units: archivable.reduce(
+              (sum, p) => sum + p.total_units,
+              0,
+            ),
+            confirmed_total_value: round2(
+              archivable.reduce((sum, p) => sum + p.total_value, 0),
+            ),
+            blocked,
+            items: archivable.map((p) => ({
+              product_id: p.product_id,
+              confirmed_total_units: p.total_units,
+              confirmed_total_value: p.total_value,
+            })),
+            next_step:
+              archivable.length === 0
+                ? 'Ningún producto de la lista se puede eliminar: explica a la persona por qué (blocked) y no propongas archive_product.'
+                : 'Esta vista previa no es la propuesta y no requiere aprobación: llama ahora UNA sola vez archive_product con items tal cual (todos los eliminables); esa llamada deja UNA tarjeta con todos los productos para una sola aprobación.' +
+                  (blocked.length > 0
+                    ? ' Los bloqueados no van en items: dile a la persona cuáles quedan fuera y por qué.'
+                    : ''),
+          });
+        }
         const resolved = await resolveArchiveContext(args, context.store_id);
         if (!resolved.ok) {
           return JSON.stringify({
@@ -2177,7 +2613,10 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
         const blocked = hasActiveReservations || plan.out_of_scope_units > 0;
         return JSON.stringify({
           product: { product_id: productId, name: label, state },
-          requires_confirmation: plan.requires_confirmation,
+          // Not `requires_confirmation`: this is a read. That key is the
+          // write-proposal protocol flag, and on a read it made the agent loop
+          // halt as if a card existed when none did (conversation 314).
+          stock_write_off_required: plan.requires_confirmation,
           confirmed_total_units: plan.total_units,
           confirmed_total_value: round2(plan.total_value),
           total_units: plan.total_units,
@@ -2199,14 +2638,17 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           archivable: !blocked,
           next_step: blocked
             ? hasActiveReservations
-              ? 'El archivado está bloqueado por reservas activas: despacha o cancela esos pedidos antes de proponer archive_product.'
-              : 'El archivado está bloqueado por existencias fuera de la tienda: transfiérelas o ajústalas desde Inventario antes de proponer archive_product.'
-            : 'Pasa confirmed_total_units y confirmed_total_value tal cual a archive_product. Si el inventario se mueve, repite este preview.',
+              ? 'La eliminación está bloqueada por reservas activas: despacha o cancela esos pedidos antes de proponer archive_product.'
+              : 'La eliminación está bloqueada por existencias fuera de la tienda: transfiérelas o ajústalas desde Inventario antes de proponer archive_product.'
+            : 'Esta vista previa no es la propuesta y no requiere aprobación: llama ahora archive_product con confirmed_total_units y confirmed_total_value tal cual; esa llamada deja la tarjeta para que la persona apruebe la eliminación. Si el inventario se mueve, repite este preview.',
         });
       },
     },
 
     // ─── Tool 8: archive_product (O-4, write) ────────────────────────────
+    // Internal name stays `archive_product`; everything the person reads says
+    // «eliminar» (Rafael, conversation 314). F5: `items` deletes up to 100
+    // products in ONE proposal → one card, one approval, N deletions.
     {
       name: 'archive_product',
       version: '1',
@@ -2214,7 +2656,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
       requiresConfirmation: true,
       irreversible: true,
       description:
-        'Archiva un producto DEFINITIVAMENTE (DELETE irreversible, da de baja sus existencias con un ajuste de tipo pérdida y deja auditoría). EXIGE haber llamado preview_archive_product primero: pasa sus confirmed_total_units y confirmed_total_value tal cual y el handler los re-verifica contra el plan vigente (si se movió, te pide repetir el preview). Se bloquea con reservas activas o con existencias fuera de la tienda. Requiere product_id: obtenlo con find_product.',
+        'Elimina productos DEFINITIVAMENTE (irreversible: saca sus existencias del inventario con un ajuste de tipo pérdida y deja auditoría). EXIGE haber llamado preview_archive_product primero. Un producto: product_id + confirmed_total_units + confirmed_total_value tal cual. Varios (hasta 100): items = [{product_id, confirmed_total_units, confirmed_total_value}] en UNA sola llamada, que deja UNA tarjeta con todos para una sola aprobación; nunca una llamada por producto. Antes de ejecutar se re-verifica cada producto contra el estado vigente: si alguno cambió, no se elimina ninguno y hay que repetir el preview. Se bloquea con reservas activas o con existencias fuera de la tienda.',
       parameters: {
         type: 'object',
         properties: {
@@ -2225,22 +2667,81 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           confirmed_total_units: {
             type: 'number',
             description:
-              'Las unidades que devolvió preview_archive_product para este producto. Sin haber llamado ese preview, el archivado no procede.',
+              'Las unidades que devolvió preview_archive_product para este producto. Sin haber llamado ese preview, la eliminación no procede.',
           },
           confirmed_total_value: {
             type: 'number',
             description:
-              'El valor que devolvió preview_archive_product para este producto. Sin haber llamado ese preview, el archivado no procede.',
+              'El valor que devolvió preview_archive_product para este producto. Sin haber llamado ese preview, la eliminación no procede.',
+          },
+          items: {
+            type: 'array',
+            minItems: 1,
+            maxItems: MAX_PRODUCTS_PER_DELETION,
+            description:
+              'Para eliminar varios productos (1 a 100) en una sola tarjeta, en lugar de product_id: los items que devolvió preview_archive_product con product_ids, tal cual.',
+            items: {
+              type: 'object',
+              properties: {
+                product_id: { type: 'number' },
+                confirmed_total_units: { type: 'number' },
+                confirmed_total_value: { type: 'number' },
+              },
+              required: [
+                'product_id',
+                'confirmed_total_units',
+                'confirmed_total_value',
+              ],
+            },
           },
         },
-        required: [
-          'product_id',
-          'confirmed_total_units',
-          'confirmed_total_value',
-        ],
+        required: [],
       },
       requiredPermissions: ['store:products:admin_delete'],
       preview: async (args, context) => {
+        if (args.items !== undefined && args.items !== null) {
+          const batch = await resolveProductArchiveBatch(
+            args,
+            context.store_id,
+          );
+          if (!batch.ok) {
+            return writePreviewError(
+              batch.label,
+              [batch.message, batch.nextStep].filter(Boolean).join(' '),
+              'products',
+            );
+          }
+          const archives = batch.value;
+          const units = archives.reduce((sum, a) => sum + a.plan.total_units, 0);
+          const value = round2(
+            archives.reduce((sum, a) => sum + a.plan.total_value, 0),
+          );
+          const count = archives.length;
+          const noun = count === 1 ? 'producto' : 'productos';
+          return {
+            status: 'warning',
+            label: `Eliminar ${count} ${noun}`,
+            target: `Eliminar ${count} ${noun}`,
+            changes: [
+              ...archives.map((a) => ({
+                field: `product_${a.productId}`,
+                label: a.label,
+                from: `${a.plan.total_units} unidades · ${round2(a.plan.total_value)}`,
+                to: 'Eliminado',
+              })),
+              {
+                field: 'total',
+                label: `Total (${count} ${noun})`,
+                from: `${units} unidades · ${value}`,
+                to: 'Eliminado',
+              },
+            ],
+            message:
+              `Se eliminan ${count} ${noun} y salen del inventario ${units} ` +
+              `unidades por ${value}. ${DELETION_IS_FINAL}`,
+            domain: 'products',
+          };
+        }
         const resolved = await resolveProductArchive(args, context.store_id);
         if (!resolved.ok) {
           return writePreviewError(
@@ -2253,39 +2754,93 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
 
         return {
           status: 'warning',
+          label: `Eliminar ${archive.label}`,
           target: archive.label,
           changes: [
             {
               field: 'state',
               label: 'Estado',
-              from: archive.state,
-              to: 'archived',
+              from: PRODUCT_STATE_LABELS[archive.state] ?? archive.state,
+              to: 'Eliminado',
             },
             {
               field: 'stock_write_off_units',
-              label: 'Unidades dadas de baja',
+              label: 'Unidades que salen del inventario',
               from: archive.plan.total_units,
               to: 0,
             },
             {
               field: 'stock_write_off_value',
-              label: 'Valor dado de baja',
+              label: 'Valor que sale del inventario',
               from: round2(archive.plan.total_value),
               to: 0,
             },
           ],
           message:
-            `Archivado IRREVERSIBLE: da de baja ${archive.plan.total_units} ` +
+            `Eliminación: salen del inventario ${archive.plan.total_units} ` +
             `unidades por ${round2(archive.plan.total_value)} en ` +
             `${archive.plan.lines.length} ubicación(es)` +
             (archive.plan.zero_cost_units > 0
               ? ` (${archive.plan.zero_cost_units} sin costo conocido, no producen asiento)`
               : '') +
-            '.',
+            `. ${DELETION_IS_FINAL}`,
           domain: 'products',
         };
       },
       handler: async (args, context) => {
+        if (args.items !== undefined && args.items !== null) {
+          // Re-verify EVERY item before deleting any: one moved figure aborts
+          // the whole batch (no half batches).
+          const batch = await resolveProductArchiveBatch(
+            args,
+            context.store_id,
+          );
+          if (!batch.ok) return writeToolError(batch.message, batch.nextStep);
+          const deleted: Array<{
+            product_id: number;
+            name: string;
+            write_off_units: number;
+            write_off_value: number;
+          }> = [];
+          for (const archive of batch.value) {
+            try {
+              await productsService.remove(archive.productId, {
+                confirm_stock_write_off: true,
+              });
+            } catch (error) {
+              const { code, message } = describeWriteError(error);
+              const pending = batch.value.length - deleted.length - 1;
+              return JSON.stringify({
+                error:
+                  `Se eliminaron ${deleted.length} de ${batch.value.length} productos; ` +
+                  `falló ${archive.label}${code ? ` (${code})` : ''}: ${message}. ` +
+                  `Los ${pending} restantes no se tocaron.`,
+                next_step:
+                  'Cuéntale a la persona exactamente cuáles se eliminaron y cuál falló; para los restantes repite preview_archive_product con product_ids.',
+                data: { deleted },
+              });
+            }
+            deleted.push({
+              product_id: archive.productId,
+              name: archive.label,
+              write_off_units: archive.plan.total_units,
+              write_off_value: round2(archive.plan.total_value),
+            });
+          }
+          const units = deleted.reduce((sum, d) => sum + d.write_off_units, 0);
+          const value = round2(
+            deleted.reduce((sum, d) => sum + d.write_off_value, 0),
+          );
+          return JSON.stringify({
+            summary: `Se eliminaron ${deleted.length} productos; salieron del inventario ${units} unidades por ${value}.`,
+            data: {
+              deleted,
+              state: 'archived',
+              write_off_units: units,
+              write_off_value: value,
+            },
+          });
+        }
         try {
           // Re-verificación completa: el plan pudo moverse (o aparecer
           // reservas) entre la propuesta y la confirmación. El token de
@@ -2302,7 +2857,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
 
           return JSON.stringify({
             summary:
-              `${resolved.value.label}: archivado con baja de ` +
+              `${resolved.value.label}: eliminado; salieron del inventario ` +
               `${resolved.value.plan.total_units} unidades por ` +
               `${round2(resolved.value.plan.total_value)}.`,
             data: {
@@ -2315,7 +2870,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
         } catch (error) {
           const { code, message } = describeWriteError(error);
           return writeToolError(
-            `No se pudo archivar el producto${code ? ` (${code})` : ''}: ${message}`,
+            `No se pudo eliminar el producto${code ? ` (${code})` : ''}: ${message}`,
           );
         }
       },
@@ -2328,32 +2883,45 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Agrega (add) o quita (remove) imágenes de un producto. add necesita product_id (obtenlo con find_product) e image_url, y solo procede en productos activos; remove necesita image_id (míralo en get_product) y borra también el archivo guardado. Marcar is_main mueve la imagen principal; si el producto no tiene principal, la imagen agregada queda como principal aunque no se marque.',
+        'Gestiona las imágenes de un producto Y de sus variantes. Sin variant_id: add agrega una imagen a la galería del producto (product_id + image_url, solo productos activos; is_main la deja de principal y, si el producto no tiene principal, queda como principal aunque no se marque) y remove borra una imagen por image_id con su archivo (si una variante la usaba, queda sin imagen). Con variant_id (el product_variant_id de find_product o get_product) la imagen es la de ESA variante, nunca la del producto base: add le pone una imagen nueva, set le asigna una que el producto ya tiene (image_id) y clear la deja sin imagen propia; una variante tiene una sola imagen, así que add o set la reemplazan. Si piden "la foto de la talla M" o "del color rojo", usa variant_id. Para una imagen generada o editada con ai_generate_image pasa su s3_key en image_url, nunca la URL firmada. Las imágenes actuales, sus image_id y la imagen de cada variante se ven en get_product.',
       parameters: {
         type: 'object',
         properties: {
           action: {
             type: 'string',
-            enum: ['add', 'remove'],
-            description: 'add: agregar una imagen. remove: quitarla.',
+            enum: PRODUCT_IMAGE_ACTIONS,
+            description:
+              'add: agregar una imagen nueva (con variant_id, ponerla a esa variante). remove: borrar una imagen del producto por image_id. set: asignar a la variante una imagen existente del producto (variant_id + image_id). clear: dejar la variante sin imagen propia (variant_id).',
           },
           product_id: {
             type: 'number',
             description:
-              'ID del producto, obtenido con find_product. Obligatorio para add.',
+              'ID del producto, obtenido con find_product. Obligatorio para add, set y clear.',
+          },
+          variant_id: {
+            type: 'number',
+            description:
+              'product_variant_id de la variante (find_product o get_product). Obligatorio para set y clear; con add, la imagen va a esa variante y no al producto base.',
           },
           image_url: {
             type: 'string',
-            description: 'URL o clave S3 de la imagen. Obligatoria para add.',
+            description:
+              'Clave S3 de esta tienda (la s3_key de ai_generate_image o una clave de productos de esta tienda). Obligatoria para add. Nunca una URL firmada: vence.',
           },
           image_id: {
             type: 'number',
             description:
-              'ID de la imagen a quitar. Obligatorio para remove (míralo en get_product).',
+              'ID de una imagen del producto (míralo en get_product). Obligatorio para remove (la borra) y para set (la asigna a la variante).',
+          },
+          keep_previous_image: {
+            type: 'boolean',
+            description:
+              'Con variant_id: conservar en la galería la imagen anterior de la variante. Por defecto se borra si nada más la usa (el preview lo avisa).',
           },
           is_main: {
             type: 'boolean',
-            description: 'Si la imagen agregada queda como principal (add).',
+            description:
+              'Si la imagen agregada queda como principal del producto (add sin variant_id).',
           },
           alt_text: {
             type: 'string',
@@ -2361,7 +2929,8 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           },
           sort_order: {
             type: 'number',
-            description: 'Orden de aparición de la imagen (add).',
+            description:
+              'Orden de aparición de la imagen en la galería (add sin variant_id).',
           },
         },
         required: ['action'],
@@ -2371,6 +2940,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
         const resolved = await resolveProductImageChange(
           args,
           context.store_id,
+          context.organization_id,
         );
         if (!resolved.ok) {
           return writePreviewError(
@@ -2396,11 +2966,45 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           const resolved = await resolveProductImageChange(
             args,
             context.store_id,
+            context.organization_id,
           );
           if (!resolved.ok) {
             return writeToolError(resolved.message, resolved.nextStep);
           }
           const change = resolved.value;
+
+          if (change.variantId) {
+            const saved = await productsService.setVariantImage({
+              productId: change.productId!,
+              variantId: change.variantId,
+              ...(change.action === 'add'
+                ? { imageUrl: change.imageUrl!, altText: change.altText }
+                : {}),
+              ...(change.action === 'set' ? { imageId: change.imageId! } : {}),
+              ...(change.action === 'clear' ? { clear: true } : {}),
+              keepPrevious: change.keepPrevious === true,
+            });
+            const verb =
+              change.action === 'clear'
+                ? 'imagen quitada'
+                : change.action === 'set'
+                  ? 'imagen asignada'
+                  : 'imagen nueva asignada';
+            return JSON.stringify({
+              summary: `${change.label}: ${verb}.`,
+              data: {
+                product_id: change.productId,
+                product_variant_id: saved.variant_id,
+                image_id: saved.image_id,
+                previous_image_id: saved.previous_image_id,
+                previous_image_deleted: saved.previous_image_deleted,
+              },
+              ...(change.imageUrl && {
+                next_step:
+                  'En turnos Vex puedes mostrarla con vex_render_image pasando la misma clave S3.',
+              }),
+            });
+          }
 
           if (change.action === 'add') {
             const created = await productsService.addImage(

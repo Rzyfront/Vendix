@@ -26,7 +26,8 @@ export const STATUS_GROUP_COLOR: Record<SchedulingStatusGroup, string> = {
 
 /**
  * Filtros del dropdown. Cada filtro aparece solo si aporta: el de tipo con
- * dos fuentes o más, el de personal cuando hay proveedores.
+ * dos fuentes o más, el de personal cuando hay proveedores y el de
+ * responsables cuando hay tareas.
  */
 export function buildSchedulingFilters(
   sources: SchedulingSources | null,
@@ -69,7 +70,17 @@ export function buildSchedulingFilters(
       type: 'multi-select',
       options: sources.staff.map((s) => ({ value: String(s.id), label: s.name })),
       placeholder: 'Todo el personal',
-      helpText: 'Los pedidos programados no tienen personal asignado.',
+      helpText: 'Los pedidos programados y las tareas no tienen personal asignado.',
+    });
+  }
+  if (sources.assignees?.length) {
+    filters.push({
+      key: 'assignee_ids',
+      label: 'Responsable de tareas',
+      type: 'multi-select',
+      options: sources.assignees.map((a) => ({ value: String(a.id), label: a.name })),
+      placeholder: 'Todos los responsables',
+      helpText: 'Solo filtra las tareas.',
     });
   }
   if (options.withDateRange) {

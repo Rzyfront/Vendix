@@ -71,6 +71,14 @@ import {
                     <p class="italic text-text-secondary">Nota: {{ addon.note }}</p>
                   }
                   @if (addon.recipe?.components?.length) {
+                    <!-- QUI-1000 R4: la adición descuenta el stock de su insumo;
+                         su receta es solo referencia para prepararla. -->
+                    <p
+                      class="mt-1 text-[10px] uppercase tracking-wide text-text-secondary"
+                      data-testid="addon-recipe-reference-label"
+                    >
+                      Receta de referencia — se descuenta del stock del insumo
+                    </p>
                     <ul class="mt-1 text-xs text-text-secondary">
                       @for (c of addon.recipe!.components; track $index) {
                         <li>{{ componentText(c) }}</li>

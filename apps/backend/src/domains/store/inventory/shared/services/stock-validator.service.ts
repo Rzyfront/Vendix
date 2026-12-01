@@ -415,6 +415,8 @@ export class StockValidatorService {
     opts: {
       orderId?: number;
       locationId?: number;
+      /** See {@link assertIngredientsAvailable}: exact consumption location. */
+      consumeLocationId?: number;
       tx?: Prisma.TransactionClient;
       allowOversell?: boolean;
     } = {},

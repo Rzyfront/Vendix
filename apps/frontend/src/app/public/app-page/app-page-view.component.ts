@@ -1,4 +1,5 @@
 import { DOCUMENT, NgTemplateOutlet } from '@angular/common';
+import { VexiPublicPresenceService } from '../vexi-public/vexi-public-presence.service';
 import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import {
   APP_HIGHLIGHTS_ICON_OPTIONS,
@@ -16,6 +17,14 @@ import {
   PageAppKind,
 } from '../../private/modules/store/apps/templates';
 import { IconComponent } from '../../shared/components/icon/icon.component';
+import { AppPageProductsViewComponent } from './app-page-products-view.component';
+import {
+  AppPageProductItem,
+  blockProductIds,
+  blockProductsLayout,
+  blockProductsSelection,
+  blockShowVariants,
+} from './app-page-products.util';
 import {
   BlockItem,
   STAR_SLOTS,
@@ -33,6 +42,8 @@ import {
   whatsappHref,
 } from './app-page-view.util';
 import { hasTheme, onColor, themeMarkers, themeStyle } from './app-page-theme';
+import { AppPageFacts, blockConditionsMet } from './app-page-conditions';
+import { AppStayFacts, StayDetailPart, stayDetailParts } from './app-page-stay';
 
 interface PlaceholderView {
   id: string;
@@ -46,6 +57,7 @@ const GALLERY_ASPECTS: readonly AppGalleryAspectRatio[] = ['1:1', '4:3', '16:9']
 const HIGHLIGHTS_VARIANTS: readonly AppHighlightsVariant[] = ['cards', 'list', 'band'];
 const BLOCK_SPACINGS: readonly AppBlockSpacing[] = ['compact', 'normal', 'spacious'];
 const TEXT_ALIGNS: readonly AppTextAlign[] = ['left', 'center', 'right'];
+const STAY_LAYOUTS: readonly ('card' | 'list')[] = ['card', 'list'];
 const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) => o.value));
 
 /**
@@ -72,7 +84,7 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
 @Component({
   selector: 'app-app-page-view',
   standalone: true,
-  imports: [NgTemplateOutlet, IconComponent],
+  imports: [NgTemplateOutlet, IconComponent, AppPageProductsViewComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '[class.ap-themed]': 'themed()',
@@ -764,6 +776,43 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
                     }
                   </dl>
                 }
+                @case ('stay_detail') {
+                  <ng-container *ngTemplateOutlet="head; context: { b: item.block }" />
+                  @if (stayLayout(item.block) === 'list') {
+                    <dl class="ap-card divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface text-left" data-testid="stay-detail-list">
+                      @for (part of stayParts(item.block); track part.key) {
+                        <div class="flex gap-3 p-4" [attr.data-stay]="part.key">
+                          <app-icon [name]="part.icon" [size]="18" class="ap-accent-text mt-0.5 shrink-0" />
+                          <div class="min-w-0">
+                            <dt class="text-sm font-semibold text-text-primary">{{ part.label }}</dt>
+                            <dd class="mt-0.5 text-sm text-text-secondary">{{ part.text }}</dd>
+                          </div>
+                        </div>
+                      }
+                    </dl>
+                  } @else {
+                    <dl class="ap-grid grid gap-4 text-left sm:grid-cols-2 lg:grid-cols-3" data-testid="stay-detail-cards">
+                      @for (part of stayParts(item.block); track part.key) {
+                        <div class="ap-card rounded-2xl border border-border bg-surface p-5" [attr.data-stay]="part.key">
+                          <dt class="flex items-center gap-2 text-sm font-semibold text-text-primary">
+                            <app-icon [name]="part.icon" [size]="16" class="ap-accent-text shrink-0" /> {{ part.label }}
+                          </dt>
+                          @if (part.items) {
+                            <dd class="mt-2">
+                              <ul class="space-y-1 text-sm text-text-secondary">
+                                @for (entry of part.items; track $index) {
+                                  <li class="flex items-start gap-1.5"><app-icon name="check" [size]="14" class="ap-accent-text mt-0.5 shrink-0" /> {{ entry }}</li>
+                                }
+                              </ul>
+                            </dd>
+                          } @else {
+                            <dd class="mt-1 text-sm text-text-secondary">{{ part.text }}</dd>
+                          }
+                        </div>
+                      }
+                    </dl>
+                  }
+                }
                 @case ('amenities') {
                   <ng-container *ngTemplateOutlet="head; context: { b: item.block }" />
                   <ul class="flex flex-wrap gap-2" [class.justify-center]="blockAlign(item.block) === 'center'" [class.justify-end]="blockAlign(item.block) === 'right'">
@@ -802,6 +851,19 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
                       <p><span class="block text-xs text-text-secondary">Horario</span><span class="text-text-primary">{{ hours }}</span></p>
                     }
                   </div>
+                }
+                @case ('products') {
+                  <app-page-products-view
+                    [title]="titleOf(item.block)"
+                    [selection]="productsSelection(item.block)"
+                    [productIds]="productsIds(item.block)"
+                    [autoProductIds]="autoProductIds()"
+                    [showVariants]="productsShowVariants(item.block)"
+                    [layout]="productsLayout(item.block)"
+                    [preview]="preview() || previewProducts() !== null"
+                    [previewItems]="previewProducts()"
+                    [allowCatalogFallback]="kind() === 'product_page'"
+                  />
                 }
               }
             </div>
@@ -908,6 +970,7 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
   `,
 })
 export class AppPageViewComponent {
+  private readonly vexiPresence = inject(VexiPublicPresenceService);
   private readonly document = inject(DOCUMENT);
 
   readonly kind = input.required<PageAppKind>();
@@ -924,6 +987,17 @@ export class AppPageViewComponent {
   readonly blockIds = input(false);
   /** Element id the hero and cta buttons scroll to (the page's main content). */
   readonly mainId = input('app-page-main');
+  /** IDs automáticos de productos de la página (complementos/secundarios) para bloques `products` en modo `auto`. */
+  readonly autoProductIds = input<readonly number[]>([]);
+  /** Catálogo pre-resuelto para la vista previa del editor (sin peticiones HTTP). */
+  readonly previewProducts = input<readonly AppPageProductItem[] | null>(null);
+  /**
+   * Datos reales de la página para `visible_when` (fotos, disponibilidad,
+   * venta). `null` (apps sin condiciones) muestra todos los bloques.
+   */
+  readonly facts = input<AppPageFacts | null>(null);
+  /** Booking: datos reales de la estadía para `stay_detail` (`stay_facts` del servidor). */
+  readonly stayFacts = input<AppStayFacts | null>(null);
 
   readonly starSlots = STAR_SLOTS;
 
@@ -954,6 +1028,9 @@ export class AppPageViewComponent {
   readonly whatsappUrl = computed(() => {
     const brand = this.page()?.brand;
     if (!brand?.whatsapp_floating) return null;
+    // Vexi público F2 (D5): where Vexi shows, it IS the WhatsApp-style button
+    // (and hands off to the real WhatsApp after an order): never two bubbles.
+    if (this.vexiPresence.active()) return null;
     return whatsappHref(brand.whatsapp_number, brand.whatsapp_message);
   });
 
@@ -1079,9 +1156,13 @@ export class AppPageViewComponent {
     const catalog = this.catalog();
     const preview = this.preview();
     const out: { block: AppPageBlock; placeholder: PlaceholderView | null }[] = [];
+    const facts = this.facts();
     for (const block of this.page()?.blocks ?? []) {
       const def = catalog.get(block.type);
       if (!block.enabled || !def) continue;
+      if (!blockConditionsMet(block.props, facts)) continue;
+      // Sin nada que mostrar, el detalle de la estadía no deja un hueco.
+      if (block.type === 'stay_detail' && this.stayParts(block).length === 0) continue;
       if (def.existing) {
         if (preview) out.push({ block, placeholder: { id: block.id, label: def.label } });
         continue;
@@ -1200,6 +1281,24 @@ export class AppPageViewComponent {
     return blockEnum(block.props, 'variant', HIGHLIGHTS_VARIANTS);
   }
 
+  // ---- Bloque de productos ----
+
+  productsSelection(block: AppPageBlock) {
+    return blockProductsSelection(block.props);
+  }
+
+  productsIds(block: AppPageBlock): number[] {
+    return blockProductIds(block.props);
+  }
+
+  productsShowVariants(block: AppPageBlock): boolean {
+    return blockShowVariants(block.props);
+  }
+
+  productsLayout(block: AppPageBlock) {
+    return blockProductsLayout(block.props);
+  }
+
   highlightsVariant(block: AppPageBlock): AppHighlightsVariant {
     return this.highlightsExplicitVariant(block) ?? 'cards';
   }
@@ -1215,6 +1314,15 @@ export class AppPageViewComponent {
       ['warranty', 'Garantía'],
       ['returns', 'Devoluciones'],
     ]);
+  }
+
+  /** Partes del detalle de la estadía con los datos reales (vacío = el bloque no se pinta). */
+  stayParts(block: AppPageBlock): StayDetailPart[] {
+    return stayDetailParts(block.props, this.stayFacts());
+  }
+
+  stayLayout(block: AppPageBlock): 'card' | 'list' {
+    return blockEnum(block.props, 'layout', STAY_LAYOUTS) ?? 'card';
   }
 
   policyParts(block: AppPageBlock): { label: string; text: string }[] {

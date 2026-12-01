@@ -580,6 +580,121 @@ describe('AIChatService — agente configurable del chat por defecto', () => {
       expect(message).not.toHaveProperty('tool_calls');
   });
 
+  describe('(conv-314 F4) «hazlo» con una tarjeta viva', () => {
+    const card = {
+      plan_id: 'plan-9',
+      status: 'proposed',
+      steps: [
+        {
+          step_id: 's1',
+          order: 1,
+          tool: 'archive_product',
+          arguments: { product_id: 9 },
+          preview: { target: 'Gorra' },
+          irreversible: true,
+          status: 'pending',
+        },
+      ],
+    };
+    const stored = () =>
+      [
+        { id: 1, role: 'user', content: 'elimina la gorra' },
+        { id: 2, role: 'assistant', content: 'Necesito tu aprobación', metadata: { plan: card } },
+      ].map((m) => ({ metadata: null, created_at: new Date(), ...m }));
+    function arrange(
+      keeps: boolean,
+      record: any = {
+        plan_id: 'plan-9',
+        created_at: new Date().toISOString(),
+        steps: [{ order: 1, tool: 'archive_product', args_hash: 'h' }],
+      },
+    ) {
+      const b = build({ plan: null, messages: stored() });
+      const service = b.service as any;
+      service.durableTurnArgs.mockRestore();
+      b.planState.createHook.mockReturnValue({ snapshot: async () => null });
+      service.planState.getStepHashRecord = jest.fn().mockResolvedValue(record);
+      service.durableSessions = {
+        keepsLiveCard: jest.fn().mockResolvedValue(keeps),
+        open: jest.fn().mockResolvedValue({
+          objective: { plan: null },
+          objective_id: 'o1',
+          turn_id: 't1',
+          lease: { version: 1 },
+          context: null,
+          close: jest.fn(),
+        }),
+      };
+      return service;
+    }
+    it('vuelve a mostrar la misma tarjeta sin abrir el objetivo', async () => {
+      const service = arrange(true);
+      const args = await service.durableTurnArgs(
+        conversation(stored()),
+        'vex',
+        'hazlo',
+        { plan_approval: {} },
+        { humanMessage: 'hazlo' },
+      );
+      expect(service.durableSessions.keepsLiveCard).toHaveBeenCalledWith(7, 'vex', 'hazlo');
+      expect(service.durableSessions.open).not.toHaveBeenCalled();
+      expect(args.durable).toBeUndefined();
+      expect(args.reshow_plan).toEqual({
+        plan_id: 'plan-9',
+        steps: [
+          {
+            step_id: 's1',
+            order: 1,
+            tool: 'archive_product',
+            arguments: { product_id: 9 },
+            preview: { target: 'Gorra' },
+            irreversible: true,
+          },
+        ],
+      });
+    });
+    it('lee el texto de la persona, no el goal enriquecido con la selección de bloques', async () => {
+      const service = arrange(true);
+      const args = await service.durableTurnArgs(
+        conversation(stored()),
+        'vex',
+        'hazlo\n\n[Contexto de pantalla: la persona interactuó con estos bloques...]',
+        { plan_approval: {} },
+        { humanMessage: 'hazlo' },
+      );
+      expect(service.durableSessions.keepsLiveCard).toHaveBeenCalledWith(7, 'vex', 'hazlo');
+      expect(args.reshow_plan?.plan_id).toBe('plan-9');
+    });
+    it.each([
+      ['otro plan vigente', { plan_id: 'plan-otro', created_at: new Date().toISOString(), steps: [{ order: 1, tool: 'x', args_hash: 'h' }] }],
+      ['hashes vencidos', { plan_id: 'plan-9', created_at: new Date(Date.now() - 25 * 3600_000).toISOString(), steps: [{ order: 1, tool: 'x', args_hash: 'h' }] }],
+      ['sin hashes', { plan_id: null, created_at: null, steps: [] }],
+    ])('no re-muestra una tarjeta que ya no se puede aprobar (%s)', async (_label, record) => {
+      const service = arrange(true, record);
+      const args = await service.durableTurnArgs(
+        conversation(stored()),
+        'vex',
+        'hazlo',
+        { plan_approval: {} },
+        { humanMessage: 'hazlo' },
+      );
+      expect(args.reshow_plan).toBeUndefined();
+      expect(service.durableSessions.open).toHaveBeenCalled();
+    });
+    it('sin efecto propuesto, «hazlo» es un turno normal (no inventa tarjeta)', async () => {
+      const service = arrange(false);
+      const args = await service.durableTurnArgs(
+        conversation(stored()),
+        'vex',
+        'hazlo',
+        { plan_approval: {} },
+        { humanMessage: 'hazlo' },
+      );
+      expect(service.durableSessions.open).toHaveBeenCalled();
+      expect(args.reshow_plan).toBeUndefined();
+    });
+  });
+
   it('no usa vexi para una app distinta sin agente explícito', async () => {
     const b = build({ conversation: { app_key: 'otra_app' } });
     await b.service.sendMessage(7, { content: 'hola' });
@@ -595,27 +710,31 @@ describe('AIChatService — agente configurable del chat por defecto', () => {
     expect(b.run.mock.calls[0][0]).not.toHaveProperty('tools');
   });
 
+  // Vexi público F2: before, a missing/inactive vexi row fell back to "no
+  // agent" (the caller's whole permission catalog). Vexi has a closed
+  // catalog, so it now resolves to itself with no tools; the app prompt and
+  // the rest of the turn keep the previous fallback.
   it.each([null, { ...vexi, is_active: false }])(
-    'fila vexi ausente o inactiva conserva el fallback del chat',
+    'fila vexi ausente o inactiva: Vexi sin herramientas, nunca el catálogo completo',
     async (agentRow) => {
       const b = build({ agentRow });
       await b.service.sendMessage(7, { content: 'hola' });
-      expect(b.runSync.mock.calls[0][0]).toMatchObject({
+      const closed = {
         app_key: 'chat_assistant',
-      });
-      expect(b.runSync.mock.calls[0][0]).not.toHaveProperty('tools');
-      expect(b.runSync.mock.calls[0][0]).not.toHaveProperty('max_iterations');
+        agent_key: 'vexi',
+        agent_allowed_tools: undefined,
+        tools: undefined,
+      };
+      expect(b.runSync.mock.calls[0][0]).toMatchObject(closed);
+      expect(b.runSync.mock.calls[0][0].max_iterations).toBeUndefined();
       b.streamIntents.consume.mockResolvedValue({
         conversation_id: 7,
         user_id: 9,
         content: 'hola',
       });
       await collect(b.service, null);
-      expect(b.run.mock.calls[0][0]).toMatchObject({
-        app_key: 'chat_assistant',
-      });
-      expect(b.run.mock.calls[0][0]).not.toHaveProperty('tools');
-      expect(b.run.mock.calls[0][0]).not.toHaveProperty('max_iterations');
+      expect(b.run.mock.calls[0][0]).toMatchObject(closed);
+      expect(b.run.mock.calls[0][0].max_iterations).toBeUndefined();
     },
   );
 });
@@ -1590,6 +1709,10 @@ describe('D1 chat durable real wiring', () => {
       access,
     );
     const b = build({
+      // Generic agent-enabled app with no configurable agent: this suite
+      // exercises durable mechanics with a real read tool, not Vexi (whose
+      // closed catalog has no staff tools since Vexi público F1/F2).
+      conversation: { app_key: 'durable_test_app' },
       messages: Array.from({ length: 25 }, (_, id) => ({
         id,
         role: 'assistant',

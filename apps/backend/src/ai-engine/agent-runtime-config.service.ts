@@ -107,6 +107,12 @@ const AGENT_LABELS: Record<RuntimeAgentKey, 'Vex' | 'Vexi'> = {
   vexi: 'Vexi',
 };
 
+/** Store setting whose `enabled` is the agent's store switch. */
+const STORE_SWITCH_KEY: Record<RuntimeAgentKey, 'vex' | 'vexi_public'> = {
+  vex: 'vex',
+  vexi: 'vexi_public',
+};
+
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -309,8 +315,12 @@ export class AgentRuntimeConfigService {
             config_id: app.config_id,
             model_type: app.model_type,
             is_active: app.is_active,
+            // With an app linked the app owns the prompt (the agent's own
+            // `system_prompt` is ignored at runtime), so the sheet edits this.
+            system_prompt: app.system_prompt,
           }
         : null,
+      prompt_source: app ? ('application' as const) : ('agent' as const),
       config: config
         ? {
             id: config.id,
@@ -382,8 +392,20 @@ export class AgentRuntimeConfigService {
     }
 
     const agentData: Prisma.ai_agentsUpdateInput = {};
-    if (dto.system_prompt !== undefined)
-      agentData.system_prompt = dto.system_prompt;
+    if (dto.system_prompt !== undefined) {
+      if (agent.app_key) {
+        // The linked app owns the prompt (Vex: `vex_assistant`; Vexi since
+        // R1: `vexi_storefront`). An empty value never wipes the app prompt.
+        if (dto.system_prompt !== null && dto.system_prompt.trim()) {
+          await this.prisma.ai_engine_applications.update({
+            where: { key: agent.app_key },
+            data: { system_prompt: dto.system_prompt, updated_at: new Date() },
+          });
+        }
+      } else {
+        agentData.system_prompt = dto.system_prompt;
+      }
+    }
     if (dto.allowed_tools !== undefined)
       agentData.allowed_tools = dto.allowed_tools;
     if (dto.denied_tools !== undefined)
@@ -566,7 +588,11 @@ export class AgentRuntimeConfigService {
         (r) => r.agent_key === agentKey && r.capability_key === 'agent',
       );
       const plan_includes = planRow?.enabled === true;
-      const block = (settings as Record<string, unknown>)[agentKey];
+      // Vexi only exists in the public apps now (the internal dock is
+      // retired), so its store switch is `vexi_public`, not `vexi`.
+      const block = (settings as Record<string, unknown>)[
+        STORE_SWITCH_KEY[agentKey]
+      ];
       const store_enabled = isRecord(block) && block.enabled === true;
 
       // Same order as the gate: the subscription state blocks before the
@@ -597,7 +623,10 @@ export class AgentRuntimeConfigService {
         state,
         plan_includes,
         store_enabled,
-        reason: agentStatusReason(state, label, resolved.state),
+        reason:
+          agentKey === 'vexi' && state === 'off_by_store'
+            ? 'La tienda no ha publicado a Vexi en sus apps públicas (Ajustes → Agentes IA).'
+            : agentStatusReason(state, label, resolved.state),
       };
     });
   }

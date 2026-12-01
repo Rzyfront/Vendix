@@ -91,6 +91,7 @@ import { MembershipsModule } from './memberships/memberships.module';
 import { MembershipAccessModule } from './membership-access/membership-access.module';
 import { UomModule } from './uom/uom.module';
 import { BulkUploadsModule } from './bulk-uploads/bulk-uploads.module';
+import { BulkImportModule } from './bulk-import/bulk-import.module';
 import { WeeklyReportModule } from './weekly-report/weekly-report.module';
 import { PrintFormatsModule } from './print-formats/print-formats.module';
 import { CrmModule } from './crm/crm.module';
@@ -196,6 +197,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     MembershipAccessModule,
     UomModule,
     BulkUploadsModule,
+    BulkImportModule,
     WeeklyReportModule,
     PrintFormatsModule,
     CrmModule,

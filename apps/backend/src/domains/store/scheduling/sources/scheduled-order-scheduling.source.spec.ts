@@ -55,7 +55,7 @@ describe('ScheduledOrderSchedulingSource (agenda-unificada F1)', () => {
   });
 
   it('con filtro de personal no aplica y no consulta la base', async () => {
-    const page = await source.fetch({ store_id: 7, timezone: TZ }, { order: 'asc', staff_ids: [3] }, 20);
+    const page = await source.fetch({ store_id: 7, timezone: TZ, user_id: 1, can_see_all_tasks: false }, { order: 'asc', staff_ids: [3] }, 20);
     expect(page).toEqual({ total: 0, events: [], truncated: false });
     expect(prisma.order_fulfillment_schedules.findMany).not.toHaveBeenCalled();
   });
@@ -71,7 +71,7 @@ describe('ScheduledOrderSchedulingSource (agenda-unificada F1)', () => {
       schedule(3, '2026-11-22T15:00:00.000Z'),
     ]);
     const page = await source.fetch(
-      { store_id: 7, timezone: TZ },
+      { store_id: 7, timezone: TZ, user_id: 1, can_see_all_tasks: false },
       { order: 'asc', status_groups: ['confirmed', 'no_show'] },
       20,
     );
@@ -101,7 +101,7 @@ describe('ScheduledOrderSchedulingSource (agenda-unificada F1)', () => {
       schedule(i + 1, '2026-11-24T15:00:00.000Z'),
     );
     prisma.order_fulfillment_schedules.findMany.mockResolvedValue(rows);
-    const page = await source.fetch({ store_id: 7, timezone: TZ }, { order: 'asc' }, 10);
+    const page = await source.fetch({ store_id: 7, timezone: TZ, user_id: 1, can_see_all_tasks: false }, { order: 'asc' }, 10);
     expect(prisma.order_fulfillment_schedules.findMany.mock.calls[0][0].take).toBe(
       SCHEDULED_ORDER_READ_CAP + 1,
     );
@@ -112,7 +112,7 @@ describe('ScheduledOrderSchedulingSource (agenda-unificada F1)', () => {
 
   it('la búsqueda va a la base sobre número de pedido y cliente', async () => {
     prisma.order_fulfillment_schedules.findMany.mockResolvedValue([]);
-    await source.fetch({ store_id: 7, timezone: TZ }, { order: 'asc', search: 'ord-1' }, 10);
+    await source.fetch({ store_id: 7, timezone: TZ, user_id: 1, can_see_all_tasks: false }, { order: 'asc', search: 'ord-1' }, 10);
     const where = prisma.order_fulfillment_schedules.findMany.mock.calls[0][0].where;
     expect(where.order.OR).toHaveLength(4);
     expect(groupBy).not.toHaveBeenCalled();

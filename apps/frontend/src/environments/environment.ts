@@ -12,6 +12,8 @@ export const environment = {
   implementationPageEnabled: true,
   // SEO-OPS-30: comparativa de POS. Apagada hasta la revisión legal y la firma de Adel.
   comparisonPageEnabled: false,
+  // SEO-TECH-19: calculadora de margen. Apagada hasta la revisión del contador.
+  marginCalculatorEnabled: false,
 
   // Configuración para producción
   debugDomainDetection: false,

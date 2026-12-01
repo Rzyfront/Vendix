@@ -28,7 +28,11 @@ export type AgentSpanKind =
   | 'ui_wait'
   | 'UI_wait'
   | 'approval_wait'
-  | 'verifier';
+  | 'verifier'
+  /** A call refused before running (e.g. a reversal of a deletion). */
+  | 'tool_denied'
+  /** Pre-turn guardrail (`AgentGuardrailService`): verdict, never the text. */
+  | 'guardrail';
 
 interface TraceIdentity {
   readonly request_id?: string;
@@ -100,6 +104,7 @@ export interface AgentSpanEnd {
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const HASH = /^[0-9a-f]{64}$/;
+const CLASSIFIER_MODEL_ID = /^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9._-]+)*(?::[a-z0-9._-]+)?$/i;
 const OUTCOMES = new Set<AgentOutcome>([
   'completed_verified',
   'awaiting_approval',
@@ -125,6 +130,8 @@ const KINDS = new Set<AgentSpanKind>([
   'UI_wait',
   'approval_wait',
   'verifier',
+  'tool_denied',
+  'guardrail',
 ]);
 const HASH_KEYS = new Set([
   'catalog_hash',
@@ -176,6 +183,10 @@ const COUNT_KEYS = new Set([
   // F10/T67: seq of a Code Mode internal call (child span of run_code).
   'call_seq',
   'authorized_tool_count',
+  // Pre-turn guardrail: streak, its own tokens and the main turn avoided.
+  'guardrail_strikes',
+  'guardrail_tokens',
+  'tokens_saved_estimate',
 ]);
 const BOOLEAN_KEYS = new Set([
   'ui_result_known',
@@ -185,6 +196,7 @@ const BOOLEAN_KEYS = new Set([
   'retryable',
   'streaming',
   'full_catalog_fallback',
+  'main_skipped',
 ]);
 const ENUM_KEYS: Record<string, ReadonlySet<string>> = {
   // F10/T60: bytes-based estimate, never provider-observed tokens.
@@ -253,6 +265,62 @@ const ENUM_KEYS: Record<string, ReadonlySet<string>> = {
   cost_measurement: new Set(['reported', 'estimated', 'unknown']),
   context_budget_source: new Set(['configured', 'fallback']),
   estimation_method: new Set(['conservative_estimate']),
+  // Vex tie-breaker classifier (`VexClassifierService`): question, verdict
+  // and degradation reason only, never the classified text.
+  classifier_question: new Set(['confirmation', 'write_promise', 'missing_tool']),
+  classifier_verdict: new Set([
+    'accept',
+    'reject',
+    'ambiguous',
+    'promise',
+    'description',
+    'question',
+    'exists',
+    'missing',
+    'unclear',
+    'unavailable',
+  ]),
+  classifier_adapter: new Set(['decisions', 'chat']),
+  classifier_degradation: new Set([
+    'not_configured',
+    'inactive',
+    'no_api_key',
+    'config_error',
+    'no_model',
+    'adapter_unsupported',
+    'turn_cap',
+    'timeout',
+    'network_error',
+    'http_error',
+    'invalid_response',
+    'refusal',
+    'low_confidence',
+    'empty_input',
+  ]),
+  // Pre-turn guardrail (`AgentGuardrailService`): enums only, never text.
+  guardrail_agent: new Set(['vex', 'vexi']),
+  guardrail_verdict: new Set([
+    'in_scope',
+    'off_topic',
+    'abuse',
+    'unclear',
+    'cooldown',
+    'unavailable',
+  ]),
+  guardrail_action: new Set(['pass', 'redirect', 'cooldown']),
+  guardrail_reply_source: new Set(['model', 'template']),
+  guardrail_degradation: new Set([
+    'not_configured',
+    'inactive',
+    'no_model',
+    'agent_disabled',
+    'empty_input',
+    'timeout',
+    'provider_error',
+    'invalid_response',
+    'low_confidence',
+    'config_error',
+  ]),
 };
 
 /** Only technical fingerprints/counts are retained; arbitrary metadata is discarded. */
@@ -267,6 +335,8 @@ export function redactTraceAttributes(
     ...BOOLEAN_KEYS,
     ...Object.keys(ENUM_KEYS),
     'catalog_version',
+    'classifier_model',
+    'cause_error_code',
   ]) {
     const value = input[key];
     if (HASH_KEYS.has(key) && typeof value === 'string' && HASH.test(value))
@@ -300,6 +370,21 @@ export function redactTraceAttributes(
       typeof value === 'string' &&
       /^v?\d+(?:\.\d+){0,3}$/.test(value)
     )
+      safe[key] = value;
+    else if (
+      key === 'cause_error_code' &&
+      typeof value === 'string' &&
+      /^[A-Z][A-Z0-9_]{0,99}$/.test(value)
+    )
+      // The stable code under a wrapper code (e.g. AI_CLOSING_FAILED), never
+      // the exception message.
+      safe[key] = value;
+    else if (
+      key === 'classifier_model' &&
+      typeof value === 'string' &&
+      CLASSIFIER_MODEL_ID.test(value)
+    )
+      // A catalog model id (`vendor/model[:variant]`), never user content.
       safe[key] = value;
   }
   return safe;

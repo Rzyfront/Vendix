@@ -36,6 +36,7 @@ describe('Agenda unificada F1 — cada parte solo con su key del panel', () => {
     ],
     status_groups: [],
     staff: [{ id: 3, name: 'Ana' }],
+    assignees: [{ id: 12, name: 'Luis' }],
   };
 
   it('con solo pedidos abiertos, las fuentes y el personal de reservas desaparecen', () => {
@@ -67,6 +68,33 @@ describe('Agenda unificada F1 — cada parte solo con su key del panel', () => {
     http.expectOne((r) => r.url.endsWith('/store/scheduling/sources')).flush({ success: true, data: SOURCES });
     expect(result.types.length).toBe(2);
     expect(result.staff.length).toBe(1);
+  });
+
+  it('tareas: entran con customers_tasks y solo entonces se ofrecen sus responsables', () => {
+    const withTasks = {
+      ...SOURCES,
+      types: [...SOURCES.types, { value: 'crm_task', label: 'Tarea' }],
+    };
+    open = ['orders_reservations'];
+    let closed: any;
+    api.getSources().subscribe((s) => (closed = s));
+    http.expectOne((r) => r.url.endsWith('/store/scheduling/sources')).flush({ success: true, data: withTasks });
+    expect(closed.types.map((t: any) => t.value)).toEqual(['booking']);
+    expect(closed.assignees).toEqual([]);
+
+    open = ['customers_tasks'];
+    let opened: any;
+    api.getSources().subscribe((s) => (opened = s));
+    http.expectOne((r) => r.url.endsWith('/store/scheduling/sources')).flush({ success: true, data: withTasks });
+    expect(opened.types.map((t: any) => t.value)).toEqual(['crm_task']);
+    expect(opened.assignees).toEqual([{ id: 12, name: 'Luis' }]);
+    expect(opened.staff).toEqual([]);
+
+    api.getCalendar({ from: '2026-11-23', to: '2026-11-29', assignee_ids: [12] }).subscribe();
+    const calendar = http.expectOne((r) => r.url.endsWith('/store/scheduling/calendar'));
+    expect(calendar.request.params.get('types')).toBe('crm_task');
+    expect(calendar.request.params.get('assignee_ids')).toBe('12');
+    calendar.flush({ success: true, data: { data: [], truncated: false, types: [] } });
   });
 
   it('N2: un filtro de tipo que solo trae tipos cerrados no consulta sin filtro', () => {

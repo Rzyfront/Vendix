@@ -44,6 +44,9 @@ export const ErrorCodes = {
   // QUI-1005: «Permitir adiciones en la tienda en línea» apagado. Solo el canal en línea.
   OPT_ONLINE_DISABLED: { code: 'OPT_ONLINE_DISABLED', httpStatus: 400, devMessage: 'Esta tienda no permite adiciones en la tienda en línea: quita las adiciones del producto para continuar.' },
   OPT_DRAFT_LINE_LOCKED: { code: 'OPT_DRAFT_LINE_LOCKED', httpStatus: 409, devMessage: 'Esta línea del borrador tiene adiciones y no se puede cambiar aquí: quítala y vuelve a agregarla con sus adiciones.' },
+  // QUI-1000 R5: la unidad de la adición debe convertirse a la unidad de inventario de su insumo.
+  OPT_UOM_INCOMPATIBLE: { code: 'OPT_UOM_INCOMPATIBLE', httpStatus: 400, devMessage: 'La unidad de la adición no se puede convertir a la unidad de inventario de su insumo. Corrige la unidad de la adición.' },
+  OPT_UOM_UNKNOWN: { code: 'OPT_UOM_UNKNOWN', httpStatus: 400, devMessage: 'La unidad de la adición no existe en el catálogo de unidades. Corrige la unidad de la adición.' },
   OPT_DRAFT_ADD_LOCKED: { code: 'OPT_DRAFT_ADD_LOCKED', httpStatus: 409, devMessage: 'Este pedido ya está guardado: no se le pueden agregar productos con adiciones. Cóbralo o cancélalo y registra las adiciones en un pedido nuevo.' },
   // API keys por tienda (/api/v1)
   API_KEY_INVALID: { code: 'API_KEY_INVALID', httpStatus: 401, devMessage: 'API key inválida o expirada.' },
@@ -730,6 +733,11 @@ export const ErrorCodes = {
     httpStatus: 401,
     devMessage: 'Invalid or expired token',
   },
+  AUTH_STREAM_TICKET_UNAVAILABLE: {
+    code: 'AUTH_STREAM_TICKET_UNAVAILABLE',
+    httpStatus: 503,
+    devMessage: 'Stream ticket service temporarily unavailable',
+  },
   AUTH_CREDENTIALS_001: {
     code: 'AUTH_CREDENTIALS_001',
     httpStatus: 401,
@@ -1003,6 +1011,13 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Invalid user state for this operation',
   },
+  // `users.username` is globally @unique. Surfaced explicitly (pre-check and
+  // P2002 safety net) so panels never leak a Prisma P2002 as a 500.
+  USER_USERNAME_TAKEN: {
+    code: 'USER_USERNAME_TAKEN',
+    httpStatus: 409,
+    devMessage: 'Ese nombre de usuario ya está en uso',
+  },
   ORG_STORE_001: {
     code: 'ORG_STORE_001',
     httpStatus: 404,
@@ -1107,6 +1122,11 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage:
       'Esta carga contiene inventario inicial: debes confirmar que eres consciente de que es una carga inicial.',
+  },
+  BULK_IMPORT_SHEET_NOT_FOUND_001: {
+    code: 'BULK_IMPORT_SHEET_NOT_FOUND_001',
+    httpStatus: 400,
+    devMessage: 'La hoja indicada no existe en el archivo de carga masiva.',
   },
   PROD_CREATE_001: {
     code: 'PROD_CREATE_001',
@@ -1410,6 +1430,14 @@ export const ErrorCodes = {
     code: 'ORD_STATUS_001',
     httpStatus: 400,
     devMessage: 'Invalid order status',
+  },
+  // QUI-1063 — la orden nace de una reserva de hotel (folio): su ciclo lo
+  // manda la reserva. Reactivarla desde Órdenes dejaría las dos desincronizadas.
+  ORD_RESERVATION_LOCKED_001: {
+    code: 'ORD_RESERVATION_LOCKED_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta orden pertenece a una reserva de hotel: se gestiona desde la reserva, no se reactiva aquí',
   },
   ORD_DELIVERED_REVERSAL_REASON_REQUIRED_001: {
     code: 'ORD_DELIVERED_REVERSAL_REASON_REQUIRED_001',
@@ -2460,6 +2488,39 @@ export const ErrorCodes = {
       'Realtime voice is no longer available for new sessions; use dictation ' +
       'and spoken replies (pipeline voice) instead',
   },
+  // Vexi público F2: the customer-facing chat on the store's public apps.
+  // Each refusal has its own code because the widget shows a different state.
+  VEXI_PUBLIC_DISABLED: {
+    code: 'VEXI_PUBLIC_DISABLED',
+    httpStatus: 403,
+    devMessage: 'Vexi is not published on this store (vexi_public.enabled is not true)',
+  },
+  VEXI_PUBLIC_UNAVAILABLE: {
+    code: 'VEXI_PUBLIC_UNAVAILABLE',
+    httpStatus: 503,
+    devMessage:
+      'The public Vexi agent is missing, inactive or not allowed by the plan; never falls back to an internal agent',
+  },
+  VEXI_PUBLIC_SESSION_INVALID: {
+    code: 'VEXI_PUBLIC_SESSION_INVALID',
+    httpStatus: 404,
+    devMessage: 'Unknown, expired or foreign public chat session',
+  },
+  VEXI_PUBLIC_CONSENT_REQUIRED: {
+    code: 'VEXI_PUBLIC_CONSENT_REQUIRED',
+    httpStatus: 400,
+    devMessage: 'The visitor must accept the data-processing notice first',
+  },
+  VEXI_PUBLIC_RATE_LIMITED: {
+    code: 'VEXI_PUBLIC_RATE_LIMITED',
+    httpStatus: 429,
+    devMessage: 'Too many public chat requests from this visitor',
+  },
+  VEXI_PUBLIC_DAILY_CAP: {
+    code: 'VEXI_PUBLIC_DAILY_CAP',
+    httpStatus: 429,
+    devMessage: "The store reached today's public chat message cap",
+  },
   AI_APP_001: {
     code: 'AI_APP_001',
     httpStatus: 404,
@@ -2493,6 +2554,11 @@ export const ErrorCodes = {
     code: 'AI_APP_005',
     httpStatus: 400,
     devMessage: 'Config model_type does not match app model_type',
+  },
+  AI_APP_006: {
+    code: 'AI_APP_006',
+    httpStatus: 409,
+    devMessage: 'System AI application cannot be deleted',
   },
 
   // AI Queue
@@ -5144,6 +5210,15 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'No agent turn is awaiting this UI result',
   },
+  /**
+   * 410: the staff (internal) Vexi assistant was retired. Vexi now only
+   * serves customers in the public apps; staff work goes through Vex.
+   */
+  AI_AGENT_007: {
+    code: 'AI_AGENT_007',
+    httpStatus: 410,
+    devMessage: 'The internal Vexi assistant is retired; use Vex',
+  },
 
   // AI Embeddings
   AI_EMBED_001: {
@@ -6710,6 +6785,9 @@ export const ErrorCodes = {
   SERVICE_PLAN_025: { code: 'SERVICE_PLAN_025', httpStatus: 400, devMessage: 'El título de la actividad es obligatorio.' },
   SERVICE_PLAN_026: { code: 'SERVICE_PLAN_026', httpStatus: 404, devMessage: 'La reserva no existe.' },
   SERVICE_PLAN_027: { code: 'SERVICE_PLAN_027', httpStatus: 400, devMessage: 'El proveedor elegido no está activo o no pertenece a esta tienda.' },
+  // QUI-1060 — "Fecha libre" aceptaba cualquier día, también los que la tienda
+  // tiene cerrados (sin horario configurado para ese día de la semana).
+  SERVICE_PLAN_028: { code: 'SERVICE_PLAN_028', httpStatus: 400, devMessage: 'La tienda no atiende ese día: elige una fecha de salida en un día laborable.' },
   SERVICE_BOOKING_END_DATE_001: { code: 'SERVICE_BOOKING_END_DATE_001', httpStatus: 400, devMessage: 'La fecha de fin no puede ser anterior a la fecha de inicio.' },
   STATION_BOOKING_010: { code: 'STATION_BOOKING_010', httpStatus: 409, devMessage: 'Esta estación cobra anticipo: reserva desde el flujo de reservas, no desde el carrito.' },
   STATION_BOOKING_011: { code: 'STATION_BOOKING_011', httpStatus: 400, devMessage: 'Una serie recurrente no se permite en estaciones con cobro para reservar o anticipo obligatorio.' },
@@ -7937,6 +8015,14 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'La sesión de mesa está cerrada; no se pueden agregar más items',
+  },
+  // QUI-1032 — dos meseros guardando la misma nota: la segunda escritura
+  // choca contra la versión que leyó y se rechaza en vez de pisar en silencio.
+  TABLE_SESSION_NOTES_CONFLICT: {
+    code: 'TABLE_SESSION_NOTES_CONFLICT',
+    httpStatus: 409,
+    devMessage:
+      'Otro usuario guardó las notas de esta mesa; recarga antes de volver a guardar',
   },
   TABLE_SESSION_ORDER_NOT_DRAFT: {
     code: 'TABLE_SESSION_ORDER_NOT_DRAFT',

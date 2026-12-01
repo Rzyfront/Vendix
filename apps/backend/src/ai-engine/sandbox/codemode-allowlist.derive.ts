@@ -54,6 +54,25 @@ export const CODEMODE_EXCLUDED: Readonly<Record<string, string>> = Object.freeze
     'listPipelines() calls ensureDefaultCrmPipeline(), inserting default CRM pipeline and stages',
   get_store_settings:
     'getSettings() calls ensureDefaults() and lazily updates store_settings JSON in the database',
+  vex_design_read:
+    'reads the ephemeral app-builder draft bound to an active design-chat conversation',
+  // Vex bulk-import F3: read chat attachments and stage ephemeral Redis dry-run sessions
+  bulk_products:
+    'reads chat attachments and stages an ephemeral Redis bulk-import dry-run session',
+  bulk_customers:
+    'reads chat attachments and stages an ephemeral Redis bulk-import dry-run session',
+  bulk_suppliers:
+    'reads chat attachments and stages an ephemeral Redis bulk-import dry-run session',
+  bulk_menu_items:
+    'reads chat attachments and stages an ephemeral Redis bulk-import dry-run session',
+  bulk_recipes:
+    'reads chat attachments and stages an ephemeral Redis bulk-import dry-run session',
+  bulk_services:
+    'reads chat attachments and stages an ephemeral Redis bulk-import dry-run session',
+  bulk_employees:
+    'reads chat attachments and stages an ephemeral Redis bulk-import dry-run session',
+  bulk_memberships:
+    'reads chat attachments and stages an ephemeral Redis bulk-import dry-run session',
 });
 
 /** Shape every allowlisted tool must hold, today (generation) and live (policy). */

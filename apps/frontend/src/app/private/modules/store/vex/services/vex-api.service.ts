@@ -7,6 +7,7 @@ import {
   replayStreamUrl,
   VexiReplayCursor,
 } from '../../../../../core/services/vexi-stream-transport';
+import { StreamTicketService } from '../../../../../core/services/stream-ticket.service';
 import type { VexiToolExecution } from '../../../../../core/services/vexi-api.service';
 import { environment } from '../../../../../../environments/environment';
 import {
@@ -224,7 +225,15 @@ export interface VexStreamChunk {
     | 'followup_suggestion'
     | 'context_compacted'
     // T14: this answer is not read aloud; `message` says why.
-    | 'voice_notice';
+    | 'voice_notice'
+    // After the last audio frame: whether the turn's audio is the whole answer.
+    | 'voice_status';
+  /**
+   * `voice_status` frame: false when a segment could not be synthesized, so
+   * the audio received is a fragment and must not be reused by «Escuchar».
+   */
+  complete?: boolean;
+  lost_segments?: number;
   /** `voice_notice`: `voice_quota_exhausted` or `voice_not_in_plan`. */
   code?: string;
   message?: string;
@@ -279,6 +288,13 @@ export interface VexSpeechSegment {
   index: number;
   audio_base64: string;
   content_type: string;
+}
+
+/** `POST /store/vex/speech` response. */
+export interface VexSpeechResult {
+  segments: VexSpeechSegment[];
+  /** False when the server lost a segment: play it, never keep it as the message audio. */
+  complete: boolean;
 }
 
 /** `POST /store/vex/plans/:id/approve` response (`ApprovePlanResult`). */
@@ -352,6 +368,7 @@ export interface VexConversationsPage {
 @Injectable({ providedIn: 'root' })
 export class VexApiService {
   private readonly http = inject(HttpClient);
+  private readonly streamTicket = inject(StreamTicketService);
   private readonly voiceSafety = inject(VexiVoiceSafetyService);
   private readonly replayStreams = new Set<string>();
   private readonly chatBase = `${environment.apiUrl}/store/ai-chat`;
@@ -612,8 +629,11 @@ export class VexApiService {
   ): Observable<VexStreamChunk> {
     return replayEventSource<VexStreamChunk>(
       streamId,
-      (cursor) =>
-        replayStreamUrl(this.getStreamUrl(conversationId, streamId), cursor),
+      async (cursor) =>
+        replayStreamUrl(
+          await this.getStreamUrl(conversationId, streamId),
+          cursor,
+        ),
       this.replayStreams.has(streamId),
       undefined,
       () => this.voiceSafety.invalidate(),
@@ -658,12 +678,19 @@ export class VexApiService {
    * Synthesizes a Vex message on demand when the user clicks «Escuchar».
    * Server-side `VexiSpeechCache` serves cached segments without provider calls.
    */
-  synthesizeSpeech(text: string): Observable<VexSpeechSegment[]> {
+  synthesizeSpeech(text: string): Observable<VexSpeechResult> {
     return this.http
-      .post<{ data: { segments: VexSpeechSegment[] } }>(`${this.vexBase}/speech`, {
-        text,
-      })
-      .pipe(map((res) => (Array.isArray(res.data?.segments) ? res.data.segments : [])));
+      .post<{ data: { segments: VexSpeechSegment[]; complete?: boolean } }>(
+        `${this.vexBase}/speech`,
+        { text },
+      )
+      .pipe(
+        map((res) => ({
+          segments: Array.isArray(res.data?.segments) ? res.data.segments : [],
+          // Only an explicit `true` makes the audio reusable.
+          complete: res.data?.complete === true,
+        })),
+      );
   }
 
   /**
@@ -846,23 +873,12 @@ export class VexApiService {
   }
 
   /**
-   * Returns `''` when there is no usable token — the caller must treat that as
-   * "cannot stream" rather than opening an EventSource on a malformed URL.
+   * Issues a fresh single-use stream ticket and returns the authenticated SSE URL.
    */
-  getStreamUrl(conversationId: number, streamId: string): string {
-    const auth_state = localStorage.getItem('vendix_auth_state');
-    if (!auth_state) {
-      return '';
-    }
-    let token: string | undefined;
-    try {
-      token = JSON.parse(auth_state)?.tokens?.access_token;
-    } catch {
-      token = undefined;
-    }
-    if (!token) {
-      return '';
-    }
-    return `${this.chatBase}/conversations/${conversationId}/stream?token=${token}&stream_id=${encodeURIComponent(streamId)}`;
+  getStreamUrl(conversationId: number, streamId: string): Promise<string> {
+    return this.streamTicket.streamUrl(
+      `${this.chatBase}/conversations/${conversationId}/stream`,
+      { stream_id: streamId },
+    );
   }
 }

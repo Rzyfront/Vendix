@@ -122,6 +122,9 @@ export class StorePrismaService extends BasePrismaService {
     'reviews',
     'order_reviews',
     'ai_conversations',
+    // Vexi público F2: both tables carry their own `store_id`.
+    'vexi_public_sessions',
+    'vexi_public_messages',
     'ai_embeddings',
     // Ambas tienen `store_id` propio. Sin registro, el getter devolvería un
     // delegate SIN scoping y un adjunto o una tarea de otra tienda serían
@@ -591,6 +594,10 @@ export class StorePrismaService extends BasePrismaService {
       'menu_section_items', // Relational (via menu_section.store_id)
       'table_waiters', // Relational (via tables.store_id)
       'production_order_lines', // Relational (via production_orders.store_id)
+      // QUI-1038 — child tables of service_providers (no own store_id, relational scope)
+      'provider_schedules', // Relational (via provider.store_id)
+      'provider_exceptions', // Relational (via provider.store_id)
+      'provider_services', // Relational (via provider.store_id)
     ];
 
     for (const model of all_scoped_models) {
@@ -834,6 +841,11 @@ export class StorePrismaService extends BasePrismaService {
       // across tenants. create/createMany fall through unmodified (relational
       // models are not in store_scoped_models), so syncTableWaiters still works.
       table_waiters: { table: { store_id: context.store_id } },
+      // QUI-1038 — child tables of service_providers carry no own store_id;
+      // scope them relationally through `provider` as defense in depth.
+      provider_schedules: { provider: { store_id: context.store_id } },
+      provider_exceptions: { provider: { store_id: context.store_id } },
+      provider_services: { provider: { store_id: context.store_id } },
     };
 
     const security_filter: Record<string, any> = {};
@@ -1781,6 +1793,14 @@ export class StorePrismaService extends BasePrismaService {
 
   get ai_messages() {
     return this.scoped_client.ai_messages;
+  }
+
+  get vexi_public_sessions() {
+    return this.scoped_client.vexi_public_sessions;
+  }
+
+  get vexi_public_messages() {
+    return this.scoped_client.vexi_public_messages;
   }
 
   get ai_embeddings() {

@@ -112,6 +112,27 @@ export const APP_HIGHLIGHTS_ICONS = [
 export const APP_BLOCK_SPACINGS = ['compact', 'normal', 'spacious'] as const;
 export const APP_TEXT_ALIGNS = ['left', 'center', 'right'] as const;
 
+/** Apps selectors — catálogos cerrados del bloque de productos (Product Page y Service Page). */
+export const APP_PRODUCTS_SELECTIONS = ['auto', 'manual'] as const;
+export const APP_PRODUCTS_LAYOUTS = ['grid', 'list', 'carousel'] as const;
+export const MAX_BLOCK_PRODUCT_IDS = 50;
+/** Apps booking-detail — tope de servicios elegidos a mano en el bloque `services` (Service Page). */
+export const MAX_BLOCK_SERVICE_IDS = 50;
+/** Diseños del bloque `stay_detail` (Booking). */
+export const APP_STAY_DETAIL_LAYOUTS = ['card', 'list'] as const;
+/** Máximo de elementos de «Qué incluye» del bloque `stay_detail` y su largo por elemento. */
+export const MAX_STAY_INCLUSIONS = 12;
+export const MAX_STAY_INCLUSION_LENGTH = 80;
+/** Largo máximo de la nota libre del bloque `stay_detail`. */
+export const MAX_STAY_NOTE_LENGTH = 400;
+/**
+ * Condiciones cerradas de `props.visible_when` (Service Page y Booking): el
+ * bloque se muestra solo cuando cada condición presente coincide con el dato
+ * real de la página. Sin condiciones = siempre visible.
+ */
+export const APP_BLOCK_CONDITION_KEYS = ['has_photos', 'has_availability', 'sells'] as const;
+export type AppBlockConditionKey = (typeof APP_BLOCK_CONDITION_KEYS)[number];
+
 /**
  * Mode each app has today, before F2, when it has no saved page: the product
  * page sells, the service page and the booking page book and also sell their
@@ -128,7 +149,7 @@ export const DEFAULT_APP_MODE: Record<PageAppKind, AppPageMode> = {
 // Field specs
 // ---------------------------------------------------------------------------
 
-type ScalarField =
+export type ScalarField =
   | { kind: 'text'; max: number }
   | { kind: 'url' }
   | { kind: 'color' }
@@ -136,13 +157,15 @@ type ScalarField =
   | { kind: 'int'; min: number; max: number }
   | { kind: 'enum'; values: readonly string[] };
 
-type FieldSpec =
+export type FieldSpec =
   | ScalarField
   | { kind: 'list'; max: number; item: Record<string, ScalarField> }
   | { kind: 'text_list'; max: number; itemMax: number }
-  | { kind: 'url_list'; max: number };
+  | { kind: 'url_list'; max: number }
+  | { kind: 'id_list'; max: number }
+  | { kind: 'conditions'; keys: readonly string[] };
 
-type FieldsSpec = Record<string, FieldSpec>;
+export type FieldsSpec = Record<string, FieldSpec>;
 
 const text = (max: number): ScalarField => ({ kind: 'text', max });
 const url: ScalarField = { kind: 'url' };
@@ -247,6 +270,53 @@ const CTA: FieldsSpec = {
 };
 
 /**
+ * `visible_when` de un bloque (Service Page y Booking): objeto cerrado de
+ * condiciones booleanas, todas opcionales y combinables.
+ */
+const CONDITIONS: FieldsSpec = {
+  visible_when: { kind: 'conditions', keys: APP_BLOCK_CONDITION_KEYS },
+};
+
+/** Añade `visible_when` a cada bloque de un catálogo. */
+const withConditions = (
+  catalog: Record<string, FieldsSpec>,
+): Record<string, FieldsSpec> =>
+  Object.fromEntries(
+    Object.entries(catalog).map(([type, spec]) => [type, { ...spec, ...CONDITIONS }]),
+  );
+
+/**
+ * Detalle de la reserva/estadía (Booking): qué mostrar de los datos reales de
+ * las habitaciones (duración, capacidad, cancelación, anticipo) y los textos
+ * propios del dueño (qué incluye, nota). Los datos no se escriben a mano.
+ */
+const STAY_DETAIL: FieldsSpec = {
+  title: TITLE,
+  show_duration: bool,
+  show_capacity: bool,
+  show_inclusions: bool,
+  inclusions: {
+    kind: 'text_list',
+    max: MAX_STAY_INCLUSIONS,
+    itemMax: MAX_STAY_INCLUSION_LENGTH,
+  },
+  show_cancellation: bool,
+  show_deposit: bool,
+  show_note: bool,
+  note: text(MAX_STAY_NOTE_LENGTH),
+  layout: oneOf(APP_STAY_DETAIL_LAYOUTS),
+};
+
+/** Bloque de productos con selección automática/manual, variantes y diseño (Product Page y Service Page). */
+const PRODUCTS_BLOCK: FieldsSpec = {
+  title: TITLE,
+  selection: oneOf(APP_PRODUCTS_SELECTIONS),
+  product_ids: { kind: 'id_list', max: MAX_BLOCK_PRODUCT_IDS },
+  show_variants: bool,
+  layout: oneOf(APP_PRODUCTS_LAYOUTS),
+};
+
+/**
  * Block catalog of each app: block type → its props. The order of `blocks[]`
  * is the order of the page; only `SINGLE_APP_PAGE_BLOCKS` are one per page. Blocks marked
  * "existing" stand for a section the public page already renders (their
@@ -272,6 +342,8 @@ export const APP_PAGE_BLOCKS: Record<PageAppKind, Record<string, FieldsSpec>> =
       testimonials: withBlockStyle(TESTIMONIALS),
       /** Existing: "Complementa tu compra". */
       complements: withBlockStyle({ title: TITLE }),
+      /** Bloque configurable de productos con selección manual/automática, variantes y diseño. */
+      products: withBlockStyle(PRODUCTS_BLOCK),
       shipping_warranty: withBlockStyle({
         title: TITLE,
         shipping: text(500),
@@ -281,11 +353,18 @@ export const APP_PAGE_BLOCKS: Record<PageAppKind, Record<string, FieldsSpec>> =
       faq: withBlockStyle(FAQ),
       cta: withBlockStyle(CTA),
     },
-    service_page: {
-      /** Existing: the service list (cards with duration and price). */
+    service_page: withConditions({
+      /**
+       * Existing: the service list (cards with duration and price). Apps
+       * booking-detail: `selection: 'manual'` lists only `service_ids`, in
+       * that order (scoped to the store's online services); `auto` (or
+       * absent) lists every online service, as before.
+       */
       services: withBlockStyle({
         title: TITLE,
         subtitle: SUBTITLE,
+        selection: oneOf(APP_PRODUCTS_SELECTIONS),
+        service_ids: { kind: 'id_list', max: MAX_BLOCK_SERVICE_IDS },
         show_duration: bool,
         show_price: bool,
       }),
@@ -314,12 +393,14 @@ export const APP_PAGE_BLOCKS: Record<PageAppKind, Record<string, FieldsSpec>> =
       testimonials: withBlockStyle(TESTIMONIALS),
       faq: withBlockStyle(FAQ),
       /** Existing: the secondary "también puedes comprar" products. */
-      products: withBlockStyle({ title: TITLE }),
+      products: withBlockStyle(PRODUCTS_BLOCK),
       cta: withBlockStyle(CTA),
-    },
-    booking: {
+    }),
+    booking: withConditions({
       /** Existing: the PMS search (dates, guests) and the room types with rate. */
       search: withBlockStyle({ title: TITLE, subtitle: SUBTITLE }),
+      /** Detalle de la estadía con los datos reales del hotel (apps-booking-detail). */
+      stay_detail: withBlockStyle(STAY_DETAIL),
       highlights: withBlockStyle(HIGHLIGHTS),
       amenities: withBlockStyle({
         title: TITLE,
@@ -345,7 +426,7 @@ export const APP_PAGE_BLOCKS: Record<PageAppKind, Record<string, FieldsSpec>> =
       checkin_info: withBlockStyle({ text: text(300) }),
       /** Existing: the "para tu estadía" products. */
       products: withBlockStyle({ title: TITLE }),
-    },
+    }),
     store_home: {
       /**
        * Cards to the store's published apps (automatic). F6-B: `kinds` picks
@@ -378,7 +459,7 @@ const HERO_BASE: FieldsSpec = {
 };
 
 /** Portada extendida con variantes y apariencia (Product Page, Service Page y Booking). */
-const HERO: FieldsSpec = {
+export const APP_HERO_FIELDS: FieldsSpec = {
   ...HERO_BASE,
   variant: oneOf(APP_HERO_VARIANTS),
   background_image_url: url,
@@ -386,6 +467,7 @@ const HERO: FieldsSpec = {
   height: oneOf(APP_HERO_HEIGHTS),
   align: oneOf(APP_TEXT_ALIGNS),
 };
+const HERO = APP_HERO_FIELDS;
 
 const BRAND: FieldsSpec = {
   logo_url: url,
@@ -414,7 +496,7 @@ export const SINGLE_APP_PAGE_BLOCKS: Record<PageAppKind, readonly string[]> = {
 
 const WHATSAPP_RE = /^\+?[0-9]{7,15}$/;
 
-const THEME: FieldsSpec = {
+export const APP_THEME_FIELDS: FieldsSpec = {
   primary_color: text(7),
   secondary_color: text(7),
   surface_color: text(7),
@@ -437,6 +519,7 @@ const THEME: FieldsSpec = {
   image_overlay: int(0, APP_THEME_MAX_IMAGE_OVERLAY),
   hero_height: oneOf(APP_THEME_HERO_HEIGHTS),
 };
+const THEME = APP_THEME_FIELDS;
 
 const SEO: FieldsSpec = {
   title: text(70),
@@ -685,6 +768,48 @@ function cleanFields(
           cleanScalar(scalar, item, `${fieldPath}[${i}]`, errors),
         )
         .filter((item) => item !== undefined);
+      if (items.length) out[key] = items;
+    } else if (field.kind === 'conditions') {
+      if (!isPlainObject(raw)) {
+        errors.push(`${fieldPath} debe ser un objeto.`);
+        continue;
+      }
+      const conditions: Record<string, boolean> = {};
+      for (const key of Object.keys(raw)) {
+        if (!field.keys.includes(key)) {
+          errors.push(`${fieldPath}.${key} no es una condición permitida.`);
+        }
+      }
+      for (const key of field.keys) {
+        const condition = raw[key];
+        if (condition === undefined || condition === null) continue;
+        if (typeof condition !== 'boolean') {
+          errors.push(`${fieldPath}.${key} debe ser verdadero o falso.`);
+          continue;
+        }
+        conditions[key] = condition;
+      }
+      if (Object.keys(conditions).length) out[key] = conditions;
+    } else if (field.kind === 'id_list') {
+      if (!Array.isArray(raw)) {
+        errors.push(`${fieldPath} debe ser una lista.`);
+        continue;
+      }
+      if (raw.length > field.max) {
+        errors.push(`${fieldPath} admite máximo ${field.max} elementos.`);
+      }
+      const seen = new Set<number>();
+      const items: number[] = [];
+      raw.forEach((item, i) => {
+        if (typeof item !== 'number' || !Number.isInteger(item) || item < 1) {
+          errors.push(`${fieldPath}[${i}] debe ser un identificador entero positivo.`);
+          return;
+        }
+        if (!seen.has(item)) {
+          seen.add(item);
+          items.push(item);
+        }
+      });
       if (items.length) out[key] = items;
     } else {
       const cleaned = cleanScalar(field, raw, fieldPath, errors);

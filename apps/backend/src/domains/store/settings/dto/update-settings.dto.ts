@@ -24,6 +24,7 @@ import {
   HospitalitySettingsDto,
   MembershipSettingsDto,
   VexiSettingsDto,
+  VexiPublicSettingsDto,
   InvoicingSettingsDto,
   PanelUISettingsDto,
   AccountingFlowsSettingsDto,
@@ -54,6 +55,16 @@ export class VexSettingsDto {
   @IsOptional()
   @IsBoolean()
   enabled?: boolean;
+
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'Muestra un avatar flotante de Vex en el panel. No es un chat: al tocarlo lleva a /admin/vex. Apagado por defecto.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  floating_avatar?: boolean;
 }
 
 /**
@@ -182,6 +193,12 @@ export class UpdateSettingsDto {
   @ValidateNested()
   @Type(() => VexiSettingsDto)
   vexi?: VexiSettingsDto;
+
+  @ApiProperty({ type: VexiPublicSettingsDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => VexiPublicSettingsDto)
+  vexi_public?: VexiPublicSettingsDto;
 
   @ApiProperty({ type: VexSettingsDto, required: false })
   @IsOptional()

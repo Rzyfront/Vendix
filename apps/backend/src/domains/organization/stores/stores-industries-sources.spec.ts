@@ -101,8 +101,8 @@ describe('StoresService · la industria se escribe en sus dos fuentes (S18)', ()
     expect(plain.pos).toEqual({ tips: { enabled: true } });
     // An invalid panel in the free-form payload falls back to the suggestion.
     expect(salon.home_panel).toEqual({
-      default_panel: 'reservations_agenda',
-      enabled_panels: ['reservations_agenda', 'summary'],
+      default_panel: 'scheduling_agenda',
+      enabled_panels: ['scheduling_agenda', 'summary'],
     });
     expect(hotel.home_panel).toEqual({
       default_panel: 'occupancy',

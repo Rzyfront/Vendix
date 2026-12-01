@@ -39,7 +39,7 @@ type ExtendedStoreSettings = StoreSettings & {
    * with its typed frontend mirror; then this moves to the interface next to
    * `VexiSettings` and this line goes away.
    */
-  vex?: { enabled?: boolean } | null;
+  vex?: { enabled?: boolean; floating_avatar?: boolean } | null;
 };
 
 @Injectable({ providedIn: 'root' })
@@ -142,6 +142,11 @@ export class StoreSettingsFacade {
     () => this.settings()?.vexi?.enabled === true,
   );
 
+  /** Vexi público (F2): same explicit-`true` rule as the backend endpoints. */
+  readonly vexiPublicEnabled = computed<boolean>(
+    () => this.settings()?.vexi_public?.enabled === true,
+  );
+
   /**
    * Which engine answers a voice turn.
    *
@@ -169,5 +174,15 @@ export class StoreSettingsFacade {
    */
   readonly vexEnabled = computed<boolean>(
     () => this.settings()?.vex?.enabled === true,
+  );
+
+  /**
+   * Floating Vex avatar (agentes-admin S3): only an explicit `true` shows it,
+   * and only while Vex itself is on — an avatar that links to a view the
+   * guard refuses would read as broken.
+   */
+  readonly vexFloatingAvatar = computed<boolean>(
+    () =>
+      this.vexEnabled() && this.settings()?.vex?.floating_avatar === true,
   );
 }

@@ -197,6 +197,9 @@ describe('products.tools · contrato canónico T4', () => {
         remove: jest.fn(),
         addImage: jest.fn(),
         removeImage: jest.fn(),
+        setVariantImage: jest.fn(),
+        findProductImagesForAgent: jest.fn().mockResolvedValue([]),
+        findVariantImageTargetForAgent: jest.fn(),
         getProductPromotions: jest.fn(),
         updateProductPromotions: jest.fn(),
         generateOnlinePurchaseLink: jest.fn(),
@@ -365,12 +368,16 @@ describe('products.tools · contrato canónico T4', () => {
       expect(byName.get('deactivate_product')!.parameters.required).toEqual([
         'product_id',
       ]);
+      // F5: product_id O product_ids / items; la cadena O-3→O-4 la exige
+      // el handler (cifras del preview), no el schema.
       expect(
         byName.get('preview_archive_product')!.parameters.required,
-      ).toEqual(['product_id']);
-      // O-4 exige la cadena O-3→O-4: las cifras del preview viajan como
-      // parámetros requeridos.
-      expect(byName.get('archive_product')!.parameters.required).toEqual([
+      ).toEqual([]);
+      expect(byName.get('archive_product')!.parameters.required).toEqual([]);
+      expect(
+        byName.get('archive_product')!.parameters.properties.items.items
+          .required,
+      ).toEqual([
         'product_id',
         'confirmed_total_units',
         'confirmed_total_value',
@@ -380,7 +387,7 @@ describe('products.tools · contrato canónico T4', () => {
       ).toEqual(['action']);
       expect(
         byName.get('manage_product_images')!.parameters.properties.action.enum,
-      ).toEqual(['add', 'remove']);
+      ).toEqual(['add', 'remove', 'set', 'clear']);
       expect(
         byName.get('get_product_promotions')!.parameters.required,
       ).toEqual(['product_id']);
@@ -686,6 +693,11 @@ describe('products.tools · contrato canónico T4', () => {
             },
           ],
         },
+        images: {
+          count: 0,
+          items: [],
+          note: 'Cada variante muestra su imagen propia en variants.items[].image (null = sin imagen propia). Para verla usa vex_render_image con s3_key; para cambiarla, manage_product_images con variant_id.',
+        },
         variants: {
           has_variants: false,
           count: 0,
@@ -693,6 +705,83 @@ describe('products.tools · contrato canónico T4', () => {
           items: [],
         },
       });
+    });
+
+    it('(b) imágenes: lista las del producto con su s3_key y la propia de cada variante', async () => {
+      const { deps, tools } = buildTools();
+      deps.productsService.findOne.mockResolvedValue({
+        ...SERVICE_ROW,
+        product_variants: [
+          { id: 7, name: 'Rojo', sku: 'CAM-R', image_id: 31 },
+          { id: 8, name: 'Azul', sku: 'CAM-A', image_id: null },
+        ],
+      });
+      deps.priceResolver.resolvePrice.mockReturnValue({
+        unitPrice: 5000,
+        unitPriceWithTax: 5950,
+        source: 'product',
+      });
+      deps.productsService.findProductImagesForAgent.mockResolvedValue([
+        {
+          id: 30,
+          image_url: 'stores/7/products/camisa.png',
+          is_main: true,
+          alt_text: null,
+          sort_order: 0,
+          variant_ids: [],
+        },
+        {
+          id: 31,
+          image_url: 'vexi-generated/stores/7/roja.png',
+          is_main: false,
+          alt_text: 'Camisa roja',
+          sort_order: 0,
+          variant_ids: [7],
+        },
+      ]);
+
+      const answer = await run(tools, 'get_product', { product_id: 101 });
+
+      expect(
+        deps.productsService.findProductImagesForAgent,
+      ).toHaveBeenCalledWith(101);
+      expect(answer.images.items).toEqual([
+        {
+          image_id: 30,
+          s3_key: 'stores/7/products/camisa.png',
+          is_main: true,
+          alt_text: null,
+        },
+        {
+          image_id: 31,
+          s3_key: 'vexi-generated/stores/7/roja.png',
+          is_main: false,
+          alt_text: 'Camisa roja',
+          used_by_variant_ids: [7],
+        },
+      ]);
+      expect(answer.variants.items.map((v: any) => [v.label, v.image])).toEqual(
+        [
+          [
+            'Rojo',
+            { image_id: 31, s3_key: 'vexi-generated/stores/7/roja.png' },
+          ],
+          ['Azul', null],
+        ],
+      );
+    });
+
+    it('(c) si fallan las imágenes la ficha sale igual, sin imágenes', async () => {
+      const { deps, tools } = buildTools();
+      deps.productsService.findOne.mockResolvedValue(SERVICE_ROW);
+      deps.productsService.findProductImagesForAgent.mockRejectedValue(
+        new Error('db'),
+      );
+
+      const answer = await run(tools, 'get_product', { product_id: 101 });
+
+      expect(answer.product.product_id).toBe(101);
+      expect(answer.images.count).toBe(0);
     });
 
     it('(a) sad: product_id inválido → error sin llamar al service', async () => {
@@ -715,7 +804,7 @@ describe('products.tools · contrato canónico T4', () => {
 
       expect(answer).toEqual({
         error:
-          'No existe un producto activo con id 999 en esta tienda (los archivados no se devuelven).',
+          'No existe un producto activo con id 999 en esta tienda (los eliminados no se devuelven).',
         next_step:
           'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
       });
@@ -1035,7 +1124,7 @@ describe('products.tools · contrato canónico T4', () => {
 
       expect(answer).toEqual({
         error:
-          'No existe un producto activo con id 999 en esta tienda (los archivados no se editan).',
+          'No existe un producto activo con id 999 en esta tienda (los eliminados no se editan).',
         next_step:
           'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
       });
@@ -1233,7 +1322,7 @@ describe('products.tools · contrato canónico T4', () => {
 
       expect(answer).toEqual({
         error:
-          'No existe un producto con id 999 en esta tienda (los archivados no se desactivan: ya están fuera del catálogo).',
+          'No existe un producto con id 999 en esta tienda (los eliminados no se desactivan: ya están fuera del catálogo).',
         next_step:
           'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
       });
@@ -1263,7 +1352,7 @@ describe('products.tools · contrato canónico T4', () => {
           name: 'Coca Cola 1L (COCA-1L)',
           state: 'active',
         },
-        requires_confirmation: true,
+        stock_write_off_required: true,
         confirmed_total_units: 42,
         confirmed_total_value: 126000,
         total_units: 42,
@@ -1286,7 +1375,7 @@ describe('products.tools · contrato canónico T4', () => {
         has_active_reservations: false,
         archivable: true,
         next_step:
-          'Pasa confirmed_total_units y confirmed_total_value tal cual a archive_product. Si el inventario se mueve, repite este preview.',
+          'Esta vista previa no es la propuesta y no requiere aprobación: llama ahora archive_product con confirmed_total_units y confirmed_total_value tal cual; esa llamada deja la tarjeta para que la persona apruebe la eliminación. Si el inventario se mueve, repite este preview.',
       });
     });
 
@@ -1300,7 +1389,7 @@ describe('products.tools · contrato canónico T4', () => {
       expect(answer).toEqual({
         error: 'product_id inválido.',
         next_step:
-          'Usa find_product para obtener el product_id antes de archivar.',
+          'Usa find_product para obtener el product_id antes de eliminar.',
       });
       expect(
         deps.productsService.findProductArchivePreviewForAgent,
@@ -1320,7 +1409,7 @@ describe('products.tools · contrato canónico T4', () => {
 
       expect(answer).toEqual({
         error:
-          'No existe un producto archivable con id 999 en esta tienda (inexistente o ya archivado).',
+          'No existe un producto que se pueda eliminar con id 999 en esta tienda (inexistente o ya eliminado).',
         next_step:
           'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
       });
@@ -1375,7 +1464,7 @@ describe('products.tools · contrato canónico T4', () => {
       });
       expect(answer).toEqual({
         summary:
-          'Coca Cola 1L (COCA-1L): archivado con baja de 42 unidades por 126000.',
+          'Coca Cola 1L (COCA-1L): eliminado; salieron del inventario 42 unidades por 126000.',
         data: {
           product_id: 101,
           state: 'archived',
@@ -1395,26 +1484,29 @@ describe('products.tools · contrato canónico T4', () => {
       // verificación del paso 10 exige el write-off detallado acá.
       expect(result).toEqual({
         status: 'warning',
+        label: 'Eliminar Coca Cola 1L (COCA-1L)',
         target: 'Coca Cola 1L (COCA-1L)',
         changes: [
-          { field: 'state', label: 'Estado', from: 'active', to: 'archived' },
+          { field: 'state', label: 'Estado', from: 'Activo', to: 'Eliminado' },
           {
             field: 'stock_write_off_units',
-            label: 'Unidades dadas de baja',
+            label: 'Unidades que salen del inventario',
             from: 42,
             to: 0,
           },
           {
             field: 'stock_write_off_value',
-            label: 'Valor dado de baja',
+            label: 'Valor que sale del inventario',
             from: 126000,
             to: 0,
           },
         ],
         message:
-          'Archivado IRREVERSIBLE: da de baja 42 unidades por 126000 en 1 ubicación(es).',
+          'Eliminación: salen del inventario 42 unidades por 126000 en 1 ubicación(es). Esta acción no se puede deshacer.',
         domain: 'products',
       });
+      // Lenguaje humano: «eliminar», jamás «archivar» ni «dar de baja».
+      expect(JSON.stringify(result)).not.toMatch(/archiv|de baja/i);
       expect(deps.productsService.remove).not.toHaveBeenCalled();
     });
 
@@ -1425,7 +1517,7 @@ describe('products.tools · contrato canónico T4', () => {
 
       expect(answer).toEqual({
         error:
-          'Todo archivado exige preview_archive_product primero: llama a esa lectura y pasa sus confirmed_total_units y confirmed_total_value tal cual.',
+          'Toda eliminación exige preview_archive_product primero: llama a esa lectura y pasa sus confirmed_total_units y confirmed_total_value tal cual.',
         next_step:
           'Llama preview_archive_product con el product_id y reintenta con las cifras que devuelva.',
       });
@@ -1491,7 +1583,7 @@ describe('products.tools · contrato canónico T4', () => {
 
       expect(answer).toEqual({
         error:
-          'El producto tiene 7 unidades en ubicaciones fuera de esta tienda (Bodega central). Transfiérelas o ajústalas desde Inventario antes de archivarlo.',
+          'El producto tiene 7 unidades en ubicaciones fuera de esta tienda (Bodega central). Transfiérelas o ajústalas desde Inventario antes de eliminarlo.',
       });
       expect(deps.productsService.remove).not.toHaveBeenCalled();
     });
@@ -1506,14 +1598,163 @@ describe('products.tools · contrato canónico T4', () => {
       const answer = await run(tools, 'archive_product', CHAIN_ARGS);
 
       expect(answer).toEqual({
-        error: 'No se pudo archivar el producto: transacción abortada',
+        error: 'No se pudo eliminar el producto: transacción abortada',
       });
+    });
+  });
+
+  // ─── F5: eliminar N productos en UNA tarjeta ───────────────────────────
+  describe('(conv-314 F5) eliminación en lote', () => {
+    const IDS = Array.from({ length: 14 }, (_, i) => 201 + i);
+    function contextFor(id: number, units = id - 200) {
+      return {
+        ...ARCHIVE_CONTEXT,
+        product: { ...ARCHIVE_CONTEXT.product, id, name: `Prueba ${id}`, sku: null },
+        plan: {
+          ...ARCHIVE_CONTEXT.plan,
+          total_units: units,
+          total_value: units * 1000,
+          lines: [{ ...ARCHIVE_CONTEXT.plan.lines[0], quantity_on_hand: units, value: units * 1000 }],
+        },
+      };
+    }
+    function batchDeps(override: (id: number) => any = contextFor) {
+      const deps = baseDeps();
+      deps.productsService.findProductArchivePreviewForAgent.mockImplementation(
+        async (id: number) => override(id),
+      );
+      deps.productsService.remove.mockResolvedValue({ state: 'archived' });
+      return deps;
+    }
+    const ITEMS = IDS.map((id) => ({
+      product_id: id,
+      confirmed_total_units: id - 200,
+      confirmed_total_value: (id - 200) * 1000,
+    }));
+
+    it('preview con product_ids devuelve agregados, bloqueados e items en una sola llamada', async () => {
+      const deps = batchDeps((id) =>
+        id === 214
+          ? { ...contextFor(id), hasActiveReservations: true }
+          : contextFor(id),
+      );
+      const { tools } = buildTools(deps);
+      const answer = await run(tools, 'preview_archive_product', {
+        product_ids: IDS,
+      });
+      expect(answer.products).toHaveLength(14);
+      expect(answer.products[0]).toEqual({
+        product_id: 201,
+        name: expect.stringContaining('Prueba 201'),
+        total_units: 1,
+        total_value: 1000,
+        archivable: true,
+        blocked_reason: null,
+      });
+      // 1..13 eliminables: Σ = 91 unidades, 91000 de valor.
+      expect(answer.confirmed_total_units).toBe(91);
+      expect(answer.confirmed_total_value).toBe(91000);
+      expect(answer.blocked).toEqual([
+        {
+          product_id: 214,
+          name: expect.stringContaining('Prueba 214'),
+          reason: expect.stringContaining('reservas'),
+        },
+      ]);
+      expect(answer.items).toHaveLength(13);
+      expect(answer.next_step).toContain('UNA sola vez archive_product');
+    });
+
+    it('preview con más de 100 ids se rechaza y pide tandas', async () => {
+      const { deps, tools } = buildTools(batchDeps());
+      const answer = await run(tools, 'preview_archive_product', {
+        product_ids: Array.from({ length: 101 }, (_, i) => i + 1),
+      });
+      expect(answer.error).toContain('como máximo 100');
+      expect(answer.next_step).toContain('tandas');
+      expect(
+        deps.productsService.findProductArchivePreviewForAgent,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('archive con items deja UNA propuesta con 14 filas + total y «no se puede deshacer»', async () => {
+      const deps = batchDeps();
+      const { tools } = buildTools(deps);
+      const result = await previewTool(tools, 'archive_product', {
+        items: ITEMS,
+      });
+      expect(result.status).toBe('warning');
+      expect(result.label).toBe('Eliminar 14 productos');
+      expect(result.changes).toHaveLength(15);
+      expect(result.changes[0]).toEqual({
+        field: 'product_201',
+        label: expect.stringContaining('Prueba 201'),
+        from: '1 unidades · 1000',
+        to: 'Eliminado',
+      });
+      expect(result.changes[14]).toEqual({
+        field: 'total',
+        label: 'Total (14 productos)',
+        from: '105 unidades · 105000',
+        to: 'Eliminado',
+      });
+      expect(result.message).toContain('Esta acción no se puede deshacer.');
+      expect(JSON.stringify(result)).not.toMatch(/archiv|de baja/i);
+      expect(deps.productsService.remove).not.toHaveBeenCalled();
+    });
+
+    it('si un item cambió de cifras, no se elimina ninguno', async () => {
+      const deps = batchDeps((id) =>
+        id === 210 ? contextFor(id, 99) : contextFor(id),
+      );
+      const { tools } = buildTools(deps);
+      const answer = await run(tools, 'archive_product', { items: ITEMS });
+      expect(answer.error).toContain('No se eliminó ninguno de los 14 productos');
+      expect(answer.next_step).toContain('product_ids');
+      expect(deps.productsService.remove).not.toHaveBeenCalled();
+      const preview = await previewTool(tools, 'archive_product', {
+        items: ITEMS,
+      });
+      expect(preview.status).toBe('error');
+    });
+
+    it('aprobar ejecuta los 14', async () => {
+      const deps = batchDeps();
+      const { tools } = buildTools(deps);
+      const answer = await run(tools, 'archive_product', { items: ITEMS });
+      expect(deps.productsService.remove).toHaveBeenCalledTimes(14);
+      for (const id of IDS)
+        expect(deps.productsService.remove).toHaveBeenCalledWith(id, {
+          confirm_stock_write_off: true,
+        });
+      expect(answer.summary).toBe(
+        'Se eliminaron 14 productos; salieron del inventario 105 unidades por 105000.',
+      );
+      expect(answer.data.deleted).toHaveLength(14);
+    });
+
+    it('items con más de 100 o repetidos se rechazan sin tocar nada', async () => {
+      const deps = batchDeps();
+      const { tools } = buildTools(deps);
+      const many = await run(tools, 'archive_product', {
+        items: Array.from({ length: 101 }, (_, i) => ({
+          product_id: i + 1,
+          confirmed_total_units: 1,
+          confirmed_total_value: 1,
+        })),
+      });
+      expect(many.error).toContain('como máximo 100');
+      const dup = await run(tools, 'archive_product', {
+        items: [ITEMS[0], ITEMS[0]],
+      });
+      expect(dup.error).toContain('repite');
+      expect(deps.productsService.remove).not.toHaveBeenCalled();
     });
   });
 
   // ─── manage_product_images (O-5, write) ───────────────────────────────
   describe('manage_product_images', () => {
-    const IMAGE_URL = 'products/101/foto-principal.jpg';
+    const IMAGE_URL = `organizations/org-1/stores/tienda-${STORE_ID}/products/foto-principal.jpg`;
 
     it('(b) happy add: snapshot exacto + delega en addImage', async () => {
       const deps = baseDeps();
@@ -1648,7 +1889,8 @@ describe('products.tools · contrato canónico T4', () => {
       });
 
       expect(answer).toEqual({
-        error: 'action "rotate" inválida. Usa add (agregar) o remove (quitar).',
+        error:
+          'action "rotate" inválida. Usa add (agregar), remove (borrar), set (asignar a una variante una imagen que ya tiene el producto) o clear (dejar la variante sin imagen).',
       });
       expect(deps.productsService.findOne).not.toHaveBeenCalled();
       expect(deps.productsService.addImage).not.toHaveBeenCalled();
@@ -1707,6 +1949,413 @@ describe('products.tools · contrato canónico T4', () => {
           'Llama a get_product para ver las imágenes del producto y sus ids.',
       });
       expect(deps.productsService.removeImage).not.toHaveBeenCalled();
+    });
+
+    it('(a) add rechaza una URL firmada y una imagen generada de otra tienda', async () => {
+      const { deps, tools } = buildTools();
+
+      const signed = await run(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        image_url:
+          'https://bucket.s3.amazonaws.com/x.png?X-Amz-Signature=abc&X-Amz-Expires=3600',
+      });
+      const foreign = await run(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        variant_id: 7,
+        image_url: 'vexi-generated/stores/99/otra.png',
+      });
+
+      expect(signed.error).toContain('URL firmada');
+      expect(foreign.error).toBe(
+        'Esa imagen generada no pertenece a esta tienda.',
+      );
+      expect(deps.productsService.addImage).not.toHaveBeenCalled();
+      expect(deps.productsService.setVariantImage).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        'producto de otra tienda',
+        'organizations/org-2/stores/otra-99/products/foto.png',
+      ],
+      [
+        'id de tienda que solo termina igual',
+        `organizations/org-1/stores/tienda-1${STORE_ID}/products/foto.png`,
+      ],
+      [
+        'carpeta distinta a products en la misma tienda',
+        `organizations/org-1/stores/tienda-${STORE_ID}/logos/logo.png`,
+      ],
+      ['clave sin prefijo de tienda', 'products/101/foto-principal.jpg'],
+      [
+        'path traversal desde prefijo válido',
+        `vexi-generated/stores/${STORE_ID}/../99/otra.png`,
+      ],
+      ['URL externa', 'https://cdn.example.com/foto.png'],
+    ])(
+      '(a) add (galería y variante) rechaza clave ajena o fuera de prefijo: %s',
+      async (_label, badKey) => {
+        const { deps, tools } = buildTools();
+
+        const gallery = await run(tools, 'manage_product_images', {
+          action: 'add',
+          product_id: 101,
+          image_url: badKey,
+        });
+        const variant = await run(tools, 'manage_product_images', {
+          action: 'add',
+          product_id: 101,
+          variant_id: 7,
+          image_url: badKey,
+        });
+
+        expect(gallery.error).toContain('no pertenece a esta tienda');
+        expect(variant.error).toContain('no pertenece a esta tienda');
+        expect(deps.productsService.findOne).not.toHaveBeenCalled();
+        expect(deps.productsService.addImage).not.toHaveBeenCalled();
+        expect(deps.productsService.setVariantImage).not.toHaveBeenCalled();
+      },
+    );
+
+    it('(a) add rechaza clave de otra organización cuando context trae organization_id', async () => {
+      const { deps, tools } = buildTools();
+
+      const answer = await run(
+        tools,
+        'manage_product_images',
+        {
+          action: 'add',
+          product_id: 101,
+          image_url: `organizations/otra-2/stores/tienda-${STORE_ID}/products/foto.png`,
+        },
+        { store_id: STORE_ID, organization_id: 1 },
+      );
+
+      expect(answer.error).toContain('no pertenece a esta tienda');
+      expect(deps.productsService.addImage).not.toHaveBeenCalled();
+    });
+
+    it('(b) add en galería acepta vexi-generated de la misma tienda', async () => {
+      const deps = baseDeps();
+      deps.productsService.findOne.mockResolvedValue(ACTIVE_PRODUCT_ROW);
+      deps.productsService.addImage.mockResolvedValue({
+        id: 58,
+        is_main: true,
+      });
+      const { tools } = buildTools(deps);
+      const generatedKey = `vexi-generated/stores/${STORE_ID}/ok.png`;
+
+      const answer = await run(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        image_url: generatedKey,
+      });
+
+      expect(deps.productsService.addImage).toHaveBeenCalledWith(101, {
+        image_url: generatedKey,
+        is_main: false,
+      });
+      expect(answer.data).toEqual({
+        product_id: 101,
+        image_id: 58,
+        is_main: true,
+      });
+    });
+  });
+
+  // ─── manage_product_images con variant_id (imagen de variante) ───────
+  describe('manage_product_images · imagen de variante', () => {
+    const GENERATED_KEY = `vexi-generated/stores/${STORE_ID}/abc.png`;
+    const VARIANT_NO_IMAGE = {
+      id: 7,
+      name: 'Rojo',
+      sku: 'COCA-R',
+      attributes: null,
+      image: null,
+    };
+    const VARIANT_WITH_EXCLUSIVE_IMAGE = {
+      ...VARIANT_NO_IMAGE,
+      image: {
+        id: 31,
+        image_url: 'stores/7/products/old-red.png',
+        is_main: false,
+        in_use_elsewhere: false,
+      },
+    };
+
+    function depsWith(variant: unknown) {
+      const deps = baseDeps();
+      deps.productsService.findOne.mockResolvedValue(ACTIVE_PRODUCT_ROW);
+      deps.productsService.findVariantImageTargetForAgent.mockResolvedValue(
+        variant,
+      );
+      return deps;
+    }
+
+    it('(e) preview add con variant_id nombra la variante y no toca la galería', async () => {
+      const deps = depsWith(VARIANT_NO_IMAGE);
+      const { tools } = buildTools(deps);
+
+      const result = await previewTool(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        variant_id: 7,
+        image_url: GENERATED_KEY,
+      });
+
+      expect(result).toEqual({
+        status: 'ok',
+        target: 'Coca Cola 1L (COCA-1L) · variante Rojo',
+        changes: [
+          {
+            field: 'variant_image',
+            label: 'Imagen de la variante',
+            from: null,
+            to: GENERATED_KEY,
+          },
+        ],
+        domain: 'products',
+      });
+      expect(
+        deps.productsService.findVariantImageTargetForAgent,
+      ).toHaveBeenCalledWith(101, 7);
+      expect(deps.productsService.addImage).not.toHaveBeenCalled();
+      expect(deps.productsService.setVariantImage).not.toHaveBeenCalled();
+    });
+
+    it('(b) add con variant_id asigna a la variante, nunca al producto base', async () => {
+      const deps = depsWith(VARIANT_NO_IMAGE);
+      deps.productsService.setVariantImage.mockResolvedValue({
+        variant_id: 7,
+        image_id: 40,
+        previous_image_id: null,
+        previous_image_deleted: false,
+      });
+      const { tools } = buildTools(deps);
+
+      const answer = await run(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        variant_id: 7,
+        image_url: GENERATED_KEY,
+        alt_text: 'Lata roja',
+      });
+
+      expect(deps.productsService.setVariantImage).toHaveBeenCalledWith({
+        productId: 101,
+        variantId: 7,
+        imageUrl: GENERATED_KEY,
+        altText: 'Lata roja',
+        keepPrevious: false,
+      });
+      expect(deps.productsService.addImage).not.toHaveBeenCalled();
+      expect(answer.summary).toBe(
+        'Coca Cola 1L (COCA-1L) · variante Rojo: imagen nueva asignada.',
+      );
+      expect(answer.data).toEqual({
+        product_id: 101,
+        product_variant_id: 7,
+        image_id: 40,
+        previous_image_id: null,
+        previous_image_deleted: false,
+      });
+    });
+
+    it('(e) reemplazar una imagen exclusiva avisa que se borra y ofrece conservarla', async () => {
+      const deps = depsWith(VARIANT_WITH_EXCLUSIVE_IMAGE);
+      const { tools } = buildTools(deps);
+
+      const result = await previewTool(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        variant_id: 7,
+        image_url: GENERATED_KEY,
+      });
+
+      expect(result.status).toBe('warning');
+      expect(result.changes).toEqual([
+        {
+          field: 'variant_image',
+          label: 'Imagen de la variante',
+          from: 'stores/7/products/old-red.png',
+          to: GENERATED_KEY,
+        },
+      ]);
+      expect(result.message).toContain('keep_previous_image: true');
+
+      const kept = await previewTool(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        variant_id: 7,
+        image_url: GENERATED_KEY,
+        keep_previous_image: true,
+      });
+      expect(kept.status).toBe('ok');
+      expect(kept.message).toBe(
+        'La imagen anterior de la variante se conserva en la galería del producto.',
+      );
+    });
+
+    it('(b) set asigna una imagen existente del producto', async () => {
+      const deps = depsWith(VARIANT_NO_IMAGE);
+      deps.productsService.findProductImagesForAgent.mockResolvedValue([
+        {
+          id: 30,
+          image_url: 'stores/7/products/main.png',
+          is_main: true,
+          alt_text: null,
+          sort_order: 0,
+          variant_ids: [],
+        },
+      ]);
+      deps.productsService.setVariantImage.mockResolvedValue({
+        variant_id: 7,
+        image_id: 30,
+        previous_image_id: null,
+        previous_image_deleted: false,
+      });
+      const { tools } = buildTools(deps);
+
+      const answer = await run(tools, 'manage_product_images', {
+        action: 'set',
+        product_id: 101,
+        variant_id: 7,
+        image_id: 30,
+      });
+
+      expect(deps.productsService.setVariantImage).toHaveBeenCalledWith({
+        productId: 101,
+        variantId: 7,
+        imageId: 30,
+        keepPrevious: false,
+      });
+      expect(answer.summary).toBe(
+        'Coca Cola 1L (COCA-1L) · variante Rojo: imagen asignada.',
+      );
+    });
+
+    it('(c) set con una imagen que no es del producto → error sin escribir', async () => {
+      const deps = depsWith(VARIANT_NO_IMAGE);
+      const { tools } = buildTools(deps);
+
+      const answer = await run(tools, 'manage_product_images', {
+        action: 'set',
+        product_id: 101,
+        variant_id: 7,
+        image_id: 999,
+      });
+
+      expect(answer).toEqual({
+        error: 'La imagen 999 no es de este producto.',
+        next_step:
+          'Llama a get_product para ver las imágenes del producto y sus image_id.',
+      });
+      expect(deps.productsService.setVariantImage).not.toHaveBeenCalled();
+    });
+
+    it('(b) clear quita la imagen de la variante', async () => {
+      const deps = depsWith(VARIANT_WITH_EXCLUSIVE_IMAGE);
+      deps.productsService.setVariantImage.mockResolvedValue({
+        variant_id: 7,
+        image_id: null,
+        previous_image_id: 31,
+        previous_image_deleted: true,
+      });
+      const { tools } = buildTools(deps);
+
+      const answer = await run(tools, 'manage_product_images', {
+        action: 'clear',
+        product_id: 101,
+        variant_id: 7,
+      });
+
+      expect(deps.productsService.setVariantImage).toHaveBeenCalledWith({
+        productId: 101,
+        variantId: 7,
+        clear: true,
+        keepPrevious: false,
+      });
+      expect(answer.data.previous_image_deleted).toBe(true);
+      expect(deps.productsService.removeImage).not.toHaveBeenCalled();
+    });
+
+    it('(c) clear en variante sin imagen propia → error, nada que quitar', async () => {
+      const deps = depsWith(VARIANT_NO_IMAGE);
+      const { tools } = buildTools(deps);
+
+      const answer = await run(tools, 'manage_product_images', {
+        action: 'clear',
+        product_id: 101,
+        variant_id: 7,
+      });
+
+      expect(answer.error).toBe(
+        'La variante no tiene imagen propia: no hay nada que quitar.',
+      );
+      expect(deps.productsService.setVariantImage).not.toHaveBeenCalled();
+    });
+
+    it('(c) variante que no es del producto (u otra tienda) → error guiado', async () => {
+      const deps = depsWith(null);
+      const { tools } = buildTools(deps);
+
+      const answer = await run(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        variant_id: 555,
+        image_url: GENERATED_KEY,
+      });
+
+      expect(answer).toEqual({
+        error: 'La variante 555 no es de este producto.',
+        next_step:
+          'Llama a get_product para ver las variantes del producto y su product_variant_id.',
+      });
+      expect(deps.productsService.setVariantImage).not.toHaveBeenCalled();
+    });
+
+    it('(a) sad: set/clear sin variant_id y remove con variant_id → error sin leer nada', async () => {
+      const { deps, tools } = buildTools();
+
+      const setNoVariant = await run(tools, 'manage_product_images', {
+        action: 'set',
+        product_id: 101,
+        image_id: 30,
+      });
+      const removeWithVariant = await run(tools, 'manage_product_images', {
+        action: 'remove',
+        image_id: 30,
+        variant_id: 7,
+      });
+
+      expect(setNoVariant.error).toBe(
+        'variant_id inválido: es el product_variant_id de la variante.',
+      );
+      expect(removeWithVariant.error).toContain('usa clear con variant_id');
+      expect(deps.productsService.findOne).not.toHaveBeenCalled();
+      expect(deps.productsService.setVariantImage).not.toHaveBeenCalled();
+      expect(deps.productsService.removeImage).not.toHaveBeenCalled();
+    });
+
+    it('(c) add a variante de producto inactivo → error sin escribir', async () => {
+      const deps = depsWith(VARIANT_NO_IMAGE);
+      deps.productsService.findOne.mockResolvedValue({
+        ...ACTIVE_PRODUCT_ROW,
+        state: 'inactive',
+      });
+      const { tools } = buildTools(deps);
+
+      const answer = await run(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        variant_id: 7,
+        image_url: GENERATED_KEY,
+      });
+
+      expect(answer.error).toContain('solo los productos activos');
+      expect(deps.productsService.setVariantImage).not.toHaveBeenCalled();
     });
   });
 

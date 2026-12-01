@@ -11,6 +11,7 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { buildOrderInquiryMessage } from '../../../../../shared/utils/order-whatsapp-inquiry.util';
 import { sumGrossSubtotal } from '../../utils/gross-subtotal.util';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, RouterModule } from '@angular/router';
@@ -2254,8 +2255,15 @@ export class GuestOrderSummaryComponent implements OnInit {
       this.tenantFacade.getCurrentDomainConfig()?.customConfig?.ecommerce
         ?.orders;
     this.voucherPrint.printVoucher(summary, {
-      hidePrepEta: !this.physicalProgressAllowed() || orders?.hide_prep_eta === true,
-      hideTracking: orders?.hide_tracking_progress === true,
+      hidePrepEta:
+        !this.physicalProgressAllowed() ||
+        !this.showsPhysicalProgress() ||
+        orders?.hide_prep_eta === true,
+      // QUI-1062: un pedido de solo servicios o reservas nunca imprime la
+      // barra de seguimiento.
+      hideTracking:
+        !this.showsPhysicalProgress() ||
+        orders?.hide_tracking_progress === true,
     });
   }
 
@@ -2285,11 +2293,15 @@ export class GuestOrderSummaryComponent implements OnInit {
       )
       .join('\n');
     const message = encodeURIComponent(
-      `¡Hola! 👋 Quisiera consultar el estado de mi pedido en ${storeName}.\n\n` +
-        `*Pedido:* #${data.order.order_number}\n` +
-        `*Estado:* ${this.getStateLabel(data.order.state)}\n` +
-        (itemLines ? `\n*Productos:*\n${itemLines}\n` : '') +
-        `\n*Total:* ${this.currencyService.format(Number(data.order.grand_total || 0))}\n\n¡Muchas gracias!`,
+      buildOrderInquiryMessage({
+        storeName,
+        orderNumber: data.order.order_number,
+        stateLabel: this.getStateLabel(data.order.state),
+        itemLines,
+        totalLabel: this.currencyService.format(
+          Number(data.order.grand_total || 0),
+        ),
+      }),
     );
     window.open(`https://wa.me/${phone}?text=${message}`, '_blank');
   }
@@ -2571,6 +2583,7 @@ export class GuestOrderSummaryComponent implements OnInit {
 
   etaVisible(): boolean {
     if (!this.physicalProgressAllowed()) return false;
+    if (!this.showsPhysicalProgress()) return false;
     const config = this.tenantFacade.getCurrentDomainConfig();
     if (config?.customConfig?.ecommerce?.orders?.hide_prep_eta === true) {
       return false;
@@ -2581,11 +2594,29 @@ export class GuestOrderSummaryComponent implements OnInit {
   }
 
   /**
+   * QUI-1062 — un pedido de solo servicios o reservas no se prepara ni se
+   * entrega: no debe mostrar barra de seguimiento ni tiempo estimado.
+   *
+   * Reglas: cuentan solo las líneas vivas (no canceladas); un ítem sin
+   * `product_type` se trata como físico (compatibilidad con pedidos
+   * heredados) y un pedido sin desglose de ítems no se puede afirmar que sea
+   * de solo servicios, así que conserva la barra.
+   */
+  private showsPhysicalProgress(): boolean {
+    const items = this.summary()?.order?.items;
+    if (!items?.length) return true;
+    return items.some(
+      (item) => item.cancelled_at == null && item.product_type !== 'service',
+    );
+  }
+
+  /**
    * Paso 10 — opt-out `ecommerce.orders.hide_tracking_progress` (paso 7):
    * ausente ⇒ la barra se muestra, se lee con `!== true`.
    */
   trackingShown(): boolean {
     if (!this.physicalProgressAllowed()) return false;
+    if (!this.showsPhysicalProgress()) return false;
     const config = this.tenantFacade.getCurrentDomainConfig();
     if (
       config?.customConfig?.ecommerce?.orders?.hide_tracking_progress === true

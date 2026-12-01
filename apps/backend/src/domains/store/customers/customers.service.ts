@@ -20,6 +20,7 @@ import { AuditResource } from '../../../common/audit/audit.service';
 import * as bcrypt from 'bcrypt';
 import { toTitleCase } from '@common/utils/format.util';
 import { emailEquals, normalizeEmail } from '@common/utils/email.util';
+import { generateUniqueUsername } from '@common/utils/username.util';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { computeNitDv, normalizeNit } from '../../../common/utils/nit.util';
@@ -480,32 +481,18 @@ export class CustomersService {
   /**
    * Genera un username único. Cuando hay email, deriva el base del local-part;
    * si no hay email, usa un seed alternativo (documento o nombre) y, en última
-   * instancia, `cliente`. El contador del while garantiza unicidad real contra
-   * la tabla `users`.
+   * instancia, `cliente`. El contador garantiza unicidad real contra la tabla
+   * `users` y el resultado cabe en `@db.VarChar(50)`.
    */
   private async generateUniqueUsername(seed: string | null): Promise<string> {
     const rawBase = seed ? seed.split('@')[0] : '';
-    // Eliminar caracteres especiales
-    let baseUsername = rawBase.replace(/[^a-zA-Z0-9]/g, '');
-    if (!baseUsername) {
-      baseUsername = 'cliente';
-    }
-
-    let username = baseUsername;
-    let counter = 1;
-
-    while (true) {
-      const existingUser = await this.prisma.users.findUnique({
-        where: { username },
-      });
-
-      if (!existingUser) {
-        return username;
-      }
-
-      username = `${baseUsername}${counter}`;
-      counter++;
-    }
+    // Eliminar caracteres especiales; tope de 50 caracteres en username.util.
+    return generateUniqueUsername(
+      rawBase.replace(/[^a-zA-Z0-9]/g, ''),
+      async (username) =>
+        !!(await this.prisma.users.findUnique({ where: { username } })),
+      'cliente',
+    );
   }
 
   private generateTemporaryPassword(length = 10): string {
@@ -2524,11 +2511,66 @@ export class CustomersService {
     };
   }
 
-  async update(storeId: number, id: number, dto: UpdateCustomerDto) {
-    const user = await this.findOne(storeId, id);
-    const priceTierId = await this.resolveCustomerPriceTierId(
-      dto.price_tier_id,
-    );
+  /**
+   * Columnas que `update()` necesita del cliente. Con `lean` se leen solo
+   * estas en vez de pasar por `findOne()`, que agrega las stats de `orders` y
+   * firma el avatar en S3: en la edición masiva eso eran hasta 100
+   * agregaciones y 100 firmas por lote.
+   */
+  private static readonly CUSTOMER_UPDATE_SELECT = {
+    id: true,
+    organization_id: true,
+    document_type: true,
+    document_number: true,
+    verification_digit: true,
+    first_name: true,
+    last_name: true,
+    person_type: true,
+  } as const;
+
+  async update(
+    storeId: number,
+    id: number,
+    dto: UpdateCustomerDto,
+    // Permite que el llamador envuelva la escritura (dos tablas) en una
+    // transacción propia, p. ej. la edición masiva.
+    tx?: Prisma.TransactionClient,
+    options: {
+      /**
+       * Lectura mínima y sin re-consultar la tarifa. No relaja ninguna
+       * validación de escritura: solo evita el trabajo que el llamador ya hizo.
+       */
+      lean?: boolean;
+      /** Tarifa ya resuelta por el llamador (`null` = sin tarifa). */
+      resolvedPriceTierId?: number | null;
+    } = {},
+  ) {
+    const db = tx ?? this.prisma;
+    const user = options.lean
+      ? await this.prisma.users.findFirst({
+          where: {
+            id,
+            store_users: { some: { store_id: storeId } },
+            user_roles: { some: { roles: { name: 'customer' } } },
+          },
+          select: {
+            ...CustomersService.CUSTOMER_UPDATE_SELECT,
+            // Solo para devolver la tarifa vigente cuando el payload no la
+            // toca; `findOne` la aplana con `withPriceTierId`.
+            store_users: {
+              where: { store_id: storeId },
+              select: { price_tier_id: true },
+            },
+          },
+        })
+      : await this.findOne(storeId, id);
+    if (!user) {
+      throw new VendixHttpException(ErrorCodes.CUST_FIND_001);
+    }
+    const priceTierId =
+      options.resolvedPriceTierId !== undefined
+        ? options.resolvedPriceTierId
+        : await this.resolveCustomerPriceTierId(dto.price_tier_id);
     const effectiveEmail =
       dto.email !== undefined
         ? this.resolveCustomerEmail(dto.email)
@@ -2691,7 +2733,7 @@ export class CustomersService {
       lastNameUpdate = '';
     }
 
-    const updated = await this.prisma.users.update({
+    const updated = await db.users.update({
       where: { id: user.id },
       data: {
         first_name:
@@ -2747,18 +2789,22 @@ export class CustomersService {
     });
 
     if (priceTierId !== undefined) {
-      await this.prisma.store_users.update({
+      await db.store_users.update({
         where: { store_id_user_id: { store_id: storeId, user_id: user.id } },
         data: { price_tier_id: priceTierId },
       });
     }
 
+    const previousPriceTierId =
+      (user as { price_tier_id?: number | null }).price_tier_id ??
+      (user as { store_users?: Array<{ price_tier_id: number | null }> })
+        .store_users?.[0]?.price_tier_id ??
+      null;
+
     return {
       ...updated,
       price_tier_id:
-        priceTierId !== undefined
-          ? priceTierId
-          : ((user as { price_tier_id?: number | null }).price_tier_id ?? null),
+        priceTierId !== undefined ? priceTierId : previousPriceTierId,
     };
   }
 

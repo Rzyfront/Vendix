@@ -32,11 +32,28 @@ import { AuditResource } from '../../../common/audit/audit.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { resolveKitchenMode } from './kitchen-mode.util';
 import { closeSupersededKitchenRows } from './kitchen-superseded-rows.util';
+import type { UomRef } from '../../../common/money-kernel/uom-conversion';
 import {
   ConsumptionLine,
+  addonServedInYieldUnit,
+  addonServedQuantity,
   createBatchAwareExploders,
   expandProduction,
+  sameUomCode,
 } from './addon-consumption';
+
+/**
+ * QUI-1000 — una adición vendida tal como la muestran los modales de envío y
+ * de verificación. `quantity` es lo que de verdad se sirve en la línea
+ * (`per_unit` ya multiplicado por la cantidad), en `uom` cuando la hay.
+ */
+export interface KitchenPreviewAddon {
+  group_name: string;
+  option_name: string;
+  quantity: number;
+  uom: string | null;
+  note: string | null;
+}
 
 /**
  * Puerto mínimo de OrderFlowService que necesita cocina para mantener
@@ -109,6 +126,9 @@ export type FireAddonOption = {
   component_product_id: number;
   component_variant_id: number | null;
   quantity: any;
+  uom?: string | null;
+  /** Snapshot name, so a unit error names the add-on (QUI-1000 R5). */
+  option_name?: string | null;
 };
 
 /**
@@ -1168,10 +1188,11 @@ export class KitchenFireService {
   /**
    * QUI-1000 — consumption of the add-ons of the items being fired, one entry
    * per order item (so every movement carries its `order_item_id`). Reuses the
-   * single expansion of the scheduled-order production (`expandProduction`)
-   * with the batch rule: an add-on that is a batch preparation takes its own
-   * stock first and explodes only the shortfall. Items without add-ons add no
-   * query at all, so a dish without add-ons fires exactly as before.
+   * single expansion of the scheduled-order production (`expandProduction`):
+   * an add-on always takes its component's own stock (QUI-1000 R4, never the
+   * component's recipe), converted to the component's stock unit. Items
+   * without add-ons add no query at all, so a dish without add-ons fires
+   * exactly as before.
    *
    * Returns nothing when the order's schedule already started production: that
    * hook consumed every add-on of the order.
@@ -1253,7 +1274,7 @@ export class KitchenFireService {
         ],
         resolvers.findRecipe,
         resolvers.explode,
-        resolvers.explodeComponent,
+        resolvers.addonToStock,
       );
       if (consumption.length > 0) {
         plan.push({
@@ -1308,7 +1329,7 @@ export class KitchenFireService {
             }),
             this.prisma.recipes.findMany({
               where: { product_id: { in: productIds }, is_active: true },
-              select: { id: true, product_id: true, product_variant_id: true },
+              select: { id: true, product_id: true, product_variant_id: true, yield_unit: true },
             }),
           ])
         : [[], []];
@@ -1321,28 +1342,54 @@ export class KitchenFireService {
         signed.set(id, key && this.s3Service ? ((await this.s3Service.signUrl(key)) ?? null) : null);
       }),
     );
-    const recipeFor = (product_id: number, variant_id: number | null) => {
+    const recipeFor = (product_id: number, variant_id: number | null): any | null => {
       const rows = recipes.filter((r: any) => r.product_id === product_id);
       const exact = variant_id != null ? rows.find((r: any) => r.product_variant_id === variant_id) : undefined;
-      return (exact ?? rows.find((r: any) => r.product_variant_id == null))?.id ?? null;
+      return exact ?? rows.find((r: any) => r.product_variant_id == null) ?? null;
     };
+    const addonRecipe = (o: any) =>
+      o.component_type === 'recipe' ? recipeFor(o.component_product_id, o.component_variant_id ?? null) : null;
+
+    // QUI-1000 R2 — la cantidad servida de cada adición-preparación, ya en la
+    // unidad del rendimiento de su receta (`served_in_yield_unit`). El KDS la
+    // usa para escalar la receta sin leer `GET /store/uom` (exige
+    // `inventory:read`, que el rol kitchen no tiene: 403 y falso «unidades
+    // distintas»). El catálogo se lee solo si alguna adición difiere de unidad.
+    const needsUnits = withOptions.some((it: any) =>
+      it.order_item.order_item_options.some((o: any) => {
+        const from = String(o.uom ?? '').trim();
+        const to = String(addonRecipe(o)?.yield_unit ?? '').trim();
+        // `'unit'` ≡ `'unidad'` (QUI-1000 R4): aliases never need the catalog.
+        return !!from && !!to && !sameUomCode(from, to);
+      }),
+    );
+    const units: UomRef[] = needsUnits
+      ? await this.prisma.units_of_measure.findMany({
+          where: { is_active: true },
+          select: { code: true, name: true, dimension: true, factor_to_base: true },
+        })
+      : [];
 
     for (const item of withOptions) {
       const lineQty = Number(item.quantity) || 0;
-      item.addons = item.order_item.order_item_options.map((o: any) => ({
-        id: o.id,
-        group_name: o.group_name,
-        name: o.option_name,
-        quantity: Number(o.quantity) * (o.scope === 'per_unit' ? lineQty : 1),
-        uom: o.uom ?? null,
-        note: o.note ?? null,
-        component_type: o.component_type,
-        component_product_id: o.component_product_id,
-        component_variant_id: o.component_variant_id ?? null,
-        image_url: signed.get(o.component_product_id) ?? null,
-        recipe_id:
-          o.component_type === 'recipe' ? recipeFor(o.component_product_id, o.component_variant_id ?? null) : null,
-      }));
+      item.addons = item.order_item.order_item_options.map((o: any) => {
+        const quantity = addonServedQuantity(o.quantity, o.scope, lineQty);
+        const recipe = addonRecipe(o);
+        return {
+          id: o.id,
+          group_name: o.group_name,
+          name: o.option_name,
+          quantity,
+          uom: o.uom ?? null,
+          note: o.note ?? null,
+          component_type: o.component_type,
+          component_product_id: o.component_product_id,
+          component_variant_id: o.component_variant_id ?? null,
+          image_url: signed.get(o.component_product_id) ?? null,
+          recipe_id: recipe?.id ?? null,
+          served_in_yield_unit: recipe ? addonServedInYieldUnit(quantity, o.uom, recipe.yield_unit, units) : null,
+        };
+      });
       // S15: `order_item_options` crudas se conservan (contrato previo del
       // ticket); `addons` es la vista nueva y se suma, no las reemplaza.
     }
@@ -1602,24 +1649,38 @@ export class KitchenFireService {
       batchPool,
       new Set(preComputed.reconsumeAddonItemIds ?? []),
     );
+    // QUI-1000 R4 — an add-on is consumed as a PRODUCT (its component's own
+    // stock, never the component's recipe), so it follows the store's
+    // oversell policy and the product guard: oversell ON → negative stock
+    // with a warning; OFF → «Sin stock suficiente» blocks the fire.
+    let allowAddonOversell = false;
     if (addonPlan.length > 0) {
-      // Dish ingredients and add-on components can be the same stock row, so
-      // the guard sums both demands before deciding.
-      const demands = [
-        ...this.buildIngredientDemandLines(preparedItems, exclusionsByOrderItem, resolvedByItem),
-        ...addonPlan.flatMap((entry) =>
-          entry.lines.map((line) => ({
-            product_id: line.product_id,
-            product_variant_id: line.variant_id,
-            quantity: line.quantity,
-            used_by: entry.product_name,
-          })),
-        ),
-      ];
-      stockWarnings = await this.stockValidatorService.assertIngredientsAvailable(demands, {
-        tx,
-        allowIngredientOveruse,
-      });
+      allowAddonOversell = (
+        await this.stockValidatorService.resolveInventoryPolicy(store_id, tx)
+      ).allowOversell;
+      const addonDemands = addonPlan.flatMap((entry) =>
+        entry.lines.map((line) => ({
+          product_id: line.product_id,
+          product_variant_id: line.variant_id,
+          quantity: line.quantity,
+          used_by: entry.product_name,
+        })),
+      );
+      // A dish ingredient can be the same stock row as an add-on component:
+      // the guard sums both demands for that row before deciding.
+      const addonKeys = new Set(
+        addonDemands.map((d) => `${d.product_id}:${d.product_variant_id ?? 'base'}`),
+      );
+      const sharedDishDemands = this.buildIngredientDemandLines(
+        preparedItems,
+        exclusionsByOrderItem,
+        resolvedByItem,
+      ).filter((d) => addonKeys.has(`${d.product_id}:${d.product_variant_id ?? 'base'}`));
+      const addonWarnings = await this.stockValidatorService.assertLinesAvailable(
+        [...sharedDishDemands, ...addonDemands],
+        { tx, allowOversell: allowAddonOversell },
+      );
+      if (addonWarnings.length > 0) stockWarnings = [...stockWarnings, ...addonWarnings];
     }
 
     const fireRounding = new Map<string, { raw: number; allocated: number }>();
@@ -1776,8 +1837,8 @@ export class KitchenFireService {
             user_id,
             order_item_id: entry.order_item_id,
             create_movement: true,
-            validate_availability: !allowIngredientOveruse,
-            allow_negative: allowIngredientOveruse,
+            validate_availability: !allowAddonOversell,
+            allow_negative: allowAddonOversell,
             kds_session_id: itemKdsSessionId,
           },
           tx,
@@ -2778,6 +2839,59 @@ export class KitchenFireService {
     };
   }
 
+  /**
+   * QUI-1000 — adiciones vendidas por línea (`order_item_options`), para los
+   * modales de envío y de verificación. Una sola lectura para N líneas; sin
+   * filas devuelve un Map vacío y el payload queda con `addons: []`.
+   *
+   * La cantidad sale de `addonServedQuantity`, la MISMA regla del ticket
+   * (`decorateTicketAddons`) y del descuento (`expandProduction`): una adición
+   * `per_unit` en una línea de 2 se muestra ×2. Sin eso el modal decía «×250»
+   * donde el ticket y el inventario usan 500 g.
+   */
+  private async loadAddonsByItem(
+    lines: Array<{ id: number; quantity: unknown }>,
+  ): Promise<Map<number, KitchenPreviewAddon[]>> {
+    const result = new Map<number, KitchenPreviewAddon[]>();
+    if (lines.length === 0) return result;
+    const lineQtyById = new Map<number, number>(
+      lines.map((l) => [l.id, Number(l.quantity) || 0]),
+    );
+    const rows = await this.prisma.order_item_options.findMany({
+      where: { order_item_id: { in: [...lineQtyById.keys()] } },
+      select: {
+        order_item_id: true,
+        group_name: true,
+        option_name: true,
+        scope: true,
+        quantity: true,
+        uom: true,
+        note: true,
+      },
+      orderBy: { id: 'asc' },
+    });
+    for (const row of rows) {
+      const served = addonServedQuantity(
+        row.quantity ?? 0,
+        row.scope,
+        lineQtyById.get(row.order_item_id) ?? 0,
+      );
+      const entry: KitchenPreviewAddon = {
+        group_name: row.group_name,
+        option_name: row.option_name,
+        // 4 decimales (la escala de la columna): 0.1 × 3 no debe leerse
+        // 0.30000000000000004 en el modal.
+        quantity: Number.isFinite(served) ? Math.round(served * 10000) / 10000 : 0,
+        uom: row.uom ?? null,
+        note: row.note ?? null,
+      };
+      const bucket = result.get(row.order_item_id);
+      if (bucket) bucket.push(entry);
+      else result.set(row.order_item_id, [entry]);
+    }
+    return result;
+  }
+
   async previewFire(
     orderId: number,
     candidateOrderItemIds: number[],
@@ -2789,6 +2903,12 @@ export class KitchenFireService {
       product_name: string;
       quantity: number;
       notes: string | null;
+      /**
+       * QUI-1000 — adiciones vendidas de la línea (grupo, nombre, cantidad y
+       * nota). El modal "Verificar ticket para cocinar" las ignoraba y el
+       * cocinero preparaba el plato sin saber qué adiciones llevaba.
+       */
+      addons: KitchenPreviewAddon[];
       has_active_recipe: boolean;
       components: Array<{
         component_product_id: number;
@@ -2857,6 +2977,16 @@ export class KitchenFireService {
       notesRows.map((r) => [r.id, r.notes ?? null]),
     );
 
+    // QUI-1000 — adiciones vendidas de cada línea, para el modal de envío.
+    // Con la cantidad de la línea: las `per_unit` se multiplican por ella.
+    const addonsByItem = await this.loadAddonsByItem([
+      ...ctx.preparedItems.map((i) => ({
+        id: i.orderItem.id,
+        quantity: i.orderItem.quantity,
+      })),
+      ...ctx.recipeLessItems.map((i) => ({ id: i.id, quantity: i.quantity })),
+    ]);
+
     return {
       order_id: orderId,
       items: [
@@ -2868,6 +2998,7 @@ export class KitchenFireService {
           product_name: it.orderItem.product_name,
           quantity: Number(it.orderItem.quantity || 0),
           notes: notesById.get(it.orderItem.id) ?? null,
+          addons: addonsByItem.get(it.orderItem.id) ?? [],
           has_active_recipe: true,
           components: it.bomLines.map((line) => {
             const meta = byId.get(line.component_product_id);
@@ -2893,6 +3024,7 @@ export class KitchenFireService {
           product_name: it.product_name,
           quantity: Number(it.quantity || 0),
           notes: notesById.get(it.id) ?? null,
+          addons: addonsByItem.get(it.id) ?? [],
           has_active_recipe: false,
           components: [],
         })),
@@ -2925,6 +3057,8 @@ export class KitchenFireService {
       product_name: string;
       quantity: number;
       notes: string | null;
+      /** QUI-1000 — adiciones de la línea (grupo, nombre, cantidad, nota). */
+      addons: KitchenPreviewAddon[];
       has_active_recipe: boolean;
       excluded_component_ids: number[];
       components: Array<{
@@ -3030,6 +3164,14 @@ export class KitchenFireService {
       orderItems.map((r) => [r.id, r.notes ?? null]),
     );
 
+    // QUI-1000 — adiciones de cada línea para el modal de verificación, con la
+    // cantidad del renglón del ticket (la misma que usa `decorateTicketAddons`).
+    const addonsByItem = await this.loadAddonsByItem(
+      rawItems
+        .filter((i) => typeof i.order_item_id === 'number')
+        .map((i) => ({ id: i.order_item_id as number, quantity: i.quantity })),
+    );
+
     for (const { item, bom } of perItem) {
       const qty = Number(item.quantity || 0);
       items.push({
@@ -3040,6 +3182,7 @@ export class KitchenFireService {
         product_name: item.product?.name ?? `#${item.product_id}`,
         quantity: qty,
         notes: notesById.get(item.order_item_id) ?? item.notes ?? null,
+        addons: addonsByItem.get(item.order_item_id) ?? [],
         has_active_recipe: bom.length > 0,
         // Lo que ya venia excluido: el modal los arranca desmarcados y por lo tanto
         // TACHADOS, para que el cocinero vea "sin papas" sin leer una nota.

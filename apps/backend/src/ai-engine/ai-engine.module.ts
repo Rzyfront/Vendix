@@ -25,6 +25,8 @@ import { AIEngineService } from './ai-engine.service';
 import { AgentRuntimeConfigService } from './agent-runtime-config.service';
 import { AILoggingService } from './ai-logging.service';
 import { AgentTraceService } from './observability/agent-trace.service';
+import { VexClassifierService } from './vex-classifier.service';
+import { AgentGuardrailService } from './guardrail/agent-guardrail.service';
 import { AIQueueModule } from './queue/ai-queue.module';
 import { AIStreamController } from './ai-stream.controller';
 import { AIAgentService } from './ai-agent.service';
@@ -60,6 +62,7 @@ import { AgentDurableSessionService } from './tasks/agent-durable-session.servic
 import { S3Module } from '../common/services/s3.module';
 import { S3Service } from '../common/services/s3.service';
 import { ConversationCompactorService } from './context/conversation-compactor.service';
+import { RequestContextService } from '../common/context/request-context.service';
 
 /**
  * Tool registration is decentralized: each domain module registers its own
@@ -146,8 +149,14 @@ import { ConversationCompactorService } from './context/conversation-compactor.s
     // import would close a cycle.
     AIAgentProcessor,
     ConversationCompactorService,
+    // Vex tie-breaker classifier: optional opinion, never replaces text.
+    VexClassifierService,
+    // Pre-turn guardrail of Vex/Vexi: fail-open, off until configured.
+    AgentGuardrailService,
   ],
   exports: [
+    VexClassifierService,
+    AgentGuardrailService,
     AgentObjectiveRepository,
     AgentTaskContextService,
     AgentEvidenceService,
@@ -208,7 +217,31 @@ export class AIEngineModule implements OnModuleInit {
       }),
     );
     this.toolRegistry.registerMany(
-      createCapabilityTools({ capabilities: this.capabilities }),
+      createCapabilityTools({
+        capabilities: this.capabilities,
+        // T7: native tools the caller's permissions reach, same gate as the
+        // turn's tool list (getAvailableDefinitions).
+        nativeTools: () => {
+          const context = RequestContextService.getContext();
+          const granted = context?.permissions?.length
+            ? context.permissions
+            : (context?.roles ?? []);
+          const permitted = new Set(
+            this.toolRegistry
+              .getAvailableDefinitions(granted)
+              .map((d) => d.function.name),
+          );
+          return this.toolRegistry
+            .getAll()
+            .filter((tool) => permitted.has(tool.name) && !tool.clientSide)
+            .map((tool) => ({
+              name: tool.name,
+              domain: tool.domain,
+              description: tool.description,
+              readOnly: tool.readOnly === true,
+            }));
+        },
+      }),
     );
     this.toolRegistry.registerMany(
       createAiToolboxTools({

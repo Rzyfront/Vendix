@@ -5,8 +5,9 @@ import {
   faqFields,
   galleryFields,
   highlightsFields,
+  productsFields,
+  servicesFields,
   stepsFields,
-  subtitleField,
   testimonialsFields,
   titleField,
 } from './app-page.types';
@@ -31,12 +32,11 @@ export const SERVICE_PAGE_TEMPLATE: AppPageTemplate = {
       description: 'Tus servicios reales con precio, duración y reserva (los de "Servicios y dominio").',
       icon: 'briefcase',
       existing: true,
-      fields: [
-        titleField(),
-        subtitleField(),
-        { key: 'show_duration', label: 'Mostrar duración', kind: 'bool' },
-        { key: 'show_price', label: 'Mostrar precio', kind: 'bool' },
-      ],
+      defaultProps: {
+        show_duration: true,
+        show_price: true,
+      },
+      fields: servicesFields(),
     },
     {
       type: 'highlights',
@@ -110,10 +110,10 @@ export const SERVICE_PAGE_TEMPLATE: AppPageTemplate = {
     {
       type: 'products',
       label: 'También puedes comprar',
-      description: 'Los productos que elegiste en "Servicios y dominio" (solo si la página vende).',
+      description: 'Productos de tu tienda (automáticos desde General o elegidos manualmente).',
       icon: 'shopping-bag',
       existing: true,
-      fields: [titleField()],
+      fields: productsFields(),
     },
     {
       type: 'cta',

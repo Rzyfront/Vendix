@@ -355,6 +355,39 @@ describe('AgentTraceService (bounded explicit-scope observability)', () => {
     ).toEqual({});
   });
 
+  it('keeps the Vex classifier adapter and catalog model id, drops free text in their place', () => {
+    expect(
+      redactTraceAttributes({
+        classifier_question: 'confirmation',
+        classifier_adapter: 'chat',
+        classifier_model: 'openai/gpt-5-mini',
+        classifier_degradation: 'adapter_unsupported',
+      }),
+    ).toEqual({
+      classifier_question: 'confirmation',
+      classifier_adapter: 'chat',
+      classifier_model: 'openai/gpt-5-mini',
+      classifier_degradation: 'adapter_unsupported',
+    });
+    expect(
+      redactTraceAttributes({
+        classifier_adapter: 'magic',
+        classifier_model: 'dale, aplica el lote a Juan Pérez',
+      }),
+    ).toEqual({});
+  });
+
+  it('keeps a stable cause_error_code and drops a free-text message in its place', () => {
+    expect(
+      redactTraceAttributes({ cause_error_code: 'AI_OBJECTIVE_REQUIRES_RESUME' }),
+    ).toEqual({ cause_error_code: 'AI_OBJECTIVE_REQUIRES_RESUME' });
+    expect(
+      redactTraceAttributes({
+        cause_error_code: 'Tienes una propuesta pendiente en esta conversación.',
+      }),
+    ).toEqual({});
+  });
+
   it('drops unknown keys, free text and invalid numbers from metadata allowlist', () => {
     expect(
       redactTraceAttributes({

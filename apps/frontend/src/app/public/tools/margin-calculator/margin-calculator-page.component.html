@@ -1,0 +1,126 @@
+<a class="skip-link" [routerLink]="[]" fragment="calculator-content">Saltar al contenido</a>
+<header class="guide-header">
+  <a routerLink="/" class="guide-brand"><img src="/vlogo-128.png" alt="" width="32" height="32" />Vendix</a>
+  <nav aria-label="Navegación principal">
+    <a routerLink="/pricing">Planes y precios</a>
+    <a routerLink="/ayuda">Centro de ayuda</a>
+  </nav>
+</header>
+<main id="calculator-content" class="guide-content">
+  @if (!published) {
+    <p class="preview-label">Borrador para revisión · Sin publicar</p>
+  }
+  <p class="guide-category">Herramienta gratis</p>
+  <h1>Calculadora de margen y precio de venta con IVA</h1>
+  <p>
+    Escribe lo que te cuesta un producto, el margen que quieres ganar y el impuesto que cobra.
+    Te mostramos el precio al público, cuánto es impuesto y cuánto te queda. No necesitas cuenta y
+    no guardamos lo que escribes.
+  </p>
+
+  <section class="article-section calculator" aria-labelledby="calcular">
+    <h2 id="calcular">Calcula tu precio</h2>
+    <div class="calculator-grid">
+      <div class="calculator-field">
+        <label for="costo">Costo del producto (sin IVA)</label>
+        <input id="costo" type="text" inputmode="decimal" autocomplete="off" placeholder="Ej.: 10.000"
+          [value]="costoTexto()" (input)="onTexto('costo', $event)" />
+      </div>
+
+      <fieldset class="calculator-field">
+        <legend>¿Cómo quieres calcular la ganancia?</legend>
+        <label class="calculator-radio">
+          <input type="radio" name="modo" value="margen" [checked]="modo() === 'margen'" (change)="onModo($event)" />
+          Margen sobre el precio de venta
+        </label>
+        <label class="calculator-radio">
+          <input type="radio" name="modo" value="markup" [checked]="modo() === 'markup'" (change)="onModo($event)" />
+          Markup sobre el costo
+        </label>
+      </fieldset>
+
+      <div class="calculator-field">
+        <label for="porcentaje">{{ modo() === 'margen' ? 'Margen que quieres (%)' : 'Markup que quieres (%)' }}</label>
+        <input id="porcentaje" type="text" inputmode="decimal" autocomplete="off" placeholder="Ej.: 30"
+          [value]="porcentajeTexto()" (input)="onTexto('porcentaje', $event)" />
+      </div>
+
+      <div class="calculator-field">
+        <label for="impuesto">Impuesto del producto</label>
+        <select id="impuesto" (change)="onImpuesto($event)">
+          @for (opcion of opcionesImpuesto; track opcion.codigo) {
+            <option [value]="opcion.codigo" [selected]="opcion.codigo === impuesto()">{{ opcion.etiqueta }}</option>
+          }
+        </select>
+      </div>
+
+      <div class="calculator-field">
+        <label for="redondeo">Redondear el precio</label>
+        <select id="redondeo" (change)="onRedondeo($event)">
+          @for (opcion of opcionesRedondeo; track opcion.valor) {
+            <option [value]="opcion.valor" [selected]="opcion.valor === redondearA()">{{ opcion.etiqueta }}</option>
+          }
+        </select>
+      </div>
+    </div>
+
+    <div class="calculator-result" aria-live="polite">
+      @if (calculo().error; as error) {
+        <p class="calculator-error" role="alert">{{ error }}</p>
+      } @else {
+        @if (calculo().resultado; as r) {
+          <p class="calculator-price">Precio al público: <strong>{{ formatoPesos(r.precioFinal) }}</strong></p>
+          <dl class="calculator-breakdown">
+            <dt>Base sin impuesto</dt><dd>{{ formatoPesos(r.base) }}</dd>
+            <dt>Impuesto ({{ r.tarifaPct }} %)</dt><dd>{{ formatoPesos(r.impuesto) }}</dd>
+            <dt>Tu ganancia por unidad</dt><dd>{{ formatoPesos(r.utilidad) }}</dd>
+            <dt>Margen real sobre la venta</dt><dd>{{ formatoPorcentaje(r.margenRealPct) }}</dd>
+            <dt>Markup real sobre el costo</dt><dd>{{ formatoPorcentaje(r.markupRealPct) }}</dd>
+          </dl>
+        } @else {
+          <p>Escribe el costo y el porcentaje para ver el precio.</p>
+        }
+      }
+    </div>
+  </section>
+
+  <section class="article-section" aria-labelledby="ejemplo">
+    <h2 id="ejemplo">Un ejemplo</h2>
+    <p>
+      Un producto te cuesta $10.000 y quieres ganar el 30 % del precio de venta. La base es
+      $10.000 ÷ (1 − 0,30) = $14.286. Con IVA 19 %, el precio al público es $17.000: $14.286 de base
+      y $2.714 de IVA. Te quedan $4.286 por unidad.
+    </p>
+  </section>
+
+  <section class="article-section" aria-labelledby="margen-markup">
+    <h2 id="margen-markup">Margen y markup no son lo mismo</h2>
+    <ul>
+      <li><strong>Margen</strong>: qué parte del precio de venta es ganancia. 30 % de margen sobre un costo de $10.000 da una base de $14.286.</li>
+      <li><strong>Markup</strong>: cuánto le sumas al costo. 30 % de markup sobre $10.000 da una base de $13.000.</li>
+      <li>Un margen del 30 % equivale a un markup del 42,86 %. Confundirlos es una forma común de vender más barato de lo que creías.</li>
+    </ul>
+  </section>
+
+  <section class="article-section" aria-labelledby="antes-de-usar">
+    <h2 id="antes-de-usar">Antes de usar el resultado</h2>
+    <ul>
+      <li>El costo debe ir sin IVA si tu negocio lo descuenta. Si no lo descuentas, inclúyelo en el costo.</li>
+      <li>La tarifa de cada producto depende de lo que vendes y de tu régimen. Si tienes dudas, confírmala con tu contador o en la DIAN.</li>
+      <li>La ganancia que mostramos es por unidad, antes de arriendo, nómina, comisiones de datáfono y otros gastos.</li>
+      <li>Esta calculadora es una ayuda para fijar precios, no una asesoría tributaria ni contable.</li>
+    </ul>
+  </section>
+
+  <section class="article-section" aria-labelledby="vendix">
+    <h2 id="vendix">Tus precios, al día en el POS</h2>
+    <p>
+      En Vendix guardas el costo, el margen y el precio de cada producto, y vendes con factura
+      electrónica DIAN desde el mismo POS.
+    </p>
+    <div class="calculator-ctas">
+      <a class="calculator-cta calculator-cta--primary" routerLink="/auth/register">Probar 14 días gratis</a>
+      <a class="calculator-cta" routerLink="/pricing">Ver planes</a>
+    </div>
+  </section>
+</main>

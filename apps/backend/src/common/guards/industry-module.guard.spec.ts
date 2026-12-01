@@ -135,6 +135,45 @@ describe('IndustryModuleGuard', () => {
     },
   );
 
+  /**
+   * QUI-1001 (revisión R2 de #1460): matriz de las APIs que usan Producción,
+   * KDS y los pedidos programados, en modo auditoría (sin flag). Producción y
+   * KDS son solo de restaurante y siempre bloquean; una tienda solo
+   * manufactura lee la producción de sus pedidos programados por Planta
+   * (`manufacturing_orders`) y los pedidos por `orders_scheduled`.
+   */
+  describe('QUI-1001 production surfaces by industry (audit mode)', () => {
+    const verdict = async (key: string, industries: string[]) => {
+      build(key);
+      mode.modeForStore.mockResolvedValue('audit');
+      prisma.stores.findUnique.mockResolvedValue({ industries });
+      return guard.canActivate(makeCtx(user)).then(
+        () => 'pass',
+        (err) => (err?.errorCode === 'MODULE_INDUSTRY_001' ? '403' : 'other'),
+      );
+    };
+
+    it.each([
+      // [key, industries, expected]
+      ['restaurant_ops_production', ['restaurant'], 'pass'],
+      ['restaurant_ops_kds', ['restaurant'], 'pass'],
+      ['orders_scheduled', ['restaurant'], 'pass'],
+      ['orders_scheduled', ['manufacturing'], 'pass'],
+      ['manufacturing_orders', ['manufacturing'], 'pass'],
+      ['restaurant_ops_production', ['manufacturing'], '403'],
+      ['restaurant_ops_kds', ['manufacturing'], '403'],
+      ['restaurant_ops_production', ['retail'], '403'],
+      ['restaurant_ops_kds', ['retail'], '403'],
+      ['orders_scheduled', ['retail'], '403'],
+      ['restaurant_ops_production', ['service'], '403'],
+      ['restaurant_ops_kds', ['service'], '403'],
+      ['orders_scheduled', ['service'], '403'],
+      ['restaurant_ops_production', ['restaurant', 'manufacturing'], 'pass'],
+    ])('%s for %j → %s', async (key, industries, expected) => {
+      await expect(verdict(key, industries as string[])).resolves.toBe(expected);
+    });
+  });
+
   it('flows: blocks a non-administration store even in audit mode', async () => {
     build('flows');
     prisma.stores.findUnique.mockResolvedValue({ industries: ['retail'] });

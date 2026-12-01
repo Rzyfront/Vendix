@@ -8,6 +8,10 @@ import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { AIEngineService } from '../../../ai-engine/ai-engine.service';
+import {
+  hasClosedToolCatalog,
+  staffTurnAppKey,
+} from '../../../ai-engine/tools/agent-tool-catalog';
 import { AILoggingService } from '../../../ai-engine/ai-logging.service';
 import { AIAgentService } from '../../../ai-engine/ai-agent.service';
 import {
@@ -60,7 +64,10 @@ import {
   type QuotaAgentKey,
 } from '../subscriptions/services/agent-quota.service';
 import { VexBlockService } from '../vex/services/vex-block.service';
-import { PlanApprovalService } from '../vex/services/plan-approval.service';
+import {
+  PLAN_MAX_AGE_MS,
+  PlanApprovalService,
+} from '../vex/services/plan-approval.service';
 import { VexiConfirmationService } from '../vexi/vexi-confirmation.service';
 import { VexiAttachmentsService } from '../vexi/vexi-attachments.service';
 import { buildVisionImageParts, configSupportsVision } from './vex-vision';
@@ -108,12 +115,27 @@ import {
   extractSuggestedFollowups,
   Followup,
 } from '../../../ai-engine/tools/domains/followup.tools';
+import { VEX_DESIGN_TOOL_NAMES } from '../../../ai-engine/tools/domains/vex-design.tools';
+import { VEX_DESIGN_CONVERSATION_SURFACE } from '../apps/vex-design/vex-design.types';
 import { vexLearningBlockKind } from '../../../ai-engine/tools/domains/vex-learning-blocks.kinds';
 import {
   ConversationTitleFrame,
   ConversationTitleService,
   TITLE_TIMEOUT_MS,
 } from './conversation-title.service';
+import { VexClassifierService } from '../../../ai-engine/vex-classifier.service';
+import {
+  AgentGuardrailService,
+  GuardrailDecision,
+  GuardrailSurface,
+} from '../../../ai-engine/guardrail/agent-guardrail.service';
+
+/**
+ * Conversation state key for the tie-breaker reading of the person's reply
+ * to a pending write-batch card. Opinion only: the card is still the only
+ * thing that authorizes, and the reply text is never altered.
+ */
+export const VEX_CONFIRMATION_READING_KEY = 'vex_confirmation_reading';
 
 /**
  * The stored trace is for the human reading the transcript later, not for the
@@ -207,7 +229,29 @@ export interface FollowupSuggestionFrame {
  * conversación o `'chat_assistant'`, rama por `metadata.agent_enabled` de la
  * app. La fila activa `vexi` configura los turnos del chat por defecto.
  */
-interface ResolvedChatAgent {
+/**
+ * Vexi público F2 (closes the F1 open fallback): a closed-catalog agent
+ * (`vexi`) whose row is missing, inactive or unreadable must not degrade to
+ * "no agent", because a turn without agent scope gets the caller's whole
+ * permission catalog. It resolves to itself with no tools instead (closed
+ * catalog + empty `allowed_tools` = nothing). Open agents keep `null`.
+ */
+export function closedAgentFallback(
+  agentKey: string,
+): ResolvedChatAgent | null {
+  if (!hasClosedToolCatalog(agentKey)) return null;
+  return {
+    key: agentKey,
+    app_key: null,
+    system_prompt: null,
+    allowed_tools: [],
+    denied_tools: [],
+    max_iterations: null,
+    timeout_seconds: null,
+  };
+}
+
+export interface ResolvedChatAgent {
   key: string;
   app_key: string | null;
   system_prompt: string | null;
@@ -226,6 +270,54 @@ interface ResolvedChatAgent {
  * sigue el camino exacto de hoy.
  */
 const VEX_AGENT_KEY = 'vex';
+/** Clave del Vexi interno, retirado del admin (ver `assertInternalVexiRetired`). */
+const INTERNAL_VEXI_AGENT_KEY = 'vexi';
+
+/** A turn the guardrail answered instead of the agent. */
+type GuardrailCut = Exclude<GuardrailDecision, { action: 'pass' }>;
+
+/** What the assistant row keeps of a guardrail cut: enums only, no text. */
+function guardrailMark(cut: GuardrailCut) {
+  return {
+    action: cut.action,
+    verdict: cut.verdict,
+    reply_source: cut.reply_source,
+  };
+}
+
+/**
+ * True while the thread holds only guardrail cuts (user row + marked
+ * assistant row each), i.e. no real turn yet. Titles are generated on the
+ * first real turn, so a thread whose opening message was cut still gets one.
+ */
+function noRealTurnYet(
+  messages: ReadonlyArray<{ role: string; metadata?: unknown }>,
+): boolean {
+  const answers = messages.filter((m) => m.role === 'assistant');
+  return (
+    messages.length === answers.length * 2 &&
+    answers.every(
+      (m) =>
+        !!m.metadata &&
+        typeof m.metadata === 'object' &&
+        'guardrail' in (m.metadata as Record<string, unknown>),
+    )
+  );
+}
+
+/**
+ * Tokens a full answer of this conversation usually costs: the mean of the
+ * previous assistant rows that recorded tokens. `null` when there are none.
+ */
+function averageAnswerTokens(
+  messages: ReadonlyArray<{ role: string; tokens_used?: number | null }>,
+): number | null {
+  const values = messages
+    .filter((m) => m.role === 'assistant' && (m.tokens_used ?? 0) > 0)
+    .map((m) => m.tokens_used as number);
+  if (!values.length) return null;
+  return Math.round(values.reduce((a, b) => a + b, 0) / values.length);
+}
 
 /**
  * Puntero que el mensaje del agente guarda por cada bloque del turno: lo
@@ -259,6 +351,43 @@ const VEX_PLAN_STATUSES = [
   'partially_applied',
 ] as const;
 type VexPlanStatus = (typeof VEX_PLAN_STATUSES)[number];
+
+/**
+ * F4: the card the LAST Vex answer left waiting (`metadata.plan.status`
+ * `proposed`), rebuilt in the shape of the `plan_approval` frame. A later
+ * answer without a card means the person already moved on: no live card.
+ */
+export function liveProposedPlan(
+  messages: Array<{ role: string; metadata?: unknown }>,
+): NonNullable<AgentResult['pending_plan']> | null {
+  const last = [...messages].reverse().find((m) => m.role === 'assistant');
+  const plan = (last?.metadata as Record<string, any> | null | undefined)
+    ?.plan;
+  if (
+    !plan ||
+    plan.status !== 'proposed' ||
+    typeof plan.plan_id !== 'string' ||
+    !Array.isArray(plan.steps) ||
+    plan.steps.length === 0
+  )
+    return null;
+  const steps = (plan.steps as Array<Record<string, any>>).map(
+    (step, index) => ({
+      step_id:
+        typeof step.step_id === 'string' ? step.step_id : `s${index + 1}`,
+      order: typeof step.order === 'number' ? step.order : index + 1,
+      tool: String(step.tool ?? ''),
+      arguments:
+        step.arguments && typeof step.arguments === 'object'
+          ? (step.arguments as Record<string, any>)
+          : {},
+      ...(step.preview !== undefined ? { preview: step.preview } : {}),
+      irreversible: step.irreversible === true,
+    }),
+  );
+  if (steps.some((step) => !step.tool)) return null;
+  return { plan_id: plan.plan_id, steps };
+}
 
 /**
  * Lo que un turno Vex produjo y el cierre del turno persiste. Se llena por
@@ -331,9 +460,18 @@ export class AIChatService {
     // Native vision (T42): signs the turn's image handles. Optional-final;
     // without it every turn stays text + handles.
     @Optional() private readonly vexAttachments?: VexiAttachmentsService,
+    // Tie-breaker classifier (Vex only). Optional-final like the rest:
+    // without it (or with `vex_classifier` off) the turn is unchanged.
+    @Optional() private readonly classifier?: VexClassifierService,
+    // Pre-turn guardrail (Vex text, voice and app design). Optional-final:
+    // without it (or with `agent_guardrail` off) the turn is unchanged.
+    @Optional() private readonly guardrail?: AgentGuardrailService,
   ) {}
 
-  async createConversation(dto: CreateConversationDto) {
+  async createConversation(
+    dto: CreateConversationDto,
+    internalMetadata?: Record<string, unknown>,
+  ) {
     const context = RequestContextService.getContext();
 
     // `StorePrismaService` injects `store_id` on create, but not
@@ -365,6 +503,11 @@ export class AIChatService {
     // (rol + toggle + plan), no solo hablar en él.
     await this.assertVexTurnAccess(dto.agent_key ?? null);
 
+    const metadata: Record<string, unknown> = {
+      ...(internalMetadata ?? {}),
+      ...(dto.agent_key ? { agent_key: dto.agent_key } : {}),
+    };
+
     const conversation = await this.prisma.ai_conversations.create({
       data: {
         organization_id: context.organization_id,
@@ -372,8 +515,8 @@ export class AIChatService {
         title: dto.title || null,
         app_key: dto.app_key || null,
         status: 'active',
-        ...(dto.agent_key && {
-          metadata: { agent_key: dto.agent_key },
+        ...(Object.keys(metadata).length > 0 && {
+          metadata: metadata as Prisma.InputJsonValue,
         }),
       },
     });
@@ -456,6 +599,27 @@ export class AIChatService {
       ];
     }
 
+    // Excluye hilos internos del chat de diseño del editor de apps
+    // (`metadata.surface = 'apps_design'`) del listado general de Vex/Vexi.
+    // En JSONB, `NOT (path = ...)` evalúa NULL cuando falta la clave o
+    // `metadata` es NULL, por eso se incluyen las ramas con `Prisma.AnyNull`.
+    where.AND = [
+      {
+        OR: [
+          { metadata: { equals: Prisma.AnyNull } },
+          { metadata: { path: ['surface'], equals: Prisma.AnyNull } },
+          {
+            NOT: {
+              metadata: {
+                path: ['surface'],
+                equals: VEX_DESIGN_CONVERSATION_SURFACE,
+              },
+            },
+          },
+        ],
+      },
+    ];
+
     const [data, total] = await Promise.all([
       this.prisma.ai_conversations.findMany({
         where,
@@ -500,8 +664,17 @@ export class AIChatService {
     // turno de Vex denegado no deje una pregunta huérfana en el hilo.
     const agentKey = this.turnAgentKey(conversation, dto.agent_key);
     await this.assertVexTurnAccess(agentKey);
-    conversation = (await this.compactVexHistory(conversation, agentKey))
-      .conversation;
+    // Guardarraíl previo al turno: fuera de tema/abuso se responde con una
+    // redirección y no corren ni el modelo principal ni las tools.
+    const guardCut = await this.guardTurn(
+      conversation,
+      dto.content,
+      agentKey,
+      'text',
+    );
+    if (!guardCut)
+      conversation = (await this.compactVexHistory(conversation, agentKey))
+        .conversation;
 
     // Save user message
     await this.prisma.ai_messages.create({
@@ -542,7 +715,11 @@ export class AIChatService {
     let vexPlan: VexTurnCollection['plan'] = null;
     let vexToolsUsed: Array<{ name: string; args: any; result: string }> = [];
 
-    if (agentEnabled) {
+    if (guardCut) {
+      responseContent = guardCut.reply;
+      tokensUsed = guardCut.tokens;
+      turnCostUsd = guardCut.cost_usd;
+    } else if (agentEnabled) {
       // Use Agent Loop with tools.
       //
       // `system_prompt` is deliberately NOT forwarded: with `app_key` set the
@@ -573,7 +750,7 @@ export class AIChatService {
         agentKey ?? 'vexi',
         goal,
         base,
-        { storeMemory },
+        { storeMemory, humanMessage: dto.content },
       );
       const agentResult = await this.aiAgent.runAgent({
         goal,
@@ -651,10 +828,11 @@ export class AIChatService {
         content: responseContent,
         tokens_used: tokensUsed,
         cost_usd: turnCostUsd,
-        ...(vexMetadata || execution || objective || turnBudget
+        ...(vexMetadata || execution || objective || turnBudget || guardCut
           ? {
               metadata: {
                 ...vexMetadata,
+                ...(guardCut ? { guardrail: guardrailMark(guardCut) } : {}),
                 ...(execution ? { execution } : {}),
                 ...(objective ? { objective } : {}),
                 ...(turnBudget ? { context_budget: turnBudget } : {}),
@@ -672,7 +850,7 @@ export class AIChatService {
     });
 
     // Auto-generate title if first message
-    if (conversation.messages.length === 0 && !conversation.title) {
+    if (!guardCut && noRealTurnYet(conversation.messages) && !conversation.title) {
       const autoTitle = dto.content.substring(0, 80);
       await this.prisma.ai_conversations.update({
         where: { id: conversationId },
@@ -744,6 +922,43 @@ export class AIChatService {
   }
 
   /**
+   * Apps F4 — handshake SSE del chat de diseño en el constructor de apps.
+   * Reutiliza las mismas validaciones, cuotas y store de `createStreamIntent`,
+   * inyectando un `design_context` generado únicamente en el servidor.
+   */
+  async createDesignStreamIntent(
+    conversationId: number,
+    content: string,
+    designContext: {
+      app_kind: string;
+      prompt_context: string;
+      allowed_tools: string[];
+    },
+  ): Promise<string> {
+    const conversation = await this.getConversation(conversationId);
+
+    if (conversation.status === 'archived') {
+      throw new VendixHttpException(ErrorCodes.AI_CHAT_002);
+    }
+
+    const agentKey = this.turnAgentKey(conversation);
+    if (agentKey !== VEX_AGENT_KEY) {
+      throw new BadRequestException(
+        'La conversación no pertenece al agente Vex y no puede usarse en el chat de diseño.',
+      );
+    }
+    await this.assertVexTurnAccess(agentKey);
+    await this.assertVexTurnQuota(agentKey);
+
+    return this.streamIntents.create({
+      conversation_id: conversationId,
+      content,
+      design_context: designContext,
+      user_id: RequestContextService.getContext()?.user_id,
+    });
+  }
+
+  /**
    * Requires an active request context. The SSE controller re-enters it with
    * `RequestContextService.run()` before subscribing, because Nest's `@Sse()`
    * Observable body runs after the handler returned and the interceptor's
@@ -759,6 +974,7 @@ export class AIChatService {
     streamId: string,
     signal?: AbortSignal,
     replay: ChatReplayRequest = {},
+    options?: { expectedDesignAppKind?: string },
   ): AsyncGenerator<ChatStreamFrame> {
     // Revalidate owner, tenant, archive and Vex gates on EVERY attach, before
     // looking up transport frames. A cached frame never retains authorization.
@@ -768,7 +984,16 @@ export class AIChatService {
     const conversation = await this.getConversation(conversationId);
     if (conversation.status === 'archived')
       throw new VendixHttpException(ErrorCodes.AI_CHAT_002);
-    await this.assertVexTurnAccess(this.turnAgentKey(conversation));
+    const agentKey = this.turnAgentKey(conversation);
+    if (options?.expectedDesignAppKind && agentKey !== VEX_AGENT_KEY) {
+      yield {
+        type: 'error',
+        error:
+          'La conversación no pertenece al agente Vex y no puede abrir un stream de diseño.',
+      };
+      return;
+    }
+    await this.assertVexTurnAccess(agentKey);
     for await (const frame of this.streamReplay.open(
       streamId,
       {
@@ -776,6 +1001,9 @@ export class AIChatService {
         organization_id: context.organization_id,
         user_id: context.user_id,
         conversation_id: conversationId,
+        ...(options?.expectedDesignAppKind
+          ? { design_app_kind: options.expectedDesignAppKind }
+          : {}),
       },
       replay,
       (runSignal, checkpoint) =>
@@ -784,6 +1012,7 @@ export class AIChatService {
           streamId,
           runSignal,
           checkpoint,
+          options?.expectedDesignAppKind,
         ),
       signal,
     )) {
@@ -815,6 +1044,7 @@ export class AIChatService {
     checkpoint?: (
       read: () => { objective_id: string; checkpoint: number },
     ) => void,
+    expectedDesignAppKind?: string,
   ): AsyncGenerator<ChatStreamFrame> {
     // Every timing mark is relative to this. Taken before the first await so it
     // includes the intent lookup the browser is already waiting through.
@@ -832,7 +1062,52 @@ export class AIChatService {
       return;
     }
 
+    // Valida el alcance de diseño del intent contra el `:kind` esperado de la ruta:
+    // un stream del editor exige `design_context` con el mismo `app_kind`, y un
+    // stream general rechaza intents creados para el editor de diseño.
+    if (expectedDesignAppKind) {
+      if (
+        !intent.design_context ||
+        intent.design_context.app_kind !== expectedDesignAppKind
+      ) {
+        yield {
+          type: 'error',
+          error:
+            'El stream no corresponde a una sesión de diseño válida para esta app.',
+        };
+        return;
+      }
+    } else if (intent.design_context) {
+      yield {
+        type: 'error',
+        error:
+          'Este stream pertenece al editor de diseño y no puede abrirse desde el chat general.',
+      };
+      return;
+    }
+
     let conversation = await this.getConversation(conversationId);
+
+    // Un stream de diseño exige que el hilo sea de esa superficie y de esa app:
+    // reutilizar el hilo general de Vex (que sigue en su listado) o el de otra
+    // app no debe colarse por aquí.
+    if (expectedDesignAppKind) {
+      const metadata = conversation.metadata as
+        | Record<string, unknown>
+        | null
+        | undefined;
+      if (
+        metadata?.surface !== VEX_DESIGN_CONVERSATION_SURFACE ||
+        metadata?.app_kind !== expectedDesignAppKind
+      ) {
+        yield {
+          type: 'error',
+          error:
+            'La conversación no corresponde a una sesión de diseño válida para esta app.',
+        };
+        return;
+      }
+    }
 
     if (conversation.status === 'archived') {
       yield { type: 'error', error: 'Conversation is archived' };
@@ -970,9 +1245,24 @@ export class AIChatService {
       yield { type: 'error', error: (err as Error).message };
       return;
     }
+    // Guardarraíl previo al turno (Vex texto, voz y diseño de apps): fuera de
+    // tema/abuso se responde con una redirección breve y no corren ni el
+    // modelo principal, ni las tools, ni la compactación, ni el título. Las
+    // continuaciones no traen texto de la persona. Apagado o con cualquier
+    // falla devuelve `null` y el turno sigue igual que siempre.
+    const guardCut = intent.continuation
+      ? null
+      : await this.guardTurn(
+          conversation,
+          intent.content,
+          agentKey,
+          intent.design_context ? 'design' : intent.speak ? 'voice' : 'text',
+        );
     // T22: hilos largos de Vex se resumen antes de armar la ventana; el frame
     // le avisa a la UI («Resumí la conversación anterior»).
-    const compaction = await this.compactVexHistory(conversation, agentKey);
+    const compaction = guardCut
+      ? { conversation, frame: null }
+      : await this.compactVexHistory(conversation, agentKey);
     conversation = compaction.conversation;
     if (compaction.frame) yield compaction.frame;
     const chatAgent = await this.resolveChatAgent(agentKey);
@@ -1006,17 +1296,32 @@ export class AIChatService {
     const vexTurn: VexTurnCollection | null =
       agentKey === VEX_AGENT_KEY ? { blocks: new Map(), plan: null } : null;
     let vexPlan: VexTurnCollection['plan'] = null;
-    // Título generado: solo hilos de Vex, solo el primer turno. Arranca ya, en
+    // Título generado: solo hilos de Vex, solo el primer turno real (los cortes
+    // del guardarraíl no cuentan, ver `noRealTurnYet`). Arranca ya, en
     // paralelo al modelo, y su promesa nunca rechaza (ver el servicio).
     const titleDeadline = Date.now() + TITLE_TIMEOUT_MS;
     const titleTask =
       vexTurn &&
       this.titles &&
-      conversation.messages.length === 0 &&
+      !guardCut &&
+      noRealTurnYet(conversation.messages) &&
       !intent.continuation &&
       intent.content
         ? this.titles.start(conversationId, intent.content, TITLE_TIMEOUT_MS)
         : null;
+    // Tie-breaker reading of a «sí/no» to a pending batch card. Runs beside
+    // the turn, never awaited by it and never rejecting: it only records
+    // conversation state next to the card.
+    if (
+      vexTurn &&
+      this.classifier &&
+      !guardCut &&
+      !intent.continuation &&
+      intent.content &&
+      conversation.messages.length > 0
+    ) {
+      void this.readPendingBatchReply(conversationId, intent.content);
+    }
     // Held back until after the audio and timing frames. Both the SSE controller
     // and the browser close the connection the moment `done` arrives, so anything
     // emitted after it is never seen. See the agent branch below for the original
@@ -1024,24 +1329,47 @@ export class AIChatService {
     // second set of frames with the same constraint.
     let doneChunk: AIStreamChunk | null = null;
 
-    if (agentEnabled) {
+    if (guardCut) {
+      // Same frames as a plain answer: text, spoken when the turn speaks, and
+      // a held `done` carrying the guardrail's own cost (persisted, never sent).
+      fullContent = guardCut.reply;
+      totalTokens = guardCut.tokens;
+      yield { type: 'text', content: fullContent };
+      voice?.push(fullContent);
+      doneChunk = { type: 'done', cost_usd: guardCut.cost_usd };
+    } else if (agentEnabled) {
       // The stream used to call `runStream()` with no tools regardless of
       // `agent_enabled`, so simply opening the SSE connection turned the agent
       // off — the same question answered with data over POST and with a shrug
       // over SSE. It now runs the identical loop, narrating each tool call.
-      const goal = await this.withBlockSelection(
+      const baseGoal = await this.withBlockSelection(
         intent.continuation
           ? CONTINUATION_GOALS[intent.continuation]
           : intent.content,
         agentKey,
         conversationId,
       );
+      const goal = intent.design_context?.prompt_context
+        ? `${intent.design_context.prompt_context}\n\nSolicitud del dueño:\n${baseGoal}`
+        : baseGoal;
       const activePlan =
         continuationPlan ?? (await this.planState.getActive(conversationId));
       const storedPlan = activePlan
         ? null
         : await this.planState.get(conversationId);
-      const base = this.resolveAgentLoopArgs(chatAgent, conversation, vexTurn);
+      const rawBase = this.resolveAgentLoopArgs(
+        chatAgent,
+        conversation,
+        vexTurn,
+        Boolean(intent.design_context),
+      );
+      const base = intent.design_context?.allowed_tools?.length
+        ? {
+            ...rawBase,
+            tools: intent.design_context.allowed_tools,
+            agent_allowed_tools: intent.design_context.allowed_tools,
+          }
+        : rawBase;
       let variables: Record<string, string> | VexiSnapshot;
       let storeMemory: string | undefined;
       if (agentKey === VEX_AGENT_KEY) {
@@ -1066,6 +1394,7 @@ export class AIChatService {
           speak: intent.speak,
           continuation: !!intent.continuation,
           storeMemory,
+          humanMessage: intent.content ?? undefined,
         },
       );
       if (durableArgs.durable) {
@@ -1271,6 +1600,10 @@ export class AIChatService {
         await voice.settle();
         for (const frame of voice.drain()) yield frame;
       }
+      // After the last audio frame: tells the client whether the audio it
+      // holds is the whole answer. A turn that lost segments must not be kept
+      // as the message's reusable audio («Escuchar» re-synthesizes instead).
+      if (typeof voice.status === 'function') yield voice.status();
       // Emitted last so the client can attach them to a turn it has fully
       // received. They are diagnostics, not content: nothing renders from them.
       for (const frame of voice.timings()) yield frame;
@@ -1328,6 +1661,7 @@ export class AIChatService {
       // Convive con los bloques/plan de Vex en el mismo objeto.
       const metadata = {
         ...{ stream_id: streamId },
+        ...(guardCut ? { guardrail: guardrailMark(guardCut) } : {}),
         ...(pendingProposal ? { pending_confirmation: pendingProposal } : {}),
         ...(pendingContinuation
           ? { pending_continuation: true, pending_text: fullContent }
@@ -1437,7 +1771,7 @@ export class AIChatService {
 
     // Vex genera su título arriba (`titleTask`); Vexi y los hilos legacy
     // conservan el primer mensaje recortado.
-    if (!vexTurn) {
+    if (!vexTurn && !guardCut) {
       await this.applyLegacyTitle(conversation, intent.content);
     }
 
@@ -1514,7 +1848,7 @@ export class AIChatService {
     conversation: ConversationWithMessages,
     content: string | undefined,
   ): Promise<void> {
-    if (conversation.messages.length === 0 && !conversation.title && content) {
+    if (noRealTurnYet(conversation.messages) && !conversation.title && content) {
       await this.prisma.ai_conversations.update({
         where: { id: conversation.id },
         data: { title: content.substring(0, 80) },
@@ -1883,6 +2217,38 @@ export class AIChatService {
     return typeof raw === 'string' && raw.trim() ? raw : null;
   }
 
+  /**
+   * El Vexi interno (dock del admin) está retirado: Vexi solo atiende a los
+   * clientes en las apps públicas (`ecommerce/vexi-public`, que no pasa por
+   * acá) y el trabajo de la tienda es de Vex. Se aplica en el borde HTTP de
+   * `store/ai-chat` (crear hilo, mensaje, stream-intent) para que un hilo de
+   * Vexi —nuevo o histórico— ya no pueda correr un turno. Leer el historial
+   * (`GET conversations[/:id]`) sigue abierto: queda solo de lectura.
+   *
+   * Con `conversationId` decide con el agente del hilo (y el override del
+   * mensaje); sin él, con lo que el hilo nuevo resolvería.
+   */
+  async assertInternalVexiRetired(
+    conversationId: number | null,
+    dto: { agent_key?: string; app_key?: string },
+  ): Promise<void> {
+    let agentKey: string | null;
+    if (conversationId === null) {
+      agentKey =
+        dto.agent_key ??
+        (!dto.app_key || dto.app_key === 'chat_assistant' ? 'vexi' : null);
+    } else {
+      const conversation = await this.getConversation(conversationId);
+      agentKey = this.turnAgentKey(conversation, dto.agent_key);
+    }
+    if (agentKey === INTERNAL_VEXI_AGENT_KEY) {
+      throw new VendixHttpException(
+        ErrorCodes.AI_AGENT_007,
+        'Vexi ahora solo atiende a tus clientes en tus apps públicas. Para el trabajo de la tienda usa Vex.',
+      );
+    }
+  }
+
   /** Aplica el agente configurable solo al chat por defecto, sin migrar hilos. */
   private turnAgentKey(
     conversation: ConversationWithMessages,
@@ -1925,22 +2291,26 @@ export class AIChatService {
       this.logger.warn(
         `AI agent lookup failed for '${agentKey}' — falling back to default turn behavior: ${(err as Error).message}`,
       );
-      return null;
+      return closedAgentFallback(agentKey);
     }
     if (!row || !row.is_active) {
       this.logger.warn(
         `AI agent '${agentKey}' not found or inactive — falling back to default turn behavior`,
       );
-      return null;
+      return closedAgentFallback(agentKey);
     }
-    if (row.app_key && row.system_prompt) {
+    // R1: the `vexi` row points at the public `vexi_storefront` app (so the
+    // superadmin sheet configures the public chat). Staff turns (the admin
+    // dock) keep their own `chat_assistant` app and its `{{business_metrics}}`.
+    const appKey = staffTurnAppKey(row.key, row.app_key);
+    if (appKey && row.system_prompt) {
       this.logger.warn(
         `AI agent '${agentKey}' defines both app_key and system_prompt — the app owns the prompt and system_prompt is ignored`,
       );
     }
     return {
       key: row.key,
-      app_key: row.app_key,
+      app_key: appKey,
       system_prompt: row.system_prompt,
       allowed_tools: row.allowed_tools ?? [],
       denied_tools: row.denied_tools ?? [],
@@ -1961,6 +2331,69 @@ export class AIChatService {
    * without `VexBlockService` (positional test constructions) there is simply
    * no selection to fold.
    */
+  /**
+   * When the conversation has a write-batch card still waiting for approval,
+   * asks the classifier how the person's reply reads (accept / reject /
+   * ambiguous / unavailable) and stores it as conversation state keyed by the
+   * batch. Never alters the reply, never approves: the card stays the only
+   * authority, and `ambiguous`/`unavailable` change nothing for the turn.
+   */
+  async readPendingBatchReply(
+    conversationId: number,
+    reply: string,
+  ): Promise<void> {
+    if (!this.classifier) return;
+    try {
+      const batch = await this.prisma.ai_agent_write_batches.findFirst({
+        where: {
+          conversation_id: conversationId,
+          status: 'proposed',
+          expires_at: { gt: new Date() },
+        },
+        orderBy: { created_at: 'desc' },
+        select: { id: true, goal: true, step_count: true },
+      });
+      if (!batch) return;
+      const verdict = await this.classifier.readConfirmation(
+        reply,
+        `¿Aplico el lote «${batch.goal}» (${batch.step_count} cambio(s))?`,
+      );
+      // Fresh read right before the write: other keys stay as they are now.
+      const row = await this.prisma.ai_conversations.findFirst({
+        where: { id: conversationId },
+        select: { metadata: true },
+      });
+      if (!row) return;
+      const metadata =
+        row.metadata &&
+        typeof row.metadata === 'object' &&
+        !Array.isArray(row.metadata)
+          ? (row.metadata as Record<string, unknown>)
+          : {};
+      await this.prisma.ai_conversations.update({
+        where: { id: conversationId },
+        data: {
+          metadata: {
+            ...metadata,
+            [VEX_CONFIRMATION_READING_KEY]: {
+              batch_id: batch.id,
+              verdict: verdict.value,
+              ...('reason' in verdict ? { reason: verdict.reason } : {}),
+              ...(verdict.criteria_version
+                ? { criteria_version: verdict.criteria_version }
+                : {}),
+              read_at: new Date().toISOString(),
+            },
+          } as Prisma.InputJsonValue,
+        },
+      });
+    } catch (error) {
+      this.logger.debug(
+        `vex_classifier confirmation reading skipped: ${error instanceof Error ? error.message : 'unknown'}`,
+      );
+    }
+  }
+
   private async withBlockSelection(
     goal: string,
     agentKey: string | null,
@@ -1997,6 +2430,28 @@ export class AIChatService {
     );
   }
 
+  /**
+   * F4: the card is shown again only if approving it can still succeed: the
+   * server holds hashes for this same `plan_id` and they have not expired
+   * (`PlanApprovalService.approvePlan` checks exactly this). Otherwise a
+   * re-shown card would answer `plan_mismatch`/`plan_expired` forever.
+   */
+  private async isApprovablePlan(
+    conversationId: number,
+    planId: string,
+  ): Promise<boolean> {
+    const record = await this.planState.getStepHashRecord(conversationId);
+    const createdAt = record.created_at
+      ? new Date(record.created_at).getTime()
+      : NaN;
+    return (
+      record.steps.length > 0 &&
+      record.plan_id === planId &&
+      Number.isFinite(createdAt) &&
+      Date.now() - createdAt < PLAN_MAX_AGE_MS
+    );
+  }
+
   /** The same durable plan/context builder for POST and SSE, never Vex hooks in Vexi. */
   private async durableTurnArgs(
     conversation: ConversationWithMessages,
@@ -2008,6 +2463,11 @@ export class AIChatService {
       continuation?: boolean;
       /** F4 T31: "Memoria de la tienda" block from `buildVexSnapshot`. */
       storeMemory?: string;
+      /**
+       * F4: what the person typed, before block-selection or design context
+       * is appended to `goal`. Only this text is read as «hazlo»/«sí».
+       */
+      humanMessage?: string;
     } = {},
   ) {
     if (!this.durableSessions)
@@ -2016,6 +2476,31 @@ export class AIChatService {
       throw new BadRequestException(
         'No está disponible el circuito de aprobación de este agente.',
       );
+    // F4 (conversation 314): «hazlo»/«sí» while the card still waits shows
+    // that card again. The objective is not opened, so its proposal is not
+    // withdrawn; without a real `proposed` effect it is a normal turn.
+    if (
+      agentKey === VEX_AGENT_KEY &&
+      !options.continuation &&
+      options.humanMessage
+    ) {
+      const livePlan = liveProposedPlan(conversation.messages);
+      if (
+        livePlan &&
+        (await this.durableSessions.keepsLiveCard(
+          conversation.id,
+          agentKey,
+          options.humanMessage,
+        )) &&
+        (await this.isApprovablePlan(conversation.id, livePlan.plan_id))
+      )
+        return {
+          durable: undefined,
+          conversation_id: conversation.id,
+          messages: [] as AIMessage[],
+          reshow_plan: livePlan,
+        };
+    }
     const session = await this.durableSessions.open(
       conversation.id,
       agentKey,
@@ -2162,6 +2647,7 @@ export class AIChatService {
     agent: ResolvedChatAgent | null,
     conversation: ConversationWithMessages,
     vexTurn?: VexTurnCollection | null,
+    hasDesignContext = false,
   ): {
     app_key?: string;
     system_prompt?: string;
@@ -2182,6 +2668,13 @@ export class AIChatService {
     const tools =
       agent.allowed_tools.length > 0 ? agent.allowed_tools : undefined;
     const max_iterations = agent.max_iterations ?? undefined;
+    // Las herramientas `vex_design_*` solo pertenecen al editor de diseño: en
+    // cualquier turno normal de `/admin/vex` (sin `intent.design_context`) se
+    // excluyen explícitamente vía `agent_denied_tools`.
+    const deniedTools =
+      agent.key === VEX_AGENT_KEY && !hasDesignContext
+        ? Array.from(new Set([...agent.denied_tools, ...VEX_DESIGN_TOOL_NAMES]))
+        : agent.denied_tools;
     const scope = {
       // Solo viaja cuando la fila lo define: sin valor el loop usa su default
       // y la forma de los argumentos no cambia para los demás agentes.
@@ -2191,8 +2684,7 @@ export class AIChatService {
       agent_key: agent.key,
       agent_allowed_tools:
         agent.allowed_tools.length > 0 ? agent.allowed_tools : undefined,
-      agent_denied_tools:
-        agent.denied_tools.length > 0 ? agent.denied_tools : undefined,
+      agent_denied_tools: deniedTools.length > 0 ? deniedTools : undefined,
       conversation_id: conversation.id,
     };
     // Solo Vex propone planes completos y compacta a bloques: el cableado viaja
@@ -2587,6 +3079,37 @@ export class AIChatService {
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * Pre-turn guardrail (`AgentGuardrailService`) for every store-admin chat
+   * turn: Vex text and voice, and the app design chat (same entry). The scope
+   * is the store's administration (`vex`); tokens go to the turn agent's own
+   * counter. `null` = the turn goes on as always (off, in scope, unclear,
+   * low confidence or any failure: fail-open).
+   */
+  private async guardTurn(
+    conversation: ConversationWithMessages,
+    content: string | undefined,
+    agentKey: string | null | undefined,
+    surface: GuardrailSurface,
+  ): Promise<GuardrailCut | null> {
+    if (!this.guardrail || !content?.trim()) return null;
+    const decision = await this.guardrail.check({
+      agent: 'vex',
+      subject: `s${conversation.store_id}:u${conversation.user_id}`,
+      message: content,
+      history: conversation.messages.map((m) => ({
+        role: m.role,
+        content: m.content,
+      })),
+      surface,
+      quotaAgent:
+        agentKey === VEX_AGENT_KEY ? 'vex' : agentKey === 'vexi' ? 'vexi' : null,
+      conversationId: conversation.id,
+      tokensSavedEstimate: averageAnswerTokens(conversation.messages),
+    });
+    return decision.action === 'pass' ? null : decision;
   }
 
   /**

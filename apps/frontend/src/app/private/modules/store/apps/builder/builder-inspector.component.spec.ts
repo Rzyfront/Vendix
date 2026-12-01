@@ -1,8 +1,14 @@
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { of } from 'rxjs';
 
+import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
+import { ProductsService } from '../../products/services/products.service';
 import { LANDING_BUILDER_CATALOG } from '../landing-builder/landing-builder.catalog';
 import { PRODUCT_PAGE_BUILDER_CATALOG } from '../page-builder/product-page/product-page-builder';
+import { BOOKING_BUILDER_CATALOG } from '../page-builder/booking/booking-builder';
+import { SERVICE_PAGE_BUILDER_CATALOG } from '../page-builder/service-page/service-page-builder';
+import { StoreAppsService } from '../services/store-apps.service';
 import { BuilderInspectorComponent, BuilderPropChange } from './builder-inspector.component';
 import type { BuilderBlock, BuilderCatalog } from './builder.types';
 
@@ -143,5 +149,131 @@ describe('BuilderInspectorComponent (F6-A)', () => {
     slider = el().querySelector('[data-field="overlay_opacity"] input[type="range"]') as HTMLInputElement;
     expect(slider.value).toBe('40');
     expect(slider.getAttribute('aria-valuetext')).toBe('40 %');
+  });
+
+  it('en el bloque products muestra selector de selección, variantes, diseño y solo abre app-product-selector en modo manual', async () => {
+    const productsSpy = jasmine.createSpyObj<ProductsService>('ProductsService', ['getProducts', 'getProductById']);
+    productsSpy.getProducts.and.returnValue(of({ data: [], meta: { total: 0, page: 1, limit: 25, total_pages: 1 } } as any));
+    productsSpy.getProductById.and.returnValue(of(null as any));
+
+    TestBed.configureTestingModule({
+      imports: [BuilderInspectorComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: ProductsService, useValue: productsSpy },
+        {
+          provide: CurrencyFormatService,
+          useValue: { currencyCode: signal('COP'), format: (v: number) => `$${v}`, loadCurrency: () => {} },
+        },
+      ],
+    });
+    fixture = TestBed.createComponent(BuilderInspectorComponent);
+    fixture.componentRef.setInput('catalog', PRODUCT_PAGE_BUILDER_CATALOG);
+    fixture.componentRef.setInput('block', { id: 'p1', type: 'products', props: { selection: 'auto' } });
+    changes = [];
+    fixture.componentInstance.propChange.subscribe((c) => changes.push(c));
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(el().querySelector('[data-field="selection"]')).not.toBeNull();
+    expect(el().querySelector('[data-field="show_variants"]')).not.toBeNull();
+    expect(el().querySelector('[data-field="layout"]')).not.toBeNull();
+    // En modo automático el selector manual de productos no se muestra
+    expect(el().querySelector('app-product-selector')).toBeNull();
+
+    // Al cambiar a manual aparece app-product-selector
+    fixture.componentRef.setInput('block', { id: 'p1', type: 'products', props: { selection: 'manual', product_ids: [5] } });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(el().querySelector('app-product-selector')).not.toBeNull();
+  });
+  describe('apps-booking-detail', () => {
+    async function renderWith(block: BuilderBlock, catalog: BuilderCatalog) {
+      TestBed.configureTestingModule({
+        imports: [BuilderInspectorComponent],
+        providers: [
+          provideZonelessChangeDetection(),
+          {
+            provide: StoreAppsService,
+            useValue: { servicePagePreviewContext: () => of({ data: { services: [], featured_service_ids: [], products: [] } }) },
+          },
+          {
+            provide: CurrencyFormatService,
+            useValue: { currencyCode: signal('COP'), format: (v: number) => `$${v}`, loadCurrency: () => {} },
+          },
+        ],
+      });
+      fixture = TestBed.createComponent(BuilderInspectorComponent);
+      fixture.componentRef.setInput('catalog', catalog);
+      fixture.componentRef.setInput('block', block);
+      fixture.componentRef.setInput('appKind', catalog.appKind);
+      changes = [];
+      fixture.componentInstance.propChange.subscribe((c) => changes.push(c));
+      fixture.detectChanges();
+      await fixture.whenStable();
+    }
+
+    const condition = (key: string) => el().querySelector('[data-condition="' + key + '"]') as HTMLSelectElement;
+
+    it('el bloque de servicios muestra el selector de servicios solo en selección manual', async () => {
+      await renderWith({ id: 'services', type: 'services', props: {} }, SERVICE_PAGE_BUILDER_CATALOG);
+      expect(el().querySelector('[data-testid="app-service-selector"]')).toBeNull();
+
+      fixture.componentRef.setInput('block', { id: 'services', type: 'services', props: { selection: 'manual', service_ids: [4] } });
+      fixture.detectChanges();
+      expect(el().querySelector('[data-field="service_ids"] [data-testid="app-service-selector"]')).not.toBeNull();
+    });
+
+    it('las condiciones se eligen por dato y vaciarlas quita visible_when', async () => {
+      await renderWith({ id: 'faq', type: 'faq', props: { visible_when: { sells: true } } }, BOOKING_BUILDER_CATALOG);
+      expect(condition('sells').value).toBe('true');
+      expect(condition('has_photos').value).toBe('');
+
+      condition('has_photos').value = 'false';
+      condition('has_photos').dispatchEvent(new Event('change'));
+      expect(changes[changes.length - 1]).toEqual({
+        blockId: 'faq',
+        key: 'visible_when',
+        value: { sells: true, has_photos: false },
+      });
+
+      condition('sells').value = '';
+      condition('sells').dispatchEvent(new Event('change'));
+      expect(changes[changes.length - 1]).toEqual({ blockId: 'faq', key: 'visible_when', value: undefined });
+    });
+
+    it('Product Page no ofrece condiciones por bloque', async () => {
+      await renderWith({ id: 'faq', type: 'faq', props: {} }, PRODUCT_PAGE_BUILDER_CATALOG);
+      expect(el().querySelector('[data-testid="builder-conditions"]')).toBeNull();
+    });
+
+    it('stay_detail y services pintan los switches según su defaultValue cuando faltan en props', async () => {
+      const checkedOf = (key: string) =>
+        (el().querySelector(`[data-field="${key}"] input[type="checkbox"]`) as HTMLInputElement).checked;
+
+      await renderWith({ id: 'stay', type: 'stay_detail', props: {} }, BOOKING_BUILDER_CATALOG);
+      expect(checkedOf('show_duration')).toBeTrue();
+      expect(checkedOf('show_capacity')).toBeTrue();
+      expect(checkedOf('show_inclusions')).toBeTrue();
+      expect(checkedOf('show_cancellation')).toBeTrue();
+      expect(checkedOf('show_deposit')).toBeFalse();
+      expect(checkedOf('show_note')).toBeFalse();
+
+      // Un `false` explícito apaga el switch aunque su `defaultValue` sea `true`.
+      fixture.componentRef.setInput('block', { id: 'stay', type: 'stay_detail', props: { show_duration: false, show_deposit: true } });
+      fixture.detectChanges();
+      expect(checkedOf('show_duration')).toBeFalse();
+      expect(checkedOf('show_deposit')).toBeTrue();
+
+      TestBed.resetTestingModule();
+      await renderWith({ id: 'services', type: 'services', props: {} }, SERVICE_PAGE_BUILDER_CATALOG);
+      expect(checkedOf('show_duration')).toBeTrue();
+      expect(checkedOf('show_price')).toBeTrue();
+
+      fixture.componentRef.setInput('block', { id: 'services', type: 'services', props: { show_duration: false } });
+      fixture.detectChanges();
+      expect(checkedOf('show_duration')).toBeFalse();
+      expect(checkedOf('show_price')).toBeTrue();
+    });
   });
 });

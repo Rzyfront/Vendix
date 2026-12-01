@@ -109,6 +109,48 @@ export function coversSpan(byWeekday: Map<number, ClockWindow[]>, weekday: numbe
   return coverageForDate(byWeekday, weekday).some((s) => startMin >= s.startMin && endMin <= s.endMin);
 }
 
+/**
+ * QUI-1060 — a service of a full day or more (`>= 1440` min) never fits one
+ * working day, so availability offers it as ONE departure at the opening of the
+ * day (it runs through the following days). Every validator uses this same
+ * threshold so what availability offers is exactly what booking accepts.
+ */
+export const MULTI_DAY_MIN_MINUTES = DAY_MIN;
+
+export function isMultiDaySpan(minutes: number): boolean {
+  return minutes >= MULTI_DAY_MIN_MINUTES;
+}
+
+/** True when `startMin` falls inside a span of `spans` (the departure of a multi-day service). */
+export function startsWithinSpans(spans: Span[], startMin: number): boolean {
+  return spans.some((s) => startMin >= s.startMin && startMin < s.endMin);
+}
+
+/** `startsWithinSpans` over the weekly coverage of `weekday` (overnight spill included). */
+export function startsWithin(byWeekday: Map<number, ClockWindow[]>, weekday: number, startMin: number): boolean {
+  return startsWithinSpans(coverageForDate(byWeekday, weekday), startMin);
+}
+
+/**
+ * QUI-1060 — Prisma `where` for the bookings that can overlap a scan that starts
+ * on `scanFrom` and ends on `scanTo` (`YYYY-MM-DD`): the ones that START inside
+ * it plus the multi-day ones that started before and are still running.
+ */
+export function bookingsOverlappingRangeWhere(scanFrom: string, scanTo: string) {
+  const from = new Date(`${scanFrom}T00:00:00.000Z`);
+  return {
+    OR: [
+      { date: { gte: from, lte: new Date(`${scanTo}T00:00:00.000Z`) } },
+      { date: { lt: from }, end_date: { gte: from } },
+    ],
+  };
+}
+
+/** Days after the start day a span of `minutes` can reach (start late on the day included). */
+export function daysReachedBy(minutes: number): number {
+  return Math.max(1, Math.ceil(minutes / DAY_MIN) + 1);
+}
+
 /** Intersection of one span with a list of spans (empty intersections dropped). */
 export function intersectSpans(span: Span, list: Span[]): Span[] {
   const out: Span[] = [];

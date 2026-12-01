@@ -32,7 +32,7 @@ import { CrmService } from './crm.service';
 import { CrmOpenOpportunity, CrmPerson, CrmTask, SaveCrmTask, personName } from './crm.interface';
 import {
   CRM_TASK_MAX_SUPPORTERS,
-  crmCanSeeAll,
+  crmCanSeeAllTasks,
   fromLocalInput,
   isTaskSupporter,
   openOpportunityLabel,
@@ -249,7 +249,7 @@ export class TaskFormModalComponent {
   protected readonly assigneeLabel = signal<string | null>(null);
   protected readonly customer = signal<CustomerSelectOption | null>(null);
   protected readonly saving = signal(false);
-  protected readonly canSeeAll = () => crmCanSeeAll(this.auth);
+  protected readonly canSeeAll = () => crmCanSeeAllTasks(this.auth);
   protected readonly fixedCustomerName = () => personName(this.fixedCustomer());
 
   /** Open opportunities of the customer (create) or the linked one (edit). */

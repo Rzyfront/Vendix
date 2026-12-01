@@ -28,6 +28,13 @@ import { collectToolCatalog, inertDeps } from './tool-catalog.test-helper';
  * caller). A business-data tool must declare permissions instead.
  */
 const PUBLIC_TOOLS = [
+  // Vexi público F2: the published catalog of the store the visitor is on, and
+  // proposal cards that never write. The registry offers/executes them only
+  // for the closed-catalog public agent, never in a staff turn.
+  'storefront_search_products',
+  'storefront_propose_order',
+  'storefront_propose_booking',
+  'storefront_propose_request',
   // api-bridge: per-route permission check + the caller's own token
   'list_endpoints',
   'call_endpoint',
@@ -56,7 +63,15 @@ const PUBLIC_TOOLS = [
   // F5/T34: proposes a batch and never writes; every step is re-checked by
   // this same role gate at approval, so it grants no business permission.
   'propose_write_batch',
+  // Vex T5: same reach as POST /support/tickets (no permission there); writes
+  // only after the person approves the card and only for a missing capability.
+  'request_capability',
   // agent scaffolding
+  // turn-close contract: no effects, no data, nothing to confirm (it only
+  // marks that the agent closed its turn). It was public before this list and
+  // the reviewed list simply never included it; the PR regression run is the
+  // first that exercises this spec on a branch, which is why it surfaced now.
+  'finish_turn',
   'search_tools',
   'suggest_followup',
   'propose_plan',
@@ -72,6 +87,10 @@ const PUBLIC_TOOLS = [
   'load_recipe',
   'queue_task',
   'bulk_prepare',
+  // Vex bulk-import F3: header inspection over caller's own attachment and status
+  // of caller's own (store_id, user_id) session; never reads business tables or writes.
+  'bulk_map_columns',
+  'bulk_session_status',
   'vex_render_table',
   'vex_render_chart',
   'vex_render_kpi',
@@ -248,10 +267,15 @@ describe('T13 role gate — the whole tool catalog', () => {
   it('a user without permissions only sees public tools; the owner sees every tool', () => {
     const registry = new AIToolRegistry(confirmations as any);
     registry.registerMany(catalog.map((c) => c.tool));
+    // Storefront tools (F2) are public but only for the public agent: a staff
+    // catalog never lists them, whatever the permissions.
+    const staffPublic = PUBLIC_TOOLS.filter((n) => !n.startsWith('storefront_'));
     const visible = registry.getAvailableDefinitions([]).map((d) => d.function.name).sort();
-    expect(visible).toEqual(PUBLIC_TOOLS);
+    expect(visible).toEqual(staffPublic);
     const every = [...new Set(catalog.flatMap((c) => c.tool.requiredPermissions ?? []))];
-    expect(registry.getAvailableDefinitions(every)).toHaveLength(registry.getAll().length);
+    expect(registry.getAvailableDefinitions(every)).toHaveLength(
+      registry.getAll().filter((t) => t.domain !== 'storefront').length,
+    );
     expect(registry.getDeniedPermissions(every)).toEqual([]);
   });
 

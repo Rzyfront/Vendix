@@ -18,6 +18,6 @@ import { StoreBootstrapHelper } from '@common/helpers/store-bootstrap.helper';
     DomainGeneratorHelper,
     StoreBootstrapHelper,
   ],
-  exports: [StoresService],
+  exports: [StoresService, StoresDashboardService],
 })
 export class StoresModule {}

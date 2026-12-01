@@ -50,6 +50,7 @@ const SOURCES: SchedulingSources = {
   ],
   status_groups: [{ value: 'pending', label: 'Pendiente' }],
   staff: [{ id: 3, name: 'Ana' }],
+  assignees: [],
 };
 
 const EVENT: SchedulingEvent = {
@@ -74,11 +75,12 @@ const EVENT: SchedulingEvent = {
   detail: 'Corte de cabello',
 };
 
-let sse: { canStream: jasmine.Spy; listen: jasmine.Spy };
+let sse: { listenForStore: jasmine.Spy };
 let counter: { count: ReturnType<typeof signal<number>>; watch: jasmine.Spy };
 
 function setup(sources: SchedulingSources = SOURCES) {
-  sse = { canStream: jasmine.createSpy('canStream').and.returnValue(true), listen: jasmine.createSpy('listen') };
+  // QUI-1001: the pages listen on the stream of the store industry (`listenForStore`).
+  sse = { listenForStore: jasmine.createSpy('listenForStore').and.returnValue(true) };
   counter = { count: signal(3), watch: jasmine.createSpy('watch') };
   const api = {
     getSources: jasmine.createSpy('getSources').and.returnValue(of(sources)),
@@ -339,10 +341,10 @@ describe('Agenda unificada F1 — lo que se portó de las pantallas viejas', () 
       const api = setup();
       const fixture = TestBed.createComponent(page as any);
       const cmp = fixture.componentInstance as any;
-      expect(sse.listen).toHaveBeenCalledTimes(1);
+      expect(sse.listenForStore).toHaveBeenCalledTimes(1);
       expect(counter.watch).toHaveBeenCalledTimes(1);
       const calls = (page === SchedulingListPageComponent ? api.getEvents : api.getCalendar).calls.count();
-      sse.listen.calls.mostRecent().args[1]();
+      sse.listenForStore.calls.mostRecent().args[1]();
       expect((page === SchedulingListPageComponent ? api.getEvents : api.getCalendar).calls.count()).toBe(calls + 1);
       expect(cmp.loading()).toBeFalse();
       const button = cmp.headerActions().find((a: any) => a.id === '/admin/reservations/reschedule-requests');
@@ -354,7 +356,7 @@ describe('Agenda unificada F1 — lo que se portó de las pantallas viejas', () 
   it('sin pedidos no abre el SSE; sin reservas no cuenta reagendas', () => {
     setup({ ...SOURCES, types: [{ value: 'booking', label: 'Reserva de servicio' }] });
     TestBed.createComponent(SchedulingListPageComponent);
-    expect(sse.listen).not.toHaveBeenCalled();
+    expect(sse.listenForStore).not.toHaveBeenCalled();
     expect(counter.watch).toHaveBeenCalled();
     TestBed.resetTestingModule();
     setup({ ...SOURCES, types: [{ value: 'scheduled_order', label: 'Pedido programado' }], staff: [] });

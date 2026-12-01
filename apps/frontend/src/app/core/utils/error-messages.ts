@@ -22,6 +22,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   SYS_CONFLICT_001: 'El recurso ya existe o esta en conflicto.',
   // 503: transacción vencida (P2028) o pool agotado (P2024). Reintentable.
   SYS_BUSY_001: 'El sistema está ocupado, intenta de nuevo en unos segundos',
+  AUTH_STREAM_TICKET_UNAVAILABLE:
+    'El servicio de actualizaciones en tiempo real no está disponible temporalmente. Intenta de nuevo en unos segundos.',
 
   // Tarifas: la regla de ajuste (precio fijo, monto o porcentaje) sin valor.
   PRICE_TIER_ADJUSTMENT_001:
@@ -121,6 +123,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   AUTH_CREATE_001: 'Error al crear el usuario.',
   AUTH_VALIDATE_001: 'La validacion de autenticacion fallo.',
   AUTH_DUP_001: 'Ya existe un usuario con este email.',
+  USER_USERNAME_TAKEN: 'Ese nombre de usuario ya está en uso.',
   AUTH_PERM_001: 'No tiene permisos para realizar esta accion.',
   BANK_ACCOUNT_NOT_FOUND: 'No se encontro la cuenta bancaria.',
   BANK_ACCOUNT_DUPLICATE: 'Ya existe una cuenta bancaria con ese numero.',
@@ -311,6 +314,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ORD_VALIDATE_001: 'La validacion de la orden fallo.',
   ORD_PERM_001: 'No tiene permisos para acceder a esta orden.',
   ORD_STATUS_001: 'Estado de orden invalido.',
+  // QUI-1063 — la orden nace de una reserva de hotel: su ciclo lo manda la reserva.
+  ORD_RESERVATION_LOCKED_001:
+    'Esta orden pertenece a una reserva de hotel. Gestiónala desde la reserva en Hotelería; no se reactiva desde Órdenes.',
   ORD_CANCEL_STOCK_COMMITTED_001:
     'Esta orden tiene inventario consumido o evidencia de entrega. No se puede anular: revisa la entrega y tramita una devolución real; si es un caso anterior sin entrega, requiere conciliación de inventario.',
   ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001:

@@ -29,6 +29,7 @@ import { OnboardingService } from '../organization/onboarding/onboarding.service
 import { DefaultPanelUIService } from '../../common/services/default-panel-ui.service';
 import { toTitleCase } from '@common/utils/format.util';
 import { emailEquals, normalizeEmail } from '@common/utils/email.util';
+import { generateUniqueUsername } from '@common/utils/username.util';
 import { mergeUserConfigPanelUi } from '../../common/utils/panel-ui-merge.util';
 import { buildActiveUserRolesWhere } from '@common/utils/role-scope.util';
 import { omitSensitiveUserFields } from '@common/utils/safe-user-select.util';
@@ -55,6 +56,10 @@ import { Prisma, organizations } from '@prisma/client';
 import { recordTriggerEvent } from '../store/workflows/engine/workflow-trigger.outbox';
 import { mergeStoreSettingsWithDefaults } from '../store/settings/defaults/default-store-settings';
 import { signUserAvatar } from './helpers/sign-user-avatar.helper';
+import {
+  PasswordRecoveryAccount,
+  sanitizeEmailFailureReason,
+} from './helpers/password-recovery-audit.util';
 import { parseUserDocumentType } from '../../common/constants/document-types';
 
 /**
@@ -2813,11 +2818,12 @@ export class AuthService {
     const genericMessage =
       'Si el email existe, recibirás instrucciones para restablecer tu contraseña';
 
-    const user = await this.resolvePasswordRecoveryAccount(email, vlink);
-    if (!user) {
+    const recovery = await this.resolvePasswordRecoveryAccount(email, vlink);
+    if (!recovery) {
       await this.logSuppressedPasswordRecovery(email);
       return { message: genericMessage };
     }
+    const { user, storeId } = recovery;
 
     // QUI-1045 — una cuenta que no puede usar el enlace no lo recibe: sin
     // token ni correo, con el mismo mensaje genérico (anti-enumeración).
@@ -2847,20 +2853,28 @@ export class AuthService {
       },
     });
 
-    const emailSent = await this.deliverPasswordResetEmail(
+    const delivery = await this.deliverPasswordResetEmail(
       user,
       token,
       'forgotPassword',
     );
 
-    // Registrar auditoría de solicitud de recuperación
+    // Registrar auditoría de solicitud de recuperación. QUI-943: la petición
+    // es pública (sin contexto de tenant), así que la organización y la tienda
+    // del usuario viajan explícitas; sin ellas la fila quedaba con
+    // organization_id nulo y el dueño no la veía en su auditoría.
     await this.auditService.logAuth(
       user.id,
       AuditAction.PASSWORD_RESET,
       {
         method: 'forgot_password_request',
         success: true,
-        email_sent: emailSent,
+        email_sent: delivery.sent,
+        ...(delivery.failureReason && {
+          email_failure_reason: delivery.failureReason,
+        }),
+        organization_id: user.organization_id ?? undefined,
+        store_id: storeId ?? undefined,
       },
       undefined, // IP no disponible en este contexto
       undefined, // User-Agent no disponible en este contexto
@@ -2915,12 +2929,7 @@ export class AuthService {
   private async resolvePasswordRecoveryAccount(
     email: string,
     vlink?: string,
-  ): Promise<{
-    id: number;
-    email: string | null;
-    first_name: string;
-    state: string;
-  } | null> {
+  ): Promise<{ user: PasswordRecoveryAccount; storeId: number | null } | null> {
     const slug = vlink?.trim();
 
     if (slug) {
@@ -2935,11 +2944,13 @@ export class AuthService {
             organization_id: organization.id,
           },
         });
-        if (orgUser) return orgUser;
+        if (orgUser) {
+          return { user: orgUser, storeId: orgUser.main_store_id ?? null };
+        }
       } else {
         const stores = await this.prismaService.stores.findMany({
           where: { slug },
-          select: { organization_id: true },
+          select: { id: true, organization_id: true },
         });
         const organizationIds = [
           ...new Set(stores.map((store) => store.organization_id)),
@@ -2953,13 +2964,26 @@ export class AuthService {
               state: { in: [...PASSWORD_RECOVERY_USER_STATES] },
             },
           });
-          if (storeAccounts.length === 1) return storeAccounts[0];
+          if (storeAccounts.length === 1) {
+            const account = storeAccounts[0];
+            // El slug de tienda es único dentro de su organización: la tienda
+            // del V-link es la de la organización de la cuenta.
+            const store = stores.find(
+              (candidate) =>
+                candidate.organization_id === account.organization_id,
+            );
+            return {
+              user: account,
+              storeId: store?.id ?? account.main_store_id ?? null,
+            };
+          }
         }
       }
     }
 
     const lookup = await this.findUserAccountsByEmail(email);
-    return lookup.matchType === 'single_account' ? lookup.user : null;
+    if (lookup.matchType !== 'single_account' || !lookup.user) return null;
+    return { user: lookup.user, storeId: lookup.user.main_store_id ?? null };
   }
 
   /**
@@ -2970,17 +2994,19 @@ export class AuthService {
    * el correo no hubiera salido (QUI-943). El log usa el id de usuario, nunca
    * el email, y la respuesta al cliente sigue siendo la genérica.
    *
-   * @returns true solo si el proveedor confirmó el envío.
+   * @returns `sent` true solo si el proveedor confirmó el envío; si no,
+   *   `failureReason` con el motivo apto para auditoría (sin correos ni
+   *   credenciales, ver `sanitizeEmailFailureReason`).
    */
   private async deliverPasswordResetEmail(
     user: { id: number; email: string | null; first_name: string },
     token: string,
     flow: 'forgotPassword' | 'forgotPasswordCustomer',
     options?: PasswordResetEmailOptions,
-  ): Promise<boolean> {
+  ): Promise<{ sent: boolean; failureReason?: string }> {
     if (!user.email) {
       this.logger.warn(`${flow}: user ${user.id} has no email — reset not sent`);
-      return false;
+      return { sent: false, failureReason: 'no_email' };
     }
 
     try {
@@ -2992,17 +3018,25 @@ export class AuthService {
       );
 
       if (!result?.success) {
-        this.logger.error(
-          `${flow}: reset email for user ${user.id} was not sent: ${result?.error ?? 'unknown provider error'}`,
+        const reason = sanitizeEmailFailureReason(
+          'provider_rejected',
+          result?.error,
         );
-        return false;
+        this.logger.error(
+          `${flow}: reset email for user ${user.id} was not sent: ${reason}`,
+        );
+        return { sent: false, failureReason: reason };
       }
-      return true;
+      return { sent: true };
     } catch (error) {
-      this.logger.error(
-        `${flow}: reset email for user ${user.id} failed: ${error instanceof Error ? error.message : String(error)}`,
+      const reason = sanitizeEmailFailureReason(
+        'provider_error',
+        error instanceof Error ? error.message : String(error),
       );
-      return false;
+      this.logger.error(
+        `${flow}: reset email for user ${user.id} failed: ${reason}`,
+      );
+      return { sent: false, failureReason: reason };
     }
   }
 
@@ -3101,7 +3135,7 @@ export class AuthService {
     const branding = await this.emailBrandingService.getStoreBranding(store_id);
 
     // 7. Enviar email de recuperación (fallos del proveedor quedan en log)
-    const emailSent = await this.deliverPasswordResetEmail(
+    const delivery = await this.deliverPasswordResetEmail(
       user,
       token,
       'forgotPasswordCustomer',
@@ -3115,7 +3149,12 @@ export class AuthService {
       {
         method: 'forgot_password_customer_request',
         success: true,
-        email_sent: emailSent,
+        email_sent: delivery.sent,
+        ...(delivery.failureReason && {
+          email_failure_reason: delivery.failureReason,
+        }),
+        organization_id: store.organization_id,
+        store_id: store.id,
       },
       undefined, // IP no disponible en este contexto
       undefined, // User-Agent no disponible en este contexto
@@ -3202,6 +3241,8 @@ export class AuthService {
         method: 'password_reset_token',
         success: true,
         token_used: true,
+        // QUI-943: visible en la auditoría de la organización del usuario.
+        organization_id: resetToken.users.organization_id,
       },
       undefined, // IP no disponible en este contexto
       undefined, // User-Agent no disponible en este contexto
@@ -4099,25 +4140,13 @@ export class AuthService {
     return 'other';
   }
 
-  // Generar username único basado en email
+  // Generar username único basado en email (≤ 50 caracteres, ver username.util)
   private async generateUniqueUsername(email: string): Promise<string> {
-    const baseUsername = email.split('@')[0];
-    let username = baseUsername;
-    let counter = 1;
-
-    // Verificar si el username ya existe
-    while (await this.prismaService.users.findFirst({ where: { username } })) {
-      username = `${baseUsername}${counter}`;
-      counter++;
-      // Límite de seguridad para evitar bucles infinitos
-      if (counter > 100) {
-        // Si hay demasiadas colisiones, agregar timestamp
-        username = `${baseUsername}_${Date.now()}`;
-        break;
-      }
-    }
-
-    return username;
+    return generateUniqueUsername(
+      email.split('@')[0],
+      async (username) =>
+        !!(await this.prismaService.users.findFirst({ where: { username } })),
+    );
   }
 
   private generateTemporaryPassword(): string {

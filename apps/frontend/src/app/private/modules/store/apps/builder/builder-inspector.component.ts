@@ -2,17 +2,22 @@ import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
 
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import type { AppPageProductItem } from '../../../../../public/app-page/app-page-products.util';
 import { AppMediaFieldComponent } from '../components/app-media-field/app-media-field.component';
 import { AppMediaPickerComponent } from '../components/app-media-picker/app-media-picker.component';
+import { AppProductSelectorComponent } from '../components/app-product-selector/app-product-selector.component';
+import { AppServiceSelectorComponent } from '../components/app-service-selector/app-service-selector.component';
 import type { AppMediaItem } from '../services/app-media.service';
-import type { PageAppKind } from '../templates/app-page.types';
+import { APP_BLOCK_CONDITION_OPTIONS, AppBlockConditionKey, AppBlockConditions, PageAppKind } from '../templates/app-page.types';
 import { BuilderListItem, blockDef, readListItems } from './builder-blocks';
 import type {
   BuilderBlock,
   BuilderCatalog,
   BuilderFieldDef,
   BuilderListFieldDef,
+  BuilderProductIdsFieldDef,
   BuilderScalarFieldDef,
+  BuilderServiceIdsFieldDef,
 } from './builder.types';
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -37,7 +42,14 @@ export interface BuilderPropChange {
 @Component({
   selector: 'app-builder-inspector',
   standalone: true,
-  imports: [NgTemplateOutlet, IconComponent, AppMediaFieldComponent, AppMediaPickerComponent],
+  imports: [
+    NgTemplateOutlet,
+    IconComponent,
+    AppMediaFieldComponent,
+    AppMediaPickerComponent,
+    AppProductSelectorComponent,
+    AppServiceSelectorComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (block(); as b) {
@@ -65,7 +77,9 @@ export interface BuilderPropChange {
           }
 
           @for (field of mainFields(); track field.key) {
-            <ng-container *ngTemplateOutlet="fieldTpl; context: { b: b, field: field }" />
+            @if (isFieldVisible(b, field)) {
+              <ng-container *ngTemplateOutlet="fieldTpl; context: { b: b, field: field }" />
+            }
           }
 
           @if (appearanceFields().length > 0) {
@@ -106,7 +120,56 @@ export interface BuilderPropChange {
 
     <!-- Plantilla de un campo del bloque -->
     <ng-template #fieldTpl let-b="b" let-field="field">
-      @if (isList(field)) {
+      @if (isProductIds(field)) {
+        <div class="block" [attr.data-field]="field.key">
+          <app-product-selector
+            [selectedIds]="productIds(b, field.key)"
+            [max]="field.max"
+            [label]="field.label"
+            [excludeServices]="appKind() === 'service_page'"
+            (selectedIdsChange)="setProductIds(b, field.key, $event)"
+            (productsResolved)="productsResolved.emit($event)"
+          />
+          @if (field.hint) {
+            <span class="mt-1 block text-[11px] text-[var(--color-text-secondary)]">{{ field.hint }}</span>
+          }
+        </div>
+      } @else if (isServiceIds(field)) {
+        <div class="block" [attr.data-field]="field.key">
+          <app-service-selector
+            [selectedIds]="productIds(b, field.key)"
+            [max]="field.max"
+            [label]="field.label"
+            (selectedIdsChange)="setProductIds(b, field.key, $event)"
+          />
+          @if (field.hint) {
+            <span class="mt-1 block text-[11px] text-[var(--color-text-secondary)]">{{ field.hint }}</span>
+          }
+        </div>
+      } @else if (field.kind === 'conditions') {
+        <fieldset class="space-y-2 rounded-xl border border-[var(--color-border)] p-3" [attr.data-field]="field.key" data-testid="builder-conditions">
+          <legend class="px-1 text-xs font-semibold text-[var(--color-text-primary)]">{{ field.label }}</legend>
+          @for (option of conditionOptions; track option.key) {
+            <label class="flex items-center justify-between gap-2 text-xs">
+              <span class="text-[var(--color-text-primary)]">{{ option.label }}</span>
+              <select
+                class="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs"
+                [attr.data-condition]="option.key"
+                [attr.aria-label]="field.label + ': ' + option.label"
+                [value]="conditionValue(b, field.key, option.key)"
+                (change)="setCondition(b, field.key, option.key, $any($event.target).value)"
+              >
+                <option value="">Siempre</option>
+                <option value="true">{{ option.yes }}</option>
+                <option value="false">{{ option.no }}</option>
+              </select>
+            </label>
+          }
+          @if (field.hint) {
+            <p class="text-[11px] text-[var(--color-text-secondary)]">{{ field.hint }}</p>
+          }
+        </fieldset>
+      } @else if (isList(field)) {
         <fieldset class="space-y-2" [attr.data-field]="field.key">
           <legend class="flex w-full items-center justify-between text-xs font-semibold text-[var(--color-text-primary)]">
             <span>{{ field.label }}</span>
@@ -205,7 +268,7 @@ export interface BuilderPropChange {
       } @else if (field.kind === 'toggle') {
         <label class="flex items-start gap-2.5" [attr.data-field]="field.key">
           <input type="checkbox" class="mt-0.5 h-4 w-4 accent-[var(--color-primary)]"
-                 [checked]="flag(b, field.key)" (change)="setValue(b, field.key, $any($event.target).checked)" />
+                 [checked]="flag(b, field)" (change)="setValue(b, field.key, $any($event.target).checked)" />
           <span>
             <span class="block text-xs font-semibold text-[var(--color-text-primary)]">{{ field.label }}</span>
             @if (field.hint) {
@@ -389,6 +452,8 @@ export class BuilderInspectorComponent {
   readonly appKind = input<PageAppKind | null>(null);
 
   readonly propChange = output<BuilderPropChange>();
+  /** Propaga productos resueltos por `app-product-selector` hacia el constructor para vista previa en vivo. */
+  readonly productsResolved = output<AppPageProductItem[]>();
 
   /** Lista de imágenes esperando una nueva foto elegida desde la galería. */
   readonly pendingMediaList = signal<{ block: BuilderBlock; field: BuilderListFieldDef } | null>(null);
@@ -417,6 +482,51 @@ export class BuilderInspectorComponent {
 
   isList(field: BuilderFieldDef): field is BuilderListFieldDef {
     return field.kind === 'list';
+  }
+
+  isProductIds(field: BuilderFieldDef): field is BuilderProductIdsFieldDef {
+    return field.kind === 'product_ids';
+  }
+
+  isServiceIds(field: BuilderFieldDef): field is BuilderServiceIdsFieldDef {
+    return field.kind === 'service_ids';
+  }
+
+  readonly conditionOptions = APP_BLOCK_CONDITION_OPTIONS;
+
+  /** `''` (siempre), `'true'` o `'false'` de una condición de `visible_when`. */
+  conditionValue(block: BuilderBlock, key: string, condition: AppBlockConditionKey): string {
+    const value = this.conditions(block, key)[condition];
+    return typeof value === 'boolean' ? String(value) : '';
+  }
+
+  /** Cambia una condición; sin ninguna, la prop se quita (bloque siempre visible). */
+  setCondition(block: BuilderBlock, key: string, condition: AppBlockConditionKey, raw: string): void {
+    const next: AppBlockConditions = { ...this.conditions(block, key) };
+    if (raw === 'true' || raw === 'false') next[condition] = raw === 'true';
+    else delete next[condition];
+    this.propChange.emit({ blockId: block.id, key, value: Object.keys(next).length ? next : undefined });
+  }
+
+  private conditions(block: BuilderBlock, key: string): AppBlockConditions {
+    const raw = block.props[key];
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as AppBlockConditions) : {};
+  }
+
+  isFieldVisible(block: BuilderBlock, field: BuilderFieldDef): boolean {
+    if (!('visibleWhen' in field) || !field.visibleWhen) return true;
+    return block.props[field.visibleWhen.key] === field.visibleWhen.value;
+  }
+
+  productIds(block: BuilderBlock, key: string): number[] {
+    const raw = block.props[key];
+    return Array.isArray(raw)
+      ? raw.filter((v): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1)
+      : [];
+  }
+
+  setProductIds(block: BuilderBlock, key: string, ids: number[]): void {
+    this.propChange.emit({ blockId: block.id, key, value: ids.length > 0 ? ids : undefined });
   }
 
   isPureMediaList(field: BuilderListFieldDef): boolean {
@@ -484,8 +594,10 @@ export class BuilderInspectorComponent {
     return 'placeholder' in field ? (field.placeholder ?? null) : null;
   }
 
-  flag(block: BuilderBlock, key: string): boolean {
-    return block.props[key] === true;
+  /** Valor efectivo de un interruptor: respeta `defaultValue` del catálogo cuando la prop aún no está guardada. */
+  flag(block: BuilderBlock, field: Extract<BuilderScalarFieldDef, { kind: 'toggle' }>): boolean {
+    const value = block.props[field.key];
+    return typeof value === 'boolean' ? value : Boolean(field.defaultValue);
   }
 
   urlError(value: string | undefined, field: BuilderScalarFieldDef): boolean {

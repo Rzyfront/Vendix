@@ -100,6 +100,11 @@ describe('Agenda unificada F1 — cálculo del calendario', () => {
       from: '2026-11-01',
     });
     expect(filterValuesToQuery({})).toEqual({});
+    // Responsables de tareas (usuarios): lista aparte de los prestadores.
+    expect(
+      filterValuesToQuery({ staff_ids: ['3'], assignee_ids: ['12', '15', '0', 'x'] }),
+    ).toEqual({ staff_ids: [3], assignee_ids: [12, 15] });
+    expect(filterValuesToQuery({ assignee_ids: '12' })).toEqual({ assignee_ids: [12] });
     expect(
       schedulingParams({ types: ['booking', 'scheduled_order'], search: '', page: 2 }).toString(),
     ).toBe('types=booking,scheduled_order&page=2');
@@ -112,6 +117,7 @@ describe('Agenda unificada F1 — cálculo del calendario', () => {
       types: [{ value: 'scheduled_order', label: 'Pedido programado' }],
       status_groups: [{ value: 'pending', label: 'Pendiente' }],
       staff: [],
+      assignees: [],
     };
     const keys = buildSchedulingFilters(sources, { withDateRange: true, withShow: false }).map(
       (f) => f.key,
@@ -131,6 +137,23 @@ describe('Agenda unificada F1 — cálculo del calendario', () => {
       { withDateRange: false, withShow: true },
     ).map((f) => f.key);
     expect(both).toEqual(['show', 'types', 'status_groups', 'staff_ids']);
+    // Con tareas: el filtro de responsables, aparte del de prestadores.
+    const withTasks = buildSchedulingFilters(
+      {
+        ...sources,
+        types: [...sources.types, { value: 'crm_task', label: 'Tarea' }],
+        assignees: [{ id: 12, name: 'Luis' }],
+      },
+      { withDateRange: false, withShow: false },
+    );
+    expect(withTasks.map((f) => f.key)).toEqual(['types', 'status_groups', 'assignee_ids']);
+    expect(withTasks.find((f) => f.key === 'assignee_ids')).toEqual(
+      jasmine.objectContaining({
+        label: 'Responsable de tareas',
+        type: 'multi-select',
+        options: [{ value: '12', label: 'Luis' }],
+      }),
+    );
 
     const onlyOrders = schedulingConfigActions({ bookings: false, scheduled: true, service: false });
     expect(onlyOrders.map((a) => a.action)).toEqual([

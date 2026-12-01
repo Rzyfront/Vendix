@@ -55,7 +55,7 @@ import { createMembershipTools } from '../../../ai-engine/tools/domains/membersh
     MemberProfilesService,
     MemberBulkScannerService,
   ],
-  exports: [MembershipsService, MemberProfilesService],
+  exports: [MembershipsService, MemberProfilesService, MemberBulkScannerService],
 })
 export class MembershipsModule implements OnModuleInit {
   constructor(

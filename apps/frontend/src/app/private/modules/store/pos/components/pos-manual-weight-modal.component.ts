@@ -62,7 +62,7 @@ export interface ManualWeighResult {
   template: `
     <app-modal
       [(isOpen)]="isOpen"
-      [title]="title()"
+      [title]="headerTitle()"
       size="sm"
       [showCloseButton]="true"
       (isOpenChange)="onModalClose()"
@@ -285,6 +285,17 @@ export class PosManualWeightModalComponent {
   readonly activeUnit = computed<ManualWeighUnit | null>(
     () => this.units().find((u) => u.code === this.unitCode()) ?? null,
   );
+
+  /**
+   * QUI-978 (QA 2026-11-17) — con chips de unidad el título sigue a la unidad
+   * elegida: decía «Cantidad en kg» aunque se escribiera en g o lb.
+   */
+  readonly headerTitle = computed<string>(() => {
+    const active = this.activeUnit();
+    return this.units().length > 1 && active
+      ? `Cantidad en ${active.code}`
+      : this.title();
+  });
 
   readonly principalUnit = computed<ManualWeighUnit | null>(() => {
     const units = this.units();
