@@ -743,6 +743,16 @@ describe('MenuFilterService — apps-module (keys opt-out y catálogo Apps)', ()
     expect(MODULE_ROUTES['ecommerce']).toBe('/admin/ecommerce');
   });
 
+  it('QUI-680: el asistente fiscal y su panel de activación resuelven a `settings`, no a `fiscal_operations`', () => {
+    for (const url of ['/admin/fiscal/wizard', '/admin/fiscal/activation']) {
+      expect(service.resolveKeysForRoute(url)).withContext(url).toEqual(['settings']);
+      expect(service.resolveGateKeysForRoute(url)).withContext(url).toEqual(['settings']);
+    }
+    // Las pestañas operativas no se vuelven `settings`.
+    expect(service.resolveKeysForRoute('/admin/fiscal/dashboard')).toEqual(['fiscal_dashboard']);
+    expect(service.resolveGateKeysForRoute('/admin/fiscal/dashboard')).not.toContain('settings');
+  });
+
   it('QUI-993: la ruta de Adiciones resuelve a su key de submódulo, no a la de Productos', () => {
     expect(service.resolveKeysForRoute('/admin/products/option-groups')).toContain(
       'products_option_groups',
@@ -1225,6 +1235,48 @@ describe('MenuFilterService — capa plan (planes-matriz-accesos)', () => {
     gate.planMode.set('enforce');
     expect(service.canSeeKey('dashboard').allowed).toBeTrue();
     expect(service.planLockForKeys(['dashboard'])).toBeNull();
+  });
+
+  it('QUI-680b: la configuración contable y de nómina sigue abierta aunque el plan bloquee contabilidad y nómina', () => {
+    gate.planMode.set('enforce');
+    gate.planBlocked.set([
+      'accounting',
+      'accounting_journal_entries',
+      'payroll',
+      'invoicing',
+      'flows',
+    ]);
+    const storeRoutes: Record<string, string> = {
+      '/admin/accounting/chart-of-accounts': 'accounting_chart_of_accounts',
+      '/admin/accounting/fiscal-periods': 'accounting_fiscal_periods',
+      '/admin/accounting/configuration/mappings': 'accounting_account_mappings',
+      '/admin/payroll/settings': 'payroll_settings',
+    };
+    const orgRoutes: Record<string, string> = {
+      '/admin/accounting/chart-of-accounts': 'accounting_chart_of_accounts',
+      '/admin/accounting/fiscal-periods': 'accounting_fiscal_periods',
+      '/admin/accounting/configuration/mappings': 'accounting_account_mappings',
+    };
+    const cases: Array<['STORE_ADMIN' | 'ORG_ADMIN', Record<string, string>]> = [
+      ['STORE_ADMIN', storeRoutes],
+      ['ORG_ADMIN', orgRoutes],
+    ];
+    for (const [app, routes] of cases) {
+      for (const [url, key] of Object.entries(routes)) {
+        const keys = service.resolveGateKeysForRoute(url, app);
+        const ctx = `${app} ${url}`;
+        expect(keys).withContext(ctx).toContain(key);
+        expect(keys).withContext(ctx).not.toContain('accounting');
+        expect(keys).withContext(ctx).not.toContain('payroll');
+        expect(service.planLockForKeys(keys)).withContext(ctx).toBeNull();
+        expect(service.planLockForRoute(url, app)).withContext(ctx).toBeNull();
+        expect(service.isPlanLocked(keys)).withContext(ctx).toBeFalse();
+      }
+    }
+    // Control: the operational screens keep the lock.
+    expect(service.planLockForRoute('/admin/accounting/journal-entries', 'STORE_ADMIN')).not.toBeNull();
+    expect(service.planLockForRoute('/admin/accounting/journal-entries', 'ORG_ADMIN')).not.toBeNull();
+    expect(service.planLockForRoute('/admin/payroll', 'STORE_ADMIN')).not.toBeNull();
   });
 });
 

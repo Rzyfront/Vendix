@@ -127,6 +127,66 @@ export class PlanAccessService {
     return [...(common ?? [])].sort();
   }
 
+  /**
+   * QUI-680b: emission capability of the plan in force of a store, read from
+   * the plan configuration (`electronic_emission_enabled`). `enabled` is
+   * `null` when the store has no resolvable plan or the plan leaves it
+   * undefined: never restricts.
+   */
+  async emissionForStore(storeId: number): Promise<{
+    current: CurrentPlan | null;
+    enabled: boolean | null;
+  }> {
+    const current = await this.currentPlanForStore(storeId);
+    const enabled = current
+      ? await this.rules.emissionEnabled(current.code)
+      : null;
+    return { current, enabled };
+  }
+
+  /**
+   * QUI-680b, organization fiscal scope: emission is blocked only when EVERY
+   * active store of the organization has a plan configured not to emit
+   * (`false`). One store whose plan emits, leaves it undefined or cannot be
+   * resolved keeps it open (union rule, like the module layer).
+   */
+  async emissionBlockedForOrganization(
+    organizationId: number,
+  ): Promise<boolean> {
+    const stores = await this.globalPrisma.stores.findMany({
+      where: { organization_id: organizationId, is_active: true },
+      select: { id: true },
+    });
+    if (!stores.length) return false;
+    for (const store of stores) {
+      const { enabled } = await this.emissionForStore(store.id);
+      if (enabled !== false) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Payload of the emission 403: the offers are the sellable plans configured
+   * to emit, not the plans that carry a module rule.
+   */
+  async emissionDenial(
+    family: string,
+    current: CurrentPlan | null,
+  ): Promise<PlanModuleDenial> {
+    const offers = await this.rules.emissionOffers();
+    const preferred =
+      offers.find((offer) => offer.cycle === current?.cycle) ??
+      offers[0] ??
+      null;
+    return {
+      module: family,
+      module_name: planModuleFamily(family)?.name ?? null,
+      current_plan: current,
+      required_plans: offers,
+      upgrade_url: upgradeUrl(family, preferred),
+    };
+  }
+
   async storeState(storeId: number | null | undefined): Promise<PlanGateState> {
     if (!storeId) return this.emptyState('audit');
     const [mode, { current, blocked }] = await Promise.all([

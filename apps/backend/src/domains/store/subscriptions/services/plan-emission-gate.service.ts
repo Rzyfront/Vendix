@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { planModuleFamily } from '../../../../common/access/plan-modules';
 import {
   CurrentPlan,
   PlanAccessService,
@@ -16,22 +17,38 @@ export interface PlanEmissionContext {
 }
 
 /**
- * Plan gate of the EMISSION of electronic documents (QUI-680).
+ * Plan gate of the EMISSION of electronic documents (QUI-680, QUI-680b).
  *
  * Business rule: there is no "fiscal" switch per plan. The fiscal onboarding
- * (DIAN configuration, test set, resolutions, fiscal data) is open on every
- * plan, and a sale (POS, payment) is never blocked. The ONLY thing the plan
- * stops is emitting what it does not include: electronic invoicing documents
- * (`invoicing`) and electronic payroll (`payroll`).
+ * (DIAN configuration, test set, resolutions, fiscal data, chart of accounts,
+ * account mappings, fiscal periods, payroll settings) is open on every plan,
+ * and a sale (POS, payment) is never blocked. The ONLY thing the plan stops is
+ * emitting: electronic invoicing documents (`invoicing`) and electronic
+ * payroll (`payroll`).
+ *
+ * QUI-680b: who emits is PLAN CONFIGURATION, not the module matrix and not
+ * code. One field of the plan, `subscription_plans.electronic_emission_enabled`
+ * (editable from the super-admin panel), covers both families:
+ *   - `true`  → emits.
+ *   - `false` → 403 `PLAN_MODULE_NOT_INCLUDED` with `reason: 'emission'`.
+ *   - `null`  → not defined: never restricts (plans outside the matrix:
+ *               acceso-exclusivo, trial, promotional, legacy).
+ * `family` only picks the message and the paywall copy. The paywall offers are
+ * the sellable plans configured with `true`.
+ *
+ * Scope of the flag (QUI-680b review, option a): it decides ONLY the emission.
+ * Access to the Invoicing and Payroll screens/endpoints is still governed by
+ * the plan module matrix (`plan_module_rules` via `PlanAccessGuard`). So a
+ * matrix plan set to `true` emits from the sale flow (POS, checkout), but to
+ * emit from the Invoicing/Payroll screens it must also include those modules.
  *
  * Always on: it does NOT read `AccessGateModeService` (audit/enforce). The
  * module paywall rolls out in audit mode, but this check is the one thing the
  * plan blocks by business decision, so it applies from day one.
  *
- * Fail-open: when the plan cannot be resolved (internal DB/Redis error) the
- * emission goes through, like the rest of the plan layer. A store or
- * organization whose plan is outside the matrix (empty `blocked`) is never
- * blocked here; the subscription gate owns "no plan / unpaid".
+ * Fail-open: when the plan cannot be resolved (no plan, internal DB/Redis
+ * error) the emission goes through, like the rest of the plan layer; the
+ * subscription gate owns "no plan / unpaid".
  */
 @Injectable()
 export class PlanEmissionGateService {
@@ -40,8 +57,8 @@ export class PlanEmissionGateService {
   constructor(private readonly planAccess: PlanAccessService) {}
 
   /**
-   * Throws `PLAN_MODULE_NOT_INCLUDED` (403) when the plan in force does not
-   * include `family`. `details` is the usual `PlanModuleDenial` plus
+   * Throws `PLAN_MODULE_NOT_INCLUDED` (403) when the plan in force is
+   * configured not to emit (`electronic_emission_enabled = false`). `details` is the usual `PlanModuleDenial` plus
    * `reason: 'emission'`, so the paywall can tell it apart from a module lock.
    */
   async assertIncludes(
@@ -55,12 +72,14 @@ export class PlanEmissionGateService {
 
     // Only the plan resolution is fail-open: the denial below must propagate.
     let current: CurrentPlan | null = null;
-    let blocked: string[];
+    let blocked: boolean;
     try {
       if (store_id) {
-        ({ current, blocked } = await this.planAccess.blockedForStore(store_id));
+        const emission = await this.planAccess.emissionForStore(store_id);
+        current = emission.current;
+        blocked = emission.enabled === false;
       } else {
-        blocked = await this.planAccess.blockedForOrganization(
+        blocked = await this.planAccess.emissionBlockedForOrganization(
           organization_id as number,
         );
       }
@@ -73,7 +92,7 @@ export class PlanEmissionGateService {
       return;
     }
 
-    if (!blocked.includes(family)) return;
+    if (!blocked) return;
 
     const denial = await this.denialFor(family, current);
     const plan_names = [
@@ -104,7 +123,7 @@ export class PlanEmissionGateService {
     current: CurrentPlan | null,
   ): Promise<PlanModuleDenial> {
     try {
-      return await this.planAccess.denial(family, current);
+      return await this.planAccess.emissionDenial(family, current);
     } catch (error) {
       this.logger.warn(
         `plan emission denial offers unavailable family=${family}: ${
@@ -113,7 +132,7 @@ export class PlanEmissionGateService {
       );
       return {
         module: family,
-        module_name: null,
+        module_name: planModuleFamily(family)?.name ?? null,
         current_plan: current,
         required_plans: [],
         upgrade_url: upgradeUrl(family, null),

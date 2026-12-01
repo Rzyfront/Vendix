@@ -17,6 +17,19 @@ describe('PlanAccessService', () => {
     'ia-business': [],
   };
 
+  // QUI-680b: plan configuration (`electronic_emission_enabled`).
+  const EMISSION: Record<string, boolean | null> = {
+    'vendix-impulsa': false,
+    'empresarial-pro-monthly': true,
+    'ia-business': true,
+    starter: null,
+  };
+  const EMISSION_OFFERS = [
+    { code: 'empresarial-pro-monthly', name: 'Empresarial Pro', price: 89900, currency: 'COP', cycle: 'monthly' },
+    { code: 'ia-business', name: 'IA Business', price: 190000, currency: 'COP', cycle: 'monthly' },
+    { code: 'empresarial-pro', name: 'Empresarial Pro', price: 899000, currency: 'COP', cycle: 'annual' },
+  ];
+
   const build = (opts: {
     planByStore?: Record<number, string | null>;
     found?: boolean;
@@ -34,6 +47,8 @@ describe('PlanAccessService', () => {
     const rules: any = {
       blockedModules: jest.fn(async (code: string) => BLOCKED[code] ?? []),
       offersFor: jest.fn(async (key: string) => OFFERS[key] ?? []),
+      emissionEnabled: jest.fn(async (code: string) => EMISSION[code] ?? null),
+      emissionOffers: jest.fn(async () => EMISSION_OFFERS),
       planByCode: jest.fn(async (code: string) =>
         code === 'vendix-impulsa'
           ? { code, name: 'Vendix Impulsa', price: 49900, currency: 'COP', cycle: 'monthly' }
@@ -142,5 +157,57 @@ describe('PlanAccessService', () => {
     expect(unknown).toMatchObject({ module_name: null, required_plans: [] });
     expect(unknown.upgrade_url).toBe('/admin/subscription/plans?from=unknown_key');
     expect(upgradeUrl('x', null)).toBe('/admin/subscription/plans?from=x');
+  });
+
+  describe('emission (QUI-680b: plan configuration)', () => {
+    it('store: reads the flag of the plan in force', async () => {
+      const { svc } = build({
+        planByStore: { 1: 'vendix-impulsa', 2: 'empresarial-pro-monthly', 3: 'starter' },
+      });
+      await expect(svc.emissionForStore(1)).resolves.toMatchObject({
+        current: { code: 'vendix-impulsa' },
+        enabled: false,
+      });
+      await expect(svc.emissionForStore(2)).resolves.toMatchObject({ enabled: true });
+      await expect(svc.emissionForStore(3)).resolves.toMatchObject({
+        current: { code: 'starter' },
+        enabled: null,
+      });
+    });
+
+    it('store without a resolvable plan ⇒ enabled null', async () => {
+      await expect(build({ found: false }).svc.emissionForStore(1)).resolves.toEqual({
+        current: null,
+        enabled: null,
+      });
+      await expect(
+        build({ resolverError: true }).svc.emissionForStore(1),
+      ).resolves.toEqual({ current: null, enabled: null });
+    });
+
+    it('organization: blocked only when every active store has false', async () => {
+      const allFalse = build({ planByStore: { 1: 'vendix-impulsa', 2: 'vendix-impulsa' }, orgStores: [1, 2] });
+      await expect(allFalse.svc.emissionBlockedForOrganization(9)).resolves.toBe(true);
+      const oneTrue = build({ planByStore: { 1: 'vendix-impulsa', 2: 'ia-business' }, orgStores: [1, 2] });
+      await expect(oneTrue.svc.emissionBlockedForOrganization(9)).resolves.toBe(false);
+      const oneNull = build({ planByStore: { 1: 'vendix-impulsa', 2: 'starter' }, orgStores: [1, 2] });
+      await expect(oneNull.svc.emissionBlockedForOrganization(9)).resolves.toBe(false);
+      const oneWithoutPlan = build({ planByStore: { 1: 'vendix-impulsa', 2: null }, orgStores: [1, 2] });
+      await expect(oneWithoutPlan.svc.emissionBlockedForOrganization(9)).resolves.toBe(false);
+      await expect(build({ orgStores: [] }).svc.emissionBlockedForOrganization(9)).resolves.toBe(false);
+    });
+
+    it('emission denial: offers are the plans configured to emit, same cycle preferred', async () => {
+      const { svc } = build({});
+      const current = { code: 'vendix-impulsa', name: 'Vendix Impulsa', cycle: 'annual' };
+      await expect(svc.emissionDenial('payroll', current)).resolves.toEqual({
+        module: 'payroll',
+        module_name: 'Nómina',
+        current_plan: current,
+        required_plans: EMISSION_OFFERS,
+        upgrade_url:
+          '/admin/subscription/plans?plan=empresarial-pro&cycle=annual&from=payroll',
+      });
+    });
   });
 });

@@ -136,6 +136,11 @@ export class SubscriptionAdminService {
     // Display
     if (d.is_popular !== undefined) payload['is_popular'] = Boolean(d.is_popular);
     if (d.is_ai_plan !== undefined) payload['is_ai_plan'] = Boolean(d.is_ai_plan);
+    // QUI-680b: tri-state, `null` travels as null (never coerced to false).
+    if (d.electronic_emission_enabled !== undefined) {
+      payload['electronic_emission_enabled'] =
+        d.electronic_emission_enabled === null ? null : Boolean(d.electronic_emission_enabled);
+    }
     if (d.sort_order !== undefined) payload['sort_order'] = Number(d.sort_order);
     if (d.is_default !== undefined) payload['is_default'] = Boolean(d.is_default);
 
@@ -251,6 +256,10 @@ export class SubscriptionAdminService {
 
       is_popular: Boolean(raw.is_popular),
       is_ai_plan: Boolean(raw.is_ai_plan),
+      electronic_emission_enabled:
+        typeof raw.electronic_emission_enabled === 'boolean'
+          ? raw.electronic_emission_enabled
+          : null,
       sort_order: Number(raw.sort_order ?? 0),
       is_default: Boolean(raw.is_default),
 

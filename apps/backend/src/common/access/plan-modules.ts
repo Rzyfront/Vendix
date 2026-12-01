@@ -163,12 +163,27 @@ export function planLineForCode(code: string | null | undefined): PlanLine | nul
 // ── Keys the plan layer never blocks ──────────────────────────────────────
 
 /**
- * QUI-680: configuring DIAN and the numbering resolutions is open on every
- * plan; the plan only stops the emission (backend emission gates).
+ * Fiscal onboarding, open on every plan: configuring never depends on the
+ * plan (QUI-680, QUI-680b).
+ *   - Invoicing: DIAN configuration and numbering resolutions.
+ *   - Accounting: chart of accounts (PUC), account mappings, fiscal periods.
+ *   - Payroll: payroll settings.
+ * The rest of each family (journal entries, reports, withholding, exogenous,
+ * cartera, payroll runs, settlements, novelties, PILA, fiscal operation) stays
+ * governed by the matrix: configuring is not operating.
+ *
+ * The plan only stops the EMISSION of electronic documents and electronic
+ * payroll, and that is not decided here: it is plan configuration
+ * (`subscription_plans.electronic_emission_enabled`, read by the backend
+ * emission gate), never a module rule.
  */
 export const PLAN_ONBOARDING_KEYS: readonly string[] = [
   'invoicing_dian_config',
   'invoicing_resolutions',
+  'accounting_chart_of_accounts',
+  'accounting_account_mappings',
+  'accounting_fiscal_periods',
+  'payroll_settings',
 ];
 
 /**
@@ -267,6 +282,15 @@ export const PLAN_MODULE_API_ROUTES: Readonly<Record<string, readonly string[]>>
   reports_accounting: ['/api/store/accounting/reports'],
   taxes_ica: ['/api/store/taxes/ica', '/api/organization/taxes/ica'],
   payroll: ['/api/store/payroll', '/api/organization/payroll'],
+  // QUI-680b: payroll configuration is onboarding (`PLAN_ONBOARDING_KEYS`):
+  // the settings the wizard saves and the yearly rules (minimum wage, rates)
+  // the «Configuración Nómina» screen edits. The longest prefix wins over
+  // `payroll`, so runs, settlements, novelties and PILA stay gated.
+  payroll_settings: [
+    '/api/store/payroll/settings',
+    '/api/organization/payroll/settings',
+    '/api/store/payroll/rules',
+  ],
   reports_payroll: ['/api/store/reports/payroll', '/api/organization/reports/payroll'],
   fiscal_operations: ['/api/store/fiscal', '/api/organization/fiscal'],
 };

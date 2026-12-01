@@ -129,11 +129,32 @@ describe('PlanAccessGuard', () => {
   it('organization path uses the organization union and its flag', async () => {
     const { guard, planAccess, mode } = build({ orgBlocked: ['payroll'], mode: 'enforce' });
     await expect(
-      guard.canActivate(ctx('/api/organization/payroll/settings', { id: 2, organization_id: 9, roles: ['owner'] })),
+      guard.canActivate(ctx('/api/organization/payroll/runs', { id: 2, organization_id: 9, roles: ['owner'] })),
     ).rejects.toBeInstanceOf(VendixHttpException);
     expect(planAccess.blockedForOrganization).toHaveBeenCalledWith(9);
     expect(mode.planModeForOrganization).toHaveBeenCalled();
     expect(planAccess.blockedForStore).not.toHaveBeenCalled();
+  });
+
+  it('QUI-680b: payroll settings are onboarding, open in enforce on a plan without payroll', async () => {
+    const { guard } = build({ orgBlocked: ['payroll'], mode: 'enforce' });
+    await expect(
+      guard.canActivate(
+        ctx('/api/organization/payroll/settings', { id: 2, organization_id: 9, roles: ['owner'] }, 'PUT'),
+      ),
+    ).resolves.toBe(true);
+    const store = build({ storeBlocked: ['payroll', 'accounting'], mode: 'enforce' });
+    for (const path of [
+      '/api/store/payroll/settings',
+      '/api/store/payroll/rules/2027',
+      '/api/store/accounting/account-mappings/keys',
+      '/api/store/accounting/fiscal-periods',
+    ]) {
+      await expect(store.guard.canActivate(ctx(path, undefined, 'PUT'))).resolves.toBe(true);
+    }
+    await expect(
+      store.guard.canActivate(ctx('/api/store/payroll/runs', undefined, 'POST')),
+    ).rejects.toBeInstanceOf(VendixHttpException);
   });
 
   it('internal failure or missing user lets the request through', async () => {

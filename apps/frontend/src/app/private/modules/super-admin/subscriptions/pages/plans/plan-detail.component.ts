@@ -88,6 +88,12 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
                 <h2 class="text-sm font-medium text-text-secondary mb-1">Período de gracia</h2>
                 <p class="text-text-primary">{{ plan()!.grace_threshold_days }} días</p>
               </div>
+              <div>
+                <h2 class="text-sm font-medium text-text-secondary mb-1">
+                  Emisión de documentos electrónicos y nómina electrónica
+                </h2>
+                <p class="text-text-primary">{{ emissionLabel() }}</p>
+              </div>
             </div>
 
             <div>
@@ -268,6 +274,16 @@ export class PlanDetailComponent {
 
   readonly plan = signal<SubscriptionPlan | null>(null);
   readonly loading = signal(true);
+
+  /** QUI-680b: tri-state emission flag of the plan. */
+  readonly emissionLabel = computed(() => {
+    const value = this.plan()?.electronic_emission_enabled;
+    return value === true
+      ? 'Incluida'
+      : value === false
+        ? 'No incluida'
+        : 'Sin definir — no restringe';
+  });
   /** F6 — catálogo vivo para resolver el linaje plan→app→modelo. */
   readonly engineApps = signal<AIEngineApp[]>([]);
   readonly engineAgents = signal<AIAgent[]>([]);

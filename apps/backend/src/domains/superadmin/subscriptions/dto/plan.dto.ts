@@ -205,6 +205,17 @@ export class CreatePlanDto {
   @IsBoolean()
   is_ai_plan?: boolean;
 
+  /**
+   * QUI-680b: emission of electronic documents and electronic payroll.
+   * `true` emits, `false` blocks the emission (403 with reason 'emission'),
+   * `null` = not defined, never restricts. Omitted on create = `null`; omitted
+   * on update keeps the stored value, `null` clears it. `@IsOptional` already
+   * lets `null` through without running `@IsBoolean`.
+   */
+  @IsOptional()
+  @IsBoolean()
+  electronic_emission_enabled?: boolean | null;
+
   @IsOptional()
   @IsBoolean()
   is_default?: boolean;

@@ -79,8 +79,25 @@ interface PlanFormControls {
   // Display
   is_popular: FormControl<boolean>;
   is_ai_plan: FormControl<boolean>;
+  /** QUI-680b: tri-state selector, mapped to `electronic_emission_enabled`. */
+  electronic_emission: FormControl<ElectronicEmissionOption>;
   sort_order: FormControl<number>;
   is_default: FormControl<boolean>;
+}
+
+/**
+ * QUI-680b: the selector needs string values; `undefined` keeps NULL
+ * («Sin definir»). A boolean toggle would load NULL as false and, on save,
+ * block the emission of plans outside the matrix (acceso-exclusivo).
+ */
+type ElectronicEmissionOption = 'included' | 'not_included' | 'undefined';
+
+function emissionOptionFor(value: boolean | null | undefined): ElectronicEmissionOption {
+  return value === true ? 'included' : value === false ? 'not_included' : 'undefined';
+}
+
+function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
+  return option === 'included' ? true : option === 'not_included' ? false : null;
 }
 
 @Component({
@@ -283,6 +300,22 @@ interface PlanFormControls {
                 formControlName="sort_order"
                 [control]="form.get('sort_order')"
               ></app-input>
+            </div>
+          </div>
+
+          <!-- QUI-680b: emission is plan configuration -->
+          <div class="bg-surface rounded-card border border-border p-4 md:p-6 space-y-4">
+            <h2 class="text-sm font-semibold text-text-primary uppercase tracking-wide">
+              Facturación electrónica
+            </h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <app-selector
+                label="Emisión de documentos electrónicos y nómina electrónica"
+                formControlName="electronic_emission"
+                [options]="electronicEmissionOptions"
+                [required]="true"
+                helpText="Decide solo si el plan puede EMITIR (facturas y nómina electrónica). La configuración fiscal queda abierta en todos los planes. Las pantallas de Facturación y Nómina siguen dependiendo de los módulos del plan: en un plan con módulos definidos, para emitir desde esas pantallas también debe incluir esos módulos."
+              ></app-selector>
             </div>
           </div>
         }
@@ -505,6 +538,12 @@ export class PlanFormComponent {
     { value: 'promotional', label: 'Promocional' },
   ];
 
+  readonly electronicEmissionOptions = [
+    { value: 'included', label: 'Incluida' },
+    { value: 'not_included', label: 'No incluida' },
+    { value: 'undefined', label: 'Sin definir — no restringe' },
+  ];
+
   readonly planStateOptions = [
     { value: 'draft', label: 'Borrador' },
     { value: 'active', label: 'Activo' },
@@ -563,6 +602,8 @@ export class PlanFormComponent {
     // Display
     is_popular: this.fb.nonNullable.control(false),
     is_ai_plan: this.fb.nonNullable.control(false),
+    // QUI-680b: a new plan starts «Sin definir» (NULL never restricts).
+    electronic_emission: this.fb.nonNullable.control<ElectronicEmissionOption>('undefined'),
     sort_order: this.fb.nonNullable.control(0, [Validators.min(0)]),
     is_default: this.fb.nonNullable.control(false),
   });
@@ -730,6 +771,7 @@ export class PlanFormComponent {
             promo_priority: plan.promo_priority ?? 0,
             is_popular: plan.is_popular,
             is_ai_plan: plan.is_ai_plan ?? false,
+            electronic_emission: emissionOptionFor(plan.electronic_emission_enabled),
             sort_order: plan.sort_order ?? 0,
             is_default: plan.is_default,
           },
@@ -844,8 +886,12 @@ export class PlanFormComponent {
     // rechaza con 400 y el usuario perdería el resto del formulario.
     const includedItems = this.includedItems().filter((item) => item.label.trim().length > 0);
 
+    const { electronic_emission, ...formValues } = raw;
     const payload: Record<string, any> = {
-      ...raw,
+      ...formValues,
+      // QUI-680b: always sent with the value shown (NULL included), so saving
+      // never turns «Sin definir» into «No incluida».
+      electronic_emission_enabled: emissionValueFor(electronic_emission),
       // Campos canónicos derivados del ciclo default (back-compat)
       base_price: isFree ? 0 : Number(pricingFirst.price ?? 0),
       currency: pricingFirst.currency_code ?? 'COP',

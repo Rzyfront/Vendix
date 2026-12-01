@@ -317,6 +317,8 @@ export class PlansService {
       promo_priority: dto.promo_priority ?? 0,
       is_popular: dto.is_popular ?? false,
       is_ai_plan: dto.is_ai_plan ?? false,
+      // QUI-680b: omitted = NULL ("not defined", never restricts the emission).
+      electronic_emission_enabled: dto.electronic_emission_enabled ?? null,
       sort_order: dto.sort_order ?? 0,
       parent_plan_id: dto.parent_plan_id || null,
       details_md: dto.details_md ?? null,
@@ -406,7 +408,7 @@ export class PlansService {
     const planType = this.resolvePlanType(dto.plan_type, dto.is_promotional);
     const isPromotional = planType === 'promotional';
 
-    return this.prisma.subscription_plans.create({
+    const created = await this.prisma.subscription_plans.create({
       data: {
         ...this.buildSharedCreateData(dto, isPromotional, ai.flags),
         // Nested create: the plan and its AI rows land in one statement.
@@ -422,6 +424,8 @@ export class PlansService {
         updated_at: new Date(),
       },
     });
+    this.planModuleRules?.invalidate();
+    return created;
   }
 
   /**
@@ -458,7 +462,7 @@ export class PlansService {
     const groupCode = dto.plan_group_code ?? dto.code;
     const shared = this.buildSharedCreateData(dto, isPromotional, ai.flags);
 
-    return this.prisma.$transaction(
+    const group = await this.prisma.$transaction(
       async (tx) => {
         const created: any[] = [];
 
@@ -511,6 +515,8 @@ export class PlansService {
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
+    this.planModuleRules?.invalidate();
+    return group;
   }
 
   async findAll(query: PlanQueryDto) {
@@ -836,6 +842,10 @@ export class PlansService {
       }),
       ...(dto.is_popular !== undefined && { is_popular: dto.is_popular }),
       ...(dto.is_ai_plan !== undefined && { is_ai_plan: dto.is_ai_plan }),
+      // QUI-680b: `undefined` keeps it; `null` clears it ("not defined").
+      ...(dto.electronic_emission_enabled !== undefined && {
+        electronic_emission_enabled: dto.electronic_emission_enabled,
+      }),
       ...(dto.sort_order !== undefined && { sort_order: dto.sort_order }),
       ...(dto.parent_plan_id !== undefined && {
         parent_plan_id: dto.parent_plan_id,
@@ -844,7 +854,6 @@ export class PlansService {
       updated_at: new Date(),
     };
 
-    let removedPlan = false;
     const result = await this.prisma.$transaction(
       async (tx) => {
         // 0. Auto-heal a legacy row whose plan_group_code is NULL. `groupCode`
@@ -976,6 +985,10 @@ export class PlansService {
                   promo_priority: dto.promo_priority ?? existing.promo_priority,
                   is_popular: dto.is_popular ?? existing.is_popular,
                   is_ai_plan: dto.is_ai_plan ?? existing.is_ai_plan,
+                  electronic_emission_enabled:
+                    dto.electronic_emission_enabled !== undefined
+                      ? dto.electronic_emission_enabled
+                      : existing.electronic_emission_enabled,
                   sort_order: dto.sort_order ?? existing.sort_order,
                   parent_plan_id: dto.parent_plan_id ?? existing.parent_plan_id,
                   details_md:
@@ -1018,7 +1031,6 @@ export class PlansService {
                 where: { plan_id: row.id },
               });
               await tx.subscription_plans.delete({ where: { id: row.id } });
-              removedPlan = true;
             }
           }
 
@@ -1107,8 +1119,10 @@ export class PlansService {
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
-    // Un plan borrado deja la caché de la matriz (TTL 60 s) con reglas viejas.
-    if (removedPlan) this.planModuleRules?.invalidate();
+    // La caché del plan (TTL 60 s) guarda reglas, datos públicos y la
+    // emisión (QUI-680b): toda escritura de un plan la invalida, no solo el
+    // borrado de un ciclo.
+    this.planModuleRules?.invalidate();
     return result;
   }
 
@@ -1121,7 +1135,7 @@ export class PlansService {
       throw new VendixHttpException(ErrorCodes.SYS_NOT_FOUND_001);
     }
 
-    return this.prisma.subscription_plans.update({
+    const archived = await this.prisma.subscription_plans.update({
       where: { id },
       data: {
         state: 'archived',
@@ -1129,6 +1143,9 @@ export class PlansService {
         updated_at: new Date(),
       },
     });
+    // An archived plan is no longer offered in any paywall.
+    this.planModuleRules?.invalidate();
+    return archived;
   }
 
   async remove(id: number) {
