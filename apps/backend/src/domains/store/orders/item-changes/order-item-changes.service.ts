@@ -581,6 +581,16 @@ export class OrderItemChangesService {
     await requestProductionSaleSync(this.eventEmitter as any, this.logger, {
       order_id: orderId,
     });
+    // Regla única orden↔ítems: una línea nueva nace sin entregar, así que una
+    // orden `delivered` nunca se queda "Entregada" con ella pendiente: vuelve a
+    // `processing`. Hoy la edición solo se abre en draft/created (no-op), pero
+    // la regla queda cableada si se amplían los estados editables. Best-effort.
+    if (plan.adds.length > 0) {
+      await this.orderFlowService.syncOrderDeliveryAfterItemChange(
+        orderId,
+        'reopen',
+      );
+    }
     this.orderSse.pushOrderEvent(storeId, orderId, 'order.items.updated', {
       order_number: plan.order.order_number,
       item_count:

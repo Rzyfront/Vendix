@@ -16,7 +16,10 @@ export type OrderDetailEventKind =
   | 'order.created'
   | 'order.items.updated'
   | 'order.status_changed'
-  | 'order.shipping_assigned';
+  | 'order.shipping_assigned'
+  | 'order.payment_updated'
+  /** Cambio de estado de una orden de producción ligada a la venta. */
+  | 'order.production_status_changed';
 
 export interface OrderDetailEvent {
   id: number;
@@ -122,6 +125,9 @@ export class OrderDetailSseService {
     }
     this.connectionState.set('closed');
     this.currentOrderId = null;
+    // El servicio es root: sin limpiar, el último evento de la orden A
+    // dispararía una recarga extra al abrir la orden B.
+    this.lastRelevantEvent.set(null);
   }
 
   ngOnDestroy(): void {

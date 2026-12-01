@@ -1551,6 +1551,38 @@ describe('OrdersService', () => {
         expect(mockUnscopedPrismaService.order_items.count).not.toHaveBeenCalled();
       });
 
+      it('exposes the schedule window for the detail notice (additive, raw relation hidden)', async () => {
+        const start = new Date('2026-12-04T15:00:00.000Z');
+        const end = new Date('2026-12-04T16:00:00.000Z');
+        mockPrismaService.orders.findFirst.mockResolvedValue({
+          ...base([line(1, 50)], []),
+          store_id: 1,
+          fulfillment_schedule: {
+            id: 31,
+            status: 'scheduled',
+            scheduled_start: start,
+            scheduled_end: end,
+            fulfillment_type: 'pickup',
+          },
+        });
+        mockUnscopedPrismaService.order_items.count.mockResolvedValue(0);
+        const result: any = await service.findOne(5);
+        expect(result.scheduled_fulfillment).toEqual({
+          id: 31,
+          status: 'scheduled',
+          scheduled_start: start,
+          scheduled_end: end,
+          fulfillment_type: 'pickup',
+        });
+        expect(result.fulfillment_schedule).toBeUndefined();
+      });
+
+      it('scheduled_fulfillment is null for an order that was not scheduled', async () => {
+        mockPrismaService.orders.findFirst.mockResolvedValue(base([line(1, 50)], []));
+        const result: any = await service.findOne(5);
+        expect(result.scheduled_fulfillment).toBeNull();
+      });
+
       it('is null once the schedule is no longer sendable (cancelled / delivered)', async () => {
         mockUnscopedPrismaService.order_items.count.mockClear();
         mockPrismaService.orders.findFirst.mockResolvedValue({
