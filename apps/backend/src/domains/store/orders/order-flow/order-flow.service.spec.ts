@@ -1764,20 +1764,28 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
  * decisión se prueba aquí, no en el listener.
  *
  * Patrón: factory `buildService()` análogo al de `reconcileOrderFromDispatch`.
- * `getOrder` se espía (es método privado) y `updateOrderState` también, para
- * capturar argumentos exactos (incluido `source: 'kitchen_bridge'` T9).
+ * La orden y sus ítems salen de `orders.findFirst` / `order_items.findMany`
+ * (regla única `syncOrderDeliveryFromItems`) y `updateOrderState` se espía
+ * para capturar argumentos exactos (incluido `source: 'kitchen_bridge'` T9).
  */
 describe('OrderFlowService.markKitchenOrderDelivered — restaurant bridge', () => {
   const ORDER_ID = 77;
+  const DELIVERED = new Date('2026-11-30T12:00:00.000Z');
 
   const buildService = (
     order: { state: string; delivery_type?: string } | null,
+    items: Array<{ delivered_at: Date | null; cancelled_at: Date | null }> = [
+      { delivered_at: DELIVERED, cancelled_at: null },
+    ],
   ) => {
     const prismaMock: any = {
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       orders: {
-        findFirst: jest.fn().mockResolvedValue(null),
+        findFirst: jest
+          .fn()
+          .mockResolvedValue(order ? { id: ORDER_ID, ...order } : null),
       },
+      order_items: { findMany: jest.fn().mockResolvedValue(items) },
     };
     const service = new OrderFlowService(
       prismaMock as unknown as StorePrismaService,
@@ -1790,13 +1798,6 @@ describe('OrderFlowService.markKitchenOrderDelivered — restaurant bridge', () 
       {} as any,
       { logCustom: jest.fn().mockResolvedValue(undefined) } as any,
     );
-
-    // `getOrder` es el seam público que el método usa para cargar la fila.
-    // Espiamos con el order que el test quiera — refleja el SELECT real del
-    // service (incluye state + order_number + delivery_type, no solo state).
-    jest.spyOn(service as any, 'getOrder').mockResolvedValue(
-      order ? { id: ORDER_ID, ...order } : null,
-    );
     const updateSpy = jest
       .spyOn(service as any, 'updateOrderState')
       .mockResolvedValue({ id: ORDER_ID, state: 'delivered' });
@@ -1804,7 +1805,7 @@ describe('OrderFlowService.markKitchenOrderDelivered — restaurant bridge', () 
     return { service, prismaMock, updateSpy };
   };
 
-  it('happy path: orden en processing transiciona a delivered con source kitchen_bridge', async () => {
+  it('happy path: orden en processing con todo entregado transiciona a delivered con source kitchen_bridge', async () => {
     const { service, updateSpy } = buildService({ state: 'processing' });
 
     const result = await service.markKitchenOrderDelivered(ORDER_ID);
@@ -1819,12 +1820,26 @@ describe('OrderFlowService.markKitchenOrderDelivered — restaurant bridge', () 
       expect.objectContaining({
         delivered_at: expect.any(Date),
         kitchen_all_delivered: true,
+        all_items_delivered: true,
       }),
       { source: 'kitchen_bridge' },
     );
     expect(result.transitioned).toBe(true);
     expect(result.previousState).toBe('processing');
     expect(result.order?.state).toBe('delivered');
+  });
+
+  it('cocina terminada pero una bebida sin cocina pendiente → la orden NO pasa a delivered', async () => {
+    const { service, updateSpy } = buildService({ state: 'processing' }, [
+      { delivered_at: DELIVERED, cancelled_at: null },
+      { delivered_at: null, cancelled_at: null },
+    ]);
+
+    const result = await service.markKitchenOrderDelivered(ORDER_ID);
+
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(result.transitioned).toBe(false);
+    expect(result.previousState).toBe('processing');
   });
 
   it('domicilio: cocina terminada NO entrega la orden — queda en processing para despacho', async () => {
@@ -1851,9 +1866,7 @@ describe('OrderFlowService.markKitchenOrderDelivered — restaurant bridge', () 
     const result = await service.markKitchenOrderDelivered(ORDER_ID);
 
     // Re-trigger desde KDS o reconexión SSE: no-op real. El listener decide
-    // por `transitioned === true`, así que este no-op NO emite SSE (el
-    // chequeo viejo por `state === 'delivered'` sí emitía, con `old_state`
-    // inventado).
+    // por `transitioned === true`, así que este no-op NO emite SSE.
     expect(updateSpy).not.toHaveBeenCalled();
     expect(result.transitioned).toBe(false);
     expect(result.previousState).toBe('delivered');
@@ -1871,31 +1884,10 @@ describe('OrderFlowService.markKitchenOrderDelivered — restaurant bridge', () 
     expect(result.order?.state).toBe('finished');
   });
 
-  it('validateTransition lanza ORDER_INVALID_TRANSITION: el error se propaga al listener', async () => {
-    // Defensa en profundidad: si por alguna razón la fila cargada tiene un
-    // estado desde el que `delivered` no es alcanzable, validateTransition
-    // lanza 409 ORDER_INVALID_TRANSITION. El listener captura con try/catch
-    // (log + swallow) — pero el service NO debe silenciar el error.
-    const prismaMock: any = {
-      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
-      orders: { findFirst: jest.fn().mockResolvedValue(null) },
-    };
-    const service = new OrderFlowService(
-      prismaMock as unknown as StorePrismaService,
-      {} as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      { logCustom: jest.fn().mockResolvedValue(undefined) } as any,
-    );
-    jest.spyOn(service as any, 'getOrder').mockResolvedValue({
-      id: ORDER_ID,
-      state: 'processing',
-    });
-    jest.spyOn(service as any, 'updateOrderState').mockResolvedValue({});
+  it('validateTransition lanza: el error se propaga al listener', async () => {
+    // Defensa en profundidad: el service NO silencia el error; el listener
+    // captura con try/catch (log + swallow).
+    const { service } = buildService({ state: 'processing' });
     jest
       .spyOn(service as any, 'validateTransition')
       .mockImplementation(() => {
@@ -1911,24 +1903,25 @@ describe('OrderFlowService.markKitchenOrderDelivered — restaurant bridge', () 
 /**
  * QUI-777 — Hermano reverso del describe anterior. Cubre
  * {@link OrderFlowService.revertKitchenOrderDelivery} (delivered → processing
- * cuando el KDS revierte un ticket terminal). El método es la imagen espejo:
- * gate por `state === 'delivered'`, mismo seam `updateOrderState`, mismo
- * patrón de no-op idempotente.
- *
- * Diferencia clave vs. `markKitchenOrderDelivered`: este método NO usa
- * `getOrder()` — hace su propio `prisma.orders.findFirst` con select mínimo
- * (id + state). Cubrimos esa ruta aquí para que el spec refleje la
- * implementación real y no la contratemos por accidente.
+ * cuando el KDS revierte un ticket terminal). Delega en la misma regla única
+ * con dirección `reopen`: solo reabre si la reversa dejó algún ítem activo
+ * sin entregar.
  */
 describe('OrderFlowService.revertKitchenOrderDelivery — kitchen bridge reverse', () => {
   const ORDER_ID = 99;
+  const DELIVERED = new Date('2026-11-30T12:00:00.000Z');
 
-  const buildService = (order: { id: number; state: string } | null) => {
+  const buildService = (
+    order: { id: number; state: string; delivery_type?: string } | null,
+    items: Array<{ delivered_at: Date | null; cancelled_at: Date | null }> = [
+      { delivered_at: DELIVERED, cancelled_at: null },
+      { delivered_at: null, cancelled_at: null },
+    ],
+  ) => {
     const prismaMock: any = {
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
-      orders: {
-        findFirst: jest.fn().mockResolvedValue(order),
-      },
+      orders: { findFirst: jest.fn().mockResolvedValue(order) },
+      order_items: { findMany: jest.fn().mockResolvedValue(items) },
     };
     const service = new OrderFlowService(
       prismaMock as unknown as StorePrismaService,
@@ -1948,7 +1941,7 @@ describe('OrderFlowService.revertKitchenOrderDelivery — kitchen bridge reverse
     return { service, prismaMock, updateSpy };
   };
 
-  it('happy path: orden en delivered transiciona a processing', async () => {
+  it('happy path: orden en delivered con un ítem revertido transiciona a processing', async () => {
     const { service, updateSpy, prismaMock } = buildService({
       id: ORDER_ID,
       state: 'delivered',
@@ -1956,12 +1949,13 @@ describe('OrderFlowService.revertKitchenOrderDelivery — kitchen bridge reverse
 
     const result = await service.revertKitchenOrderDelivery(ORDER_ID);
 
-    // El service usa su propio findFirst con select mínimo (id, state) —
-    // NO pasa por getOrder. Cubrir esa ruta evita que un refactor futuro
-    // acople accidentalmente los dos métodos.
     expect(prismaMock.orders.findFirst).toHaveBeenCalledWith({
       where: { id: ORDER_ID },
-      select: { id: true, state: true },
+      select: expect.objectContaining({ id: true, state: true, delivery_type: true }),
+    });
+    expect(prismaMock.order_items.findMany).toHaveBeenCalledWith({
+      where: { order_id: ORDER_ID },
+      select: { delivered_at: true, cancelled_at: true },
     });
     expect(updateSpy).toHaveBeenCalledTimes(1);
     expect(updateSpy).toHaveBeenCalledWith(
@@ -1973,6 +1967,18 @@ describe('OrderFlowService.revertKitchenOrderDelivery — kitchen bridge reverse
     expect(result.transitioned).toBe(true);
     expect(result.previousState).toBe('delivered');
     expect(result.order?.state).toBe('processing');
+  });
+
+  it('todos los ítems siguen entregados → no reabre (nada pendiente)', async () => {
+    const { service, updateSpy } = buildService(
+      { id: ORDER_ID, state: 'delivered' },
+      [{ delivered_at: DELIVERED, cancelled_at: null }],
+    );
+
+    const result = await service.revertKitchenOrderDelivery(ORDER_ID);
+
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(result.transitioned).toBe(false);
   });
 
   it('idempotencia: orden inexistente (findFirst retorna null) NO transiciona', async () => {
@@ -2709,9 +2715,9 @@ describe('OrderFlowService — charge-time shipping gate (A.2 CP-facturacion-fix
  * `delivered_at`, incluido el caso idempotente).
  *
  * Cubre: (a) ticket ready mono-ítem no-takeaway → deliver estampa el ítem,
- * cierra el ticket y emite el puente `kitchen.order_all_delivered` (el
- * listener mueve la orden `processing -> delivered` vía
- * `markKitchenOrderDelivered`); (b) ticket con hermano pendiente → solo la
+ * cierra el ticket y evalúa la regla única `syncOrderDeliveryFromItems`
+ * (la orden pasa a `delivered` si todos sus ítems activos están entregados);
+ * (b) ticket con hermano pendiente → solo la
  * fila del ítem cambia, ticket sigue abierto, sin evento; (c) ítem ya
  * delivered + fila ready (caso 6229) → reconcilia sin re-estampar;
  * (d) re-disparo en cocina (pending) → no toca; (e) sin filas → nada.
@@ -2798,7 +2804,12 @@ describe('OrderFlowService.deliverOrderItem — sync orden→cocina (paso 2)', (
       kitchenFireService as any,
     );
     jest.spyOn(service as any, 'getOrder').mockResolvedValue(orderView);
-    return { service, prismaMock, eventEmitter, kitchenFireService, orderView, commitOrderLines };
+    // La decisión de estado de la orden es de la regla única (cubierta en su
+    // propio describe); aquí solo se verifica que `deliverOrderItem` la pide.
+    const syncSpy = jest
+      .spyOn(service, 'syncOrderDeliveryFromItems')
+      .mockResolvedValue({ order: orderView, transitioned: false, previousState: 'processing' as any });
+    return { service, prismaMock, eventEmitter, kitchenFireService, orderView, commitOrderLines, syncSpy };
   };
 
   it('rechaza entrega de plato physical aún pendiente en cocina sin mover stock ni sello', async () => {
@@ -2841,8 +2852,8 @@ describe('OrderFlowService.deliverOrderItem — sync orden→cocina (paso 2)', (
     );
   });
 
-  it('(a) ticket ready mono-ítem no-takeaway → estampa, cierra ticket y emite puente', async () => {
-    const { service, prismaMock, eventEmitter, kitchenFireService, orderView } = buildService({
+  it('(a) ticket ready mono-ítem no-takeaway → estampa, cierra ticket y evalúa la regla única de entrega', async () => {
+    const { service, prismaMock, eventEmitter, kitchenFireService, orderView, syncSpy } = buildService({
       latestRow: { id: 900, status: 'ready', kitchen_ticket_id: TICKET_ID },
       ticketRows: [{ status: 'delivered' }],
       orderTickets: [{ status: 'delivered' }],
@@ -2867,12 +2878,12 @@ describe('OrderFlowService.deliverOrderItem — sync orden→cocina (paso 2)', (
       data: expect.objectContaining({ status: 'delivered' }),
     });
     expect(kitchenFireService.emitTicketUpdatedEvent).toHaveBeenCalledWith(TICKET_ID);
-    // Puente all-terminal (mismo criterio que markDelivered): el listener
-    // mueve la orden `processing -> delivered`.
-    expect(eventEmitter.emit).toHaveBeenCalledTimes(1);
-    expect(eventEmitter.emit).toHaveBeenCalledWith(
+    // El estado de la orden lo decide la regla única, en línea (sin el
+    // evento de cocina, que duplicaría la evaluación de la misma orden).
+    expect(syncSpy).toHaveBeenCalledWith(ORDER_ID, 'advance');
+    expect(eventEmitter.emit).not.toHaveBeenCalledWith(
       'kitchen.order_all_delivered',
-      { orderId: ORDER_ID, storeId: STORE_ID },
+      expect.anything(),
     );
     // Contrato intacto: devuelve la vista de la orden.
     expect(result).toEqual(orderView);
@@ -2900,7 +2911,7 @@ describe('OrderFlowService.deliverOrderItem — sync orden→cocina (paso 2)', (
 
   it('(c) ítem ya delivered + fila ready (caso 6229) → reconcilia sin re-estampar', async () => {
     const STAMP = new Date('2026-09-10T12:00:00.000Z');
-    const { service, prismaMock, eventEmitter } = buildService({
+    const { service, prismaMock, eventEmitter, syncSpy } = buildService({
       item: readyItem({ delivered_at: STAMP }),
       latestRow: { id: 900, status: 'ready', kitchen_ticket_id: TICKET_ID },
       ticketRows: [{ status: 'delivered' }],
@@ -2911,7 +2922,8 @@ describe('OrderFlowService.deliverOrderItem — sync orden→cocina (paso 2)', (
 
     // Idempotencia del stamp: la primera entrega es la que ocurrió.
     expect(prismaMock.order_items.updateMany).not.toHaveBeenCalled();
-    // Pero sí sincroniza: fila → delivered, ticket cierra, puente emite.
+    // Pero sí sincroniza: fila → delivered, ticket cierra, y la orden se
+    // reevalúa con la regla única (re-entrega idempotente también cuenta).
     expect(prismaMock.kitchen_ticket_items.update).toHaveBeenCalledWith({
       where: { id: 900 },
       data: expect.objectContaining({ status: 'delivered' }),
@@ -2920,10 +2932,8 @@ describe('OrderFlowService.deliverOrderItem — sync orden→cocina (paso 2)', (
       where: { id: TICKET_ID },
       data: expect.objectContaining({ status: 'delivered' }),
     });
-    expect(eventEmitter.emit).toHaveBeenCalledWith(
-      'kitchen.order_all_delivered',
-      { orderId: ORDER_ID, storeId: STORE_ID },
-    );
+    expect(syncSpy).toHaveBeenCalledWith(ORDER_ID, 'advance');
+    expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
 
   it('(d) re-disparo en cocina (fila pending) → no toca cocina ni emite', async () => {
@@ -5655,6 +5665,34 @@ describe('OrderFlowService.getAvailableActions — B4 (release-855) delivered/fi
       expect(actions.find((a) => a.code === 'pay')).toMatchObject({ enabled: true });
     },
   );
+
+  // QUI-1063 — una orden cancelada de una reserva de hotel anuncia
+  // `reactivate` deshabilitado con su motivo (paridad con el 409 del
+  // endpoint); una cancelada normal sigue reactivable.
+  it('QUI-1063 — disables `reactivate` with ORD_RESERVATION_LOCKED_001 on a hotel-reservation order', async () => {
+    jest
+      .spyOn(service as any, 'getOrder')
+      .mockResolvedValue(deliveredOrder([], { state: 'cancelled', lodging_folio: { id: 40 } }));
+
+    const actions = await service.getAvailableActions(ORDER_ID);
+
+    expect(actions.find((a) => a.code === 'reactivate')).toEqual({
+      code: 'reactivate',
+      label_key: 'ORD_ACTION_REACTIVATE',
+      enabled: false,
+      reason: 'ORD_RESERVATION_LOCKED_001',
+    });
+  });
+
+  it('QUI-1063 — keeps `reactivate` enabled on a cancelled order without folio', async () => {
+    jest
+      .spyOn(service as any, 'getOrder')
+      .mockResolvedValue(deliveredOrder([], { state: 'cancelled', lodging_folio: null }));
+
+    const actions = await service.getAvailableActions(ORDER_ID);
+
+    expect(actions.find((a) => a.code === 'reactivate')).toMatchObject({ enabled: true });
+  });
 
   // B1b (order-truth-and-invoice-tz plan, STATE gap #2) — `cancel_payment`
   // must be role-gated the same way the `/cancel-payment` endpoint's

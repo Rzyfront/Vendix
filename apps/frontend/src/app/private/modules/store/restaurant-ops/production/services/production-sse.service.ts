@@ -3,7 +3,9 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Observable, Subject } from 'rxjs';
 import { debounceTime, filter } from 'rxjs/operators';
 import { environment } from '../../../../../../../environments/environment';
+import { StreamTicketService } from '../../../../../../core/services/stream-ticket.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { productionScopeFor } from '../../../../../../shared/utils/production-site.util';
 import { ProductionStreamEvent } from '../interfaces';
 
 export type ProductionConnectionState =
@@ -63,6 +65,7 @@ export const PRODUCTION_RELOAD_DEBOUNCE_MS = 300;
 export class ProductionSseService implements OnDestroy {
   private readonly apiUrl = environment.apiUrl;
   private readonly auth = inject(AuthFacade);
+  private readonly streamTicket = inject(StreamTicketService);
   /** Scope of the open connection (both streams carry the same events). */
   private scope: ProductionApiScope = 'restaurant';
   /** Listeners per scope, so the connection follows the scope that can pass its guard. */
@@ -130,6 +133,26 @@ export class ProductionSseService implements OnDestroy {
       .subscribe(() => callback());
   }
 
+  /**
+   * QUI-1001 — `listen` on the scope of the store industry, for screens shared
+   * by restaurant and manufacturing (scheduled orders, agenda). A
+   * manufacturing-only store reads Planta's stream: the restaurant one answers
+   * 403 `MODULE_INDUSTRY_001` there. Restaurant (alone or with manufacturing)
+   * keeps the restaurant stream, which carries the same events. Without a
+   * production industry or without read permission on that scope nothing
+   * opens. Returns whether it listens.
+   */
+  listenForStore(
+    destroyRef: DestroyRef,
+    callback: () => void,
+    accept?: (event: ProductionStreamEvent) => boolean,
+  ): boolean {
+    const scope = productionScopeFor(this.auth.storeIndustries());
+    if (!scope || !this.canStream(scope)) return false;
+    this.listen(destroyRef, callback, accept, scope);
+    return true;
+  }
+
   /** Reference-counted connection. Returns the idempotent release function. */
   acquire(scope: ProductionApiScope = 'restaurant'): () => void {
     this.scopeListeners[scope] += 1;
@@ -188,12 +211,12 @@ export class ProductionSseService implements OnDestroy {
 
   private connect(): void {
     if (this.destroyed) return;
-    if (this.eventSource) return;
+    if (this.eventSource || this.connectionState() === 'connecting') return;
     this.mode.set('live');
     this.forbidden.set(false);
     this.reconnectStartedAt = null;
     this.reconnectAttempt = 0;
-    this.openEventSource();
+    void this.openEventSource();
   }
 
   private disconnect(): void {
@@ -209,18 +232,29 @@ export class ProductionSseService implements OnDestroy {
     this.connectionState.set(this.listeners === 0 ? 'idle' : 'closed');
   }
 
-  private openEventSource(): void {
-    const token = this.readAccessToken();
-    if (!token) {
+  private async openEventSource(): Promise<void> {
+    if (this.destroyed) return;
+    const generation = ++this.generation;
+    const baseStreamUrl = `${this.apiUrl}${STREAM_PATHS[this.scope]}`;
+    this.connectionState.set(
+      this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting',
+    );
+
+    let url: string;
+    try {
+      url = await this.streamTicket.streamUrl(baseStreamUrl);
+    } catch (err) {
+      if (generation !== this.generation || this.destroyed) return;
+      if (this.streamTicket.isAuthError(err)) {
+        this.stopForbidden();
+        return;
+      }
       this.connectionState.set('error');
       this.scheduleReconnect();
       return;
     }
 
-    const url = `${this.apiUrl}${STREAM_PATHS[this.scope]}?token=${encodeURIComponent(token)}`;
-    this.connectionState.set(
-      this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting',
-    );
+    if (generation !== this.generation || this.destroyed) return;
 
     let es: EventSource;
     try {
@@ -233,6 +267,7 @@ export class ProductionSseService implements OnDestroy {
     this.eventSource = es;
 
     es.onopen = () => {
+      if (this.eventSource !== es) return;
       this.reconnectAttempt = 0;
       this.reconnectStartedAt = null;
       this.connectionState.set('open');
@@ -247,19 +282,23 @@ export class ProductionSseService implements OnDestroy {
       }
     };
 
-    es.onmessage = (event: MessageEvent) => this.handleMessage(event);
+    es.onmessage = (event: MessageEvent) => {
+      if (this.eventSource !== es) return;
+      this.handleMessage(event);
+    };
 
     es.onerror = () => {
       // Close and reconnect ourselves so the backoff is explicit.
-      this.connectionState.set('error');
-      this.hadGap = true;
       try {
         es.close();
       } catch {
         // ignore
       }
-      if (this.eventSource === es) this.eventSource = null;
-      void this.handleStreamFailure(url);
+      if (this.eventSource !== es) return;
+      this.eventSource = null;
+      this.connectionState.set('error');
+      this.hadGap = true;
+      void this.handleStreamFailure(baseStreamUrl);
     };
   }
 
@@ -284,12 +323,19 @@ export class ProductionSseService implements OnDestroy {
     this.scheduleReconnect();
   }
 
-  /** HTTP status of the stream endpoint, or null when unreachable. Overridable in specs. */
+  /**
+   * HTTP status of the stream endpoint, or null when unreachable. Overridable in specs.
+   * Sends Bearer token in the Authorization header (never in the URL) so the probe
+   * neither leaks the JWT in query strings nor consumes an SSE ticket.
+   */
   protected async probeStatus(url: string): Promise<number | null> {
     const controller = new AbortController();
     try {
+      const headers: Record<string, string> = { Accept: 'text/event-stream' };
+      const token = this.readAccessToken();
+      if (token) headers['Authorization'] = `Bearer ${token}`;
       const response = await fetch(url, {
-        headers: { Accept: 'text/event-stream' },
+        headers,
         signal: controller.signal,
       });
       return response.status;
@@ -378,9 +424,16 @@ export class ProductionSseService implements OnDestroy {
    */
   private tryRecoverLive(): void {
     if (this.destroyed || this.listeners === 0) return;
-    if (this.mode() !== 'manual' || this.eventSource || this.probing) return;
+    if (
+      this.mode() !== 'manual' ||
+      this.eventSource ||
+      this.probing ||
+      this.connectionState() === 'connecting'
+    ) {
+      return;
+    }
     if (this.forbidden()) return;
-    this.openEventSource();
+    void this.openEventSource();
   }
 
   private startPolling(): void {

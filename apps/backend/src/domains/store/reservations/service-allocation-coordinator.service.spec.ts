@@ -445,4 +445,70 @@ describe('ServiceAllocationCoordinator.allocateBooking', () => {
       ).rejects.toMatchObject({ errorCode: 'STATION_003' });
     });
   });
+  // QUI-1060 (revisión) — la salida multi-día que ofrece la disponibilidad
+  // (09:00 → 09:00 dos días después) no cabe en la ventana de un día: antes el
+  // coordinador la rechazaba con STATION_016. Se valida que SALGA dentro de cada
+  // calendario y que el tramo completo esté libre.
+  describe('QUI-1060 — servicio de varios días con estación', () => {
+    const everyDay = (start_time: string, end_time: string) =>
+      [0, 1, 2, 3, 4, 5, 6].map((d) => ({ weekday: d, day_of_week: d, start_time, end_time }));
+    const multiDay = (extra: Parameters<typeof build>[0] = {}) => {
+      const built = build({
+        duration: 2880,
+        legacyRows: [],
+        stationRows: everyDay('09:00', '18:00'),
+        providerRows: everyDay('09:00', '18:00'),
+        ...extra,
+      });
+      built.tx.service_station_exceptions.findMany.mockResolvedValue([]);
+      return built;
+    };
+    const twoDaysLater = dayOf(2).toISOString().slice(0, 10);
+    const departure = { ...baseInput, startTime: '09:00', endTime: '09:00', endDate: twoDaysLater };
+
+    it('acepta la salida multi-día que ofrece la disponibilidad (sin STATION_016)', async () => {
+      const { coordinator, tx } = multiDay();
+      await expect(coordinator.allocateBooking(tx, departure)).resolves.toMatchObject({
+        station_id: STATION_ID,
+        provider_id: PROVIDER_ID,
+        end_date: twoDaysLater,
+      });
+      const created = tx.service_allocations.create.mock.calls[0][0].data;
+      expect(created.end_at.getTime() - created.start_at.getTime()).toBe(2880 * 60_000);
+    });
+
+    it('rechaza la salida antes de que abra la estación', async () => {
+      const { coordinator, tx } = multiDay();
+      await expect(
+        coordinator.allocateBooking(tx, { ...departure, startTime: '07:00', endTime: '07:00' }),
+      ).rejects.toMatchObject({ errorCode: 'STATION_016' });
+    });
+
+    it('rechaza la salida si el profesional no trabaja a esa hora', async () => {
+      const { coordinator, tx } = multiDay({ providerRows: everyDay('12:00', '18:00') });
+      await expect(coordinator.allocateBooking(tx, departure)).rejects.toMatchObject({ errorCode: 'STATION_003' });
+    });
+
+    it('una reserva legada de varios días iniciada antes bloquea al profesional y se consulta', async () => {
+      const { coordinator, tx } = multiDay({
+        legacyRows: [{ date: dayOf(-3), end_date: dayOf(1), start_time: '09:00', end_time: '12:00' }],
+      });
+      await expect(coordinator.allocateBooking(tx, departure)).rejects.toMatchObject({ errorCode: 'STATION_003' });
+      const where = tx.bookings.findMany.mock.calls[0][0].where;
+      const [range, expiry] = where.AND;
+      expect(range.OR).toEqual(
+        expect.arrayContaining([{ date: { lt: dayOf(-1) }, end_date: { gte: dayOf(-1) } }]),
+      );
+      // The scan reaches the day the departure ends (bookings starting on it can overlap).
+      expect(range.OR[0].date.lte.getTime()).toBeGreaterThanOrEqual(dayOf(2).getTime());
+      expect(expiry).toEqual({ OR: [{ expires_at: null }, { expires_at: { gt: expect.any(Date) } }] });
+    });
+
+    it('un servicio corto que se sale de la ventana sigue rechazado (sin alivio multi-día)', async () => {
+      const { coordinator, tx } = multiDay({ duration: 120 });
+      await expect(
+        coordinator.allocateBooking(tx, { ...baseInput, startTime: '17:00', endTime: '19:00' }),
+      ).rejects.toMatchObject({ errorCode: 'STATION_016' });
+    });
+  });
 });

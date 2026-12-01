@@ -249,6 +249,9 @@ export interface ProductionDayOrder {
   estimated_minutes: number | null;
   /** `estimated_minutes ?? product preparation time`; null = count up. */
   effective_estimated_minutes: number | null;
+  /** Planta: plant where the order is made (null for kitchen orders). */
+  plant_id?: number | null;
+  plant_name?: string | null;
 }
 
 export interface ProductionDayCard {

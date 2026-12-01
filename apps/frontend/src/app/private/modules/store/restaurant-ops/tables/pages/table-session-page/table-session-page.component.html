@@ -263,6 +263,28 @@
               @if (isClosed()) {
                 <p class="informal-notes__readonly">{{ session()?.informal_notes }}</p>
               } @else {
+                <!-- QUI-1032 — otro mesero guardó antes: se ve su nota y se decide antes de guardar -->
+                @if (informalNotesConflict()) {
+                  <app-alert-banner
+                    variant="warning"
+                    tone="token"
+                    icon="alert-triangle"
+                    heading="Otro mesero cambió estas notas"
+                    class="informal-notes__conflict"
+                  >
+                    <p>Tu texto no se guardó. Esta es la nota actual de la mesa:</p>
+                    <p class="informal-notes__server" data-testid="informal-notes-server">{{ informalNotesServerText() || 'La mesa quedó sin notas.' }}</p>
+                    <p>Tu borrador sigue abajo. Elige cómo seguir antes de guardar.</p>
+                    <div bannerActions class="informal-notes__conflict-actions">
+                      <app-button variant="outline" size="sm" (clicked)="useServerInformalNotes()">
+                        Usar la nota actual
+                      </app-button>
+                      <app-button variant="primary" size="sm" (clicked)="mergeInformalNotes()">
+                        Combinar
+                      </app-button>
+                    </div>
+                  </app-alert-banner>
+                }
                 <textarea
                   class="informal-notes__textarea"
                   rows="3"
@@ -274,11 +296,11 @@
                   (input)="onInformalNotesInput($event)"
                 ></textarea>
                 <div class="informal-notes__footer">
-                  <span class="informal-notes__count">{{ informalNotesText().length }}/{{ informalNotesMaxLength }}</span>
+                  <span class="informal-notes__count" [class.informal-notes__count--over]="informalNotesTooLong()">{{ informalNotesText().length }}/{{ informalNotesMaxLength }}</span>
                   <app-button
                     variant="primary"
                     size="sm"
-                    [disabled]="!informalNotesDirty() || isSavingInformalNotes()"
+                    [disabled]="!canSaveInformalNotes()"
                     [loading]="isSavingInformalNotes()"
                     (clicked)="saveInformalNotes()"
                   >

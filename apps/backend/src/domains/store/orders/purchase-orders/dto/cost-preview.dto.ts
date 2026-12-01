@@ -101,6 +101,23 @@ export class CostPreviewItemDto {
   @Type(() => PurchaseOrderItemTaxDto)
   @IsOptional()
   taxes?: PurchaseOrderItemTaxDto[];
+
+  /**
+   * QUI-978 — unidad de compra de la línea (la que eligió el comprador, p. ej.
+   * kg). La recepción la sella en el producto ANTES de convertir; la vista
+   * previa tiene que convertir con la misma o muestra el costo del kilo como
+   * costo del gramo (margen −99,9 %).
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  purchase_uom_id?: number;
+
+  /** QUI-978 — unidad de inventario de la línea (p. ej. g). */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  stock_uom_id?: number;
 }
 
 export class CostPreviewDto {

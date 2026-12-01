@@ -894,6 +894,12 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     ...over,
   });
 
+  let validator: {
+    assertIngredientsAvailable: jest.Mock;
+    assertLinesAvailable: jest.Mock;
+    resolveInventoryPolicy: jest.Mock;
+  };
+
   const line = (over: Record<string, unknown> = {}) => ({
     id: 501,
     product_id: 50,
@@ -979,12 +985,13 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     service = new ProductionOrdersService(
       prismaMock,
       stock as any,
-      {
+      (validator = {
         assertIngredientsAvailable: jest.fn().mockResolvedValue([]),
+        assertLinesAvailable: jest.fn().mockResolvedValue([]),
         resolveInventoryPolicy: jest
           .fn()
           .mockResolvedValue({ allowOversell: false, allowIngredientOveruse: true }),
-      } as any,
+      }) as any,
       eventEmitter as any,
       {} as any,
       orderStockCommit as any,
@@ -1087,6 +1094,58 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     await service.complete(100, { produced_qty: 3 });
     expect(Number(orderLines.rows[0].consumed_qty)).toBe(3);
     expect(Number(orderLines.rows[1].consumed_qty)).toBe(0);
+  });
+
+  describe('QUI-1000 R4 — the add-on takes the stock of its own component (aprobado por Rafael)', () => {
+    const ganacheLine = () =>
+      line({
+        order_item_options: [
+          // Ganache (300) HAS a recipe: it must never be exploded here.
+          { scope: 'per_unit', component_type: 'recipe', component_product_id: 300, component_variant_id: null, quantity: 2 },
+        ],
+      });
+
+    it('consumes the add-on component directly (never its recipe ingredients) with the product guard', async () => {
+      setup({ lines: [ganacheLine()] });
+      (tx as any).recipes = { findMany: jest.fn().mockResolvedValue([{ id: 30, product_variant_id: null }]) };
+      await service.complete(100, { produced_qty: 3 });
+      const addonMoves = stock.updateStock.mock.calls
+        .map((c) => c[0])
+        .filter((c) => String(c.reason).includes('adiciones'));
+      expect(addonMoves.map((c) => [c.product_id, c.quantity_change])).toEqual([[300, -6]]);
+      expect(addonMoves[0]).toMatchObject({ validate_availability: true, allow_negative: false });
+      expect(validator.assertLinesAvailable).toHaveBeenCalledWith(
+        [{ product_id: 300, product_variant_id: null, quantity: 6 }],
+        { tx, allowOversell: false },
+      );
+    });
+
+    it('without stock and oversell ON: the add-on is used anyway (negative stock) and warned', async () => {
+      setup({ lines: [ganacheLine()] });
+      validator.resolveInventoryPolicy.mockResolvedValue({ allowOversell: true, allowIngredientOveruse: false });
+      validator.assertLinesAvailable.mockResolvedValue([
+        { product_id: 300, product_variant_id: null, product_name: 'Ganache', kind: 'product', requested: 6, available: 0 },
+      ]);
+      const result: any = await service.complete(100, { produced_qty: 3 });
+      const addonMove = stock.updateStock.mock.calls.map((c) => c[0]).find((c) => c.product_id === 300);
+      expect(addonMove).toMatchObject({ quantity_change: -6, validate_availability: false, allow_negative: true });
+      expect(result.stock_warnings).toEqual(
+        expect.arrayContaining([expect.objectContaining({ product_id: 300, requested: 6, available: 0 })]),
+      );
+    });
+
+    it('without stock and oversell OFF: blocks with «Sin stock suficiente» and the add-on does not move', async () => {
+      setup({ lines: [ganacheLine()] });
+      validator.assertLinesAvailable.mockRejectedValue(
+        Object.assign(new Error('Sin stock suficiente: Ganache (pedido 6, disponible 0).'), {
+          errorCode: 'INV_STOCK_INSUFFICIENT_LINES',
+        }),
+      );
+      await expect(service.complete(100, { produced_qty: 3 })).rejects.toMatchObject({
+        errorCode: 'INV_STOCK_INSUFFICIENT_LINES',
+      });
+      expect(stock.updateStock.mock.calls.map((c) => c[0].product_id)).not.toContain(300);
+    });
   });
 
   it('does not consume the add-ons again when another path already claimed the line (claim count 0)', async () => {
@@ -1300,6 +1359,126 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     expect(
       eventEmitter.emit.mock.calls.filter((c: unknown[]) => c[0] === 'production.completed'),
     ).toHaveLength(1);
+  });
+
+  it('sesión de producción: el consumo de insumos y de adiciones queda estampado con la sesión activa; el producto terminado no', async () => {
+    const sessions = { assertCanProduce: jest.fn().mockResolvedValue(31) };
+    const withSession = new ProductionOrdersService(
+      prismaMock,
+      stock as any,
+      {
+        assertIngredientsAvailable: jest.fn().mockResolvedValue([]),
+        assertLinesAvailable: jest.fn().mockResolvedValue([]),
+        resolveInventoryPolicy: jest
+          .fn()
+          .mockResolvedValue({ allowOversell: false, allowIngredientOveruse: true }),
+      } as any,
+      eventEmitter as any,
+      {} as any,
+      orderStockCommit as any,
+      { signUrl: jest.fn(async (k: string) => `signed:${k}`) } as any,
+      undefined,
+      sessions as any,
+    );
+    setup({});
+
+    await withSession.complete(100, { produced_qty: 3 });
+
+    const movements = stock.updateStock.mock.calls.map((c: unknown[]) => c[0] as any);
+    const consumption = movements.filter((m: any) => m.movement_type === 'consumption');
+    // Harina (receta) + insumo 200 (adición de la línea de venta).
+    expect(consumption.map((m: any) => m.product_id).sort()).toEqual([200, 99].sort());
+    consumption.forEach((m: any) => expect(m.production_session_id).toBe(31));
+    const produced = movements.filter((m: any) => m.movement_type === 'production');
+    expect(produced).toHaveLength(1);
+    expect(produced[0].production_session_id).toBeUndefined();
+    // La orden (iniciada sin sesión) queda ligada a la jornada de quien la produce.
+    expect(tx.production_orders.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'completed', production_session_id: 31 }),
+      }),
+    );
+  });
+
+  it('planta: el consumo (receta + adiciones) de una orden de otra planta va a la sesión de esa planta; sin ella queda pendiente con planta y día', async () => {
+    const pending = {
+      production_session_id: null,
+      production_plant_id: 5,
+      production_business_date: new Date('2026-12-01T00:00:00.000Z'),
+    };
+    const sessions = {
+      assertCanProduce: jest.fn().mockResolvedValue(31),
+      attributeToPlant: jest.fn().mockResolvedValue(pending),
+    };
+    const withSession = new ProductionOrdersService(
+      prismaMock,
+      stock as any,
+      {
+        assertIngredientsAvailable: jest.fn().mockResolvedValue([]),
+        assertLinesAvailable: jest.fn().mockResolvedValue([]),
+        resolveInventoryPolicy: jest
+          .fn()
+          .mockResolvedValue({ allowOversell: false, allowIngredientOveruse: true }),
+      } as any,
+      eventEmitter as any,
+      {} as any,
+      orderStockCommit as any,
+      { signUrl: jest.fn(async (k: string) => `signed:${k}`) } as any,
+      undefined,
+      sessions as any,
+    );
+    prismaMock.manufacturing_plants ??= { findFirst: jest.fn().mockResolvedValue(null) };
+    setup({ order: linkedOrder({ plant_id: 5 }) });
+
+    await withSession.complete(100, { produced_qty: 3 });
+
+    expect(sessions.attributeToPlant).toHaveBeenCalledWith(31, 5);
+    const consumption = stock.updateStock.mock.calls
+      .map((c: unknown[]) => c[0] as any)
+      .filter((m: any) => m.movement_type === 'consumption');
+    expect(consumption.map((m: any) => m.product_id).sort()).toEqual([200, 99].sort());
+    consumption.forEach((m: any) => {
+      expect(m).toMatchObject({
+        production_plant_id: 5,
+        production_business_date: pending.production_business_date,
+      });
+      expect(m).not.toHaveProperty('production_session_id');
+    });
+    // Sin sesión de esa planta la orden no queda ligada a ninguna sesión.
+    expect(tx.production_orders.update.mock.calls[0][0].data).not.toHaveProperty(
+      'production_session_id',
+    );
+  });
+
+  it('sesión de producción: sin sesión activa no se produce, ni siquiera una orden ya en curso; no se mueve stock', async () => {
+    const sessions = {
+      assertCanProduce: jest
+        .fn()
+        .mockRejectedValue(new VendixHttpException(ErrorCodes.PRODUCTION_SESSION_REQUIRED)),
+    };
+    const gated = new ProductionOrdersService(
+      prismaMock,
+      stock as any,
+      {
+        assertIngredientsAvailable: jest.fn().mockResolvedValue([]),
+        resolveInventoryPolicy: jest
+          .fn()
+          .mockResolvedValue({ allowOversell: false, allowIngredientOveruse: true }),
+      } as any,
+      eventEmitter as any,
+      {} as any,
+      orderStockCommit as any,
+      { signUrl: jest.fn(async (k: string) => `signed:${k}`) } as any,
+      undefined,
+      sessions as any,
+    );
+    setup({});
+
+    await expect(gated.complete(100, { produced_qty: 3 })).rejects.toMatchObject({
+      errorCode: 'PRODUCTION_SESSION_REQUIRED',
+    });
+    expect(stock.updateStock).not.toHaveBeenCalled();
+    expect(tx.production_orders.update).not.toHaveBeenCalled();
   });
 
   it('manual order still enforces whole recipe batches', async () => {
@@ -1771,6 +1950,67 @@ describe('ProductionOrdersService.start / cancel (release #1134)', () => {
       'production_order.updated',
       expect.objectContaining({ id: 100, status: 'in_progress' }),
     );
+  });
+
+  describe('sesión de producción del día', () => {
+    const required = () => new VendixHttpException(ErrorCodes.PRODUCTION_SESSION_REQUIRED);
+    const build = (sessions: { assertCanProduce: jest.Mock }) =>
+      new ProductionOrdersService(
+        prismaMock, {} as any, {} as any, eventEmitter as any, {} as any, {} as any, {} as any,
+        saleLink as any, sessions as any,
+      );
+
+    it('sin sesión activa no se inicia: PRODUCTION_SESSION_REQUIRED y la orden no se reclama', async () => {
+      const gated = build({ assertCanProduce: jest.fn().mockRejectedValue(required()) });
+      await expect(gated.start(100)).rejects.toMatchObject({
+        errorCode: 'PRODUCTION_SESSION_REQUIRED',
+      });
+      expect(prismaMock.production_orders.updateMany).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('el estado se valida antes que la sesión: una orden ya iniciada sigue respondiendo INVALID_STATE', async () => {
+      const sessions = { assertCanProduce: jest.fn().mockRejectedValue(required()) };
+      prismaMock.production_orders.findFirst.mockResolvedValue(order({ status: 'in_progress' }));
+      await expect(build(sessions).start(100)).rejects.toMatchObject({
+        errorCode: 'PRODUCTION_ORDER_INVALID_STATE',
+      });
+      expect(sessions.assertCanProduce).not.toHaveBeenCalled();
+    });
+
+    it('con la sesión activa la orden iniciada queda estampada con ella', async () => {
+      prismaMock.production_orders.findFirst
+        .mockResolvedValueOnce(order())
+        .mockResolvedValueOnce(order({ status: 'in_progress', production_session_id: 31 }));
+      await build({ assertCanProduce: jest.fn().mockResolvedValue(31) }).start(100);
+      expect(prismaMock.production_orders.updateMany).toHaveBeenCalledWith({
+        where: { id: 100, status: 'draft' },
+        data: expect.objectContaining({ status: 'in_progress', production_session_id: 31 }),
+      });
+    });
+
+    it('iniciar la tarjeta de una venta sin sesión responde el error de sesión tal cual, sin probar las demás órdenes', async () => {
+      const sessions = { assertCanProduce: jest.fn().mockRejectedValue(required()) };
+      prismaMock.production_orders.findMany = jest.fn().mockResolvedValue([
+        { id: 100, status: 'draft', planned_qty: new Prisma.Decimal(1) },
+        { id: 101, status: 'draft', planned_qty: new Prisma.Decimal(1) },
+      ]);
+      await expect(build(sessions).startSale(77)).rejects.toMatchObject({
+        errorCode: 'PRODUCTION_SESSION_REQUIRED',
+      });
+      expect(sessions.assertCanProduce).toHaveBeenCalledTimes(1);
+      expect(prismaMock.production_orders.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('cancelar no exige sesión: una orden en curso se puede cancelar sin jornada abierta', async () => {
+      const sessions = { assertCanProduce: jest.fn().mockRejectedValue(required()) };
+      prismaMock.production_orders.findFirst
+        .mockResolvedValueOnce(order({ status: 'in_progress' }))
+        .mockResolvedValueOnce(order({ status: 'cancelled' }));
+      const result: any = await build(sessions).cancel(100);
+      expect(result.status).toBe('cancelled');
+      expect(sessions.assertCanProduce).not.toHaveBeenCalled();
+    });
   });
 
   it('S9: cancel() claims the state atomically, then re-reads and emits once', async () => {

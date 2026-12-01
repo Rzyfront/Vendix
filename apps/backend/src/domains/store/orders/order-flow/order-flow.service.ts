@@ -46,6 +46,10 @@ import {
   getUnpaidBalanceForFinish,
   OrderActionSnapshot,
 } from './order-action-policy.util';
+import {
+  OrderDeliverySyncDirection,
+  resolveOrderDeliverySync,
+} from './order-delivery-sync.util';
 import { OrderSseService } from '../services/order-sse.service';
 import {
   Injectable,
@@ -5284,50 +5288,131 @@ export class OrderFlowService {
    * `delivered`) y la remision ya no se podria generar (`createFromOrder`
    * exige `processing` o `pending_payment`). Por eso la orden a domicilio se
    * queda en `processing` con la cocina terminada, lista para despachar.
+   *
+   * La decisión vive en {@link syncOrderDeliveryFromItems} (regla única): con
+   * la cocina terminada, la orden solo pasa a `delivered` si además TODOS sus
+   * ítems activos están entregados (p.ej. una bebida sin cocina pendiente la
+   * deja en `processing` hasta que se entregue desde el detalle).
    */
   async markKitchenOrderDelivered(
     orderId: number,
   ): Promise<KitchenBridgeResult> {
-    const order = await this.getOrder(orderId);
+    return this.syncOrderDeliveryFromItems(orderId, 'advance', {
+      kitchen_all_delivered: true,
+    });
+  }
+
+  /**
+   * Regla única "la orden refleja la entrega de sus ítems" (ver
+   * `order-delivery-sync.util.ts`). La usan el puente de cocina
+   * ({@link markKitchenOrderDelivered} / {@link revertKitchenOrderDelivery}),
+   * la entrega por ítem ({@link deliverOrderItem}), la cancelación de un ítem
+   * pendiente ({@link cancelOrderItem}) y la edición de líneas de la orden.
+   *
+   *   - `advance`: `processing -> delivered` cuando todos los ítems activos
+   *     tienen `delivered_at` y la orden no es a domicilio.
+   *   - `reopen`: `delivered -> processing` cuando algún ítem activo quedó sin
+   *     entregar (arista de retroceso con dueño `kitchen_bridge`).
+   *
+   * Idempotente y tolerante: orden inexistente, en otro estado o ya coherente
+   * → no-op con `transitioned: false` y el pre-estado real, para que quien
+   * publique SSE decida por `transitioned` y no por `state`. El
+   * `order.status_changed` sale con `source: 'kitchen_bridge'`: entregado no
+   * es una alerta (el listener de notificaciones lo silencia).
+   */
+  async syncOrderDeliveryFromItems(
+    orderId: number,
+    direction: OrderDeliverySyncDirection,
+    meta: Record<string, unknown> = {},
+  ): Promise<KitchenBridgeResult> {
+    const order = await this.prisma.orders.findFirst({
+      where: { id: orderId },
+      select: {
+        id: true,
+        state: true,
+        delivery_type: true,
+        order_number: true,
+      },
+    });
+    if (!order) {
+      this.logger.debug(
+        `Order #${orderId} not found — skipping delivery sync (${direction})`,
+      );
+      return { order: null, transitioned: false, previousState: null };
+    }
     const previousState = order.state as order_state_enum;
 
-    if (previousState !== 'processing') {
+    const items = await this.prisma.order_items.findMany({
+      where: { order_id: orderId },
+      select: { delivered_at: true, cancelled_at: true },
+    });
+    const target = resolveOrderDeliverySync({
+      state: order.state,
+      delivery_type: order.delivery_type,
+      items,
+      direction,
+    });
+
+    if (target == null) {
       this.logger.debug(
-        `Order #${orderId} not in 'processing' (is '${order.state}') — skipping KDS delivered bridge`,
+        `Order #${orderId} ('${order.state}', ${order.delivery_type ?? 'sin tipo'}) — delivery sync (${direction}) sin cambios`,
       );
       return { order, transitioned: false, previousState };
     }
 
-    // Ver la nota "EXCEPCION DOMICILIO" del docblock: la orden a domicilio se
-    // entrega por el flujo de despacho, no por la cocina.
-    if (order.delivery_type === 'home_delivery') {
-      this.logger.debug(
-        `Order #${orderId} is home_delivery — kitchen handoff done, order stays in 'processing' for dispatch`,
+    if (target === 'delivered') {
+      this.validateTransition(previousState as OrderState, 'delivered');
+      const updatedOrder = await this.updateOrderState(
+        orderId,
+        'delivered',
+        { delivered_at: new Date(), all_items_delivered: true, ...meta },
+        { source: 'kitchen_bridge' },
       );
-      return { order, transitioned: false, previousState };
+      this.logger.log(
+        `Order #${orderId} moved to 'delivered' (all items delivered)`,
+      );
+      return { order: updatedOrder, transitioned: true, previousState };
     }
 
-    this.validateTransition(previousState as OrderState, 'delivered');
-    // T9 — paso 3: este `order.status_changed` viene del puente de cocina
-    // (todos los tickets terminales y al menos uno entregado). El listener
-    // de notificaciones silencia `source === 'kitchen_bridge'` porque
-    // entregado NO es una alerta — el LISTO ya sonó vía
-    // `kitchen.ticket_ready`. Pasar source aquí preserva el resto de
-    // transiciones de estado notificando igual que antes.
+    this.validateTransition(
+      previousState as OrderState,
+      'processing',
+      'kitchen_bridge',
+    );
     const updatedOrder = await this.updateOrderState(
       orderId,
-      'delivered',
-      {
-        delivered_at: new Date(),
-        kitchen_all_delivered: true,
-      },
+      'processing',
+      { items_pending_delivery: true, ...meta },
       { source: 'kitchen_bridge' },
     );
-
     this.logger.log(
-      `Order #${orderId} moved to 'delivered' (all kitchen tickets delivered)`,
+      `Order #${orderId} reverted to 'processing' (items pending delivery)`,
     );
     return { order: updatedOrder, transitioned: true, previousState };
+  }
+
+  /**
+   * Evalúa la regla única después de un cambio por ítem ya commiteado.
+   * Best-effort: el hecho del ítem ya quedó; si la transición falla (p.ej. el
+   * commit de inventario de `delivered`), se registra y la orden se queda
+   * donde estaba.
+   *
+   * No publica SSE por su cuenta: `updateOrderState` emite
+   * `order.status_changed` tras el commit y `OrdersService.onOrderStatusChanged`
+   * lo empuja al canal de la tienda. Publicar aquí también duplicaba el
+   * evento (dos refrescos del detalle por una sola transición).
+   */
+  async syncOrderDeliveryAfterItemChange(
+    orderId: number,
+    direction: OrderDeliverySyncDirection,
+  ): Promise<void> {
+    try {
+      await this.syncOrderDeliveryFromItems(orderId, direction);
+    } catch (error) {
+      this.logger.warn(
+        `Delivery sync (${direction}) failed for order #${orderId}: ${(error as Error).message}`,
+      );
+    }
   }
 
   /**
@@ -5564,6 +5649,12 @@ export class OrderFlowService {
       (order as any)?.store_id ?? null,
     );
 
+    // 5b. Regla única orden↔ítems: si con esta entrega quedaron entregados
+    //     TODOS los ítems activos (mesa / mostrador / para recoger), la orden
+    //     pasa a `delivered` aquí mismo, tenga o no platos de cocina. La
+    //     respuesta de abajo ya trae el estado nuevo. Best-effort.
+    await this.syncOrderDeliveryAfterItemChange(orderId, 'advance');
+
     // 6. Devolver la vista de la orden actualizada (forma `getOrder`,
     //    igual que `shipOrder` / `markKitchenOrderDelivered`). `stock_warnings`
     //    se agrega SOLO si hubo sobreventa aceptada (step 9) — aditivo, nunca
@@ -5583,16 +5674,18 @@ export class OrderFlowService {
    *     (SOLO esa fila por PK; jamás filas de otros ítems).
    *   - Si con eso TODAS las filas del ticket quedan terminales
    *     (`delivered`/`cancelled`), cierra el ticket (`delivered` si hay ≥1
-   *     delivered) y evalúa el puente all-terminal con el mismo criterio que
-   *     `markDelivered`: emite `kitchen.order_all_delivered` si todo-terminal
-   *     + ≥1 delivered. El listener mueve la orden `processing -> delivered`.
+   *     delivered). El estado de la ORDEN no se decide aquí: lo decide
+   *     `deliverOrderItem` justo después con la regla única
+   *     `syncOrderDeliveryFromItems` (todos los ítems activos entregados), sin
+   *     pasar por el evento `kitchen.order_all_delivered` (evita una segunda
+   *     evaluación concurrente de la misma orden).
    *   - Última fila en `pending`/`in_preparation` (re-disparo en cocina) o ya
    *     terminal → NO tocar. Sin filas → nada que hacer.
    *   - Excepción despacho (`fromDispatch`, C.2): la remisión entregada es el
    *     hecho físico — la orden manda aunque KDS siga `pending` — así que la
-   *     fila vigente se proyecta a `delivered` sin exigir `ready`, y NO se
-   *     emite el puente `kitchen.order_all_delivered` (el despacho gobierna
-   *     el estado de la orden vía `reconcileOrderFromDispatch`).
+   *     fila vigente se proyecta a `delivered` sin exigir `ready` (el
+   *     despacho gobierna el estado de la orden vía
+   *     `reconcileOrderFromDispatch`).
    *   - Cada proyección (parcial o de cierre) emite `ticket.updated` con el
    *     ticket completo vía `KitchenFireService`, para que el tablero KDS
    *     abierto se actualice sin esperar un `ticket.delivered` que sería
@@ -5685,30 +5778,9 @@ export class OrderFlowService {
       await this.kitchenFireService?.emitTicketUpdatedEvent(
         latest.kitchen_ticket_id,
       );
-
-      const orderTickets = await this.prisma.kitchen_tickets.findMany({
-        where: {
-          order_id: orderId,
-          ...(storeId != null ? { store_id: storeId } : {}),
-        },
-        select: { status: true },
-      });
-      const allOrderTerminal =
-        orderTickets.length > 0 &&
-        orderTickets.every(
-          (t) => t.status === 'delivered' || t.status === 'cancelled',
-        );
-      const anyOrderDelivered = orderTickets.some(
-        (t) => t.status === 'delivered',
-      );
-      // Dispatch owns the order-state transition. Emitting the KDS bridge here
-      // could race reconcileOrderFromDispatch and advance the order too early.
-      if (!options.fromDispatch && allOrderTerminal && anyOrderDelivered) {
-        this.eventEmitter.emit('kitchen.order_all_delivered', {
-          orderId,
-          storeId,
-        });
-      }
+      // El estado de la orden NO se toca aquí: `deliverOrderItem` aplica la
+      // regla única `syncOrderDeliveryFromItems` tras este sync, y en despacho
+      // (`fromDispatch`) lo gobierna `reconcileOrderFromDispatch`.
     } catch (e) {
       // Best-effort (mismo patrón que `markDelivered`): el stamp de
       // `delivered_at` ya hizo commit — se observa por logs, nunca revierte
@@ -6139,6 +6211,11 @@ export class OrderFlowService {
       order.store_id,
       effects,
     );
+
+    // 5b. Regla única orden↔ítems: quitar la última línea pendiente puede
+    //     dejar entregados todos los ítems activos → la orden pasa a
+    //     `delivered` (solo desde `processing`, nunca a domicilio).
+    await this.syncOrderDeliveryAfterItemChange(orderId, 'advance');
 
     // 6. Devolver la vista de la orden actualizada (forma `getOrder`,
     //    igual que `deliverOrderItem`).
@@ -7008,45 +7085,20 @@ export class OrderFlowService {
     return this.getOrder(orderId);
   }
 
+  /**
+   * Reversa del KDS → orden (ver el docblock de arriba). Delega en la regla
+   * única {@link syncOrderDeliveryFromItems} con dirección `reopen`: la orden
+   * `delivered` vuelve a `processing` cuando la reversa dejó algún ítem activo
+   * sin entregar (el KDS limpia `delivered_at` de las líneas del ticket en la
+   * misma transacción). No-op idempotente si no existe, no está `delivered` o
+   * todos sus ítems siguen entregados.
+   */
   async revertKitchenOrderDelivery(
     orderId: number,
   ): Promise<KitchenBridgeResult> {
-    const order = await this.prisma.orders.findFirst({
-      where: { id: orderId },
-      select: { id: true, state: true },
-    });
-
-    // No-op idempotente: orden inexistente o no entregada → nada que revertir.
-    // Se reporta `transitioned: false` con el pre-estado real para que el
-    // listener NO emita SSE (chequear `order.state` no basta: una orden que
-    // ya estaba en `processing` pasaría ese chequeo y emitiría un evento
-    // fantasma con `old_state` inventado).
-    if (!order || order.state !== 'delivered') {
-      this.logger.debug(
-        `Order #${orderId} not in 'delivered' (is '${
-          order?.state ?? 'missing'
-        }') — skipping KDS delivery-reverted bridge`,
-      );
-      return {
-        order,
-        transitioned: false,
-        previousState: (order?.state as order_state_enum) ?? null,
-      };
-    }
-
-    this.validateTransition(order.state as OrderState, 'processing', 'kitchen_bridge');
-    const updatedOrder = await this.updateOrderState(orderId, 'processing', {
+    return this.syncOrderDeliveryFromItems(orderId, 'reopen', {
       kitchen_delivery_reverted: true,
-    }, { source: 'kitchen_bridge' });
-
-    this.logger.log(
-      `Order #${orderId} reverted to 'processing' (kitchen ticket delivery reverted)`,
-    );
-    return {
-      order: updatedOrder,
-      transitioned: true,
-      previousState: order.state as order_state_enum,
-    };
+    });
   }
 
   /**
@@ -9175,6 +9227,23 @@ export class OrderFlowService {
 
       if (!order) {
         throw new NotFoundException(`Order #${orderId} not found`);
+      }
+
+      // QUI-1063 — una orden nacida de una reserva de hotel (folio) no se
+      // reactiva desde Órdenes: su ciclo lo manda la reserva. Reactivarla
+      // dejaría la orden y la reserva desincronizadas.
+      const reservationFolio = await tx.lodging_folios.findFirst({
+        where: { order_id: orderId, store_id: order.store_id },
+        select: { reservation_id: true },
+      });
+      if (reservationFolio) {
+        // Sin `detail`: el mensaje queda el devMessage en español del código;
+        // la reserva viaja como dato estructurado en `details`.
+        throw new VendixHttpException(
+          ErrorCodes.ORD_RESERVATION_LOCKED_001,
+          undefined,
+          { reservation_id: reservationFolio.reservation_id },
+        );
       }
 
       // 2. State guard — only cancelled orders can be reactivated.

@@ -17,6 +17,8 @@ export interface OptionComponentProduct {
   is_ingredient?: boolean | null;
   base_price?: number | string | null;
   stock_uom?: { code: string } | null;
+  /** Legacy free-text stock unit, used when `stock_uom` is not set. */
+  stock_unit?: string | null;
   /** True when the product has an active recipe (only then it can be a `recipe` component). */
   has_active_recipe?: boolean | null;
 }

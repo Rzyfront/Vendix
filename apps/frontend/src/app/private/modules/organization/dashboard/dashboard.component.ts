@@ -125,8 +125,10 @@ export class DashboardComponent implements OnInit {
         iconBgColor: 'bg-warning/10',
         iconColor: 'text-warning',
       },
+      // QUI-1034: misma Ganancia que Mis Tiendas (estado de resultados en
+      // caja, mes en curso) y mismo formato compacto ("$8.1M", "-$5.9M").
       {
-        title: 'Ganancia',
+        title: 'Ganancia del mes',
         value: this.formatCurrency(stats?.revenue?.value || 0),
         smallText: `${this.formatSignedCurrency(revenueDiff)} vs mes anterior`,
         icon: 'dollar-sign',
@@ -134,6 +136,14 @@ export class DashboardComponent implements OnInit {
         iconColor: revenueDiff >= 0 ? 'text-success' : 'text-error',
       },
     ];
+  });
+
+  // QUI-987: una tienda que falla queda fuera de la Ganancia; se avisa cuál.
+  readonly failedStoresText = computed(() => {
+    const failed = this.dashboardStats()?.failed_stores ?? [];
+    if (failed.length === 0) return '';
+    const names = failed.map((store) => store.name).join(', ');
+    return `No se pudieron incluir en la Ganancia: ${names}. La cifra corresponde al resto de tiendas.`;
   });
 
   readonly revenueTrend = computed(
@@ -150,7 +160,7 @@ export class DashboardComponent implements OnInit {
   );
 
   readonly distributionMetricLabel = computed(() =>
-    this.distributionUsesRevenue() ? 'Ingresos' : 'Tiendas',
+    this.distributionUsesRevenue() ? 'Ventas del mes' : 'Tiendas',
   );
 
   readonly distributionRows = computed<DistributionRow[]>(() => {
@@ -230,7 +240,7 @@ export class DashboardComponent implements OnInit {
         formatter: (params: any) => this.formatRevenueTooltip(params),
       },
       legend: {
-        data: ['Ingresos', 'Costos', 'Ganancia neta'],
+        data: ['Ventas', 'Costo de lo vendido', 'Margen bruto'],
         bottom: 0,
         textStyle: { color: mutedColor, fontSize: 11 },
       },
@@ -261,7 +271,7 @@ export class DashboardComponent implements OnInit {
       },
       series: [
         {
-          name: 'Ingresos',
+          name: 'Ventas',
           type: 'line',
           smooth: true,
           data: revenues,
@@ -282,14 +292,14 @@ export class DashboardComponent implements OnInit {
           itemStyle: { color: primaryColor },
         },
         {
-          name: 'Costos',
+          name: 'Costo de lo vendido',
           type: 'bar',
           data: costs,
           barMaxWidth: 16,
           itemStyle: { color: `${errorColor}99`, borderRadius: [2, 2, 0, 0] },
         },
         {
-          name: 'Ganancia neta',
+          name: 'Margen bruto',
           type: 'line',
           smooth: true,
           data: profits,
@@ -623,15 +633,15 @@ export class DashboardComponent implements OnInit {
     });
   }
 
+  /** Compacto es-CO, igual que Mis Tiendas: "$8.1M", "-$5.9M". */
   private formatCurrency(value: number): string {
-    return this.currencyService.format(value || 0, 0);
+    return this.currencyService.formatCompact(value || 0);
   }
 
+  /** Diferencia con signo: "+$1.2M" / "-$5.9M" (el negativo ya trae el signo). */
   private formatSignedCurrency(value: number): string {
-    if (value === 0) return this.formatCurrency(0);
-
-    const sign = value > 0 ? '+' : '-';
-    return `${sign}${this.formatCurrency(Math.abs(value))}`;
+    const formatted = this.formatCurrency(value);
+    return value > 0 ? `+${formatted}` : formatted;
   }
 
   private formatInteger(value?: number): string {

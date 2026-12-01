@@ -1,10 +1,12 @@
 import {
   effect,
+  inject,
   Injectable,
   signal,
   untracked,
 } from '@angular/core';
 import { environment } from '../../../../../../environments/environment';
+import { StreamTicketService } from '../../../../../core/services/stream-ticket.service';
 
 /**
  * Tipos de evento del SSE de detalle de orden. Coinciden con el kind
@@ -14,7 +16,10 @@ export type OrderDetailEventKind =
   | 'order.created'
   | 'order.items.updated'
   | 'order.status_changed'
-  | 'order.shipping_assigned';
+  | 'order.shipping_assigned'
+  | 'order.payment_updated'
+  /** Cambio de estado de una orden de producción ligada a la venta. */
+  | 'order.production_status_changed';
 
 export interface OrderDetailEvent {
   id: number;
@@ -66,11 +71,13 @@ const BACKOFF_MAX_MS = 30_000;
 export class OrderDetailSseService {
   private readonly apiUrl = environment.apiUrl;
   private readonly basePath = '/store/orders/stream';
+  private readonly streamTicket = inject(StreamTicketService);
 
   private eventSource: EventSource | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
   private currentOrderId: number | null = null;
+  private generation = 0;
   private destroyed = false;
 
   readonly connectionState = signal<OrderDetailConnectionState>('idle');
@@ -95,8 +102,8 @@ export class OrderDetailSseService {
    */
   connect(orderId: number): void {
     if (this.destroyed) return;
-    if (this.currentOrderId === orderId && this.eventSource) {
-      // Ya estamos conectados a esta orden.
+    if (this.currentOrderId === orderId) {
+      // Ya estamos conectados o conectando a esta orden.
       if (
         this.connectionState() === 'open' ||
         this.connectionState() === 'connecting'
@@ -106,10 +113,11 @@ export class OrderDetailSseService {
     }
     this.disconnect();
     this.currentOrderId = orderId;
-    this.openEventSource();
+    void this.openEventSource();
   }
 
   disconnect(): void {
+    this.generation += 1;
     this.clearReconnectTimer();
     if (this.eventSource) {
       this.eventSource.close();
@@ -117,6 +125,9 @@ export class OrderDetailSseService {
     }
     this.connectionState.set('closed');
     this.currentOrderId = null;
+    // El servicio es root: sin limpiar, el último evento de la orden A
+    // dispararía una recarga extra al abrir la orden B.
+    this.lastRelevantEvent.set(null);
   }
 
   ngOnDestroy(): void {
@@ -126,26 +137,49 @@ export class OrderDetailSseService {
 
   // === internals =========================================================
 
-  private openEventSource(): void {
-    if (this.currentOrderId == null) return;
-    const token = this.readAuthToken();
-    if (!token) {
-      // Sin token no abrimos; el page deberia pedir login antes. Cerramos
-      // silenciosamente para no spamear intentos.
-      this.connectionState.set('idle');
+  private async openEventSource(): Promise<void> {
+    if (this.destroyed || this.currentOrderId == null) return;
+    const generation = ++this.generation;
+    this.connectionState.set('connecting');
+
+    let url: string;
+    try {
+      url = await this.streamTicket.streamUrl(`${this.apiUrl}${this.basePath}`);
+    } catch (err) {
+      if (
+        generation !== this.generation ||
+        this.destroyed ||
+        this.currentOrderId == null
+      ) {
+        return;
+      }
+      if (this.streamTicket.isAuthError(err)) {
+        this.connectionState.set('idle');
+        return;
+      }
+      this.scheduleReconnect();
       return;
     }
-    this.connectionState.set('connecting');
-    const url = `${this.apiUrl}${this.basePath}?token=${encodeURIComponent(token)}`;
+
+    if (
+      generation !== this.generation ||
+      this.destroyed ||
+      this.currentOrderId == null
+    ) {
+      return;
+    }
+
     const es = new EventSource(url);
     this.eventSource = es;
 
     es.onopen = () => {
+      if (this.eventSource !== es) return;
       this.reconnectAttempt = 0;
       this.connectionState.set('open');
     };
 
     es.onmessage = (ev) => {
+      if (this.eventSource !== es) return;
       this.handleMessage(ev.data);
     };
 
@@ -157,6 +191,7 @@ export class OrderDetailSseService {
       } catch {
         // ignore
       }
+      if (this.eventSource !== es) return;
       this.eventSource = null;
       this.scheduleReconnect();
     };
@@ -222,22 +257,6 @@ export class OrderDetailSseService {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
-    }
-  }
-
-  /**
-   * Lee el JWT de auth_state para adjuntarlo como `?token=`. EventSource
-   * no puede setear Authorization header.
-   */
-  private readAuthToken(): string | null {
-    if (typeof localStorage === 'undefined') return null;
-    try {
-      const raw = localStorage.getItem('vendix_auth_state');
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      return parsed?.tokens?.access_token ?? null;
-    } catch {
-      return null;
     }
   }
 }

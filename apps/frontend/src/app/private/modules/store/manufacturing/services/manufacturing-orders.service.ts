@@ -16,6 +16,7 @@ import {
   PaginatedApiResponse,
   handleManufacturingError,
 } from './manufacturing-api.util';
+import { ProductionSessionService } from '../../restaurant-ops/production/services/production-session.service';
 
 /** Órdenes de producción de manufactura (`/store/manufacturing/orders`). */
 @Injectable({ providedIn: 'root' })
@@ -23,6 +24,7 @@ export class ManufacturingOrdersService {
   private readonly apiUrl = environment.apiUrl;
   private readonly basePath = '/store/manufacturing/orders';
   private readonly http = inject(HttpClient);
+  private readonly session = inject(ProductionSessionService);
 
   listPaginated(
     query: ManufacturingOrderQuery = {},
@@ -117,6 +119,7 @@ export class ManufacturingOrdersService {
       )
       .pipe(
         map((res) => res.data),
+        this.session.guard(),
         catchError((e) => handleManufacturingError(e)),
       );
   }
@@ -143,6 +146,8 @@ export class ManufacturingOrdersService {
       )
       .pipe(
         map((res) => res.data),
+        // Only `start` meets the session rule; release/cancel never answer it.
+        this.session.guard(),
         catchError((e) => handleManufacturingError(e)),
       );
   }

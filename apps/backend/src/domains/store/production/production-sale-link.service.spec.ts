@@ -96,14 +96,14 @@ describe('ProductionSaleLinkService (QUI-995)', () => {
     expect(Number(tx.production_orders.create.mock.calls[0][0].data.planned_qty)).toBe(5);
   });
 
-  it('QUI-1013: a sale-linked order goes to the main plant (first active by id) of the sale store', async () => {
+  it('QUI-1013: a sale-linked order goes to the default plant (marked is_default, else first active by id) of the sale store', async () => {
     // A plant order (manufacturing store); kitchen orders never take a plant.
     setup(sale([{ id: 1, product_id: 50, quantity: 2 }], { stores: { industries: ['manufacturing'] } }));
     tx.manufacturing_plants.findFirst.mockResolvedValue({ id: 3 });
     await service.ensureForOrder(77);
     expect(tx.manufacturing_plants.findFirst).toHaveBeenCalledWith({
       where: { store_id: 1, is_active: true },
-      orderBy: { id: 'asc' },
+      orderBy: [{ is_default: 'desc' }, { id: 'asc' }],
       select: { id: true },
     });
     expect(tx.production_orders.create.mock.calls[0][0].data.plant_id).toBe(3);
@@ -224,13 +224,78 @@ describe('ProductionSaleLinkService (QUI-995)', () => {
     ]);
   });
 
+  describe('QUI-1000 R4 — the add-on plans the stock of its own component (aprobado por Rafael)', () => {
+    // Ganache (product 300) HAS an active recipe (id 30): it must never be
+    // exploded into the order plan, which feeds `day/supplies`.
+    const ganache = (quantity: number, uom?: string) => ({
+      scope: 'per_unit',
+      component_type: 'recipe',
+      component_product_id: 300,
+      component_variant_id: null,
+      quantity,
+      ...(uom ? { uom } : {}),
+    });
+    const ganacheRecipe = { id: 30, product_id: 300, product_variant_id: null };
+
+    it.each([
+      ['kitchen order (restaurant-ops)', ['restaurant'], 'kitchen'],
+      ['plant order (manufacturing/orders)', ['manufacturing'], 'plant'],
+    ])('%s: plans the add-on component, not its recipe', async (_label, industries, site) => {
+      setup(
+        sale([{ id: 1, product_id: 50, quantity: 2, order_item_options: [ganache(150)] }], {
+          stores: { industries },
+        }),
+        [],
+        [recipe7, ganacheRecipe],
+      );
+      tx.manufacturing_plants.findFirst.mockResolvedValue({ id: 3 });
+      recipesService.explodeBom.mockResolvedValue([
+        { component_product_id: 601, quantity: 999, depth: 1, path_recipe_ids: [30] },
+      ]);
+      await service.ensureForOrder(77);
+      const data = tx.production_orders.create.mock.calls[0][0].data;
+      expect(data.production_site).toBe(site);
+      // 99: recipe 2 x 2 = 4;  300 (Ganache itself): 150 x 2 = 300. Never 601.
+      expect(data.lines.create).toEqual([
+        { component_product_id: 99, planned_qty: new Prisma.Decimal(4), sort_order: 0 },
+        { component_product_id: 300, planned_qty: new Prisma.Decimal(300), sort_order: 1 },
+      ]);
+      expect(recipesService.explodeBom).not.toHaveBeenCalledWith(30, expect.anything(), expect.anything(), expect.anything());
+    });
+
+    it('converts the add-on to the stock unit of its component (0.25 kg on a component stocked in g)', async () => {
+      setup(sale([{ id: 1, product_id: 50, quantity: 2, order_item_options: [ganache(0.25, 'kg')] }]));
+      tx.products = {
+        ...(tx.products ?? {}),
+        findFirst: jest.fn().mockResolvedValue({
+          stock_unit: 'g',
+          stock_uom: { code: 'g', name: 'Gramo', dimension: 'mass', factor_to_base: '1' },
+        }),
+      };
+      tx.units_of_measure = {
+        findMany: jest.fn().mockResolvedValue([
+          { code: 'g', name: 'Gramo', dimension: 'mass', factor_to_base: '1' },
+          { code: 'kg', name: 'Kilogramo', dimension: 'mass', factor_to_base: '1000' },
+        ]),
+      };
+      await service.ensureForOrder(77);
+      expect(tx.production_orders.create.mock.calls[0][0].data.lines.create).toEqual([
+        { component_product_id: 99, planned_qty: new Prisma.Decimal(4), sort_order: 0 },
+        { component_product_id: 300, planned_qty: new Prisma.Decimal(500), sort_order: 1 },
+      ]);
+    });
+  });
+
   it('S7: an add-on that cannot be expanded never blocks the production order; only the base recipe is planned', async () => {
+    // QUI-1000 R4: the add-on is planned from its component's stock unit;
+    // reading it is what fails here (the recipe is no longer exploded).
     const failing = (component_type: string) => ({
       scope: 'per_unit',
       component_type,
       component_product_id: 300,
       component_variant_id: null,
       quantity: 1,
+      uom: 'kg',
     });
     setup(sale([
       { id: 1, product_id: 50, quantity: 5, order_item_options: [failing('recipe'), failing('product')] },

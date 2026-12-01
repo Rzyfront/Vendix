@@ -39,8 +39,8 @@
               <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="font-semibold text-text-primary">{{ plant.name }}</span>
-                  @if (plant.is_main) {
-                    <app-badge variant="primary" size="sm">Principal</app-badge>
+                  @if (plant.is_default) {
+                    <app-badge variant="primary" size="sm">Por defecto</app-badge>
                   }
                   @if (!plant.is_active) {
                     <app-badge variant="neutral" size="sm">Inactiva</app-badge>
@@ -53,8 +53,23 @@
                 <p class="text-xs text-text-secondary">
                   Responsable: {{ managerName(plant.manager) ?? 'Sin responsable' }}
                 </p>
+                <p class="text-xs text-text-secondary">
+                  {{ productCountLabel(plant.product_count ?? 0) }}
+                </p>
               </div>
-              <div class="flex gap-2">
+              <div class="flex flex-wrap gap-2">
+                @if (plant.is_active && !plant.is_default) {
+                  <app-button
+                    variant="outline"
+                    size="sm"
+                    [loading]="defaultingPlantId() === plant.id"
+                    [disabled]="defaultingPlantId() != null || togglingPlantId() != null"
+                    (clicked)="setDefaultPlant(plant)"
+                  >
+                    <app-icon slot="icon" name="star" [size]="14"></app-icon>
+                    Planta por defecto
+                  </app-button>
+                }
                 <app-button variant="outline" size="sm" (clicked)="openPlantForm(plant)">
                   <app-icon slot="icon" name="pencil" [size]="14"></app-icon>
                   Editar

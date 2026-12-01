@@ -1,4 +1,5 @@
 import { KitchenFireService } from './kitchen-fire.service';
+import { addonServedInYieldUnit, canonicalUomCode } from './addon-consumption';
 import { RequestContextService } from '../../../common/context/request-context.service';
 
 jest.mock('../orders/order-flow/order-flow.service', () => ({
@@ -24,7 +25,14 @@ describe('KitchenFireService — add-ons (QUI-1000)', () => {
     };
   }
 
-  function build(opts: { schedule?: { produced_at: Date | null } | null; available?: number; shortage?: boolean } = {}) {
+  function build(
+    opts: {
+      schedule?: { produced_at: Date | null } | null;
+      available?: number;
+      shortage?: boolean;
+      allowOversell?: boolean;
+    } = {},
+  ) {
     const recipesService = {
       explodeBom: jest.fn(async (id: number, mult: Record<number, number>) =>
         id === 90
@@ -37,14 +45,18 @@ describe('KitchenFireService — add-ons (QUI-1000)', () => {
       updateStock: jest.fn().mockResolvedValue({ cost_snapshot: { total_cost: 10 } }),
     };
     const stockValidator = {
-      resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowIngredientOveruse: false }),
-      assertIngredientsAvailable: opts.shortage
-        ? jest.fn(async (demand: Array<{ product_id: number }>) => {
+      resolveInventoryPolicy: jest
+        .fn()
+        .mockResolvedValue({ allowIngredientOveruse: false, allowOversell: opts.allowOversell ?? false }),
+      assertIngredientsAvailable: jest.fn().mockResolvedValue([]),
+      // QUI-1000 R4 — an add-on component is guarded like a product.
+      assertLinesAvailable: opts.shortage
+        ? jest.fn(async (demand: Array<{ product_id: number }>, o: { allowOversell?: boolean }) => {
             // Only the add-on component (#700) is short.
-            if (demand.some((l) => l.product_id === 700)) {
-              throw Object.assign(new Error('short'), { errorCode: 'INV_STOCK_INSUFFICIENT_LINES' });
-            }
-            return [];
+            const short = demand.some((l) => l.product_id === 700);
+            if (!short) return [];
+            if (o?.allowOversell) return [{ product_id: 700, requested: 160, available: 0 }];
+            throw Object.assign(new Error('Sin stock suficiente'), { errorCode: 'INV_STOCK_INSUFFICIENT_LINES' });
           })
         : jest.fn().mockResolvedValue([]),
       findInsufficientLines: jest.fn(async () =>
@@ -154,10 +166,9 @@ describe('KitchenFireService — add-ons (QUI-1000)', () => {
     );
   });
 
-  it('una adición que es una receta se explota por su receta', async () => {
-    const { service, tx, stockLevelManager } = build();
-    // Ganache (product 20) has recipe 2; its product is not batch-produced.
-    tx.products.findFirst.mockResolvedValue({ is_batch_produced: false });
+  it('QUI-1000 R4: una adición con receta descuenta el stock de su insumo, nunca los ingredientes de su receta', async () => {
+    const { service, tx, stockLevelManager, recipesService } = build();
+    // Ganache (product 20) HAS an active recipe: it must not be exploded.
     tx.recipes.findMany.mockImplementation(async ({ where }: any) =>
       where.product_id === 20 ? [{ id: 2, product_variant_id: null }] : [],
     );
@@ -166,48 +177,131 @@ describe('KitchenFireService — add-ons (QUI-1000)', () => {
       1,
       context([addon({ component_type: 'recipe', component_product_id: 20, quantity: '1' })]),
     );
-    // 1 per unit x 2 units -> explode(recipe 2, 2) -> leaf 201 x 100 x 2
+    // 1 per unit x 2 units of the Ganache itself, from its own stock.
     expect(moves(stockLevelManager)).toEqual([
       [201, -200, 10],
-      [201, -200, 10],
+      [20, -2, 10],
     ]);
+    expect(recipesService.explodeBom).not.toHaveBeenCalledWith(2, expect.anything(), expect.anything(), expect.anything());
   });
 
-  it('QUI-990: una adición de lote usa su stock primero y solo explota el faltante', async () => {
+  it('QUI-1000 R4: una preparación de lote como adición descuenta su stock, sin producir el faltante', async () => {
     const { service, tx, stockLevelManager } = build({ available: 1 });
     await service.fireOrderItemsInTx(
       tx as any,
       1,
       context([addon({ component_type: 'recipe', component_product_id: BIZCOCHO, quantity: '1' })]),
     );
-    // 2 needed, 1 on the shelf: 1 from stock + 1 produced (200 g flour).
+    // 2 needed, 1 on the shelf: the 2 leave the Bizcocho's stock, no flour.
     expect(moves(stockLevelManager)).toEqual([
       [201, -200, 10],
-      [BIZCOCHO, -1, 10],
-      [901, -200, 10],
+      [BIZCOCHO, -2, 10],
     ]);
   });
 
-  it('sin sobreventa: el faltante de una adición bloquea antes de mover stock y la guarda suma plato + adición', async () => {
+  it('QUI-1000 R4: convierte la adición a la unidad de stock del insumo (0.25 kg → 250 g)', async () => {
+    const { service, tx, stockLevelManager } = build();
+    (tx as any).products.findFirst = jest.fn().mockResolvedValue({
+      stock_unit: 'g',
+      stock_uom: { code: 'g', name: 'Gramo', dimension: 'mass', factor_to_base: '1' },
+    });
+    (tx as any).units_of_measure = {
+      findMany: jest.fn().mockResolvedValue([
+        { code: 'g', name: 'Gramo', dimension: 'mass', factor_to_base: '1' },
+        { code: 'kg', name: 'Kilogramo', dimension: 'mass', factor_to_base: '1000' },
+      ]),
+    };
+    await service.fireOrderItemsInTx(
+      tx as any,
+      1,
+      context([addon({ component_type: 'recipe', component_product_id: 20, quantity: '0.25', uom: 'kg' })]),
+    );
+    expect(moves(stockLevelManager)).toEqual([
+      [201, -200, 10],
+      [20, -500, 10], // 0.25 kg x 2 units = 500 g
+    ]);
+  });
+
+  it('QUI-1000 R5: una adición con unidad incompatible con su insumo falla con error de negocio y no mueve stock', async () => {
+    const { service, tx, stockLevelManager } = build();
+    (tx as any).products.findFirst = jest.fn().mockResolvedValue({
+      name: 'Vela',
+      stock_unit: 'unit',
+      stock_uom: { code: 'unit', name: 'Unidad', dimension: 'count', factor_to_base: '1' },
+    });
+    (tx as any).units_of_measure = {
+      findMany: jest.fn().mockResolvedValue([
+        { code: 'g', name: 'Gramo', dimension: 'mass', factor_to_base: '1' },
+        { code: 'unit', name: 'Unidad', dimension: 'count', factor_to_base: '1' },
+      ]),
+    };
+    await expect(
+      service.fireOrderItemsInTx(
+        tx as any,
+        1,
+        context([addon({ option_name: 'Vela extra', quantity: '250', uom: 'g' })]),
+      ),
+    ).rejects.toMatchObject({
+      errorCode: 'OPT_UOM_INCOMPATIBLE',
+      message: expect.stringContaining('La adición «Vela extra» usa la unidad g'),
+    });
+    // Nothing moved: neither 250 "units" of the add-on nor the dish. The claim
+    // of `addons_consumed_at` ran on this same `tx`, so the error rolls it back.
+    expect(stockLevelManager.updateStock).not.toHaveBeenCalled();
+    expect(tx.order_items.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 10, addons_consumed_at: null } }),
+    );
+  });
+
+  it('QUI-1000 R5: 250 g sobre un insumo en kg descuenta 1 kg (stock entero), nunca 0', async () => {
+    const { service, tx, stockLevelManager } = build();
+    (tx as any).products.findFirst = jest.fn().mockResolvedValue({
+      name: 'Queso',
+      stock_unit: 'kg',
+      stock_uom: { code: 'kg', name: 'Kilogramo', dimension: 'mass', factor_to_base: '1000' },
+    });
+    (tx as any).units_of_measure = {
+      findMany: jest.fn().mockResolvedValue([
+        { code: 'g', name: 'Gramo', dimension: 'mass', factor_to_base: '1' },
+        { code: 'kg', name: 'Kilogramo', dimension: 'mass', factor_to_base: '1000' },
+      ]),
+    };
+    await service.fireOrderItemsInTx(
+      tx as any,
+      1,
+      context([addon({ scope: 'per_line', quantity: '250', uom: 'g' })]),
+    );
+    expect(moves(stockLevelManager)).toEqual([
+      [201, -200, 10],
+      [700, -1, 10],
+    ]);
+  });
+
+  it('sin sobreventa: el faltante del insumo de una adición bloquea con el guard de productos antes de mover stock', async () => {
     const { service, tx, stockLevelManager, stockValidator } = build({ shortage: true });
     await expect(service.fireOrderItemsInTx(tx as any, 1, context([addon()]))).rejects.toMatchObject({
       errorCode: 'INV_STOCK_INSUFFICIENT_LINES',
     });
     expect(stockLevelManager.updateStock).not.toHaveBeenCalled();
-    const demand = stockValidator.assertIngredientsAvailable.mock.calls.at(-1)![0];
-    expect(demand).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ product_id: 201, quantity: 200, used_by: 'Torta' }),
-        expect.objectContaining({ product_id: 700, quantity: 160, used_by: 'Torta' }),
-      ]),
-    );
+    const [demand, opts] = stockValidator.assertLinesAvailable.mock.calls.at(-1)!;
+    expect(demand).toEqual([expect.objectContaining({ product_id: 700, quantity: 160, used_by: 'Torta' })]);
+    expect(opts).toEqual({ tx, allowOversell: false });
   });
 
-  it('el plato y su adición comparten la misma preparación de lote sin tomar dos veces el stock del estante', async () => {
-    // 1 Bizcocho on the shelf. The dish uses 1 and the add-on "Extra bizcocho"
-    // is the same preparation: the shelf unit goes to the dish, the add-on is
-    // produced from its recipe (200 g of flour).
-    const { service, tx, stockLevelManager } = build({ available: 1 });
+  it('con sobreventa: el insumo de la adición sin stock se usa igual y queda en negativo (con aviso)', async () => {
+    const { service, tx, stockLevelManager } = build({ shortage: true, allowOversell: true });
+    const result: any = await service.fireOrderItemsInTx(tx as any, 1, context([addon()]));
+    const addonMove = stockLevelManager.updateStock.mock.calls.map(([p]) => p).find((p) => p.product_id === 700);
+    expect(addonMove).toEqual(
+      expect.objectContaining({ quantity_change: -160, allow_negative: true, validate_availability: false }),
+    );
+    expect(JSON.stringify(result)).toContain('"product_id":700');
+  });
+
+  it('el plato y su adición comparten el insumo: la guarda suma las dos demandas sobre esa fila', async () => {
+    // 1 Bizcocho on the shelf. The dish uses 1 (batch rule) and the add-on
+    // "Extra bizcocho" takes 1 more from the SAME stock row.
+    const { service, tx, stockLevelManager, stockValidator } = build({ available: 1 });
     await service.fireOrderItemsInTx(
       tx as any,
       1,
@@ -218,8 +312,10 @@ describe('KitchenFireService — add-ons (QUI-1000)', () => {
     );
     expect(moves(stockLevelManager)).toEqual([
       [BIZCOCHO, -1, 10],
-      [901, -200, 10],
+      [BIZCOCHO, -1, 10],
     ]);
+    const [demand] = stockValidator.assertLinesAvailable.mock.calls.at(-1)!;
+    expect(demand.filter((d: any) => d.product_id === BIZCOCHO).reduce((a: number, d: any) => a + d.quantity, 0)).toBe(2);
   });
 
   it('cada línea reclama sus adiciones con su propio marcador antes de descontarlas', async () => {
@@ -296,6 +392,124 @@ describe('KitchenFireService — add-ons (QUI-1000)', () => {
       // A dish without add-ons keeps its payload and gets an empty list.
       expect(ticket.items[1].addons).toEqual([]);
       expect(ticket.items[1].order_item).toEqual({ is_takeaway: true, order_item_options: [] });
+    });
+
+    /**
+     * QUI-1000 R2 — el rol kitchen no puede leer `GET /store/uom`: el ticket
+     * trae la cantidad servida ya en la unidad del rendimiento de la receta.
+     */
+    describe('served_in_yield_unit', () => {
+      const GANACHE = 910;
+      const VELA = 920;
+      const units = [
+        { code: 'g', dimension: 'mass', factor_to_base: '1.000000' },
+        { code: 'kg', dimension: 'mass', factor_to_base: '1000.000000' },
+        { code: 'unit', dimension: 'count', factor_to_base: '1.000000' },
+      ];
+
+      function decorate(options: Array<Record<string, unknown>>, recipes: Array<Record<string, unknown>>) {
+        const { service } = build();
+        const prisma = {
+          products: { findMany: jest.fn().mockResolvedValue([]) },
+          recipes: { findMany: jest.fn().mockResolvedValue(recipes) },
+          units_of_measure: { findMany: jest.fn().mockResolvedValue(units) },
+        };
+        (service as any).prisma = prisma;
+        (service as any).s3Service = { signUrl: jest.fn() };
+        const ticket: any = {
+          id: 56,
+          items: [{ id: 1, quantity: 1, order_item: { is_takeaway: false, order_item_options: options } }],
+        };
+        return { prisma, ticket, run: () => (service as any).signTicketPayload(ticket) };
+      }
+
+      const option = (overrides: Record<string, unknown>) => ({
+        id: 7,
+        group_name: 'Cubierta',
+        option_name: 'Ganache',
+        scope: 'per_line',
+        component_type: 'recipe',
+        component_product_id: GANACHE,
+        component_variant_id: null,
+        quantity: '250',
+        uom: 'g',
+        note: null,
+        ...overrides,
+      });
+
+      it('250 g sobre una receta que rinde en kg llega como 0.25 kg', async () => {
+        const { ticket, run } = decorate(
+          [option({})],
+          [{ id: 77, product_id: GANACHE, product_variant_id: null, yield_unit: 'kg' }],
+        );
+        await run();
+        expect(ticket.items[0].addons[0]).toEqual(
+          expect.objectContaining({ quantity: 250, uom: 'g', recipe_id: 77, served_in_yield_unit: { quantity: 0.25, unit: 'kg' } }),
+        );
+      });
+
+      it('misma unidad: la cantidad tal cual y sin leer el catálogo de UoM', async () => {
+        const { prisma, ticket, run } = decorate(
+          [option({})],
+          [{ id: 77, product_id: GANACHE, product_variant_id: null, yield_unit: 'g' }],
+        );
+        await run();
+        expect(ticket.items[0].addons[0].served_in_yield_unit).toEqual({ quantity: 250, unit: 'g' });
+        expect(prisma.units_of_measure.findMany).not.toHaveBeenCalled();
+      });
+
+      it('unidades incompatibles (und vs g) o desconocidas: null', async () => {
+        const { ticket, run } = decorate(
+          [
+            option({ id: 8, component_product_id: VELA, uom: 'unit', quantity: '1' }),
+            option({ id: 9, uom: 'porción' }),
+          ],
+          [
+            { id: 78, product_id: VELA, product_variant_id: null, yield_unit: 'g' },
+            { id: 77, product_id: GANACHE, product_variant_id: null, yield_unit: 'kg' },
+          ],
+        );
+        await run();
+        expect(ticket.items[0].addons.map((a: any) => a.served_in_yield_unit)).toEqual([null, null]);
+      });
+
+      it('QUI-1000 R4 (P2-3): alias de unidad (unit vs unidad/und/u) no es «unidades distintas» ni lee el catálogo', async () => {
+        const { prisma, ticket, run } = decorate(
+          [
+            option({ id: 8, uom: 'unit', quantity: '2' }),
+            option({ id: 9, uom: 'und', quantity: '3' }),
+            option({ id: 10, uom: 'U', quantity: '1' }),
+          ],
+          [{ id: 77, product_id: GANACHE, product_variant_id: null, yield_unit: 'unidad' }],
+        );
+        await run();
+        expect(ticket.items[0].addons.map((a: any) => a.served_in_yield_unit)).toEqual([
+          { quantity: 2, unit: 'unidad' },
+          { quantity: 3, unit: 'unidad' },
+          { quantity: 1, unit: 'unidad' },
+        ]);
+        expect(prisma.units_of_measure.findMany).not.toHaveBeenCalled();
+      });
+
+      it('QUI-1000 R4 (P2-3): alias contra el catálogo (gr → kg, «Litro» por nombre)', () => {
+        const catalog = [
+          ...units,
+          { code: 'ml', name: 'Mililitro', dimension: 'volume', factor_to_base: '1' },
+          { code: 'L', name: 'Litro', dimension: 'volume', factor_to_base: '1000' },
+        ];
+        expect(addonServedInYieldUnit(250, 'gr', 'kg', catalog)).toEqual({ quantity: 0.25, unit: 'kg' });
+        expect(addonServedInYieldUnit(500, 'ml', 'Litro', catalog)).toEqual({ quantity: 0.5, unit: 'Litro' });
+        expect(canonicalUomCode('Unidades')).toBe('unit');
+        expect(canonicalUomCode('porción')).toBe('porción');
+      });
+
+      it('adiciones que no son preparación no llevan conversión', async () => {
+        const { ticket, run } = decorate([option({ component_type: 'ingredient' })], []);
+        await run();
+        expect(ticket.items[0].addons[0]).toEqual(
+          expect.objectContaining({ recipe_id: null, served_in_yield_unit: null }),
+        );
+      });
     });
   });
 

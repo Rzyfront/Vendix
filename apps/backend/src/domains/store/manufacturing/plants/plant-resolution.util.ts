@@ -12,7 +12,7 @@ export interface PlantReader {
   manufacturing_plants: {
     findFirst(args: {
       where: Record<string, unknown>;
-      orderBy?: Record<string, 'asc' | 'desc'>;
+      orderBy?: Record<string, 'asc' | 'desc'> | Record<string, 'asc' | 'desc'>[];
       select: Record<string, true>;
     }): Promise<Record<string, unknown> | null>;
   };
@@ -24,8 +24,11 @@ export interface PlantLocations {
 }
 
 /**
- * The store's main plant: the active plant with the lowest id (the one the
- * migration created from the old single plant configuration). `null` when the
+ * The store's default plant: it produces every product without its own plant
+ * (`products.production_plant_id`), like the KDS default station. The active
+ * plant marked `is_default`; without a marked one, the active plant with the
+ * lowest id (the one the migration created from the old single configuration,
+ * and the only one when the store has a single active plant). `null` when the
  * store has no active plant.
  */
 export async function findMainPlantId(
@@ -34,11 +37,14 @@ export async function findMainPlantId(
 ): Promise<number | null> {
   const row = await db.manufacturing_plants.findFirst({
     where: { store_id, is_active: true },
-    orderBy: { id: 'asc' },
+    orderBy: [{ is_default: 'desc' }, { id: 'asc' }],
     select: { id: true },
   });
   return row ? (row.id as number) : null;
 }
+
+/** Alias with the product language: «planta por defecto». */
+export const findDefaultPlantId = findMainPlantId;
 
 /**
  * Input/output locations of the order's plant. An inactive plant still answers:

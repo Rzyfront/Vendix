@@ -33,21 +33,45 @@ function parseId(raw: string | null | undefined): number | null {
   return Number.isInteger(id) && id > 0 ? id : null;
 }
 
+/** `?plant_id=` (and stored session) value of «Todas las plantas». */
+export const ALL_PLANTS = 'all';
+
+/** A plant id, «Todas las plantas», or `null` (0-1 plants: nothing to choose). */
+export type SessionPlantSelection = number | typeof ALL_PLANTS | null;
+
 /**
- * Plant whose orders the production session shows.
+ * What the production session shows.
  * - 0 or 1 active plant → `null`: no filter, the whole store as before.
- * - several → the `?plant_id=` of the URL, else the last one used on this
- *   device, else the main plant; an id that is not an active plant is ignored.
+ * - several → the `?plant_id=` of the URL, else the last choice on this
+ *   device, else the main plant. `all` is «Todas las plantas»; an id that is
+ *   not an active plant is ignored.
+ */
+export function resolveSessionPlantSelection(
+  plants: readonly PlantRef[],
+  fromQuery: string | null,
+  fromStorage: string | null,
+): SessionPlantSelection {
+  const active = activePlants(plants);
+  if (active.length <= 1) return null;
+  const pick = (raw: string | null): SessionPlantSelection => {
+    if (raw === ALL_PLANTS) return ALL_PLANTS;
+    const id = parseId(raw);
+    return id != null && active.some((p) => p.id === id) ? id : null;
+  };
+  return pick(fromQuery) ?? pick(fromStorage) ?? mainPlantId(active);
+}
+
+/**
+ * Plant whose orders the production session reads: the chosen plant, or
+ * `null` for the whole store (one plant, none, or «Todas las plantas»).
  */
 export function resolveSessionPlantId(
   plants: readonly PlantRef[],
   fromQuery: string | null,
   fromStorage: string | null,
 ): number | null {
-  const active = activePlants(plants);
-  if (active.length <= 1) return null;
-  const valid = (id: number | null) => (id != null && active.some((p) => p.id === id) ? id : null);
-  return valid(parseId(fromQuery)) ?? valid(parseId(fromStorage)) ?? mainPlantId(active);
+  const selection = resolveSessionPlantSelection(plants, fromQuery, fromStorage);
+  return selection === ALL_PLANTS ? null : selection;
 }
 
 /** A new order with exactly one active plant gets it without asking. */

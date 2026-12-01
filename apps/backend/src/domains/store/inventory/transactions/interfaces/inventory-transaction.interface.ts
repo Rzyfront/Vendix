@@ -33,6 +33,11 @@ export interface CreateTransactionDto {
    * ocurrir antes de que la estación abra sesión.
    */
   kdsSessionId?: number | null;
+  /** Sesión de producción del día que consumió o produjo. NULL fuera de producción. */
+  productionSessionId?: number | null;
+  /** Consumo de producción sin sesión: planta y día de negocio pendientes de atribuir. */
+  productionPlantId?: number | null;
+  productionBusinessDate?: Date | null;
   /**
    * QUI-651 — costo del movimiento, persistido POR FILA.
    *

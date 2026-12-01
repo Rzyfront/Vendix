@@ -124,6 +124,13 @@ export interface PopCostPreviewRequestItem {
   prices_include_tax?: boolean;
   /** QUI-855 — multi-impuesto (espejo de `CostPreviewItemDto.taxes`). */
   taxes?: PopLineTaxRequest[];
+  /**
+   * QUI-978 — unidades de la línea (compra → inventario). La vista previa
+   * convierte con ellas, igual que la recepción, que las sella en el producto
+   * antes de convertir.
+   */
+  purchase_uom_id?: number;
+  stock_uom_id?: number;
 }
 
 /**

@@ -26,6 +26,12 @@ import {
 import { KitchenTicketsService } from '../../services/kitchen-tickets.service';
 import { RecipesService } from '../../../recipes/services/recipes.service';
 import { Recipe } from '../../../recipes/interfaces';
+import {
+  AddonRecipeScale,
+  addonRecipeScale,
+  formatAddonQuantity,
+  scaleRecipeComponentQty,
+} from '../../utils/kds-addon.util';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import {
   ProductProfileModalComponent,
@@ -421,9 +427,15 @@ export class KdsTicketDetailModalComponent {
     });
   }
 
-  /** Receta de una adición-preparación; una sola carga por id de receta. */
+  /**
+   * Receta de una adición-preparación; una sola carga por id de receta. Un
+   * error no se queda en caché: la siguiente apertura o snapshot lo reintenta
+   * (QUI-1000 R4 — un corte breve dejaba «No se pudo cargar la receta» hasta
+   * recargar la página).
+   */
   private loadAddonRecipe(recipeId: number): void {
-    if (this.addonRecipeCache.has(recipeId)) return;
+    const cached = this.addonRecipeCache.get(recipeId);
+    if (cached && cached.status !== 'error') return;
     this.addonRecipeCache.set(recipeId, { status: 'loading' });
     this.recipesService
       .getById(recipeId)
@@ -450,6 +462,56 @@ export class KdsTicketDetailModalComponent {
     return this.addonRecipeStates()[addon.recipe_id] ?? { status: 'loading' };
   }
 
+  /** QUI-1000 — «×250 g», «×0.5 kg», «×2»; nada cuando es 1 sin unidad (igual que el modal de verificación). */
+  addonQuantityLabel(addon: KitchenTicketAddon): string | null {
+    return formatAddonQuantity(addon.quantity, addon.uom);
+  }
+
+  /**
+   * QUI-1000 — cómo escalar la receta de una adición a lo que se sirve. La
+   * receta se guarda por su rendimiento (Ganache: 500 g de chocolate por
+   * 1000 g) y la adición puede ser de 250 g: sin escalar el cocinero leía
+   * «×500» donde el inventario baja 125 g. Si la adición y el rendimiento
+   * están en unidades distintas se usa `addon.served_in_yield_unit`, que el
+   * backend ya convirtió: el modal NO lee `GET /store/uom` (exige
+   * `inventory:read`, que el rol kitchen no tiene → 403 y falso «unidades
+   * distintas»). Al no depender de un catálogo cargado aparte, la conversión
+   * tampoco depende de si la receta ya estaba en `addonRecipeCache` (QUI-1000
+   * R2). Si no se puede, `unit_mismatch` y la receta completa con advertencia.
+   */
+  addonRecipeScaleFor(addon: KitchenTicketAddon): AddonRecipeScale {
+    const state = this.addonRecipeStateFor(addon);
+    const recipe = state.status === 'ok' ? state.recipe : null;
+    if (!recipe) return { kind: 'raw' };
+    return addonRecipeScale(
+      addon.quantity,
+      addon.uom,
+      recipe.yield_quantity,
+      recipe.yield_unit,
+      addon.served_in_yield_unit,
+    );
+  }
+
+  /**
+   * Insumo de la receta de una adición, escalado a lo que de verdad se sirve
+   * (`addon.quantity` ya trae `per_unit` × cantidad de la línea). Sin
+   * rendimiento válido, o con unidades no convertibles, se muestra el valor
+   * crudo (nunca se inventa una escala). Dos decimales, sin ceros de cola.
+   */
+  addonRecipeComponentQty(
+    addon: KitchenTicketAddon,
+    componentQuantity: number | string,
+  ): number {
+    return scaleRecipeComponentQty(componentQuantity, this.addonRecipeScaleFor(addon));
+  }
+
+  /** Advertencia cuando la receta no se pudo escalar por unidades distintas. */
+  addonRecipeUnitWarning(addon: KitchenTicketAddon): string | null {
+    const scale = this.addonRecipeScaleFor(addon);
+    if (scale.kind !== 'unit_mismatch') return null;
+    return `Receta completa (rinde en ${scale.yieldUnit}; la adición está en ${scale.addonUom}).`;
+  }
+
   /**
    * Paso 4 recetas-kds: invalida la cache de recetas. Sin args limpia todo
    * (el board la llama al volver del formulario de receta o tras una
@@ -463,7 +525,11 @@ export class KdsTicketDetailModalComponent {
         variantId != null ? `${productId}:${variantId}` : `${productId}`;
       this.recipeCache.delete(key);
     }
+    // Las recetas de adiciones van por id de receta (no por producto): una
+    // receta editada pudo ser la de cualquier adición, se recargan todas.
+    this.addonRecipeCache.clear();
     this.publishCache();
+    this.publishAddonRecipes();
   }
 
   /**
@@ -491,7 +557,19 @@ export class KdsTicketDetailModalComponent {
         this.loadRecipe(item.product_id, item.product_variant_id ?? null);
       }
     }
+    // QUI-1000 R4 — también las recetas de adiciones que fallaron.
+    for (const [recipeId, state] of Array.from(this.addonRecipeCache.entries())) {
+      if (state.status === 'error') this.addonRecipeCache.delete(recipeId);
+    }
+    if (t) {
+      for (const item of t.items ?? []) {
+        for (const addon of item.addons ?? []) {
+          if (addon.recipe_id != null) this.loadAddonRecipe(addon.recipe_id);
+        }
+      }
+    }
     this.publishCache();
+    this.publishAddonRecipes();
   }
 
   private loadRecipe(productId: number, variantId?: number | null): void {

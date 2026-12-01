@@ -137,6 +137,7 @@ import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-
 import { OrderHistoryService } from './order-history/order-history.service';
 import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
 import { syncOrderPromotionUsage } from '../promotions/promotion-usage.util';
+import { splitDepositsForOrderDetail } from '../hospitality/reservations/deposits/lodging-deposit-math';
 import {
   EMPTY_SHIPPING_TAX,
   type ShippingTaxSnapshot,
@@ -1733,11 +1734,35 @@ export class OrdersService {
   private async attachScheduledKitchenInfo(order: {
     id: number;
     store_id?: number | null;
-    fulfillment_schedule?: { id: number; status: string } | null;
+    fulfillment_schedule?: {
+      id: number;
+      status: string;
+      scheduled_start?: Date | null;
+      scheduled_end?: Date | null;
+      fulfillment_type?: string | null;
+    } | null;
     scheduled_kitchen?: { schedule_id: number; pending_item_count: number } | null;
+    scheduled_fulfillment?: {
+      id: number;
+      status: string;
+      scheduled_start: Date | null;
+      scheduled_end: Date | null;
+      fulfillment_type: string | null;
+    } | null;
   }): Promise<void> {
     const schedule = order.fulfillment_schedule ?? null;
     delete order.fulfillment_schedule;
+    // Aviso "Programado para …" del detalle: la programación es 1:1 por orden
+    // (no por línea). Aditivo; la UI formatea la hora en la zona de la tienda.
+    order.scheduled_fulfillment = schedule
+      ? {
+          id: schedule.id,
+          status: schedule.status,
+          scheduled_start: schedule.scheduled_start ?? null,
+          scheduled_end: schedule.scheduled_end ?? null,
+          fulfillment_type: schedule.fulfillment_type ?? null,
+        }
+      : null;
     order.scheduled_kitchen = null;
     if (!schedule || !['scheduled', 'in_production', 'ready'].includes(schedule.status)) {
       return;
@@ -1943,6 +1968,37 @@ export class OrdersService {
             person_type: true,
           },
         },
+        // QUI-1063 — si la orden nació de una reserva de hotel, el detalle
+        // muestra a qué reserva pertenece y los anticipos ya recibidos. Sin
+        // esto el recepcionista veía la orden en Borrador con Pagado $0 y el
+        // anticipo solo existía dentro de la reserva.
+        lodging_folio: {
+          select: {
+            id: true,
+            status: true,
+            reservation_id: true,
+            reservation: {
+              select: {
+                reservation_number: true,
+                status: true,
+                arrival_date: true,
+                departure_date: true,
+                total_amount: true,
+                deposits: {
+                  select: {
+                    id: true,
+                    kind: true,
+                    status: true,
+                    amount: true,
+                    method: true,
+                    created_at: true,
+                  },
+                  orderBy: { id: 'asc' },
+                },
+              },
+            },
+          },
+        },
         order_installments: {
           orderBy: { installment_number: 'asc' },
         },
@@ -2050,7 +2106,16 @@ export class OrdersService {
           },
         },
         // S23 — scheduled order: "Enviar a cocina" is offered on this page.
-        fulfillment_schedule: { select: { id: true, status: true } },
+        // + horario para el aviso de programación del detalle.
+        fulfillment_schedule: {
+          select: {
+            id: true,
+            status: true,
+            scheduled_start: true,
+            scheduled_end: true,
+            fulfillment_type: true,
+          },
+        },
         table_sessions: {
           select: {
             id: true,
@@ -2091,6 +2156,19 @@ export class OrdersService {
     this.attachProductionInfo(order);
     await this.attachProductionRecipeStates(order);
     await this.attachScheduledKitchenInfo(order);
+
+    // QUI-1063 — `lodging_deposits` es un libro mayor: `applied` (check-in) y
+    // `retained` (penalidad) son débitos del mismo dinero recibido. «Anticipos
+    // recibidos» lista solo `received`; lo demás va aparte en
+    // `deposit_movements`, rotulado. Etiquetas ya en español.
+    const lodgingReservation = (order as any).lodging_folio?.reservation;
+    if (lodgingReservation?.deposits) {
+      const { received, movements } = splitDepositsForOrderDetail(
+        lodgingReservation.deposits,
+      );
+      lodgingReservation.deposits = received;
+      lodgingReservation.deposit_movements = movements;
+    }
 
     // Final con impuesto por línea (display-only, aditivo): `unit_price`
     // persistido resuelto con las tasas del producto (UN batch, no N+1) +

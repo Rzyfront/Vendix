@@ -1,5 +1,7 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { RequestContextService } from '@common/context/request-context.service';
 import { ProviderScheduleService } from './provider-schedule.service';
+import { ProvidersService } from './providers.service';
 import { BusinessHoursService } from '../business-hours/business-hours.service';
 
 /**
@@ -32,7 +34,9 @@ describe('ProviderScheduleService.upsertSchedule (QUI-968)', () => {
       },
       $transaction: jest.fn(async (cb: any) => cb(tx)),
     };
-    const service = new ProviderScheduleService(prisma, {} as BusinessHoursService);
+    const businessHours = {} as BusinessHoursService;
+    const providersService = new ProvidersService(prisma, businessHours);
+    const service = new ProviderScheduleService(prisma, businessHours, providersService);
     return { service, prisma, tx };
   }
 
@@ -239,7 +243,7 @@ describe('ProviderScheduleService.getSchedule (Parte 1)', () => {
     const own = [{ id: 1, provider_id: 8, day_of_week: 1, block_order: 0, start_time: '08:00', end_time: '12:00', is_active: true }];
     const prisma: any = {
       service_providers: {
-        findFirst: jest.fn().mockResolvedValue({ id: 8, uses_store_hours: usesStoreHours }),
+        findFirst: jest.fn().mockResolvedValue({ id: 8, store_id: 70, uses_store_hours: usesStoreHours }),
       },
       provider_schedules: { findMany: jest.fn().mockResolvedValue(own) },
     };
@@ -247,7 +251,13 @@ describe('ProviderScheduleService.getSchedule (Parte 1)', () => {
       { provider_id: 8, day_of_week: 5, block_order: 0, start_time: '17:00', end_time: '04:00', is_active: true, inherited: true },
     ];
     const hours = { loadProviderBlocks: jest.fn().mockResolvedValue(inherited) };
-    return { service: new ProviderScheduleService(prisma, hours as unknown as BusinessHoursService), prisma, hours, inherited };
+    const providersService = new ProvidersService(prisma, hours as unknown as BusinessHoursService);
+    return {
+      service: new ProviderScheduleService(prisma, hours as unknown as BusinessHoursService, providersService),
+      prisma,
+      hours,
+      inherited,
+    };
   }
 
   it('returns the store blocks marked inherited while the provider works the store hours', async () => {
@@ -265,11 +275,168 @@ describe('ProviderScheduleService.getSchedule (Parte 1)', () => {
     expect(hours.loadProviderBlocks).not.toHaveBeenCalled();
   });
 
-  it('returns empty and never queries provider_schedules when the provider is not in the store', async () => {
+  it('throws 404 and never queries provider_schedules when the provider is not in the store', async () => {
     const { service, prisma, hours } = build(false);
     prisma.service_providers.findFirst.mockResolvedValue(null);
-    await expect(service.getSchedule(999)).resolves.toEqual([]);
+    await expect(service.getSchedule(999)).rejects.toBeInstanceOf(NotFoundException);
     expect(prisma.provider_schedules.findMany).not.toHaveBeenCalled();
     expect(hours.loadProviderBlocks).not.toHaveBeenCalled();
+  });
+});
+
+describe('ProviderScheduleService — cross-tenant isolation (QUI-1038)', () => {
+  const CALLER_STORE_ID = 70;
+  const OTHER_STORE_ID = 67;
+
+  const storeProviders = [
+    { id: 3, store_id: OTHER_STORE_ID, uses_store_hours: false },
+    { id: 8, store_id: CALLER_STORE_ID, uses_store_hours: false },
+  ];
+  const ownScheduleRows = [
+    { id: 11, provider_id: 8, day_of_week: 1, block_order: 0, start_time: '09:00', end_time: '17:00', is_active: true },
+  ];
+  const otherScheduleRows = [
+    { id: 31, provider_id: 3, day_of_week: 1, block_order: 0, start_time: '08:00', end_time: '18:00', is_active: true },
+  ];
+  const ownExceptions = [
+    { id: 21, provider_id: 8, date: new Date('2026-12-10'), is_unavailable: true, reason: 'Vacaciones' },
+  ];
+  const otherExceptions = [
+    { id: 41, provider_id: 3, date: new Date('2026-12-10'), is_unavailable: true, reason: 'Privado Aura Care' },
+  ];
+
+  function buildTenantFixture() {
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+      store_id: CALLER_STORE_ID,
+      organization_id: 1,
+    } as any);
+
+    const prisma: any = {
+      service_providers: {
+        findFirst: jest.fn(({ where }) =>
+          Promise.resolve(
+            storeProviders.find(
+              (p) =>
+                p.id === where.id &&
+                (where.store_id === undefined || p.store_id === where.store_id),
+            ) ?? null,
+          ),
+        ),
+      },
+      provider_schedules: {
+        findMany: jest.fn(({ where }) =>
+          Promise.resolve(
+            [...ownScheduleRows, ...otherScheduleRows].filter(
+              (r) => r.provider_id === where.provider_id,
+            ),
+          ),
+        ),
+      },
+      provider_exceptions: {
+        findMany: jest.fn(({ where }) =>
+          Promise.resolve(
+            [...ownExceptions, ...otherExceptions].filter(
+              (e) => e.provider_id === where.provider_id,
+            ),
+          ),
+        ),
+        findFirst: jest.fn(({ where }) => {
+          const all = [...ownExceptions, ...otherExceptions];
+          return Promise.resolve(
+            all.find((e) => {
+              if (e.id !== where.id) return false;
+              if (where.provider_id !== undefined && e.provider_id !== where.provider_id) return false;
+              if (where.provider?.store_id !== undefined) {
+                const owner = storeProviders.find((p) => p.id === e.provider_id);
+                if (!owner || owner.store_id !== where.provider.store_id) return false;
+              }
+              return true;
+            }) ?? null,
+          );
+        }),
+        create: jest.fn(({ data }) => Promise.resolve({ id: 99, ...data })),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    const hours = { loadProviderBlocks: jest.fn().mockResolvedValue([]) } as unknown as BusinessHoursService;
+    const providersService = new ProvidersService(prisma, hours);
+    const service = new ProviderScheduleService(prisma, hours, providersService);
+    return { service, prisma, hours };
+  }
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('getSchedule rejects with 404 for a provider of another store (store 70 -> provider 3 of store 67)', async () => {
+    const { service, prisma } = buildTenantFixture();
+
+    await expect(service.getSchedule(3)).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.service_providers.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 3, store_id: CALLER_STORE_ID } }),
+    );
+    expect(prisma.provider_schedules.findMany).not.toHaveBeenCalled();
+  });
+
+  it('getSchedule returns the schedule normally for a provider of the same store', async () => {
+    const { service } = buildTenantFixture();
+
+    await expect(service.getSchedule(8)).resolves.toEqual([
+      { ...ownScheduleRows[0], inherited: false },
+    ]);
+  });
+
+  it('getExceptions rejects with 404 for a provider of another store and never reads provider_exceptions', async () => {
+    const { service, prisma } = buildTenantFixture();
+
+    await expect(service.getExceptions(3)).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.provider_exceptions.findMany).not.toHaveBeenCalled();
+  });
+
+  it('getExceptions returns exceptions normally for a provider of the same store', async () => {
+    const { service } = buildTenantFixture();
+
+    await expect(service.getExceptions(8)).resolves.toEqual(ownExceptions);
+  });
+
+  it('createException rejects with 404 for a provider of another store', async () => {
+    const { service, prisma } = buildTenantFixture();
+
+    await expect(
+      service.createException(3, { date: '2026-12-15', is_unavailable: true } as any),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.provider_exceptions.create).not.toHaveBeenCalled();
+  });
+
+  it('deleteException rejects with 404 when provider belongs to another store', async () => {
+    const { service, prisma } = buildTenantFixture();
+
+    await expect(service.deleteException(41, 3)).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.provider_exceptions.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('deleteException rejects with 404 when an own provider id is paired with another store exception id', async () => {
+    const { service, prisma } = buildTenantFixture();
+
+    await expect(service.deleteException(41, 8)).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.provider_exceptions.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('deleteException rejects with 404 even when called without providerId for another store exception', async () => {
+    const { service, prisma } = buildTenantFixture();
+
+    await expect(service.deleteException(41)).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.provider_exceptions.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('deleteException deletes an exception belonging to a provider of the same store', async () => {
+    const { service, prisma } = buildTenantFixture();
+
+    await service.deleteException(21, 8);
+    expect(prisma.provider_exceptions.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: 21,
+        provider_id: 8,
+        provider: { store_id: CALLER_STORE_ID },
+      },
+    });
   });
 });

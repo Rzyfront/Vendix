@@ -41,6 +41,12 @@ import {
 } from './production-order-lines.util';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { findPlantLocations } from '../manufacturing/plants/plant-resolution.util';
+import { ProductionSessionsService } from './sessions/production-sessions.service';
+import {
+  ProductionAttribution,
+  attributionFields,
+  sessionAttribution,
+} from './sessions/production-attribution.util';
 import {
   VendixHttpException,
   ErrorCodes,
@@ -62,6 +68,15 @@ import {
   ProductionDayQueryDto,
   ProductionSuppliesQueryDto,
 } from './dto';
+
+/** Errores de la regla «sin sesión de producción no se produce». */
+function isProductionSessionGateError(error: unknown): boolean {
+  return (
+    error instanceof VendixHttpException &&
+    (error.errorCode === ErrorCodes.PRODUCTION_SESSION_REQUIRED.code ||
+      error.errorCode === ErrorCodes.PRODUCTION_SESSION_EXPIRED.code)
+  );
+}
 
 /**
  * Consumo efectivo de un componente durante un `complete()`.
@@ -227,7 +242,35 @@ export class ProductionOrdersService {
     private readonly s3Service?: S3Service,
     // S21: quantity / delivery a cancelled linked order restarts with.
     private readonly saleLink?: ProductionSaleLinkService,
+    // Sesión de producción del día: atribuye el consumo a la jornada del
+    // operador. Opcional solo para los specs que construyen el servicio a mano.
+    private readonly sessions?: ProductionSessionsService,
   ) {}
+
+  /**
+   * Sesión de producción del día: sin sesión activa de hoy no se inicia ni se
+   * produce (restaurante, venta y Planta). Devuelve el id para estampar la
+   * orden; `null` solo cuando el servicio se construye sin sesiones (specs).
+   */
+  async assertProductionSession(): Promise<number | null> {
+    return (await this.sessions?.assertCanProduce()) ?? null;
+  }
+
+  /**
+   * Sesión a la que va el consumo de una orden de la planta `plantId`: la del
+   * operador si produce en esa planta; si no, la abierta de hoy de esa planta;
+   * sin ella, consumo pendiente (planta + día) que reclama la primera sesión de
+   * ese día en esa planta. Sin planta en la orden, la del operador.
+   */
+  private async attributeProduction(
+    actorSessionId: number | null,
+    plantId: number | null | undefined,
+  ): Promise<ProductionAttribution> {
+    if (actorSessionId == null || plantId == null || !this.sessions) {
+      return sessionAttribution(actorSessionId);
+    }
+    return this.sessions.attributeToPlant(actorSessionId, plantId);
+  }
 
   /**
    * Consumed quantity for a single `recipe_items` line, scaled to the produced
@@ -625,11 +668,18 @@ export class ProductionOrdersService {
     if ((order as { source?: string | null }).source === 'manual') {
       throw new VendixHttpException(ErrorCodes.PRODUCTION_ORDER_PLANT_START_001);
     }
+    // Sin sesión de producción activa de hoy no se inicia (lanza antes de mover nada).
+    const sessionId = await this.assertProductionSession();
     // Atomic claim: two screens starting the same order cannot both win.
     const now = new Date();
     const claimed = await this.prisma.production_orders.updateMany({
       where: { id, status: 'draft' },
-      data: { status: 'in_progress', started_at: now, updated_at: now },
+      data: {
+        status: 'in_progress',
+        started_at: now,
+        updated_at: now,
+        ...(sessionId != null && { production_session_id: sessionId }),
+      },
     });
     if (claimed.count !== 1) {
       throw new VendixHttpException(
@@ -676,6 +726,9 @@ export class ProductionOrdersService {
         await move(order);
         result.moved.push(order.id);
       } catch (error) {
+        // Sin sesión de producción ninguna orden de la venta puede avanzar:
+        // se responde ese motivo tal cual (el cliente ofrece iniciarla).
+        if (isProductionSessionGateError(error)) throw error;
         result.failed.push({
           id: order.id,
           message: error instanceof Error ? error.message : String(error),
@@ -740,6 +793,15 @@ export class ProductionOrdersService {
         },
       );
     }
+    // Sin sesión de producción activa de hoy no se produce, tampoco una orden
+    // que ya estaba en curso: su consumo se atribuye a la sesión de quien la
+    // termina (inventory_transactions.production_session_id).
+    const productionSessionId = await this.assertProductionSession();
+    // El consumo va a la sesión del día de la planta que produce la orden.
+    const attribution = await this.attributeProduction(
+      productionSessionId,
+      (order as { plant_id?: number | null }).plant_id,
+    );
 
     // Stock columns (stock_levels.quantity_on_hand,
     // inventory_cost_layers.quantity_remaining) are Int. The produced quantity
@@ -993,6 +1055,7 @@ export class ProductionOrdersService {
             source_module: sourceModule,
             user_id: undefined,
             create_movement: true,
+            ...attributionFields(attribution),
             ...(options?.costingMethod && {
               costing_method: options.costingMethod,
             }),
@@ -1037,12 +1100,15 @@ export class ProductionOrdersService {
           serve_all_variants: serveAllVariants,
           production_order_id: order.id,
           sourceModule,
-          allowOveruse: inventoryPolicy.allowIngredientOveruse,
+          // QUI-1000 R4: an add-on is consumed as a product (oversell policy).
+          allowOversell: inventoryPolicy.allowOversell,
           inputLocationId: plantInputLocationId,
+          attribution,
         });
         totalConsumedCost += addons.cost;
         consumedLineCount += addons.lines;
         lineConsumptions.push(...addons.consumptions);
+        if (addons.warnings.length > 0) stockWarnings = [...stockWarnings, ...addons.warnings];
       }
 
       // 1b. Credit finished-goods stock with the derived unit_cost
@@ -1096,6 +1162,11 @@ export class ProductionOrdersService {
           produced_at: new Date(),
           updated_at: new Date(),
           ...(attachedRecipeId != null && { recipe_id: attachedRecipeId }),
+          // Una orden iniciada sin sesión (p. ej. por un pedido programado)
+          // queda ligada a la jornada de quien la produce.
+          ...(attribution.production_session_id != null &&
+            (order as { production_session_id?: number | null }).production_session_id ==
+              null && { production_session_id: attribution.production_session_id }),
           ...(hookData ?? {}),
         },
         include: {
@@ -1209,6 +1280,10 @@ export class ProductionOrdersService {
    * Consumes the add-ons of the sale lines this order serves. Each line claims
    * `addons_consumed_at` first (updateMany where null), so the kitchen fire, the
    * scheduled start and this completion never deduct the same add-on twice.
+   *
+   * QUI-1000 R4 — an add-on takes its component's own stock (never the
+   * component's recipe) and follows the store's OVERSELL policy with the
+   * product guard: ON → negative stock + warning; OFF → «Sin stock suficiente».
    */
   private async consumeLinkedAddons(
     tx: Prisma.TransactionClient,
@@ -1220,11 +1295,19 @@ export class ProductionOrdersService {
       serve_all_variants: boolean;
       production_order_id: number;
       sourceModule: string;
-      allowOveruse: boolean;
+      /** Store's «Permitir sobreventa» (`InventoryPolicy.allowOversell`). */
+      allowOversell: boolean;
       /** QUI-1013: the plant's input location; default = each add-on's own. */
       inputLocationId?: number;
+      /** Sesión de producción del día (o planta + día pendientes) que consume los adicionales. */
+      attribution?: ProductionAttribution;
     },
-  ): Promise<{ cost: number; lines: number; consumptions: LineConsumption[] }> {
+  ): Promise<{
+    cost: number;
+    lines: number;
+    consumptions: LineConsumption[];
+    warnings: InsufficientStockItem[];
+  }> {
     const lines = await tx.order_items.findMany({
       where: {
         order_id: p.order_id,
@@ -1250,6 +1333,8 @@ export class ProductionOrdersService {
             component_product_id: true,
             component_variant_id: true,
             quantity: true,
+            uom: true,
+            option_name: true,
           },
         },
       },
@@ -1277,7 +1362,7 @@ export class ProductionOrdersService {
         })),
       });
     }
-    if (inputs.length === 0) return { cost: 0, lines: 0, consumptions: [] };
+    if (inputs.length === 0) return { cost: 0, lines: 0, consumptions: [], warnings: [] };
 
     const resolvers = createBatchAwareExploders({
       recipes: this.recipes!,
@@ -1290,8 +1375,23 @@ export class ProductionOrdersService {
       inputs,
       resolvers.findRecipe,
       resolvers.explode,
-      resolvers.explodeComponent,
+      resolvers.addonToStock,
     );
+    const warnings =
+      consumption.length > 0
+        ? await this.stockValidatorService.assertLinesAvailable(
+            consumption.map((line) => ({
+              product_id: line.product_id,
+              product_variant_id: line.variant_id ?? null,
+              quantity: line.quantity,
+            })),
+            {
+              tx,
+              allowOversell: p.allowOversell,
+              ...(p.inputLocationId != null && { consumeLocationId: p.inputLocationId }),
+            },
+          )
+        : [];
     let cost = 0;
     const consumptions: LineConsumption[] = [];
     for (const line of consumption) {
@@ -1312,8 +1412,9 @@ export class ProductionOrdersService {
           reason: `Producción #${p.production_order_id} – adiciones (pedido #${p.order_id})`,
           source_module: p.sourceModule,
           create_movement: true,
-          validate_availability: !p.allowOveruse,
-          allow_negative: p.allowOveruse,
+          ...attributionFields(p.attribution),
+          validate_availability: !p.allowOversell,
+          allow_negative: p.allowOversell,
         },
         tx,
       );
@@ -1324,7 +1425,7 @@ export class ProductionOrdersService {
         cost_snapshot: result?.cost_snapshot ?? null,
       });
     }
-    return { cost, lines: consumption.length, consumptions };
+    return { cost, lines: consumption.length, consumptions, warnings };
   }
 
   /**
@@ -1891,6 +1992,9 @@ export class ProductionOrdersService {
       created_at: true,
       order_id: true,
       estimated_minutes: true,
+      // Planta: la lista del día muestra y agrupa por planta.
+      plant_id: true,
+      plant: { select: { name: true } },
       product: { select: { name: true, preparation_time_minutes: true } },
       product_variant: { select: { name: true } },
       sale_order: {
@@ -2034,6 +2138,8 @@ export class ProductionOrdersService {
             r.estimated_minutes ?? r.product?.preparation_time_minutes ?? null,
           due_date: iso(r.due_date),
           created_at: r.created_at.toISOString(),
+          plant_id: r.plant_id ?? null,
+          plant_name: r.plant?.name ?? null,
         })),
         _anchor: anchor.getTime(),
       };

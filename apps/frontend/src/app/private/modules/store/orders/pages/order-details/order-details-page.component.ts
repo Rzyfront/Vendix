@@ -13,6 +13,7 @@ import {
   effect,
   inject,
   signal,
+  untracked,
 } from '@angular/core';
 import { NgClass, DatePipe } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
@@ -54,6 +55,7 @@ import {
   formatDateOnlyUTC,
   formatStoreDateTime,
 } from '../../../../../../shared/utils/date.util';
+import { productionScopeFor } from '../../../../../../shared/utils/production-site.util';
 import {
   InvoiceStatusCardComponent,
   InvoiceCardData,
@@ -126,6 +128,12 @@ import {
 } from '../../../../../../shared/components/timeline/timeline.interfaces';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { CardComponent } from '../../../../../../shared/components/card/card.component';
+import {
+  BadgeComponent,
+  type BadgeVariant,
+} from '../../../../../../shared/components/badge/badge.component';
+import { ScheduledFulfillmentNoticeComponent } from '../../components/scheduled-fulfillment-notice/scheduled-fulfillment-notice.component';
+import { applyProductionOrderStatus } from '../../utils/production-order-live.util';
 import { SelectorComponent, type SelectorOption } from '../../../../../../shared/components/selector/selector.component';
 import {
   buildRefundNoteSourceMapping,
@@ -409,6 +417,26 @@ export function isCodAwaitingConfirmation(
         payment.store_payment_method?.system_payment_method?.type ===
           'cash_on_delivery'),
   );
+}
+
+/**
+ * QUI-1001 — adónde lleva la pastilla de una línea en producción.
+ *
+ * El modal compartido lee `GET /store/production-orders/:id`, que lleva
+ * `@IndustryModule('restaurant_ops_production')` y desde QUI-1001 es de
+ * enforcement duro: fuera de restaurante responde 403. Por eso:
+ *  - `modal`: la tienda tiene restaurante → modal de siempre.
+ *  - `manufacturing`: solo Planta → detalle de `/admin/manufacturing/orders/:id`
+ *    (misma fila de `production_orders`, API `store:manufacturing:orders:read`).
+ *  - `null`: ninguna de las dos → la pastilla queda informativa, sin abrir nada.
+ */
+export type ProductionDetailTarget = 'modal' | 'manufacturing' | null;
+
+export function productionDetailTarget(
+  industries: readonly string[],
+): ProductionDetailTarget {
+  const scope = productionScopeFor(industries);
+  return scope === 'restaurant' ? 'modal' : scope;
 }
 
 /**
@@ -1114,6 +1142,8 @@ import { RecordDocumentsComponent } from '../../../../../../shared/components/re
     NgClass,
     SelectorComponent,
     ProductionOrderDetailModalComponent,
+    BadgeComponent,
+    ScheduledFulfillmentNoticeComponent,
   ],
   templateUrl: './order-details-page.component.html',
   styleUrls: ['./order-details-page.component.css'],
@@ -1556,9 +1586,48 @@ export class OrderDetailsPageComponent {
     return ProductionOrdersService.statusLabelSafe(po.status);
   }
 
+  /**
+   * Variante del badge compartido (`app-badge`) del chip de la orden de
+   * producción: la misma escala del módulo de producción
+   * (`statusBadgeVariant`): en espera neutro, en producción azul, finalizada
+   * verde, cancelada roja. Tokens remapeados del tema, legibles en claro y
+   * oscuro (contraste AA).
+   */
+  productionStatusVariant(po: OrderItemProductionOrder): BadgeVariant {
+    return ProductionOrdersService.statusBadgeVariant(po.status);
+  }
+
+  /**
+   * SSE `order.production_status_changed`: actualiza el estado de la orden de
+   * producción en las líneas de la orden abierta (el filtro por `order_id` ya
+   * lo hizo `OrderDetailSseService`).
+   */
+  applyProductionOrderEvent(raw: unknown): void {
+    const data = raw as { production_order_id?: unknown; status?: unknown } | null;
+    const id = Number(data?.production_order_id);
+    const status = data?.status;
+    if (!Number.isFinite(id) || typeof status !== 'string') return;
+    this.order.update((o) => (o ? applyProductionOrderStatus(o, id, status) : o));
+  }
+
+  /** QUI-1001 — ver {@link productionDetailTarget}. */
+  readonly productionDetailTarget = computed<ProductionDetailTarget>(() =>
+    productionDetailTarget(this.authFacade.storeIndustries()),
+  );
+
   openProductionDetail(po: OrderItemProductionOrder): void {
-    this.productionDetailId.set(po.id);
-    this.showProductionDetail.set(true);
+    switch (this.productionDetailTarget()) {
+      case 'modal':
+        this.productionDetailId.set(po.id);
+        this.showProductionDetail.set(true);
+        return;
+      case 'manufacturing':
+        this.router.navigate(['/admin/manufacturing/orders', po.id]);
+        return;
+      default:
+        // Sin restaurante ni Planta: la API respondería 403; no se abre nada.
+        return;
+    }
   }
 
   selectProductionDisposition(value: ProductionDisposition): void {
@@ -3088,7 +3157,7 @@ export class OrderDetailsPageComponent {
   private readonly dispatchTicketPrint = inject(DispatchTicketPrintService);
   private readonly countryService = inject(CountryService);
   // CP-DTLP Phase E.3 — guard del disparador manual (default true ADR-7).
-  private readonly settingsFacade = inject(StoreSettingsFacade);
+  readonly settingsFacade = inject(StoreSettingsFacade);
 
   constructor() {
     this.vexiHosts.register(this.vexiHostAdapter);
@@ -3254,7 +3323,14 @@ export class OrderDetailsPageComponent {
     // del backend es barato y queremos consistencia inmediata.
     effect(() => {
       const evt = this.orderDetailSse.lastRelevantEvent();
-      if (evt && this.orderId) {
+      // Defensa: el servicio es root; un evento de otra orden nunca recarga
+      // esta.
+      if (evt && this.orderId && evt.order_id === Number(this.orderId)) {
+        // Chip de la orden de producción: pinta el estado nuevo al instante
+        // (sin esperar el GET) y luego re-hidrata como cualquier evento.
+        if (evt.kind === 'order.production_status_changed') {
+          untracked(() => this.applyProductionOrderEvent(evt.raw));
+        }
         this.loadData();
       }
     });
@@ -7189,25 +7265,22 @@ export class OrderDetailsPageComponent {
   }
 
   /**
-   * Tailwind class set for the KDS badge — kept aligned with the
-   * board's status palette. Returned as a string to play well with
-   * the existing `[class]="..."` binding style used in this
-   * template.
+   * Variante del badge compartido (`app-badge`) para el estado KDS de la
+   * línea: pendiente neutro, en preparación amarillo, listo verde, entregado
+   * azul, cancelado rojo. Contraste AA en claro y oscuro.
    */
-  kitchenBadgeClass(ks: { status: string }): string {
+  kitchenBadgeVariant(ks: { status: string }): BadgeVariant {
     switch (ks.status) {
-      case 'pending':
-        return 'bg-gray-100 text-gray-700 border border-gray-200';
       case 'in_preparation':
-        return 'bg-amber-100 text-amber-800 border border-amber-200';
+        return 'warning';
       case 'ready':
-        return 'bg-emerald-100 text-emerald-800 border border-emerald-200';
+        return 'success';
       case 'delivered':
-        return 'bg-sky-100 text-sky-800 border border-sky-200';
+        return 'primary';
       case 'cancelled':
-        return 'bg-red-100 text-red-700 border border-red-200';
+        return 'error';
       default:
-        return 'bg-gray-100 text-gray-700 border border-gray-200';
+        return 'neutral';
     }
   }
 

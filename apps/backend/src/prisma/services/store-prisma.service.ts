@@ -81,6 +81,8 @@ export class StorePrismaService extends BasePrismaService {
     // que el auto-scope por tienda aplica igual que en cash_registers.
     'kds',
     'kds_sessions',
+    // Sesión de producción del día: `store_id` propio, auto-scope por tienda.
+    'production_sessions',
     'layaway_plans',
     'exogenous_reports',
     'bookings',
@@ -594,6 +596,10 @@ export class StorePrismaService extends BasePrismaService {
       'menu_section_items', // Relational (via menu_section.store_id)
       'table_waiters', // Relational (via tables.store_id)
       'production_order_lines', // Relational (via production_orders.store_id)
+      // QUI-1038 — child tables of service_providers (no own store_id, relational scope)
+      'provider_schedules', // Relational (via provider.store_id)
+      'provider_exceptions', // Relational (via provider.store_id)
+      'provider_services', // Relational (via provider.store_id)
     ];
 
     for (const model of all_scoped_models) {
@@ -837,6 +843,11 @@ export class StorePrismaService extends BasePrismaService {
       // across tenants. create/createMany fall through unmodified (relational
       // models are not in store_scoped_models), so syncTableWaiters still works.
       table_waiters: { table: { store_id: context.store_id } },
+      // QUI-1038 — child tables of service_providers carry no own store_id;
+      // scope them relationally through `provider` as defense in depth.
+      provider_schedules: { provider: { store_id: context.store_id } },
+      provider_exceptions: { provider: { store_id: context.store_id } },
+      provider_services: { provider: { store_id: context.store_id } },
     };
 
     const security_filter: Record<string, any> = {};
@@ -1649,6 +1660,11 @@ export class StorePrismaService extends BasePrismaService {
 
   get kds_sessions() {
     return this.scoped_client.kds_sessions;
+  }
+
+  // Sesión de producción del día (tienda + usuario + día de negocio)
+  get production_sessions() {
+    return this.scoped_client.production_sessions;
   }
 
   // Layaway models

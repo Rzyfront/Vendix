@@ -10,6 +10,7 @@ describe('ManufacturingOrdersService', () => {
   let prisma: any;
   let tx: any;
   let production: {
+    assertProductionSession: jest.Mock;
     complete: jest.Mock;
     computeComponentRequirements: jest.Mock;
     restart: jest.Mock;
@@ -93,6 +94,7 @@ describe('ManufacturingOrdersService', () => {
       $transaction: jest.fn(async (cb: any) => cb(tx)),
     };
     production = {
+      assertProductionSession: jest.fn().mockResolvedValue(null),
       complete: jest.fn(),
       restart: jest.fn().mockResolvedValue({ id: 1, status: 'draft' }),
       canRestart: jest.fn().mockResolvedValue(true),
@@ -165,6 +167,29 @@ describe('ManufacturingOrdersService', () => {
       const data = prisma.production_orders.update.mock.calls.at(-1)[0].data;
       expect(data.status).toBe('in_progress');
       expect(data.started_at).toBeInstanceOf(Date);
+    });
+
+    it('sesión de producción: sin sesión no se inicia; liberar no la exige', async () => {
+      production.assertProductionSession.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.PRODUCTION_SESSION_REQUIRED),
+      );
+      await service.release(1);
+      expect(production.assertProductionSession).not.toHaveBeenCalled();
+
+      order = baseOrder({ status: 'released' });
+      prisma.production_orders.update.mockClear();
+      await expect(service.start(1)).rejects.toMatchObject({
+        errorCode: 'PRODUCTION_SESSION_REQUIRED',
+      });
+      expect(prisma.production_orders.update).not.toHaveBeenCalled();
+    });
+
+    it('sesión de producción: con la sesión activa la orden iniciada queda estampada con ella', async () => {
+      production.assertProductionSession.mockResolvedValue(31);
+      order = baseOrder({ status: 'released' });
+      await service.start(1);
+      const data = prisma.production_orders.update.mock.calls.at(-1)[0].data;
+      expect(data).toMatchObject({ status: 'in_progress', production_session_id: 31 });
     });
 
     it('no permite iniciar una orden en borrador', async () => {

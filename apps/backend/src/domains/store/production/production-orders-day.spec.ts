@@ -183,6 +183,24 @@ describe('ProductionOrdersService.findDay (QUI-996)', () => {
     });
   });
 
+  it('Planta: cada orden del día trae su planta (id y nombre); una orden sin planta trae null', async () => {
+    mockRows([
+      row({ id: 1, order_id: null, sale_order: null, plant_id: 3, plant: { name: 'Planta Norte' } }),
+      row({ id: 2, order_id: null, sale_order: null, plant_id: null, plant: null }),
+    ]);
+
+    const day = await service.findDay({ date: '2026-11-10' });
+
+    const byId = Object.fromEntries(
+      day.cards.flatMap((c) => c.production_orders).map((o) => [o.id, o]),
+    );
+    expect(byId[1]).toMatchObject({ plant_id: 3, plant_name: 'Planta Norte' });
+    expect(byId[2]).toMatchObject({ plant_id: null, plant_name: null });
+    const select = prisma.production_orders.findMany.mock.calls[0][0].select;
+    expect(select.plant_id).toBe(true);
+    expect(select.plant).toEqual({ select: { name: true } });
+  });
+
   it('groups the orders of one sale into ONE card and gives each manual order its own card', async () => {
     mockRows([
       row({ id: 1, product_id: 50, product: { name: 'Torta' } }),
@@ -239,6 +257,10 @@ describe('ProductionOrdersService.findDay (QUI-996)', () => {
       effective_estimated_minutes: null,
       due_date: '2026-11-10T17:00:00.000Z',
       created_at: '2026-11-09T20:00:00.000Z',
+      plant_id: null,
+      plant_name: null,
+      product_variant_id: null,
+      production_recipe_state: 'missing',
     });
   });
 
