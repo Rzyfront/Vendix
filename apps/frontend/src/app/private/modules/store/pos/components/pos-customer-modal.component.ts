@@ -58,6 +58,8 @@ import {
   customerDocumentRequirement,
 } from '../utils/customer-document-requirement.util';
 import { CustomerModalComponent } from '../../customers/components/customer-modal/customer-modal.component';
+import { translateCustomerError } from '../../customers/utils/customer-error.translator';
+import { resolveCustomerSaveError } from '../utils/customer-save-error.util';
 import { CustomersService } from '../../customers/services/customers.service';
 import {
   CreateCustomerRequest,
@@ -683,6 +685,8 @@ export class PosCustomerModalComponent {
 
   customerForm: FormGroup;
   readonly loading = signal(false);
+  /** Name of the existing customer behind a `duplicate` field error. */
+  private readonly duplicateOwnerName = signal<string | null>(null);
   readonly currentStep = signal<'search' | 'create' | 'queue'>('search');
   readonly searchResults = signal<PosCustomer[]>([]);
   /** Última consulta enviada (filtra las líneas de sede cuando la búsqueda es por sede). */
@@ -1239,6 +1243,14 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
             return 'Este campo es requerido';
         }
       }
+      if (field.errors['duplicate']) {
+        const owner = this.duplicateOwnerName();
+        const base =
+          fieldName === 'email'
+            ? 'Este correo ya pertenece a otro cliente'
+            : 'Este documento ya pertenece a otro cliente';
+        return owner ? `${base} (${owner})` : base;
+      }
       if (field.errors['email']) {
         return 'Email inválido';
       }
@@ -1323,8 +1335,14 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
             this.customerUpdated.emit(updatedCustomer);
             this.onModalClosed();
           },
-          error: (error) => {
+          error: (error: unknown) => {
             this.loading.set(false);
+            this.toastService.error(
+              translateCustomerError(
+                error,
+                'No se pudo actualizar el cliente. Revisa los datos e intenta de nuevo.',
+              ),
+            );
           } });
     } else {
       // Create new customer
@@ -1337,10 +1355,27 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
             this.customerCreated.emit(newCustomer);
             this.onModalClosed();
           },
-          error: (error) => {
+          error: (error: unknown) => {
             this.loading.set(false);
+            this.showCreateError(error);
           } });
     }
+  }
+
+  /**
+   * QUI-461 — a failed quick-create must never be silent: toast with the real
+   * reason and, on a duplicate email/document 409, flag that field. Angular
+   * clears the `duplicate` error as soon as the cashier edits the value.
+   */
+  private showCreateError(error: unknown): void {
+    const resolved = resolveCustomerSaveError(error);
+    this.toastService.error(resolved.message);
+    if (!resolved.duplicateField) return;
+    const control = this.customerForm.get(resolved.duplicateField);
+    if (!control) return;
+    this.duplicateOwnerName.set(resolved.existingCustomerName);
+    control.setErrors({ ...(control.errors ?? {}), duplicate: true });
+    control.markAsTouched();
   }
 
   private markFormGroupTouched(): void {
@@ -1505,11 +1540,9 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
           this.customerCreated.emit(created);
           this.onModalClosed();
         },
-        error: () => {
+        error: (error: unknown) => {
           this.fullCreateLoading.set(false);
-          this.toastService.error(
-            'No se pudo crear el cliente. Revisa los datos e intenta de nuevo.',
-          );
+          this.toastService.error(resolveCustomerSaveError(error).message);
         },
       });
   }
