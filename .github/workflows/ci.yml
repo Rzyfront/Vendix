@@ -829,6 +829,8 @@ jobs:
           --include='**/public/pricing/pricing.offers.spec.ts'
           --include='**/public/sectors/sector-pages.content.spec.ts'
           --include='**/public/implementation/implementation-page.component.spec.ts'
+          --include='**/public/tools/margin-calculator/margin-calculator.spec.ts'
+          --include='**/public/tools/margin-calculator/margin-calculator-page.component.spec.ts'
           --include='**/public/landing-page/landing-page.service.spec.ts'
           --include='**/core/guards/panel-ui.guard.spec.ts'
           --include='**/core/guards/store-dashboard.guard.spec.ts'
