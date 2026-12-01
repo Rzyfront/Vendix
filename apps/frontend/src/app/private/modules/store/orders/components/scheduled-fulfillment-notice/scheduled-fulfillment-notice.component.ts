@@ -15,11 +15,14 @@ import {
   selector: 'app-scheduled-fulfillment-notice',
   standalone: true,
   imports: [IconComponent, BadgeComponent],
+  // Contraste AA en claro y oscuro: cerrado usa `bg-surface-secondary` (no
+  // `bg-muted`, que es el mismo RGB que el texto secundario) y el detalle va
+  // en `text-text-primary/80` (`text-text-secondary` no llega a 4.5:1).
   template: `
     @if (notice(); as n) {
       <div
         class="mb-3 flex items-start gap-2 rounded-lg border px-3 py-2 text-sm"
-        [class]="n.closed ? 'border-border bg-muted' : 'border-primary bg-primary/5'"
+        [class]="n.closed ? 'border-border bg-surface-secondary' : 'border-primary bg-primary/5'"
         role="status"
         data-testid="scheduled-fulfillment-notice"
       >
@@ -28,7 +31,7 @@ import {
           <p class="font-semibold text-text-primary" data-testid="scheduled-fulfillment-title">
             {{ n.title }}
           </p>
-          <p class="text-xs text-text-secondary">
+          <p class="text-xs text-text-primary/80" data-testid="scheduled-fulfillment-detail">
             {{ n.fulfillment_label }}
             @if (n.window) {
               · {{ n.window }}

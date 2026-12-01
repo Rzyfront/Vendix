@@ -1598,7 +1598,7 @@ export class OrderDetailsPageComponent {
   }
 
   /**
-   * SSE `production_order.status_changed`: actualiza el estado de la orden de
+   * SSE `order.production_status_changed`: actualiza el estado de la orden de
    * producción en las líneas de la orden abierta (el filtro por `order_id` ya
    * lo hizo `OrderDetailSseService`).
    */
@@ -3323,10 +3323,12 @@ export class OrderDetailsPageComponent {
     // del backend es barato y queremos consistencia inmediata.
     effect(() => {
       const evt = this.orderDetailSse.lastRelevantEvent();
-      if (evt && this.orderId) {
+      // Defensa: el servicio es root; un evento de otra orden nunca recarga
+      // esta.
+      if (evt && this.orderId && evt.order_id === Number(this.orderId)) {
         // Chip de la orden de producción: pinta el estado nuevo al instante
         // (sin esperar el GET) y luego re-hidrata como cualquier evento.
-        if (evt.kind === 'production_order.status_changed') {
+        if (evt.kind === 'order.production_status_changed') {
           untracked(() => this.applyProductionOrderEvent(evt.raw));
         }
         this.loadData();

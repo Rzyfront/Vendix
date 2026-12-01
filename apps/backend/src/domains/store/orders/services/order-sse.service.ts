@@ -24,7 +24,7 @@ import {
  *   - `order.status_changed`  — emitido por `notifications-events.listener`
  *   - `order.shipping_assigned` — emitido por `OrdersService:3094`
  *   - `order.payment_updated`   — emitido por `OrderFlowService.confirmPayment`
- *   - `production_order.status_changed` — reenvía `production_order.updated`
+ *   - `order.production_status_changed` — reenvía `production_order.updated`
  *     (crear, iniciar, completar, cancelar, reiniciar o editar una orden de
  *     producción ligada a una venta) para que el chip del detalle se refresque
  *
@@ -39,7 +39,7 @@ export type OrderSseKind =
   | 'order.status_changed'
   | 'order.shipping_assigned'
   | 'order.payment_updated'
-  | 'production_order.status_changed';
+  | 'order.production_status_changed';
 
 @Injectable()
 export class OrderSseService {
@@ -83,7 +83,7 @@ export class OrderSseService {
    * Chip de la orden de producción en el detalle de la venta: reenvía el
    * evento interno `production_order.updated` (emitido tras el commit por
    * producción y Planta) al canal de la tienda dueña de la orden de
-   * producción, como `production_order.status_changed` con el `order_id` de
+   * producción, como `order.production_status_changed` con el `order_id` de
    * la venta. Las órdenes de producción sin venta (stock) no se publican aquí.
    * El aislamiento por tienda es el mismo de los demás eventos: el subject se
    * indexa por `store_id` del payload, que viene de la fila (no del request).
@@ -95,13 +95,13 @@ export class OrderSseService {
       this.pushOrderEvent(
         payload.store_id,
         payload.order_id,
-        'production_order.status_changed',
+        'order.production_status_changed',
         { production_order_id: payload.id, status: payload.status },
       );
     } catch (error) {
       // Post-commit y best-effort: un fallo del bus no rompe la operación.
       this.logger.warn(
-        `production_order.status_changed SSE failed for production order #${payload.id}: ${
+        `order.production_status_changed SSE failed for production order #${payload.id}: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );

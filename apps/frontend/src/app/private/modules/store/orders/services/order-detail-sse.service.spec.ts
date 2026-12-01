@@ -9,10 +9,10 @@ import type { Order } from '../interfaces/order.interface';
  * que el chip de cada orden de producción cambie de estado (iniciar,
  * completar, cancelar) sin recargar la página.
  *
- * El SSE del detalle recibe `production_order.status_changed` del canal de la
+ * El SSE del detalle recibe `order.production_status_changed` del canal de la
  * tienda, lo filtra por la orden abierta y el estado se aplica a la línea.
  */
-describe('OrderDetailSseService — production_order.status_changed', () => {
+describe('OrderDetailSseService — order.production_status_changed', () => {
   let service: OrderDetailSseService;
   let lastInstance: any;
 
@@ -70,14 +70,14 @@ describe('OrderDetailSseService — production_order.status_changed', () => {
     lastInstance.onmessage(
       message({
         order_id: 914,
-        kind: 'production_order.status_changed',
+        kind: 'order.production_status_changed',
         production_order_id: 55,
         status: 'completed',
       }),
     );
 
     const evt = service.lastRelevantEvent();
-    expect(evt?.kind).toBe('production_order.status_changed');
+    expect(evt?.kind).toBe('order.production_status_changed');
     expect(evt?.order_id).toBe(914);
     expect(evt?.raw).toEqual(
       jasmine.objectContaining({ production_order_id: 55, status: 'completed' }),
@@ -90,11 +90,29 @@ describe('OrderDetailSseService — production_order.status_changed', () => {
     lastInstance.onmessage(
       message({
         order_id: 777,
-        kind: 'production_order.status_changed',
+        kind: 'order.production_status_changed',
         production_order_id: 56,
         status: 'cancelled',
       }),
     );
+
+    expect(service.lastRelevantEvent()).toBeNull();
+  });
+
+  it('disconnect() limpia el último evento para no recargar la siguiente orden', async () => {
+    service.connect(914);
+    await flush();
+    lastInstance.onmessage(
+      message({
+        order_id: 914,
+        kind: 'order.production_status_changed',
+        production_order_id: 55,
+        status: 'completed',
+      }),
+    );
+    expect(service.lastRelevantEvent()).not.toBeNull();
+
+    service.disconnect();
 
     expect(service.lastRelevantEvent()).toBeNull();
   });
@@ -118,6 +136,13 @@ describe('applyProductionOrderStatus — badge en vivo', () => {
     expect(next.order_items?.[1]).toBe(order.order_items![1]);
     expect(next.order_items?.[2]).toBe(order.order_items![2]);
     expect(order.order_items?.[0].production_order?.status).toBe('in_progress');
+  });
+
+  it('una OP cancelada se quita de la línea (igual que al recargar), sin chip rojo', () => {
+    const next = applyProductionOrderStatus(order, 56, 'cancelled');
+
+    expect(next.order_items?.[1].production_order).toBeNull();
+    expect(next.order_items?.[0]).toBe(order.order_items![0]);
   });
 
   it('devuelve la misma orden si el estado no cambia o la OP no está en la orden', () => {

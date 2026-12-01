@@ -178,6 +178,42 @@ describe('NotificationsEffects (demo hotel/canchas S14, S15)', () => {
     sub.unsubscribe();
   });
 
+  // PR #1468 r2 P1: el chip de producción del detalle de orden viaja por el
+  // mismo hub SSE de la tienda; no es una notificación de persona y no debe
+  // entrar a la campana (ni sumar no leídas ni sonar).
+  it('ignores order.production_status_changed (order telemetry) in the bell', async () => {
+    const emitted: Action[] = [];
+    const sub = effects.connectSse$.subscribe((a) => emitted.push(a));
+    actions$.next(NotificationsActions.connectSse());
+    await Promise.resolve();
+
+    FakeEventSource.instances[0].emit({
+      id: 7,
+      type: 'order.production_status_changed',
+      title: 'order.production_status_changed',
+      body: 'order.production_status_changed',
+      data: { order_id: 914, kind: 'order.production_status_changed', status: 'completed' },
+      created_at: '2026-12-01T12:00:00.000Z',
+    });
+    expect(emitted.some((a) => a.type === NotificationsActions.receivedNotification.type)).toBe(
+      false,
+    );
+
+    // Control: una notificación real del mismo hub sí entra a la campana.
+    FakeEventSource.instances[0].emit({
+      id: 8,
+      type: 'new_order',
+      title: 'Nuevo pedido',
+      body: 'Pedido #914',
+      data: {},
+      created_at: '2026-12-01T12:00:01.000Z',
+    });
+    expect(emitted.some((a) => a.type === NotificationsActions.receivedNotification.type)).toBe(
+      true,
+    );
+    sub.unsubscribe();
+  });
+
   it('closes EventSource on error and reconnects with backoff using a fresh stream ticket', async () => {
     jasmine.clock().install();
     try {

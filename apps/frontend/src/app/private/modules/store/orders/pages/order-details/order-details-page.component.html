@@ -950,7 +950,7 @@
                         <!-- QUI-1001: sin restaurante el modal daría 403; Planta abre su detalle y el resto solo informa.
                              Chip con el badge compartido: color por estado (en espera, en producción,
                              finalizada, cancelada) igual que el módulo de producción; se refresca en vivo
-                             con `production_order.status_changed`. -->
+                             con `order.production_status_changed`. -->
                         @if (productionDetailTarget()) {
                           <button
                             type="button"

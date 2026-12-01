@@ -45,6 +45,23 @@ describe('ScheduledFulfillmentNoticeComponent', () => {
     ).toBe('Programada');
   });
 
+  it('cerrado: fondo de superficie y detalle legible (no bg-muted ni text-text-secondary)', () => {
+    const el = render({
+      id: 32,
+      status: 'delivered',
+      scheduled_start: '2025-12-04T15:00:00.000Z',
+      scheduled_end: null,
+      fulfillment_type: 'delivery',
+    } as OrderScheduledFulfillment);
+
+    const notice = el.querySelector('[data-testid="scheduled-fulfillment-notice"]')!;
+    expect(notice.classList).toContain('bg-surface-secondary');
+    expect(notice.classList).not.toContain('bg-muted');
+    const detail = el.querySelector('[data-testid="scheduled-fulfillment-detail"]')!;
+    expect(detail.classList).toContain('text-text-primary/80');
+    expect(detail.classList).not.toContain('text-text-secondary');
+  });
+
   it('sin programación no pinta nada', () => {
     const el = render(null);
 
