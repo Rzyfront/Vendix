@@ -134,6 +134,18 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
       service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any),
     ).rejects.toMatchObject({ errorCode: 'ORD_RESERVATION_LOCKED_001' });
 
+    // El mensaje es el devMessage en español (no un detail en inglés que lo
+    // pise) y la reserva viaja como dato estructurado.
+    const error: any = await service
+      .reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any)
+      .catch((e: unknown) => e);
+    expect(error.getResponse()).toEqual({
+      error_code: 'ORD_RESERVATION_LOCKED_001',
+      message:
+        'Esta orden pertenece a una reserva de hotel: se gestiona desde la reserva, no se reactiva aquí',
+      details: { reservation_id: 77 },
+    });
+
     expect(tx.lodging_folios.findFirst).toHaveBeenCalledWith({
       where: { order_id: ORDER_ID, store_id: 4 },
       select: { reservation_id: true },

@@ -9185,10 +9185,12 @@ export class OrderFlowService {
         select: { reservation_id: true },
       });
       if (reservationFolio) {
+        // Sin `detail`: el mensaje queda el devMessage en español del código;
+        // la reserva viaja como dato estructurado en `details`.
         throw new VendixHttpException(
           ErrorCodes.ORD_RESERVATION_LOCKED_001,
-          `Order #${orderId} belongs to lodging reservation ` +
-            `#${reservationFolio.reservation_id}; reactivate it from the reservation.`,
+          undefined,
+          { reservation_id: reservationFolio.reservation_id },
         );
       }
 

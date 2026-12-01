@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { depositTotals, settleDeposit } from './lodging-deposit-math';
+import { depositTotals, settleDeposit, splitDepositsForOrderDetail } from './lodging-deposit-math';
 
 const d = (value: number) => new Prisma.Decimal(value);
 const plain = (settlement: ReturnType<typeof settleDeposit>) =>
@@ -54,5 +54,38 @@ describe('lodging deposit math (H3.5)', () => {
       to_collect: 50000,
       to_refund: 25000,
     });
+  });
+});
+
+// QUI-1063 — el detalle de la orden lista solo lo recibido como «Anticipos
+// recibidos»; aplicado/retenido salen aparte, rotulados y en español.
+describe('splitDepositsForOrderDetail (QUI-1063)', () => {
+  const rows = [
+    { id: 1, kind: 'received', status: 'completed', method: 'cash', amount: 200000 },
+    { id: 2, kind: 'received', status: 'pending', method: 'wompi_link', amount: 50000 },
+    { id: 3, kind: 'applied', status: 'completed', method: null, amount: 200000 },
+    { id: 4, kind: 'retained', status: 'completed', method: null, amount: 30000 },
+    { id: 5, kind: 'received', status: 'cancelled', method: 'bank_transfer', amount: 10000 },
+  ];
+
+  it('after check-in the applied debit is not listed as a second deposit received', () => {
+    const { received, movements } = splitDepositsForOrderDetail(rows);
+
+    expect(received.map((row) => row.id)).toEqual([1, 2, 5]);
+    expect(movements.map((row) => row.id)).toEqual([3, 4]);
+  });
+
+  it('translates method and status to Spanish (never `cash`/`pending` raw)', () => {
+    const { received, movements } = splitDepositsForOrderDetail(rows);
+
+    expect(received.map((row) => [row.method_label, row.status_label])).toEqual([
+      ['Efectivo', null],
+      ['Link Wompi', 'Pendiente de pago'],
+      ['Transferencia', 'Cancelado'],
+    ]);
+    expect(movements.map((row) => row.method_label)).toEqual([
+      'Aplicado a la cuenta',
+      'Retenido por penalidad',
+    ]);
   });
 });

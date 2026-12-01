@@ -136,6 +136,7 @@ import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-
 import { OrderHistoryService } from './order-history/order-history.service';
 import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
 import { syncOrderPromotionUsage } from '../promotions/promotion-usage.util';
+import { splitDepositsForOrderDetail } from '../hospitality/reservations/deposits/lodging-deposit-math';
 import {
   EMPTY_SHIPPING_TAX,
   type ShippingTaxSnapshot,
@@ -2068,6 +2069,19 @@ export class OrdersService {
 
     this.attachProductionInfo(order);
     await this.attachScheduledKitchenInfo(order);
+
+    // QUI-1063 — `lodging_deposits` es un libro mayor: `applied` (check-in) y
+    // `retained` (penalidad) son débitos del mismo dinero recibido. «Anticipos
+    // recibidos» lista solo `received`; lo demás va aparte en
+    // `deposit_movements`, rotulado. Etiquetas ya en español.
+    const lodgingReservation = (order as any).lodging_folio?.reservation;
+    if (lodgingReservation?.deposits) {
+      const { received, movements } = splitDepositsForOrderDetail(
+        lodgingReservation.deposits,
+      );
+      lodgingReservation.deposits = received;
+      lodgingReservation.deposit_movements = movements;
+    }
 
     // Final con impuesto por línea (display-only, aditivo): `unit_price`
     // persistido resuelto con las tasas del producto (UN batch, no N+1) +
