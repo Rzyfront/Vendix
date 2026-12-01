@@ -349,6 +349,43 @@ export interface RefundsSummary {
   subtotal_refunds: number;
   tax_refunds: number;
   shipping_refunds: number;
+  refunds_count: number;
+  average_refund: number;
+  /** % of the period's operating revenue. `null` = no revenue base (never 0 %). */
+  return_rate: number | null;
+  /** Refunds whose subtotal + tax + shipping does not add up to their amount. */
+  inconsistent_refunds: number;
+  previous_refunds_count: number;
+  previous_total_refunds: number;
+  previous_return_rate: number | null;
+  /** Growth vs previous period; `null` = no base for comparison. */
+  refunds_growth: number | null;
+  refunds_count_growth: number | null;
+  average_refund_growth: number | null;
+  revenue_for_period: number;
+  revenue_growth: number | null;
+  by_reason: Array<{ reason: string | null; count: number; amount: number }>;
+  top_products: Array<{
+    product_id: number;
+    product_name: string;
+    refund_amount: number;
+  }>;
+  /** Amount and count per LOCAL store period (`YYYY-MM-DD` for day granularity). */
+  series: Array<{ period: string; amount: number; count: number }>;
+}
+
+/** One row of `GET /store/analytics/financial/refunds/list`. */
+export interface RefundListRow {
+  id: number;
+  /** ISO instant; render in the store timezone. */
+  created_at: string | null;
+  order_id: number;
+  order_number: string | null;
+  customer_name: string | null;
+  amount: number;
+  reason: string | null;
+  state: string;
+  refund_method: string | null;
 }
 
 export interface TaxSummary {
@@ -1301,6 +1338,18 @@ export class AnalyticsService {
       this.http.get<ApiResponse<RefundsSummary>>(this.getApiUrl('financial/refunds'), {
         params: this.buildParams(query),
       }),
+    );
+  }
+
+  getRefundsList(
+    query: any = {},
+  ): Observable<PaginatedResponse<RefundListRow>> {
+    const cacheKey = `refunds-list-${JSON.stringify(query)}`;
+    return this.withCache(cacheKey, () =>
+      this.http.get<PaginatedResponse<RefundListRow>>(
+        this.getApiUrl('financial/refunds/list'),
+        { params: this.buildParams(query) },
+      ),
     );
   }
 

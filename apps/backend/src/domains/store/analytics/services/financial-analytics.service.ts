@@ -5,12 +5,14 @@ import { Prisma } from '@prisma/client';
 import type { PrismaClient } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
-import { AnalyticsQueryDto } from '../dto/analytics-query.dto';
+import { AnalyticsQueryDto, Granularity } from '../dto/analytics-query.dto';
 import { parseDateRange, getPreviousPeriod } from '../utils/date.util';
 import {
   DEFAULT_STORE_TIMEZONE,
   resolveStoreTimezone,
   resolveLocalDateOnlyRange,
+  localPeriodSql,
+  enumerateLocalPeriodKeys,
 } from '@common/utils/store-timezone.util';
 import {
   COMPLETED_SALE_STATES,
@@ -1697,6 +1699,8 @@ export class FinancialAnalyticsService {
     );
 
     const states = sqlStateList(REFUND_RECOGNIZED_STATES);
+    const storeId = RequestContextService.getContext()?.store_id ?? 0;
+    const granularity = query.granularity || Granularity.DAY;
 
     // Current period aggregates (count + sums + breakdown by reason).
     const [currentPeriod, previousPeriod, currentRefundCount, reasons, products] =
@@ -1836,20 +1840,82 @@ export class FinancialAnalyticsService {
     const taxRefunds = Number(currentPeriod._sum.tax_refund || 0);
     const shippingRefunds = Number(currentPeriod._sum.shipping_refund || 0);
 
-    // QUI-631 defect 4: assert the breakdown sums to total. If it doesn't,
-    // the refund was registered with a wrong split — surface a count of
-    // inconsistent refunds so the UI can warn the operator.
-    const breakdownSum = subtotalRefunds + taxRefunds + shippingRefunds;
-    const inconsistency = Math.abs(totalRefunds - breakdownSum);
-    const inconsistentCount =
-      inconsistency > 0.01 ? Number(currentPeriod._count.id || 0) : 0;
+    // QUI-631 defect 4: count the ROWS whose split does not add up to their
+    // amount (same window + recognized states as the cards). The old check
+    // compared the period aggregates and, on mismatch, flagged EVERY refund.
+    // Refunds have no store_id: the store is reached through `orders`.
+    const [inconsistentRows, seriesRows] = await Promise.all([
+      this.prisma.withoutScope().$queryRaw<Array<{ count: unknown }>>(Prisma.sql`
+        SELECT COUNT(*) AS count
+        FROM refunds r
+        JOIN orders o ON o.id = r.order_id
+        WHERE o.store_id = ${storeId}
+          AND r.state IN (${states})
+          AND r.created_at >= ${startDate}
+          AND r.created_at <= ${endDate}
+          AND ABS(
+            r.amount - (
+              COALESCE(r.subtotal_refund, 0)
+              + COALESCE(r.tax_refund, 0)
+              + COALESCE(r.shipping_refund, 0)
+            )
+          ) > 0.01
+      `),
+      // Time series by the store's LOCAL period. `refunds.created_at` is an
+      // INSTANT → bucket with localPeriodSql (tz-aware), never a raw truncation.
+      this.prisma.withoutScope().$queryRaw<
+        Array<{ period: string; amount: unknown; count: unknown }>
+      >(Prisma.sql`
+        SELECT
+          ${localPeriodSql('r.created_at', tz, granularity)} AS period,
+          COALESCE(SUM(r.amount), 0) AS amount,
+          COUNT(*) AS count
+        FROM refunds r
+        JOIN orders o ON o.id = r.order_id
+        WHERE o.store_id = ${storeId}
+          AND r.state IN (${states})
+          AND r.created_at >= ${startDate}
+          AND r.created_at <= ${endDate}
+        GROUP BY 1
+        ORDER BY 1 ASC
+      `),
+    ]);
+    const inconsistentCount = Number(inconsistentRows?.[0]?.count ?? 0);
 
+    // Zero-fill every local period of the window so the chart has no holes.
+    const seriesByPeriod = new Map(
+      (seriesRows ?? []).map((row) => [String(row.period), row]),
+    );
+    const series = enumerateLocalPeriodKeys(
+      startDate,
+      endDate,
+      granularity,
+      tz,
+    ).map((period) => {
+      const row = seriesByPeriod.get(period);
+      return {
+        period,
+        amount: this.round2(Number(row?.amount ?? 0)),
+        count: Number(row?.count ?? 0),
+      };
+    });
+
+    const refundsCount = Number(currentRefundCount || 0);
+    const previousRefundsCount = Number(previousPeriod._count.id || 0);
+
+    // `null` (not 0) without operating revenue: a rate over no base is not
+    // "0 % returns", it is "no base" (metrics contract, growth rule).
     const returnRate =
-      currentRevenue > 0 ? (totalRefunds / currentRevenue) * 100 : 0;
-    const averageRefund =
-      Number(currentRefundCount || 0) > 0
-        ? totalRefunds / Number(currentRefundCount)
-        : 0;
+      currentRevenue > 0 ? (totalRefunds / currentRevenue) * 100 : null;
+    const previousReturnRate =
+      previousRevenue > 0 ? (previousRefunds / previousRevenue) * 100 : null;
+    const averageRefund = refundsCount > 0 ? totalRefunds / refundsCount : 0;
+    const previousAverageRefund =
+      previousRefundsCount > 0 ? previousRefunds / previousRefundsCount : 0;
+    const averageRefundGrowth = computeGrowth(
+      averageRefund,
+      previousAverageRefund,
+    );
 
     return {
       total_refunds: this.round2(totalRefunds),
@@ -1858,8 +1924,14 @@ export class FinancialAnalyticsService {
       shipping_refunds: this.round2(shippingRefunds),
       refunds_count: Number(currentRefundCount || 0),
       average_refund: this.round2(averageRefund),
-      return_rate: this.round2(returnRate),
+      return_rate: returnRate === null ? null : this.round2(returnRate),
       inconsistent_refunds: inconsistentCount,
+      previous_refunds_count: previousRefundsCount,
+      previous_total_refunds: this.round2(previousRefunds),
+      previous_return_rate:
+        previousReturnRate === null ? null : this.round2(previousReturnRate),
+      average_refund_growth:
+        averageRefundGrowth === null ? null : this.round2(averageRefundGrowth),
       refunds_growth:
         previousRefunds > 0
           ? this.round2(
@@ -1890,7 +1962,79 @@ export class FinancialAnalyticsService {
         product_name: p.product_name,
         refund_amount: this.round2(Number(p.refund_amount)),
       })),
+      series,
     };
+  }
+
+  /**
+   * QUI-631 — paginated refund rows behind the refunds cards. Same window
+   * (`parseDateRange` with the store tz) and same recognized states as
+   * {@link getRefundsSummary}, so the rows add up to "Total reembolsado".
+   * `this.prisma.refunds` is the store-scoped delegate (refunds are scoped
+   * through `orders.store_id`).
+   */
+  async getRefundsList(query: AnalyticsQueryDto) {
+    const tz = await this.getStoreTimezone();
+    const { startDate, endDate } = parseDateRange(query, tz);
+    const page = Math.max(1, Math.floor(Number(query.page) || 1));
+    const limit = Math.min(
+      100,
+      Math.max(1, Math.floor(Number(query.limit) || 20)),
+    );
+
+    const where = {
+      state: { in: [...REFUND_RECOGNIZED_STATES] },
+      created_at: { gte: startDate, lte: endDate },
+    };
+
+    const [rows, total] = await Promise.all([
+      this.prisma.refunds.findMany({
+        where,
+        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+        select: {
+          id: true,
+          created_at: true,
+          order_id: true,
+          amount: true,
+          reason: true,
+          state: true,
+          refund_method: true,
+          orders: {
+            select: {
+              order_number: true,
+              customer_alias: true,
+              users: { select: { first_name: true, last_name: true } },
+            },
+          },
+        },
+      }),
+      this.prisma.refunds.count({ where }),
+    ]);
+
+    const data = rows.map((r) => {
+      const customer = r.orders?.users;
+      const fullName = customer
+        ? [customer.first_name, customer.last_name]
+            .filter((part) => !!part && String(part).trim())
+            .join(' ')
+            .trim()
+        : '';
+      return {
+        id: r.id,
+        created_at: r.created_at ? r.created_at.toISOString() : null,
+        order_id: r.order_id,
+        order_number: r.orders?.order_number ?? null,
+        customer_name: fullName || r.orders?.customer_alias || null,
+        amount: this.round2(Number(r.amount || 0)),
+        reason: r.reason ?? null,
+        state: r.state,
+        refund_method: r.refund_method ?? null,
+      };
+    });
+
+    return { data, total, page, limit };
   }
 
   /**
