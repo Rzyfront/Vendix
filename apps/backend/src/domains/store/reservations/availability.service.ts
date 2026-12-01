@@ -15,13 +15,18 @@ import {
   addDaysToDateString,
   bookingMinuteSpan,
   continuousSpan,
+  bookingsOverlappingRangeWhere,
   coverageForDate,
+  daysReachedBy,
   intersectSpans,
+  isMultiDaySpan,
   isOvernight,
   spansOverlap,
+  startsWithinSpans,
   toMinutes,
   windowSpan,
 } from '@common/utils/schedule-window.util';
+import { daysBetweenDateStrings } from '@common/utils/store-timezone.util';
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
@@ -220,14 +225,16 @@ export class AvailabilityService {
       },
     });
 
-    // 6. Obtener bookings existentes (no canceladas) en el rango
+    // 6. Obtener bookings existentes (no canceladas) en el rango.
+    // QUI-1060 — también las de varios días que empezaron antes y siguen
+    // vigentes, y hasta el día al que llega un servicio que sale en `date_to`.
     const existingBookings = await this.prisma.bookings.findMany({
       where: {
         product_id,
-        date: {
-          gte: new Date(scanFrom),
-          lte: new Date(scanTo),
-        },
+        ...bookingsOverlappingRangeWhere(
+          scanFrom,
+          addDaysToDateString(date_to, daysReachedBy(duration)),
+        ),
         status: { notIn: [booking_status_enum.cancelled] },
       },
       select: {
@@ -321,6 +328,13 @@ export class AvailabilityService {
                 end_time: nextException?.custom_end_time || s.end_time,
               }));
 
+        // QUI-1060 — un servicio de 2+ días no cabe en la jornada de un día:
+        // la rejilla no produce nada y la pantalla decía "No hay horarios
+        // disponibles". Se cuenta lo producido para ofrecer UNA salida al
+        // inicio de la jornada cuando no cupo nada.
+        let producedThisProviderDay = 0;
+        let earliestClamp: number | null = null;
+
         // Process each block for this day
         for (const schedule of dayBlocks) {
           // Determinar horario efectivo (exception overrides entire day if set)
@@ -339,6 +353,10 @@ export class AvailabilityService {
           );
 
           for (const clamp of clamps) {
+            earliestClamp =
+              earliestClamp === null
+                ? clamp.startMin
+                : Math.min(earliestClamp, clamp.startMin);
             for (const slot of this.generateSlotSpans(clamp, duration, buffer)) {
               if (slot.startMin >= ownEnd) continue;
               const expanded = this.expandSlot(dateStr, slot);
@@ -381,7 +399,42 @@ export class AvailabilityService {
                   is_booked: false,
                 });
               }
-              slotMap.get(key)!.providers.push({
+              const entry = slotMap.get(key)!;
+              // QUI-1060 — un profesional libre deja el horario disponible aunque
+              // otro profesional anterior lo tuviera ocupado.
+              entry.is_booked = false;
+              entry.providers.push({
+                id: provider.id,
+                display_name: provider.display_name || '',
+                avatar_url: provider.avatar_url,
+              });
+              producedThisProviderDay += 1;
+            }
+          }
+        }
+
+        // QUI-1060 — servicio de más de un día sin hueco en la rejilla: se
+        // ofrece la salida a la hora de apertura del profesional y se valida
+        // el tramo completo (el `end_date` lo calcula `expandSlot`).
+        if (producedThisProviderDay === 0 && isMultiDaySpan(duration) && earliestClamp !== null) {
+          const slot: Span = { startMin: earliestClamp, endMin: earliestClamp + duration };
+          const expanded = this.expandSlot(dateStr, slot);
+          const inRange = expanded.date >= date_from && expanded.date <= date_to;
+          const notPast = !(expanded.date === todayLocal && expanded.start_time < nowHHMM);
+          if (inRange && notPast) {
+            const providerBooked = existingBookings.some(
+              (b) =>
+                b.provider_id === provider.id &&
+                spansOverlap(bookingMinuteSpan(b, dateStr), slot),
+            );
+            const key = `${expanded.date}|${expanded.start_time}|${expanded.end_time}`;
+            if (!slotMap.has(key)) {
+              slotMap.set(key, { ...expanded, providers: [], is_booked: providerBooked });
+            }
+            if (!providerBooked) {
+              const entry = slotMap.get(key)!;
+              entry.is_booked = false;
+              entry.providers.push({
                 id: provider.id,
                 display_name: provider.display_name || '',
                 avatar_url: provider.avatar_url,
@@ -519,7 +572,9 @@ export class AvailabilityService {
         station_id: { in: stationIds },
         // The date range is store-local while these columns are UTC instants;
         // the two-day pad safely covers every supported IANA offset/DST edge.
-        start_at: { lt: new Date(new Date(`${dateTo}T23:59:59.999Z`).getTime() + 2 * 86_400_000) },
+        // QUI-1060: plus the service duration, so a multi-day slot leaving on
+        // `dateTo` sees an exception on any of the days it runs through.
+        start_at: { lt: new Date(new Date(`${dateTo}T23:59:59.999Z`).getTime() + 2 * 86_400_000 + Math.max(0, duration) * 60_000) },
         end_at: { gt: new Date(new Date(`${dateFrom}T00:00:00.000Z`).getTime() - 2 * 86_400_000) },
       },
     });
@@ -535,11 +590,13 @@ export class AvailabilityService {
       },
       select: { station_id: true, provider_id: true, start_at: true, end_at: true },
     });
+    // QUI-1060 — también las reservas de varios días ya iniciadas y las que
+    // empiezan dentro del tramo de un servicio que sale en `dateTo`.
     const existingBookings = await prisma.bookings.findMany({
       where: {
         store_id: product.store_id,
         provider_id: { in: providerIds },
-        date: { gte: new Date(scanFrom), lte: new Date(scanTo) },
+        ...bookingsOverlappingRangeWhere(scanFrom, addDaysToDateString(dateTo, daysReachedBy(duration))),
         status: { notIn: [booking_status_enum.cancelled] },
       },
       select: { date: true, end_date: true, start_time: true, end_time: true, provider_id: true, expires_at: true },
@@ -661,6 +718,12 @@ export class AvailabilityService {
         }
 
         for (const provider of compatibleProviders.get(station.id) ?? []) {
+          // QUI-1060 — un servicio de 2+ días (2880 min) no cabe en la ventana
+          // de un día, así que la rejilla normal no produce nada y la pantalla
+          // decía "No hay horarios disponibles". Se cuenta lo producido para
+          // ofrecer UNA salida al inicio de la jornada cuando no cupo nada.
+          let producedForProvider = 0;
+          let earliestStart: number | null = null;
           const providerBlocks = schedules.filter((row) => row.provider_id === provider.id && row.day_of_week === weekday);
           const providerException = providerExceptions.find((row) => row.provider_id === provider.id && this.formatDate(new Date(row.date)) === dateStr);
           if (!providerBlocks.length || providerException?.is_unavailable) continue;
@@ -692,6 +755,10 @@ export class AvailabilityService {
                   endMin: Math.min(stationWindow.endMin, providerWindow.endMin),
                 };
                 if (window.endMin <= window.startMin) continue;
+                earliestStart =
+                  earliestStart === null
+                    ? window.startMin
+                    : Math.min(earliestStart, window.startMin);
                 for (const slot of this.generateSlotSpans(window, duration, buffer)) {
                   if (slot.startMin >= ownEnd) continue;
                   if (!inRange(slot)) continue;
@@ -702,7 +769,40 @@ export class AvailabilityService {
                   const busy = stationBusy || providerBusy;
                   if (busy && include_booked === false) continue;
                   emit(slot, provider, busy);
+                  producedForProvider += 1;
                 }
+              }
+            }
+          }
+
+          // QUI-1060 — servicio de más de un día: la rejilla no cabe en la
+          // jornada, así que se ofrece una salida a la hora de apertura del
+          // profesional y se valida el tramo completo (el `end_date` lo pone
+          // `expandSlot`). Solo cuando la rejilla no produjo nada.
+          if (producedForProvider === 0 && isMultiDaySpan(duration) && earliestStart !== null) {
+            const slot: Span = {
+              startMin: earliestStart,
+              endMin: earliestStart + duration,
+            };
+            if (inRange(slot)) {
+              const { slotStart, slotEnd, exceptionBlocked, stationBusy } =
+                stationBusyAt(slot);
+              const providerBusy =
+                allocations.some(
+                  (allocation) =>
+                    allocation.provider_id === provider.id &&
+                    allocation.start_at < slotEnd &&
+                    allocation.end_at > slotStart,
+                ) ||
+                existingBookings.some(
+                  (booking) =>
+                    booking.provider_id === provider.id &&
+                    (!booking.expires_at || booking.expires_at > now) &&
+                    spansOverlap(bookingMinuteSpan(booking, dateStr), slot),
+                );
+              const busy = stationBusy || providerBusy;
+              if (!exceptionBlocked && (!busy || include_booked !== false)) {
+                emit(slot, provider, busy);
               }
             }
           }
@@ -741,6 +841,11 @@ export class AvailabilityService {
     end_time: string,
     provider_id?: number,
     exclude_booking_id?: number,
+    /**
+     * QUI-1060 — day the slot ends (`YYYY-MM-DD`). Required to tell a multi-day
+     * slot (`09:00 → 09:00` two days later) from a same-time overnight one.
+     */
+    end_date?: string | null,
   ): Promise<boolean> {
     // Obtener booking_mode del producto
     const product = await this.prisma.products.findFirst({
@@ -764,6 +869,7 @@ export class AvailabilityService {
         start_time,
         end_time,
         exclude_booking_id,
+        end_date,
       );
     }
 
@@ -774,6 +880,7 @@ export class AvailabilityService {
       start_time,
       end_time,
       exclude_booking_id,
+      end_date,
     );
     return availableProviders.length > 0;
   }
@@ -787,6 +894,8 @@ export class AvailabilityService {
     start_time: string,
     end_time: string,
     exclude_booking_id?: number,
+    /** QUI-1060 — day the slot ends; see `isSlotAvailable`. */
+    end_date?: string | null,
   ): Promise<AvailableProvider[]> {
     const targetDate = new Date(date);
     const dayOfWeek = targetDate.getUTCDay();
@@ -806,7 +915,7 @@ export class AvailabilityService {
     const storeCoverage = coverageForDate(storeHoursMap, dayOfWeek);
     // No business-hours coverage for this day → store closed → no providers available.
     if (storeCoverage.length === 0) return [];
-    const slot = this.slotSpanFor(start_time, end_time);
+    const slot = this.slotSpanFor(start_time, end_time, dateStr, end_date);
 
     // Obtener providers activos que ofrecen este servicio
     const providers = await this.prisma.service_providers.findMany({
@@ -882,6 +991,7 @@ export class AvailabilityService {
     start_time: string,
     end_time: string,
     exclude_booking_id?: number,
+    end_date?: string | null,
   ): Promise<boolean> {
     const targetDate = new Date(date);
     const dayOfWeek = targetDate.getUTCDay();
@@ -903,20 +1013,36 @@ export class AvailabilityService {
     );
     const storeCoverage = coverageForDate(storeHoursMap, dayOfWeek);
 
+    const dateStr = this.formatDate(targetDate);
     return this.providerFitsSlot(
       provider_id,
-      this.formatDate(targetDate),
+      dateStr,
       dayOfWeek,
-      this.slotSpanFor(start_time, end_time),
+      this.slotSpanFor(start_time, end_time, dateStr, end_date),
       storeCoverage,
       exclude_booking_id,
     );
   }
 
-  /** Slot span in minutes from 00:00 of its start day; `end <= start` ends the next day. */
-  private slotSpanFor(start_time: string, end_time: string): Span {
+  /**
+   * Slot span in minutes from 00:00 of its start day; `end <= start` ends the
+   * next day. QUI-1060: an explicit `end_date` two or more days later (a
+   * multi-day service) places the end on that day.
+   */
+  private slotSpanFor(
+    start_time: string,
+    end_time: string,
+    date?: string,
+    end_date?: string | null,
+  ): Span {
     const startMin = toMinutes(start_time);
     let endMin = toMinutes(end_time);
+    const endDay = end_date ? end_date.slice(0, 10) : null;
+    if (date && endDay && endDay > date.slice(0, 10)) {
+      const days = daysBetweenDateStrings(date.slice(0, 10), endDay);
+      const explicitEnd = days * 1440 + endMin;
+      if (explicitEnd > startMin) return { startMin, endMin: explicitEnd };
+    }
     if (endMin <= startMin) endMin += 1440;
     return { startMin, endMin };
   }
@@ -983,16 +1109,26 @@ export class AvailabilityService {
     const insideStore = storeCoverage.some(
       (c) => slot.startMin >= c.startMin && slot.endMin <= c.endMin,
     );
-    if (!insideBlock || !insideStore) return false;
+    // QUI-1060 — a service of a full day or more is offered by availability as
+    // ONE departure at the opening of the provider's working window (inside the
+    // store hours) and runs through the following days. Same criterion here:
+    // its START must fall inside both; the whole span only has to be free.
+    const multiDayDeparture =
+      isMultiDaySpan(slot.endMin - slot.startMin) &&
+      startsWithinSpans(candidates, slot.startMin) &&
+      startsWithinSpans(storeCoverage, slot.startMin);
+    if (!(insideBlock && insideStore) && !multiDayDeparture) return false;
 
     // Overlapping bookings of the provider, compared on their real interval.
+    // QUI-1060: multi-day bookings that started earlier and the ones that start
+    // on any day the slot runs through count too.
     const bookings = await this.prisma.bookings.findMany({
       where: {
         provider_id,
-        date: {
-          gte: new Date(addDaysToDateString(dateStr, -1)),
-          lte: new Date(addDaysToDateString(dateStr, 1)),
-        },
+        ...bookingsOverlappingRangeWhere(
+          addDaysToDateString(dateStr, -1),
+          addDaysToDateString(dateStr, Math.max(1, Math.ceil(slot.endMin / 1440))),
+        ),
         status: { notIn: [booking_status_enum.cancelled] },
         ...(exclude_booking_id ? { id: { not: exclude_booking_id } } : {}),
       },
@@ -1279,12 +1415,11 @@ export class AvailabilityService {
     }
 
     // 3. Get existing bookings for this provider in the date range
+    // QUI-1060 — a multi-day booking that started before `dateFrom` still
+    // occupies the provider on the days it runs through.
     const bookingWhere: any = {
       provider_id: providerId,
-      date: {
-        gte: new Date(dateFrom),
-        lte: new Date(dateTo),
-      },
+      ...bookingsOverlappingRangeWhere(dateFrom, dateTo),
       status: {
         notIn: [booking_status_enum.cancelled],
       },
@@ -1298,6 +1433,7 @@ export class AvailabilityService {
       select: {
         id: true,
         date: true,
+        end_date: true,
         start_time: true,
         end_time: true,
         status: true,
@@ -1313,11 +1449,21 @@ export class AvailabilityService {
       typeof existingBookings
     >();
     for (const b of existingBookings) {
-      const dateStr = this.formatDate(new Date(b.date));
-      if (!bookingsByDate.has(dateStr)) {
-        bookingsByDate.set(dateStr, []);
+      const startDay = this.formatDate(new Date(b.date));
+      // QUI-1060 — a booking of several days is listed on every day it covers
+      // (an overnight one keeps its start day only, as before).
+      const endDay = b.end_date ? this.formatDate(new Date(b.end_date)) : startDay;
+      const lastDay = daysBetweenDateStrings(startDay, endDay) >= 2 ? endDay : startDay;
+      for (
+        let dateStr = startDay < dateFrom ? dateFrom : startDay;
+        dateStr <= lastDay && dateStr <= dateTo;
+        dateStr = addDaysToDateString(dateStr, 1)
+      ) {
+        if (!bookingsByDate.has(dateStr)) {
+          bookingsByDate.set(dateStr, []);
+        }
+        bookingsByDate.get(dateStr)!.push(b);
       }
-      bookingsByDate.get(dateStr)!.push(b);
     }
 
     // 4. Build result for each date in range
@@ -1580,8 +1726,10 @@ export class AvailabilityService {
     // libre (teniendo en cuenta reservas previas en HOY), devolvemos el total.
     // El calendario solo necesita saber "hay / no hay" slots. Los slots que
     // empiezan después de medianoche pertenecen al día en que empieza el bloque.
+    let earliestClamp: number | null = null;
     for (const s of schedules) {
       for (const clamped of intersectSpans(windowSpan(s), storeCoverage)) {
+        earliestClamp = earliestClamp === null ? clamped.startMin : Math.min(earliestClamp, clamped.startMin);
         const total = this.countTimeSlots(clamped, duration, buffer, minStartTime);
         if (total === 0) continue;
         if (!isToday) return total;
@@ -1596,23 +1744,52 @@ export class AvailabilityService {
         if (stillFree) return total;
       }
     }
+
+    // QUI-1060 — same rule as getAvailableSlots: a service of a full day or
+    // more gets ONE departure at the opening of the provider's working window,
+    // so the calendar paints the day with room instead of "no slots".
+    if (isMultiDaySpan(duration) && earliestClamp !== null) {
+      if (minStartTime && toMinutes(minStartTime) > earliestClamp) return 0;
+      if (!isToday) return 1;
+      const span: Span = { startMin: earliestClamp, endMin: earliestClamp + duration };
+      const bookings = await this.loadBookingsAround(
+        db,
+        { product_id: product.id, provider_id: { in: providerIds } },
+        dateStr,
+        { provider_id: true },
+        daysReachedBy(duration),
+      );
+      const someoneFree = providerIds.some(
+        (pid) =>
+          !bookings.some(
+            (b) => b.provider_id === pid && spansOverlap(bookingMinuteSpan(b, dateStr), span),
+          ),
+      );
+      return someoneFree ? 1 : 0;
+    }
     return 0;
   }
 
-  /** Bookings that can overlap `dateStr`: the ones that start the day before or that day. */
+  /**
+   * Bookings that can overlap `dateStr`: the ones that start the day before or
+   * that day, plus (QUI-1060) the multi-day ones that started earlier and are
+   * still running, and those starting up to `daysAhead` days later (a span that
+   * runs through the following days).
+   */
   private async loadBookingsAround(
     db: any,
     where: Record<string, unknown>,
     dateStr: string,
     select: Record<string, boolean>,
+    daysAhead = 0,
   ): Promise<any[]> {
     return db.bookings.findMany({
       where: {
         ...where,
-        date: {
-          gte: new Date(`${addDaysToDateString(dateStr, -1)}T00:00:00.000Z`),
-          lte: new Date(`${dateStr}T00:00:00.000Z`),
-        },
+        ...bookingsOverlappingRangeWhere(
+          addDaysToDateString(dateStr, -1),
+          addDaysToDateString(dateStr, daysAhead),
+        ),
         status: { notIn: [booking_status_enum.cancelled] },
       },
       select: { date: true, end_date: true, start_time: true, end_time: true, ...select },

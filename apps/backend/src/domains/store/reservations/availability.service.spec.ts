@@ -521,6 +521,246 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
     expect(slots.some((s) => s.end_date)).toBe(false);
   });
 
+  // QUI-1060 — servicio de 2+ días CON profesional: antes la rejilla no cabía en
+  // la jornada y la pantalla decía "No hay horarios disponibles".
+  it('QUI-1060: un servicio de 2880 min con profesional ofrece UNA salida al abrir su jornada', async () => {
+    const { service } = buildService({
+      product: { service_duration_minutes: 2880 },
+      storeHours: [{ day_of_week: 1, start_time: '08:00', end_time: '18:00' }],
+      providers: ana,
+      schedules: [{ provider_id: 5, day_of_week: 1, start_time: '09:00', end_time: '18:00', is_active: true }],
+    });
+    const slots = await service.getAvailableSlots(10, '2026-11-16', '2026-11-16');
+    expect(slots).toHaveLength(1);
+    expect(slots[0]).toMatchObject({
+      date: '2026-11-16',
+      start_time: '09:00',
+      end_time: '09:00',
+      end_date: '2026-11-18',
+    });
+    expect(slots[0].available_providers.map((p) => p.id)).toEqual([5]);
+  });
+
+  it('QUI-1060: la rejilla normal sigue igual para un servicio que cabe en el día', async () => {
+    const { service } = buildService({
+      product: { service_duration_minutes: 120 },
+      storeHours: [{ day_of_week: 1, start_time: '08:00', end_time: '12:00' }],
+      providers: ana,
+      schedules: [{ provider_id: 5, day_of_week: 1, start_time: '08:00', end_time: '12:00', is_active: true }],
+    });
+    const slots = await service.getAvailableSlots(10, '2026-11-16', '2026-11-16');
+    expect(slots.map((s) => s.start_time)).toEqual(['08:00', '10:00']);
+    expect(slots.some((s) => s.end_date)).toBe(false);
+  });
+
+  // QUI-1060 (revisión) — servicios de varios días: la creación acepta la salida que
+  // ofrece la disponibilidad, las reservas de varios días ya iniciadas ocupan al
+  // profesional y un profesional libre deja el horario disponible.
+  describe('QUI-1060 — servicios de varios días (revisión)', () => {
+    // 2026-11-14 sábado, 2026-11-16 lunes, 2026-11-17 martes, 2026-11-18 miércoles.
+    const MON = '2026-11-16';
+    const TUE = '2026-11-17';
+    const WED = '2026-11-18';
+    const day = (d: string) => new Date(`${d}T00:00:00.000Z`);
+    const everyDay = (start: string, end: string) =>
+      [0, 1, 2, 3, 4, 5, 6].map((d) => ({ day_of_week: d, start_time: start, end_time: end }));
+    const anaEveryDay = everyDay('09:00', '18:00').map((r) => ({ ...r, provider_id: 5, is_active: true }));
+    const beto = { id: 6, display_name: 'Beto', avatar_url: null };
+
+    /** In-memory `bookings.findMany` that honors the date window of the real query (OR included). */
+    const dayOf = (d: unknown) => (d instanceof Date ? d.toISOString().slice(0, 10) : String(d).slice(0, 10));
+    const matchesDates = (row: any, cond: any): boolean => {
+      if (cond.date) {
+        const d = dayOf(row.date);
+        if (cond.date.gte && d < dayOf(cond.date.gte)) return false;
+        if (cond.date.lte && d > dayOf(cond.date.lte)) return false;
+        if (cond.date.lt && !(d < dayOf(cond.date.lt))) return false;
+      }
+      if (cond.end_date) {
+        if (!row.end_date) return false;
+        if (cond.end_date.gte && dayOf(row.end_date) < dayOf(cond.end_date.gte)) return false;
+      }
+      return true;
+    };
+    const honorDates = (prisma: any, rows: any[]) => {
+      prisma.bookings.findMany.mockImplementation(({ where }: any) =>
+        Promise.resolve(
+          rows.filter((row) => {
+            if (typeof where.provider_id === 'number' && row.provider_id !== where.provider_id) return false;
+            if (where.provider_id?.in && !where.provider_id.in.includes(row.provider_id)) return false;
+            return where.OR ? where.OR.some((c: any) => matchesDates(row, c)) : matchesDates(row, where);
+          }),
+        ),
+      );
+    };
+
+    it('P0-3: una reserva de 3 días iniciada antes del rango ocupa al profesional en los días siguientes', async () => {
+      const running = { provider_id: 5, date: day(MON), end_date: day('2026-11-19'), start_time: '09:00', end_time: '09:00' };
+      const { service, prisma } = buildService({
+        product: { service_duration_minutes: 120 },
+        storeHours: everyDay('08:00', '18:00'),
+        providers: ana,
+        schedules: anaEveryDay,
+      });
+      honorDates(prisma, [running]);
+      const slots = await service.getAvailableSlots(10, WED, WED);
+      expect(slots.length).toBeGreaterThan(0);
+      expect(slots.every((s) => s.is_booked && s.total_available === 0)).toBe(true);
+      // The query itself asks for the multi-day bookings that started earlier.
+      expect(prisma.bookings.findMany.mock.calls[0][0].where.OR).toEqual(
+        expect.arrayContaining([{ date: { lt: day(TUE) }, end_date: { gte: day(TUE) } }]),
+      );
+    });
+
+    it('P0-3: una reserva que empieza dentro del tramo de la salida multi-día la bloquea', async () => {
+      const later = { provider_id: 5, date: day(WED), end_date: null, start_time: '08:00', end_time: '10:00' };
+      const { service, prisma } = buildService({
+        product: { service_duration_minutes: 2880 },
+        storeHours: everyDay('08:00', '18:00'),
+        providers: ana,
+        schedules: anaEveryDay,
+      });
+      honorDates(prisma, [later]);
+      const slots = await service.getAvailableSlots(10, MON, MON);
+      expect(slots).toEqual([
+        expect.objectContaining({ date: MON, start_time: '09:00', end_date: WED, is_booked: true, total_available: 0 }),
+      ]);
+      await expect(service.getAvailableSlots(10, MON, MON, { include_booked: false })).resolves.toEqual([]);
+    });
+
+    it('P1-4: si el primer profesional está ocupado y el segundo libre, el horario queda disponible', async () => {
+      const { service } = buildService({
+        storeHours: [{ day_of_week: 1, start_time: '08:00', end_time: '18:00' }],
+        providers: [...ana, beto],
+        schedules: [
+          { provider_id: 5, day_of_week: 1, start_time: '08:00', end_time: '10:00', is_active: true },
+          { provider_id: 6, day_of_week: 1, start_time: '08:00', end_time: '10:00', is_active: true },
+        ],
+        bookings: [{ provider_id: 5, date: day(MON), end_date: null, start_time: '08:00', end_time: '09:00' }],
+      });
+      const slots = await service.getAvailableSlots(10, MON, MON);
+      expect(slots.find((s) => s.start_time === '08:00')).toMatchObject({
+        is_booked: false,
+        total_available: 1,
+        available_providers: [{ id: 6, display_name: 'Beto', avatar_url: null }],
+      });
+      const free = await service.getAvailableSlots(10, MON, MON, { include_booked: false });
+      expect(free.find((s) => s.start_time === '08:00')).toBeDefined();
+    });
+
+    it('P1-4: lo mismo en la salida multi-día', async () => {
+      const { service } = buildService({
+        product: { service_duration_minutes: 2880 },
+        storeHours: everyDay('08:00', '18:00'),
+        providers: [...ana, beto],
+        schedules: [...anaEveryDay, ...anaEveryDay.map((r) => ({ ...r, provider_id: 6 }))],
+        bookings: [{ provider_id: 5, date: day(TUE), end_date: null, start_time: '10:00', end_time: '11:00' }],
+      });
+      const [slot] = await service.getAvailableSlots(10, MON, MON);
+      expect(slot).toMatchObject({ is_booked: false, total_available: 1 });
+      expect(slot.available_providers.map((p) => p.id)).toEqual([6]);
+    });
+
+    it('P0-2: la salida multi-día que ofrece la disponibilidad pasa la validación de creación', async () => {
+      const { service } = buildService({
+        product: { service_duration_minutes: 2880 },
+        storeHours: everyDay('08:00', '18:00'),
+        providers: ana,
+        schedules: anaEveryDay,
+      });
+      const [slot] = await service.getAvailableSlots(10, MON, MON);
+      expect(slot).toMatchObject({ start_time: '09:00', end_time: '09:00', end_date: WED });
+      await expect(
+        service.isSlotAvailable(10, slot.date, slot.start_time, slot.end_time, 5, undefined, slot.end_date),
+      ).resolves.toBe(true);
+      // Without a provider chosen ("cualquiera") too.
+      await expect(
+        service.isSlotAvailable(10, slot.date, slot.start_time, slot.end_time, undefined, undefined, slot.end_date),
+      ).resolves.toBe(true);
+    });
+
+    it('P0-2: rechaza la salida multi-día si el profesional tiene una reserva en medio o si sale fuera de su jornada', async () => {
+      const { service } = buildService({
+        product: { service_duration_minutes: 2880 },
+        storeHours: everyDay('08:00', '18:00'),
+        providers: ana,
+        schedules: anaEveryDay,
+        bookings: [{ provider_id: 5, date: day(TUE), end_date: null, start_time: '10:00', end_time: '11:00' }],
+      });
+      await expect(service.isSlotAvailable(10, MON, '09:00', '09:00', 5, undefined, WED)).resolves.toBe(false);
+      const free = buildService({
+        product: { service_duration_minutes: 2880 },
+        storeHours: everyDay('08:00', '18:00'),
+        providers: ana,
+        schedules: anaEveryDay,
+      }).service;
+      // 07:00 is before Ana starts (09:00) and before the store opens.
+      await expect(free.isSlotAvailable(10, MON, '07:00', '07:00', 5, undefined, WED)).resolves.toBe(false);
+      // A short service that runs past the block keeps being rejected (no multi-day relief).
+      await expect(free.isSlotAvailable(10, MON, '17:30', '18:30', 5)).resolves.toBe(false);
+    });
+
+    it('P0-2: el calendario marca con cupo el día de la salida multi-día (con profesional)', async () => {
+      const { service, prisma } = buildService({
+        product: { service_duration_minutes: 2880 },
+        storeHours: everyDay('08:00', '18:00'),
+        providers: ana,
+        schedules: anaEveryDay,
+      });
+      prisma.withoutScope = jest.fn(() => prisma);
+      const days = await service.getDayAvailabilityOverview(10, MON, MON);
+      expect(days).toEqual([{ date: MON, has_slots: true, slots_count: 1 }]);
+    });
+
+    it('P2-6: un servicio de exactamente 24 h ofrece su salida y la creación la acepta', async () => {
+      const { service } = buildService({
+        product: { service_duration_minutes: 1440 },
+        storeHours: everyDay('08:00', '18:00'),
+        providers: ana,
+        schedules: anaEveryDay,
+      });
+      const slots = await service.getAvailableSlots(10, MON, MON);
+      expect(slots).toEqual([
+        expect.objectContaining({ date: MON, start_time: '09:00', end_time: '09:00', end_date: TUE, total_available: 1 }),
+      ]);
+      await expect(service.isSlotAvailable(10, MON, '09:00', '09:00', 5, undefined, TUE)).resolves.toBe(true);
+      await expect(service.isSlotAvailable(10, MON, '09:00', '09:00', 5)).resolves.toBe(true);
+    });
+
+    it('P0-2/P0-3 con estación: ofrece la salida multi-día y una reserva de varios días ya iniciada la ocupa', async () => {
+      const stationSetup = {
+        product: { requires_station: true, booking_mode: 'provider_required', service_duration_minutes: 2880 },
+        storeHours: everyDay('08:00', '18:00'),
+        providers: ana,
+        schedules: anaEveryDay,
+        stations: [{ id: 3, name: 'Sala 3', capacity: 1 }],
+        stationProviders: [{ station_id: 3, provider_id: 5 }],
+        stationSchedules: [0, 1, 2, 3, 4, 5, 6].map((d) => ({ station_id: 3, weekday: d, start_time: '09:00', end_time: '18:00', is_active: true })),
+      };
+      const { service } = buildService(stationSetup);
+      const free = await service.getAvailableSlots(10, MON, MON);
+      expect(free).toEqual([
+        expect.objectContaining({ station_id: 3, date: MON, start_time: '09:00', end_date: WED, total_available: 1, is_booked: false }),
+      ]);
+
+      const busy = buildService(stationSetup);
+      honorDates(busy.prisma, [
+        { provider_id: 5, date: day('2026-11-14'), end_date: day(TUE), start_time: '09:00', end_time: '12:00' },
+      ]);
+      const slots = await busy.service.getAvailableSlots(10, MON, MON);
+      expect(slots).toEqual([expect.objectContaining({ station_id: 3, is_booked: true, total_available: 0 })]);
+    });
+
+    it('P0-3: el modal de reagendar lista la reserva de varios días en cada día que cubre', async () => {
+      const { service, prisma } = buildService({ providers: ana, schedules: anaEveryDay });
+      honorDates(prisma, [
+        { id: 77, provider_id: 5, date: day(MON), end_date: day('2026-11-19'), start_time: '09:00', end_time: '09:00', status: 'confirmed' },
+      ]);
+      const days = await service.getProviderDatesWithBookings(5, TUE, WED);
+      expect(days.map((d) => [d.date, d.booking_count])).toEqual([[TUE, 1], [WED, 1]]);
+    });
+  });
+
   describe('isSlotAvailable', () => {
     const build = () => buildService({ storeHours: nightStore, providers: ana, schedules: nightProvider });
 
