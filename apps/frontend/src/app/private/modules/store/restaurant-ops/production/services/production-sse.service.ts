@@ -4,6 +4,7 @@ import { Observable, Subject } from 'rxjs';
 import { debounceTime, filter } from 'rxjs/operators';
 import { environment } from '../../../../../../../environments/environment';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { productionScopeFor } from '../../../../../../shared/utils/production-site.util';
 import { ProductionStreamEvent } from '../interfaces';
 
 export type ProductionConnectionState =
@@ -128,6 +129,26 @@ export class ProductionSseService implements OnDestroy {
         takeUntilDestroyed(destroyRef),
       )
       .subscribe(() => callback());
+  }
+
+  /**
+   * QUI-1001 — `listen` on the scope of the store industry, for screens shared
+   * by restaurant and manufacturing (scheduled orders, agenda). A
+   * manufacturing-only store reads Planta's stream: the restaurant one answers
+   * 403 `MODULE_INDUSTRY_001` there. Restaurant (alone or with manufacturing)
+   * keeps the restaurant stream, which carries the same events. Without a
+   * production industry or without read permission on that scope nothing
+   * opens. Returns whether it listens.
+   */
+  listenForStore(
+    destroyRef: DestroyRef,
+    callback: () => void,
+    accept?: (event: ProductionStreamEvent) => boolean,
+  ): boolean {
+    const scope = productionScopeFor(this.auth.storeIndustries());
+    if (!scope || !this.canStream(scope)) return false;
+    this.listen(destroyRef, callback, accept, scope);
+    return true;
   }
 
   /** Reference-counted connection. Returns the idempotent release function. */

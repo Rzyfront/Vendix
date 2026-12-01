@@ -1,3 +1,4 @@
+import { DestroyRef } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import {
@@ -18,6 +19,7 @@ describe('ProductionSseService — S21', () => {
   let service: ProductionSseService;
   let instances: EventSourceStub[];
   let permissions: string[];
+  let industries: string[];
 
   class EventSourceStub {
     onopen: ((ev?: unknown) => void) | null = null;
@@ -40,6 +42,7 @@ describe('ProductionSseService — S21', () => {
   beforeEach(() => {
     instances = [];
     permissions = [];
+    industries = ['restaurant'];
     (globalThis as unknown as { EventSource: unknown }).EventSource = EventSourceStub;
     localStorage.setItem(
       'vendix_auth_state',
@@ -51,6 +54,7 @@ describe('ProductionSseService — S21', () => {
           provide: AuthFacade,
           useValue: {
             hasAnyPermission: (list: string[]) => list.some((p) => permissions.includes(p)),
+            storeIndustries: () => industries,
           },
         },
       ],
@@ -162,5 +166,66 @@ describe('ProductionSseService — S21', () => {
     window.dispatchEvent(new Event('focus'));
     expect(instances.length).toBe(3);
     release();
+  });
+
+  describe('QUI-1001 listenForStore: stream de la industria de la tienda', () => {
+    /** DestroyRef mínimo: guarda los callbacks para soltar la conexión al final. */
+    const makeDestroyRef = () => {
+      const callbacks: Array<() => void> = [];
+      return {
+        ref: {
+          onDestroy: (cb: () => void) => {
+            callbacks.push(cb);
+            return () => undefined;
+          },
+          destroyed: false,
+        } as unknown as DestroyRef,
+        destroy: () => callbacks.forEach((cb) => cb()),
+      };
+    };
+
+    it('solo manufactura abre el stream de Planta (el de restaurante responde 403 ahí)', () => {
+      industries = ['manufacturing'];
+      permissions = ['store:manufacturing:orders:read'];
+      const d = makeDestroyRef();
+      expect(service.listenForStore(d.ref, () => undefined)).toBeTrue();
+      expect(instances.length).toBe(1);
+      expect(instances[0].url).toContain('/store/manufacturing/orders/stream?token=');
+      d.destroy();
+    });
+
+    it('restaurante sigue en su stream, sin cambios', () => {
+      industries = ['restaurant'];
+      permissions = ['store:production_orders:read'];
+      const d = makeDestroyRef();
+      expect(service.listenForStore(d.ref, () => undefined)).toBeTrue();
+      expect(instances[0].url).toContain('/store/production-orders/stream?token=');
+      d.destroy();
+    });
+
+    it('restaurante + manufactura usa el de restaurante (mismos eventos, pasa su guard)', () => {
+      industries = ['restaurant', 'manufacturing'];
+      permissions = ['store:manufacturing:orders:read'];
+      const d = makeDestroyRef();
+      expect(service.listenForStore(d.ref, () => undefined)).toBeTrue();
+      expect(instances[0].url).toContain('/store/production-orders/stream?token=');
+      d.destroy();
+    });
+
+    it('retail o servicio no abren ningún stream', () => {
+      permissions = ['store:production_orders:read', 'store:manufacturing:orders:read'];
+      for (const list of [['retail'], ['service']]) {
+        industries = list;
+        expect(service.listenForStore(makeDestroyRef().ref, () => undefined)).toBeFalse();
+      }
+      expect(instances.length).toBe(0);
+    });
+
+    it('sin el permiso de lectura de Planta, una tienda solo manufactura no lo abre', () => {
+      industries = ['manufacturing'];
+      permissions = ['store:production_orders:read'];
+      expect(service.listenForStore(makeDestroyRef().ref, () => undefined)).toBeFalse();
+      expect(instances.length).toBe(0);
+    });
   });
 });
