@@ -3,6 +3,10 @@ import { pricingRoutes } from '../../public/pricing/pricing.routes';
 import { ROUTED_SECTOR_GUIDES } from '../../public/landing/guides/sector-guides.config';
 import { SECTOR_PAGES_ENABLED, SECTOR_PAGE_PATHS } from '../../public/sectors/sector-pages.config';
 import { IMPLEMENTATION_PAGE_ENABLED } from '../../public/implementation/implementation-page.config';
+import {
+  MARGIN_CALCULATOR_ENABLED,
+  MARGIN_CALCULATOR_PATH,
+} from '../../public/tools/margin-calculator/margin-calculator-page.config';
 
 // SEO-OPS-36: en producción solo las guías publicadas (PUBLISHED_SECTOR_GUIDES); en
 // vista previa, las siete. /guias ya es prefijo de la app en la función de CloudFront.
@@ -40,10 +44,24 @@ const implementationRoutes: Routes = IMPLEMENTATION_PAGE_ENABLED
     ]
   : [];
 
+// SEO-TECH-19: calculadora de margen; apagada en producción hasta la revisión del contador.
+const marginCalculatorRoutes: Routes = MARGIN_CALCULATOR_ENABLED
+  ? [
+      {
+        path: MARGIN_CALCULATOR_PATH,
+        loadComponent: () =>
+          import('../../public/tools/margin-calculator/margin-calculator-page.component').then(
+            (c) => c.MarginCalculatorPageComponent,
+          ),
+      },
+    ]
+  : [];
+
 export const vendixLandingPublicRoutes: Routes = [
   ...sectorGuideRoutes,
   ...sectorPageRoutes,
   ...implementationRoutes,
+  ...marginCalculatorRoutes,
   {
     path: '',
     loadComponent: () =>
