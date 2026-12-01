@@ -8,9 +8,12 @@ import {
   bookingEndDateFor,
   bookingInterval,
   bookingMinuteSpan,
+  bookingsOverlappingRangeWhere,
   coverageForDate,
   coversSpan,
+  isMultiDaySpan,
   spansOverlap,
+  startsWithin,
 } from '../../../common/utils/schedule-window.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { BusinessHoursService } from './business-hours/business-hours.service';
@@ -167,7 +170,16 @@ export class ServiceAllocationCoordinator {
     const stationExceptions = await tx.service_station_exceptions.findMany({ where: { store_id: input.storeId, station_id: stationId, start_at: { lt: endAt }, end_at: { gt: startAt } }, select: { id: true } });
     const serviceSpan = bookingMinuteSpan({ date: input.date, end_date: endDateOut, start_time: input.startTime, end_time: endTimeOut }, input.date);
     const bufferedEndMin = serviceSpan.endMin + buffer;
-    if (!coversSpan(stationWindows, weekday, serviceSpan.startMin, bufferedEndMin) || stationExceptions.length > 0) {
+    // QUI-1060 — a service of a full day or more never fits one working day:
+    // availability offers it as ONE departure at the opening of the window and
+    // it runs through the following days. Same criterion here: its START must
+    // fall inside each calendar; the whole interval still has to be free
+    // (exceptions, allocations and legacy bookings below are checked on it).
+    const multiDay = !isOpenEnded && isMultiDaySpan(serviceSpan.endMin - serviceSpan.startMin);
+    const fits = (windows: Map<number, ClockWindow[]>) =>
+      coversSpan(windows, weekday, serviceSpan.startMin, bufferedEndMin) ||
+      (multiDay && startsWithin(windows, weekday, serviceSpan.startMin));
+    if (!fits(stationWindows) || stationExceptions.length > 0) {
       throw new VendixHttpException(ErrorCodes.STATION_016);
     }
     // D2: a station with its own schedule is governed by it, even where the store hours
@@ -176,14 +188,15 @@ export class ServiceAllocationCoordinator {
     if (stationRows.length > 0) {
       // Own schedule already validated above.
     } else if (storeWindows.size > 0) {
-      if (!coversSpan(storeWindows, weekday, serviceSpan.startMin, bufferedEndMin)) throw new VendixHttpException(ErrorCodes.STATION_016);
+      if (!fits(storeWindows)) throw new VendixHttpException(ErrorCodes.STATION_016);
     } else {
       const storeSettings = await tx.store_settings.findUnique({ where: { store_id: input.storeId }, select: { settings: true } });
       const rawWorkingDays = (storeSettings?.settings as any)?.availability?.working_days;
       const workingDays = Array.isArray(rawWorkingDays) && rawWorkingDays.length > 0 && rawWorkingDays.every((d: unknown) => Number.isInteger(d) && Number(d) >= 0 && Number(d) <= 6)
         ? rawWorkingDays as number[]
         : [1, 2, 3, 4, 5];
-      const fallbackWindow = workingDays.includes(weekday) && serviceSpan.startMin >= 8 * 60 && bufferedEndMin <= 18 * 60;
+      const fallbackWindow = workingDays.includes(weekday) && serviceSpan.startMin >= 8 * 60 &&
+        (bufferedEndMin <= 18 * 60 || (multiDay && serviceSpan.startMin < 18 * 60));
       if (!fallbackWindow) throw new VendixHttpException(ErrorCodes.STATION_016);
     }
 
@@ -207,7 +220,7 @@ export class ServiceAllocationCoordinator {
           providerWindows.set(dow, schedules.filter((row: any) => row.day_of_week === dow).map((row: any) => ({ start_time: row.start_time, end_time: row.end_time })));
         }
       }
-      if (!coversSpan(providerWindows, weekday, serviceSpan.startMin, bufferedEndMin)) throw new VendixHttpException(ErrorCodes.STATION_003);
+      if (!fits(providerWindows)) throw new VendixHttpException(ErrorCodes.STATION_003);
     }
 
     await tx.service_allocations.updateMany({
@@ -242,11 +255,15 @@ export class ServiceAllocationCoordinator {
         where: {
           store_id: input.storeId,
           provider_id: input.providerId,
-          date: { gte: new Date(`${dayBefore}T00:00:00.000Z`), lte: new Date(`${dayAfter}T00:00:00.000Z`) },
           status: { notIn: ['cancelled', 'completed', 'no_show'] },
           service_allocation_id: null,
           ...(input.excludeBookingId ? { id: { not: input.excludeBookingId } } : {}),
-          OR: [{ expires_at: null }, { expires_at: { gt: now } }],
+          AND: [
+            // QUI-1060: multi-day bookings already running and the ones starting
+            // on any day this booking runs through.
+            bookingsOverlappingRangeWhere(dayBefore, addDaysToDateString(input.date, Math.max(1, Math.ceil(bufferedEndMin / 1440)))),
+            { OR: [{ expires_at: null }, { expires_at: { gt: now } }] },
+          ],
         },
         select: { date: true, end_date: true, start_time: true, end_time: true },
       });
