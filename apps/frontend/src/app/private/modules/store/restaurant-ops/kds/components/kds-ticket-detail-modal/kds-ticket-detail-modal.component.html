@@ -147,7 +147,7 @@
                       }
                       <div class="flex-1 min-w-0">
                         <p class="text-[13px] font-semibold text-[var(--color-text-primary)]">
-                          + {{ addon.name }} ×{{ addon.quantity }}@if (addon.uom) { {{ addon.uom }}}
+                          + {{ addon.name }}@if (addonQuantityLabel(addon); as addonQty) { {{ addonQty }}}
                         </p>
                         @if (addon.note) {
                           <p class="text-[12px] italic text-[var(--color-text-secondary)] break-words">
@@ -164,6 +164,15 @@
                             }
                             @case ('ok') {
                               @if (addonState.recipe?.items?.length) {
+                                @let unitWarning = addonRecipeUnitWarning(addon);
+                                @if (unitWarning) {
+                                  <p
+                                    class="text-[11px] italic text-[var(--color-warning)] flex items-center gap-1"
+                                    data-testid="addon-recipe-unit-warning"
+                                  >
+                                    <app-icon name="alert-triangle" [size]="11" /> {{ unitWarning }}
+                                  </p>
+                                }
                                 <ul class="mt-0.5 text-[11px] space-y-0.5">
                                   @for (ri of addonState.recipe?.items; track ri.id) {
                                     <li class="flex items-center gap-2">

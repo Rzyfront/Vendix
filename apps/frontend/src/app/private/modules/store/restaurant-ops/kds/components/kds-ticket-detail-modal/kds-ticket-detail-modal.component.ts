@@ -4,6 +4,7 @@ import {
   computed,
   DestroyRef,
   effect,
+  Injector,
   input,
   output,
   signal,
@@ -26,6 +27,14 @@ import {
 import { KitchenTicketsService } from '../../services/kitchen-tickets.service';
 import { RecipesService } from '../../../recipes/services/recipes.service';
 import { Recipe } from '../../../recipes/interfaces';
+import { UomService } from '../../../../inventory/services/uom.service';
+import {
+  AddonRecipeScale,
+  KdsUomFactor,
+  addonRecipeScale,
+  formatAddonQuantity,
+  scaleRecipeComponentQty,
+} from '../../utils/kds-addon.util';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import {
   ProductProfileModalComponent,
@@ -175,6 +184,18 @@ export class KdsTicketDetailModalComponent {
    */
   private readonly addonRecipeCache = new Map<number, RecipeLoadState>();
   readonly addonRecipeStates = signal<Record<number, RecipeLoadState>>({});
+
+  /**
+   * QUI-1000 — catálogo de UoM para convertir la cantidad de una adición a la
+   * unidad del rendimiento de su receta (250 g sobre una receta que rinde 1 kg).
+   * Se pide SOLO cuando alguna adición está en otra unidad que su receta;
+   * `null` mientras no haga falta o no haya llegado.
+   */
+  readonly uomCatalog = signal<KdsUomFactor[] | null>(null);
+  private uomCatalogRequested = false;
+  // `UomService` se resuelve perezoso: la mayoría de tickets no lo necesita y
+  // así el modal no arrastra HttpClient a contextos que no lo proveen.
+  private readonly injector = inject(Injector);
 
   /**
    * Ficha del plato abierta desde el ticket (pedido de Rafael, 2026-10-29).
@@ -432,6 +453,9 @@ export class KdsTicketDetailModalComponent {
         next: (recipe) => {
           this.addonRecipeCache.set(recipeId, { status: 'ok', recipe });
           this.publishAddonRecipes();
+          if (this.addonUnitsDifferFrom(recipeId, recipe?.yield_unit)) {
+            this.ensureUomCatalog();
+          }
         },
         error: () => {
           this.addonRecipeCache.set(recipeId, { status: 'error' });
@@ -450,30 +474,76 @@ export class KdsTicketDetailModalComponent {
     return this.addonRecipeStates()[addon.recipe_id] ?? { status: 'loading' };
   }
 
+  /** QUI-1000 — «×250 g», «×0.5 kg», «×2»; nada cuando es 1 sin unidad (igual que el modal de verificación). */
+  addonQuantityLabel(addon: KitchenTicketAddon): string | null {
+    return formatAddonQuantity(addon.quantity, addon.uom);
+  }
+
+  /** ¿Alguna adición del ticket con esta receta está en otra unidad que su rendimiento? */
+  private addonUnitsDifferFrom(recipeId: number, yieldUnit: string | null | undefined): boolean {
+    const to = (yieldUnit ?? '').trim().toLowerCase();
+    if (!to) return false;
+    return (this.ticket()?.items ?? []).some((item) =>
+      (item.addons ?? []).some((addon) => {
+        const from = (addon.uom ?? '').trim().toLowerCase();
+        return addon.recipe_id === recipeId && !!from && from !== to;
+      }),
+    );
+  }
+
+  /** Carga (una sola vez) el catálogo de UoM; ante error queda vacío. */
+  private ensureUomCatalog(): void {
+    if (this.uomCatalogRequested) return;
+    this.uomCatalogRequested = true;
+    this.injector
+      .get(UomService)
+      .getCatalog()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => this.uomCatalog.set(res?.data ?? []),
+        error: () => this.uomCatalog.set([]),
+      });
+  }
+
   /**
-   * QUI-1000 — insumo de la receta de una adición, escalado a lo que de verdad
-   * se descuenta. La receta se guarda por su rendimiento (Ganache: 500 g de
-   * chocolate por 1000 g) y la adición puede ser de 250 g: sin escalar el
-   * cocinero leía "×500" donde el inventario baja 125 g.
-   *
-   * `quantity` es el insumo de la receta COMPLETA; el factor es
-   * `addon.quantity / recipe.yield_quantity`. Sin rendimiento válido se muestra
-   * el valor crudo (nunca se inventa una escala).
+   * QUI-1000 — cómo escalar la receta de una adición a lo que se sirve. La
+   * receta se guarda por su rendimiento (Ganache: 500 g de chocolate por
+   * 1000 g) y la adición puede ser de 250 g: sin escalar el cocinero leía
+   * «×500» donde el inventario baja 125 g. Si la adición y el rendimiento
+   * están en unidades distintas se convierten con el catálogo de UoM; si no se
+   * puede, `unit_mismatch` y la receta se muestra completa con advertencia.
+   */
+  addonRecipeScaleFor(addon: KitchenTicketAddon): AddonRecipeScale {
+    const state = this.addonRecipeStateFor(addon);
+    const recipe = state.status === 'ok' ? state.recipe : null;
+    if (!recipe) return { kind: 'raw' };
+    return addonRecipeScale(
+      addon.quantity,
+      addon.uom,
+      recipe.yield_quantity,
+      recipe.yield_unit,
+      this.uomCatalog(),
+    );
+  }
+
+  /**
+   * Insumo de la receta de una adición, escalado a lo que de verdad se sirve
+   * (`addon.quantity` ya trae `per_unit` × cantidad de la línea). Sin
+   * rendimiento válido, o con unidades no convertibles, se muestra el valor
+   * crudo (nunca se inventa una escala). Dos decimales, sin ceros de cola.
    */
   addonRecipeComponentQty(
     addon: KitchenTicketAddon,
     componentQuantity: number | string,
   ): number {
-    const base = Number(componentQuantity ?? 0);
-    const state = this.addonRecipeStateFor(addon);
-    const recipe = state.status === 'ok' ? state.recipe : null;
-    const yieldQuantity = Number(recipe?.yield_quantity ?? 0);
-    const served = Number(addon.quantity ?? 0);
-    if (!Number.isFinite(yieldQuantity) || yieldQuantity <= 0) return base;
-    if (!Number.isFinite(served) || served <= 0) return base;
-    const scaled = (base * served) / yieldQuantity;
-    // Dos decimales y sin ceros de cola: 125, no 125.00.
-    return Math.round(scaled * 100) / 100;
+    return scaleRecipeComponentQty(componentQuantity, this.addonRecipeScaleFor(addon));
+  }
+
+  /** Advertencia cuando la receta no se pudo escalar por unidades distintas. */
+  addonRecipeUnitWarning(addon: KitchenTicketAddon): string | null {
+    const scale = this.addonRecipeScaleFor(addon);
+    if (scale.kind !== 'unit_mismatch') return null;
+    return `Receta completa (rinde en ${scale.yieldUnit}; la adición está en ${scale.addonUom}).`;
   }
 
   /**

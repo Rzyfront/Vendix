@@ -44,8 +44,11 @@
               @for (addon of item.addons; track $index) {
                 <li class="kc-addon">
                   + {{ addon.option_name }}
-                  @if (addon.quantity > 1) {
-                    <span class="kc-qty">×{{ addon.quantity }}</span>
+                  <!-- Cantidad y unidad como en el detalle del ticket: 0.5 kg y
+                       1 kg se muestran; solo se omite «×1» sin unidad. -->
+                  @let addonQty = addonQuantityLabel(addon);
+                  @if (addonQty) {
+                    <span class="kc-qty" data-testid="fire-preview-addon-qty">{{ addonQty }}</span>
                   }
                   @if (addon.note) {
                     <span class="kc-addon-note">«{{ addon.note }}»</span>

@@ -61,7 +61,10 @@ export interface FirePreviewItem {
 export interface FirePreviewAddon {
   group_name: string;
   option_name: string;
+  /** Cantidad servida: las `per_unit` ya vienen × la cantidad de la línea. */
   quantity: number;
+  /** Unidad de la adición (g, kg, ml…); null en adiciones por unidad. */
+  uom?: string | null;
   note: string | null;
 }
 
