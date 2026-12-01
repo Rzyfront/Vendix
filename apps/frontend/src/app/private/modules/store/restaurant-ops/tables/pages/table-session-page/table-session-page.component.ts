@@ -229,6 +229,16 @@ export class TableSessionPageComponent implements OnInit {
   readonly updatingNoteItemId = signal<number | null>(null);
   /** QUI-898 — borrador local de las notas de la mesa (null = sin editar). */
   readonly informalNotesDraft = signal<string | null>(null);
+  /**
+   * QUI-1032 — versión de la nota sobre la que el mesero empezó su borrador.
+   * Se fija con la primera modificación y viaja como `expected_version` al
+   * guardar. No se lee en vivo de la sesión: cualquier refresco (agregar un
+   * ítem, entregar un plato, SSE, pago) puede traer una versión nueva escrita
+   * por otro mesero, y guardar contra esa pisaría una nota que nunca vio.
+   * Al resolver el conflicto pasa a la versión del servidor; al guardar con
+   * éxito o descartar el borrador vuelve a `null`.
+   */
+  readonly informalNotesBaseVersion = signal<number | null>(null);
   readonly isSavingInformalNotes = signal(false);
   readonly informalNotesMaxLength = 2000;
   readonly informalNotesText = computed(
@@ -806,7 +816,7 @@ export class TableSessionPageComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (s) => {
-          this.session.set(s);
+          this.applyServerSession(s);
           this.seedKitchenStateFromOrder(s);
           if (s.order_id) this.loadFinancialSplit(s.order_id);
           if (s.closed_at) this.loadReassignmentEvidence(s.order_id);
@@ -823,6 +833,33 @@ export class TableSessionPageComponent implements OnInit {
           );
         },
       });
+  }
+
+  /**
+   * QUI-1032 — aplica una sesión que llegó del servidor sin dejar que una
+   * respuesta vieja retroceda la nota de la mesa. Las respuestas no llegan
+   * en orden: un GET que salió con la versión 1 puede aterrizar después de
+   * que ya se aplicó la 2 (por el 409, por el propio guardado o por otro
+   * refresco). La versión de la nota solo sube, así que si la que llega es
+   * menor que la que ya hay en pantalla se conservan la nota y la versión
+   * actuales y se aplica el resto de la sesión.
+   */
+  private applyServerSession(incoming: TableSession): void {
+    const current = this.session();
+    if (
+      current &&
+      current.id === incoming.id &&
+      (incoming.informal_notes_version ?? 0) <
+        (current.informal_notes_version ?? 0)
+    ) {
+      this.session.set({
+        ...incoming,
+        informal_notes: current.informal_notes,
+        informal_notes_version: current.informal_notes_version,
+      });
+      return;
+    }
+    this.session.set(incoming);
   }
 
   private loadReassignmentEvidence(orderId: number): void {
@@ -1220,7 +1257,7 @@ export class TableSessionPageComponent implements OnInit {
         next: (s) => {
           this.isAddingItems.set(false);
           this.isAddItemsOpen.set(false);
-          this.session.set(s);
+          this.applyServerSession(s);
           this.seedKitchenStateFromOrder(s);
           this.toastService.success(`${items.length} línea(s) agregada(s)`);
         },
@@ -1352,7 +1389,7 @@ export class TableSessionPageComponent implements OnInit {
               .subscribe({
                 next: (s) => {
                   this.removingItemId.set(null);
-                  this.session.set(s);
+                  this.applyServerSession(s);
                   this.seedKitchenStateFromOrder(s);
                   this.toastService.success(
                     firedPending
@@ -1402,7 +1439,7 @@ export class TableSessionPageComponent implements OnInit {
           .subscribe({
             next: (s) => {
               this.updatingNoteItemId.set(null);
-              this.session.set(s);
+              this.applyServerSession(s);
               this.seedKitchenStateFromOrder(s);
               this.toastService.success(
                 trimmed ? 'Nota actualizada' : 'Nota eliminada',
@@ -1419,6 +1456,12 @@ export class TableSessionPageComponent implements OnInit {
   }
 
   onInformalNotesInput(event: Event): void {
+    // QUI-1032 — la primera modificación fija la versión base del borrador.
+    if (this.informalNotesBaseVersion() === null) {
+      this.informalNotesBaseVersion.set(
+        this.session()?.informal_notes_version ?? 0,
+      );
+    }
     this.informalNotesDraft.set((event.target as HTMLTextAreaElement).value);
   }
 
@@ -1436,9 +1479,12 @@ export class TableSessionPageComponent implements OnInit {
       .updateInformalNotes(
         sessionId,
         trimmed || null,
-        // QUI-1032 — la versión que el mesero tiene en pantalla; si otra
-        // persona guardó antes, el backend rechaza en vez de pisar.
-        this.session()?.informal_notes_version ?? 0,
+        // QUI-1032 — la versión sobre la que se escribió el borrador (no la
+        // que la sesión tenga ahora: un refresco pudo subirla en silencio).
+        // Si otra persona guardó antes, el backend rechaza en vez de pisar.
+        this.informalNotesBaseVersion() ??
+          this.session()?.informal_notes_version ??
+          0,
       )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -1446,6 +1492,7 @@ export class TableSessionPageComponent implements OnInit {
           this.isSavingInformalNotes.set(false);
           this.session.set(s);
           this.informalNotesDraft.set(null);
+          this.informalNotesBaseVersion.set(null);
           this.informalNotesConflict.set(false);
           this.toastService.success(
             trimmed ? 'Notas de la mesa guardadas' : 'Notas de la mesa eliminadas',
@@ -1468,8 +1515,10 @@ export class TableSessionPageComponent implements OnInit {
 
   /**
    * QUI-1032 — otro mesero guardó antes. Se conserva el borrador, se pone en
-   * pantalla la nota vigente del servidor (la del 409 si vino, y además se
-   * recarga la sesión) y se bloquea el guardado hasta que el mesero resuelva.
+   * pantalla la nota vigente del servidor y se bloquea el guardado hasta que
+   * el mesero resuelva. Si el 409 trajo la nota y la versión vigentes no se
+   * recarga nada (una recarga en vuelo solo podría traer algo igual o más
+   * viejo); solo sin esos datos se pide la sesión al servidor.
    */
   private onInformalNotesConflict(
     sessionId: number,
@@ -1487,6 +1536,8 @@ export class TableSessionPageComponent implements OnInit {
             }
           : s,
       );
+      this.toastService.warning(err.message);
+      return;
     }
     this.toastService.warning(err.message);
     this.loadSession(sessionId, { silent: true });
@@ -1495,6 +1546,7 @@ export class TableSessionPageComponent implements OnInit {
   /** QUI-1032 — «Usar la nota actual»: descarta el borrador del mesero. */
   useServerInformalNotes(): void {
     this.informalNotesDraft.set(null);
+    this.informalNotesBaseVersion.set(null);
     this.informalNotesConflict.set(false);
   }
 
@@ -1512,6 +1564,11 @@ export class TableSessionPageComponent implements OnInit {
     else if (!mine || server.includes(mine)) combined = server;
     else combined = `${server}\n${mine}`;
     this.informalNotesDraft.set(combined);
+    // El borrador combinado ya incluye la nota vigente: su base es la versión
+    // del servidor.
+    this.informalNotesBaseVersion.set(
+      this.session()?.informal_notes_version ?? 0,
+    );
     this.informalNotesConflict.set(false);
   }
 
@@ -1559,7 +1616,7 @@ export class TableSessionPageComponent implements OnInit {
         next: (s) => {
           this.removingItemId.set(null);
           this.cancellationTarget.set(null);
-          this.session.set(s);
+          this.applyServerSession(s);
           this.seedKitchenStateFromOrder(s);
           this.toastService.success(
             autoRestorePending || (needsDisposition && result.destination === 'reuse')
@@ -1794,7 +1851,7 @@ export class TableSessionPageComponent implements OnInit {
           // El backend devuelve la sesión completa ya recalculada, así que se
           // reemplaza en vez de recargar: una llamada menos y sin ventana en la
           // que la fila muestre el estado viejo.
-          this.session.set(session);
+          this.applyServerSession(session);
           this.toastService.success('Item marcado como entregado');
         },
         error: (err: unknown) => {
@@ -1979,7 +2036,7 @@ export class TableSessionPageComponent implements OnInit {
         next: (s) => {
           this.isAssigningCustomer.set(false);
           this.isAssignCustomerOpen.set(false);
-          this.session.set(s);
+          this.applyServerSession(s);
           this.seedKitchenStateFromOrder(s);
           this.toastService.success(
             customerId == null
@@ -2206,7 +2263,7 @@ export class TableSessionPageComponent implements OnInit {
           .subscribe({
             next: (s) => {
               this.isClosing.set(false);
-              this.session.set(s);
+              this.applyServerSession(s);
               this.seedKitchenStateFromOrder(s);
               this.loadReassignmentEvidence(s.order_id);
               this.toastService.success('Mesa cerrada correctamente');
