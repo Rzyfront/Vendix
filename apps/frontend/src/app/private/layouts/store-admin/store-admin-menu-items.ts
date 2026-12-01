@@ -133,6 +133,17 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         panelUiKey: 'hospitality_reservations',
       },
       {
+        // QUI-1063: transfer receipts of online hotel reservations are
+        // approved here. Same screen as Órdenes → Solicitudes de pago, on the
+        // hotel key: a hotel-only store has no `orders_reservations` (service
+        // industry) and a receptionist may lack the Órdenes group. The URL
+        // answers to either key (`MODULE_ROUTE_ANY_OF`).
+        label: 'Solicitudes de pago',
+        icon: 'receipt',
+        route: '/admin/reservations/payment-requests',
+        panelUiKey: 'hospitality_reservations',
+      },
+      {
         label: 'Habitaciones',
         icon: 'bed-double',
         route: '/admin/hospitality/rooms',

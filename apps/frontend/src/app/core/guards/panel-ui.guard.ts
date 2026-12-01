@@ -81,8 +81,25 @@ export const panelUiGuard: CanActivateFn = async (
     // Índice pre-F4: las rutas que F4 añade (`MODULE_GATE_ROUTES`) solo
     // alimentan la auditoría y no bloquean.
     const keys = menuFilter.resolveKeysForRoute(state.url);
+    // QUI-1063: una ruta compartida por módulos alternativos
+    // (`MODULE_ROUTE_ANY_OF`, p. ej. Solicitudes de pago: reservas de
+    // servicios u hotel) abre si una de sus keys pasa industria y panel_ui.
+    const openAlternative =
+      keys.length > 1 &&
+      menuFilter.routeAcceptsAnyKey(state.url) &&
+      keys.some((key) => {
+        const { blockedBy } = menuFilter.diagnoseModule(
+          key,
+          tree.length ? tree : undefined,
+        );
+        return (
+          blockedBy !== 'industry' &&
+          blockedBy !== 'user_panel_ui' &&
+          blockedBy !== 'store_panel_ui'
+        );
+      });
     // Ruta sin módulo `panel_ui` en el índice vigente → no la bloquea.
-    if (keys.length) {
+    if (keys.length && !openAlternative) {
       // A.2 (ADR-02, ERR-03): la industria también cierra la URL directa.
       // El mensaje es el de ERR-03, no el ERR-10 de panel_ui: el bloqueo es
       // estructural (giro de la tienda), no un toggle pedible al admin.

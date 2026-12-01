@@ -20,6 +20,7 @@ import {
   MODULE_GATE_ROUTES,
   MODULE_ROUTES,
   MODULE_ROUTE_ALIASES,
+  MODULE_ROUTE_ANY_OF,
   ORG_MODULE_ROUTES,
   STORE_MODULE_BY_KEY,
   STORE_MODULE_CATALOG,
@@ -1610,6 +1611,26 @@ export class MenuFilterService {
   }
 
   /**
+   * True when the route that governs `path` (longest prefix, same index as
+   * `resolveKeysForRoute`) is shared by alternative modules
+   * (`MODULE_ROUTE_ANY_OF`): any one open key opens it (QUI-1063).
+   */
+  routeAcceptsAnyKey(path: string): boolean {
+    const clean = (path.split('?')[0] || '/').replace(/\/+$/, '') || '/';
+    let best = '';
+    for (const route of Object.keys(this.routeKeysIndexCache ??= this.buildRouteKeysIndex())) {
+      const normalized = route.replace(/\/+$/, '');
+      if (
+        (clean === normalized || clean.startsWith(`${normalized}/`)) &&
+        normalized.length > best.length
+      ) {
+        best = normalized;
+      }
+    }
+    return best in MODULE_ROUTE_ANY_OF;
+  }
+
+  /**
    * Keys that govern a route for the access gate (apps-f4 S3): the enforced
    * pre-F4 index plus `MODULE_GATE_ROUTES` for STORE_ADMIN, or
    * `ORG_MODULE_ROUTES` for ORG_ADMIN. Longest prefix wins, as in
@@ -1935,6 +1956,9 @@ export class MenuFilterService {
     }
     for (const [key, routes] of Object.entries(MODULE_ROUTE_ALIASES)) {
       for (const route of routes) (index[route] ??= []).push(key);
+    }
+    for (const [route, keys] of Object.entries(MODULE_ROUTE_ANY_OF)) {
+      index[route] = [...keys];
     }
     return index;
   }
