@@ -775,7 +775,8 @@ export class LodgingBookingEngineService {
       },
       select: { reservation_id: true },
     });
-    for (const reservation_id of new Set(paidHolds.map((p) => p.reservation_id))) {
+    const reservationIds = [...new Set<number>(paidHolds.map((p) => Number(p.reservation_id)))];
+    for (const reservation_id of reservationIds) {
       try {
         await this.finishPaidHold(reservation_id, now);
       } catch (err: unknown) {
