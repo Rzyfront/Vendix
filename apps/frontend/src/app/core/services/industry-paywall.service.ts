@@ -34,7 +34,7 @@ export class IndustryPaywallService {
    */
   readonly title = computed(() => {
     const rule = this.rule();
-    if (!rule) return 'Módulo no disponible en tu industria';
+    if (!rule?.length) return 'Módulo no disponible en tu industria';
     const labels = this.labels(rule);
     return labels.length > 1
       ? `Módulo solo para tiendas de ${this.joinLabels(labels)}`
@@ -43,7 +43,7 @@ export class IndustryPaywallService {
 
   readonly body = computed(() => {
     const rule = this.rule();
-    if (!rule) return 'No disponible en tu industria.';
+    if (!rule?.length) return 'No disponible en tu industria.';
     const labels = this.labels(rule);
     return labels.length > 1
       ? `Este módulo aplica solo a tiendas de ${this.joinLabels(labels)}. Activa una de esas industrias en la configuración de tu tienda para usarlo.`
