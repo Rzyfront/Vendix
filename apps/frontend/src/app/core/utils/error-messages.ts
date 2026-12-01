@@ -1252,6 +1252,21 @@ export const ERROR_MESSAGES: Record<string, string> = {
   INVOICING_DATA_REQUEST_004:
     'Este enlace ya recibió tus datos y sólo se puede usar una vez. La tienda está emitiendo tu factura.',
 
+  // Sesión de producción del día (Producción y Planta)
+  PRODUCTION_SESSION_NOT_FOUND:
+    'No encontramos esa sesión de producción. Recarga la página para ver tu sesión actual.',
+  PRODUCTION_SESSION_ALREADY_CLOSED:
+    'Esta sesión de producción ya estaba cerrada. Recarga la página para ver tu sesión actual.',
+  PRODUCTION_SESSION_NOT_OWNER:
+    'Solo quien abrió la sesión de producción (o un administrador) puede cerrarla.',
+  PRODUCTION_SESSION_REQUIRED:
+    'No tienes una sesión de producción activa. Inicia tu sesión de producción del día para producir.',
+  PRODUCTION_SESSION_EXPIRED:
+    'Tu sesión de producción de un día anterior sigue abierta. Ciérrala e inicia la de hoy para producir.',
+  MFG_PLANT_DEFAULT_LOCKED:
+    'Esta es la planta por defecto. Marca otra planta como «Planta por defecto» antes de desactivarla.',
+  MFG_PLANT_INACTIVE: 'La planta está desactivada. Elige una planta activa.',
+
   // Kitchen tickets (Restaurant Suite Fase K audit jun-2026)
   KDS_STATION_LOCKED:
     'Otro operador tiene esta estación. Pídele que cierre su turno o solicita a un administrador que tome la estación.',

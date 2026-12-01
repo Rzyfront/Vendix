@@ -2,6 +2,8 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseIntPipe,
   Patch,
@@ -63,6 +65,15 @@ export class ManufacturingPlantsController {
   async create(@Body() dto: CreateManufacturingPlantDto) {
     const result = await this.plantsService.create(dto);
     return this.responseService.created(result, 'Planta creada exitosamente');
+  }
+
+  /** «Planta por defecto»: la marca y desmarca la anterior. */
+  @Post(':id/default')
+  @HttpCode(HttpStatus.OK)
+  @Permissions('store:manufacturing:settings:update')
+  async setDefault(@Param('id', ParseIntPipe) id: number) {
+    const result = await this.plantsService.setDefault(id);
+    return this.responseService.updated(result, 'Planta por defecto actualizada');
   }
 
   @Patch(':id')

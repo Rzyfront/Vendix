@@ -102,6 +102,19 @@ export interface UpdateStockParams {
    */
   kds_session_id?: number | null;
   /**
+   * Sesión de producción del día que consumió (o produjo) el movimiento. Solo
+   * la pasa `ProductionOrdersService.complete`; se persiste en
+   * `inventory_transactions.production_session_id`. NULL = sin sesión.
+   */
+  production_session_id?: number | null;
+  /**
+   * Consumo de producción pendiente de atribuir (pedido programado sin sesión
+   * abierta de su planta): planta y día de negocio. La primera sesión de ese día
+   * en esa planta lo reclama. NULL en el resto de movimientos.
+   */
+  production_plant_id?: number | null;
+  production_business_date?: Date | null;
+  /**
    * Explicit opt-in (plan step 9, docs/plans/no-overselling-stock-guard-plan.md)
    * to skip the `Math.max(0, …)` floor and let `quantity_on_hand` /
    * `quantity_available` go NEGATIVE. Default `false` (undefined) — every
@@ -381,6 +394,9 @@ export class StockLevelManager {
         // antes, para los cost layers), así que la fila nace con su costo en vez
         // de necesitar un UPDATE posterior.
         kdsSessionId: params.kds_session_id ?? null,
+        productionSessionId: params.production_session_id ?? null,
+        productionPlantId: params.production_plant_id ?? null,
+        productionBusinessDate: params.production_business_date ?? null,
         unitCost: movementCostSnapshot?.unit_cost ?? null,
         totalCost: movementCostSnapshot?.total_cost ?? null,
       },

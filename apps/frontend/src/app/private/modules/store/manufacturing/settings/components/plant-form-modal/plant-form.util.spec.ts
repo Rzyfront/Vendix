@@ -4,6 +4,7 @@ import {
   managerName,
   plantFormError,
   plantFormValue,
+  productCountLabel,
   toId,
   updatePlantPayload,
 } from './plant-form.util';
@@ -80,5 +81,11 @@ describe('plant-form.util (QUI-1013)', () => {
     expect(managerName({ first_name: 'Ana', last_name: null })).toBe('Ana');
     expect(managerName(null)).toBeNull();
     expect(managerName({ first_name: null, last_name: null })).toBeNull();
+  });
+
+  it('shows how many products each plant makes', () => {
+    expect(productCountLabel(0)).toBe('Sin productos asignados');
+    expect(productCountLabel(1)).toBe('1 producto asignado');
+    expect(productCountLabel(12)).toBe('12 productos asignados');
   });
 });

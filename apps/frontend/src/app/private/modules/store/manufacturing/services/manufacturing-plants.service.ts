@@ -18,7 +18,7 @@ export class ManufacturingPlantsService {
   private readonly basePath = '/store/manufacturing/plants';
   private readonly http = inject(HttpClient);
 
-  /** Active plants by id (the first one is the main plant); `includeInactive` adds the rest. */
+  /** Active plants by id (`is_default` marks the default plant); `includeInactive` adds the rest. */
   list(includeInactive = false): Observable<ManufacturingPlant[]> {
     const params = includeInactive
       ? new HttpParams().set('include_inactive', 'true')
@@ -51,6 +51,18 @@ export class ManufacturingPlantsService {
       .pipe(
         map((res) => res.data),
         catchError((e) => handleManufacturingError(e, 'No se pudo crear la planta')),
+      );
+  }
+
+  /** «Planta por defecto»: marks this plant and unmarks the previous one. */
+  setDefault(id: number): Observable<ManufacturingPlant> {
+    return this.http
+      .post<ApiResponse<ManufacturingPlant>>(`${this.apiUrl}${this.basePath}/${id}/default`, {})
+      .pipe(
+        map((res) => res.data),
+        catchError((e) =>
+          handleManufacturingError(e, 'No se pudo marcar la planta por defecto'),
+        ),
       );
   }
 

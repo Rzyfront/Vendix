@@ -16,6 +16,7 @@ import {
   ProductionSaleMoveResult,
 } from '../interfaces';
 import { ProductionClockService } from './production-clock.service';
+import { ProductionSessionService } from './production-session.service';
 import {
   PRODUCTION_DAY_MAX_LIMIT,
   PRODUCTION_DAY_PAGE_SIZE,
@@ -73,6 +74,7 @@ export class ProductionOrdersService {
   private readonly basePath = '/store/production-orders';
   private http = inject(HttpClient);
   private clock = inject(ProductionClockService);
+  private session = inject(ProductionSessionService);
 
   listPaginated(
     query: ProductionOrderQuery = {},
@@ -227,6 +229,7 @@ export class ProductionOrdersService {
       )
       .pipe(
         map((res) => res.data),
+        this.session.guard(),
         catchError(this.handleError),
       );
   }
@@ -242,6 +245,7 @@ export class ProductionOrdersService {
       )
       .pipe(
         map((res) => res.data),
+        this.session.guard(),
         catchError(this.handleError),
       );
   }
@@ -298,6 +302,7 @@ export class ProductionOrdersService {
       )
       .pipe(
         map((res) => res.data),
+        this.session.guard(),
         catchError(this.handleError),
       );
   }
@@ -311,6 +316,7 @@ export class ProductionOrdersService {
       )
       .pipe(
         map((res) => res.data),
+        this.session.guard(),
         catchError(this.handleError),
       );
   }

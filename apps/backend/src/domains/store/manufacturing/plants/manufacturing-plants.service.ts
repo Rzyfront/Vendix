@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { findDefaultPlantId } from './plant-resolution.util';
 import {
   CreateManufacturingPlantDto,
   ManufacturingPlantManagersQueryDto,
@@ -33,8 +34,13 @@ const STAFF_USER_WHERE = {
 /**
  * QUI-1013 — production plants of the store. Each plant consumes inputs from
  * its input location and puts finished goods into its output location. Plants
- * are deactivated, never deleted. The "main" plant is the active one with the
- * lowest id (the plant the migration made from the old single configuration).
+ * are deactivated, never deleted.
+ *
+ * Planta por defecto (como la estación por defecto del KDS): produce todo lo
+ * que no tiene planta propia (`products.production_plant_id`). Es la activa
+ * marcada `is_default` (una sola por tienda, índice único parcial); sin marca,
+ * la activa de menor id —y por tanto la única, si solo hay una—. `is_main` se
+ * conserva como alias de `is_default` para clientes existentes.
  */
 @Injectable()
 export class ManufacturingPlantsService {
@@ -54,10 +60,22 @@ export class ManufacturingPlantsService {
     const plants = await this.prisma.manufacturing_plants.findMany({
       where: query?.include_inactive ? {} : { is_active: true },
       orderBy: { id: 'asc' },
-      include: PLANT_INCLUDE,
+      include: {
+        ...PLANT_INCLUDE,
+        // Productos asignados a la planta (sin archivados), para Configuración.
+        _count: {
+          select: { products_produced: { where: { state: { not: 'archived' } } } },
+        },
+      },
     });
-    const mainId = plants.find((p) => p.is_active)?.id ?? null;
-    return plants.map((p) => ({ ...p, is_main: p.id === mainId }));
+    const active = plants.filter((p) => p.is_active);
+    const defaultId = (active.find((p) => p.is_default) ?? active[0])?.id ?? null;
+    return plants.map(({ _count, ...p }) => ({
+      ...p,
+      is_default: p.id === defaultId,
+      is_main: p.id === defaultId,
+      product_count: _count?.products_produced ?? 0,
+    }));
   }
 
   async findOne(id: number) {
@@ -162,14 +180,15 @@ export class ManufacturingPlantsService {
   }
 
   async update(id: number, dto: UpdateManufacturingPlantDto) {
-    this.requireStoreId();
+    const store_id = this.requireStoreId();
     const plant = await this.findOne(id);
     if (dto.name !== undefined) await this.assertUniqueName(dto.name, id);
     await this.assertLocation(dto.input_location_id);
     await this.assertLocation(dto.output_location_id);
     await this.assertManager(dto.manager_user_id);
 
-    if (dto.is_active === false && plant.is_active) {
+    const deactivating = dto.is_active === false && plant.is_active;
+    if (deactivating) {
       const open = await this.prisma.production_orders.count({
         where: { plant_id: id, status: { in: [...OPEN_ORDER_STATUSES] } },
       });
@@ -177,6 +196,14 @@ export class ManufacturingPlantsService {
         throw new VendixHttpException(ErrorCodes.MFG_PLANT_HAS_OPEN_ORDERS, undefined, {
           open_orders: open,
         });
+      }
+      // La planta por defecto EFECTIVA (marcada o, sin marca, la activa de menor
+      // id) no se desactiva sin elegir otra (si la hay).
+      if ((await findDefaultPlantId(this.prisma, store_id)) === id) {
+        const others = await this.prisma.manufacturing_plants.count({
+          where: { is_active: true, NOT: { id } },
+        });
+        if (others > 0) throw new VendixHttpException(ErrorCodes.MFG_PLANT_DEFAULT_LOCKED);
       }
     }
 
@@ -196,12 +223,38 @@ export class ManufacturingPlantsService {
             manager_user_id: dto.manager_user_id,
           }),
           ...(dto.is_active !== undefined && { is_active: dto.is_active }),
+          // La última planta activa se desactiva y deja de ser la por defecto.
+          ...(deactivating && { is_default: false }),
           updated_at: new Date(),
         },
       });
     } catch (error) {
       this.rethrowDuplicate(error);
     }
+    return this.findOne(id);
+  }
+
+  /**
+   * «Planta por defecto»: marca esta planta (activa) y desmarca la anterior en
+   * la misma transacción. El índice único parcial
+   * `manufacturing_plants_one_default_per_store` impide dos marcadas.
+   */
+  async setDefault(id: number) {
+    const store_id = this.requireStoreId();
+    const plant = await this.findOne(id);
+    if (!plant.is_active) throw new VendixHttpException(ErrorCodes.MFG_PLANT_INACTIVE);
+    const now = new Date();
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      // Primero se desmarca la anterior: el índice único se valida por sentencia.
+      await tx.manufacturing_plants.updateMany({
+        where: { store_id, is_default: true, NOT: { id } },
+        data: { is_default: false, updated_at: now },
+      });
+      await tx.manufacturing_plants.updateMany({
+        where: { id, store_id },
+        data: { is_default: true, updated_at: now },
+      });
+    });
     return this.findOne(id);
   }
 

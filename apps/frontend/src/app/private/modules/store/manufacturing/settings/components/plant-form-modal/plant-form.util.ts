@@ -71,3 +71,12 @@ export function managerName(
   const name = [manager.first_name, manager.last_name].filter(Boolean).join(' ').trim();
   return name || null;
 }
+
+/**
+ * Products assigned to the plant (Producto → «Dónde se produce» → Planta):
+ * «Sin productos asignados» / «1 producto asignado» / «N productos asignados».
+ */
+export function productCountLabel(count: number): string {
+  if (count <= 0) return 'Sin productos asignados';
+  return count === 1 ? '1 producto asignado' : `${count} productos asignados`;
+}

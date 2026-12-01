@@ -19,6 +19,41 @@ const RECIPES: Record<number, Array<{ component_product_id: number; quantity: nu
 };
 const RECIPE_BY_PRODUCT: Record<number, number> = { 10: 1, 20: 2 };
 
+/**
+ * Atribución del consumo a la sesión del día de la planta (production-attribution.util).
+ * Por defecto: productos sin planta propia, tienda sin plantas y sin sesiones abiertas.
+ */
+function attributionTx(
+  over: {
+    products?: Array<{ id: number; production_plant_id: number | null }>;
+    defaultPlant?: { id: number } | null;
+    inactivePlants?: number[];
+    openSessions?: Array<{ id: number; user_id: number; plant_id: number | null; started_at: Date }>;
+  } = {},
+) {
+  return {
+    products: { findMany: jest.fn().mockResolvedValue(over.products ?? []) },
+    manufacturing_plants: {
+      findFirst: jest.fn().mockResolvedValue(over.defaultPlant ?? null),
+      findMany: jest.fn(async ({ where }: any) =>
+        (where.id.in as number[])
+          .filter((id) => !(over.inactivePlants ?? []).includes(id))
+          .map((id) => ({ id })),
+      ),
+    },
+    production_sessions: {
+      findMany: jest.fn(async ({ where }: any) =>
+        (over.openSessions ?? [])
+          .filter((s) => s.plant_id === where.plant_id)
+          .sort((a, b) => a.started_at.getTime() - b.started_at.getTime()),
+      ),
+    },
+    store_settings: {
+      findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }),
+    },
+  };
+}
+
 const findRecipe = jest.fn(async (product_id: number) => RECIPE_BY_PRODUCT[product_id] ?? null);
 const explode = jest.fn(async (recipe_id: number, units: number) =>
   RECIPES[recipe_id].map((l) => ({ component_product_id: l.component_product_id, quantity: l.quantity * units })),
@@ -152,6 +187,7 @@ describe('expandProduction', () => {
 describe('ScheduledOrderProductionService.start', () => {
   function build(lines: unknown[]) {
     const tx = {
+      ...attributionTx(),
       order_items: {
         findMany: jest.fn().mockResolvedValue(lines),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -216,6 +252,185 @@ describe('ScheduledOrderProductionService.start', () => {
       'scheduled_order.produced',
       expect.objectContaining({ schedule_id: 7, order_id: 40, total_cost: 300, consumed_line_count: 3 }),
     );
+  });
+
+  describe('atribución a la sesión de producción de la planta', () => {
+    const ganache = {
+      ...row,
+      id: 2,
+      product_id: 20,
+      quantity: 100,
+      order_item_options: [],
+    };
+    type Movement = {
+      production_session_id: number | null;
+      production_plant_id: number | null;
+      production_business_date: Date | null;
+    };
+    const movements = (stockLevelManager: {
+      updateStock: jest.Mock;
+    }): Record<number, Movement> =>
+      Object.fromEntries(
+        stockLevelManager.updateStock.mock.calls.map(([p]) => [
+          p.product_id,
+          {
+            production_session_id: p.production_session_id ?? null,
+            production_plant_id: p.production_plant_id ?? null,
+            production_business_date: p.production_business_date ?? null,
+          },
+        ]),
+      );
+
+    beforeEach(() => jest.useFakeTimers().setSystemTime(new Date('2026-12-01T15:00:00.000Z')));
+    afterEach(() => {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    });
+
+    it('con sesión abierta de la planta del producto (o de la planta por defecto) cada consumo se estampa con la sesión de SU planta', async () => {
+      const { service, tx, stockLevelManager } = build([row, ganache]);
+      Object.assign(
+        tx,
+        attributionTx({
+          // La torta tiene planta propia (1); la ganache va a la planta por defecto (2).
+          products: [
+            { id: 10, production_plant_id: 1 },
+            { id: 20, production_plant_id: null },
+          ],
+          defaultPlant: { id: 2 },
+          openSessions: [
+            { id: 56, user_id: 9, plant_id: 1, started_at: new Date('2026-12-01T13:00:00Z') },
+            { id: 55, user_id: 8, plant_id: 1, started_at: new Date('2026-12-01T12:00:00Z') },
+            { id: 60, user_id: 8, plant_id: 2, started_at: new Date('2026-12-01T12:30:00Z') },
+          ],
+        }),
+      );
+
+      await service.start(tx as any, { id: 7, store_id: 3, order_id: 40 });
+
+      const bySession = (id: number) => ({
+        production_session_id: id,
+        production_plant_id: null,
+        production_business_date: null,
+      });
+      // Planta 1: la primera sesión abierta de hoy (55); planta 2: la suya (60).
+      expect(movements(stockLevelManager)).toEqual({
+        501: bySession(55),
+        502: bySession(55),
+        700: bySession(55),
+        601: bySession(60),
+        602: bySession(60),
+      });
+      expect(tx.production_sessions.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            store_id: 3,
+            plant_id: 1,
+            status: 'open',
+            business_date: new Date('2026-12-01T00:00:00.000Z'),
+          },
+        }),
+      );
+    });
+
+    it('si la planta propia del producto está desactivada, su consumo va a la planta por defecto', async () => {
+      const { service, tx, stockLevelManager } = build([row]);
+      Object.assign(
+        tx,
+        attributionTx({
+          products: [{ id: 10, production_plant_id: 1 }],
+          defaultPlant: { id: 2 },
+          inactivePlants: [1],
+          openSessions: [
+            { id: 55, user_id: 8, plant_id: 1, started_at: new Date('2026-12-01T12:00:00Z') },
+            { id: 60, user_id: 8, plant_id: 2, started_at: new Date('2026-12-01T12:30:00Z') },
+          ],
+        }),
+      );
+
+      await service.start(tx as any, { id: 7, store_id: 3, order_id: 40 });
+
+      expect(Object.values(movements(stockLevelManager)).map((m) => m.production_session_id)).toEqual(
+        expect.arrayContaining([60]),
+      );
+      expect(
+        Object.values(movements(stockLevelManager)).every((m) => m.production_session_id === 60),
+      ).toBe(true);
+      expect(tx.manufacturing_plants.findMany).toHaveBeenCalledWith({
+        where: { id: { in: [1] }, store_id: 3, is_active: true },
+        select: { id: true },
+      });
+    });
+
+    it('prefiere la sesión de la planta del operador que pasa el pedido a producción', async () => {
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 3, user_id: 9 } as any);
+      const { service, tx, stockLevelManager } = build([row]);
+      Object.assign(
+        tx,
+        attributionTx({
+          products: [{ id: 10, production_plant_id: 1 }],
+          openSessions: [
+            { id: 55, user_id: 8, plant_id: 1, started_at: new Date('2026-12-01T12:00:00Z') },
+            { id: 56, user_id: 9, plant_id: 1, started_at: new Date('2026-12-01T13:00:00Z') },
+          ],
+        }),
+      );
+
+      await service.start(tx as any, { id: 7, store_id: 3, order_id: 40 });
+
+      Object.values(movements(stockLevelManager)).forEach((m) =>
+        expect(m.production_session_id).toBe(56),
+      );
+    });
+
+    it('sin sesión abierta de la planta NO bloquea: consume igual y deja planta + día de negocio pendientes de atribuir', async () => {
+      const { service, tx, stockLevelManager, eventEmitter } = build([row, ganache]);
+      Object.assign(
+        tx,
+        attributionTx({
+          products: [
+            { id: 10, production_plant_id: 1 },
+            { id: 20, production_plant_id: null },
+          ],
+          defaultPlant: { id: 2 },
+          // Solo la planta 2 tiene sesión abierta hoy.
+          openSessions: [{ id: 60, user_id: 8, plant_id: 2, started_at: new Date('2026-12-01T12:30:00Z') }],
+        }),
+      );
+
+      const after = await service.start(tx as any, { id: 7, store_id: 3, order_id: 40 });
+
+      const pendingPlant1 = {
+        production_session_id: null,
+        production_plant_id: 1,
+        production_business_date: new Date('2026-12-01T00:00:00.000Z'),
+      };
+      const m = movements(stockLevelManager);
+      expect(m[501]).toEqual(pendingPlant1);
+      expect(m[502]).toEqual(pendingPlant1);
+      expect(m[700]).toEqual(pendingPlant1);
+      expect(m[601]).toMatchObject({ production_session_id: 60 });
+      expect(m[602]).toMatchObject({ production_session_id: 60 });
+      (after as () => void)();
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'scheduled_order.produced',
+        expect.objectContaining({ total_cost: 500, consumed_line_count: 5 }),
+      );
+    });
+
+    it('tienda sin plantas y sin sesión: el consumo queda pendiente sin planta, con el día de negocio de la tienda', async () => {
+      const { service, tx, stockLevelManager } = build([row]);
+
+      await service.start(tx as any, { id: 7, store_id: 3, order_id: 40 });
+
+      Object.values(movements(stockLevelManager)).forEach((m) =>
+        expect(m).toEqual({
+          production_session_id: null,
+          production_plant_id: null,
+          production_business_date: new Date('2026-12-01T00:00:00.000Z'),
+        }),
+      );
+    });
   });
 
   it('QUI-989: si al cobrar no se disparó nada, iniciar descuenta la receta base una sola vez, más las adiciones', async () => {
@@ -677,6 +892,7 @@ describe('ScheduledOrderProductionService — linked production orders (QUI-995)
 
   function build(lines: unknown[]) {
     const tx = {
+      ...attributionTx(),
       order_items: {
         findMany: jest.fn().mockResolvedValue(lines),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -817,6 +1033,7 @@ describe('ScheduledOrderProductionService.start — live sync of started product
 
   function build(lines: unknown[], moved = 1, reload?: jest.Mock) {
     const tx = {
+      ...attributionTx(),
       order_items: {
         findMany: jest.fn().mockResolvedValue(lines),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),

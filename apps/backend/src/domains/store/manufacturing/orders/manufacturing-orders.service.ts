@@ -359,6 +359,8 @@ export class ManufacturingOrdersService {
     from: string[],
     to: 'released' | 'in_progress',
     extra: Prisma.production_ordersUncheckedUpdateInput = {},
+    /** Checked after the state, before the write; returns extra columns. */
+    gate?: () => Promise<Prisma.production_ordersUncheckedUpdateInput>,
   ) {
     this.requireStoreId();
     const order = await this.loadOrder(id);
@@ -369,9 +371,10 @@ export class ManufacturingOrdersService {
         { from: order.status, to },
       );
     }
+    const gated = gate ? await gate() : {};
     await this.prisma.production_orders.update({
       where: { id },
-      data: { status: to, updated_at: new Date(), ...extra },
+      data: { status: to, updated_at: new Date(), ...extra, ...gated },
     });
     return this.reloadAndEmit(id);
   }
@@ -380,10 +383,22 @@ export class ManufacturingOrdersService {
     return this.transition(id, ['draft'], 'released');
   }
 
+  /**
+   * Liberar es planificación y no exige sesión; iniciar sí: sin sesión de
+   * producción activa de hoy no se inicia (como en restaurante). Completar
+   * pasa por `ProductionOrdersService.complete`, que aplica la misma regla.
+   */
   start(id: number) {
-    return this.transition(id, ['released'], 'in_progress', {
-      started_at: new Date(),
-    });
+    return this.transition(
+      id,
+      ['released'],
+      'in_progress',
+      { started_at: new Date() },
+      async () => {
+        const sessionId = await this.productionOrders.assertProductionSession();
+        return sessionId != null ? { production_session_id: sessionId } : {};
+      },
+    );
   }
 
   async cancel(id: number) {

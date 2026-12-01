@@ -7624,6 +7624,38 @@ export const ErrorCodes = {
     devMessage:
       'Esta orden es de Planta: libérala desde su detalle de Planta.',
   },
+  // Sesión de producción del día (production_sessions).
+  PRODUCTION_SESSION_NOT_FOUND: {
+    code: 'PRODUCTION_SESSION_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Sesión de producción no encontrada',
+  },
+  PRODUCTION_SESSION_ALREADY_CLOSED: {
+    code: 'PRODUCTION_SESSION_ALREADY_CLOSED',
+    httpStatus: 409,
+    devMessage: 'La sesión de producción ya está cerrada',
+  },
+  // Solo quien abrió la sesión (u owner/admin) puede cerrarla.
+  PRODUCTION_SESSION_NOT_OWNER: {
+    code: 'PRODUCTION_SESSION_NOT_OWNER',
+    httpStatus: 403,
+    devMessage: 'Solo quien abrió la sesión de producción (o un administrador) puede cerrarla',
+  },
+  // Sesión de producción del día (production_sessions). Sin sesión activa de
+  // hoy no se inicia ni se produce una orden: es la regla, sin flag.
+  PRODUCTION_SESSION_REQUIRED: {
+    code: 'PRODUCTION_SESSION_REQUIRED',
+    httpStatus: 409,
+    devMessage:
+      'No tienes una sesión de producción activa. Inicia tu sesión de producción del día para producir.',
+  },
+  // La sesión abierta es de un día de negocio anterior (quedó sin cerrar).
+  PRODUCTION_SESSION_EXPIRED: {
+    code: 'PRODUCTION_SESSION_EXPIRED',
+    httpStatus: 409,
+    devMessage:
+      'Tu sesión de producción de un día anterior sigue abierta. Ciérrala e inicia la de hoy para producir.',
+  },
   PRODUCTION_ORDER_RESTART_NOT_LINKED: {
     code: 'PRODUCTION_ORDER_RESTART_NOT_LINKED',
     httpStatus: 409,
@@ -7769,6 +7801,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'La planta tiene órdenes de producción abiertas: termínalas, cancélalas o muévelas a otra planta antes de desactivarla',
+  },
+  MFG_PLANT_DEFAULT_LOCKED: {
+    code: 'MFG_PLANT_DEFAULT_LOCKED',
+    httpStatus: 409,
+    devMessage:
+      'Es la planta por defecto: marca otra planta como «Planta por defecto» antes de desactivarla',
   },
 
   // ── Kitchen Fire (Restaurant Suite Fase D) ─────────────────────────

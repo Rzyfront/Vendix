@@ -32,6 +32,7 @@ import {
 } from '../../../../../../../shared/components';
 import { formatStoreDateTime, storeToday } from '../../../../../../../shared/utils/date.util';
 import { ManufacturingOrdersService, injectPlantSession } from '../../../../manufacturing/services';
+import { groupCardsByPlant, plantOrderCountLabel } from '../../utils/production-plant-groups.util';
 import { addDays, fullDate } from '../../../../scheduled-orders/utils/ymd.util';
 import {
   ProductionDayCard,
@@ -52,6 +53,7 @@ import {
 } from '../../services';
 import { ProductionOrderDetailModalComponent } from '../production-order-detail/production-order-detail-modal.component';
 import { ProductionDaySuppliesComponent } from '../production-day-supplies/production-day-supplies.component';
+import { ProductionSessionBarComponent } from '../production-session-bar/production-session-bar.component';
 import {
   ProductionTimerView,
   buildTimerView,
@@ -63,6 +65,8 @@ interface HourGroup {
   key: string;
   label: string;
   cards: ProductionDayCard[];
+  /** Planta, «Todas las plantas»: the first hour of each plant opens its heading. */
+  plant?: { label: string; count: string };
 }
 
 const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -91,6 +95,7 @@ const NO_TIME_KEY = 'no-time';
     EmptyStateComponent,
     ProductionOrderDetailModalComponent,
     ProductionDaySuppliesComponent,
+    ProductionSessionBarComponent,
   ],
   template: `
     <div class="w-full overflow-x-hidden">
@@ -134,6 +139,8 @@ const NO_TIME_KEY = 'no-time';
           [loading]="loading() && !data()"
         />
       </div>
+
+      <app-production-session-bar [refreshToken]="data()" />
 
       <app-production-day-supplies
         [date]="date()"
@@ -194,6 +201,7 @@ const NO_TIME_KEY = 'no-time';
                   aria-label="Planta"
                   (change)="plantSession.selectFrom($event)"
                 >
+                  <option value="all" [selected]="plantSession.allPlants()">Todas las plantas</option>
                   @for (plant of plantSession.plants(); track plant.id) {
                     <option [value]="plant.id" [selected]="plant.id === plantSession.plantId()">
                       {{ plant.name }}
@@ -228,6 +236,15 @@ const NO_TIME_KEY = 'no-time';
         } @else {
           <div class="flex flex-col gap-5 px-2 pb-4 pt-3 md:p-6">
             @for (group of groups(); track group.key) {
+              @if (group.plant; as plant) {
+                <h3
+                  class="flex items-center gap-2 border-b border-border pb-1.5 text-sm font-semibold text-text-primary"
+                >
+                  <span class="text-text-secondary"><app-icon name="factory" [size]="16"></app-icon></span>
+                  <span class="min-w-0 truncate">{{ plant.label }}</span>
+                  <app-badge variant="neutral" size="xs">{{ plant.count }}</app-badge>
+                </h3>
+              }
               <section class="flex gap-3">
                 <div
                   class="w-12 shrink-0 pt-1 text-right text-xs font-bold text-text-secondary md:w-16 md:text-sm"
@@ -316,6 +333,9 @@ const NO_TIME_KEY = 'no-time';
                                     </span>
                                     <span class="block truncate text-xs text-text-secondary">
                                       {{ po.order_number }}
+                                      @if (po.plant_name) {
+                                        · {{ po.plant_name }}
+                                      }
                                     </span>
                                   </button>
                                   <app-badge [variant]="orderBadgeVariant(po.status)" size="xs">
@@ -511,6 +531,19 @@ export class ProductionActiveComponent {
 
   readonly groups = computed<HourGroup[]>(() => {
     const cards = this.data()?.cards ?? [];
+    if (!this.plantSession.allPlants()) return this.groupByHour(cards);
+    // Planta, «Todas las plantas»: the day split by plant, each with its own hours.
+    return groupCardsByPlant(cards).flatMap((section) =>
+      this.groupByHour(section.cards).map((group, i) => ({
+        ...group,
+        key: `${section.key}:${group.key}`,
+        plant: i === 0 ? { label: section.label, count: plantOrderCountLabel(section.order_count) } : undefined,
+      })),
+    );
+  });
+
+  /** Cards grouped by the hour of `due_at`, in the order the server sent them. */
+  private groupByHour(cards: readonly ProductionDayCard[]): HourGroup[] {
     const byHour = new Map<string, HourGroup>();
     for (const card of cards) {
       const hour = this.hourOf(card.due_at);
@@ -523,7 +556,7 @@ export class ProductionActiveComponent {
       group.cards.push(card);
     }
     return [...byHour.values()];
-  });
+  }
 
   // --- shared 1 s ticker (only while something is in progress) -------------
   /** S25: hora corregida con el desfase del servidor (ver `ProductionClockService`). */
