@@ -880,6 +880,10 @@ export class RefundFlowService {
       include_shipping: dto.include_shipping,
       include_pending_states: true,
     });
+    // QUI-576 (P0-2, regla A) — dinero que sale por el canal: el valor
+    // devuelto menos la retención sufrida reversada. Sin retención (o un
+    // resultado sin el campo) es exactamente `total_refund`.
+    const cashRefund = Number(calculation.cash_refund ?? calculation.total_refund);
 
     // REFUND OVERHAUL — resolve missing location_id for `restock` and `write_off`
     // to the store's canonical default warehouse. Fallback chain mirrors
@@ -1351,7 +1355,10 @@ export class RefundFlowService {
             typeByPaymentId: new Map(
               (order.payments ?? []).map((p) => [p.id, paymentTypeOf(p)]),
             ),
-            total: Number(calculation.total_refund),
+            // QUI-576 (P0-2) — sale el dinero NETO: la retención sufrida
+            // reversada no se le devuelve al cliente (vuelve a 1355xx en el
+            // asiento). Sin retención `cash_refund === total_refund`.
+            total: cashRefund,
             refundId: completedRefund.id,
           },
           tx,
@@ -1401,7 +1408,7 @@ export class RefundFlowService {
             const dispatchResult = await this.dispatchRefundProcessor(
               order,
               completedRefund,
-              Number(calculation.total_refund),
+              cashRefund,
             );
             dispatchStatus = dispatchResult.status;
           } catch (err) {
@@ -1462,7 +1469,9 @@ export class RefundFlowService {
               order_id: orderId,
               organization_id: order.stores?.organization_id,
               store_id: order.store_id,
-              amount: calculation.total_refund,
+              // QUI-576 (P0-2) — `amount` es lo que sale por el canal (neto);
+              // el valor devuelto (bruto) = amount + Σ withholding_reversal.
+              amount: cashRefund,
               subtotal: calculation.subtotal_refund,
               // Productos + impuesto del envío devuelto.
               tax: refund_tax_total,
@@ -1482,6 +1491,11 @@ export class RefundFlowService {
               // adivinarlo desde `refund_method` (que es intención del
               // operador, no el canal final).
               effective_channel: effectiveChannel,
+              // QUI-576 (P0-2) — reversa de la retención sufrida por concepto
+              // (CR 1355xx). Aditivo: ausente/[] sin retención.
+              ...(calculation.withholding_reversal_lines?.length
+                ? { withholding_reversal: calculation.withholding_reversal_lines }
+                : {}),
             });
           }
 
@@ -1574,7 +1588,7 @@ export class RefundFlowService {
           try {
             await this.walletService.creditForRefund(
               order.customer_id,
-              Number(calculation.total_refund),
+              cashRefund,
               {
                 refund_id: completedRefund.id,
                 order_id: orderId,
@@ -1582,7 +1596,7 @@ export class RefundFlowService {
               },
             );
             this.logger.log(
-              `Wallet credited: customer=${order.customer_id} amount=${calculation.total_refund} refund=#${completedRefund.id}`,
+              `Wallet credited: customer=${order.customer_id} amount=${cashRefund} refund=#${completedRefund.id}`,
             );
           } catch (e) {
             this.logger.error(

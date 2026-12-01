@@ -8,6 +8,12 @@ import { Prisma, refunds_state_enum } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { prorateShippingTaxRefundCents } from '../../../shipping/utils/shipping-tax.util';
 import { projectOrderInvoiceLines } from '../../../invoicing/utils/order-invoice-lines.util';
+import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
+import { buildWithholdingAccountRole } from '@common/interfaces/withholding-breakdown.interface';
+import {
+  paymentWithheldDecimal,
+  settledPaymentDecimal,
+} from '../../../payments/utils/payment-settled-amount.util';
 
 /** Step 1 (CP-REFUND-FLOW-REDESIGN): states that reserve ceiling once the
  * caller opts into a pending-aware ceiling. `failed` never reserves;
@@ -133,6 +139,68 @@ export interface RefundCalculationResult {
   is_full_refund: boolean;
   already_refunded: number;
   max_refundable: number;
+  /**
+   * QUI-576 (P0-2, regla A) — retención sufrida que esta devolución reversa
+   * (cuentas 1355xx). En una venta POS de contado a un cliente agente
+   * retenedor la orden se saldó con `payments.amount` (neto) +
+   * `payments.withheld_amount`: el techo es lo saldado y la retención se
+   * reversa en proporción a `total_refund / saldado`, al centavo, con el
+   * residuo en la devolución que agota el techo. 0 sin retención.
+   */
+  withholding_reversal: number;
+  /**
+   * Dinero que sale (caja, banco, pasarela o wallet):
+   * `total_refund − withholding_reversal`. Igual a `total_refund` sin
+   * retención.
+   */
+  cash_refund: number;
+  /**
+   * `withholding_reversal` por concepto, en proporción a las filas
+   * `withholding_calculations` sufridas de la orden (Σ = reversa al
+   * centavo). `[]` sin retención.
+   */
+  withholding_reversal_lines: WithholdingLine[];
+}
+
+const toCents = (value: Prisma.Decimal | number) =>
+  new Prisma.Decimal(value).times(100).toDecimalPlaces(0).toNumber();
+
+/**
+ * QUI-576 (P0-2) — retención que reversa UNA devolución de valor `grossCents`
+ * sobre una orden saldada por `settledCents` con `withheldCents` de retención.
+ * Proporcional y redondeada al centavo (half-up), acotada a lo que queda por
+ * reversar. Determinista: con ella se reconstruye lo ya reversado por las
+ * devoluciones previas (no hay columna persistida).
+ */
+function proportionalWithholdingCents(
+  grossCents: number,
+  settledCents: number,
+  withheldCents: number,
+): number {
+  if (grossCents <= 0 || settledCents <= 0 || withheldCents <= 0) return 0;
+  return new Prisma.Decimal(grossCents)
+    .times(withheldCents)
+    .div(settledCents)
+    .toDecimalPlaces(0, Prisma.Decimal.ROUND_HALF_UP)
+    .toNumber();
+}
+
+/** Reparte `amountCents` sobre `weights` por mayor residuo; Σ = amountCents. */
+function allocateCents(amountCents: number, weights: number[]): number[] {
+  const total = weights.reduce((a, b) => a + b, 0);
+  if (total <= 0 || amountCents <= 0) return weights.map(() => 0);
+  const raw = weights.map((w) => (amountCents * w) / total);
+  const floors = raw.map((r) => Math.floor(r));
+  let left = amountCents - floors.reduce((a, b) => a + b, 0);
+  const order = raw
+    .map((r, i) => ({ i, frac: r - Math.floor(r) }))
+    .sort((a, b) => b.frac - a.frac || a.i - b.i);
+  for (const { i } of order) {
+    if (left <= 0) break;
+    floors[i] += 1;
+    left -= 1;
+  }
+  return floors;
 }
 
 export interface CalculateRefundParams {
@@ -173,16 +241,23 @@ export class RefundCalculationService {
     order: {
       id: number;
       store_id: number;
-      payments?: { id: number; amount: Prisma.Decimal | number }[];
+      payments?: {
+        id: number;
+        amount: Prisma.Decimal | number;
+        withheld_amount?: Prisma.Decimal | number | null;
+      }[];
     },
     client: Prisma.TransactionClient | StorePrismaService,
   ): Promise<number> {
+    // QUI-576 (P0-2) — cada pago cuenta lo que SALDÓ (`amount +
+    // withheld_amount`): la retención sufrida de un cobro POS de contado es
+    // parte de lo pagado. Sin retención es `amount` intacto.
     const payments = order.payments ?? [];
     const counted_payments = new Map(
-      payments.map((p) => [p.id, new Prisma.Decimal(p.amount)]),
+      payments.map((p) => [p.id, settledPaymentDecimal(p)]),
     );
     let paid = payments.reduce(
-      (sum, p) => sum.plus(p.amount),
+      (sum, p) => sum.plus(settledPaymentDecimal(p)),
       new Prisma.Decimal(0),
     );
 
@@ -249,7 +324,7 @@ export class RefundCalculationService {
               in: ['succeeded', 'captured', 'partially_refunded', 'refunded'],
             },
           },
-          select: { id: true, amount: true },
+          select: { id: true, amount: true, withheld_amount: true },
         },
         refunds: {
           where: include_pending_states
@@ -507,6 +582,59 @@ export class RefundCalculationService {
       );
     }
 
+    // QUI-576 (P0-2, regla A) — reversa proporcional de la retención sufrida.
+    // `refunds.amount` guarda el valor devuelto (bruto, igual que
+    // `total_refund`); lo ya reversado por las devoluciones previas se
+    // reconstruye con la misma fórmula y la suma nunca pasa la retención.
+    const total_refund_cents = Math.round(total_refund * 100);
+    const withheld_cents = (order.payments ?? []).reduce(
+      (sum, p) => sum + toCents(paymentWithheldDecimal(p)),
+      0,
+    );
+    let withholding_reversal_cents = 0;
+    let prior_reversed_cents = 0;
+    if (withheld_cents > 0 && total_refund_cents > 0) {
+      const settled_cents = (order.payments ?? []).reduce(
+        (sum, p) => sum + toCents(settledPaymentDecimal(p)),
+        0,
+      );
+      for (const prior of order.refunds) {
+        prior_reversed_cents += Math.min(
+          Math.max(0, withheld_cents - prior_reversed_cents),
+          proportionalWithholdingCents(
+            toCents(new Prisma.Decimal(prior.amount ?? 0)),
+            settled_cents,
+            withheld_cents,
+          ),
+        );
+      }
+      const remaining_cents = Math.max(0, withheld_cents - prior_reversed_cents);
+      // La devolución que agota el techo se lleva el residuo exacto.
+      const exhausts_ceiling = total_refund_cents >= Math.round(max_refundable * 100) - 1;
+      withholding_reversal_cents = Math.min(
+        total_refund_cents,
+        exhausts_ceiling
+          ? remaining_cents
+          : Math.min(
+              remaining_cents,
+              proportionalWithholdingCents(
+                total_refund_cents,
+                settled_cents,
+                withheld_cents,
+              ),
+            ),
+      );
+    }
+    const withholding_reversal_lines =
+      withholding_reversal_cents > 0
+        ? await this.buildWithholdingReversalLines(
+            order_id,
+            prior_reversed_cents,
+            withholding_reversal_cents,
+            client,
+          )
+        : [];
+
     // Coverage is per original line. Excess historical units of one product
     // must never stand in for units still outstanding on another product.
     // The non-empty guard closes the vacuous-truth promotion: once cancelled
@@ -548,7 +676,81 @@ export class RefundCalculationService {
       is_full_refund,
       already_refunded,
       max_refundable: Math.round(max_refundable * 100) / 100,
+      withholding_reversal: withholding_reversal_cents / 100,
+      cash_refund: (total_refund_cents - withholding_reversal_cents) / 100,
+      withholding_reversal_lines,
     };
+  }
+
+  /**
+   * QUI-576 (P0-2) — reparte la reversa entre los conceptos de la retención
+   * sufrida de la orden (`withholding_calculations`, role `suffered`), en
+   * proporción a su monto y al centavo (mayor residuo sobre lo ACUMULADO:
+   * reparto de `prior + actual` menos reparto de `prior`, así la devolución
+   * que completa la reversa cierra cada concepto al centavo). Mismas líneas que el
+   * cobro POS emitió en `payment.received`: el asiento resuelve la misma
+   * cuenta 1355xx por `account_role`. Sin filas (dato histórico) queda una
+   * sola línea de retefuente por el total, para que el asiento cuadre.
+   */
+  private async buildWithholdingReversalLines(
+    orderId: number,
+    priorReversedCents: number,
+    reversalCents: number,
+    client: Prisma.TransactionClient | StorePrismaService,
+  ): Promise<WithholdingLine[]> {
+    const rows = await client.withholding_calculations.findMany({
+      where: { order_id: orderId, role: 'suffered' },
+      select: {
+        concept_id: true,
+        withholding_type: true,
+        base_amount: true,
+        withholding_rate: true,
+        withholding_amount: true,
+        concept: { select: { code: true } },
+      },
+      orderBy: { id: 'asc' },
+    });
+    const typed = (rows ?? []).filter(
+      (row) =>
+        row.withholding_type != null && toCents(row.withholding_amount ?? 0) > 0,
+    );
+    if (typed.length === 0) {
+      return [
+        {
+          withholding_type: 'retefuente',
+          concept_code: '',
+          rate: 0,
+          base: 0,
+          amount: reversalCents / 100,
+          role: 'suffered',
+          account_role: buildWithholdingAccountRole('suffered', 'retefuente'),
+        },
+      ];
+    }
+    const weights = typed.map((row) => toCents(row.withholding_amount ?? 0));
+    const before = allocateCents(priorReversedCents, weights);
+    const after = allocateCents(priorReversedCents + reversalCents, weights);
+    let shares = after.map((cents, index) => cents - before[index]);
+    // Paradoja del mayor residuo (rarísima): si el acumulado deja un concepto
+    // negativo se reparte sólo esta devolución.
+    if (shares.some((cents) => cents < 0)) {
+      shares = allocateCents(reversalCents, weights);
+    }
+    return typed
+      .map((row, index) => ({
+        withholding_type: row.withholding_type!,
+        concept_code: row.concept?.code ?? '',
+        concept_id: row.concept_id,
+        rate: Number(row.withholding_rate),
+        base: Number(row.base_amount),
+        amount: shares[index] / 100,
+        role: 'suffered' as const,
+        account_role: buildWithholdingAccountRole(
+          'suffered',
+          row.withholding_type!,
+        ),
+      }))
+      .filter((line) => line.amount > 0);
   }
 
   /** Cancellation refunds are payment-scoped, not item-return requests. Keep

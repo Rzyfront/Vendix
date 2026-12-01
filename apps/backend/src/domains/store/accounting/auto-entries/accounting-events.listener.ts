@@ -981,6 +981,8 @@ export class AccountingEventsListener {
     source?: 'return_order';
     /** Manual completion has a transactional delivery row; never post twice. */
     accounting_delivery?: 'manual_durable';
+    /** QUI-576 (P0-2) — retención sufrida reversada (CR 1355xx). */
+    withholding_reversal?: WithholdingLine[];
   }) {
     if (event.accounting_delivery === 'manual_durable') return;
     try {
@@ -1008,6 +1010,9 @@ export class AccountingEventsListener {
         effective_channel: event.effective_channel,
         order_id: event.order_id != null ? Number(event.order_id) : undefined,
         source: event.source === 'return_order' ? 'return_order' : undefined,
+        ...(event.withholding_reversal?.length
+          ? { withholding_reversal: event.withholding_reversal }
+          : {}),
       });
       this.logger.log(
         `Auto-entry created for refund.completed #${event.refund_id}`,

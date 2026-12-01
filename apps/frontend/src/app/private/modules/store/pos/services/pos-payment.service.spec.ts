@@ -282,12 +282,23 @@ describe('PosPaymentService.processSaleWithPayment — prior table status', () =
     expect(payload.amount_received).toBe(1100);
   });
 
-  it('defaults cash received to payable total including the tip', async () => {
+  // QUI-576 (P2-2): sin `cashReceived` el POS omite `amount_received` y el
+  // backend usa el total a cobrar (grand_total con propina, menos la retención
+  // sufrida si la hay). Con `cashReceived` se manda tal cual.
+  it('omits amount_received without cashReceived so the backend uses the payable total', async () => {
     post.and.returnValue(of({ data: { success: true, order: { id: 1124 } } }));
     await firstValueFrom(service.processSaleWithPayment(cart, {
       ...request, tip_amount: 100,
     }, 'current_user'));
-    expect(post.calls.mostRecent().args[1].amount_received).toBe(1100);
+    expect('amount_received' in post.calls.mostRecent().args[1]).toBeFalse();
+  });
+
+  it('sends amount_received when the cashier typed the cash received', async () => {
+    post.and.returnValue(of({ data: { success: true, order: { id: 1124 } } }));
+    await firstValueFrom(service.processSaleWithPayment(cart, {
+      ...request, tip_amount: 100, cashReceived: 2000,
+    }, 'current_user'));
+    expect(post.calls.mostRecent().args[1].amount_received).toBe(2000);
   });
 });
 
@@ -390,11 +401,12 @@ describe('PosPaymentService.processShippingSale — B7 nota de envío + B11 cobr
     expect(payload.payments[1].amount).toBe(600);
   });
 
-  it('defaults delivery cash received to shipping plus tip', async () => {
+  // QUI-576 (P2-2): sin `cashReceived` se omite y el backend usa el total a cobrar.
+  it('omits delivery amount_received without cashReceived', async () => {
     await firstValueFrom(service.processShippingSale(cart(), shipping, {
       paymentMethod: { id: '1', type: 'cash' }, tip_amount: 100,
     } as any, 'current_user'));
-    expect(post.calls.mostRecent().args[1].amount_received).toBe(1600);
+    expect('amount_received' in post.calls.mostRecent().args[1]).toBeFalse();
   });
 });
 
