@@ -327,14 +327,32 @@ describe('Reservation order (QUI-1063)', () => {
       const done = await LodgingFolioService.cancelReservationFolioInTx(tx as any, {
         store_id: 3,
         reservation_id: 1,
+        reservation_number: 'H-0025',
+        to: 'cancelled',
         reason: 'Cliente desistió',
         now,
       });
 
       expect(done).toBe(true);
       expect(orders[0]).toMatchObject({ state: 'cancelled', remaining_balance: 0 });
-      expect(orders[0].internal_notes).toBe('Reserva cancelada: Cliente desistió');
+      expect(orders[0].internal_notes).toBe('Reserva H-0025 cancelada: Cliente desistió');
       expect(folios[0]).toMatchObject({ status: 'closed', closed_at: now });
+    });
+
+    it('a no-show keeps the reservation number and is not labelled as cancelled', async () => {
+      const { tx, orders } = build({ folio: true });
+
+      const done = await LodgingFolioService.cancelReservationFolioInTx(tx as any, {
+        store_id: 3,
+        reservation_id: 1,
+        reservation_number: 'H-0027',
+        to: 'no_show',
+        reason: 'No llegó',
+        now: new Date(),
+      });
+
+      expect(done).toBe(true);
+      expect(orders[0].internal_notes).toBe('Reserva H-0027 marcada como no-show: No llegó');
     });
 
     it('an order with money on it is left for the desk', async () => {
@@ -343,6 +361,8 @@ describe('Reservation order (QUI-1063)', () => {
       const done = await LodgingFolioService.cancelReservationFolioInTx(tx as any, {
         store_id: 3,
         reservation_id: 1,
+        reservation_number: 'H-0025',
+        to: 'cancelled',
         reason: null,
         now: new Date(),
       });
@@ -358,6 +378,8 @@ describe('Reservation order (QUI-1063)', () => {
       const done = await LodgingFolioService.cancelReservationFolioInTx(tx as any, {
         store_id: 3,
         reservation_id: 1,
+        reservation_number: 'H-0025',
+        to: 'cancelled',
         reason: null,
         now: new Date(),
       });
@@ -372,6 +394,8 @@ describe('Reservation order (QUI-1063)', () => {
       const done = await LodgingFolioService.cancelReservationFolioInTx(tx as any, {
         store_id: 4,
         reservation_id: 1,
+        reservation_number: 'H-0025',
+        to: 'cancelled',
         reason: null,
         now: new Date(),
       });

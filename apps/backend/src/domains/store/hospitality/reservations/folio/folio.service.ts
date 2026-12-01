@@ -772,7 +772,16 @@ export class LodgingFolioService {
    */
   static async cancelReservationFolioInTx(
     tx: Tx,
-    input: { store_id: number; reservation_id: number; reason: string | null; now: Date },
+    input: {
+      store_id: number;
+      reservation_id: number;
+      /** «H-0025»: the note keeps which reservation the order came from. */
+      reservation_number: string;
+      /** Target status: the note says «cancelada» or «marcada como no-show». */
+      to: 'cancelled' | 'no_show';
+      reason: string | null;
+      now: Date;
+    },
   ): Promise<boolean> {
     const folio = await tx.lodging_folios.findFirst({
       where: { reservation_id: input.reservation_id, store_id: input.store_id, status: 'open' },
@@ -789,7 +798,9 @@ export class LodgingFolioService {
       data: {
         state: 'cancelled',
         remaining_balance: 0,
-        internal_notes: `Reserva cancelada${input.reason ? `: ${input.reason}` : ''}`.slice(0, 500),
+        internal_notes: `Reserva ${input.reservation_number} ${
+          input.to === 'no_show' ? 'marcada como no-show' : 'cancelada'
+        }${input.reason ? `: ${input.reason}` : ''}`.slice(0, 500),
         updated_at: input.now,
       },
     });

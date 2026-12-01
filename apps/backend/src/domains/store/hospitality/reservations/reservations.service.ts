@@ -523,6 +523,8 @@ export class LodgingReservationsService {
         await LodgingFolioService.cancelReservationFolioInTx(tx, {
           store_id: current.store_id,
           reservation_id: id,
+          reservation_number: current.reservation_number,
+          to,
           reason,
           now,
         });

@@ -1688,7 +1688,19 @@
                     <p class="text-sm font-bold text-gray-900">
                       {{ step.label }}
                     </p>
-                    @if (isLegacyTimeline()) {
+                    @if (step.data && isLodgingDepositEvent(step.data)) {
+                      <!-- QUI-1063 — paso de solo lectura del libro de anticipos
+                           de la reserva (ambas ramas del historial). -->
+                      <p
+                        class="text-xs text-gray-500 mt-1"
+                        data-testid="order-timeline-lodging-deposit"
+                      >
+                        Registrado en la reserva
+                        <span class="font-semibold text-gray-700">{{
+                          step.data.payload?.reservation_number
+                        }}</span>
+                      </p>
+                    } @else if (isLegacyTimeline()) {
                       <!-- órdenes anteriores al cambio (order-truth-and-invoice-tz):
                            timeline audit_logs, sin tocar — mismo markup de siempre. -->
                       @if (step.data) {
@@ -2991,6 +3003,76 @@
                 >
                   Reserva {{ reservation.reservation_number }}
                 </h3>
+                <!-- QUI-1063 — anticipo y saldo tras anticipo, visibles. Solo
+                     lectura: el anticipo sigue siendo anticipo de cliente;
+                     «Pagado» y el estado de pago no cambian. -->
+                @if (
+                  reservation.deposit_summary;
+                  as summary
+                ) {
+                  @if (hasReceivedLodgingDeposit(summary)) {
+                    <div
+                      class="p-3 rounded-lg border border-primary/30 bg-primary/5 space-y-1.5"
+                      data-testid="order-lodging-deposit-summary"
+                    >
+                      <div class="flex justify-between items-start gap-3 text-sm">
+                        <span class="text-text-secondary">
+                          Anticipo de la reserva {{ reservation.reservation_number }}
+                          @if (singleReceivedDeposit(reservation.deposits); as single) {
+                            <span class="block text-xs">
+                              {{ single.method_label }}
+                              @if (single.created_at) {
+                                · {{ lodgingDepositDate(single.created_at) }}
+                              }
+                            </span>
+                          }
+                        </span>
+                        <span
+                          class="font-bold text-gray-900"
+                          data-testid="order-lodging-deposit-received"
+                          >{{ (+summary.received) | currency }}</span
+                        >
+                      </div>
+                      @if (isLodgingOrderClosed(orderData.state)) {
+                        <!-- Orden cancelada/reembolsada: no hay saldo por
+                             cobrar y lo que quede del anticipo no se aplica
+                             a esta orden. -->
+                        @if (summary.available !== '0.00') {
+                          <div class="flex justify-between items-center text-xs">
+                            <span class="text-text-secondary"
+                              >Saldo del anticipo en la reserva (no se aplica a
+                              esta orden)</span
+                            >
+                            <span class="font-semibold text-gray-700">{{
+                              (+summary.available) | currency
+                            }}</span>
+                          </div>
+                        }
+                      } @else {
+                        @if (summary.available !== summary.received) {
+                          <div class="flex justify-between items-center text-xs">
+                            <span class="text-text-secondary"
+                              >Disponible del anticipo</span
+                            >
+                            <span class="font-semibold text-gray-700">{{
+                              (+summary.available) | currency
+                            }}</span>
+                          </div>
+                        }
+                        <div class="flex justify-between items-center text-sm">
+                          <span class="text-text-secondary"
+                            >Saldo pendiente tras anticipo</span
+                          >
+                          <span
+                            class="font-bold text-gray-900"
+                            data-testid="order-lodging-pending-balance"
+                            >{{ (+summary.pending_balance) | currency }}</span
+                          >
+                        </div>
+                      }
+                    </div>
+                  }
+                }
                 <div
                   class="p-3 bg-[var(--color-surface)] rounded-lg border border-border"
                 >

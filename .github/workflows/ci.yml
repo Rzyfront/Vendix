@@ -697,6 +697,7 @@ jobs:
           --include='**/orders/components/order-payment-modal/order-payment-modal.component.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.component.spec.ts'
           --include='**/orders/pages/order-details/cancel-order-default-disposition.spec.ts'
+          --include='**/orders/pages/order-details/lodging-order-deposit.util.spec.ts'
           --include='**/shared/components/item-cancellation-modal/item-cancellation-modal.component.spec.ts'
           --include='**/dispatch-notes/components/wizard/route-step.component.spec.ts'
           --include='**/orders/utils/fiscal-alert-dictionary.spec.ts'

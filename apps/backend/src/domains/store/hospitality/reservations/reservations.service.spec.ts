@@ -1355,9 +1355,33 @@ describe('LodgingReservationsService', () => {
       expect(cancelFolio).toHaveBeenCalledWith(expect.anything(), {
         store_id: 5,
         reservation_id: created.id,
+        reservation_number: created.reservation_number,
+        to: 'cancelled',
         reason: 'Cliente desistió',
         now: expect.any(Date),
       });
+    });
+
+    it('el no-show cancela la orden con to: no_show y el número de la reserva', async () => {
+      jest.useFakeTimers({ now: new Date('2026-11-09T15:00:00Z'), doNotFake: ['setImmediate', 'nextTick'] });
+      try {
+        const { service } = build(1);
+        const cancelFolio = jest.spyOn(LodgingFolioService, 'cancelReservationFolioInTx').mockResolvedValue(true);
+        const created = await service.create(sale(stay));
+
+        jest.setSystemTime(new Date('2026-11-10T23:00:00Z'));
+        await service.markNoShow(created.id, 'No llegó');
+        expect(cancelFolio).toHaveBeenCalledWith(expect.anything(), {
+          store_id: 5,
+          reservation_id: created.id,
+          reservation_number: created.reservation_number,
+          to: 'no_show',
+          reason: 'No llegó',
+          now: expect.any(Date),
+        });
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('un hold vencido que se libera no tiene orden que cancelar pero se revisa igual', async () => {

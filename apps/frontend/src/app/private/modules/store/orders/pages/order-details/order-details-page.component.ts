@@ -292,6 +292,16 @@ import {
   type FiscalAlertEntry,
 } from '../../utils/fiscal-alert-dictionary';
 import { formatOrderLineQuantity } from '../../utils/order-line-quantity.util';
+import {
+  hasReceivedLodgingDeposit,
+  isLodgingDepositEvent,
+  isLodgingOrderClosed,
+  lodgingDepositDate,
+  lodgingDepositEventLabel,
+  lodgingDepositPaymentLabel,
+  onlyLodgingDepositSteps,
+  singleReceivedDeposit,
+} from './lodging-order-deposit.util';
 
 // Misma política de cobro que SHIPPING_METHOD_EXEMPT_DELIVERY_TYPES en
 // order-flow.service.ts: estas entregas no necesitan método de envío.
@@ -994,10 +1004,16 @@ export function orderEventLabel(
   >,
   formatAmount: (amount: number | string | null | undefined) => string,
 ): string {
+  if (isLodgingDepositEvent(evt)) {
+    return lodgingDepositEventLabel(evt, formatAmount);
+  }
   if (evt.event_type === 'state_changed') {
     return `Estado: ${orderStateLabel(evt.from_state)} → ${orderStateLabel(evt.to_state)}`;
   }
   if (evt.event_type === 'payment_registered') {
+    // QUI-1063 — pago que creó la aplicación del anticipo de la reserva.
+    const depositLabel = lodgingDepositPaymentLabel(evt, formatAmount);
+    if (depositLabel) return depositLabel;
     const amount = evt.amount != null ? formatAmount(evt.amount) : '';
     const rawMethod = evt.payload?.['method'];
     const method = typeof rawMethod === 'string' ? rawMethod : '';
@@ -2879,14 +2895,30 @@ export class OrderDetailsPageComponent {
         data: evt,
       }));
     }
-    return logs.map((log, i) => ({
+    const timezone = this.settingsFacade.timezone();
+    const steps: TimelineStep[] = logs.map((log, i) => ({
       key: `log-${i}`,
       label: this.getTimelineLabel(log),
       status:
         i === logs.length - 1 ? ('current' as const) : ('completed' as const),
-      date: this.formatDate(log.created_at),
+      // QUI-1063 — pasos del anticipo en la zona horaria de la tienda.
+      date: isLodgingDepositEvent(log)
+        ? lodgingDepositDate(log.created_at, timezone)
+        : this.formatDate(log.created_at),
       data: log,
     }));
+    // QUI-1063 — si la rama legacy solo trae pasos sintéticos del anticipo,
+    // la orden no tiene historial propio: se conserva «Orden Creada».
+    if (onlyLodgingDepositSteps(logs)) {
+      const order = this.order();
+      steps.unshift({
+        key: 'created',
+        label: 'Orden Creada',
+        status: 'completed' as const,
+        date: order ? this.formatDate(order.created_at) : '',
+      });
+    }
+    return steps;
   });
 
   readonly lifecycle_steps_timeline = computed<TimelineStep[]>(() =>
@@ -5916,6 +5948,12 @@ export class OrderDetailsPageComponent {
   }
 
   getTimelineLabel(log: any): string {
+    // QUI-1063 — paso sintético del libro de anticipos (no es audit_log).
+    if (isLodgingDepositEvent(log)) {
+      return lodgingDepositEventLabel(log, (amount) =>
+        this.currencyService.format(amount),
+      );
+    }
     const newState = log.new_values?.state;
     const oldState = log.old_values?.state;
 
@@ -5993,6 +6031,17 @@ export class OrderDetailsPageComponent {
     return orderEventLabel(evt, (amount) =>
       this.currencyService.format(amount),
     );
+  }
+
+  /** QUI-1063 — template access to the pure helpers. */
+  readonly isLodgingDepositEvent = isLodgingDepositEvent;
+  readonly singleReceivedDeposit = singleReceivedDeposit;
+  readonly hasReceivedLodgingDeposit = hasReceivedLodgingDeposit;
+  readonly isLodgingOrderClosed = isLodgingOrderClosed;
+
+  /** QUI-1063 — fecha del anticipo en la zona horaria de la tienda. */
+  lodgingDepositDate(value: string | Date | null | undefined): string {
+    return lodgingDepositDate(value, this.settingsFacade.timezone());
   }
 
   /** Thin delegator to the pure `orderEventActorLabel()`. */

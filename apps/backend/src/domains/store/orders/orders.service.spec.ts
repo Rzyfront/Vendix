@@ -1848,6 +1848,7 @@ describe('OrdersService', () => {
       mockPrismaService.orders.findFirst.mockResolvedValue({
         id: 60, state: 'cancelled', payments: [], refunds: [], order_items: [],
         order_promotions: [], coupon_uses: [],
+        grand_total: '450000.00', total_paid: '200000.00',
         lodging_folio: {
           id: 40, status: 'open', reservation_id: 77,
           reservation: {
@@ -1873,6 +1874,22 @@ describe('OrdersService', () => {
         expect.objectContaining({ id: 2, method_label: 'Aplicado a la cuenta' }),
         expect.objectContaining({ id: 3, method_label: 'Retenido por penalidad' }),
       ]);
+      // Resumen calculado con TODAS las filas, antes del split: `applied` y
+      // `retained` cuentan aunque `deposits` quede solo con `received`; la
+      // orden cancelada no tiene saldo pendiente.
+      expect(reservation.deposit_summary).toEqual({
+        received: '200000.00',
+        applied: '200000.00',
+        retained: '50000.00',
+        available: '0.00',
+        pending_balance: '0.00',
+      });
+      // Defensa en profundidad: el libro de anticipos se ancla a la tienda.
+      const depositsQuery =
+        mockPrismaService.orders.findFirst.mock.calls.at(-1)[0].include.lodging_folio.select
+          .reservation.select.deposits;
+      expect(depositsQuery.where).toEqual({ store_id: 1 });
+      expect(depositsQuery.select.payment_id).toBe(true);
       expect(result.available_actions.find((a: any) => a.code === 'reactivate')).toMatchObject({
         enabled: false, reason: 'ORD_RESERVATION_LOCKED_001',
       });

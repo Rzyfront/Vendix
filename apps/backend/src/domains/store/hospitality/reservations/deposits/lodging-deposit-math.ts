@@ -109,3 +109,111 @@ export function splitDepositsForOrderDetail<
     movements: rows.filter((row) => row.kind !== 'received').map(label),
   };
 }
+
+export interface DepositSummary {
+  received: string;
+  applied: string;
+  retained: string;
+  /** Still held for the reservation (`balance` of `depositTotals`). */
+  available: string;
+  /** What the order still owes once the held deposit is counted. */
+  pending_balance: string;
+}
+
+/**
+ * QUI-1063 — the deposit read next to the order total: received / applied /
+ * retained / still available and the balance left after it. The deposit stays
+ * a customer advance (2805): nothing here becomes an order payment. What was
+ * already APPLIED is a real payment of the order (`LodgingFolioService.
+ * applyDeposit` creates it and increments `total_paid`), so only the part
+ * still available is subtracted — never the applied amount twice.
+ * `pending_balance = max(0, grand_total − total_paid − available)`.
+ * A cancelled or refunded order owes nothing (`grand_total` is kept only for
+ * history), so its `pending_balance` is `0.00` and whatever is left of the
+ * deposit is never counted against it.
+ */
+export function depositSummary(
+  rows: readonly DepositRow[],
+  order: {
+    grand_total: Prisma.Decimal | number | string | null | undefined;
+    total_paid: Prisma.Decimal | number | string | null | undefined;
+    state?: string | null;
+  },
+): DepositSummary {
+  const totals = depositTotals(rows);
+  const closed = order.state === 'cancelled' || order.state === 'refunded';
+  const pending = closed
+    ? ZERO
+    : new Prisma.Decimal(order.grand_total ?? 0)
+        .sub(new Prisma.Decimal(order.total_paid ?? 0))
+        .sub(totals.balance);
+  return {
+    received: totals.received.toFixed(2),
+    applied: totals.applied.toFixed(2),
+    retained: totals.retained.toFixed(2),
+    available: totals.balance.toFixed(2),
+    pending_balance: (pending.isNegative() ? ZERO : pending).toFixed(2),
+  };
+}
+
+export type LodgingDepositEventType =
+  | 'lodging_deposit_received'
+  | 'lodging_deposit_applied'
+  | 'lodging_deposit_retained';
+
+const DEPOSIT_EVENT_TITLES: Record<DepositRow['kind'], string> = {
+  received: 'Anticipo recibido',
+  applied: 'Anticipo aplicado a la cuenta',
+  retained: 'Anticipo retenido por penalidad',
+};
+
+/**
+ * QUI-1063 — read-only history steps derived from the deposit ledger of the
+ * reservation the order belongs to. Synthetic: never written to
+ * `order_events`/`audit_logs`; the string `id` (`lodging-deposit-<row id>`)
+ * cannot collide with the numeric ids of real rows. Only `completed` rows:
+ * a pending Wompi link is not money yet (the detail card already lists it
+ * as «Pendiente de pago») and a cancelled one never happened. Same shape as
+ * a mapped `order_events` row so both timeline branches can carry it.
+ */
+export function depositTimelineEvents(
+  reservationNumber: string,
+  rows: readonly {
+    id: number;
+    kind: string;
+    status: string;
+    amount: Prisma.Decimal | number | string;
+    method?: string | null;
+    created_at: Date | string | null;
+  }[],
+) {
+  return rows
+    .filter(
+      (row) =>
+        row.status === 'completed' &&
+        (row.kind === 'received' || row.kind === 'applied' || row.kind === 'retained'),
+    )
+    .map((row) => {
+      const kind = row.kind as DepositRow['kind'];
+      const method = row.method ?? null;
+      return {
+        id: `lodging-deposit-${row.id}`,
+        event_type: `lodging_deposit_${kind}` as LodgingDepositEventType,
+        from_state: null,
+        to_state: null,
+        actor: null,
+        actor_source: 'system' as const,
+        payment_id: null,
+        order_item_id: null,
+        amount: new Prisma.Decimal(row.amount).toFixed(2),
+        payload: {
+          reservation_number: reservationNumber,
+          method,
+          method_label:
+            kind === 'received' ? (DEPOSIT_METHOD_LABELS[method ?? ''] ?? 'Depósito') : null,
+          label: `${DEPOSIT_EVENT_TITLES[kind]} · Reserva ${reservationNumber}`,
+        },
+        created_at: row.created_at,
+      };
+    });
+}
