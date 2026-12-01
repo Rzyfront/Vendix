@@ -7,6 +7,7 @@ import {
 } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
+import { StreamTicketService } from '../../../../../../core/services/stream-ticket.service';
 import {
   KdsEvent,
   KitchenTicket,
@@ -77,11 +78,13 @@ export class KdsSseService {
   private readonly apiUrl = environment.apiUrl;
   private readonly basePath = '/store/kitchen-fire';
   private readonly ticketsService = inject(KitchenTicketsService);
+  private readonly streamTicket = inject(StreamTicketService);
 
   private eventSource: EventSource | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pollingTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectAttempt = 0;
+  private generation = 0;
   /**
    * Inicio de la ventana de reconexión (epoch ms); `null` cuando estamos
    * conectados. Se fija en el primer fallo del ciclo y se reinicia al
@@ -123,9 +126,8 @@ export class KdsSseService {
   connect(windowMinutes: number = 120): void {
     if (this.destroyed) return;
     if (
-      this.eventSource &&
-      (this.connectionState() === 'open' ||
-        this.connectionState() === 'connecting')
+      this.connectionState() === 'open' ||
+      this.connectionState() === 'connecting'
     ) {
       return;
     }
@@ -137,11 +139,12 @@ export class KdsSseService {
     // una ventana de reconexión nueva.
     this.reconnectStartedAt = null;
     this.reconnectAttempt = 0;
-    this.openEventSource(windowMinutes);
+    void this.openEventSource(windowMinutes);
   }
 
   /** Close the SSE stream and cancel any pending reconnect. */
   disconnect(): void {
+    this.generation += 1;
     this.clearReconnectTimer();
     this.stopPollingInternal();
     if (this.eventSource) {
@@ -220,24 +223,35 @@ export class KdsSseService {
 
   // ─── private ─────────────────────────────────────────────────────────
 
-  private openEventSource(windowMinutes: number): void {
-    const token = this.readAccessToken();
-    if (!token) {
-      this.lastError.set('No hay token de autenticación');
-      this.connectionState.set('error');
-      this.consecutiveFailures.update((n) => n + 1);
-      this.scheduleReconnect('no_token', windowMinutes);
-      return;
-    }
-
-    const url =
-      `${this.apiUrl}${this.basePath}/stream` +
-      `?token=${encodeURIComponent(token)}` +
-      `&windowMinutes=${windowMinutes}`;
+  private async openEventSource(windowMinutes: number): Promise<void> {
+    if (this.destroyed) return;
+    const generation = ++this.generation;
 
     this.connectionState.set(
       this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting',
     );
+
+    let url: string;
+    try {
+      url = await this.streamTicket.streamUrl(
+        `${this.apiUrl}${this.basePath}/stream`,
+        { windowMinutes },
+      );
+    } catch (err) {
+      if (generation !== this.generation || this.destroyed) return;
+      if (this.streamTicket.isAuthError(err)) {
+        this.lastError.set('Sesión no válida o sin permisos');
+        this.connectionState.set('closed');
+        return;
+      }
+      this.lastError.set('No se pudo autenticar el stream de cocina');
+      this.connectionState.set('error');
+      this.consecutiveFailures.update((n) => n + 1);
+      this.scheduleReconnect('ticket_failed', windowMinutes);
+      return;
+    }
+
+    if (generation !== this.generation || this.destroyed) return;
 
     let es: EventSource;
     try {
@@ -252,6 +266,7 @@ export class KdsSseService {
     this.eventSource = es;
 
     es.onopen = () => {
+      if (this.eventSource !== es) return;
       this.reconnectAttempt = 0;
       this.reconnectStartedAt = null;
       this.consecutiveFailures.set(0);
@@ -264,6 +279,7 @@ export class KdsSseService {
     };
 
     es.onmessage = (event: MessageEvent) => {
+      if (this.eventSource !== es) return;
       this.handleMessage(event);
     };
 
@@ -271,15 +287,16 @@ export class KdsSseService {
       // EventSource will internally try to reconnect on its own, but we
       // close it and manage reconnects ourselves so the backoff is
       // visible to the UI.
-      this.lastError.set('Reconectando con cocina…');
-      this.connectionState.set('error');
-      this.consecutiveFailures.update((n) => n + 1);
       try {
         es.close();
       } catch {
         // ignore
       }
+      if (this.eventSource !== es) return;
       this.eventSource = null;
+      this.lastError.set('Reconectando con cocina…');
+      this.connectionState.set('error');
+      this.consecutiveFailures.update((n) => n + 1);
       this.scheduleReconnect('onerror', windowMinutes);
     };
   }
@@ -414,17 +431,6 @@ export class KdsSseService {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
-    }
-  }
-
-  private readAccessToken(): string | null {
-    try {
-      const raw = localStorage.getItem('vendix_auth_state');
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      return parsed?.tokens?.access_token ?? null;
-    } catch {
-      return null;
     }
   }
 }

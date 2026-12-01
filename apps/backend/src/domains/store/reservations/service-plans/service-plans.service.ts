@@ -1,9 +1,10 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { resolveStoreTimezone, localDateString } from '@common/utils/store-timezone.util';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { BusinessHoursService } from '../business-hours/business-hours.service';
 import {
   CreatePlanActivityDto,
   CreatePlanDepartureDto,
@@ -108,7 +109,17 @@ type DepartureRow = {
 
 @Injectable()
 export class ServicePlansService {
-  constructor(private readonly prisma: StorePrismaService) {}
+  private readonly businessHours: BusinessHoursService;
+
+  constructor(
+    private readonly prisma: StorePrismaService,
+    // QUI-1060 — horario de la tienda (fuente única `settings.pos.business_hours`,
+    // con el fallback legado que ya aplica ese servicio). Opcional solo para
+    // instanciar el servicio sin DI (specs); en Nest siempre se inyecta.
+    @Optional() businessHours?: BusinessHoursService,
+  ) {
+    this.businessHours = businessHours ?? new BusinessHoursService(prisma);
+  }
 
   // ---------------------------------------------------------------------------
   // Lectura
@@ -415,6 +426,28 @@ export class ServicePlansService {
   // ---------------------------------------------------------------------------
 
   /**
+   * QUI-1060 — "Fecha libre" no revisaba días no laborales. Se toma el horario
+   * de la tienda con `BusinessHoursService.loadStoreWindows` (la misma fuente
+   * que lee la disponibilidad: `store_settings.settings.pos.business_hours`,
+   * y la tabla legada `store_business_hours` solo como fallback). Si la tienda
+   * tiene horarios y el día pedido no tiene ningún bloque, la salida no se
+   * ofrece. Sin horarios configurados no se bloquea nada.
+   */
+  private async assertStoreOpenOn(product_id: number, date: string): Promise<void> {
+    const product = await this.prisma.products.findFirst({
+      where: { id: product_id },
+      select: { store_id: true },
+    });
+    if (!product?.store_id) return;
+    const windows = await this.businessHours.loadStoreWindows(product.store_id);
+    if (windows.size === 0) return;
+    const weekday = new Date(`${date}T00:00:00.000Z`).getUTCDay();
+    if (!(windows.get(weekday)?.length)) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_028);
+    }
+  }
+
+  /**
    * Valida modo de salida, salida (lectura), grupo y precio de una reserva de plan.
    * No toca cupos: `reserveSeatsInTx` los toma dentro de la transacción de la reserva.
    */
@@ -441,6 +474,12 @@ export class ServicePlansService {
 
     let date = input.date.slice(0, 10);
     let override: number | null = null;
+    // QUI-1060 — a fecha libre la reserva caía en cualquier día, incluso uno
+    // cerrado. Solo se valida cuando la tienda tiene horarios configurados:
+    // sin configuración no hay "día no laboral" que hacer valer.
+    if (departureId == null) {
+      await this.assertStoreOpenOn(product.id, date);
+    }
     if (departureId != null) {
       const departure = await this.findDeparture(product.id, departureId);
       if (departure.status !== 'open') throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_007);

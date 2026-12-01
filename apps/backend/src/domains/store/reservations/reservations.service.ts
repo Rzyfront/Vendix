@@ -15,6 +15,7 @@ import {
   addDaysToDateString,
   bookingEndDateFor,
   bookingMinuteSpan,
+  isMultiDaySpan,
   toMinutes,
 } from '@common/utils/schedule-window.util';
 import {
@@ -265,7 +266,7 @@ export class ReservationsService {
       ? null
       : dto.end_date && dto.end_date.slice(0, 10) !== dto.date.slice(0, 10)
         ? dto.end_date.slice(0, 10)
-        : ((await this.freeBookingMultiDayEndDate(product, dto.product_variant_id, dto.date, dto.start_time)) ??
+        : ((await this.durationMultiDayEndDate(product, dto.product_variant_id, dto.date, dto.start_time, endTime)) ??
           bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, endTime));
 
     // Validate product_variant_id if provided
@@ -350,6 +351,9 @@ export class ReservationsService {
             dto.date,
             dto.start_time,
             endTime,
+            undefined,
+            // QUI-1060: a multi-day slot is validated on its whole span.
+            endDateValue,
           );
 
         if (availableProviders.length > 0) {
@@ -374,6 +378,9 @@ export class ReservationsService {
         dto.start_time,
         endTime,
         resolvedProviderId ?? undefined,
+        undefined,
+        // QUI-1060: same span availability offered (multi-day included).
+        endDateValue,
       );
 
       if (!isAvailable) {
@@ -857,18 +864,44 @@ export class ReservationsService {
   }
 
   /**
-   * Hotfix: a `free_booking` service longer than the open day is offered as one departure at
-   * opening time ending `start + duration` (AvailabilityService.generateGenericSlots). Its
-   * `end_time` alone cannot tell D+1 from D+2+, so the end day is derived from the service
-   * duration when it lands two or more days later. Returns null otherwise (legacy rule applies).
+   * End day of a service longer than the open day, derived from its duration.
+   *
+   * - Hotfix (`free_booking`): offered as one departure at opening time ending
+   *   `start + duration` (AvailabilityService.generateGenericSlots). Its `end_time` alone
+   *   cannot tell D+1 from D+2+, so the end day comes from the duration when it lands two
+   *   or more days later.
+   * - QUI-1060 (with professional / station): a service of a full day or more is offered as
+   *   one departure at the opening of the working window (AvailabilityService.getAvailableSlots)
+   *   ending `start + duration`, e.g. `09:00 → 09:00` two days later. When the requested
+   *   `end_time` is exactly `start + duration`, the end day is taken from the duration.
+   *
+   * Returns null otherwise (legacy rule applies: D+1 when `end <= start`).
    */
-  private async freeBookingMultiDayEndDate(
-    product: { booking_mode: booking_mode_enum | null; service_duration_minutes: number | null },
-    variantId: number | undefined,
+  /** End day of a booking moved to `date start→end` (multi-day services keep their real end day). */
+  private async rescheduleEndDate(
+    booking: { product_id: number; product_variant_id?: number | null },
     date: string,
     startTime: string,
+    endTime: string,
   ): Promise<string | null> {
-    if (product.booking_mode !== booking_mode_enum.free_booking) return null;
+    const product = await this.prisma.products.findFirst({
+      where: { id: booking.product_id },
+      select: { booking_mode: true, service_duration_minutes: true },
+    });
+    return (
+      (product
+        ? await this.durationMultiDayEndDate(product, booking.product_variant_id, date, startTime, endTime)
+        : null) ?? bookingEndDateFor(date.slice(0, 10), startTime, endTime)
+    );
+  }
+
+  private async durationMultiDayEndDate(
+    product: { booking_mode: booking_mode_enum | null; service_duration_minutes: number | null },
+    variantId: number | null | undefined,
+    date: string,
+    startTime: string,
+    endTime?: string | null,
+  ): Promise<string | null> {
     const variant = variantId
       ? await this.prisma.product_variants.findFirst({
           where: { id: variantId },
@@ -876,8 +909,14 @@ export class ReservationsService {
         })
       : null;
     const duration = variant?.service_duration_minutes ?? product.service_duration_minutes ?? 60;
-    const days = Math.floor((toMinutes(startTime) + duration) / 1440);
-    return days >= 2 ? addDaysToDateString(date.slice(0, 10), days) : null;
+    const endMin = toMinutes(startTime) + duration;
+    const days = Math.floor(endMin / 1440);
+    if (product.booking_mode === booking_mode_enum.free_booking) {
+      return days >= 2 ? addDaysToDateString(date.slice(0, 10), days) : null;
+    }
+    if (!isMultiDaySpan(duration) || !endTime || days < 1) return null;
+    if (endMin % 1440 !== toMinutes(endTime)) return null;
+    return addDaysToDateString(date.slice(0, 10), days);
   }
 
   async hold(dto: {
@@ -961,21 +1000,24 @@ export class ReservationsService {
     const isFreeBooking =
       product.booking_mode === booking_mode_enum.free_booking;
 
+    const holdEndDate =
+      (await this.durationMultiDayEndDate(product, dto.product_variant_id, dto.date, dto.start_time, dto.end_time)) ??
+      bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, dto.end_time);
+
     if (!isFreeBooking) {
       const isAvailable = await this.availabilityService.isSlotAvailable(
         dto.product_id,
         dto.date,
         dto.start_time,
         dto.end_time,
+        undefined,
+        undefined,
+        holdEndDate,
       );
       if (!isAvailable) {
         throw new ConflictException('El horario solicitado no esta disponible');
       }
     }
-
-    const holdEndDate =
-      (await this.freeBookingMultiDayEndDate(product, dto.product_variant_id, dto.date, dto.start_time)) ??
-      bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, dto.end_time);
     const HOLD_DURATION_MINUTES = 15;
     const expiresAt = new Date();
     expiresAt.setMinutes(expiresAt.getMinutes() + HOLD_DURATION_MINUTES);
@@ -1233,13 +1275,40 @@ export class ReservationsService {
       ...(customer_id && { customer_id }),
       ...(product_id && { product_id }),
       ...(channel && { channel }),
-      ...((date_from || date_to) && {
-        date: {
-          ...(date_from && { gte: new Date(date_from) }),
-          ...(date_to && { lte: new Date(date_to) }),
-        },
-      }),
     };
+
+    // QUI-1060 — la agenda de un día también debe traer las reservas de varios
+    // días que ya empezaron: antes solo se filtraba por su día de SALIDA y la
+    // reserva desaparecía de los días siguientes. Se combina con el `OR` de la
+    // búsqueda en un `AND` para no pisarlo.
+    if (date_from || date_to) {
+      const overlap: Prisma.bookingsWhereInput = {
+        OR: [
+          {
+            date: {
+              ...(date_from && { gte: new Date(date_from) }),
+              ...(date_to && { lte: new Date(date_to) }),
+            },
+          },
+          // Multi-day bookings already running on `date_from` (with or without
+          // `date_to`: an agenda filtered from a day on must list them too).
+          ...(date_from
+            ? [
+                {
+                  date: { lt: new Date(date_from) },
+                  end_date: { gte: new Date(date_from) },
+                } as Prisma.bookingsWhereInput,
+              ]
+            : []),
+        ],
+      };
+      if (where.OR) {
+        where.AND = [{ OR: where.OR }, overlap];
+        delete where.OR;
+      } else {
+        Object.assign(where, overlap);
+      }
+    }
 
     let orderBy: any;
     if (sort_by) {
@@ -1651,6 +1720,15 @@ export class ReservationsService {
       }
     }
     const targetProviderId = dto.provider_id ?? booking.provider_id ?? undefined;
+    const product = await this.prisma.products.findFirst({
+      where: { id: booking.product_id },
+      select: { requires_station: true, booking_mode: true, service_duration_minutes: true },
+    });
+    // QUI-1060: a multi-day service keeps its real end day (D+2..), not D+1.
+    const rescheduleEndDate =
+      (product
+        ? await this.durationMultiDayEndDate(product, booking.product_variant_id, dto.date, dto.start_time, dto.end_time)
+        : null) ?? bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, dto.end_time);
 
     // Validar disponibilidad del nuevo slot (excluyendo la reserva actual)
     const isAvailable = await this.availabilityService.isSlotAvailable(
@@ -1660,6 +1738,7 @@ export class ReservationsService {
       dto.end_time,
       targetProviderId,
       booking.id,
+      rescheduleEndDate,
     );
 
     if (!isAvailable) {
@@ -1677,14 +1756,9 @@ export class ReservationsService {
       booking.id,
     );
 
-    const product = await this.prisma.products.findFirst({
-      where: { id: booking.product_id },
-      select: { requires_station: true },
-    });
     if (product?.requires_station && !this.allocationCoordinator) {
       throw new VendixHttpException(ErrorCodes.STATION_012);
     }
-    const rescheduleEndDate = bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, dto.end_time);
     const updated = await this.prisma.$transaction(async (tx) => {
       if (product?.requires_station) {
         await this.allocationCoordinator!.releaseBooking(tx, booking.store_id, id, 'cancelled');
@@ -1811,6 +1885,7 @@ export class ReservationsService {
     // Misma validación de slot que el reschedule directo, para que la
     // solicitud NO se cree sobre un slot ya ocupado. Si el admin
     // aprueba después y algo cambió, la approval vuelve a chequear.
+    const requestedEndDate = await this.rescheduleEndDate(booking, dto.date, dto.start_time, dto.end_time);
     const isAvailable = await this.availabilityService.isSlotAvailable(
       booking.product_id,
       dto.date,
@@ -1818,6 +1893,7 @@ export class ReservationsService {
       dto.end_time,
       booking.provider_id ?? undefined,
       booking.id,
+      requestedEndDate,
     );
     if (!isAvailable) {
       throw new ConflictException(
@@ -1888,6 +1964,12 @@ export class ReservationsService {
 
     // Re-validar slot al momento de aprobar (entre la solicitud y la
     // aprobación algo pudo haber sido ocupado por otro canal).
+    const approvedEndDate = await this.rescheduleEndDate(
+      booking,
+      this.formatDateOnly(request.requested_date),
+      request.requested_start_time,
+      request.requested_end_time,
+    );
     const isAvailable = await this.availabilityService.isSlotAvailable(
       booking.product_id,
       this.formatDateOnly(request.requested_date),
@@ -1895,6 +1977,7 @@ export class ReservationsService {
       request.requested_end_time,
       booking.provider_id ?? undefined,
       booking.id,
+      approvedEndDate,
     );
     if (!isAvailable) {
       throw new ConflictException(
@@ -1904,7 +1987,6 @@ export class ReservationsService {
 
     const product = await this.prisma.products.findFirst({ where: { id: booking.product_id }, select: { requires_station: true } });
     if (product?.requires_station && !this.allocationCoordinator) throw new VendixHttpException(ErrorCodes.STATION_012);
-    const approvedEndDate = bookingEndDateFor(this.formatDateOnly(request.requested_date), request.requested_start_time, request.requested_end_time);
     const updated = await this.prisma.$transaction(async (tx) => {
       if (product?.requires_station) await this.allocationCoordinator!.releaseBooking(tx, booking.store_id, booking.id, 'cancelled');
       const saved = await tx.bookings.update({

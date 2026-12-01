@@ -20,7 +20,7 @@ export function replayEventSource<
   T extends { type: string; replay?: VexiReplayCursor },
 >(
   streamId: string,
-  getUrl: (cursor?: VexiReplayCursor) => string,
+  getUrl: (cursor?: VexiReplayCursor) => string | Promise<string>,
   replaySupported = false,
   createSource: (url: string) => EventSource = (url) => new EventSource(url),
   onDiscontinuity: () => void = () => undefined,
@@ -30,18 +30,21 @@ export function replayEventSource<
     let retry: ReturnType<typeof setTimeout> | undefined;
     let cursor: VexiReplayCursor | undefined;
     let reconnects = 0;
+    let connectGen = 0;
     let closed = false;
     const fail = (message?: string) => {
       source?.close();
       subscriber.error(new VexiStreamTransportError(replaySupported, message));
     };
-    const connect = () => {
-      if (closed) return;
-      if (reconnects) onDiscontinuity();
-      const url = getUrl(
-        cursor ??
-          (reconnects ? { stream_id: streamId, sequence: 0 } : undefined),
-      );
+    const isAuthStatus = (err: unknown): boolean => {
+      if (typeof err !== 'object' || err === null || !('status' in err)) {
+        return false;
+      }
+      const status = (err as { status?: unknown }).status;
+      return status === 401 || status === 403;
+    };
+    const attach = (url: string) => {
+      if (closed || subscriber.closed) return;
       if (!url) {
         fail('Sesión no válida. Vuelve a iniciar sesión.');
         return;
@@ -97,9 +100,47 @@ export function replayEventSource<
         else fail();
       };
     };
+    const connect = () => {
+      if (closed) return;
+      const gen = ++connectGen;
+      if (reconnects) onDiscontinuity();
+      const targetCursor =
+        cursor ??
+        (reconnects ? { stream_id: streamId, sequence: 0 } : undefined);
+      let resolved: string | Promise<string>;
+      try {
+        resolved = getUrl(targetCursor);
+      } catch (err) {
+        fail(
+          isAuthStatus(err)
+            ? 'Sesión no válida. Vuelve a iniciar sesión.'
+            : undefined,
+        );
+        return;
+      }
+      if (typeof resolved === 'string') {
+        attach(resolved);
+        return;
+      }
+      void resolved.then(
+        (url) => {
+          if (closed || subscriber.closed || gen !== connectGen) return;
+          attach(url);
+        },
+        (err) => {
+          if (closed || subscriber.closed || gen !== connectGen) return;
+          fail(
+            isAuthStatus(err)
+              ? 'Sesión no válida. Vuelve a iniciar sesión.'
+              : undefined,
+          );
+        },
+      );
+    };
     connect();
     return () => {
       closed = true;
+      connectGen += 1;
       if (retry) clearTimeout(retry);
       source?.close(); // Server propagates disconnect to the cooperative work signal.
     };

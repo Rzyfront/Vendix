@@ -1805,6 +1805,46 @@ describe('OrdersService', () => {
         expect.arrayContaining([expect.objectContaining({ code: 'deliver', enabled: false })]),
       );
     });
+
+    // QUI-1063 — orden de una reserva de hotel: «Anticipos recibidos» no
+    // duplica el anticipo con el débito `applied` del check-in ni muestra la
+    // penalidad retenida como recibida; y «Reactivar» sale deshabilitado.
+    it('QUI-1063 — splits the deposit ledger and locks reactivate on a hotel-reservation order', async () => {
+      contextSpy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        store_id: 1, organization_id: 1, user_id: 1, roles: ['owner'],
+      } as any);
+      mockPrismaService.orders.findFirst.mockResolvedValue({
+        id: 60, state: 'cancelled', payments: [], refunds: [], order_items: [],
+        order_promotions: [], coupon_uses: [],
+        lodging_folio: {
+          id: 40, status: 'open', reservation_id: 77,
+          reservation: {
+            reservation_number: 'RES-77', status: 'cancelled',
+            arrival_date: '2026-12-01T00:00:00.000Z', departure_date: '2026-12-03T00:00:00.000Z',
+            total_amount: 400000,
+            deposits: [
+              { id: 1, kind: 'received', status: 'completed', amount: 200000, method: 'cash', created_at: null },
+              { id: 2, kind: 'applied', status: 'completed', amount: 200000, method: null, created_at: null },
+              { id: 3, kind: 'retained', status: 'completed', amount: 50000, method: null, created_at: null },
+            ],
+          },
+        },
+      });
+
+      const result: any = await service.findOne(60);
+      const reservation = result.lodging_folio.reservation;
+
+      expect(reservation.deposits).toEqual([
+        expect.objectContaining({ id: 1, method_label: 'Efectivo', status_label: null }),
+      ]);
+      expect(reservation.deposit_movements).toEqual([
+        expect.objectContaining({ id: 2, method_label: 'Aplicado a la cuenta' }),
+        expect.objectContaining({ id: 3, method_label: 'Retenido por penalidad' }),
+      ]);
+      expect(result.available_actions.find((a: any) => a.code === 'reactivate')).toMatchObject({
+        enabled: false, reason: 'ORD_RESERVATION_LOCKED_001',
+      });
+    });
   });
 
   /**

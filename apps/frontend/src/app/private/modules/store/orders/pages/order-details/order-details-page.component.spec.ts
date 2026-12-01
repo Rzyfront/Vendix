@@ -1,5 +1,6 @@
 import { signal } from '@angular/core';
 import { HttpErrorResponse } from '@angular/common/http';
+import { DatePipe } from '@angular/common';
 import { of, Subject } from 'rxjs';
 import {
   ORDER_DELIVERY_CONFIG, ORDER_DELIVERY_STEP_LABELS, pendingKitchenLabelsFromError,
@@ -958,5 +959,37 @@ describe('QUI-1001 (revisión #1460) — pastilla de producción según la indus
       expect(showProductionDetail()).toBeFalse();
       expect(router.navigate).not.toHaveBeenCalled();
     }
+  });
+});
+
+/**
+ * QUI-1063 — orden nacida de una reserva de hotel.
+ * - «Reactivar Orden» llega deshabilitado del backend con
+ *   ORD_RESERVATION_LOCKED_001 y su tooltip se lee en español.
+ * - Las fechas de estadía son `@db.Date` (medianoche UTC): el template las
+ *   pinta con el pipe `date` en 'UTC'; en Bogotá (-0500) sin eso salían un día
+ *   antes.
+ */
+describe('QUI-1063 — orden de reserva de hotel en el detalle', () => {
+  it('reactivate deshabilitado por reserva se pinta deshabilitado con motivo en español', () => {
+    const order = {
+      state: 'cancelled',
+      available_actions: [
+        { code: 'reactivate', label_key: 'ORD_ACTION_REACTIVATE', enabled: false, reason: 'ORD_RESERVATION_LOCKED_001' },
+      ],
+    } as any;
+    const [button] = buildOrderActionButtons(order);
+
+    expect(button).toEqual(jasmine.objectContaining({ id: 'reactivate', enabled: false }));
+    const reason = OrderDetailsPageComponent.prototype.actionDisabledReason.call({}, button as any);
+    expect(reason).toContain('reserva de hotel');
+  });
+
+  it("la fecha de llegada @db.Date se lee igual que en la reserva con 'UTC' (sin 'UTC' se corre un día en Bogotá)", () => {
+    const pipe = new DatePipe('en-US');
+    const arrival = '2026-12-01T00:00:00.000Z';
+
+    expect(pipe.transform(arrival, 'dd/MM/yy', 'UTC')).toBe('01/12/26');
+    expect(pipe.transform(arrival, 'dd/MM/yy', '-0500')).toBe('30/11/26');
   });
 });
