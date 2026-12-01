@@ -49,6 +49,11 @@ export function hasCancellationDecision(
  *    persistida: sin esta excepción el remake post-cancelación quedaría
  *    muerto en la UI aunque el backend lo acepte.
  *  - Sin decisión, el veto actual queda intacto.
+ *  - QUI-761 P3-5: una fila `expired` (el día de negocio cerró sin
+ *    entregarla) NO veta: reenviarla está permitido a propósito porque es
+ *    la vía de recuperación del plato vencido (crea un ticket nuevo; la
+ *    fila vencida queda como historia). Espejo de `canResendItem` del
+ *    backend, que solo veta `delivered`/`cancelled`.
  *
  * Pura: no toca signals ni estado de componente. Exportada para que el
  * spec la pruebe sin instanciar `OrderDetailsPageComponent`.

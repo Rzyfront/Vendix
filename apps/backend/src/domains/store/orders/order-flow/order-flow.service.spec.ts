@@ -2829,6 +2829,28 @@ describe('OrderFlowService.deliverOrderItem — sync orden→cocina (paso 2)', (
     expect(prismaMock.order_items.updateMany).not.toHaveBeenCalled();
   });
 
+  it('QUI-761 P2-1 (opción B): plato con última fila expired se entrega desde la orden; la fila KDS queda expired', async () => {
+    // Antes (r2, opción A) este caso exigía el bloqueo ORDER_ITEM_EXPIRED.
+    // Decisión de Rafael (1-dic): el mesero SÍ puede entregar un vencido.
+    const { service, prismaMock, commitOrderLines, syncSpy } = buildService({
+      item: readyItem({ kitchen_ticket_items: [{ id: 900, status: 'expired' }] }),
+      latestRow: { id: 900, status: 'expired', kitchen_ticket_id: TICKET_ID },
+    });
+
+    await service.deliverOrderItem(ORDER_ID, ITEM_ID);
+
+    expect(commitOrderLines).toHaveBeenCalledWith(ORDER_ID, [ITEM_ID],
+      expect.objectContaining({ blockOnInsufficient: true }));
+    expect(prismaMock.order_items.updateMany).toHaveBeenCalledWith({
+      where: { id: ITEM_ID, order_id: ORDER_ID },
+      data: expect.objectContaining({ delivered_at: expect.any(Date) }),
+    });
+    // La fila KDS vencida no se reescribe (historia del día cerrado).
+    expect(prismaMock.kitchen_ticket_items.update).not.toHaveBeenCalled();
+    expect(prismaMock.kitchen_tickets.update).not.toHaveBeenCalled();
+    expect(syncSpy).toHaveBeenCalledWith(ORDER_ID, 'advance');
+  });
+
   it('faltante al entregar no estampa delivered_at ni actualiza cocina', async () => {
     const { service, prismaMock, commitOrderLines } = buildService({});
     commitOrderLines.mockRejectedValueOnce(new VendixHttpException(ErrorCodes.INV_STOCK_002));

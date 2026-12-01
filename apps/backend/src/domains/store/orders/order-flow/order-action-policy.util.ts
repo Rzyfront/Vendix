@@ -750,6 +750,9 @@ const ITEM_UNDELIVERABLE_ORDER_STATES = new Set(['cancelled', 'refunded']);
 
 /** `deliver` (item) — mirrors `OrderFlowService.deliverOrderItem`:
  *  - a `prepared` item needs its latest kitchen-ticket-item `ready`.
+ *  - QUI-761 P2-1 (Rafael, option B): a latest row `expired` is deliverable
+ *    like `ready` (order and table/tab), even though the kitchen never
+ *    marked it ready; the KDS row stays `expired`.
  *  - B1b NEW: the order itself must not be `cancelled`/`refunded` — voided
  *    money/inventory should never be able to mark a line "delivered" after
  *    the fact.
@@ -788,11 +791,14 @@ export function canDeliverItem(item: OrderItemActionSnapshot): OrderActionResult
     item.kitchen_mode === 'physical' &&
     (item.latestKitchenStatus === 'pending' ||
       item.latestKitchenStatus === 'in_preparation');
-  if (
-    requiresKitchen &&
-    item.latestKitchenStatus !== 'ready' &&
-    !physicalDeliverable
-  ) {
+  // QUI-761 P2-1 (decisión de Rafael, opción B) — `expired` (business day
+  // closed without delivery) is deliverable from the order like `ready`: the
+  // kitchen can no longer mark it ready, so the waiter's delivery is the fact
+  // that closes the line. Accepted consequence: the dish ends delivered even
+  // though the kitchen never marked it ready. Resend and cancel stay available.
+  const kitchenHandedOff =
+    item.latestKitchenStatus === 'ready' || item.latestKitchenStatus === 'expired';
+  if (requiresKitchen && !kitchenHandedOff && !physicalDeliverable) {
     return { enabled: false, reason: ErrorCodes.ORDER_ITEM_NOT_DELIVERABLE.code };
   }
   return { enabled: true };
@@ -848,6 +854,11 @@ export function canReverseDeliveredItem(item: OrderItemActionSnapshot): OrderAct
 export function canResendItem(item: OrderItemActionSnapshot): OrderActionResult {
   if (item.item_type !== 'prepared') return { enabled: false };
   if (!item.latestKitchenStatus) return { enabled: false };
+  // QUI-761 P3-5 — resending a line whose latest row is `expired` is allowed
+  // on purpose: it is the recovery path for a dish whose business day closed
+  // without delivery (the waiter may also deliver it directly, P2-1). The
+  // resend creates a new ticket; the expired row stays as history.
+  // Only `delivered`/`cancelled` veto.
   if (['delivered', 'cancelled'].includes(item.latestKitchenStatus)) {
     return { enabled: false, reason: 'KITCHEN_FIRE_NOT_RESENDABLE' };
   }

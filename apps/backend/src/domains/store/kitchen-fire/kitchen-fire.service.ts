@@ -3565,11 +3565,23 @@ export class KitchenFireService {
   }
 
   /**
-   * QUI-761 — `expired` es terminal: el barrido de fin de día de negocio
-   * (`KitchenTicketExpiryJob`) lo asigna a tickets que nadie entregó. Ninguna
-   * transición manual del KDS (start/ready/delivered/cancel/revert) lo reabre.
-   * La cancelación de la línea u orden del lado orden sí lo pasa a `cancelled`
-   * (ver `OrderFlowService.cancelLatestKitchenItemInTx`).
+   * QUI-761 — `expired` es terminal PARA EL KDS: el barrido de fin de día de
+   * negocio (`KitchenTicketExpiryJob`) lo asigna a tickets que nadie entregó y
+   * ninguna transición manual del KDS (start/ready/delivered/cancel/revert) lo
+   * reabre. Del lado orden el mesero SÍ puede marcar la línea entregada
+   * (`canDeliverItem`, QUI-761 P2-1 opción B): se estampa `delivered_at` en la
+   * línea y la fila KDS queda `expired`. Reenviarlo a cocina (ticket nuevo)
+   * también sigue disponible.
+   *
+   * Excepciones del lado orden (deliberadas, fijadas en
+   * `order-flow.kitchen-sync.spec.ts`):
+   *  1. Cancelar la línea u orden pasa la fila `expired` a `cancelled`
+   *     (`OrderFlowService.cancelLatestKitchenItemInTx`). Si con eso todas las
+   *     filas del ticket quedan `cancelled`/`delivered` y alguna está
+   *     `delivered`, la CABECERA pasa de `expired` a `delivered`.
+   *  2. Entrega por despacho (`fromDispatch`): la remisión entregada es el
+   *     hecho físico, así que `syncKitchenOnOrderItemDelivered` reescribe la
+   *     fila `expired` a `delivered` sin exigir `ready`.
    */
   private assertTicketNotExpired(status: string, to: string): void {
     if (status !== 'expired') return;

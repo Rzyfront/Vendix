@@ -218,12 +218,13 @@ describe('TableSessionPageComponent waiter delivery', () => {
 
   it('offers prepared delivery only after kitchen marks the item ready, regardless of takeaway', () => {
     for (const isTakeaway of [true, false]) {
-      for (const status of ['pending', 'in_preparation', 'ready', 'delivered', 'cancelled'] as const) {
+      for (const status of ['pending', 'in_preparation', 'ready', 'delivered', 'cancelled', 'expired'] as const) {
         const prepared = item(101, isTakeaway);
         prepared.kitchen_ticket_items![0].status = status;
+        // QUI-761 P2-1 (opción B): un vencido se entrega igual que uno listo.
         expect(component.canDeliver(prepared))
           .withContext(`${isTakeaway ? 'takeaway' : 'dine-in'} ${status}`)
-          .toBe(status === 'ready');
+          .toBe(status === 'ready' || status === 'expired');
       }
       expect(component.canDeliver({ ...item(101, isTakeaway), kitchen_ticket_items: [] }))
         .withContext('prepared without a ticket')

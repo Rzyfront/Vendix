@@ -1049,6 +1049,10 @@ export class TableSessionPageComponent implements OnInit {
     if (!this.needsKitchen(item)) return true;
 
     const kitchenStatus = this.kitchenStatusFor(item);
+    // QUI-761 P2-1 (opción B) — espejo de `canDeliverItem` del backend: un
+    // plato vencido (`expired`) se entrega desde la mesa igual que uno listo,
+    // aunque cocina nunca lo haya marcado listo. La fila KDS queda `expired`.
+    if (kitchenStatus === 'expired') return true;
     // Cocina fisica: no hay KDS que marque listo; el usuario entrega a mano
     // un plato pendiente / en preparacion / listo.
     if (this.kitchenTicketPrint.isPhysicalKitchen()) {
@@ -1169,7 +1173,7 @@ export class TableSessionPageComponent implements OnInit {
       case 'cancelled':
         return 'Fue cancelado en cocina.';
       case 'expired':
-        return 'Venció al cerrar el día de negocio sin entregarse.';
+        return 'Venció al cerrar el día de negocio sin entregarse. Puedes marcarlo como entregado o reenviarlo a cocina.';
       default:
         return 'Aún no se ha enviado a cocina.';
     }
