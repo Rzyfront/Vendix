@@ -49,7 +49,7 @@ import {
 } from '../../services';
 import { ProductionDayPager } from '../../utils/production-day-pager';
 import { injectPlantSession } from '../../../../manufacturing/services';
-import { groupCardsByPlant } from '../../utils/production-plant-groups.util';
+import { groupCardsByPlant, plantOrderCountLabel } from '../../utils/production-plant-groups.util';
 import { ProductionOrderDetailModalComponent } from '../production-order-detail/production-order-detail-modal.component';
 import { ProductionDaySuppliesComponent } from '../production-day-supplies/production-day-supplies.component';
 import { ProductionSessionBarComponent } from '../production-session-bar/production-session-bar.component';
@@ -60,7 +60,7 @@ interface HourGroup {
   label: string;
   cards: ProductionDayCard[];
   /** Planta, «Todas las plantas»: the first hour of each plant opens its heading. */
-  plant?: { label: string; count: number };
+  plant?: { label: string; count: string };
 }
 
 const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -522,7 +522,7 @@ export class ProductionDayListComponent {
       this.groupByHour(section.cards).map((group, i) => ({
         ...group,
         key: `${section.key}:${group.key}`,
-        plant: i === 0 ? { label: section.label, count: section.cards.length } : undefined,
+        plant: i === 0 ? { label: section.label, count: plantOrderCountLabel(section.order_count) } : undefined,
       })),
     );
   });

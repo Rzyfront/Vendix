@@ -207,7 +207,12 @@ export interface ManufacturingPlant {
   output_location_id: number | null;
   manager_user_id: number | null;
   is_active: boolean;
-  /** First active plant by id: receives sale-linked orders. Only in list responses. */
+  /**
+   * Default plant of the store: produces every product without its own plant
+   * (the marked one, else the first active by id). One per store.
+   */
+  is_default?: boolean;
+  /** Alias of `is_default` kept for older clients. Only in list responses. */
   is_main?: boolean;
   input_location?: ManufacturingPlantLocationRef | null;
   output_location?: ManufacturingPlantLocationRef | null;

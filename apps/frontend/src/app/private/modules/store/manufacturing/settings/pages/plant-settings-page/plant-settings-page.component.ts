@@ -75,6 +75,8 @@ export class PlantSettingsPageComponent implements OnInit {
   readonly plantsError = signal<string | null>(null);
   /** Id of the plant being activated / deactivated. */
   readonly togglingPlantId = signal<number | null>(null);
+  /** Id of the plant being marked as the default plant. */
+  readonly defaultingPlantId = signal<number | null>(null);
   readonly plantModalOpen = signal(false);
   readonly editingPlant = signal<ManufacturingPlant | null>(null);
   readonly managerName = managerName;
@@ -140,6 +142,31 @@ export class PlantSettingsPageComponent implements OnInit {
   openPlantForm(plant: ManufacturingPlant | null): void {
     this.editingPlant.set(plant);
     this.plantModalOpen.set(true);
+  }
+
+  /**
+   * «Planta por defecto»: produces every product without its own plant. The
+   * server unmarks the previous one in the same transaction.
+   */
+  setDefaultPlant(plant: ManufacturingPlant): void {
+    if (this.defaultingPlantId() != null) return;
+    this.defaultingPlantId.set(plant.id);
+    this.plantsService
+      .setDefault(plant.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.defaultingPlantId.set(null);
+          this.toastService.success(`«${plant.name}» es ahora la planta por defecto`);
+          this.loadPlants();
+        },
+        error: (error: unknown) => {
+          this.defaultingPlantId.set(null);
+          this.toastService.error(
+            typeof error === 'string' ? error : 'No se pudo marcar la planta por defecto',
+          );
+        },
+      });
   }
 
   /** Deactivating keeps the plant and its orders; it only stops new orders and sessions. */

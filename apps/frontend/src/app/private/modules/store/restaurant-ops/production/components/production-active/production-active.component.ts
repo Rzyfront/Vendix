@@ -32,7 +32,7 @@ import {
 } from '../../../../../../../shared/components';
 import { formatStoreDateTime, storeToday } from '../../../../../../../shared/utils/date.util';
 import { ManufacturingOrdersService, injectPlantSession } from '../../../../manufacturing/services';
-import { groupCardsByPlant } from '../../utils/production-plant-groups.util';
+import { groupCardsByPlant, plantOrderCountLabel } from '../../utils/production-plant-groups.util';
 import { addDays, fullDate } from '../../../../scheduled-orders/utils/ymd.util';
 import {
   ProductionDayCard,
@@ -66,7 +66,7 @@ interface HourGroup {
   label: string;
   cards: ProductionDayCard[];
   /** Planta, «Todas las plantas»: the first hour of each plant opens its heading. */
-  plant?: { label: string; count: number };
+  plant?: { label: string; count: string };
 }
 
 const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -537,7 +537,7 @@ export class ProductionActiveComponent {
       this.groupByHour(section.cards).map((group, i) => ({
         ...group,
         key: `${section.key}:${group.key}`,
-        plant: i === 0 ? { label: section.label, count: section.cards.length } : undefined,
+        plant: i === 0 ? { label: section.label, count: plantOrderCountLabel(section.order_count) } : undefined,
       })),
     );
   });

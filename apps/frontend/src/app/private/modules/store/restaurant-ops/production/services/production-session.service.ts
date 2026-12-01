@@ -5,12 +5,17 @@ import { catchError, map, tap } from 'rxjs/operators';
 import { environment } from '../../../../../../../environments/environment';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { DialogService, ToastService } from '../../../../../../shared/components';
-import { ProductionSession, ProductionSessionCurrent } from '../interfaces';
+import {
+  ProductionSession,
+  ProductionSessionCurrent,
+  ProductionSessionPlant,
+} from '../interfaces';
 import {
   SessionGateKind,
   canProduceWith,
   sessionGateKind,
   sessionGatePrompt,
+  sessionStartPlantId,
 } from '../utils/production-session.util';
 import { ProductionClockService } from './production-clock.service';
 
@@ -39,6 +44,9 @@ export class ProductionSessionService {
 
   private readonly sessionState = signal<ProductionSession | null>(null);
   private readonly loadedState = signal(false);
+  private readonly plantsState = signal<ProductionSessionPlant[]>([]);
+  private readonly defaultPlantIdState = signal<number | null>(null);
+  private readonly pickedPlantId = signal<number | null>(null);
 
   /** Open session of the user (active or expired), or null. */
   readonly session = this.sessionState.asReadonly();
@@ -46,6 +54,20 @@ export class ProductionSessionService {
   readonly loaded = this.loadedState.asReadonly();
   /** Only an active session (open, from today) allows producing. */
   readonly canProduce = computed(() => canProduceWith(this.sessionState()));
+  /** Active plants of the store, to choose where the session produces. */
+  readonly plants = this.plantsState.asReadonly();
+  /** Plant the next start uses: the operator's pick, else the default plant. */
+  readonly startPlantId = computed(() =>
+    sessionStartPlantId(this.plantsState(), this.defaultPlantIdState(), this.pickedPlantId()),
+  );
+  readonly startPlant = computed(
+    () => this.plantsState().find((p) => p.id === this.startPlantId()) ?? null,
+  );
+
+  /** The operator picks the plant before starting (only asked with 2+ plants). */
+  selectPlant(plantId: number | null): void {
+    this.pickedPlantId.set(plantId);
+  }
 
   /** Reads the open session of the user and syncs the stopwatch clock. */
   refresh(): Observable<ProductionSession | null> {
@@ -54,6 +76,8 @@ export class ProductionSessionService {
       tap((current) => {
         this.clock.sync(current.server_now);
         this.sessionState.set(current.session);
+        this.plantsState.set(current.plants ?? []);
+        this.defaultPlantIdState.set(current.default_plant_id ?? null);
         this.loadedState.set(true);
       }),
       map((current) => current.session),
@@ -63,10 +87,13 @@ export class ProductionSessionService {
 
   /**
    * Starts the session of the day. Idempotent on the server; with an expired
-   * session it closes it first and opens today's.
+   * session it closes it first and opens today's. It opens in the chosen
+   * plant (by default the store's default plant; with one plant, that one).
    */
   start(): Observable<ProductionSession> {
-    return this.http.post<ApiResponse<ProductionSession>>(`${this.baseUrl}/start`, {}).pipe(
+    const plantId = this.startPlantId();
+    const body = plantId != null ? { plant_id: plantId } : {};
+    return this.http.post<ApiResponse<ProductionSession>>(`${this.baseUrl}/start`, body).pipe(
       map((res) => res.data),
       tap((session) => {
         this.sessionState.set(session);
@@ -115,8 +142,13 @@ export class ProductionSessionService {
         toast.info('Tu sesión de producción ya está activa. Vuelve a intentarlo.');
         return true;
       }
+      const prompt = sessionGatePrompt(kind, session);
+      const plant = this.plants().length > 1 ? this.startPlant() : null;
       const ok = await this.injector.get(DialogService).confirm({
-        ...sessionGatePrompt(kind, session),
+        ...prompt,
+        message: plant
+          ? `${prompt.message} Se iniciará en la planta «${plant.name}» (puedes cambiarla en la barra de sesión).`
+          : prompt.message,
         confirmText: 'Iniciar sesión de producción',
         cancelText: 'Ahora no',
       });

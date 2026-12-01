@@ -6,6 +6,8 @@ import {
   sessionGatePrompt,
   sessionElapsedSeconds,
   sessionHeadline,
+  sessionPlantPrefix,
+  sessionStartPlantId,
   sessionSuppliesLabel,
 } from './production-session.util';
 
@@ -15,6 +17,8 @@ function session(over: Partial<ProductionSession> = {}): ProductionSession {
     store_id: 7,
     user_id: 11,
     user: { id: 11, first_name: 'Ana', last_name: 'Ruiz' },
+    plant_id: null,
+    plant: null,
     business_date: '2026-11-30',
     status: 'open',
     state: 'active',
@@ -85,5 +89,25 @@ describe('production-session.util', () => {
     expect(sessionGatePrompt('expired', null).message).toBe(
       'Tu sesión de un día anterior sigue abierta. Al iniciar la de hoy se cierra la anterior y puedes seguir produciendo.',
     );
+  });
+
+  it('the session starts in the picked plant, else the default plant; one plant needs no pick', () => {
+    const plants = [
+      { id: 1, name: 'Cocina', is_default: false },
+      { id: 2, name: 'Panadería', is_default: true },
+    ];
+    expect(sessionStartPlantId(plants, 2, null)).toBe(2);
+    expect(sessionStartPlantId(plants, 2, 1)).toBe(1);
+    // A pick that is no longer an active plant falls back to the default.
+    expect(sessionStartPlantId(plants, 2, 9)).toBe(2);
+    expect(sessionStartPlantId([{ id: 4, name: 'Única', is_default: true }], 4, null)).toBe(4);
+    expect(sessionStartPlantId([], null, null)).toBeNull();
+  });
+
+  it('the active bar names the plant of the session', () => {
+    expect(sessionPlantPrefix(session({ plant_id: 2, plant: { id: 2, name: 'Panadería' } }))).toBe(
+      'Planta Panadería · ',
+    );
+    expect(sessionPlantPrefix(session())).toBe('');
   });
 });

@@ -35,6 +35,9 @@ export interface ProductionSession {
   store_id: number;
   user_id: number;
   user: { id: number; first_name: string | null; last_name: string | null } | null;
+  /** Plant the operator produces in (null = store without plants). */
+  plant_id: number | null;
+  plant: { id: number; name: string } | null;
   /** Business day of the session (`YYYY-MM-DD`, store timezone). */
   business_date: string;
   status: 'open' | 'closed';
@@ -53,4 +56,15 @@ export interface ProductionSessionCurrent {
   /** Server time of the response, to sync the stopwatch clock. */
   server_now: string;
   session: ProductionSession | null;
+  /** Default plant of the store (marked one, or the first active): preselected on start. */
+  default_plant_id: number | null;
+  /** Active plants to choose from when starting the session. */
+  plants: ProductionSessionPlant[];
+}
+
+/** Active plant offered when starting the session. */
+export interface ProductionSessionPlant {
+  id: number;
+  name: string;
+  is_default: boolean;
 }

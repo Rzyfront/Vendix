@@ -16,6 +16,13 @@ export interface PlantCardGroup<T> {
   key: string;
   label: string;
   cards: T[];
+  /** Production orders in the group (a sale card can hold several). */
+  order_count: number;
+}
+
+/** Badge of a plant section: «1 orden» / «4 órdenes». */
+export function plantOrderCountLabel(count: number): string {
+  return count === 1 ? '1 orden' : `${count} órdenes`;
 }
 
 export const NO_PLANT_LABEL = 'Sin planta';
@@ -46,10 +53,11 @@ export function groupCardsByPlant<T extends PlantCardRef>(cards: readonly T[]): 
     const { key, label } = cardPlant(card);
     let group = groups.get(key);
     if (!group) {
-      group = { key, label, cards: [] };
+      group = { key, label, cards: [], order_count: 0 };
       groups.set(key, group);
     }
     group.cards.push(card);
+    group.order_count += card.production_orders.length;
   }
   const rank = (key: string) => (key === 'none' ? 2 : key === 'mixed' ? 1 : 0);
   return [...groups.values()].sort(

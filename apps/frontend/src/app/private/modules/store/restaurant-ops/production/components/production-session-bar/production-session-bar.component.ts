@@ -10,6 +10,7 @@ import {
   untracked,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { NgTemplateOutlet } from '@angular/common';
 import { Subscription } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import {
@@ -23,6 +24,7 @@ import { ProductionClockService, ProductionSessionService } from '../../services
 import {
   sessionElapsedSeconds,
   sessionHeadline,
+  sessionPlantPrefix,
   sessionSuppliesLabel,
 } from '../../utils/production-session.util';
 import { formatClock } from '../production-active/production-timer.util';
@@ -43,7 +45,7 @@ import { formatProductionQty } from '../production-day-supplies/production-day-s
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
-  imports: [ButtonComponent, IconComponent],
+  imports: [ButtonComponent, IconComponent, NgTemplateOutlet],
   template: `
     <section
       class="mb-3 rounded-xl border bg-surface shadow-sm"
@@ -97,6 +99,9 @@ import { formatProductionQty } from '../production-day-supplies/production-day-s
               </app-button>
             }
             @case ('expired') {
+              @if (plants().length > 1) {
+                <ng-container *ngTemplateOutlet="plantPicker" />
+              }
               <app-button
                 variant="primary"
                 size="sm"
@@ -109,6 +114,9 @@ import { formatProductionQty } from '../production-day-supplies/production-day-s
               </app-button>
             }
             @case ('none') {
+              @if (plants().length > 1) {
+                <ng-container *ngTemplateOutlet="plantPicker" />
+              }
               <app-button
                 variant="primary"
                 size="sm"
@@ -123,6 +131,25 @@ import { formatProductionQty } from '../production-day-supplies/production-day-s
           }
         </div>
       </header>
+
+      <ng-template #plantPicker>
+        <label class="flex items-center gap-1 text-xs text-text-secondary">
+          Planta
+          <select
+            class="rounded-lg border border-border bg-surface px-2 py-1 text-sm text-text-primary"
+            aria-label="Planta de la sesión de producción"
+            [value]="startPlantId() ?? ''"
+            [disabled]="busy()"
+            (change)="pickPlant($event)"
+          >
+            @for (p of plants(); track p.id) {
+              <option [value]="p.id" [selected]="p.id === startPlantId()">
+                {{ p.name }}{{ p.is_default ? ' (por defecto)' : '' }}
+              </option>
+            }
+          </select>
+        </label>
+      </ng-template>
 
       @if (state() === 'active' && suppliesOpen()) {
         <div class="border-t border-border px-3 py-2">
@@ -174,6 +201,8 @@ export class ProductionSessionBarComponent {
   readonly refreshToken = input<unknown>(null);
 
   readonly session = this.sessions.session;
+  readonly plants = this.sessions.plants;
+  readonly startPlantId = this.sessions.startPlantId;
   readonly busy = signal(false);
   readonly suppliesOpen = signal(false);
   readonly now = signal(this.clock.now());
@@ -207,7 +236,7 @@ export class ProductionSessionBarComponent {
               hour12: false,
             })
           : '';
-        return `Desde las ${since} · ${sessionSuppliesLabel(this.supplies().length)}`;
+        return `${sessionPlantPrefix(s)}Desde las ${since} · ${sessionSuppliesLabel(this.supplies().length)}`;
       }
       case 'expired':
         return 'Quedó abierta de un día anterior. Ciérrala para empezar la de hoy; mientras tanto no puedes producir.';
@@ -262,6 +291,11 @@ export class ProductionSessionBarComponent {
 
   qty(value: number): string {
     return formatProductionQty(value);
+  }
+
+  pickPlant(event: Event): void {
+    const value = Number((event.target as HTMLSelectElement).value);
+    this.sessions.selectPlant(Number.isFinite(value) && value > 0 ? value : null);
   }
 
   toggleSupplies(): void {

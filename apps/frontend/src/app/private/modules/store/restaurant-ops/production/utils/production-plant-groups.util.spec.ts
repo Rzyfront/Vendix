@@ -1,4 +1,4 @@
-import { cardPlant, groupCardsByPlant } from './production-plant-groups.util';
+import { cardPlant, groupCardsByPlant, plantOrderCountLabel } from './production-plant-groups.util';
 
 const card = (key: string, plants: Array<[number | null, string | null]>) => ({
   key,
@@ -37,6 +37,21 @@ describe('production-plant-groups.util', () => {
       ['Varias plantas', ['4']],
       ['Sin planta', ['2']],
     ]);
+  });
+
+  it('the plant badge counts production orders, not cards: a sale card with 3 orders counts 3', () => {
+    const groups = groupCardsByPlant([
+      card('venta', [[3, 'Norte'], [3, 'Norte'], [3, 'Norte']]),
+      card('suelta', [[3, 'Norte']]),
+      card('mixta', [[3, 'Norte'], [4, 'Sur']]),
+    ]);
+
+    expect(groups.map((g) => [g.label, g.cards.length, g.order_count])).toEqual([
+      ['Norte', 2, 4],
+      ['Varias plantas', 1, 2],
+    ]);
+    expect(plantOrderCountLabel(4)).toBe('4 órdenes');
+    expect(plantOrderCountLabel(1)).toBe('1 orden');
   });
 
   it('an empty day has no groups', () => {

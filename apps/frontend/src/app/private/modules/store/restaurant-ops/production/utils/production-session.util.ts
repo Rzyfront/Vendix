@@ -1,4 +1,7 @@
-import type { ProductionSession } from '../interfaces/production-session.interface';
+import type {
+  ProductionSession,
+  ProductionSessionPlant,
+} from '../interfaces/production-session.interface';
 
 /**
  * Pure helpers of the production session of the day. No Angular here, so the
@@ -66,6 +69,25 @@ export function sessionGatePrompt(
     message:
       'Para iniciar o producir órdenes necesitas tu sesión de producción del día. Al iniciarla empieza a contar tu jornada y los insumos que consumas quedan registrados en ella.',
   };
+}
+
+/**
+ * Plant to start the session in: the operator's pick while it is still an
+ * active plant, otherwise the store's default plant. `null` without plants.
+ */
+export function sessionStartPlantId(
+  plants: ProductionSessionPlant[],
+  defaultPlantId: number | null,
+  picked: number | null,
+): number | null {
+  if (picked != null && plants.some((p) => p.id === picked)) return picked;
+  if (defaultPlantId != null && plants.some((p) => p.id === defaultPlantId)) return defaultPlantId;
+  return plants[0]?.id ?? null;
+}
+
+/** «Planta Cocina · » prefix of the active bar line; empty without plant. */
+export function sessionPlantPrefix(session: ProductionSession | null | undefined): string {
+  return session?.plant?.name ? `Planta ${session.plant.name} · ` : '';
 }
 
 /** Headline of the session bar for each state. */
