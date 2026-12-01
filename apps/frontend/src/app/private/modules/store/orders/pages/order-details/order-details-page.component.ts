@@ -54,6 +54,7 @@ import {
   formatDateOnlyUTC,
   formatStoreDateTime,
 } from '../../../../../../shared/utils/date.util';
+import { productionScopeFor } from '../../../../../../shared/utils/production-site.util';
 import {
   InvoiceStatusCardComponent,
   InvoiceCardData,
@@ -427,9 +428,8 @@ export type ProductionDetailTarget = 'modal' | 'manufacturing' | null;
 export function productionDetailTarget(
   industries: readonly string[],
 ): ProductionDetailTarget {
-  if (industries.includes('restaurant')) return 'modal';
-  if (industries.includes('manufacturing')) return 'manufacturing';
-  return null;
+  const scope = productionScopeFor(industries);
+  return scope === 'restaurant' ? 'modal' : scope;
 }
 
 /**
