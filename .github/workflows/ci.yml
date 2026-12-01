@@ -963,6 +963,8 @@ jobs:
           --include='**/public/service-page/service-page.util.spec.ts'
           --include='**/store/accounting/components/bank-reconciliation/bank-accounts.component.spec.ts'
           --include='**/private/modules/organization/dashboard/dashboard.component.spec.ts'
+          --include='**/ecommerce/pages/hotel-booking/hotel-reservation-status.component.spec.ts'
+          --include='**/store/payment-requests/interfaces/payment-request.interface.spec.ts'
 
   mobile:
     name: Mobile

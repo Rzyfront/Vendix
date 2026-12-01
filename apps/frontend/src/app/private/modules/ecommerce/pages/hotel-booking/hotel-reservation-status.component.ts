@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, effect, inject, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { CurrencyPipe } from '../../../../../shared/pipes/currency/currency.pipe';
@@ -38,11 +38,17 @@ const MAX_POLLS = 24; // ~2 minutes
           <p class="text-lg font-semibold" data-testid="hotel-status-label">{{ statusLabel() }}</p>
 
           @if (r.status === 'tentative') {
-            @if (!expired() && holdTime(); as time) {
-              <p data-testid="hotel-hold-until">Paga antes de {{ time }}</p>
-            }
-            @if (polling()) {
-              <p class="text-sm text-text-secondary">Esperando la confirmación del pago…</p>
+            @if (inReview()) {
+              <p data-testid="hotel-receipt-in-review">
+                Comprobante en revisión: el hotel confirmará tu reserva.
+              </p>
+            } @else {
+              @if (!expired() && holdTime(); as time) {
+                <p data-testid="hotel-hold-until">Paga antes de {{ time }}</p>
+              }
+              @if (polling()) {
+                <p class="text-sm text-text-secondary">Esperando la confirmación del pago…</p>
+              }
             }
           } @else if (r.status === 'confirmed') {
             <p>Te enviamos la confirmación a tu correo.</p>
@@ -65,8 +71,12 @@ const MAX_POLLS = 24; // ~2 minutes
 
           @if (r.status === 'tentative') {
             <div class="flex flex-wrap gap-2">
-              @if (!expired() && r.checkout_url; as url) {
-                <app-button (clicked)="pay(url)">Ir a pagar</app-button>
+              @if (!expired() && !inReview()) {
+                @if (r.payment_path; as path) {
+                  <app-button (clicked)="payOnPage(path)">Pagar</app-button>
+                } @else if (r.checkout_url; as url) {
+                  <app-button (clicked)="pay(url)">Ir a pagar</app-button>
+                }
               }
               <app-button variant="outline" [loading]="loading()" (clicked)="refresh()">
                 <app-icon slot="icon" name="refresh-cw" [size]="14" />
@@ -86,6 +96,7 @@ const MAX_POLLS = 24; // ~2 minutes
 export class HotelReservationStatusComponent implements OnInit {
   private readonly service = inject(HotelBookingService);
   private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
   private readonly storeUi = inject(StoreUiService);
   private readonly auth = inject(AuthFacade);
   private readonly destroyRef = inject(DestroyRef);
@@ -100,7 +111,11 @@ export class HotelReservationStatusComponent implements OnInit {
   private polls = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
+  /** QUI-1063 — a transfer receipt under review keeps the hold past its time. */
+  readonly inReview = computed(() => this.reservation()?.payment_status === 'awaiting_confirmation');
+
   readonly expired = computed(() => {
+    if (this.inReview()) return false;
     const until = this.reservation()?.hold_expires_at;
     return !!until && Date.parse(until) <= Date.now();
   });
@@ -117,6 +132,7 @@ export class HotelReservationStatusComponent implements OnInit {
     if (!r) return '';
     switch (r.status) {
       case 'tentative':
+        if (this.inReview()) return 'Comprobante en revisión';
         return this.expired() ? 'La reserva venció sin pago' : 'Pendiente de pago';
       case 'confirmed':
         return 'Confirmada';
@@ -151,6 +167,11 @@ export class HotelReservationStatusComponent implements OnInit {
 
   pay(url: string): void {
     window.location.href = url;
+  }
+
+  /** QUI-1063 — the store's payment page (Wompi or transfer). */
+  payOnPage(path: string): void {
+    this.router.navigateByUrl(path);
   }
 
   refresh(): void {

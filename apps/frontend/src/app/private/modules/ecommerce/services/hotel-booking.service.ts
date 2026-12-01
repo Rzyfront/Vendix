@@ -56,7 +56,10 @@ export interface HotelHold {
   reservation_number: string;
   hold_expires_at: string;
   amount_due: string;
-  checkout_url: string;
+  /** QUI-1063 — storefront route of the store's payment page (`/pagar/<token>`). */
+  payment_path: string | null;
+  /** Holds created before QUI-1063 only (their own Wompi link). */
+  checkout_url: string | null;
 }
 
 export interface HotelReservation {
@@ -72,9 +75,12 @@ export interface HotelReservation {
   total_amount: string;
   amount_due: string;
   paid_amount: string;
-  payment_status: 'pending' | 'completed' | 'cancelled' | null;
+  /** `awaiting_confirmation`: the guest sent a transfer receipt and the hotel is checking it (QUI-1063). */
+  payment_status: 'pending' | 'awaiting_confirmation' | 'completed' | 'cancelled' | null;
   hold_expires_at: string | null;
   checkout_url: string | null;
+  /** QUI-1063 — payment page to resume paying; null once paid, expired or under review. */
+  payment_path: string | null;
 }
 
 /** H8.1 — what the online check-in form shows (no personal data of the party). */

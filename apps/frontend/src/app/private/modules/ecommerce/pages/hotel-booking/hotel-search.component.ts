@@ -255,7 +255,14 @@ export class HotelSearchComponent implements OnInit {
       })
       .subscribe({
         next: (hold) => {
-          window.location.href = hold.checkout_url;
+          // QUI-1063 — the store's payment page, same as a service booking (`booking.component` holdAndPay).
+          if (hold.payment_path) {
+            this.router.navigateByUrl(hold.payment_path);
+          } else if (hold.checkout_url) {
+            window.location.href = hold.checkout_url;
+          } else {
+            this.router.navigate(['/hotel/reserva', hold.reservation_id]);
+          }
         },
         error: (err) => {
           this.reservingId.set(null);
