@@ -4575,7 +4575,7 @@ export class KitchenFireService {
     tx: Prisma.TransactionClient,
     ticketId: number,
     orderItemId: number,
-    expectedStatus: 'pending' | 'in_preparation' | 'ready' | 'expired' = 'pending',
+    expectedStatus: 'pending' | 'in_preparation' | 'ready' = 'pending',
   ): Promise<'cancelled' | 'updated'> {
     const changed = await tx.kitchen_ticket_items.updateMany({
       where: { kitchen_ticket_id: ticketId, order_item_id: orderItemId, status: expectedStatus },
