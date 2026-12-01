@@ -39,7 +39,7 @@ type FakeTxn = {
   product_id: number;
   product_variant_id: number | null;
   quantity_change: number;
-  products: { name: string; sku: string | null; stock_unit: string | null };
+  products: { name: string; sku: string | null; stock_unit: string | null; store_id?: number };
   product_variants: { name: string } | null;
 };
 
@@ -48,8 +48,17 @@ function same(a: unknown, b: unknown): boolean {
   return (a ?? null) === (b ?? null);
 }
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !(v instanceof Date) && !Array.isArray(v);
+}
+
 function matches(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
-  return Object.entries(where).every(([k, v]) => v === undefined || same(row[k], v));
+  return Object.entries(where).every(([k, v]) => {
+    if (v === undefined) return true;
+    // Relation filter (e.g. `products: { store_id }`): match the nested row.
+    if (isPlainObject(v)) return isPlainObject(row[k]) && matches(row[k] as Record<string, unknown>, v);
+    return same(row[k], v);
+  });
 }
 
 describe('ProductionSessionsService', () => {
@@ -60,6 +69,7 @@ describe('ProductionSessionsService', () => {
   let service: ProductionSessionsService;
   let roles: string[];
   let nextId: number;
+  let prismaMock: any;
 
   const session = (over: Partial<FakeSession>): FakeSession => ({
     id: nextId++,
@@ -85,7 +95,7 @@ describe('ProductionSessionsService', () => {
     roles = [];
     nextId = 1;
 
-    const prismaMock: any = {
+    prismaMock = {
       store_settings: {
         findFirst: jest.fn(async () => ({
           settings: {},
@@ -151,6 +161,7 @@ describe('ProductionSessionsService', () => {
       .spyOn(RequestContextService, 'getContext')
       .mockImplementation(() => ({ store_id: STORE_ID, user_id: USER_ID, roles }) as any);
 
+    prismaMock.$transaction = jest.fn(async (cb: (tx: unknown) => unknown) => cb(prismaMock));
     service = new ProductionSessionsService(prismaMock);
   });
 
@@ -331,7 +342,7 @@ describe('ProductionSessionsService', () => {
     const plant = (over: Partial<FakePlant>): FakePlant => ({
       id: 1, store_id: STORE_ID, name: 'Cocina', is_active: true, is_default: false, ...over,
     });
-    const flour = { name: 'Harina', sku: 'HAR', stock_unit: 'g' };
+    const flour = { name: 'Harina', sku: 'HAR', stock_unit: 'g', store_id: STORE_ID };
 
     it('sin elegir planta, la sesión queda en la planta por defecto (la marcada, no la de menor id) y la vista la muestra', async () => {
       plants.push(plant({ id: 1, name: 'Cocina' }), plant({ id: 2, name: 'Panadería', is_default: true }));
@@ -374,9 +385,28 @@ describe('ProductionSessionsService', () => {
       const view = await service.start({ plant_id: 2 });
 
       expect(txns.map((t) => t.production_session_id)).toEqual([view.id, null, null]);
+      // Sesión y reclamo en una sola transacción, con la tienda explícita.
+      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+      expect(prismaMock.inventory_transactions.updateMany.mock.calls[0][0].where).toMatchObject({
+        products: { store_id: STORE_ID },
+      });
       expect(view.consumption.supplies).toEqual([
         expect.objectContaining({ product_id: 1, quantity: 300 }),
       ]);
+    });
+
+    it('no reclama consumo pendiente de la misma planta y día en otra tienda', async () => {
+      plants.push(plant({ id: 2, is_default: true }));
+      const today = new Date('2026-11-30T00:00:00.000Z');
+      const otherStore = { ...flour, store_id: 999 };
+      txns.push({
+        product_variant_id: null, product_variants: null, products: otherStore,
+        production_session_id: null, production_plant_id: 2, production_business_date: today, product_id: 1, quantity_change: -40,
+      });
+
+      await service.start({ plant_id: 2 });
+
+      expect(txns[0].production_session_id).toBeNull();
     });
 
     it('attributeToPlant: la sesión del operador si es de esa planta; si no, la abierta de hoy de esa planta; sin ella, pendiente con planta y día', async () => {

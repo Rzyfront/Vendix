@@ -101,14 +101,17 @@ export async function resolvePlantAttribution(
 
 /**
  * La sesión que se abre reclama el consumo pendiente de su planta y su día
- * (pedidos programados que consumieron sin sesión abierta de la planta).
+ * (pedidos programados que consumieron sin sesión abierta de la planta),
+ * siempre dentro de la tienda `storeId`.
  */
 export async function claimPendingConsumption(
   db: AttributionWriter,
-  p: { sessionId: number; plantId: number | null; businessDate: string },
+  p: { storeId: number; sessionId: number; plantId: number | null; businessDate: string },
 ): Promise<number> {
   const { count } = await db.inventory_transactions.updateMany({
     where: {
+      // Filtro de tienda explícito: puede correr con el `tx` base (sin scope).
+      products: { store_id: p.storeId },
       production_session_id: null,
       production_plant_id: p.plantId,
       production_business_date: businessDateValue(p.businessDate),

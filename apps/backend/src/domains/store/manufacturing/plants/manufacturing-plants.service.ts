@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { findDefaultPlantId } from './plant-resolution.util';
 import {
   CreateManufacturingPlantDto,
   ManufacturingPlantManagersQueryDto,
@@ -179,7 +180,7 @@ export class ManufacturingPlantsService {
   }
 
   async update(id: number, dto: UpdateManufacturingPlantDto) {
-    this.requireStoreId();
+    const store_id = this.requireStoreId();
     const plant = await this.findOne(id);
     if (dto.name !== undefined) await this.assertUniqueName(dto.name, id);
     await this.assertLocation(dto.input_location_id);
@@ -196,8 +197,9 @@ export class ManufacturingPlantsService {
           open_orders: open,
         });
       }
-      // La planta por defecto no se desactiva sin elegir otra (si la hay).
-      if ((plant as { is_default?: boolean }).is_default) {
+      // La planta por defecto EFECTIVA (marcada o, sin marca, la activa de menor
+      // id) no se desactiva sin elegir otra (si la hay).
+      if ((await findDefaultPlantId(this.prisma, store_id)) === id) {
         const others = await this.prisma.manufacturing_plants.count({
           where: { is_active: true, NOT: { id } },
         });

@@ -237,8 +237,8 @@ export class ScheduledOrderProductionService implements OnModuleInit {
   }
 
   /**
-   * Planta que produce cada línea: la del producto o, sin ella, la planta por
-   * defecto de la tienda (`null` si la tienda no tiene plantas).
+   * Planta que produce cada línea: la del producto si está activa o, si no, la
+   * planta por defecto de la tienda (`null` si la tienda no tiene plantas).
    */
   private async linePlants(
     tx: Tx,
@@ -252,7 +252,29 @@ export class ScheduledOrderProductionService implements OnModuleInit {
           select: { id: true, production_plant_id: true },
         })
       : [];
-    const own = new Map(products.map((p) => [p.id, p.production_plant_id ?? null]));
+    // Una planta propia desactivada no cuenta: nadie puede abrir sesión en
+    // ella, así que la línea cae a la planta por defecto.
+    const ownPlantIds = [
+      ...new Set(products.map((p) => p.production_plant_id).filter((id): id is number => id != null)),
+    ];
+    const activePlants = new Set(
+      ownPlantIds.length
+        ? (
+            await tx.manufacturing_plants.findMany({
+              where: { id: { in: ownPlantIds }, store_id, is_active: true },
+              select: { id: true },
+            })
+          ).map((p) => p.id)
+        : [],
+    );
+    const own = new Map(
+      products.map((p) => [
+        p.id,
+        p.production_plant_id != null && activePlants.has(p.production_plant_id)
+          ? p.production_plant_id
+          : null,
+      ]),
+    );
     let defaultPlant: number | null | undefined;
     const out = new Map<number, number | null>();
     for (const line of lines) {

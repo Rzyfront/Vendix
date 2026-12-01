@@ -184,22 +184,29 @@ export class ProductionSessionsService {
 
     const now = new Date();
     try {
-      const created = await this.prisma.production_sessions.create({
-        data: {
-          store_id: storeId,
-          user_id: userId,
-          plant_id: plantId,
-          business_date: new Date(`${today}T00:00:00.000Z`),
-          status: 'open',
-          started_at: now,
-          updated_at: now,
-        },
-        select: { id: true },
-      });
-      await claimPendingConsumption(this.prisma, {
-        sessionId: created.id,
-        plantId,
-        businessDate: today,
+      // Crear la sesión y reclamar el consumo pendiente es atómico: si el
+      // reclamo falla no queda una sesión abierta que, por idempotencia, jamás
+      // volvería a reclamarlo. El `tx` es el cliente base (sin scope): la
+      // tienda va explícita en ambos writes.
+      await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        const created = await tx.production_sessions.create({
+          data: {
+            store_id: storeId,
+            user_id: userId,
+            plant_id: plantId,
+            business_date: new Date(`${today}T00:00:00.000Z`),
+            status: 'open',
+            started_at: now,
+            updated_at: now,
+          },
+          select: { id: true },
+        });
+        await claimPendingConsumption(tx, {
+          storeId,
+          sessionId: created.id,
+          plantId,
+          businessDate: today,
+        });
       });
     } catch (error) {
       // Índice único parcial `production_sessions_one_open_per_user`: otra

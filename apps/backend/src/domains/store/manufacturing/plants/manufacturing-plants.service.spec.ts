@@ -40,6 +40,13 @@ describe('ManufacturingPlantsService', () => {
         }),
         findFirst: jest.fn(async ({ where }: Row) => {
           if (where?.name) return null; // no name clash unless a test says so
+          if (where?.id === undefined) {
+            // findDefaultPlantId: active plant marked is_default, else lowest id.
+            const active = plants
+              .filter((p) => p.is_active)
+              .sort((a, b) => Number(!!b.is_default) - Number(!!a.is_default) || a.id - b.id);
+            return active[0] ? { id: active[0].id } : null;
+          }
           return plants.find((p) => p.id === where.id) ?? null;
         }),
         create: jest.fn(async ({ data }: Row) => {
@@ -284,6 +291,20 @@ describe('ManufacturingPlantsService', () => {
         errorCode: 'MFG_PLANT_DEFAULT_LOCKED',
       });
       expect(prisma.manufacturing_plants.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('sin ninguna marcada, la por defecto efectiva (menor id activa) tampoco se desactiva', async () => {
+      plants = [plant({ id: 1, is_default: false }), plant({ id: 2, name: 'Panadería', is_default: false })];
+      await expect(service.update(1, { is_active: false })).rejects.toMatchObject({
+        errorCode: 'MFG_PLANT_DEFAULT_LOCKED',
+      });
+      expect(prisma.manufacturing_plants.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('sin ninguna marcada, una planta que no es la por defecto efectiva sí se desactiva', async () => {
+      plants = [plant({ id: 1, is_default: false }), plant({ id: 2, name: 'Panadería', is_default: false })];
+      await service.update(2, { is_active: false });
+      expect(prisma.manufacturing_plants.updateMany.mock.calls[0][0].data.is_active).toBe(false);
     });
 
     it('la única planta activa, aunque sea la por defecto, sí se desactiva y deja de serlo', async () => {

@@ -27,12 +27,20 @@ function attributionTx(
   over: {
     products?: Array<{ id: number; production_plant_id: number | null }>;
     defaultPlant?: { id: number } | null;
+    inactivePlants?: number[];
     openSessions?: Array<{ id: number; user_id: number; plant_id: number | null; started_at: Date }>;
   } = {},
 ) {
   return {
     products: { findMany: jest.fn().mockResolvedValue(over.products ?? []) },
-    manufacturing_plants: { findFirst: jest.fn().mockResolvedValue(over.defaultPlant ?? null) },
+    manufacturing_plants: {
+      findFirst: jest.fn().mockResolvedValue(over.defaultPlant ?? null),
+      findMany: jest.fn(async ({ where }: any) =>
+        (where.id.in as number[])
+          .filter((id) => !(over.inactivePlants ?? []).includes(id))
+          .map((id) => ({ id })),
+      ),
+    },
     production_sessions: {
       findMany: jest.fn(async ({ where }: any) =>
         (over.openSessions ?? [])
@@ -254,7 +262,14 @@ describe('ScheduledOrderProductionService.start', () => {
       quantity: 100,
       order_item_options: [],
     };
-    const movements = (stockLevelManager: { updateStock: jest.Mock }) =>
+    type Movement = {
+      production_session_id: number | null;
+      production_plant_id: number | null;
+      production_business_date: Date | null;
+    };
+    const movements = (stockLevelManager: {
+      updateStock: jest.Mock;
+    }): Record<number, Movement> =>
       Object.fromEntries(
         stockLevelManager.updateStock.mock.calls.map(([p]) => [
           p.product_id,
@@ -316,6 +331,35 @@ describe('ScheduledOrderProductionService.start', () => {
           },
         }),
       );
+    });
+
+    it('si la planta propia del producto está desactivada, su consumo va a la planta por defecto', async () => {
+      const { service, tx, stockLevelManager } = build([row]);
+      Object.assign(
+        tx,
+        attributionTx({
+          products: [{ id: 10, production_plant_id: 1 }],
+          defaultPlant: { id: 2 },
+          inactivePlants: [1],
+          openSessions: [
+            { id: 55, user_id: 8, plant_id: 1, started_at: new Date('2026-12-01T12:00:00Z') },
+            { id: 60, user_id: 8, plant_id: 2, started_at: new Date('2026-12-01T12:30:00Z') },
+          ],
+        }),
+      );
+
+      await service.start(tx as any, { id: 7, store_id: 3, order_id: 40 });
+
+      expect(Object.values(movements(stockLevelManager)).map((m) => m.production_session_id)).toEqual(
+        expect.arrayContaining([60]),
+      );
+      expect(
+        Object.values(movements(stockLevelManager)).every((m) => m.production_session_id === 60),
+      ).toBe(true);
+      expect(tx.manufacturing_plants.findMany).toHaveBeenCalledWith({
+        where: { id: { in: [1] }, store_id: 3, is_active: true },
+        select: { id: true },
+      });
     });
 
     it('prefiere la sesión de la planta del operador que pasa el pedido a producción', async () => {
