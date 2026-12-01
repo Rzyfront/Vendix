@@ -170,6 +170,9 @@ export class CarrierDeliveryService {
         id: route_id,
         store_id,
         driver_user_id: user_id,
+        // Con conductor externo no hay conductor interno, aunque quede un
+        // `driver_user_id` viejo en la fila (defensa en profundidad, QUI-660).
+        is_primary_driver_external: false,
         status: { in: CarrierDeliveryService.ACTIVE_ROUTE_STATES },
       },
       include: CarrierDeliveryService.ACTIVE_ROUTE_INCLUDE,
@@ -404,6 +407,7 @@ export class CarrierDeliveryService {
     const where: Prisma.dispatch_routesWhereInput = {
       store_id,
       driver_user_id: user_id,
+      is_primary_driver_external: false,
       ...(query.status
         ? { status: query.status as dispatch_route_status_enum }
         : query.active
@@ -441,6 +445,7 @@ export class CarrierDeliveryService {
         id,
         store_id,
         driver_user_id: user_id,
+        is_primary_driver_external: false,
       },
       include: {
         stops: {

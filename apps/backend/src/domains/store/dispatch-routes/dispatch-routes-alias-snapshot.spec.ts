@@ -37,7 +37,13 @@ describe('DispatchRoutesService — remisión con nombre de referencia', () => {
         }),
       },
     };
-    const service = new DispatchRoutesService(prisma as any, {} as any, {} as any, {} as any);
+    const service = new DispatchRoutesService(
+      prisma as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+    );
 
     await expect(service.listAvailableNotes()).resolves.toEqual(
       expect.objectContaining({

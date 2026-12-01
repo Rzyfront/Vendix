@@ -109,6 +109,7 @@ describe('DispatchRoutesService — create (route assembly + numbering)', () => 
       routeNumberGeneratorMock as any,
       {} as any,
       routeFlow,
+      { emit: jest.fn() } as any,
     );
   });
 
@@ -317,6 +318,7 @@ describe('DispatchRoutesService — addStops (eligibility + auto-confirm)', () =
       { generateNextNumber: jest.fn() } as any,
       {} as any,
       routeFlow,
+      { emit: jest.fn() } as any,
     );
   });
 
