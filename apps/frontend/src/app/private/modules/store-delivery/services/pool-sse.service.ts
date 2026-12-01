@@ -1,5 +1,6 @@
-import { Injectable, signal } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 import { environment } from '../../../../../environments/environment';
+import { StreamTicketService } from '../../../../core/services/stream-ticket.service';
 
 /** Estado de conexión del stream SSE del pool (para UI opcional). */
 export type PoolSseConnectionState =
@@ -28,8 +29,8 @@ const POOL_RECONNECT_WINDOW_MS = 5 * 60_000;
  * paginación/filtros y las desapariciones (órdenes reclamadas por otros) quedan
  * consistentes.
  *
- * Auth por `?token=` porque `EventSource` no envía cabeceras; el `JwtAuthGuard`
- * global del backend lo extrae del query. El stream vive bajo `/store/carrier/*`,
+ * Auth por `?stream_ticket=` efímero de un solo uso vía `StreamTicketService`
+ * porque `EventSource` no envía cabeceras. El stream vive bajo `/store/carrier/*`,
  * el único prefijo que `DomainScopeGuard` abre al app_type `STORE_DELIVERY`.
  *
  * Zoneless-safe (ver `vendix-zoneless-signals`): el estado observado por la
@@ -40,11 +41,13 @@ const POOL_RECONNECT_WINDOW_MS = 5 * 60_000;
 export class PoolSseService {
   private readonly apiUrl = environment.apiUrl;
   private readonly streamPath = '/store/carrier/pool/stream';
+  private readonly streamTicket = inject(StreamTicketService);
 
   private eventSource: EventSource | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
   private reconnectStartedAt: number | null = null;
+  private generation = 0;
   private destroyed = false;
 
   /**
@@ -59,20 +62,20 @@ export class PoolSseService {
   connect(): void {
     if (this.destroyed) return;
     if (
-      this.eventSource &&
-      (this.connectionState() === 'open' ||
-        this.connectionState() === 'connecting')
+      this.connectionState() === 'open' ||
+      this.connectionState() === 'connecting'
     ) {
       return;
     }
     // Un connect deliberado (init de la página) arranca ventana de reconexión.
     this.reconnectStartedAt = null;
     this.reconnectAttempt = 0;
-    this.openEventSource();
+    void this.openEventSource();
   }
 
   /** Cierra el stream y cancela cualquier reconexión pendiente. */
   disconnect(): void {
+    this.generation += 1;
     this.clearReconnectTimer();
     if (this.eventSource) {
       this.eventSource.close();
@@ -88,21 +91,29 @@ export class PoolSseService {
 
   // ─── private ─────────────────────────────────────────────────────────
 
-  private openEventSource(): void {
-    const token = this.readAccessToken();
-    if (!token) {
-      this.connectionState.set('closed');
-      this.scheduleReconnect();
-      return;
-    }
-
-    const url =
-      `${this.apiUrl}${this.streamPath}` +
-      `?token=${encodeURIComponent(token)}`;
+  private async openEventSource(): Promise<void> {
+    if (this.destroyed) return;
+    const generation = ++this.generation;
 
     this.connectionState.set(
       this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting',
     );
+
+    let url: string;
+    try {
+      url = await this.streamTicket.streamUrl(`${this.apiUrl}${this.streamPath}`);
+    } catch (err) {
+      if (generation !== this.generation || this.destroyed) return;
+      if (this.streamTicket.isAuthError(err)) {
+        this.connectionState.set('closed');
+        return;
+      }
+      this.connectionState.set('reconnecting');
+      this.scheduleReconnect();
+      return;
+    }
+
+    if (generation !== this.generation || this.destroyed) return;
 
     let es: EventSource;
     try {
@@ -115,12 +126,14 @@ export class PoolSseService {
     this.eventSource = es;
 
     es.onopen = () => {
+      if (this.eventSource !== es) return;
       this.reconnectAttempt = 0;
       this.reconnectStartedAt = null;
       this.connectionState.set('open');
     };
 
     es.onmessage = (event: MessageEvent) => {
+      if (this.eventSource !== es) return;
       if (typeof event.data !== 'string') return;
       // Líneas de comentario SSE (heartbeats) empiezan con ":" — ignorar.
       if (event.data.startsWith(':')) return;
@@ -137,6 +150,7 @@ export class PoolSseService {
       } catch {
         // ignore
       }
+      if (this.eventSource !== es) return;
       this.eventSource = null;
       this.connectionState.set('reconnecting');
       this.scheduleReconnect();
@@ -159,7 +173,7 @@ export class PoolSseService {
     this.clearReconnectTimer();
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      this.openEventSource();
+      void this.openEventSource();
     }, delay);
   }
 
@@ -167,17 +181,6 @@ export class PoolSseService {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
-    }
-  }
-
-  private readAccessToken(): string | null {
-    try {
-      const raw = localStorage.getItem('vendix_auth_state');
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      return parsed?.tokens?.access_token ?? null;
-    } catch {
-      return null;
     }
   }
 }

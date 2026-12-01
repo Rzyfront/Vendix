@@ -34,6 +34,10 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     super({
       jwtFromRequest: ExtractJwt.fromExtractors([
         ExtractJwt.fromAuthHeaderAsBearerToken(),
+        // QUI-1040: El frontend web ya usa `?stream_ticket=` efímero de un solo uso
+        // (ver StreamTicketMiddleware). Se mantiene `?token=` temporalmente solo por
+        // compatibilidad con la app móvil (apps/mobile) hasta que migre.
+        // Nota: `ecommerce/tables` lee su token de mesa QR aparte vía `@Query('token')`.
         ExtractJwt.fromUrlQueryParameter('token'),
       ]),
       ignoreExpiration: false,

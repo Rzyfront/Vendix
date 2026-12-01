@@ -730,6 +730,11 @@ export const ErrorCodes = {
     httpStatus: 401,
     devMessage: 'Invalid or expired token',
   },
+  AUTH_STREAM_TICKET_UNAVAILABLE: {
+    code: 'AUTH_STREAM_TICKET_UNAVAILABLE',
+    httpStatus: 503,
+    devMessage: 'Stream ticket service temporarily unavailable',
+  },
   AUTH_CREDENTIALS_001: {
     code: 'AUTH_CREDENTIALS_001',
     httpStatus: 401,

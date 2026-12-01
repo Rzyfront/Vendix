@@ -3,6 +3,7 @@ import { HttpClient } from '@angular/common/http';
 import { Observable, throwError } from 'rxjs';
 import { catchError, map } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
+import { StreamTicketService } from '../../../../../core/services/stream-ticket.service';
 import {
   PublishPositionPoint,
   RoutePosition,
@@ -16,13 +17,14 @@ export interface RouteTrackingWatch {
 
 /**
  * HTTP + realtime access to dispatch-route tracking.
- * SSE (EventSource, `?token=`) with exponential-backoff reconnection; when the
- * stream errors it falls back to polling the snapshot every 15 s while it keeps
- * retrying SSE in the background.
+ * SSE (EventSource, ephemeral `?stream_ticket=`) with exponential-backoff
+ * reconnection; when the stream errors it falls back to polling the snapshot
+ * every 15 s while it keeps retrying SSE in the background.
  */
 @Injectable({ providedIn: 'root' })
 export class RouteTrackingService {
   private readonly http = inject(HttpClient);
+  private readonly streamTicket = inject(StreamTicketService);
   private readonly apiUrl = environment.apiUrl;
 
   getTracking(routeId: number): Observable<RouteTrackingSnapshot> {
@@ -88,18 +90,33 @@ export class RouteTrackingService {
       pollTimer = setInterval(pollOnce, 15_000);
     };
 
-    const connect = () => {
+    let connectGen = 0;
+
+    const connect = async () => {
       if (closed) return;
-      const token = this.readAccessToken();
-      if (!token || typeof EventSource === 'undefined') {
+      const gen = ++connectGen;
+      if (typeof EventSource === 'undefined') {
         startPolling();
         scheduleReconnect();
         return;
       }
       handlers.onState?.('connecting');
-      const url =
-        `${this.apiUrl}/store/dispatch-routes/${routeId}/tracking/stream` +
-        `?token=${encodeURIComponent(token)}`;
+      let url: string;
+      try {
+        url = await this.streamTicket.streamUrl(
+          `${this.apiUrl}/store/dispatch-routes/${routeId}/tracking/stream`,
+        );
+      } catch (err) {
+        if (closed || gen !== connectGen) return;
+        if (this.streamTicket.isAuthError(err)) {
+          handlers.onState?.('closed');
+          return;
+        }
+        startPolling();
+        scheduleReconnect();
+        return;
+      }
+      if (closed || gen !== connectGen) return;
       try {
         es = new EventSource(url);
       } catch {
@@ -107,12 +124,15 @@ export class RouteTrackingService {
         scheduleReconnect();
         return;
       }
-      es.onopen = () => {
+      const currentEs = es;
+      currentEs.onopen = () => {
+        if (closed || es !== currentEs) return;
         attempt = 0;
         stopPolling();
         handlers.onState?.('sse');
       };
-      es.onmessage = (ev: MessageEvent) => {
+      currentEs.onmessage = (ev: MessageEvent) => {
+        if (closed || es !== currentEs) return;
         if (typeof ev.data !== 'string' || ev.data.startsWith(':')) return;
         try {
           const parsed = JSON.parse(ev.data);
@@ -124,13 +144,15 @@ export class RouteTrackingService {
           /* ignore malformed frame */
         }
       };
-      es.onerror = () => {
+      currentEs.onerror = () => {
         try {
-          es?.close();
+          currentEs.close();
         } catch {
           /* noop */
         }
+        if (es !== currentEs) return;
         es = null;
+        if (closed) return;
         startPolling();
         pollOnce();
         scheduleReconnect();
@@ -143,15 +165,16 @@ export class RouteTrackingService {
       attempt += 1;
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
-        connect();
+        void connect();
       }, delay);
     };
 
-    connect();
+    void connect();
 
     return {
       close: () => {
         closed = true;
+        connectGen += 1;
         stopPolling();
         if (reconnectTimer != null) clearTimeout(reconnectTimer);
         reconnectTimer = null;
@@ -164,16 +187,6 @@ export class RouteTrackingService {
         handlers.onState?.('closed');
       },
     };
-  }
-
-  private readAccessToken(): string | null {
-    try {
-      const raw = localStorage.getItem('vendix_auth_state');
-      if (!raw) return null;
-      return JSON.parse(raw)?.tokens?.access_token ?? null;
-    } catch {
-      return null;
-    }
   }
 
   private extractMessage(error: any): string {

@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
+import { StreamTicketService } from '../../../../../core/services/stream-ticket.service';
 import type { AppPageDocument, PageAppKind } from '../templates';
 
 /** Apps que admiten el chat lateral de diseño con Vex (excluye `store_home`). */
@@ -76,6 +77,7 @@ export interface VexDesignResetResponse {
 @Injectable({ providedIn: 'root' })
 export class VexDesignChatService {
   private readonly http = inject(HttpClient);
+  private readonly streamTicket = inject(StreamTicketService);
   private readonly baseUrl = `${environment.apiUrl}/store/apps/design-chat`;
 
   createStreamIntent(
@@ -106,41 +108,65 @@ export class VexDesignChatService {
     createSource: (url: string) => EventSource = (url) => new EventSource(url),
   ): Observable<VexDesignStreamChunk> {
     return new Observable<VexDesignStreamChunk>((subscriber) => {
-      const url = this.getStreamUrl(kind, conversationId, streamId);
-      if (!url) {
-        subscriber.error(new Error('Sesión no válida. Vuelve a iniciar sesión.'));
-        return;
-      }
-
-      const source = createSource(url);
+      let source: EventSource | null = null;
       let closed = false;
 
       const close = () => {
         if (closed) return;
         closed = true;
-        source.close();
+        source?.close();
       };
 
-      source.addEventListener('ai-chunk', (event) => {
-        if (closed || subscriber.closed) return;
-        try {
-          const chunk = JSON.parse((event as MessageEvent).data) as VexDesignStreamChunk;
-          subscriber.next(chunk);
-          if (chunk.type === 'done' || chunk.type === 'error') {
-            close();
-            subscriber.complete();
+      void this.getStreamUrl(kind, conversationId, streamId).then(
+        (url) => {
+          if (closed || subscriber.closed) return;
+          if (!url) {
+            subscriber.error(
+              new Error('Sesión no válida. Vuelve a iniciar sesión.'),
+            );
+            return;
           }
-        } catch {
-          close();
-          subscriber.error(new Error('Respuesta del servidor no válida.'));
-        }
-      });
 
-      source.onerror = () => {
-        if (closed || subscriber.closed) return;
-        close();
-        subscriber.error(new Error('Se interrumpió la conexión con Vex. Intenta nuevamente.'));
-      };
+          source = createSource(url);
+
+          source.addEventListener('ai-chunk', (event) => {
+            if (closed || subscriber.closed) return;
+            try {
+              const chunk = JSON.parse(
+                (event as MessageEvent).data,
+              ) as VexDesignStreamChunk;
+              subscriber.next(chunk);
+              if (chunk.type === 'done' || chunk.type === 'error') {
+                close();
+                subscriber.complete();
+              }
+            } catch {
+              close();
+              subscriber.error(new Error('Respuesta del servidor no válida.'));
+            }
+          });
+
+          source.onerror = () => {
+            if (closed || subscriber.closed) return;
+            close();
+            subscriber.error(
+              new Error(
+                'Se interrumpió la conexión con Vex. Intenta nuevamente.',
+              ),
+            );
+          };
+        },
+        (err) => {
+          if (closed || subscriber.closed) return;
+          subscriber.error(
+            new Error(
+              this.streamTicket.isAuthError(err)
+                ? 'Sesión no válida. Vuelve a iniciar sesión.'
+                : 'Se interrumpió la conexión con Vex. Intenta nuevamente.',
+            ),
+          );
+        },
+      );
 
       return () => {
         close();
@@ -166,15 +192,14 @@ export class VexDesignChatService {
       .pipe(map((res) => res.data));
   }
 
-  getStreamUrl(kind: DesignChatAppKind, conversationId: number, streamId: string): string {
-    const authState = localStorage.getItem('vendix_auth_state');
-    if (!authState) return '';
-    try {
-      const token = JSON.parse(authState)?.tokens?.access_token;
-      if (!token) return '';
-      return `${this.baseUrl}/${kind}/stream?conversation_id=${conversationId}&stream_id=${encodeURIComponent(streamId)}&token=${encodeURIComponent(token)}`;
-    } catch {
-      return '';
-    }
+  getStreamUrl(
+    kind: DesignChatAppKind,
+    conversationId: number,
+    streamId: string,
+  ): Promise<string> {
+    return this.streamTicket.streamUrl(`${this.baseUrl}/${kind}/stream`, {
+      conversation_id: conversationId,
+      stream_id: streamId,
+    });
   }
 }

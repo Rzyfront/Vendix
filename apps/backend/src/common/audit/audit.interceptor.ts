@@ -29,6 +29,8 @@ export class AuditInterceptor implements NestInterceptor {
     // organización del super admin —no a la del tenant configurado— y
     // clasificaría un cambio de configuración DIAN como una edición de tienda.
     '/superadmin/tenants',
+    // QUI-1040: tickets efímeros de SSE nunca deben quedar en logs de auditoría.
+    '/auth/stream-ticket',
   ];
 
   private shouldExclude(url: string): boolean {
