@@ -16,7 +16,7 @@ import {
   FormGroup,
   Validators,
   ReactiveFormsModule } from '@angular/forms';
-import { Subject, debounceTime, distinctUntilChanged, take } from 'rxjs';
+import { Subject, Subscription, debounceTime, distinctUntilChanged, take } from 'rxjs';
 
 
 import {
@@ -544,26 +544,30 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
             <ng-template #useExistingCustomerNotice>
               <div
                 data-testid="use-existing-customer"
-                class="-mt-2 p-3 rounded-lg border border-[var(--color-primary)]/20 bg-[var(--color-primary-light)]/30 flex items-center justify-between gap-3"
+                role="status"
+                aria-live="polite"
+                class="-mt-2 p-3 rounded-lg border border-[var(--color-primary)]/20 bg-[var(--color-primary-light)] flex items-center justify-between gap-3"
               >
-                <p class="text-sm text-[var(--color-text-primary)] min-w-0">
-                  Ya existe
-                  @if (existingCustomerMatch()?.name; as ownerName) {
-                    <strong>{{ ownerName }}</strong>
-                  } @else {
-                    este cliente
-                  }
-                </p>
-                <app-button
-                  variant="outline"
-                  size="sm"
-                  customClasses="min-h-[44px] shrink-0"
-                  [loading]="useExistingLoading()"
-                  (clicked)="useExistingCustomer()"
-                >
-                  <app-icon name="user-check" [size]="16" slot="icon"></app-icon>
-                  Usar este cliente
-                </app-button>
+                @if (existingCustomerMatch()?.otherStore) {
+                  <p class="text-sm text-[var(--color-text-primary)] min-w-0">
+                    {{ otherStoreNotice }}
+                  </p>
+                } @else {
+                  <!-- The name already shows in the field error: keep this short. -->
+                  <p class="text-sm text-[var(--color-text-primary)] min-w-0">
+                    ¿Es este cliente?
+                  </p>
+                  <app-button
+                    variant="outline"
+                    size="sm"
+                    customClasses="min-h-[44px] shrink-0"
+                    [loading]="useExistingLoading()"
+                    (clicked)="useExistingCustomer()"
+                  >
+                    <app-icon name="user-check" [size]="16" slot="icon"></app-icon>
+                    Usar este cliente
+                  </app-button>
+                }
               </div>
             </ng-template>
           </div>
@@ -729,11 +733,15 @@ export class PosCustomerModalComponent {
    */
   readonly existingCustomerMatch = signal<{
     id: number;
-    snapshot: Record<string, unknown> | null;
-    name: string | null;
     field: DuplicateCustomerField;
+    /** Registered in another store: it cannot be picked here (no button). */
+    otherStore: boolean;
   } | null>(null);
   readonly useExistingLoading = signal(false);
+  readonly otherStoreNotice =
+    'Este cliente está registrado en otra tienda de la organización.';
+  /** In-flight store lookup behind «Usar este cliente»; cancelled on reset. */
+  private useExistingSub: Subscription | null = null;
   readonly currentStep = signal<'search' | 'create' | 'queue'>('search');
   readonly searchResults = signal<PosCustomer[]>([]);
   /** Última consulta enviada (filtra las líneas de sede cuando la búsqueda es por sede). */
@@ -1425,17 +1433,18 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
     control.markAsTouched();
     if (resolved.existingCustomerId !== null) {
       const field = resolved.duplicateField;
+      this.cancelUseExisting();
       this.existingCustomerMatch.set({
         id: resolved.existingCustomerId,
-        snapshot: resolved.existingCustomer,
-        name: resolved.existingCustomerName,
         field,
+        otherStore: resolved.inStore === false,
       });
       // Editing the flagged value drops the `duplicate` error: drop the offer too.
       control.valueChanges
         .pipe(take(1), takeUntilDestroyed(this.destroyRef))
         .subscribe(() => {
           if (this.existingCustomerMatch()?.field === field) {
+            this.cancelUseExisting();
             this.existingCustomerMatch.set(null);
           }
         });
@@ -1444,29 +1453,36 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
 
   /**
    * QUI-461b — select the customer the 409 pointed to, exactly as if the
-   * cashier had searched and picked it. Prefers the store-scoped record
-   * (`GET /store/customers/:id`); a customer of another store of the
-   * organization is not found there, so the 409 snapshot is the fallback.
+   * cashier had searched and picked it. Only customers of this store can be
+   * picked (`GET /store/customers/:id`): one of another store would fail later
+   * at checkout or when editing the order, so the notice explains it instead.
    */
   useExistingCustomer(): void {
     const match = this.existingCustomerMatch();
-    if (!match || this.useExistingLoading()) return;
+    if (!match || match.otherStore || this.useExistingLoading()) return;
     this.useExistingLoading.set(true);
-    const finish = (customer: PosCustomer | null) => {
-      this.useExistingLoading.set(false);
-      const resolved =
-        customer ??
-        (match.snapshot ? this.customerService.toPosCustomer(match.snapshot) : null);
-      if (resolved) {
-        this.selectCustomer(resolved);
-        return;
-      }
-      this.toastService.info('Busca el cliente existente por su correo o documento.');
-    };
-    this.customerService
-      .fetchCustomerById(match.id)
+    this.useExistingSub = this.customerService
+      .lookupCustomerById(match.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({ next: finish, error: () => finish(null) });
+      .subscribe((result) => {
+        this.useExistingLoading.set(false);
+        this.useExistingSub = null;
+        // Closed, reset or edited meanwhile: a late answer must not select.
+        if (this.existingCustomerMatch() !== match) return;
+        if (result.status === 'found') {
+          this.selectCustomer(result.customer);
+        } else if (result.status === 'not_found') {
+          this.existingCustomerMatch.set({ ...match, otherStore: true });
+        } else {
+          this.toastService.error('No se pudo cargar el cliente. Intenta de nuevo.');
+        }
+      });
+  }
+
+  private cancelUseExisting(): void {
+    this.useExistingSub?.unsubscribe();
+    this.useExistingSub = null;
+    this.useExistingLoading.set(false);
   }
 
   private markFormGroupTouched(): void {
@@ -1676,8 +1692,8 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
   }
 
   onModalClosed(): void {
+    this.cancelUseExisting();
     this.existingCustomerMatch.set(null);
-    this.useExistingLoading.set(false);
     this.customerForm.reset();
     this.currentStep.set('search');
     this.searchResults.set([]);
