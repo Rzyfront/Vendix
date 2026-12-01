@@ -1681,11 +1681,35 @@ export class OrdersService {
   private async attachScheduledKitchenInfo(order: {
     id: number;
     store_id?: number | null;
-    fulfillment_schedule?: { id: number; status: string } | null;
+    fulfillment_schedule?: {
+      id: number;
+      status: string;
+      scheduled_start?: Date | null;
+      scheduled_end?: Date | null;
+      fulfillment_type?: string | null;
+    } | null;
     scheduled_kitchen?: { schedule_id: number; pending_item_count: number } | null;
+    scheduled_fulfillment?: {
+      id: number;
+      status: string;
+      scheduled_start: Date | null;
+      scheduled_end: Date | null;
+      fulfillment_type: string | null;
+    } | null;
   }): Promise<void> {
     const schedule = order.fulfillment_schedule ?? null;
     delete order.fulfillment_schedule;
+    // Aviso "Programado para …" del detalle: la programación es 1:1 por orden
+    // (no por línea). Aditivo; la UI formatea la hora en la zona de la tienda.
+    order.scheduled_fulfillment = schedule
+      ? {
+          id: schedule.id,
+          status: schedule.status,
+          scheduled_start: schedule.scheduled_start ?? null,
+          scheduled_end: schedule.scheduled_end ?? null,
+          fulfillment_type: schedule.fulfillment_type ?? null,
+        }
+      : null;
     order.scheduled_kitchen = null;
     if (!schedule || !['scheduled', 'in_production', 'ready'].includes(schedule.status)) {
       return;
@@ -2029,7 +2053,16 @@ export class OrdersService {
           },
         },
         // S23 — scheduled order: "Enviar a cocina" is offered on this page.
-        fulfillment_schedule: { select: { id: true, status: true } },
+        // + horario para el aviso de programación del detalle.
+        fulfillment_schedule: {
+          select: {
+            id: true,
+            status: true,
+            scheduled_start: true,
+            scheduled_end: true,
+            fulfillment_type: true,
+          },
+        },
         table_sessions: {
           select: {
             id: true,
