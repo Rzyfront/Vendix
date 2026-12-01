@@ -856,6 +856,8 @@ describe('ReservationsService.reschedule — provider change (QUI-972)', () => {
       '09:30',
       1,
       7,
+      // QUI-1060: end day of the new slot (null = same day).
+      null,
     );
   });
 
@@ -874,6 +876,8 @@ describe('ReservationsService.reschedule — provider change (QUI-972)', () => {
       '09:30',
       2,
       7,
+      // QUI-1060: end day of the new slot (null = same day).
+      null,
     );
     expect(result.provider_id).toBe(2);
   });
@@ -887,6 +891,16 @@ describe('ReservationsService.reschedule — provider change (QUI-972)', () => {
       service.reschedule(7, { ...dto, provider_id: 2 } as any),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(prisma.bookings.update).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1060: un servicio de varios días se reagenda con su día de fin real (D+2) y se valida en todo el tramo', async () => {
+    const { service, prisma, availabilityService } = build();
+    prisma.products.findFirst.mockResolvedValue({ requires_station: false, booking_mode: 'provider_required', service_duration_minutes: 2880 });
+    await service.reschedule(7, { date: '2026-11-03', start_time: '09:00', end_time: '09:00' } as any);
+    expect(availabilityService.isSlotAvailable).toHaveBeenCalledWith(10, '2026-11-03', '09:00', '09:00', 1, 7, '2026-11-05');
+    expect(prisma.bookings.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ end_date: new Date('2026-11-05') }) }),
+    );
   });
 
   it('propagates slot conflicts for the target provider', async () => {
@@ -1834,5 +1848,179 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     await expect(
       service.reschedule(10, { date: '2099-03-01', start_time: '08:00', end_time: '18:00' } as any),
     ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_016' });
+  });
+});
+
+// QUI-1060 (revisión) — punta a punta de servicio: la salida multi-día que ofrece
+// `AvailabilityService.getAvailableSlots` (real) se reserva con `create()` sin 409,
+// y la agenda filtrada solo con `date_from` trae las reservas de varios días en curso.
+describe('ReservationsService — servicios de varios días con profesional (QUI-1060)', () => {
+  // 2099-11-16 es lunes. Todos los días abiertos 08:00-18:00; Ana trabaja 09:00-18:00.
+  const MON = '2099-11-16';
+  const WED = '2099-11-18';
+  const tour = {
+    id: 300, store_id: 1, name: 'Expedición 2 días', base_price: '900000.00', is_on_sale: false, sale_price: null,
+    track_inventory: false, requires_booking: true, requires_station: false, booking_mode: 'provider_required',
+    service_duration_minutes: 2880, buffer_minutes: 0, usage_nature: null, is_ingredient: false, is_sellable: true,
+    service_pricing_type: 'per_hour', plan_duration_days: null, plan_departure_mode: null, plan_min_pax: null, plan_max_pax: null,
+  };
+  const ana = { id: 5, store_id: 1, display_name: 'Ana', avatar_url: null, uses_store_hours: false, is_active: true };
+
+  function build(existing: any[] = []) {
+    const { AvailabilityService } = jest.requireActual('./availability.service');
+    const { BusinessHoursService } = jest.requireActual('./business-hours/business-hours.service');
+    const bookings: any[] = [...existing];
+    const week = new Map([0, 1, 2, 3, 4, 5, 6].map((d) => [d, [{ start_time: '08:00', end_time: '18:00' }]]));
+    const prisma: any = {
+      products: { findFirst: jest.fn(({ where }: any) => Promise.resolve(where.id === tour.id ? tour : null)) },
+      product_variants: { findFirst: jest.fn().mockResolvedValue(null) },
+      service_providers: { findMany: jest.fn().mockResolvedValue([ana]) },
+      provider_services: {
+        findFirst: jest.fn().mockResolvedValue({ id: 1, provider: { id: 5, is_active: true } }),
+        findMany: jest.fn().mockResolvedValue([{ provider: { id: 5, is_active: true } }]),
+      },
+      provider_schedules: {
+        findMany: jest.fn().mockResolvedValue(
+          [0, 1, 2, 3, 4, 5, 6].map((d) => ({ provider_id: 5, day_of_week: d, start_time: '09:00', end_time: '18:00', is_active: true })),
+        ),
+      },
+      provider_exceptions: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null), findUnique: jest.fn().mockResolvedValue(null) },
+      bookings: {
+        findMany: jest.fn(() => Promise.resolve(bookings.map((b) => ({ ...b })))),
+        findFirst: jest.fn(({ where }: any = {}) => {
+          const found = where?.id ? bookings.find((b) => b.id === where.id) : null;
+          return Promise.resolve(found ? { ...found } : null);
+        }),
+        count: jest.fn().mockResolvedValue(0),
+        create: jest.fn(({ data }: any) => {
+          const created = { id: 999, ...data, product: { name: tour.name }, customer: { first_name: 'Lola', last_name: 'Pérez' } };
+          bookings.push(created);
+          return Promise.resolve({ ...created });
+        }),
+        update: jest.fn(({ where, data }: any) => {
+          const target = bookings.find((b) => b.id === where.id);
+          Object.assign(target, data);
+          return Promise.resolve({ ...target });
+        }),
+      },
+      tables: { updateMany: jest.fn() },
+      $transaction: jest.fn(async (cb: any) => cb(prisma)),
+    };
+    const hours: any = Object.assign(Object.create(BusinessHoursService.prototype), {
+      prisma,
+      loadStoreHours: jest.fn().mockResolvedValue(week),
+      loadStoreWindows: jest.fn().mockResolvedValue(week),
+    });
+    const availability = new AvailabilityService(prisma, hours);
+    const service = new ReservationsService(
+      prisma,
+      availability,
+      { create: jest.fn().mockResolvedValue({ id: 555 }), update: jest.fn() } as any,
+      { signUrl: jest.fn((u: string) => Promise.resolve(u)) } as any,
+      { emit: jest.fn() } as any,
+      { resolvePrice: jest.fn(() => ({ unitPrice: 900000 })) } as any,
+      {} as any,
+      {} as any,
+      { record: jest.fn() } as any,
+    );
+    return { service, availability, prisma, bookings };
+  }
+
+  beforeEach(() => {
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1, user_id: 1, organization_id: 1 } as any);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('P0-2: la salida que ofrece getAvailableSlots se reserva sin 409 y guarda su fecha de fin real', async () => {
+    const { service, availability, bookings } = build();
+    const [slot] = await availability.getAvailableSlots(tour.id, MON, MON);
+    expect(slot).toMatchObject({ date: MON, start_time: '09:00', end_time: '09:00', end_date: WED });
+
+    await expect(
+      service.create({
+        customer_id: 1,
+        product_id: tour.id,
+        provider_id: slot.available_providers[0].id,
+        date: slot.date,
+        start_time: slot.start_time,
+        end_time: slot.end_time,
+        end_date: slot.end_date,
+      } as any),
+    ).resolves.toBeDefined();
+    expect(bookings[0]).toMatchObject({ provider_id: 5, start_time: '09:00', end_time: '09:00', end_date: new Date(WED) });
+  });
+
+  it('P0-2: sin end_date ni profesional elegido, la salida se valida y se guarda con su día de fin (D+2, no D+1)', async () => {
+    const { service, availability, bookings } = build();
+    const [slot] = await availability.getAvailableSlots(tour.id, MON, MON);
+    await expect(
+      service.create({ customer_id: 1, product_id: tour.id, date: slot.date, start_time: slot.start_time, end_time: slot.end_time } as any),
+    ).resolves.toBeDefined();
+    expect(bookings[0]).toMatchObject({ provider_id: 5, end_date: new Date(WED) });
+  });
+
+  it('P0-2: si el profesional ya tiene una reserva dentro del tramo, sigue respondiendo 409', async () => {
+    const { service } = build([
+      { id: 1, provider_id: 5, product_id: tour.id, date: new Date('2099-11-17'), end_date: null, start_time: '10:00', end_time: '11:00', status: 'confirmed' },
+    ]);
+    await expect(
+      service.create({ customer_id: 1, product_id: tour.id, provider_id: 5, date: MON, start_time: '09:00', end_time: '09:00', end_date: WED } as any),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+});
+
+describe('ReservationsService.findAll — agenda con reservas de varios días (QUI-1060)', () => {
+  function build() {
+    const prisma: any = {
+      bookings: { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) },
+    };
+    const service = new ReservationsService(
+      prisma, {} as any, {} as any, { signUrl: jest.fn() } as any, { emit: jest.fn() } as any,
+      {} as any, {} as any, {} as any, { record: jest.fn() } as any,
+    );
+    return { service, prisma };
+  }
+  const whereOf = (prisma: any) => prisma.bookings.findMany.mock.calls[0][0].where;
+  const running = (from: string) => ({ date: { lt: new Date(from) }, end_date: { gte: new Date(from) } });
+
+  it('con date_from y date_to trae las que salen en el rango y las de varios días en curso', async () => {
+    const { service, prisma } = build();
+    await service.findAll({ date_from: '2026-11-18', date_to: '2026-11-18' } as any);
+    expect(whereOf(prisma).OR).toEqual([
+      { date: { gte: new Date('2026-11-18'), lte: new Date('2026-11-18') } },
+      running('2026-11-18'),
+    ]);
+    expect(prisma.bookings.count).toHaveBeenCalledWith({ where: whereOf(prisma) });
+  });
+
+  it('P1-5: solo con date_from también trae las de varios días en curso', async () => {
+    const { service, prisma } = build();
+    await service.findAll({ date_from: '2026-11-18' } as any);
+    expect(whereOf(prisma).OR).toEqual([{ date: { gte: new Date('2026-11-18') } }, running('2026-11-18')]);
+  });
+
+  it('solo con date_to filtra por día de salida (sin rama de en curso)', async () => {
+    const { service, prisma } = build();
+    await service.findAll({ date_to: '2026-11-18' } as any);
+    expect(whereOf(prisma).OR).toEqual([{ date: { lte: new Date('2026-11-18') } }]);
+  });
+
+  it('combina la búsqueda y el rango en un AND sin pisar el OR de la búsqueda', async () => {
+    const { service, prisma } = build();
+    await service.findAll({ search: 'BKG', date_from: '2026-11-18', date_to: '2026-11-20' } as any);
+    const where = whereOf(prisma);
+    expect(where.OR).toBeUndefined();
+    expect(where.AND).toEqual([
+      { OR: [expect.objectContaining({ booking_number: expect.anything() }), expect.objectContaining({ notes: expect.anything() })] },
+      { OR: [{ date: { gte: new Date('2026-11-18'), lte: new Date('2026-11-20') } }, running('2026-11-18')] },
+    ]);
+  });
+
+  it('sin fechas no agrega filtro de fecha', async () => {
+    const { service, prisma } = build();
+    await service.findAll({} as any);
+    expect(whereOf(prisma).OR).toBeUndefined();
+    expect(whereOf(prisma).AND).toBeUndefined();
   });
 });
