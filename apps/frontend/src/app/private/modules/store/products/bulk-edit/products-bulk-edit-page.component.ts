@@ -796,8 +796,10 @@ export class ProductsBulkEditPageComponent {
    * fichas cambiaron y seguir mostrando las viejas sería mentir.
    */
   onApplied(result: BulkEditResult): void {
+    // `unknown` también: pudo escribirse, así que su ficha en caché ya no es
+    // confiable.
     const touched = result.results
-      .filter((row) => row.status === 'ok')
+      .filter((row) => row.status === 'ok' || row.status === 'unknown')
       .map((row) => row.id);
 
     if (touched.length > 0) {
@@ -811,7 +813,14 @@ export class ProductsBulkEditPageComponent {
       });
     }
 
-    if (result.failed === 0) {
+    const unconfirmed = result.unconfirmed ?? 0;
+    if (unconfirmed > 0) {
+      const failedNote =
+        result.failed > 0 ? `, ${result.failed} con error` : '';
+      this.toastService.warning(
+        `${result.successful} editados${failedNote} y ${unconfirmed} sin confirmar: revisa sus precios antes de reintentar`,
+      );
+    } else if (result.failed === 0) {
       this.toastService.success(
         `${result.successful} productos editados correctamente`,
       );

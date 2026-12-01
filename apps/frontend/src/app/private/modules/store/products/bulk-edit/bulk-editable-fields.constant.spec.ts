@@ -1,3 +1,15 @@
+import { provideHttpClient } from '@angular/common/http';
+import {
+  HttpTestingController,
+  provideHttpClientTesting,
+} from '@angular/common/http/testing';
+import { TestBed } from '@angular/core/testing';
+import {
+  BULK_APPLY_UNCONFIRMED_MESSAGE,
+  ProductsBulkEditService,
+  buildApplyFallback,
+  mergeApplyResults,
+} from './products-bulk-edit.service';
 import {
   findBulkEditableField,
   getVisibleBulkEditGroups,
@@ -317,5 +329,122 @@ describe('Edición masiva — motivo de un fallo', () => {
         'Cannot modify product with active stock reservations. Release reservations first.',
       ),
     ).toBe(curated);
+  });
+});
+
+// Review #1482 r2 P2-1 — un lote caído con ajustes relativos no se puede dar por
+// fallido: el backend escribe producto por producto y pudo aplicar parte.
+describe('QUI-754 — lote de aplicación caído', () => {
+  const http502 = { status: 502, error: { message: 'Bad Gateway' } };
+
+  it('con ajustes relativos, las filas quedan sin confirmar y no como fallidas', () => {
+    const result = buildApplyFallback(
+      [1, 2],
+      http502,
+      { price_adjustments: { base_price: { op: 'increase_pct', value: 10 } } },
+      (id) => `P${id}`,
+    );
+    expect(result).toEqual({
+      total: 2,
+      successful: 0,
+      failed: 0,
+      unconfirmed: 2,
+      results: [
+        { id: 1, name: 'P1', status: 'unknown', message: BULK_APPLY_UNCONFIRMED_MESSAGE },
+        { id: 2, name: 'P2', status: 'unknown', message: BULK_APPLY_UNCONFIRMED_MESSAGE },
+      ],
+    });
+    expect(BULK_APPLY_UNCONFIRMED_MESSAGE).toBe(
+      'No se pudo confirmar si se aplicó; revisa los precios antes de reintentar',
+    );
+  });
+
+  it('sin ajustes relativos («Fijar», marca…), sigue siendo un fallo llano', () => {
+    const result = buildApplyFallback([7], http502, { base_price: 1000 });
+    expect(result.failed).toBe(1);
+    expect(result.unconfirmed).toBeUndefined();
+    expect(result.results[0].status).toBe('error');
+    expect(result.results[0].message).not.toBe(BULK_APPLY_UNCONFIRMED_MESSAGE);
+  });
+
+  it('red caída (status 0) con ajustes relativos: también sin confirmar', () => {
+    const result = buildApplyFallback([3], { status: 0 }, {
+      price_adjustments: { sale_price: { op: 'decrease_pct', value: 5 } },
+    });
+    expect(result.unconfirmed).toBe(1);
+    expect(result.results[0].status).toBe('unknown');
+  });
+
+  it('un 4xx es un rechazo previo a escribir: fallo llano con su motivo aunque haya ajustes', () => {
+    const http400 = {
+      status: 400,
+      error: { message: 'No puedes fijar y ajustar el mismo campo' },
+    };
+    const result = buildApplyFallback([4, 5], http400, {
+      price_adjustments: { base_price: { op: 'increase_pct', value: 10 } },
+    });
+    expect(result.failed).toBe(2);
+    expect(result.unconfirmed).toBeUndefined();
+    expect(result.results.map((row) => row.status)).toEqual(['error', 'error']);
+    expect(result.results[0].message).not.toBe(BULK_APPLY_UNCONFIRMED_MESSAGE);
+  });
+
+  it('un objeto de ajustes vacío no cuenta como ajuste relativo', () => {
+    const result = buildApplyFallback([7], http502, { price_adjustments: {} });
+    expect(result.results[0].status).toBe('error');
+  });
+
+  it('el informe combinado suma las filas sin confirmar y solo las declara si existen', () => {
+    const ok = { total: 1, successful: 1, failed: 0, results: [{ id: 1, name: 'A', status: 'ok' as const }] };
+    const fallen = buildApplyFallback([2], http502, {
+      price_adjustments: { cost_price: { op: 'decrease_amount', value: 5 } },
+    });
+    expect(mergeApplyResults([ok, fallen])).toEqual(
+      jasmine.objectContaining({
+        total: 2,
+        successful: 1,
+        failed: 0,
+        unconfirmed: 1,
+      }),
+    );
+    expect('unconfirmed' in mergeApplyResults([ok])).toBeFalse();
+  });
+
+  describe('applyInBatches', () => {
+    let service: ProductsBulkEditService;
+    let httpMock: HttpTestingController;
+
+    beforeEach(() => {
+      TestBed.configureTestingModule({
+        providers: [provideHttpClient(), provideHttpClientTesting()],
+      });
+      service = TestBed.inject(ProductsBulkEditService);
+      httpMock = TestBed.inject(HttpTestingController);
+    });
+
+    afterEach(() => httpMock.verify());
+
+    it('un 502 en un lote con +10 % deja sus filas sin confirmar', () => {
+      let received: ReturnType<typeof mergeApplyResults> | undefined;
+      service
+        .applyInBatches(
+          [1, 2],
+          { price_adjustments: { base_price: { op: 'increase_pct', value: 10 } } },
+          (id) => `P${id}`,
+        )
+        .subscribe((result) => (received = result));
+
+      httpMock
+        .expectOne((req) => req.url.endsWith('/store/products/bulk-edit'))
+        .flush({ message: 'Bad Gateway' }, { status: 502, statusText: 'Bad Gateway' });
+
+      expect(received?.failed).toBe(0);
+      expect(received?.unconfirmed).toBe(2);
+      expect(received?.results.map((row) => row.status)).toEqual([
+        'unknown',
+        'unknown',
+      ]);
+      expect(received?.results[0].message).toBe(BULK_APPLY_UNCONFIRMED_MESSAGE);
+    });
   });
 });

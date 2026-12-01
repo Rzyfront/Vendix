@@ -45,7 +45,6 @@ import {
   type BulkEditPreviewItem,
   type BulkEditPreviewResult,
   type BulkEditResult,
-  type BulkEditResultItem,
   type BulkEditableChanges,
 } from './bulk-edit.interface';
 
@@ -307,7 +306,7 @@ export class ProductsBulkEditService {
           .pipe(
             map((res) => res.data),
             catchError((err: unknown) =>
-              of(this.applyFallback(batch, err, resolveName)),
+              of(buildApplyFallback(batch, err, changes, resolveName)),
             ),
             tap(() => this.advance(batch.length)),
           ),
@@ -474,28 +473,6 @@ export class ProductsBulkEditService {
     };
   }
 
-  /** Lote de aplicación caído → todos sus ids como fallidos, nunca perdidos. */
-  private applyFallback(
-    batch: readonly number[],
-    err: unknown,
-    resolveName?: ProductNameResolver,
-  ): BulkEditResult {
-    const { errorCode, userMessage } = parseApiError(err);
-    const results: BulkEditResultItem[] = batch.map((id) => ({
-      id,
-      name: resolveName?.(id) ?? `Producto #${id}`,
-      status: 'error',
-      code: errorCode ?? undefined,
-      message: userMessage,
-    }));
-    return {
-      total: batch.length,
-      successful: 0,
-      failed: batch.length,
-      results,
-    };
-  }
-
   /**
    * Lote de preview de archivado caído → todos sus ids en `error` con el motivo.
    *
@@ -555,9 +532,10 @@ export class ProductsBulkEditService {
       successful: 0,
       failed: batch.length,
       results,
-      // Un lote que no llegó no destruyó nada. Aquí el 0 SÍ es una afirmación
-      // verificable, a diferencia del preview: el `catchError` está dentro del
-      // `concatMap`, así que la petición terminó y nada de este lote se aplicó.
+      // Un lote caído no trae cifras del castigo: 0 aquí es «no hay respuesta
+      // que sumar», no la afirmación de que el servidor no archivó nada. Un
+      // timeout a mitad del lote pudo dejar parte archivada; reintentar el
+      // archivado es seguro porque archivar lo ya archivado no hace nada.
       written_off_units: 0,
       written_off_value: 0,
     };
@@ -647,6 +625,88 @@ function sumPriceTierChanges(
   };
 }
 
+/** `unconfirmed` solo aparece en el informe si algún lote lo trae. */
+function sumUnconfirmed(
+  acc: BulkEditResult,
+  part: BulkEditResult | undefined,
+): Pick<BulkEditResult, 'unconfirmed'> {
+  if (acc.unconfirmed === undefined && part?.unconfirmed === undefined) {
+    return {};
+  }
+  return { unconfirmed: (acc.unconfirmed ?? 0) + (part?.unconfirmed ?? 0) };
+}
+
+/**
+ * `true` si el servidor respondió 4xx: rechazó el lote entero antes de tocar
+ * un producto. Sin estado (red caída, timeout) o con 5xx no se puede afirmar.
+ */
+function isRejectedBeforeWriting(err: unknown): boolean {
+  const status =
+    typeof err === 'object' && err !== null
+      ? (err as { status?: unknown }).status
+      : undefined;
+  return typeof status === 'number' && status >= 400 && status < 500;
+}
+
+/** Aviso de una fila cuyo lote cayó llevando ajustes relativos de precio. */
+export const BULK_APPLY_UNCONFIRMED_MESSAGE =
+  'No se pudo confirmar si se aplicó; revisa los precios antes de reintentar';
+
+/**
+ * Lote de aplicación caído → todos sus ids en el informe, nunca perdidos.
+ *
+ * Con valores absolutos («Fijar», categorías, marca…) reintentar es inofensivo,
+ * así que la fila sale `error` con el motivo. Con ajustes RELATIVOS no: el
+ * backend escribe producto por producto y un timeout o 502 a mitad del lote
+ * puede dejar parte ya ajustada; reintentar sumaría el ajuste otra vez. Por eso
+ * esas filas salen `unknown` con un aviso propio, y no cuentan como fallidas.
+ *
+ * Excepción: un 4xx es un rechazo del servidor ANTES de escribir. El apply del
+ * backend envuelve cada producto en su propio try/catch y devuelve su error en
+ * la fila, así que un 4xx del lote entero solo sale de la validación previa
+ * (DTO, permisos, categoría archivada, «fijar y ajustar el mismo campo»…).
+ * Ahí se muestra el motivo real como fallo llano.
+ */
+export function buildApplyFallback(
+  batch: readonly number[],
+  err: unknown,
+  changes: BulkEditableChanges,
+  resolveName?: ProductNameResolver,
+): BulkEditResult {
+  const nameOf = (id: number) => resolveName?.(id) ?? `Producto #${id}`;
+  const hasRelativeAdjustments =
+    Object.keys(changes.price_adjustments ?? {}).length > 0;
+
+  if (hasRelativeAdjustments && !isRejectedBeforeWriting(err)) {
+    return {
+      total: batch.length,
+      successful: 0,
+      failed: 0,
+      unconfirmed: batch.length,
+      results: batch.map((id) => ({
+        id,
+        name: nameOf(id),
+        status: 'unknown',
+        message: BULK_APPLY_UNCONFIRMED_MESSAGE,
+      })),
+    };
+  }
+
+  const { errorCode, userMessage } = parseApiError(err);
+  return {
+    total: batch.length,
+    successful: 0,
+    failed: batch.length,
+    results: batch.map((id) => ({
+      id,
+      name: nameOf(id),
+      status: 'error',
+      code: errorCode ?? undefined,
+      message: userMessage,
+    })),
+  };
+}
+
 /** Suma los informes de aplicación de todos los lotes en uno solo. */
 export function mergeApplyResults(
   parts: readonly BulkEditResult[],
@@ -656,6 +716,7 @@ export function mergeApplyResults(
       total: acc.total + (part?.total ?? 0),
       successful: acc.successful + (part?.successful ?? 0),
       failed: acc.failed + (part?.failed ?? 0),
+      ...sumUnconfirmed(acc, part),
       ...sumPriceTierChanges(acc, part),
       results: [...acc.results, ...(part?.results ?? [])],
     }),

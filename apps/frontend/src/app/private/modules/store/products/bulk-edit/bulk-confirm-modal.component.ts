@@ -165,6 +165,17 @@ export class BulkConfirmModalComponent {
   );
 
   /**
+   * Filas de lotes caídos con ajustes relativos: no se sabe si se aplicaron.
+   * Van aparte de las fallidas porque reintentarlas podría sumar el ajuste dos
+   * veces.
+   */
+  readonly unconfirmedResults = computed(() =>
+    (this.applyResult()?.results ?? []).filter(
+      (row) => row.status === 'unknown',
+    ),
+  );
+
+  /**
    * Formateador de valores del diff.
    *
    * Es un `computed` que DEVUELVE una función, no un método, y eso es

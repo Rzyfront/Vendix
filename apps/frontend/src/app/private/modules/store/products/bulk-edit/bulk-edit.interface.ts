@@ -285,11 +285,22 @@ export interface BulkEditPreviewResult {
   items: BulkEditPreviewItem[];
 }
 
-/** Espejo de `BulkEditResultItemDto` — tras aplicar no hay `warning`. */
+/**
+ * Estado de una fila tras aplicar. `ok` y `error` vienen del backend
+ * (`BulkEditResultItemDto`, sin `warning`). `unknown` es solo del cliente: el
+ * lote cayó sin respuesta y llevaba ajustes relativos, así que no se puede
+ * afirmar si el servidor llegó a escribirlo (reintentar sumaría el ajuste otra
+ * vez).
+ */
+export type BulkEditResultStatus =
+  | Exclude<BulkEditItemStatus, 'warning'>
+  | 'unknown';
+
+/** Espejo de `BulkEditResultItemDto`, más el estado `unknown` del cliente. */
 export interface BulkEditResultItem {
   id: number;
   name: string;
-  status: Exclude<BulkEditItemStatus, 'warning'>;
+  status: BulkEditResultStatus;
   code?: string;
   message?: string;
 }
@@ -299,6 +310,11 @@ export interface BulkEditResult {
   total: number;
   successful: number;
   failed: number;
+  /**
+   * Solo cliente: filas de lotes caídos con ajustes relativos cuyo resultado no
+   * se pudo confirmar. No cuentan como `failed` porque pudieron aplicarse.
+   */
+  unconfirmed?: number;
   /** Productos actualizados cuyo conjunto de tarifas o flag cambió. */
   price_tier_changes?: number;
   results: BulkEditResultItem[];
