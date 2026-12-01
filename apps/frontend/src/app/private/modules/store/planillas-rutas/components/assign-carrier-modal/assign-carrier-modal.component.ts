@@ -55,6 +55,15 @@ import { DispatchRoute } from '../../interfaces/planilla.interface';
           </div>
         }
 
+        @if (externalDriverName(); as externalName) {
+          <div
+            class="rounded-xl border border-[var(--color-warning)] bg-[var(--color-warning-light)] p-3 text-xs text-text-secondary"
+            role="note"
+          >
+            Se reemplazará el conductor externo {{ externalName }}.
+          </div>
+        }
+
         <div>
           <label class="block text-sm font-medium mb-1">Repartidor</label>
           <app-store-user-select
@@ -109,21 +118,38 @@ export class AssignCarrierModalComponent {
   readonly submitting = signal(false);
   readonly error = signal<string | null>(null);
 
+  /**
+   * Internal carrier currently driving the route. With an external driver
+   * there is none, even if a stale `driver_user_id` remains on the row.
+   */
+  readonly currentCarrierId = computed<number | null>(() =>
+    this.route().is_primary_driver_external
+      ? null
+      : (this.route().driver_user_id ?? null),
+  );
+
+  /** Name of the external driver that assigning a carrier will replace (P3-2). */
+  readonly externalDriverName = computed<string | null>(() => {
+    const route = this.route();
+    if (!route.is_primary_driver_external) return null;
+    return route.external_driver_name?.trim() || 'registrado';
+  });
+
   /** Remove is only allowed while the route is a draft with a carrier. */
   readonly canUnassign = computed(
-    () => this.route().status === 'draft' && !!this.route().driver_user_id,
+    () => this.route().status === 'draft' && this.currentCarrierId() !== null,
   );
 
   readonly canAssign = computed(() => {
     const id = this.selectedId();
-    return !this.submitting() && id !== null && id !== this.route().driver_user_id;
+    return !this.submitting() && id !== null && id !== this.currentCarrierId();
   });
 
   constructor() {
     // Reset the form each time the modal opens, preselecting the current carrier.
     effect(() => {
       if (!this.isOpen()) return;
-      const current = this.route().driver_user_id ?? null;
+      const current = this.currentCarrierId();
       untracked(() => {
         this.selectedId.set(current);
         this.error.set(null);

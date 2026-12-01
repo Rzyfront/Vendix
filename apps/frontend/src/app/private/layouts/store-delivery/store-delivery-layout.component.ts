@@ -373,6 +373,15 @@ export class StoreDeliveryLayoutComponent {
     });
   });
 
+  /**
+   * QUI-660 — tras una reconexión del stream, re-lista las planillas
+   * asignadas: un aviso emitido mientras estaba caído no llegó.
+   */
+  private readonly reconnectEffect = effect(() => {
+    if (this.poolSse.reconnected() === 0) return;
+    untracked(() => this.activeRouteStore.refreshAssigned());
+  });
+
   /** Nombre de la tienda del carrier (fallback mientras hidrata el AuthFacade). */
   readonly storeName = computed(
     () => this.authFacade.userStoreName() ?? 'Repartos',

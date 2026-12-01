@@ -97,6 +97,13 @@ export class PoolSseService {
    * No incrementa `poolChanged`: el pool no cambió.
    */
   readonly routeAssigned = signal<RouteAssignmentEvent | null>(null);
+  /**
+   * QUI-660 — contador de reaperturas del stream tras una caída. Un aviso
+   * emitido mientras el stream estaba caído se pierde; quien lo lea en un
+   * `effect` (ignorando el 0 inicial) debe re-listar lo que dependa de avisos
+   * (p. ej. las planillas asignadas).
+   */
+  readonly reconnected = signal(0);
   readonly connectionState = signal<PoolSseConnectionState>('idle');
 
   /** Abre el stream. Idempotente: no-op si ya está abierto/conectando. */
@@ -123,6 +130,9 @@ export class PoolSseService {
       this.eventSource = null;
     }
     this.connectionState.set('closed');
+    // El servicio es singleton: sin limpiar, al volver a montar la cáscara el
+    // `effect` leería el último aviso y repetiría el toast.
+    this.routeAssigned.set(null);
   }
 
   ngOnDestroy(): void {
@@ -168,9 +178,11 @@ export class PoolSseService {
 
     es.onopen = () => {
       if (this.eventSource !== es) return;
+      const wasReconnect = this.reconnectAttempt > 0;
       this.reconnectAttempt = 0;
       this.reconnectStartedAt = null;
       this.connectionState.set('open');
+      if (wasReconnect) this.reconnected.update((n) => n + 1);
     };
 
     es.onmessage = (event: MessageEvent) => {

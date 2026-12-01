@@ -1065,6 +1065,9 @@ export class RutaActivaPageComponent {
             payout: result.payout,
           });
           this.toast.success('Ruta cerrada y cuadrada');
+          // QUI-660 (P3-6): la planilla cerrada deja de estar activa; quitar su
+          // chip del selector sin perder el resumen de cierre en pantalla.
+          this.store.refreshAssigned({ keepSelection: true });
         },
         error: (e) => {
           this.actionLoading.set(false);

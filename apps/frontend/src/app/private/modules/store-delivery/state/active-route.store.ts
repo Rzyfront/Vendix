@@ -55,6 +55,19 @@ export class ActiveRouteStore {
   readonly hasPoolRoute = signal(false);
   /** True cuando la ruta seleccionada es una planilla asignada por la tienda. */
   readonly isAssignedSelected = computed(() => this.selectedRouteId() !== null);
+  /**
+   * Si la ruta seleccionada admite reordenar paradas («Aplicar orden óptimo»).
+   * Mismo gate que el backend (no cambia): la ruta del pool se reordena en
+   * cualquier estado activo; una planilla asignada (`is_carrier_route=false`)
+   * solo en `draft`/`dispatched` — en `in_transit` el motor responde 409.
+   */
+  readonly canReorderStops = computed<boolean>(() => {
+    const route = this.activeRoute();
+    if (!route) return false;
+    const assigned = route.is_carrier_route === false || this.isAssignedSelected();
+    if (!assigned) return true;
+    return route.status === 'draft' || route.status === 'dispatched';
+  });
 
   /** True una vez que la primera resolución terminó (con o sin ruta). */
   private readonly resolved = signal(false);
@@ -109,8 +122,12 @@ export class ActiveRouteStore {
    * Recarga la lista de planillas asignadas (aviso SSE `route_assigned` /
    * `route_unassigned` o tras cerrar una). Si la seleccionada ya no está
    * (desasignada o cerrada), vuelve a la ruta del pool.
+   *
+   * `keepSelection`: solo actualiza la lista (chips) sin cambiar la ruta
+   * mostrada — tras cerrar una planilla la página sigue con su resumen de
+   * cierre en vez de saltar a la ruta del pool.
    */
-  refreshAssigned(): void {
+  refreshAssigned(options: { keepSelection?: boolean } = {}): void {
     this.repartosService
       .getRouteHistory({ page: 1, limit: 50, active: true })
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -118,6 +135,7 @@ export class ActiveRouteStore {
         next: (res) => {
           const assigned = (res.data ?? []).filter((r) => !r.is_carrier_route);
           this.assignedRoutes.set(assigned);
+          if (options.keepSelection) return;
           const selected = this.selectedRouteId();
           if (selected !== null && !assigned.some((r) => r.id === selected)) {
             this.selectedRouteId.set(null);

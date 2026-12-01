@@ -2,7 +2,8 @@ import { TestBed } from '@angular/core/testing';
 import { Observable, of } from 'rxjs';
 import { ActiveRouteStore } from './active-route.store';
 import { RepartosService } from '../services/repartos.service';
-import { parseRouteAssignmentEvent } from '../services/pool-sse.service';
+import { PoolSseService, parseRouteAssignmentEvent } from '../services/pool-sse.service';
+import { StreamTicketService } from '../../../../core/services/stream-ticket.service';
 import type {
   CarrierActiveRouteResponse,
   DispatchRoute,
@@ -14,11 +15,15 @@ import type {
  * carrier (`selectedRouteId`) besides their own pool route (`null`).
  */
 describe('ActiveRouteStore — assigned routes (QUI-660)', () => {
-  const route = (id: number, isCarrierRoute: boolean): DispatchRoute =>
+  const route = (
+    id: number,
+    isCarrierRoute: boolean,
+    status: DispatchRoute['status'] = 'dispatched',
+  ): DispatchRoute =>
     ({
       id,
       route_number: `PLN-${id}`,
-      status: 'dispatched',
+      status,
       is_carrier_route: isCarrierRoute,
     }) as DispatchRoute;
 
@@ -125,6 +130,64 @@ describe('ActiveRouteStore — assigned routes (QUI-660)', () => {
 
     expect(store.selectedRouteId()).toBeNull();
     expect(store.activeRoute()?.id).toBe(1);
+  });
+
+  it('refreshAssigned({ keepSelection }) updates the chips without leaving the closed route', () => {
+    poolRoute = route(1, true);
+    assigned = [route(7, false)];
+    store.resolve();
+    store.select(7);
+    const loads = getMyActiveRoute.calls.count();
+
+    // The assigned route was just closed: it is no longer active.
+    assigned = [];
+    store.refreshAssigned({ keepSelection: true });
+
+    expect(store.assignedRoutes()).toEqual([]);
+    expect(store.selectedRouteId()).toBe(7);
+    expect(store.activeRoute()?.id).toBe(7);
+    expect(getMyActiveRoute.calls.count()).toBe(loads);
+  });
+
+  describe('canReorderStops (P2-4, same gate as the backend)', () => {
+    it('allows reordering the pool route while in transit', () => {
+      poolRoute = route(1, true, 'in_transit');
+      store.resolve();
+      expect(store.canReorderStops()).toBeTrue();
+    });
+
+    it('blocks reordering an assigned route in transit', () => {
+      assigned = [route(7, false, 'in_transit')];
+      store.resolve();
+      expect(store.activeRoute()?.id).toBe(7);
+      expect(store.canReorderStops()).toBeFalse();
+    });
+
+    it('allows reordering an assigned route while dispatched', () => {
+      assigned = [route(7, false, 'dispatched')];
+      store.resolve();
+      expect(store.canReorderStops()).toBeTrue();
+    });
+
+    it('is false without an active route', () => {
+      store.resolve();
+      expect(store.canReorderStops()).toBeFalse();
+    });
+  });
+});
+
+describe('PoolSseService.disconnect (QUI-660)', () => {
+  it('clears the last assignment so a remounted shell does not repeat the toast', () => {
+    TestBed.configureTestingModule({
+      providers: [PoolSseService, { provide: StreamTicketService, useValue: {} }],
+    });
+    const sse = TestBed.inject(PoolSseService);
+    sse.routeAssigned.set({ type: 'route_assigned', route_id: 7, route_number: 'PLN-7' });
+
+    sse.disconnect();
+
+    expect(sse.routeAssigned()).toBeNull();
+    expect(sse.connectionState()).toBe('closed');
   });
 });
 
