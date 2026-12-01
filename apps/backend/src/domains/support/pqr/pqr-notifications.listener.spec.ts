@@ -19,6 +19,9 @@ describe('PqrNotificationsListener — F-006 roles canónicos', () => {
     support_tickets: { findUnique: jest.fn() },
     notifications: { createMany: jest.fn().mockResolvedValue({}) },
   });
+  const makePlatform = () => ({
+    notifyPlatform: jest.fn().mockResolvedValue(1),
+  });
 
   it('los 3 sitios comparten las constantes (misma forma que handlePqrCreated)', () => {
     expect(PQR_SUPER_ADMIN_ROLE_NAMES).toEqual(['super_admin', 'SUPER_ADMIN']);
@@ -40,7 +43,8 @@ describe('PqrNotificationsListener — F-006 roles canónicos', () => {
       organization_id: 1,
     });
     prisma.users.findMany.mockResolvedValue([{ id: 11 }, { id: 12 }]);
-    const listener = new PqrNotificationsListener(prisma);
+    const platform = makePlatform();
+    const listener = new PqrNotificationsListener(prisma, platform as any);
 
     await listener.handlePqrResponseSent({ ticket_id: 7 } as any);
 
@@ -56,7 +60,7 @@ describe('PqrNotificationsListener — F-006 roles canónicos', () => {
     expect(rows.map((r: any) => r.data.target_user_id)).toEqual([11, 12]);
   });
 
-  it('response_sent sin tienda matchea `super_admin` minúsculas', async () => {
+  it('response_sent sin tienda va al feed de plataforma (QUI-658), no a una fila suelta', async () => {
     const prisma: any = makePrisma();
     prisma.support_tickets.findUnique.mockResolvedValue({
       id: 9,
@@ -65,16 +69,84 @@ describe('PqrNotificationsListener — F-006 roles canónicos', () => {
       store_id: null,
       organization_id: null,
     });
-    prisma.users.findMany.mockResolvedValue([{ id: 1 }]);
-    const listener = new PqrNotificationsListener(prisma);
+    const platform = makePlatform();
+    const listener = new PqrNotificationsListener(prisma, platform as any);
 
     await listener.handlePqrResponseSent({ ticket_id: 9 } as any);
 
-    const where = prisma.users.findMany.mock.calls[0][0].where;
-    expect(where.user_roles.some.roles.name).toEqual({
-      in: PQR_SUPER_ADMIN_ROLE_NAMES,
+    expect(platform.notifyPlatform).toHaveBeenCalledTimes(1);
+    const input = platform.notifyPlatform.mock.calls[0][0];
+    expect(input.type).toBe('pqr_update');
+    expect(input.title).toBe('PQRS PQR-9 respondió (sin tienda)');
+    expect(input.body).toBe('Anónima');
+    expect(input.data).toEqual({
+      kind: 'pqr.response_sent',
+      ticket_id: 9,
+      ticket_number: 'PQR-9',
+      route: '/super-admin/support/pqrs/9',
     });
-    expect(where.user_roles.some.roles.name.in).toContain('super_admin');
-    expect(prisma.notifications.createMany).toHaveBeenCalled();
+    // El emisor no elige scope, tienda ni destinatario: lo fija el servicio.
+    expect(input).not.toHaveProperty('scope');
+    expect(input).not.toHaveProperty('store_id');
+    expect(input.data).not.toHaveProperty('target_user_id');
+    expect(prisma.notifications.createMany).not.toHaveBeenCalled();
+  });
+
+  it('pqr.created sin tienda va al feed de plataforma con el mismo contenido', async () => {
+    const prisma: any = makePrisma();
+    const platform = makePlatform();
+    const listener = new PqrNotificationsListener(prisma, platform as any);
+
+    await listener.handlePqrCreated({
+      ticket: {
+        id: 3,
+        ticket_number: 'PQR-3',
+        title: 'Cobro duplicado',
+        store_id: null,
+        organization_id: 5,
+      },
+      contact: { pqr_type: 'COMPLAINT', name: 'Ana', email: 'ana@x.co' },
+    } as any);
+
+    expect(platform.notifyPlatform).toHaveBeenCalledWith({
+      type: 'pqr_new',
+      title: 'Nueva Queja: PQR-3',
+      body: 'Cobro duplicado — pendiente de respuesta del equipo de soporte.',
+      data: {
+        kind: 'pqr.created',
+        ticket_id: 3,
+        ticket_number: 'PQR-3',
+        organization_id: 5,
+        store_id: null,
+        pqr_type: 'COMPLAINT',
+        route: '/super-admin/support/pqrs/3',
+      },
+    });
+    expect(prisma.notifications.createMany).not.toHaveBeenCalled();
+  });
+
+  it('pqr.created con tienda sigue escribiendo filas de tienda (sin pasar por plataforma)', async () => {
+    const prisma: any = makePrisma();
+    prisma.users.findMany.mockResolvedValue([{ id: 21 }]);
+    const platform = makePlatform();
+    const listener = new PqrNotificationsListener(prisma, platform as any);
+
+    await listener.handlePqrCreated({
+      ticket: {
+        id: 4,
+        ticket_number: 'PQR-4',
+        title: 'Consulta',
+        store_id: 10,
+        organization_id: 1,
+      },
+      contact: { pqr_type: 'PETITION', name: 'Leo', email: 'leo@x.co' },
+    } as any);
+
+    expect(platform.notifyPlatform).not.toHaveBeenCalled();
+    const rows = prisma.notifications.createMany.mock.calls[0][0].data;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].store_id).toBe(10);
+    expect(rows[0]).not.toHaveProperty('scope');
+    expect(rows[0].data.target_user_id).toBe(21);
   });
 });

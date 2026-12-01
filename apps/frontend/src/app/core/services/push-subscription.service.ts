@@ -2,11 +2,23 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../environments/environment';
 import { firstValueFrom } from 'rxjs';
+import { AuthFacade } from '../store/auth/auth.facade';
 
 @Injectable({ providedIn: 'root' })
 export class PushSubscriptionService {
   private http = inject(HttpClient);
-  private baseUrl = `${environment.apiUrl}/store/notifications/push`;
+  private authFacade = inject(AuthFacade);
+
+  /**
+   * QUI-658 — super-admin (`VENDIX_ADMIN`) devices subscribe to the platform
+   * feed push; every other app keeps the store push. Resolved per call
+   * because the app type changes after login.
+   */
+  private get baseUrl(): string {
+    return this.authFacade.selectedAppType() === 'VENDIX_ADMIN'
+      ? `${environment.apiUrl}/superadmin/notifications/push`
+      : `${environment.apiUrl}/store/notifications/push`;
+  }
 
   private sw_registration: ServiceWorkerRegistration | null = null;
   private vapid_public_key: string | null = null;

@@ -333,6 +333,9 @@ const REQUIRED_COLUMNS = [
   'bookings.pax_children',
   // QUI-1060 F3 — tercero del itinerario elegido de los proveedores (20261230150000).
   'service_plan_activities.supplier_id',
+  // QUI-658 — scope explícito de notificaciones (20270114100000): el feed de
+  // superadmin filtra y el emisor de plataforma escribe esta columna.
+  'notifications.scope',
 ];
 
 /** Tablas cuya ausencia completa es igual de fatal. */
@@ -360,6 +363,8 @@ const REQUIRED_TABLES = [
   'service_plan_activities',
   // QUI-1060 F3 — tareas CRM generadas por las actividades del plan (20261230150000).
   'service_plan_booking_tasks',
+  // QUI-658 — Web Push del feed de plataforma (20270114100000).
+  'platform_push_subscriptions',
 ];
 
 /** Tipos enum que el schema referencia y la base debe conocer. */
@@ -373,6 +378,8 @@ const REQUIRED_ENUM_TYPES = [
   // QUI-1060 — modo Plan (20261229090000).
   'service_plan_departure_mode_enum',
   'service_plan_departure_status_enum',
+  // QUI-658 — scope de notificaciones (20270114100000).
+  'notification_scope_enum',
 ];
 
 /**

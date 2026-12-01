@@ -1,6 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
+import { PlatformNotificationsService } from '../../superadmin/platform-notifications/platform-notifications.service';
+import { PLATFORM_SUPER_ADMIN_ROLE_NAMES } from '../../superadmin/platform-notifications/platform-notification-catalog';
 import {
   PqrCreatedEvent,
   PqrResponseSentEvent,
@@ -10,29 +12,27 @@ import {
  * In-app (bell) notifications for the PQR module.
  *
  * Listens for:
- *  - pqr.created        → broadcast to every SUPER_ADMIN user
- *  - pqr.response_sent  → notify the owning store's admins
+ *  - pqr.created        → store PQR: the owning store's admins;
+ *                          PQR without store: every SUPER_ADMIN (platform feed)
+ *  - pqr.response_sent  → store PQR: the owning store's admins;
+ *                          PQR without store: every SUPER_ADMIN (platform feed)
  *
  * Email-side notifications are handled separately by
  * pqr-email.service.ts (which talks to the requester / platform
- * admin inbox). This service is strictly the in-app bell, which
- * surfaces in the sidebar notification badge the operator sees
- * without having to be on the email channel.
+ * admin inbox). This service is strictly the in-app bell.
  *
- * The notification rows have:
- *  - store_id = null      → super-admin audience (queryable by
- *                            absence of store_id)
- *  - store_id = <orgStore> → store-admin audience (existing
- *                            store-scoped pattern)
- *
- * Per-user targeting is stored in `data.target_user_id` (see
- * notifications.service.ts) — the `notifications` table does NOT have
- * a `user_id` column, so the listener writes the recipient as part of
- * the JSON payload and the SSE / bell query filters by it.
- *
- * Frontend consumes via the existing /api/store/notifications/stream
- * SSE channel — the bell badge query already filters by user
- * role + store_id when present.
+ * Audiences (QUI-658):
+ *  - store audience    → rows with `scope = 'store'` (column default) and
+ *                         `store_id = <ticket store>`, one per admin with
+ *                         `data.target_user_id`; read through
+ *                         /store/notifications.
+ *  - super-admin audience → delegated to
+ *                         `PlatformNotificationsService.notifyPlatform`, which
+ *                         writes `scope = 'platform'` + `store_id = NULL`
+ *                         rows (one per super-admin), pushes SSE + Web Push,
+ *                         and is read through /superadmin/notifications.
+ *                         This listener never chooses scope or store for
+ *                         platform rows.
  */
 /**
  * F-006 — roles destino canónicos, compartidos por los 3 sitios de este
@@ -41,7 +41,7 @@ import {
  * en mayúsculas dejaba los avisos sin destinatarios. Misma forma que el fix
  * ya aplicado en `handlePqrCreated` (`name: { in: [...] }`).
  */
-export const PQR_SUPER_ADMIN_ROLE_NAMES = ['super_admin', 'SUPER_ADMIN'];
+export const PQR_SUPER_ADMIN_ROLE_NAMES = PLATFORM_SUPER_ADMIN_ROLE_NAMES;
 export const PQR_STORE_RESPONSE_ROLE_NAMES = [
   'owner',
   'admin',
@@ -58,6 +58,7 @@ export class PqrNotificationsListener {
 
   constructor(
     private readonly globalPrisma: GlobalPrismaService,
+    private readonly platformNotifications: PlatformNotificationsService,
   ) {}
 
   /**
@@ -179,49 +180,24 @@ export class PqrNotificationsListener {
         return;
       }
 
-      const superAdmins = await this.globalPrisma.users.findMany({
-        where: {
-          state: 'active',
-          user_roles: {
-            some: {
-              roles: {
-                name: { in: PQR_SUPER_ADMIN_ROLE_NAMES },
-              },
-            },
-          },
+      // PQR without store → super-admin platform feed (QUI-658).
+      const notified = await this.platformNotifications.notifyPlatform({
+        type: 'pqr_new',
+        title: `Nueva ${typeLabel}: ${ticket.ticket_number}`,
+        body: `${ticket.title} — pendiente de respuesta del equipo de soporte.`,
+        data: {
+          kind: 'pqr.created',
+          ticket_id: ticket.id,
+          ticket_number: ticket.ticket_number,
+          organization_id: ticket.organization_id,
+          store_id: ticket.store_id,
+          pqr_type: pqrType,
+          route: `/super-admin/support/pqrs/${ticket.id}`,
         },
-        select: { id: true },
-      });
-
-      if (superAdmins.length === 0) {
-        this.logger.warn('pqr.created: no super-admin user found');
-        return;
-      }
-
-      await this.globalPrisma.notifications.createMany({
-        data: superAdmins.map((u) => ({
-          store_id: null,
-          // 'pqr_new' / 'pqr_update' are valid enum values after
-          // migration 20260629120000_add_pqr_notification_types.
-          type: 'pqr_new' as any,
-          severity: 'info' as any,
-          title: `Nueva ${typeLabel}: ${ticket.ticket_number}`,
-          body: `${ticket.title} — pendiente de respuesta del equipo de soporte.`,
-          data: {
-            kind: 'pqr.created',
-            ticket_id: ticket.id,
-            ticket_number: ticket.ticket_number,
-            organization_id: ticket.organization_id,
-            store_id: ticket.store_id,
-            pqr_type: pqrType,
-            target_user_id: u.id,
-          },
-        })),
-        skipDuplicates: false,
       });
 
       this.logger.log(
-        `pqr.created: notified ${superAdmins.length} super-admin(s) about ${ticket.ticket_number}`,
+        `pqr.created: notified ${notified} super-admin(s) about ${ticket.ticket_number}`,
       );
     } catch (err) {
       this.logger.error(
@@ -312,30 +288,17 @@ export class PqrNotificationsListener {
     ticket_number: string;
     title: string;
   }) {
-    const superAdmins = await this.globalPrisma.users.findMany({
-      where: {
-        state: 'active',
-        user_roles: {
-          some: { roles: { name: { in: PQR_SUPER_ADMIN_ROLE_NAMES } } },
-        },
+    // QUI-658 — platform feed; the service fans out one row per super-admin.
+    await this.platformNotifications.notifyPlatform({
+      type: 'pqr_update',
+      title: `PQRS ${ticket.ticket_number} respondió (sin tienda)`,
+      body: ticket.title,
+      data: {
+        kind: 'pqr.response_sent',
+        ticket_id: ticket.id,
+        ticket_number: ticket.ticket_number,
+        route: `/super-admin/support/pqrs/${ticket.id}`,
       },
-      select: { id: true },
-    });
-    if (superAdmins.length === 0) return;
-    await this.globalPrisma.notifications.createMany({
-      data: superAdmins.map((u) => ({
-        store_id: null,
-        type: 'pqr_update' as any,
-        severity: 'info' as any,
-        title: `PQRS ${ticket.ticket_number} respondió (sin tienda)`,
-        body: ticket.title,
-        data: {
-          kind: 'pqr.response_sent',
-          ticket_id: ticket.id,
-          ticket_number: ticket.ticket_number,
-          target_user_id: u.id,
-        },
-      })),
     });
   }
 }

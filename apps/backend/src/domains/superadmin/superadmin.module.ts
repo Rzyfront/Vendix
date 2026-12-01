@@ -25,6 +25,7 @@ import { SuperadminSettingsSyncModule } from './settings-sync/settings-sync.modu
 import { SuperadminSocialSalesModule } from './social-sales/social-sales.module';
 import { SuperadminMessagingPricesModule } from './messaging-prices/messaging-prices.module';
 import { NotificationSoundsModule } from './notification-sounds/notification-sounds.module';
+import { PlatformNotificationsModule } from './platform-notifications/platform-notifications.module';
 import { SuperadminAccountingModule } from './accounting/superadmin-accounting.module';
 import { SuperadminFiscalOperationsModule } from './fiscal-operations/superadmin-fiscal-operations.module';
 import { SuperadminInvoicingModule } from './invoicing/superadmin-invoicing.module';
@@ -61,6 +62,7 @@ import { WorkflowsOpsModule } from './workflows-ops/workflows-ops.module';
     SuperadminSocialSalesModule,
     SuperadminMessagingPricesModule,
     NotificationSoundsModule,
+    PlatformNotificationsModule,
     SuperadminAccountingModule,
     SuperadminFiscalOperationsModule,
     SuperadminInvoicingModule,

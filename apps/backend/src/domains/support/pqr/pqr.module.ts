@@ -7,6 +7,7 @@ import { AdminPqrController } from './admin-pqr.controller';
 import { PqrService } from './pqr.service';
 import { PqrEmailService } from './pqr-email.service';
 import { PqrNotificationsListener } from './pqr-notifications.listener';
+import { PlatformNotificationsModule } from '../../superadmin/platform-notifications/platform-notifications.module';
 
 /**
  * PQR module. Exposes:
@@ -16,12 +17,13 @@ import { PqrNotificationsListener } from './pqr-notifications.listener';
  * - `PqrEmailService` as an event listener (no controller) that sends the
  *   admin-vendix notification on `pqr.created` and requester notifications
  *   on `pqr.response_sent` / `pqr.status_changed`.
- * - `PqrNotificationsListener` for in-app (bell) notifications:
- *   pqr.created → broadcast to every super-admin;
- *   pqr.response_sent → notify the owning store's admins.
+ * - `PqrNotificationsListener` for in-app (bell) notifications: store PQRs
+ *   go to the owning store's admins; PQRs without store go to the
+ *   super-admin platform feed through `PlatformNotificationsModule`
+ *   (QUI-658; that module depends only on Prisma/Response, so no cycle).
  */
 @Module({
-  imports: [PrismaModule, EmailModule],
+  imports: [PrismaModule, EmailModule, PlatformNotificationsModule],
   controllers: [PqrController, StorePqrController, AdminPqrController],
   providers: [PqrService, PqrEmailService, PqrNotificationsListener],
   exports: [PqrService],

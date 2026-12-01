@@ -364,6 +364,11 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.push_subscriptions;
   }
 
+  // QUI-658 — Web Push of the super-admin platform feed (no store).
+  get platform_push_subscriptions() {
+    return this.baseClient.platform_push_subscriptions;
+  }
+
   // Outbox de entregas de avisos personales y disparos programados: los usan
   // el despachador y los crons sin contexto de tienda. Cada fila nombra su
   // tienda y toda consulta debe filtrar por ella explícitamente.

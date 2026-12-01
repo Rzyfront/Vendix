@@ -10,6 +10,7 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import { map, timer } from 'rxjs';
 import { IconComponent } from '../icon/icon.component';
+import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import {
   NotificationsFacade,
   AppNotification,
@@ -93,6 +94,7 @@ export class NotificationsDropdownComponent {
   private notifFacade = inject(NotificationsFacade);
   private elementRef = inject(ElementRef);
   private router = inject(Router);
+  private authFacade = inject(AuthFacade);
 
   readonly isOpen = signal(false);
   private readonly relativeTimeNow = toSignal(
@@ -142,6 +144,15 @@ export class NotificationsDropdownComponent {
     const d = n.data;
     const explicitRoute = this.getSafeRoute(d?.route ?? d?.url);
     if (explicitRoute) return explicitRoute;
+
+    // QUI-658 — super-admin platform feed: PQRs open the global PQR oversight.
+    if (this.authFacade.selectedAppType() === 'VENDIX_ADMIN') {
+      if (n.type === 'pqr_new' || n.type === 'pqr_update') {
+        return d?.ticket_id
+          ? `/super-admin/support/pqrs/${d.ticket_id}`
+          : '/super-admin/support/pqrs';
+      }
+    }
 
     switch (n.type) {
       case 'new_order':
@@ -309,6 +320,9 @@ export class NotificationsDropdownComponent {
       auto_renew_charge_failed: 'alert-octagon',
       workflow_task: 'list-checks',
       reminder_due: 'notebook-pen',
+      // QUI-658 — PQRS de plataforma (feed del superadmin).
+      pqr_new: 'inbox',
+      pqr_update: 'message-circle',
     };
     return map[type] ?? 'bell';
   }
