@@ -951,6 +951,7 @@ jobs:
           --include='**/shared/utils/plan-itinerary.util.spec.ts'
           --include='**/public/service-page/service-page.util.spec.ts'
           --include='**/store/accounting/components/bank-reconciliation/bank-accounts.component.spec.ts'
+          --include='**/private/modules/organization/dashboard/dashboard.component.spec.ts'
 
   mobile:
     name: Mobile

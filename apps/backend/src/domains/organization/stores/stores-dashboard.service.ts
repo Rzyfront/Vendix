@@ -40,7 +40,15 @@ export class StoresDashboardService {
     private readonly financialAnalytics: FinancialAnalyticsService,
   ) {}
 
-  async getProfitLossSummary(query: AnalyticsQueryDto) {
+  /**
+   * `options.storeId` narrows the aggregation to one active store of the
+   * organization (same per-store figures, used by the organization dashboard
+   * store filter). Without it every active store is summed.
+   */
+  async getProfitLossSummary(
+    query: AnalyticsQueryDto,
+    options: { storeId?: number } = {},
+  ) {
     const context = RequestContextService.getContext();
     if (!context?.organization_id) {
       throw new VendixHttpException(ErrorCodes.ORG_CONTEXT_001);
@@ -48,7 +56,10 @@ export class StoresDashboardService {
 
     // Same criterion as StoresService.getGlobalDashboard: active stores only.
     const stores = await this.prisma.stores.findMany({
-      where: { is_active: true },
+      where: {
+        is_active: true,
+        ...(options.storeId ? { id: options.storeId } : {}),
+      },
       select: { id: true, name: true },
       orderBy: { id: 'asc' },
     });
