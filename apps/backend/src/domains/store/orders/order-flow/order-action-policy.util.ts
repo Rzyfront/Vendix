@@ -350,10 +350,20 @@ export function canEditOrder(
   return { enabled: true };
 }
 
-/** `reactivate` — mirrors `OrderFlowService.reactivateOrder`'s only state
- * guard (`ORD_STATUS_001` unless `state === 'cancelled'`). */
-export function canReactivate(order: { state: string }): OrderActionResult {
-  return { enabled: order.state === 'cancelled' };
+/** `reactivate` — mirrors `OrderFlowService.reactivateOrder`'s guards:
+ * `ORD_STATUS_001` unless `state === 'cancelled'`, and QUI-1063
+ * `ORD_RESERVATION_LOCKED_001` when the order is the folio of a hotel
+ * reservation (its life cycle belongs to the reservation). `lodging_folio`
+ * `undefined` means "not loaded" (permissive), same convention as the rest. */
+export function canReactivate(order: {
+  state: string;
+  lodging_folio?: { id: number } | null;
+}): OrderActionResult {
+  if (order.state !== 'cancelled') return { enabled: false };
+  if (order.lodging_folio) {
+    return { enabled: false, reason: ErrorCodes.ORD_RESERVATION_LOCKED_001.code };
+  }
+  return { enabled: true };
 }
 
 /** `reactivate` now requires owner/admin — the endpoint gained the same
@@ -363,7 +373,7 @@ export function canReactivate(order: { state: string }): OrderActionResult {
  * caller that never resolved `ctx.roles` stays gated only by state —
  * `RolesGuard` remains the real enforcement point at the HTTP layer. */
 export function canReactivateAsRole(
-  order: { state: string },
+  order: { state: string; lodging_folio?: { id: number } | null },
   ctx: OrderActionRoleContext,
 ): OrderActionResult {
   if (ctx.roles && !isOwnerOrAdmin(ctx)) {

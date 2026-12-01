@@ -1,4 +1,6 @@
+import { DestroyRef } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { StreamTicketService } from '../../../../../../core/services/stream-ticket.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import {
   PRODUCTION_RECONNECT_WINDOW_MS,
@@ -18,6 +20,9 @@ describe('ProductionSseService — S21', () => {
   let service: ProductionSseService;
   let instances: EventSourceStub[];
   let permissions: string[];
+  let industries: string[];
+  let ticketCounter: number;
+  let streamUrlSpy: jasmine.Spy;
 
   class EventSourceStub {
     onopen: ((ev?: unknown) => void) | null = null;
@@ -29,9 +34,9 @@ describe('ProductionSseService — S21', () => {
     }
   }
 
-  /** Deja correr las promesas pendientes (el sondeo de estado es asíncrono). */
+  /** Deja correr las promesas pendientes (ticket y sondeo de estado son asíncronos). */
   const flush = async () => {
-    for (let i = 0; i < 5; i++) await Promise.resolve();
+    for (let i = 0; i < 6; i++) await Promise.resolve();
   };
 
   const probe = (status: number | null) =>
@@ -40,17 +45,33 @@ describe('ProductionSseService — S21', () => {
   beforeEach(() => {
     instances = [];
     permissions = [];
+    industries = ['restaurant'];
+    ticketCounter = 0;
     (globalThis as unknown as { EventSource: unknown }).EventSource = EventSourceStub;
-    localStorage.setItem(
-      'vendix_auth_state',
-      JSON.stringify({ tokens: { access_token: 'fake-jwt' } }),
-    );
+    streamUrlSpy = jasmine
+      .createSpy('streamUrl')
+      .and.callFake((url: string) =>
+        Promise.resolve(`${url}?stream_ticket=ticket-${++ticketCounter}`),
+      );
     TestBed.configureTestingModule({
       providers: [
         {
           provide: AuthFacade,
           useValue: {
             hasAnyPermission: (list: string[]) => list.some((p) => permissions.includes(p)),
+            storeIndustries: () => industries,
+          },
+        },
+        {
+          provide: StreamTicketService,
+          useValue: {
+            streamUrl: streamUrlSpy,
+            isAuthError: (err: unknown) =>
+              typeof err === 'object' &&
+              err !== null &&
+              'status' in err &&
+              ((err as { status?: unknown }).status === 401 ||
+                (err as { status?: unknown }).status === 403),
           },
         },
       ],
@@ -64,7 +85,6 @@ describe('ProductionSseService — S21', () => {
     jasmine.clock().uninstall();
     service.ngOnDestroy();
     delete (globalThis as unknown as { EventSource?: unknown }).EventSource;
-    localStorage.removeItem('vendix_auth_state');
   });
 
   it('canStream: sin permisos de producción no se debe abrir el stream', () => {
@@ -87,7 +107,10 @@ describe('ProductionSseService — S21', () => {
     const signals: ProductionStreamSignal[] = [];
     service.signals$.subscribe((s) => signals.push(s));
     const release = service.acquire();
+    await flush();
     expect(instances.length).toBe(1);
+    expect(instances[0].url).toContain('stream_ticket=ticket-1');
+    expect(instances[0].url).not.toContain('token=');
 
     instances[0].onerror?.();
     await flush();
@@ -95,6 +118,7 @@ describe('ProductionSseService — S21', () => {
     expect(service.forbidden()).toBeTrue();
     expect(service.connectionState()).toBe('closed');
     jasmine.clock().tick(PRODUCTION_RECONNECT_WINDOW_MS + 60_000);
+    await flush();
     expect(instances.length).toBe(1);
     expect(service.mode()).toBe('live');
     expect(signals.filter((s) => s.type === 'refresh').length).toBe(0);
@@ -104,22 +128,37 @@ describe('ProductionSseService — S21', () => {
   it('un 401 también lo detiene', async () => {
     probe(401);
     const release = service.acquire();
+    await flush();
     instances[0].onerror?.();
     await flush();
     jasmine.clock().tick(60_000);
+    await flush();
     expect(service.forbidden()).toBeTrue();
     expect(instances.length).toBe(1);
     release();
   });
 
-  it('un fallo de red (sin status) sí reconecta con backoff', async () => {
+  it('un 401 al pedir el ticket también lo detiene sin abrir EventSource', async () => {
+    streamUrlSpy.and.returnValue(Promise.reject({ status: 401 }));
+    const release = service.acquire();
+    await flush();
+    expect(service.forbidden()).toBeTrue();
+    expect(service.connectionState()).toBe('closed');
+    expect(instances.length).toBe(0);
+    release();
+  });
+
+  it('un fallo de red (sin status) sí reconecta con backoff pidiendo ticket nuevo', async () => {
     probe(null);
     const release = service.acquire();
+    await flush();
     instances[0].onerror?.();
     await flush();
     expect(service.forbidden()).toBeFalse();
     jasmine.clock().tick(1_000);
+    await flush();
     expect(instances.length).toBe(2);
+    expect(instances[1].url).toContain('stream_ticket=ticket-2');
     release();
   });
 
@@ -128,9 +167,11 @@ describe('ProductionSseService — S21', () => {
     const signals: ProductionStreamSignal[] = [];
     service.signals$.subscribe((s) => signals.push(s));
     const release = service.acquire();
+    await flush();
     instances[0].onerror?.();
     await flush();
     jasmine.clock().tick(1_000);
+    await flush();
     expect(instances.length).toBe(2);
 
     // Pasada la ventana de reconexión, el siguiente fallo cae a polling.
@@ -141,6 +182,7 @@ describe('ProductionSseService — S21', () => {
     expect(signals.some((s) => s.type === 'refresh')).toBeTrue();
 
     window.dispatchEvent(new Event('online'));
+    await flush();
     expect(instances.length).toBe(3);
     instances[2].onopen?.();
     expect(service.mode()).toBe('live');
@@ -151,16 +193,92 @@ describe('ProductionSseService — S21', () => {
   it('en modo manual también vuelve a vivo al recuperar el foco', async () => {
     probe(null);
     const release = service.acquire();
+    await flush();
     instances[0].onerror?.();
     await flush();
     jasmine.clock().tick(1_000);
+    await flush();
     jasmine.clock().mockDate(new Date(PRODUCTION_RECONNECT_WINDOW_MS + 2_000));
     instances[1].onerror?.();
     await flush();
     expect(service.mode()).toBe('manual');
 
     window.dispatchEvent(new Event('focus'));
+    await flush();
     expect(instances.length).toBe(3);
     release();
+  });
+
+  describe('QUI-1001 listenForStore: stream de la industria de la tienda', () => {
+    /** DestroyRef mínimo: guarda los callbacks para soltar la conexión al final. */
+    const makeDestroyRef = () => {
+      const callbacks: Array<() => void> = [];
+      return {
+        ref: {
+          onDestroy: (cb: () => void) => {
+            callbacks.push(cb);
+            return () => undefined;
+          },
+          destroyed: false,
+        } as unknown as DestroyRef,
+        destroy: () => callbacks.forEach((cb) => cb()),
+      };
+    };
+
+    /** URL base pedida al servicio de tickets (el EventSource se abre tras el ticket). */
+    const requestedStream = () => streamUrlSpy.calls.mostRecent()?.args[0] as string | undefined;
+
+    it('solo manufactura abre el stream de Planta (el de restaurante responde 403 ahí)', async () => {
+      industries = ['manufacturing'];
+      permissions = ['store:manufacturing:orders:read'];
+      const d = makeDestroyRef();
+      expect(service.listenForStore(d.ref, () => undefined)).toBeTrue();
+      await flush();
+      expect(instances.length).toBe(1);
+      expect(requestedStream()).toMatch(/\/store\/manufacturing\/orders\/stream$/);
+      expect(instances[0].url).toContain('/store/manufacturing/orders/stream?stream_ticket=');
+      d.destroy();
+    });
+
+    it('restaurante sigue en su stream, sin cambios', async () => {
+      industries = ['restaurant'];
+      permissions = ['store:production_orders:read'];
+      const d = makeDestroyRef();
+      expect(service.listenForStore(d.ref, () => undefined)).toBeTrue();
+      await flush();
+      expect(requestedStream()).toMatch(/\/store\/production-orders\/stream$/);
+      expect(instances[0].url).toContain('/store/production-orders/stream?stream_ticket=');
+      d.destroy();
+    });
+
+    it('restaurante + manufactura usa el de restaurante (mismos eventos, pasa su guard)', async () => {
+      industries = ['restaurant', 'manufacturing'];
+      permissions = ['store:manufacturing:orders:read'];
+      const d = makeDestroyRef();
+      expect(service.listenForStore(d.ref, () => undefined)).toBeTrue();
+      await flush();
+      expect(requestedStream()).toMatch(/\/store\/production-orders\/stream$/);
+      d.destroy();
+    });
+
+    it('retail o servicio no abren ningún stream', async () => {
+      permissions = ['store:production_orders:read', 'store:manufacturing:orders:read'];
+      for (const list of [['retail'], ['service']]) {
+        industries = list;
+        expect(service.listenForStore(makeDestroyRef().ref, () => undefined)).toBeFalse();
+      }
+      await flush();
+      expect(streamUrlSpy).not.toHaveBeenCalled();
+      expect(instances.length).toBe(0);
+    });
+
+    it('sin el permiso de lectura de Planta, una tienda solo manufactura no lo abre', async () => {
+      industries = ['manufacturing'];
+      permissions = ['store:production_orders:read'];
+      expect(service.listenForStore(makeDestroyRef().ref, () => undefined)).toBeFalse();
+      await flush();
+      expect(streamUrlSpy).not.toHaveBeenCalled();
+      expect(instances.length).toBe(0);
+    });
   });
 });

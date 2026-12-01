@@ -37,6 +37,15 @@ describe('PosManualWeightModalComponent — campo de cantidad', () => {
       .forEach((el) => el.closest('app-pos-manual-weight-modal')?.remove());
   });
 
+  it('QUI-978: el título sigue a la unidad elegida en los chips', async () => {
+    const { fixture } = await render();
+    fixture.componentRef.setInput('title', 'Cantidad en kg');
+    const cmp = fixture.componentInstance;
+    expect(cmp.headerTitle()).toBe('Cantidad en kg');
+    cmp.unitCode.set('g');
+    expect(cmp.headerTitle()).toBe('Cantidad en g');
+  });
+
   it('abre vacío aunque llegue una cantidad actual, que queda como placeholder', async () => {
     const { input } = await render('1.5');
     expect(input.value).toBe('');

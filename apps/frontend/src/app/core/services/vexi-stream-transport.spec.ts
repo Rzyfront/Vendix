@@ -196,4 +196,35 @@ describe('H frontend SSE replay/cancellation', () => {
     ).toBe(true);
     expect(isPersistedStreamReply({ role: 'assistant' })).toBe(true);
   });
+  it('supports async getUrl so each replay reconnect requests a fresh stream ticket', async () => {
+    let ticket = 0;
+    const sources: Source[] = [];
+    const urls: string[] = [];
+    const subscription = replayEventSource<Frame>(
+      'opaque',
+      async (cursor) =>
+        replayStreamUrl(
+          `/stream?stream_id=opaque&stream_ticket=ticket-${++ticket}`,
+          cursor,
+        ),
+      true,
+      (url) => {
+        urls.push(url);
+        const source = new Source();
+        sources.push(source);
+        return source as unknown as EventSource;
+      },
+    ).subscribe();
+
+    await Promise.resolve();
+    expect(urls).toEqual(['/stream?stream_id=opaque&stream_ticket=ticket-1']);
+
+    sources[0].onerror?.();
+    jasmine.clock().tick(150);
+    await Promise.resolve();
+    expect(urls[1]).toBe(
+      '/stream?stream_id=opaque&stream_ticket=ticket-2&after_sequence=0',
+    );
+    subscription.unsubscribe();
+  });
 });

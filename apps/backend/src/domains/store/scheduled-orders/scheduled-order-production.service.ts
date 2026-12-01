@@ -12,8 +12,10 @@ import {
 import { RecipesService } from '../recipes/recipes.service';
 import { BatchClaimPool, probeConsumableStock, resolveBatchLines } from '../recipes/batch-bom-resolver';
 import {
+  createAddonStockConverter,
   createBatchAwareExploders,
   expandProduction,
+  type ConsumptionLine,
   type Explode,
   type FindRecipe,
   type ProductionLineInput,
@@ -133,6 +135,8 @@ export class ScheduledOrderProductionService implements OnModuleInit {
             component_product_id: true,
             component_variant_id: true,
             quantity: true,
+            uom: true,
+            option_name: true,
           },
         },
       },
@@ -254,18 +258,33 @@ export class ScheduledOrderProductionService implements OnModuleInit {
       client: tx,
       pool: new Map(),
     });
-    const { consumption, consumed_line_ids } = await expandProduction(
+    const { consumption, addon_consumption, consumed_line_ids } = await expandProduction(
       lines,
       resolvers.findRecipe,
       resolvers.explode,
-      resolvers.explodeComponent,
+      resolvers.addonToStock,
     );
     if (!consumption.length && !consumed_line_ids.length) return startedIds.length ? emitStarted : undefined;
 
     const policy = await this.stockValidator.resolveInventoryPolicy(schedule.store_id, tx);
     const allowOveruse = policy.allowIngredientOveruse;
+    // QUI-1000 R4 — an add-on takes its component's own stock as a PRODUCT:
+    // the rows it touches follow the oversell policy and the product guard
+    // (ON → negative stock; OFF → «Sin stock suficiente»). The guard reads the
+    // row's whole demand (a dish ingredient may share it).
+    const keyOf = (l: ConsumptionLine) => `${l.product_id}:${l.variant_id ?? 'base'}`;
+    const addonKeys = new Set(addon_consumption.map(keyOf));
+    if (addonKeys.size > 0) {
+      await this.stockValidator.assertLinesAvailable(
+        consumption
+          .filter((l) => addonKeys.has(keyOf(l)))
+          .map((l) => ({ product_id: l.product_id, product_variant_id: l.variant_id, quantity: l.quantity })),
+        { tx, allowOversell: policy.allowOversell },
+      );
+    }
     let total_cost = 0;
     for (const line of consumption) {
+      const allowNegative = addonKeys.has(keyOf(line)) ? policy.allowOversell : allowOveruse;
       const location_id = await this.stockLevelManager.getDefaultLocationForProduct(
         line.product_id,
         line.variant_id ?? undefined,
@@ -282,8 +301,8 @@ export class ScheduledOrderProductionService implements OnModuleInit {
           source_module: 'scheduled_order_production',
           user_id: ctx?.user_id ?? undefined,
           create_movement: true,
-          validate_availability: !allowOveruse,
-          allow_negative: allowOveruse,
+          validate_availability: !allowNegative,
+          allow_negative: allowNegative,
         },
         tx,
       );
@@ -453,7 +472,16 @@ export class ScheduledOrderProductionService implements OnModuleInit {
     const pending = schedules.filter((s) => s.status === 'scheduled');
     const lines: ProductionLineInput[] = [];
     for (const s of pending) lines.push(...(await this.loadLines(client, store_id, s.order_id)).lines);
-    const { consumption } = await expandProduction(lines, this.finder(client), this.exploder(client));
+    // Add-ons list their own component (QUI-1000 R4), in its stock unit.
+    // QUI-1000 R5: read-only summary, so an add-on whose unit does not convert
+    // is left out instead of breaking the day's list; the consumption itself
+    // rejects it with OPT_UOM_INCOMPATIBLE / OPT_UOM_UNKNOWN.
+    const { consumption } = await expandProduction(
+      lines,
+      this.finder(client),
+      this.exploder(client),
+      createAddonStockConverter(client, { strict: false }),
+    );
     const products = consumption.length
       ? await client.products.findMany({
           where: { id: { in: consumption.map((c) => c.product_id) }, store_id },

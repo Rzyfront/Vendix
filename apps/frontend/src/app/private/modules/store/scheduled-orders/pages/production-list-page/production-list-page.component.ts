@@ -11,8 +11,9 @@ import {
 } from '@angular/core';
 import { DOCUMENT } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { Subscription } from 'rxjs';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import {
@@ -22,6 +23,10 @@ import {
   ToastService,
 } from '../../../../../../shared/components';
 import { storeToday } from '../../../../../../shared/utils/date.util';
+import {
+  productionOrderDetailRoute,
+  productionScopeFor,
+} from '../../../../../../shared/utils/production-site.util';
 import {
   ProductionList,
   ProductionOption,
@@ -320,6 +325,8 @@ export class ProductionListPageComponent {
   private readonly toast = inject(ToastService);
   private readonly doc = inject(DOCUMENT);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly auth = inject(AuthFacade);
+  private readonly router = inject(Router);
 
   readonly date = signal<string>(storeToday(this.settings.timezone()));
   readonly list = signal<ProductionList | null>(null);
@@ -347,9 +354,19 @@ export class ProductionListPageComponent {
   readonly productionOrderId = signal<number | null>(null);
   readonly showProduction = signal(false);
 
+  /**
+   * QUI-1001: the shared modal reads Producción's API (restaurant only, 403
+   * elsewhere). A manufacturing-only store opens Planta's detail instead.
+   */
   openProduction(po: ProductionOrderRef): void {
-    this.productionOrderId.set(po.id);
-    this.showProduction.set(true);
+    const scope = productionScopeFor(this.auth.storeIndustries());
+    if (scope === 'restaurant') {
+      this.productionOrderId.set(po.id);
+      this.showProduction.set(true);
+      return;
+    }
+    const route = productionOrderDetailRoute(scope, po.id);
+    if (route) void this.router.navigate(route);
   }
 
   productionStatus(po: ProductionOrderRef): string {

@@ -22,7 +22,7 @@ const RULES: ReadonlyArray<[RegExp, Replacement]> = [
   [/\b(Bearer|Basic)\s+[\w.~+/=-]+/gi, '$1 [token]'],
   // Credenciales en `clave=valor`, `clave: valor` o JSON `"clave":"valor"`.
   [
-    /(["']?\b(?:password|passwd|pwd|contraseña|secret|token|api[_-]?key|access[_-]?key|authorization|cookie|cvv|cvc|pin)\b["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&}]+)/gi,
+    /(["']?\b(?:password|passwd|pwd|contraseña|secret|token|stream_ticket|api[_-]?key|access[_-]?key|authorization|cookie|cvv|cvc|pin)\b["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&}]+)/gi,
     '$1[oculto]',
   ],
   // Valores de query string.
@@ -58,8 +58,8 @@ export function safeRouteParams(
   const safe: Record<string, string> = {};
   for (const [key, value] of Object.entries(params)) {
     if (!ALLOWED_PARAM_KEY.test(key)) continue;
-    // Credenciales con forma de id: sesión, acceso público, token, share.
-    if (/(public|session|share|token)/i.test(key)) continue;
+    // Credenciales con forma de id: sesión, acceso público, token, ticket, share.
+    if (/(public|session|share|token|ticket)/i.test(key)) continue;
     if (value === null || value === undefined) continue;
     const text = String(value);
     const looksLikeSlug = key.toLowerCase() === 'slug' && SLUG_PARAM.test(text);

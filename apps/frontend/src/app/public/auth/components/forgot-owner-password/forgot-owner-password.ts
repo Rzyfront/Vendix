@@ -1,5 +1,7 @@
 import {Component, OnInit, inject, signal, DestroyRef, effect} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Actions, ofType } from '@ngrx/effects';
+import { take } from 'rxjs/operators';
 import { DOCUMENT } from '@angular/common';
 import { Meta, Title } from '@angular/platform-browser';
 import { applyMarketingPageMetadata, MARKETING_PAGES } from '../../../marketing-page-metadata';
@@ -12,6 +14,7 @@ import {
   ReactiveFormsModule,
 } from '@angular/forms';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
+import * as AuthActions from '../../../../core/store/auth/auth.actions';
 import { ConfigFacade } from '../../../../core/store/config';
 import { DomainConfig } from '../../../../core/models/domain-config.interface';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
@@ -70,7 +73,7 @@ import { IconComponent } from '../../../../shared/components';
             class="space-y-5"
           >
             <!-- Error alert (compacto) -->
-            @if (error) {
+            @if (error()) {
               <div class="rounded-lg bg-red-50 p-3 border border-red-200">
                 <div class="flex items-start gap-2">
                   <app-icon
@@ -78,7 +81,7 @@ import { IconComponent } from '../../../../shared/components';
                     [size]="18"
                     class="text-red-500 flex-shrink-0 mt-0.5"
                   ></app-icon>
-                  <p class="text-sm text-red-700">{{ error }}</p>
+                  <p class="text-sm text-red-700">{{ error() }}</p>
                 </div>
               </div>
             }
@@ -152,9 +155,10 @@ export class ForgotOwnerPasswordComponent implements OnInit {
   private destroyRef = inject(DestroyRef);
   forgotPasswordForm: FormGroup;
   readonly isLoading = signal(false);
-  error: string | null = null;
+  readonly error = signal<string | null>(null);
 
   private toast = inject(ToastService);
+  private actions$ = inject(Actions);
   private configFacade = inject(ConfigFacade);
 
   constructor(
@@ -197,47 +201,48 @@ export class ForgotOwnerPasswordComponent implements OnInit {
       if (error) {
         const errorMessage =
           typeof error === 'string' ? error : extractApiErrorMessage(error);
-        this.error = errorMessage;
+        this.error.set(errorMessage);
       } else {
-        this.error = null;
+        this.error.set(null);
       }
     });
+
+    this.authFacade.loading$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((isLoading) => this.isLoading.set(isLoading));
   }
 
   onSubmit(): void {
     if (this.forgotPasswordForm.valid) {
-      this.error = null; // Clear any previous errors
+      this.error.set(null); // Clear any previous errors
       const { vlink, email } = this.forgotPasswordForm.value;
-      this.authFacade.forgotOwnerPassword(vlink?.trim() || undefined, email);
 
-      const loadingSubscription = this.authFacade.loading$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(
-        (isLoading) => {
-          this.isLoading.set(isLoading);
-        },
-      );
-
-      const errorSubscription = this.authFacade.error$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((error) => {
-        if (error) {
-          // Error is already handled in ngOnInit
-          // Normalize error to handle both string and NormalizedApiPayload types
-          const errorMessage =
-            typeof error === 'string' ? error : extractApiErrorMessage(error);
-          this.toast.error(errorMessage, 'Error al enviar instrucciones');
-
-          // Unsubscribe to prevent memory leaks
-          loadingSubscription.unsubscribe();
-          errorSubscription.unsubscribe();
-        } else {
+      // QUI-943: react to the request's own outcome. The previous code
+      // subscribed to `error$`, whose synchronous `null` emission showed the
+      // success toast before the request finished and called
+      // `errorSubscription.unsubscribe()` before the const existed
+      // (ReferenceError). Failures are toasted by `failureToast$` and shown
+      // inline through `error$`, so only success is handled here.
+      this.actions$
+        .pipe(
+          ofType(
+            AuthActions.forgotOwnerPasswordSuccess,
+            AuthActions.forgotOwnerPasswordFailure,
+          ),
+          take(1),
+          takeUntilDestroyed(this.destroyRef),
+        )
+        .subscribe((action) => {
+          if (action.type !== AuthActions.forgotOwnerPasswordSuccess.type) {
+            return;
+          }
           this.toast.success(
             'Si los datos son correctos, recibirás un email con instrucciones.',
           );
           this.router.navigate(['/auth/login']);
+        });
 
-          // Unsubscribe on success as well
-          loadingSubscription.unsubscribe();
-          errorSubscription.unsubscribe();
-        }
-      });
+      this.authFacade.forgotOwnerPassword(vlink?.trim() || undefined, email);
     } else {
       this.forgotPasswordForm.markAllAsTouched();
     }

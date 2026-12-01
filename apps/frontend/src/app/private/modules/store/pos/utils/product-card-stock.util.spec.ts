@@ -33,4 +33,9 @@ describe('availableStockLabel (QUI-986)', () => {
       }),
     ).toBe('Disponible');
   });
+
+  it('QUI-978: names the stock unit of a measured product', () => {
+    expect(availableStockLabel({ stock: 1000 }, 'g')).toBe('1.000 g disponibles');
+    expect(availableStockLabel({ stock: 1000 }, null)).toBe('1.000 disponibles');
+  });
 });

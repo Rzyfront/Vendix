@@ -197,6 +197,9 @@ describe('products.tools · contrato canónico T4', () => {
         remove: jest.fn(),
         addImage: jest.fn(),
         removeImage: jest.fn(),
+        setVariantImage: jest.fn(),
+        findProductImagesForAgent: jest.fn().mockResolvedValue([]),
+        findVariantImageTargetForAgent: jest.fn(),
         getProductPromotions: jest.fn(),
         updateProductPromotions: jest.fn(),
         generateOnlinePurchaseLink: jest.fn(),
@@ -384,7 +387,7 @@ describe('products.tools · contrato canónico T4', () => {
       ).toEqual(['action']);
       expect(
         byName.get('manage_product_images')!.parameters.properties.action.enum,
-      ).toEqual(['add', 'remove']);
+      ).toEqual(['add', 'remove', 'set', 'clear']);
       expect(
         byName.get('get_product_promotions')!.parameters.required,
       ).toEqual(['product_id']);
@@ -690,6 +693,11 @@ describe('products.tools · contrato canónico T4', () => {
             },
           ],
         },
+        images: {
+          count: 0,
+          items: [],
+          note: 'Cada variante muestra su imagen propia en variants.items[].image (null = sin imagen propia). Para verla usa vex_render_image con s3_key; para cambiarla, manage_product_images con variant_id.',
+        },
         variants: {
           has_variants: false,
           count: 0,
@@ -697,6 +705,83 @@ describe('products.tools · contrato canónico T4', () => {
           items: [],
         },
       });
+    });
+
+    it('(b) imágenes: lista las del producto con su s3_key y la propia de cada variante', async () => {
+      const { deps, tools } = buildTools();
+      deps.productsService.findOne.mockResolvedValue({
+        ...SERVICE_ROW,
+        product_variants: [
+          { id: 7, name: 'Rojo', sku: 'CAM-R', image_id: 31 },
+          { id: 8, name: 'Azul', sku: 'CAM-A', image_id: null },
+        ],
+      });
+      deps.priceResolver.resolvePrice.mockReturnValue({
+        unitPrice: 5000,
+        unitPriceWithTax: 5950,
+        source: 'product',
+      });
+      deps.productsService.findProductImagesForAgent.mockResolvedValue([
+        {
+          id: 30,
+          image_url: 'stores/7/products/camisa.png',
+          is_main: true,
+          alt_text: null,
+          sort_order: 0,
+          variant_ids: [],
+        },
+        {
+          id: 31,
+          image_url: 'vexi-generated/stores/7/roja.png',
+          is_main: false,
+          alt_text: 'Camisa roja',
+          sort_order: 0,
+          variant_ids: [7],
+        },
+      ]);
+
+      const answer = await run(tools, 'get_product', { product_id: 101 });
+
+      expect(
+        deps.productsService.findProductImagesForAgent,
+      ).toHaveBeenCalledWith(101);
+      expect(answer.images.items).toEqual([
+        {
+          image_id: 30,
+          s3_key: 'stores/7/products/camisa.png',
+          is_main: true,
+          alt_text: null,
+        },
+        {
+          image_id: 31,
+          s3_key: 'vexi-generated/stores/7/roja.png',
+          is_main: false,
+          alt_text: 'Camisa roja',
+          used_by_variant_ids: [7],
+        },
+      ]);
+      expect(answer.variants.items.map((v: any) => [v.label, v.image])).toEqual(
+        [
+          [
+            'Rojo',
+            { image_id: 31, s3_key: 'vexi-generated/stores/7/roja.png' },
+          ],
+          ['Azul', null],
+        ],
+      );
+    });
+
+    it('(c) si fallan las imágenes la ficha sale igual, sin imágenes', async () => {
+      const { deps, tools } = buildTools();
+      deps.productsService.findOne.mockResolvedValue(SERVICE_ROW);
+      deps.productsService.findProductImagesForAgent.mockRejectedValue(
+        new Error('db'),
+      );
+
+      const answer = await run(tools, 'get_product', { product_id: 101 });
+
+      expect(answer.product.product_id).toBe(101);
+      expect(answer.images.count).toBe(0);
     });
 
     it('(a) sad: product_id inválido → error sin llamar al service', async () => {
@@ -1669,7 +1754,7 @@ describe('products.tools · contrato canónico T4', () => {
 
   // ─── manage_product_images (O-5, write) ───────────────────────────────
   describe('manage_product_images', () => {
-    const IMAGE_URL = 'products/101/foto-principal.jpg';
+    const IMAGE_URL = `organizations/org-1/stores/tienda-${STORE_ID}/products/foto-principal.jpg`;
 
     it('(b) happy add: snapshot exacto + delega en addImage', async () => {
       const deps = baseDeps();
@@ -1804,7 +1889,8 @@ describe('products.tools · contrato canónico T4', () => {
       });
 
       expect(answer).toEqual({
-        error: 'action "rotate" inválida. Usa add (agregar) o remove (quitar).',
+        error:
+          'action "rotate" inválida. Usa add (agregar), remove (borrar), set (asignar a una variante una imagen que ya tiene el producto) o clear (dejar la variante sin imagen).',
       });
       expect(deps.productsService.findOne).not.toHaveBeenCalled();
       expect(deps.productsService.addImage).not.toHaveBeenCalled();
@@ -1863,6 +1949,413 @@ describe('products.tools · contrato canónico T4', () => {
           'Llama a get_product para ver las imágenes del producto y sus ids.',
       });
       expect(deps.productsService.removeImage).not.toHaveBeenCalled();
+    });
+
+    it('(a) add rechaza una URL firmada y una imagen generada de otra tienda', async () => {
+      const { deps, tools } = buildTools();
+
+      const signed = await run(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        image_url:
+          'https://bucket.s3.amazonaws.com/x.png?X-Amz-Signature=abc&X-Amz-Expires=3600',
+      });
+      const foreign = await run(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        variant_id: 7,
+        image_url: 'vexi-generated/stores/99/otra.png',
+      });
+
+      expect(signed.error).toContain('URL firmada');
+      expect(foreign.error).toBe(
+        'Esa imagen generada no pertenece a esta tienda.',
+      );
+      expect(deps.productsService.addImage).not.toHaveBeenCalled();
+      expect(deps.productsService.setVariantImage).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        'producto de otra tienda',
+        'organizations/org-2/stores/otra-99/products/foto.png',
+      ],
+      [
+        'id de tienda que solo termina igual',
+        `organizations/org-1/stores/tienda-1${STORE_ID}/products/foto.png`,
+      ],
+      [
+        'carpeta distinta a products en la misma tienda',
+        `organizations/org-1/stores/tienda-${STORE_ID}/logos/logo.png`,
+      ],
+      ['clave sin prefijo de tienda', 'products/101/foto-principal.jpg'],
+      [
+        'path traversal desde prefijo válido',
+        `vexi-generated/stores/${STORE_ID}/../99/otra.png`,
+      ],
+      ['URL externa', 'https://cdn.example.com/foto.png'],
+    ])(
+      '(a) add (galería y variante) rechaza clave ajena o fuera de prefijo: %s',
+      async (_label, badKey) => {
+        const { deps, tools } = buildTools();
+
+        const gallery = await run(tools, 'manage_product_images', {
+          action: 'add',
+          product_id: 101,
+          image_url: badKey,
+        });
+        const variant = await run(tools, 'manage_product_images', {
+          action: 'add',
+          product_id: 101,
+          variant_id: 7,
+          image_url: badKey,
+        });
+
+        expect(gallery.error).toContain('no pertenece a esta tienda');
+        expect(variant.error).toContain('no pertenece a esta tienda');
+        expect(deps.productsService.findOne).not.toHaveBeenCalled();
+        expect(deps.productsService.addImage).not.toHaveBeenCalled();
+        expect(deps.productsService.setVariantImage).not.toHaveBeenCalled();
+      },
+    );
+
+    it('(a) add rechaza clave de otra organización cuando context trae organization_id', async () => {
+      const { deps, tools } = buildTools();
+
+      const answer = await run(
+        tools,
+        'manage_product_images',
+        {
+          action: 'add',
+          product_id: 101,
+          image_url: `organizations/otra-2/stores/tienda-${STORE_ID}/products/foto.png`,
+        },
+        { store_id: STORE_ID, organization_id: 1 },
+      );
+
+      expect(answer.error).toContain('no pertenece a esta tienda');
+      expect(deps.productsService.addImage).not.toHaveBeenCalled();
+    });
+
+    it('(b) add en galería acepta vexi-generated de la misma tienda', async () => {
+      const deps = baseDeps();
+      deps.productsService.findOne.mockResolvedValue(ACTIVE_PRODUCT_ROW);
+      deps.productsService.addImage.mockResolvedValue({
+        id: 58,
+        is_main: true,
+      });
+      const { tools } = buildTools(deps);
+      const generatedKey = `vexi-generated/stores/${STORE_ID}/ok.png`;
+
+      const answer = await run(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        image_url: generatedKey,
+      });
+
+      expect(deps.productsService.addImage).toHaveBeenCalledWith(101, {
+        image_url: generatedKey,
+        is_main: false,
+      });
+      expect(answer.data).toEqual({
+        product_id: 101,
+        image_id: 58,
+        is_main: true,
+      });
+    });
+  });
+
+  // ─── manage_product_images con variant_id (imagen de variante) ───────
+  describe('manage_product_images · imagen de variante', () => {
+    const GENERATED_KEY = `vexi-generated/stores/${STORE_ID}/abc.png`;
+    const VARIANT_NO_IMAGE = {
+      id: 7,
+      name: 'Rojo',
+      sku: 'COCA-R',
+      attributes: null,
+      image: null,
+    };
+    const VARIANT_WITH_EXCLUSIVE_IMAGE = {
+      ...VARIANT_NO_IMAGE,
+      image: {
+        id: 31,
+        image_url: 'stores/7/products/old-red.png',
+        is_main: false,
+        in_use_elsewhere: false,
+      },
+    };
+
+    function depsWith(variant: unknown) {
+      const deps = baseDeps();
+      deps.productsService.findOne.mockResolvedValue(ACTIVE_PRODUCT_ROW);
+      deps.productsService.findVariantImageTargetForAgent.mockResolvedValue(
+        variant,
+      );
+      return deps;
+    }
+
+    it('(e) preview add con variant_id nombra la variante y no toca la galería', async () => {
+      const deps = depsWith(VARIANT_NO_IMAGE);
+      const { tools } = buildTools(deps);
+
+      const result = await previewTool(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        variant_id: 7,
+        image_url: GENERATED_KEY,
+      });
+
+      expect(result).toEqual({
+        status: 'ok',
+        target: 'Coca Cola 1L (COCA-1L) · variante Rojo',
+        changes: [
+          {
+            field: 'variant_image',
+            label: 'Imagen de la variante',
+            from: null,
+            to: GENERATED_KEY,
+          },
+        ],
+        domain: 'products',
+      });
+      expect(
+        deps.productsService.findVariantImageTargetForAgent,
+      ).toHaveBeenCalledWith(101, 7);
+      expect(deps.productsService.addImage).not.toHaveBeenCalled();
+      expect(deps.productsService.setVariantImage).not.toHaveBeenCalled();
+    });
+
+    it('(b) add con variant_id asigna a la variante, nunca al producto base', async () => {
+      const deps = depsWith(VARIANT_NO_IMAGE);
+      deps.productsService.setVariantImage.mockResolvedValue({
+        variant_id: 7,
+        image_id: 40,
+        previous_image_id: null,
+        previous_image_deleted: false,
+      });
+      const { tools } = buildTools(deps);
+
+      const answer = await run(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        variant_id: 7,
+        image_url: GENERATED_KEY,
+        alt_text: 'Lata roja',
+      });
+
+      expect(deps.productsService.setVariantImage).toHaveBeenCalledWith({
+        productId: 101,
+        variantId: 7,
+        imageUrl: GENERATED_KEY,
+        altText: 'Lata roja',
+        keepPrevious: false,
+      });
+      expect(deps.productsService.addImage).not.toHaveBeenCalled();
+      expect(answer.summary).toBe(
+        'Coca Cola 1L (COCA-1L) · variante Rojo: imagen nueva asignada.',
+      );
+      expect(answer.data).toEqual({
+        product_id: 101,
+        product_variant_id: 7,
+        image_id: 40,
+        previous_image_id: null,
+        previous_image_deleted: false,
+      });
+    });
+
+    it('(e) reemplazar una imagen exclusiva avisa que se borra y ofrece conservarla', async () => {
+      const deps = depsWith(VARIANT_WITH_EXCLUSIVE_IMAGE);
+      const { tools } = buildTools(deps);
+
+      const result = await previewTool(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        variant_id: 7,
+        image_url: GENERATED_KEY,
+      });
+
+      expect(result.status).toBe('warning');
+      expect(result.changes).toEqual([
+        {
+          field: 'variant_image',
+          label: 'Imagen de la variante',
+          from: 'stores/7/products/old-red.png',
+          to: GENERATED_KEY,
+        },
+      ]);
+      expect(result.message).toContain('keep_previous_image: true');
+
+      const kept = await previewTool(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        variant_id: 7,
+        image_url: GENERATED_KEY,
+        keep_previous_image: true,
+      });
+      expect(kept.status).toBe('ok');
+      expect(kept.message).toBe(
+        'La imagen anterior de la variante se conserva en la galería del producto.',
+      );
+    });
+
+    it('(b) set asigna una imagen existente del producto', async () => {
+      const deps = depsWith(VARIANT_NO_IMAGE);
+      deps.productsService.findProductImagesForAgent.mockResolvedValue([
+        {
+          id: 30,
+          image_url: 'stores/7/products/main.png',
+          is_main: true,
+          alt_text: null,
+          sort_order: 0,
+          variant_ids: [],
+        },
+      ]);
+      deps.productsService.setVariantImage.mockResolvedValue({
+        variant_id: 7,
+        image_id: 30,
+        previous_image_id: null,
+        previous_image_deleted: false,
+      });
+      const { tools } = buildTools(deps);
+
+      const answer = await run(tools, 'manage_product_images', {
+        action: 'set',
+        product_id: 101,
+        variant_id: 7,
+        image_id: 30,
+      });
+
+      expect(deps.productsService.setVariantImage).toHaveBeenCalledWith({
+        productId: 101,
+        variantId: 7,
+        imageId: 30,
+        keepPrevious: false,
+      });
+      expect(answer.summary).toBe(
+        'Coca Cola 1L (COCA-1L) · variante Rojo: imagen asignada.',
+      );
+    });
+
+    it('(c) set con una imagen que no es del producto → error sin escribir', async () => {
+      const deps = depsWith(VARIANT_NO_IMAGE);
+      const { tools } = buildTools(deps);
+
+      const answer = await run(tools, 'manage_product_images', {
+        action: 'set',
+        product_id: 101,
+        variant_id: 7,
+        image_id: 999,
+      });
+
+      expect(answer).toEqual({
+        error: 'La imagen 999 no es de este producto.',
+        next_step:
+          'Llama a get_product para ver las imágenes del producto y sus image_id.',
+      });
+      expect(deps.productsService.setVariantImage).not.toHaveBeenCalled();
+    });
+
+    it('(b) clear quita la imagen de la variante', async () => {
+      const deps = depsWith(VARIANT_WITH_EXCLUSIVE_IMAGE);
+      deps.productsService.setVariantImage.mockResolvedValue({
+        variant_id: 7,
+        image_id: null,
+        previous_image_id: 31,
+        previous_image_deleted: true,
+      });
+      const { tools } = buildTools(deps);
+
+      const answer = await run(tools, 'manage_product_images', {
+        action: 'clear',
+        product_id: 101,
+        variant_id: 7,
+      });
+
+      expect(deps.productsService.setVariantImage).toHaveBeenCalledWith({
+        productId: 101,
+        variantId: 7,
+        clear: true,
+        keepPrevious: false,
+      });
+      expect(answer.data.previous_image_deleted).toBe(true);
+      expect(deps.productsService.removeImage).not.toHaveBeenCalled();
+    });
+
+    it('(c) clear en variante sin imagen propia → error, nada que quitar', async () => {
+      const deps = depsWith(VARIANT_NO_IMAGE);
+      const { tools } = buildTools(deps);
+
+      const answer = await run(tools, 'manage_product_images', {
+        action: 'clear',
+        product_id: 101,
+        variant_id: 7,
+      });
+
+      expect(answer.error).toBe(
+        'La variante no tiene imagen propia: no hay nada que quitar.',
+      );
+      expect(deps.productsService.setVariantImage).not.toHaveBeenCalled();
+    });
+
+    it('(c) variante que no es del producto (u otra tienda) → error guiado', async () => {
+      const deps = depsWith(null);
+      const { tools } = buildTools(deps);
+
+      const answer = await run(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        variant_id: 555,
+        image_url: GENERATED_KEY,
+      });
+
+      expect(answer).toEqual({
+        error: 'La variante 555 no es de este producto.',
+        next_step:
+          'Llama a get_product para ver las variantes del producto y su product_variant_id.',
+      });
+      expect(deps.productsService.setVariantImage).not.toHaveBeenCalled();
+    });
+
+    it('(a) sad: set/clear sin variant_id y remove con variant_id → error sin leer nada', async () => {
+      const { deps, tools } = buildTools();
+
+      const setNoVariant = await run(tools, 'manage_product_images', {
+        action: 'set',
+        product_id: 101,
+        image_id: 30,
+      });
+      const removeWithVariant = await run(tools, 'manage_product_images', {
+        action: 'remove',
+        image_id: 30,
+        variant_id: 7,
+      });
+
+      expect(setNoVariant.error).toBe(
+        'variant_id inválido: es el product_variant_id de la variante.',
+      );
+      expect(removeWithVariant.error).toContain('usa clear con variant_id');
+      expect(deps.productsService.findOne).not.toHaveBeenCalled();
+      expect(deps.productsService.setVariantImage).not.toHaveBeenCalled();
+      expect(deps.productsService.removeImage).not.toHaveBeenCalled();
+    });
+
+    it('(c) add a variante de producto inactivo → error sin escribir', async () => {
+      const deps = depsWith(VARIANT_NO_IMAGE);
+      deps.productsService.findOne.mockResolvedValue({
+        ...ACTIVE_PRODUCT_ROW,
+        state: 'inactive',
+      });
+      const { tools } = buildTools(deps);
+
+      const answer = await run(tools, 'manage_product_images', {
+        action: 'add',
+        product_id: 101,
+        variant_id: 7,
+        image_url: GENERATED_KEY,
+      });
+
+      expect(answer.error).toContain('solo los productos activos');
+      expect(deps.productsService.setVariantImage).not.toHaveBeenCalled();
     });
   });
 

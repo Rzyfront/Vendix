@@ -15,10 +15,12 @@ import {
   FireConfirmPayload,
   FireItemExclusion,
   FirePreview,
+  FirePreviewAddon,
   FirePreviewComponent,
   FirePreviewItem,
   FireTreeNode,
 } from '../../interfaces';
+import { formatAddonQuantity } from '../../utils/kds-addon.util';
 
 /**
  * Modal de confirmación de envío a cocina — QUI-655.
@@ -66,6 +68,14 @@ export class KitchenConfirmModalComponent {
    * que ya esta en la cocina lo desorienta.
    */
   readonly mode = input<'fire' | 'cook'>('fire');
+
+  /**
+   * QUI-1000 — «×250 g», «×0.5 kg», «×2»; null cuando es 1 sin unidad.
+   * Misma regla que el detalle del ticket (`formatAddonQuantity`).
+   */
+  addonQuantityLabel(addon: FirePreviewAddon): string | null {
+    return formatAddonQuantity(addon.quantity, addon.uom);
+  }
 
   readonly title = computed(() =>
     this.mode() === 'cook'

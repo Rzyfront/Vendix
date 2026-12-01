@@ -603,6 +603,19 @@ describe('order-action-policy — canReactivate', () => {
     'disables outside cancelled: %s',
     (state) => expect(canReactivate({ state }).enabled).toBe(false),
   );
+
+  // QUI-1063 — la orden de una reserva de hotel no se reactiva desde Órdenes:
+  // el botón debe salir deshabilitado con el motivo, no fallar al confirmar.
+  it('disables a cancelled hotel-reservation order with ORD_RESERVATION_LOCKED_001', () => {
+    expect(canReactivate({ state: 'cancelled', lodging_folio: { id: 40 } })).toEqual({
+      enabled: false,
+      reason: 'ORD_RESERVATION_LOCKED_001',
+    });
+  });
+
+  it('keeps a cancelled non-hotel order reactivable (lodging_folio null)', () => {
+    expect(canReactivate({ state: 'cancelled', lodging_folio: null })).toEqual({ enabled: true });
+  });
 });
 
 describe('order-action-policy — canReactivateAsRole', () => {
@@ -626,6 +639,12 @@ describe('order-action-policy — canReactivateAsRole', () => {
 
   it('still disables outside cancelled, even for owner/admin', () => {
     expect(canReactivateAsRole({ state: 'processing' }, { roles: ['owner'] }).enabled).toBe(false);
+  });
+
+  it('QUI-1063 — disables a hotel-reservation order even for owner/admin, with the reason', () => {
+    expect(
+      canReactivateAsRole({ state: 'cancelled', lodging_folio: { id: 40 } }, { roles: ['owner'] }),
+    ).toEqual({ enabled: false, reason: 'ORD_RESERVATION_LOCKED_001' });
   });
 });
 

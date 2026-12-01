@@ -1,6 +1,7 @@
-import { Injectable } from '@angular/core';
+import { Injectable, inject } from '@angular/core';
 import { Observable } from 'rxjs';
 import { environment } from '../../../environments/environment';
+import { StreamTicketService } from './stream-ticket.service';
 
 export interface AIStreamEvent {
   type: 'text' | 'done' | 'error';
@@ -16,49 +17,72 @@ export interface AIStreamEvent {
 @Injectable({ providedIn: 'root' })
 export class AIStreamService {
   private readonly apiUrl = environment.apiUrl;
+  private readonly streamTicket = inject(StreamTicketService);
 
   streamRun(
     appKey: string,
     variables?: Record<string, string>,
-    token?: string,
+    _token?: string,
   ): Observable<AIStreamEvent> {
     return new Observable<AIStreamEvent>((subscriber) => {
-      const params = new URLSearchParams();
-      if (token) params.set('token', token);
+      let closed = false;
+      let eventSource: EventSource | null = null;
+
+      const extraParams: Record<string, string> = {};
       if (variables) {
         Object.entries(variables).forEach(([key, value]) => {
-          if (value) params.set(key, value);
+          if (value) extraParams[key] = value;
         });
       }
 
-      const url = `${this.apiUrl}/store/ai/stream/${appKey}?${params.toString()}`;
-      const eventSource = new EventSource(url);
+      void this.streamTicket
+        .streamUrl(`${this.apiUrl}/store/ai/stream/${appKey}`, extraParams)
+        .then(
+          (url) => {
+            if (closed) return;
+            eventSource = new EventSource(url);
 
-      eventSource.addEventListener('ai-chunk', (event: MessageEvent) => {
-        try {
-          const data: AIStreamEvent = JSON.parse(event.data);
-          subscriber.next(data);
+            eventSource.addEventListener('ai-chunk', (event: MessageEvent) => {
+              if (closed) return;
+              try {
+                const data: AIStreamEvent = JSON.parse(event.data);
+                subscriber.next(data);
 
-          if (data.type === 'done' || data.type === 'error') {
-            eventSource.close();
+                if (data.type === 'done' || data.type === 'error') {
+                  eventSource?.close();
+                  subscriber.complete();
+                }
+              } catch {
+                subscriber.next({
+                  type: 'error',
+                  error: 'Failed to parse stream data',
+                });
+                eventSource?.close();
+                subscriber.complete();
+              }
+            });
+
+            eventSource.onerror = () => {
+              if (closed) return;
+              subscriber.next({
+                type: 'error',
+                error: 'Stream connection lost',
+              });
+              eventSource?.close();
+              subscriber.complete();
+            };
+          },
+          () => {
+            if (closed) return;
+            subscriber.next({ type: 'error', error: 'Stream connection lost' });
             subscriber.complete();
-          }
-        } catch {
-          subscriber.next({ type: 'error', error: 'Failed to parse stream data' });
-          eventSource.close();
-          subscriber.complete();
-        }
-      });
-
-      eventSource.onerror = () => {
-        subscriber.next({ type: 'error', error: 'Stream connection lost' });
-        eventSource.close();
-        subscriber.complete();
-      };
+          },
+        );
 
       // Cleanup on unsubscribe
       return () => {
-        eventSource.close();
+        closed = true;
+        eventSource?.close();
       };
     });
   }

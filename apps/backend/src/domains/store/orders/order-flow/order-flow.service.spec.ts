@@ -5656,6 +5656,34 @@ describe('OrderFlowService.getAvailableActions — B4 (release-855) delivered/fi
     },
   );
 
+  // QUI-1063 — una orden cancelada de una reserva de hotel anuncia
+  // `reactivate` deshabilitado con su motivo (paridad con el 409 del
+  // endpoint); una cancelada normal sigue reactivable.
+  it('QUI-1063 — disables `reactivate` with ORD_RESERVATION_LOCKED_001 on a hotel-reservation order', async () => {
+    jest
+      .spyOn(service as any, 'getOrder')
+      .mockResolvedValue(deliveredOrder([], { state: 'cancelled', lodging_folio: { id: 40 } }));
+
+    const actions = await service.getAvailableActions(ORDER_ID);
+
+    expect(actions.find((a) => a.code === 'reactivate')).toEqual({
+      code: 'reactivate',
+      label_key: 'ORD_ACTION_REACTIVATE',
+      enabled: false,
+      reason: 'ORD_RESERVATION_LOCKED_001',
+    });
+  });
+
+  it('QUI-1063 — keeps `reactivate` enabled on a cancelled order without folio', async () => {
+    jest
+      .spyOn(service as any, 'getOrder')
+      .mockResolvedValue(deliveredOrder([], { state: 'cancelled', lodging_folio: null }));
+
+    const actions = await service.getAvailableActions(ORDER_ID);
+
+    expect(actions.find((a) => a.code === 'reactivate')).toMatchObject({ enabled: true });
+  });
+
   // B1b (order-truth-and-invoice-tz plan, STATE gap #2) — `cancel_payment`
   // must be role-gated the same way the `/cancel-payment` endpoint's
   // `RolesGuard` + `@Roles('owner','admin')` already are, regardless of

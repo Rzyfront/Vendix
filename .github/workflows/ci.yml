@@ -724,7 +724,13 @@ jobs:
           --include='**/restaurant-ops/production/services/production-orders.service.spec.ts'
           --include='**/restaurant-ops/production/components/production-day-supplies/production-day-supplies.component.spec.ts'
           --include='**/restaurant-ops/production/components/production-order-detail/production-order-detail.component.spec.ts'
+          --include='**/restaurant-ops/production/components/production-sale-lines/production-sale-lines.component.spec.ts'
+          --include='**/restaurant-ops/kds/utils/kds-addon.util.spec.ts'
+          --include='**/restaurant-ops/kds/components/kds-ticket-detail-modal/kds-ticket-detail-modal.addons.spec.ts'
+          --include='**/restaurant-ops/kds/components/kitchen-confirm-modal/kitchen-confirm-modal.addons.spec.ts'
           --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.a11y.spec.ts'
+          --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.component.spec.ts'
+          --include='**/restaurant-ops/tables/services/tables-informal-notes.service.spec.ts'
           --include='**/manufacturing/orders/pages/order-detail-page/order-detail-page.component.spec.ts'
           --include='**/manufacturing/orders/pages/orders-list-page/orders-list-page.plant-url.spec.ts'
           --include='**/manufacturing/orders/components/complete-order-modal/complete-order-modal.component.spec.ts'
@@ -951,6 +957,7 @@ jobs:
           --include='**/shared/utils/plan-itinerary.util.spec.ts'
           --include='**/public/service-page/service-page.util.spec.ts'
           --include='**/store/accounting/components/bank-reconciliation/bank-accounts.component.spec.ts'
+          --include='**/private/modules/organization/dashboard/dashboard.component.spec.ts'
 
   mobile:
     name: Mobile
