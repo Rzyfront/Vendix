@@ -110,6 +110,10 @@ const AMENITY_LABELS = new Map<string, string>(LODGING_AMENITIES.map((a) => [a.c
 export const ONLINE_PAYMENT_UNAVAILABLE =
   'Esta reserva en línea no está disponible por ahora: el hotel aún no tiene un medio de pago en línea activo.';
 
+/** QUI-1063 — a stay whose amount due now is zero has nothing for the payment page to collect. */
+export const NOTHING_TO_COLLECT_ONLINE =
+  'Esta habitación no tiene un valor para pagar en línea. Contacta al hotel para reservarla.';
+
 /** QUI-1063 — "Pagar" on a hold that can no longer be paid (paid, expired or under review meanwhile). */
 export const RESUME_UNAVAILABLE =
   'Esta reserva ya no tiene un pago pendiente. Recarga para ver su estado.';
@@ -274,6 +278,9 @@ export class LodgingBookingEngineService {
       new Prisma.Decimal(quote.total_amount),
       new Prisma.Decimal(quote.deposit_percent),
     );
+    if (!quoted.gt(0)) {
+      throw new VendixHttpException(ErrorCodes.LODGING_BOOKING_001, NOTHING_TO_COLLECT_ONLINE);
+    }
     await this.assertPayableOnline(Number(quoted));
 
     const previous = await this.prisma.lodging_reservations.findMany({
@@ -307,6 +314,20 @@ export class LodgingBookingEngineService {
       new Prisma.Decimal(reservation.total_amount),
       new Prisma.Decimal(room.deposit_percent),
     );
+
+    // The amount charged is the created reservation's: if its price moved
+    // since the quote, the payment page must still be able to collect it.
+    if (!amount.eq(quoted)) {
+      try {
+        if (!amount.gt(0)) {
+          throw new VendixHttpException(ErrorCodes.LODGING_BOOKING_001, NOTHING_TO_COLLECT_ONLINE);
+        }
+        await this.assertPayableOnline(Number(amount));
+      } catch (err: unknown) {
+        await this.releaseWebHold(reservation.id, 'No se pudo iniciar el pago en línea', 'cancelled');
+        throw err;
+      }
+    }
 
     // The payment page and the reservation payment open together.
     let publicToken: string | undefined;

@@ -5,6 +5,7 @@ import type { PaymentRequestPaidEvent } from '../../../payment-requests/payment-
 import {
   LodgingBookingEngineService,
   HOLD_PAYMENT_GRACE_MS,
+  NOTHING_TO_COLLECT_ONLINE,
   ONLINE_PAYMENT_UNAVAILABLE,
   PAYMENT_PAGE_METHOD,
   RESUME_UNAVAILABLE,
@@ -36,7 +37,6 @@ const HOLD = {
   arrival_date: '2026-11-20',
   departure_date: '2026-11-23',
   adults: 2,
-  return_url: 'https://roku-shop.vendix.com/hotel/reserva',
 };
 
 /** Store payment method rows as `listOnlinePageMethods` reads them. */
@@ -378,6 +378,29 @@ describe('LodgingBookingEngineService (H6.6)', () => {
         'Reserva web reemplazada por una nueva del mismo huésped',
         { request_status: 'expired' },
       );
+    });
+
+    it('si el precio cambió entre la cotización y la reserva, valida el monto que se cobra', async () => {
+      const { service, prisma, reservations, paymentRequests } = build();
+      // The created reservation costs more than quoted, above the methods' maximum.
+      reservations.create.mockResolvedValueOnce({ ...RESERVATION, total_amount: new Prisma.Decimal(5_000_000) });
+      prisma.store_payment_methods.findMany
+        .mockResolvedValueOnce([method('bank_transfer', { max_amount: 1_000_000 })])
+        .mockResolvedValueOnce([method('bank_transfer', { max_amount: 1_000_000 })]);
+      const error = await service.hold(272, HOLD).catch((e) => e);
+      expect(error.message).toBe(ONLINE_PAYMENT_UNAVAILABLE);
+      expect(reservations.releaseHold).toHaveBeenCalledWith(40, 'No se pudo iniciar el pago en línea', {
+        request_status: 'cancelled',
+      });
+      expect(paymentRequests.createInTx).not.toHaveBeenCalled();
+    });
+
+    it('una estadía sin valor que cobrar no crea la reserva y lo dice', async () => {
+      const { service, reservations } = build();
+      reservations.quote.mockResolvedValueOnce({ ...QUOTE, total_amount: '0.00' });
+      const error = await service.hold(272, HOLD).catch((e) => e);
+      expect(error.message).toBe(NOTHING_TO_COLLECT_ONLINE);
+      expect(reservations.create).not.toHaveBeenCalled();
     });
 
     it('no reserva noches pasadas', async () => {
