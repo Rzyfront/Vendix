@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 import { AdminTablesEvent, AdminTablesSseService } from './admin-tables-sse.service';
+import { StreamTicketService } from '../../../../../../core/services/stream-ticket.service';
 import { TablesService } from './tables.service';
 
 describe('AdminTablesSseService paid-session projection', () => {
@@ -9,7 +10,17 @@ describe('AdminTablesSseService paid-session projection', () => {
 
   beforeEach(() => {
     TestBed.configureTestingModule({
-      providers: [{ provide: TablesService, useValue: { getFloorMap: () => of([]) } }],
+      providers: [
+        { provide: TablesService, useValue: { getFloorMap: () => of([]) } },
+        {
+          provide: StreamTicketService,
+          useValue: {
+            streamUrl: (url: string) =>
+              Promise.resolve(`${url}?stream_ticket=test-ticket`),
+            isAuthError: () => false,
+          },
+        },
+      ],
     });
     service = TestBed.inject(AdminTablesSseService);
     applyEvent = (service as unknown as { applyEvent: (event: AdminTablesEvent) => void }).applyEvent.bind(service);

@@ -101,6 +101,20 @@ export interface OrderTotalsBreakdown {
   reconciles: boolean;
 }
 
+/** QUI-1063 — fila del libro de anticipos de la reserva, ya rotulada. */
+export interface LodgingOrderDeposit {
+  id: number;
+  kind: 'received' | 'applied' | 'retained' | string;
+  status: string;
+  amount: string | number;
+  method: string | null;
+  /** «Efectivo», «Link Wompi», «Aplicado a la cuenta», «Retenido por penalidad»… */
+  method_label: string;
+  /** «Pendiente de pago» / «Cancelado»; null cuando está completado. */
+  status_label: string | null;
+  created_at: string | null;
+}
+
 export interface Order {
   /** Desglose sin impuesto / descuento / impuesto por tipo (aditivo). */
   totals_breakdown?: OrderTotalsBreakdown | null;
@@ -125,6 +139,11 @@ export interface Order {
    * Null when the order is not scheduled or can no longer be sent.
    */
   scheduled_kitchen?: { schedule_id: number; pending_item_count: number } | null;
+  /**
+   * Programación 1:1 de la orden (pedido programado). Null o ausente si la
+   * orden no está programada. Alimenta el aviso «Programado para …».
+   */
+  scheduled_fulfillment?: OrderScheduledFulfillment | null;
   /**
    * order-truth-and-invoice-tz plan (Objetivos 3/11/12) — verdad única de
    * botones de orden. `orders.service.ts` `findOne` la arma con
@@ -209,6 +228,31 @@ export interface Order {
   addresses_orders_billing_address_idToaddresses?: Address;
   addresses_orders_shipping_address_idToaddresses?: Address;
   payments?: Payment[];
+  /**
+   * QUI-1063 — presente solo cuando la orden nació de una reserva de hotel:
+   * dice a qué reserva pertenece y los anticipos recibidos, para poder
+   * seguirlos desde Órdenes antes del check-in.
+   */
+  lodging_folio?: {
+    id: number;
+    status: string;
+    reservation_id: number;
+    reservation: {
+      reservation_number: string;
+      status: string;
+      arrival_date: string;
+      departure_date: string;
+      total_amount: string | number;
+      /** Solo el dinero RECIBIDO (`kind: 'received'`), etiquetas en español. */
+      deposits: LodgingOrderDeposit[];
+      /**
+       * Débitos del mismo anticipo: aplicado a la cuenta en el check-in
+       * (`applied`) o retenido por penalidad (`retained`). Nunca suman como
+       * anticipo recibido.
+       */
+      deposit_movements?: LodgingOrderDeposit[];
+    };
+  } | null;
   // Reseña de experiencia de compra (null si el cliente aún no calificó).
   order_review?: OrderReview | null;
   users?: OrderCustomer;
@@ -541,6 +585,8 @@ export interface OrderItem {
   fulfillment_destination?: OrderItemFulfillmentDestination | null;
   /** T13 — production order of a `production` line; null when not created yet. */
   production_order?: OrderItemProductionOrder | null;
+  /** Live recipe state for `production` lines (`ok | missing | inactive`). */
+  production_recipe_state?: 'ok' | 'missing' | 'inactive' | null;
   /**
    * Restaurant Suite — Fase K Gap 2: KDS state for this order_item.
    * Populated by GET /store/orders/:id when the item has been fired
@@ -1514,4 +1560,16 @@ export interface ItemChangesApplyResult {
   };
   /** Algunas respuestas lo traen a nivel raíz; se toleran ambos. */
   stock_warnings?: InsufficientStockItem[];
+}
+
+/**
+ * Programación de la orden que expone `GET /store/orders/:id`
+ * (`orders.service.ts` `findOne`). Fechas ISO en UTC.
+ */
+export interface OrderScheduledFulfillment {
+  id: number;
+  status: string;
+  scheduled_start: string | null;
+  scheduled_end: string | null;
+  fulfillment_type: string | null;
 }

@@ -12,6 +12,8 @@ import { ProductionSaleLinkService } from './production-sale-link.service';
 import { ProductionOrdersController } from './production-orders.controller';
 import { ProductionOrdersService } from './production-orders.service';
 import { ProductionSseService } from './production-sse.service';
+import { ProductionSessionsController } from './sessions/production-sessions.controller';
+import { ProductionSessionsService } from './sessions/production-sessions.service';
 
 /**
  * ProductionOrdersModule — Restaurant Suite Fase C
@@ -34,14 +36,21 @@ import { ProductionSseService } from './production-sse.service';
     RecipesModule,
     S3Module,
   ],
-  controllers: [ProductionOrdersController],
+  controllers: [ProductionOrdersController, ProductionSessionsController],
   providers: [
     ProductionOrdersService,
     ProductionSaleLinkService,
     OrderSequenceService,
     ProductionSseService,
+    // Sesión de producción del día (tienda + usuario + día de negocio).
+    ProductionSessionsService,
   ],
-  exports: [ProductionOrdersService, ProductionSaleLinkService, ProductionSseService],
+  exports: [
+    ProductionOrdersService,
+    ProductionSaleLinkService,
+    ProductionSseService,
+    ProductionSessionsService,
+  ],
 })
 export class ProductionOrdersModule implements OnModuleInit {
   constructor(

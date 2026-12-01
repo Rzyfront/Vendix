@@ -19,7 +19,7 @@ import { AuthFacade } from '../store/auth/auth.facade';
     <app-modal
       [isOpen]="isOpen()"
       (isOpenChange)="onIsOpenChange($event)"
-      title="Flujos y Documentos son para empresas de administración"
+      [title]="paywall.title()"
       size="sm"
     >
       <div class="flex items-start gap-3" data-testid="industry-paywall">
@@ -29,10 +29,7 @@ import { AuthFacade } from '../store/auth/auth.facade';
           <app-icon name="lock" [size]="18" />
         </span>
         <div class="flex flex-col gap-2">
-          <p class="text-sm text-text-secondary">
-            Activa la industria Administración en la configuración de tu tienda para diseñar
-            procesos con etapas, responsables, aprobaciones y expedientes.
-          </p>
+          <p class="text-sm text-text-secondary">{{ paywall.body() }}</p>
           @if (!isOwner()) {
             <p class="text-xs text-text-secondary">
               Solo el propietario de la tienda puede cambiar las industrias.
@@ -51,7 +48,7 @@ import { AuthFacade } from '../store/auth/auth.facade';
   `,
 })
 export class IndustryPaywallOutletComponent {
-  private readonly paywall = inject(IndustryPaywallService);
+  readonly paywall = inject(IndustryPaywallService);
   private readonly authFacade = inject(AuthFacade);
 
   readonly isOpen = this.paywall.isOpen;

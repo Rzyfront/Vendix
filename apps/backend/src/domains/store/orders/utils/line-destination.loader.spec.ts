@@ -91,14 +91,36 @@ describe('resolveLineDestinations', () => {
     expect(out[0]).toEqual({ destination: 'production', skip_kds: true, choosable: false });
   });
 
-  it('a recipe-less producible product is not producible (kds)', async () => {
-    const client = clientWith({
+  it('a recipe-less producible product still routes as producible (choosable with stock, production without)', async () => {
+    const withStock = clientWith({
       industries: ['restaurant'],
       products: [productRow({ _count: { recipes: 0 } })],
       levels: [{ product_id: 1, product_variant_id: null, quantity_available: 9 }],
     });
-    const out = await resolveLineDestinations(client, 5, [{ product_id: 1, quantity: 1 }]);
-    expect(out[0]?.destination).toBe('kds');
+    const outWithStock = await resolveLineDestinations(withStock, 5, [{ product_id: 1, quantity: 1 }]);
+    expect(outWithStock[0]).toEqual({ destination: 'stock', skip_kds: true, choosable: true });
+
+    const outRequestedProd = await resolveLineDestinations(withStock, 5, [
+      { product_id: 1, quantity: 1, requested: 'production' },
+    ]);
+    expect(outRequestedProd[0]).toEqual({
+      destination: 'production',
+      skip_kds: true,
+      choosable: true,
+    });
+
+    const withoutStock = clientWith({
+      industries: ['restaurant'],
+      products: [productRow({ _count: { recipes: 0 } })],
+    });
+    const outWithoutStock = await resolveLineDestinations(withoutStock, 5, [
+      { product_id: 1, quantity: 1 },
+    ]);
+    expect(outWithoutStock[0]).toEqual({
+      destination: 'production',
+      skip_kds: true,
+      choosable: false,
+    });
   });
 
   it('edit: a legacy line (NULL destination) stays null; a line with destination keeps it; a new line resolves', async () => {

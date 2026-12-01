@@ -1,6 +1,7 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import type { KitchenTicket } from '../interfaces';
+import { StreamTicketService } from '../../../../../../core/services/stream-ticket.service';
 import { KitchenTicketsService } from './kitchen-tickets.service';
 import { KdsSseService } from './kds-sse.service';
 
@@ -23,6 +24,14 @@ describe('KdsSseService confirmed ticket reconciliation', () => {
         provideZonelessChangeDetection(),
         KdsSseService,
         { provide: KitchenTicketsService, useValue: {} },
+        {
+          provide: StreamTicketService,
+          useValue: {
+            streamUrl: (url: string) =>
+              Promise.resolve(`${url}?stream_ticket=test-ticket`),
+            isAuthError: () => false,
+          },
+        },
       ],
     });
     service = TestBed.inject(KdsSseService);

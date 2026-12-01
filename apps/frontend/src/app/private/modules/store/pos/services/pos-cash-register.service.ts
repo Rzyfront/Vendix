@@ -1,10 +1,11 @@
-import { Injectable } from '@angular/core';
+import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable, firstValueFrom, of } from 'rxjs';
 import { map, tap, catchError } from 'rxjs/operators';
 import { signal } from '@angular/core';
 import { toObservable } from '@angular/core/rxjs-interop';
 import { environment } from '../../../../../../environments/environment';
+import { StreamTicketService } from '../../../../../core/services/stream-ticket.service';
 import { AssignShippingMethodDto } from '../../orders/interfaces/order.interface';
 
 export interface AIStreamEvent {
@@ -291,6 +292,7 @@ export interface CashReportInflow {
 })
 export class PosCashRegisterService {
   private readonly baseUrl = `${environment.apiUrl}/store/cash-registers`;
+  private readonly streamTicket = inject(StreamTicketService);
   readonly activeSession = signal<CashRegisterSession | null>(null);
   readonly activeSession$ = toObservable(this.activeSession);
   private featureEnabled = false;
@@ -619,55 +621,61 @@ export class PosCashRegisterService {
   /** Stream AI closing summary via SSE */
   streamClosingSummary(sessionId: number): Observable<AIStreamEvent> {
     return new Observable<AIStreamEvent>((subscriber) => {
-      const token = this.getAccessToken();
-      const params = new URLSearchParams();
-      if (token) params.set('token', token);
+      let closed = false;
+      let eventSource: EventSource | null = null;
 
-      const url = `${this.baseUrl}/sessions/${sessionId}/ai-summary?${params.toString()}`;
-      const eventSource = new EventSource(url);
+      void this.streamTicket
+        .streamUrl(`${this.baseUrl}/sessions/${sessionId}/ai-summary`)
+        .then(
+          (url) => {
+            if (closed) return;
+            eventSource = new EventSource(url);
 
-      eventSource.addEventListener('ai-chunk', (event: MessageEvent) => {
-        try {
-          const data: AIStreamEvent = JSON.parse(event.data);
-          subscriber.next(data);
-          if (data.type === 'done' || data.type === 'error') {
-            eventSource.close();
+            eventSource.addEventListener('ai-chunk', (event: MessageEvent) => {
+              if (closed) return;
+              try {
+                const data: AIStreamEvent = JSON.parse(event.data);
+                subscriber.next(data);
+                if (data.type === 'done' || data.type === 'error') {
+                  eventSource?.close();
+                  subscriber.complete();
+                }
+              } catch {
+                subscriber.next({
+                  type: 'error',
+                  error: 'Failed to parse stream data',
+                });
+                eventSource?.close();
+                subscriber.complete();
+              }
+            });
+
+            eventSource.onerror = () => {
+              if (closed) return;
+              subscriber.next({
+                type: 'error',
+                error: 'Stream connection lost',
+              });
+              eventSource?.close();
+              subscriber.complete();
+            };
+          },
+          () => {
+            if (closed) return;
+            subscriber.next({ type: 'error', error: 'Stream connection lost' });
             subscriber.complete();
-          }
-        } catch {
-          subscriber.next({
-            type: 'error',
-            error: 'Failed to parse stream data',
-          });
-          eventSource.close();
-          subscriber.complete();
-        }
-      });
+          },
+        );
 
-      eventSource.onerror = () => {
-        subscriber.next({ type: 'error', error: 'Stream connection lost' });
-        eventSource.close();
-        subscriber.complete();
+      return () => {
+        closed = true;
+        eventSource?.close();
       };
-
-      return () => eventSource.close();
     });
   }
 
   /** Clear cached session (on logout or feature disable) */
   clearSession(): void {
     this.activeSession.set(null);
-  }
-
-  /** Helper: get access token from vendix_auth_state */
-  private getAccessToken(): string | null {
-    try {
-      const authState = localStorage.getItem('vendix_auth_state');
-      if (!authState) return null;
-      const parsed = JSON.parse(authState);
-      return parsed.tokens?.access_token || null;
-    } catch {
-      return null;
-    }
   }
 }

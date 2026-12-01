@@ -1513,6 +1513,28 @@
   font-size: 0.75rem;
   color: var(--color-text-secondary, #6b7280);
 }
+.informal-notes__count--over {
+  color: var(--color-error);
+}
+// QUI-1032 — bloque de conflicto: la nota vigente del servidor y las acciones.
+.informal-notes__conflict {
+  margin-bottom: 0.5rem;
+}
+.informal-notes__server {
+  margin: 0.375rem 0;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--radius-md, 8px);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.informal-notes__conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
 .informal-notes__readonly {
   margin: 0;
   font-size: 0.875rem;

@@ -8,12 +8,15 @@ import {
   resolveStoreTimezone,
   zonedWallClockToUtc,
   localCivil,
+  localDateString,
 } from '../../../common/utils/store-timezone.util';
 import { RecipesService } from '../recipes/recipes.service';
 import { BatchClaimPool, probeConsumableStock, resolveBatchLines } from '../recipes/batch-bom-resolver';
 import {
+  createAddonStockConverter,
   createBatchAwareExploders,
   expandProduction,
+  type ConsumptionLine,
   type Explode,
   type FindRecipe,
   type ProductionLineInput,
@@ -24,6 +27,12 @@ import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { ScheduledOrdersService, kitchenPendingItemsWhere } from './scheduled-orders.service';
 import { findProductionOrderForLine } from '../production/production-order-pairing.util';
 import { emitProductionOrderUpdated } from '../production/production-order-events';
+import { findDefaultPlantId } from '../manufacturing/plants/plant-resolution.util';
+import {
+  type ProductionAttribution,
+  attributionFields,
+  resolvePlantAttribution,
+} from '../production/sessions/production-attribution.util';
 
 /** Production order of a sale line, as the agenda query selects it. */
 type LinkedProductionOrder = {
@@ -44,6 +53,13 @@ export { expandProduction } from '../kitchen-fire/addon-consumption';
  * misma transacción receta base + adiciones (movimientos `consumption`) y
  * registra el costo de venta con el mismo asiento del disparo a cocina.
  * La venta no consume nada; cancelar después deja el consumo como merma.
+ *
+ * Atribución (sesión de producción del día): cada plato se produce en su
+ * planta (`products.production_plant_id`) o en la planta por defecto, y su
+ * consumo se estampa con la sesión ABIERTA de hoy de esa planta. Sin sesión
+ * abierta de la planta el pedido NO se bloquea: el consumo queda con la planta
+ * y el día de negocio, y la primera sesión que se abra ese día en esa planta lo
+ * reclama (`production-attribution.util`).
  */
 @Injectable()
 export class ScheduledOrderProductionService implements OnModuleInit {
@@ -133,6 +149,8 @@ export class ScheduledOrderProductionService implements OnModuleInit {
             component_product_id: true,
             component_variant_id: true,
             quantity: true,
+            uom: true,
+            option_name: true,
           },
         },
       },
@@ -218,6 +236,58 @@ export class ScheduledOrderProductionService implements OnModuleInit {
     return { schedule: updated, fired };
   }
 
+  /**
+   * Planta que produce cada línea: la del producto si está activa o, si no, la
+   * planta por defecto de la tienda (`null` si la tienda no tiene plantas).
+   */
+  private async linePlants(
+    tx: Tx,
+    store_id: number,
+    lines: ProductionLineInput[],
+  ): Promise<Map<number, number | null>> {
+    const productIds = [...new Set(lines.map((l) => l.product_id).filter((id): id is number => id != null))];
+    const products = productIds.length
+      ? await tx.products.findMany({
+          where: { id: { in: productIds }, store_id },
+          select: { id: true, production_plant_id: true },
+        })
+      : [];
+    // Una planta propia desactivada no cuenta: nadie puede abrir sesión en
+    // ella, así que la línea cae a la planta por defecto.
+    const ownPlantIds = [
+      ...new Set(products.map((p) => p.production_plant_id).filter((id): id is number => id != null)),
+    ];
+    const activePlants = new Set(
+      ownPlantIds.length
+        ? (
+            await tx.manufacturing_plants.findMany({
+              where: { id: { in: ownPlantIds }, store_id, is_active: true },
+              select: { id: true },
+            })
+          ).map((p) => p.id)
+        : [],
+    );
+    const own = new Map(
+      products.map((p) => [
+        p.id,
+        p.production_plant_id != null && activePlants.has(p.production_plant_id)
+          ? p.production_plant_id
+          : null,
+      ]),
+    );
+    let defaultPlant: number | null | undefined;
+    const out = new Map<number, number | null>();
+    for (const line of lines) {
+      let plant = line.product_id != null ? (own.get(line.product_id) ?? null) : null;
+      if (plant == null) {
+        if (defaultPlant === undefined) defaultPlant = await findDefaultPlantId(tx, store_id);
+        plant = defaultPlant;
+      }
+      out.set(line.id, plant);
+    }
+    return out;
+  }
+
   /** Gancho de `ScheduledOrdersService` al pasar a `in_production`. */
   async start(tx: Tx, schedule: { id: number; store_id: number; order_id: number }) {
     const ctx = RequestContextService.getContext();
@@ -254,40 +324,100 @@ export class ScheduledOrderProductionService implements OnModuleInit {
       client: tx,
       pool: new Map(),
     });
-    const { consumption, consumed_line_ids } = await expandProduction(
-      lines,
-      resolvers.findRecipe,
-      resolvers.explode,
-      resolvers.explodeComponent,
-    );
+    // One expansion per producing plant (the batch pool is shared), so each
+    // consumption row is attributed to the session of the plant that made it.
+    const plantByLine = lines.length
+      ? await this.linePlants(tx, schedule.store_id, lines)
+      : new Map<number, number | null>();
+    const linesByPlant = new Map<number | null, ProductionLineInput[]>();
+    for (const line of lines) {
+      const plant = plantByLine.get(line.id) ?? null;
+      linesByPlant.set(plant, [...(linesByPlant.get(plant) ?? []), line]);
+    }
+    const groups: { plant_id: number | null; consumption: ConsumptionLine[] }[] = [];
+    const consumption: ConsumptionLine[] = [];
+    const addon_consumption: ConsumptionLine[] = [];
+    const consumed_line_ids: number[] = [];
+    for (const [plant_id, plantLines] of linesByPlant) {
+      const expanded = await expandProduction(
+        plantLines,
+        resolvers.findRecipe,
+        resolvers.explode,
+        resolvers.addonToStock,
+      );
+      groups.push({ plant_id, consumption: expanded.consumption });
+      consumption.push(...expanded.consumption);
+      addon_consumption.push(...expanded.addon_consumption);
+      consumed_line_ids.push(...expanded.consumed_line_ids);
+    }
     if (!consumption.length && !consumed_line_ids.length) return startedIds.length ? emitStarted : undefined;
 
     const policy = await this.stockValidator.resolveInventoryPolicy(schedule.store_id, tx);
     const allowOveruse = policy.allowIngredientOveruse;
+    // QUI-1000 R4 — an add-on takes its component's own stock as a PRODUCT:
+    // the rows it touches follow the oversell policy and the product guard
+    // (ON → negative stock; OFF → «Sin stock suficiente»). The guard reads the
+    // row's whole demand (a dish ingredient may share it).
+    const keyOf = (l: ConsumptionLine) => `${l.product_id}:${l.variant_id ?? 'base'}`;
+    const addonKeys = new Set(addon_consumption.map(keyOf));
+    if (addonKeys.size > 0) {
+      // Whole demand per row, summed across the producing plants.
+      const demand = new Map<string, ConsumptionLine>();
+      for (const l of consumption) {
+        if (!addonKeys.has(keyOf(l))) continue;
+        const prev = demand.get(keyOf(l));
+        demand.set(keyOf(l), prev ? { ...prev, quantity: prev.quantity + l.quantity } : { ...l });
+      }
+      await this.stockValidator.assertLinesAvailable(
+        [...demand.values()].map((l) => ({
+          product_id: l.product_id,
+          product_variant_id: l.variant_id,
+          quantity: l.quantity,
+        })),
+        { tx, allowOversell: policy.allowOversell },
+      );
+    }
+    const today = consumption.length
+      ? localDateString(
+          new Date(),
+          await resolveStoreTimezone(tx as unknown as StorePrismaService, schedule.store_id),
+        )
+      : '';
     let total_cost = 0;
-    for (const line of consumption) {
-      const location_id = await this.stockLevelManager.getDefaultLocationForProduct(
-        line.product_id,
-        line.variant_id ?? undefined,
-        tx,
-      );
-      const result = await this.stockLevelManager.updateStock(
-        {
-          product_id: line.product_id,
-          ...(line.variant_id ? { variant_id: line.variant_id } : {}),
-          location_id,
-          quantity_change: -line.quantity,
-          movement_type: 'consumption',
-          reason: `Producción pedido programado (orden #${schedule.order_id})`,
-          source_module: 'scheduled_order_production',
-          user_id: ctx?.user_id ?? undefined,
-          create_movement: true,
-          validate_availability: !allowOveruse,
-          allow_negative: allowOveruse,
-        },
-        tx,
-      );
-      total_cost += Number(result?.cost_snapshot?.total_cost ?? 0);
+    for (const group of groups) {
+      if (!group.consumption.length) continue;
+      const attribution: ProductionAttribution = await resolvePlantAttribution(tx, {
+        storeId: schedule.store_id,
+        plantId: group.plant_id,
+        today,
+        actorUserId: ctx?.user_id ?? null,
+      });
+      for (const line of group.consumption) {
+        const allowNegative = addonKeys.has(keyOf(line)) ? policy.allowOversell : allowOveruse;
+        const location_id = await this.stockLevelManager.getDefaultLocationForProduct(
+          line.product_id,
+          line.variant_id ?? undefined,
+          tx,
+        );
+        const result = await this.stockLevelManager.updateStock(
+          {
+            product_id: line.product_id,
+            ...(line.variant_id ? { variant_id: line.variant_id } : {}),
+            location_id,
+            quantity_change: -line.quantity,
+            movement_type: 'consumption',
+            reason: `Producción pedido programado (orden #${schedule.order_id})`,
+            source_module: 'scheduled_order_production',
+            user_id: ctx?.user_id ?? undefined,
+            create_movement: true,
+            ...attributionFields(attribution),
+            validate_availability: !allowNegative,
+            allow_negative: allowNegative,
+          },
+          tx,
+        );
+        total_cost += Number(result?.cost_snapshot?.total_cost ?? 0);
+      }
     }
 
     if (consumed_line_ids.length) {
@@ -323,7 +453,7 @@ export class ScheduledOrderProductionService implements OnModuleInit {
         organization_id: ctx?.organization_id,
         store_id: schedule.store_id,
         total_cost,
-        consumed_line_count: consumption.length,
+        consumed_line_count: new Set(consumption.map(keyOf)).size,
         user_id: ctx?.user_id ?? undefined,
       });
     };
@@ -453,7 +583,16 @@ export class ScheduledOrderProductionService implements OnModuleInit {
     const pending = schedules.filter((s) => s.status === 'scheduled');
     const lines: ProductionLineInput[] = [];
     for (const s of pending) lines.push(...(await this.loadLines(client, store_id, s.order_id)).lines);
-    const { consumption } = await expandProduction(lines, this.finder(client), this.exploder(client));
+    // Add-ons list their own component (QUI-1000 R4), in its stock unit.
+    // QUI-1000 R5: read-only summary, so an add-on whose unit does not convert
+    // is left out instead of breaking the day's list; the consumption itself
+    // rejects it with OPT_UOM_INCOMPATIBLE / OPT_UOM_UNKNOWN.
+    const { consumption } = await expandProduction(
+      lines,
+      this.finder(client),
+      this.exploder(client),
+      createAddonStockConverter(client, { strict: false }),
+    );
     const products = consumption.length
       ? await client.products.findMany({
           where: { id: { in: consumption.map((c) => c.product_id) }, store_id },

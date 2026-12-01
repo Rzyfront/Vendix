@@ -147,7 +147,7 @@
                       }
                       <div class="flex-1 min-w-0">
                         <p class="text-[13px] font-semibold text-[var(--color-text-primary)]">
-                          + {{ addon.name }} ×{{ addon.quantity }}@if (addon.uom) { {{ addon.uom }}}
+                          + {{ addon.name }}@if (addonQuantityLabel(addon); as addonQty) { {{ addonQty }}}
                         </p>
                         @if (addon.note) {
                           <p class="text-[12px] italic text-[var(--color-text-secondary)] break-words">
@@ -164,10 +164,32 @@
                             }
                             @case ('ok') {
                               @if (addonState.recipe?.items?.length) {
+                                <!-- QUI-1000 R4 (aprobado por Rafael): la adición descuenta
+                                     el stock de su insumo, nunca esta receta; la receta
+                                     solo se muestra como referencia para prepararla. -->
+                                <p
+                                  class="text-[10px] uppercase tracking-wide text-[var(--color-text-secondary)] mt-0.5"
+                                  data-testid="addon-recipe-reference-label"
+                                >
+                                  Receta de referencia — se descuenta del stock del insumo
+                                </p>
+                                @let unitWarning = addonRecipeUnitWarning(addon);
+                                @if (unitWarning) {
+                                  <p
+                                    class="text-[11px] italic text-[var(--color-warning)] flex items-center gap-1"
+                                    data-testid="addon-recipe-unit-warning"
+                                  >
+                                    <app-icon name="alert-triangle" [size]="11" /> {{ unitWarning }}
+                                  </p>
+                                }
                                 <ul class="mt-0.5 text-[11px] space-y-0.5">
                                   @for (ri of addonState.recipe?.items; track ri.id) {
                                     <li class="flex items-center gap-2">
-                                      <span class="font-mono text-[var(--color-text-tertiary)]">×{{ ri.quantity }}</span>
+                                      <!-- QUI-1000 — escalado al tamaño de la
+                                           adición: la receta es por rendimiento. -->
+                                      <span class="font-mono text-[var(--color-text-tertiary)]">×{{
+                                        addonRecipeComponentQty(addon, ri.quantity)
+                                      }}</span>
                                       <span class="flex-1 truncate">{{ ri.component_product?.name || ('Producto #' + ri.component_product_id) }}</span>
                                       @if (ri.component_product?.stock_unit) {
                                         <span class="text-[10px] text-[var(--color-text-secondary)]">{{ ri.component_product?.stock_unit }}</span>

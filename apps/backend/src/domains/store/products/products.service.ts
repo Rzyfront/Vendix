@@ -92,6 +92,7 @@ import {
   S3PathHelper,
   S3OrgContext,
   S3StoreContext,
+  isStoreProductImageKey,
 } from '@common/helpers/s3-path.helper';
 import { extractS3KeyFromUrl } from '@common/helpers/s3-url.helper';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -3546,11 +3547,10 @@ export class ProductsService {
             // de seriales; sin exponerlo aquí, el modal nunca se dispara y la
             // venta de entrega directa procede sin verificar el serial.
             requires_serial_numbers: product.requires_serial_numbers,
-            // QUI-999: batch-produced dish with an active recipe; the POS
-            // uses it to offer the Stock / Producción choice.
-            is_producible:
-              product.is_batch_produced === true &&
-              Number((product as any)._count?.recipes ?? 0) > 0,
+            // Producible depends solely on `is_batch_produced`; missing/inactive
+            // recipe is a warning, never a routing gate. The POS uses it to
+            // offer the Stock / Producción choice.
+            is_producible: product.is_batch_produced === true,
             available_for_ecommerce: product.available_for_ecommerce,
             is_featured: product.is_featured,
             allow_pos_price_override: product.allow_pos_price_override,
@@ -5080,19 +5080,10 @@ export class ProductsService {
             const newS3Keys = new Set(finalImages.map((img) => img.image_url));
             const keysToDelete = oldS3Keys.filter((key) => !newS3Keys.has(key));
 
-            // Eliminar de S3 fuera del camino crítico (no bloquea la transacción)
-            if (keysToDelete.length > 0) {
-              Promise.allSettled(
-                keysToDelete.flatMap((key) => {
-                  const parts = key.split('/');
-                  const fileName = parts.pop();
-                  const thumbKey = [...parts, `thumb_${fileName}`].join('/');
-                  return [
-                    this.s3Service.deleteFile(key),
-                    this.s3Service.deleteFile(thumbKey).catch(() => {}),
-                  ];
-                }),
-              ).catch(() => {});
+            // Eliminar de S3 fuera del camino crítico (no bloquea la transacción).
+            // Defensa en profundidad: solo borra claves cuyo prefijo sea de esta tienda.
+            for (const key of keysToDelete) {
+              this.deleteStoredImageFiles(key, existingProduct.store_id);
             }
           }
 
@@ -5280,13 +5271,10 @@ export class ProductsService {
                 await prisma.product_images
                   .delete({ where: { id: previousImageId } })
                   .catch(() => {});
-                if (previousImageKey) {
-                  const parts = previousImageKey.split('/');
-                  const fileName = parts.pop();
-                  const thumbKey = [...parts, `thumb_${fileName}`].join('/');
-                  this.s3Service.deleteFile(previousImageKey).catch(() => {});
-                  this.s3Service.deleteFile(thumbKey).catch(() => {});
-                }
+                this.deleteStoredImageFiles(
+                  previousImageKey,
+                  existingProduct.store_id,
+                );
               };
 
               // Process variant image: null = clear, data:image = replace, otherwise preserve
@@ -5409,12 +5397,10 @@ export class ProductsService {
 
                 // Limpiar imagen de variante de S3
                 if (ev.image_id && ev.product_images?.image_url) {
-                  const key = ev.product_images.image_url;
-                  const parts = key.split('/');
-                  const fileName = parts.pop();
-                  const thumbKey = [...parts, `thumb_${fileName}`].join('/');
-                  this.s3Service.deleteFile(key).catch(() => {});
-                  this.s3Service.deleteFile(thumbKey).catch(() => {});
+                  this.deleteStoredImageFiles(
+                    ev.product_images.image_url,
+                    existingProduct.store_id,
+                  );
 
                   // Limpiar image_id para poder borrar product_images
                   await prisma.product_variants.update({
@@ -6295,8 +6281,11 @@ export class ProductsService {
   }
 
   async removeImage(imageId: number) {
-    const existingImage = await this.prisma.product_images.findUnique({
+    const existingImage = await this.prisma.product_images.findFirst({
       where: { id: imageId },
+      include: {
+        products: { select: { store_id: true } },
+      },
     });
 
     if (!existingImage) {
@@ -6309,8 +6298,19 @@ export class ProductsService {
       data: { image_id: null },
     });
 
-    // Eliminar de S3 (archivo + thumbnail)
-    if (existingImage.image_url) {
+    const deleted = await this.prisma.product_images.delete({
+      where: { id: imageId },
+    });
+
+    // Defensa en profundidad: solo borra en S3 archivos cuyo prefijo pertenece
+    // a la tienda actual; si no lo es, se desasigna y borra la fila sin tocar S3.
+    const storeId =
+      existingImage.products?.store_id ?? RequestContextService.getStoreId();
+    const organizationId = RequestContextService.getOrganizationId();
+    if (
+      existingImage.image_url &&
+      isStoreProductImageKey(existingImage.image_url, storeId, organizationId)
+    ) {
       try {
         await this.s3Service.deleteFile(existingImage.image_url);
         // Intentar eliminar thumbnail (formato: thumb_{fileName})
@@ -6319,13 +6319,246 @@ export class ProductsService {
         const thumbKey = [...parts, `thumb_${fileName}`].join('/');
         await this.s3Service.deleteFile(thumbKey).catch(() => {});
       } catch (error) {
-        // Silent - DB image deletion proceeds anyway
+        // Silent - DB image deletion already succeeded
       }
     }
 
-    return await this.prisma.product_images.delete({
-      where: { id: imageId },
-    });
+    return deleted;
+  }
+
+  /**
+   * Assigns, replaces or clears the image of ONE variant without touching the
+   * rest of the product. The editor does the same inside `update()` (variant
+   * loop: `variant_image_url` null = clear, data URI = replace), but that path
+   * needs the full variant list — a variant left out is deleted — so a
+   * single-variant change (Vex `manage_product_images` with `variant_id`)
+   * comes here instead.
+   *
+   * The image is a `product_images` row of the same product (as in the
+   * editor), referenced by `product_variants.image_id`:
+   * - `imageUrl`: creates a new row (`is_main: false`) with that S3 key.
+   * - `imageId`: reuses an existing image of the SAME product.
+   * - `clear`: leaves the variant without its own image.
+   *
+   * The previous image is deleted (row + file) only when nothing else uses
+   * it: not the main image, not referenced by another variant nor by an ad
+   * creative, and the caller did not ask to keep it. Otherwise it stays in
+   * the product gallery. S3 deletion is additionally gated by the current
+   * store's key prefix so a foreign object can never be deleted.
+   *
+   * Store scope comes from the scoped client (`product_variants` and
+   * `product_images` are relational through `products.store_id`), and the
+   * variant row is locked so two concurrent changes do not orphan an image.
+   */
+  async setVariantImage(params: {
+    productId: number;
+    variantId: number;
+    imageUrl?: string;
+    imageId?: number;
+    altText?: string;
+    clear?: boolean;
+    keepPrevious?: boolean;
+  }): Promise<{
+    variant_id: number;
+    image_id: number | null;
+    previous_image_id: number | null;
+    previous_image_deleted: boolean;
+  }> {
+    const { productId, variantId } = params;
+    const modes = [
+      params.imageUrl !== undefined,
+      params.imageId !== undefined,
+      params.clear === true,
+    ].filter(Boolean).length;
+    if (modes !== 1) {
+      throw new VendixHttpException(
+        ErrorCodes.PROD_VALIDATE_001,
+        'Indica exactamente una opción: imageUrl, imageId o clear.',
+      );
+    }
+
+    const isForeignKeyError = (error: unknown): boolean =>
+      (error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2003') ||
+      (typeof error === 'object' &&
+        error !== null &&
+        (error as { code?: unknown }).code === 'P2003');
+
+    let fileToDelete: string | null = null;
+    let productStoreId: number | undefined;
+
+    let result: {
+      variant_id: number;
+      image_id: number | null;
+      previous_image_id: number | null;
+      previous_image_deleted: boolean;
+    };
+
+    try {
+      result = await this.prisma.$transaction(async (tx) => {
+        const scoped = await tx.product_variants.findFirst({
+          where: { id: variantId, product_id: productId },
+          select: {
+            id: true,
+            products: { select: { state: true, store_id: true } },
+          },
+        });
+        if (!scoped) {
+          throw new VendixHttpException(
+            ErrorCodes.PROD_FIND_001,
+            'Variante no encontrada en este producto.',
+          );
+        }
+        productStoreId = scoped.products?.store_id;
+
+        if (
+          params.imageUrl !== undefined &&
+          scoped.products?.state !== ProductState.ACTIVE
+        ) {
+          // Same rule as addImage: only active products take new images.
+          const stateLabel =
+            scoped.products?.state === ProductState.ARCHIVED
+              ? 'archivado'
+              : 'inactivo';
+          throw new VendixHttpException(
+            ErrorCodes.PROD_FIND_001,
+            `El producto está ${stateLabel}: solo los productos activos admiten imágenes nuevas.`,
+          );
+        }
+
+        await tx.$queryRaw`SELECT id FROM product_variants WHERE id = ${variantId} FOR UPDATE`;
+
+        // Re-read under the lock: the image may have changed since the check.
+        const current = await tx.product_variants.findFirst({
+          where: { id: variantId, product_id: productId },
+          select: {
+            image_id: true,
+            product_images: {
+              select: { id: true, image_url: true, is_main: true },
+            },
+          },
+        });
+        const previous = current?.product_images ?? null;
+
+        let nextImageId: number | null = null;
+        if (params.imageUrl !== undefined) {
+          const created = await tx.product_images.create({
+            data: {
+              product_id: productId,
+              image_url: params.imageUrl,
+              is_main: false,
+              ...(params.altText ? { alt_text: params.altText } : {}),
+            },
+            select: { id: true },
+          });
+          nextImageId = created.id;
+        } else if (params.imageId !== undefined) {
+          const existing = await tx.product_images.findFirst({
+            where: { id: params.imageId, product_id: productId },
+            select: { id: true },
+          });
+          if (!existing) {
+            throw new VendixHttpException(
+              ErrorCodes.PROD_FIND_001,
+              'La imagen no pertenece a este producto.',
+            );
+          }
+          nextImageId = existing.id;
+        }
+
+        const previousId = previous?.id ?? current?.image_id ?? null;
+        if (previousId === nextImageId) {
+          return {
+            variant_id: variantId,
+            image_id: nextImageId,
+            previous_image_id: previousId,
+            previous_image_deleted: false,
+          };
+        }
+
+        try {
+          await tx.product_variants.update({
+            where: { id: variantId },
+            data: { image_id: nextImageId },
+          });
+        } catch (error) {
+          if (params.imageId !== undefined && isForeignKeyError(error)) {
+            throw new VendixHttpException(
+              ErrorCodes.PROD_IMAGE_001,
+              'La imagen ya no existe, vuelve a intentarlo.',
+            );
+          }
+          throw error;
+        }
+
+        let previousDeleted = false;
+        if (previous && params.keepPrevious !== true && !previous.is_main) {
+          const [otherVariants, creatives] = await Promise.all([
+            tx.product_variants.count({ where: { image_id: previous.id } }),
+            tx.marketing_ad_creative_images.count({
+              where: { product_image_id: previous.id },
+            }),
+          ]);
+          if (otherVariants === 0 && creatives === 0) {
+            try {
+              await tx.product_images.delete({ where: { id: previous.id } });
+            } catch (error) {
+              if (isForeignKeyError(error)) {
+                throw new VendixHttpException(
+                  ErrorCodes.PROD_VALIDATE_001,
+                  'La imagen anterior empezó a usarse en otra variante en paralelo, vuelve a intentarlo.',
+                );
+              }
+              throw error;
+            }
+            previousDeleted = true;
+            fileToDelete = previous.image_url;
+          }
+        }
+
+        return {
+          variant_id: variantId,
+          image_id: nextImageId,
+          previous_image_id: previousId,
+          previous_image_deleted: previousDeleted,
+        };
+      });
+    } catch (error) {
+      if (params.imageId !== undefined && isForeignKeyError(error)) {
+        throw new VendixHttpException(
+          ErrorCodes.PROD_IMAGE_001,
+          'La imagen ya no existe, vuelve a intentarlo.',
+        );
+      }
+      throw error;
+    }
+
+    // Files go only after the commit: a rolled-back change keeps its image.
+    this.deleteStoredImageFiles(fileToDelete, productStoreId);
+    return result;
+  }
+
+  /**
+   * Deletes an image file and its thumbnail (`thumb_{fileName}`), best effort.
+   * Defense in depth: only deletes S3 keys whose prefix belongs to `storeId`.
+   */
+  private deleteStoredImageFiles(
+    key: string | null | undefined,
+    storeId: number | null | undefined,
+  ): void {
+    const effectiveStoreId = storeId ?? RequestContextService.getStoreId();
+    const organizationId = RequestContextService.getOrganizationId();
+    if (
+      !key ||
+      !isStoreProductImageKey(key, effectiveStoreId, organizationId)
+    ) {
+      return;
+    }
+    const parts = key.split('/');
+    const fileName = parts.pop();
+    const thumbKey = [...parts, `thumb_${fileName}`].join('/');
+    this.s3Service.deleteFile(key).catch(() => {});
+    this.s3Service.deleteFile(thumbKey).catch(() => {});
   }
 
   async getProductStats(storeId: number) {
@@ -7013,6 +7246,7 @@ export class ProductsService {
             is_on_sale: true,
             track_inventory_override: true,
             attributes: true,
+            image_id: true,
           },
         },
         _count: { select: { product_variants: true } },
@@ -7313,6 +7547,88 @@ export class ProductsService {
       image_url: image.image_url,
       is_main: image.is_main === true,
       product: image.products ?? null,
+    };
+  }
+
+  /**
+   * Agent view of a product's images with the RAW S3 key (`findOne` signs
+   * them, and a signed URL cannot feed `vex_render_image` nor be stored) and
+   * the variants that use each one. Store scope is relational via `products`.
+   */
+  async findProductImagesForAgent(productId: number) {
+    const rows: any[] = await this.prisma.product_images.findMany({
+      where: { product_id: productId },
+      orderBy: [{ is_main: 'desc' }, { sort_order: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        image_url: true,
+        is_main: true,
+        alt_text: true,
+        sort_order: true,
+        product_variants: { select: { id: true } },
+      },
+    });
+    return rows.map((row) => ({
+      id: row.id as number,
+      image_url: row.image_url as string,
+      is_main: row.is_main === true,
+      alt_text: (row.alt_text ?? null) as string | null,
+      sort_order: (row.sort_order ?? null) as number | null,
+      variant_ids: (row.product_variants ?? []).map(
+        (variant: { id: number }) => variant.id,
+      ) as number[],
+    }));
+  }
+
+  /**
+   * Variant image target for the agent preview: the variant (scoped to the
+   * product and, relationally, to the store), its current image and whether
+   * that image would survive being replaced (`setVariantImage` keeps it when
+   * it is the main image or something else references it). Null when the
+   * variant is not part of that product in this store.
+   */
+  async findVariantImageTargetForAgent(productId: number, variantId: number) {
+    const variant: any = await this.prisma.product_variants.findFirst({
+      where: { id: variantId, product_id: productId },
+      select: {
+        id: true,
+        name: true,
+        sku: true,
+        attributes: true,
+        product_images: {
+          select: { id: true, image_url: true, is_main: true },
+        },
+      },
+    });
+    if (!variant) return null;
+
+    const image = variant.product_images ?? null;
+    let imageSharedWith = 0;
+    if (image) {
+      const [otherVariants, creatives] = await Promise.all([
+        this.prisma.product_variants.count({
+          where: { image_id: image.id, NOT: { id: variantId } },
+        }),
+        this.prisma.marketing_ad_creative_images.count({
+          where: { product_image_id: image.id },
+        }),
+      ]);
+      imageSharedWith = otherVariants + creatives;
+    }
+
+    return {
+      id: variant.id as number,
+      name: (variant.name ?? null) as string | null,
+      sku: (variant.sku ?? null) as string | null,
+      attributes: variant.attributes ?? null,
+      image: image
+        ? {
+            id: image.id as number,
+            image_url: image.image_url as string,
+            is_main: image.is_main === true,
+            in_use_elsewhere: image.is_main === true || imageSharedWith > 0,
+          }
+        : null,
     };
   }
 

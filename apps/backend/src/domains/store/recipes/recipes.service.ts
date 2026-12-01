@@ -191,6 +191,7 @@ export class RecipesService {
       );
     }
 
+    const isActive = dto.is_active ?? true;
     return this.prisma.recipes.create({
       data: {
         store_id: storeId,
@@ -203,7 +204,8 @@ export class RecipesService {
             ? new Prisma.Decimal(dto.waste_percent)
             : new Prisma.Decimal(0),
         preparation_notes: dto.preparation_notes ?? null,
-        is_active: dto.is_active ?? true,
+        is_active: isActive,
+        status: isActive ? 'active' : 'archived',
         updated_at: new Date(),
       },
     });
@@ -541,7 +543,10 @@ export class RecipesService {
       ...(dto.preparation_notes !== undefined && {
         preparation_notes: dto.preparation_notes,
       }),
-      ...(dto.is_active !== undefined && { is_active: dto.is_active }),
+      ...(dto.is_active !== undefined && {
+        is_active: dto.is_active,
+        status: dto.is_active ? 'active' : 'archived',
+      }),
       updated_at: new Date(),
     };
 
@@ -552,7 +557,7 @@ export class RecipesService {
     await this.findOne(id);
     return this.prisma.recipes.update({
       where: { id },
-      data: { is_active: false, updated_at: new Date() },
+      data: { is_active: false, status: 'archived', updated_at: new Date() },
     });
   }
 
@@ -564,7 +569,7 @@ export class RecipesService {
     await this.assertItemsValidForActivation(id);
     return this.prisma.recipes.update({
       where: { id },
-      data: { is_active: true, updated_at: new Date() },
+      data: { is_active: true, status: 'active', updated_at: new Date() },
     });
   }
 

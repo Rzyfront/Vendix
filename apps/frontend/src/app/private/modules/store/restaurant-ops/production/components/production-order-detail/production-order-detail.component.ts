@@ -98,6 +98,25 @@ import { formatProductionQty } from '../production-day-supplies/production-day-s
           </div>
         </div>
 
+        @if (hasMissingRecipe()) {
+          <div
+            class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200"
+            role="status"
+          >
+            <span class="inline-flex items-center gap-1.5 font-medium">
+              <app-icon name="alert-triangle" [size]="15" />
+              Esta línea va a producción y no tiene receta vigente
+            </span>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition-colors cursor-pointer dark:border-amber-400/50 dark:bg-amber-500/20 dark:text-amber-100 dark:hover:bg-amber-500/30"
+              (click)="openCreateRecipe()"
+            >
+              Crear receta
+            </button>
+          </div>
+        }
+
         @if (baseComponents().length > 0) {
           <section>
             <h3 class="mb-1 text-sm font-semibold text-text-primary">Receta base</h3>
@@ -232,6 +251,10 @@ export class ProductionOrderDetailComponent {
   readonly baseComponents = computed<ProductionOrderComponent[]>(
     () => this.order()?.base_recipe?.components ?? [],
   );
+  readonly hasMissingRecipe = computed<boolean>(() => {
+    const state = this.order()?.production_recipe_state;
+    return state === 'missing' || state === 'inactive';
+  });
   readonly lines = computed<ProductionOrderLine[]>(() => this.order()?.lines ?? []);
   readonly canStart = computed(() => this.order()?.status === 'draft');
   readonly canComplete = computed(() => {
@@ -320,6 +343,19 @@ export class ProductionOrderDetailComponent {
           this.toast.error(typeof err === 'string' ? err : 'Error al cargar la orden de producción');
         },
       });
+  }
+
+  openCreateRecipe(): void {
+    const o = this.order();
+    if (!o?.product_id) return;
+    const variantId = o.product_variant_id ?? o.product_variant?.id ?? null;
+    void this.router.navigate(['/admin/restaurant-ops/recipes/new'], {
+      queryParams: {
+        product_id: o.product_id,
+        ...(variantId != null ? { product_variant_id: variantId } : {}),
+        returnUrl: this.router.url,
+      },
+    });
   }
 
   async start(): Promise<void> {

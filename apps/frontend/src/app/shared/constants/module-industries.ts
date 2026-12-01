@@ -381,6 +381,10 @@ export const ENFORCED_INDUSTRY_KEYS: readonly string[] = [
   // mode. Hiding never deletes data.
   'orders_scheduled',
   'products_option_groups',
+  // QUI-1001 (2ª revalidación): Producción y KDS son de restaurante y se
+  // abrían por URL directa en tiendas de otras industrias, con su API en 200.
+  'restaurant_ops_production',
+  'restaurant_ops_kds',
 ];
 
 /** `true` when the industry rule of `key` ignores the audit mode. */

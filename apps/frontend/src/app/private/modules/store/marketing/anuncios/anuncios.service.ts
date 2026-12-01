@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpResponse } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
+import { StreamTicketService } from '../../../../../core/services/stream-ticket.service';
 import { ERROR_MESSAGES } from '../../../../../core/utils/error-messages';
 import {
   AdCreativeStreamEvent,
@@ -19,6 +20,7 @@ import {
 @Injectable({ providedIn: 'root' })
 export class AnunciosService {
   private readonly http = inject(HttpClient);
+  private readonly streamTicket = inject(StreamTicketService);
   private readonly apiUrl = `${environment.apiUrl}/store/marketing/ad-creatives`;
 
   getAnuncios(query: Record<string, string | number | undefined> = {}) {
@@ -100,47 +102,69 @@ export class AnunciosService {
     correction?: string,
   ): Observable<AdCreativeStreamEvent> {
     return new Observable<AdCreativeStreamEvent>((subscriber) => {
-      const params = new URLSearchParams();
-      const token = this.getAccessToken();
-      if (token) params.set('token', token);
-      params.set('request_id', this.createRequestId(id));
+      let closed = false;
+      let eventSource: EventSource | null = null;
+
+      const extraParams: Record<string, string> = {
+        request_id: this.createRequestId(id),
+      };
       if (correction?.trim()) {
-        params.set('correction', correction.trim());
+        extraParams['correction'] = correction.trim();
       }
 
-      const eventSource = new EventSource(
-        `${this.apiUrl}/${id}/generate-stream?${params.toString()}`,
-      );
+      void this.streamTicket
+        .streamUrl(`${this.apiUrl}/${id}/generate-stream`, extraParams)
+        .then(
+          (url) => {
+            if (closed) return;
+            eventSource = new EventSource(url);
 
-      eventSource.addEventListener('ai-chunk', (event: MessageEvent) => {
-        try {
-          const data = JSON.parse(event.data) as AdCreativeStreamEvent;
-          subscriber.next(this.withMappedStreamError(data));
+            eventSource.addEventListener('ai-chunk', (event: MessageEvent) => {
+              if (closed) return;
+              try {
+                const data = JSON.parse(event.data) as AdCreativeStreamEvent;
+                subscriber.next(this.withMappedStreamError(data));
 
-          if (data.type === 'done' || data.type === 'error') {
-            eventSource.close();
+                if (data.type === 'done' || data.type === 'error') {
+                  eventSource?.close();
+                  subscriber.complete();
+                }
+              } catch {
+                subscriber.next({
+                  type: 'error',
+                  error: 'No se pudo leer el stream de generacion.',
+                });
+                eventSource?.close();
+                subscriber.complete();
+              }
+            });
+
+            eventSource.onerror = () => {
+              if (closed) return;
+              subscriber.next({
+                type: 'error',
+                error: 'Se perdio la conexion con el stream.',
+              });
+              eventSource?.close();
+              subscriber.complete();
+            };
+          },
+          (err) => {
+            if (closed) return;
+            subscriber.next({
+              type: 'error',
+              error: this.streamTicket.isAuthError(err)
+                ? 'Sesión no válida. Vuelve a iniciar sesión.'
+                : 'Se perdio la conexion con el stream.',
+            });
             subscriber.complete();
-          }
-        } catch {
-          subscriber.next({
-            type: 'error',
-            error: 'No se pudo leer el stream de generacion.',
-          });
-          eventSource.close();
-          subscriber.complete();
-        }
-      });
+          },
+        );
 
-      eventSource.onerror = () => {
-        subscriber.next({
-          type: 'error',
-          error: 'Se perdio la conexion con el stream.',
-        });
-        eventSource.close();
-        subscriber.complete();
+      return () => {
+        closed = true;
+        eventSource?.close();
       };
-
-      return () => eventSource.close();
     });
   }
 

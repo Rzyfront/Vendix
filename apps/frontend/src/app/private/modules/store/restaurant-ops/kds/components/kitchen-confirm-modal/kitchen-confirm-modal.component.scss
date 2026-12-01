@@ -71,6 +71,30 @@
   color: var(--color-text-primary);
 }
 
+/* QUI-1000 — adiciones de la línea en el modal de verificación. Lista corta,
+   sin fondo propio, para no competir con la nota ni con los ingredientes. */
+.kc-addons {
+  list-style: none;
+  margin: -0.1rem 0 0.5rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.kc-addon {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.kc-addon-note {
+  margin-left: 0.25rem;
+  font-style: italic;
+  font-weight: 400;
+  color: var(--color-text-secondary);
+}
+
 .kc-note-section {
   margin-bottom: 0.5rem;
 }

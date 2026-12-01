@@ -49,6 +49,9 @@ export interface ProductionOrderRecipe {
 
 export type ProductionOrderSource = 'manual' | 'order';
 
+/** Live recipe state for a production order (`ok | missing | inactive`). */
+export type ProductionRecipeState = 'ok' | 'missing' | 'inactive';
+
 /** Compact link from a production order (or a sale line) to its production order. */
 export interface ProductionOrderRef {
   id: number;
@@ -118,10 +121,13 @@ export interface ProductionOrder {
   order_number?: string | null;
   store_id: number;
   product_id: number;
-  recipe_id: number;
+  product_variant_id?: number | null;
+  recipe_id: number | null;
   planned_qty: number | string;
   produced_qty?: number | string | null;
   status: ProductionOrderStatus;
+  /** Live recipe status of this order's product/variant (`ok | missing | inactive`). */
+  production_recipe_state?: ProductionRecipeState | null;
   produced_at?: string | Date | null;
   started_at?: string | Date | null;
   /** QUI-1002: per-order estimated minutes override. */
@@ -227,9 +233,12 @@ export interface ProductionDayOrder {
   status: ProductionOrderStatus | 'released';
   source: string | null;
   product_id: number;
+  product_variant_id?: number | null;
   product_name: string;
   /** S19: variant name when the order makes a variant (null otherwise). */
   variant_name?: string | null;
+  /** Live recipe status of this order's product/variant (`ok | missing | inactive`). */
+  production_recipe_state?: ProductionRecipeState | null;
   planned_qty: number;
   produced_qty: number | null;
   started_at: string | null;
@@ -240,6 +249,9 @@ export interface ProductionDayOrder {
   estimated_minutes: number | null;
   /** `estimated_minutes ?? product preparation time`; null = count up. */
   effective_estimated_minutes: number | null;
+  /** Planta: plant where the order is made (null for kitchen orders). */
+  plant_id?: number | null;
+  plant_name?: string | null;
 }
 
 export interface ProductionDayCard {

@@ -79,7 +79,7 @@ function world(opts: { addonsConsumedAt?: Date | null; addonClaimCount?: number;
   };
   const service = new ProductionOrdersService(
     prisma, stock as any,
-    { assertIngredientsAvailable: jest.fn(async () => []), resolveInventoryPolicy: jest.fn(async () => ({ allowOversell: false, allowIngredientOveruse: true })) } as any,
+    { assertIngredientsAvailable: jest.fn(async () => []), assertLinesAvailable: jest.fn(async () => []), resolveInventoryPolicy: jest.fn(async () => ({ allowOversell: false, allowIngredientOveruse: true })) } as any,
     emitter as any, {} as any,
     { commitOrderLines: jest.fn(async () => ({ totalCost: 0, committedItemCount: 1 })) } as any,
     { signUrl: jest.fn(async (k: string) => `signed:${k}`) } as any,
@@ -103,6 +103,12 @@ const consume = (product_id: number, quantity_change: number, r: string) => ({
   product_id, location_id: 1, quantity_change, movement_type: 'consumption', reason: r,
   source_module: 'production', create_movement: true, validate_availability: false, allow_negative: true,
 });
+// QUI-1000 R4: an add-on is consumed as a product (oversell OFF in this world → strict).
+const consumeAddon = (product_id: number, quantity_change: number) => ({
+  ...consume(product_id, quantity_change, addonReason),
+  validate_availability: true,
+  allow_negative: false,
+});
 
 describe('sale-linked completion — lines, stock calls and event payload', () => {
   beforeEach(() => jest.spyOn(RequestContextService, 'getContext').mockReturnValue(ctx as any));
@@ -121,8 +127,8 @@ describe('sale-linked completion — lines, stock calls and event payload', () =
     expect(d.stock).toEqual([
       consume(99, -3, reason),
       consume(98, -1, reason),
-      consume(200, -6, addonReason),
-      consume(99, -5, addonReason),
+      consumeAddon(200, -6),
+      consumeAddon(99, -5),
       { product_id: 50, location_id: 1, quantity_change: 3, movement_type: 'production', reason, source_module: 'production', create_movement: true, unit_cost: 5.897 },
     ]);
     expect(d.events).toEqual([

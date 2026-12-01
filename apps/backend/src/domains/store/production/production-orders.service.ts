@@ -22,6 +22,12 @@ import {
 } from './production-order-events';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { ProductionSaleLinkService } from './production-sale-link.service';
+import {
+  isRecipeLive,
+  pickLiveRecipeForTarget,
+  resolveProductionRecipeState,
+  type ProductionRecipeState,
+} from './production-recipe-state.util';
 import { type ProductionSite, productionSiteWhere } from './production-site.util';
 import {
   RECIPE_REQUIREMENT_SELECT,
@@ -35,6 +41,12 @@ import {
 } from './production-order-lines.util';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { findPlantLocations } from '../manufacturing/plants/plant-resolution.util';
+import { ProductionSessionsService } from './sessions/production-sessions.service';
+import {
+  ProductionAttribution,
+  attributionFields,
+  sessionAttribution,
+} from './sessions/production-attribution.util';
 import {
   VendixHttpException,
   ErrorCodes,
@@ -56,6 +68,15 @@ import {
   ProductionDayQueryDto,
   ProductionSuppliesQueryDto,
 } from './dto';
+
+/** Errores de la regla «sin sesión de producción no se produce». */
+function isProductionSessionGateError(error: unknown): boolean {
+  return (
+    error instanceof VendixHttpException &&
+    (error.errorCode === ErrorCodes.PRODUCTION_SESSION_REQUIRED.code ||
+      error.errorCode === ErrorCodes.PRODUCTION_SESSION_EXPIRED.code)
+  );
+}
 
 /**
  * Consumo efectivo de un componente durante un `complete()`.
@@ -221,7 +242,35 @@ export class ProductionOrdersService {
     private readonly s3Service?: S3Service,
     // S21: quantity / delivery a cancelled linked order restarts with.
     private readonly saleLink?: ProductionSaleLinkService,
+    // Sesión de producción del día: atribuye el consumo a la jornada del
+    // operador. Opcional solo para los specs que construyen el servicio a mano.
+    private readonly sessions?: ProductionSessionsService,
   ) {}
+
+  /**
+   * Sesión de producción del día: sin sesión activa de hoy no se inicia ni se
+   * produce (restaurante, venta y Planta). Devuelve el id para estampar la
+   * orden; `null` solo cuando el servicio se construye sin sesiones (specs).
+   */
+  async assertProductionSession(): Promise<number | null> {
+    return (await this.sessions?.assertCanProduce()) ?? null;
+  }
+
+  /**
+   * Sesión a la que va el consumo de una orden de la planta `plantId`: la del
+   * operador si produce en esa planta; si no, la abierta de hoy de esa planta;
+   * sin ella, consumo pendiente (planta + día) que reclama la primera sesión de
+   * ese día en esa planta. Sin planta en la orden, la del operador.
+   */
+  private async attributeProduction(
+    actorSessionId: number | null,
+    plantId: number | null | undefined,
+  ): Promise<ProductionAttribution> {
+    if (actorSessionId == null || plantId == null || !this.sessions) {
+      return sessionAttribution(actorSessionId);
+    }
+    return this.sessions.attributeToPlant(actorSessionId, plantId);
+  }
 
   /**
    * Consumed quantity for a single `recipe_items` line, scaled to the produced
@@ -300,6 +349,65 @@ export class ProductionOrdersService {
   /** QUI-1002 — live-sync emission, always AFTER the DB write; never throws. */
   private emitUpdated(row: unknown): void {
     emitProductionOrderUpdated(this.eventEmitter, this.logger, row as ProductionOrderEventRow);
+  }
+
+  /**
+   * Batch-loads live recipe rows for a set of products in one query so
+   * `findAll`, `findDay` and `getDetail` can compute `production_recipe_state`
+   * without N+1 queries. Returns `null` only when `prisma.recipes.findMany` is
+   * absent in narrow unit-test mocks.
+   */
+  private async loadLiveRecipesForProducts(
+    store_id: number,
+    productIds: number[],
+  ): Promise<
+    Array<{
+      id: number;
+      product_id: number;
+      product_variant_id: number | null;
+      is_active: boolean;
+      status: string;
+    }> | null
+  > {
+    const unique = Array.from(new Set(productIds.filter((id) => Number.isFinite(id))));
+    if (unique.length === 0) return [];
+    const recipesClient = (this.prisma as any).recipes;
+    if (typeof recipesClient?.findMany !== 'function') return null;
+    return recipesClient.findMany({
+      where: { store_id, product_id: { in: unique } },
+      select: {
+        id: true,
+        product_id: true,
+        product_variant_id: true,
+        is_active: true,
+        status: true,
+      },
+    });
+  }
+
+  private recipeStateForOrder(
+    recipes: Array<{
+      id: number;
+      product_id: number;
+      product_variant_id: number | null;
+      is_active: boolean;
+      status: string;
+    }> | null,
+    row: {
+      product_id: number;
+      product_variant_id?: number | null;
+      recipe?: { is_active?: boolean | null; status?: string | null } | null;
+    },
+  ): ProductionRecipeState {
+    if (recipes !== null) {
+      return resolveProductionRecipeState(
+        recipes,
+        row.product_id,
+        row.product_variant_id ?? null,
+      );
+    }
+    if (!row.recipe) return 'missing';
+    return isRecipeLive(row.recipe) ? 'ok' : 'inactive';
   }
 
   /** Effective estimated minutes: per-order override, else the product's preparation time. */
@@ -454,6 +562,8 @@ export class ProductionOrdersService {
           recipe: {
             select: {
               id: true,
+              is_active: true,
+              status: true,
               yield_quantity: true,
               yield_unit: true,
               waste_percent: true,
@@ -466,10 +576,21 @@ export class ProductionOrdersService {
       this.prisma.production_orders.count({ where }),
     ]);
 
+    const liveRecipes = await this.loadLiveRecipesForProducts(
+      store_id,
+      data.map((row) => row.product_id),
+    );
+
     return {
       data: data.map(({ sale_order, ...row }) => ({
         ...row,
         sale_order_number: sale_order?.order_number ?? null,
+        production_recipe_state: this.recipeStateForOrder(liveRecipes, {
+          product_id: row.product_id,
+          product_variant_id:
+            (row as { product_variant_id?: number | null }).product_variant_id ?? null,
+          recipe: row.recipe as { is_active?: boolean | null; status?: string | null } | null,
+        }),
       })),
       total,
     };
@@ -499,6 +620,8 @@ export class ProductionOrdersService {
         recipe: {
           select: {
             id: true,
+            is_active: true,
+            status: true,
             yield_quantity: true,
             yield_unit: true,
             waste_percent: true,
@@ -545,11 +668,18 @@ export class ProductionOrdersService {
     if ((order as { source?: string | null }).source === 'manual') {
       throw new VendixHttpException(ErrorCodes.PRODUCTION_ORDER_PLANT_START_001);
     }
+    // Sin sesión de producción activa de hoy no se inicia (lanza antes de mover nada).
+    const sessionId = await this.assertProductionSession();
     // Atomic claim: two screens starting the same order cannot both win.
     const now = new Date();
     const claimed = await this.prisma.production_orders.updateMany({
       where: { id, status: 'draft' },
-      data: { status: 'in_progress', started_at: now, updated_at: now },
+      data: {
+        status: 'in_progress',
+        started_at: now,
+        updated_at: now,
+        ...(sessionId != null && { production_session_id: sessionId }),
+      },
     });
     if (claimed.count !== 1) {
       throw new VendixHttpException(
@@ -596,6 +726,9 @@ export class ProductionOrdersService {
         await move(order);
         result.moved.push(order.id);
       } catch (error) {
+        // Sin sesión de producción ninguna orden de la venta puede avanzar:
+        // se responde ese motivo tal cual (el cliente ofrece iniciarla).
+        if (isProductionSessionGateError(error)) throw error;
         result.failed.push({
           id: order.id,
           message: error instanceof Error ? error.message : String(error),
@@ -660,6 +793,15 @@ export class ProductionOrdersService {
         },
       );
     }
+    // Sin sesión de producción activa de hoy no se produce, tampoco una orden
+    // que ya estaba en curso: su consumo se atribuye a la sesión de quien la
+    // termina (inventory_transactions.production_session_id).
+    const productionSessionId = await this.assertProductionSession();
+    // El consumo va a la sesión del día de la planta que produce la orden.
+    const attribution = await this.attributeProduction(
+      productionSessionId,
+      (order as { plant_id?: number | null }).plant_id,
+    );
 
     // Stock columns (stock_levels.quantity_on_hand,
     // inventory_cost_layers.quantity_remaining) are Int. The produced quantity
@@ -675,12 +817,6 @@ export class ProductionOrdersService {
       );
     }
 
-    const recipe = order.recipe;
-    if (!recipe || !recipe.items || recipe.items.length === 0) {
-      throw new VendixHttpException(
-        ErrorCodes.PRODUCTION_RECIPE_EMPTY,
-      );
-    }
     // QUI-995: a sale-linked order produces what was sold, not whole batches.
     const linkedOrderId = (order as { order_id?: number | null }).order_id ?? null;
     // QUI-995 F4: a sale-linked order makes ONE variant of the product (NULL for
@@ -688,11 +824,72 @@ export class ProductionOrdersService {
     // new in `production_orders` and this read must not depend on a regenerated client.
     const variantId =
       (order as { product_variant_id?: number | null }).product_variant_id ?? null;
-    if (!options?.allowPartialBatch && linkedOrderId == null) {
+
+    // Missing or inactive recipe is a warning, NEVER a blocker:
+    // - If the order already has a live recipe, use it.
+    // - If the order has no live recipe (either no recipe at all or a linked
+    //   one that died), look for a live recipe for this product/variant and
+    //   attach it. Re-linking a dead recipe matters: the state reported to the
+    //   UI is resolved per product/variant, so reporting `ok` while `complete()`
+    //   used the dead recipe would under-consume ingredients silently.
+    // - If still no live recipe (or it has no items), skip base component
+    //   consumption without failing or blocking.
+    let activeRecipe: (typeof order.recipe) | null =
+      order.recipe && isRecipeLive(order.recipe as { is_active?: boolean | null; status?: string | null })
+        ? order.recipe
+        : null;
+    let attachedRecipeId: number | null = null;
+    if (
+      !activeRecipe &&
+      typeof this.prisma.recipes?.findMany === 'function'
+    ) {
+      const candidates = await this.prisma.recipes.findMany({
+        where: { store_id, product_id: order.product_id },
+        select: {
+          id: true,
+          product_id: true,
+          product_variant_id: true,
+          is_active: true,
+          status: true,
+          yield_quantity: true,
+          yield_unit: true,
+          waste_percent: true,
+          preparation_notes: true,
+          items: {
+            include: {
+              component_product: {
+                select: {
+                  id: true,
+                  name: true,
+                  sku: true,
+                  stock_unit: true,
+                },
+              },
+            },
+          },
+        },
+        orderBy: { id: 'asc' },
+      });
+      const picked = pickLiveRecipeForTarget(candidates, order.product_id, variantId);
+      if (picked) {
+        activeRecipe = picked as unknown as typeof order.recipe;
+        // `RecipeStateCandidate.id` es opcional: solo enlazamos cuando viene informado.
+        if (picked.id != null) attachedRecipeId = picked.id;
+      }
+    }
+
+    const recipeItems = activeRecipe?.items ?? [];
+    if (!activeRecipe || recipeItems.length === 0) {
+      this.logger.warn(
+        `Production order #${order.id} (product #${order.product_id}) has no active recipe components; completing without base ingredient consumption`,
+      );
+    }
+
+    if (!options?.allowPartialBatch && linkedOrderId == null && activeRecipe) {
       this.assertWholeBatches(
         producedQty,
-        recipe.yield_quantity,
-        recipe.yield_unit,
+        activeRecipe.yield_quantity,
+        activeRecipe.yield_unit,
       );
     }
     const sourceModule = options?.sourceModule ?? 'production';
@@ -735,14 +932,14 @@ export class ProductionOrdersService {
     // uses to actually deduct, so this check can never diverge from what
     // gets consumed. Untracked ingredients are skipped by the validator
     // itself (unlimited by definition).
-    const recipeWastePctForCheck = Number(recipe.waste_percent || 0);
+    const recipeWastePctForCheck = Number(activeRecipe?.waste_percent || 0);
     const ingredientDemands: StockDemandLine[] = [];
-    for (const item of recipe.items) {
+    for (const item of recipeItems) {
       const consumedQty = this.computeConsumedQty(
         item,
         recipeWastePctForCheck,
         producedQty,
-        recipe.yield_quantity,
+        activeRecipe?.yield_quantity,
       );
       if (consumedQty <= 0) continue;
       ingredientDemands.push({
@@ -823,13 +1020,13 @@ export class ProductionOrdersService {
 
       // 1a. Consume each ingredient (sub-recipes are NOT exploded in Fase C;
       // they are consumed as their own batch stock via the same machinery).
-      for (const item of recipe.items) {
-        const recipeWastePct = Number(recipe.waste_percent || 0);
+      for (const item of recipeItems) {
+        const recipeWastePct = Number(activeRecipe?.waste_percent || 0);
         const consumedQty = this.computeConsumedQty(
           item,
           recipeWastePct,
           producedQty,
-          recipe.yield_quantity,
+          activeRecipe?.yield_quantity,
         );
         if (consumedQty <= 0) continue;
 
@@ -858,6 +1055,7 @@ export class ProductionOrdersService {
             source_module: sourceModule,
             user_id: undefined,
             create_movement: true,
+            ...attributionFields(attribution),
             ...(options?.costingMethod && {
               costing_method: options.costingMethod,
             }),
@@ -902,12 +1100,15 @@ export class ProductionOrdersService {
           serve_all_variants: serveAllVariants,
           production_order_id: order.id,
           sourceModule,
-          allowOveruse: inventoryPolicy.allowIngredientOveruse,
+          // QUI-1000 R4: an add-on is consumed as a product (oversell policy).
+          allowOversell: inventoryPolicy.allowOversell,
           inputLocationId: plantInputLocationId,
+          attribution,
         });
         totalConsumedCost += addons.cost;
         consumedLineCount += addons.lines;
         lineConsumptions.push(...addons.consumptions);
+        if (addons.warnings.length > 0) stockWarnings = [...stockWarnings, ...addons.warnings];
       }
 
       // 1b. Credit finished-goods stock with the derived unit_cost
@@ -949,7 +1150,7 @@ export class ProductionOrdersService {
         tx,
         order.id,
         lineConsumptions,
-        computeRequirements(recipe, Number(order.planned_qty)),
+        activeRecipe ? computeRequirements(activeRecipe, Number(order.planned_qty)) : [],
       );
 
       // 1c. Persist the order final state
@@ -960,6 +1161,12 @@ export class ProductionOrdersService {
           produced_qty: new Prisma.Decimal(producedQty),
           produced_at: new Date(),
           updated_at: new Date(),
+          ...(attachedRecipeId != null && { recipe_id: attachedRecipeId }),
+          // Una orden iniciada sin sesión (p. ej. por un pedido programado)
+          // queda ligada a la jornada de quien la produce.
+          ...(attribution.production_session_id != null &&
+            (order as { production_session_id?: number | null }).production_session_id ==
+              null && { production_session_id: attribution.production_session_id }),
           ...(hookData ?? {}),
         },
         include: {
@@ -970,6 +1177,8 @@ export class ProductionOrdersService {
           recipe: {
             select: {
               id: true,
+              is_active: true,
+              status: true,
               yield_quantity: true,
               yield_unit: true,
               waste_percent: true,
@@ -1071,6 +1280,10 @@ export class ProductionOrdersService {
    * Consumes the add-ons of the sale lines this order serves. Each line claims
    * `addons_consumed_at` first (updateMany where null), so the kitchen fire, the
    * scheduled start and this completion never deduct the same add-on twice.
+   *
+   * QUI-1000 R4 — an add-on takes its component's own stock (never the
+   * component's recipe) and follows the store's OVERSELL policy with the
+   * product guard: ON → negative stock + warning; OFF → «Sin stock suficiente».
    */
   private async consumeLinkedAddons(
     tx: Prisma.TransactionClient,
@@ -1082,11 +1295,19 @@ export class ProductionOrdersService {
       serve_all_variants: boolean;
       production_order_id: number;
       sourceModule: string;
-      allowOveruse: boolean;
+      /** Store's «Permitir sobreventa» (`InventoryPolicy.allowOversell`). */
+      allowOversell: boolean;
       /** QUI-1013: the plant's input location; default = each add-on's own. */
       inputLocationId?: number;
+      /** Sesión de producción del día (o planta + día pendientes) que consume los adicionales. */
+      attribution?: ProductionAttribution;
     },
-  ): Promise<{ cost: number; lines: number; consumptions: LineConsumption[] }> {
+  ): Promise<{
+    cost: number;
+    lines: number;
+    consumptions: LineConsumption[];
+    warnings: InsufficientStockItem[];
+  }> {
     const lines = await tx.order_items.findMany({
       where: {
         order_id: p.order_id,
@@ -1112,6 +1333,8 @@ export class ProductionOrdersService {
             component_product_id: true,
             component_variant_id: true,
             quantity: true,
+            uom: true,
+            option_name: true,
           },
         },
       },
@@ -1139,7 +1362,7 @@ export class ProductionOrdersService {
         })),
       });
     }
-    if (inputs.length === 0) return { cost: 0, lines: 0, consumptions: [] };
+    if (inputs.length === 0) return { cost: 0, lines: 0, consumptions: [], warnings: [] };
 
     const resolvers = createBatchAwareExploders({
       recipes: this.recipes!,
@@ -1152,8 +1375,23 @@ export class ProductionOrdersService {
       inputs,
       resolvers.findRecipe,
       resolvers.explode,
-      resolvers.explodeComponent,
+      resolvers.addonToStock,
     );
+    const warnings =
+      consumption.length > 0
+        ? await this.stockValidatorService.assertLinesAvailable(
+            consumption.map((line) => ({
+              product_id: line.product_id,
+              product_variant_id: line.variant_id ?? null,
+              quantity: line.quantity,
+            })),
+            {
+              tx,
+              allowOversell: p.allowOversell,
+              ...(p.inputLocationId != null && { consumeLocationId: p.inputLocationId }),
+            },
+          )
+        : [];
     let cost = 0;
     const consumptions: LineConsumption[] = [];
     for (const line of consumption) {
@@ -1174,8 +1412,9 @@ export class ProductionOrdersService {
           reason: `Producción #${p.production_order_id} – adiciones (pedido #${p.order_id})`,
           source_module: p.sourceModule,
           create_movement: true,
-          validate_availability: !p.allowOveruse,
-          allow_negative: p.allowOveruse,
+          ...attributionFields(p.attribution),
+          validate_availability: !p.allowOversell,
+          allow_negative: p.allowOversell,
         },
         tx,
       );
@@ -1186,7 +1425,7 @@ export class ProductionOrdersService {
         cost_snapshot: result?.cost_snapshot ?? null,
       });
     }
-    return { cost, lines: consumption.length, consumptions };
+    return { cost, lines: consumption.length, consumptions, warnings };
   }
 
   /**
@@ -1460,10 +1699,18 @@ export class ProductionOrdersService {
     const can_restart = await this.canRestart(
       order as { id: number; status: string; order_id?: number | null },
     );
+    const liveRecipes = await this.loadLiveRecipesForProducts(store_id, [order.product_id]);
+    const production_recipe_state = this.recipeStateForOrder(liveRecipes, {
+      product_id: order.product_id,
+      product_variant_id:
+        (order as { product_variant_id?: number | null }).product_variant_id ?? null,
+      recipe: order.recipe as { is_active?: boolean | null; status?: string | null } | null,
+    });
     return {
       ...order,
       lines: supplyLines,
       can_restart,
+      production_recipe_state,
       product: { ...order.product, image_url: images.get(order.product_id) ?? null },
       base_recipe: order.recipe
         ? { id: order.recipe.id, components: recipeItems.map(component) }
@@ -1735,6 +1982,8 @@ export class ProductionOrdersService {
       status: true,
       source: true,
       product_id: true,
+      product_variant_id: true,
+      recipe_id: true,
       planned_qty: true,
       produced_qty: true,
       started_at: true,
@@ -1743,6 +1992,9 @@ export class ProductionOrdersService {
       created_at: true,
       order_id: true,
       estimated_minutes: true,
+      // Planta: la lista del día muestra y agrupa por planta.
+      plant_id: true,
+      plant: { select: { name: true } },
       product: { select: { name: true, preparation_time_minutes: true } },
       product_variant: { select: { name: true } },
       sale_order: {
@@ -1830,6 +2082,11 @@ export class ProductionOrdersService {
     const summary = { waiting: 0, in_progress: 0, completed: 0 };
     for (const c of statusCounts) summary[bucket(c.status as string)] += c._count._all;
 
+    const liveRecipes = await this.loadLiveRecipesForProducts(
+      store_id,
+      rows.map((r) => r.product_id),
+    );
+
     const cards = [...groups.entries()].map(([key, list]) => {
       const first = list[0];
       const anchor = list.map(anchorOf).reduce((a, b) => (b < a ? b : a));
@@ -1860,8 +2117,18 @@ export class ProductionOrdersService {
           status: r.status,
           source: r.source ?? null,
           product_id: r.product_id,
+          product_variant_id:
+            (r as { product_variant_id?: number | null }).product_variant_id ?? null,
           product_name: r.product?.name ?? `#${r.product_id}`,
           variant_name: r.product_variant?.name ?? null,
+          production_recipe_state: this.recipeStateForOrder(liveRecipes, {
+            product_id: r.product_id,
+            product_variant_id:
+              (r as { product_variant_id?: number | null }).product_variant_id ?? null,
+            recipe: (r as { recipe_id?: number | null }).recipe_id != null
+              ? { is_active: true, status: 'active' }
+              : null,
+          }),
           planned_qty: Number(r.planned_qty),
           produced_qty: r.produced_qty == null ? null : Number(r.produced_qty),
           started_at: iso(r.started_at),
@@ -1871,6 +2138,8 @@ export class ProductionOrdersService {
             r.estimated_minutes ?? r.product?.preparation_time_minutes ?? null,
           due_date: iso(r.due_date),
           created_at: r.created_at.toISOString(),
+          plant_id: r.plant_id ?? null,
+          plant_name: r.plant?.name ?? null,
         })),
         _anchor: anchor.getTime(),
       };

@@ -412,9 +412,8 @@ export class SchedulingAgendaPageComponent {
 
   /** Tiempo real de pedidos (SSE de producción) y conteo de reagendas. */
   private startLiveSources(): void {
-    if (this.hasScheduled() && this.sse.canStream()) {
-      this.sse.listen(this.destroyRef, () => this.load(true));
-    }
+    // QUI-1001: stream of the store industry (Planta's in a manufacturing-only store).
+    if (this.hasScheduled()) this.sse.listenForStore(this.destroyRef, () => this.load(true));
     if (this.hasBookings()) this.reschedules.watch(this.destroyRef);
   }
 

@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { EnvironmentSwitchService } from './environment-switch.service';
+import { StreamTicketService } from './stream-ticket.service';
 import { ResponseService } from '@common/responses/response.service';
 import { ConflictException, BadRequestException } from '@nestjs/common';
 import { Request } from 'express';
@@ -35,6 +36,10 @@ describe('AuthController - Owner Registration Flow', () => {
         {
           provide: EnvironmentSwitchService,
           useValue: mockEnvironmentSwitchService,
+        },
+        {
+          provide: StreamTicketService,
+          useValue: { issueTicket: jest.fn() },
         },
         { provide: ResponseService, useValue: mockResponseService },
       ],
@@ -105,7 +110,7 @@ describe('AuthController - Owner Registration Flow', () => {
       expect(mockAuthService.registerOwner).toHaveBeenCalledWith(
         validOwnerData,
         {
-          ip_address: '192.168.1.1',
+          ip_address: '127.0.0.1', // req.ip (proxy confiable), no X-Forwarded-For crudo
           user_agent: 'Test-Agent/1.0',
         },
       );
@@ -141,7 +146,7 @@ describe('AuthController - Owner Registration Flow', () => {
       expect(mockAuthService.registerOwner).toHaveBeenCalledWith(
         validOwnerData,
         {
-          ip_address: '192.168.1.1',
+          ip_address: '127.0.0.1', // req.ip (proxy confiable), no X-Forwarded-For crudo
           user_agent: 'Test-Agent/1.0',
         },
       );
@@ -207,7 +212,7 @@ describe('AuthController - Owner Registration Flow', () => {
       );
     });
 
-    it('should extract client info correctly when x-forwarded-for is array', async () => {
+    it('should use req.ip and ignore raw x-forwarded-for array', async () => {
       // Arrange
       const requestWithArrayIp = {
         headers: {
@@ -239,7 +244,7 @@ describe('AuthController - Owner Registration Flow', () => {
       expect(mockAuthService.registerOwner).toHaveBeenCalledWith(
         validOwnerData,
         {
-          ip_address: '192.168.1.100', // Should take first IP from array
+          ip_address: '127.0.0.1', // ignora X-Forwarded-For crudo (falsificable); usa req.ip
           user_agent: 'Test-Agent/1.0',
         },
       );

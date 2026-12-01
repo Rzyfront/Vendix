@@ -13,6 +13,10 @@ import {
   continuousSpan,
   windowSpan,
   windowsForDate,
+  bookingsOverlappingRangeWhere,
+  daysReachedBy,
+  isMultiDaySpan,
+  startsWithin,
 } from './schedule-window.util';
 
 const week = (entries: Record<number, ClockWindow[]>) =>
@@ -351,6 +355,37 @@ describe('schedule-window.util', () => {
       expect(
         bookingMinuteSpan({ date: '2026-11-13', end_date: null, start_time: '23:00', end_time: '01:00' }, '2026-11-13'),
       ).toEqual({ startMin: 1380, endMin: 1500 });
+    });
+  });
+  // QUI-1060 — servicios de varios días.
+  describe('multi-día (QUI-1060)', () => {
+    it('isMultiDaySpan: desde 24 h exactas', () => {
+      expect(isMultiDaySpan(1439)).toBe(false);
+      expect(isMultiDaySpan(1440)).toBe(true);
+      expect(isMultiDaySpan(2880)).toBe(true);
+    });
+
+    it('startsWithin: la salida cae dentro de la cobertura del día', () => {
+      const w = week({ 1: [{ start_time: '08:00', end_time: '18:00' }] });
+      expect(startsWithin(w, 1, 9 * 60)).toBe(true);
+      expect(startsWithin(w, 1, 7 * 60)).toBe(false);
+      expect(startsWithin(w, 1, 18 * 60)).toBe(false);
+      expect(startsWithin(w, 2, 9 * 60)).toBe(false);
+    });
+
+    it('bookingsOverlappingRangeWhere: las que empiezan en el rango y las de varios días en curso', () => {
+      expect(bookingsOverlappingRangeWhere('2026-11-17', '2026-11-20')).toEqual({
+        OR: [
+          { date: { gte: new Date('2026-11-17T00:00:00.000Z'), lte: new Date('2026-11-20T00:00:00.000Z') } },
+          { date: { lt: new Date('2026-11-17T00:00:00.000Z') }, end_date: { gte: new Date('2026-11-17T00:00:00.000Z') } },
+        ],
+      });
+    });
+
+    it('daysReachedBy: días que puede alcanzar un tramo que sale tarde', () => {
+      expect(daysReachedBy(60)).toBe(2);
+      expect(daysReachedBy(1440)).toBe(2);
+      expect(daysReachedBy(2880)).toBe(3);
     });
   });
 });

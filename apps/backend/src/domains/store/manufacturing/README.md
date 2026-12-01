@@ -45,8 +45,13 @@ Industria: visible solo cuando la tienda incluye `manufacturing`
 - `manufacturing_plants` (QUI-1013): `name` (único por tienda), `input_location_id`,
   `output_location_id`, `manager_user_id?`, `is_active`. Se desactivan, nunca se
   borran (bloqueado con órdenes abiertas: `MFG_PLANT_HAS_OPEN_ORDERS`). La
-  **planta principal** es la activa de menor id (la que la migración
-  `20261208090000_manufacturing_plants` creó desde la configuración anterior).
+  **planta por defecto** (`is_default`, una por tienda con índice único parcial
+  `manufacturing_plants_one_default_per_store`) produce todo lo que no tiene
+  planta propia (`products.production_plant_id`), como la estación por defecto
+  del KDS. Se marca con `POST plants/:id/default` (desmarca la anterior en la
+  misma transacción); sin marca, la activa de menor id hace de por defecto. No
+  se desactiva la por defecto mientras haya otra activa sin elegir otra
+  (`MFG_PLANT_DEFAULT_LOCKED`). `is_main` queda como alias de `is_default`.
 - `production_orders.plant_id` (nullable): NULL en órdenes del restaurante y en
   tiendas sin plantas (siguen con las bodegas de `manufacturing_settings`).
 - `store_sequences`: consecutivo `production_order` → `OP-000001`
@@ -57,7 +62,8 @@ Industria: visible solo cuando la tienda incluye `manufacturing`
 - **Asignación** (`ManufacturingPlantsService.resolveForOrder`): `plant_id` explícito
   (activa y de la tienda) → esa; sin `plant_id` y una sola planta activa → esa;
   sin plantas → NULL; varias → `MFG_PLANT_REQUIRED`. Editable en `draft|released`.
-  Las órdenes nacidas de una venta (QUI-995) van a la planta principal.
+  Las órdenes nacidas de una venta (QUI-995) van a la planta del producto o a la
+  planta por defecto.
 - **Bodegas**: insumos = `planta.input ?? settings.default_input ?? bodega del insumo`;
   terminado = `dto.location_id ?? orden.location_id ?? planta.output ??
   settings.default_output ?? bodega del producto`. `ProductionOrdersService.complete`
@@ -65,9 +71,17 @@ Industria: visible solo cuando la tienda incluye `manufacturing`
 - **Faltantes/bloqueo**: con bodega de insumos resuelta, `shortages` y el
   pre-chequeo de `complete` (`consumeLocationId`) leen SOLO esa bodega (aunque sea
   central o no vendible), respetando «Permitir sobre-uso de insumos».
-- **Sesión**: no hay tabla de sesiones; Producción activa / Lista del día de Planta
-  quedan enlazadas a una planta con `?plant_id=` (el frontend pide elegirla si hay
+- **Vista por planta**: Producción activa / Lista del día de Planta quedan
+  enlazadas a una planta con `?plant_id=` (el frontend pide elegirla si hay
   varias y la recuerda por tienda).
+- **Sesión de producción del día** (`production_sessions`, módulo `production`):
+  ligada a una planta (`plant_id`, por defecto la planta por defecto). El
+  consumo de producción se estampa con la sesión ABIERTA de hoy de la planta que
+  produce: la del operador si es de esa planta, si no la primera abierta de esa
+  planta. Sin sesión abierta de la planta (pedidos programados) el consumo no se
+  bloquea: queda con `production_plant_id` + `production_business_date` en
+  `inventory_transactions` y lo reclama la primera sesión que se abra ese día en
+  esa planta (`sessions/production-attribution.util.ts`).
 
 ## Estados
 

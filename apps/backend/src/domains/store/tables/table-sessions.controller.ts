@@ -363,6 +363,7 @@ export class TableSessionsController {
     const result = await this.tableSessionsService.updateInformalNotes(
       id,
       dto.informal_notes,
+      dto.expected_version,
     );
     return this.responseService.updated(result, 'Notas de la mesa actualizadas');
   }

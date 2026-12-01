@@ -218,7 +218,7 @@ const SCHEDULED_ORDER_SELECT = {
 
 /**
  * Flattens the product facts of each scheduled-order line into
- * `product_type` + `is_producible` (batch produced with an active recipe).
+ * `product_type` + `is_producible` (depends only on `is_batch_produced`).
  */
 function shapeScheduledOrderLines<T extends { order?: any }>(row: T): T {
   const order = row?.order;
@@ -244,9 +244,7 @@ function shapeScheduledOrderLines<T extends { order?: any }>(row: T): T {
         return {
           ...line,
           product_type: products?.product_type ?? null,
-          is_producible:
-            products?.is_batch_produced === true &&
-            Number(products?._count?.recipes ?? 0) > 0,
+          is_producible: products?.is_batch_produced === true,
           production_order: linked
             ? { id: linked.id, order_number: linked.order_number, status: linked.status }
             : null,

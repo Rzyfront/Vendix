@@ -38,4 +38,62 @@ describe('OrderSseService', () => {
 
     expect(push).not.toHaveBeenCalled();
   });
+
+  describe('order.production_status_changed (chip del detalle de orden)', () => {
+    const base = {
+      type: 'production_order.updated' as const,
+      store_id: 27,
+      id: 55,
+      order_id: 914,
+      status: 'in_progress',
+      started_at: null,
+      produced_at: null,
+      estimated_minutes: null,
+    };
+
+    it('reenvía el cambio de estado de la OP al canal de su tienda con la venta, la OP y el estado', () => {
+      service.onProductionOrderUpdated({ ...base, status: 'completed' });
+
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(push).toHaveBeenCalledWith(
+        27,
+        expect.objectContaining({
+          type: 'order.production_status_changed',
+          data: {
+            order_id: 914,
+            kind: 'order.production_status_changed',
+            production_order_id: 55,
+            status: 'completed',
+          },
+        }),
+      );
+    });
+
+    // PR #1468 r2 P1: el hub por tienda es compartido con la campana; el
+    // stream /store/notifications/stream (y el effect del cliente) descartan
+    // todo `order.*`. Con otro prefijo el evento entraba como notificación
+    // fantasma y sonaba para todo el staff.
+    it('usa el prefijo order.* que la campana de notificaciones descarta', () => {
+      service.onProductionOrderUpdated(base);
+
+      const event = push.mock.calls[0][1] as { type: string };
+      expect(event.type.startsWith('order.')).toBe(true);
+    });
+
+    it('no publica OPs sin venta ligada ni sin tienda', () => {
+      service.onProductionOrderUpdated({ ...base, order_id: null });
+      service.onProductionOrderUpdated({ ...base, store_id: 0 });
+
+      expect(push).not.toHaveBeenCalled();
+    });
+
+    it('un fallo del bus no se propaga a la operación que ya commiteó', () => {
+      push.mockImplementation(() => {
+        throw new Error('bus down');
+      });
+
+      expect(() => service.onProductionOrderUpdated(base)).not.toThrow();
+    });
+  });
 });
+

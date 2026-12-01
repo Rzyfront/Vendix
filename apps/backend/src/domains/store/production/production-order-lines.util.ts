@@ -65,6 +65,7 @@ export interface SaleLineForPlan {
     component_product_id: number;
     component_variant_id: number | null;
     quantity: unknown;
+    uom?: string | null;
   }>;
 }
 
@@ -76,6 +77,7 @@ export const ADDON_OPTIONS_SELECT = {
     component_product_id: true,
     component_variant_id: true,
     quantity: true,
+    uom: true,
   },
 } as const;
 
@@ -183,7 +185,7 @@ export async function expandAddonRequirements(
     inputs,
     resolvers.findRecipe,
     resolvers.explode,
-    resolvers.explodeComponent,
+    resolvers.addonToStock,
   );
   return mergeRequirements(
     consumption.map((c) => ({ component_product_id: c.product_id, quantity: c.quantity })),
