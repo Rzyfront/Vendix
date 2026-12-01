@@ -246,7 +246,10 @@ describe('OrderFlowService — sincronía cancelado/entregado orden↔cocina', (
           preparedFired: true,
           isPendingTicket: false,
           requiresCancellationType: true,
-          blocked: expect.objectContaining({ phase: 'cancellation_type' }),
+          blocked: expect.objectContaining({
+            phase: 'cancellation_type',
+            message: 'El plato venció sin entregarse: elige reutilizar o desechar los insumos.',
+          }),
         }),
       );
     });

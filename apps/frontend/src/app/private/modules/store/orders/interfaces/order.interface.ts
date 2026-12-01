@@ -1545,7 +1545,13 @@ export interface ItemChangesPreviewLine {
   action: 'add' | 'increase' | 'decrease' | 'remove' | 'reprice';
   quantity_before: number | null;
   quantity_after: number;
-  kitchen_status: 'none' | 'pending' | 'in_preparation' | 'ready' | 'delivered';
+  kitchen_status:
+    | 'none'
+    | 'pending'
+    | 'in_preparation'
+    | 'ready'
+    | 'delivered'
+    | 'expired';
   kitchen_ticket_number: number | null;
   kitchen_effect: 'none' | 'fire' | 'cancel_ticket_item';
   stock_effect:

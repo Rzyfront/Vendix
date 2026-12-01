@@ -6096,8 +6096,11 @@ export class OrderFlowService {
         ...result,
         blocked: {
           code: ErrorCodes.TABLE_SESSION_ADD_ITEMS_INVALID,
+          // QUI-761 — an expired dish never reached the customer: own wording.
           message:
-            'El plato ya está en preparación o más avanzado: elige reutilizar los insumos o desecharlos antes de cancelar.',
+            base.latestKitchenItemStatus === 'expired'
+              ? 'El plato venció sin entregarse: elige reutilizar o desechar los insumos.'
+              : 'El plato ya está en preparación o más avanzado: elige reutilizar los insumos o desecharlos antes de cancelar.',
           phase: 'cancellation_type',
         },
       };

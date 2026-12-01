@@ -2717,6 +2717,29 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
       );
     });
 
+    it('QUI-761 — un ticket delivered + uno expired en la orden NO emite kitchen.order_all_delivered', async () => {
+      prismaMock.kitchen_tickets.findFirst.mockResolvedValue(
+        makeTicket('ready', [takeawayItem(11, true)]),
+      );
+      prismaMock.kitchen_ticket_items.findMany.mockResolvedValue([
+        { order_item_id: 21 },
+      ]);
+      prismaMock.kitchen_tickets.findMany.mockResolvedValue([
+        { status: 'delivered' },
+        { status: 'expired' },
+      ]);
+
+      await service.markDelivered(555);
+
+      expect(prismaMock.kitchen_tickets.update).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 555 } }),
+      );
+      expect(eventEmitter.emit).not.toHaveBeenCalledWith(
+        'kitchen.order_all_delivered',
+        expect.anything(),
+      );
+    });
+
     it('paso 3 — ticket de mesa se bloquea completo con KITCHEN_TICKET_NOT_TAKEAWAY', async () => {
       prismaMock.kitchen_tickets.findFirst.mockResolvedValue(
         makeTicket('ready', [takeawayItem(11, false), takeawayItem(12, false)]),

@@ -8,8 +8,8 @@ import { StandardPrintDataModel } from '../interfaces/standard-print-data.model'
 import { PrintTokenDefinition } from '../interfaces/print-format.interface';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 
-/** Estados de ítem que ya no van en la hoja de comanda. */
-const DEAD_ITEM_STATES = ['delivered', 'cancelled'] as const;
+/** Estados de ítem que ya no van en la hoja de comanda (QUI-761: `expired` incluido). */
+const DEAD_ITEM_STATES = ['delivered', 'cancelled', 'expired'] as const;
 
 const ITEM_INCLUDE = {
   product: { select: { id: true, name: true, sku: true } },
