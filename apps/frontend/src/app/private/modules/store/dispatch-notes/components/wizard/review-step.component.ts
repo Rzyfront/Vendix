@@ -209,7 +209,7 @@ import { customerDisplayName } from '../../../../../../shared/utils/customer-dis
               @switch (wizardService.routeMode()) {
                 @case ('none') { Sin ruta (entrega directa) }
                 @case ('existing') {
-                  #{{ wizardService.selectedRouteId() }}
+                  {{ wizardService.selectedRouteLabel() || (wizardService.selectedRouteId() ? '#' + wizardService.selectedRouteId() : '—') }}
                 }
                 @case ('new') {
                   @if (wizardService.newRouteDraft(); as draft) {

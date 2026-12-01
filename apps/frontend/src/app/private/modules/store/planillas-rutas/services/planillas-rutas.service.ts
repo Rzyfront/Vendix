@@ -52,7 +52,10 @@ export class PlanillasRutasService {
   list(query: DispatchRouteQuery = {}): Observable<PaginatedDispatchRoutesResponse> {
     const params = new URLSearchParams();
     Object.entries(query).forEach(([k, v]) => {
-      if (v !== undefined && v !== null && v !== '') {
+      if (Array.isArray(v)) {
+        // Arrays go comma-separated (`status=draft,dispatched`); empty → omitted.
+        if (v.length > 0) params.append(k, v.join(','));
+      } else if (v !== undefined && v !== null && v !== '') {
         params.append(k, String(v));
       }
     });

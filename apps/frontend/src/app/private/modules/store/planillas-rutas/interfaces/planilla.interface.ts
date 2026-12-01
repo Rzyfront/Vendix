@@ -214,7 +214,8 @@ export interface DispatchRouteQuery {
   page?: number;
   limit?: number;
   search?: string;
-  status?: DispatchRouteStatus;
+  /** One status or several (serialized comma-separated, e.g. `draft,dispatched`). */
+  status?: DispatchRouteStatus | DispatchRouteStatus[];
   vehicle_id?: number;
   driver_user_id?: number;
   date_from?: string;
