@@ -309,7 +309,9 @@ export class BulkRelationalCategoryActionDto {
 
   @IsArray()
   @ArrayNotEmpty({ message: 'Debes seleccionar al menos una categoría' })
+  @ArrayMaxSize(100, { message: 'Máximo 100 categorías por operación' })
   @IsInt({ each: true })
+  @Min(1, { each: true })
   @Type(() => Number)
   ids: number[];
 }
@@ -378,21 +380,25 @@ export class BulkPriceAdjustmentDto {
  */
 export class BulkPriceAdjustmentsDto {
   @IsOptional()
+  @IsObject()
   @ValidateNested()
   @Type(() => BulkPriceAdjustmentDto)
   base_price?: BulkPriceAdjustmentDto;
 
   @IsOptional()
+  @IsObject()
   @ValidateNested()
   @Type(() => BulkPriceAdjustmentDto)
   cost_price?: BulkPriceAdjustmentDto;
 
   @IsOptional()
+  @IsObject()
   @ValidateNested()
   @Type(() => BulkPriceAdjustmentDto)
   sale_price?: BulkPriceAdjustmentDto;
 
   @IsOptional()
+  @IsObject()
   @ValidateNested()
   @Type(() => BulkPriceAdjustmentDto)
   profit_margin?: BulkPriceAdjustmentDto;
@@ -413,11 +419,13 @@ export class BulkEditableChangesDto {
 
   // ===== Categorías y marca (QUI-753) =====
   @IsOptional()
+  @IsObject()
   @ValidateNested()
   @Type(() => BulkRelationalCategoryActionDto)
   category_action?: BulkRelationalCategoryActionDto;
 
   @IsOptional()
+  @IsObject()
   @ValidateNested()
   @Type(() => BulkBrandActionDto)
   brand_action?: BulkBrandActionDto;

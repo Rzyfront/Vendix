@@ -59,6 +59,7 @@ import {
   type PriceAdjustmentInstruction,
 } from './services/bulk-price-adjustment.util';
 import { Prisma } from '@prisma/client';
+import { assertProductSaleValid } from './services/product-sale.util';
 
 /** Etiqueta humana de cada campo con ajuste relativo (QUI-754). */
 const ADJUSTABLE_FIELD_LABELS: Record<BulkAdjustablePriceField, string> = {
@@ -94,6 +95,19 @@ interface ProductAdjustmentPlan {
   /** Mensaje de error de la fila (resultado fuera del tope de la columna). */
   error: string | null;
 }
+
+/**
+ * Claves de `changes` que NO viajan como escalares a `update()`: apply() las
+ * resuelve aparte (ver `scalarChanges`). Preview las excluye igual para saber
+ * si a una fila le llega algo que escribir.
+ */
+const RELATIONAL_CHANGE_KEYS: ReadonlySet<string> = new Set([
+  'tax_category_action',
+  'price_tier_action',
+  'category_action',
+  'brand_action',
+  'price_adjustments',
+]);
 
 const PURCHASE_FACTOR_DERIVED_MESSAGE =
   'El factor de compra de este producto lo calcula el catálogo de unidades; cambia las unidades en vez del factor.';
@@ -423,6 +437,11 @@ export class ProductsBulkEditService {
         )
       : new Map<number, string>();
     const bulkAdjust = this.resolveBulkAdjustments(dto.changes);
+    const hasRelationalActions =
+      !!bulkTiers || !!bulkCategories || !!bulkBrand || !!bulkAdjust;
+    const scalarChangeKeys = Object.keys(dto.changes).filter(
+      (key) => !RELATIONAL_CHANGE_KEYS.has(key),
+    );
 
     // --- Clasificación ----------------------------------------------------
     const tierChangedIds = new Set<number>();
@@ -599,13 +618,29 @@ export class ProductsBulkEditService {
         changes,
       };
 
-      const failure = this.detectFailure(
-        product,
-        effective.payload,
-        reservedProductIds,
-        variantProductIds,
-        derivedFactorProductIds,
-      );
+      // P2-2 — misma regla que el atajo de apply(): con una acción relacional
+      // o un ajuste, si a ESTA fila no le llega nada que escribir, apply() no
+      // llama a `update()` y la fila sale ok. El preview no la bloquea por
+      // reservas ni por la oferta (que solo valida `update()`).
+      const noOpWrite =
+        hasRelationalActions &&
+        scalarChangeKeys.length === 0 &&
+        !taxAction &&
+        !changes.some(
+          (change) => change.field === 'categories' || change.field === 'brand',
+        ) &&
+        Object.keys(adjustPlan?.values ?? {}).length === 0 &&
+        Object.keys(tierPlan?.payload ?? {}).length === 0;
+
+      const failure = noOpWrite
+        ? null
+        : this.detectFailure(
+            product,
+            effective.payload,
+            reservedProductIds,
+            variantProductIds,
+            derivedFactorProductIds,
+          );
       if (failure) {
         return { ...base, status: 'error', ...failure };
       }
@@ -933,7 +968,7 @@ export class ProductsBulkEditService {
 
         // QUI-754 — ajustes relativos calculados en el backend contra el valor
         // ACTUAL de la fila, con el mismo planificador que el preview.
-        if (bulkAdjust && row) {
+        if (bulkAdjust && row && row.state !== ProductState.ARCHIVED) {
           const plan = this.planPriceAdjustments(
             bulkAdjust,
             row as unknown as ProductRow,
@@ -1839,6 +1874,29 @@ export class ProductsBulkEditService {
       };
     }
 
+    // 0b. Oferta: `update()` corre `assertProductSaleValid` (precio de oferta
+    //    > 0 y < precio base cuando hay oferta) antes del bloqueo de reservas.
+    //    Mismo validador y mismo mensaje sobre el valor EFECTIVO.
+    try {
+      assertProductSaleValid(
+        {
+          is_on_sale: effective.is_on_sale ?? product.is_on_sale,
+          sale_price: effective.sale_price ?? product.sale_price,
+          base_price: effective.base_price ?? product.base_price,
+        },
+        effective,
+      );
+    } catch (error) {
+      if (error instanceof VendixHttpException) {
+        const info = this.extractErrorInfo(error);
+        return {
+          code: info.code ?? ErrorCodes.PROD_SALE_PRICE_001.code,
+          message: info.message,
+        };
+      }
+      throw error;
+    }
+
     // 1. `products.service.ts:1917-1931` — reservas de stock activas del propio
     //    producto (`product_variant_id: null`, `status: 'active'`).
     if (reservedProductIds.has(product.id)) {
@@ -2412,8 +2470,11 @@ export class ProductsBulkEditService {
       );
     }
 
+    // `categories` ya es store-scoped; el `store_id` explícito es defensa en
+    // profundidad (mismo patrón que las tarifas).
+    const storeId = RequestContextService.getStoreId();
     const catalog = await this.prisma.categories.findMany({
-      where: { id: { in: action.ids } },
+      where: { id: { in: action.ids }, store_id: storeId ?? -1 },
       select: { id: true, name: true, state: true },
     });
     if (catalog.length !== action.ids.length) {
@@ -2491,7 +2552,11 @@ export class ProductsBulkEditService {
 
     const brand = action.id
       ? await this.prisma.brands.findFirst({
-          where: { id: action.id, state: { not: 'archived' } },
+          where: {
+            id: action.id,
+            store_id: RequestContextService.getStoreId() ?? -1,
+            state: { not: 'archived' },
+          },
           select: { id: true, name: true },
         })
       : null;
@@ -2609,6 +2674,8 @@ export class ProductsBulkEditService {
       if (clamped) {
         warnings.push(`El ajuste dejaba el ${label} en negativo: queda en 0.`);
       }
+      // Sin cambio efectivo no se escribe el campo (apply no llama a update()).
+      if (next.equals(new Prisma.Decimal(current))) continue;
       values[field] = next.toNumber();
     }
     return { values, warnings, error: null };

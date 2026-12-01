@@ -6,7 +6,7 @@ import { ProductsBulkEditService } from './products-bulk-edit.service';
 import { ProductsService } from './products.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { AutoEntryService } from '../accounting/auto-entries/auto-entry.service';
-import { ErrorCodes } from 'src/common/errors';
+import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { BulkEditProductsDto } from './dto';
 import { ProductState } from './dto/product-enums';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -240,6 +240,45 @@ describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)
       ).rejects.toMatchObject({ errorCode: ErrorCodes.PROD_VALIDATE_001.code });
     });
 
+    // Regresión review #1482 (e) + P3-1.
+    it('REPLACE con categoría archivada ⇒ 400; REMOVE con archivada se permite', async () => {
+      seed();
+      catalog([1, 'Bebidas', 'archived']);
+      await expect(
+        service.preview(dto([1], { category_action: { mode: 'replace', ids: [1] } })),
+      ).rejects.toMatchObject({ errorCode: ErrorCodes.PROD_VALIDATE_001.code });
+
+      const preview = await service.preview(
+        dto([1], { category_action: { mode: 'remove', ids: [1] } }),
+      );
+      expect(preview.items[0].changes).toContainEqual({
+        field: 'categories',
+        current: [
+          { id: 1, name: 'Bebidas' },
+          { id: 2, name: 'Snacks' },
+        ],
+        next: [{ id: 2, name: 'Snacks' }],
+      });
+      expect(prisma.categories.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: { in: [1] }, store_id: 10 } }),
+      );
+    });
+
+    // Regresión review #1482 (c) + P3-4.
+    it('el DTO rechaza category_action/brand_action como array, ids < 1 y más de 100 ids', async () => {
+      const make = (changes: Record<string, unknown>) =>
+        plainToInstance(BulkEditProductsDto, { ids: [1], changes });
+      expect((await validate(make({ category_action: [] }))).length).toBeGreaterThan(0);
+      expect((await validate(make({ brand_action: [] }))).length).toBeGreaterThan(0);
+      expect(
+        (await validate(make({ category_action: { mode: 'add', ids: [0] } }))).length,
+      ).toBeGreaterThan(0);
+      const many = Array.from({ length: 101 }, (_, i) => i + 1);
+      expect(
+        (await validate(make({ category_action: { mode: 'add', ids: many } }))).length,
+      ).toBeGreaterThan(0);
+    });
+
     it('el DTO exige un modo explícito y al menos un id', async () => {
       const noMode = plainToInstance(
         BulkEditProductsDto,
@@ -310,7 +349,7 @@ describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)
       ).rejects.toMatchObject({ errorCode: ErrorCodes.PROD_VALIDATE_001.code });
       expect(prisma.brands.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: 99, state: { not: 'archived' } },
+          where: { id: 99, store_id: 10, state: { not: 'archived' } },
         }),
       );
       await expect(
@@ -483,6 +522,135 @@ describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)
         }),
       );
       expectNoWrites();
+    });
+
+    // Regresión review #1482 (a): el preview valida la oferta igual que update().
+    it('oferta activa: bajar el precio base por debajo de la oferta es error en el preview, igual que en el apply', async () => {
+      prisma.products.findMany.mockResolvedValue([
+        product({ is_on_sale: true, base_price: 1000, sale_price: 800 }),
+      ]);
+      const changes = {
+        price_adjustments: { base_price: { op: 'decrease_pct', value: 30 } },
+      };
+      const preview = await service.preview(dto([1], changes));
+      expect(preview.items[0]).toMatchObject({
+        status: 'error',
+        code: ErrorCodes.PROD_SALE_PRICE_001.code,
+      });
+      expect(preview.items[0].message).toContain('precio de oferta (800)');
+      expect(preview.items[0].message).toContain('precio base (700)');
+    });
+
+    it('oferta activa: subir la oferta por encima del base o cortarla en 0 es error en el preview', async () => {
+      prisma.products.findMany.mockResolvedValue([
+        product({ id: 1, is_on_sale: true, base_price: 1000, sale_price: 800 }),
+        product({ id: 2, is_on_sale: true, base_price: 1000, sale_price: 800 }),
+      ]);
+      const up = await service.preview(
+        dto([1], {
+          price_adjustments: { sale_price: { op: 'increase_amount', value: 500 } },
+        }),
+      );
+      expect(up.items[0]).toMatchObject({
+        status: 'error',
+        code: ErrorCodes.PROD_SALE_PRICE_001.code,
+      });
+      const floor = await service.preview(
+        dto([2], {
+          price_adjustments: { sale_price: { op: 'decrease_amount', value: 900 } },
+        }),
+      );
+      expect(floor.items[0]).toMatchObject({
+        status: 'error',
+        code: ErrorCodes.PROD_SALE_PRICE_001.code,
+      });
+    });
+
+    it('sin oferta activa, bajar el base no se bloquea por la oferta', async () => {
+      prisma.products.findMany.mockResolvedValue([
+        product({ is_on_sale: false, base_price: 1000, sale_price: 800 }),
+      ]);
+      const preview = await service.preview(
+        dto([1], {
+          price_adjustments: { base_price: { op: 'decrease_pct', value: 30 } },
+        }),
+      );
+      expect(preview.items[0].status).toBe('ok');
+    });
+
+    // Regresión review #1482 (c).
+    it('el DTO rechaza un ajuste enviado como array', async () => {
+      const bad = plainToInstance(BulkEditProductsDto, {
+        ids: [1],
+        changes: { price_adjustments: { base_price: [] } },
+      });
+      expect((await validate(bad)).length).toBeGreaterThan(0);
+      for (const field of ['cost_price', 'sale_price', 'profit_margin']) {
+        const other = plainToInstance(BulkEditProductsDto, {
+          ids: [1],
+          changes: { price_adjustments: { [field]: [] } },
+        });
+        expect((await validate(other)).length).toBeGreaterThan(0);
+      }
+    });
+
+    // Regresión review #1482 (d) / P2-2: archivado + desborde ⇒ mismo código.
+    it('producto archivado con desborde: preview y apply dan PROD_FIND_001', async () => {
+      prisma.products.findMany.mockResolvedValue([
+        product({ state: ProductState.ARCHIVED, profit_margin: 990 }),
+      ]);
+      productsService.update.mockRejectedValue(
+        new VendixHttpException(
+          ErrorCodes.PROD_FIND_001,
+        ),
+      );
+      const changes = {
+        price_adjustments: { profit_margin: { op: 'increase_amount', value: 50 } },
+      };
+      const preview = await service.preview(dto([1], changes));
+      expect(preview.items[0].code).toBe(ErrorCodes.PROD_FIND_001.code);
+      const result = await service.apply(dto([1], changes));
+      expect(result.results[0]).toMatchObject({
+        status: 'error',
+        code: ErrorCodes.PROD_FIND_001.code,
+      });
+    });
+
+    // P2-2: fila sin cambio efectivo con reservas activas ⇒ ok en ambos.
+    it('reservas activas y nada que escribir: preview y apply dejan la fila ok', async () => {
+      prisma.products.findMany.mockResolvedValue([product({ brand_id: null })]);
+      prisma.stock_reservations.findMany.mockResolvedValue([{ product_id: 1 }]);
+      const changes = { brand_action: { mode: 'clear' } };
+      const preview = await service.preview(dto([1], changes));
+      expect(preview.items[0].status).toBe('ok');
+      const result = await service.apply(dto([1], changes));
+      expect(result.results[0].status).toBe('ok');
+      expect(productsService.update).not.toHaveBeenCalled();
+    });
+
+    it('reservas activas con algo que escribir: el preview sigue bloqueando la fila', async () => {
+      prisma.products.findMany.mockResolvedValue([product({ brand_id: 4 })]);
+      prisma.brands.findMany.mockResolvedValue([{ id: 4, name: 'Roa' }]);
+      prisma.stock_reservations.findMany.mockResolvedValue([{ product_id: 1 }]);
+      const preview = await service.preview(
+        dto([1], { brand_action: { mode: 'clear' } }),
+      );
+      expect(preview.items[0]).toMatchObject({
+        status: 'error',
+        code: ErrorCodes.PROD_HAS_RESERVATIONS_001.code,
+      });
+    });
+
+    // P3-2: un ajuste que no cambia el valor no escribe el campo.
+    it('−20 % sobre precio 0 no llama a update()', async () => {
+      prisma.products.findMany.mockResolvedValue([product({ base_price: 0 })]);
+      const result = await service.apply(
+        dto([1], {
+          price_adjustments: { base_price: { op: 'decrease_pct', value: 20 } },
+        }),
+      );
+      expect(result.results[0].status).toBe('ok');
+      expect(productsService.update).not.toHaveBeenCalled();
     });
 
     it('el DTO rechaza operación desconocida, valor 0 y redondeo negativo', async () => {

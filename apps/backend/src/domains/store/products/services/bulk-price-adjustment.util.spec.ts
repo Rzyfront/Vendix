@@ -110,6 +110,36 @@ describe('applyPriceAdjustment (QUI-754)', () => {
     expect(r.clamped).toBe(true);
   });
 
+  // Regresión review #1482 (b): el piso va ANTES del redondeo.
+  it('piso en cero: 10 − 50 con redondeo a 100 queda en 0 y lo marca', () => {
+    const r = applyPriceAdjustment(10, {
+      op: PriceAdjustmentOp.DECREASE_AMOUNT,
+      value: 50,
+      round_to: 100,
+    });
+    expect(dec(r.next)).toBe('0.00');
+    expect(r.clamped).toBe(true);
+  });
+
+  it('piso en cero: 0,01 − 140 % queda en 0 y lo marca', () => {
+    const r = applyPriceAdjustment(0.01, {
+      op: PriceAdjustmentOp.DECREASE_PCT,
+      value: 140,
+    });
+    expect(dec(r.next)).toBe('0.00');
+    expect(r.clamped).toBe(true);
+  });
+
+  it('un positivo pequeño que el redondeo deja en 0 no se marca como corte', () => {
+    const r = applyPriceAdjustment(30, {
+      op: PriceAdjustmentOp.INCREASE_AMOUNT,
+      value: 10,
+      round_to: 100,
+    });
+    expect(dec(r.next)).toBe('0.00');
+    expect(r.clamped).toBe(false);
+  });
+
   it('declara exactamente los cuatro campos habilitados', () => {
     expect([...BULK_ADJUSTABLE_PRICE_FIELDS]).toEqual([
       'base_price',

@@ -60,8 +60,8 @@ type DecimalInput = Prisma.Decimal | number | string;
 /**
  * Aplica una instrucción relativa sobre el valor actual.
  *
- * Orden: operación → redondeo opcional al múltiplo (al más cercano, el medio
- * hacia arriba) → 2 decimales → piso en 0.
+ * Orden: operación → piso en 0 → redondeo opcional al múltiplo (al más
+ * cercano, el medio hacia arriba) → 2 decimales.
  */
 export function applyPriceAdjustment(
   current: DecimalInput,
@@ -89,6 +89,13 @@ export function applyPriceAdjustment(
       throw new Error(`Operación de ajuste desconocida: ${instruction.op}`);
   }
 
+  // Piso en 0 ANTES de redondear: un negativo que el redondeo dejaría en
+  // `-0` (p. ej. 10 − 50 con redondeo a 100, o 0,01 − 140 %) se reporta igual
+  // como cortado, para que la fila avise.
+  if (next.isNegative() && !next.isZero()) {
+    return { next: new Prisma.Decimal(0), clamped: true };
+  }
+
   if (instruction.round_to !== undefined && instruction.round_to !== null) {
     const step = new Prisma.Decimal(instruction.round_to);
     if (step.greaterThan(0)) {
@@ -101,9 +108,6 @@ export function applyPriceAdjustment(
 
   next = next.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
 
-  if (next.isNegative() && !next.isZero()) {
-    return { next: new Prisma.Decimal(0), clamped: true };
-  }
   // `-0` de Decimal se normaliza a 0.
   return { next: next.isZero() ? new Prisma.Decimal(0) : next, clamped: false };
 }
