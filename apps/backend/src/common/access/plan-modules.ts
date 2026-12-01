@@ -163,11 +163,22 @@ export function planLineForCode(code: string | null | undefined): PlanLine | nul
 // ── Keys the plan layer never blocks ──────────────────────────────────────
 
 /**
- * Dashboard, subscription (where the customer pays), account settings, help
- * and support stay open on every plan, even if a rule names them.
+ * QUI-680: configuring DIAN and the numbering resolutions is open on every
+ * plan; the plan only stops the emission (backend emission gates).
+ */
+export const PLAN_ONBOARDING_KEYS: readonly string[] = [
+  'invoicing_dian_config',
+  'invoicing_resolutions',
+];
+
+/**
+ * Dashboard, subscription (where the customer pays), account settings, help,
+ * support and the fiscal onboarding (`PLAN_ONBOARDING_KEYS`) stay open on
+ * every plan, even if a rule names them.
  */
 export function isPlanExemptKey(key: string): boolean {
   return (
+    PLAN_ONBOARDING_KEYS.includes(key) ||
     key === 'dashboard' ||
     key === 'subscription' ||
     key === 'consultations' ||
@@ -285,8 +296,9 @@ export const SALE_FLOW_API_PREFIXES: readonly string[] = [
   // POS holder warning: emission status on mount, holder check per customer.
   '/api/store/invoicing/dian-config/emission-status',
   '/api/store/invoicing/holder-check',
-  // POS confirmation modal lists the DIAN configs: GET of the list only, so
-  // creating a config (POST on the same path) stays gated.
+  // POS confirmation modal lists the DIAN configs: GET of the list only. Kept
+  // as a sale-flow entry so the POS never depends on the plan layer; writes on
+  // `invoicing/dian-config` are open anyway since QUI-680 (onboarding key).
   'GET /api/store/invoicing/dian-config$',
   // Order detail «Cobrar»: UVT threshold on mount, invoice notes after paying,
   // «Facturar» and the invoice PDF.
@@ -385,6 +397,9 @@ export function isSaleFlow(context: {
  *   - `invoicing/scan-draft`: purchase-invoice OCR (purchase orders).
  *   - `accounting/chart-of-accounts`: shared account lookups (forms, wizard).
  *   - `payroll/employees`: service providers (reservations).
+ *   - `GET fiscal/responsibilities/catalog`: DIAN responsibilities read by the
+ *     fiscal onboarding (activation wizard, legal data step), open on every
+ *     plan since QUI-680.
  * `taxes` (product tax categories) and `accounts-receivable/payable` (payment
  * collector) are not in the map at all for the same reason.
  */
@@ -394,6 +409,8 @@ export const PLAN_GATE_EXEMPT_API_PREFIXES: readonly string[] = [
   '/api/store/accounting/chart-of-accounts',
   '/api/organization/accounting/chart-of-accounts',
   '/api/store/payroll/employees',
+  'GET /api/store/fiscal/responsibilities/catalog$',
+  'GET /api/organization/fiscal/responsibilities/catalog$',
   '/api/store/subscriptions',
   '/api/store/access-gate',
   '/api/organization/access-gate',

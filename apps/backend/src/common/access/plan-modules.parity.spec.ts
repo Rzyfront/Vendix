@@ -4,6 +4,7 @@ import { MODULE_INDUSTRIES } from './module-industries';
 import {
   EMPRESARIAL_MODULE_KEYS,
   PLAN_MATRIX,
+  PLAN_ONBOARDING_KEYS,
   PLAN_MODULE_API_ROUTES,
   PLAN_MODULE_FAMILIES,
   PlanModuleRule,
@@ -137,7 +138,9 @@ describe('plan-modules — matrix invariants', () => {
   });
 
   it('no gated key is exempt (dashboard, subscription, account, help stay open)', () => {
-    for (const key of [...EMPRESARIAL_MODULE_KEYS]) {
+    for (const key of EMPRESARIAL_MODULE_KEYS.filter(
+      (k) => !PLAN_ONBOARDING_KEYS.includes(k),
+    )) {
       expect(isPlanExemptKey(key)).toBe(false);
     }
     for (const key of [
@@ -162,7 +165,35 @@ describe('plan-modules — evaluation over the seeded matrix', () => {
     for (const code of ['vendix-impulsa', 'emprendedor-pro-monthly', 'emprendedor-pro-annual']) {
       const blocked = planBlockedModules(code, rules);
       expect(blocked).toEqual(
-        [...EMPRESARIAL_MODULE_KEYS].sort(),
+        EMPRESARIAL_MODULE_KEYS.filter((k) => !PLAN_ONBOARDING_KEYS.includes(k)).sort(),
+      );
+    }
+  });
+
+  it('QUI-680: the fiscal onboarding is open on every plan; invoicing itself stays blocked', () => {
+    expect([...PLAN_ONBOARDING_KEYS].sort()).toEqual([
+      'invoicing_dian_config',
+      'invoicing_resolutions',
+    ]);
+    for (const code of ['vendix-impulsa', 'emprendedor-pro-monthly', 'emprendedor-pro-annual']) {
+      const blocked = planBlockedModules(code, rules);
+      expect(blocked).not.toContain('invoicing_dian_config');
+      expect(blocked).not.toContain('invoicing_resolutions');
+      expect(blocked).toContain('invoicing');
+      expect(blocked).toContain('payroll');
+    }
+    for (const key of PLAN_ONBOARDING_KEYS) expect(isPlanExemptKey(key)).toBe(true);
+  });
+
+  it('QUI-680: the DIAN responsibilities catalog the onboarding reads is open; the rest of fiscal stays gated', () => {
+    for (const scope of ['store', 'organization']) {
+      const catalog = `/api/${scope}/fiscal/responsibilities/catalog`;
+      expect(planModuleForApiPath(catalog, 'GET')).toBeNull();
+      expect(planModuleForApiPath(`${catalog}?scope=${scope}`, 'GET')).toBeNull();
+      expect(planModuleForApiPath(catalog, 'POST')).toBe('fiscal_operations');
+      expect(planModuleForApiPath(`${catalog}/extra`, 'GET')).toBe('fiscal_operations');
+      expect(planModuleForApiPath(`/api/${scope}/fiscal/obligations`, 'GET')).toBe(
+        'fiscal_operations',
       );
     }
   });

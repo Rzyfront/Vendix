@@ -1,8 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
+import { PlanEmissionGateService } from '../../subscriptions/services/plan-emission-gate.service';
 
 export interface EmissionGateContext {
   organization_id?: number;
@@ -10,7 +11,8 @@ export interface EmissionGateContext {
 }
 
 /**
- * Las dos compuertas que hay que cruzar ANTES de gastar un consecutivo.
+ * Las compuertas que hay que cruzar ANTES de gastar un consecutivo: área fiscal
+ * activa, plan que incluye la emisión (QUI-680) y habilitación viva.
  *
  * Vivían como métodos privados de `InvoicingService` y por eso el carril de
  * notas de crédito —que está en otro servicio— no las cruzaba. Medido en vivo el
@@ -34,6 +36,10 @@ export class InvoiceEmissionGateService {
     private readonly prisma: StorePrismaService,
     private readonly fiscalScope: FiscalScopeService,
     private readonly fiscalGate: FiscalGateService,
+    // QUI-680: opcional para no romper los specs que construyen con `new` ni
+    // contextos sin `SubscriptionsModule`; sin él no se consulta el plan.
+    @Optional()
+    private readonly planEmissionGate?: PlanEmissionGateService,
   ) {}
 
   /**
@@ -50,8 +56,14 @@ export class InvoiceEmissionGateService {
    * y el MISMO error que `InvoiceFlowService.assertInvoicingAreaActive`, para no
    * divergir del gate de send/accept.
    *
-   * Encima aplica `assertElectronicEmissionLive`: el área activa no basta cuando
-   * el tenant ya configuró FE y su habilitación sigue en trámite.
+   * Después, y sólo con el área activa, el plan (QUI-680): el onboarding fiscal
+   * está abierto en todos los planes, pero emitir exige un plan que incluya
+   * `invoicing` (`PLAN_MODULE_NOT_INCLUDED`). El orden importa: una tienda sin
+   * área activa sigue viendo «actívala en Configuración fiscal», y la que ya
+   * completó el onboarding sin plan FE ve el mensaje del plan.
+   *
+   * Por último aplica `assertElectronicEmissionLive`: el área activa no basta
+   * cuando el tenant ya configuró FE y su habilitación sigue en trámite.
    */
   async assertAreaActive(context: EmissionGateContext): Promise<void> {
     const enabled = await this.fiscalGate.isAreaEnabled(
@@ -66,6 +78,8 @@ export class InvoiceEmissionGateService {
           'Actívala en Configuración fiscal antes de emitir documentos.',
       );
     }
+
+    await this.planEmissionGate?.assertIncludes('invoicing', context);
 
     await this.assertElectronicEmissionLive(context);
   }

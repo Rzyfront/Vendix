@@ -17,6 +17,7 @@ import { AiAccessGuard } from './guards/ai-access.guard';
 import { StoreOperationsGuard } from './guards/store-operations.guard';
 import { PlanAccessGuard } from './guards/plan-access.guard';
 import { PlanAccessService } from './services/plan-access.service';
+import { PlanEmissionGateService } from './services/plan-emission-gate.service';
 import { SubscriptionBillingService } from './services/subscription-billing.service';
 import { SubscriptionPaymentService } from './services/subscription-payment.service';
 import { SubscriptionWebhookService } from './services/subscription-webhook.service';
@@ -83,6 +84,9 @@ import { NotificationsModule } from '../notifications/notifications.module';
     StoreOperationsGuard,
     PlanAccessGuard,
     PlanAccessService,
+    // QUI-680: plan check of the EMISSION (invoicing/payroll), consumed by the
+    // invoicing and payroll gates through this @Global module.
+    PlanEmissionGateService,
     SubscriptionGateConfig,
     SubscriptionBillingService,
     SubscriptionPaymentService,
@@ -132,6 +136,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
     StoreOperationsGuard,
     PlanAccessGuard,
     PlanAccessService,
+    PlanEmissionGateService,
     SubscriptionGateConfig,
     SubscriptionBillingService,
     SubscriptionPaymentService,
