@@ -296,8 +296,9 @@ export const SALE_FLOW_API_PREFIXES: readonly string[] = [
   // POS holder warning: emission status on mount, holder check per customer.
   '/api/store/invoicing/dian-config/emission-status',
   '/api/store/invoicing/holder-check',
-  // POS confirmation modal lists the DIAN configs: GET of the list only, so
-  // creating a config (POST on the same path) stays gated.
+  // POS confirmation modal lists the DIAN configs: GET of the list only. Kept
+  // as a sale-flow entry so the POS never depends on the plan layer; writes on
+  // `invoicing/dian-config` are open anyway since QUI-680 (onboarding key).
   'GET /api/store/invoicing/dian-config$',
   // Order detail «Cobrar»: UVT threshold on mount, invoice notes after paying,
   // «Facturar» and the invoice PDF.
@@ -396,6 +397,9 @@ export function isSaleFlow(context: {
  *   - `invoicing/scan-draft`: purchase-invoice OCR (purchase orders).
  *   - `accounting/chart-of-accounts`: shared account lookups (forms, wizard).
  *   - `payroll/employees`: service providers (reservations).
+ *   - `GET fiscal/responsibilities/catalog`: DIAN responsibilities read by the
+ *     fiscal onboarding (activation wizard, legal data step), open on every
+ *     plan since QUI-680.
  * `taxes` (product tax categories) and `accounts-receivable/payable` (payment
  * collector) are not in the map at all for the same reason.
  */
@@ -405,6 +409,8 @@ export const PLAN_GATE_EXEMPT_API_PREFIXES: readonly string[] = [
   '/api/store/accounting/chart-of-accounts',
   '/api/organization/accounting/chart-of-accounts',
   '/api/store/payroll/employees',
+  'GET /api/store/fiscal/responsibilities/catalog$',
+  'GET /api/organization/fiscal/responsibilities/catalog$',
   '/api/store/subscriptions',
   '/api/store/access-gate',
   '/api/organization/access-gate',

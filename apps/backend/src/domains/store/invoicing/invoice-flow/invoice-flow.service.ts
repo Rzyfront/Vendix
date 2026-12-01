@@ -1909,6 +1909,13 @@ export class InvoiceFlowService {
   async validate(id: number) {
     let invoice = await this.getInvoice(id);
     this.validateTransition(invoice.status, 'validated');
+    // QUI-680: `validate()` puede numerar un borrador sin número (más abajo),
+    // y un consecutivo gastado no se devuelve. Un borrador creado antes de
+    // bajar a un plan sin FE no puede gastarlo: el plan se juzga antes.
+    await this.planEmissionGate?.assertIncludes('invoicing', {
+      organization_id: invoice.organization_id,
+      store_id: invoice.store_id,
+    });
     await this.assertOrderPaidForEmission(invoice);
     await this.assertFiscalPeriodOpen(
       invoice.accounting_entity_id,

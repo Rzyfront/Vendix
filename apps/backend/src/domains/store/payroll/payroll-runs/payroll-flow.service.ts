@@ -106,9 +106,19 @@ export class PayrollFlowService {
     organization_id: number | null;
     store_id: number | null;
   }): Promise<void> {
+    // La corrida manda: una nómina de organización (`store_id` nulo) se juzga
+    // con el plan de la organización, no con el de la tienda de la sesión. El
+    // contexto solo suple una corrida sin organización.
+    if (run.organization_id != null) {
+      await this.plan_emission_gate?.assertIncludes('payroll', {
+        organization_id: run.organization_id,
+        store_id: run.store_id ?? null,
+      });
+      return;
+    }
     const context = RequestContextService.getContext();
     await this.plan_emission_gate?.assertIncludes('payroll', {
-      organization_id: run.organization_id ?? context?.organization_id ?? null,
+      organization_id: context?.organization_id ?? null,
       store_id: run.store_id ?? context?.store_id ?? null,
     });
   }

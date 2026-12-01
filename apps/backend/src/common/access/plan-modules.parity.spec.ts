@@ -185,6 +185,19 @@ describe('plan-modules — evaluation over the seeded matrix', () => {
     for (const key of PLAN_ONBOARDING_KEYS) expect(isPlanExemptKey(key)).toBe(true);
   });
 
+  it('QUI-680: the DIAN responsibilities catalog the onboarding reads is open; the rest of fiscal stays gated', () => {
+    for (const scope of ['store', 'organization']) {
+      const catalog = `/api/${scope}/fiscal/responsibilities/catalog`;
+      expect(planModuleForApiPath(catalog, 'GET')).toBeNull();
+      expect(planModuleForApiPath(`${catalog}?scope=${scope}`, 'GET')).toBeNull();
+      expect(planModuleForApiPath(catalog, 'POST')).toBe('fiscal_operations');
+      expect(planModuleForApiPath(`${catalog}/extra`, 'GET')).toBe('fiscal_operations');
+      expect(planModuleForApiPath(`/api/${scope}/fiscal/obligations`, 'GET')).toBe(
+        'fiscal_operations',
+      );
+    }
+  });
+
   it('Empresarial Pro includes every gated module', () => {
     expect(planBlockedModules('empresarial-pro-monthly', rules)).toEqual([]);
   });
