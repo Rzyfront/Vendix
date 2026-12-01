@@ -7,9 +7,14 @@
 --           (plan_group_code IN ('empresarial-pro','ia-business') or code
 --           starting with 'empresarial-pro' / 'ia-business'; all cycles).
 --           Expected in prod: 6 rows (3 cycles x 2 lines).
---   * FALSE on every other plan that is in the plan matrix (has at least one
---           plan_module_rules row): Vendix Impulsa and Emprendedor, all cycles.
---           Expected in prod: 6 rows.
+--   * FALSE on every plan of the Vendix Impulsa and Emprendedor lines
+--           (plan_group_code IN ('vendix-impulsa','emprendedor-pro') or code
+--           starting with 'vendix-impulsa' / 'emprendedor-pro'; every cycle,
+--           also cycles created after the matrix seed that carry no
+--           plan_module_rules row, and archived rows of the group, so a group
+--           never mixes values) and on any other plan that is in the plan
+--           matrix (has at least one plan_module_rules row).
+--           Expected in prod: 6 live rows (3 cycles x 2 lines).
 --   * NULL  on everything else (acceso-exclusivo-*, trial, promotional,
 --           legacy): "not defined", the emission gate never restricts them.
 --   No other column and no other table is touched. No row is deleted.
@@ -45,10 +50,16 @@ UPDATE "subscription_plans"
       OR "code" LIKE 'ia-business%'
        );
 
--- 2) Every other plan of the matrix does not emit (Impulsa, Emprendedor).
+-- 2) Lines that do not emit: Vendix Impulsa and Emprendedor, every cycle
+--    (with or without matrix rows), plus any other plan of the matrix.
 UPDATE "subscription_plans" sp
    SET "electronic_emission_enabled" = FALSE
  WHERE sp."electronic_emission_enabled" IS NULL
-   AND EXISTS (
-         SELECT 1 FROM "plan_module_rules" r WHERE r."plan_id" = sp."id"
+   AND (
+         sp."plan_group_code" IN ('vendix-impulsa', 'emprendedor-pro')
+      OR sp."code" LIKE 'vendix-impulsa%'
+      OR sp."code" LIKE 'emprendedor-pro%'
+      OR EXISTS (
+           SELECT 1 FROM "plan_module_rules" r WHERE r."plan_id" = sp."id"
+         )
        );
