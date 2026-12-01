@@ -67,6 +67,8 @@ export interface TableSessionView {
   guest_count: number | null;
   /** QUI-898 — notas informales del mesero; no afectan cuenta/inventario/KDS. */
   informal_notes: string | null;
+  /** QUI-1032 — versión optimista de `informal_notes` (0 si nunca se guardó). */
+  informal_notes_version: number;
   /** Only present in the response that creates a session, never persisted. */
   previous_table_status?: table_status_enum;
   /**
@@ -2866,6 +2868,7 @@ export class TableSessionsService {
   async updateInformalNotes(
     sessionId: number,
     informalNotes?: string | null,
+    expectedVersion?: number,
   ): Promise<TableSessionView> {
     const { storeId } = this.requireStoreContext();
     const session = await this.findOne(sessionId);
@@ -2875,14 +2878,47 @@ export class TableSessionsService {
 
     const clean = informalNotes?.trim() || null;
 
-    await this.prisma.table_sessions.updateMany({
-      where: { id: sessionId, store_id: storeId },
-      data: { informal_notes: clean, updated_at: new Date() },
+    // QUI-1032 — escritura optimista: solo pisa la nota si la versión sigue
+    // siendo la que el cliente leyó. Sin `expectedVersion` se mantiene el
+    // comportamiento anterior (última escritura gana) para clientes viejos.
+    const claimed = await this.prisma.table_sessions.updateMany({
+      where: {
+        id: sessionId,
+        store_id: storeId,
+        ...(expectedVersion === undefined
+          ? {}
+          : { informal_notes_version: expectedVersion }),
+      },
+      data: {
+        informal_notes: clean,
+        informal_notes_version: { increment: 1 },
+        updated_at: new Date(),
+      },
     });
 
-    this.logger.log(`Table informal notes updated: session=${sessionId}`);
+    if (claimed.count === 0) {
+      // Otra persona guardó entre la lectura y este guardado: no se pisa nada.
+      const current = await this.findOne(sessionId);
+      throw new VendixHttpException(
+        ErrorCodes.TABLE_SESSION_NOTES_CONFLICT,
+        undefined,
+        {
+          expected_version: expectedVersion,
+          current_version: current.informal_notes_version,
+          current_notes: current.informal_notes,
+        },
+      );
+    }
 
-    return this.findOne(sessionId);
+    // La versión se lee de la fila ya escrita: sin `expectedVersion` otra
+    // escritura pudo colarse entre `findOne` y `updateMany`, así que
+    // "la leída + 1" no siempre es la real.
+    const updated = await this.findOne(sessionId);
+    this.logger.log(
+      `Table informal notes updated: session=${sessionId} version=${updated.informal_notes_version}`,
+    );
+
+    return updated;
   }
 
   // ------------------------------------------------------------ customer

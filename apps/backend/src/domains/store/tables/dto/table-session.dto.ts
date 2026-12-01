@@ -230,4 +230,18 @@ export class UpdateTableSessionInformalNotesDto {
   @IsString()
   @MaxLength(2000)
   informal_notes?: string | null;
+
+  /**
+   * QUI-1032 — versión de la nota que el cliente leyó (la que vino en el
+   * `TableSessionView`). Si el servidor ya está en otra versión, el guardado
+   * se rechaza con 409 en vez de pisar la nota del otro mesero.
+   *
+   * Opcional por compatibilidad: sin ella se conserva el comportamiento de
+   * antes (última escritura gana), así una pestaña vieja no queda bloqueada.
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  expected_version?: number;
 }

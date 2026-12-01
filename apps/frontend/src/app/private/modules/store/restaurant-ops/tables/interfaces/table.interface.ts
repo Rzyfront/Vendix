@@ -124,6 +124,11 @@ export interface TableSession {
   paid_at?: string | Date | null;
   /** QUI-898 — notas informales de la mesa (texto libre, no cobra ni va a cocina). */
   informal_notes?: string | null;
+  /**
+   * QUI-1032 — versión de la nota informal. Se manda al guardar para que dos
+   * meseros no se pisen: si cambió, el backend responde 409.
+   */
+  informal_notes_version?: number;
   guest_count: number | null;
   order?: TableSessionOrder;
   table?: {
