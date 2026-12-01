@@ -15,9 +15,15 @@ const MONTHS = [
   'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
 ];
 
-/** «2026-11-19» → «19 de noviembre de 2026», sin depender de la zona horaria del navegador. */
+/**
+ * «2026-11-19» → «19 de noviembre de 2026», sin depender de la zona horaria del navegador.
+ * Si la fecha no es AAAA-MM-DD válida devuelve el texto tal cual, nunca «NaN de undefined».
+ */
 export function formatCheckedAt(isoDate: string): string {
-  const [year, month, day] = isoDate.split('-').map(Number);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (!match) return isoDate;
+  const [year, month, day] = match.slice(1).map(Number);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return isoDate;
   return `${day} de ${MONTHS[month - 1]} de ${year}`;
 }
 
@@ -40,11 +46,12 @@ export class ComparisonPageComponent {
     inject(Title),
     inject(Meta),
     {
-      title: 'Software POS con facturación electrónica en Colombia: comparativa de planes | Vendix',
+      title: 'Comparativa de software POS en Colombia con factura DIAN | Vendix',
       description:
         'Comparamos planes de software POS con facturación electrónica DIAN en Colombia: precio publicado, facturas incluidas, bodegas, restaurante y prueba gratis. Datos de las webs oficiales.',
       robots: COMPARISON_PAGE_INDEXABLE ? 'index, follow' : 'noindex, follow',
-      canonicalPath: `/${COMPARISON_PAGE_PATH}`,
+      // Sin canonical ni og:*/twitter:* mientras sea un borrador noindex.
+      canonicalPath: COMPARISON_PAGE_INDEXABLE ? `/${COMPARISON_PAGE_PATH}` : null,
     },
   );
   private readonly marketingMetadataCleanup = inject(DestroyRef).onDestroy(
