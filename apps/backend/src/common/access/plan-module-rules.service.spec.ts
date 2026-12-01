@@ -12,6 +12,7 @@ const plan = (
     state: string;
     archived_at: Date | null;
     is_promotional: boolean;
+    resellable: boolean;
     billing_cycle: string;
     sort_order: number;
     electronic_emission_enabled: boolean | null;
@@ -25,6 +26,7 @@ const plan = (
   state: extra.state ?? 'active',
   archived_at: extra.archived_at ?? null,
   is_promotional: extra.is_promotional ?? false,
+  resellable: extra.resellable ?? true,
   sort_order: extra.sort_order ?? 0,
   electronic_emission_enabled: extra.electronic_emission_enabled ?? null,
 });
@@ -213,6 +215,25 @@ describe('PlanModuleRulesService', () => {
         currency: 'COP',
         cycle: 'monthly',
       });
+    });
+
+    it('emissionOffers skips plans the customer cannot buy (resellable false)', async () => {
+      const trialEmits = plan('trial-empresarial', 0, {
+        resellable: false,
+        electronic_emission_enabled: true,
+      });
+      const svc = build(jest.fn().mockResolvedValue(ROWS), [
+        ...FLAGGED,
+        trialEmits,
+      ]);
+      await expect(svc.emissionEnabled('trial-empresarial')).resolves.toBe(true);
+      const codes = (await svc.emissionOffers()).map((o) => o.code);
+      expect(codes).not.toContain('trial-empresarial');
+      expect(codes).toEqual([
+        'empresarial-pro-monthly',
+        'ia-business',
+        'empresarial-pro-annual',
+      ]);
     });
 
     it('a plan without rules carries its flag and public data', async () => {

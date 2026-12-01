@@ -17,6 +17,8 @@ export interface PlanOffer {
 
 interface PlanRow extends PlanOffer {
   sellable: boolean;
+  /** `subscription_plans.resellable`: offered in the customer catalog. */
+  resellable: boolean;
   sort_order: number;
   /** `subscription_plans.electronic_emission_enabled` (QUI-680b, tri-state). */
   emission: boolean | null;
@@ -98,13 +100,16 @@ export class PlanModuleRulesService {
   }
 
   /**
-   * Sellable plans (active, not archived, not promotional) configured to emit
+   * Plans the customer can buy (active, not archived, not promotional and
+   * `resellable`, same as the store catalog) configured to emit
    * (`electronic_emission_enabled = true`), cheapest first. Emission paywall.
    */
   async emissionOffers(): Promise<PlanOffer[]> {
     const { plans } = await this.load();
     return [...plans.values()]
-      .filter((row) => row.sellable && row.emission === true)
+      .filter(
+        (row) => row.sellable && row.resellable && row.emission === true,
+      )
       .sort((a, b) => a.price - b.price || a.sort_order - b.sort_order)
       .map(({ code, name, price, currency, cycle }) => ({
         code,
@@ -170,6 +175,7 @@ export class PlanModuleRulesService {
           state: true,
           archived_at: true,
           is_promotional: true,
+          resellable: true,
           sort_order: true,
           electronic_emission_enabled: true,
         },
@@ -190,6 +196,7 @@ export class PlanModuleRulesService {
         cycle: plan.billing_cycle,
         sellable:
           plan.state === 'active' && !plan.archived_at && !plan.is_promotional,
+        resellable: plan.resellable,
         sort_order: plan.sort_order,
         emission: plan.electronic_emission_enabled ?? null,
       });
