@@ -942,7 +942,8 @@
                       @if (item.fulfillment_destination === 'production' && item.production_order; as po) {
                         <button
                           type="button"
-                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1 mr-1 cursor-pointer bg-muted text-text-primary border border-border hover:border-primary transition-colors"
+                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1 mr-1 cursor-pointer border hover:border-primary transition-colors"
+                          [class]="productionStatusClass(po)"
                           [attr.title]="'Ver la orden de producción ' + (po.order_number || '#' + po.id)"
                           (click)="openProductionDetail(po)"
                         >

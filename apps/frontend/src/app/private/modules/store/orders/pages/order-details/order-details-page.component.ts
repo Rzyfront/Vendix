@@ -1556,6 +1556,26 @@ export class OrderDetailsPageComponent {
     return ProductionOrdersService.statusLabelSafe(po.status);
   }
 
+  /**
+   * Color del chip de la orden de producción según su estado, con la misma
+   * escala que ya usa el módulo de producción (`statusBadgeVariant`): en
+   * espera neutro, en producción ámbar, finalizada verde, cancelada rojo.
+   * Paleta remapeada del tema (gray/amber/emerald/red → tokens), legible en
+   * claro y oscuro igual que `kitchenBadgeClass`.
+   */
+  productionStatusClass(po: OrderItemProductionOrder): string {
+    switch (ProductionOrdersService.statusBadgeVariant(po.status)) {
+      case 'primary':
+        return 'bg-amber-100 text-amber-800 border-amber-200';
+      case 'success':
+        return 'bg-emerald-100 text-emerald-800 border-emerald-200';
+      case 'error':
+        return 'bg-red-100 text-red-700 border-red-200';
+      default:
+        return 'bg-gray-100 text-gray-700 border-gray-200';
+    }
+  }
+
   openProductionDetail(po: OrderItemProductionOrder): void {
     this.productionDetailId.set(po.id);
     this.showProductionDetail.set(true);
