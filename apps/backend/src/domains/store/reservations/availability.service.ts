@@ -3,6 +3,7 @@ import { stationChargesOnline } from '../service-stations/station-online-charge.
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { Prisma, booking_status_enum, booking_mode_enum } from '@prisma/client';
 import { BusinessHoursService } from './business-hours/business-hours.service';
+import { ProvidersService } from './providers/providers.service';
 import {
   resolveStoreTimezone,
   localCivil,
@@ -55,6 +56,7 @@ export class AvailabilityService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly businessHoursService: BusinessHoursService,
+    private readonly providersService: ProvidersService,
   ) {}
 
   /**
@@ -1243,6 +1245,8 @@ export class AvailabilityService {
       }>;
     }>
   > {
+    await this.providersService.assertProviderInStore(providerId);
+
     // 1. The provider's effective weekly blocks (Parte 1: store hours or own)
     const schedules = await this.businessHoursService.loadProviderBlocks([providerId]);
 

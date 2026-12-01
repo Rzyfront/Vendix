@@ -1,5 +1,8 @@
+import { NotFoundException } from '@nestjs/common';
+import { RequestContextService } from '@common/context/request-context.service';
 import { AvailabilityService } from './availability.service';
 import { BusinessHoursService } from './business-hours/business-hours.service';
+import { ProvidersService } from './providers/providers.service';
 
 /**
  * Parte 1: the REAL provider-blocks reader (`loadProviderBlocks`) over the
@@ -115,8 +118,9 @@ describe('AvailabilityService — business hours integration', () => {
       },
     };
 
+    const hoursService = withProviderBlocks(businessHoursService, prisma);
     return {
-      service: new AvailabilityService(prisma, withProviderBlocks(businessHoursService, prisma)),
+      service: new AvailabilityService(prisma, hoursService, new ProvidersService(prisma, hoursService)),
       prisma,
       businessHoursService,
     };
@@ -271,8 +275,9 @@ describe('AvailabilityService — provider_required never returns generic slots 
         findUnique: jest.fn().mockResolvedValue(null),
       },
     };
+    const hoursService = withProviderBlocks(businessHoursService, prisma);
     return {
-      service: new AvailabilityService(prisma, withProviderBlocks(businessHoursService, prisma)),
+      service: new AvailabilityService(prisma, hoursService, new ProvidersService(prisma, hoursService)),
       prisma,
     };
   }
@@ -352,7 +357,8 @@ describe('AvailabilityService — free_booking longer than the open day (multi-d
         findUnique: jest.fn().mockResolvedValue(null),
       },
     };
-    return new AvailabilityService(prisma, withProviderBlocks(businessHoursService, prisma));
+    const hoursService = withProviderBlocks(businessHoursService, prisma);
+    return new AvailabilityService(prisma, hoursService, new ProvidersService(prisma, hoursService));
   }
   const tour = (minutes: number) => ({
     id: 10,
@@ -451,7 +457,8 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
       service_station_exceptions: { findMany: jest.fn().mockResolvedValue([]) },
       service_allocations: { findMany: jest.fn().mockResolvedValue(opts.allocations ?? []) },
     };
-    return { service: new AvailabilityService(prisma, withProviderBlocks(businessHoursService, prisma)), prisma };
+    const hoursService = withProviderBlocks(businessHoursService, prisma);
+    return { service: new AvailabilityService(prisma, hoursService, new ProvidersService(prisma, hoursService)), prisma };
   }
 
   const nightStore = [{ day_of_week: 5, start_time: '18:00', end_time: '03:00' }];
@@ -1116,5 +1123,85 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
       });
       await expect(service.getAvailableSlots(10, FRIDAY, FRIDAY)).resolves.toEqual([]);
     });
+  });
+});
+
+describe('AvailabilityService.getProviderDatesWithBookings — cross-tenant isolation (QUI-1038)', () => {
+  const CALLER_STORE_ID = 70;
+  const OTHER_STORE_ID = 67;
+
+  afterEach(() => jest.restoreAllMocks());
+
+  function build() {
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+      store_id: CALLER_STORE_ID,
+      organization_id: 1,
+    } as any);
+
+    const storeProviders = [
+      { id: 3, store_id: OTHER_STORE_ID, uses_store_hours: false },
+      { id: 8, store_id: CALLER_STORE_ID, uses_store_hours: false },
+    ];
+    const prisma: any = {
+      service_providers: {
+        findFirst: jest.fn(({ where }) =>
+          Promise.resolve(
+            storeProviders.find(
+              (p) =>
+                p.id === where.id &&
+                (where.store_id === undefined || p.store_id === where.store_id),
+            ) ?? null,
+          ),
+        ),
+        findMany: jest.fn(({ where }) =>
+          Promise.resolve(
+            storeProviders.filter(
+              (p) => (where?.id?.in ?? []).includes(p.id) && p.store_id === CALLER_STORE_ID,
+            ),
+          ),
+        ),
+      },
+      provider_schedules: {
+        findMany: jest.fn().mockResolvedValue([
+          { provider_id: 8, day_of_week: 5, block_order: 0, start_time: '09:00', end_time: '17:00', is_active: true },
+        ]),
+      },
+      provider_exceptions: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      bookings: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+    };
+    const hours = withProviderBlocks({ loadStoreWindows: jest.fn().mockResolvedValue(new Map()) }, prisma);
+    const providersService = new ProvidersService(prisma, hours);
+    const service = new AvailabilityService(prisma, hours, providersService);
+    return { service, prisma };
+  }
+
+  it('rejects with 404 when provider belongs to another store and never reads schedules, exceptions or bookings', async () => {
+    const { service, prisma } = build();
+
+    await expect(
+      service.getProviderDatesWithBookings(3, '2026-11-13', '2026-11-13'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.provider_schedules.findMany).not.toHaveBeenCalled();
+    expect(prisma.provider_exceptions.findMany).not.toHaveBeenCalled();
+    expect(prisma.bookings.findMany).not.toHaveBeenCalled();
+  });
+
+  it('returns the dates normally when provider belongs to the same store', async () => {
+    const { service } = build();
+
+    const dates = await service.getProviderDatesWithBookings(8, '2026-11-13', '2026-11-13');
+    expect(dates).toEqual([
+      {
+        date: '2026-11-13',
+        day_of_week: 5,
+        has_schedule: true,
+        booking_count: 0,
+        bookings: [],
+      },
+    ]);
   });
 });
