@@ -128,18 +128,25 @@ export interface DepositSummary {
  * applyDeposit` creates it and increments `total_paid`), so only the part
  * still available is subtracted — never the applied amount twice.
  * `pending_balance = max(0, grand_total − total_paid − available)`.
+ * A cancelled or refunded order owes nothing (`grand_total` is kept only for
+ * history), so its `pending_balance` is `0.00` and whatever is left of the
+ * deposit is never counted against it.
  */
 export function depositSummary(
   rows: readonly DepositRow[],
   order: {
     grand_total: Prisma.Decimal | number | string | null | undefined;
     total_paid: Prisma.Decimal | number | string | null | undefined;
+    state?: string | null;
   },
 ): DepositSummary {
   const totals = depositTotals(rows);
-  const pending = new Prisma.Decimal(order.grand_total ?? 0)
-    .sub(new Prisma.Decimal(order.total_paid ?? 0))
-    .sub(totals.balance);
+  const closed = order.state === 'cancelled' || order.state === 'refunded';
+  const pending = closed
+    ? ZERO
+    : new Prisma.Decimal(order.grand_total ?? 0)
+        .sub(new Prisma.Decimal(order.total_paid ?? 0))
+        .sub(totals.balance);
   return {
     received: totals.received.toFixed(2),
     applied: totals.applied.toFixed(2),
@@ -177,7 +184,7 @@ export function depositTimelineEvents(
     status: string;
     amount: Prisma.Decimal | number | string;
     method?: string | null;
-    created_at: Date | string;
+    created_at: Date | string | null;
   }[],
 ) {
   return rows

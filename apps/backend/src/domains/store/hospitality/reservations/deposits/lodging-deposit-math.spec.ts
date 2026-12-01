@@ -136,6 +136,47 @@ describe('QUI-1063 — deposit summary of a lodging order', () => {
 
     expect(summary.pending_balance).toBe('0.00');
   });
+
+  it('a retained penalty no longer counts as available for the order', () => {
+    const summary = depositSummary(
+      [
+        { kind: 'received', status: 'completed', amount: 100000 },
+        { kind: 'retained', status: 'completed', amount: 40000 },
+      ],
+      { grand_total: '450000.00', total_paid: '0.00', state: 'draft' },
+    );
+
+    expect(summary).toEqual({
+      received: '100000.00',
+      applied: '0.00',
+      retained: '40000.00',
+      available: '60000.00',
+      pending_balance: '390000.00',
+    });
+  });
+
+  it('a cancelled or refunded order owes nothing, retained or not', () => {
+    const rows = [
+      { kind: 'received' as const, status: 'completed' as const, amount: 100000 },
+      { kind: 'retained' as const, status: 'completed' as const, amount: 100000 },
+    ];
+
+    const cancelled = depositSummary(rows, {
+      grand_total: '450000.00',
+      total_paid: '0.00',
+      state: 'cancelled',
+    });
+    expect(cancelled.retained).toBe('100000.00');
+    expect(cancelled.available).toBe('0.00');
+    expect(cancelled.pending_balance).toBe('0.00');
+
+    const refunded = depositSummary(
+      [{ kind: 'received', status: 'completed', amount: 100000 }],
+      { grand_total: '450000.00', total_paid: '0.00', state: 'refunded' },
+    );
+    expect(refunded.available).toBe('100000.00');
+    expect(refunded.pending_balance).toBe('0.00');
+  });
 });
 
 describe('QUI-1063 — deposit history steps', () => {
@@ -170,5 +211,13 @@ describe('QUI-1063 — deposit history steps', () => {
     expect(received.created_at).toBe(at);
     expect(applied.payload.label).toBe('Anticipo aplicado a la cuenta · Reserva H-0026');
     expect(retained.payload.label).toBe('Anticipo retenido por penalidad · Reserva H-0026');
+  });
+
+  it('keeps a row whose nullable created_at is null', () => {
+    const [step] = depositTimelineEvents('H-0026', [
+      { id: 9, kind: 'received', status: 'completed', amount: 1000, method: 'cash', created_at: null },
+    ]);
+
+    expect(step.created_at).toBeNull();
   });
 });

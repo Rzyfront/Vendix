@@ -46,6 +46,7 @@ describe('OrdersService.getTimeline — lodging deposit steps', () => {
             status: 'completed',
             amount: '60000.00',
             method: null,
+            payment_id: 900,
             created_at: new Date('2026-11-30T10:00:00Z'),
           },
         ],
@@ -115,6 +116,85 @@ describe('OrdersService.getTimeline — lodging deposit steps', () => {
     });
     expect(orderHistoryService.record).not.toHaveBeenCalled();
     expect(prisma.order_events.create).not.toHaveBeenCalled();
+  });
+
+  it('legacy:false — the payment applyDeposit created is annotated, not duplicated', async () => {
+    mockRequestContext({ store_id: 1, organization_id: 5, user_id: 3 });
+    const { service } = build([
+      {
+        id: 2,
+        event_type: 'payment_registered',
+        from_state: null,
+        to_state: null,
+        users: null,
+        actor_source: 'system',
+        payment_id: 900,
+        order_item_id: null,
+        amount: '60000.00',
+        payload: { method: 'lodging_deposit' },
+        created_at: new Date('2026-11-30T10:00:00Z'),
+      },
+      {
+        id: 3,
+        event_type: 'payment_registered',
+        from_state: null,
+        to_state: null,
+        users: null,
+        actor_source: 'http',
+        payment_id: 901,
+        order_item_id: null,
+        amount: '5000.00',
+        payload: null,
+        created_at: new Date('2026-11-30T11:00:00Z'),
+      },
+    ]);
+
+    const result = await service.getTimeline(ORDER_ID);
+    const events = result.events as any[];
+
+    expect(result.legacy).toBe(false);
+    expect(events.map((evt) => evt.id)).toEqual(['lodging-deposit-10', 2, 3]);
+    expect(events[1].payload).toEqual({
+      method: 'lodging_deposit',
+      lodging_deposit_applied: { reservation_number: 'H-0026' },
+    });
+    // A regular payment is left as it was.
+    expect(events[2].payload).toBeNull();
+  });
+
+  it('legacy:false — a null created_at sorts as 0 instead of NaN', async () => {
+    mockRequestContext({ store_id: 1, organization_id: 5, user_id: 3 });
+    const { service, findOne } = build([
+      {
+        id: 1,
+        event_type: 'state_changed',
+        from_state: null,
+        to_state: 'draft',
+        users: null,
+        actor_source: 'system',
+        payment_id: null,
+        order_item_id: null,
+        amount: null,
+        payload: null,
+        created_at: new Date('2026-11-29T00:00:00Z'),
+      },
+    ]);
+    findOne.mockResolvedValue({
+      id: ORDER_ID,
+      lodging_folio: {
+        reservation: {
+          reservation_number: 'H-0026',
+          deposits: [
+            { id: 20, kind: 'received', status: 'completed', amount: '1000.00', method: 'cash', created_at: null },
+          ],
+          deposit_movements: [],
+        },
+      },
+    } as any);
+
+    const result = await service.getTimeline(ORDER_ID);
+
+    expect((result.events as any[]).map((evt) => evt.id)).toEqual(['lodging-deposit-20', 1]);
   });
 
   it('legacy:true with no audit_logs still shows the deposit steps, newest first', async () => {
