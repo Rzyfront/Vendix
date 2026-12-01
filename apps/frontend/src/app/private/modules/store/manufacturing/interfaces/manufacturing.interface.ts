@@ -212,6 +212,8 @@ export interface ManufacturingPlant {
   input_location?: ManufacturingPlantLocationRef | null;
   output_location?: ManufacturingPlantLocationRef | null;
   manager?: { id: number; first_name: string | null; last_name: string | null } | null;
+  /** Products assigned to the plant (archived ones excluded). Only in list responses. */
+  product_count?: number;
 }
 
 export interface ManufacturingPlantManager {

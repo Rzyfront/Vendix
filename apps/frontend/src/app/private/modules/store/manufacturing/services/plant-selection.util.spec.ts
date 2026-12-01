@@ -7,7 +7,9 @@ import {
   orderPlantOptions,
   plantSessionStorageKey,
   PlantRef,
+  ALL_PLANTS,
   resolveSessionPlantId,
+  resolveSessionPlantSelection,
 } from './plant-selection.util';
 
 /** QUI-1013 — choosing the plant of an order and of the production session. */
@@ -38,6 +40,17 @@ describe('plant-selection.util (QUI-1013)', () => {
       expect(resolveSessionPlantId(plants, '3', null)).toBe(1);
       expect(resolveSessionPlantId(plants, '99', 'abc')).toBe(1);
       expect(resolveSessionPlantId(plants, '', '2')).toBe(2);
+    });
+
+    it('«Todas las plantas» (all) reads the whole store and is remembered like a plant', () => {
+      const plants = [plant(1), plant(2), plant(3)];
+      expect(resolveSessionPlantSelection(plants, ALL_PLANTS, '2')).toBe(ALL_PLANTS);
+      expect(resolveSessionPlantSelection(plants, null, ALL_PLANTS)).toBe(ALL_PLANTS);
+      // A concrete plant in the URL still wins over a stored «all».
+      expect(resolveSessionPlantSelection(plants, '3', ALL_PLANTS)).toBe(3);
+      expect(resolveSessionPlantId(plants, ALL_PLANTS, null)).toBeNull();
+      // With one plant there is nothing to choose: «all» is ignored.
+      expect(resolveSessionPlantSelection([plant(1)], ALL_PLANTS, null)).toBeNull();
     });
 
     it('remembers the plant per store', () => {

@@ -53,6 +53,9 @@
                 <p class="text-xs text-text-secondary">
                   Responsable: {{ managerName(plant.manager) ?? 'Sin responsable' }}
                 </p>
+                <p class="text-xs text-text-secondary">
+                  {{ productCountLabel(plant.product_count ?? 0) }}
+                </p>
               </div>
               <div class="flex gap-2">
                 <app-button variant="outline" size="sm" (clicked)="openPlantForm(plant)">

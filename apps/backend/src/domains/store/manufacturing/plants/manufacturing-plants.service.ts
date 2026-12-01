@@ -54,10 +54,20 @@ export class ManufacturingPlantsService {
     const plants = await this.prisma.manufacturing_plants.findMany({
       where: query?.include_inactive ? {} : { is_active: true },
       orderBy: { id: 'asc' },
-      include: PLANT_INCLUDE,
+      include: {
+        ...PLANT_INCLUDE,
+        // Productos asignados a la planta (sin archivados), para Configuración.
+        _count: {
+          select: { products_produced: { where: { state: { not: 'archived' } } } },
+        },
+      },
     });
     const mainId = plants.find((p) => p.is_active)?.id ?? null;
-    return plants.map((p) => ({ ...p, is_main: p.id === mainId }));
+    return plants.map(({ _count, ...p }) => ({
+      ...p,
+      is_main: p.id === mainId,
+      product_count: _count?.products_produced ?? 0,
+    }));
   }
 
   async findOne(id: number) {

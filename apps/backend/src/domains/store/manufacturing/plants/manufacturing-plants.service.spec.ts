@@ -176,6 +176,23 @@ describe('ManufacturingPlantsService', () => {
         [3, false],
       ]);
     });
+
+    it('cuenta los productos asignados a cada planta sin contar los archivados', async () => {
+      plants = [
+        plant({ id: 1, _count: { products_produced: 4 } }),
+        plant({ id: 2, name: 'B', _count: { products_produced: 0 } }),
+      ];
+      const rows = await service.findAll();
+      expect(rows.map((r) => [r.id, r.product_count])).toEqual([
+        [1, 4],
+        [2, 0],
+      ]);
+      expect(rows[0]).not.toHaveProperty('_count');
+      const include = prisma.manufacturing_plants.findMany.mock.calls[0][0].include;
+      expect(include._count).toEqual({
+        select: { products_produced: { where: { state: { not: 'archived' } } } },
+      });
+    });
   });
 
   describe('resolveForOrder', () => {

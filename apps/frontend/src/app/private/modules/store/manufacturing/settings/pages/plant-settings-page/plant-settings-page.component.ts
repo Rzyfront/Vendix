@@ -30,7 +30,7 @@ import {
 } from '../../../interfaces';
 import { ManufacturingPlantsService, ManufacturingSettingsService } from '../../../services';
 import { PlantFormModalComponent } from '../../components/plant-form-modal/plant-form-modal.component';
-import { managerName } from '../../components/plant-form-modal/plant-form.util';
+import { managerName, productCountLabel } from '../../components/plant-form-modal/plant-form.util';
 import { InventoryService } from '../../../../inventory/services/inventory.service';
 
 interface SettingsFormShape {
@@ -78,6 +78,7 @@ export class PlantSettingsPageComponent implements OnInit {
   readonly plantModalOpen = signal(false);
   readonly editingPlant = signal<ManufacturingPlant | null>(null);
   readonly managerName = managerName;
+  readonly productCountLabel = productCountLabel;
 
   readonly costMethodOptions: SelectorOption[] = [
     {

@@ -7,9 +7,10 @@ import { activeStoreId } from '../../../../../core/utils/store-scoped-cache';
 import { ManufacturingPlant } from '../interfaces';
 import { ManufacturingPlantsService } from './manufacturing-plants.service';
 import {
+  ALL_PLANTS,
   activePlants,
   plantSessionStorageKey,
-  resolveSessionPlantId,
+  resolveSessionPlantSelection,
 } from './plant-selection.util';
 
 /**
@@ -17,6 +18,8 @@ import {
  * día). With several active plants the screen shows one plant at a time: the
  * `?plant_id=` of the URL, else the last plant used on this device (per
  * store), else the main plant. With one plant (or none) nothing is filtered.
+ * «Todas las plantas» (`?plant_id=all`) reads the whole store and the screens
+ * group the day by plant.
  */
 export interface PlantSession {
   /** Active plants of the store (empty outside Planta). */
@@ -26,13 +29,15 @@ export interface PlantSession {
   /** Plant to filter by, or `null` for the whole store. */
   readonly plantId: Signal<number | null>;
   readonly plantName: Signal<string | null>;
+  /** «Todas las plantas» is selected (two or more plants): group the day by plant. */
+  readonly allPlants: Signal<boolean>;
   /** The selector only appears with two or more active plants. */
   readonly showPicker: Signal<boolean>;
-  select(plantId: number): void;
+  select(plantId: number | typeof ALL_PLANTS): void;
   /** `(change)` handler of the plant `<select>`. */
   selectFrom(event: Event): void;
   /** `{ plant_id }` to carry the plant to the sibling screen, or `{}`. */
-  queryParams(): { plant_id?: number };
+  queryParams(): { plant_id?: number | typeof ALL_PLANTS };
 }
 
 /**
@@ -67,9 +72,16 @@ export function injectPlantSession(enabled: boolean): PlantSession {
       });
   }
 
-  const plantId = computed(() => resolveSessionPlantId(plants(), queryPlant(), stored()));
+  const selection = computed(() =>
+    resolveSessionPlantSelection(plants(), queryPlant(), stored()),
+  );
+  const plantId = computed(() => {
+    const value = selection();
+    return value === ALL_PLANTS ? null : value;
+  });
+  const allPlants = computed(() => selection() === ALL_PLANTS);
 
-  const select = (id: number): void => {
+  const select = (id: number | typeof ALL_PLANTS): void => {
     stored.set(String(id));
     writeStorage(storageKey, String(id));
     void router.navigate([], {
@@ -84,15 +96,21 @@ export function injectPlantSession(enabled: boolean): PlantSession {
     ready: ready.asReadonly(),
     plantId,
     plantName: computed(() => plants().find((p) => p.id === plantId())?.name ?? null),
+    allPlants,
     showPicker: computed(() => plants().length > 1),
     select,
     selectFrom(event: Event): void {
-      const id = Number((event.target as HTMLSelectElement).value);
+      const raw = (event.target as HTMLSelectElement).value;
+      if (raw === ALL_PLANTS) {
+        select(ALL_PLANTS);
+        return;
+      }
+      const id = Number(raw);
       if (Number.isInteger(id) && id > 0) select(id);
     },
-    queryParams(): { plant_id?: number } {
-      const id = plantId();
-      return id != null ? { plant_id: id } : {};
+    queryParams(): { plant_id?: number | typeof ALL_PLANTS } {
+      const value = selection();
+      return value != null ? { plant_id: value } : {};
     },
   };
 }

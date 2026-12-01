@@ -1755,6 +1755,9 @@ export class ProductionOrdersService {
       created_at: true,
       order_id: true,
       estimated_minutes: true,
+      // Planta: la lista del día muestra y agrupa por planta.
+      plant_id: true,
+      plant: { select: { name: true } },
       product: { select: { name: true, preparation_time_minutes: true } },
       product_variant: { select: { name: true } },
       sale_order: {
@@ -1883,6 +1886,8 @@ export class ProductionOrdersService {
             r.estimated_minutes ?? r.product?.preparation_time_minutes ?? null,
           due_date: iso(r.due_date),
           created_at: r.created_at.toISOString(),
+          plant_id: r.plant_id ?? null,
+          plant_name: r.plant?.name ?? null,
         })),
         _anchor: anchor.getTime(),
       };
