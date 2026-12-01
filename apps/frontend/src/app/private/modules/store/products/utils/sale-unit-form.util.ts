@@ -449,6 +449,37 @@ export function summaryText(
   return parts.join(' · ');
 }
 
+/**
+ * QUI-978 — Unidad de compra por defecto: la principal, si se puede comprar en
+ * ella (misma dimensión que el inventario y no menor). `null` para pieza o
+ * cuando la principal no sirve como compra. No mira `state.purchaseUomId`: el
+ * llamador decide si ya hay una elegida.
+ *
+ * Sin unidad de compra la cantidad y el costo de la compra se toman en la
+ * unidad de inventario: «1000» a $20.000 entraba como 1000 g a $20.000 cada
+ * gramo, aunque la pantalla dijera «Costo por kg».
+ */
+export function principalAsPurchaseUomId(
+  state: SaleUnitFormState,
+  catalog: readonly UnitOfMeasure[],
+): number | null {
+  const principal = principalUnit(state, catalog);
+  if (!principal) return null;
+  const ok = compatiblePurchaseUnits(stockUomOf(state, catalog), catalog).some(
+    (u) => Number(u.id) === Number(principal.id),
+  );
+  return ok ? Number(principal.id) : null;
+}
+
+/** `true` si el inventario se cuenta en masa o volumen (la recepción exige unidad de compra). */
+export function stockIsMassOrVolume(
+  state: SaleUnitFormState,
+  catalog: readonly UnitOfMeasure[],
+): boolean {
+  const stock = stockUomOf(state, catalog);
+  return stock?.dimension === 'mass' || stock?.dimension === 'volume';
+}
+
 /** `true` si la principal es de masa (kg, g, lb...): aplica el código de balanza (S12). */
 export function isMassPrincipal(
   state: SaleUnitFormState,

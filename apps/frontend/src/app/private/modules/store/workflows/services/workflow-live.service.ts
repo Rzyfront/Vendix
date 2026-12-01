@@ -1,6 +1,7 @@
-import { Injectable } from '@angular/core';
+import { Injectable, inject } from '@angular/core';
 import { Observable, debounceTime, filter, share } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
+import { StreamTicketService } from '../../../../../core/services/stream-ticket.service';
 import { WorkflowLiveEvent } from '../interfaces/workflow-board.interfaces';
 
 const MAX_BACKOFF_MS = 30_000;
@@ -13,12 +14,13 @@ export const LIVE_DEBOUNCE_MS = 500;
  * closes when the last one leaves, so a page that is gone costs no connection.
  *
  * The server sends `workflow` events with ids only; pages re-read over REST.
- * EventSource cannot send headers, so the token goes in `?token=` like the
- * other Vendix streams. Reconnection is explicit with backoff and emits a
- * `resync` because events sent while disconnected are lost.
+ * EventSource cannot send headers, so it uses an ephemeral single-use
+ * `?stream_ticket=` via `StreamTicketService`. Reconnection is explicit with
+ * backoff and emits a `resync` because events sent while disconnected are lost.
  */
 @Injectable({ providedIn: 'root' })
 export class WorkflowLiveService {
+  private readonly streamTicket = inject(StreamTicketService);
   private readonly url = `${environment.apiUrl}/store/workflows/live/stream`;
 
   readonly events$: Observable<WorkflowLiveEvent> = new Observable<WorkflowLiveEvent>(
@@ -26,42 +28,59 @@ export class WorkflowLiveService {
       let source: EventSource | null = null;
       let timer: ReturnType<typeof setTimeout> | null = null;
       let attempt = 0;
+      let openGen = 0;
       let stopped = false;
 
       const retry = () => {
         if (stopped) return;
         attempt += 1;
-        timer = setTimeout(open, Math.min(MAX_BACKOFF_MS, 1000 * 2 ** (attempt - 1)));
+        timer = setTimeout(
+          () => void open(),
+          Math.min(MAX_BACKOFF_MS, 1000 * 2 ** (attempt - 1)),
+        );
       };
 
-      const open = () => {
+      const open = async () => {
         timer = null;
-        const token = this.readAccessToken();
-        if (!token) {
+        if (stopped) return;
+        const gen = ++openGen;
+
+        let streamUrl: string;
+        try {
+          streamUrl = await this.streamTicket.streamUrl(this.url);
+        } catch (err) {
+          if (stopped || gen !== openGen) return;
+          if (this.streamTicket.isAuthError(err)) return;
           retry();
           return;
         }
-        const es = new EventSource(`${this.url}?token=${encodeURIComponent(token)}`);
+
+        if (stopped || gen !== openGen) return;
+
+        const es = new EventSource(streamUrl);
         source = es;
         es.onopen = () => {
+          if (stopped || source !== es) return;
           const wasRetry = attempt > 0;
           attempt = 0;
           if (wasRetry) subscriber.next({ kind: 'resync', instance_id: null });
         };
         es.addEventListener('workflow', (message) => {
+          if (stopped || source !== es) return;
           const event = this.parse((message as MessageEvent).data);
           if (event) subscriber.next(event);
         });
         es.onerror = () => {
           es.close();
           if (source === es) source = null;
-          retry();
+          if (!stopped && gen === openGen) retry();
         };
       };
 
-      open();
+      void open();
       return () => {
         stopped = true;
+        openGen += 1;
         if (timer) clearTimeout(timer);
         source?.close();
         source = null;
@@ -92,15 +111,6 @@ export class WorkflowLiveService {
         instance_id: raw.instance_id,
         ...(typeof raw.task_id === 'number' ? { task_id: raw.task_id } : {}),
       };
-    } catch {
-      return null;
-    }
-  }
-
-  private readAccessToken(): string | null {
-    try {
-      const raw = localStorage.getItem('vendix_auth_state');
-      return raw ? (JSON.parse(raw)?.tokens?.access_token ?? null) : null;
     } catch {
       return null;
     }

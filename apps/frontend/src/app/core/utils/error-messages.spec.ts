@@ -618,3 +618,29 @@ describe('ERROR_MESSAGES — SYS_BUSY_001 (sistema ocupado, 503)', () => {
     expect(parsed.userMessage).not.toBe(DEFAULT_ERROR_MESSAGE);
   });
 });
+
+/**
+ * QUI-1063 — reactivar una orden de reserva de hotel: el 409 y el motivo del
+ * botón deshabilitado deben leerse en español, nunca el genérico ni inglés.
+ */
+describe('ERROR_MESSAGES — ORD_RESERVATION_LOCKED_001 (orden de reserva de hotel)', () => {
+  it('tiene copy propia en español que manda a gestionar desde la reserva', () => {
+    expect(ERROR_MESSAGES['ORD_RESERVATION_LOCKED_001']).toContain('reserva de hotel');
+    expect(ERROR_MESSAGES['ORD_RESERVATION_LOCKED_001']).not.toBe(DEFAULT_ERROR_MESSAGE);
+  });
+
+  it('parseApiError resuelve el 409 a un mensaje en español (no el genérico)', () => {
+    const parsed = parseApiError({
+      error: {
+        statusCode: 409,
+        error_code: 'ORD_RESERVATION_LOCKED_001',
+        message:
+          'Esta orden pertenece a una reserva de hotel: se gestiona desde la reserva, no se reactiva aquí',
+      },
+    });
+
+    expect(parsed.errorCode).toBe('ORD_RESERVATION_LOCKED_001');
+    expect(parsed.userMessage).not.toBe(DEFAULT_ERROR_MESSAGE);
+    expect(parsed.userMessage).toContain('reserva de hotel');
+  });
+});

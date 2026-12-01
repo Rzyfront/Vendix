@@ -2,10 +2,12 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { environment } from '../../../environments/environment';
+import { StreamTicketService } from './stream-ticket.service';
 
 @Injectable({ providedIn: 'root' })
 export class NotificationsApiService {
   private http = inject(HttpClient);
+  private streamTicket = inject(StreamTicketService);
   private baseUrl = `${environment.apiUrl}/store/notifications`;
 
   getAll(params?: any): Observable<any> {
@@ -36,15 +38,7 @@ export class NotificationsApiService {
     return this.http.patch(`${this.baseUrl}/subscriptions`, data);
   }
 
-  getSseUrl(): string {
-    const auth_state = localStorage.getItem('vendix_auth_state');
-    if (!auth_state) {
-      return '';
-    }
-    const token = JSON.parse(auth_state)?.tokens?.access_token;
-    if (!token) {
-      return '';
-    }
-    return `${this.baseUrl}/stream?token=${token}`;
+  getSseUrl(): Promise<string> {
+    return this.streamTicket.streamUrl(`${this.baseUrl}/stream`);
   }
 }

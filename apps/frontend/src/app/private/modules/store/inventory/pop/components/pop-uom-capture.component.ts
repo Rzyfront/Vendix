@@ -322,6 +322,14 @@ export class PopUomCaptureComponent {
    */
   readonly initialUnitCost = input<number>(0);
   readonly initialQuantity = input<number>(1);
+  /**
+   * QUI-978 — `initialUnitCost` viene por UNIDAD DE INVENTARIO (el
+   * `cost_price` del producto: $20 el gramo) y no por unidad de compra. Con
+   * `externalUnits` se convierte a la unidad de compra al sembrar ($20.000 el
+   * kg). Sin esto el campo decía 20 con «Compra = kg» y la línea viajaba con el
+   * costo del gramo como si fuera el del kilo.
+   */
+  readonly initialCostPerStockUnit = input<boolean>(false);
 
   // ----------------------------------------------------------------
   // Outputs
@@ -354,6 +362,14 @@ export class PopUomCaptureComponent {
    *   - `total` → user typed total       → unit recalculates.
    */
   readonly lastEdited = signal<'unit' | 'total' | 'quantity'>('unit');
+
+  /**
+   * QUI-978 — Unidad en la que está expresado `unitCost` con unidades
+   * externas (la sección «Unidad de venta»). Cambiar «Compra» de kg a lb
+   * reexpresa el costo en la nueva unidad en vez de dejar el número del kilo
+   * como precio de la libra. `null` = sin base conocida (no convierte).
+   */
+  private costBasisUomId: number | null = null;
 
   /** Catalog loaded lazily on first render. */
   readonly uomCatalog = signal<PopUomRow[]>([]);
@@ -476,12 +492,17 @@ export class PopUomCaptureComponent {
 
   constructor() {
     // S13c: sigue a la sección del padre (sin emitir: el padre ya las conoce).
+    // QUI-978: también sigue al catálogo para convertir el costo en cuanto
+    // llegan las unidades; si el costo cambia, se emite para que el padre no
+    // confirme el costo viejo.
     effect(() => {
       const ext = this.externalUnits();
+      this.uomCatalog();
       if (!ext) return;
       untracked(() => {
         this.purchaseUomId.set(ext.purchaseUomId);
         this.stockUomId.set(ext.stockUomId);
+        if (this.rebaseCost()) this.emit();
       });
     });
 
@@ -518,6 +539,50 @@ export class PopUomCaptureComponent {
     // F1: cada apertura arranca sin contenido por envase (0 = sin capturar).
     this.contentPerPackage.set(0);
     this.lastEdited.set('unit');
+    // QUI-978: el costo sembrado está en la unidad de inventario o en la de
+    // compra; se lleva a la de compra (si el catálogo aún no llegó, lo hace
+    // el efecto de unidades externas cuando llegue).
+    this.costBasisUomId = ext
+      ? this.initialCostPerStockUnit()
+        ? ext.stockUomId
+        : (ext.purchaseUomId ?? ext.stockUomId)
+      : null;
+    if (this.rebaseCost()) this.emit();
+  }
+
+  /**
+   * QUI-978 — Reexpresa `unitCost` en la unidad de compra efectiva (la de
+   * compra o, sin ella, la de inventario). Solo con unidades externas, ambas
+   * en el catálogo y de la misma dimensión. Devuelve `true` si el costo cambió.
+   */
+  private rebaseCost(): boolean {
+    if (!this.externalUnits()) return false;
+    const target = this.purchaseUomId() ?? this.stockUomId();
+    if (target == null) return false;
+    const basis = this.costBasisUomId;
+    if (basis == null || basis === target) {
+      this.costBasisUomId = target;
+      return false;
+    }
+    const from = this.uomCatalog().find((u) => Number(u.id) === Number(basis));
+    const to = this.uomCatalog().find((u) => Number(u.id) === Number(target));
+    // Sin catálogo se espera: la base se conserva hasta poder convertir.
+    if (!from || !to) return false;
+    this.costBasisUomId = target;
+    const fromFactor = Number(from.factor_to_base);
+    const toFactor = Number(to.factor_to_base);
+    if (
+      from.dimension !== to.dimension ||
+      !(fromFactor > 0) ||
+      !(toFactor > 0)
+    ) {
+      return false;
+    }
+    const current = this.unitCost();
+    const next = Math.round(((current * toFactor) / fromFactor) * 100) / 100;
+    if (!Number.isFinite(next) || next === current) return false;
+    this.unitCost.set(next);
+    return true;
   }
 
   // ----------------------------------------------------------------

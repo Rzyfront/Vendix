@@ -1,5 +1,6 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { environment } from '../../../environments/environment';
+import { StreamTicketService } from './stream-ticket.service';
 import {
   ToastService,
   ToastVariant,
@@ -79,9 +80,8 @@ export type AmbientAccessConnectionState =
  *  - Wraps the browser `EventSource` with EXPLICIT reconnection and
  *    exponential backoff (1s → 2s → 4s → …, capped at 30s). We do NOT rely on
  *    the browser's fixed 3s auto-reconnect so behaviour is deterministic.
- *  - Reuses the SAME URL base (`environment.apiUrl`) and the SAME JWT token
- *    source as KDS: `localStorage['vendix_auth_state'].tokens.access_token`
- *    passed via `?token=` (EventSource cannot set the Authorization header).
+ *  - Authenticates via ephemeral single-use `?stream_ticket=` issued by
+ *    `StreamTicketService` (EventSource cannot set the Authorization header).
  *  - State is exposed as SIGNALS; we never trigger manual change detection —
  *    zoneless reacts to the signal writes themselves.
  *
@@ -94,10 +94,12 @@ export class MembershipAmbientAccessService {
   private readonly apiUrl = environment.apiUrl;
   private readonly basePath = '/store/memberships/access';
   private readonly toast = inject(ToastService);
+  private readonly streamTicket = inject(StreamTicketService);
 
   private eventSource: EventSource | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
+  private generation = 0;
   /** True between `connect()` and `disconnect()`; gates reconnection. */
   private active = false;
   private destroyed = false;
@@ -131,7 +133,7 @@ export class MembershipAmbientAccessService {
   connect(): void {
     if (this.destroyed) return;
     if (
-      this.eventSource &&
+      this.active &&
       (this.connectionState() === 'open' ||
         this.connectionState() === 'connecting')
     ) {
@@ -139,12 +141,13 @@ export class MembershipAmbientAccessService {
     }
     this.active = true;
     this.reconnectAttempt = 0;
-    this.openEventSource();
+    void this.openEventSource();
   }
 
   /** Close the SSE stream and cancel any pending reconnect. */
   disconnect(): void {
     this.active = false;
+    this.generation += 1;
     this.clearReconnectTimer();
     if (this.eventSource) {
       this.eventSource.close();
@@ -161,22 +164,35 @@ export class MembershipAmbientAccessService {
 
   // ─── private ─────────────────────────────────────────────────────────
 
-  private openEventSource(): void {
-    const token = this.readAccessToken();
-    if (!token) {
-      this.lastError.set('No hay token de autenticación');
+  private async openEventSource(): Promise<void> {
+    if (this.destroyed || !this.active) return;
+    const generation = ++this.generation;
+
+    this.connectionState.set(
+      this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting',
+    );
+
+    let url: string;
+    try {
+      url = await this.streamTicket.streamUrl(`${this.apiUrl}${this.basePath}/stream`);
+    } catch (err) {
+      if (generation !== this.generation || this.destroyed || !this.active) {
+        return;
+      }
+      if (this.streamTicket.isAuthError(err)) {
+        this.lastError.set('Sesión no válida o sin permisos');
+        this.connectionState.set('closed');
+        return;
+      }
+      this.lastError.set('No se pudo autenticar el servicio de accesos');
       this.connectionState.set('error');
       this.scheduleReconnect();
       return;
     }
 
-    const url =
-      `${this.apiUrl}${this.basePath}/stream` +
-      `?token=${encodeURIComponent(token)}`;
-
-    this.connectionState.set(
-      this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting',
-    );
+    if (generation !== this.generation || this.destroyed || !this.active) {
+      return;
+    }
 
     let es: EventSource;
     try {
@@ -190,26 +206,29 @@ export class MembershipAmbientAccessService {
     this.eventSource = es;
 
     es.onopen = () => {
+      if (this.eventSource !== es) return;
       this.reconnectAttempt = 0;
       this.connectionState.set('open');
       this.lastError.set(null);
     };
 
     es.onmessage = (event: MessageEvent) => {
+      if (this.eventSource !== es) return;
       this.handleMessage(event);
     };
 
     es.onerror = () => {
       // Close and manage reconnects ourselves so the backoff is deterministic
       // and visible to any consumer of `connectionState`.
-      this.lastError.set('Reconectando con el servicio de accesos…');
-      this.connectionState.set('error');
       try {
         es.close();
       } catch {
         // ignore
       }
+      if (this.eventSource !== es) return;
       this.eventSource = null;
+      this.lastError.set('Reconectando con el servicio de accesos…');
+      this.connectionState.set('error');
       this.scheduleReconnect();
     };
   }
@@ -375,17 +394,6 @@ export class MembershipAmbientAccessService {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
-    }
-  }
-
-  private readAccessToken(): string | null {
-    try {
-      const raw = localStorage.getItem('vendix_auth_state');
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      return parsed?.tokens?.access_token ?? null;
-    } catch {
-      return null;
     }
   }
 }

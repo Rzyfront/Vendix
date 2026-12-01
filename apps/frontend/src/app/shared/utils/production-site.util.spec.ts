@@ -1,4 +1,6 @@
 import {
+  productionOrderDetailRoute,
+  productionScopeFor,
   productionSiteMissing,
   productionSiteOptions,
   productionSiteRequired,
@@ -38,5 +40,29 @@ describe('production-site.util — dónde se produce', () => {
   it('Cocina is offered only to restaurants', () => {
     expect(productionSiteOptions(both).map((o) => o.value)).toEqual(['kitchen', 'plant']);
     expect(productionSiteOptions(['manufacturing']).map((o) => o.value)).toEqual(['plant']);
+  });
+});
+
+describe('production-site.util — QUI-1001 scope de producción por industria', () => {
+  it('restaurante (solo o con manufactura) usa Producción; solo manufactura usa Planta', () => {
+    expect(productionScopeFor(['restaurant'])).toBe('restaurant');
+    expect(productionScopeFor(['restaurant', 'manufacturing'])).toBe('restaurant');
+    expect(productionScopeFor(['manufacturing'])).toBe('manufacturing');
+  });
+
+  it('retail, servicio o sin industria no tienen producción que abrir', () => {
+    expect(productionScopeFor(['retail'])).toBeNull();
+    expect(productionScopeFor(['service'])).toBeNull();
+    expect(productionScopeFor([])).toBeNull();
+    expect(productionScopeFor(null)).toBeNull();
+  });
+
+  it('el detalle va a Producción en restaurante y a Planta en manufactura', () => {
+    expect(productionOrderDetailRoute('restaurant', 7)).toEqual([
+      '/admin/restaurant-ops/production/orders',
+      7,
+    ]);
+    expect(productionOrderDetailRoute('manufacturing', 7)).toEqual(['/admin/manufacturing/orders', 7]);
+    expect(productionOrderDetailRoute(null, 7)).toBeNull();
   });
 });

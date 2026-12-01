@@ -1,5 +1,6 @@
 import { signal } from '@angular/core';
 import { HttpErrorResponse } from '@angular/common/http';
+import { DatePipe } from '@angular/common';
 import { of, Subject } from 'rxjs';
 import {
   ORDER_DELIVERY_CONFIG, ORDER_DELIVERY_STEP_LABELS, pendingKitchenLabelsFromError,
@@ -10,6 +11,7 @@ import {
   cancelPaymentCopy,
   isCodAwaitingConfirmation, isOrderEligibleForSplitCreation,
   isManualPaymentPending, isOrderSplitLocked, OrderDetailsPageComponent,
+  productionDetailTarget,
 } from './order-details-page.component';
 import { Order, OrderItem, OrderEvent } from '../../interfaces/order.interface';
 import {
@@ -915,5 +917,79 @@ describe('T8 — cancelar un plato con el sistema ocupado (503)', () => {
     pending[0].error(new Error('boom'));
 
     expect(self.toastService.error).toHaveBeenCalledOnceWith('Error al cancelar el plato');
+  });
+});
+
+describe('QUI-1001 (revisión #1460) — pastilla de producción según la industria', () => {
+  const po = { id: 42, order_number: 'PO-42', status: 'in_progress' } as any;
+
+  const build = (industries: string[]) => {
+    const showProductionDetail = signal(false);
+    const productionDetailId = signal<number | null>(null);
+    const router = jasmine.createSpyObj('Router', ['navigate']);
+    const self = {
+      productionDetailTarget: () => productionDetailTarget(industries),
+      showProductionDetail,
+      productionDetailId,
+      router,
+    };
+    OrderDetailsPageComponent.prototype.openProductionDetail.call(self as any, po);
+    return { showProductionDetail, productionDetailId, router };
+  };
+
+  it('restaurante (solo o combinado): abre el modal de siempre, sin navegar', () => {
+    for (const industries of [['restaurant'], ['restaurant', 'manufacturing']]) {
+      const { showProductionDetail, productionDetailId, router } = build(industries);
+      expect(showProductionDetail()).toBeTrue();
+      expect(productionDetailId()).toBe(42);
+      expect(router.navigate).not.toHaveBeenCalled();
+    }
+  });
+
+  it('solo manufacturing: no abre el modal (su API da 403) y va al detalle de Planta', () => {
+    const { showProductionDetail, router } = build(['manufacturing']);
+    expect(showProductionDetail()).toBeFalse();
+    expect(router.navigate).toHaveBeenCalledWith(['/admin/manufacturing/orders', 42]);
+  });
+
+  it('retail/service: la pastilla es informativa, no abre ni navega', () => {
+    for (const industries of [['retail'], ['service'], []]) {
+      expect(productionDetailTarget(industries)).toBeNull();
+      const { showProductionDetail, router } = build(industries);
+      expect(showProductionDetail()).toBeFalse();
+      expect(router.navigate).not.toHaveBeenCalled();
+    }
+  });
+});
+
+/**
+ * QUI-1063 — orden nacida de una reserva de hotel.
+ * - «Reactivar Orden» llega deshabilitado del backend con
+ *   ORD_RESERVATION_LOCKED_001 y su tooltip se lee en español.
+ * - Las fechas de estadía son `@db.Date` (medianoche UTC): el template las
+ *   pinta con el pipe `date` en 'UTC'; en Bogotá (-0500) sin eso salían un día
+ *   antes.
+ */
+describe('QUI-1063 — orden de reserva de hotel en el detalle', () => {
+  it('reactivate deshabilitado por reserva se pinta deshabilitado con motivo en español', () => {
+    const order = {
+      state: 'cancelled',
+      available_actions: [
+        { code: 'reactivate', label_key: 'ORD_ACTION_REACTIVATE', enabled: false, reason: 'ORD_RESERVATION_LOCKED_001' },
+      ],
+    } as any;
+    const [button] = buildOrderActionButtons(order);
+
+    expect(button).toEqual(jasmine.objectContaining({ id: 'reactivate', enabled: false }));
+    const reason = OrderDetailsPageComponent.prototype.actionDisabledReason.call({}, button as any);
+    expect(reason).toContain('reserva de hotel');
+  });
+
+  it("la fecha de llegada @db.Date se lee igual que en la reserva con 'UTC' (sin 'UTC' se corre un día en Bogotá)", () => {
+    const pipe = new DatePipe('en-US');
+    const arrival = '2026-12-01T00:00:00.000Z';
+
+    expect(pipe.transform(arrival, 'dd/MM/yy', 'UTC')).toBe('01/12/26');
+    expect(pipe.transform(arrival, 'dd/MM/yy', '-0500')).toBe('30/11/26');
   });
 });

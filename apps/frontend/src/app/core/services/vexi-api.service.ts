@@ -13,6 +13,7 @@ import {
   replayEventSource,
   replayStreamUrl,
 } from './vexi-stream-transport';
+import { StreamTicketService } from './stream-ticket.service';
 import { environment } from '../../../environments/environment';
 
 /** Optional D0 metadata. Older servers/flags OFF keep the existing wire shape. */
@@ -260,6 +261,7 @@ export interface PaginatedConversations {
 @Injectable({ providedIn: 'root' })
 export class VexiApiService {
   private http = inject(HttpClient);
+  private readonly streamTicket = inject(StreamTicketService);
   private readonly voiceSafety = inject(VexiVoiceSafetyService);
   private readonly voicePipeline = inject(VexiVoicePipelineService);
   private readonly replayStreams = new Set<string>();
@@ -274,8 +276,11 @@ export class VexiApiService {
   ): Observable<VexiStreamChunk> {
     return replayEventSource<VexiStreamChunk>(
       streamId,
-      (cursor) =>
-        replayStreamUrl(this.getStreamUrl(conversationId, streamId), cursor),
+      async (cursor) =>
+        replayStreamUrl(
+          await this.getStreamUrl(conversationId, streamId),
+          cursor,
+        ),
       this.canReplayStream(streamId),
       undefined,
       () => this.voiceSafety.invalidate(),
@@ -617,18 +622,12 @@ export class VexiApiService {
   }
 
   /**
-   * Returns `''` when there is no usable token — the caller must treat that as
-   * "cannot stream" rather than opening an EventSource on a malformed URL.
+   * Issues a fresh single-use stream ticket and returns the authenticated SSE URL.
    */
-  getStreamUrl(conversationId: number, streamId: string): string {
-    const auth_state = localStorage.getItem('vendix_auth_state');
-    if (!auth_state) {
-      return '';
-    }
-    const token = JSON.parse(auth_state)?.tokens?.access_token;
-    if (!token) {
-      return '';
-    }
-    return `${this.baseUrl}/conversations/${conversationId}/stream?token=${token}&stream_id=${encodeURIComponent(streamId)}`;
+  getStreamUrl(conversationId: number, streamId: string): Promise<string> {
+    return this.streamTicket.streamUrl(
+      `${this.baseUrl}/conversations/${conversationId}/stream`,
+      { stream_id: streamId },
+    );
   }
 }

@@ -12,7 +12,12 @@ import { MovementsService } from '../../../cash-registers/movements/movements.se
 import { PaymentLinksService } from '../../../payment-links/payment-links.service';
 import { depositRequired } from '../../rates/lodging-cancellation-penalty';
 import { CollectDepositDto, DepositLinkDto } from './deposits.dto';
-import { depositTotals, settleDeposit } from './lodging-deposit-math';
+import {
+  DEPOSIT_METHOD_LABELS,
+  depositMovementLabel,
+  depositTotals,
+  settleDeposit,
+} from './lodging-deposit-math';
 
 /** Payment methods the desk registers by hand (same set as the folio). */
 const MANUAL_METHODS = new Set(['cash', 'bank_transfer', 'card']);
@@ -22,12 +27,7 @@ const COLLECTABLE_STATUSES = new Set(['tentative', 'confirmed']);
 
 const SETTLED_STATUSES = new Set(['cancelled', 'no_show']);
 
-const METHOD_LABELS: Record<string, string> = {
-  cash: 'Efectivo',
-  card: 'Tarjeta',
-  bank_transfer: 'Transferencia',
-  wompi_link: 'Link Wompi',
-};
+const METHOD_LABELS = DEPOSIT_METHOD_LABELS;
 
 type Tx = Prisma.TransactionClient;
 
@@ -177,12 +177,7 @@ export class LodgingDepositsService {
         status: row.status,
         amount: Number(row.amount),
         method: row.method,
-        method_label:
-          row.kind === 'applied'
-            ? 'Aplicado a la cuenta'
-            : row.kind === 'retained'
-              ? 'Retenido por penalidad'
-              : (METHOD_LABELS[row.method ?? ''] ?? 'Depósito'),
+        method_label: depositMovementLabel(row),
         checkout_url: row.payment_link?.checkout_url ?? null,
         created_at: row.created_at,
       })),

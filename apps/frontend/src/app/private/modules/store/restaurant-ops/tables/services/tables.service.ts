@@ -63,6 +63,24 @@ const MULTI_TENDER_ERROR_COPY: Record<string, string> = {
     'El efectivo recibido es menor que el monto en efectivo. Revisa el recibido.',
 };
 
+/**
+ * QUI-1032 — rechazo 409 `TABLE_SESSION_NOTES_CONFLICT` al guardar las notas
+ * de la mesa: otra persona guardó entre la lectura y este guardado.
+ *
+ * `currentNotes` / `currentVersion` vienen de `details` del 409. Pueden faltar
+ * (`undefined` / `null`) si el cuerpo no los trajo; en ese caso la pantalla
+ * los toma de la sesión recargada.
+ */
+export class InformalNotesConflictError {
+  constructor(
+    readonly message: string,
+    /** Nota vigente en el servidor; `undefined` = el 409 no la trajo. */
+    readonly currentNotes: string | null | undefined,
+    /** Versión vigente en el servidor; `null` = el 409 no la trajo. */
+    readonly currentVersion: number | null,
+  ) {}
+}
+
 interface PaginatedApiResponse<T> {
   success: boolean;
   data: T[];
@@ -359,17 +377,54 @@ export class TablesService {
   updateInformalNotes(
     sessionId: number,
     informal_notes: string | null,
+    expected_version?: number,
   ): Observable<TableSession> {
     return this.http
       .patch<ApiResponse<TableSession>>(
         `${this.apiUrl}/store/table-sessions/${sessionId}/informal-notes`,
-        { informal_notes: informal_notes ?? null },
+        {
+          informal_notes: informal_notes ?? null,
+          ...(expected_version === undefined
+            ? {}
+            : { expected_version }),
+        },
       )
       .pipe(
         map((res) => res.data),
-        catchError(this.handleError),
+        catchError(this.handleInformalNotesError),
       );
   }
+
+  /**
+   * QUI-1032 — si otro mesero guardó la nota antes, el backend responde 409.
+   * El mesero necesita saber que su texto NO se guardó y VER la nota vigente,
+   * no un "error al guardar" genérico. Por eso el conflicto no se aplana a
+   * string (contrato del resto de errores): viaja como
+   * `InformalNotesConflictError` con la nota y la versión que mandó el
+   * servidor en `details`, para que la pantalla pinte el bloque de conflicto.
+   */
+  private handleInformalNotesError = (error: unknown): Observable<never> => {
+    const parsed = parseApiError(error);
+    if (parsed.errorCode !== 'TABLE_SESSION_NOTES_CONFLICT') {
+      return this.handleError(error);
+    }
+    const details = (parsed.details ?? {}) as Record<string, unknown>;
+    const rawNotes = details['current_notes'];
+    const rawVersion = details['current_version'];
+    return throwError(
+      () =>
+        new InformalNotesConflictError(
+          withApiErrorReference(
+            'Otro mesero guardó las notas de esta mesa. Revisa la nota actual antes de volver a guardar.',
+            parsed.request_id,
+          ),
+          typeof rawNotes === 'string' || rawNotes === null ? rawNotes : undefined,
+          typeof rawVersion === 'number' && Number.isInteger(rawVersion)
+            ? rawVersion
+            : null,
+        ),
+    );
+  };
 
   /**
    * QUI-655 — receta activa de un producto, para el picker de "sin papas" al
