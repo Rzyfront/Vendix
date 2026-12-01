@@ -58,6 +58,15 @@ import {
   ProductionSuppliesQueryDto,
 } from './dto';
 
+/** Errores de la regla «sin sesión de producción no se produce». */
+function isProductionSessionGateError(error: unknown): boolean {
+  return (
+    error instanceof VendixHttpException &&
+    (error.errorCode === ErrorCodes.PRODUCTION_SESSION_REQUIRED.code ||
+      error.errorCode === ErrorCodes.PRODUCTION_SESSION_EXPIRED.code)
+  );
+}
+
 /**
  * Consumo efectivo de un componente durante un `complete()`.
  * Lo expone el hook `onProduced` y el payload del evento `production.completed`.
@@ -226,6 +235,15 @@ export class ProductionOrdersService {
     // operador. Opcional solo para los specs que construyen el servicio a mano.
     private readonly sessions?: ProductionSessionsService,
   ) {}
+
+  /**
+   * Sesión de producción del día: sin sesión activa de hoy no se inicia ni se
+   * produce (restaurante, venta y Planta). Devuelve el id para estampar la
+   * orden; `null` solo cuando el servicio se construye sin sesiones (specs).
+   */
+  async assertProductionSession(): Promise<number | null> {
+    return (await this.sessions?.assertCanProduce()) ?? null;
+  }
 
   /**
    * Consumed quantity for a single `recipe_items` line, scaled to the produced
@@ -549,11 +567,18 @@ export class ProductionOrdersService {
     if ((order as { source?: string | null }).source === 'manual') {
       throw new VendixHttpException(ErrorCodes.PRODUCTION_ORDER_PLANT_START_001);
     }
+    // Sin sesión de producción activa de hoy no se inicia (lanza antes de mover nada).
+    const sessionId = await this.assertProductionSession();
     // Atomic claim: two screens starting the same order cannot both win.
     const now = new Date();
     const claimed = await this.prisma.production_orders.updateMany({
       where: { id, status: 'draft' },
-      data: { status: 'in_progress', started_at: now, updated_at: now },
+      data: {
+        status: 'in_progress',
+        started_at: now,
+        updated_at: now,
+        ...(sessionId != null && { production_session_id: sessionId }),
+      },
     });
     if (claimed.count !== 1) {
       throw new VendixHttpException(
@@ -600,6 +625,9 @@ export class ProductionOrdersService {
         await move(order);
         result.moved.push(order.id);
       } catch (error) {
+        // Sin sesión de producción ninguna orden de la venta puede avanzar:
+        // se responde ese motivo tal cual (el cliente ofrece iniciarla).
+        if (isProductionSessionGateError(error)) throw error;
         result.failed.push({
           id: order.id,
           message: error instanceof Error ? error.message : String(error),
@@ -664,6 +692,10 @@ export class ProductionOrdersService {
         },
       );
     }
+    // Sin sesión de producción activa de hoy no se produce, tampoco una orden
+    // que ya estaba en curso: su consumo se atribuye a la sesión de quien la
+    // termina (inventory_transactions.production_session_id).
+    const productionSessionId = await this.assertProductionSession();
 
     // Stock columns (stock_levels.quantity_on_hand,
     // inventory_cost_layers.quantity_remaining) are Int. The produced quantity
@@ -700,9 +732,6 @@ export class ProductionOrdersService {
       );
     }
     const sourceModule = options?.sourceModule ?? 'production';
-    // Sesión de producción del día del operador: sus insumos consumidos son
-    // estos movimientos (inventory_transactions.production_session_id).
-    const productionSessionId = (await this.sessions?.findActiveSessionId()) ?? null;
 
     // QUI-1013: an order made in a plant works with that plant's locations
     // when the caller did not choose them (restaurant endpoint, sale-linked
@@ -969,6 +998,11 @@ export class ProductionOrdersService {
           produced_qty: new Prisma.Decimal(producedQty),
           produced_at: new Date(),
           updated_at: new Date(),
+          // Una orden iniciada sin sesión (p. ej. por un pedido programado)
+          // queda ligada a la jornada de quien la produce.
+          ...(productionSessionId != null &&
+            (order as { production_session_id?: number | null }).production_session_id ==
+              null && { production_session_id: productionSessionId }),
           ...(hookData ?? {}),
         },
         include: {

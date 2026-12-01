@@ -188,15 +188,23 @@ export class ProductionSessionsService {
   }
 
   /**
-   * Id de la sesión ACTIVA de hoy del usuario actual, o null. No lanza: lo usa
-   * `complete()` para atribuir el consumo de una orden a la jornada.
+   * Regla de la jornada (como el KDS): sin sesión ACTIVA de hoy no se inicia
+   * ni se produce. Devuelve el id de la sesión para estampar la orden.
+   * - Sin sesión abierta → PRODUCTION_SESSION_REQUIRED.
+   * - Con una sesión abierta de un día anterior → PRODUCTION_SESSION_EXPIRED
+   *   (hay que cerrarla y abrir la de hoy; no se atribuye consumo de hoy a
+   *   la jornada de ayer).
    */
-  async findActiveSessionId(): Promise<number | null> {
-    const ctx = RequestContextService.getContext();
-    if (!ctx?.store_id || !ctx.user_id) return null;
-    const open = await this.findOpenForUser(ctx.store_id, ctx.user_id);
-    if (!open) return null;
-    return sessionState(open, await this.today(ctx.store_id)) === 'active' ? open.id : null;
+  async assertCanProduce(): Promise<number> {
+    const { storeId, userId } = this.requireContext();
+    const open = await this.findOpenForUser(storeId, userId);
+    if (!open) throw new VendixHttpException(ErrorCodes.PRODUCTION_SESSION_REQUIRED);
+    if (sessionState(open, await this.today(storeId)) !== 'active') {
+      throw new VendixHttpException(ErrorCodes.PRODUCTION_SESSION_EXPIRED, undefined, {
+        business_date: open.business_date,
+      });
+    }
+    return open.id;
   }
 
   /**

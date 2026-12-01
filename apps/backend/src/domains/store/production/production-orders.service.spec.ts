@@ -1303,7 +1303,7 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
   });
 
   it('sesión de producción: el consumo de insumos y de adiciones queda estampado con la sesión activa; el producto terminado no', async () => {
-    const sessions = { findActiveSessionId: jest.fn().mockResolvedValue(31) };
+    const sessions = { assertCanProduce: jest.fn().mockResolvedValue(31) };
     const withSession = new ProductionOrdersService(
       prismaMock,
       stock as any,
@@ -1332,16 +1332,43 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     const produced = movements.filter((m: any) => m.movement_type === 'production');
     expect(produced).toHaveLength(1);
     expect(produced[0].production_session_id).toBeUndefined();
+    // La orden (iniciada sin sesión) queda ligada a la jornada de quien la produce.
+    expect(tx.production_orders.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'completed', production_session_id: 31 }),
+      }),
+    );
   });
 
-  it('sin sesión activa el consumo se registra igual, con production_session_id null', async () => {
+  it('sesión de producción: sin sesión activa no se produce, ni siquiera una orden ya en curso; no se mueve stock', async () => {
+    const sessions = {
+      assertCanProduce: jest
+        .fn()
+        .mockRejectedValue(new VendixHttpException(ErrorCodes.PRODUCTION_SESSION_REQUIRED)),
+    };
+    const gated = new ProductionOrdersService(
+      prismaMock,
+      stock as any,
+      {
+        assertIngredientsAvailable: jest.fn().mockResolvedValue([]),
+        resolveInventoryPolicy: jest
+          .fn()
+          .mockResolvedValue({ allowOversell: false, allowIngredientOveruse: true }),
+      } as any,
+      eventEmitter as any,
+      {} as any,
+      orderStockCommit as any,
+      { signUrl: jest.fn(async (k: string) => `signed:${k}`) } as any,
+      undefined,
+      sessions as any,
+    );
     setup({});
-    await service.complete(100, { produced_qty: 3 });
-    const consumption = stock.updateStock.mock.calls
-      .map((c: unknown[]) => c[0] as any)
-      .filter((m: any) => m.movement_type === 'consumption');
-    expect(consumption.length).toBeGreaterThan(0);
-    consumption.forEach((m: any) => expect(m.production_session_id).toBeNull());
+
+    await expect(gated.complete(100, { produced_qty: 3 })).rejects.toMatchObject({
+      errorCode: 'PRODUCTION_SESSION_REQUIRED',
+    });
+    expect(stock.updateStock).not.toHaveBeenCalled();
+    expect(tx.production_orders.update).not.toHaveBeenCalled();
   });
 
   it('manual order still enforces whole recipe batches', async () => {
@@ -1813,6 +1840,67 @@ describe('ProductionOrdersService.start / cancel (release #1134)', () => {
       'production_order.updated',
       expect.objectContaining({ id: 100, status: 'in_progress' }),
     );
+  });
+
+  describe('sesión de producción del día', () => {
+    const required = () => new VendixHttpException(ErrorCodes.PRODUCTION_SESSION_REQUIRED);
+    const build = (sessions: { assertCanProduce: jest.Mock }) =>
+      new ProductionOrdersService(
+        prismaMock, {} as any, {} as any, eventEmitter as any, {} as any, {} as any, {} as any,
+        saleLink as any, sessions as any,
+      );
+
+    it('sin sesión activa no se inicia: PRODUCTION_SESSION_REQUIRED y la orden no se reclama', async () => {
+      const gated = build({ assertCanProduce: jest.fn().mockRejectedValue(required()) });
+      await expect(gated.start(100)).rejects.toMatchObject({
+        errorCode: 'PRODUCTION_SESSION_REQUIRED',
+      });
+      expect(prismaMock.production_orders.updateMany).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('el estado se valida antes que la sesión: una orden ya iniciada sigue respondiendo INVALID_STATE', async () => {
+      const sessions = { assertCanProduce: jest.fn().mockRejectedValue(required()) };
+      prismaMock.production_orders.findFirst.mockResolvedValue(order({ status: 'in_progress' }));
+      await expect(build(sessions).start(100)).rejects.toMatchObject({
+        errorCode: 'PRODUCTION_ORDER_INVALID_STATE',
+      });
+      expect(sessions.assertCanProduce).not.toHaveBeenCalled();
+    });
+
+    it('con la sesión activa la orden iniciada queda estampada con ella', async () => {
+      prismaMock.production_orders.findFirst
+        .mockResolvedValueOnce(order())
+        .mockResolvedValueOnce(order({ status: 'in_progress', production_session_id: 31 }));
+      await build({ assertCanProduce: jest.fn().mockResolvedValue(31) }).start(100);
+      expect(prismaMock.production_orders.updateMany).toHaveBeenCalledWith({
+        where: { id: 100, status: 'draft' },
+        data: expect.objectContaining({ status: 'in_progress', production_session_id: 31 }),
+      });
+    });
+
+    it('iniciar la tarjeta de una venta sin sesión responde el error de sesión tal cual, sin probar las demás órdenes', async () => {
+      const sessions = { assertCanProduce: jest.fn().mockRejectedValue(required()) };
+      prismaMock.production_orders.findMany = jest.fn().mockResolvedValue([
+        { id: 100, status: 'draft', planned_qty: new Prisma.Decimal(1) },
+        { id: 101, status: 'draft', planned_qty: new Prisma.Decimal(1) },
+      ]);
+      await expect(build(sessions).startSale(77)).rejects.toMatchObject({
+        errorCode: 'PRODUCTION_SESSION_REQUIRED',
+      });
+      expect(sessions.assertCanProduce).toHaveBeenCalledTimes(1);
+      expect(prismaMock.production_orders.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('cancelar no exige sesión: una orden en curso se puede cancelar sin jornada abierta', async () => {
+      const sessions = { assertCanProduce: jest.fn().mockRejectedValue(required()) };
+      prismaMock.production_orders.findFirst
+        .mockResolvedValueOnce(order({ status: 'in_progress' }))
+        .mockResolvedValueOnce(order({ status: 'cancelled' }));
+      const result: any = await build(sessions).cancel(100);
+      expect(result.status).toBe('cancelled');
+      expect(sessions.assertCanProduce).not.toHaveBeenCalled();
+    });
   });
 
   it('S9: cancel() claims the state atomically, then re-reads and emits once', async () => {

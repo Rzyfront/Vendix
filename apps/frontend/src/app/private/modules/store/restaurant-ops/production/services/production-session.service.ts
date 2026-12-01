@@ -1,11 +1,17 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { Injectable, Injector, computed, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Observable, throwError } from 'rxjs';
+import { MonoTypeOperatorFunction, Observable, firstValueFrom, throwError } from 'rxjs';
 import { catchError, map, tap } from 'rxjs/operators';
 import { environment } from '../../../../../../../environments/environment';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { DialogService, ToastService } from '../../../../../../shared/components';
 import { ProductionSession, ProductionSessionCurrent } from '../interfaces';
-import { canProduceWith } from '../utils/production-session.util';
+import {
+  SessionGateKind,
+  canProduceWith,
+  sessionGateKind,
+  sessionGatePrompt,
+} from '../utils/production-session.util';
 import { ProductionClockService } from './production-clock.service';
 
 interface ApiResponse<T> {
@@ -26,6 +32,9 @@ interface ApiResponse<T> {
 export class ProductionSessionService {
   private readonly http = inject(HttpClient);
   private readonly clock = inject(ProductionClockService);
+  // Resolved on demand: only the session rule dialog needs them.
+  private readonly injector = inject(Injector);
+  private prompting = false;
   private readonly baseUrl = `${environment.apiUrl}/store/production-sessions`;
 
   private readonly sessionState = signal<ProductionSession | null>(null);
@@ -77,6 +86,52 @@ export class ProductionSessionService {
         tap(() => this.sessionState.set(null)),
         catchError(this.handleError),
       );
+  }
+
+  /**
+   * Rule of the day: without an active session the server refuses to start or
+   * produce (PRODUCTION_SESSION_REQUIRED / _EXPIRED). Piped on every call that
+   * starts or produces, before the caller's own error handling: it offers
+   * «Iniciar sesión de producción» right there and lets the error through
+   * unchanged, so each screen keeps its message and state.
+   */
+  guard<T>(): MonoTypeOperatorFunction<T> {
+    return catchError((error: unknown) => {
+      const kind = sessionGateKind(parseApiError(error).errorCode);
+      if (kind) void this.promptStart(kind);
+      return throwError(() => error);
+    });
+  }
+
+  /** Asks to start the session of the day; one dialog at a time. */
+  async promptStart(kind: SessionGateKind): Promise<boolean> {
+    if (this.prompting) return false;
+    this.prompting = true;
+    const toast = this.injector.get(ToastService);
+    try {
+      // Mirror the server first: the bar shows the real state behind the dialog.
+      const session = await firstValueFrom(this.refresh()).catch(() => this.sessionState());
+      if (canProduceWith(session)) {
+        toast.info('Tu sesión de producción ya está activa. Vuelve a intentarlo.');
+        return true;
+      }
+      const ok = await this.injector.get(DialogService).confirm({
+        ...sessionGatePrompt(kind, session),
+        confirmText: 'Iniciar sesión de producción',
+        cancelText: 'Ahora no',
+      });
+      if (!ok) return false;
+      await firstValueFrom(this.start());
+      toast.success('Sesión de producción iniciada. Ya puedes continuar.');
+      return true;
+    } catch (error) {
+      toast.error(
+        typeof error === 'string' ? error : 'No se pudo iniciar la sesión de producción',
+      );
+      return false;
+    } finally {
+      this.prompting = false;
+    }
   }
 
   private handleError = (error: unknown): Observable<never> =>

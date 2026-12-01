@@ -7622,6 +7622,21 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'Solo quien abrió la sesión de producción (o un administrador) puede cerrarla',
   },
+  // Sesión de producción del día (production_sessions). Sin sesión activa de
+  // hoy no se inicia ni se produce una orden: es la regla, sin flag.
+  PRODUCTION_SESSION_REQUIRED: {
+    code: 'PRODUCTION_SESSION_REQUIRED',
+    httpStatus: 409,
+    devMessage:
+      'No tienes una sesión de producción activa. Inicia tu sesión de producción del día para producir.',
+  },
+  // La sesión abierta es de un día de negocio anterior (quedó sin cerrar).
+  PRODUCTION_SESSION_EXPIRED: {
+    code: 'PRODUCTION_SESSION_EXPIRED',
+    httpStatus: 409,
+    devMessage:
+      'Tu sesión de producción de un día anterior sigue abierta. Ciérrala e inicia la de hoy para producir.',
+  },
   PRODUCTION_ORDER_RESTART_NOT_LINKED: {
     code: 'PRODUCTION_ORDER_RESTART_NOT_LINKED',
     httpStatus: 409,

@@ -34,6 +34,40 @@ export function sessionDateLabel(ymd: string): string {
   return m ? `${m[3]}/${m[2]}/${m[1]}` : ymd;
 }
 
+/** Rule of the day (backend catalog): why the server refused to start or produce. */
+export type SessionGateKind = 'required' | 'expired';
+
+export function sessionGateKind(errorCode: string | null | undefined): SessionGateKind | null {
+  if (errorCode === 'PRODUCTION_SESSION_REQUIRED') return 'required';
+  if (errorCode === 'PRODUCTION_SESSION_EXPIRED') return 'expired';
+  return null;
+}
+
+/**
+ * Dialog offered when the server refuses to start or produce without an
+ * active session. The fresh session (if any) names the open day.
+ */
+export function sessionGatePrompt(
+  kind: SessionGateKind,
+  session: ProductionSession | null | undefined,
+): { title: string; message: string } {
+  if (kind === 'expired' || session?.state === 'expired') {
+    const day =
+      session?.state === 'expired'
+        ? `del ${sessionDateLabel(session.business_date)}`
+        : 'de un día anterior';
+    return {
+      title: 'Sesión de un día anterior sin cerrar',
+      message: `Tu sesión ${day} sigue abierta. Al iniciar la de hoy se cierra la anterior y puedes seguir produciendo.`,
+    };
+  }
+  return {
+    title: 'Sin sesión de producción',
+    message:
+      'Para iniciar o producir órdenes necesitas tu sesión de producción del día. Al iniciarla empieza a contar tu jornada y los insumos que consumas quedan registrados en ella.',
+  };
+}
+
 /** Headline of the session bar for each state. */
 export function sessionHeadline(session: ProductionSession | null | undefined): string {
   if (!session || session.state === 'closed') return 'Sin sesión de producción';

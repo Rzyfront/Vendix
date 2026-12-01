@@ -2,6 +2,8 @@ import type { ProductionSession } from '../interfaces/production-session.interfa
 import {
   canProduceWith,
   sessionDateLabel,
+  sessionGateKind,
+  sessionGatePrompt,
   sessionElapsedSeconds,
   sessionHeadline,
   sessionSuppliesLabel,
@@ -58,5 +60,30 @@ describe('production-session.util', () => {
       'Sin sesión de producción',
     );
     expect(sessionDateLabel('raro')).toBe('raro');
+  });
+
+  it('only the two session rule codes open the «Iniciar sesión de producción» dialog', () => {
+    expect(sessionGateKind('PRODUCTION_SESSION_REQUIRED')).toBe('required');
+    expect(sessionGateKind('PRODUCTION_SESSION_EXPIRED')).toBe('expired');
+    expect(sessionGateKind('PRODUCTION_ORDER_INVALID_STATE')).toBeNull();
+    expect(sessionGateKind(null)).toBeNull();
+  });
+
+  it('the dialog explains why: no session, or the day still open', () => {
+    expect(sessionGatePrompt('required', null)).toEqual({
+      title: 'Sin sesión de producción',
+      message:
+        'Para iniciar o producir órdenes necesitas tu sesión de producción del día. Al iniciarla empieza a contar tu jornada y los insumos que consumas quedan registrados en ella.',
+    });
+    expect(
+      sessionGatePrompt('expired', session({ state: 'expired', business_date: '2026-11-29' })),
+    ).toEqual({
+      title: 'Sesión de un día anterior sin cerrar',
+      message:
+        'Tu sesión del 29/11/2026 sigue abierta. Al iniciar la de hoy se cierra la anterior y puedes seguir produciendo.',
+    });
+    expect(sessionGatePrompt('expired', null).message).toBe(
+      'Tu sesión de un día anterior sigue abierta. Al iniciar la de hoy se cierra la anterior y puedes seguir produciendo.',
+    );
   });
 });

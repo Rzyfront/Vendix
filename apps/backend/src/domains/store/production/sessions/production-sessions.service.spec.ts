@@ -266,16 +266,29 @@ describe('ProductionSessionsService', () => {
     });
   });
 
-  it('findActiveSessionId devuelve la sesión activa de hoy y null si está vencida o no hay', async () => {
-    await expect(service.findActiveSessionId()).resolves.toBeNull();
+  it('assertCanProduce: sin sesión REQUIRED, con la de ayer abierta EXPIRED, con la de hoy devuelve su id', async () => {
+    await expect(service.assertCanProduce()).rejects.toMatchObject({
+      errorCode: 'PRODUCTION_SESSION_REQUIRED',
+      message: 'No tienes una sesión de producción activa. Inicia tu sesión de producción del día para producir.',
+    });
 
     const stale = session({ business_date: new Date('2026-11-29T00:00:00.000Z') });
     sessions.push(stale);
-    await expect(service.findActiveSessionId()).resolves.toBeNull();
+    await expect(service.assertCanProduce()).rejects.toMatchObject({
+      errorCode: 'PRODUCTION_SESSION_EXPIRED',
+      message: 'Tu sesión de producción de un día anterior sigue abierta. Ciérrala e inicia la de hoy para producir.',
+    });
 
     stale.status = 'closed';
     const today = session({});
     sessions.push(today);
-    await expect(service.findActiveSessionId()).resolves.toBe(today.id);
+    await expect(service.assertCanProduce()).resolves.toBe(today.id);
+  });
+
+  it('assertCanProduce: la sesión abierta de OTRO usuario no habilita a este', async () => {
+    sessions.push(session({ user_id: USER_ID + 1 }));
+    await expect(service.assertCanProduce()).rejects.toMatchObject({
+      errorCode: 'PRODUCTION_SESSION_REQUIRED',
+    });
   });
 });
