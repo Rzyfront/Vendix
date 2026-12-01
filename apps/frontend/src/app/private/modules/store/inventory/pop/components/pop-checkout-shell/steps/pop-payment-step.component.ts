@@ -272,20 +272,23 @@ export class PopPaymentStepComponent {
     const everyDays = Math.max(1, Math.trunc(this.installmentEveryDays()));
     const balance = this.pendingBalance();
     const base = round2(balance / count);
+    const start = Date.now();
+    const dates: Date[] = [];
+    for (let i = 0; i < count; i++) {
+      dates.push(new Date(start + everyDays * (i + 1) * 86_400_000));
+    }
+    // Guarda técnica: un intervalo enorme (p. ej. `1e8` días) da fechas fuera
+    // del rango de `Date`; formatearlas lanza RangeError y dejaría el FormArray
+    // a medio llenar. Se conserva el plan anterior sin tocarlo.
+    if (dates.some((d) => Number.isNaN(d.getTime()))) return;
     const arr = this.form.controls.installments;
     arr.clear();
     let assigned = 0;
-    const start = Date.now();
-    for (let i = 0; i < count; i++) {
+    dates.forEach((date, i) => {
       const amount = i === count - 1 ? round2(balance - assigned) : base;
       assigned += base;
-      arr.push(
-        this.createInstallmentGroup(
-          this.dateISOFromInstant(new Date(start + everyDays * (i + 1) * 86_400_000)),
-          amount,
-        ),
-      );
-    }
+      arr.push(this.createInstallmentGroup(this.dateISOFromInstant(date), amount));
+    });
     this.form.updateValueAndValidity();
   }
 
@@ -323,17 +326,32 @@ export class PopPaymentStepComponent {
    * No se normaliza en `(input)`: hacerlo reescribía el campo mientras el
    * operador lo borraba (Backspace → "1" → teclear 4 → "14"). Al confirmar, un
    * valor vacío o no numérico conserva el anterior, los decimales se truncan,
-   * el mínimo es 1 y el input se reescribe con el valor realmente usado.
+   * el mínimo es 1 y el input se reescribe con el valor realmente usado. Si el
+   * valor efectivo no cambió no se regenera (se conservan las cuotas editadas a
+   * mano), salvo que aún no haya filas.
    */
   onInstallmentParamsChange(event: Event, field: 'count' | 'everyDays'): void {
     const target = this.installmentParamSignal(field);
     const input = event.target as HTMLInputElement;
-    const next = this.parseInstallmentParam(input.value, target());
+    const prev = target();
+    const next = this.parseInstallmentParam(input.value, prev);
     target.set(next);
     input.value = String(next);
-    if (this.form.controls.mode.value === 'installments') {
+    if (
+      this.form.controls.mode.value === 'installments' &&
+      (next !== prev || this.form.controls.installments.length === 0)
+    ) {
       this.generateInstallments();
     }
+  }
+
+  /**
+   * Enter confirma el valor en todos los navegadores: fuera de un `<form>`,
+   * Firefox/Safari no disparan `change` al pulsar Enter. Quitar el foco lo
+   * dispara una sola vez (Chromium no lo repite si el valor ya se confirmó).
+   */
+  confirmOnEnter(event: Event): void {
+    (event.target as HTMLInputElement).blur();
   }
 
   private installmentParamSignal(field: 'count' | 'everyDays') {

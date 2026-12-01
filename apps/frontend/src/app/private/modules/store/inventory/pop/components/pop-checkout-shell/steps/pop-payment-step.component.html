@@ -105,6 +105,7 @@
             [value]="installmentCount()"
             min="1"
             (change)="onInstallmentParamsChange($event, 'count')"
+            (keydown.enter)="confirmOnEnter($event)"
           />
         </label>
         <label class="gen-field">
@@ -115,6 +116,7 @@
             [value]="installmentEveryDays()"
             min="1"
             (change)="onInstallmentParamsChange($event, 'everyDays')"
+            (keydown.enter)="confirmOnEnter($event)"
           />
         </label>
         <button type="button" class="gen-btn" (click)="generateInstallments()">

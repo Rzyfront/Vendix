@@ -9,6 +9,10 @@ const buildCurrencyStub = () =>
     format: (n: number | string | null | undefined) =>
       `$${Number(n ?? 0).toFixed(2)}`,
     loadCurrency: () => undefined,
+    // Los `app-input` de moneda del template (montado en los casos QUI-713)
+    // leen estas señales en writeValue.
+    currencyFormatStyle: () => 'comma_dot' as const,
+    currencyDecimals: () => 2,
   }) as unknown as CurrencyFormatService;
 
 const buildSettingsStub = () =>
@@ -178,21 +182,121 @@ describe('PopPaymentStepComponent — payment plan reactive bridge', () => {
     return el;
   }
 
-  it('(j) QUI-713 H1: borrar CUOTAS y teclear 4 deja 4 cuotas (no 14)', () => {
-    setMode('installments');
-    component.generateInstallments();
+  // QUI-713 sobre el DOM real: el botón «Crédito con cuotas» monta la sección
+  // y se usan los `<input class="gen-input">` del template, así un `(input)`
+  // que normalice mientras se escribe (el bug) hace fallar estos casos.
+  function openInstallmentsSection(): [HTMLInputElement, HTMLInputElement] {
+    const btn = fixture.nativeElement.querySelector(
+      'button[aria-label="Crédito con cuotas"]',
+    ) as HTMLButtonElement;
+    btn.click();
     fixture.detectChanges();
-    const el = inputEl('2');
-    // Backspace: el input queda vacío y no se normaliza mientras se escribe.
-    el.value = '';
+    const inputs = Array.from(
+      fixture.nativeElement.querySelectorAll('input.gen-input'),
+    ) as HTMLInputElement[];
+    expect(inputs.length).toBe(2);
+    return [inputs[0], inputs[1]];
+  }
+
+  function type(el: HTMLInputElement, value: string): void {
+    el.value = value;
     el.dispatchEvent(new Event('input'));
     fixture.detectChanges();
-    expect(component.installmentCount()).toBe(2);
-    el.value = '4';
-    component.onInstallmentParamsChange({ target: el } as unknown as Event, 'count');
+  }
+
+  function commit(el: HTMLInputElement, value: string): void {
+    el.value = value;
+    el.dispatchEvent(new Event('change'));
     fixture.detectChanges();
+  }
+
+  it('(j) QUI-713 H1: borrar CUOTAS y teclear 4 deja 4 cuotas (no 14)', () => {
+    const [countInput] = openInstallmentsSection();
+    expect(countInput.value).toBe('2');
+    expect(component.plan().payment_installments.length).toBe(2);
+
+    // Backspace: el campo queda vacío; nada se normaliza ni recalcula.
+    type(countInput, '');
+    expect(countInput.value).toBe('');
+    expect(component.installmentCount()).toBe(2);
+    expect(component.plan().payment_installments.length).toBe(2);
+
+    type(countInput, '4');
+    expect(countInput.value).toBe('4');
+    expect(component.installmentCount()).toBe(2);
+
+    commit(countInput, '4');
+    expect(countInput.value).toBe('4');
+    expect(component.installmentCount()).toBe(4);
     expect(component.plan().payment_installments.length).toBe(4);
-    expect(el.value).toBe('4');
+  });
+
+  it('(j2) QUI-713 H1: borrar CADA (DÍAS) 30 y teclear 15 da 15 (no 3015)', () => {
+    const [, daysInput] = openInstallmentsSection();
+    expect(daysInput.value).toBe('30');
+
+    type(daysInput, '');
+    expect(daysInput.value).toBe('');
+    expect(component.installmentEveryDays()).toBe(30);
+
+    // Tecla a tecla: ni el campo ni el signal cambian hasta confirmar.
+    type(daysInput, '1');
+    expect(daysInput.value).toBe('1');
+    expect(component.installmentEveryDays()).toBe(30);
+    type(daysInput, '15');
+    expect(daysInput.value).toBe('15');
+    expect(component.installmentEveryDays()).toBe(30);
+
+    commit(daysInput, '15');
+    expect(daysInput.value).toBe('15');
+    expect(component.installmentEveryDays()).toBe(15);
+    const dates = component.plan().payment_installments.map((r) => r.scheduled_date);
+    expect(dates.length).toBe(2);
+    expect(Math.round((Date.parse(dates[1]) - Date.parse(dates[0])) / 86_400_000)).toBe(15);
+  });
+
+  it('(j3) QUI-713: confirmar 0 deja 1 y un texto no numérico conserva el valor previo', () => {
+    const [countInput, daysInput] = openInstallmentsSection();
+    commit(countInput, '0');
+    expect(countInput.value).toBe('1');
+    expect(component.plan().payment_installments.length).toBe(1);
+
+    // `type=number` descarta "abc" (value === ''): se conserva el anterior.
+    commit(daysInput, 'abc');
+    expect(daysInput.value).toBe('30');
+    expect(component.installmentEveryDays()).toBe(30);
+    expect(component.plan().payment_installments.length).toBe(1);
+  });
+
+  it('(j4) QUI-713: Enter en CUOTAS / CADA (DÍAS) quita el foco para confirmar', () => {
+    const [countInput, daysInput] = openInstallmentsSection();
+    for (const el of [countInput, daysInput]) {
+      const blur = spyOn(el, 'blur').and.callThrough();
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      expect(blur).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('(j5) QUI-713: confirmar el mismo valor efectivo no borra cuotas editadas a mano', () => {
+    const [countInput, daysInput] = openInstallmentsSection();
+    const amount = component.form.controls.installments.at(0).controls['amount'];
+    amount.setValue(1000);
+    fixture.detectChanges();
+
+    commit(countInput, '');
+    commit(countInput, '2.5');
+    commit(daysInput, '30');
+    expect(component.form.controls.installments.length).toBe(2);
+    expect(amount.value).toBe(1000);
+    expect(component.form.controls.installments.at(0).controls['amount']).toBe(amount);
+  });
+
+  it('(j6) QUI-713: un intervalo fuera del rango de fechas conserva el plan anterior', () => {
+    const [, daysInput] = openInstallmentsSection();
+    const before = component.plan().payment_installments;
+    expect(() => commit(daysInput, '100000000')).not.toThrow();
+    expect(component.plan().payment_installments).toEqual(before);
+    expect(component.form.controls.installments.length).toBe(2);
   });
 
   it('(k) QUI-713 H1: confirmar CUOTAS / CADA vacíos conserva el valor previo', () => {

@@ -182,6 +182,74 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
     req.flush({ data: { id: 1, payment_plan: 'installments' } });
   });
 
+  // QUI-713 — mismo defecto que el paso Pago del wizard: CUOTAS no se
+  // autorrellena al borrarlo. Se usa el `<input>` real del template.
+  describe('QUI-713 — campo CUOTAS del plan', () => {
+    function openInstallments(): HTMLInputElement {
+      const btn = fixture.nativeElement.querySelector(
+        'button[aria-label="Crédito con cuotas"]',
+      ) as HTMLButtonElement;
+      btn.click();
+      fixture.detectChanges();
+      const el = fixture.nativeElement.querySelector(
+        'input.po-installments-input',
+      ) as HTMLInputElement;
+      expect(el).withContext('input CUOTAS').not.toBeNull();
+      return el;
+    }
+
+    function fire(el: HTMLInputElement, value: string, kind: 'input' | 'change'): void {
+      el.value = value;
+      el.dispatchEvent(new Event(kind));
+      fixture.detectChanges();
+    }
+
+    it('borrar CUOTAS y teclear 4 deja 4 cuotas (no 14)', () => {
+      const el = openInstallments();
+      expect(el.value).toBe('2');
+      fire(el, '', 'input');
+      expect(el.value).toBe('');
+      expect(component.installmentsArray.length).toBe(2);
+      fire(el, '4', 'input');
+      expect(component.installmentsArray.length).toBe(2);
+      fire(el, '4', 'change');
+      expect(el.value).toBe('4');
+      expect(component.installmentsArray.length).toBe(4);
+    });
+
+    it('confirmar vacío o no numérico conserva el valor; 0 y decimales se normalizan', () => {
+      const el = openInstallments();
+      fire(el, '', 'change');
+      expect(el.value).toBe('2');
+      expect(component.installmentsArray.length).toBe(2);
+      fire(el, 'abc', 'change');
+      expect(el.value).toBe('2');
+      fire(el, '0', 'change');
+      expect(el.value).toBe('1');
+      expect(component.installmentsArray.length).toBe(1);
+      fire(el, '3.7', 'change');
+      expect(el.value).toBe('3');
+      expect(component.installmentsArray.length).toBe(3);
+    });
+
+    it('confirmar el mismo número no borra cuotas editadas a mano', () => {
+      const el = openInstallments();
+      const amount = component.installmentsArray.at(0).controls['amount'];
+      amount.setValue(123);
+      fire(el, '', 'change');
+      fire(el, '2', 'change');
+      expect(component.installmentsArray.at(0).controls['amount']).toBe(amount);
+      expect(amount.value).toBe(123);
+    });
+
+    it('Enter quita el foco para confirmar en todos los navegadores', () => {
+      const el = openInstallments();
+      const blur = spyOn(el, 'blur').and.callThrough();
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      expect(blur).toHaveBeenCalledTimes(1);
+    });
+  });
+
   // ── Vista `pay` (POST /payments) ──
   // Re-create component with view='pay' for these cases.
   describe('vista pay — POST /payments', () => {

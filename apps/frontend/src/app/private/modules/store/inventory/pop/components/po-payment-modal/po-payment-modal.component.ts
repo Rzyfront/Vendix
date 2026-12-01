@@ -400,7 +400,8 @@ export interface PoPaymentModalOrder {
                     class="po-installments-input"
                     [value]="installmentsCount()"
                     min="1"
-                    (input)="onInstallmentsCountChange($event)"
+                    (change)="onInstallmentsCountChange($event)"
+                    (keydown.enter)="confirmOnEnter($event)"
                   />
                   <span class="po-installments-every">cada 30 días</span>
                 </div>
@@ -1076,9 +1077,27 @@ export class PoPaymentModalComponent {
   }
 
   // ── Installments FormArray ─────────────────────────────────────────
+  /**
+   * QUI-713 — CUOTAS se confirma en `change` (blur, Enter o spinner), no en
+   * cada tecla: normalizar en `(input)` reescribía el campo al borrarlo
+   * (Backspace → "1" → teclear 4 → "14"). Vacío o no numérico conserva el
+   * valor anterior, los decimales se truncan, el mínimo es 1 y el input muestra
+   * el valor usado. Si no cambió, se conservan las cuotas editadas a mano.
+   */
   onInstallmentsCountChange(event: Event): void {
-    const n = Math.max(1, Number((event.target as HTMLInputElement).value) || 1);
-    this.resetInstallments(n);
+    const input = event.target as HTMLInputElement;
+    const prev = this.installmentsCount();
+    const raw = input.value.trim();
+    const parsed = Number(raw);
+    const next =
+      raw === '' || !Number.isFinite(parsed) ? prev : Math.max(1, Math.trunc(parsed));
+    input.value = String(next);
+    if (next !== prev) this.resetInstallments(next);
+  }
+
+  /** Enter confirma en todos los navegadores (Firefox/Safari no emiten `change`). */
+  confirmOnEnter(event: Event): void {
+    (event.target as HTMLInputElement).blur();
   }
 
   onInstallmentDateChange(index: number, event: Event): void {
