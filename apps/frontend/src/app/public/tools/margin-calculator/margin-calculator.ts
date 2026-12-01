@@ -1,9 +1,9 @@
 /**
  * SEO-TECH-19 — Calculadora de margen y precio de venta (módulo de cálculo).
  *
- * Herramienta NO publicada hasta revisión del contador: este archivo no está
- * conectado a ninguna ruta, componente ni enlace. Son funciones puras, sin
- * dependencias de Angular, DOM ni red. Moneda COP, sin decimales en el precio.
+ * Funciones puras, sin dependencias de Angular, DOM ni red. La página pública
+ * (margin-calculator-page.component.ts) está apagada en producción hasta la
+ * revisión del contador. Moneda COP, sin decimales en el precio.
  *
  * Fórmulas (B = base sin impuesto, C = costo, t = tarifa):
  *   margen sobre venta m = (B - C) / B        B = C / (1 - m)

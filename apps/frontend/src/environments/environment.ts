@@ -10,6 +10,8 @@ export const environment = {
   sectorPagesEnabled: true,
   // SEO-OPS-19: página /implementacion, aprobada por Adel (Producto y Ventas) el 17-nov-2026.
   implementationPageEnabled: true,
+  // SEO-TECH-19: calculadora de margen. Apagada hasta la revisión del contador.
+  marginCalculatorEnabled: false,
 
   // Configuración para producción
   debugDomainDetection: false,
