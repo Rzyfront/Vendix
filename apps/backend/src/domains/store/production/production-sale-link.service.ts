@@ -628,7 +628,7 @@ export class ProductionSaleLinkService {
                 store_id: sale.store_id,
                 product_id,
                 product_variant_id: variant_id,
-                // Nullable after 20270110120000_production_order_nullable_recipe;
+                // Nullable after 20270113120000_production_order_nullable_recipe;
                 // narrow cast keeps compilation independent of a regenerated client.
                 recipe_id: recipe_id as number,
                 order_id: sale.id,
