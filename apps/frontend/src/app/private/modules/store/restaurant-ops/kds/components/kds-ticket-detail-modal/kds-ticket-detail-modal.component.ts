@@ -4,7 +4,6 @@ import {
   computed,
   DestroyRef,
   effect,
-  Injector,
   input,
   output,
   signal,
@@ -27,10 +26,8 @@ import {
 import { KitchenTicketsService } from '../../services/kitchen-tickets.service';
 import { RecipesService } from '../../../recipes/services/recipes.service';
 import { Recipe } from '../../../recipes/interfaces';
-import { UomService } from '../../../../inventory/services/uom.service';
 import {
   AddonRecipeScale,
-  KdsUomFactor,
   addonRecipeScale,
   formatAddonQuantity,
   scaleRecipeComponentQty,
@@ -184,18 +181,6 @@ export class KdsTicketDetailModalComponent {
    */
   private readonly addonRecipeCache = new Map<number, RecipeLoadState>();
   readonly addonRecipeStates = signal<Record<number, RecipeLoadState>>({});
-
-  /**
-   * QUI-1000 — catálogo de UoM para convertir la cantidad de una adición a la
-   * unidad del rendimiento de su receta (250 g sobre una receta que rinde 1 kg).
-   * Se pide SOLO cuando alguna adición está en otra unidad que su receta;
-   * `null` mientras no haga falta o no haya llegado.
-   */
-  readonly uomCatalog = signal<KdsUomFactor[] | null>(null);
-  private uomCatalogRequested = false;
-  // `UomService` se resuelve perezoso: la mayoría de tickets no lo necesita y
-  // así el modal no arrastra HttpClient a contextos que no lo proveen.
-  private readonly injector = inject(Injector);
 
   /**
    * Ficha del plato abierta desde el ticket (pedido de Rafael, 2026-10-29).
@@ -453,9 +438,6 @@ export class KdsTicketDetailModalComponent {
         next: (recipe) => {
           this.addonRecipeCache.set(recipeId, { status: 'ok', recipe });
           this.publishAddonRecipes();
-          if (this.addonUnitsDifferFrom(recipeId, recipe?.yield_unit)) {
-            this.ensureUomCatalog();
-          }
         },
         error: () => {
           this.addonRecipeCache.set(recipeId, { status: 'error' });
@@ -479,39 +461,17 @@ export class KdsTicketDetailModalComponent {
     return formatAddonQuantity(addon.quantity, addon.uom);
   }
 
-  /** ¿Alguna adición del ticket con esta receta está en otra unidad que su rendimiento? */
-  private addonUnitsDifferFrom(recipeId: number, yieldUnit: string | null | undefined): boolean {
-    const to = (yieldUnit ?? '').trim().toLowerCase();
-    if (!to) return false;
-    return (this.ticket()?.items ?? []).some((item) =>
-      (item.addons ?? []).some((addon) => {
-        const from = (addon.uom ?? '').trim().toLowerCase();
-        return addon.recipe_id === recipeId && !!from && from !== to;
-      }),
-    );
-  }
-
-  /** Carga (una sola vez) el catálogo de UoM; ante error queda vacío. */
-  private ensureUomCatalog(): void {
-    if (this.uomCatalogRequested) return;
-    this.uomCatalogRequested = true;
-    this.injector
-      .get(UomService)
-      .getCatalog()
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (res) => this.uomCatalog.set(res?.data ?? []),
-        error: () => this.uomCatalog.set([]),
-      });
-  }
-
   /**
    * QUI-1000 — cómo escalar la receta de una adición a lo que se sirve. La
    * receta se guarda por su rendimiento (Ganache: 500 g de chocolate por
    * 1000 g) y la adición puede ser de 250 g: sin escalar el cocinero leía
    * «×500» donde el inventario baja 125 g. Si la adición y el rendimiento
-   * están en unidades distintas se convierten con el catálogo de UoM; si no se
-   * puede, `unit_mismatch` y la receta se muestra completa con advertencia.
+   * están en unidades distintas se usa `addon.served_in_yield_unit`, que el
+   * backend ya convirtió: el modal NO lee `GET /store/uom` (exige
+   * `inventory:read`, que el rol kitchen no tiene → 403 y falso «unidades
+   * distintas»). Al no depender de un catálogo cargado aparte, la conversión
+   * tampoco depende de si la receta ya estaba en `addonRecipeCache` (QUI-1000
+   * R2). Si no se puede, `unit_mismatch` y la receta completa con advertencia.
    */
   addonRecipeScaleFor(addon: KitchenTicketAddon): AddonRecipeScale {
     const state = this.addonRecipeStateFor(addon);
@@ -522,7 +482,7 @@ export class KdsTicketDetailModalComponent {
       addon.uom,
       recipe.yield_quantity,
       recipe.yield_unit,
-      this.uomCatalog(),
+      addon.served_in_yield_unit,
     );
   }
 

@@ -4,11 +4,13 @@
  * modales no diverjan y se puedan probar sin TestBed.
  */
 
-/** Entrada mínima del catálogo de UoM (`GET /store/uom`) que usa la conversión. */
-export interface KdsUomFactor {
-  code: string;
-  dimension: string;
-  factor_to_base: number | string;
+/**
+ * Cantidad servida ya convertida a la unidad del rendimiento de la receta,
+ * tal como la manda el backend en el ticket (`addon.served_in_yield_unit`).
+ */
+export interface KdsServedInYieldUnit {
+  quantity: number | string;
+  unit: string;
 }
 
 /**
@@ -44,32 +46,25 @@ export type AddonRecipeScale =
    */
   | { kind: 'unit_mismatch'; addonUom: string; yieldUnit: string };
 
-function findUnit(
-  catalog: readonly KdsUomFactor[] | null | undefined,
-  code: string,
-): KdsUomFactor | undefined {
-  if (!catalog?.length) return undefined;
-  return (
-    catalog.find((u) => u.code === code) ??
-    catalog.find((u) => u.code.toLowerCase() === code.toLowerCase())
-  );
-}
-
 /**
  * Factor para pasar la receta (definida por su rendimiento) a la cantidad
  * servida de la adición: `servido / rendimiento`, con ambos en la misma
- * unidad. Si `addonUom` y `yieldUnit` difieren se convierte con el catálogo
- * de UoM (`factor_to_base`, misma dimensión); si no se puede, `unit_mismatch`.
+ * unidad. Si `addonUom` y `yieldUnit` difieren se usa la cantidad que el
+ * backend ya convirtió a la unidad del rendimiento (`converted`); si no viene,
+ * o viene en otra unidad que la receta cargada, `unit_mismatch`.
+ *
+ * El KDS NO convierte con el catálogo de UoM: `GET /store/uom` exige
+ * `inventory:read`, que el rol kitchen no tiene (QUI-1000 R2).
  *
  * Ej.: Ganache 250 g sobre receta de 1000 g → factor 0.25.
- *      Ganache 250 g sobre receta de 1 kg → 250 g = 0.25 kg → factor 0.25.
+ *      Ganache 250 g (= 0.25 kg) sobre receta de 1 kg → factor 0.25.
  */
 export function addonRecipeScale(
   served: number | string | null | undefined,
   addonUom: string | null | undefined,
   yieldQuantity: number | string | null | undefined,
   yieldUnit: string | null | undefined,
-  catalog: readonly KdsUomFactor[] | null | undefined,
+  converted: KdsServedInYieldUnit | null | undefined,
 ): AddonRecipeScale {
   const yieldQty = Number(yieldQuantity ?? 0);
   let servedQty = Number(served ?? 0);
@@ -81,22 +76,12 @@ export function addonRecipeScale(
   // Sin unidad en alguno de los dos lados se asume la misma (contrato previo:
   // la adición se captura en la unidad mínima del rendimiento).
   if (from && to && from.toLowerCase() !== to.toLowerCase()) {
-    const fromUnit = findUnit(catalog, from);
-    const toUnit = findUnit(catalog, to);
-    const fromFactor = Number(fromUnit?.factor_to_base);
-    const toFactor = Number(toUnit?.factor_to_base);
-    if (
-      !fromUnit ||
-      !toUnit ||
-      fromUnit.dimension !== toUnit.dimension ||
-      !Number.isFinite(fromFactor) ||
-      !Number.isFinite(toFactor) ||
-      fromFactor <= 0 ||
-      toFactor <= 0
-    ) {
+    const convertedQty = Number(converted?.quantity);
+    const sameTarget = (converted?.unit ?? '').trim().toLowerCase() === to.toLowerCase();
+    if (!sameTarget || !Number.isFinite(convertedQty) || convertedQty <= 0) {
       return { kind: 'unit_mismatch', addonUom: from, yieldUnit: to };
     }
-    servedQty = (servedQty * fromFactor) / toFactor;
+    servedQty = convertedQty;
   }
   return { kind: 'scaled', factor: servedQty / yieldQty };
 }
