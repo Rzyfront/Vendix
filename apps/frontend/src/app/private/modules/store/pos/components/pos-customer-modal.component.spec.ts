@@ -98,6 +98,7 @@ describe('PosCustomerModalComponent — búsqueda con una línea por establecimi
 });
 
 describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () => {
+  let fixture: ComponentFixture<PosCustomerModalComponent>;
   let component: PosCustomerModalComponent;
   let service: jasmine.SpyObj<PosCustomerService>;
   let toast: jasmine.SpyObj<ToastService>;
@@ -123,6 +124,8 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
       'searchCustomers',
       'createCustomer',
       'updateCustomer',
+      'fetchCustomerById',
+      'toPosCustomer',
     ]);
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'info', 'warning']);
     TestBed.configureTestingModule({
@@ -142,7 +145,8 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
         { provide: ToastService, useValue: toast },
       ],
     });
-    component = TestBed.createComponent(PosCustomerModalComponent).componentInstance;
+    fixture = TestBed.createComponent(PosCustomerModalComponent);
+    component = fixture.componentInstance;
     component.customerForm.patchValue({
       email: 'ana@test.co',
       firstName: 'Ana',
@@ -248,5 +252,139 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
 
     expect(toast.error).toHaveBeenCalledWith('Ya existe un cliente con ese correo; selecciónalo.');
     expect(component.fullCreateLoading()).toBeFalse();
+  });
+  // QUI-461b — botón «Usar este cliente» en el aviso de duplicado.
+  const existingAna: PosCustomer = {
+    id: 7,
+    email: 'ana@test.co',
+    first_name: 'Ana',
+    last_name: 'Pérez',
+    name: 'Ana Pérez',
+    created_at: new Date(),
+    updated_at: new Date(),
+  };
+
+  const openCreateStep = () => {
+    fixture.componentRef.setInput('isOpen', true);
+    component.currentStep.set('create');
+    fixture.detectChanges();
+  };
+  const useExistingButton = (): HTMLElement | null =>
+    document.body.querySelector('[data-testid="use-existing-customer"] button');
+  const conflictWith = (details: Record<string, unknown>) =>
+    new HttpErrorResponse({
+      status: 409,
+      error: {
+        statusCode: 409,
+        error_code: 'SYS_CONFLICT_001',
+        message: 'Ya existe un cliente con ese correo; selecciónalo.',
+        details,
+      },
+    });
+  const watch = () => {
+    const created: PosCustomer[] = [];
+    const selected: PosCustomer[] = [];
+    let closed = 0;
+    component.customerCreated.subscribe((c) => created.push(c));
+    component.customerSelected.subscribe((c) => selected.push(c));
+    component.closed.subscribe(() => closed++);
+    return { created, selected, closed: () => closed };
+  };
+
+  it('409 por correo con cliente existente: «Usar este cliente» lo selecciona y cierra', () => {
+    service.createCustomer.and.returnValue(
+      throwError(() => conflict('email', 'Ya existe un cliente con ese correo; selecciónalo.')),
+    );
+    service.fetchCustomerById.and.returnValue(of(existingAna));
+    openCreateStep();
+    const events = watch();
+
+    component.onSave();
+    fixture.detectChanges();
+
+    const button = useExistingButton();
+    expect(button).not.toBeNull();
+    expect(document.body.textContent).toContain('Usar este cliente');
+    button!.click();
+    fixture.detectChanges();
+
+    expect(service.fetchCustomerById).toHaveBeenCalledOnceWith(7);
+    expect(events.selected).toEqual([existingAna]);
+    expect(events.closed()).toBe(1);
+    expect(events.created).toEqual([]);
+    expect(component.existingCustomerMatch()).toBeNull();
+  });
+
+  it('cliente de otra tienda (fetch devuelve null): selecciona el cliente armado desde el snapshot', () => {
+    service.createCustomer.and.returnValue(
+      throwError(() => conflict('email', 'Ya existe un cliente con ese correo; selecciónalo.')),
+    );
+    service.fetchCustomerById.and.returnValue(of(null));
+    // Mapeo real del servicio (sin HTTP): mismo camino que en producción.
+    const real = Object.create(PosCustomerService.prototype) as PosCustomerService;
+    service.toPosCustomer.and.callFake((raw) => real.toPosCustomer(raw));
+    openCreateStep();
+    const events = watch();
+
+    component.onSave();
+    component.useExistingCustomer();
+    component.useExistingCustomer(); // doble clic: ignorado mientras carga o ya cerrado
+
+    expect(service.fetchCustomerById).toHaveBeenCalledTimes(1);
+    expect(events.selected.length).toBe(1);
+    expect(events.selected[0].id).toBe(7);
+    expect(events.selected[0].name).toBe('Ana Pérez');
+    expect(isNaN(events.selected[0].created_at.getTime())).toBeFalse();
+    expect(events.closed()).toBe(1);
+    expect(events.created).toEqual([]);
+  });
+
+  it('409 sin existing_customer_id ni snapshot: no hay botón', () => {
+    service.createCustomer.and.returnValue(
+      throwError(() => conflictWith({ kind: 'email', matched_by: ['email'] })),
+    );
+    openCreateStep();
+
+    component.onSave();
+    fixture.detectChanges();
+
+    expect(component.customerForm.controls['email'].hasError('duplicate')).toBeTrue();
+    expect(component.existingCustomerMatch()).toBeNull();
+    expect(document.body.querySelector('[data-testid="use-existing-customer"]')).toBeNull();
+  });
+
+  it('solo existing_customer_id y fetch null: toast informativo y el modal sigue abierto', () => {
+    service.createCustomer.and.returnValue(
+      throwError(() => conflictWith({ kind: 'document', existing_customer_id: 9 })),
+    );
+    service.fetchCustomerById.and.returnValue(of(null));
+    const events = watch();
+
+    component.onSave();
+    component.useExistingCustomer();
+
+    expect(service.fetchCustomerById).toHaveBeenCalledOnceWith(9);
+    expect(service.toPosCustomer).not.toHaveBeenCalled();
+    expect(toast.info).toHaveBeenCalledWith('Busca el cliente existente por su correo o documento.');
+    expect(events.selected).toEqual([]);
+    expect(events.closed()).toBe(0);
+    expect(component.useExistingLoading()).toBeFalse();
+  });
+
+  it('al editar el campo duplicado el botón desaparece', () => {
+    service.createCustomer.and.returnValue(
+      throwError(() => conflict('document', 'Ya existe un cliente con este documento en la organización')),
+    );
+    openCreateStep();
+
+    component.onSave();
+    fixture.detectChanges();
+    expect(useExistingButton()).not.toBeNull();
+
+    component.customerForm.controls['documentNumber'].setValue('9876543210');
+    fixture.detectChanges();
+
+    expect(component.existingCustomerMatch()).toBeNull();
+    expect(document.body.querySelector('[data-testid="use-existing-customer"]')).toBeNull();
   });
 });

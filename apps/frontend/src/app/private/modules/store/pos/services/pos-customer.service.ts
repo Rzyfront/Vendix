@@ -246,6 +246,20 @@ export class PosCustomerService {
   }
 
   /**
+   * Maps a raw API customer record (e.g. the public snapshot a 409 carries)
+   * to `PosCustomer` with the same mapping as every other endpoint.
+   */
+  toPosCustomer(apiCustomer: Record<string, unknown>): PosCustomer {
+    // Snapshots carry no timestamps: default to now, never an Invalid Date.
+    const now = new Date().toISOString();
+    return this.mapApiCustomerToPosCustomer({
+      ...apiCustomer,
+      created_at: apiCustomer['created_at'] ?? now,
+      updated_at: apiCustomer['updated_at'] ?? now,
+    });
+  }
+
+  /**
    * Tarifa preferencial activa del cliente en esta tienda (`null` si no tiene
    * o si la consulta falla: sin dato no se pregunta nada).
    */

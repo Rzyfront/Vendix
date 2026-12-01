@@ -8,7 +8,7 @@ import {
   DestroyRef,
   signal,
   computed } from '@angular/core';
-import { NgClass } from '@angular/common';
+import { NgClass, NgTemplateOutlet } from '@angular/common';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import {
   FormsModule,
@@ -16,7 +16,7 @@ import {
   FormGroup,
   Validators,
   ReactiveFormsModule } from '@angular/forms';
-import { Subject, debounceTime, distinctUntilChanged } from 'rxjs';
+import { Subject, debounceTime, distinctUntilChanged, take } from 'rxjs';
 
 
 import {
@@ -59,7 +59,10 @@ import {
 } from '../utils/customer-document-requirement.util';
 import { CustomerModalComponent } from '../../customers/components/customer-modal/customer-modal.component';
 import { translateCustomerError } from '../../customers/utils/customer-error.translator';
-import { resolveCustomerSaveError } from '../utils/customer-save-error.util';
+import {
+  DuplicateCustomerField,
+  resolveCustomerSaveError,
+} from '../utils/customer-save-error.util';
 import { CustomersService } from '../../customers/services/customers.service';
 import {
   CreateCustomerRequest,
@@ -80,6 +83,7 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
     RuesIdentityCardComponent,
     FormsModule,
     NgClass,
+    NgTemplateOutlet,
     ReactiveFormsModule,
     ButtonComponent,
     ModalComponent,
@@ -387,6 +391,9 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                 (blur)="onFieldBlur('email')"
                 >
               </app-input>
+              @if (existingCustomerMatch()?.field === 'email') {
+                <ng-container [ngTemplateOutlet]="useExistingCustomerNotice"></ng-container>
+              }
               <!-- Name / Razón social (según tipo de persona) -->
               @if (personTypeValue() !== 'JURIDICA') {
                 <div class="grid grid-cols-2 gap-4">
@@ -465,6 +472,9 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                   >
                 </app-input>
               </div>
+              @if (existingCustomerMatch()?.field === 'documentNumber') {
+                <ng-container [ngTemplateOutlet]="useExistingCustomerNotice"></ng-container>
+              }
               @if (selectedDocumentType()?.code === 'NIT') {
                 <!-- A.8 — el DV nunca viaja tecleado: se deriva del NIT con
                      módulo 11 (misma regla de invoice-create-page) y sólo se
@@ -530,6 +540,32 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                 </div>
               </div>
             </form>
+            <!-- QUI-461b — atajo desde el 409: usar el cliente que ya existe. -->
+            <ng-template #useExistingCustomerNotice>
+              <div
+                data-testid="use-existing-customer"
+                class="-mt-2 p-3 rounded-lg border border-[var(--color-primary)]/20 bg-[var(--color-primary-light)]/30 flex items-center justify-between gap-3"
+              >
+                <p class="text-sm text-[var(--color-text-primary)] min-w-0">
+                  Ya existe
+                  @if (existingCustomerMatch()?.name; as ownerName) {
+                    <strong>{{ ownerName }}</strong>
+                  } @else {
+                    este cliente
+                  }
+                </p>
+                <app-button
+                  variant="outline"
+                  size="sm"
+                  customClasses="min-h-[44px] shrink-0"
+                  [loading]="useExistingLoading()"
+                  (clicked)="useExistingCustomer()"
+                >
+                  <app-icon name="user-check" [size]="16" slot="icon"></app-icon>
+                  Usar este cliente
+                </app-button>
+              </div>
+            </ng-template>
           </div>
         }
     
@@ -687,6 +723,17 @@ export class PosCustomerModalComponent {
   readonly loading = signal(false);
   /** Name of the existing customer behind a `duplicate` field error. */
   private readonly duplicateOwnerName = signal<string | null>(null);
+  /**
+   * QUI-461b — existing customer a quick-create 409 pointed to. Cleared when
+   * the cashier edits the flagged field or the modal closes/resets.
+   */
+  readonly existingCustomerMatch = signal<{
+    id: number;
+    snapshot: Record<string, unknown> | null;
+    name: string | null;
+    field: DuplicateCustomerField;
+  } | null>(null);
+  readonly useExistingLoading = signal(false);
   readonly currentStep = signal<'search' | 'create' | 'queue'>('search');
   readonly searchResults = signal<PosCustomer[]>([]);
   /** Última consulta enviada (filtra las líneas de sede cuando la búsqueda es por sede). */
@@ -1376,6 +1423,50 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
     this.duplicateOwnerName.set(resolved.existingCustomerName);
     control.setErrors({ ...(control.errors ?? {}), duplicate: true });
     control.markAsTouched();
+    if (resolved.existingCustomerId !== null) {
+      const field = resolved.duplicateField;
+      this.existingCustomerMatch.set({
+        id: resolved.existingCustomerId,
+        snapshot: resolved.existingCustomer,
+        name: resolved.existingCustomerName,
+        field,
+      });
+      // Editing the flagged value drops the `duplicate` error: drop the offer too.
+      control.valueChanges
+        .pipe(take(1), takeUntilDestroyed(this.destroyRef))
+        .subscribe(() => {
+          if (this.existingCustomerMatch()?.field === field) {
+            this.existingCustomerMatch.set(null);
+          }
+        });
+    }
+  }
+
+  /**
+   * QUI-461b — select the customer the 409 pointed to, exactly as if the
+   * cashier had searched and picked it. Prefers the store-scoped record
+   * (`GET /store/customers/:id`); a customer of another store of the
+   * organization is not found there, so the 409 snapshot is the fallback.
+   */
+  useExistingCustomer(): void {
+    const match = this.existingCustomerMatch();
+    if (!match || this.useExistingLoading()) return;
+    this.useExistingLoading.set(true);
+    const finish = (customer: PosCustomer | null) => {
+      this.useExistingLoading.set(false);
+      const resolved =
+        customer ??
+        (match.snapshot ? this.customerService.toPosCustomer(match.snapshot) : null);
+      if (resolved) {
+        this.selectCustomer(resolved);
+        return;
+      }
+      this.toastService.info('Busca el cliente existente por su correo o documento.');
+    };
+    this.customerService
+      .fetchCustomerById(match.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({ next: finish, error: () => finish(null) });
   }
 
   private markFormGroupTouched(): void {
@@ -1585,6 +1676,8 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
   }
 
   onModalClosed(): void {
+    this.existingCustomerMatch.set(null);
+    this.useExistingLoading.set(false);
     this.customerForm.reset();
     this.currentStep.set('search');
     this.searchResults.set([]);
