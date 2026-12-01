@@ -4208,6 +4208,14 @@ describe('PurchaseOrdersService.buildPurchaseTaxGroups() — F-214', () => {
 });
 
 describe('PurchaseOrdersService.persistIngredientConfigToProduct — insumos fuera de ecommerce', () => {
+  beforeEach(() => {
+    jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(10);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   const run = async (product: Record<string, any>) => {
     const svc: any = Object.create(PurchaseOrdersService.prototype);
     const tx = {
@@ -4268,6 +4276,14 @@ describe('PurchaseOrdersService.persistIngredientConfigToProduct — insumos fue
 });
 
 describe('PurchaseOrdersService.persistIngredientConfigToProduct — precarga con dos líneas del mismo producto', () => {
+  beforeEach(() => {
+    jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(10);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it('purchase_uom 5 y luego 3 sobre el mismo producto deja 3 (la precarga se actualiza)', async () => {
     const svc: any = Object.create(PurchaseOrdersService.prototype);
     const writes: any[] = [];

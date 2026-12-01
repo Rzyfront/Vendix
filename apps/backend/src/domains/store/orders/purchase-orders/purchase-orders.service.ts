@@ -984,19 +984,6 @@ export class PurchaseOrdersService {
   }
 
   /**
-   * A.12 — la ARITMÉTICA de `resolveUoMConversion`, sin su lectura.
-   *
-   * `getCostPreview` resolvía la conversión línea por línea, y cada resolución
-   * abría su propia `products.findFirst`: el costo del preview crecía con el
-   * número de líneas cuando la configuración de unidad de medida se puede leer
-   * de una sola vez para todo el lote. Separar la lectura del cálculo permite
-   * que la vista previa lea el conjunto una vez y aplique la MISMA aritmética
-   * que la recepción, en lugar de una copia.
-   *
-   * Estática y pura a propósito: si tuviera acceso a `this` alguien acabaría
-   * volviendo a meterle una consulta dentro.
-   */
-  /**
    * QUI-978 — El producto con las unidades capturadas en la línea encima de las
    * guardadas, igual que `receiptUomBlockMessages` y que la recepción (que las
    * sella antes de convertir). Sin unidades en la línea devuelve el mismo
@@ -1026,6 +1013,19 @@ export class PurchaseOrdersService {
     };
   }
 
+  /**
+   * A.12 — la ARITMÉTICA de `resolveUoMConversion`, sin su lectura.
+   *
+   * `getCostPreview` resolvía la conversión línea por línea, y cada resolución
+   * abría su propia `products.findFirst`: el costo del preview crecía con el
+   * número de líneas cuando la configuración de unidad de medida se puede leer
+   * de una sola vez para todo el lote. Separar la lectura del cálculo permite
+   * que la vista previa lea el conjunto una vez y aplique la MISMA aritmética
+   * que la recepción, en lugar de una copia.
+   *
+   * Estática y pura a propósito: si tuviera acceso a `this` alguien acabaría
+   * volviendo a meterle una consulta dentro.
+   */
   private static applyUoMConversion(
     product:
       | {
@@ -4377,8 +4377,10 @@ export class PurchaseOrdersService {
     tx: any,
     lineUnitCostNet?: number,
   ): Promise<void> {
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) return;
     const product = await tx.products.findFirst({
-      where: { id: productId },
+      where: { id: productId, store_id: storeId },
       select: {
         id: true,
         stock_uom_id: true,
@@ -4571,9 +4573,11 @@ export class PurchaseOrdersService {
       new Set([...ingredientLines, ...saleLines].map((l) => l.productId)),
     );
     if (productIds.length === 0) return preload;
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) return preload;
 
     const products = await tx.products.findMany({
-      where: { id: { in: productIds } },
+      where: { id: { in: productIds }, store_id: storeId },
       select: PERSIST_PRODUCT_SELECT,
     });
     for (const product of products) preload.products.set(product.id, product);
@@ -4673,8 +4677,10 @@ export class PurchaseOrdersService {
     ctx: { loadUoms: (tx: any, ids: number[]) => Promise<Map<number, any>> },
   ): Promise<boolean> {
     if (item.purchase_uom_id == null || item.stock_uom_id == null) return false;
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) return false;
     const product = await tx.products.findFirst({
-      where: { id: productId },
+      where: { id: productId, store_id: storeId },
       select: {
         id: true,
         is_ingredient: true,
@@ -4725,22 +4731,30 @@ export class PurchaseOrdersService {
     preload?: PersistPreload,
   ): Promise<void> {
     if (item.purchase_uom_id == null && item.stock_uom_id == null) return;
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) return;
 
-    const product = preload?.products.has(productId)
+    const preloaded = preload?.products.has(productId)
       ? preload.products.get(productId)
-      : await tx.products.findFirst({
-          where: { id: productId },
-          select: {
-            id: true,
-            store_id: true,
-            is_ingredient: true,
-            available_for_ecommerce: true,
-            is_featured: true,
-            purchase_uom_id: true,
-            stock_uom_id: true,
-            purchase_to_stock_factor: true,
-          },
-        });
+      : undefined;
+    const product =
+      preloaded !== undefined
+        ? Number(preloaded.store_id) === Number(storeId)
+          ? preloaded
+          : null
+        : await tx.products.findFirst({
+            where: { id: productId, store_id: storeId },
+            select: {
+              id: true,
+              store_id: true,
+              is_ingredient: true,
+              available_for_ecommerce: true,
+              is_featured: true,
+              purchase_uom_id: true,
+              stock_uom_id: true,
+              purchase_to_stock_factor: true,
+            },
+          });
     if (!product) return;
 
     const industries = preload?.industries.has(product.store_id)

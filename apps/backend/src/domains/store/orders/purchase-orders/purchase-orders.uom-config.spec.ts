@@ -333,6 +333,101 @@ describe('PurchaseOrdersService — configuración de unidades desde el POP (S13
       await runCreate(tx, { purchase_uom_id: KG.id, stock_uom_id: G.id });
       expect(tx.products.update).not.toHaveBeenCalled();
     });
+
+    it('product_id de otra tienda ⇒ no se modifica (retail, sale_uoms ni insumo)', async () => {
+      const OTHER_STORE_ID = 999;
+      const foreignProduct = {
+        id: PRODUCT_ID,
+        store_id: OTHER_STORE_ID,
+        stock_uom_id: G.id,
+        purchase_uom_id: null,
+        purchase_to_stock_factor: null,
+        pricing_type: 'weight',
+        is_ingredient: false,
+        is_sellable: true,
+        available_for_ecommerce: true,
+        is_featured: true,
+      };
+      const scopedMockTx = () => {
+        const tx: any = mockTx(foreignProduct);
+        tx.stores = {
+          findMany: jest.fn().mockResolvedValue([{ id: OTHER_STORE_ID, industries: ['restaurant'] }]),
+          findUnique: jest.fn().mockResolvedValue({ industries: ['restaurant'] }),
+        };
+        tx.products.findFirst = jest.fn().mockImplementation(async ({ where }: any) => {
+          if (where?.id !== PRODUCT_ID) return null;
+          if (where.store_id !== undefined && where.store_id !== foreignProduct.store_id) {
+            return null;
+          }
+          return foreignProduct;
+        });
+        tx.products.findMany = jest.fn().mockImplementation(async ({ where }: any) => {
+          const ids: number[] = where?.id?.in ?? [];
+          if (!ids.includes(PRODUCT_ID)) return [];
+          if (where.store_id !== undefined && where.store_id !== foreignProduct.store_id) {
+            return [];
+          }
+          return [foreignProduct];
+        });
+        return tx;
+      };
+
+      // 1) retail (persistRetailPurchaseUomToProduct)
+      const txRetail = scopedMockTx();
+      await runCreate(txRetail, { purchase_uom_id: KG.id, stock_uom_id: G.id });
+      expect(txRetail.products.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: PRODUCT_ID, store_id: STORE_ID },
+        }),
+      );
+      expect(txRetail.products.update).not.toHaveBeenCalled();
+
+      // 2) sale_uoms (persistSaleUomConfigToProduct)
+      const txSaleUom = scopedMockTx();
+      await runCreate(txSaleUom, {
+        pricing_type: 'weight',
+        stock_uom_id: G.id,
+        purchase_uom_id: KG.id,
+        sale_uoms: KG_PRINCIPAL,
+      });
+      expect(txSaleUom.products.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: PRODUCT_ID, store_id: STORE_ID },
+        }),
+      );
+      expect(txSaleUom.products.update).not.toHaveBeenCalled();
+      expect(txSaleUom.product_sale_uoms.deleteMany).not.toHaveBeenCalled();
+      expect(txSaleUom.product_sale_uoms.createMany).not.toHaveBeenCalled();
+
+      // 3) ingredient (persistIngredientConfigToProduct + buildPersistPreload)
+      const txIngredient = scopedMockTx();
+      prismaService.$transaction.mockImplementation((cb: any) => cb(txIngredient));
+      await service.create({
+        supplier_id: SUPPLIER_ID,
+        location_id: LOCATION_ID,
+        order_type: 'ingredient',
+        items: [
+          {
+            product_id: PRODUCT_ID,
+            quantity: 10,
+            unit_price: 24000,
+            purchase_uom_id: KG.id,
+            stock_uom_id: G.id,
+          },
+        ],
+      } as any);
+      expect(txIngredient.products.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: { in: [PRODUCT_ID] }, store_id: STORE_ID },
+        }),
+      );
+      expect(txIngredient.products.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: PRODUCT_ID, store_id: STORE_ID },
+        }),
+      );
+      expect(txIngredient.products.update).not.toHaveBeenCalled();
+    });
   });
 
   it('(e) sale_uoms [] (pieza simple) limpia las filas y deja el producto simple como el editor', async () => {
