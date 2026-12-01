@@ -548,6 +548,20 @@ describe('FinancialAnalyticsService', () => {
 
       expect(result.costs.cost_of_goods_sold).toBe(20400);
     });
+
+    it('QUI-576: base caja prorratea por lo SALDADO (amount + withheld_amount), no sólo lo cobrado', async () => {
+      await service.getProfitLossSummary(QUERY as any);
+
+      const cashSql = prisma.$queryRaw.mock.calls
+        .map((call: unknown[]) => sqlOf(call))
+        .filter((sql: string) => /paid_per_order/.test(sql));
+
+      expect(cashSql.length).toBeGreaterThanOrEqual(1);
+      for (const sql of cashSql) {
+        expect(sql).toContain('SUM(p.amount + p.withheld_amount) AS paid_in_window');
+        expect(sql).not.toMatch(/SUM\(p\.amount\) AS paid_in_window/);
+      }
+    });
   });
 
   describe('getProfitLossSummary — reembolsos que vuelven al inventario (QUI-1056)', () => {

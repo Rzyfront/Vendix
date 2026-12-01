@@ -60,6 +60,7 @@ import {
   resolvePromotionTierQuantity,
   WeighedAs,
 } from '../utils/line-units.util';
+import { buildWithholdingPreviewItems } from '../utils/pos-withholding-preview.util';
 import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
 import { WithholdingPreviewResult } from '../../withholding-tax/interfaces/withholding.interface';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
@@ -274,7 +275,9 @@ export class PosCartService {
           const customerId = Number(state.customer?.id ?? 0) || 0;
           const base = Number(state.summary.subtotal ?? 0) || 0;
           const ivaAmount = Number(state.summary.taxAmount ?? 0) || 0;
-          const items = this.buildWithholdingPreviewItems(state.items, ivaAmount);
+          // QUI-576 — ver la limitación con promociones por producto/categoría
+          // documentada en `buildWithholdingPreviewItems`.
+          const items = buildWithholdingPreviewItems(state.items, ivaAmount);
           return { customerId, base, ivaAmount, items };
         }),
         distinctUntilChanged(
@@ -303,53 +306,6 @@ export class PosCartService {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe((result) => this.applyWithholdingToSummary(result));
-  }
-
-  /**
-   * QUI-576 — Agrupa el carrito por tipo de operación para el preview de la
-   * retención sufrida, con la MISMA regla del backend
-   * (`resolveSufferedByOperation`): sólo `service` es servicio; el resto
-   * (físico, preparado, ítem libre) es bien. Base = neto de la línea
-   * (`unitPrice × unidades`, como `order_items.total_price`); el impuesto de
-   * cada grupo es su parte del impuesto post-descuento del resumen. Así el
-   * neto que muestra y cobra el POS coincide con el que calcula el backend.
-   */
-  private buildWithholdingPreviewItems(
-    items: CartItem[],
-    summaryTax: number,
-  ): Array<{ product_type: string | null; base: number; ivaAmount: number }> {
-    const groups = new Map<'service' | 'goods', { base: number; preTax: number }>();
-    for (const item of items ?? []) {
-      const base = Number(item.unitPrice || 0) * resolveLineUnits(item);
-      if (!(base > 0)) continue;
-      const productType =
-        item.itemType === 'custom' ? null : (item.product?.product_type ?? null);
-      const key = productType === 'service' ? 'service' : 'goods';
-      const acc = groups.get(key) ?? { base: 0, preTax: 0 };
-      acc.base += base;
-      acc.preTax += Number(item.taxAmount || 0);
-      groups.set(key, acc);
-    }
-    if (groups.size === 0) return [];
-    const preTaxTotal = [...groups.values()].reduce((sum, g) => sum + g.preTax, 0);
-    const entries = [...groups.entries()];
-    let taxLeft = this.roundMoney(summaryTax);
-    return entries.map(([key, group], index) => {
-      // El impuesto del resumen ya es post-descuento: se reparte por el peso
-      // del impuesto pre-descuento de cada grupo (el último toma el residuo).
-      const ivaAmount =
-        index === entries.length - 1
-          ? taxLeft
-          : this.roundMoney(
-              preTaxTotal > 0 ? (summaryTax * group.preTax) / preTaxTotal : 0,
-            );
-      taxLeft = this.roundMoney(taxLeft - ivaAmount);
-      return {
-        product_type: key === 'service' ? 'service' : null,
-        base: this.roundMoney(group.base),
-        ivaAmount,
-      };
-    });
   }
 
   /** Patch the current summary with the backend-resolved withholding. */

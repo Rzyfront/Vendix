@@ -43,6 +43,7 @@ import {
 // `order_item_taxes`: el recibo pre-fiscal lo pinta desde esta definición.
 import { buildShippingTaxBreakdownRow } from '../../shipping/utils/shipping-tax.util';
 import { formatTicketLineQuantity } from './ticket-line-quantity.util';
+import { paymentWithheldDecimal } from '../../payments/utils/payment-settled-amount.util';
 
 @Injectable()
 export class PosSaleTicketDataProvider implements IDocumentDataProvider {
@@ -304,6 +305,13 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       if (model.document.change_due !== undefined) {
         model.document.change_due_formatted = formatFiscalMoney(
           model.document.change_due,
+        );
+      }
+      // QUI-576 — la retención sufrida comparte papel con los totales: mismo
+      // formato fiscal que sus filas vecinas.
+      if (model.totals.withholding_total !== undefined) {
+        model.totals.withholding_total_formatted = formatFiscalMoney(
+          model.totals.withholding_total,
         );
       }
     } catch {
@@ -991,20 +999,16 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
    */
   /**
    * QUI-576 — Σ de la retención sufrida que saldó parte de la orden en los
-   * cobros POS de contado (`gateway_response.metadata.withholding_amount`,
-   * sólo pagos liquidados). 0 sin retención.
+   * cobros POS de contado (`payments.withheld_amount`, sólo pagos
+   * liquidados). 0 sin retención.
    */
   private resolveSufferedWithholding(payments: any[]): number {
     let cents = 0;
     for (const payment of payments || []) {
       if (!payment || payment.state !== 'succeeded') continue;
-      const gateway = payment.gateway_response;
-      const metadata =
-        gateway && typeof gateway === 'object' && !Array.isArray(gateway)
-          ? (gateway as Record<string, any>).metadata
-          : undefined;
-      const value = Number(metadata?.withholding_amount ?? 0);
-      if (Number.isFinite(value) && value > 0) cents += Math.round(value * 100);
+      // `payments.withheld_amount`; sin la columna, el metadata histórico.
+      const value = paymentWithheldDecimal(payment).toNumber();
+      if (value > 0) cents += Math.round(value * 100);
     }
     return cents / 100;
   }

@@ -178,4 +178,73 @@ describe('WithholdingTaxService.previewWithholding — suffered por grupos', () 
       }),
     );
   });
+
+  it('items: [] se trata como sin items: un solo grupo con base/ivaAmount', async () => {
+    await service.previewWithholding({
+      role: 'suffered',
+      customer_id: 9,
+      base: 1500,
+      ivaAmount: 190,
+      items: [],
+    } as any);
+
+    expect(resolveSufferedByOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        items: [{ product_type: null, base: 1500, ivaAmount: 190 }],
+      }),
+    );
+  });
+
+  it('practiced con items: va por resolvePracticed con base/ivaAmount e ignora los items', async () => {
+    const resolvePracticed = jest.fn().mockResolvedValue({
+      lines: [{ amount: 40 }],
+      uvt_value_used: 0,
+      counterparty_type: null,
+    });
+    const practicedService = new WithholdingTaxService(
+      {} as any,
+      undefined as any,
+      undefined as any,
+      undefined as any,
+      { isAreaEnabled: jest.fn().mockResolvedValue(true) } as any,
+      { resolveSufferedByOperation, resolvePracticed } as any,
+    );
+
+    const result = await practicedService.previewWithholding({
+      role: 'practiced',
+      supplier_id: 4,
+      base: 1500,
+      ivaAmount: 190,
+      items: [{ product_type: 'service', base: 1500, ivaAmount: 190 }],
+    } as any);
+
+    expect(resolvePracticed).toHaveBeenCalledWith(
+      expect.objectContaining({ supplier_id: 4, base: 1500, ivaAmount: 190 }),
+    );
+    expect(resolvePracticed.mock.calls[0][0]).not.toHaveProperty('items');
+    expect(resolveSufferedByOperation).not.toHaveBeenCalled();
+    expect(result.total_withholding).toBe(40);
+  });
+});
+
+/**
+ * QUI-576 (P2-4) — el DTO del preview rechaza bases e impuestos negativos.
+ */
+describe('PreviewWithholdingItemDto — @Min(0)', () => {
+  const { validate } = jest.requireActual('class-validator');
+  const { plainToInstance } = jest.requireActual('class-transformer');
+  const { PreviewWithholdingItemDto } = jest.requireActual(
+    './dto/preview-withholding.dto',
+  );
+
+  it('base o ivaAmount negativos son inválidos; 0 es válido', async () => {
+    const errorsOf = async (plain: Record<string, unknown>) =>
+      (await validate(plainToInstance(PreviewWithholdingItemDto, plain))).map(
+        (error: { property: string }) => error.property,
+      );
+
+    expect(await errorsOf({ base: -1, ivaAmount: 0 })).toEqual(['base']);
+    expect(await errorsOf({ base: 100, ivaAmount: -5 })).toEqual(['ivaAmount']);
+    expect(await errorsOf({ base: 0, ivaAmount: 0 })).toEqual([]);
+  });
 });

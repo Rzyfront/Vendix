@@ -8,7 +8,12 @@ type SplitMoney = Prisma.Decimal | number | string;
 export interface FinancialSplitSettlementSnapshot {
   active_financial_split_id?: number | null;
   grand_total?: SplitMoney | null;
-  payments?: ReadonlyArray<{ state: string; amount?: SplitMoney | null }> | null;
+  payments?: ReadonlyArray<{
+    state: string;
+    amount?: SplitMoney | null;
+    /** QUI-576: retención sufrida que saldó el pago. */
+    withheld_amount?: SplitMoney | null;
+  }> | null;
   refunds?: ReadonlyArray<{ state?: string | null; amount?: SplitMoney | null }> | null;
 }
 
@@ -25,7 +30,11 @@ export function isFinancialSplitSettled(order: FinancialSplitSettlementSnapshot)
   if (!(Number(order.grand_total ?? 0) > 0)) return false;
   return isOrderFullyPaid({
     grand_total: order.grand_total,
-    payments: (order.payments ?? []).map((p) => ({ state: p.state, amount: p.amount ?? 0 })),
+    payments: (order.payments ?? []).map((p) => ({
+      state: p.state,
+      amount: p.amount ?? 0,
+      withheld_amount: p.withheld_amount ?? 0,
+    })),
     refunds: (order.refunds ?? []).map((r) => ({ state: r.state ?? '', amount: r.amount ?? 0 })),
   });
 }

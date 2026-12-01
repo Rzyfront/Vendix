@@ -23,6 +23,41 @@ describe('shared order settlement predicate', () => {
     expect(isOrderFullyPaid(order)).toBe(true);
     expect(isOrderFullyPaid({ ...order, grand_total: '0.31' })).toBe(false);
   });
+
+  // QUI-576 — venta POS de contado a un cliente agente retenedor: se cobra el
+  // NETO y la retención sufrida salda el resto de la orden.
+  it('QUI-576: orden POS saldada con amount neto + withheld_amount cuenta como pagada', () => {
+    const order = {
+      grand_total: '100000.00',
+      payments: [
+        { state: 'succeeded', amount: '97310.91', withheld_amount: '2689.09' },
+      ],
+    };
+
+    expect(getSettledOrderAmount(order).equals('100000.00')).toBe(true);
+    expect(isOrderFullyPaid(order)).toBe(true);
+  });
+
+  it('QUI-576: multimétodo con retención repartida entre tramos queda saldada', () => {
+    const order = {
+      grand_total: '100000.00',
+      payments: [
+        { state: 'succeeded', amount: '20000.00', withheld_amount: '552.67' },
+        { state: 'succeeded', amount: '77310.91', withheld_amount: '2136.42' },
+      ],
+    };
+
+    expect(isOrderFullyPaid(order)).toBe(true);
+  });
+
+  it('QUI-576: sin withheld_amount la orden con amount neto sigue debiendo la diferencia', () => {
+    const order = {
+      grand_total: '100000.00',
+      payments: [{ state: 'succeeded', amount: '97310.91' }],
+    };
+
+    expect(isOrderFullyPaid(order)).toBe(false);
+  });
 });
 
 describe('PaymentValidatorService', () => {
@@ -297,6 +332,20 @@ describe('PaymentValidatorService', () => {
       const result = await service.validatePaymentAmount(30.0, 1); // 80 + 30 > 100
 
       expect(result).toBe(false);
+    });
+
+    it('QUI-576: la retención sufrida del pago cuenta como saldada (no queda saldo para cobrar otra vez)', async () => {
+      const mockOrder = {
+        id: 1,
+        grand_total: 100000.0,
+        payments: [
+          { state: 'succeeded', amount: 97310.91, withheld_amount: 2689.09 },
+        ],
+      };
+
+      jest.spyOn(prisma.orders, 'findUnique').mockResolvedValue(mockOrder as any);
+
+      expect(await service.validatePaymentAmount(2689.09, 1)).toBe(false);
     });
 
     it('should reject zero amount', async () => {

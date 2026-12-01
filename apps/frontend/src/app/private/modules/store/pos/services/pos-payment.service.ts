@@ -48,10 +48,36 @@ export interface PosSalePaymentResponse {
    * no la trae y `payment` sigue siendo el primero.
    */
   payments?: PosPaymentLegResult[];
+  /**
+   * QUI-576 — retención sufrida que el cliente agente retenedor practicó
+   * sobre el cobro POS de contado. `payment.amount` (o la Σ de `payments`)
+   * es lo cobrado (neto); `total` explica la diferencia contra el total de
+   * la orden. Ausente sin retención.
+   */
+  withholding?: PosSaleWithholding;
   message?: string;
   change?: number;
   nextAction?: { type: 'redirect' | '3ds' | 'await' | 'none'; url?: string; data?: any };
   previous_table_status?: TableStatus;
+}
+
+/** QUI-576 — Línea de retención sufrida tal como la devuelve el backend. */
+export interface PosSaleWithholdingLine {
+  withholding_type: 'retefuente' | 'reteiva' | 'reteica';
+  concept_code: string;
+  concept_id?: number;
+  rate: number;
+  base: number;
+  amount: number;
+  role: 'practiced' | 'suffered' | 'self';
+  account_role: string;
+  account_code?: string | null;
+}
+
+/** QUI-576 — `PosPaymentResponseDto.withholding`. */
+export interface PosSaleWithholding {
+  total: number;
+  lines: PosSaleWithholdingLine[];
 }
 
 /**
@@ -636,12 +662,17 @@ export class PosPaymentService {
         ? { payments: multiPayments }
         : {
             store_payment_method_id: parseInt(paymentRequest.paymentMethod.id),
-            amount_received: Number(
-              parseFloat(
-                (paymentRequest.cashReceived ||
-                  cartState.summary.total + (paymentRequest.tip_amount ?? 0)).toString(),
-              ).toFixed(2),
-            ),
+            // QUI-576 (P2-2) — sólo el efectivo informa lo recibido. Sin
+            // `cashReceived` (tarjeta, transferencia…) se omite y el backend
+            // usa el total a cobrar (el NETO si hay retención), en vez del
+            // bruto que mandaba este fallback.
+            ...(paymentRequest.cashReceived
+              ? {
+                  amount_received: Number(
+                    parseFloat(paymentRequest.cashReceived.toString()).toFixed(2),
+                  ),
+                }
+              : {}),
             payment_reference: paymentRequest.reference || '',
             // QUI-728 (E.1) — el selector de cuentas del collector emite
             // `bankAccountId`; `pos-payment-step` lo pasa como `bank_account_id` y
@@ -725,6 +756,8 @@ export class PosPaymentService {
             // Multimétodo: el backend solo trae `payments[]` si el cobro
             // usó tramos; se propaga tal cual para el tiquete local.
             ...(data.payments != null ? { payments: data.payments } : {}),
+            // QUI-576 — la retención explica Total vs lo cobrado en el modal.
+            ...(data.withholding != null ? { withholding: data.withholding } : {}),
             message: data.message,
             change: data.payment?.change,
             nextAction: data.payment?.nextAction || data.nextAction,
@@ -891,12 +924,13 @@ export class PosPaymentService {
         sale_data['store_payment_method_id'] = parseInt(
           paymentRequest.paymentMethod.id,
         );
-        sale_data['amount_received'] = Number(
-          parseFloat(
-            (paymentRequest.cashReceived ||
-              totalWithShipping + (paymentRequest.tip_amount ?? 0)).toString(),
-          ).toFixed(2),
-        );
+        // QUI-576 (P2-2) — sólo el efectivo informa lo recibido; sin
+        // `cashReceived` el backend usa el total a cobrar (neto con retención).
+        if (paymentRequest.cashReceived) {
+          sale_data['amount_received'] = Number(
+            parseFloat(paymentRequest.cashReceived.toString()).toFixed(2),
+          );
+        }
         sale_data['payment_reference'] = paymentRequest.reference || '';
         // QUI-728 (E.1) — misma cuenta de destino en la venta con envío.
         if (paymentRequest.bank_account_id != null) {
@@ -922,6 +956,8 @@ export class PosPaymentService {
             success: true,
             order: data.order,
             payment: mappedPayment,
+            // QUI-576 — la retención explica Total vs lo cobrado.
+            ...(data.withholding != null ? { withholding: data.withholding } : {}),
             message: data.message,
             change: data.payment?.change,
           };

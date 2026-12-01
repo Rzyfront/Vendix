@@ -7,6 +7,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Min,
   ValidateNested,
 } from 'class-validator';
 
@@ -24,11 +25,13 @@ export class PreviewWithholdingItemDto {
 
   /** Base neta (sin impuesto) de la línea o el grupo. */
   @IsNumber()
+  @Min(0)
   base: number;
 
   /** Impuesto de la línea o el grupo (alimenta reteIVA). */
   @IsOptional()
   @IsNumber()
+  @Min(0)
   ivaAmount?: number;
 }
 

@@ -19,6 +19,7 @@
 import type { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { buildOrderSaleTaxPayload } from './order-sale-tax-payload.util';
+import { settledPaymentAmount } from './payment-settled-amount.util';
 
 export interface PaymentSaleShareInput {
   subtotal_amount: number;
@@ -250,24 +251,11 @@ export function prorateWithholdingLines(
 }
 
 /**
- * QUI-576 — Monto que un pago SALDÓ de la orden: lo cobrado (`amount`) más la
- * retención sufrida que el cliente agente retenedor practicó sobre ese cobro
- * (`gateway_response.metadata.withholding_amount`, sólo en cobros POS de
- * contado con retención). Sin ese dato devuelve `amount`.
+ * QUI-576 — Monto que un pago SALDÓ de la orden (`amount + withheld_amount`).
+ * Vive en `payment-settled-amount.util.ts`; se re-exporta aquí por los
+ * consumidores existentes.
  */
-export function settledPaymentAmount(row: {
-  amount?: unknown;
-  gateway_response?: unknown;
-}): number {
-  const amount = Number(row?.amount || 0);
-  const metadata = (row?.gateway_response as
-    | { metadata?: { withholding_amount?: unknown } }
-    | null
-    | undefined)?.metadata;
-  const withholding = Number(metadata?.withholding_amount ?? 0);
-  if (!Number.isFinite(withholding) || withholding <= 0) return amount;
-  return fromCents(toCents(amount) + toCents(withholding));
-}
+export { settledPaymentAmount };
 
 /** Campos de venta del evento `payment.received` para un pago de la orden. */
 export interface PaymentReceivedSaleFields {
@@ -350,7 +338,7 @@ export async function resolvePaymentReceivedSaleFields(
       state: { in: ['succeeded', 'captured'] },
       id: { not: args.payment_id },
     },
-    select: { amount: true, gateway_response: true },
+    select: { amount: true, withheld_amount: true, gateway_response: true },
     orderBy: { id: 'asc' },
   });
   // QUI-576 — un cobro POS de contado a un cliente agente retenedor cobra el

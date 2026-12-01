@@ -101,6 +101,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { WithholdingFlowService } from '../withholding-tax/withholding-flow.service';
 import type { WithholdingResolution } from '../withholding-tax/withholding-flow.service';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
+import { buildWithholdingAccountRole } from '@common/interfaces/withholding-breakdown.interface';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { findLinesAwaitingKitchenDelivery } from '../kitchen-fire/kitchen-superseded-rows.util';
 import { TableSessionsService } from '../tables/table-sessions.service';
@@ -1047,7 +1048,50 @@ export class PaymentsService {
       },
       payment: payments[0],
       payments,
+      // QUI-576 — el replay devuelve la misma retención que el cobro original.
+      ...(await this.rebuildPosReplayWithholding(claimed.orders.id, rows)),
     };
+  }
+
+  /**
+   * QUI-576 — Reconstruye `withholding` de un cobro POS ya registrado: el total
+   * es la Σ `withheld_amount` de sus tramos y las líneas salen de las
+   * `withholding_calculations` sufridas que el cobro persistió para la orden.
+   * `{}` sin retención (respuesta histórica intacta).
+   */
+  private async rebuildPosReplayWithholding(
+    orderId: number,
+    rows: ReadonlyArray<{ withheld_amount?: Prisma.Decimal | number | string | null }>,
+  ): Promise<Pick<PosPaymentResponseDto, 'withholding'>> {
+    const total = this.roundMoney(
+      rows.reduce((sum, row) => sum + Number(row.withheld_amount ?? 0), 0),
+    );
+    if (!(total > 0)) return {};
+    const calculations = await this.prisma.withholding_calculations.findMany({
+      where: { order_id: orderId, role: 'suffered' },
+      select: {
+        concept_id: true,
+        withholding_type: true,
+        base_amount: true,
+        withholding_rate: true,
+        withholding_amount: true,
+        concept: { select: { code: true } },
+      },
+      orderBy: { id: 'asc' },
+    });
+    const lines: WithholdingLine[] = calculations
+      .filter((row) => row.withholding_type != null)
+      .map((row) => ({
+        withholding_type: row.withholding_type!,
+        concept_code: row.concept?.code ?? '',
+        concept_id: row.concept_id,
+        rate: Number(row.withholding_rate),
+        base: Number(row.base_amount),
+        amount: Number(row.withholding_amount),
+        role: 'suffered' as const,
+        account_role: buildWithholdingAccountRole('suffered', row.withholding_type!),
+      }));
+    return { withholding: { total, lines } };
   }
 
   async processPosPayment(
@@ -7341,6 +7385,9 @@ export class PaymentsService {
           // Sin redondeo: el DTO ya limita a 2 decimales y la Σ en centavos
           // es exacta; redondear por tramo podría descuadrar el saldo final.
           amount: leg.amount,
+          // QUI-576 — retención sufrida que salda este tramo además de
+          // `amount`. Lo saldado del tramo es `amount + withheld_amount`.
+          withheld_amount: legWithholding > 0 ? legWithholding : 0,
           currency: dto.currency,
           state: isWallet ? 'pending' : 'succeeded',
           transaction_id: isWallet ? null : await this.generateTransactionId(),
@@ -7740,6 +7787,8 @@ export class PaymentsService {
         // QUI-728 — cuenta bancaria de destino del pago por transferencia.
         bank_account_id: resolvedBankAccountId,
         amount: netPayable,
+        // QUI-576 — retención sufrida que salda la orden además de `amount`.
+        withheld_amount: direct.withholding > 0 ? direct.withholding : 0,
         currency: dto.currency,
         state: 'succeeded',
         transaction_id: await this.generateTransactionId(),

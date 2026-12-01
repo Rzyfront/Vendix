@@ -17,6 +17,9 @@ describe('AutoEntryService — retención sufrida en venta POS de contado (QUI-5
     'payment.received.cash': '110505',
     'payment.received.revenue': '413595',
     'payment.received.vat_payable': '240802',
+    'payment.received.sales_discount': '417505',
+    'payment.received.shipping_income': '414505',
+    'payment.received.tip_payable': '238005',
     'withholding.suffered.retefuente_receivable': '135515',
     'withholding.suffered.reteiva_receivable': '135517',
     'withholding.suffered.reteica_receivable': '135518',
@@ -122,6 +125,47 @@ describe('AutoEntryService — retención sufrida en venta POS de contado (QUI-5
     expect(
       lines.some((line: any) => ['2365', '2367', '2368'].includes(line.account_code)),
     ).toBe(false);
+  });
+
+  it('con descuento, flete y propina: DR caja (neto) + DR descuento + DR 1355 = CR ingreso + CR flete + CR IVA + CR propina', async () => {
+    const { service, create } = build();
+    // Base 100.000 con descuento de base 10.000, IVA post-descuento 17.100,
+    // flete 5.000 y propina 2.000 ⇒ total 114.100. Retención 2.500 ⇒ el POS
+    // cobra 111.600.
+    await service.onPaymentReceived({
+      payment_id: 533,
+      organization_id: 6,
+      store_id: 10,
+      order_id: undefined,
+      order_number: 'POS-2026-0106',
+      payment_method: 'Efectivo',
+      amount: 111600,
+      subtotal_amount: 100000,
+      tax_amount: 17100,
+      discount_amount: 10000,
+      shipping_amount: 5000,
+      tip_amount: 2000,
+      withholding_breakdown: [
+        suffered('retefuente', 'RETCOMP-025', '2365', 2500),
+      ] as any,
+    });
+
+    const lines = (create.mock.calls[0][0] as any).lines.filter(Boolean);
+    expect(totals(lines)).toEqual({
+      debit: cents(124100),
+      credit: cents(124100),
+    });
+    expect(lines).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ account_code: '110505', debit_amount: 111600 }),
+        expect.objectContaining({ account_code: '417505', debit_amount: 10000 }),
+        expect.objectContaining({ account_code: '135515', debit_amount: 2500 }),
+        expect.objectContaining({ account_code: '413595', credit_amount: 100000 }),
+        expect.objectContaining({ account_code: '414505', credit_amount: 5000 }),
+        expect.objectContaining({ account_code: '240802', credit_amount: 17100 }),
+        expect.objectContaining({ account_code: '238005', credit_amount: 2000 }),
+      ]),
+    );
   });
 
   describe('resolveWithholdingLines — override de cuenta por rol', () => {

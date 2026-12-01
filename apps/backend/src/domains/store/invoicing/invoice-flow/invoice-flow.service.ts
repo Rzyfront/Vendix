@@ -1195,7 +1195,7 @@ export class InvoiceFlowService {
       select: {
         grand_total: true,
         payment_form: true,
-        payments: { select: { state: true, amount: true } },
+        payments: { select: { state: true, amount: true, withheld_amount: true } },
       },
     });
     if (!order || order.payment_form === '2') return null;

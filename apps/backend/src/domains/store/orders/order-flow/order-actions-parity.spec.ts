@@ -75,6 +75,7 @@ import {
   canEditOrder,
   canCreditPayment,
   canCollectViaShip,
+  getUnpaidBalanceForFinish,
   requiresPaymentRegistration,
   OrderActionSnapshot,
   OrderActionRoleContext,
@@ -233,6 +234,15 @@ describe('order-actions-parity — processing (web ids: finish|dispatch-order+di
     expect(canCollectViaShip(order)).toEqual({ enabled: false, reason: 'ORD_PAY_ALREADY_PAID_001' });
   });
 
+  it('QUI-576: collect_payment deshabilitado cuando amount neto + withheld_amount salda la orden', () => {
+    const order = baseOrder({
+      state: 'processing',
+      grand_total: 100000,
+      payments: [{ ...directPayment(97310.91), withheld_amount: 2689.09 }],
+    });
+    expect(canCollectViaShip(order)).toEqual({ enabled: false, reason: 'ORD_PAY_ALREADY_PAID_001' });
+  });
+
   it('collect_payment does not apply when the order has a dispatch/fulfillment flow (home_delivery or kitchen) — dispatch_order/direct_deliver/finish own that case instead', () => {
     expect(
       canCollectViaShip({ ...baseOrder({ state: 'processing' }), delivery_type: 'home_delivery' }),
@@ -312,6 +322,26 @@ describe('order-actions-parity — finished (web ids: credit-payment|pay|cancel-
 
   it('unpaid, non-credit: pay enabled — matches web\'s `else if (!hasPaid) push pay`', () => {
     expect(canPay(baseOrder({ state: 'finished' }))).toEqual({ enabled: true });
+  });
+
+  it('QUI-576: venta POS saldada con amount neto + withheld_amount — pay deshabilitado (no se cobra la retención otra vez)', () => {
+    const order = baseOrder({
+      state: 'finished',
+      grand_total: 100000,
+      payments: [{ ...directPayment(97310.91), withheld_amount: 2689.09 }],
+    });
+    expect(canPay(order)).toEqual({ enabled: false, reason: 'ORD_PAY_ALREADY_PAID_001' });
+  });
+
+  it('QUI-576: finalizar no ve saldo pendiente cuando la retención sufrida saldó el resto', () => {
+    expect(
+      getUnpaidBalanceForFinish({
+        grand_total: 100000,
+        remaining_balance: 2689.09,
+        payment_form: '1',
+        payments: [{ ...directPayment(97310.91), withheld_amount: 2689.09 }],
+      }),
+    ).toBe(0);
   });
 
   it('refund: enabled — objective 12\'s own parity fix (web/backend both treat delivered/finished identically; `refund` was backend-`delivered`-only before this plan)', () => {

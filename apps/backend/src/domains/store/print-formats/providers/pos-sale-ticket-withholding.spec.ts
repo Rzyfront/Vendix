@@ -64,6 +64,42 @@ describe('pos-sale-ticket — retención sufrida en la tirilla POS (QUI-576)', (
     expect(html).toContain('Retención:');
   });
 
+  it('lee la columna withheld_amount del pago', async () => {
+    const row = { ...payment(97310.91, {}), withheld_amount: '2689.09' };
+    const data = await makeProvider(orderRow([row])).fetchDocumentData(10, 7);
+
+    expect(data.totals.withholding_total).toBe(2689.09);
+  });
+
+  it('orden facturada: la retención usa el mismo formato fiscal que el TOTAL', async () => {
+    const provider = new PosSaleTicketDataProvider({
+      orders: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue(
+            orderRow([payment(97310.91, { withholding_amount: 2689 })]),
+          ),
+      },
+      invoices: {
+        findFirst: jest.fn().mockResolvedValue({
+          status: 'issued',
+          subtotal_amount: 84034,
+          discount_amount: 0,
+          tax_amount: 15966,
+          total_amount: 100000,
+          shipping_amount: 0,
+          invoice_taxes: [],
+        }),
+      },
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+    } as any);
+
+    const data = await provider.fetchDocumentData(10, 7);
+
+    expect(data.totals.grand_total_formatted).toBe('$100.000,00');
+    expect(data.totals.withholding_total_formatted).toBe('$2.689,00');
+  });
+
   it('sin retención: no hay fila de retención', async () => {
     const data = await makeProvider(
       orderRow([payment(100000, { amount_received: 100000 })]),

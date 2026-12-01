@@ -353,6 +353,16 @@ export class PaymentCollectorComponent implements OnInit {
     const delta = this.toCents(tipNow) - this.toCents(this.lastAppliedTipToLegs);
     this.lastAppliedTipToLegs = tipNow;
     if (delta === 0) return;
+    this.suppressLegEdit = true;
+    try {
+      this.applyTipDeltaToLegs(delta);
+    } finally {
+      this.suppressLegEdit = false;
+      this.legOneSyncedCents = this.toCents(this.legsForm.at(0).controls.amount.value);
+    }
+  }
+
+  private applyTipDeltaToLegs(delta: number): void {
     const last = this.legsForm.length - 1;
     if (delta > 0) {
       const cents = this.toCents(this.legsForm.at(last).controls.amount.value);
@@ -646,6 +656,17 @@ export class PaymentCollectorComponent implements OnInit {
   readonly multiEnabled = signal<boolean>(false);
   /** Backend cap mirrored: `payments[]` accepts 2..5 legs (`@ArrayMaxSize(5)`). */
   readonly maxMultiLegs = 5;
+  /**
+   * QUI-576 (P2-1) — true en cuanto el cajero cambia a mano el monto del
+   * tramo 1. Mientras sea false y exista un solo tramo, el tramo 1 sigue a
+   * `effectiveTotal()` (p. ej. el neto con retención que llega un ciclo
+   * después de activar Multimétodo). Mismo patrón que {@link manuallyEditedCash}.
+   */
+  readonly manuallyEditedLegs = signal<boolean>(false);
+  /** Último monto (centavos) que el código escribió en el tramo 1. */
+  private legOneSyncedCents: number | null = null;
+  /** Guarda las escrituras programáticas para que no marquen edición manual. */
+  private suppressLegEdit = false;
 
   /**
    * Per-leg controls. Created/destroyed ONLY from event-handler methods
@@ -848,6 +869,35 @@ export class PaymentCollectorComponent implements OnInit {
         if ((this.cashReceivedControl.value ?? 0) !== total) {
           this.setCashProgrammatic(total);
         }
+      });
+    });
+
+    // QUI-576 (P2-1) — una edición del monto del tramo 1 que NO hizo el código
+    // (seed, propina, sync) es del cajero: desde ahí el tramo 1 no se re-siembra.
+    this.legsForm.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => {
+        if (this.suppressLegEdit || this.legsForm.length === 0) return;
+        if (this.legOneSyncedCents === null) return;
+        const cents = this.toCents(this.legsForm.at(0).controls.amount.value);
+        if (cents !== this.legOneSyncedCents) this.manuallyEditedLegs.set(true);
+      });
+
+    // QUI-576 (P2-1) — con un solo tramo sin edición manual, el tramo 1 sigue
+    // a effectiveTotal() (el [amount] del padre llega un ciclo después de
+    // activar Multimétodo, o el preview de retención resuelve tarde). Solo
+    // rastrea effectiveTotal(); todo lo demás va en untracked().
+    effect(() => {
+      const total = this.effectiveTotal();
+      untracked(() => {
+        if (!this.multiEnabled() || this.legsForm.length !== 1) return;
+        if (this.manuallyEditedLegs()) return;
+        const current = this.toCents(this.legsForm.at(0).controls.amount.value);
+        if (current === this.toCents(total)) {
+          this.legOneSyncedCents = current;
+          return;
+        }
+        this.writeLegOneProgrammatic(total);
       });
     });
 
@@ -1079,10 +1129,12 @@ export class PaymentCollectorComponent implements OnInit {
     if (on && !this.config().allowMultiTender) return;
     if (on === this.multiEnabled()) return;
     this.multiEnabled.set(on);
+    this.manuallyEditedLegs.set(false);
     if (on) this.seedFirstLeg();
     else {
       this.legsForm.clear();
       this.lastAppliedTipToLegs = 0;
+      this.legOneSyncedCents = null;
     }
   }
 
@@ -1443,13 +1495,30 @@ export class PaymentCollectorComponent implements OnInit {
     const total = this.effectiveTotal();
     // El total sembrado ya incluye la propina vigente.
     this.lastAppliedTipToLegs = this.tipAmount();
-    this.legsForm.push(
-      this.createLegGroup({
-        storePaymentMethodId: rowId,
-        amount: total,
-        amountReceived: method.type === PaymentMethodType.CASH ? total : null,
-      }),
-    );
+    this.suppressLegEdit = true;
+    try {
+      this.legsForm.push(
+        this.createLegGroup({
+          storePaymentMethodId: rowId,
+          amount: total,
+          amountReceived: method.type === PaymentMethodType.CASH ? total : null,
+        }),
+      );
+    } finally {
+      this.suppressLegEdit = false;
+      this.legOneSyncedCents = this.toCents(total);
+    }
+  }
+
+  /** QUI-576 (P2-1) — escribe el tramo 1 sin marcarlo como edición manual. */
+  private writeLegOneProgrammatic(total: number): void {
+    this.suppressLegEdit = true;
+    try {
+      this.setLegAmount(0, total);
+    } finally {
+      this.suppressLegEdit = false;
+      this.legOneSyncedCents = this.toCents(total);
+    }
   }
 
   /** Map one form row to its `PaymentLeg` (method resolved, change derived). */
@@ -1674,6 +1743,8 @@ export class PaymentCollectorComponent implements OnInit {
     this.multiEnabled.set(false);
     this.legsForm.clear();
     this.lastAppliedTipToLegs = 0;
+    this.manuallyEditedLegs.set(false);
+    this.legOneSyncedCents = null;
     this.suggestedTipAccepted.set(false);
     this.subStep.set(0);
     this.amountCollapsed.set(false);

@@ -142,6 +142,7 @@ import {
   getSettledOrderAmount,
   isOrderFullyPaid,
 } from '../../payments/services/payment-validator.service';
+import { settledPaymentDecimal } from '../../payments/utils/payment-settled-amount.util';
 import {
   normalizePaymentLegs,
   type NormalizedLeg,
@@ -1007,7 +1008,7 @@ export class OrderFlowService {
         orderBy: { id: 'asc' },
         include: {
           stores: { select: { id: true, organization_id: true, industries: true } },
-          payments: { select: { state: true, amount: true } },
+          payments: { select: { state: true, amount: true, withheld_amount: true } },
           order_items: {
             include: {
               products: { select: { product_type: true, requires_serial_numbers: true } },
@@ -1345,7 +1346,7 @@ export class OrderFlowService {
         grand_total: true,
         remaining_balance: true,
         payment_form: true,
-        payments: { select: { state: true, amount: true } },
+        payments: { select: { state: true, amount: true, withheld_amount: true } },
         stores: { select: { organization_id: true } },
       },
     });
@@ -3833,7 +3834,7 @@ export class OrderFlowService {
     if (['cancelled', 'refunded'].includes(order.state)) return;
     if (requireSplit && !order.active_financial_split_id) return;
     const paid = order.payments.filter((p) => ['succeeded', 'captured'].includes(p.state))
-      .reduce((sum, p) => sum.plus(p.amount), new Prisma.Decimal(0));
+      .reduce((sum, p) => sum.plus(settledPaymentDecimal(p)), new Prisma.Decimal(0));
     if (paid.lt(order.grand_total)) return;
     const table = await this.prisma.table_sessions.findFirst({ where: { order_id: orderId, store_id: order.store_id }, select: { id: true } });
     if (!requireSplit && !table && !serviceSession) return;
@@ -3948,7 +3949,7 @@ export class OrderFlowService {
         const settledBeforeConfirm = order.payments.reduce(
           (sum, payment) =>
             ['succeeded', 'captured'].includes(payment.state)
-              ? sum.plus(payment.amount)
+              ? sum.plus(settledPaymentDecimal(payment))
               : sum,
           new Prisma.Decimal(0),
         );
@@ -3983,8 +3984,9 @@ export class OrderFlowService {
       const settledAfterConfirm = order.payments.reduce((sum, payment) => {
         const effectiveState =
           payment.id === pendingPayment?.id ? 'succeeded' : payment.state;
+        // QUI-576: lo saldado incluye la retención sufrida del pago.
         return ['succeeded', 'captured'].includes(effectiveState)
-          ? sum.plus(payment.amount)
+          ? sum.plus(settledPaymentDecimal(payment))
           : sum;
       }, new Prisma.Decimal(0));
       const remainingAfterConfirm = Prisma.Decimal.max(
@@ -4036,7 +4038,7 @@ export class OrderFlowService {
       ['succeeded', 'captured'].includes(payment.state),
     );
     const settledTotal = settledPayments.reduce(
-      (sum, payment) => sum.plus(payment.amount),
+      (sum, payment) => sum.plus(settledPaymentDecimal(payment)),
       new Prisma.Decimal(0),
     );
     if (
@@ -9444,7 +9446,7 @@ export class OrderFlowService {
           grand_total: true,
           remaining_balance: true,
           payment_form: true,
-          payments: { select: { state: true, amount: true } },
+          payments: { select: { state: true, amount: true, withheld_amount: true } },
         },
       });
       for (const candidate of candidates ?? []) {
@@ -11852,7 +11854,7 @@ export class OrderFlowService {
           delivery_type: true,
           grand_total: true,
           active_financial_split_id: true,
-          payments: { select: { state: true, amount: true } },
+          payments: { select: { state: true, amount: true, withheld_amount: true } },
         },
       });
       // cod-auto-invoicing S2 — un domicilio se factura al ENTREGARSE y
@@ -11999,6 +12001,7 @@ export class OrderFlowService {
             select: {
               state: true,
               amount: true,
+              withheld_amount: true,
               created_at: true,
               gateway_response: true,
             },

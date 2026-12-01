@@ -6050,6 +6050,58 @@ describe('PaymentsService', () => {
       expect((prisma as any).$transaction).not.toHaveBeenCalled();
     });
 
+    it('QUI-576: el reintento con retención reconstruye withholding (Σ withheld_amount + líneas sufridas)', async () => {
+      arrangeMultiLegSale();
+      const dto = buildMultiDto({
+        idempotency_key: 'wallet-wh-retry',
+        payments: [
+          { store_payment_method_id: CASH_METHOD_ID, amount: 20000, amount_received: 20000 },
+          { store_payment_method_id: WALLET_METHOD_ID, amount: 77310.91 },
+        ],
+      });
+      const fingerprint = (service as any).posWalletAttemptFingerprint(dto);
+      const meta = { pos_multi_attempt_key: 'wallet-wh-retry' };
+      const rows = [
+        { id: 7, amount: new Prisma.Decimal(20000), withheld_amount: new Prisma.Decimal('552.67'),
+          state: 'succeeded', transaction_id: 'cash_7', store_payment_method: cashMethodRow,
+          gateway_response: { change: 0, metadata: meta } },
+        { id: 8, amount: new Prisma.Decimal('77310.91'), withheld_amount: new Prisma.Decimal('2136.42'),
+          state: 'succeeded', transaction_id: 'wallet_306', store_payment_method: methodsById[WALLET_METHOD_ID],
+          gateway_response: { change: 0, metadata: meta } },
+      ];
+      const findMany = jest.fn().mockResolvedValue([
+        { concept_id: 3, withholding_type: 'retefuente', base_amount: new Prisma.Decimal(84034),
+          withholding_rate: new Prisma.Decimal('0.025'), withholding_amount: new Prisma.Decimal('2100.85'),
+          concept: { code: 'RF-COMPRAS' } },
+        { concept_id: 4, withholding_type: 'reteica', base_amount: new Prisma.Decimal(84034),
+          withholding_rate: new Prisma.Decimal('0.007'), withholding_amount: new Prisma.Decimal('588.24'),
+          concept: { code: 'RI-COMERCIO' } },
+      ]);
+      (prisma as any).withholding_calculations = { findMany };
+      (prisma as any).payments = { findFirst: jest.fn().mockResolvedValue({
+        ...rows[1],
+        gateway_response: { metadata: { ...meta, pos_attempt_fingerprint: fingerprint } },
+        orders: { id: 4242, store_id: 1, customer_id: 77, customer_alias: null,
+          order_number: 'POS-MULTI-1', state: 'finished', grand_total: new Prisma.Decimal(100000),
+          payments: rows },
+      }) };
+
+      const result = await service.processPosPayment(dto, posUser);
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { order_id: 4242, role: 'suffered' } }),
+      );
+      expect(result.withholding).toEqual({
+        total: 2689.09,
+        lines: [
+          expect.objectContaining({ concept_code: 'RF-COMPRAS', amount: 2100.85, role: 'suffered',
+            account_role: 'withholding.suffered.retefuente_receivable' }),
+          expect.objectContaining({ concept_code: 'RI-COMERCIO', amount: 588.24 }),
+        ],
+      });
+      expect((prisma as any).$transaction).not.toHaveBeenCalled();
+    });
+
     it('emite un payment.received por tramo que suma el total y cuadra subtotal+impuesto', async () => {
       arrangeMultiLegSale();
 
@@ -6418,6 +6470,10 @@ describe('PaymentsService', () => {
         expect(
           created.map((row: any) => row.gateway_response.metadata.withholding_amount),
         ).toEqual([552.67, 2136.42]);
+        // Columna tipada `withheld_amount` (fuente de "monto saldado").
+        expect(created.map((row: any) => row.withheld_amount)).toEqual([
+          552.67, 2136.42,
+        ]);
 
         // Lo cobrado + la retención saldan la orden por completo.
         const lastBalance = tx.orders.update.mock.calls
@@ -6445,7 +6501,7 @@ describe('PaymentsService', () => {
         expect(typeof persistCtx.order_id).toBe('number');
 
         // La respuesta expone la retención aplicada (para el recibo).
-        expect((result as any).withholding).toEqual({
+        expect(result.withholding).toEqual({
           total: 2689.09,
           lines: [
             expect.objectContaining({ concept_code: 'RF-COMPRAS', amount: 2100.85 }),
@@ -6490,6 +6546,7 @@ describe('PaymentsService', () => {
         expect(row.amount).toBe(NET_TOTAL);
         expect(row.gateway_response.change).toBe(22689.09);
         expect(row.gateway_response.metadata.withholding_amount).toBe(2689.09);
+        expect(row.withheld_amount).toBe(2689.09);
 
         const received = receivedPayloads();
         expect(received).toHaveLength(1);
@@ -6516,7 +6573,7 @@ describe('PaymentsService', () => {
           amount: NET_TOTAL,
           change: 22689.09,
         });
-        expect((result as any).withholding).toMatchObject({ total: 2689.09 });
+        expect(result.withholding).toMatchObject({ total: 2689.09 });
       });
 
       it('escalar: efectivo menor al neto se rechaza con el neto en el mensaje', async () => {
@@ -6559,6 +6616,88 @@ describe('PaymentsService', () => {
         const row = tx.payments.create.mock.calls[0][0].data;
         expect(row.amount).toBe(NET_TOTAL);
         expect(row.gateway_response.change).toBe(0);
+      });
+
+      it('escalar sin retención: withheld_amount = 0 y cobra el bruto (no-regresión)', async () => {
+        const { tx } = arrangeMultiLegSale();
+
+        const result = await service.processPosPayment(
+          buildMultiDto({
+            payments: undefined,
+            store_payment_method_id: CASH_METHOD_ID,
+            amount_received: 100000,
+          }),
+          posUser,
+        );
+
+        const row = tx.payments.create.mock.calls[0][0].data;
+        expect(row.amount).toBe(100000);
+        expect(row.withheld_amount).toBe(0);
+        expect(row.gateway_response.metadata.withholding_amount).toBeUndefined();
+        expect(result.withholding).toBeUndefined();
+      });
+
+      it('retención >= bruto (dato imposible): cobra el bruto, no descuenta y persiste []', async () => {
+        const { tx } = arrangeMultiLegSale();
+        const IMPOSSIBLE_LINES = [
+          { ...WH_LINES[0], amount: 60000 },
+          { ...WH_LINES[1], amount: 40000 },
+        ];
+        (service as any).withholdingFlow.resolveSufferedByOperation.mockResolvedValueOnce(
+          { lines: IMPOSSIBLE_LINES, uvt_value_used: 47065, counterparty_type: 'legal' },
+        );
+
+        const result = await service.processPosPayment(
+          buildMultiDto({
+            payments: undefined,
+            store_payment_method_id: CASH_METHOD_ID,
+            amount_received: 100000,
+          }),
+          posUser,
+        );
+
+        const row = tx.payments.create.mock.calls[0][0].data;
+        expect(row.amount).toBe(100000);
+        expect(row.withheld_amount).toBe(0);
+        expect(row.gateway_response.metadata.withholding_amount).toBeUndefined();
+        const persistCtx = (service as any).withholdingFlow.persistWithholdingLines
+          .mock.calls[0]?.[0];
+        expect(persistCtx?.lines ?? []).toEqual([]);
+        expect(receivedPayloads()[0].withholding_breakdown ?? []).toEqual([]);
+        expect(result.withholding).toBeUndefined();
+      });
+
+      it('Wallet + efectivo con retención: el tramo Wallet conserva withheld_amount tras liquidarse', async () => {
+        const { tx, createdPayments } = arrangeMultiLegSale();
+        (prisma as any).payments = { findFirst: jest.fn().mockResolvedValue(null) };
+        (service as any).walletBalanceService = {
+          debitInTransaction: jest.fn().mockResolvedValue({
+            transaction: { id: 306 }, balance_after: 0,
+          }),
+        };
+        (service as any).withholdingFlow.resolveSufferedByOperation.mockResolvedValueOnce(
+          { lines: WH_LINES, uvt_value_used: 47065, counterparty_type: 'legal' },
+        );
+
+        const result = await service.processPosPayment(
+          buildNetMultiDto({
+            idempotency_key: 'wallet-wh-1',
+            payments: [
+              { store_payment_method_id: CASH_METHOD_ID, amount: 20000, amount_received: 20000 },
+              { store_payment_method_id: WALLET_METHOD_ID, amount: 77310.91 },
+            ],
+          }),
+          posUser,
+        );
+
+        expect(createdPayments.map((row) => row.withheld_amount)).toEqual([
+          552.67, 2136.42,
+        ]);
+        const walletRow = createdPayments[1];
+        expect(walletRow.state).toBe('succeeded');
+        expect(walletRow.gateway_response.metadata.withholding_amount).toBe(2136.42);
+        expect(tx.payments.update).toHaveBeenCalled();
+        expect(result.withholding).toMatchObject({ total: 2689.09 });
       });
     });
   });

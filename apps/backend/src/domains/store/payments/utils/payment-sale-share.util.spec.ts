@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import {
   computePaymentSaleShare,
   prorateWithholdingLines,
@@ -396,6 +397,26 @@ describe('settledPaymentAmount', () => {
       settledPaymentAmount({
         amount: 100,
         gateway_response: { metadata: { withholding_amount: -5 } },
+      }),
+    ).toBe(100);
+  });
+
+  it('lee la columna withheld_amount (Decimal) antes que el metadata', () => {
+    expect(
+      settledPaymentAmount({
+        amount: new Prisma.Decimal('97310.91'),
+        withheld_amount: new Prisma.Decimal('2689.09'),
+        gateway_response: { metadata: { withholding_amount: 1 } },
+      }),
+    ).toBe(100000);
+  });
+
+  it('withheld_amount = 0 en la columna manda sobre un metadata viejo', () => {
+    expect(
+      settledPaymentAmount({
+        amount: 100,
+        withheld_amount: 0,
+        gateway_response: { metadata: { withholding_amount: 5 } },
       }),
     ).toBe(100);
   });
