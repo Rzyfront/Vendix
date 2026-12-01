@@ -29,31 +29,25 @@ import {
 import { CreateDispatchFromOrderNewRouteDto } from '../../interfaces/dispatch-note.interface';
 import { DispatchNoteWizardService, WizardRouteMode } from '../../services/dispatch-note-wizard.service';
 
-/** Statuses the backend always accepts when appending a remisión to an existing route. */
+/** Statuses a remisión can be appended to (main block, paginated with "Ver más"). */
 export const ASSIGNABLE_ROUTE_STATUSES: ReadonlyArray<DispatchRouteStatus> = ['draft', 'dispatched'];
 
-/** Statuses requested for the main ("assignable first") block. in_transit is only assignable on carrier routes. */
-export const OPEN_ROUTE_STATUSES: DispatchRouteStatus[] = ['draft', 'dispatched', 'in_transit'];
-
-/** Statuses that never admit new remisiones (secondary block). */
-export const FINISHED_ROUTE_STATUSES: DispatchRouteStatus[] = ['closed', 'voided'];
+/** Statuses that do not admit new remisiones (secondary block, shown disabled). */
+export const NON_ASSIGNABLE_ROUTE_STATUSES: ReadonlyArray<DispatchRouteStatus> = [
+  'in_transit',
+  'closed',
+  'voided',
+];
 
 export const ROUTES_PAGE_SIZE = 20;
-export const FINISHED_ROUTES_PREVIEW = 5;
+export const NON_ASSIGNABLE_ROUTES_PREVIEW = 5;
 
-export const OPEN_ROUTE_NOT_ASSIGNABLE_REASON =
-  'No admite nuevas remisiones: solo se asignan rutas en Borrador o Despachada (o En ruta si es de Repartos).';
-export const FINISHED_ROUTE_REASON = 'Ruta cerrada o anulada';
+export const IN_TRANSIT_ROUTE_REASON = 'Ruta en curso: ya salió a reparto.';
+export const CLOSED_ROUTE_REASON = 'Ruta cerrada o anulada.';
 
-/**
- * Mirrors the backend rule (dispatch-notes.service `appendToRoute`): draft and
- * dispatched always; in_transit only when the route is a carrier (Repartos) route.
- */
-export function isRouteAssignable(
-  route: Pick<DispatchRoute, 'status'> & Partial<Pick<DispatchRoute, 'is_carrier_route'>>,
-): boolean {
-  if (ASSIGNABLE_ROUTE_STATUSES.includes(route.status)) return true;
-  return route.status === 'in_transit' && route.is_carrier_route === true;
+/** Only draft and dispatched routes accept a new remisión. */
+export function isRouteAssignable(route: Pick<DispatchRoute, 'status'>): boolean {
+  return ASSIGNABLE_ROUTE_STATUSES.includes(route.status);
 }
 
 /** Human label of a route: `PLN2610280001 · dividivi`. */
@@ -77,9 +71,9 @@ interface RoutesRequest {
 interface RoutesResult {
   request: RoutesRequest;
   /** null when the assignable request failed. */
-  open: PaginatedDispatchRoutesResponse | null;
+  assignable: PaginatedDispatchRoutesResponse | null;
   /** undefined on "Ver más" pages (block untouched); null when it failed. */
-  finished?: PaginatedDispatchRoutesResponse | null;
+  nonAssignable?: PaginatedDispatchRoutesResponse | null;
 }
 
 /**
@@ -87,11 +81,11 @@ interface RoutesResult {
  *
  * Optional. The operator picks one of three modes:
  *   - none     : free-standing remisión (default).
- *   - existing : append this remisión as a stop on an existing route. Open
- *                routes (draft/dispatched/in_transit) are listed first with
- *                "Ver más" pagination; closed/voided ones are shown apart,
- *                disabled. Searches run through a switchMap so a stale
- *                response never overwrites the current one.
+ *   - existing : append this remisión as a stop on an existing route. Only
+ *                draft/dispatched routes are selectable and they are listed
+ *                first with "Ver más" pagination; in_transit/closed/voided
+ *                ones are previewed apart, disabled. Searches run through a
+ *                switchMap so a stale response never overwrites the current one.
  *   - new      : create a new planilla inline. The planilla is created
  *                atomically with the remisión via
  *                `CreateFromOrderDto.route_assignment.new_route`.
@@ -182,18 +176,18 @@ interface RoutesResult {
               </button>
             }
 
-            @if (finishedRoutes().length > 0) {
+            @if (nonAssignableRoutes().length > 0) {
               <p class="text-xs font-medium uppercase tracking-wider text-[var(--color-text-muted)] pt-2 px-1">
                 No admiten remisiones
               </p>
-              @for (r of finishedRoutes(); track r.id) {
+              @for (r of nonAssignableRoutes(); track r.id) {
                 <ng-container
                   *ngTemplateOutlet="routeCard; context: { $implicit: r }"
                 ></ng-container>
               }
-              @if (finishedRemaining() > 0) {
+              @if (nonAssignableRemaining() > 0) {
                 <p class="text-xs text-[var(--color-text-muted)] px-1">
-                  y {{ finishedRemaining() }} más cerradas o anuladas
+                  y {{ nonAssignableRemaining() }} más que no admiten remisiones
                 </p>
               }
             }
@@ -287,7 +281,7 @@ export class RouteStepComponent {
     icon: string;
   }> = [
     { value: 'none', label: 'Sin ruta', description: 'Entrega directa desde la remisión.', icon: 'x' },
-    { value: 'existing', label: 'Ruta existente', description: 'Asignar a una ruta abierta (borrador o despachada).', icon: 'truck' },
+    { value: 'existing', label: 'Ruta existente', description: 'Asignar a una ruta en borrador o despachada.', icon: 'truck' },
     { value: 'new', label: 'Nueva ruta', description: 'Crear ruta y asignar la remisión.', icon: 'plus-circle' },
   ];
 
@@ -299,23 +293,23 @@ export class RouteStepComponent {
   readonly loadingRoutes = signal(false);
   /** True while the current "Ver más" request is pending (list stays visible). */
   readonly loadingMore = signal(false);
-  /** Open routes (draft/dispatched/in_transit), accumulated across pages. */
+  /** Assignable routes (draft/dispatched), accumulated across pages. */
   readonly routes = signal<DispatchRoute[]>([]);
-  /** Preview of closed/voided routes (page 1 only). */
-  readonly finishedRoutes = signal<DispatchRoute[]>([]);
-  readonly finishedTotal = signal(0);
+  /** Preview of in_transit/closed/voided routes (page 1 only). */
+  readonly nonAssignableRoutes = signal<DispatchRoute[]>([]);
+  readonly nonAssignableTotal = signal(0);
   readonly page = signal(1);
   readonly totalPages = signal(1);
 
   readonly hasMore = computed(() => this.page() < this.totalPages());
-  readonly finishedRemaining = computed(() =>
-    Math.max(0, this.finishedTotal() - this.finishedRoutes().length),
+  readonly nonAssignableRemaining = computed(() =>
+    Math.max(0, this.nonAssignableTotal() - this.nonAssignableRoutes().length),
   );
   /** Empty-state text, or null when there is something to show / still loading. */
   readonly emptyMessage = computed<string | null>(() => {
     if (this.loadingRoutes() || this.routes().length > 0) return null;
-    if (this.finishedRoutes().length > 0) {
-      return 'No hay rutas en Borrador, Despachada o En ruta.';
+    if (this.nonAssignableRoutes().length > 0) {
+      return 'No hay rutas en Borrador o Despachada.';
     }
     const q = this.searchQuery();
     return q ? `No hay rutas que coincidan con "${q}".` : 'No hay rutas registradas.';
@@ -372,9 +366,7 @@ export class RouteStepComponent {
   }
 
   unassignableReason(route: DispatchRoute): string {
-    return FINISHED_ROUTE_STATUSES.includes(route.status)
-      ? FINISHED_ROUTE_REASON
-      : OPEN_ROUTE_NOT_ASSIGNABLE_REASON;
+    return route.status === 'in_transit' ? IN_TRANSIT_ROUTE_REASON : CLOSED_ROUTE_REASON;
   }
 
   /** Secondary line: planned date (date-only, UTC-safe) · driver · plate. */
@@ -441,40 +433,52 @@ export class RouteStepComponent {
 
   /**
    * Inner observable of the switchMap: page 1 loads both blocks in parallel,
-   * "Ver más" only the open block. Errors are caught here so the outer stream
+   * "Ver más" only the assignable block. Errors are caught here so the outer stream
    * stays alive for the next search.
    */
   private loadRoutes(request: RoutesRequest): Observable<RoutesResult> {
     const search = request.query || undefined;
-    const open$ = this.planillasService
-      .list({ search, status: OPEN_ROUTE_STATUSES, limit: ROUTES_PAGE_SIZE, page: request.page })
+    const assignable$ = this.planillasService
+      .list({
+        search,
+        status: [...ASSIGNABLE_ROUTE_STATUSES],
+        limit: ROUTES_PAGE_SIZE,
+        page: request.page,
+      })
       .pipe(catchError(() => of(null)));
 
     if (request.page > 1) {
-      return open$.pipe(map((open) => ({ request, open })));
+      return assignable$.pipe(map((assignable) => ({ request, assignable })));
     }
 
-    const finished$ = this.planillasService
-      .list({ search, status: FINISHED_ROUTE_STATUSES, limit: FINISHED_ROUTES_PREVIEW, page: 1 })
+    const nonAssignable$ = this.planillasService
+      .list({
+        search,
+        status: [...NON_ASSIGNABLE_ROUTE_STATUSES],
+        limit: NON_ASSIGNABLE_ROUTES_PREVIEW,
+        page: 1,
+      })
       .pipe(catchError(() => of(null)));
 
-    return forkJoin({ open: open$, finished: finished$ }).pipe(
-      map(({ open, finished }) => ({ request, open, finished })),
+    return forkJoin({ assignable: assignable$, nonAssignable: nonAssignable$ }).pipe(
+      map(({ assignable, nonAssignable }) => ({ request, assignable, nonAssignable })),
     );
   }
 
-  private applyRoutes({ request, open, finished }: RoutesResult): void {
-    const openData = open?.data ?? [];
+  private applyRoutes({ request, assignable, nonAssignable }: RoutesResult): void {
+    const assignableData = assignable?.data ?? [];
     if (request.page === 1) {
-      this.routes.set(openData);
+      this.routes.set(assignableData);
       this.page.set(1);
-      this.totalPages.set(open?.pagination?.totalPages ?? 1);
-      this.finishedRoutes.set(finished?.data ?? []);
-      this.finishedTotal.set(finished?.pagination?.total ?? finished?.data?.length ?? 0);
-    } else if (open) {
-      this.routes.update((list) => [...list, ...openData]);
+      this.totalPages.set(assignable?.pagination?.totalPages ?? 1);
+      this.nonAssignableRoutes.set(nonAssignable?.data ?? []);
+      this.nonAssignableTotal.set(
+        nonAssignable?.pagination?.total ?? nonAssignable?.data?.length ?? 0,
+      );
+    } else if (assignable) {
+      this.routes.update((list) => [...list, ...assignableData]);
       this.page.set(request.page);
-      this.totalPages.set(open.pagination?.totalPages ?? request.page);
+      this.totalPages.set(assignable.pagination?.totalPages ?? request.page);
     }
     this.loadingRoutes.set(false);
     this.loadingMore.set(false);
