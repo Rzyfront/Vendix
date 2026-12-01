@@ -140,6 +140,11 @@ export interface Order {
    */
   scheduled_kitchen?: { schedule_id: number; pending_item_count: number } | null;
   /**
+   * Programación 1:1 de la orden (pedido programado). Null o ausente si la
+   * orden no está programada. Alimenta el aviso «Programado para …».
+   */
+  scheduled_fulfillment?: OrderScheduledFulfillment | null;
+  /**
    * order-truth-and-invoice-tz plan (Objetivos 3/11/12) — verdad única de
    * botones de orden. `orders.service.ts` `findOne` la arma con
    * `buildOrderAvailableActions` (predicados puros de
@@ -1553,4 +1558,16 @@ export interface ItemChangesApplyResult {
   };
   /** Algunas respuestas lo traen a nivel raíz; se toleran ambos. */
   stock_warnings?: InsufficientStockItem[];
+}
+
+/**
+ * Programación de la orden que expone `GET /store/orders/:id`
+ * (`orders.service.ts` `findOne`). Fechas ISO en UTC.
+ */
+export interface OrderScheduledFulfillment {
+  id: number;
+  status: string;
+  scheduled_start: string | null;
+  scheduled_end: string | null;
+  fulfillment_type: string | null;
 }

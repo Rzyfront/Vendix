@@ -16,7 +16,10 @@ export type OrderDetailEventKind =
   | 'order.created'
   | 'order.items.updated'
   | 'order.status_changed'
-  | 'order.shipping_assigned';
+  | 'order.shipping_assigned'
+  | 'order.payment_updated'
+  /** Cambio de estado de una orden de producción ligada a la venta. */
+  | 'production_order.status_changed';
 
 export interface OrderDetailEvent {
   id: number;

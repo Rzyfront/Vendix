@@ -785,6 +785,13 @@
             </app-card>
           }
 
+          <!-- Pedido programado: aviso con fecha/hora (zona de la tienda) y
+               estado, arriba de los artículos. La programación es por orden. -->
+          <app-scheduled-fulfillment-notice
+            [schedule]="orderData.scheduled_fulfillment"
+            [timezone]="settingsFacade.timezone()"
+          />
+
           <!-- 2. ARTICULOS DEL PEDIDO -->
           <app-card shadow="sm" [responsivePadding]="true">
             <div slot="header" class="flex items-center justify-between w-full">
@@ -940,27 +947,40 @@
                         </span>
                       }
                       @if (item.fulfillment_destination === 'production' && item.production_order; as po) {
-                        <!-- QUI-1001: sin restaurante el modal daría 403; Planta abre su detalle y el resto solo informa. -->
+                        <!-- QUI-1001: sin restaurante el modal daría 403; Planta abre su detalle y el resto solo informa.
+                             Chip con el badge compartido: color por estado (en espera, en producción,
+                             finalizada, cancelada) igual que el módulo de producción; se refresca en vivo
+                             con `production_order.status_changed`. -->
                         @if (productionDetailTarget()) {
                           <button
                             type="button"
-                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1 mr-1 cursor-pointer border hover:border-primary transition-colors"
-                            [class]="productionStatusClass(po)"
+                            class="inline-flex max-w-full mt-1 mr-1 rounded-full cursor-pointer hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary transition-opacity"
                             [attr.title]="'Ver la orden de producción ' + (po.order_number || '#' + po.id)"
+                            [attr.data-production-status]="po.status"
+                            data-testid="production-order-chip"
                             (click)="openProductionDetail(po)"
                           >
-                            <app-icon name="flame" [size]="10" />
-                            {{ po.order_number || "#" + po.id }} · {{ productionStatusText(po) }}
-                            <app-icon name="arrow-right" [size]="10" />
+                            <app-badge [variant]="productionStatusVariant(po)" size="sm">
+                              <span class="inline-flex items-center gap-1 font-semibold">
+                                <app-icon name="flame" [size]="12" />
+                                {{ po.order_number || "#" + po.id }} · {{ productionStatusText(po) }}
+                                <app-icon name="arrow-right" [size]="12" />
+                              </span>
+                            </app-badge>
                           </button>
                         } @else {
-                          <span
-                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1 mr-1 border"
-                            [class]="productionStatusClass(po)"
+                          <app-badge
+                            class="inline-flex max-w-full mt-1 mr-1"
+                            [variant]="productionStatusVariant(po)"
+                            size="sm"
+                            [attr.data-production-status]="po.status"
+                            data-testid="production-order-chip"
                           >
-                            <app-icon name="flame" [size]="10" />
-                            {{ po.order_number || "#" + po.id }} · {{ productionStatusText(po) }}
-                          </span>
+                            <span class="inline-flex items-center gap-1 font-semibold">
+                              <app-icon name="flame" [size]="12" />
+                              {{ po.order_number || "#" + po.id }} · {{ productionStatusText(po) }}
+                            </span>
+                          </app-badge>
                         }
                       }
                       <!-- Restaurant Suite — Fase K Gap 2: per-item KDS
@@ -969,18 +989,16 @@
                       @if (managedByKitchen(item) && kitchenStateFor(item); as ks) {
                         @if (kitchenTicketPrint.isPhysicalKitchen()) {
                           <!-- Cocina fisica: no hay KDS al que navegar. -->
-                          <span
-                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1"
-                            [class]="kitchenBadgeClass(ks)"
-                          >
-                            <app-icon name="flame" [size]="10" />
-                            Cocina: {{ kitchenStateLabel(ks) }}
-                          </span>
+                          <app-badge class="inline-flex mt-1" [variant]="kitchenBadgeVariant(ks)" size="sm">
+                            <span class="inline-flex items-center gap-1 font-semibold">
+                              <app-icon name="flame" [size]="12" />
+                              Cocina: {{ kitchenStateLabel(ks) }}
+                            </span>
+                          </app-badge>
                         } @else {
                           <button
                             type="button"
-                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1 cursor-pointer hover:opacity-80 transition-opacity"
-                            [class]="kitchenBadgeClass(ks)"
+                            class="inline-flex mt-1 rounded-full cursor-pointer hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary transition-opacity disabled:cursor-default disabled:hover:opacity-100"
                             [attr.title]="
                               (ks.kitchen_ticket_id
                                 ? 'Ver ticket #' + ks.kitchen_ticket_id + ' en el KDS'
@@ -989,9 +1007,13 @@
                             [disabled]="!ks.kitchen_ticket_id"
                             (click)="openKdsTicket(ks)"
                           >
-                            <app-icon name="flame" [size]="10" />
-                            Cocina: {{ kitchenStateLabel(ks) }}
-                            <app-icon name="arrow-right" [size]="10" />
+                            <app-badge [variant]="kitchenBadgeVariant(ks)" size="sm">
+                              <span class="inline-flex items-center gap-1 font-semibold">
+                                <app-icon name="flame" [size]="12" />
+                                Cocina: {{ kitchenStateLabel(ks) }}
+                                <app-icon name="arrow-right" [size]="12" />
+                              </span>
+                            </app-badge>
                           </button>
                         }
                         <!-- QUI-762 — reenviar a cocina un plato ya

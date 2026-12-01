@@ -13,6 +13,7 @@ import {
   effect,
   inject,
   signal,
+  untracked,
 } from '@angular/core';
 import { NgClass, DatePipe } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
@@ -127,6 +128,12 @@ import {
 } from '../../../../../../shared/components/timeline/timeline.interfaces';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { CardComponent } from '../../../../../../shared/components/card/card.component';
+import {
+  BadgeComponent,
+  type BadgeVariant,
+} from '../../../../../../shared/components/badge/badge.component';
+import { ScheduledFulfillmentNoticeComponent } from '../../components/scheduled-fulfillment-notice/scheduled-fulfillment-notice.component';
+import { applyProductionOrderStatus } from '../../utils/production-order-live.util';
 import { SelectorComponent, type SelectorOption } from '../../../../../../shared/components/selector/selector.component';
 import {
   buildRefundNoteSourceMapping,
@@ -1135,6 +1142,8 @@ import { RecordDocumentsComponent } from '../../../../../../shared/components/re
     NgClass,
     SelectorComponent,
     ProductionOrderDetailModalComponent,
+    BadgeComponent,
+    ScheduledFulfillmentNoticeComponent,
   ],
   templateUrl: './order-details-page.component.html',
   styleUrls: ['./order-details-page.component.css'],
@@ -1578,23 +1587,27 @@ export class OrderDetailsPageComponent {
   }
 
   /**
-   * Color del chip de la orden de producción según su estado, con la misma
-   * escala que ya usa el módulo de producción (`statusBadgeVariant`): en
-   * espera neutro, en producción ámbar, finalizada verde, cancelada rojo.
-   * Paleta remapeada del tema (gray/amber/emerald/red → tokens), legible en
-   * claro y oscuro igual que `kitchenBadgeClass`.
+   * Variante del badge compartido (`app-badge`) del chip de la orden de
+   * producción: la misma escala del módulo de producción
+   * (`statusBadgeVariant`): en espera neutro, en producción azul, finalizada
+   * verde, cancelada roja. Tokens remapeados del tema, legibles en claro y
+   * oscuro (contraste AA).
    */
-  productionStatusClass(po: OrderItemProductionOrder): string {
-    switch (ProductionOrdersService.statusBadgeVariant(po.status)) {
-      case 'primary':
-        return 'bg-amber-100 text-amber-800 border-amber-200';
-      case 'success':
-        return 'bg-emerald-100 text-emerald-800 border-emerald-200';
-      case 'error':
-        return 'bg-red-100 text-red-700 border-red-200';
-      default:
-        return 'bg-gray-100 text-gray-700 border-gray-200';
-    }
+  productionStatusVariant(po: OrderItemProductionOrder): BadgeVariant {
+    return ProductionOrdersService.statusBadgeVariant(po.status);
+  }
+
+  /**
+   * SSE `production_order.status_changed`: actualiza el estado de la orden de
+   * producción en las líneas de la orden abierta (el filtro por `order_id` ya
+   * lo hizo `OrderDetailSseService`).
+   */
+  applyProductionOrderEvent(raw: unknown): void {
+    const data = raw as { production_order_id?: unknown; status?: unknown } | null;
+    const id = Number(data?.production_order_id);
+    const status = data?.status;
+    if (!Number.isFinite(id) || typeof status !== 'string') return;
+    this.order.update((o) => (o ? applyProductionOrderStatus(o, id, status) : o));
   }
 
   /** QUI-1001 — ver {@link productionDetailTarget}. */
@@ -3144,7 +3157,7 @@ export class OrderDetailsPageComponent {
   private readonly dispatchTicketPrint = inject(DispatchTicketPrintService);
   private readonly countryService = inject(CountryService);
   // CP-DTLP Phase E.3 — guard del disparador manual (default true ADR-7).
-  private readonly settingsFacade = inject(StoreSettingsFacade);
+  readonly settingsFacade = inject(StoreSettingsFacade);
 
   constructor() {
     this.vexiHosts.register(this.vexiHostAdapter);
@@ -3311,6 +3324,11 @@ export class OrderDetailsPageComponent {
     effect(() => {
       const evt = this.orderDetailSse.lastRelevantEvent();
       if (evt && this.orderId) {
+        // Chip de la orden de producción: pinta el estado nuevo al instante
+        // (sin esperar el GET) y luego re-hidrata como cualquier evento.
+        if (evt.kind === 'production_order.status_changed') {
+          untracked(() => this.applyProductionOrderEvent(evt.raw));
+        }
         this.loadData();
       }
     });
@@ -7207,25 +7225,22 @@ export class OrderDetailsPageComponent {
   }
 
   /**
-   * Tailwind class set for the KDS badge — kept aligned with the
-   * board's status palette. Returned as a string to play well with
-   * the existing `[class]="..."` binding style used in this
-   * template.
+   * Variante del badge compartido (`app-badge`) para el estado KDS de la
+   * línea: pendiente neutro, en preparación amarillo, listo verde, entregado
+   * azul, cancelado rojo. Contraste AA en claro y oscuro.
    */
-  kitchenBadgeClass(ks: { status: string }): string {
+  kitchenBadgeVariant(ks: { status: string }): BadgeVariant {
     switch (ks.status) {
-      case 'pending':
-        return 'bg-gray-100 text-gray-700 border border-gray-200';
       case 'in_preparation':
-        return 'bg-amber-100 text-amber-800 border border-amber-200';
+        return 'warning';
       case 'ready':
-        return 'bg-emerald-100 text-emerald-800 border border-emerald-200';
+        return 'success';
       case 'delivered':
-        return 'bg-sky-100 text-sky-800 border border-sky-200';
+        return 'primary';
       case 'cancelled':
-        return 'bg-red-100 text-red-700 border border-red-200';
+        return 'error';
       default:
-        return 'bg-gray-100 text-gray-700 border border-gray-200';
+        return 'neutral';
     }
   }
 
