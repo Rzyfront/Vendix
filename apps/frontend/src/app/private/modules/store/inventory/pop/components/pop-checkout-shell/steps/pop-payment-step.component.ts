@@ -268,8 +268,8 @@ export class PopPaymentStepComponent {
    * que la suma cuadre exacto). Fechas en la timezone de la tienda (no UTC).
    */
   generateInstallments(): void {
-    const count = Math.max(1, this.installmentCount());
-    const everyDays = Math.max(1, this.installmentEveryDays());
+    const count = Math.max(1, Math.trunc(this.installmentCount()));
+    const everyDays = Math.max(1, Math.trunc(this.installmentEveryDays()));
     const balance = this.pendingBalance();
     const base = round2(balance / count);
     const arr = this.form.controls.installments;
@@ -315,33 +315,36 @@ export class PopPaymentStepComponent {
     });
   }
 
-  onCountInput(event: Event): void {
-    this.installmentCount.set(
-      Math.max(1, Number((event.target as HTMLInputElement).value) || 1),
-    );
-  }
-
-  onEveryDaysInput(event: Event): void {
-    this.installmentEveryDays.set(
-      Math.max(1, Number((event.target as HTMLInputElement).value) || 30),
-    );
-  }
-
   /**
    * QUI-713 — al confirmar el valor de CUOTAS / CADA (DÍAS) (evento `change`:
-   * blur, Enter o spinner; no cada tecla) se recalcula la plantilla. Primero
-   * se sincroniza el signal desde el input por si `change` llega sin `input`
-   * previo. "Generar" sigue siendo el reset explícito.
+   * blur, Enter o spinner; no cada tecla) se recalcula la plantilla. "Generar"
+   * sigue siendo el reset explícito.
+   *
+   * No se normaliza en `(input)`: hacerlo reescribía el campo mientras el
+   * operador lo borraba (Backspace → "1" → teclear 4 → "14"). Al confirmar, un
+   * valor vacío o no numérico conserva el anterior, los decimales se truncan,
+   * el mínimo es 1 y el input se reescribe con el valor realmente usado.
    */
   onInstallmentParamsChange(event: Event, field: 'count' | 'everyDays'): void {
-    if (field === 'count') {
-      this.onCountInput(event);
-    } else {
-      this.onEveryDaysInput(event);
-    }
+    const target = this.installmentParamSignal(field);
+    const input = event.target as HTMLInputElement;
+    const next = this.parseInstallmentParam(input.value, target());
+    target.set(next);
+    input.value = String(next);
     if (this.form.controls.mode.value === 'installments') {
       this.generateInstallments();
     }
+  }
+
+  private installmentParamSignal(field: 'count' | 'everyDays') {
+    return field === 'count' ? this.installmentCount : this.installmentEveryDays;
+  }
+
+  private parseInstallmentParam(raw: string, previous: number): number {
+    if (raw == null || String(raw).trim() === '') return previous;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return previous;
+    return Math.max(1, Math.trunc(n));
   }
 
   /** Accesores tipados para el template (strictTemplates: `controls[...]` es AbstractControl). */

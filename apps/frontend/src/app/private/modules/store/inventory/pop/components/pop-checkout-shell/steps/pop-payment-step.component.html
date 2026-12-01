@@ -104,7 +104,6 @@
             class="gen-input"
             [value]="installmentCount()"
             min="1"
-            (input)="onCountInput($event)"
             (change)="onInstallmentParamsChange($event, 'count')"
           />
         </label>
@@ -115,7 +114,6 @@
             class="gen-input"
             [value]="installmentEveryDays()"
             min="1"
-            (input)="onEveryDaysInput($event)"
             (change)="onInstallmentParamsChange($event, 'everyDays')"
           />
         </label>

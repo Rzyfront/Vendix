@@ -168,4 +168,70 @@ describe('PopPaymentStepComponent — payment plan reactive bridge', () => {
     );
     expect(component.form.controls.installments.length).toBe(0);
   });
+
+  // QUI-713 (QA prod H1/H2/H4) — el campo no se autorrellena al borrarlo, el
+  // conteo decimal no descuadra y el input muestra el valor realmente usado.
+  function inputEl(value: string): HTMLInputElement {
+    const el = document.createElement('input');
+    el.type = 'number';
+    el.value = value;
+    return el;
+  }
+
+  it('(j) QUI-713 H1: borrar CUOTAS y teclear 4 deja 4 cuotas (no 14)', () => {
+    setMode('installments');
+    component.generateInstallments();
+    fixture.detectChanges();
+    const el = inputEl('2');
+    // Backspace: el input queda vacío y no se normaliza mientras se escribe.
+    el.value = '';
+    el.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(component.installmentCount()).toBe(2);
+    el.value = '4';
+    component.onInstallmentParamsChange({ target: el } as unknown as Event, 'count');
+    fixture.detectChanges();
+    expect(component.plan().payment_installments.length).toBe(4);
+    expect(el.value).toBe('4');
+  });
+
+  it('(k) QUI-713 H1: confirmar CUOTAS / CADA vacíos conserva el valor previo', () => {
+    setMode('installments');
+    component.generateInstallments();
+    fixture.detectChanges();
+    const count = inputEl('');
+    component.onInstallmentParamsChange({ target: count } as unknown as Event, 'count');
+    const days = inputEl('');
+    component.onInstallmentParamsChange({ target: days } as unknown as Event, 'everyDays');
+    expect(component.installmentCount()).toBe(2);
+    expect(component.installmentEveryDays()).toBe(30);
+    expect(count.value).toBe('2');
+    expect(days.value).toBe('30');
+    expect(component.plan().payment_installments.length).toBe(2);
+  });
+
+  it('(l) QUI-713 H2: CUOTAS decimal (2.5) se trunca a 2 cuotas que cuadran', () => {
+    setMode('installments');
+    const el = inputEl('2.5');
+    component.onInstallmentParamsChange({ target: el } as unknown as Event, 'count');
+    fixture.detectChanges();
+    const rows = component.plan().payment_installments;
+    expect(rows.length).toBe(2);
+    const sum = rows.reduce((s, i) => s + Number(i.amount ?? 0), 0);
+    expect(Math.abs(sum - component.pendingBalance())).toBeLessThanOrEqual(0.01);
+    expect(el.value).toBe('2');
+    expect(component.installmentsBalanced()).toBeTrue();
+  });
+
+  it('(m) QUI-713 H4: valores negativos se normalizan a 1 y el input lo muestra', () => {
+    setMode('installments');
+    const count = inputEl('-3');
+    component.onInstallmentParamsChange({ target: count } as unknown as Event, 'count');
+    const days = inputEl('-10');
+    component.onInstallmentParamsChange({ target: days } as unknown as Event, 'everyDays');
+    expect(count.value).toBe('1');
+    expect(days.value).toBe('1');
+    expect(component.installmentCount()).toBe(1);
+    expect(component.installmentEveryDays()).toBe(1);
+  });
 });
