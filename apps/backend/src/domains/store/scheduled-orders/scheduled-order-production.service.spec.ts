@@ -35,7 +35,7 @@ function torta(overrides: Partial<ProductionLineInput> = {}): ProductionLineInpu
     options: [
       // Fresas 80 g por unidad (insumo directo).
       { scope: 'per_unit', component_type: 'ingredient', component_product_id: 700, component_variant_id: null, quantity: 80 },
-      // Ganache 150 g por unidad (mini-receta).
+      // Ganache 150 g por unidad (preparación con receta: se descuenta SU stock).
       { scope: 'per_unit', component_type: 'recipe', component_product_id: 20, component_variant_id: null, quantity: 150 },
       // Vela: una por línea (producto vendible).
       { scope: 'per_line', component_type: 'product', component_product_id: 800, component_variant_id: null, quantity: 1 },
@@ -50,14 +50,70 @@ function qty(consumption: Array<{ product_id: number; quantity: number }>, produ
 
 describe('expandProduction', () => {
   it('consolida receta base + adiciones (por unidad × cantidad, por línea × 1)', async () => {
-    const { consumption, consumed_line_ids } = await expandProduction([torta()], findRecipe, explode);
+    const { consumption, addon_consumption, consumed_line_ids } = await expandProduction(
+      [torta()],
+      findRecipe,
+      explode,
+    );
     expect(qty(consumption, 501)).toBe(600); // harina 300 × 2
     expect(qty(consumption, 502)).toBe(4);
     expect(qty(consumption, 700)).toBe(160); // fresas 80 × 2
-    expect(qty(consumption, 601)).toBe(180); // ganache 150 × 2 × 0.6
-    expect(qty(consumption, 602)).toBe(120);
+    expect(qty(consumption, 20)).toBe(300); // ganache 150 × 2, de SU stock
     expect(qty(consumption, 800)).toBe(1); // vela por línea
     expect(consumed_line_ids).toEqual([1]);
+    // La parte de adiciones, aparte, para aplicarle la política de sobreventa.
+    expect(addon_consumption).toEqual([
+      { product_id: 700, variant_id: null, quantity: 160 },
+      { product_id: 20, variant_id: null, quantity: 300 },
+      { product_id: 800, variant_id: null, quantity: 1 },
+    ]);
+  });
+
+  it('QUI-1000 R4: una adición con receta descuenta el stock de su insumo, nunca los ingredientes de su receta', async () => {
+    findRecipe.mockClear();
+    explode.mockClear();
+    const { consumption } = await expandProduction(
+      [torta({ inventory_consumed: true, options: [torta().options[1]] })],
+      findRecipe,
+      explode,
+    );
+    expect(consumption).toEqual([{ product_id: 20, variant_id: null, quantity: 300 }]);
+    expect(qty(consumption, 601)).toBeUndefined();
+    expect(qty(consumption, 602)).toBeUndefined();
+    expect(explode).not.toHaveBeenCalled();
+    expect(findRecipe).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1000 R4: convierte la cantidad de la adición a la unidad de stock del insumo', async () => {
+    const addonToStock = jest.fn(async (_id: number, quantity: number, uom: string | null | undefined) =>
+      uom === 'kg' ? quantity * 1000 : quantity,
+    );
+    const { consumption } = await expandProduction(
+      [
+        torta({
+          inventory_consumed: true,
+          options: [
+            { scope: 'per_unit', component_type: 'recipe', component_product_id: 20, component_variant_id: null, quantity: 0.25, uom: 'kg' },
+          ],
+        }),
+      ],
+      findRecipe,
+      explode,
+      addonToStock,
+    );
+    // 0.25 kg × 2 unidades; the 4th argument names the add-on in a unit error (R5).
+    expect(addonToStock).toHaveBeenCalledWith(20, 0.5, 'kg', undefined);
+    expect(consumption).toEqual([{ product_id: 20, variant_id: null, quantity: 500 }]);
+  });
+
+  it('QUI-1000 R4: líneas con adiciones ya consumidas (addons_consumed_at) no las vuelven a descontar', async () => {
+    const { consumption, addon_consumption } = await expandProduction(
+      [torta({ inventory_consumed: true, addons_consumed: true })],
+      findRecipe,
+      explode,
+    );
+    expect(consumption).toEqual([]);
+    expect(addon_consumption).toEqual([]);
   });
 
   it('suma el mismo insumo de varias líneas en un solo consumo', async () => {
@@ -117,7 +173,7 @@ describe('ScheduledOrderProductionService.start', () => {
       { registerProductionStartHook: jest.fn() } as any,
       { explodeBom: jest.fn(async (id: number, mult: Record<number, number>) => explode(id, mult[id])) } as any,
       stockLevelManager as any,
-      { resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowIngredientOveruse: true }) } as any,
+      { resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowIngredientOveruse: true, allowOversell: false }), assertLinesAvailable: jest.fn().mockResolvedValue([]) } as any,
       eventEmitter as any,
       {} as any,
     );
@@ -195,7 +251,8 @@ describe('ScheduledOrderProductionService.start', () => {
         ),
       };
       const stockValidator = {
-        resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowIngredientOveruse: true }),
+        resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowIngredientOveruse: true, allowOversell: false }),
+        assertLinesAvailable: jest.fn().mockResolvedValue([]),
         findInsufficientLines: jest.fn(async (lines: Array<{ product_id: number; quantity: number }>) =>
           lines
             .filter((l) => l.product_id === BIZCOCHO && l.quantity > batchStock)
@@ -283,42 +340,71 @@ describe('ScheduledOrderProductionService.start', () => {
     expect(stockLevelManager.updateStock.mock.calls.map(([p]) => [p.product_id, p.quantity_change])).toEqual([[700, -160]]);
   });
 
-  it('QUI-1000: una adición que es preparación de lote usa su propio stock antes de explotar su receta', async () => {
+  describe('QUI-1000 R4 — la adición descuenta el stock de su insumo (aprobado por Rafael)', () => {
     const BIZCOCHO = 900;
-    const addonRow = {
-      ...row,
-      products: { product_type: 'standard' },
-      order_item_options: [
-        { scope: 'per_unit', component_type: 'recipe', component_product_id: BIZCOCHO, component_variant_id: null, quantity: '1' },
-      ],
-    };
-    const base = build([addonRow]);
-    (base.tx as any).recipes.findMany = jest.fn(async ({ where }: any) =>
-      where.product_id === BIZCOCHO ? [{ id: 90, product_variant_id: null }] : [],
-    );
-    (base.tx as any).products = { findFirst: jest.fn().mockResolvedValue({ is_batch_produced: true }) };
-    const service = new ScheduledOrderProductionService(
-      {} as any,
-      { registerProductionStartHook: jest.fn() } as any,
-      {
-        explodeBom: jest.fn(async (id: number, mult: Record<number, number>) => [
-          { component_product_id: 901, quantity: 200 * mult[id], depth: 1, path_recipe_ids: [id] },
-        ]),
-      } as any,
-      base.stockLevelManager as any,
-      {
-        resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowIngredientOveruse: true }),
-        // 1 Bizcocho in stock; 2 are needed (1 per unit x 2).
-        findInsufficientLines: jest.fn().mockResolvedValue([{ product_id: BIZCOCHO, available: 1 }]),
-      } as any,
-      base.eventEmitter as any,
-      {} as any,
-    );
-    await service.start(base.tx as any, { id: 7, store_id: 3, order_id: 40 });
-    expect(base.stockLevelManager.updateStock.mock.calls.map(([p]) => [p.product_id, p.quantity_change])).toEqual([
-      [BIZCOCHO, -1],
-      [901, -200],
-    ]);
+    function withRecipeAddon(policy: { allowOversell: boolean }, guard: jest.Mock) {
+      const addonRow = {
+        ...row,
+        products: { product_type: 'standard' },
+        order_item_options: [
+          { scope: 'per_unit', component_type: 'recipe', component_product_id: BIZCOCHO, component_variant_id: null, quantity: '1' },
+        ],
+      };
+      const base = build([addonRow]);
+      // The Bizcocho HAS a recipe (200 g harina #901): it must never be exploded.
+      (base.tx as any).recipes.findMany = jest.fn(async ({ where }: any) =>
+        where.product_id === BIZCOCHO ? [{ id: 90, product_variant_id: null }] : [],
+      );
+      const explodeBom = jest.fn(async (id: number, mult: Record<number, number>) => [
+        { component_product_id: 901, quantity: 200 * mult[id], depth: 1, path_recipe_ids: [id] },
+      ]);
+      const service = new ScheduledOrderProductionService(
+        {} as any,
+        { registerProductionStartHook: jest.fn() } as any,
+        { explodeBom } as any,
+        base.stockLevelManager as any,
+        {
+          resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowIngredientOveruse: true, ...policy }),
+          assertLinesAvailable: guard,
+        } as any,
+        base.eventEmitter as any,
+        {} as any,
+      );
+      return { ...base, service, explodeBom };
+    }
+
+    it('descuenta el Bizcocho (insumo de la adición), nunca la harina de su receta', async () => {
+      const guard = jest.fn().mockResolvedValue([]);
+      const { service, tx, stockLevelManager, explodeBom } = withRecipeAddon({ allowOversell: false }, guard);
+      await service.start(tx as any, { id: 7, store_id: 3, order_id: 40 });
+      expect(stockLevelManager.updateStock.mock.calls.map(([p]) => [p.product_id, p.quantity_change])).toEqual([
+        [BIZCOCHO, -2],
+      ]);
+      expect(explodeBom).not.toHaveBeenCalled();
+      // Mismo guard que un producto, con la política de sobreventa.
+      expect(guard).toHaveBeenCalledWith(
+        [{ product_id: BIZCOCHO, product_variant_id: null, quantity: 2 }],
+        { tx, allowOversell: false },
+      );
+    });
+
+    it('sin stock y con sobreventa permitida: se usa igual y el stock queda negativo', async () => {
+      const guard = jest.fn().mockResolvedValue([{ product_id: BIZCOCHO, requested: 2, available: 0 }]);
+      const { service, tx, stockLevelManager } = withRecipeAddon({ allowOversell: true }, guard);
+      await service.start(tx as any, { id: 7, store_id: 3, order_id: 40 });
+      expect(guard).toHaveBeenCalledWith(expect.any(Array), { tx, allowOversell: true });
+      const [move] = stockLevelManager.updateStock.mock.calls.map(([p]) => p);
+      expect(move).toEqual(
+        expect.objectContaining({ product_id: BIZCOCHO, quantity_change: -2, allow_negative: true, validate_availability: false }),
+      );
+    });
+
+    it('sin stock y sin sobreventa: bloquea con «Sin stock suficiente» y no mueve nada', async () => {
+      const guard = jest.fn().mockRejectedValue(new Error('Sin stock suficiente: Bizcocho (pedido 2, disponible 0).'));
+      const { service, tx, stockLevelManager } = withRecipeAddon({ allowOversell: false }, guard);
+      await expect(service.start(tx as any, { id: 7, store_id: 3, order_id: 40 })).rejects.toThrow('Sin stock suficiente');
+      expect(stockLevelManager.updateStock).not.toHaveBeenCalled();
+    });
   });
 
   it('segundo inicio sobre líneas ya consumidas y sin adiciones no mueve stock', async () => {
@@ -612,7 +698,7 @@ describe('ScheduledOrderProductionService — linked production orders (QUI-995)
       { registerProductionStartHook: jest.fn() } as any,
       { explodeBom: jest.fn(async (id: number, mult: Record<number, number>) => explode(id, mult[id])) } as any,
       stockLevelManager as any,
-      { resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowIngredientOveruse: true }) } as any,
+      { resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowIngredientOveruse: true, allowOversell: false }), assertLinesAvailable: jest.fn().mockResolvedValue([]) } as any,
       { emit: jest.fn() } as any,
       {} as any,
     );
@@ -758,7 +844,7 @@ describe('ScheduledOrderProductionService.start — live sync of started product
       { registerProductionStartHook: jest.fn() } as any,
       { explodeBom: jest.fn() } as any,
       { updateStock: jest.fn(), releaseReservationQuantity: jest.fn() } as any,
-      { resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowIngredientOveruse: true }) } as any,
+      { resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowIngredientOveruse: true, allowOversell: false }), assertLinesAvailable: jest.fn().mockResolvedValue([]) } as any,
       eventEmitter as any,
       {} as any,
     );

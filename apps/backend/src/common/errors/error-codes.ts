@@ -44,6 +44,9 @@ export const ErrorCodes = {
   // QUI-1005: «Permitir adiciones en la tienda en línea» apagado. Solo el canal en línea.
   OPT_ONLINE_DISABLED: { code: 'OPT_ONLINE_DISABLED', httpStatus: 400, devMessage: 'Esta tienda no permite adiciones en la tienda en línea: quita las adiciones del producto para continuar.' },
   OPT_DRAFT_LINE_LOCKED: { code: 'OPT_DRAFT_LINE_LOCKED', httpStatus: 409, devMessage: 'Esta línea del borrador tiene adiciones y no se puede cambiar aquí: quítala y vuelve a agregarla con sus adiciones.' },
+  // QUI-1000 R5: la unidad de la adición debe convertirse a la unidad de inventario de su insumo.
+  OPT_UOM_INCOMPATIBLE: { code: 'OPT_UOM_INCOMPATIBLE', httpStatus: 400, devMessage: 'La unidad de la adición no se puede convertir a la unidad de inventario de su insumo. Corrige la unidad de la adición.' },
+  OPT_UOM_UNKNOWN: { code: 'OPT_UOM_UNKNOWN', httpStatus: 400, devMessage: 'La unidad de la adición no existe en el catálogo de unidades. Corrige la unidad de la adición.' },
   OPT_DRAFT_ADD_LOCKED: { code: 'OPT_DRAFT_ADD_LOCKED', httpStatus: 409, devMessage: 'Este pedido ya está guardado: no se le pueden agregar productos con adiciones. Cóbralo o cancélalo y registra las adiciones en un pedido nuevo.' },
   // API keys por tienda (/api/v1)
   API_KEY_INVALID: { code: 'API_KEY_INVALID', httpStatus: 401, devMessage: 'API key inválida o expirada.' },

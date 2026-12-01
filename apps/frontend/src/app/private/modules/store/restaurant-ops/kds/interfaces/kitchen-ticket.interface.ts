@@ -84,6 +84,14 @@ export interface KitchenTicketAddon {
   component_variant_id: number | null;
   image_url: string | null;
   recipe_id: number | null;
+  /**
+   * QUI-1000 R2 — `quantity` expresada en la unidad del rendimiento de la
+   * receta (`recipe_id`), convertida por el backend: 250 g sobre una receta
+   * que rinde en kg → `{ quantity: 0.25, unit: 'kg' }`. `null` si las unidades
+   * no se pueden convertir (g vs und); ausente en payloads previos. El KDS no
+   * lee `GET /store/uom` (exige `inventory:read`, que kitchen no tiene).
+   */
+  served_in_yield_unit?: { quantity: number; unit: string } | null;
 }
 
 export interface KitchenTicketItem {

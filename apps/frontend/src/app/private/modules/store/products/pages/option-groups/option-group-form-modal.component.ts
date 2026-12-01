@@ -20,7 +20,7 @@ import {
   SelectorOption,
   SettingToggleComponent,
 } from '../../../../../../shared/components/index';
-import { UomService } from '../../../inventory/services/uom.service';
+import { UnitOfMeasure, UomService } from '../../../inventory/services/uom.service';
 import {
   OptionGroupsService,
   ProductOptionGroup,
@@ -140,6 +140,16 @@ export class OptionGroupFormModalComponent {
   readonly uomOptions = computed<SelectorOption[]>(() =>
     (this.uoms().data ?? []).map((u) => ({ value: u.code, label: `${u.name} (${u.code})` })),
   );
+  /** QUI-1000 R5 — catalog units grouped by dimension, stable per catalog load. */
+  private readonly uomOptionsByDimension = computed(() => {
+    const map = new Map<string, SelectorOption[]>();
+    for (const u of this.uoms().data ?? []) {
+      const list = map.get(u.dimension) ?? [];
+      list.push({ value: u.code, label: `${u.name} (${u.code})` });
+      map.set(u.dimension, list);
+    }
+    return map;
+  });
 
   readonly form = new FormGroup({
     name: new FormControl('', {
@@ -196,6 +206,38 @@ export class OptionGroupFormModalComponent {
   componentNameOf(row: OptionRowForm): string {
     const id = row.controls.component_product_id.value;
     return (id != null ? this.productById().get(id)?.name : null) ?? '';
+  }
+
+  /**
+   * QUI-1000 R5 — units an add-on can be captured in: the dimension of its
+   * component's stock unit (250 g never on an insumo counted in units). Without
+   * a known stock unit every unit is offered and the backend decides. A saved
+   * unit that is no longer compatible stays visible, marked, so it can be fixed.
+   */
+  uomOptionsFor(row: OptionRowForm): SelectorOption[] {
+    const stock = this.stockUnitOf(row);
+    if (!stock) return this.uomOptions();
+    const allowed = this.uomOptionsByDimension().get(stock.dimension) ?? [];
+    const current = row.controls.uom.value;
+    if (!current || allowed.some((o) => o.value === current)) return allowed;
+    return [...allowed, { value: current, label: `${current} (no compatible con ${stock.code})` }];
+  }
+
+  /** Catalog unit of the row's component stock unit, when the catalog knows it. */
+  private stockUnitOf(row: OptionRowForm): UnitOfMeasure | undefined {
+    const id = row.controls.component_product_id.value;
+    const product = id != null ? this.productById().get(id) : undefined;
+    const code = product?.stock_uom?.code ?? product?.stock_unit ?? null;
+    return code ? this.findUom(code) : undefined;
+  }
+
+  private findUom(code: string): UnitOfMeasure | undefined {
+    const lower = code.trim().toLowerCase();
+    const units = this.uoms().data ?? [];
+    return (
+      units.find((u) => u.code.toLowerCase() === lower) ??
+      units.find((u) => u.name.trim().toLowerCase() === lower)
+    );
   }
 
   typeLabelOf(row: OptionRowForm): string {
@@ -314,6 +356,19 @@ export class OptionGroupFormModalComponent {
     if (v.options.some((o) => !(Number(o.quantity) > 0))) {
       this.optionsError.set('La cantidad de cada adición debe ser mayor que cero.');
       return;
+    }
+    // QUI-1000 R5 — same rule the backend enforces: the add-on unit must
+    // convert to its insumo's stock unit (the backend also rejects unknown units).
+    for (const row of this.optionRows) {
+      const uom = row.controls.uom.value;
+      const stock = this.stockUnitOf(row);
+      const unit = uom ? this.findUom(uom) : undefined;
+      if (stock && unit && unit.dimension !== stock.dimension) {
+        this.optionsError.set(
+          `La adición «${row.controls.name.value.trim()}» usa la unidad ${uom}, incompatible con la unidad del insumo (${stock.code}). Corrige la adición.`,
+        );
+        return;
+      }
     }
     const min = Number(v.min_select);
     const max = Number(v.max_select);
