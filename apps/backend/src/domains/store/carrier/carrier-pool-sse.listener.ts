@@ -1,6 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { CarrierPoolSseService } from './carrier-pool-sse.service';
+import {
+  CARRIER_ROUTE_UPDATED_EVENT,
+  DispatchRouteCarrierRouteUpdatedEvent,
+} from '../dispatch-routes/utils/carrier-route-guard';
 
 /**
  * Bridges pool-mutation domain events onto the dedicated carrier pool SSE
@@ -19,6 +23,12 @@ import { CarrierPoolSseService } from './carrier-pool-sse.service';
  *    removed the carrier of a panel route. Pushes a TARGETED `route_assigned`
  *    to the new carrier and `route_unassigned` to the previous one; the stream
  *    filters targeted events by `driver_user_id` (see `isSseEventForUser`).
+ *
+ *  - `dispatch_route.carrier_route_updated` (QUI-660 r3): the store changed a
+ *    panel route already assigned to a carrier (dispatch, void, stops, edit,
+ *    reorder, stop settled/released, close). Pushes a TARGETED `route_updated`
+ *    so the app refreshes it. The emitter (`emitCarrierRouteUpdated`) already
+ *    skips pool routes, routes without driver and actions of the driver itself.
  */
 export interface DispatchRouteCarrierAssignedEvent {
   store_id: number;
@@ -64,5 +74,16 @@ export class CarrierPoolSseListener {
         driver_user_id: event.previous_driver_user_id,
       });
     }
+  }
+
+  @OnEvent(CARRIER_ROUTE_UPDATED_EVENT)
+  handleCarrierRouteUpdated(event: DispatchRouteCarrierRouteUpdatedEvent): void {
+    this.sse.push(event.store_id, {
+      type: 'route_updated',
+      route_id: event.route_id,
+      route_number: event.route_number,
+      driver_user_id: event.driver_user_id,
+      change: event.change,
+    });
   }
 }

@@ -137,6 +137,20 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
       });
     });
 
+    it('sin route_id (ruta del pool) también pasa el user_id del JWT al motor (r3 P2-1)', async () => {
+      prisma.dispatch_routes.findFirst.mockResolvedValue(
+        assignedRoute({ is_carrier_route: true }),
+      );
+      await service.startStop(1);
+      expect(routeFlow.startStop).toHaveBeenCalledWith(300, 1, {
+        expectedDriverUserId: USER_ID,
+      });
+      await service.dispatch();
+      expect(routeFlow.dispatch).toHaveBeenCalledWith(300, {
+        expectedDriverUserId: USER_ID,
+      });
+    });
+
     it('con route_id resuelve solo rutas activas donde soy el conductor', async () => {
       prisma.dispatch_routes.findFirst.mockResolvedValue(assignedRoute());
       const result = await service.getActiveRouteWithPayout(300);
@@ -170,13 +184,13 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
         assignedRoute({ status: 'draft' }),
       );
       await service.dispatch(300);
-      expect(routeFlow.dispatch).toHaveBeenCalledWith(300);
+      expect(routeFlow.dispatch).toHaveBeenCalledWith(300, { expectedDriverUserId: USER_ID });
     });
 
     it('startStop con route_id y parada de la ruta → delega', async () => {
       prisma.dispatch_routes.findFirst.mockResolvedValue(assignedRoute());
       await service.startStop(2, 300);
-      expect(routeFlow.startStop).toHaveBeenCalledWith(300, 2);
+      expect(routeFlow.startStop).toHaveBeenCalledWith(300, 2, { expectedDriverUserId: USER_ID });
     });
 
     it('startStop con route_id y parada de otra ruta → 403', async () => {
@@ -211,7 +225,7 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
         settled: true,
       });
       expectResolvedAssigned();
-      expect(routeFlow.settleStop).toHaveBeenCalledWith(300, 2, dto);
+      expect(routeFlow.settleStop).toHaveBeenCalledWith(300, 2, dto, { expectedDriverUserId: USER_ID });
     });
 
     it('settleStop con parada ajena → 403 sin tocar el motor', async () => {
@@ -233,7 +247,7 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
       });
 
       expectResolvedAssigned();
-      expect(routeFlow.releaseStop).toHaveBeenCalledWith(300, 2, dto);
+      expect(routeFlow.releaseStop).toHaveBeenCalledWith(300, 2, dto, { expectedDriverUserId: USER_ID });
       expect(prisma.dispatch_route_stops.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: 2, route_id: 300 } }),
       );
@@ -280,7 +294,7 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
       const result = await service.close(dto, 300);
 
       expectResolvedAssigned();
-      expect(routeFlow.close).toHaveBeenCalledWith(300, dto);
+      expect(routeFlow.close).toHaveBeenCalledWith(300, dto, { expectedDriverUserId: USER_ID });
       expect(result.variance).toBe('-2000');
       expect(result.payout).toEqual({
         mode: 'per_stop',
@@ -307,7 +321,7 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
       } as any;
       await service.reorderStops(dto, 300);
       expectResolvedAssigned();
-      expect(routeFlow.reorderStops).toHaveBeenCalledWith(300, dto);
+      expect(routeFlow.reorderStops).toHaveBeenCalledWith(300, dto, { expectedDriverUserId: USER_ID });
     });
 
     it('reorderStops con una parada ajena → 403', async () => {

@@ -117,6 +117,15 @@ export class CarrierDeliveryService {
 
   // ── Context helper ──────────────────────────────────────────────────────
 
+  /**
+   * QUI-660 (P2-1): el motor vuelve a exigir, bajo el lock de la fila de la
+   * ruta, que el conductor siga siendo el del JWT. Cierra la carrera con una
+   * reasignación de la tienda entre `resolveMyRoute` y la escritura.
+   */
+  private expectedDriver(): { expectedDriverUserId: number } {
+    return { expectedDriverUserId: this.requireContext().user_id };
+  }
+
   private requireContext(): { store_id: number; user_id: number } {
     const ctx = RequestContextService.getContext();
     const store_id = ctx?.store_id;
@@ -226,7 +235,7 @@ export class CarrierDeliveryService {
    */
   async dispatch(route_id?: number) {
     const route = await this.resolveMyRoute(route_id);
-    return this.routeFlowService.dispatch(route.id);
+    return this.routeFlowService.dispatch(route.id, this.expectedDriver());
   }
 
   /**
@@ -242,7 +251,11 @@ export class CarrierDeliveryService {
   async startStop(stopId: number, route_id?: number) {
     const route = await this.resolveMyRoute(route_id);
     this.assertStopBelongsToRoute(route, stopId);
-    return this.routeFlowService.startStop(route.id, stopId);
+    return this.routeFlowService.startStop(
+      route.id,
+      stopId,
+      this.expectedDriver(),
+    );
   }
 
   /**
@@ -253,7 +266,12 @@ export class CarrierDeliveryService {
   async settleStop(stopId: number, dto: SettleStopDto, route_id?: number) {
     const route = await this.resolveMyRoute(route_id);
     this.assertStopBelongsToRoute(route, stopId);
-    return this.routeFlowService.settleStop(route.id, stopId, dto);
+    return this.routeFlowService.settleStop(
+      route.id,
+      stopId,
+      dto,
+      this.expectedDriver(),
+    );
   }
 
   /**
@@ -267,7 +285,12 @@ export class CarrierDeliveryService {
     const route = await this.resolveMyRoute(route_id);
     this.assertStopBelongsToRoute(route, stopId);
 
-    const result = await this.routeFlowService.releaseStop(route.id, stopId, dto);
+    const result = await this.routeFlowService.releaseStop(
+      route.id,
+      stopId,
+      dto,
+      this.expectedDriver(),
+    );
 
     // Efecto de facade (NO en el motor): reexponer la orden al pool.
     await this.reexposeReleasedPoolOrder(route.id, stopId, store_id);
@@ -290,7 +313,11 @@ export class CarrierDeliveryService {
         `Las paradas ${foreign.join(', ')} no pertenecen a tu ruta activa`,
       );
     }
-    return this.routeFlowService.reorderStops(route.id, dto);
+    return this.routeFlowService.reorderStops(
+      route.id,
+      dto,
+      this.expectedDriver(),
+    );
   }
 
   /**
@@ -305,7 +332,9 @@ export class CarrierDeliveryService {
     const { store_id, user_id } = this.requireContext();
     const route = await this.resolveMyRoute(route_id);
 
-    const closed = await this.routeFlowService.close(route.id, dto);
+    const closed = await this.routeFlowService.close(route.id, dto, {
+      expectedDriverUserId: user_id,
+    });
 
     const tariff = await this.resolveTariff(user_id, store_id);
     const deliveredCount = (closed.stops ?? []).filter(

@@ -14,6 +14,8 @@ export interface CarrierPoolSsePayload {
   route_id?: number;
   route_number?: string;
   driver_user_id?: number;
+  /** `route_updated` only: what the store changed (QUI-660 r3). */
+  change?: string;
 }
 
 /**

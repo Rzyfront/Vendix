@@ -61,6 +61,28 @@ describe('CarrierPoolSseListener — avisos de asignación (QUI-660)', () => {
     expect(sse.push.mock.calls[0][1].type).toBe('route_unassigned');
   });
 
+  it('planilla actualizada por la tienda → route_updated dirigido al repartidor', () => {
+    listener.handleCarrierRouteUpdated({
+      store_id: 10,
+      route_id: 500,
+      route_number: 'PLN-500',
+      driver_user_id: 7,
+      change: 'dispatched',
+    });
+    expect(sse.push).toHaveBeenCalledTimes(1);
+    expect(sse.push).toHaveBeenCalledWith(10, {
+      type: 'route_updated',
+      route_id: 500,
+      route_number: 'PLN-500',
+      driver_user_id: 7,
+      change: 'dispatched',
+    });
+    // El stream solo lo entrega a ese repartidor.
+    const payload = sse.push.mock.calls[0][1];
+    expect(isSseEventForUser(payload, 7)).toBe(true);
+    expect(isSseEventForUser(payload, 8)).toBe(false);
+  });
+
   it('pool_changed sigue siendo broadcast', () => {
     listener.handlePoolChanged({ store_id: 10 });
     expect(sse.push).toHaveBeenCalledWith(10, { type: 'pool_changed' });

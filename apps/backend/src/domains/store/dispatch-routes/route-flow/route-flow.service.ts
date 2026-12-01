@@ -42,6 +42,11 @@ import {
 } from '../../settings/interfaces/store-settings.interface';
 // F-222 — comparación de dinero en centavos enteros (no `Math.abs` en floats).
 import { differsByAtLeastCents } from '@common/money-kernel';
+import {
+  ExpectedDriverOpts,
+  assertExpectedDriverInTx,
+  emitCarrierRouteUpdated,
+} from '../utils/carrier-route-guard';
 
 /**
  * Stop read used by the settle validation: the dispatch note with its live
@@ -566,7 +571,7 @@ export class RouteFlowService {
    * Transition a route: draft → dispatched.
    * Locks the stops (no more add/remove) and sets dispatch_started_at.
    */
-  async dispatch(id: number) {
+  async dispatch(id: number, opts?: ExpectedDriverOpts) {
     const store_id = this.getStoreId();
     const user_id = RequestContextService.getContext()?.user_id;
     const route = await this.getRoute(id, store_id);
@@ -630,6 +635,7 @@ export class RouteFlowService {
     let confirmedEventPayloads: ConfirmedNotePayload[] = [];
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      await assertExpectedDriverInTx(tx, id, store_id, opts);
       const updated_route = await tx.dispatch_routes.update({
         where: { id },
         data: {
@@ -671,6 +677,7 @@ export class RouteFlowService {
       user_id,
       stops_count: updated.stops.length,
     });
+    emitCarrierRouteUpdated(this.eventEmitter, store_id, updated, 'dispatched');
 
     // COD: reconcile each linked order's state from the dispatch AFTER the
     // transaction commits (the reconciler re-reads the persisted route/note
@@ -695,7 +702,7 @@ export class RouteFlowService {
   /**
    * Mark a stop as in_progress (start settling in the field).
    */
-  async startStop(id: number, stopId: number) {
+  async startStop(id: number, stopId: number, opts?: ExpectedDriverOpts) {
     const store_id = this.getStoreId();
     const route = await this.getRoute(id, store_id);
     const stop = await this.prisma.dispatch_route_stops.findFirst({
@@ -719,26 +726,26 @@ export class RouteFlowService {
         ? { status: 'in_transit' as const, updated_at: new Date() }
         : { updated_at: new Date() };
 
-    const [updated_stop, _] = await this.prisma.$transaction([
-      this.prisma.dispatch_route_stops.update({
+    return this.prisma.$transaction(async (tx) => {
+      await assertExpectedDriverInTx(tx, id, store_id, opts);
+      const updated_stop = await tx.dispatch_route_stops.update({
         where: { id: stopId },
         data: { status: 'in_progress', updated_at: new Date() },
-      }),
-      this.prisma.dispatch_routes.update({
+      });
+      await tx.dispatch_routes.update({
         where: { id },
         data: route_update,
-      }),
-      this.prisma.dispatch_route_stop_history.create({
+      });
+      await tx.dispatch_route_stop_history.create({
         data: {
           stop_id: stopId,
           action: 'start',
           from_status: 'pending',
           to_status: 'in_progress',
         },
-      }),
-    ]);
-
-    return updated_stop;
+      });
+      return updated_stop;
+    });
   }
 
   /**
@@ -750,17 +757,24 @@ export class RouteFlowService {
    *   2. `applySettleInTx` — the writes, inside the caller's transaction.
    *   3. `emitSettleSideEffects` — post-commit events (cash/AR/inventory).
    */
-  async settleStop(id: number, stopId: number, dto: SettleStopDto) {
+  async settleStop(
+    id: number,
+    stopId: number,
+    dto: SettleStopDto,
+    opts?: ExpectedDriverOpts,
+  ) {
     const store_id = this.getStoreId();
     const user_id = RequestContextService.getContext()?.user_id;
     const route = await this.getRoute(id, store_id);
     const prepared = await this.prepareSettle(route, stopId, dto, store_id, user_id);
     if (prepared.kind === 'idempotent') return prepared.stop;
 
-    const applied = await this.prisma.$transaction((tx) =>
-      this.applySettleInTx(tx, prepared),
-    );
+    const applied = await this.prisma.$transaction(async (tx) => {
+      await assertExpectedDriverInTx(tx, id, store_id, opts);
+      return this.applySettleInTx(tx, prepared);
+    });
     await this.emitSettleSideEffects(prepared, applied.deliveredEventPayload);
+    emitCarrierRouteUpdated(this.eventEmitter, store_id, route, 'stop_updated');
     return applied.updated_stop;
   }
 
@@ -1179,15 +1193,22 @@ export class RouteFlowService {
    * Release a stop so its dispatch_note can be reassigned to another route.
    * Valid in dispatched, in_transit, settling. Not in closed/voided.
    */
-  async releaseStop(id: number, stopId: number, dto: ReleaseStopDto) {
+  async releaseStop(
+    id: number,
+    stopId: number,
+    dto: ReleaseStopDto,
+    opts?: ExpectedDriverOpts,
+  ) {
     const store_id = this.getStoreId();
     const user_id = RequestContextService.getContext()?.user_id;
     const route = await this.getRoute(id, store_id);
     const plan = await this.prepareRelease(route, stopId, dto.reason, user_id);
 
-    const updated = await this.prisma.$transaction((tx) =>
-      this.applyReleaseInTx(tx, plan),
-    );
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await assertExpectedDriverInTx(tx, id, store_id, opts);
+      return this.applyReleaseInTx(tx, plan);
+    });
+    emitCarrierRouteUpdated(this.eventEmitter, store_id, route, 'stop_updated');
 
     this.logger.log(`Parada #${stopId} liberada para reasignación: ${dto.reason}`);
     return updated;
@@ -1395,6 +1416,9 @@ export class RouteFlowService {
         );
       }
     }
+    if (plans.length > 0) {
+      emitCarrierRouteUpdated(this.eventEmitter, store_id, route, 'stop_updated');
+    }
 
     return plans.map((p) => ({
       stop_id: p.stop_id,
@@ -1417,12 +1441,23 @@ export class RouteFlowService {
    * persisting all updates inside one `$transaction`. Returns the refreshed
    * route (same shape as the other flow endpoints).
    */
-  async reorderStops(id: number, dto: ReorderStopsDto) {
+  async reorderStops(
+    id: number,
+    dto: ReorderStopsDto,
+    opts?: ExpectedDriverOpts,
+  ) {
     const store_id = this.getStoreId();
 
     const route = await this.prisma.dispatch_routes.findFirst({
       where: { id, store_id },
-      select: { id: true, status: true, is_carrier_route: true },
+      select: {
+        id: true,
+        route_number: true,
+        status: true,
+        is_carrier_route: true,
+        driver_user_id: true,
+        is_primary_driver_external: true,
+      },
     });
     if (!route) throw new NotFoundException(`Ruta #${id} no encontrada`);
 
@@ -1472,14 +1507,16 @@ export class RouteFlowService {
     // Persist all sequence changes atomically. There is no UNIQUE constraint on
     // (route_id, stop_sequence) (only an index), so a straight batch update
     // needs no temp-negative two-phase trick.
-    await this.prisma.$transaction(
-      dto.order.map((o) =>
-        this.prisma.dispatch_route_stops.update({
+    await this.prisma.$transaction(async (tx) => {
+      await assertExpectedDriverInTx(tx, id, store_id, opts);
+      for (const o of dto.order) {
+        await tx.dispatch_route_stops.update({
           where: { id: o.stopId },
           data: { stop_sequence: o.sequence, updated_at: new Date() },
-        }),
-      ),
-    );
+        });
+      }
+    });
+    emitCarrierRouteUpdated(this.eventEmitter, store_id, route, 'reordered');
 
     this.logger.log(
       `Planilla #${id}: reordenadas ${dto.order.length} parada(s)`,
@@ -1582,7 +1619,11 @@ export class RouteFlowService {
    * Close the route. Aggregates totals, computes cash_variance, fires
    * settlement events. Marks the route as 'closed'.
    */
-  async close(id: number, dto: CloseDispatchRouteDto) {
+  async close(
+    id: number,
+    dto: CloseDispatchRouteDto,
+    opts?: ExpectedDriverOpts,
+  ) {
     const store_id = this.getStoreId();
     const user_id = RequestContextService.getContext()?.user_id;
     const route = await this.getRoute(id, store_id);
@@ -1623,6 +1664,8 @@ export class RouteFlowService {
     let cash_variance = 0;
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      // QUI-660: conductor esperado bajo el mismo lock de fila (no-op sin opts).
+      await assertExpectedDriverInTx(tx, id, store_id, opts);
       // D11: lock de la ruta + re-chequeo de estado bajo lock (doble envío).
       const locked = await tx.$queryRaw<{ id: number; status: string }[]>`
         SELECT id, status FROM dispatch_routes
@@ -1747,6 +1790,7 @@ export class RouteFlowService {
       total_credit,
       cash_variance,
     });
+    emitCarrierRouteUpdated(this.eventEmitter, store_id, updated, 'closed');
 
     // Plan Despacho Economía — FASE 5 paso 16. Cálculo del costo del ejecutor.
     // Se emite en post-commit (fuera de la tx) para no romper el cuadre de caja
@@ -1972,6 +2016,7 @@ export class RouteFlowService {
       user_id,
       reason: dto.reason,
     });
+    emitCarrierRouteUpdated(this.eventEmitter, store_id, updated, 'voided');
 
     this.logger.log(`Planilla #${id} anulada: ${dto.reason}`);
     return this.withDerivedStopPrepaid(updated);
