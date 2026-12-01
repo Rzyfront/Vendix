@@ -6320,44 +6320,60 @@ describe('PaymentsService', () => {
         },
       ];
 
-      it('2 tramos: cada evento lleva su porción y Σ de los dos = wh.lines, al centavo', async () => {
-        arrangeMultiLegSale();
+      // QUI-576 (decisión del dueño 1-dic-2026): el POS de contado COBRA EL
+      // NETO. Σ retención = 2.689,09 ⇒ neto a cobrar 97.310,91.
+      const NET_TOTAL = 97310.91;
+      const cents = (n: number) => Math.round(Number(n) * 100);
+      const buildNetMultiDto = (overrides: any = {}) =>
+        buildMultiDto({
+          payments: [
+            {
+              store_payment_method_id: CASH_METHOD_ID,
+              amount: 20000,
+              amount_received: 50000,
+            },
+            { store_payment_method_id: TRANSFER_METHOD_ID, amount: 77310.91 },
+          ],
+          ...overrides,
+        });
+
+      it('2 tramos: los tramos suman el NETO, cada evento lleva su porción y Σ = wh.lines, al centavo', async () => {
+        const { tx } = arrangeMultiLegSale();
         (service as any).withholdingFlow.resolveSufferedByOperation.mockResolvedValueOnce(
           { lines: WH_LINES, uvt_value_used: 47065, counterparty_type: 'legal' },
         );
 
-        await service.processPosPayment(buildMultiDto(), posUser);
+        const result = await service.processPosPayment(
+          buildNetMultiDto(),
+          posUser,
+        );
 
         const received = receivedPayloads();
         expect(received).toHaveLength(2);
+        expect(received.map((event) => Number(event.amount))).toEqual([
+          20000, 77310.91,
+        ]);
 
-        // Tramo 1 (efectivo, 20.000 de 100.000 ⇒ 1/5): floor hacia abajo.
+        // Tramo 1 (efectivo, 20.000 de 97.310,91): floor hacia abajo.
         expect(received[0].withholding_breakdown).toEqual([
           expect.objectContaining({
             concept_code: 'RF-COMPRAS',
             withholding_type: 'retefuente',
-            amount: 420.17,
+            amount: 431.78,
           }),
           expect.objectContaining({
             concept_code: 'RI-COMERCIO',
             withholding_type: 'reteica',
-            amount: 117.64,
+            amount: 120.89,
           }),
         ]);
-        // Tramo 2 (transferencia, 80.000 ⇒ último): remanente exacto.
+        // Tramo 2 (último): remanente exacto.
         expect(received[1].withholding_breakdown).toEqual([
-          expect.objectContaining({
-            concept_code: 'RF-COMPRAS',
-            amount: 1680.68,
-          }),
-          expect.objectContaining({
-            concept_code: 'RI-COMERCIO',
-            amount: 470.6,
-          }),
+          expect.objectContaining({ concept_code: 'RF-COMPRAS', amount: 1669.07 }),
+          expect.objectContaining({ concept_code: 'RI-COMERCIO', amount: 467.35 }),
         ]);
 
         // Σ por concepto entre los dos tramos = la línea original de wh.lines.
-        const cents = (n: number) => Math.round(n * 100);
         const sumConcept = (concept: string) =>
           received.reduce(
             (sum, event) =>
@@ -6372,25 +6388,15 @@ describe('PaymentsService', () => {
         expect(sumConcept('RF-COMPRAS')).toBe(cents(2100.85));
         expect(sumConcept('RI-COMERCIO')).toBe(cents(588.24));
 
-        // Σ total (las dos líneas, los dos tramos) = Σ wh.lines: la
-        // retención se reconoce una sola vez por orden, no N veces.
-        const totalReceived = received.reduce(
-          (sum, event) =>
-            sum +
-            (event.withholding_breakdown ?? []).reduce(
-              (lineSum: number, row: any) => lineSum + cents(row.amount),
-              0,
-            ),
-          0,
-        );
-        expect(totalReceived).toBe(cents(2100.85) + cents(588.24));
-
-        // La retención NO altera el reparto de venta ya garantizado por
-        // `resolvePaymentReceivedSaleFields`: cada evento sigue cumpliendo
-        // amount == (subtotal − descuento) + impuesto + flete + propina.
+        // El asiento de CADA tramo cuadra: DR caja (neto) + DR 1355
+        // (retención del tramo) + DR descuento = CR venta + IVA + flete + propina.
         for (const event of received) {
+          const withholding = (event.withholding_breakdown ?? []).reduce(
+            (sum: number, row: any) => sum + cents(row.amount),
+            0,
+          );
           expect(
-            cents(event.amount) + cents(event.discount_amount ?? 0),
+            cents(event.amount) + withholding + cents(event.discount_amount ?? 0),
           ).toBe(
             cents(event.subtotal_amount) +
               cents(event.tax_amount) +
@@ -6398,6 +6404,30 @@ describe('PaymentsService', () => {
               cents(event.tip_amount ?? 0),
           );
         }
+        // Y entre los dos tramos se reconoce la venta COMPLETA, una vez.
+        expect(
+          received.reduce((sum, event) => sum + cents(event.subtotal_amount), 0),
+        ).toBe(cents(84034));
+        expect(
+          received.reduce((sum, event) => sum + cents(event.tax_amount), 0),
+        ).toBe(cents(15966));
+
+        // Cada fila guarda la retención que saldó además de lo cobrado.
+        const created = tx.payments.create.mock.calls.map((call: any) => call[0].data);
+        expect(created.map((row: any) => row.amount)).toEqual([20000, 77310.91]);
+        expect(
+          created.map((row: any) => row.gateway_response.metadata.withholding_amount),
+        ).toEqual([552.67, 2136.42]);
+
+        // Lo cobrado + la retención saldan la orden por completo.
+        const lastBalance = tx.orders.update.mock.calls
+          .map((call: any) => call[0].data)
+          .filter((data: any) => data.total_paid != null)
+          .pop();
+        expect(lastBalance).toMatchObject({
+          total_paid: 100000,
+          remaining_balance: 0,
+        });
 
         // Persistencia de `withholding_calculations`: UNA sola vez, con las
         // líneas completas de la orden (no las porciones por tramo).
@@ -6406,24 +6436,47 @@ describe('PaymentsService', () => {
         ).toHaveBeenCalledTimes(1);
         expect(
           (service as any).withholdingFlow.persistWithholdingLines,
-        ).toHaveBeenCalledWith(
-          expect.objectContaining({ lines: WH_LINES }),
-        );
+        ).toHaveBeenCalledWith(expect.objectContaining({ lines: WH_LINES }));
         // PR #858 hallazgo 2 — la fila lleva la orden para que la factura la
         // enlace en vez de duplicarla.
         const persistCtx = (service as any).withholdingFlow.persistWithholdingLines
           .mock.calls[0][0];
         expect(persistCtx.invoice_id).toBeNull();
         expect(typeof persistCtx.order_id).toBe('number');
+
+        // La respuesta expone la retención aplicada (para el recibo).
+        expect((result as any).withholding).toEqual({
+          total: 2689.09,
+          lines: [
+            expect.objectContaining({ concept_code: 'RF-COMPRAS', amount: 2100.85 }),
+            expect.objectContaining({ concept_code: 'RI-COMERCIO', amount: 588.24 }),
+          ],
+        });
       });
 
-      it('regresión escalar: un solo tramo sigue enviando wh.lines intacto (sin prorratear)', async () => {
-        arrangeMultiLegSale();
+      it('2 tramos que suman el BRUTO se rechazan: deben sumar el neto', async () => {
+        const { tx } = arrangeMultiLegSale();
         (service as any).withholdingFlow.resolveSufferedByOperation.mockResolvedValueOnce(
           { lines: WH_LINES, uvt_value_used: 47065, counterparty_type: 'legal' },
         );
 
-        await service.processPosPayment(
+        const error = await service
+          .processPosPayment(buildMultiDto(), posUser)
+          .catch((caught) => caught);
+
+        expect(error).toMatchObject({
+          errorCode: 'PAY_MULTI_TENDER_SUM_MISMATCH',
+        });
+        expect(tx.payments.create).not.toHaveBeenCalled();
+      });
+
+      it('escalar: cobra el NETO, el vuelto sale del neto y el asiento cuadra', async () => {
+        const { tx } = arrangeMultiLegSale();
+        (service as any).withholdingFlow.resolveSufferedByOperation.mockResolvedValueOnce(
+          { lines: WH_LINES, uvt_value_used: 47065, counterparty_type: 'legal' },
+        );
+
+        const result = await service.processPosPayment(
           buildMultiDto({
             payments: undefined,
             store_payment_method_id: CASH_METHOD_ID,
@@ -6432,9 +6485,80 @@ describe('PaymentsService', () => {
           posUser,
         );
 
+        expect(tx.payments.create).toHaveBeenCalledTimes(1);
+        const row = tx.payments.create.mock.calls[0][0].data;
+        expect(row.amount).toBe(NET_TOTAL);
+        expect(row.gateway_response.change).toBe(22689.09);
+        expect(row.gateway_response.metadata.withholding_amount).toBe(2689.09);
+
         const received = receivedPayloads();
         expect(received).toHaveLength(1);
         expect(received[0].withholding_breakdown).toEqual(WH_LINES);
+        expect(received[0]).toMatchObject({
+          amount: NET_TOTAL,
+          subtotal_amount: 84034,
+          tax_amount: 15966,
+        });
+        // DR caja 97.310,91 + DR 1355 2.689,09 = CR 84.034 + CR 15.966.
+        expect(cents(received[0].amount) + cents(2689.09)).toBe(
+          cents(84034) + cents(15966),
+        );
+
+        expect(tx.orders.update).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              total_paid: 100000,
+              remaining_balance: 0,
+            }),
+          }),
+        );
+        expect(result.payment).toMatchObject({
+          amount: NET_TOTAL,
+          change: 22689.09,
+        });
+        expect((result as any).withholding).toMatchObject({ total: 2689.09 });
+      });
+
+      it('escalar: efectivo menor al neto se rechaza con el neto en el mensaje', async () => {
+        const { tx } = arrangeMultiLegSale();
+        (service as any).withholdingFlow.resolveSufferedByOperation.mockResolvedValueOnce(
+          { lines: WH_LINES, uvt_value_used: 47065, counterparty_type: 'legal' },
+        );
+
+        const error = await service
+          .processPosPayment(
+            buildMultiDto({
+              payments: undefined,
+              store_payment_method_id: CASH_METHOD_ID,
+              amount_received: 97000,
+            }),
+            posUser,
+          )
+          .catch((caught) => caught);
+
+        expect(error).toBeInstanceOf(BadRequestException);
+        expect(error.message).toContain('97310.91');
+        expect(tx.payments.create).not.toHaveBeenCalled();
+      });
+
+      it('escalar: el efectivo exacto del neto alcanza (sin vuelto)', async () => {
+        const { tx } = arrangeMultiLegSale();
+        (service as any).withholdingFlow.resolveSufferedByOperation.mockResolvedValueOnce(
+          { lines: WH_LINES, uvt_value_used: 47065, counterparty_type: 'legal' },
+        );
+
+        await service.processPosPayment(
+          buildMultiDto({
+            payments: undefined,
+            store_payment_method_id: CASH_METHOD_ID,
+            amount_received: NET_TOTAL,
+          }),
+          posUser,
+        );
+
+        const row = tx.payments.create.mock.calls[0][0].data;
+        expect(row.amount).toBe(NET_TOTAL);
+        expect(row.gateway_response.change).toBe(0);
       });
     });
   });

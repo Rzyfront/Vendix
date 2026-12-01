@@ -989,6 +989,26 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
    * cruzar el recibido de un pago con el vuelto de otro imprimiría una cuenta
    * que nunca ocurrió.
    */
+  /**
+   * QUI-576 — Σ de la retención sufrida que saldó parte de la orden en los
+   * cobros POS de contado (`gateway_response.metadata.withholding_amount`,
+   * sólo pagos liquidados). 0 sin retención.
+   */
+  private resolveSufferedWithholding(payments: any[]): number {
+    let cents = 0;
+    for (const payment of payments || []) {
+      if (!payment || payment.state !== 'succeeded') continue;
+      const gateway = payment.gateway_response;
+      const metadata =
+        gateway && typeof gateway === 'object' && !Array.isArray(gateway)
+          ? (gateway as Record<string, any>).metadata
+          : undefined;
+      const value = Number(metadata?.withholding_amount ?? 0);
+      if (Number.isFinite(value) && value > 0) cents += Math.round(value * 100);
+    }
+    return cents / 100;
+  }
+
   private resolveCashTender(payments: any[]): {
     amount_received?: number;
     change_due?: number;
@@ -1192,6 +1212,9 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     const { amount_received, change_due } = this.resolveCashTender(
       order.payments,
     );
+    // QUI-576 — retención que el cliente agente retenedor practicó en el
+    // cobro de contado (el POS cobró el neto). Informativa: no resta del TOTAL.
+    const withholding = this.resolveSufferedWithholding(order.payments);
 
     const subtotal = Number(order.subtotal_amount || 0);
     const discount = Number(order.discount_amount || 0);
@@ -1326,6 +1349,12 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         tax_total_formatted: this.formatOrderMoney(tax),
         grand_total: grandTotal,
         grand_total_formatted: this.formatOrderMoney(grandTotal),
+        ...(withholding > 0
+          ? {
+              withholding_total: withholding,
+              withholding_total_formatted: this.formatOrderMoney(withholding),
+            }
+          : {}),
         ...(tip > 0
           ? {
               tip_amount: tip,

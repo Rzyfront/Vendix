@@ -352,6 +352,11 @@ export class AutoEntryService {
    *   1. PREFER `line.account_code` (raw PUC leaf from `withholding_concepts`)
    *      when present AND it resolves to an existing chart_of_accounts account
    *      for the org. This is the per-concept override (e.g. 236515 honorarios).
+   *      QUI-576: SOLO para roles de PASIVO (`practiced`, `self`). La columna
+   *      `withholding_concepts.account_code` es única por concepto y guarda la
+   *      cuenta del RETENEDOR (2365/2367/2368). Aplicada a `suffered` debitaba
+   *      un pasivo por una retención que nos practican, que es un ACTIVO
+   *      (anticipo de impuesto, 1355xx). La sufrida va siempre por el mapping.
    *   2. ELSE fall back to the dual-source mapping via
    *      `AccountMappingService.getMapping(org, line.account_role, store_id)`,
    *      which resolves store override → org base → DEFAULT_ACCOUNT_MAPPINGS.
@@ -380,9 +385,14 @@ export class AutoEntryService {
       const desc = `Retención ${item.withholding_type.toUpperCase()} (${item.concept_code})`;
 
       // 1. Per-concept PUC leaf override — only when it actually exists in the
-      //    org's chart_of_accounts (the same validation createAutoEntry applies).
+      //    org's chart_of_accounts (the same validation createAutoEntry applies)
+      //    and only for liability roles (QUI-576). Written positively, same
+      //    criterion as `buildWithholdingAccountRole`: a future role falls to
+      //    the mapping key, never to a retenedor's liability account.
+      const override_allowed =
+        item.role === 'practiced' || item.role === 'self';
       let account_code: string | null = null;
-      if (item.account_code) {
+      if (override_allowed && item.account_code) {
         const exists = await this.accountCodeExistsForOrg(
           organization_id,
           item.account_code,
@@ -3524,8 +3534,12 @@ export class AutoEntryService {
         })),
       );
 
-      // Caso 2 (retenido) on POS-direct sale: asset 1355 debit; revenue stays
-      // gross, cash stays net-received, so debits (cash + 1355) = credits.
+      // Caso 2 (retenido) on POS-direct sale (QUI-576, decisión 1-dic-2026):
+      // the POS collects the NET (`data.amount` = porción bruta − retención del
+      // tramo, ver `processPosPaymentTransaction`), while the sale share
+      // (subtotal/IVA/flete/propina) is the GROSS portion of this leg. The
+      // withheld amount is an advance-tax asset (1355xx), so
+      // DR caja (neto) + DR 1355 (retención) = CR ingreso + CR IVA (bruto).
       lines.push(
         ...(await this.resolveWithholdingLines({
           organization_id: data.organization_id,

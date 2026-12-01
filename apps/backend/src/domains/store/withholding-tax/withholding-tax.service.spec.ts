@@ -108,3 +108,74 @@ describe('WithholdingTaxService.findAllCalculations', () => {
     );
   });
 });
+
+/**
+ * QUI-576 — el preview de la retención sufrida del POS agrupa bienes y
+ * servicios igual que el cobro (`resolveSufferedByOperation`), porque el POS
+ * cobra el neto (total − esta retención) y ambos números deben coincidir.
+ */
+describe('WithholdingTaxService.previewWithholding — suffered por grupos', () => {
+  const { RequestContextService } = jest.requireActual(
+    '@common/context/request-context.service',
+  );
+  const resolveSufferedByOperation = jest.fn().mockResolvedValue({
+    lines: [{ amount: 100 }, { amount: 25.5 }],
+    uvt_value_used: 0,
+    counterparty_type: null,
+  });
+  const service = new WithholdingTaxService(
+    {} as any,
+    undefined as any,
+    undefined as any,
+    undefined as any,
+    { isAreaEnabled: jest.fn().mockResolvedValue(true) } as any,
+    { resolveSufferedByOperation } as any,
+  );
+
+  beforeEach(() => {
+    resolveSufferedByOperation.mockClear();
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ organization_id: 1, store_id: 2 } as any);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('con items: los pasa tal cual (bienes y servicios aparte)', async () => {
+    const result = await service.previewWithholding({
+      role: 'suffered',
+      customer_id: 9,
+      base: 1500,
+      ivaAmount: 190,
+      items: [
+        { product_type: null, base: 1000, ivaAmount: 190 },
+        { product_type: 'service', base: 500, ivaAmount: 0 },
+      ],
+    } as any);
+
+    expect(resolveSufferedByOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        customer_id: 9,
+        items: [
+          { product_type: null, base: 1000, ivaAmount: 190 },
+          { product_type: 'service', base: 500, ivaAmount: 0 },
+        ],
+      }),
+    );
+    expect(result.total_withholding).toBe(125.5);
+  });
+
+  it('sin items: un solo grupo con base/ivaAmount (histórico)', async () => {
+    await service.previewWithholding({
+      role: 'suffered',
+      customer_id: 9,
+      base: 1500,
+      ivaAmount: 190,
+    } as any);
+
+    expect(resolveSufferedByOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        items: [{ product_type: null, base: 1500, ivaAmount: 190 }],
+      }),
+    );
+  });
+});

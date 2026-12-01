@@ -35,6 +35,10 @@ import {
 } from '../../../services/pos-payment.service';
 import type { PosPaymentLeg } from '../../../services/pos-payment.service';
 import { PaymentMethodType } from '../../../../../../../shared/models/payment-method.model';
+import {
+  applyPosWithholding,
+  resolvePosWithholdingToCollect,
+} from '../../../utils/pos-withholding-collect.util';
 import { FulfillmentType } from '../../pos-fulfillment-selector.component';
 import type { CheckoutIntent } from '../pos-checkout-shell.component';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
@@ -449,9 +453,30 @@ export class PosPaymentStepComponent implements OnInit {
     const w = this.walletInfo();
     return w ? { balance: w.available } : null;
   });
-  /** Amount charged by the collector: override (delivery total+shipping) ?? cart total. */
-  readonly effectiveAmount = computed<number>(
-    () => this.amountOverride() ?? (this.cartState()?.summary?.total || 0),
+  /**
+   * QUI-576 — retención que el cliente agente retenedor practica sobre ESTE
+   * cobro (preview del backend). Una venta POS de contado cobra el neto; la
+   * regla de cuándo aplica vive en `resolvePosWithholdingToCollect`.
+   */
+  readonly withholdingToCollect = computed<number>(() => {
+    const collector = this.collector();
+    return resolvePosWithholdingToCollect({
+      withholding: Number(this.cartState()?.summary?.withholdingAmount ?? 0) || 0,
+      editingOrderId: this.editingOrderId(),
+      mode: collector?.mode() ?? null,
+      multiEnabled: collector?.multiEnabled() ?? false,
+      method: collector?.selectedMethod() ?? null,
+    });
+  });
+  /**
+   * Amount charged by the collector: override (delivery total+shipping) ?? cart
+   * total, menos la retención sufrida del cobro de contado (QUI-576).
+   */
+  readonly effectiveAmount = computed<number>(() =>
+    applyPosWithholding(
+      this.amountOverride() ?? (this.cartState()?.summary?.total || 0),
+      this.withholdingToCollect(),
+    ),
   );
   /** Backend `resolveTip` uses gross products, never discounted total or shipping. */
   readonly tipBase = computed<number>(() => {

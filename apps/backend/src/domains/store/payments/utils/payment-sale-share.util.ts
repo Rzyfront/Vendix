@@ -249,6 +249,26 @@ export function prorateWithholdingLines(
     .filter((line) => line.amount > 0);
 }
 
+/**
+ * QUI-576 — Monto que un pago SALDÓ de la orden: lo cobrado (`amount`) más la
+ * retención sufrida que el cliente agente retenedor practicó sobre ese cobro
+ * (`gateway_response.metadata.withholding_amount`, sólo en cobros POS de
+ * contado con retención). Sin ese dato devuelve `amount`.
+ */
+export function settledPaymentAmount(row: {
+  amount?: unknown;
+  gateway_response?: unknown;
+}): number {
+  const amount = Number(row?.amount || 0);
+  const metadata = (row?.gateway_response as
+    | { metadata?: { withholding_amount?: unknown } }
+    | null
+    | undefined)?.metadata;
+  const withholding = Number(metadata?.withholding_amount ?? 0);
+  if (!Number.isFinite(withholding) || withholding <= 0) return amount;
+  return fromCents(toCents(amount) + toCents(withholding));
+}
+
 /** Campos de venta del evento `payment.received` para un pago de la orden. */
 export interface PaymentReceivedSaleFields {
   subtotal_amount: number;
@@ -324,15 +344,23 @@ export async function resolvePaymentReceivedSaleFields(
   };
   if (!order) return legacy;
 
-  const prior = await tx.payments.findMany({
+  const prior_rows = await tx.payments.findMany({
     where: {
       order_id: args.order_id,
       state: { in: ['succeeded', 'captured'] },
       id: { not: args.payment_id },
     },
-    select: { amount: true },
+    select: { amount: true, gateway_response: true },
     orderBy: { id: 'asc' },
   });
+  // QUI-576 — un cobro POS de contado a un cliente agente retenedor cobra el
+  // NETO y la retención sufrida salda el resto de su porción de la orden
+  // (`gateway_response.metadata.withholding_amount`). Para repartir la venta,
+  // cada pago previo pesa lo que SALDÓ (cobrado + retención), no sólo lo
+  // cobrado; sin retención es el `amount` de siempre.
+  const prior = prior_rows.map((row) => ({
+    amount: settledPaymentAmount(row),
+  }));
   // Descuento de orden: impuesto por tipo neto del descuento y 4175 sólo por
   // la parte de base. Sin descuento (o si no reconcilia) sigue el reparto
   // histórico, idéntico.

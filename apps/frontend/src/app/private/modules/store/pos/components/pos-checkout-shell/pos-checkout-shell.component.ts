@@ -47,6 +47,7 @@ import { PosOrderCreateResult } from '../../models/order.model';
 // POR-UNIDAD para líneas sin `product_id`. Mismo `resolveLineUnits` +
 // división que `pos-payment.service.ts`/`pos-order.service.ts` ya usan.
 import { resolveLineUnits } from '../../utils/line-units.util';
+import { applyPosWithholding } from '../../utils/pos-withholding-collect.util';
 import { preferredEstablishment } from '../../../../../../shared/utils/customer-establishment-rows.util';
 import { customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
@@ -546,6 +547,19 @@ export class PosCheckoutShellComponent {
     const shipping = this.effectiveIntent() === 'delivery' ? this.shippingCost() : 0;
     return base + shipping + (this.paymentStep()?.tipAmount() ?? 0);
   });
+
+  /**
+   * QUI-576 — retención que el cliente agente retenedor practica sobre el
+   * cobro de contado (la decide el paso de pago según modo y método).
+   */
+  readonly withholdingToCollect = computed<number>(
+    () => this.paymentStep()?.withholdingToCollect() ?? 0,
+  );
+
+  /** QUI-576 — lo que se cobra de verdad: total − retención sufrida. */
+  readonly totalToCollect = computed<number>(() =>
+    applyPosWithholding(this.totalToPay(), this.withholdingToCollect()),
+  );
 
   // ── Sale mode (tri-state) + Anonymous ownership ─────────────────────────
   /**

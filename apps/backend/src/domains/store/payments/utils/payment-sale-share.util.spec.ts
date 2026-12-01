@@ -2,6 +2,7 @@ import {
   computePaymentSaleShare,
   prorateWithholdingLines,
   resolvePaymentReceivedSaleFields,
+  settledPaymentAmount,
   splitWithholdingLines,
 } from './payment-sale-share.util';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
@@ -362,6 +363,98 @@ describe('resolvePaymentReceivedSaleFields', () => {
  * prorratea cada línea de `wh.lines` entre los tramos de un cobro
  * multimétodo en proporción a su monto, con el residuo en el ÚLTIMO tramo.
  */
+/**
+ * QUI-576 — cobro POS de contado a un cliente agente retenedor: la fila del
+ * pago guarda lo COBRADO (neto) y la retención que saldó el resto de su
+ * porción en `gateway_response.metadata.withholding_amount`.
+ */
+describe('settledPaymentAmount', () => {
+  it('sin retención devuelve el monto cobrado', () => {
+    expect(settledPaymentAmount({ amount: 6545 })).toBe(6545);
+    expect(
+      settledPaymentAmount({ amount: 6545, gateway_response: { change: 0 } }),
+    ).toBe(6545);
+  });
+
+  it('con retención suma lo cobrado + lo retenido, al centavo', () => {
+    expect(
+      settledPaymentAmount({
+        amount: '20000.00',
+        gateway_response: { metadata: { withholding_amount: 552.67 } },
+      }),
+    ).toBe(20552.67);
+  });
+
+  it('ignora retenciones no positivas o no numéricas', () => {
+    expect(
+      settledPaymentAmount({
+        amount: 100,
+        gateway_response: { metadata: { withholding_amount: 'x' } },
+      }),
+    ).toBe(100);
+    expect(
+      settledPaymentAmount({
+        amount: 100,
+        gateway_response: { metadata: { withholding_amount: -5 } },
+      }),
+    ).toBe(100);
+  });
+});
+
+describe('resolvePaymentReceivedSaleFields — pagos previos con retención (QUI-576)', () => {
+  it('el pago previo pesa lo que SALDÓ (cobrado + retención): el último toma el remanente exacto', async () => {
+    // Orden 100.000 (84.034 + IVA 15.966). Tramo 1 cobró 20.000 y saldó
+    // 552,67 más con retención ⇒ el tramo 2 salda 79.447,33 (cobrado
+    // 77.310,91 + retención 2.136,42).
+    const tx = {
+      orders: {
+        findUnique: jest.fn().mockResolvedValue({
+          subtotal_amount: 84034,
+          discount_amount: 0,
+          tax_amount: 15966,
+          shipping_cost: 0,
+          shipping_tax_amount: 0,
+          tip_amount: 0,
+          grand_total: 100000,
+        }),
+      },
+      payments: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            amount: 20000,
+            gateway_response: { metadata: { withholding_amount: 552.67 } },
+          },
+        ]),
+      },
+    };
+
+    const fields = await resolvePaymentReceivedSaleFields(tx, {
+      order_id: 4242,
+      payment_id: 8,
+      amount: 79447.33,
+    });
+
+    // Σ componentes del tramo = lo que saldó; el par de tramos reconoce la
+    // venta completa una sola vez.
+    expect(
+      Math.round(fields.subtotal_amount * 100) + Math.round(fields.tax_amount * 100),
+    ).toBe(7944733);
+    const first = await resolvePaymentReceivedSaleFields(
+      {
+        ...tx,
+        payments: { findMany: jest.fn().mockResolvedValue([]) },
+      },
+      { order_id: 4242, payment_id: 7, amount: 20552.67 },
+    );
+    expect(
+      Math.round((first.subtotal_amount + fields.subtotal_amount) * 100),
+    ).toBe(8403400);
+    expect(Math.round((first.tax_amount + fields.tax_amount) * 100)).toBe(
+      1596600,
+    );
+  });
+});
+
 describe('splitWithholdingLines', () => {
   const c = (n: number) => Math.round(n * 100);
   const RETEFUENTE: WithholdingLine = {

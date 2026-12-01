@@ -1,4 +1,36 @@
-import { IsIn, IsInt, IsNumber, IsOptional, IsString } from 'class-validator';
+import { Type } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsIn,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  ValidateNested,
+} from 'class-validator';
+
+/**
+ * QUI-576 — Una línea (o un grupo de líneas) del carrito para el preview de
+ * la retención sufrida POR TIPO DE OPERACIÓN. Mismo contrato que
+ * `SufferedOperationItem` de `WithholdingFlowService.resolveSufferedByOperation`,
+ * así el preview del POS agrupa bienes y servicios igual que el cobro.
+ */
+export class PreviewWithholdingItemDto {
+  /** `products.product_type`; sólo `'service'` cuenta como servicio. */
+  @IsOptional()
+  @IsString()
+  product_type?: string | null;
+
+  /** Base neta (sin impuesto) de la línea o el grupo. */
+  @IsNumber()
+  base: number;
+
+  /** Impuesto de la línea o el grupo (alimenta reteIVA). */
+  @IsOptional()
+  @IsNumber()
+  ivaAmount?: number;
+}
 
 /**
  * Preview-only payload for the withholding resolver. Mirrors the params the
@@ -55,4 +87,18 @@ export class PreviewWithholdingDto {
   @IsOptional()
   @IsString()
   product_type?: string;
+
+  /**
+   * QUI-576 — Sólo para `role='suffered'`: desglose por línea/grupo. Cuando
+   * viene, el preview resuelve bienes y servicios por separado, igual que el
+   * cobro del POS (que cobra el neto con esta misma retención), y se ignoran
+   * `base`/`ivaAmount`/`product_type` sueltos. Ausente → un solo grupo
+   * (comportamiento histórico).
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(500)
+  @ValidateNested({ each: true })
+  @Type(() => PreviewWithholdingItemDto)
+  items?: PreviewWithholdingItemDto[];
 }

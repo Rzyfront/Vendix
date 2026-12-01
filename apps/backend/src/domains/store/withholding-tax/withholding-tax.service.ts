@@ -237,16 +237,24 @@ export class WithholdingTaxService {
             organization_id: context.organization_id!,
             store_id: context.store_id ?? null,
             customer_id: dto.customer_id ?? null,
-            // Un solo grupo: el preview de hoy no desglosa por línea. Ausente
-            // `product_type` ⇒ bucket `purchase` (bien), igual que `prepared`
-            // o un ítem sin producto — misma regla que el resto del flujo.
-            items: [
-              {
-                product_type: dto.product_type ?? null,
-                base: dto.base,
-                ivaAmount: dto.ivaAmount ?? 0,
-              },
-            ],
+            // QUI-576: con `items` el preview agrupa bienes y servicios igual
+            // que el cobro del POS. Sin `items`, un solo grupo (histórico):
+            // ausente `product_type` ⇒ bucket `purchase` (bien), igual que
+            // `prepared` o un ítem sin producto — misma regla que el flujo.
+            items:
+              dto.items && dto.items.length > 0
+                ? dto.items.map((item) => ({
+                    product_type: item.product_type ?? null,
+                    base: item.base,
+                    ivaAmount: item.ivaAmount ?? 0,
+                  }))
+                : [
+                    {
+                      product_type: dto.product_type ?? null,
+                      base: dto.base,
+                      ivaAmount: dto.ivaAmount ?? 0,
+                    },
+                  ],
             year: dto.year,
           });
 
