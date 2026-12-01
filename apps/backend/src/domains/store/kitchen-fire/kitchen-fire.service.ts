@@ -39,6 +39,7 @@ import {
   addonServedQuantity,
   createBatchAwareExploders,
   expandProduction,
+  sameUomCode,
 } from './addon-consumption';
 
 /**
@@ -125,6 +126,7 @@ export type FireAddonOption = {
   component_product_id: number;
   component_variant_id: number | null;
   quantity: any;
+  uom?: string | null;
 };
 
 /**
@@ -1184,10 +1186,11 @@ export class KitchenFireService {
   /**
    * QUI-1000 — consumption of the add-ons of the items being fired, one entry
    * per order item (so every movement carries its `order_item_id`). Reuses the
-   * single expansion of the scheduled-order production (`expandProduction`)
-   * with the batch rule: an add-on that is a batch preparation takes its own
-   * stock first and explodes only the shortfall. Items without add-ons add no
-   * query at all, so a dish without add-ons fires exactly as before.
+   * single expansion of the scheduled-order production (`expandProduction`):
+   * an add-on always takes its component's own stock (QUI-1000 R4, never the
+   * component's recipe), converted to the component's stock unit. Items
+   * without add-ons add no query at all, so a dish without add-ons fires
+   * exactly as before.
    *
    * Returns nothing when the order's schedule already started production: that
    * hook consumed every add-on of the order.
@@ -1269,7 +1272,7 @@ export class KitchenFireService {
         ],
         resolvers.findRecipe,
         resolvers.explode,
-        resolvers.explodeComponent,
+        resolvers.addonToStock,
       );
       if (consumption.length > 0) {
         plan.push({
@@ -1352,15 +1355,16 @@ export class KitchenFireService {
     // distintas»). El catálogo se lee solo si alguna adición difiere de unidad.
     const needsUnits = withOptions.some((it: any) =>
       it.order_item.order_item_options.some((o: any) => {
-        const from = String(o.uom ?? '').trim().toLowerCase();
-        const to = String(addonRecipe(o)?.yield_unit ?? '').trim().toLowerCase();
-        return !!from && !!to && from !== to;
+        const from = String(o.uom ?? '').trim();
+        const to = String(addonRecipe(o)?.yield_unit ?? '').trim();
+        // `'unit'` ≡ `'unidad'` (QUI-1000 R4): aliases never need the catalog.
+        return !!from && !!to && !sameUomCode(from, to);
       }),
     );
     const units: UomRef[] = needsUnits
       ? await this.prisma.units_of_measure.findMany({
           where: { is_active: true },
-          select: { code: true, dimension: true, factor_to_base: true },
+          select: { code: true, name: true, dimension: true, factor_to_base: true },
         })
       : [];
 
@@ -1643,24 +1647,38 @@ export class KitchenFireService {
       batchPool,
       new Set(preComputed.reconsumeAddonItemIds ?? []),
     );
+    // QUI-1000 R4 — an add-on is consumed as a PRODUCT (its component's own
+    // stock, never the component's recipe), so it follows the store's
+    // oversell policy and the product guard: oversell ON → negative stock
+    // with a warning; OFF → «Sin stock suficiente» blocks the fire.
+    let allowAddonOversell = false;
     if (addonPlan.length > 0) {
-      // Dish ingredients and add-on components can be the same stock row, so
-      // the guard sums both demands before deciding.
-      const demands = [
-        ...this.buildIngredientDemandLines(preparedItems, exclusionsByOrderItem, resolvedByItem),
-        ...addonPlan.flatMap((entry) =>
-          entry.lines.map((line) => ({
-            product_id: line.product_id,
-            product_variant_id: line.variant_id,
-            quantity: line.quantity,
-            used_by: entry.product_name,
-          })),
-        ),
-      ];
-      stockWarnings = await this.stockValidatorService.assertIngredientsAvailable(demands, {
-        tx,
-        allowIngredientOveruse,
-      });
+      allowAddonOversell = (
+        await this.stockValidatorService.resolveInventoryPolicy(store_id, tx)
+      ).allowOversell;
+      const addonDemands = addonPlan.flatMap((entry) =>
+        entry.lines.map((line) => ({
+          product_id: line.product_id,
+          product_variant_id: line.variant_id,
+          quantity: line.quantity,
+          used_by: entry.product_name,
+        })),
+      );
+      // A dish ingredient can be the same stock row as an add-on component:
+      // the guard sums both demands for that row before deciding.
+      const addonKeys = new Set(
+        addonDemands.map((d) => `${d.product_id}:${d.product_variant_id ?? 'base'}`),
+      );
+      const sharedDishDemands = this.buildIngredientDemandLines(
+        preparedItems,
+        exclusionsByOrderItem,
+        resolvedByItem,
+      ).filter((d) => addonKeys.has(`${d.product_id}:${d.product_variant_id ?? 'base'}`));
+      const addonWarnings = await this.stockValidatorService.assertLinesAvailable(
+        [...sharedDishDemands, ...addonDemands],
+        { tx, allowOversell: allowAddonOversell },
+      );
+      if (addonWarnings.length > 0) stockWarnings = [...stockWarnings, ...addonWarnings];
     }
 
     const fireRounding = new Map<string, { raw: number; allocated: number }>();
@@ -1817,8 +1835,8 @@ export class KitchenFireService {
             user_id,
             order_item_id: entry.order_item_id,
             create_movement: true,
-            validate_availability: !allowIngredientOveruse,
-            allow_negative: allowIngredientOveruse,
+            validate_availability: !allowAddonOversell,
+            allow_negative: allowAddonOversell,
             kds_session_id: itemKdsSessionId,
           },
           tx,

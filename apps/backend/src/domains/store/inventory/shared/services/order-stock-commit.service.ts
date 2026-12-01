@@ -345,6 +345,7 @@ export class OrderStockCommitService {
                 component_product_id: true,
                 component_variant_id: true,
                 quantity: true,
+                uom: true,
               },
             },
           },
@@ -568,24 +569,26 @@ export class OrderStockCommitService {
       ],
       resolvers.findRecipe,
       resolvers.explode,
-      resolvers.explodeComponent,
+      resolvers.addonToStock,
     );
     if (!consumption.length) return 0;
 
-    const policy = await this.stockValidator.resolveInventoryPolicy(storeId, tx);
-    const allowOveruse = policy.allowIngredientOveruse;
-    // With overuse OFF a shortfall blocks, naming each add-on like the
-    // no-overselling rule does (otherwise `updateStock` throws the generic
+    // QUI-1000 R4 — an add-on is sold as a PRODUCT (its component's own
+    // stock), so it follows the store's oversell policy and the product
+    // guard: oversell ON → negative stock; OFF → «Sin stock suficiente»,
+    // naming each component (otherwise `updateStock` throws the generic
     // "Insufficient stock available" with no product).
-    if (!allowOveruse) {
-      await this.stockValidator.assertIngredientsAvailable(
+    const policy = await this.stockValidator.resolveInventoryPolicy(storeId, tx);
+    const allowOversell = policy.allowOversell;
+    if (!allowOversell) {
+      await this.stockValidator.assertLinesAvailable(
         consumption.map((line) => ({
           product_id: line.product_id,
           product_variant_id: line.variant_id ?? null,
           quantity: line.quantity,
           used_by: item.products?.name,
         })),
-        { tx, allowIngredientOveruse: false },
+        { tx, allowOversell: false },
       );
     }
     const userId = opts.userId ?? RequestContextService.getContext()?.user_id;
@@ -607,8 +610,8 @@ export class OrderStockCommitService {
           source_module: 'order_stock_commit_addons',
           user_id: userId ?? undefined,
           create_movement: true,
-          validate_availability: !allowOveruse,
-          allow_negative: allowOveruse,
+          validate_availability: !allowOversell,
+          allow_negative: allowOversell,
         },
         tx,
       );

@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { ProductionOrdersService } from './production-orders.service';
+import { expandAddonRequirements, plannedLinesCreate } from './production-order-lines.util';
 import { RequestContextService } from '../../../common/context/request-context.service';
 
 /**
@@ -440,6 +441,64 @@ describe('ProductionOrdersService.findDaySupplies (S4)', () => {
       );
     }
   });
+
+  it.each([
+    ['kitchen (restaurant-ops)', undefined, 'kitchen'],
+    ['plant (manufacturing/orders)', 3, 'plant'],
+  ] as const)(
+    'QUI-1000 R4 — %s: lists the add-on component (Ganache), never the ingredients of its recipe',
+    async (_label, plant_id, site) => {
+      // Plan of a sale line (2 tortas + Ganache 150 g per unit) built with the
+      // SAME expansion the order plan uses. The Ganache has a recipe
+      // (chocolate #601 / cream #602) that must never reach the supplies.
+      const explodeBom = jest.fn(async () => [
+        { component_product_id: 601, quantity: 90, depth: 1, path_recipe_ids: [30] },
+        { component_product_id: 602, quantity: 60, depth: 1, path_recipe_ids: [30] },
+      ]);
+      const requirements = await expandAddonRequirements(
+        {
+          recipes: { explodeBom } as any,
+          stockValidator: { findInsufficientLines: jest.fn().mockResolvedValue([]) } as any,
+          stockLevelManager: { getDefaultLocationForProduct: jest.fn().mockResolvedValue(1) } as any,
+          client: {
+            recipes: { findMany: jest.fn().mockResolvedValue([{ id: 30, product_variant_id: null }]) },
+            products: { findFirst: jest.fn().mockResolvedValue({ stock_unit: 'g', stock_uom: null }) },
+          } as any,
+        },
+        [
+          {
+            id: 1,
+            product_id: 50,
+            product_variant_id: null,
+            quantity: 2,
+            order_item_options: [
+              { scope: 'per_unit', component_type: 'recipe', component_product_id: 300, component_variant_id: null, quantity: 150 },
+            ],
+          },
+        ],
+      );
+      const planned = plannedLinesCreate(requirements);
+      prisma.production_orders.findMany.mockResolvedValue([
+        {
+          id: 9,
+          status: 'in_progress',
+          lines: planned.map((l) => ({
+            component_product_id: l.component_product_id,
+            planned_qty: l.planned_qty,
+            consumed_qty: new Prisma.Decimal(0),
+            component_product: comp(l.component_product_id, l.component_product_id === 300 ? 'Ganache' : `#${l.component_product_id}`),
+          })),
+        },
+      ]);
+
+      const result = await service.findDaySupplies({ date: '2026-11-10', ...(plant_id ? { plant_id } : {}) }, site);
+
+      expect(explodeBom).not.toHaveBeenCalled();
+      expect(result.supplies).toEqual([
+        { product_id: 300, name: 'Ganache', sku: 'SKU-300', unit: 'g', planned: 300, consumed: 0, pending: 300, difference: 0 },
+      ]);
+    },
+  );
 
   it('QUI-1013: a plant session sums only the supplies of that plant', async () => {
     await service.findDaySupplies({ date: '2026-11-10', plant_id: 3 });

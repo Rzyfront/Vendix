@@ -147,8 +147,10 @@ describe('KitchenFireService.resendOrderItems — cancelled lines (S20)', () => 
       updateStock: jest.fn().mockResolvedValue({ cost_snapshot: { total_cost: 10 } }),
     };
     const stockValidator = {
-      resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowIngredientOveruse: false }),
+      resolveInventoryPolicy: jest.fn().mockResolvedValue({ allowIngredientOveruse: false, allowOversell: false }),
       assertIngredientsAvailable: jest.fn().mockResolvedValue([]),
+      // QUI-1000 R4: add-on components are guarded like products.
+      assertLinesAvailable: jest.fn().mockResolvedValue([]),
       findInsufficientLines: jest.fn().mockResolvedValue([]),
     };
     const eventEmitter = { emit: jest.fn() };

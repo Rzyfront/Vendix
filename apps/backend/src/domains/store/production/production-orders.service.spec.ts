@@ -894,6 +894,12 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     ...over,
   });
 
+  let validator: {
+    assertIngredientsAvailable: jest.Mock;
+    assertLinesAvailable: jest.Mock;
+    resolveInventoryPolicy: jest.Mock;
+  };
+
   const line = (over: Record<string, unknown> = {}) => ({
     id: 501,
     product_id: 50,
@@ -979,12 +985,13 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     service = new ProductionOrdersService(
       prismaMock,
       stock as any,
-      {
+      (validator = {
         assertIngredientsAvailable: jest.fn().mockResolvedValue([]),
+        assertLinesAvailable: jest.fn().mockResolvedValue([]),
         resolveInventoryPolicy: jest
           .fn()
           .mockResolvedValue({ allowOversell: false, allowIngredientOveruse: true }),
-      } as any,
+      }) as any,
       eventEmitter as any,
       {} as any,
       orderStockCommit as any,
@@ -1087,6 +1094,58 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     await service.complete(100, { produced_qty: 3 });
     expect(Number(orderLines.rows[0].consumed_qty)).toBe(3);
     expect(Number(orderLines.rows[1].consumed_qty)).toBe(0);
+  });
+
+  describe('QUI-1000 R4 — the add-on takes the stock of its own component (aprobado por Rafael)', () => {
+    const ganacheLine = () =>
+      line({
+        order_item_options: [
+          // Ganache (300) HAS a recipe: it must never be exploded here.
+          { scope: 'per_unit', component_type: 'recipe', component_product_id: 300, component_variant_id: null, quantity: 2 },
+        ],
+      });
+
+    it('consumes the add-on component directly (never its recipe ingredients) with the product guard', async () => {
+      setup({ lines: [ganacheLine()] });
+      (tx as any).recipes = { findMany: jest.fn().mockResolvedValue([{ id: 30, product_variant_id: null }]) };
+      await service.complete(100, { produced_qty: 3 });
+      const addonMoves = stock.updateStock.mock.calls
+        .map((c) => c[0])
+        .filter((c) => String(c.reason).includes('adiciones'));
+      expect(addonMoves.map((c) => [c.product_id, c.quantity_change])).toEqual([[300, -6]]);
+      expect(addonMoves[0]).toMatchObject({ validate_availability: true, allow_negative: false });
+      expect(validator.assertLinesAvailable).toHaveBeenCalledWith(
+        [{ product_id: 300, product_variant_id: null, quantity: 6 }],
+        { tx, allowOversell: false },
+      );
+    });
+
+    it('without stock and oversell ON: the add-on is used anyway (negative stock) and warned', async () => {
+      setup({ lines: [ganacheLine()] });
+      validator.resolveInventoryPolicy.mockResolvedValue({ allowOversell: true, allowIngredientOveruse: false });
+      validator.assertLinesAvailable.mockResolvedValue([
+        { product_id: 300, product_variant_id: null, product_name: 'Ganache', kind: 'product', requested: 6, available: 0 },
+      ]);
+      const result: any = await service.complete(100, { produced_qty: 3 });
+      const addonMove = stock.updateStock.mock.calls.map((c) => c[0]).find((c) => c.product_id === 300);
+      expect(addonMove).toMatchObject({ quantity_change: -6, validate_availability: false, allow_negative: true });
+      expect(result.stock_warnings).toEqual(
+        expect.arrayContaining([expect.objectContaining({ product_id: 300, requested: 6, available: 0 })]),
+      );
+    });
+
+    it('without stock and oversell OFF: blocks with «Sin stock suficiente» and the add-on does not move', async () => {
+      setup({ lines: [ganacheLine()] });
+      validator.assertLinesAvailable.mockRejectedValue(
+        Object.assign(new Error('Sin stock suficiente: Ganache (pedido 6, disponible 0).'), {
+          errorCode: 'INV_STOCK_INSUFFICIENT_LINES',
+        }),
+      );
+      await expect(service.complete(100, { produced_qty: 3 })).rejects.toMatchObject({
+        errorCode: 'INV_STOCK_INSUFFICIENT_LINES',
+      });
+      expect(stock.updateStock.mock.calls.map((c) => c[0].product_id)).not.toContain(300);
+    });
   });
 
   it('does not consume the add-ons again when another path already claimed the line (claim count 0)', async () => {
