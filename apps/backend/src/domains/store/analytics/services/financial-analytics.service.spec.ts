@@ -1923,5 +1923,98 @@ describe('FinancialAnalyticsService', () => {
       expect(defaults.limit).toBe(20);
       expect((prisma.refunds.findMany as jest.Mock).mock.calls[1][0].skip).toBe(0);
     });
+
+    it('getRefundsList caps page so skip never overflows Int32, and treats limit <= 0 as the default', async () => {
+      prisma.refunds.findMany = jest.fn().mockResolvedValue([]);
+      prisma.refunds.count = jest.fn().mockResolvedValue(0);
+      const findMany = prisma.refunds.findMany as jest.Mock;
+
+      const huge = await service.getRefundsList({
+        ...QUERY,
+        page: 1_000_000_000,
+        limit: 100,
+      } as any);
+      expect(huge.page).toBe(100_000);
+      expect(findMany.mock.calls[0][0].skip).toBe(99_999 * 100);
+      expect(findMany.mock.calls[0][0].skip).toBeLessThan(2_147_483_647);
+
+      const zero = await service.getRefundsList({ ...QUERY, limit: 0 } as any);
+      const negative = await service.getRefundsList({
+        ...QUERY,
+        page: -3,
+        limit: -10,
+      } as any);
+      expect(zero.limit).toBe(20);
+      expect(negative.limit).toBe(20);
+      expect(negative.page).toBe(1);
+      expect(findMany.mock.calls[2][0].skip).toBe(0);
+      expect(findMany.mock.calls[2][0].take).toBe(20);
+    });
+
+    it('both refund endpoints reject a missing store context with STORE_CONTEXT_001 before querying', async () => {
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        organization_id: 12,
+        store_id: undefined,
+      });
+      prisma.refunds.findMany = jest.fn();
+      prisma.refunds.count = jest.fn();
+      prisma.refunds.groupBy = jest.fn();
+
+      await expect(service.getRefundsSummary(QUERY as any)).rejects.toMatchObject({
+        errorCode: 'STORE_CONTEXT_001',
+      });
+      await expect(service.getRefundsList(QUERY as any)).rejects.toMatchObject({
+        errorCode: 'STORE_CONTEXT_001',
+      });
+      expect(prisma.refunds.aggregate).not.toHaveBeenCalled();
+      expect(prisma.refunds.findMany).not.toHaveBeenCalled();
+      expect(prisma.refunds.count).not.toHaveBeenCalled();
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('scopes every raw refunds query (top products included) to the context store', async () => {
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        organization_id: 12,
+        store_id: 42,
+      });
+      setupSummary({
+        current: { amount: 0, subtotal: 0, tax: 0, shipping: 0, count: 0 },
+        previous: { amount: 0, count: 0 },
+        revenue: [0, 0],
+      });
+
+      await service.getRefundsSummary(QUERY as any);
+
+      const calls = prisma.$queryRaw.mock.calls.map((c) => c[0] as Prisma.Sql);
+      const topProducts = calls.find((q) => q.sql.includes('refund_items'));
+      expect(topProducts).toBeDefined();
+      expect(calls).toHaveLength(3);
+      for (const q of calls) {
+        expect(q.sql).toContain('o.store_id = ?');
+        expect(q.values).toContain(42);
+      }
+    });
+
+    it('by_reason merges null, empty and whitespace-only reasons into one "no reason" row', async () => {
+      setupSummary({
+        current: { amount: 600, subtotal: 600, tax: 0, shipping: 0, count: 6 },
+        previous: { amount: 0, count: 0 },
+        revenue: [6000, 0],
+      });
+      prisma.refunds.groupBy = jest.fn().mockResolvedValue([
+        { reason: 'Producto dañado', _count: { id: 2 }, _sum: { amount: 200 } },
+        { reason: null, _count: { id: 1 }, _sum: { amount: 100 } },
+        { reason: '', _count: { id: 1 }, _sum: { amount: 50.5 } },
+        { reason: '   ', _count: { id: 1 }, _sum: { amount: 49.5 } },
+        { reason: 'Producto dañado ', _count: { id: 1 }, _sum: { amount: 200 } },
+      ]);
+
+      const result = await service.getRefundsSummary(QUERY as any);
+
+      expect(result.by_reason).toEqual([
+        { reason: 'Producto dañado', count: 3, amount: 400 },
+        { reason: null, count: 3, amount: 200 },
+      ]);
+    });
   });
 });

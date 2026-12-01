@@ -1,10 +1,20 @@
-import { Component, DestroyRef, OnInit, inject, computed, signal } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import {
+  Component,
+  DestroyRef,
+  OnInit,
+  computed,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute } from '@angular/router';
 import type { EChartsOption } from 'echarts';
+import type { Subscription } from 'rxjs';
 import {
   AlertBannerComponent,
+  ButtonComponent,
   CardComponent,
   ChartComponent,
   IconComponent,
@@ -32,6 +42,10 @@ import {
 import { queryParamsToDateRange } from '../../../shared/utils/date-range-params.util';
 import { truncateLabel } from '../../../../../../shared/utils/chart-labels.util';
 import { comparisonLabelFor } from '../../utils/comparison-label.util';
+import {
+  AnalyticsRefreshService,
+  Refreshable,
+} from '../../../shared/services/analytics-refresh.service';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { OptionsDropdownComponent } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
 import {
@@ -62,14 +76,25 @@ const REFUND_STATE_COLORS: Record<string, string> = {
 };
 
 const NO_REASON_LABEL = 'Sin motivo';
+const reasonLabel = (val: string | null | undefined): string =>
+  val?.trim() || NO_REASON_LABEL;
+
+/** ECharts renders tooltip formatters as HTML: escape every data-driven text. */
+const escapeHtml = (value: unknown): string =>
+  String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 const LIST_LIMIT = 20;
 
 @Component({
   selector: 'vendix-refunds-summary',
   standalone: true,
   imports: [
-    CommonModule,
     AlertBannerComponent,
+    ButtonComponent,
     CardComponent,
     StatsComponent,
     ChartComponent,
@@ -108,7 +133,7 @@ const LIST_LIMIT = 20;
           <app-stats
             title="Total reembolsado"
             [value]="data()?.total_refunds | currency"
-            [smallText]="growthLabel(data()?.refunds_growth)"
+            [smallText]="refundsGrowthLabel()"
             iconName="rotate-ccw"
             iconBgColor="bg-red-100"
             iconColor="text-red-600"
@@ -117,7 +142,7 @@ const LIST_LIMIT = 20;
           <app-stats
             title="Reembolsos"
             [value]="data()?.refunds_count ?? 0"
-            [smallText]="growthLabel(data()?.refunds_count_growth)"
+            [smallText]="refundsCountGrowthLabel()"
             iconName="receipt"
             iconBgColor="bg-orange-100"
             iconColor="text-orange-600"
@@ -135,7 +160,7 @@ const LIST_LIMIT = 20;
           <app-stats
             title="Devolución promedio"
             [value]="data()?.average_refund | currency"
-            [smallText]="growthLabel(data()?.average_refund_growth)"
+            [smallText]="averageRefundGrowthLabel()"
             iconName="calculator"
             iconBgColor="bg-blue-100"
             iconColor="text-blue-600"
@@ -168,6 +193,15 @@ const LIST_LIMIT = 20;
         </div>
 
         <div class="p-4 space-y-6">
+          @if (summaryError()) {
+            <app-alert-banner variant="danger" icon="alert-circle">
+              No se pudo cargar el resumen de reembolsos. Las tarjetas y gráficos no reflejan el período.
+              <div bannerActions class="mt-2">
+                <app-button variant="outline" size="sm" (clicked)="loadSummary()">Reintentar</app-button>
+              </div>
+            </app-alert-banner>
+          }
+
           @if (inconsistentCount() > 0) {
             <app-alert-banner variant="warning" icon="alert-triangle">
               {{ inconsistentMessage() }}
@@ -185,6 +219,11 @@ const LIST_LIMIT = 20;
                 @if (loading()) {
                   <div class="h-48 flex items-center justify-center">
                     <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+                  </div>
+                } @else if (summaryError()) {
+                  <div class="h-48 flex flex-col items-center justify-center text-[var(--color-text-secondary)]">
+                    <app-icon name="alert-circle" [size]="40" class="mb-2 opacity-50"></app-icon>
+                    <p class="text-xs">No se pudo cargar</p>
                   </div>
                 } @else if (!hasRefunds()) {
                   <div class="h-48 flex flex-col items-center justify-center text-[var(--color-text-secondary)]">
@@ -212,6 +251,11 @@ const LIST_LIMIT = 20;
                   <div class="h-64 flex items-center justify-center">
                     <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
                   </div>
+                } @else if (summaryError()) {
+                  <div class="h-64 flex flex-col items-center justify-center text-[var(--color-text-secondary)]">
+                    <app-icon name="alert-circle" [size]="40" class="mb-2 opacity-50"></app-icon>
+                    <p class="text-xs">No se pudo cargar</p>
+                  </div>
                 } @else if (!hasRefunds()) {
                   <div class="h-64 flex flex-col items-center justify-center text-[var(--color-text-secondary)]">
                     <app-icon name="line-chart" [size]="40" class="mb-2 opacity-50"></app-icon>
@@ -234,6 +278,11 @@ const LIST_LIMIT = 20;
                   <div class="h-64 flex items-center justify-center">
                     <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
                   </div>
+                } @else if (summaryError()) {
+                  <div class="h-64 flex flex-col items-center justify-center text-[var(--color-text-secondary)]">
+                    <app-icon name="alert-circle" [size]="40" class="mb-2 opacity-50"></app-icon>
+                    <p class="text-xs">No se pudo cargar</p>
+                  </div>
                 } @else if (topProducts().length === 0) {
                   <div class="h-64 flex flex-col items-center justify-center text-[var(--color-text-secondary)] text-center">
                     <app-icon name="package" [size]="40" class="mb-2 opacity-50"></app-icon>
@@ -255,6 +304,11 @@ const LIST_LIMIT = 20;
                 @if (loading()) {
                   <div class="h-64 flex items-center justify-center">
                     <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+                  </div>
+                } @else if (summaryError()) {
+                  <div class="h-64 flex flex-col items-center justify-center text-[var(--color-text-secondary)]">
+                    <app-icon name="alert-circle" [size]="40" class="mb-2 opacity-50"></app-icon>
+                    <p class="text-xs">No se pudo cargar</p>
                   </div>
                 } @else if (reasons().length === 0) {
                   <div class="h-64 flex flex-col items-center justify-center text-[var(--color-text-secondary)]">
@@ -292,29 +346,34 @@ const LIST_LIMIT = 20;
               <span class="text-xs text-[var(--color-text-secondary)]">{{ listTotal() }} en el período</span>
             </div>
             <div class="p-4 space-y-4">
-              <app-responsive-data-view
-                [data]="refunds()"
-                [columns]="tableColumns"
-                [cardConfig]="cardConfig"
-                [loading]="listLoading()"
-                [striped]="true"
-                tableSize="sm"
-                emptyIcon="rotate-ccw"
-                emptyMessage="No hay reembolsos en este período"
-              ></app-responsive-data-view>
-
-              @if (!listLoading() && listTotalPages() > 1) {
-                <div class="flex justify-center">
-                  <app-pagination
-                    [currentPage]="listPage()"
-                    [totalPages]="listTotalPages()"
-                    [total]="listTotal()"
-                    [limit]="listLimit"
-                    infoStyle="range"
-                    (pageChange)="onPageChange($event)"
-                  ></app-pagination>
-                </div>
+              @if (listError()) {
+                <app-alert-banner variant="danger" icon="alert-circle">
+                  No se pudo cargar el detalle de reembolsos.
+                  <div bannerActions class="mt-2">
+                    <app-button variant="outline" size="sm" (clicked)="loadList()">Reintentar</app-button>
+                  </div>
+                </app-alert-banner>
+              } @else {
+                <app-responsive-data-view
+                  [data]="refunds()"
+                  [columns]="tableColumns"
+                  [cardConfig]="cardConfig"
+                  [loading]="listLoading()"
+                  [striped]="true"
+                  tableSize="sm"
+                  emptyIcon="rotate-ccw"
+                  emptyMessage="No hay reembolsos en este período"
+                ></app-responsive-data-view>
               }
+
+              <app-pagination
+                [currentPage]="listPage()"
+                [totalPages]="listTotalPages()"
+                [total]="listTotal()"
+                [limit]="listLimit"
+                infoStyle="range"
+                (pageChange)="onPageChange($event)"
+              ></app-pagination>
             </div>
           </app-card>
 
@@ -332,9 +391,10 @@ const LIST_LIMIT = 20;
     </div>
   `,
 })
-export class RefundsSummaryComponent implements OnInit {
+export class RefundsSummaryComponent implements OnInit, Refreshable {
   private readonly destroyRef = inject(DestroyRef);
   private readonly analyticsService = inject(AnalyticsService);
+  private readonly analyticsRefresh = inject(AnalyticsRefreshService);
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly settingsFacade = inject(StoreSettingsFacade);
   private readonly route = inject(ActivatedRoute);
@@ -342,10 +402,15 @@ export class RefundsSummaryComponent implements OnInit {
   readonly loading = signal(true);
   readonly exporting = signal(false);
   readonly data = signal<RefundsSummary | null>(null);
+  readonly summaryError = signal(false);
+  /** In-flight requests: a newer load cancels the previous one (no stale overwrite). */
+  private summarySub?: Subscription;
+  private listSub?: Subscription;
 
   readonly listLimit = LIST_LIMIT;
   readonly refunds = signal<RefundListRow[]>([]);
   readonly listLoading = signal(true);
+  readonly listError = signal(false);
   readonly listPage = signal(1);
   readonly listTotal = signal(0);
   readonly listTotalPages = computed(() =>
@@ -393,18 +458,36 @@ export class RefundsSummaryComponent implements OnInit {
   readonly topProducts = computed(() => this.data()?.top_products ?? []);
 
   readonly reasons = computed(() => {
-    const rows = this.data()?.by_reason ?? [];
-    const max = rows.reduce((acc, r) => Math.max(acc, Number(r.amount) || 0), 0);
+    // One row per label (unique `track`): null / '' / blank reasons are the
+    // same "Sin motivo" bucket even if the API sends them apart.
+    const merged = new Map<string, { label: string; count: number; amount: number }>();
+    for (const r of this.data()?.by_reason ?? []) {
+      const label = reasonLabel(r.reason);
+      const row = merged.get(label) ?? { label, count: 0, amount: 0 };
+      row.count += Number(r.count) || 0;
+      row.amount += Number(r.amount) || 0;
+      merged.set(label, row);
+    }
+    const rows = [...merged.values()];
+    const max = rows.reduce((acc, r) => Math.max(acc, r.amount), 0);
     return rows.map((r) => ({
-      label: r.reason && r.reason.trim() ? r.reason : NO_REASON_LABEL,
-      count: r.count,
-      amount: r.amount,
-      share: max > 0 ? Math.max(2, (Number(r.amount) / max) * 100) : 0,
+      ...r,
+      share: max > 0 ? Math.max(2, (r.amount / max) * 100) : 0,
     }));
   });
 
+  readonly refundsGrowthLabel = computed(() =>
+    this.growthLabel(this.data()?.refunds_growth),
+  );
+  readonly refundsCountGrowthLabel = computed(() =>
+    this.growthLabel(this.data()?.refunds_count_growth),
+  );
+  readonly averageRefundGrowthLabel = computed(() =>
+    this.growthLabel(this.data()?.average_refund_growth),
+  );
+
   /** A `null` growth means no base to compare against: never render it as 0 %. */
-  growthLabel(growth: number | null | undefined): string {
+  private growthLabel(growth: number | null | undefined): string {
     const previousLabel = comparisonLabelFor(this.dateRange().preset);
     if (growth === null || growth === undefined) {
       return `Sin base vs ${previousLabel}`;
@@ -422,16 +505,26 @@ export class RefundsSummaryComponent implements OnInit {
 
   private moneyTooltip = (params: any): string => {
     const list = Array.isArray(params) ? params : [params];
-    let html = list[0]?.name ? `<strong>${list[0].name}</strong><br/>` : '';
+    let html = list[0]?.name ? `<strong>${escapeHtml(list[0].name)}</strong><br/>` : '';
     for (const p of list) {
       if (p.value != null) {
-        html += `${p.marker} ${p.seriesName}: <b>${this.currencyService.format(Number(p.value))}</b><br/>`;
+        html += `${p.marker} ${escapeHtml(p.seriesName)}: <b>${escapeHtml(this.currencyService.format(Number(p.value)))}</b><br/>`;
       }
     }
     return html;
   };
 
+  /**
+   * Axis/tooltip formatters run inside ECharts, outside signal tracking: read
+   * the currency signals here so the options rebuild once the currency resolves.
+   */
+  private trackCurrency(): void {
+    this.currencyService.currentCurrency();
+    this.currencyService.resolution();
+  }
+
   readonly breakdownChartOptions = computed<EChartsOption>(() => {
+    this.trackCurrency();
     const d = this.data();
     const textColor = this.chartTextColor();
     const parts = [
@@ -468,6 +561,7 @@ export class RefundsSummaryComponent implements OnInit {
   });
 
   readonly seriesChartOptions = computed<EChartsOption>(() => {
+    this.trackCurrency();
     const points = this.data()?.series ?? [];
     const textColor = this.chartTextColor();
     return {
@@ -499,6 +593,7 @@ export class RefundsSummaryComponent implements OnInit {
   });
 
   readonly topProductsChartOptions = computed<EChartsOption>(() => {
+    this.trackCurrency();
     // Highest first at the top of a horizontal bar chart → reverse the list.
     const products = [...this.topProducts()].reverse();
     const textColor = this.chartTextColor();
@@ -550,7 +645,9 @@ export class RefundsSummaryComponent implements OnInit {
       key: 'reason',
       label: 'Motivo',
       priority: 3,
-      transform: (val: string | null) => (val && val.trim() ? val : NO_REASON_LABEL),
+      // The table skips `transform` for null/'' and shows `defaultValue`.
+      defaultValue: NO_REASON_LABEL,
+      transform: (val: string | null) => reasonLabel(val),
     },
     {
       key: 'state',
@@ -583,7 +680,8 @@ export class RefundsSummaryComponent implements OnInit {
       {
         key: 'reason',
         label: 'Motivo',
-        transform: (val: string | null) => (val && val.trim() ? val : NO_REASON_LABEL),
+        defaultValue: NO_REASON_LABEL,
+        transform: (val: string | null) => reasonLabel(val),
       },
     ],
     footerKey: 'amount',
@@ -607,6 +705,15 @@ export class RefundsSummaryComponent implements OnInit {
 
   // ---------------------------------------------------------------- data
 
+  constructor() {
+    // Same pattern as the other financial views: the shell's refresh reloads.
+    effect(() => {
+      if (this.analyticsRefresh.refreshSignal() > 0) {
+        untracked(() => this.loadData());
+      }
+    });
+  }
+
   ngOnInit(): void {
     const urlRange = queryParamsToDateRange(this.route.snapshot.queryParamMap);
     if (urlRange) {
@@ -616,10 +723,22 @@ export class RefundsSummaryComponent implements OnInit {
     this.loadData();
   }
 
-  loadData(): void {
-    this.loading.set(true);
+  refresh(): void {
+    this.loadData();
+  }
 
-    this.analyticsService
+  loadData(): void {
+    this.loadSummary();
+    this.listPage.set(1);
+    this.loadList();
+  }
+
+  loadSummary(): void {
+    this.summarySub?.unsubscribe();
+    this.loading.set(true);
+    this.summaryError.set(false);
+
+    this.summarySub = this.analyticsService
       .getRefundsSummary({ date_range: this.dateRange() })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -629,17 +748,17 @@ export class RefundsSummaryComponent implements OnInit {
         },
         error: () => {
           this.data.set(null);
+          this.summaryError.set(true);
           this.loading.set(false);
         },
       });
-
-    this.listPage.set(1);
-    this.loadList();
   }
 
   loadList(): void {
+    this.listSub?.unsubscribe();
     this.listLoading.set(true);
-    this.analyticsService
+    this.listError.set(false);
+    this.listSub = this.analyticsService
       .getRefundsList({
         date_range: this.dateRange(),
         page: this.listPage(),
@@ -655,6 +774,7 @@ export class RefundsSummaryComponent implements OnInit {
         error: () => {
           this.refunds.set([]);
           this.listTotal.set(0);
+          this.listError.set(true);
           this.listLoading.set(false);
         },
       });

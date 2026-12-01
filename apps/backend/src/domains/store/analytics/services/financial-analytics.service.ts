@@ -41,6 +41,11 @@ import { isServiceDepositSale } from '../../cash-registers/movements/movements.s
 // Aggregated P&L tolerates 1-2 min of staleness → short TTL (ms).
 const PROFIT_LOSS_CACHE_TTL_MS = 120_000;
 
+// QUI-631 refunds list paging bounds.
+const REFUNDS_LIST_DEFAULT_LIMIT = 20;
+const REFUNDS_LIST_MAX_LIMIT = 100;
+const REFUNDS_LIST_MAX_PAGE = 100_000;
+
 /** Grouping key for a financial-summary export row (the ReportBuilder lays out by section). */
 export type FinancialExportSection =
   | 'meta'
@@ -1691,6 +1696,14 @@ export class FinancialAnalyticsService {
   }
 
   async getRefundsSummary(query: AnalyticsQueryDto) {
+    // Fail fast without a store: `refunds` is only relationally scoped through
+    // `orders`, so a missing store_id would otherwise read every tenant.
+    const context = RequestContextService.getContext();
+    if (!context?.store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    const storeId = context.store_id;
+
     const tz = await this.getStoreTimezone();
     const { startDate, endDate } = parseDateRange(query, tz);
     const { previousStartDate, previousEndDate } = getPreviousPeriod(
@@ -1699,152 +1712,111 @@ export class FinancialAnalyticsService {
     );
 
     const states = sqlStateList(REFUND_RECOGNIZED_STATES);
-    const storeId = RequestContextService.getContext()?.store_id ?? 0;
     const granularity = query.granularity || Granularity.DAY;
+    const revenueSum = {
+      subtotal_amount: true,
+      discount_amount: true,
+      shipping_cost: true,
+      shipping_tax_amount: true,
+      tax_amount: true,
+    } as const;
 
-    // Current period aggregates (count + sums + breakdown by reason).
-    const [currentPeriod, previousPeriod, currentRefundCount, reasons, products] =
-      await Promise.all([
-        this.prisma.refunds.aggregate({
-          where: {
-            state: { in: [...REFUND_RECOGNIZED_STATES] },
-            created_at: { gte: startDate, lte: endDate },
-          },
-          _sum: {
-            amount: true,
-            subtotal_refund: true,
-            tax_refund: true,
-            shipping_refund: true,
-          },
-          _count: { id: true },
-        }),
-        this.prisma.refunds.aggregate({
-          where: {
-            state: { in: [...REFUND_RECOGNIZED_STATES] },
-            created_at: { gte: previousStartDate, lte: previousEndDate },
-          },
-          _sum: {
-            amount: true,
-            subtotal_refund: true,
-            tax_refund: true,
-            shipping_refund: true,
-          },
-          _count: { id: true },
-        }),
-        // WHY a separate COUNT instead of relying on _count.id above: the
-        // `groupBy` shape (reasons) and the aggregate (currentPeriod) come
-        // from different shapes; a single aggregate with _count would still
-        // need a second query for the reasons breakdown, so this is the
-        // minimum number of round-trips. We also pull revenue for the period
-        // here so we can compute the return rate (the missing KPI).
-        this.prisma.refunds.count({
-          where: {
-            state: { in: [...REFUND_RECOGNIZED_STATES] },
-            created_at: { gte: startDate, lte: endDate },
-          },
-        }),
-        this.prisma.refunds.groupBy({
-          by: ['reason'],
-          where: {
-            state: { in: [...REFUND_RECOGNIZED_STATES] },
-            created_at: { gte: startDate, lte: endDate },
-            reason: undefined,
-          },
-          _count: { id: true },
-          _sum: { amount: true },
-          orderBy: { _count: { id: 'desc' } },
-          take: 10,
-        }),
-        // Top refunded products via refund_items → order_items → product. We
-        // skip rows whose refund has no items (status-only refunds, admin
-        // adjustments) because they have nothing per product to attribute to.
-        (async () => {
-          // We don't have a join table; we aggregate by product via SQL.
-          const raw = await this.prisma.withoutScope().$queryRaw<
-            Array<{ product_id: number; product_name: string; refund_amount: string }>
-          >(Prisma.sql`
-            SELECT
-              oi.product_id AS product_id,
-              MAX(p.name) AS product_name,
-              COALESCE(SUM(ri.refund_amount), 0)::decimal AS refund_amount
-            FROM refund_items ri
-            JOIN refunds r ON r.id = ri.refund_id
-            JOIN order_items oi ON oi.id = ri.order_item_id
-            JOIN products p ON p.id = oi.product_id
-            -- QUI-631 review: refund_items.amount no existe (es refund_amount),
-            -- y refunds.store_id no existe; llegamos al store via el join con
-            -- orders que si tiene store_id.
-            JOIN orders o ON o.id = r.order_id
-            WHERE o.store_id = ${RequestContextService.getContext()?.store_id ?? 0}
-              AND r.state IN (${states})
-              AND r.created_at >= ${startDate}
-              AND r.created_at <= ${endDate}
-            GROUP BY oi.product_id
-            ORDER BY refund_amount DESC
-            LIMIT 10
-          `);
-          return raw;
-        })(),
-      ]);
-
-    // Operating revenue for the period — the denominator of the return rate.
-    // NOTE: the revenue side already lives in getTaxSummary / getProfitLossSummary;
-    // we only re-run it when the caller asks for refunds without it. Computing
-    // it here keeps the endpoint self-contained (regression-safe: the export
-    // route hits this and only this).
-    const currentPeriodRevenue = await this.prisma.orders.aggregate({
-      where: {
-        state: { in: REVENUE_STATES },
-        created_at: { gte: startDate, lte: endDate },
-      },
-      _sum: {
-        subtotal_amount: true,
-        discount_amount: true,
-        shipping_cost: true,
-        shipping_tax_amount: true,
-        tax_amount: true,
-      },
-    });
-    const previousPeriodRevenue = await this.prisma.orders.aggregate({
-      where: {
-        state: { in: REVENUE_STATES },
-        created_at: { gte: previousStartDate, lte: previousEndDate },
-      },
-      _sum: {
-        subtotal_amount: true,
-        discount_amount: true,
-        shipping_cost: true,
-        shipping_tax_amount: true,
-        tax_amount: true,
-      },
-    });
-
-    const currentRevenue = computeOperatingRevenue({
-      subtotal: Number(currentPeriodRevenue._sum.subtotal_amount || 0),
-      discounts: Number(currentPeriodRevenue._sum.discount_amount || 0),
-      shipping: Number(currentPeriodRevenue._sum.shipping_cost || 0),
-      shipping_tax: Number(currentPeriodRevenue._sum.shipping_tax_amount || 0),
-      tax: Number(currentPeriodRevenue._sum.tax_amount || 0),
-    });
-    const previousRevenue = computeOperatingRevenue({
-      subtotal: Number(previousPeriodRevenue._sum.subtotal_amount || 0),
-      discounts: Number(previousPeriodRevenue._sum.discount_amount || 0),
-      shipping: Number(previousPeriodRevenue._sum.shipping_cost || 0),
-      shipping_tax: Number(previousPeriodRevenue._sum.shipping_tax_amount || 0),
-      tax: Number(previousPeriodRevenue._sum.tax_amount || 0),
-    });
-
-    const totalRefunds = Number(currentPeriod._sum.amount || 0);
-    const previousRefunds = Number(previousPeriod._sum.amount || 0);
-    const subtotalRefunds = Number(currentPeriod._sum.subtotal_refund || 0);
-    const taxRefunds = Number(currentPeriod._sum.tax_refund || 0);
-    const shippingRefunds = Number(currentPeriod._sum.shipping_refund || 0);
-
-    // QUI-631 defect 4: count the ROWS whose split does not add up to their
-    // amount (same window + recognized states as the cards). The old check
-    // compared the period aggregates and, on mismatch, flagged EVERY refund.
-    // Refunds have no store_id: the store is reached through `orders`.
-    const [inconsistentRows, seriesRows] = await Promise.all([
+    // Every query below is independent of the others → one parallel round.
+    const [
+      currentPeriod,
+      previousPeriod,
+      currentRefundCount,
+      reasons,
+      products,
+      currentPeriodRevenue,
+      previousPeriodRevenue,
+      inconsistentRows,
+      seriesRows,
+    ] = await Promise.all([
+      this.prisma.refunds.aggregate({
+        where: {
+          state: { in: [...REFUND_RECOGNIZED_STATES] },
+          created_at: { gte: startDate, lte: endDate },
+        },
+        _sum: {
+          amount: true,
+          subtotal_refund: true,
+          tax_refund: true,
+          shipping_refund: true,
+        },
+        _count: { id: true },
+      }),
+      this.prisma.refunds.aggregate({
+        where: {
+          state: { in: [...REFUND_RECOGNIZED_STATES] },
+          created_at: { gte: previousStartDate, lte: previousEndDate },
+        },
+        _sum: {
+          amount: true,
+          subtotal_refund: true,
+          tax_refund: true,
+          shipping_refund: true,
+        },
+        _count: { id: true },
+      }),
+      this.prisma.refunds.count({
+        where: {
+          state: { in: [...REFUND_RECOGNIZED_STATES] },
+          created_at: { gte: startDate, lte: endDate },
+        },
+      }),
+      // Grouped by the raw value: null / '' / whitespace-only reasons come back
+      // as separate groups and are merged into one "no reason" row below.
+      this.prisma.refunds.groupBy({
+        by: ['reason'],
+        where: {
+          state: { in: [...REFUND_RECOGNIZED_STATES] },
+          created_at: { gte: startDate, lte: endDate },
+        },
+        _count: { id: true },
+        _sum: { amount: true },
+      }),
+      // Top refunded products via refund_items → order_items → product. Rows
+      // whose refund has no items have nothing per product to attribute to.
+      // refunds has no store_id: the store is reached through `orders`.
+      this.prisma.withoutScope().$queryRaw<
+        Array<{ product_id: number; product_name: string; refund_amount: string }>
+      >(Prisma.sql`
+        SELECT
+          oi.product_id AS product_id,
+          MAX(p.name) AS product_name,
+          COALESCE(SUM(ri.refund_amount), 0)::decimal AS refund_amount
+        FROM refund_items ri
+        JOIN refunds r ON r.id = ri.refund_id
+        JOIN order_items oi ON oi.id = ri.order_item_id
+        JOIN products p ON p.id = oi.product_id
+        JOIN orders o ON o.id = r.order_id
+        WHERE o.store_id = ${storeId}
+          AND r.state IN (${states})
+          AND r.created_at >= ${startDate}
+          AND r.created_at <= ${endDate}
+        GROUP BY oi.product_id
+        ORDER BY refund_amount DESC
+        LIMIT 10
+      `),
+      // Operating revenue (current + previous) — the return-rate denominator.
+      // Kept here so the endpoint is self-contained (the export route hits it).
+      this.prisma.orders.aggregate({
+        where: {
+          state: { in: REVENUE_STATES },
+          created_at: { gte: startDate, lte: endDate },
+        },
+        _sum: revenueSum,
+      }),
+      this.prisma.orders.aggregate({
+        where: {
+          state: { in: REVENUE_STATES },
+          created_at: { gte: previousStartDate, lte: previousEndDate },
+        },
+        _sum: revenueSum,
+      }),
+      // QUI-631 defect 4: count the ROWS whose split does not add up to their
+      // amount (same window + recognized states as the cards).
       this.prisma.withoutScope().$queryRaw<Array<{ count: unknown }>>(Prisma.sql`
         SELECT COUNT(*) AS count
         FROM refunds r
@@ -1880,7 +1852,47 @@ export class FinancialAnalyticsService {
         ORDER BY 1 ASC
       `),
     ]);
+
+    const currentRevenue = computeOperatingRevenue({
+      subtotal: Number(currentPeriodRevenue._sum.subtotal_amount || 0),
+      discounts: Number(currentPeriodRevenue._sum.discount_amount || 0),
+      shipping: Number(currentPeriodRevenue._sum.shipping_cost || 0),
+      shipping_tax: Number(currentPeriodRevenue._sum.shipping_tax_amount || 0),
+      tax: Number(currentPeriodRevenue._sum.tax_amount || 0),
+    });
+    const previousRevenue = computeOperatingRevenue({
+      subtotal: Number(previousPeriodRevenue._sum.subtotal_amount || 0),
+      discounts: Number(previousPeriodRevenue._sum.discount_amount || 0),
+      shipping: Number(previousPeriodRevenue._sum.shipping_cost || 0),
+      shipping_tax: Number(previousPeriodRevenue._sum.shipping_tax_amount || 0),
+      tax: Number(previousPeriodRevenue._sum.tax_amount || 0),
+    });
+
+    const totalRefunds = Number(currentPeriod._sum.amount || 0);
+    const previousRefunds = Number(previousPeriod._sum.amount || 0);
+    const subtotalRefunds = Number(currentPeriod._sum.subtotal_refund || 0);
+    const taxRefunds = Number(currentPeriod._sum.tax_refund || 0);
+    const shippingRefunds = Number(currentPeriod._sum.shipping_refund || 0);
     const inconsistentCount = Number(inconsistentRows?.[0]?.count ?? 0);
+
+    // One row per normalized reason: null, '' and whitespace-only reasons are
+    // the same "no reason" bucket (reason: null), and "Daño " equals "Daño".
+    const reasonBuckets = new Map<
+      string,
+      { reason: string | null; count: number; amount: number }
+    >();
+    for (const r of reasons) {
+      const reason = r.reason?.trim() || null;
+      const key = reason ?? '';
+      const bucket = reasonBuckets.get(key) ?? { reason, count: 0, amount: 0 };
+      bucket.count += Number(r._count?.id || 0);
+      bucket.amount += Number(r._sum?.amount || 0);
+      reasonBuckets.set(key, bucket);
+    }
+    const byReason = [...reasonBuckets.values()]
+      .sort((a, b) => b.count - a.count || b.amount - a.amount)
+      .slice(0, 10)
+      .map((b) => ({ ...b, amount: this.round2(b.amount) }));
 
     // Zero-fill every local period of the window so the chart has no holes.
     const seriesByPeriod = new Map(
@@ -1952,11 +1964,7 @@ export class FinancialAnalyticsService {
         previousRevenue > 0
           ? this.round2(((currentRevenue - previousRevenue) / previousRevenue) * 100)
           : null,
-      by_reason: reasons.map((r) => ({
-        reason: r.reason,
-        count: Number(r._count.id || 0),
-        amount: this.round2(Number(r._sum.amount || 0)),
-      })),
+      by_reason: byReason,
       top_products: products.map((p) => ({
         product_id: p.product_id,
         product_name: p.product_name,
@@ -1974,13 +1982,24 @@ export class FinancialAnalyticsService {
    * through `orders.store_id`).
    */
   async getRefundsList(query: AnalyticsQueryDto) {
+    // Same fail-fast as getRefundsSummary: never list refunds without a store.
+    if (!RequestContextService.getContext()?.store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
     const tz = await this.getStoreTimezone();
     const { startDate, endDate } = parseDateRange(query, tz);
-    const page = Math.max(1, Math.floor(Number(query.page) || 1));
-    const limit = Math.min(
-      100,
-      Math.max(1, Math.floor(Number(query.limit) || 20)),
-    );
+    // Anything non-finite or < 1 falls back to the default; `page` is capped
+    // so `skip` stays far below the Int32 limit (100_000 × 100 = 1e7).
+    const rawPage = Math.floor(Number(query.page));
+    const page =
+      Number.isFinite(rawPage) && rawPage >= 1
+        ? Math.min(REFUNDS_LIST_MAX_PAGE, rawPage)
+        : 1;
+    const rawLimit = Math.floor(Number(query.limit));
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit >= 1
+        ? Math.min(REFUNDS_LIST_MAX_LIMIT, rawLimit)
+        : REFUNDS_LIST_DEFAULT_LIMIT;
 
     const where = {
       state: { in: [...REFUND_RECOGNIZED_STATES] },
