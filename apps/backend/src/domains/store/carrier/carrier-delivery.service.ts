@@ -89,6 +89,18 @@ export class CarrierDeliveryService {
     'in_transit',
   ];
 
+  /**
+   * La UI de Mi Ruta (F4) lee cliente/dirección/remisión/total de la remisión
+   * asociada a cada parada; sin este include las celdas quedan vacías y el gate
+   * de "parada sin dirección" da falso positivo.
+   */
+  private static readonly ACTIVE_ROUTE_INCLUDE = {
+    stops: {
+      orderBy: { stop_sequence: 'asc' },
+      include: { dispatch_note: true },
+    },
+  } satisfies Prisma.dispatch_routesInclude;
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly dispatchNotesService: DispatchNotesService,
@@ -133,16 +145,39 @@ export class CarrierDeliveryService {
         is_carrier_route: true,
         status: { in: CarrierDeliveryService.ACTIVE_ROUTE_STATES },
       },
-      include: {
-        // La UI de Mi Ruta (F4) lee cliente/dirección/remisión/total de la
-        // remisión asociada a cada parada; sin este include las celdas quedan
-        // vacías y el gate de "parada sin dirección" da falso positivo.
-        stops: {
-          orderBy: { stop_sequence: 'asc' },
-          include: { dispatch_note: true },
-        },
-      },
+      include: CarrierDeliveryService.ACTIVE_ROUTE_INCLUDE,
     });
+  }
+
+  /**
+   * Resolver la ruta sobre la que actúa el repartidor (QUI-660).
+   *
+   *  - Sin `route_id` → MI ruta del pool (`requireMyActiveRoute`), comportamiento
+   *    histórico exacto.
+   *  - Con `route_id` → cualquier ruta ACTIVA asignada a mí como conductor
+   *    (p. ej. una planilla armada en el panel y asignada por la tienda). El
+   *    filtro `store_id + driver_user_id = JWT` garantiza el aislamiento: una
+   *    ruta ajena, de otra tienda o ya cerrada devuelve 404
+   *    `CARRIER_NO_ACTIVE_ROUTE`.
+   */
+  private async resolveMyRoute(route_id?: number) {
+    if (route_id === undefined || route_id === null) {
+      return this.requireMyActiveRoute();
+    }
+    const { store_id, user_id } = this.requireContext();
+    const route = await this.prisma.dispatch_routes.findFirst({
+      where: {
+        id: route_id,
+        store_id,
+        driver_user_id: user_id,
+        status: { in: CarrierDeliveryService.ACTIVE_ROUTE_STATES },
+      },
+      include: CarrierDeliveryService.ACTIVE_ROUTE_INCLUDE,
+    });
+    if (!route) {
+      throw new VendixHttpException(ErrorCodes.CARRIER_NO_ACTIVE_ROUTE);
+    }
+    return route;
   }
 
   /**
@@ -153,9 +188,14 @@ export class CarrierDeliveryService {
    * planificadas; `per_route` → amount. Meramente informativo (no persiste ni
    * emite eventos contables).
    */
-  async getActiveRouteWithPayout() {
+  async getActiveRouteWithPayout(route_id?: number) {
     const { store_id, user_id } = this.requireContext();
-    const route = await this.getMyActiveRoute();
+    // Sin route_id: ruta del pool (null si no hay, sin 404). Con route_id: la
+    // ruta asignada indicada, validada contra driver_user_id = JWT (404 si no).
+    const route =
+      route_id === undefined || route_id === null
+        ? await this.getMyActiveRoute()
+        : await this.resolveMyRoute(route_id);
     const tariff = await this.resolveTariff(user_id, store_id);
     const plannedStops = route?.stops?.length ?? 0;
     const estimated =
@@ -181,8 +221,8 @@ export class CarrierDeliveryService {
    * Despachar MI ruta activa (draft → dispatched). Reuso: delega en el motor
    * `RouteFlowService.dispatch` tras resolver la ruta desde el JWT.
    */
-  async dispatch() {
-    const route = await this.requireMyActiveRoute();
+  async dispatch(route_id?: number) {
+    const route = await this.resolveMyRoute(route_id);
     return this.routeFlowService.dispatch(route.id);
   }
 
@@ -190,14 +230,14 @@ export class CarrierDeliveryService {
    * Publicar la posición del repartidor en MI ruta activa. El servicio de
    * tracking valida estado (dispatched|in_transit) y que el usuario sea el driver.
    */
-  async publishPositions(dto: PublishPositionsDto) {
-    const route = await this.requireMyActiveRoute();
+  async publishPositions(dto: PublishPositionsDto, route_id?: number) {
+    const route = await this.resolveMyRoute(route_id);
     return this.routeTrackingService.publishPositions(route.id, dto);
   }
 
   /** Iniciar una parada de MI ruta (pending → in_progress). */
-  async startStop(stopId: number) {
-    const route = await this.requireMyActiveRoute();
+  async startStop(stopId: number, route_id?: number) {
+    const route = await this.resolveMyRoute(route_id);
     this.assertStopBelongsToRoute(route, stopId);
     return this.routeFlowService.startStop(route.id, stopId);
   }
@@ -207,8 +247,8 @@ export class CarrierDeliveryService {
    * (payment/credit/refund/withholding) vía CashSettlementService — aquí NO se
    * duplica contabilidad, sólo se delega.
    */
-  async settleStop(stopId: number, dto: SettleStopDto) {
-    const route = await this.requireMyActiveRoute();
+  async settleStop(stopId: number, dto: SettleStopDto, route_id?: number) {
+    const route = await this.resolveMyRoute(route_id);
     this.assertStopBelongsToRoute(route, stopId);
     return this.routeFlowService.settleStop(route.id, stopId, dto);
   }
@@ -219,9 +259,9 @@ export class CarrierDeliveryService {
    * orden REAPAREZCA en el pool y re-emite `order.awaiting_carrier` para
    * re-notificar a los carriers (mismo shape que B5).
    */
-  async releaseStop(stopId: number, dto: ReleaseStopDto) {
+  async releaseStop(stopId: number, dto: ReleaseStopDto, route_id?: number) {
     const { store_id } = this.requireContext();
-    const route = await this.requireMyActiveRoute();
+    const route = await this.resolveMyRoute(route_id);
     this.assertStopBelongsToRoute(route, stopId);
 
     const result = await this.routeFlowService.releaseStop(route.id, stopId, dto);
@@ -237,8 +277,8 @@ export class CarrierDeliveryService {
    * repartidor). Valida que TODAS las paradas del payload pertenezcan a mi ruta
    * antes de delegar en el motor.
    */
-  async reorderStops(dto: ReorderStopsDto) {
-    const route = await this.requireMyActiveRoute();
+  async reorderStops(dto: ReorderStopsDto, route_id?: number) {
+    const route = await this.resolveMyRoute(route_id);
     const stopIds = dto.order.map((o) => o.stopId);
     const routeStopIds = new Set(route.stops.map((s) => s.id));
     const foreign = stopIds.filter((sid) => !routeStopIds.has(sid));
@@ -258,9 +298,9 @@ export class CarrierDeliveryService {
    * `cash_variance` que calcula el motor. El payout NO se persiste ni emite
    * eventos contables (sólo informativo).
    */
-  async close(dto: CloseDispatchRouteDto) {
+  async close(dto: CloseDispatchRouteDto, route_id?: number) {
     const { store_id, user_id } = this.requireContext();
-    const route = await this.requireMyActiveRoute();
+    const route = await this.resolveMyRoute(route_id);
 
     const closed = await this.routeFlowService.close(route.id, dto);
 
@@ -299,8 +339,8 @@ export class CarrierDeliveryService {
    * `GET /store/dispatch-notes/:id`. Aislamiento por construcción:
    * `assertStopBelongsToRoute` garantiza que la parada es de mi ruta.
    */
-  async getStopDetail(stopId: number) {
-    const route = await this.requireMyActiveRoute();
+  async getStopDetail(stopId: number, route_id?: number) {
+    const route = await this.resolveMyRoute(route_id);
     this.assertStopBelongsToRoute(route, stopId);
     const noteId = this.resolveStopNoteId(route, stopId);
     return this.dispatchNotesService.findOne(noteId);
@@ -311,8 +351,12 @@ export class CarrierDeliveryService {
    * `DispatchNotesService.updateCustomerAddressSnapshot`, que sólo re-snapshotea
    * la dirección (display + mapa) — NO toca inventario ni contabilidad.
    */
-  async updateStopAddress(stopId: number, dto: UpdateDispatchNoteAddressDto) {
-    const route = await this.requireMyActiveRoute();
+  async updateStopAddress(
+    stopId: number,
+    dto: UpdateDispatchNoteAddressDto,
+    route_id?: number,
+  ) {
+    const route = await this.resolveMyRoute(route_id);
     this.assertStopBelongsToRoute(route, stopId);
     const noteId = this.resolveStopNoteId(route, stopId);
     return this.dispatchNotesService.updateCustomerAddressSnapshot(noteId, dto);
@@ -338,7 +382,13 @@ export class CarrierDeliveryService {
   /**
    * Historial paginado de MIS planillas (TODOS los estados, incl. closed/voided).
    * `dispatch_routes` NO es auto-scoped → se filtra `store_id` manualmente,
-   * junto con `driver_user_id` (mías) e `is_carrier_route`.
+   * junto con `driver_user_id` (mías).
+   *
+   * QUI-660: la visibilidad depende de a quién está ASIGNADA la ruta (conductor),
+   * no de quién la creó: incluye las rutas que el repartidor armó desde el pool
+   * (`is_carrier_route=true`) y las planillas del panel que la tienda le asignó
+   * (`is_carrier_route=false`). La UI distingue ambas por `is_carrier_route`.
+   * `active=true` limita a estados activos (draft/dispatched/in_transit).
    */
   async listMyRoutes(query: RouteHistoryQueryDto): Promise<{
     data: unknown[];
@@ -354,10 +404,11 @@ export class CarrierDeliveryService {
     const where: Prisma.dispatch_routesWhereInput = {
       store_id,
       driver_user_id: user_id,
-      is_carrier_route: true,
       ...(query.status
         ? { status: query.status as dispatch_route_status_enum }
-        : {}),
+        : query.active
+          ? { status: { in: CarrierDeliveryService.ACTIVE_ROUTE_STATES } }
+          : {}),
     };
 
     const [data, total] = await Promise.all([
@@ -379,8 +430,9 @@ export class CarrierDeliveryService {
 
   /**
    * Detalle de UNA de mis planillas del historial (por id, cualquier estado).
-   * Aislamiento: el `findFirst` filtra `store_id` + `driver_user_id` +
-   * `is_carrier_route`, así una planilla ajena devuelve null → 404.
+   * Aislamiento: el `findFirst` filtra `store_id` + `driver_user_id`, así una
+   * planilla ajena (o de otra tienda) devuelve null → 404. Como en el listado,
+   * la visibilidad depende de a quién está asignada, no de quién la creó.
    */
   async getMyRouteById(id: number) {
     const { store_id, user_id } = this.requireContext();
@@ -389,7 +441,6 @@ export class CarrierDeliveryService {
         id,
         store_id,
         driver_user_id: user_id,
-        is_carrier_route: true,
       },
       include: {
         stops: {

@@ -1,4 +1,4 @@
-import { IsOptional, IsString, IsInt, Min } from 'class-validator';
+import { IsOptional, IsString, IsInt, Min, IsBoolean } from 'class-validator';
 import { Transform } from 'class-transformer';
 
 /**
@@ -7,7 +7,8 @@ import { Transform } from 'class-transformer';
  * Mirrors `PoolQueryDto` pagination coercion (page/limit arrive as query
  * strings → coerced to int via @Transform). `status` optionally narrows to a
  * single `dispatch_route_status_enum` value; an unknown value simply matches no
- * rows (no throw).
+ * rows (no throw). `active=true` (QUI-660) narrows to active routes
+ * (draft/dispatched/in_transit); ignored when `status` is also given.
  */
 export class RouteHistoryQueryDto {
   @IsOptional()
@@ -25,4 +26,15 @@ export class RouteHistoryQueryDto {
   @IsOptional()
   @IsString()
   status?: string;
+
+  @IsOptional()
+  @Transform(({ value }) =>
+    value === true || value === 'true'
+      ? true
+      : value === false || value === 'false'
+        ? false
+        : value,
+  )
+  @IsBoolean()
+  active?: boolean;
 }

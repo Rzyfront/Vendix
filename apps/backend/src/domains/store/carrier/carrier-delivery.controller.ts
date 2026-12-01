@@ -16,9 +16,12 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { Request } from 'express';
-import { Observable, interval, map, merge } from 'rxjs';
+import { Observable, filter, interval, map, merge } from 'rxjs';
 import { CarrierDeliveryService } from './carrier-delivery.service';
-import { CarrierPoolSseService } from './carrier-pool-sse.service';
+import {
+  CarrierPoolSseService,
+  isSseEventForUser,
+} from './carrier-pool-sse.service';
 import { PoolQueryDto } from './dto/pool-query.dto';
 import { RouteHistoryQueryDto } from './dto/route-history-query.dto';
 import {
@@ -42,9 +45,13 @@ import { RequestContextService } from '@common/context/request-context.service';
  * El guard global `JwtAuthGuard` ya aplica; aquí sólo se añade
  * `PermissionsGuard` + `@Permissions`.
  *
- * Ningún endpoint expone route-id: cada acción resuelve "mi ruta" desde el JWT
- * (driver_user_id = ctx.user_id), neutralizando por construcción la fuga de
- * path-prefix del PermissionsGuard.
+ * Ningún endpoint lleva route-id en el PATH: cada acción resuelve "mi ruta"
+ * desde el JWT (driver_user_id = ctx.user_id), neutralizando por construcción
+ * la fuga de path-prefix del PermissionsGuard. QUI-660: los endpoints de
+ * ejecución aceptan `?route_id=` OPCIONAL para operar una planilla que la
+ * tienda le asignó; sin él se usa la ruta del pool (comportamiento histórico).
+ * El `route_id` SIEMPRE se valida contra `store_id + driver_user_id = JWT` y
+ * estado activo (si no, 404 `CARRIER_NO_ACTIVE_ROUTE`).
  *
  * Los endpoints de EJECUCIÓN (dispatch/start/settle/release/close/reorder)
  * son de la Fase B7: delegan en `RouteFlowService` (motor de despacho) tras
@@ -87,12 +94,16 @@ export class CarrierDeliveryController {
   poolStream(@Req() req: Request): Observable<MessageEvent> {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
+    const user_id = context?.user_id;
     if (!store_id) throw new ForbiddenException('Store context required');
 
     const subject = this.poolSse.getOrCreate(store_id);
     req.on('close', () => this.poolSse.unsubscribe(store_id));
 
+    // QUI-660: los avisos dirigidos (route_assigned/route_unassigned) sólo
+    // llegan a su repartidor; `pool_changed` sigue yendo a todos.
     const events$ = subject.pipe(
+      filter((payload) => isSseEventForUser(payload, user_id)),
       map((payload) => ({ data: JSON.stringify(payload) }) as MessageEvent),
     );
 
@@ -119,19 +130,24 @@ export class CarrierDeliveryController {
   /** Mi ruta activa + payout informativo (resuelta desde el JWT). */
   @Get('route')
   @Permissions('store:carrier:route:read')
-  async getRoute() {
-    const result = await this.carrierService.getActiveRouteWithPayout();
+  async getRoute(
+    @Query('route_id', new ParseIntPipe({ optional: true })) route_id?: number,
+  ) {
+    const result = await this.carrierService.getActiveRouteWithPayout(route_id);
     return this.responseService.success(result, 'Mi ruta activa');
   }
 
-  // ── Ejecución de ruta (Fase B7) — sin route-id: la ruta se resuelve del JWT ─
+  // ── Ejecución de ruta (Fase B7) — la ruta se resuelve del JWT; `?route_id=`
+  // opcional (QUI-660) para planillas asignadas, validado contra el conductor ─
 
   /** Despachar MI ruta activa (draft → dispatched). */
   @Post('route/dispatch')
   @HttpCode(HttpStatus.OK)
   @Permissions('store:carrier:dispatch')
-  async dispatchRoute() {
-    const result = await this.carrierService.dispatch();
+  async dispatchRoute(
+    @Query('route_id', new ParseIntPipe({ optional: true })) route_id?: number,
+  ) {
+    const result = await this.carrierService.dispatch(route_id);
     return this.responseService.success(result, 'Ruta despachada');
   }
 
@@ -139,8 +155,11 @@ export class CarrierDeliveryController {
   @Post('route/tracking/positions')
   @HttpCode(HttpStatus.OK)
   @Permissions('store:carrier:dispatch')
-  async publishPositions(@Body() dto: PublishPositionsDto) {
-    const result = await this.carrierService.publishPositions(dto);
+  async publishPositions(
+    @Body() dto: PublishPositionsDto,
+    @Query('route_id', new ParseIntPipe({ optional: true })) route_id?: number,
+  ) {
+    const result = await this.carrierService.publishPositions(dto, route_id);
     return this.responseService.success(result, 'Posición publicada');
   }
 
@@ -148,8 +167,11 @@ export class CarrierDeliveryController {
   @Post('route/stops/:stopId/start')
   @HttpCode(HttpStatus.OK)
   @Permissions('store:carrier:settle')
-  async startStop(@Param('stopId', ParseIntPipe) stopId: number) {
-    const result = await this.carrierService.startStop(stopId);
+  async startStop(
+    @Param('stopId', ParseIntPipe) stopId: number,
+    @Query('route_id', new ParseIntPipe({ optional: true })) route_id?: number,
+  ) {
+    const result = await this.carrierService.startStop(stopId, route_id);
     return this.responseService.success(result, 'Parada iniciada');
   }
 
@@ -160,8 +182,9 @@ export class CarrierDeliveryController {
   async settleStop(
     @Param('stopId', ParseIntPipe) stopId: number,
     @Body() dto: SettleStopDto,
+    @Query('route_id', new ParseIntPipe({ optional: true })) route_id?: number,
   ) {
-    const result = await this.carrierService.settleStop(stopId, dto);
+    const result = await this.carrierService.settleStop(stopId, dto, route_id);
     return this.responseService.success(result, 'Parada liquidada');
   }
 
@@ -172,8 +195,9 @@ export class CarrierDeliveryController {
   async releaseStop(
     @Param('stopId', ParseIntPipe) stopId: number,
     @Body() dto: ReleaseStopDto,
+    @Query('route_id', new ParseIntPipe({ optional: true })) route_id?: number,
   ) {
-    const result = await this.carrierService.releaseStop(stopId, dto);
+    const result = await this.carrierService.releaseStop(stopId, dto, route_id);
     return this.responseService.success(result, 'Parada liberada');
   }
 
@@ -181,8 +205,11 @@ export class CarrierDeliveryController {
   @Post('route/close')
   @HttpCode(HttpStatus.OK)
   @Permissions('store:carrier:close')
-  async closeRoute(@Body() dto: CloseDispatchRouteDto) {
-    const result = await this.carrierService.close(dto);
+  async closeRoute(
+    @Body() dto: CloseDispatchRouteDto,
+    @Query('route_id', new ParseIntPipe({ optional: true })) route_id?: number,
+  ) {
+    const result = await this.carrierService.close(dto, route_id);
     return this.responseService.success(result, 'Ruta cerrada');
   }
 
@@ -190,8 +217,11 @@ export class CarrierDeliveryController {
   @Post('route/reorder')
   @HttpCode(HttpStatus.OK)
   @Permissions('store:carrier:settle')
-  async reorderStops(@Body() dto: ReorderStopsDto) {
-    const result = await this.carrierService.reorderStops(dto);
+  async reorderStops(
+    @Body() dto: ReorderStopsDto,
+    @Query('route_id', new ParseIntPipe({ optional: true })) route_id?: number,
+  ) {
+    const result = await this.carrierService.reorderStops(dto, route_id);
     return this.responseService.success(result, 'Paradas reordenadas');
   }
 
@@ -204,8 +234,11 @@ export class CarrierDeliveryController {
    */
   @Get('route/stops/:stopId')
   @Permissions('store:carrier:stop:read')
-  async getStopDetail(@Param('stopId', ParseIntPipe) stopId: number) {
-    const result = await this.carrierService.getStopDetail(stopId);
+  async getStopDetail(
+    @Param('stopId', ParseIntPipe) stopId: number,
+    @Query('route_id', new ParseIntPipe({ optional: true })) route_id?: number,
+  ) {
+    const result = await this.carrierService.getStopDetail(stopId, route_id);
     return this.responseService.success(result, 'Detalle de parada');
   }
 
@@ -218,8 +251,13 @@ export class CarrierDeliveryController {
   async updateStopAddress(
     @Param('stopId', ParseIntPipe) stopId: number,
     @Body() dto: UpdateDispatchNoteAddressDto,
+    @Query('route_id', new ParseIntPipe({ optional: true })) route_id?: number,
   ) {
-    const result = await this.carrierService.updateStopAddress(stopId, dto);
+    const result = await this.carrierService.updateStopAddress(
+      stopId,
+      dto,
+      route_id,
+    );
     return this.responseService.success(result, 'Dirección actualizada');
   }
 
