@@ -868,6 +868,11 @@ describe('order-action-policy — kitchen hand-off', () => {
     expect(kitchenHandoffBlocker([prepared('delivered')], { isRestaurant: true })).toBeNull();
     expect(kitchenHandoffBlocker([prepared(undefined, false)], { isRestaurant: false })).toBeNull();
   });
+
+  it('QUI-761 — an expired kitchen row (business day closed) no longer blocks the order', () => {
+    expect(kitchenHandoffBlocker([prepared('expired', false)], { isRestaurant: true })).toBeNull();
+    expect(hasKitchenLinesAwaitingHandoff([prepared('expired', false)], { isRestaurant: true })).toBe(false);
+  });
 });
 
 describe('order-action-policy — canDeliverItem restaurant gate (H3 fix)', () => {

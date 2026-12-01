@@ -5,7 +5,10 @@
  * ese criterio (bloqueo de finalización) y el cierre de las filas superadas.
  */
 
-const TERMINAL = ['delivered', 'cancelled'];
+// QUI-761 — `expired` (swept at the end of the business day) is terminal: it
+// no longer blocks finishing the order and is never rewritten into another
+// state here. It does NOT count as delivered (see `maybeEmitOrderAllDelivered`).
+const TERMINAL = ['delivered', 'cancelled', 'expired'];
 
 export interface LineAwaitingKitchenDelivery {
   order_item_id: number;

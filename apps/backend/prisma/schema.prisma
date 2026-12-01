@@ -13605,6 +13605,8 @@ enum kitchen_ticket_state_enum {
   ready
   delivered
   cancelled
+  /// QUI-761 — vencido al cerrar el día de negocio sin entregarse
+  expired
 }
 
 // Per-item lifecycle inside a kitchen ticket (some items may fire late).
@@ -13614,6 +13616,8 @@ enum kitchen_ticket_item_state_enum {
   ready
   delivered
   cancelled
+  /// QUI-761 — vencido junto con su ticket al cerrar el día de negocio
+  expired
 }
 
 /// Dimension classification of a unit of measure. Mass and volume are

@@ -292,7 +292,7 @@ describe('OrderFlowService — sincronía cancelado/entregado orden↔cocina', (
       await (service as any).syncKitchenOnOrderItemDelivered(ORDER_ID, ITEM_ID, STORE_ID);
 
       expect(prismaMock.kitchen_ticket_items.updateMany).toHaveBeenCalledWith({
-        where: { order_item_id: ITEM_ID, id: { lt: 900 }, status: { notIn: ['delivered', 'cancelled'] } },
+        where: { order_item_id: ITEM_ID, id: { lt: 900 }, status: { notIn: ['delivered', 'cancelled', 'expired'] } },
         data: expect.objectContaining({ status: 'cancelled' }),
       });
       expect(prismaMock.kitchen_tickets.update).toHaveBeenCalledWith(

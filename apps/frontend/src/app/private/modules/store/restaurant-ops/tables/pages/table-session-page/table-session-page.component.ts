@@ -541,7 +541,7 @@ export class TableSessionPageComponent implements OnInit {
   readonly inKitchenCount = computed(() =>
     this.items().filter((it) => {
       const st = this.kitchenStatusFor(it);
-      return st != null && st !== 'delivered' && st !== 'cancelled';
+      return st != null && st !== 'delivered' && st !== 'cancelled' && st !== 'expired';
     }).length,
   );
 
@@ -558,7 +558,7 @@ export class TableSessionPageComponent implements OnInit {
     if (filter === 'in_kitchen') {
       return all.filter((it) => {
         const st = this.kitchenStatusFor(it);
-        return st != null && st !== 'delivered' && st !== 'cancelled';
+        return st != null && st !== 'delivered' && st !== 'cancelled' && st !== 'expired';
       });
     }
     if (filter === 'delivered') {
@@ -1009,6 +1009,8 @@ export class TableSessionPageComponent implements OnInit {
         return 'info';
       case 'cancelled':
         return 'error';
+      case 'expired':
+        return 'neutral';
     }
   }
 
@@ -1166,6 +1168,8 @@ export class TableSessionPageComponent implements OnInit {
         return 'Ya fue entregado.';
       case 'cancelled':
         return 'Fue cancelado en cocina.';
+      case 'expired':
+        return 'Venció al cerrar el día de negocio sin entregarse.';
       default:
         return 'Aún no se ha enviado a cocina.';
     }

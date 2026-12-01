@@ -31,6 +31,7 @@ import { AutoEntryService } from '../accounting/auto-entries/auto-entry.service'
 import { AuditResource } from '../../../common/audit/audit.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { resolveKitchenMode } from './kitchen-mode.util';
+import { resolveKitchenBusinessDate } from './kitchen-business-date.util';
 import { closeSupersededKitchenRows } from './kitchen-superseded-rows.util';
 import type { UomRef } from '../../../common/money-kernel/uom-conversion';
 import {
@@ -504,13 +505,7 @@ export class KitchenFireService {
     const row = await this.prisma.store_settings.findUnique({
       where: { store_id }, select: { settings: true },
     });
-    const settings = (row?.settings ?? {}) as any;
-    const timezone = settings?.general?.timezone || 'America/Bogota';
-    const cutoffHour = Number(settings?.operations?.ticket_closing_hour ?? settings?.restaurant_ops?.business_day_cutoff_hour ?? 3) || 0;
-    const shifted = new Date(Date.now() - cutoffHour * 3_600_000);
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
-    }).format(shifted);
+    return resolveKitchenBusinessDate(row?.settings, new Date());
   }
 
   /**
@@ -3570,6 +3565,24 @@ export class KitchenFireService {
   }
 
   /**
+   * QUI-761 — `expired` es terminal: el barrido de fin de día de negocio
+   * (`KitchenTicketExpiryJob`) lo asigna a tickets que nadie entregó. Ninguna
+   * transición manual (start/ready/delivered/cancel/revert) lo reabre.
+   */
+  private assertTicketNotExpired(status: string, to: string): void {
+    if (status !== 'expired') return;
+    throw new VendixHttpException(
+      ErrorCodes.KITCHEN_TICKET_EXPIRED,
+      undefined,
+      {
+        from: status,
+        to,
+        hint: 'Este plato venció al cerrar el día de negocio sin entregarse y ya no admite cambios en cocina.',
+      },
+    );
+  }
+
+  /**
    * Resolve a ticket by id, scoped to the current store. Used by every
    * mutation below. Throws KITCHEN_TICKET_NOT_FOUND if the id doesn't
    * belong to the current store (also serves as a tenant guard).
@@ -3697,6 +3710,7 @@ export class KitchenFireService {
     // ajeno, pero el "Tomar control" explícito vive en el botón del status
     // bar — esta mutación NO estampa `force_taken_by_user_id` por sí sola.
     await this.kdsSessionsService.assertCanMutateStationTicket(ticket.kds_id);
+    this.assertTicketNotExpired(ticket.status, 'in_preparation');
 
     if (ticket.status === 'cancelled') {
       throw new VendixHttpException(
@@ -3825,6 +3839,7 @@ export class KitchenFireService {
     // Ver `startPreparation` — station-lock guard uniforme en todas las
     // mutaciones de cocina.
     await this.kdsSessionsService.assertCanMutateStationTicket(ticket.kds_id);
+    this.assertTicketNotExpired(ticket.status, 'ready');
 
     if (ticket.status === 'cancelled') {
       throw new VendixHttpException(
@@ -3950,6 +3965,7 @@ export class KitchenFireService {
 
     // Ver `startPreparation` — station-lock guard uniforme.
     await this.kdsSessionsService.assertCanMutateStationTicket(ticket.kds_id);
+    this.assertTicketNotExpired(ticket.status, 'delivered');
 
     if (ticket.status === 'cancelled') {
       throw new VendixHttpException(
@@ -4155,6 +4171,8 @@ export class KitchenFireService {
         where: { order_id: orderId, store_id: storeId },
         select: { status: true },
       });
+      // QUI-761 — `expired` is deliberately NOT terminal here: nobody
+      // delivered it, so an expired ticket never moves the order to delivered.
       const allTerminal = orderTickets.every(
         (t) => t.status === 'delivered' || t.status === 'cancelled',
       );
@@ -4260,6 +4278,7 @@ export class KitchenFireService {
 
     // Ver `startPreparation` — station-lock guard uniforme.
     await this.kdsSessionsService.assertCanMutateStationTicket(ticket.kds_id);
+    this.assertTicketNotExpired(ticket.status, 'cancelled');
 
     if (ticket.status === 'cancelled') {
       throw new VendixHttpException(
@@ -4666,7 +4685,8 @@ export class KitchenFireService {
       where: {
         order_item_id: { in: ids },
         kitchen_ticket: { order_id: orderId },
-        status: { notIn: ['delivered', 'cancelled'] as any },
+        // QUI-761 — expired rows are terminal too: a refund never rewrites them.
+        status: { notIn: ['delivered', 'cancelled', 'expired'] as any },
       },
       data: { status: 'cancelled', updated_at: new Date() },
     });
@@ -4743,6 +4763,7 @@ export class KitchenFireService {
 
     // Ver `startPreparation` — station-lock guard uniforme.
     await this.kdsSessionsService.assertCanMutateStationTicket(ticket.kds_id);
+    this.assertTicketNotExpired(ticket.status, 'revert');
 
     // Mapa de retroceso un-paso. `pending` no tiene estado previo.
     const REVERT_MAP: Record<string, string | null> = {

@@ -91,6 +91,21 @@ describe('KitchenFireService.cancelTicket — stock disposition by KDS stage', (
 
   afterEach(() => jest.restoreAllMocks());
 
+  it('QUI-761 — un ticket expired rechaza toda transición sin escribir nada', async () => {
+    const { service, tx, stock } = harness('expired' as any);
+    for (const call of [
+      () => service.startPreparation(55),
+      () => service.markReady(55),
+      () => service.markDelivered(55),
+      () => service.cancelTicket(55),
+      () => service.revertTicket(55),
+    ]) {
+      await expect(call()).rejects.toMatchObject({ errorCode: 'KITCHEN_TICKET_EXPIRED' });
+    }
+    expect(tx.kitchen_tickets.updateMany).not.toHaveBeenCalled();
+    expect(stock.updateStock).not.toHaveBeenCalled();
+  });
+
   it('pending restores each consumed leaf once and reverses COGS even when waste was requested', async () => {
     const { service, tx, stock, accounting, prisma } = harness('pending');
     await service.cancelTicket(55, 'waste');
@@ -2668,7 +2683,7 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
         where: {
           order_item_id: 21,
           id: { lt: 900 },
-          status: { notIn: ['delivered', 'cancelled'] },
+          status: { notIn: ['delivered', 'cancelled', 'expired'] },
         },
         data: expect.objectContaining({ status: 'cancelled' }),
       });
