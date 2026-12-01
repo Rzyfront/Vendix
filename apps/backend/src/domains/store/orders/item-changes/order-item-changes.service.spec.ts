@@ -120,6 +120,7 @@ const build = (lines: any[], orderOver: Record<string, any> = {}, emitter?: any)
     }),
     getOrder: jest.fn().mockResolvedValue(order),
     recalcOrderTotalsFromActiveLinesInTx: jest.fn().mockResolvedValue(undefined),
+    syncOrderDeliveryAfterItemChange: jest.fn().mockResolvedValue(undefined),
   };
   // Kernel REAL del editor (helpers puros del prototipo, sin dependencias).
   const realOrders: any = Object.create(OrdersService.prototype);
@@ -494,6 +495,21 @@ describe('OrderItemChangesService (QUI-650)', () => {
     await expect(
       applyV(ctx, { remove: [{ order_item_id: 2 }], reason: 'motivo ok'}),
     ).rejects.toBeInstanceOf(VendixHttpException);
+  });
+
+  it('orden entregada: agregar una línea pide reabrir la entrega (regla única, post-commit); editar sin agregar no', async () => {
+    const ctx = build([mkLine(1)]);
+    ctx.db.products.findMany.mockResolvedValue([sellable({ track_inventory: false })]);
+    await applyV(ctx, { add: [{ product_id: 11, quantity: 1 }] });
+    expect(ctx.orderFlow.syncOrderDeliveryAfterItemChange).toHaveBeenCalledWith(
+      ORDER_ID,
+      4,
+      'reopen',
+    );
+
+    const onlyUpdate = build([mkLine(1)]);
+    await applyV(onlyUpdate, { update: [{ order_item_id: 1, quantity: 3 }] });
+    expect(onlyUpdate.orderFlow.syncOrderDeliveryAfterItemChange).not.toHaveBeenCalled();
   });
 
   it('e) sin cupón ni promoción, agregar un producto no envía discountOverride', async () => {
