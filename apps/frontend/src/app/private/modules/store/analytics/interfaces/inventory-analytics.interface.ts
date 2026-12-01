@@ -1,14 +1,37 @@
 import { DateRangeFilter } from './analytics.interface';
 
 // Inventory Summary
+/**
+ * Resumen de Inventario: a snapshot of the store's stock RIGHT NOW (not a
+ * period). Counts, value and units come from the same stock_levels read.
+ */
 export interface InventorySummary {
+  /** Active, inventory-tracked products (SKU = product). */
   total_sku_count: number;
+  /** Identical to the Valoración total for the same store. */
   total_stock_value: number;
   low_stock_count: number;
   out_of_stock_count: number;
   low_stock_percentage: number;
   out_of_stock_percentage: number;
   total_quantity_on_hand: number;
+  /** Products with stock that entered the value at $0 (no cost recorded). */
+  skus_without_cost_layer: number;
+  coverage: InventoryStockValueCoverage;
+  /** ISO instant the snapshot was taken. */
+  as_of: string;
+  /** Store IANA timezone used to render `as_of`. */
+  timezone: string;
+}
+
+/** How much of the on-hand stock has a real cost behind its value. */
+export interface InventoryStockValueCoverage {
+  units_total: number;
+  units_without_cost: number;
+  /** 0..1, 1 = every unit has a cost. */
+  coverage_ratio: number;
+  /** false when part of the stock entered the value at $0. */
+  is_authoritative: boolean;
 }
 
 // Stock Level Report
