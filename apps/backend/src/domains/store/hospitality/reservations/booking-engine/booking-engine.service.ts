@@ -44,6 +44,13 @@ import {
  */
 export const HOLD_PAYMENT_GRACE_MS = 5 * 60_000;
 
+/**
+ * QUI-1063 (r2) — a payment claimed this recently is still being settled by
+ * its own process (event or webhook): retries leave it alone so the
+ * confirmation and its email are never sent twice.
+ */
+export const SETTLE_RETRY_GRACE_MS = 60_000;
+
 /** History line of a web booking waiting for its payment. */
 export const WEB_HOLD_REASON = 'Reserva web: pendiente de pago en línea';
 export const WEB_HOLD_EXPIRED_REASON = 'Reserva web vencida sin pago';
@@ -380,33 +387,12 @@ export class LodgingBookingEngineService {
 
   /** The traveler's own web reservation (other customers' ones are 404). */
   async findForCustomer(id: number, customer_id: number) {
-    const reservation = await this.prisma.lodging_reservations.findFirst({
-      where: { id, customer_id },
-      select: {
-        id: true,
-        reservation_number: true,
-        status: true,
-        arrival_date: true,
-        departure_date: true,
-        total_amount: true,
-        hold_expires_at: true,
-        rooms: {
-          where: { cancelled_at: null },
-          select: { adults: true, children: true, unit_type: { select: { name: true } } },
-          orderBy: { id: 'asc' },
-        },
-        online_payments: {
-          select: {
-            status: true,
-            amount: true,
-            method: true,
-            payment_link: { select: { checkout_url: true } },
-          },
-          orderBy: { id: 'desc' },
-          take: 1,
-        },
-      },
-    });
+    let reservation = await this.findCustomerReservation(id, customer_id);
+    // QUI-1063 (r2) — a hold whose page is paid but whose settlement failed is
+    // finished on this poll, so the traveler (and the desk) do not wait for the job.
+    if (reservation?.status === 'tentative' && (await this.settlePaidRequest(reservation.id))) {
+      reservation = await this.findCustomerReservation(id, customer_id);
+    }
     if (!reservation) throw new VendixHttpException(ErrorCodes.LODGING_BOOKING_FIND_001);
     const arrival = reservation.arrival_date.toISOString().slice(0, 10);
     const departure = reservation.departure_date.toISOString().slice(0, 10);
@@ -440,6 +426,37 @@ export class LodgingBookingEngineService {
       /** Why the store rejected the transfer receipt, when it did (informative). */
       rejection_reason: page?.rejection_reason ?? null,
     };
+  }
+
+  /** The traveler's reservation as `findForCustomer` shows it. */
+  private findCustomerReservation(id: number, customer_id: number) {
+    return this.prisma.lodging_reservations.findFirst({
+      where: { id, customer_id },
+      select: {
+        id: true,
+        reservation_number: true,
+        status: true,
+        arrival_date: true,
+        departure_date: true,
+        total_amount: true,
+        hold_expires_at: true,
+        rooms: {
+          where: { cancelled_at: null },
+          select: { adults: true, children: true, unit_type: { select: { name: true } } },
+          orderBy: { id: 'asc' },
+        },
+        online_payments: {
+          select: {
+            status: true,
+            amount: true,
+            method: true,
+            payment_link: { select: { checkout_url: true } },
+          },
+          orderBy: { id: 'desc' },
+          take: 1,
+        },
+      },
+    });
   }
 
   /**
@@ -609,33 +626,74 @@ export class LodgingBookingEngineService {
   ): Promise<boolean> {
     const store_id = this.requireStoreId();
     const now = new Date();
-    const claimed = await this.prisma.lodging_reservation_payments.updateMany({
-      where: { id: pending.id, status: pending.status },
-      data: {
-        status: 'completed',
-        method: paidBy.method,
-        paid_at: now,
-        transaction_id: paidBy.transaction_id?.slice(0, 255) ?? null,
-        ...(paidBy.payment_link_id != null ? { payment_link_id: paidBy.payment_link_id } : {}),
-        updated_at: now,
-      },
-    });
-    if (claimed.count !== 1) return false;
+    // QUI-1063 (r2, P3-1) — the hold may be released between the read and the
+    // claim (`pending` → `cancelled`): read the row once more and claim it as it is now.
+    let current: PendingWebPayment = pending;
+    for (let attempt = 0; ; attempt += 1) {
+      const claimed = await this.prisma.lodging_reservation_payments.updateMany({
+        where: { id: current.id, status: current.status },
+        data: {
+          status: 'completed',
+          method: paidBy.method,
+          paid_at: now,
+          transaction_id: paidBy.transaction_id?.slice(0, 255) ?? null,
+          ...(paidBy.payment_link_id != null ? { payment_link_id: paidBy.payment_link_id } : {}),
+          updated_at: now,
+        },
+      });
+      if (claimed.count === 1) break;
+      if (attempt > 0) return false;
+      const fresh = await this.prisma.lodging_reservation_payments.findFirst({
+        where: { id: pending.id, status: { in: ['pending', 'cancelled', 'completed'] } },
+        select: PAYMENT_SELECT,
+      });
+      if (!fresh) return false;
+      if (fresh.status === 'completed') {
+        // Another process claimed it: it (or a later retry) finishes the confirmation.
+        await this.finishPaidHold(fresh.reservation.id, now);
+        return true;
+      }
+      current = fresh;
+    }
 
-    const { reservation } = pending;
-    const amount = Number(pending.amount);
+    const { reservation } = current;
+    const amount = Number(current.amount);
     this.eventEmitter.emit('lodging.reservation_payment.received', {
       store_id,
-      reservation_payment_id: pending.id,
+      reservation_payment_id: current.id,
       reservation_number: reservation.reservation_number,
       amount,
       customer_id: reservation.customer_id,
     } satisfies ReservationPaymentReceivedEvent);
 
+    await this.finishConfirmation(current, { claimed: true, confirmReason: paidBy.confirmReason });
+    return true;
+  }
+
+  /**
+   * QUI-1063 (r2, P2-1) — the step after a payment is recorded: confirms the
+   * still-tentative hold and emails the guest. Idempotent: `confirmHold`
+   * moves the hold out of `tentative` atomically, so only one caller
+   * confirms and emails.
+   *
+   * `claimed` (the caller just recorded the payment): when the hold is no
+   * longer tentative its history says why — the desk confirmed it by hand
+   * (the payment counts, the guest is emailed) or it was cancelled (refund
+   * it). A retry (`claimed: false`) only finishes a hold that is still
+   * tentative and does nothing otherwise.
+   */
+  private async finishConfirmation(
+    payment: PendingWebPayment,
+    options: { claimed: boolean; confirmReason: (paid: string) => string },
+  ): Promise<void> {
+    const store_id = this.requireStoreId();
+    const { reservation } = payment;
+    const amount = Number(payment.amount);
     const settings = await this.loadSettings(store_id);
     const paidText = formatMoney(amount, settings.currency);
-    const confirmed = await this.reservations.confirmHold(reservation.id, paidBy.confirmReason(paidText));
+    const confirmed = await this.reservations.confirmHold(reservation.id, options.confirmReason(paidText));
     if (!confirmed) {
+      if (!options.claimed) return;
       const current = await this.prisma.lodging_reservations.findFirst({
         where: { id: reservation.id },
         select: { status: true },
@@ -652,17 +710,46 @@ export class LodgingBookingEngineService {
             to_status: current.status,
             reason: lost
               ? `Pago en línea recibido ${paidText} con la reserva ya cancelada o vencida: devuélvelo al huésped o crea la reserva de nuevo`
-              : paidBy.confirmReason(paidText),
+              : options.confirmReason(paidText),
             user_id: null,
           },
         });
       }
       if (lost) {
-        this.logger.warn(`Payment ${pending.id} arrived for reservation ${reservation.id} no longer held`);
-        return true;
+        this.logger.warn(`Payment ${payment.id} arrived for reservation ${reservation.id} no longer held`);
+        return;
       }
     }
     await this.sendConfirmation(reservation.id, store_id, settings, amount);
+  }
+
+  /**
+   * QUI-1063 (r2, P2-1) — a hold still `tentative` whose online payment is
+   * already `completed` (its confirmation failed after the payment was
+   * recorded): confirms it without recording the payment again. A payment
+   * claimed in the last `SETTLE_RETRY_GRACE_MS` is left to its own process.
+   * True when it confirmed the hold.
+   */
+  private async finishPaidHold(reservation_id: number, now: Date = new Date()): Promise<boolean> {
+    const payment = await this.prisma.lodging_reservation_payments.findFirst({
+      where: {
+        reservation_id,
+        status: { in: ['completed'] },
+        paid_at: { lt: new Date(now.getTime() - SETTLE_RETRY_GRACE_MS) },
+        reservation: { status: 'tentative' },
+      },
+      select: { ...PAYMENT_SELECT, method: true },
+      orderBy: { id: 'desc' },
+    });
+    if (!payment) return false;
+    const method = payment.method;
+    await this.finishConfirmation(payment, {
+      claimed: false,
+      confirmReason: (paid) =>
+        method === PAID_METHOD.transfer
+          ? `Transferencia confirmada ${paid}`
+          : `Pago en línea recibido ${paid}${method === PAID_METHOD.wompi ? ' (Wompi)' : ''}`,
+    });
     return true;
   }
 
@@ -674,9 +761,29 @@ export class LodgingBookingEngineService {
    * the store confirms it (paid) or rejects it, and a rejected one past its
    * time is released on the next run. A hold whose payment page is already
    * paid is never released either: its settlement is retried here
-   * (`releaseWebHold` → `settlePaidRequest`).
+   * (`releaseWebHold` → `settlePaidRequest`), and a hold whose payment is
+   * recorded but not yet confirmed is confirmed first (r2, `finishPaidHold`).
+   * The count leaves those out.
    */
   async expireHolds(now: Date = new Date()): Promise<number> {
+    // QUI-1063 (r2, P2-1) — paid holds whose confirmation failed: finish them, never release them.
+    const paidHolds = await this.prisma.lodging_reservation_payments.findMany({
+      where: {
+        status: 'completed',
+        paid_at: { lt: new Date(now.getTime() - SETTLE_RETRY_GRACE_MS) },
+        reservation: { status: 'tentative' },
+      },
+      select: { reservation_id: true },
+    });
+    for (const reservation_id of new Set(paidHolds.map((p) => p.reservation_id))) {
+      try {
+        await this.finishPaidHold(reservation_id, now);
+      } catch (err: unknown) {
+        this.logger.error(
+          `Finishing the paid hold ${reservation_id} failed: ${err instanceof Error ? err.message : err}`,
+        );
+      }
+    }
     const inReview = await this.prisma.payment_requests.findMany({
       where: {
         store_id: this.requireStoreId(),
@@ -748,6 +855,8 @@ export class LodgingBookingEngineService {
    * settlement failed, the reservation payment is still `pending` with the
    * money received. Settles it again (idempotent) and reports the hold as
    * paid (true) so it is never released. False when its page is not paid.
+   * r2 (P2-1): when the payment was recorded but the confirmation failed,
+   * only the confirmation is finished (`finishPaidHold`).
    */
   private async settlePaidRequest(reservation_id: number): Promise<boolean> {
     const store_id = this.requireStoreId();
@@ -773,7 +882,7 @@ export class LodgingBookingEngineService {
         ? 'transfer'
         : 'manual';
     try {
-      await this.completeRequestPayment({
+      const settled = await this.completeRequestPayment({
         store_id,
         payment_request_id: request.id,
         purpose: request.purpose,
@@ -785,6 +894,8 @@ export class LodgingBookingEngineService {
           ? { payment_link_id: request.payment_link_id, transaction_id: request.payment_link?.transaction_id ?? null }
           : {}),
       });
+      // r2 (P2-1) — already recorded, but the hold is still tentative: only confirm it.
+      if (!settled) await this.finishPaidHold(reservation_id);
     } catch (err: unknown) {
       this.logger.error(
         `Retrying the payment of reservation ${reservation_id} failed: ${err instanceof Error ? err.message : err}`,

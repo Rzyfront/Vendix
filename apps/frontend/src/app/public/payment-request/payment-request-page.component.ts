@@ -137,6 +137,11 @@ const INSTRUCTION_LABELS: Array<[string, string]> = [
                   <div>
                     <h2 class="text-base font-bold text-error">Este enlace venció</h2>
                     <p class="mt-1 text-sm text-text-secondary">Pide a la tienda que te envíe un enlace nuevo.</p>
+                    @if (returnPath(); as back) {
+                      <a [routerLink]="back" class="mt-2 inline-block text-sm font-semibold underline" data-testid="payment-return-link">
+                        Ver mi reserva
+                      </a>
+                    }
                   </div>
                 </section>
               }
@@ -146,6 +151,11 @@ const INSTRUCTION_LABELS: Array<[string, string]> = [
                   <div>
                     <h2 class="text-base font-bold text-error">Este pago fue cancelado</h2>
                     <p class="mt-1 text-sm text-text-secondary">Si aún quieres pagarlo, contacta a la tienda.</p>
+                    @if (returnPath(); as back) {
+                      <a [routerLink]="back" class="mt-2 inline-block text-sm font-semibold underline" data-testid="payment-return-link">
+                        Ver mi reserva
+                      </a>
+                    }
                   </div>
                 </section>
               }

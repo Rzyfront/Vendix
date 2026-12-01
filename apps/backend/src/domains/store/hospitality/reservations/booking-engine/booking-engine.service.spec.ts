@@ -9,6 +9,7 @@ import {
   ONLINE_PAYMENT_UNAVAILABLE,
   PAYMENT_PAGE_METHOD,
   RESUME_UNAVAILABLE,
+  SETTLE_RETRY_GRACE_MS,
   WEB_HOLD_EXPIRED_REASON,
   WEB_HOLD_REASON,
 } from './booking-engine.service';
@@ -59,6 +60,12 @@ const method = (type: string, extra: Record<string, unknown> = {}) => ({
 function build() {
   const payments: Record<string, any>[] = [];
   const requests: Record<string, any>[] = [];
+  /** Reservation status seen by payment queries that filter on it (default `tentative`). */
+  const reservationStatus: Record<number, string> = {};
+  const matchesPaid = (p: Record<string, any>, where: any) =>
+    (where.paid_at?.lt === undefined || (p.paid_at != null && p.paid_at < where.paid_at.lt)) &&
+    (where.reservation?.status === undefined ||
+      (reservationStatus[p.reservation_id] ?? 'tentative') === where.reservation.status);
   const prisma: Record<string, any> = {
     store_settings: {
       findFirst: jest.fn(async () => ({ settings: { hospitality: { booking_hold_minutes: 20 } } })),
@@ -102,19 +109,28 @@ function build() {
               (where.payment_link_id === undefined || p.payment_link_id === where.payment_link_id) &&
               (where.reservation_id === undefined || p.reservation_id === where.reservation_id) &&
               (where.method === undefined || p.method === where.method) &&
-              where.status.in.includes(p.status),
+              where.status.in.includes(p.status) &&
+              matchesPaid(p, where),
           );
         return row
           ? {
               id: row.id,
               status: row.status,
               amount: row.amount,
+              method: row.method,
               reservation: { id: row.reservation_id, reservation_number: 'H-0040', customer_id: 272 },
             }
           : null;
       }),
       findMany: jest.fn(async ({ where }: any) =>
-        payments.filter((p) => p.reservation_id === where.reservation_id && p.status === where.status),
+        payments.filter(
+          (p) =>
+            (where.reservation_id === undefined
+              ? where.reservation !== undefined
+              : p.reservation_id === where.reservation_id) &&
+            p.status === where.status &&
+            matchesPaid(p, where),
+        ),
       ),
       updateMany: jest.fn(async ({ where, data }: any) => {
         const ids: number[] = where.id?.in ?? [where.id];
@@ -175,7 +191,19 @@ function build() {
     events as any,
     runner as any,
   );
-  return { service, prisma, reservations, paymentRequests, email, events, payments, requests, runner, s3 };
+  return {
+    service,
+    prisma,
+    reservations,
+    paymentRequests,
+    email,
+    events,
+    payments,
+    requests,
+    runner,
+    s3,
+    reservationStatus,
+  };
 }
 
 /** A hold created before QUI-1063: its own single-use Wompi link (900). */
@@ -820,6 +848,104 @@ describe('LodgingBookingEngineService (H6.6)', () => {
       expect(payments[0]).toMatchObject({ status: 'completed', method: 'bank_transfer' });
       expect(reservations.confirmHold).toHaveBeenCalledWith(40, expect.stringContaining('Transferencia confirmada'));
       expect(reservations.releaseHold).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('QUI-1063 r2 — confirmación que falla después de registrar el pago', () => {
+    const AFTER_GRACE = new Date(NOW.getTime() + SETTLE_RETRY_GRACE_MS + 1_000);
+
+    it('pago reclamado y confirmHold falla → el job termina de confirmar la reserva sin segundo asiento', async () => {
+      const { service, prisma, reservations, email, events, payments, reservationStatus } = build();
+      await service.hold(272, HOLD);
+      prisma.lodging_reservations.findFirst.mockResolvedValue(CONFIRMATION_ROW);
+      reservations.confirmHold.mockRejectedValueOnce(new Error('connection reset'));
+
+      // The event handler logs the failure: the payment is recorded, the hold is still tentative.
+      await service.onPaymentRequestPaid(paid('wompi'));
+      expect(payments[0].status).toBe('completed');
+      expect(events.emit).toHaveBeenCalledTimes(1);
+      expect(email.sendEmail).not.toHaveBeenCalled();
+
+      // Inside the grace its own process may still be finishing: the job leaves it alone.
+      expect(await service.expireHolds(new Date(NOW.getTime() + 10_000))).toBe(0);
+      expect(reservations.confirmHold).toHaveBeenCalledTimes(1);
+
+      // Next run: confirmed and emailed, never released, no second entry.
+      expect(await service.expireHolds(AFTER_GRACE)).toBe(0);
+      expect(reservations.confirmHold).toHaveBeenCalledTimes(2);
+      expect(reservations.confirmHold).toHaveBeenLastCalledWith(40, expect.stringContaining('(Wompi)'));
+      expect(email.sendEmail).toHaveBeenCalledTimes(1);
+      expect(reservations.releaseHold).not.toHaveBeenCalled();
+      expect(events.emit).toHaveBeenCalledTimes(1);
+
+      // Once confirmed, later runs do nothing.
+      reservationStatus[40] = 'confirmed';
+      await service.expireHolds(AFTER_GRACE);
+      expect(reservations.confirmHold).toHaveBeenCalledTimes(2);
+      expect(email.sendEmail).toHaveBeenCalledTimes(1);
+      expect(events.emit).toHaveBeenCalledTimes(1);
+    });
+
+    it('el viajero consulta su reserva y esa misma consulta termina la confirmación (sin segundo asiento)', async () => {
+      const { service, prisma, reservations, email, events, payments, requests } = build();
+      await service.hold(272, HOLD);
+      reservations.confirmHold.mockRejectedValueOnce(new Error('connection reset'));
+      await service.onPaymentRequestPaid(paid('transfer'));
+      expect(payments[0]).toMatchObject({ status: 'completed', method: 'bank_transfer' });
+      requests[0].status = 'paid';
+
+      const row = (status: string) => ({
+        ...CONFIRMATION_ROW,
+        id: 40,
+        status,
+        hold_expires_at: new Date('2026-11-01T15:20:00.000Z'),
+        rooms: [{ adults: 2, children: 0, unit_type: { name: 'Doble' } }],
+        online_payments: [
+          { status: 'completed', amount: new Prisma.Decimal(225000), method: 'bank_transfer', payment_link: null },
+        ],
+      });
+      jest.setSystemTime(AFTER_GRACE);
+      prisma.lodging_reservations.findFirst
+        .mockResolvedValueOnce(row('tentative'))
+        .mockResolvedValueOnce(CONFIRMATION_ROW)
+        .mockResolvedValueOnce(row('confirmed'));
+
+      const view = await service.findForCustomer(40, 272);
+      expect(view).toMatchObject({ status: 'confirmed', payment_status: 'completed', paid_amount: '225000.00' });
+      expect(reservations.confirmHold).toHaveBeenLastCalledWith(40, expect.stringContaining('Transferencia confirmada'));
+      expect(email.sendEmail).toHaveBeenCalledTimes(1);
+      expect(events.emit).toHaveBeenCalledTimes(1);
+    });
+
+    it('si el hold se libera entre la lectura y el reclamo, relee la fila y registra el pago igual', async () => {
+      const { service, prisma, reservations, events, payments } = build();
+      await service.hold(272, HOLD);
+      prisma.lodging_reservation_payments.updateMany.mockImplementationOnce(async () => {
+        payments[0].status = 'cancelled'; // `releaseWebHold` won the race
+        return { count: 0 };
+      });
+      reservations.confirmHold.mockResolvedValueOnce(false);
+
+      expect(await service.completeRequestPayment(paid('wompi'))).toBe(true);
+      expect(payments[0]).toMatchObject({ status: 'completed', method: 'wompi_link' });
+      expect(events.emit).toHaveBeenCalledTimes(1);
+      expect(prisma.lodging_reservation_events.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ reservation_id: 40, reason: expect.stringContaining('devuélvelo al huésped') }),
+      });
+    });
+
+    it('si otro proceso ya reclamó la fila, no la registra de nuevo y lo deja terminar', async () => {
+      const { service, prisma, reservations, email, events, payments } = build();
+      await service.hold(272, HOLD);
+      prisma.lodging_reservation_payments.updateMany.mockImplementationOnce(async () => {
+        Object.assign(payments[0], { status: 'completed', paid_at: NOW });
+        return { count: 0 };
+      });
+
+      expect(await service.completeRequestPayment(paid('wompi'))).toBe(true);
+      expect(events.emit).not.toHaveBeenCalled();
+      expect(reservations.confirmHold).not.toHaveBeenCalled();
+      expect(email.sendEmail).not.toHaveBeenCalled();
     });
   });
 });
