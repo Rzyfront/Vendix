@@ -5,9 +5,11 @@
  * ese criterio (bloqueo de finalización) y el cierre de las filas superadas.
  */
 
-// QUI-761 — `expired` (swept at the end of the business day) is terminal: it
-// no longer blocks finishing the order and is never rewritten into another
-// state here. It does NOT count as delivered (see `maybeEmitOrderAllDelivered`).
+// QUI-761 — `expired` (swept at the end of the business day) is terminal for
+// the kitchen: it no longer blocks finishing the order, and neither this util,
+// the KDS transitions nor the refund rewrite it. Cancelling the line or the
+// order (order side) does move it to `cancelled`, like a pending row. It does
+// NOT count as delivered (see `maybeEmitOrderAllDelivered`).
 const TERMINAL = ['delivered', 'cancelled', 'expired'];
 
 export interface LineAwaitingKitchenDelivery {

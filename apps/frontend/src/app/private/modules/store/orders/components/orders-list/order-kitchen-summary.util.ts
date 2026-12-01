@@ -5,7 +5,8 @@ export type OrderKitchenStatus =
   | 'in_preparation'
   | 'ready'
   | 'delivered'
-  | 'cancelled';
+  | 'cancelled'
+  | 'expired';
 
 export interface OrderKitchenSummary {
   eligibleItems: OrderItem[];
@@ -25,6 +26,8 @@ const BOTTLENECK_RANK: Record<OrderKitchenStatus, number> = {
   pending: 0,
   in_preparation: 1,
   cancelled: 2,
+  // QUI-761 — closed business day without delivery: needs attention too.
+  expired: 2,
   ready: 3,
   delivered: 4,
 };
@@ -94,6 +97,7 @@ export function kitchenStatusLabel(status: OrderKitchenStatus | null): string {
     case 'ready': return 'listo';
     case 'delivered': return 'entregado';
     case 'cancelled': return 'requiere atención';
+    case 'expired': return 'vencido';
     default: return 'sin enviar';
   }
 }

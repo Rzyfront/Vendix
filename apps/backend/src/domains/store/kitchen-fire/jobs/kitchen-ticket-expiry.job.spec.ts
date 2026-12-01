@@ -1,4 +1,8 @@
-import { KitchenTicketExpiryJob } from './kitchen-ticket-expiry.job';
+import {
+  KITCHEN_TICKET_EXPIRY_FLOOR_ENV,
+  KitchenTicketExpiryJob,
+  resolveKitchenTicketExpiryFloor,
+} from './kitchen-ticket-expiry.job';
 
 /**
  * QUI-761 — end-of-business-day sweep. Tickets live in memory and the
@@ -217,6 +221,45 @@ describe('KitchenTicketExpiryJob', () => {
     await expect(discover.mock.results[0].value).resolves.toEqual([{ store_id: 5 }]);
     expect(findMany).toHaveBeenCalledTimes(1);
     expect(updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  describe('piso configurable (KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE)', () => {
+    const original = process.env[KITCHEN_TICKET_EXPIRY_FLOOR_ENV];
+    afterEach(() => {
+      if (original === undefined) delete process.env[KITCHEN_TICKET_EXPIRY_FLOOR_ENV];
+      else process.env[KITCHEN_TICKET_EXPIRY_FLOOR_ENV] = original;
+    });
+
+    it('sin variable usa el piso por defecto 2026-12-01', () => {
+      expect(resolveKitchenTicketExpiryFloor(undefined)).toEqual(day('2026-12-01'));
+      expect(resolveKitchenTicketExpiryFloor('')).toEqual(day('2026-12-01'));
+    });
+
+    it('variable inválida usa el piso por defecto y avisa', () => {
+      for (const raw of ['2026/12/05', '2026-02-31', 'mañana', '2026-12-5']) {
+        const logger = { warn: jest.fn() };
+        expect(resolveKitchenTicketExpiryFloor(raw, logger)).toEqual(day('2026-12-01'));
+        expect(logger.warn).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('variable válida mueve el piso: los tickets anteriores quedan intactos', async () => {
+      process.env[KITCHEN_TICKET_EXPIRY_FLOOR_ENV] = '2026-12-08';
+      const { job, statusOf, discover } = build([
+        { id: 1, store_id: 5, status: 'pending', business_date: day('2026-12-05') },
+        { id: 2, store_id: 5, status: 'ready', business_date: day('2026-12-08') },
+        { id: 3, store_id: 5, status: 'in_preparation', business_date: day('2026-12-10') },
+      ]);
+      await expect(job.run(AFTER_CUTOFF)).resolves.toBe(2);
+      expect(statusOf(1)).toBe('pending');
+      expect(statusOf(2)).toBe('expired');
+      expect(statusOf(3)).toBe('expired');
+      expect(discover).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ business_date: { not: null, gte: day('2026-12-08') } }),
+        }),
+      );
+    });
   });
 
   it('deja fuera los tickets sin business_date', async () => {

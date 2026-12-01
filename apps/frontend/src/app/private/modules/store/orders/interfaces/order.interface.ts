@@ -612,11 +612,11 @@ export interface OrderItem {
    */
   kitchen_ticket_items?: Array<{
     id: number;
-    status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled';
+    status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled' | 'expired';
     kitchen_ticket_id: number;
     kitchen_ticket?: {
       id: number;
-      status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled';
+      status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled' | 'expired';
       daily_number?: number | null;
       fired_at?: string | Date | null;
     };

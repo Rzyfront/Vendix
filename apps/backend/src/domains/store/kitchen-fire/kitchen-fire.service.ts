@@ -3567,7 +3567,9 @@ export class KitchenFireService {
   /**
    * QUI-761 — `expired` es terminal: el barrido de fin de día de negocio
    * (`KitchenTicketExpiryJob`) lo asigna a tickets que nadie entregó. Ninguna
-   * transición manual (start/ready/delivered/cancel/revert) lo reabre.
+   * transición manual del KDS (start/ready/delivered/cancel/revert) lo reabre.
+   * La cancelación de la línea u orden del lado orden sí lo pasa a `cancelled`
+   * (ver `OrderFlowService.cancelLatestKitchenItemInTx`).
    */
   private assertTicketNotExpired(status: string, to: string): void {
     if (status !== 'expired') return;
@@ -4573,7 +4575,7 @@ export class KitchenFireService {
     tx: Prisma.TransactionClient,
     ticketId: number,
     orderItemId: number,
-    expectedStatus: 'pending' | 'in_preparation' | 'ready' = 'pending',
+    expectedStatus: 'pending' | 'in_preparation' | 'ready' | 'expired' = 'pending',
   ): Promise<'cancelled' | 'updated'> {
     const changed = await tx.kitchen_ticket_items.updateMany({
       where: { kitchen_ticket_id: ticketId, order_item_id: orderItemId, status: expectedStatus },

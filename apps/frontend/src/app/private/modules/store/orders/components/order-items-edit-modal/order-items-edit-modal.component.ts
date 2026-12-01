@@ -103,6 +103,7 @@ const KDS_STATUS_ES: Record<string, string> = {
   ready: 'lista',
   delivered: 'entregada',
   cancelled: 'cancelada',
+  expired: 'vencida',
 };
 
 const PREVIEW_DEBOUNCE_MS = 400;
@@ -432,7 +433,9 @@ export class OrderItemsEditModalComponent {
     const raw = item as OrderItem & { weight?: number | string | null };
     // Las filas KDS vienen ordenadas desc: la vigente es la primera.
     const last = item.kitchen_ticket_items?.[0];
-    const liveKds = !!last && last.status !== 'delivered' && last.status !== 'cancelled';
+    // QUI-761 — `expired` is terminal (off the board), not live in the kitchen.
+    const liveKds =
+      !!last && last.status !== 'delivered' && last.status !== 'cancelled' && last.status !== 'expired';
     const inKitchen = item.inventory_consumed_at_fire === true || liveKds;
     const quantity = Number(item.quantity) || 1;
     return {

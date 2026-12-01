@@ -8,13 +8,41 @@ import { resolveKitchenBusinessDate } from '../kitchen-business-date.util';
 export const EXPIRABLE_KITCHEN_TICKET_STATES = ['pending', 'in_preparation', 'ready'] as const;
 
 /**
- * Floor of the sweep: only tickets with `business_date >=` this date (the day
- * the feature ships) are expired. Older live tickets are the historical stuck
- * data, left for a separate cleanup with explicit authorization and a prior
- * snapshot (QUI-761, out of scope).
+ * Floor of the sweep: only tickets with `business_date >=` the floor are
+ * expired. Older live tickets are the historical stuck data, left for a
+ * separate cleanup with explicit authorization and a prior snapshot (QUI-761,
+ * out of scope).
+ *
+ * The floor must be the day the feature reaches production, so it can be set
+ * at deploy time without a code change: `KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE`
+ * (`YYYY-MM-DD`). Missing → this default; invalid → this default plus a warning.
  */
 export const KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE = '2026-12-01';
-const EXPIRY_FLOOR = new Date(`${KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE}T00:00:00.000Z`);
+export const KITCHEN_TICKET_EXPIRY_FLOOR_ENV = 'KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE';
+
+/** Parses a strict `YYYY-MM-DD` calendar date to UTC midnight (the `@db.Date` encoding). */
+function parseBusinessDate(value: string): Date | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  // Rejects impossible dates such as 2026-02-31 (Date would roll them over).
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value ? date : null;
+}
+
+/** Resolves the sweep floor from the env override, falling back to the default. */
+export function resolveKitchenTicketExpiryFloor(
+  raw: string | undefined = process.env[KITCHEN_TICKET_EXPIRY_FLOOR_ENV],
+  logger?: Pick<Logger, 'warn'>,
+): Date {
+  const value = raw?.trim();
+  if (value) {
+    const parsed = parseBusinessDate(value);
+    if (parsed) return parsed;
+    logger?.warn(
+      `${KITCHEN_TICKET_EXPIRY_FLOOR_ENV}="${value}" is not a valid YYYY-MM-DD date; using ${KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE}`,
+    );
+  }
+  return parseBusinessDate(KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE)!;
+}
 
 /**
  * QUI-761 — KDS end-of-business-day sweep. The board
@@ -31,18 +59,21 @@ const EXPIRY_FLOOR = new Date(`${KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE}T00:00
  * are untouched (the consumption stays in the unattributed report). No domain
  * event is emitted: the order does not move to delivered on its own. No SSE: expired tickets are
  * already off the board. Tickets without `business_date`, or dated before
- * `KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE` (historical data), are left alone.
+ * the configured floor (historical data), are left alone.
  * Idempotent: a second run matches nothing.
  */
 @Injectable()
 export class KitchenTicketExpiryJob {
   private readonly logger = new Logger(KitchenTicketExpiryJob.name);
   private isRunning = false;
+  private readonly expiryFloor: Date;
 
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly storeContextRunner: StoreContextRunner,
-  ) {}
+  ) {
+    this.expiryFloor = resolveKitchenTicketExpiryFloor(undefined, this.logger);
+  }
 
   @Cron(CronExpression.EVERY_10_MINUTES, { name: 'kitchen-ticket-expiry' })
   async run(now: Date = new Date()): Promise<number> {
@@ -54,7 +85,7 @@ export class KitchenTicketExpiryJob {
       const stores = await this.prisma.withoutScope().kitchen_tickets.findMany({
         where: {
           status: { in: [...EXPIRABLE_KITCHEN_TICKET_STATES] },
-          business_date: { not: null, gte: EXPIRY_FLOOR },
+          business_date: { not: null, gte: this.expiryFloor },
         },
         distinct: ['store_id'],
         select: { store_id: true },
@@ -98,7 +129,7 @@ export class KitchenTicketExpiryJob {
           // Same date encoding as `getActiveTicketsSnapshot` (@db.Date at UTC midnight).
           business_date: {
             not: null,
-            gte: EXPIRY_FLOOR,
+            gte: this.expiryFloor,
             lt: new Date(`${businessDate}T00:00:00.000Z`),
           },
         },

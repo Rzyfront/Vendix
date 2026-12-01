@@ -306,6 +306,7 @@ export class OrdersListComponent {
       case 'ready': return 'order-ready';
       case 'delivered': return 'order-delivered';
       case 'cancelled': return 'order-cancelled';
+      case 'expired': return 'muted';
       default: return 'primary';
     }
   }

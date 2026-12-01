@@ -7308,6 +7308,9 @@ export class OrderDetailsPageComponent {
         return 'Entregado';
       case 'cancelled':
         return 'Cancelado';
+      // QUI-761 — business day closed without delivery.
+      case 'expired':
+        return 'Vencido';
       default:
         return ks.status;
     }
@@ -7316,10 +7319,12 @@ export class OrderDetailsPageComponent {
   /**
    * Variante del badge compartido (`app-badge`) para el estado KDS de la
    * línea: pendiente neutro, en preparación amarillo, listo verde, entregado
-   * azul, cancelado rojo. Contraste AA en claro y oscuro.
+   * azul, cancelado rojo, vencido neutro. Contraste AA en claro y oscuro.
    */
   kitchenBadgeVariant(ks: { status: string }): BadgeVariant {
     switch (ks.status) {
+      case 'expired':
+        return 'neutral';
       case 'in_preparation':
         return 'warning';
       case 'ready':
