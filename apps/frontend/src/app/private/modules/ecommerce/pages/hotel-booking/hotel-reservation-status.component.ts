@@ -3,11 +3,13 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { CurrencyPipe } from '../../../../../shared/pipes/currency/currency.pipe';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { HotelBookingService, HotelReservation } from '../../services/hotel-booking.service';
 import { StoreUiService } from '../../services/store-ui.service';
 import { apiMessage, formatDateOnly } from './hotel-date.util';
+import { paymentPageUrl } from '../../../../../public/payment-request/return-path.util';
 
 const POLL_MS = 5000;
 const MAX_POLLS = 24; // ~2 minutes
@@ -43,6 +45,11 @@ const MAX_POLLS = 24; // ~2 minutes
                 Comprobante en revisión: el hotel confirmará tu reserva.
               </p>
             } @else {
+              @if (r.rejection_reason) {
+                <p class="rounded-lg bg-error/10 px-3 py-2 text-sm" data-testid="hotel-receipt-rejected">
+                  El hotel rechazó tu comprobante: {{ r.rejection_reason }}
+                </p>
+              }
               @if (!expired() && holdTime(); as time) {
                 <p data-testid="hotel-hold-until">Paga antes de {{ time }}</p>
               }
@@ -72,8 +79,8 @@ const MAX_POLLS = 24; // ~2 minutes
           @if (r.status === 'tentative') {
             <div class="flex flex-wrap gap-2">
               @if (!expired() && !inReview()) {
-                @if (r.payment_path; as path) {
-                  <app-button (clicked)="payOnPage(path)">Pagar</app-button>
+                @if (r.can_resume) {
+                  <app-button [loading]="resuming()" (clicked)="payOnPage()">Pagar</app-button>
                 } @else if (r.checkout_url; as url) {
                   <app-button (clicked)="pay(url)">Ir a pagar</app-button>
                 }
@@ -98,6 +105,7 @@ export class HotelReservationStatusComponent implements OnInit {
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly storeUi = inject(StoreUiService);
+  private readonly toast = inject(ToastService);
   private readonly auth = inject(AuthFacade);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -106,6 +114,7 @@ export class HotelReservationStatusComponent implements OnInit {
   readonly loading = signal(false);
   readonly polling = signal(false);
   readonly errorMessage = signal<string | null>(null);
+  readonly resuming = signal(false);
 
   private id = 0;
   private polls = 0;
@@ -169,9 +178,26 @@ export class HotelReservationStatusComponent implements OnInit {
     window.location.href = url;
   }
 
-  /** QUI-1063 — the store's payment page (Wompi or transfer). */
-  payOnPage(path: string): void {
-    this.router.navigateByUrl(path);
+  /**
+   * QUI-1063 — the store's payment page (Wompi or transfer): an explicit
+   * request issues its link (the polling never does), with "Ver mi reserva"
+   * back here.
+   */
+  payOnPage(): void {
+    if (this.resuming()) return;
+    this.resuming.set(true);
+    this.service.resumePayment(this.id).subscribe({
+      next: ({ payment_path }) => {
+        this.resuming.set(false);
+        this.router.navigateByUrl(paymentPageUrl(payment_path, `/hotel/reserva/${this.id}`));
+      },
+      error: (err) => {
+        this.resuming.set(false);
+        // Paid, expired or under review meanwhile: show the current status.
+        this.toast.error(apiMessage(err, 'No se pudo abrir el pago.'));
+        this.refresh();
+      },
+    });
   }
 
   refresh(): void {

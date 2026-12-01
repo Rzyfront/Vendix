@@ -126,6 +126,10 @@ export const DEFAULT_ON_PANEL_KEYS: readonly string[] = [
  * detail pages under them (an instance opened from "Mis tareas", a record, a
  * retention run) keep their own API check, so a task-only user still opens
  * the instance of a task. The owner always passes.
+ *
+ * QUI-1063: «Solicitudes de pago» (Órdenes and Hotelería) joins the list: its
+ * API needs `store:payment_requests:read`, so a role without it (e.g. the
+ * hotel receptionist) neither sees the entry nor opens a screen that fails.
  */
 export const ADMINISTRATION_PERMISSION_ROUTES: Readonly<Record<string, readonly string[]>> = {
   '/admin/workflows': ['store:workflows:read', 'store:workflows:start'],
@@ -146,6 +150,7 @@ export const ADMINISTRATION_PERMISSION_ROUTES: Readonly<Record<string, readonly 
   '/admin/documents/expiring': ['store:documents:read'],
   '/admin/documents/retention': ['store:workflows:design'],
   '/admin/documents/templates': ['store:documents:read'],
+  '/admin/reservations/payment-requests': ['store:payment_requests:read'],
 };
 
 /** Route of the Apps catalog page (apps-module T6). */

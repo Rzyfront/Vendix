@@ -11,8 +11,9 @@ import { mesaCartGuard } from '../../core/guards/mesa-cart.guard';
  * modified). The PMS booking engine screens (search, reservation status,
  * online check-in, stay rating), product detail, cart and checkout are the
  * ecommerce components; the paths mirror the ones they navigate to — the
- * payment returns to `/hotel/reserva/:id`, the status links to `/hotel` —
- * which is what lets them run unchanged here.
+ * store's payment page (`/pagar/<token>`) links back to `/hotel/reserva/:id`
+ * ("Ver mi reserva", QUI-1063), the status links to `/hotel` — which is what
+ * lets them run unchanged here.
  */
 const layout = () =>
   import('../../public/booking-page/booking-page-layout.component').then(

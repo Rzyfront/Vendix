@@ -28,15 +28,20 @@ describe('HotelReservationStatusComponent (QUI-1063)', () => {
     // Far in the future: the hold is still open.
     hold_expires_at: '2099-01-01T00:00:00.000Z',
     checkout_url: null,
-    payment_path: '/pagar/tok-2',
+    can_resume: true,
+    rejection_reason: null,
   };
 
   async function render(reservation: HotelReservation) {
+    const getReservation = jasmine.createSpy('getReservation').and.returnValue(of(reservation));
+    const resumePayment = jasmine
+      .createSpy('resumePayment')
+      .and.returnValue(of({ payment_path: '/pagar/tok-2' }));
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
         provideRouter([]),
-        { provide: HotelBookingService, useValue: { getReservation: () => of(reservation) } },
+        { provide: HotelBookingService, useValue: { getReservation, resumePayment } },
         { provide: ActivatedRoute, useValue: { snapshot: { paramMap: convertToParamMap({ id: '40' }) } } },
         { provide: StoreUiService, useValue: { openLoginModal: jasmine.createSpy('openLoginModal') } },
         { provide: AuthFacade, useValue: { isAuthenticated$: of(true) } },
@@ -54,18 +59,29 @@ describe('HotelReservationStatusComponent (QUI-1063)', () => {
     fixture.detectChanges();
     const el = fixture.nativeElement as HTMLElement;
     const buttons = () => Array.from(el.querySelectorAll('button')) as HTMLButtonElement[];
-    return { fixture, el, navigate, buttons };
+    return { fixture, el, navigate, buttons, getReservation, resumePayment };
   }
 
   afterEach(() => TestBed.resetTestingModule());
 
-  it('con la página de pago abierta muestra «Pagar» y lleva a la página de pago de la tienda', async () => {
-    const { el, navigate, buttons, fixture } = await render(base);
+  it('«Pagar» pide el enlace (POST) y lleva a la página de pago con el regreso a la reserva', async () => {
+    const { el, navigate, buttons, fixture, resumePayment } = await render(base);
     expect(el.querySelector('[data-testid="hotel-status-label"]')?.textContent?.trim()).toBe('Pendiente de pago');
+    // Reading the status asks for no link.
+    expect(resumePayment).not.toHaveBeenCalled();
     const pay = buttons().find((b) => b.textContent?.trim() === 'Pagar');
     expect(pay).withContext('botón Pagar').toBeTruthy();
     pay!.click();
-    expect(navigate).toHaveBeenCalledWith('/pagar/tok-2');
+    expect(resumePayment).toHaveBeenCalledOnceWith(40);
+    expect(navigate).toHaveBeenCalledWith('/pagar/tok-2?volver=%2Fhotel%2Freserva%2F40');
+    fixture.destroy();
+  });
+
+  it('con el comprobante rechazado muestra el motivo del hotel', async () => {
+    const { el, fixture } = await render({ ...base, rejection_reason: 'La referencia no coincide' });
+    expect(el.querySelector('[data-testid="hotel-receipt-rejected"]')?.textContent?.trim()).toBe(
+      'El hotel rechazó tu comprobante: La referencia no coincide',
+    );
     fixture.destroy();
   });
 
@@ -73,7 +89,7 @@ describe('HotelReservationStatusComponent (QUI-1063)', () => {
     const { el, buttons, fixture } = await render({
       ...base,
       payment_status: 'awaiting_confirmation',
-      payment_path: null,
+      can_resume: false,
       // The hold time already ran out: the receipt under review keeps it.
       hold_expires_at: '2020-01-01T00:00:00.000Z',
     });
@@ -91,7 +107,7 @@ describe('HotelReservationStatusComponent (QUI-1063)', () => {
   it('un hold anterior a QUI-1063 conserva su link Wompi («Ir a pagar»)', async () => {
     const { buttons, fixture } = await render({
       ...base,
-      payment_path: null,
+      can_resume: false,
       checkout_url: 'https://checkout.wompi.co/l/abc',
     });
     expect(buttons().some((b) => b.textContent?.trim() === 'Ir a pagar')).toBeTrue();

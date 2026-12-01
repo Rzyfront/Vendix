@@ -966,6 +966,7 @@ jobs:
           --include='**/private/modules/organization/dashboard/dashboard.component.spec.ts'
           --include='**/ecommerce/pages/hotel-booking/hotel-reservation-status.component.spec.ts'
           --include='**/store/payment-requests/interfaces/payment-request.interface.spec.ts'
+          --include='**/public/payment-request/return-path.util.spec.ts'
 
   mobile:
     name: Mobile

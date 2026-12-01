@@ -79,8 +79,10 @@ export interface HotelReservation {
   payment_status: 'pending' | 'awaiting_confirmation' | 'completed' | 'cancelled' | null;
   hold_expires_at: string | null;
   checkout_url: string | null;
-  /** QUI-1063 — payment page to resume paying; null once paid, expired or under review. */
-  payment_path: string | null;
+  /** QUI-1063 — the payment page can be resumed with `resumePayment`; false once paid, expired or under review. */
+  can_resume: boolean;
+  /** QUI-1063 — why the hotel rejected the transfer receipt, when it did (informative). */
+  rejection_reason: string | null;
 }
 
 /** H8.1 — what the online check-in form shows (no personal data of the party). */
@@ -167,11 +169,7 @@ export class HotelBookingService {
     notes?: string;
   }): Observable<HotelHold> {
     return this.http
-      .post<{ data: HotelHold }>(
-        `${this.apiUrl}/holds`,
-        { ...body, return_url: `${window.location.origin}/hotel/reserva` },
-        { headers: this.headers() },
-      )
+      .post<{ data: HotelHold }>(`${this.apiUrl}/holds`, body, { headers: this.headers() })
       .pipe(map((r) => r.data));
   }
 
@@ -222,6 +220,15 @@ export class HotelBookingService {
   getReservation(id: number): Observable<HotelReservation> {
     return this.http
       .get<{ data: HotelReservation }>(`${this.apiUrl}/reservations/${id}`, { headers: this.headers() })
+      .pipe(map((r) => r.data));
+  }
+
+  /** QUI-1063 — "Pagar": a fresh link to the hold's payment page (reading the status never rotates it). */
+  resumePayment(id: number): Observable<{ payment_path: string }> {
+    return this.http
+      .post<{ data: { payment_path: string } }>(`${this.apiUrl}/reservations/${id}/payment`, {}, {
+        headers: this.headers(),
+      })
       .pipe(map((r) => r.data));
   }
 }

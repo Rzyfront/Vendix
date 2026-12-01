@@ -11,7 +11,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Meta } from '@angular/platform-browser';
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import { BadgeComponent, ButtonComponent, IconComponent } from '../../shared/components';
 import { CurrencyFormatService } from '../../shared/pipes/currency';
 import { formatStoreDateTime } from '../../shared/utils/date.util';
@@ -22,6 +22,7 @@ import {
   PublicPaymentMethod,
   PublicPaymentRequest,
 } from './payment-request.service';
+import { RETURN_PATH_PARAM, safeReturnPath } from './return-path.util';
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const MAX_RECEIPT_BYTES = 5 * 1024 * 1024;
@@ -46,7 +47,7 @@ const INSTRUCTION_LABELS: Array<[string, string]> = [
 @Component({
   selector: 'app-payment-request-page',
   standalone: true,
-  imports: [BadgeComponent, ButtonComponent, IconComponent],
+  imports: [BadgeComponent, ButtonComponent, IconComponent, RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <main class="mx-auto flex min-h-screen w-full max-w-xl flex-col gap-4 bg-background px-4 py-6 text-text-primary">
@@ -106,6 +107,11 @@ const INSTRUCTION_LABELS: Array<[string, string]> = [
                     @if (req.paid_at) {
                       <p class="mt-1 text-xs text-text-secondary">Fecha: {{ dateTime(req.paid_at) }}</p>
                     }
+                    @if (returnPath(); as back) {
+                      <a [routerLink]="back" class="mt-2 inline-block text-sm font-semibold underline" data-testid="payment-return-link">
+                        Ver mi reserva
+                      </a>
+                    }
                   </div>
                 </section>
               }
@@ -117,6 +123,11 @@ const INSTRUCTION_LABELS: Array<[string, string]> = [
                     <p class="mt-1 text-sm text-text-secondary">
                       La tienda está verificando tu transferencia. Te avisarán cuando la confirmen; no necesitas hacer nada más.
                     </p>
+                    @if (returnPath(); as back) {
+                      <a [routerLink]="back" class="mt-2 inline-block text-sm font-semibold underline" data-testid="payment-return-link">
+                        Ver mi reserva
+                      </a>
+                    }
                   </div>
                 </section>
               }
@@ -279,6 +290,8 @@ export class PaymentRequestPageComponent implements OnInit {
   private token = '';
 
   readonly state = signal<'loading' | 'loaded' | 'unavailable' | 'error'>('loading');
+  /** QUI-1063 — validated internal page to go back to ("Ver mi reserva"); kept through Wompi's return. */
+  readonly returnPath = signal<string | null>(null);
   readonly request = signal<PublicPaymentRequest | null>(null);
   readonly actionError = signal<string | null>(null);
   readonly busyWompi = signal(false);
@@ -318,6 +331,7 @@ export class PaymentRequestPageComponent implements OnInit {
 
   ngOnInit(): void {
     this.token = this.route.snapshot.paramMap.get('token') ?? '';
+    this.returnPath.set(safeReturnPath(this.route.snapshot.queryParamMap.get(RETURN_PATH_PARAM)));
     if (!TOKEN_PATTERN.test(this.token)) {
       this.state.set('unavailable');
       return;

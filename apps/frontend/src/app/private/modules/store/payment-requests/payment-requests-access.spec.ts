@@ -33,6 +33,8 @@ describe('Solicitudes de pago para el hotel (QUI-1063)', () => {
   let settings$: BehaviorSubject<Record<string, any>>;
   let settingsState: WritableSignal<Record<string, any>>;
   let router: Router;
+  let permissions: Set<string>;
+  let toast: jasmine.SpyObj<ToastService>;
 
   const panelOf = (keys: string[]) => Object.fromEntries(keys.map((key) => [key, true]));
   const setStore = (industries: string[], panel: string[]) => {
@@ -55,6 +57,9 @@ describe('Solicitudes de pago para el hotel (QUI-1063)', () => {
     TestBed.runInInjectionContext(() => Promise.resolve(panelUiGuard({} as any, { url } as any)));
 
   beforeEach(() => {
+    // The store roles that approve receipts carry the API permission.
+    permissions = new Set(['store:payment_requests:read']);
+    toast = jasmine.createSpyObj('ToastService', ['info', 'warning', 'error', 'success']);
     visibleModules$ = new BehaviorSubject<string[]>(HOTEL_PANEL);
     panelUiState = signal<Record<string, boolean>>(panelOf(HOTEL_PANEL));
     panelUi$ = new BehaviorSubject<Record<string, boolean>>(panelOf(HOTEL_PANEL));
@@ -70,7 +75,9 @@ describe('Solicitudes de pago para el hotel (QUI-1063)', () => {
       storeSettings: settingsState, userIndustries: signal(['hospitality']), userStoreType: signal<string | null>('physical'),
       currentAppPanelUi: panelUiState,
       isModuleVisible: (key: string) => panelUiState()[key] === true,
-      hasPermission: () => false, hasAnyRole: () => false, hasAnyPermission: () => false,
+      hasPermission: (permission: string) => permissions.has(permission),
+      hasAnyRole: () => false,
+      hasAnyPermission: (list: string[]) => list.some((permission) => permissions.has(permission)),
       isOwner: () => false, isAdmin: () => false,
     };
     TestBed.configureTestingModule({
@@ -94,7 +101,7 @@ describe('Solicitudes de pago para el hotel (QUI-1063)', () => {
           },
         },
         { provide: SubscriptionAccessService, useValue: { canUseAI: () => () => true } },
-        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['info', 'warning', 'error', 'success']) },
+        { provide: ToastService, useValue: toast },
         { provide: PlanPaywallService, useValue: jasmine.createSpyObj('PlanPaywallService', ['show', 'notice']) },
         { provide: IndustryPaywallService, useValue: jasmine.createSpyObj('IndustryPaywallService', ['show']) },
       ],
@@ -155,5 +162,28 @@ describe('Solicitudes de pago para el hotel (QUI-1063)', () => {
   it('URL directa, tienda solo-servicios: sigue abriendo con orders_reservations', async () => {
     setStore(['service'], SERVICE_PANEL);
     expect(await runGuard(PAYMENT_REQUESTS_URL)).toBeTrue();
+  });
+
+  describe('permiso de la API (store:payment_requests:read)', () => {
+    it('con el permiso: la entrada aparece en Hotelería y la URL abre', async () => {
+      expect(routesOf(await sidebar(), 'Hotelería')).toContain(PAYMENT_REQUESTS_URL);
+      expect(await runGuard(PAYMENT_REQUESTS_URL)).toBeTrue();
+    });
+
+    it('sin el permiso (p. ej. recepcionista): no ve la entrada y la URL no abre una pantalla que fallaría', async () => {
+      permissions.clear();
+      const items = await sidebar();
+      expect(routesOf(items, 'Hotelería')).not.toContain(PAYMENT_REQUESTS_URL);
+      // The rest of Hotelería stays.
+      expect(routesOf(items, 'Hotelería')).toContain('/admin/hospitality/front-desk');
+      expect(await runGuard(PAYMENT_REQUESTS_URL)).not.toBeTrue();
+      expect(toast.info).toHaveBeenCalledWith(jasmine.stringMatching('no tiene el permiso'));
+    });
+
+    it('tienda de servicios sin el permiso: tampoco aparece en Órdenes', async () => {
+      setStore(['service'], SERVICE_PANEL);
+      permissions.clear();
+      expect(routesOf(await sidebar(), 'Órdenes')).not.toContain(PAYMENT_REQUESTS_URL);
+    });
   });
 });
