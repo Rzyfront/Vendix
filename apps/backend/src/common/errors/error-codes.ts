@@ -7605,6 +7605,23 @@ export const ErrorCodes = {
     devMessage:
       'Esta orden es de Planta: libérala desde su detalle de Planta.',
   },
+  // Sesión de producción del día (production_sessions).
+  PRODUCTION_SESSION_NOT_FOUND: {
+    code: 'PRODUCTION_SESSION_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Sesión de producción no encontrada',
+  },
+  PRODUCTION_SESSION_ALREADY_CLOSED: {
+    code: 'PRODUCTION_SESSION_ALREADY_CLOSED',
+    httpStatus: 409,
+    devMessage: 'La sesión de producción ya está cerrada',
+  },
+  // Solo quien abrió la sesión (u owner/admin) puede cerrarla.
+  PRODUCTION_SESSION_NOT_OWNER: {
+    code: 'PRODUCTION_SESSION_NOT_OWNER',
+    httpStatus: 403,
+    devMessage: 'Solo quien abrió la sesión de producción (o un administrador) puede cerrarla',
+  },
   PRODUCTION_ORDER_RESTART_NOT_LINKED: {
     code: 'PRODUCTION_ORDER_RESTART_NOT_LINKED',
     httpStatus: 409,

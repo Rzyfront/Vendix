@@ -52,6 +52,7 @@ import {
 } from '../../services';
 import { ProductionOrderDetailModalComponent } from '../production-order-detail/production-order-detail-modal.component';
 import { ProductionDaySuppliesComponent } from '../production-day-supplies/production-day-supplies.component';
+import { ProductionSessionBarComponent } from '../production-session-bar/production-session-bar.component';
 import {
   ProductionTimerView,
   buildTimerView,
@@ -91,6 +92,7 @@ const NO_TIME_KEY = 'no-time';
     EmptyStateComponent,
     ProductionOrderDetailModalComponent,
     ProductionDaySuppliesComponent,
+    ProductionSessionBarComponent,
   ],
   template: `
     <div class="w-full overflow-x-hidden">
@@ -134,6 +136,8 @@ const NO_TIME_KEY = 'no-time';
           [loading]="loading() && !data()"
         />
       </div>
+
+      <app-production-session-bar [refreshToken]="data()" />
 
       <app-production-day-supplies
         [date]="date()"

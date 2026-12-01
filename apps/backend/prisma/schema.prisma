@@ -158,6 +158,8 @@ model users {
   kds_sessions_opened           kds_sessions[]                   @relation("kds_sessions_opened_by")
   kds_sessions_closed           kds_sessions[]                   @relation("kds_sessions_closed_by")
   kds_sessions_force_taken      kds_sessions[]                   @relation("kds_sessions_force_taken_by")
+  production_sessions_started   production_sessions[]            @relation("production_sessions_user")
+  production_sessions_closed    production_sessions[]            @relation("production_sessions_closed_by")
   order_items_delivered         order_items[]                    @relation("order_items_delivered_by")
   order_item_exclusions_created order_item_exclusions[]          @relation("order_item_exclusions_created_by")
   kti_exclusions_excluded       kitchen_ticket_item_exclusions[] @relation("kti_exclusions_excluded_by")
@@ -1133,6 +1135,7 @@ model stores {
   cash_register_sessions  cash_register_sessions[]  @relation("cash_register_sessions_store")
   kds                     kds[]
   kds_sessions            kds_sessions[]            @relation("kds_sessions_store")
+  production_sessions     production_sessions[]     @relation("production_sessions_store")
   cash_register_movements cash_register_movements[]
 
   // Layaway
@@ -1669,6 +1672,11 @@ model inventory_transactions {
   /// FIFO ya se movieron. NULL en los movimientos históricos.
   unit_cost          Decimal?                        @db.Decimal(12, 4)
   total_cost         Decimal?                        @db.Decimal(18, 4)
+  /// Sesión de producción del día que consumió (o produjo) en este movimiento.
+  /// Espejo de `kds_session_id` para Producción/Planta: el listado de insumos de
+  /// la sesión es una consulta sobre estas filas, sin tabla hija que duplique
+  /// cantidad y costo. NULL fuera de producción y en movimientos históricos.
+  production_session_id Int?
   created_at         DateTime?                       @default(now()) @db.Timestamp(6)
   order_items        order_items?                    @relation(fields: [order_item_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   organizations      organizations                   @relation(fields: [organization_id], references: [id], onDelete: Cascade)
@@ -1676,9 +1684,11 @@ model inventory_transactions {
   product_variants   product_variants?               @relation(fields: [product_variant_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   users              users?                          @relation(fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   kds_session        kds_sessions?                   @relation(fields: [kds_session_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  production_session production_sessions?            @relation(fields: [production_session_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@index([organization_id, created_at(sort: Desc)])
   @@index([kds_session_id])
+  @@index([production_session_id])
 }
 
 model order_item_taxes {
@@ -13710,6 +13720,11 @@ model production_orders {
   /// Pantalla dueña de la orden: `kitchen` (Producción) | `plant` (Planta).
   /// NULL = filas anteriores: Planta las manuales con consecutivo, Producción el resto.
   production_site String?                  @db.VarChar(20)
+  /// Sesión de producción con la que se INICIÓ la orden (o se terminó, si pasó
+  /// de borrador a terminada sin iniciarse). NULL = iniciada sin sesión: antes
+  /// de la regla «sin sesión no se produce», o por el flujo de pedidos
+  /// programados. Una orden en curso con NULL puede terminarse sin sesión.
+  production_session_id Int?
 
   store      stores   @relation(fields: [store_id], references: [id], onUpdate: NoAction)
   product    products @relation(fields: [product_id], references: [id], onUpdate: NoAction)
@@ -13717,6 +13732,7 @@ model production_orders {
   sale_order orders?  @relation(fields: [order_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   product_variant product_variants? @relation(fields: [product_variant_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   plant      manufacturing_plants? @relation(fields: [plant_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  production_session production_sessions? @relation(fields: [production_session_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   lines      production_order_lines[]
 
   @@unique([store_id, order_number])
@@ -13733,6 +13749,7 @@ model production_orders {
   @@index([store_id, product_id])
   @@index([store_id, created_at])
   @@index([store_id, plant_id])
+  @@index([production_session_id])
 }
 
 /// Planned vs consumed component line of a production order (manufacturing).
@@ -13802,6 +13819,52 @@ model manufacturing_plants {
 
   @@unique([store_id, name])
   @@index([store_id, is_active])
+}
+
+enum production_session_status_enum {
+  open
+  closed
+}
+
+/// Sesión de producción del día: la jornada de UN usuario produciendo en UNA
+/// tienda (Producción de cocina o Planta). Espejo de `kds_sessions`, atada al
+/// operador y al día de negocio en vez de a una estación.
+///
+/// - Una sola sesión ABIERTA por (tienda, usuario): índice único PARCIAL
+///   `production_sessions_one_open_per_user` (`WHERE status = 'open'`), que
+///   Prisma no sabe expresar y vive solo en la migración.
+/// - Sin sesión activa de hoy no se inicia ni se produce una orden
+///   (`PRODUCTION_SESSION_REQUIRED`). Una sesión abierta de un día anterior está
+///   «vencida»: no autoriza producir (`PRODUCTION_SESSION_EXPIRED`) y se cierra
+///   con un clic que abre la de hoy.
+/// - Los insumos consumidos son `inventory_transactions.production_session_id`:
+///   el movimiento ya existe con cantidad y costo, la FK solo lo atribuye.
+model production_sessions {
+  id            Int                            @id @default(autoincrement())
+  store_id      Int
+  user_id       Int
+  /// Día de negocio (TZ de la tienda) en que se abrió la sesión.
+  business_date DateTime                       @db.Date
+  status        production_session_status_enum @default(open)
+  started_at    DateTime                       @default(now()) @db.Timestamp(6)
+  ended_at      DateTime?                      @db.Timestamp(6)
+  closed_by     Int?
+  closing_notes String?
+  /// Snapshot inmutable al cerrar: insumos consumidos, órdenes producidas y si
+  /// se cerró vencida. Mientras está abierta se calcula en vivo y queda NULL.
+  summary       Json?
+  created_at    DateTime?                      @default(now()) @db.Timestamp(6)
+  updated_at    DateTime?                      @default(now()) @db.Timestamp(6)
+
+  store                  stores                   @relation("production_sessions_store", fields: [store_id], references: [id], onUpdate: NoAction)
+  user                   users                    @relation("production_sessions_user", fields: [user_id], references: [id], onUpdate: NoAction)
+  closed_by_user         users?                   @relation("production_sessions_closed_by", fields: [closed_by], references: [id], onUpdate: NoAction)
+  inventory_transactions inventory_transactions[]
+  production_orders      production_orders[]
+
+  @@index([store_id, status])
+  @@index([store_id, business_date])
+  @@index([user_id, status])
 }
 
 /// Generic per-store consecutive counters (e.g. key=production_order, prefix=OP-).

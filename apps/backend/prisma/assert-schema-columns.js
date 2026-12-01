@@ -39,6 +39,12 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Sesión de producción del día (20270110120000) ---
+  // Todo movimiento de inventario y toda orden de producción nombran estas
+  // columnas en su RETURNING: sin la migración, mover stock da 500.
+  'inventory_transactions.production_session_id',
+  'production_orders.production_session_id',
+  'production_sessions.business_date',
   // --- Promociones por días de la semana (20261216090000) ---
   // Prisma nombra todas las columnas del modelo en cada SELECT: sin la
   // migración, cotizar, cobrar en POS o abrir el carrito ecommerce da 500.

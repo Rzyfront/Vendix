@@ -35,6 +35,7 @@ import {
 } from './production-order-lines.util';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { findPlantLocations } from '../manufacturing/plants/plant-resolution.util';
+import { ProductionSessionsService } from './sessions/production-sessions.service';
 import {
   VendixHttpException,
   ErrorCodes,
@@ -221,6 +222,9 @@ export class ProductionOrdersService {
     private readonly s3Service?: S3Service,
     // S21: quantity / delivery a cancelled linked order restarts with.
     private readonly saleLink?: ProductionSaleLinkService,
+    // Sesión de producción del día: atribuye el consumo a la jornada del
+    // operador. Opcional solo para los specs que construyen el servicio a mano.
+    private readonly sessions?: ProductionSessionsService,
   ) {}
 
   /**
@@ -696,6 +700,9 @@ export class ProductionOrdersService {
       );
     }
     const sourceModule = options?.sourceModule ?? 'production';
+    // Sesión de producción del día del operador: sus insumos consumidos son
+    // estos movimientos (inventory_transactions.production_session_id).
+    const productionSessionId = (await this.sessions?.findActiveSessionId()) ?? null;
 
     // QUI-1013: an order made in a plant works with that plant's locations
     // when the caller did not choose them (restaurant endpoint, sale-linked
@@ -858,6 +865,7 @@ export class ProductionOrdersService {
             source_module: sourceModule,
             user_id: undefined,
             create_movement: true,
+            production_session_id: productionSessionId,
             ...(options?.costingMethod && {
               costing_method: options.costingMethod,
             }),
@@ -904,6 +912,7 @@ export class ProductionOrdersService {
           sourceModule,
           allowOveruse: inventoryPolicy.allowIngredientOveruse,
           inputLocationId: plantInputLocationId,
+          productionSessionId,
         });
         totalConsumedCost += addons.cost;
         consumedLineCount += addons.lines;
@@ -1085,6 +1094,8 @@ export class ProductionOrdersService {
       allowOveruse: boolean;
       /** QUI-1013: the plant's input location; default = each add-on's own. */
       inputLocationId?: number;
+      /** Sesión de producción del día que consume los adicionales. */
+      productionSessionId?: number | null;
     },
   ): Promise<{ cost: number; lines: number; consumptions: LineConsumption[] }> {
     const lines = await tx.order_items.findMany({
@@ -1174,6 +1185,7 @@ export class ProductionOrdersService {
           reason: `Producción #${p.production_order_id} – adiciones (pedido #${p.order_id})`,
           source_module: p.sourceModule,
           create_movement: true,
+          production_session_id: p.productionSessionId ?? null,
           validate_availability: !p.allowOveruse,
           allow_negative: p.allowOveruse,
         },

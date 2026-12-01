@@ -44,12 +44,14 @@ import {
 import {
   ProductionApiScope,
   ProductionOrdersService,
+  ProductionSessionService,
   ProductionSseService,
 } from '../../services';
 import { ProductionDayPager } from '../../utils/production-day-pager';
 import { injectPlantSession } from '../../../../manufacturing/services';
 import { ProductionOrderDetailModalComponent } from '../production-order-detail/production-order-detail-modal.component';
 import { ProductionDaySuppliesComponent } from '../production-day-supplies/production-day-supplies.component';
+import { ProductionSessionBarComponent } from '../production-session-bar/production-session-bar.component';
 
 /** One hour block of the vertical timeline. */
 interface HourGroup {
@@ -84,6 +86,7 @@ const NO_TIME_KEY = 'no-time';
     EmptyStateComponent,
     ProductionOrderDetailModalComponent,
     ProductionDaySuppliesComponent,
+    ProductionSessionBarComponent,
   ],
   template: `
     <div class="w-full overflow-x-hidden">
@@ -127,6 +130,10 @@ const NO_TIME_KEY = 'no-time';
           [loading]="loading() && !data()"
         />
       </div>
+
+      @if (!embedded()) {
+        <app-production-session-bar [refreshToken]="data()" />
+      }
 
       <app-production-day-supplies
         [date]="date()"
@@ -366,6 +373,8 @@ export class ProductionDayListComponent {
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly service = inject(ProductionOrdersService);
+  /** Production session of the day of the current user (shared, server-backed). */
+  readonly productionSession = inject(ProductionSessionService);
   private readonly sse = inject(ProductionSseService);
   private readonly settings = inject(StoreSettingsFacade);
   private readonly toast = inject(ToastService);
@@ -585,11 +594,27 @@ export class ProductionDayListComponent {
         : id === 'consolidated'
           ? this.consolidatedPath()
           : null;
-    if (target) {
+    if (!target) return;
+    const go = () =>
       void this.router.navigate([target], {
         queryParams: { date: this.date(), ...this.plantSession.queryParams() },
       });
+    // «Iniciar producción del día» opens the session of the day on the server
+    // (idempotent; it closes an expired one) before going to the board.
+    if (id !== 'active' || this.productionSession.canProduce()) {
+      go();
+      return;
     }
+    this.productionSession.start().subscribe({
+      next: () => {
+        this.toast.success('Sesión de producción iniciada');
+        go();
+      },
+      error: (err: unknown) =>
+        this.toast.error(
+          typeof err === 'string' ? err : 'No se pudo iniciar la sesión de producción',
+        ),
+    });
   }
 
   openDetail(po: ProductionDayOrder): void {

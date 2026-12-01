@@ -81,6 +81,8 @@ export class StorePrismaService extends BasePrismaService {
     // que el auto-scope por tienda aplica igual que en cash_registers.
     'kds',
     'kds_sessions',
+    // Sesión de producción del día: `store_id` propio, auto-scope por tienda.
+    'production_sessions',
     'layaway_plans',
     'exogenous_reports',
     'bookings',
@@ -1658,6 +1660,11 @@ export class StorePrismaService extends BasePrismaService {
 
   get kds_sessions() {
     return this.scoped_client.kds_sessions;
+  }
+
+  // Sesión de producción del día (tienda + usuario + día de negocio)
+  get production_sessions() {
+    return this.scoped_client.production_sessions;
   }
 
   // Layaway models

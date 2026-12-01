@@ -1302,6 +1302,48 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     ).toHaveLength(1);
   });
 
+  it('sesión de producción: el consumo de insumos y de adiciones queda estampado con la sesión activa; el producto terminado no', async () => {
+    const sessions = { findActiveSessionId: jest.fn().mockResolvedValue(31) };
+    const withSession = new ProductionOrdersService(
+      prismaMock,
+      stock as any,
+      {
+        assertIngredientsAvailable: jest.fn().mockResolvedValue([]),
+        resolveInventoryPolicy: jest
+          .fn()
+          .mockResolvedValue({ allowOversell: false, allowIngredientOveruse: true }),
+      } as any,
+      eventEmitter as any,
+      {} as any,
+      orderStockCommit as any,
+      { signUrl: jest.fn(async (k: string) => `signed:${k}`) } as any,
+      undefined,
+      sessions as any,
+    );
+    setup({});
+
+    await withSession.complete(100, { produced_qty: 3 });
+
+    const movements = stock.updateStock.mock.calls.map((c: unknown[]) => c[0] as any);
+    const consumption = movements.filter((m: any) => m.movement_type === 'consumption');
+    // Harina (receta) + insumo 200 (adición de la línea de venta).
+    expect(consumption.map((m: any) => m.product_id).sort()).toEqual([200, 99].sort());
+    consumption.forEach((m: any) => expect(m.production_session_id).toBe(31));
+    const produced = movements.filter((m: any) => m.movement_type === 'production');
+    expect(produced).toHaveLength(1);
+    expect(produced[0].production_session_id).toBeUndefined();
+  });
+
+  it('sin sesión activa el consumo se registra igual, con production_session_id null', async () => {
+    setup({});
+    await service.complete(100, { produced_qty: 3 });
+    const consumption = stock.updateStock.mock.calls
+      .map((c: unknown[]) => c[0] as any)
+      .filter((m: any) => m.movement_type === 'consumption');
+    expect(consumption.length).toBeGreaterThan(0);
+    consumption.forEach((m: any) => expect(m.production_session_id).toBeNull());
+  });
+
   it('manual order still enforces whole recipe batches', async () => {
     setup({ order: linkedOrder({ order_id: null }) });
     await expect(service.complete(100, { produced_qty: 3 })).rejects.toMatchObject({
