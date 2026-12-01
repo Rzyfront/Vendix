@@ -71,6 +71,12 @@ const TAXES_SUB_TABS: AccountingSubTab[] = [
     route: '/admin/accounting/taxes/withholding/certificates',
   },
   {
+    id: 'withholding-received-certificates',
+    label: 'Certificados recibidos',
+    icon: 'file-check',
+    route: '/admin/accounting/taxes/withholding/received-certificates',
+  },
+  {
     id: 'ica',
     label: 'Tarifas ICA',
     icon: 'landmark',

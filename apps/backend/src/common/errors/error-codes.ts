@@ -5072,6 +5072,12 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'Error calculating withholding tax',
   },
+  WHT_ORDER_WITHOUT_SUFFERED_WITHHOLDING: {
+    code: 'WHT_ORDER_WITHOUT_SUFFERED_WITHHOLDING',
+    httpStatus: 400,
+    devMessage:
+      'Esta venta no tiene retención del cliente; no requiere certificado de retención.',
+  },
 
   // Exogenous Reports
   EXO_REPORT_NOT_FOUND: {

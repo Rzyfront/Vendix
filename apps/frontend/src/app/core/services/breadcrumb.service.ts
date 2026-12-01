@@ -1659,6 +1659,12 @@ export class BreadcrumbService {
       icon: 'printer',
     },
     {
+      path: '/admin/accounting/taxes/withholding/received-certificates',
+      title: 'Certificados recibidos de clientes',
+      parent: 'Impuestos',
+      icon: 'file-check',
+    },
+    {
       path: '/admin/accounting/taxes/exogenous',
       title: 'Info Exógena',
       parent: 'Impuestos',

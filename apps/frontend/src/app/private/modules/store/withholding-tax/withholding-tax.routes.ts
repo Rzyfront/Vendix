@@ -33,6 +33,14 @@ export const withholdingTaxRoutes: Routes = [
             m => m.WithholdingCertificateViewerComponent,
           ),
       },
+      {
+        // QUI-576 — certificados que los clientes agentes retenedores entregan por cada venta.
+        path: 'received-certificates',
+        loadComponent: () =>
+          import('./components/withholding-received-certificates.component').then(
+            m => m.WithholdingReceivedCertificatesComponent,
+          ),
+      },
       { path: '**', redirectTo: 'concepts' },
     ],
   },

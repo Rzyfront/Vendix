@@ -11,6 +11,7 @@ import { PosPaymentService } from '../../services/pos-payment.service';
 import { PosRestaurantIntegrationService } from '../../services/pos-restaurant-integration.service';
 import { StoreOrdersService } from '../../../orders/services/store-orders.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { PosWithholdingCertificateService } from '../../services/pos-withholding-certificate.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -377,6 +378,11 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         // El servicio real inyecta HttpClient y este spec no lo provee; el
         // shell solo lee el estado compartido del pedido programado.
         { provide: PosScheduledOrderService, useValue: scheduledMock },
+        // QUI-576 — el real inyecta HttpClient (subida del certificado).
+        {
+          provide: PosWithholdingCertificateService,
+          useValue: { pendingFile: signal(null), finishSale: () => {}, clearPending: () => {} },
+        },
         {
           provide: MenuFilterService,
           useValue: {

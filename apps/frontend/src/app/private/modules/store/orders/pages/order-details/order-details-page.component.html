@@ -3283,7 +3283,12 @@
     <div class="max-w-[1600px] mx-auto mt-4">
       <app-card shadow="sm" [responsivePadding]="true">
         <h3 class="text-sm font-semibold text-text-primary mb-3">Documentos</h3>
-        <app-record-documents subjectType="order" [subjectId]="orderData.id"></app-record-documents>
+        <!-- QUI-576 — certificado de retención del cliente agente retenedor. -->
+        <app-order-withholding-certificate
+          [orderId]="orderData.id"
+          (uploaded)="orderDocuments.load()"
+        ></app-order-withholding-certificate>
+        <app-record-documents #orderDocuments subjectType="order" [subjectId]="orderData.id"></app-record-documents>
       </app-card>
     </div>
 
