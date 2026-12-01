@@ -7802,6 +7802,12 @@ export const ErrorCodes = {
     devMessage:
       'La planta tiene órdenes de producción abiertas: termínalas, cancélalas o muévelas a otra planta antes de desactivarla',
   },
+  MFG_PLANT_DEFAULT_LOCKED: {
+    code: 'MFG_PLANT_DEFAULT_LOCKED',
+    httpStatus: 409,
+    devMessage:
+      'Es la planta por defecto: marca otra planta como «Planta por defecto» antes de desactivarla',
+  },
 
   // ── Kitchen Fire (Restaurant Suite Fase D) ─────────────────────────
   KITCHEN_FIRE_ORDER_NOT_FOUND: {

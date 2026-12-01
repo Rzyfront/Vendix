@@ -37,6 +37,11 @@ import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.ut
 import { findPlantLocations } from '../manufacturing/plants/plant-resolution.util';
 import { ProductionSessionsService } from './sessions/production-sessions.service';
 import {
+  ProductionAttribution,
+  attributionFields,
+  sessionAttribution,
+} from './sessions/production-attribution.util';
+import {
   VendixHttpException,
   ErrorCodes,
 } from '../../../common/errors';
@@ -243,6 +248,22 @@ export class ProductionOrdersService {
    */
   async assertProductionSession(): Promise<number | null> {
     return (await this.sessions?.assertCanProduce()) ?? null;
+  }
+
+  /**
+   * Sesión a la que va el consumo de una orden de la planta `plantId`: la del
+   * operador si produce en esa planta; si no, la abierta de hoy de esa planta;
+   * sin ella, consumo pendiente (planta + día) que reclama la primera sesión de
+   * ese día en esa planta. Sin planta en la orden, la del operador.
+   */
+  private async attributeProduction(
+    actorSessionId: number | null,
+    plantId: number | null | undefined,
+  ): Promise<ProductionAttribution> {
+    if (actorSessionId == null || plantId == null || !this.sessions) {
+      return sessionAttribution(actorSessionId);
+    }
+    return this.sessions.attributeToPlant(actorSessionId, plantId);
   }
 
   /**
@@ -696,6 +717,11 @@ export class ProductionOrdersService {
     // que ya estaba en curso: su consumo se atribuye a la sesión de quien la
     // termina (inventory_transactions.production_session_id).
     const productionSessionId = await this.assertProductionSession();
+    // El consumo va a la sesión del día de la planta que produce la orden.
+    const attribution = await this.attributeProduction(
+      productionSessionId,
+      (order as { plant_id?: number | null }).plant_id,
+    );
 
     // Stock columns (stock_levels.quantity_on_hand,
     // inventory_cost_layers.quantity_remaining) are Int. The produced quantity
@@ -894,7 +920,7 @@ export class ProductionOrdersService {
             source_module: sourceModule,
             user_id: undefined,
             create_movement: true,
-            production_session_id: productionSessionId,
+            ...attributionFields(attribution),
             ...(options?.costingMethod && {
               costing_method: options.costingMethod,
             }),
@@ -942,7 +968,7 @@ export class ProductionOrdersService {
           // QUI-1000 R4: an add-on is consumed as a product (oversell policy).
           allowOversell: inventoryPolicy.allowOversell,
           inputLocationId: plantInputLocationId,
-          productionSessionId,
+          attribution,
         });
         totalConsumedCost += addons.cost;
         consumedLineCount += addons.lines;
@@ -1002,9 +1028,9 @@ export class ProductionOrdersService {
           updated_at: new Date(),
           // Una orden iniciada sin sesión (p. ej. por un pedido programado)
           // queda ligada a la jornada de quien la produce.
-          ...(productionSessionId != null &&
+          ...(attribution.production_session_id != null &&
             (order as { production_session_id?: number | null }).production_session_id ==
-              null && { production_session_id: productionSessionId }),
+              null && { production_session_id: attribution.production_session_id }),
           ...(hookData ?? {}),
         },
         include: {
@@ -1135,8 +1161,8 @@ export class ProductionOrdersService {
       allowOversell: boolean;
       /** QUI-1013: the plant's input location; default = each add-on's own. */
       inputLocationId?: number;
-      /** Sesión de producción del día que consume los adicionales. */
-      productionSessionId?: number | null;
+      /** Sesión de producción del día (o planta + día pendientes) que consume los adicionales. */
+      attribution?: ProductionAttribution;
     },
   ): Promise<{
     cost: number;
@@ -1248,7 +1274,7 @@ export class ProductionOrdersService {
           reason: `Producción #${p.production_order_id} – adiciones (pedido #${p.order_id})`,
           source_module: p.sourceModule,
           create_movement: true,
-          production_session_id: p.productionSessionId ?? null,
+          ...attributionFields(p.attribution),
           validate_availability: !p.allowOversell,
           allow_negative: p.allowOversell,
         },

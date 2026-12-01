@@ -1368,6 +1368,7 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
       stock as any,
       {
         assertIngredientsAvailable: jest.fn().mockResolvedValue([]),
+        assertLinesAvailable: jest.fn().mockResolvedValue([]),
         resolveInventoryPolicy: jest
           .fn()
           .mockResolvedValue({ allowOversell: false, allowIngredientOveruse: true }),
@@ -1396,6 +1397,56 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
       expect.objectContaining({
         data: expect.objectContaining({ status: 'completed', production_session_id: 31 }),
       }),
+    );
+  });
+
+  it('planta: el consumo (receta + adiciones) de una orden de otra planta va a la sesión de esa planta; sin ella queda pendiente con planta y día', async () => {
+    const pending = {
+      production_session_id: null,
+      production_plant_id: 5,
+      production_business_date: new Date('2026-12-01T00:00:00.000Z'),
+    };
+    const sessions = {
+      assertCanProduce: jest.fn().mockResolvedValue(31),
+      attributeToPlant: jest.fn().mockResolvedValue(pending),
+    };
+    const withSession = new ProductionOrdersService(
+      prismaMock,
+      stock as any,
+      {
+        assertIngredientsAvailable: jest.fn().mockResolvedValue([]),
+        assertLinesAvailable: jest.fn().mockResolvedValue([]),
+        resolveInventoryPolicy: jest
+          .fn()
+          .mockResolvedValue({ allowOversell: false, allowIngredientOveruse: true }),
+      } as any,
+      eventEmitter as any,
+      {} as any,
+      orderStockCommit as any,
+      { signUrl: jest.fn(async (k: string) => `signed:${k}`) } as any,
+      undefined,
+      sessions as any,
+    );
+    prismaMock.manufacturing_plants ??= { findFirst: jest.fn().mockResolvedValue(null) };
+    setup({ order: linkedOrder({ plant_id: 5 }) });
+
+    await withSession.complete(100, { produced_qty: 3 });
+
+    expect(sessions.attributeToPlant).toHaveBeenCalledWith(31, 5);
+    const consumption = stock.updateStock.mock.calls
+      .map((c: unknown[]) => c[0] as any)
+      .filter((m: any) => m.movement_type === 'consumption');
+    expect(consumption.map((m: any) => m.product_id).sort()).toEqual([200, 99].sort());
+    consumption.forEach((m: any) => {
+      expect(m).toMatchObject({
+        production_plant_id: 5,
+        production_business_date: pending.production_business_date,
+      });
+      expect(m).not.toHaveProperty('production_session_id');
+    });
+    // Sin sesión de esa planta la orden no queda ligada a ninguna sesión.
+    expect(tx.production_orders.update.mock.calls[0][0].data).not.toHaveProperty(
+      'production_session_id',
     );
   });
 

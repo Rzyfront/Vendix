@@ -96,14 +96,14 @@ describe('ProductionSaleLinkService (QUI-995)', () => {
     expect(Number(tx.production_orders.create.mock.calls[0][0].data.planned_qty)).toBe(5);
   });
 
-  it('QUI-1013: a sale-linked order goes to the main plant (first active by id) of the sale store', async () => {
+  it('QUI-1013: a sale-linked order goes to the default plant (marked is_default, else first active by id) of the sale store', async () => {
     // A plant order (manufacturing store); kitchen orders never take a plant.
     setup(sale([{ id: 1, product_id: 50, quantity: 2 }], { stores: { industries: ['manufacturing'] } }));
     tx.manufacturing_plants.findFirst.mockResolvedValue({ id: 3 });
     await service.ensureForOrder(77);
     expect(tx.manufacturing_plants.findFirst).toHaveBeenCalledWith({
       where: { store_id: 1, is_active: true },
-      orderBy: { id: 'asc' },
+      orderBy: [{ is_default: 'desc' }, { id: 'asc' }],
       select: { id: true },
     });
     expect(tx.production_orders.create.mock.calls[0][0].data.plant_id).toBe(3);

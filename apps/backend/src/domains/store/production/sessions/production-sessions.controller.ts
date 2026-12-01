@@ -13,7 +13,10 @@ import { ResponseService } from '@common/responses/response.service';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { ProductionSessionsService } from './production-sessions.service';
-import { CloseProductionSessionDto } from './production-session.dto';
+import {
+  CloseProductionSessionDto,
+  StartProductionSessionDto,
+} from './production-session.dto';
 
 /**
  * Sesión de producción del día. La comparten Producción (cocina) y Planta
@@ -41,8 +44,8 @@ export class ProductionSessionsController {
   @Post('start')
   @HttpCode(HttpStatus.OK)
   @Permissions('store:production_orders:update', 'store:manufacturing:orders:update')
-  async start() {
-    const result = await this.sessionsService.start();
+  async start(@Body() dto: StartProductionSessionDto) {
+    const result = await this.sessionsService.start(dto);
     return this.responseService.success(result, 'Sesión de producción iniciada');
   }
 

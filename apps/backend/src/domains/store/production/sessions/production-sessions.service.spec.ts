@@ -26,11 +26,16 @@ type FakeSession = {
   closed_by: number | null;
   closing_notes: string | null;
   summary: unknown;
+  plant_id?: number | null;
   user: { id: number; first_name: string; last_name: string };
 };
 
+type FakePlant = { id: number; store_id: number; name: string; is_active: boolean; is_default: boolean };
+
 type FakeTxn = {
   production_session_id: number | null;
+  production_plant_id?: number | null;
+  production_business_date?: Date | null;
   product_id: number;
   product_variant_id: number | null;
   quantity_change: number;
@@ -38,14 +43,20 @@ type FakeTxn = {
   product_variants: { name: string } | null;
 };
 
+function same(a: unknown, b: unknown): boolean {
+  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+  return (a ?? null) === (b ?? null);
+}
+
 function matches(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
-  return Object.entries(where).every(([k, v]) => v === undefined || row[k] === v);
+  return Object.entries(where).every(([k, v]) => v === undefined || same(row[k], v));
 }
 
 describe('ProductionSessionsService', () => {
   let sessions: FakeSession[];
   let txns: FakeTxn[];
   let ordersBySession: Record<number, number>;
+  let plants: FakePlant[];
   let service: ProductionSessionsService;
   let roles: string[];
   let nextId: number;
@@ -70,6 +81,7 @@ describe('ProductionSessionsService', () => {
     sessions = [];
     txns = [];
     ordersBySession = {};
+    plants = [];
     roles = [];
     nextId = 1;
 
@@ -87,6 +99,11 @@ describe('ProductionSessionsService', () => {
             .sort((a, b) => b.started_at.getTime() - a.started_at.getTime());
           return rows[0] ?? null;
         }),
+        findMany: jest.fn(async ({ where }: any) =>
+          sessions
+            .filter((s) => matches(s as any, where))
+            .sort((a, b) => a.started_at.getTime() - b.started_at.getTime()),
+        ),
         create: jest.fn(async ({ data }: any) => {
           const clash = sessions.some(
             (s) => s.store_id === data.store_id && s.user_id === data.user_id && s.status === 'open',
@@ -105,6 +122,24 @@ describe('ProductionSessionsService', () => {
       inventory_transactions: {
         findMany: jest.fn(async ({ where }: any) =>
           txns.filter((t) => t.production_session_id === where.production_session_id),
+        ),
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          const rows = txns.filter((t) => matches(t as any, where));
+          rows.forEach((t) => Object.assign(t, data));
+          return { count: rows.length };
+        }),
+      },
+      manufacturing_plants: {
+        findFirst: jest.fn(async ({ where, orderBy }: any) => {
+          const rows = plants
+            .filter((p) => matches(p as any, where))
+            .sort((a, b) =>
+              Array.isArray(orderBy) ? Number(b.is_default) - Number(a.is_default) || a.id - b.id : a.id - b.id,
+            );
+          return rows[0] ?? null;
+        }),
+        findMany: jest.fn(async ({ where }: any) =>
+          plants.filter((p) => matches(p as any, where)).sort((a, b) => a.id - b.id),
         ),
       },
       production_orders: {
@@ -289,6 +324,81 @@ describe('ProductionSessionsService', () => {
     sessions.push(session({ user_id: USER_ID + 1 }));
     await expect(service.assertCanProduce()).rejects.toMatchObject({
       errorCode: 'PRODUCTION_SESSION_REQUIRED',
+    });
+  });
+
+  describe('planta de la sesión', () => {
+    const plant = (over: Partial<FakePlant>): FakePlant => ({
+      id: 1, store_id: STORE_ID, name: 'Cocina', is_active: true, is_default: false, ...over,
+    });
+    const flour = { name: 'Harina', sku: 'HAR', stock_unit: 'g' };
+
+    it('sin elegir planta, la sesión queda en la planta por defecto (la marcada, no la de menor id) y la vista la muestra', async () => {
+      plants.push(plant({ id: 1, name: 'Cocina' }), plant({ id: 2, name: 'Panadería', is_default: true }));
+
+      const view = await service.start();
+
+      expect(sessions[0].plant_id).toBe(2);
+      expect(view).toMatchObject({ plant_id: 2 });
+      const current = await service.getCurrent();
+      expect(current).toMatchObject({
+        default_plant_id: 2,
+        plants: [
+          { id: 1, name: 'Cocina', is_default: false },
+          { id: 2, name: 'Panadería', is_default: true },
+        ],
+      });
+    });
+
+    it('con una sola planta activa, esa es la por defecto aunque no esté marcada; elegir una planta inactiva responde MFG_PLANT_INACTIVE', async () => {
+      plants.push(plant({ id: 4 }), plant({ id: 5, is_active: false }));
+
+      await expect(service.start({ plant_id: 5 })).rejects.toMatchObject({
+        errorCode: 'MFG_PLANT_INACTIVE',
+      });
+      expect(sessions).toHaveLength(0);
+      await service.start();
+      expect(sessions[0].plant_id).toBe(4);
+    });
+
+    it('al abrirse reclama el consumo pendiente de pedidos programados de SU planta y SU día, no el de otra planta u otro día', async () => {
+      plants.push(plant({ id: 1 }), plant({ id: 2, is_default: true }));
+      const today = new Date('2026-11-30T00:00:00.000Z');
+      const base = { product_variant_id: null, products: flour, product_variants: null };
+      txns.push(
+        { ...base, production_session_id: null, production_plant_id: 2, production_business_date: today, product_id: 1, quantity_change: -300 },
+        { ...base, production_session_id: null, production_plant_id: 1, production_business_date: today, product_id: 1, quantity_change: -50 },
+        { ...base, production_session_id: null, production_plant_id: 2, production_business_date: new Date('2026-11-29T00:00:00.000Z'), product_id: 1, quantity_change: -70 },
+      );
+
+      const view = await service.start({ plant_id: 2 });
+
+      expect(txns.map((t) => t.production_session_id)).toEqual([view.id, null, null]);
+      expect(view.consumption.supplies).toEqual([
+        expect.objectContaining({ product_id: 1, quantity: 300 }),
+      ]);
+    });
+
+    it('attributeToPlant: la sesión del operador si es de esa planta; si no, la abierta de hoy de esa planta; sin ella, pendiente con planta y día', async () => {
+      const mine = session({ plant_id: 1 });
+      sessions.push(mine);
+      await expect(service.attributeToPlant(mine.id, 1)).resolves.toEqual({
+        production_session_id: mine.id,
+        production_plant_id: null,
+        production_business_date: null,
+      });
+
+      await expect(service.attributeToPlant(mine.id, 2)).resolves.toEqual({
+        production_session_id: null,
+        production_plant_id: 2,
+        production_business_date: new Date('2026-11-30T00:00:00.000Z'),
+      });
+
+      const bakery = session({ user_id: OTHER_USER_ID, plant_id: 2 });
+      sessions.push(bakery);
+      await expect(service.attributeToPlant(mine.id, 2)).resolves.toMatchObject({
+        production_session_id: bakery.id,
+      });
     });
   });
 });

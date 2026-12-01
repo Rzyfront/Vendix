@@ -1677,6 +1677,13 @@ model inventory_transactions {
   /// la sesión es una consulta sobre estas filas, sin tabla hija que duplique
   /// cantidad y costo. NULL fuera de producción y en movimientos históricos.
   production_session_id Int?
+  /// Planta que produjo el consumo de un pedido programado que se registró SIN
+  /// sesión abierta de esa planta. Junto con `production_business_date` deja el
+  /// consumo pendiente de atribuir: la primera sesión que se abra ese día en esa
+  /// planta lo reclama (`production_session_id`). NULL en el resto de movimientos.
+  production_plant_id      Int?
+  /// Día de negocio (TZ de la tienda) del consumo pendiente de atribuir.
+  production_business_date DateTime?                 @db.Date
   created_at         DateTime?                       @default(now()) @db.Timestamp(6)
   order_items        order_items?                    @relation(fields: [order_item_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   organizations      organizations                   @relation(fields: [organization_id], references: [id], onDelete: Cascade)
@@ -1685,10 +1692,12 @@ model inventory_transactions {
   users              users?                          @relation(fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   kds_session        kds_sessions?                   @relation(fields: [kds_session_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   production_session production_sessions?            @relation(fields: [production_session_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  production_plant   manufacturing_plants?           @relation("inventory_transactions_production_plant", fields: [production_plant_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@index([organization_id, created_at(sort: Desc)])
   @@index([kds_session_id])
   @@index([production_session_id])
+  @@index([production_plant_id, production_business_date], map: "inventory_transactions_production_plant_date_idx")
 }
 
 model order_item_taxes {
@@ -13723,7 +13732,8 @@ model production_orders {
   /// Sesión de producción con la que se INICIÓ la orden (o se terminó, si pasó
   /// de borrador a terminada sin iniciarse). NULL = iniciada sin sesión: antes
   /// de la regla «sin sesión no se produce», o por el flujo de pedidos
-  /// programados. Una orden en curso con NULL puede terminarse sin sesión.
+  /// programados. NULL no impide terminarla: al completar se estampa la sesión
+  /// de quien la termina (completar siempre exige sesión activa).
   production_session_id Int?
 
   store      stores   @relation(fields: [store_id], references: [id], onUpdate: NoAction)
@@ -13798,7 +13808,9 @@ model manufacturing_settings {
 /// (production_orders.plant_id is ON DELETE RESTRICT). Locations are nullable
 /// only for the plant backfilled from a `manufacturing_settings` row without
 /// defaults: NULL keeps today's resolution (the component's / product's own
-/// default location). The "main" plant is the active plant with the lowest id.
+/// default location). The default plant (`is_default`) receives the products
+/// without their own plant; without a marked default, the active plant with the
+/// lowest id plays that role.
 model manufacturing_plants {
   id                 Int       @id @default(autoincrement())
   store_id           Int
@@ -13807,6 +13819,11 @@ model manufacturing_plants {
   output_location_id Int?
   manager_user_id    Int?
   is_active          Boolean   @default(true)
+  /// Planta por defecto de la tienda: produce lo que no tiene planta propia.
+  /// Una sola por tienda: índice único PARCIAL
+  /// `manufacturing_plants_one_default_per_store` (`WHERE is_default`), que
+  /// Prisma no sabe expresar y vive solo en la migración.
+  is_default         Boolean   @default(false)
   created_at         DateTime? @default(now()) @db.Timestamp(6)
   updated_at         DateTime? @default(now()) @db.Timestamp(6)
 
@@ -13816,6 +13833,8 @@ model manufacturing_plants {
   manager           users?               @relation("manufacturing_plants_manager", fields: [manager_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   production_orders production_orders[]
   products_produced products[]           @relation("products_production_plant")
+  production_sessions production_sessions[]
+  pending_production_consumption inventory_transactions[] @relation("inventory_transactions_production_plant")
 
   @@unique([store_id, name])
   @@index([store_id, is_active])
@@ -13850,6 +13869,8 @@ model production_sessions {
   ended_at      DateTime?                      @db.Timestamp(6)
   closed_by     Int?
   closing_notes String?
+  /// Planta en la que produce el operador. NULL = tienda sin plantas.
+  plant_id      Int?
   /// Snapshot inmutable al cerrar: insumos consumidos, órdenes producidas y si
   /// se cerró vencida. Mientras está abierta se calcula en vivo y queda NULL.
   summary       Json?
@@ -13859,12 +13880,14 @@ model production_sessions {
   store                  stores                   @relation("production_sessions_store", fields: [store_id], references: [id], onUpdate: NoAction)
   user                   users                    @relation("production_sessions_user", fields: [user_id], references: [id], onUpdate: NoAction)
   closed_by_user         users?                   @relation("production_sessions_closed_by", fields: [closed_by], references: [id], onUpdate: NoAction)
+  plant                  manufacturing_plants?    @relation(fields: [plant_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   inventory_transactions inventory_transactions[]
   production_orders      production_orders[]
 
   @@index([store_id, status])
   @@index([store_id, business_date])
   @@index([user_id, status])
+  @@index([plant_id, business_date, status])
 }
 
 /// Generic per-store consecutive counters (e.g. key=production_order, prefix=OP-).

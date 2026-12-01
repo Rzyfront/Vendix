@@ -7,7 +7,17 @@ import {
   localDateString,
   resolveStoreTimezone,
 } from '../../../../common/utils/store-timezone.util';
-import { CloseProductionSessionDto } from './production-session.dto';
+import {
+  CloseProductionSessionDto,
+  StartProductionSessionDto,
+} from './production-session.dto';
+import { findDefaultPlantId } from '../../manufacturing/plants/plant-resolution.util';
+import {
+  ProductionAttribution,
+  claimPendingConsumption,
+  resolvePlantAttribution,
+  sessionAttribution,
+} from './production-attribution.util';
 
 /** Roles que pueden cerrar la sesión de otro usuario (espejo del KDS). */
 const PRIVILEGED_ROLES = ['owner', 'admin', 'super_admin'];
@@ -39,9 +49,12 @@ export interface ProductionSessionConsumption {
   orders_started: number;
 }
 
-type SessionRow = Prisma.production_sessionsGetPayload<{
-  include: { user: { select: { id: true; first_name: true; last_name: true } } };
-}>;
+const SESSION_INCLUDE = {
+  user: { select: { id: true, first_name: true, last_name: true } },
+  plant: { select: { id: true, name: true } },
+} satisfies Prisma.production_sessionsInclude;
+
+type SessionRow = Prisma.production_sessionsGetPayload<{ include: typeof SESSION_INCLUDE }>;
 
 /** Día de negocio de una columna `@db.Date` como `YYYY-MM-DD`. */
 export function businessDateString(value: Date): string {
@@ -98,8 +111,37 @@ export class ProductionSessionsService {
     return this.prisma.production_sessions.findFirst({
       where: { store_id: storeId, user_id: userId, status: 'open' },
       orderBy: { started_at: 'desc' },
-      include: { user: { select: { id: true, first_name: true, last_name: true } } },
+      include: SESSION_INCLUDE,
     });
+  }
+
+  /**
+   * Plantas activas para elegir al iniciar la sesión, con la planta por
+   * defecto marcada (la `is_default`, o la activa de menor id).
+   */
+  private async plantChoices(storeId: number) {
+    const plants = await this.prisma.manufacturing_plants.findMany({
+      where: { store_id: storeId, is_active: true },
+      orderBy: { id: 'asc' },
+      select: { id: true, name: true, is_default: true },
+    });
+    const defaultId = plants.find((p) => p.is_default)?.id ?? plants[0]?.id ?? null;
+    return {
+      default_plant_id: defaultId,
+      plants: plants.map((p) => ({ id: p.id, name: p.name, is_default: p.id === defaultId })),
+    };
+  }
+
+  /** Planta de la sesión: la pedida (activa, de la tienda) o la por defecto. */
+  private async resolveSessionPlant(storeId: number, plantId?: number): Promise<number | null> {
+    if (plantId == null) return findDefaultPlantId(this.prisma, storeId);
+    const plant = await this.prisma.manufacturing_plants.findFirst({
+      where: { id: plantId, store_id: storeId },
+      select: { id: true, is_active: true },
+    });
+    if (!plant) throw new VendixHttpException(ErrorCodes.MFG_PLANT_NOT_FOUND);
+    if (!plant.is_active) throw new VendixHttpException(ErrorCodes.MFG_PLANT_INACTIVE);
+    return plant.id;
   }
 
   /**
@@ -110,11 +152,15 @@ export class ProductionSessionsService {
   async getCurrent() {
     const { storeId, userId } = this.requireContext();
     const today = await this.today(storeId);
-    const open = await this.findOpenForUser(storeId, userId);
+    const [open, choices] = await Promise.all([
+      this.findOpenForUser(storeId, userId),
+      this.plantChoices(storeId),
+    ]);
     return {
       today,
       server_now: new Date().toISOString(),
       session: open ? await this.toView(open, today) : null,
+      ...choices,
     };
   }
 
@@ -123,27 +169,37 @@ export class ProductionSessionsService {
    * devuelve tal cual (doble clic, dos pestañas). Con una sesión VENCIDA (de un
    * día anterior) la cierra primero —marcada `closed_as_expired`— y abre la de
    * hoy: es el clic «Cerrar y empezar la de hoy».
+   *
+   * La sesión queda ligada a una planta: la elegida o, sin elegir, la planta
+   * por defecto (NULL si la tienda no tiene plantas). Al abrirse reclama el
+   * consumo de pedidos programados que su planta registró hoy sin sesión.
    */
-  async start() {
+  async start(dto: StartProductionSessionDto = {}) {
     const { storeId, userId } = this.requireContext();
     const today = await this.today(storeId);
     const open = await this.findOpenForUser(storeId, userId);
-    if (open) {
-      if (sessionState(open, today) === 'active') return this.toView(open, today);
-      await this.closeRow(open, userId, today, { closing_notes: null });
-    }
+    if (open && sessionState(open, today) === 'active') return this.toView(open, today);
+    const plantId = await this.resolveSessionPlant(storeId, dto.plant_id);
+    if (open) await this.closeRow(open, userId, today, { closing_notes: null });
 
     const now = new Date();
     try {
-      await this.prisma.production_sessions.create({
+      const created = await this.prisma.production_sessions.create({
         data: {
           store_id: storeId,
           user_id: userId,
+          plant_id: plantId,
           business_date: new Date(`${today}T00:00:00.000Z`),
           status: 'open',
           started_at: now,
           updated_at: now,
         },
+        select: { id: true },
+      });
+      await claimPendingConsumption(this.prisma, {
+        sessionId: created.id,
+        plantId,
+        businessDate: today,
       });
     } catch (error) {
       // Índice único parcial `production_sessions_one_open_per_user`: otra
@@ -160,7 +216,7 @@ export class ProductionSessionsService {
     const { storeId, userId } = this.requireContext();
     const session = await this.prisma.production_sessions.findFirst({
       where: { id: sessionId, store_id: storeId },
-      include: { user: { select: { id: true, first_name: true, last_name: true } } },
+      include: SESSION_INCLUDE,
     });
     if (!session) throw new VendixHttpException(ErrorCodes.PRODUCTION_SESSION_NOT_FOUND);
     if (session.status === 'closed') {
@@ -181,7 +237,7 @@ export class ProductionSessionsService {
     const { storeId } = this.requireContext();
     const session = await this.prisma.production_sessions.findFirst({
       where: { id: sessionId, store_id: storeId },
-      include: { user: { select: { id: true, first_name: true, last_name: true } } },
+      include: SESSION_INCLUDE,
     });
     if (!session) throw new VendixHttpException(ErrorCodes.PRODUCTION_SESSION_NOT_FOUND);
     return this.toView(session, await this.today(storeId));
@@ -205,6 +261,35 @@ export class ProductionSessionsService {
       });
     }
     return open.id;
+  }
+
+  /**
+   * A qué sesión va el consumo de una orden de la planta `plantId` que completa
+   * el operador con la sesión `actorSessionId` (ya validada por
+   * `assertCanProduce`): la del operador si es de esa planta (o si la orden o la
+   * sesión no tienen planta); si no, la sesión abierta de hoy de esa planta; y
+   * sin ella, consumo pendiente con planta + día (ver
+   * `production-attribution.util`).
+   */
+  async attributeToPlant(
+    actorSessionId: number,
+    plantId: number | null,
+  ): Promise<ProductionAttribution> {
+    if (plantId == null) return sessionAttribution(actorSessionId);
+    const { storeId, userId } = this.requireContext();
+    const actor = await this.prisma.production_sessions.findFirst({
+      where: { id: actorSessionId, store_id: storeId },
+      select: { plant_id: true },
+    });
+    if (!actor || actor.plant_id == null || actor.plant_id === plantId) {
+      return sessionAttribution(actorSessionId);
+    }
+    return resolvePlantAttribution(this.prisma, {
+      storeId,
+      plantId,
+      today: await this.today(storeId),
+      actorUserId: userId,
+    });
   }
 
   /**
@@ -299,6 +384,8 @@ export class ProductionSessionsService {
       store_id: session.store_id,
       user_id: session.user_id,
       user: session.user ?? null,
+      plant_id: session.plant_id ?? null,
+      plant: session.plant ?? null,
       business_date: businessDateString(session.business_date),
       status: session.status,
       state,

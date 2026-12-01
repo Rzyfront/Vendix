@@ -51,6 +51,9 @@ export class InventoryTransactionsService {
           // Sesión de producción del día: atribuye el consumo de Producción/Planta
           // a la jornada del operador (espejo de `kds_session_id`).
           production_session_id: data.productionSessionId ?? null,
+          // Consumo sin sesión de su planta: queda pendiente con planta + día.
+          production_plant_id: data.productionPlantId ?? null,
+          production_business_date: data.productionBusinessDate ?? null,
           // QUI-651 — costo del movimiento por fila. Habilita el historial y el
           // resumen de consumo por turno sin recomputar, que no serviría porque
           // las capas FIFO ya se movieron.

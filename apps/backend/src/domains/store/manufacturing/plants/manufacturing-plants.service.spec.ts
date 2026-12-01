@@ -48,7 +48,11 @@ describe('ManufacturingPlantsService', () => {
           return { id: row.id };
         }),
         updateMany: jest.fn(async () => ({ count: 1 })),
+        count: jest.fn(async ({ where }: Row) =>
+          plants.filter((p) => p.is_active === where.is_active && p.id !== where.NOT?.id).length,
+        ),
       },
+      $transaction: jest.fn(async (cb: (tx: unknown) => unknown) => cb(prisma)),
       inventory_locations: { findFirst: jest.fn().mockResolvedValue({ id: 10 }) },
       store_users: {
         findFirst: jest.fn().mockResolvedValue({ id: 1 }),
@@ -233,6 +237,76 @@ describe('ManufacturingPlantsService', () => {
       await expect(service.resolveForOrder(555)).rejects.toMatchObject({
         errorCode: 'MFG_PLANT_NOT_FOUND',
       });
+    });
+  });
+
+  describe('planta por defecto', () => {
+    /** Applies the real updateMany writes, enforcing the one-default-per-store partial index. */
+    const applyWrites = () => {
+      prisma.manufacturing_plants.updateMany.mockImplementation(async ({ where, data }: Row) => {
+        const rows = plants.filter(
+          (p) =>
+            (where.id === undefined || p.id === where.id) &&
+            (where.store_id === undefined || p.store_id === where.store_id) &&
+            (where.is_default === undefined || !!p.is_default === where.is_default) &&
+            (where.NOT?.id === undefined || p.id !== where.NOT.id),
+        );
+        rows.forEach((p) => Object.assign(p, data));
+        const defaults = plants.filter((p) => p.store_id === 1 && p.is_default);
+        if (defaults.length > 1) throw Object.assign(new Error('unique'), { code: 'P2002' });
+        return { count: rows.length };
+      });
+    };
+
+    it('marcar una planta desmarca la anterior en la misma transacción: queda una sola por tienda', async () => {
+      plants = [plant({ id: 1, is_default: true }), plant({ id: 2, name: 'Panadería' })];
+      applyWrites();
+
+      const result = await service.setDefault(2);
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(plants.filter((p) => p.is_default).map((p) => p.id)).toEqual([2]);
+      expect(result).toMatchObject({ id: 2 });
+      // The previous default is cleared before the new one is set.
+      const writes = prisma.manufacturing_plants.updateMany.mock.calls.map((c: Row[]) => c[0].data.is_default);
+      expect(writes).toEqual([false, true]);
+    });
+
+    it('una planta inactiva no puede ser la por defecto', async () => {
+      plants = [plant({ id: 1 }), plant({ id: 2, is_active: false })];
+      await expect(service.setDefault(2)).rejects.toMatchObject({ errorCode: 'MFG_PLANT_INACTIVE' });
+      expect(prisma.manufacturing_plants.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('no se desactiva la planta por defecto sin elegir otra', async () => {
+      plants = [plant({ id: 1, is_default: true }), plant({ id: 2, name: 'Panadería' })];
+      await expect(service.update(1, { is_active: false })).rejects.toMatchObject({
+        errorCode: 'MFG_PLANT_DEFAULT_LOCKED',
+      });
+      expect(prisma.manufacturing_plants.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('la única planta activa, aunque sea la por defecto, sí se desactiva y deja de serlo', async () => {
+      plants = [plant({ id: 1, is_default: true })];
+      await service.update(1, { is_active: false });
+      expect(prisma.manufacturing_plants.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ is_active: false, is_default: false }) }),
+      );
+    });
+
+    it('findAll marca la planta por defecto (la marcada; sin marca, la activa de menor id)', async () => {
+      plants = [plant({ id: 1 }), plant({ id: 2, name: 'Panadería', is_default: true })];
+      prisma.manufacturing_plants.findMany.mockResolvedValueOnce(plants.map((p) => ({ ...p })));
+      const marked = await service.findAll();
+      expect(marked.map((p: Row) => [p.id, p.is_default, p.is_main])).toEqual([
+        [1, false, false],
+        [2, true, true],
+      ]);
+
+      plants = [plant({ id: 3 }), plant({ id: 4, name: 'Panadería' })];
+      prisma.manufacturing_plants.findMany.mockResolvedValueOnce(plants.map((p) => ({ ...p })));
+      const unmarked = await service.findAll();
+      expect(unmarked.map((p: Row) => p.is_default)).toEqual([true, false]);
     });
   });
 });

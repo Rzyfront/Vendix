@@ -2,11 +2,16 @@
 -- Tables affected:
 --   production_sessions    (CREATE TABLE, sin filas)
 --   production_orders      (ADD COLUMN production_session_id, nullable, sin mutar filas)
---   inventory_transactions (ADD COLUMN production_session_id, nullable, sin mutar filas)
+--   inventory_transactions (ADD COLUMN production_session_id, production_plant_id,
+--                           production_business_date, nullable, sin mutar filas)
+--   manufacturing_plants   (ADD COLUMN is_default BOOLEAN NOT NULL DEFAULT false;
+--                           el DEFAULT constante no reescribe filas en PG >= 11)
+--   production_sessions    (plant_id nullable, en la tabla nueva)
 -- Expected row changes: ninguna. No hay INSERT, UPDATE ni DELETE.
 -- Destructive operations: NINGUNA. Sin DROP, sin TRUNCATE, sin CASCADE, sin backfill.
 -- FK/cascade risk: las FK nuevas hacia production_sessions usan ON DELETE SET NULL
---   (borrar una sesion nunca arrastra ordenes ni movimientos). Las FK de la tabla
+--   (borrar una sesion nunca arrastra ordenes ni movimientos); las FK nuevas hacia
+--   manufacturing_plants tambien usan SET NULL (las plantas nunca se borran). Las FK de la tabla
 --   nueva hacia stores/users usan RESTRICT. Ninguna FK preexistente se toca.
 -- Idempotency: cada paso esta guardado (pg_type, IF NOT EXISTS, pg_constraint).
 -- Approval: encargo prod-sesion-dia (migracion aditiva pedida explicitamente).
@@ -18,6 +23,14 @@
 -- espejo de kds_sessions, y ata a ella las órdenes que inicia y los movimientos
 -- de inventario que consume. El listado de insumos de la sesión es una consulta
 -- sobre inventory_transactions: sin tabla hija, sin duplicar cantidad ni costo.
+--
+-- PLANTA POR DEFECTO (como las estaciones del KDS): cada producto se produce en
+-- su planta (products.production_plant_id) o, sin ella, en la planta por
+-- defecto de la tienda (manufacturing_plants.is_default, una sola por tienda).
+-- La sesion queda ligada a una planta, y el consumo de un pedido programado sin
+-- sesion abierta de su planta guarda planta + dia de negocio para que la
+-- primera sesion de ese dia en esa planta lo reclame. No hay backfill: sin
+-- planta marcada, la activa de menor id sigue haciendo de planta por defecto.
 
 -- 1) Enum de estado
 DO $$
@@ -100,6 +113,42 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'inventory_transactions_production_session_id_fkey') THEN
     ALTER TABLE "inventory_transactions" ADD CONSTRAINT "inventory_transactions_production_session_id_fkey"
       FOREIGN KEY ("production_session_id") REFERENCES "production_sessions"("id")
+      ON DELETE SET NULL ON UPDATE NO ACTION;
+  END IF;
+END $$;
+
+-- 5) Planta por defecto: una sola por tienda (indice unico PARCIAL, Prisma no
+--    lo expresa; vive solo aqui).
+ALTER TABLE "manufacturing_plants" ADD COLUMN IF NOT EXISTS "is_default" BOOLEAN NOT NULL DEFAULT false;
+CREATE UNIQUE INDEX IF NOT EXISTS "manufacturing_plants_one_default_per_store"
+  ON "manufacturing_plants"("store_id") WHERE "is_default";
+
+-- 6) Sesion -> planta en la que produce el operador
+ALTER TABLE "production_sessions" ADD COLUMN IF NOT EXISTS "plant_id" INTEGER;
+CREATE INDEX IF NOT EXISTS "production_sessions_plant_id_business_date_status_idx"
+  ON "production_sessions"("plant_id", "business_date", "status");
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'production_sessions_plant_id_fkey') THEN
+    ALTER TABLE "production_sessions" ADD CONSTRAINT "production_sessions_plant_id_fkey"
+      FOREIGN KEY ("plant_id") REFERENCES "manufacturing_plants"("id")
+      ON DELETE SET NULL ON UPDATE NO ACTION;
+  END IF;
+END $$;
+
+-- 7) Consumo de pedido programado pendiente de atribuir (sin sesion abierta de
+--    su planta): planta + dia de negocio.
+ALTER TABLE "inventory_transactions" ADD COLUMN IF NOT EXISTS "production_plant_id" INTEGER;
+ALTER TABLE "inventory_transactions" ADD COLUMN IF NOT EXISTS "production_business_date" DATE;
+CREATE INDEX IF NOT EXISTS "inventory_transactions_production_plant_date_idx"
+  ON "inventory_transactions"("production_plant_id", "production_business_date");
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'inventory_transactions_production_plant_id_fkey') THEN
+    ALTER TABLE "inventory_transactions" ADD CONSTRAINT "inventory_transactions_production_plant_id_fkey"
+      FOREIGN KEY ("production_plant_id") REFERENCES "manufacturing_plants"("id")
       ON DELETE SET NULL ON UPDATE NO ACTION;
   END IF;
 END $$;
