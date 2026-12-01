@@ -689,6 +689,7 @@ describe('AuthService Login Flow', () => {
       email: 'cajero@tienda.com',
       first_name: 'Ana',
       organization_id: 12,
+      main_store_id: 7,
       user_roles: [{ roles: { name: 'employee' } }],
     });
 
@@ -707,7 +708,7 @@ describe('AuthService Login Flow', () => {
     it('sends the reset email when the V-link is the store slug', async () => {
       mockPrismaService.organizations.findUnique.mockResolvedValue(null);
       mockPrismaService.stores.findMany.mockResolvedValue([
-        { organization_id: 12 },
+        { id: 55, organization_id: 12 },
       ]);
       mockPrismaService.users.findMany.mockResolvedValueOnce([staff]);
 
@@ -719,7 +720,7 @@ describe('AuthService Login Flow', () => {
       expect(result).toEqual({ message: GENERIC });
       expect(mockPrismaService.stores.findMany).toHaveBeenCalledWith({
         where: { slug: 'mi-tienda' },
-        select: { organization_id: true },
+        select: { id: true, organization_id: true },
       });
       expect(mockPrismaService.users.findMany).toHaveBeenCalledWith({
         where: {
@@ -741,13 +742,55 @@ describe('AuthService Login Flow', () => {
         'Ana',
         undefined,
       );
+      // QUI-943: la fila queda en la organización y la tienda del V-link
+      // para que el dueño la vea en su auditoría.
       expect(mockAuditService.logAuth).toHaveBeenCalledWith(
         41,
         expect.anything(),
-        expect.objectContaining({ email_sent: true }),
+        expect.objectContaining({
+          email_sent: true,
+          organization_id: 12,
+          store_id: 55,
+        }),
         undefined,
         undefined,
       );
+      expect(mockAuditService.logAuth.mock.calls[0][2]).not.toHaveProperty(
+        'email_failure_reason',
+      );
+    });
+
+    it('audits the recovery in the user organization and main store without V-link', async () => {
+      mockPrismaService.users.findMany.mockResolvedValue([staff]);
+
+      await service.forgotPassword('cajero@tienda.com');
+
+      expect(mockAuditService.logAuth).toHaveBeenCalledWith(
+        41,
+        expect.anything(),
+        expect.objectContaining({
+          method: 'forgot_password_request',
+          email_sent: true,
+          organization_id: 12,
+          store_id: 7,
+        }),
+        undefined,
+        undefined,
+      );
+    });
+
+    it('audits the organization-slug branch in that organization', async () => {
+      mockPrismaService.organizations.findUnique.mockResolvedValue({ id: 12 });
+      mockPrismaService.users.findFirst.mockResolvedValue({
+        ...staff,
+        main_store_id: null,
+      });
+
+      await service.forgotPassword('cajero@tienda.com', 'org-a');
+
+      const metadata = mockAuditService.logAuth.mock.calls[0][2];
+      expect(metadata).toMatchObject({ organization_id: 12, email_sent: true });
+      expect(metadata.store_id).toBeUndefined();
     });
 
     it('sends the reset email without V-link when the email has one staff account', async () => {
@@ -822,7 +865,11 @@ describe('AuthService Login Flow', () => {
       expect(mockAuditService.logAuth).toHaveBeenCalledWith(
         41,
         expect.anything(),
-        expect.objectContaining({ email_sent: false }),
+        expect.objectContaining({
+          email_sent: false,
+          email_failure_reason: 'provider_rejected: MessageRejected',
+          organization_id: 12,
+        }),
         undefined,
         undefined,
       );
@@ -847,10 +894,54 @@ describe('AuthService Login Flow', () => {
       expect(mockAuditService.logAuth).toHaveBeenCalledWith(
         41,
         expect.anything(),
-        expect.objectContaining({ email_sent: false }),
+        expect.objectContaining({
+          email_sent: false,
+          email_failure_reason: 'provider_error: timeout',
+        }),
         undefined,
         undefined,
       );
+    });
+
+    it('keeps recipient addresses and long tokens out of the audited failure reason', async () => {
+      mockPrismaService.users.findMany.mockResolvedValue([staff]);
+      const secretLike = 'A'.repeat(40);
+      mockEmailService.sendPasswordResetEmail.mockResolvedValue({
+        success: false,
+        error: `Message rejected: cajero@tienda.com is not allowed ${secretLike}`,
+      });
+      const logError = jest
+        .spyOn((service as any).logger, 'error')
+        .mockImplementation(() => undefined);
+
+      await service.forgotPassword('cajero@tienda.com');
+
+      const reason: string =
+        mockAuditService.logAuth.mock.calls[0][2].email_failure_reason;
+      expect(reason).toBe(
+        'provider_rejected: Message rejected: [email] is not allowed [redacted]',
+      );
+      expect(logError).not.toHaveBeenCalledWith(
+        expect.stringContaining('cajero@tienda.com'),
+      );
+    });
+
+    it('records email_sent=false with reason no_email when the account has no email', async () => {
+      mockPrismaService.users.findMany.mockResolvedValue([
+        { ...staff, email: null },
+      ]);
+      jest
+        .spyOn((service as any).logger, 'warn')
+        .mockImplementation(() => undefined);
+
+      await service.forgotPassword('cajero@tienda.com');
+
+      expect(mockEmailService.sendPasswordResetEmail).not.toHaveBeenCalled();
+      expect(mockAuditService.logAuth.mock.calls[0][2]).toMatchObject({
+        email_sent: false,
+        email_failure_reason: 'no_email',
+        organization_id: 12,
+      });
     });
 
     it('customer recovery also records the real email_sent result', async () => {
@@ -890,6 +981,9 @@ describe('AuthService Login Flow', () => {
         expect.objectContaining({
           method: 'forgot_password_customer_request',
           email_sent: false,
+          email_failure_reason: 'provider_rejected: MessageRejected',
+          organization_id: 12,
+          store_id: 22,
         }),
         undefined,
         undefined,
