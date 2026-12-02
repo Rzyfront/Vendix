@@ -22,6 +22,28 @@ export function bookingHoldMinutes(value: unknown): number {
   return Math.min(120, Math.max(5, minutes));
 }
 
+/**
+ * QUI-1063c (decision 7) — minutes a guest gets to resend a receipt the hotel
+ * rejected after the web hold's deadline, when the store never set them.
+ */
+export const DEFAULT_PAYMENT_RESUBMIT_MINUTES = 120;
+export const MIN_PAYMENT_RESUBMIT_MINUTES = 15;
+export const MAX_PAYMENT_RESUBMIT_MINUTES = 1440;
+
+/** `hospitality.payment_resubmit_minutes`: a whole number in 15-1440, else the default. */
+export function paymentResubmitMinutes(value: unknown): number {
+  if (value === null || value === undefined || value === '') return DEFAULT_PAYMENT_RESUBMIT_MINUTES;
+  const minutes = Number(value);
+  if (
+    !Number.isInteger(minutes) ||
+    minutes < MIN_PAYMENT_RESUBMIT_MINUTES ||
+    minutes > MAX_PAYMENT_RESUBMIT_MINUTES
+  ) {
+    return DEFAULT_PAYMENT_RESUBMIT_MINUTES;
+  }
+  return minutes;
+}
+
 export function holdExpiry(now: Date, minutes: number): Date {
   return new Date(now.getTime() + minutes * 60_000);
 }

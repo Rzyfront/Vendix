@@ -1281,6 +1281,8 @@ export interface HospitalitySettings {
   folio_invoice_verification?: boolean;
   /** H6.6 — minutes a web booking holds its rooms waiting for the payment. Default 15. */
   booking_hold_minutes?: number;
+  /** QUI-1063c — minutes to resend a receipt rejected after the web hold expired (15-1440). Default 120. */
+  payment_resubmit_minutes?: number;
   /** H6.2 — minutes between two automatic syncs of an imported iCal calendar. Default 15. */
   ical_import_interval_minutes?: number;
   /** H8.2 — email the guest when a desk reservation is confirmed. Default true. */

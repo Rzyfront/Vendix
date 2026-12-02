@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { bookingHoldMinutes, holdExpiry } from './booking-engine-text';
+import { holdExpiry, paymentResubmitMinutes } from './booking-engine-text';
 import { reservationIdFromLodgingPurpose } from './lodging-hold-purpose';
 
 type Tx = Prisma.TransactionClient;
@@ -7,7 +7,8 @@ type Tx = Prisma.TransactionClient;
 /**
  * QUI-1063c (decision 7, option B) — a hotel rejecting a web hold's transfer
  * receipt after (or right before) its deadline gives the guest a short window
- * to send another one: the hotel's own `booking_hold_minutes`. Returns the
+ * to send another one: the store setting `hospitality.payment_resubmit_minutes`
+ * (default 120, 15-1440), independent of `booking_hold_minutes`. Returns the
  * new deadline, or null when the request is not a web hold or still has at
  * least that window left. Read-only: `extendLodgingHoldInTx` applies it.
  */
@@ -22,9 +23,9 @@ export async function lodgingResubmitDeadlineInTx(
     select: { settings: true },
   });
   const hospitality = ((row?.settings as Record<string, unknown> | null)?.hospitality ?? {}) as {
-    booking_hold_minutes?: unknown;
+    payment_resubmit_minutes?: unknown;
   };
-  const deadline = holdExpiry(now, bookingHoldMinutes(hospitality.booking_hold_minutes));
+  const deadline = holdExpiry(now, paymentResubmitMinutes(hospitality.payment_resubmit_minutes));
   if (request.expires_at && request.expires_at >= deadline) return null;
   return deadline;
 }

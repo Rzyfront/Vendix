@@ -26,7 +26,11 @@ describe('PaymentRequestsService', () => {
         updateMany: jest.fn(),
         findFirst: jest.fn(),
       },
-      store_settings: { findFirst: jest.fn().mockResolvedValue({ settings: { hospitality: { booking_hold_minutes: 30 } } }) },
+      store_settings: {
+        findFirst: jest.fn().mockResolvedValue({
+          settings: { hospitality: { booking_hold_minutes: 30, payment_resubmit_minutes: 45 } },
+        }),
+      },
       lodging_reservations: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     };
     foreignLookup = jest.fn();
@@ -290,7 +294,7 @@ describe('PaymentRequestsService', () => {
       });
       afterEach(() => jest.useRealTimers());
 
-      it('past the deadline: the guest gets the hotel hold minutes to send a new receipt, the hold follows', async () => {
+      it('past the deadline: the guest gets the store resubmit minutes (not the hold minutes) to send a new receipt, the hold follows', async () => {
         prisma.payment_requests.findFirst.mockResolvedValue({
           id: 5,
           store_id: 7,
@@ -301,7 +305,7 @@ describe('PaymentRequestsService', () => {
 
         const res: any = await service.reject(5, 'No se ve el valor');
 
-        const deadline = new Date('2026-12-01T20:30:00Z');
+        const deadline = new Date('2026-12-01T20:45:00Z');
         expect(tx.payment_requests.updateMany.mock.calls[0][0]).toMatchObject({
           where: { id: 5, status: 'awaiting_confirmation' },
           data: { status: 'pending', rejection_reason: 'No se ve el valor', expires_at: deadline },
@@ -322,6 +326,26 @@ describe('PaymentRequestsService', () => {
         expect(prisma.$transaction.mock.invocationCallOrder[0]).toBeLessThan(
           events.emit.mock.invocationCallOrder[0],
         );
+      });
+
+      it('a store without the setting gets the 120-minute base window', async () => {
+        tx.store_settings.findFirst.mockResolvedValue({ settings: { hospitality: { booking_hold_minutes: 30 } } });
+        prisma.payment_requests.findFirst.mockResolvedValue({
+          id: 5,
+          store_id: 7,
+          status: 'awaiting_confirmation',
+          purpose: 'lodging_hold:42',
+          expires_at: new Date('2026-12-01T18:00:00Z'),
+        });
+
+        await service.reject(5, 'No se ve el valor');
+
+        const deadline = new Date('2026-12-01T22:00:00Z');
+        expect(tx.payment_requests.updateMany.mock.calls[0][0].data.expires_at).toEqual(deadline);
+        expect(tx.lodging_reservations.updateMany).toHaveBeenCalledWith({
+          where: { id: 42, store_id: 7, status: 'tentative' },
+          data: expect.objectContaining({ hold_expires_at: deadline }),
+        });
       });
 
       it('with time left beyond the window: the deadline is kept', async () => {
