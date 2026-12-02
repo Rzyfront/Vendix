@@ -308,4 +308,43 @@ describe('LatePaymentBookingsService («el pago gana siempre»)', () => {
       expect(ctx.eventEmitter.emit).toHaveBeenCalledWith(LATE_PAYMENT_ORDER_NOT_REOPENED_EVENT, expect.objectContaining({ order_id: 300 }));
     });
   });
+
+  describe('provider slot recounted inside the serializable transaction (1512-r1 P2-1)', () => {
+    it('a booking that took the provider slot after the availability check wins: unavailable and rolled back', async () => {
+      const ctx = build({ departureId: null, providerId: 7, providerBooked: 1 });
+
+      await expect(ctx.service.recover(ctx.event)).resolves.toEqual({ 12: 'unavailable' });
+
+      expect(ctx.tx.bookings.count).toHaveBeenCalledWith({
+        where: {
+          id: { not: 12 },
+          provider_id: 7,
+          date: new Date('2026-12-20T00:00:00Z'),
+          start_time: '08:00',
+          end_time: '17:00',
+          status: { notIn: ['cancelled'] },
+        },
+      });
+      expect(ctx.status()).toBe('cancelled');
+      expect(ctx.eventEmitter.emit).toHaveBeenCalledWith(LATE_PAYMENT_BOOKING_UNAVAILABLE_EVENT, expect.objectContaining({ booking_id: 12 }));
+    });
+
+    it('a free provider slot is claimed in a Serializable transaction', async () => {
+      const ctx = build({ departureId: null, providerId: 7, providerBooked: 0 });
+
+      await expect(ctx.service.recover(ctx.event)).resolves.toEqual({ 12: 'reactivated' });
+
+      expect(ctx.prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' });
+    });
+
+    it('a serialization failure (P2034) is reported as unavailable, never thrown', async () => {
+      const ctx = build({ departureId: null, providerId: 7 });
+      ctx.prisma.$transaction.mockRejectedValueOnce(Object.assign(new Error('write conflict'), { code: 'P2034' }));
+
+      await expect(ctx.service.recover(ctx.event)).resolves.toEqual({ 12: 'unavailable' });
+
+      expect(ctx.status()).toBe('cancelled');
+      expect(ctx.eventEmitter.emit).toHaveBeenCalledWith(LATE_PAYMENT_BOOKING_UNAVAILABLE_EVENT, expect.objectContaining({ booking_id: 12 }));
+    });
+  });
 });

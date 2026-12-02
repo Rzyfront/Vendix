@@ -199,6 +199,21 @@ export class LatePaymentBookingsService {
           data: { status: booking_status_enum.confirmed, expires_at: null, updated_at: new Date() },
         });
         if (claim.count !== 1) return false;
+        // Same in-transaction recount `create` does for the provider (serializable):
+        // a booking that took the slot after the availability check wins.
+        if (booking.departure_id == null && !booking.product?.requires_station && booking.provider_id != null) {
+          const providerBooked = await tx.bookings.count({
+            where: {
+              id: { not: booking.id },
+              provider_id: booking.provider_id,
+              date: booking.date,
+              start_time: booking.start_time,
+              end_time: booking.end_time,
+              status: { notIn: [booking_status_enum.cancelled] },
+            },
+          });
+          if (providerBooked > 0) throw new Error('slot taken');
+        }
         const pax = (booking.pax_adults ?? 0) + (booking.pax_children ?? 0);
         if (booking.departure_id != null && pax > 0) {
           await this.servicePlans.reserveSeatsInTx(tx, {
@@ -230,12 +245,14 @@ export class LatePaymentBookingsService {
           });
         }
         return true;
-      });
+      }, { isolationLevel: 'Serializable' });
       return claimed ? { result: 'reactivated', booking: summary } : { result: 'skipped' };
     } catch (error: unknown) {
+      // A serialization failure (P2034) means a concurrent booking won the slot.
+      const serialization = (error as { code?: string } | null)?.code === 'P2034';
       return {
         result: 'unavailable',
-        reason: error instanceof Error ? error.message : String(error),
+        reason: serialization ? 'slot taken (concurrent booking)' : error instanceof Error ? error.message : String(error),
         booking: summary,
       };
     }
