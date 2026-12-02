@@ -736,6 +736,62 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
           });
       });
 
+      // PR #1510 r3 P1-1: the quote is the plan price before added taxes. The
+      // server adds IVA on top of it (payments.service.ts `planQuote` →
+      // `calculateProductTaxes`), so the cart must show that same gross total.
+      const taxedPlanLine = (rate: string, isInclusive: boolean) => {
+        const req = lineRequest(971, false);
+        return {
+          ...req,
+          product: {
+            ...req.product,
+            price: 700000,
+            final_price: isInclusive ? 700000 : 833000,
+            tax_assignments: [
+              { is_inclusive: isInclusive, tax_categories: { tax_rates: [{ rate }] } },
+            ],
+          },
+        };
+      };
+      const planWithPax = {
+        ...plainBlock,
+        pax_adults: 4,
+        pax_children: 0,
+        plan_price_mode: 'per_group',
+        quoted_price: 850000,
+        quoted_unit_price: 850000,
+        quoted_total_pax: 4,
+      };
+
+      it('paquete con IVA 19 % adicional: el carrito cobra la cotización + IVA, igual que el pedido del servidor', (done) => {
+        freeCart([]);
+        service
+          .scheduleServiceLine({ block: planWithPax, line: taxedPlanLine('0.19', false) })
+          .subscribe(({ state }) => {
+            const line = state.items[0];
+            expect(line.unitPrice).toBe(850000);
+            expect(line.finalPrice).toBe(1011500);
+            expect(line.totalPrice).toBe(1011500);
+            expect(line.taxAmount).toBe(161500);
+            expect(state.summary.total).toBe(1011500);
+            done();
+          });
+      });
+
+      it('paquete con impuesto incluido: el total sigue siendo la cotización', (done) => {
+        freeCart([]);
+        service
+          .scheduleServiceLine({ block: planWithPax, line: taxedPlanLine('0.08', true) })
+          .subscribe(({ state }) => {
+            const line = state.items[0];
+            expect(line.finalPrice).toBe(850000);
+            expect(line.totalPrice).toBe(850000);
+            expect(line.unitPrice).toBeCloseTo(787037.04, 2);
+            expect(state.summary.total).toBe(850000);
+            done();
+          });
+      });
+
       it('sin estación + línea nueva: la línea queda con su agenda, sin llamadas', (done) => {
         freeCart([]);
         service

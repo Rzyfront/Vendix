@@ -1527,9 +1527,18 @@ export class PosCartService {
     if (!booking || !Number.isFinite(quoted) || quoted < 0 || booking.pax_adults == null) {
       return item;
     }
-    const currentFinal = Number(item.finalPrice) || 0;
-    const unitPrice =
-      currentFinal > 0 ? this.roundMoney((Number(item.unitPrice) * quoted) / currentFinal) : quoted;
+    // The quote is the plan price BEFORE added taxes, exactly what the server
+    // feeds to `calculateProductTaxes` (payments.service.ts, `planQuote`): an
+    // inclusive tax is already inside it and an additional one goes on top.
+    // Same net/gross split as the price-tier path, so cart total = order total.
+    const { inclusiveRate, additionalRate } = this.calculateInclusiveRateSplit(item.product);
+    const unitPrice = this.roundMoney(estimateNetBase(quoted, inclusiveRate));
+    const finalPrice = this.roundMoney(
+      estimatePriceWithTax(quoted, [
+        { rateFraction: inclusiveRate, inclusive: true },
+        { rateFraction: additionalRate, inclusive: false },
+      ]),
+    );
     const baseName = booking.plan_base_name ?? item.product.name;
     const totalPax =
       booking.quoted_total_pax ?? (booking.pax_adults ?? 0) + (booking.pax_children ?? 0);
@@ -1546,10 +1555,10 @@ export class PosCartService {
       ...item,
       quantity: 1,
       unitPrice,
-      finalPrice: quoted,
-      originalFinalPrice: quoted,
-      totalPrice: quoted,
-      taxAmount: this.calculateItemTaxWithBase(item.product, unitPrice, 1),
+      finalPrice,
+      originalFinalPrice: finalPrice,
+      totalPrice: finalPrice,
+      taxAmount: this.roundMoney(finalPrice - unitPrice),
       product: { ...item.product, name: label },
       booking: { ...booking, plan_base_name: baseName },
     };
