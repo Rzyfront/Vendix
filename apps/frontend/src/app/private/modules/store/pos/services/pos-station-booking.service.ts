@@ -139,11 +139,12 @@ export class PosStationBookingService {
    * Failures are logged, never thrown: the cashier is not blocked and
    * the booking can still be cancelled from the agenda. `ids` must come
    * from `posCreatedBookingIds` (read before the cart reset, which may
-   * already have forgotten them).
+   * already have forgotten them). Emits the ids it could not cancel
+   * (QUI-649 P3-1), so a caller can tell the cashier.
    */
-  cancelOrphanBookings(ids: ReadonlyArray<number>): Observable<void> {
+  cancelOrphanBookings(ids: ReadonlyArray<number>): Observable<number[]> {
     const targets = [...new Set(ids)].filter((id) => Number.isFinite(id) && id > 0);
-    if (targets.length === 0) return of(undefined);
+    if (targets.length === 0) return of([]);
     for (const id of targets) this.posCreatedIds.delete(id);
     this.persistIds();
     return forkJoin(
@@ -151,17 +152,18 @@ export class PosStationBookingService {
         this.http
           .patch<any>(`${this.apiUrl}/store/reservations/${id}/cancel`, {})
           .pipe(
+            map((): number | null => null),
             catchError((err) => {
               // eslint-disable-next-line no-console
               console.warn('[pos-station-booking] cancel failed', {
                 bookingId: id,
                 error: err?.message ?? err,
               });
-              return of(null);
+              return of(id);
             }),
           ),
       ),
-    ).pipe(map(() => undefined));
+    ).pipe(map((failed) => failed.filter((id): id is number => id != null)));
   }
 
   /**

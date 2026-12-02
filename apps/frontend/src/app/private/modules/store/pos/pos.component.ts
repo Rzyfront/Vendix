@@ -80,6 +80,11 @@ import { PosServiceStationIntegrationService } from './services/pos-service-stat
 import type { SplitResult, SplitSourceItem } from '../restaurant-ops/tables/interfaces';
 import { PosCustomItemModalComponent } from './components/pos-custom-item-modal/pos-custom-item-modal.component';
 import { resolveSaleQuantity } from './utils/line-units.util';
+import {
+  collectBookingBlocksToFire,
+  rekeyBookingBlocks,
+  warnAdoptionLosses,
+} from './utils/station-booking-blocks.util';
 import { environment } from '../../../../../environments/environment';
 import {
   PosCustomerService,
@@ -972,80 +977,21 @@ export class PosComponent {
     // `allow_bookings_without_payment` flag unless forced (e.g. on direct Cobrar/payment).
     if (!opts?.force && !this.allowBookingsWithoutPayment()) return;
 
-    const map = this.cartBookingsFromChild();
     const customerId = this.cartState()?.customer?.id ?? null;
-    const blocksToFire: any[] = [];
-    const seenKeys = new Set<string>();
-
-    // 1. Check cartBookingsFromChild map
-    if (map && map.size > 0) {
-      for (const [key, block] of map.entries()) {
-        if (block && (block.date || block.start_time)) {
-          blocksToFire.push({ ...block, _cartKey: key });
-          seenKeys.add(String(key));
-          if (block.cart_item_id) seenKeys.add(String(block.cart_item_id));
-        }
-      }
-    }
-
-    // 2. Check cartState().items for attached .booking
-    const items = this.cartState()?.items ?? [];
-    for (const item of items) {
-      if (item.booking && (item.booking.date || item.booking.start_time)) {
-        const itemId = String(item.id);
-        if (!seenKeys.has(itemId) && !seenKeys.has(`cart-${itemId}`)) {
-          blocksToFire.push({
-            ...item.booking,
-            product_id: Number(item.product?.id),
-            product_variant_id: item.variant_id ?? null,
-            cart_item_id: item.id,
-            _cartKey: itemId,
-          });
-          seenKeys.add(itemId);
-          seenKeys.add(`cart-${itemId}`);
-        }
-      }
-    }
-
-    // 3. Check cartState().pendingBookings
-    const pending = this.cartState()?.pendingBookings ?? [];
-    for (const pb of pending) {
-      if (pb && (pb.date || pb.start_time)) {
-        const alreadyIncluded = blocksToFire.some(
-          (b) =>
-            Number(b.product_id) === Number(pb.product_id) &&
-            b.date === pb.date &&
-            b.start_time === pb.start_time,
-        );
-        if (!alreadyIncluded) {
-          blocksToFire.push({
-            ...pb,
-            product_id: Number(pb.product_id),
-            product_variant_id: pb.product_variant_id ?? null,
-            cart_item_id: `cart-${pb.product_id}`,
-          });
-        }
-      }
-    }
+    // QUI-649 (P1-1, P1-2): one block per schedule, never a booking that
+    // already belongs to this order (see collectBookingBlocksToFire).
+    const blocksToFire = collectBookingBlocksToFire(
+      this.cartBookingsFromChild(),
+      this.cartState(),
+      orderId,
+    );
 
     console.log('[POS-DBG] firePendingBookingsAfterDraft orderId=', orderId, 'force=', opts?.force, 'totalBlocks=', blocksToFire.length, blocksToFire);
     if (blocksToFire.length === 0) return;
 
     for (const block of blocksToFire) {
-      let resolvedProductId = block.product_id;
-      let resolvedVariantId = block.product_variant_id ?? null;
-      if (!resolvedProductId) {
-        const cartItem = items.find(
-          (it) =>
-            it.id === block.cart_item_id ||
-            `cart-${it.id}` === block.cart_item_id ||
-            String(it.id) === String(block._cartKey),
-        );
-        if (cartItem) {
-          resolvedProductId = Number(cartItem.product?.id) || null;
-          resolvedVariantId = resolvedVariantId ?? cartItem.variant_id ?? null;
-        }
-      }
+      const resolvedProductId = block['product_id'];
+      const resolvedVariantId = block['product_variant_id'] ?? null;
       if (!resolvedProductId) {
         console.warn('[POS-DBG] Skipping booking with no resolved product_id:', block);
         continue;
@@ -1068,14 +1014,10 @@ export class PosComponent {
         order_id: Number(orderId),
       };
 
-      const existingId = Number(block.booking_id || block.id);
+      const existingId = Number(block['booking_id'] || block['id']);
+      // Station bookings and bookings already in this order were filtered
+      // out above; a non-station reschedule keeps the legacy update.
       const isUpdate = Number.isFinite(existingId) && existingId > 0;
-      // QUI-970: station bookings persist at schedule time (orderless)
-      // and the payments gate links them via booking_ids — re-firing
-      // them here PUTs a route that doesn't exist (404) and toasts
-      // after a successful sale. Non-station updates keep legacy
-      // behavior (pre-existing, out of scope).
-      if (isUpdate && block.station_id != null) continue;
       const request$ = isUpdate
         ? this.http.put(
             `${environment.apiUrl}/store/reservations/${existingId}`,
@@ -3503,7 +3445,11 @@ export class PosComponent {
               this.toastService.success(
                 `Servicio agendado en la orden #${scheduled.state.linkedOrderNumber ?? scheduled.state.linkedOrderId}`,
               );
-              this.warnAdoptionLosses(scheduled.warnings);
+              // QUI-649 (P1-2): the adopted order renumbered the lines.
+              this.cartBookingsFromChild.set(
+                rekeyBookingBlocks(this.cartBookingsFromChild(), scheduled.state.items),
+              );
+              warnAdoptionLosses(this.toastService, scheduled.warnings);
               return;
             }
             this.afterScheduledServiceAdded(
@@ -3528,16 +3474,6 @@ export class PosComponent {
 
     this.showReservationModal.set(false);
     this.addScheduledServiceToCart(prod, variant, booking);
-  }
-
-  /**
-   * QUI-649 (P1-3) — data of the free cart the adopted order could not keep
-   * (discounts, coupon, note, a manual price). Shown as a warning so the
-   * cashier fixes it before charging.
-   */
-  private warnAdoptionLosses(warnings: ReadonlyArray<string>): void {
-    if (warnings.length === 0) return;
-    this.toastService.warning(warnings.join(' '), 'Revisa antes de cobrar', 12000);
   }
 
   private scheduledServiceRequest(prod: any, variant: any, booking: any): AddToCartRequest {
@@ -3579,7 +3515,14 @@ export class PosComponent {
     booking: any,
     cartState: CartState,
   ): void {
-    const addedItem = cartState.items[cartState.items.length - 1] ?? cartState.items[0];
+    // QUI-649 (P3-4): a saved booking is found by its id, not by position.
+    const bookingId = Number(booking?.booking_id ?? 0);
+    const addedItem =
+      (bookingId > 0
+        ? cartState.items.find((item) => Number(item.booking?.booking_id) === bookingId)
+        : undefined) ??
+      cartState.items[cartState.items.length - 1] ??
+      cartState.items[0];
     if (addedItem) {
       const next = new Map(this.cartBookingsFromChild());
       next.set(addedItem.id, {

@@ -36,6 +36,7 @@ import {
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { applyAdoptedStationBooking } from '../utils/station-booking-blocks.util';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
 import { PosScaleService } from '../services/pos-scale.service';
 import { BookingSchedulerModalComponent } from '../../../../../shared/components/booking-scheduler-modal/booking-scheduler-modal.component';
@@ -2645,19 +2646,14 @@ export class PosCartModalComponent {
           next: (scheduled) => {
             this.stationPersistBusy.set(false);
             if (scheduled.outcome === 'adopted') {
-              // The adopted order rebuilt the cart lines (new ids, bookings
-              // hydrated from the order): the local block of the old line goes.
-              const next = new Map(this.cartBookingsByItemId());
-              next.delete(target.id);
-              this.cartBookingsByItemId.set(next);
-              this.bookingsChanged.emit(next);
-              if (scheduled.warnings.length > 0) {
-                this.toastService.warning(
-                  scheduled.warnings.join(' '),
-                  'Revisa antes de cobrar',
-                  12000,
-                );
-              }
+              applyAdoptedStationBooking({
+                adopted: scheduled.state,
+                warnings: scheduled.warnings,
+                replacedItemId: target.id,
+                blocks: this.cartBookingsByItemId,
+                emit: (next) => this.bookingsChanged.emit(next),
+                toast: this.toastService,
+              });
               this.closeScheduler();
               return;
             }

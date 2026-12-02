@@ -27,6 +27,7 @@ import { PosSessionStatusBarComponent } from '../components/pos-session-status-b
 import { PosCashRegisterService } from '../services/pos-cash-register.service';
 import { BookingSchedulerModalComponent } from '../../../../../shared/components/booking-scheduler-modal/booking-scheduler-modal.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { applyAdoptedStationBooking } from '../utils/station-booking-blocks.util';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { PosCustomerTierButtonComponent } from '../components/pos-customer-tier-button.component';
 import type { CustomerTierRef } from '../utils/customer-tier-prompt.util';
@@ -2516,17 +2517,14 @@ private cartService = inject(PosCartService);
           next: (scheduled) => {
             this.stationPersistBusy.set(false);
             if (scheduled.outcome === 'adopted') {
-              const next = new Map(this.cartBookingsByItemId());
-              next.delete(target.id);
-              this.cartBookingsByItemId.set(next);
-              this.bookingsChanged.emit(next);
-              if (scheduled.warnings.length > 0) {
-                this.toastService.warning(
-                  scheduled.warnings.join(' '),
-                  'Revisa antes de cobrar',
-                  12000,
-                );
-              }
+              applyAdoptedStationBooking({
+                adopted: scheduled.state,
+                warnings: scheduled.warnings,
+                replacedItemId: target.id,
+                blocks: this.cartBookingsByItemId,
+                emit: (next) => this.bookingsChanged.emit(next),
+                toast: this.toastService,
+              });
               this.closeScheduler();
               return;
             }

@@ -320,3 +320,85 @@ describe('POS apply customer tier from the order', () => {
     expect(cartService.applyTierToCartItems).not.toHaveBeenCalled();
   });
 });
+
+describe('POS reservas al cobrar una orden adoptada (QUI-649 r2)', () => {
+  const destroyRef = { onDestroy: () => () => undefined };
+  const stationBooking = { booking_id: 41, date: '2026-12-02', start_time: '09:00', end_time: '09:30' };
+  const masaje = { date: '2026-12-03', start_time: '10:00', end_time: '11:00', provider_id: 8 };
+  const line = (id: string, productId: number, booking: any) => ({
+    id,
+    product: { id: String(productId), name: `Producto ${productId}` },
+    quantity: 1,
+    booking,
+  });
+  const harness = (blocks: Map<string, any>, items: any[]) => {
+    const component = Object.create(PosComponent.prototype) as any;
+    const http = {
+      put: jasmine.createSpy('put').and.returnValue(of({})),
+      post: jasmine.createSpy('post').and.returnValue(of({})),
+    };
+    Object.assign(component, {
+      allowBookingsWithoutPayment: () => true,
+      cartBookingsFromChild: signal(blocks),
+      cartState: signal({
+        linkedOrderId: 700,
+        customer: { id: 99 },
+        items,
+        pendingBookings: [
+          { id: 41, booking_number: 'BK41', product_id: 968, product_name: 'Cambio de aceite', customer_id: 99, date: '2026-12-02', start_time: '09:00', end_time: '09:30' },
+        ],
+      }),
+      http,
+      toastService: { error: jasmine.createSpy('error') },
+      destroyRef,
+    });
+    return { component, http };
+  };
+
+  // P1-1
+  it('cobrar la orden adoptada con servicio con estación no llama a reservas', () => {
+    const { component, http } = harness(new Map(), [line('1', 968, stationBooking)]);
+    component.firePendingBookingsAfterDraft(700, { force: true });
+    expect(http.put).not.toHaveBeenCalled();
+    expect(http.post).not.toHaveBeenCalled();
+    expect(component.toastService.error).not.toHaveBeenCalled();
+  });
+
+  // P1-2
+  it('un servicio sin estación con bloque de id viejo se reserva una sola vez', () => {
+    const { component, http } = harness(
+      new Map([['old-svc', { ...masaje, product_id: 5, cart_item_id: 'old-svc' }]]),
+      [line('1', 968, stationBooking), line('2', 5, masaje)],
+    );
+    component.firePendingBookingsAfterDraft(700, { force: true });
+    expect(http.put).not.toHaveBeenCalled();
+    expect(http.post).toHaveBeenCalledTimes(1);
+    expect(http.post.calls.mostRecent().args[1]).toEqual(
+      jasmine.objectContaining({ product_id: 5, date: '2026-12-03', start_time: '10:00', order_id: 700 }),
+    );
+  });
+
+  // P3-4
+  it('la línea agregada a la orden en curso se identifica por su booking_id', () => {
+    const component = Object.create(PosComponent.prototype) as any;
+    Object.assign(component, {
+      cartBookingsFromChild: signal(new Map()),
+      cartService: { addPendingBooking: jasmine.createSpy('addPendingBooking').and.returnValue(of(null)) },
+      selectedCustomer: signal(null),
+      pendingBookingProduct: signal(null),
+      pendingBookingVariant: signal(null),
+      toastService: { success: jasmine.createSpy('success') },
+      destroyRef,
+    });
+    const state = {
+      items: [line('new', 968, { ...stationBooking, booking_id: 42 }), line('other', 1, undefined)],
+    };
+    component.afterScheduledServiceAdded(
+      { id: 968, name: 'Cambio de aceite' },
+      null,
+      { ...stationBooking, booking_id: 42, station_id: 3 },
+      state,
+    );
+    expect([...component.cartBookingsFromChild().keys()]).toEqual(['new']);
+  });
+});

@@ -15,6 +15,7 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import {
   CartItem,
+  CartItemBooking,
   CartSummary,
   CartState,
   CartDiscount,
@@ -1057,6 +1058,10 @@ export class PosCartService {
           end_time: matchedBooking.end_time || '',
           notes: matchedBooking.notes || '',
           service_location_type: matchedBooking.service_location_type || 'shop',
+          // QUI-649 (P1-1): keep the station when the row carries it.
+          ...(matchedBooking.station_id != null
+            ? { station_id: Number(matchedBooking.station_id) }
+            : {}),
         };
 
         if (
@@ -1385,24 +1390,13 @@ export class PosCartService {
    */
   adoptOrder(orderId: number): Observable<CartState> {
     this.loading.set(true);
-    return this.posApi.getOrderById(orderId.toString()).pipe(
-      switchMap((response: any) => {
-        const order = response?.data ?? response;
-        if (!order) {
-          return throwError(() => new Error(`Orden ${orderId} no encontrada`));
-        }
-        // Reuse loadFromOrder for the heavy lifting (product hydration, summary).
-        return this.loadFromOrder(order).pipe(
-          // loadFromOrder wipes linkedOrderId/Number — restore them so the
-          // cart is in "adopted" mode after adoption completes.
-          map((state) => ({
-            ...state,
-            linkedOrderId: order.id ?? orderId,
-            linkedOrderNumber: order.order_number ?? null,
-            updatedAt: new Date(),
-          })),
-        );
-      }),
+    return this.fetchOrderState(orderId).pipe(
+      // Keep the cart in "adopted" mode even if the order has no number yet.
+      map((state) => ({
+        ...state,
+        linkedOrderId: state.linkedOrderId ?? orderId,
+        updatedAt: new Date(),
+      })),
       tap((newState) => {
         this.cartState.set(newState);
         this.loading.set(false);
@@ -1471,7 +1465,12 @@ export class PosCartService {
       }),
       // QUI-649 (P1-3) — the order does not store the schedule of services
       // without station (they are booked after payment): keep it.
-      map((fresh) => keepLocalOnlyBookings(fresh, items, pendingBefore)),
+      map((fresh) =>
+        keepStationOfBookings(
+          keepLocalOnlyBookings(fresh, items, pendingBefore),
+          items.map((item) => item.booking),
+        ),
+      ),
       tap((newState) => {
         this.cartState.set(newState);
         this.loading.set(false);
@@ -1567,6 +1566,11 @@ export class PosCartService {
           return this.adoptStationBookingOrder(orderId, {
             bookingId,
             replacesItemId: request.replacesItemId,
+            station: {
+              booking_id: bookingId,
+              station_id: nullableId(request.block['station_id']),
+              station_name: request.block['station_name'],
+            },
           }).pipe(
             map(({ state, warnings }) => result('adopted', state, warnings)),
             catchError((err) => this.discardScheduledBooking(bookingId, err)),
@@ -1581,16 +1585,22 @@ export class PosCartService {
    * (`releaseBookingOrder`); an orderless booking touches no order.
    */
   private discardScheduledBooking(bookingId: number, err: any): Observable<never> {
-    const cancel$ =
+    const cancel$: Observable<number[]> =
       bookingId > 0
         ? this.stationBookings.cancelOrphanBookings([bookingId])
-        : of(undefined);
+        : of([]);
     const message =
       err?.error?.message ||
       err?.message ||
       'No se pudo agregar la reserva al carrito. Intenta agendar de nuevo.';
     return cancel$.pipe(
-      switchMap(() => throwError(() => new StationBookingCartError(message, err))),
+      switchMap((notCancelled) => {
+        // QUI-649 (P3-1): the booking (and its order) stayed alive.
+        const full = notCancelled.includes(bookingId)
+          ? `${message} La reserva no se pudo cancelar y sigue ocupando la estación: cancélala desde Reservas.`
+          : message;
+        return throwError(() => new StationBookingCartError(full, err));
+      }),
     );
   }
 
@@ -1610,14 +1620,22 @@ export class PosCartService {
    */
   adoptStationBookingOrder(
     orderId: number,
-    options: { bookingId?: number; replacesItemId?: string } = {},
+    options: {
+      bookingId?: number;
+      replacesItemId?: string;
+      /** Station of the new booking: the order rows do not carry it. */
+      station?: Pick<CartItemBooking, 'booking_id' | 'station_id' | 'station_name'>;
+    } = {},
   ): Observable<{ state: CartState; warnings: string[] }> {
     this.loading.set(true);
     return this.fetchOrderState(orderId).pipe(
       switchMap((base) => this.carryLocalCartInto(orderId, base, options, 0)),
-      map(({ fresh, local }) => {
+      map(({ fresh, local, outdated }) => {
         const carried = local.items.filter((item) => item.id !== options.replacesItemId);
-        const merged = keepLocalOnlyBookings(fresh, carried, local.pendingBookings);
+        const merged = keepStationOfBookings(
+          keepLocalOnlyBookings(fresh, carried, local.pendingBookings),
+          [...local.items.map((item) => item.booking), options.station],
+        );
         const state: CartState = {
           ...merged,
           customer: merged.customer ?? local.customer,
@@ -1625,7 +1643,14 @@ export class PosCartService {
           linkedOrderNumber: fresh.linkedOrderNumber ?? null,
           updatedAt: new Date(),
         };
-        return { state, warnings: adoptionWarnings(local, state, options) };
+        const warnings = adoptionWarnings(local, state, options);
+        if (outdated) {
+          // QUI-649 (P2-1): the cart kept changing during the retries.
+          warnings.push(
+            `El carrito cambió mientras se guardaba en la orden #${state.linkedOrderNumber ?? state.linkedOrderId}: los últimos cambios pueden no haber pasado. Revisa las líneas antes de cobrar.`,
+          );
+        }
+        return { state, warnings };
       }),
       tap(({ state }) => {
         this.cartState.set(state);
@@ -1654,13 +1679,14 @@ export class PosCartService {
    * PUTs the order's own lines plus the local cart (read now, not before
    * the GET) and reloads the order. Retries up to twice if the local cart
    * changed during the round trip, so a line added meanwhile is not lost.
+   * `outdated` tells that it still changed after the last retry (P2-1).
    */
   private carryLocalCartInto(
     orderId: number,
     base: CartState,
     options: { bookingId?: number; replacesItemId?: string },
     attempt: number,
-  ): Observable<{ fresh: CartState; local: CartState }> {
+  ): Observable<{ fresh: CartState; local: CartState; outdated: boolean }> {
     const local = this.cartState();
     const carry = local.items.filter((item) => item.id !== options.replacesItemId);
     const replaced = options.replacesItemId
@@ -1672,7 +1698,9 @@ export class PosCartService {
         : line,
     );
     const priceMoved = orderLines.some((line, i) => line !== base.items[i]);
-    if (carry.length === 0 && !priceMoved) return of({ fresh: base, local });
+    if (carry.length === 0 && !priceMoved) {
+      return of({ fresh: base, local, outdated: false });
+    }
 
     return this.posApi
       .updateOrderItems(
@@ -1681,11 +1709,12 @@ export class PosCartService {
       )
       .pipe(
         switchMap(() => this.fetchOrderState(orderId)),
-        switchMap((fresh) =>
-          this.cartState() !== local && attempt < 2
+        switchMap((fresh) => {
+          const changed = this.cartState() !== local;
+          return changed && attempt < 2
             ? this.carryLocalCartInto(orderId, base, options, attempt + 1)
-            : of({ fresh, local }),
-        ),
+            : of({ fresh, local, outdated: changed });
+        }),
       );
   }
 
@@ -4004,6 +4033,42 @@ export function keepLocalOnlyBookings(
   };
 }
 
+/**
+ * QUI-649 (P1-1) — the order rows do not carry the station of a booking.
+ * After the cart is rebuilt from the server, puts back the station each
+ * saved booking had (`sources`, matched by `booking_id`), so the cart knows
+ * that line is a saved station booking.
+ */
+export function keepStationOfBookings(
+  fresh: CartState,
+  sources: ReadonlyArray<
+    Pick<CartItemBooking, 'booking_id' | 'station_id' | 'station_name'> | undefined
+  >,
+): CartState {
+  const byBooking = new Map<number, Pick<CartItemBooking, 'station_id' | 'station_name'>>();
+  for (const source of sources) {
+    const id = Number(source?.booking_id ?? 0);
+    if (id > 0 && source?.station_id != null) byBooking.set(id, source);
+  }
+  if (byBooking.size === 0) return fresh;
+  let changed = false;
+  const items = fresh.items.map((line) => {
+    const id = lineBookingId(line);
+    const source = id === undefined ? undefined : byBooking.get(id);
+    if (!source || !line.booking || line.booking.station_id != null) return line;
+    changed = true;
+    return {
+      ...line,
+      booking: {
+        ...line.booking,
+        station_id: source.station_id,
+        station_name: line.booking.station_name ?? source.station_name,
+      },
+    };
+  });
+  return changed ? { ...fresh, items } : fresh;
+}
+
 /** Moves the price of `source` onto `line` (QUI-649: replaced station line). */
 function withPriceOf(line: CartItem, source: CartItem): CartItem {
   if (
@@ -4033,11 +4098,14 @@ function adoptionWarnings(
 ): string[] {
   const warnings: string[] = [];
   const orderLabel = `la orden #${adopted.linkedOrderNumber ?? adopted.linkedOrderId}`;
-  const hadDiscounts = local.appliedDiscounts.length > 0 || !!local.appliedCoupon;
+  const hadDiscounts =
+    local.appliedDiscounts.length > 0 ||
+    !!local.appliedCoupon ||
+    local.items.some((item) => (item.discounts?.length ?? 0) > 0);
   const keptDiscounts = adopted.appliedDiscounts.length > 0 || !!adopted.appliedCoupon;
   if (hadDiscounts && !keptDiscounts) {
     warnings.push(
-      `Los descuentos y el cupón del carrito no pasaron a ${orderLabel}: el cobro no los aplicará.`,
+      `Los descuentos (del carrito o por línea) y el cupón no pasaron a ${orderLabel}: el cobro no los aplicará.`,
     );
   }
   const note = (local.notes ?? '').trim();
