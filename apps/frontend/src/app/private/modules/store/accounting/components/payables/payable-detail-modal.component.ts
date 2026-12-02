@@ -227,6 +227,10 @@ import {
                             · Procesado:
                             {{ schedule.processed_at | date: 'dd/MM/yyyy' }}
                           }
+                          @if (schedulePaid(schedule) > 0 && schedule.status === 'scheduled') {
+                            · Abonado:
+                            {{ formatCurrency(schedulePaid(schedule)) }}
+                          }
                         </p>
                       </div>
                     </div>
@@ -328,6 +332,11 @@ export class PayableDetailModalComponent {
 
   formatCurrency(value: number): string {
     return this.currencyService.format(value || 0);
+  }
+
+  /** QUI-714 — lo abonado a una cuota; con abono sigue programada. */
+  schedulePaid(schedule: { paid_amount?: number | string | null }): number {
+    return Number(schedule.paid_amount ?? 0) || 0;
   }
 
   getStatusLabel(status: string): string {

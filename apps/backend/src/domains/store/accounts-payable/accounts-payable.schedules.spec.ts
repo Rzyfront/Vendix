@@ -1,0 +1,135 @@
+import { AccountsPayableService } from './accounts-payable.service';
+
+/**
+ * QUI-714 — las cuotas del plan de una OC pasan a Cuentas por Pagar con lo
+ * ya abonado y quedan enlazadas a la suya (D3); lo «programado» del tablero
+ * es lo que falta, no el valor original de las cuotas.
+ */
+describe('AccountsPayableService — cuotas de la OC con abonos (QUI-714)', () => {
+  const build = (prisma: any) =>
+    new AccountsPayableService(prisma, { emit: jest.fn() } as any);
+
+  describe('upsertPayableForReception: materialización del plan', () => {
+    let tx: any;
+    let created: number;
+
+    beforeEach(() => {
+      created = 900;
+      tx = {
+        ap_reception_links: {
+          findUnique: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockResolvedValue({}),
+        },
+        accounts_payable: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: jest
+            .fn()
+            .mockResolvedValue({ id: 60, original_amount: 500000, balance: 500000 }),
+        },
+        purchase_order_payment_schedules: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 1,
+              scheduled_date: new Date('2026-09-20T00:00:00Z'),
+              amount: 250000,
+              paid_amount: 100000,
+              status: 'partial',
+            },
+            {
+              id: 2,
+              scheduled_date: new Date('2026-10-20T00:00:00Z'),
+              amount: 250000,
+              paid_amount: 0,
+              status: 'planned',
+            },
+          ]),
+          update: jest.fn().mockResolvedValue({}),
+        },
+        ap_payment_schedules: {
+          create: jest.fn().mockImplementation(() =>
+            Promise.resolve({ id: created++ }),
+          ),
+        },
+      };
+    });
+
+    const run = async () => {
+      const service = build({ $transaction: (cb: any) => cb(tx) });
+      jest
+        .spyOn(service as any, 'backfillAdvancePayments')
+        .mockResolvedValue(0);
+      await service.upsertPayableForReception({
+        supplier_id: 8,
+        source_id: 503,
+        reception_id: 31,
+        gross_reception_share: 500000,
+        organization_id: 1,
+        store_id: 1,
+      });
+    };
+
+    it('toma las cuotas pendientes (planned y con abono) aún sin enlace, en orden del plan', async () => {
+      await run();
+
+      expect(tx.purchase_order_payment_schedules.findMany).toHaveBeenCalledWith({
+        where: {
+          purchase_order_id: 503,
+          status: { in: ['planned', 'partial'] },
+          ap_payment_schedule_id: null,
+        },
+        orderBy: [{ scheduled_date: 'asc' }, { id: 'asc' }],
+      });
+    });
+
+    it('la cuota de CxP nace con lo ya abonado y sigue programada', async () => {
+      await run();
+
+      expect(tx.ap_payment_schedules.create).toHaveBeenNthCalledWith(1, {
+        data: {
+          accounts_payable_id: 60,
+          scheduled_date: new Date('2026-09-20T00:00:00Z'),
+          amount: 250000,
+          paid_amount: 100000,
+          status: 'scheduled',
+        },
+      });
+      expect(tx.ap_payment_schedules.create.mock.calls[1][0].data.paid_amount).toBe(0);
+    });
+
+    it('enlaza cada cuota de la OC con la suya; la parcial conserva su estado', async () => {
+      await run();
+
+      const updates = tx.purchase_order_payment_schedules.update.mock.calls.map(
+        (c: any[]) => c[0],
+      );
+      expect(updates[0].where).toEqual({ id: 1 });
+      expect(updates[0].data.ap_payment_schedule_id).toBe(900);
+      expect(updates[0].data.status).toBeUndefined();
+      expect(updates[0].data.materialized_at).toBeInstanceOf(Date);
+      expect(updates[1].where).toEqual({ id: 2 });
+      expect(updates[1].data.ap_payment_schedule_id).toBe(901);
+      expect(updates[1].data.status).toBe('materialized');
+    });
+  });
+
+  it('getDashboard: lo programado descuenta lo ya abonado a las cuotas', async () => {
+    const aggregate = (sum: Record<string, number>, count = 0) =>
+      jest.fn().mockResolvedValue({ _sum: sum, _count: count });
+    const prisma = {
+      accounts_payable: {
+        aggregate: jest
+          .fn()
+          .mockResolvedValueOnce({ _sum: { balance: 0 }, _count: 0 })
+          .mockResolvedValueOnce({ _sum: { balance: 0 }, _count: 0 }),
+      },
+      ap_payment_schedules: {
+        aggregate: aggregate({ amount: 500000, paid_amount: 100000 }, 2),
+      },
+      ap_payments: { aggregate: aggregate({ amount: 0 }) },
+    };
+
+    const out = await build(prisma).getDashboard();
+
+    expect(out.total_scheduled).toEqual({ amount: 400000, count: 2 });
+  });
+});

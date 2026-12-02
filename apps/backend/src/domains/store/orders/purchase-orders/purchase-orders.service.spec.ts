@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PurchaseOrdersService } from './purchase-orders.service';
 import { PurchaseVatContributionService } from './purchase-vat-contribution.service';
+import { allocatePaymentToSchedules } from './purchase-order-schedule-allocation';
 
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
@@ -658,6 +659,9 @@ describe('PurchaseOrdersService.receive()', () => {
         },
         product_variants: { findMany: jest.fn().mockResolvedValue([]) },
         invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+        purchase_order_payment_allocations: {
+          deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+        },
       };
       (prismaService.$transaction as jest.Mock).mockImplementation(
         async (callback: any) => callback(tx),
@@ -4650,8 +4654,12 @@ describe('QUI-713: próximo pago y pago de cuota con cuotas materializadas', () 
         }),
       },
       purchase_order_payment_schedules: {
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        update: jest.fn().mockResolvedValue({}),
       },
+      purchase_order_payment_allocations: {
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([]),
       accounts_payable: { findFirst: jest.fn().mockResolvedValue(null) },
       purchase_orders: { update: jest.fn().mockResolvedValue({}) },
     };
@@ -4700,6 +4708,8 @@ describe('QUI-713: próximo pago y pago de cuota con cuotas materializadas', () 
       const sql: string = prismaService.$queryRawUnsafe.mock.calls[0][0];
       expect(sql).toContain("'planned'");
       expect(sql).toContain("'materialized'");
+      // QUI-714 — una cuota con abono sigue siendo el próximo pago.
+      expect(sql).toContain("'partial'");
       expect(sql).not.toMatch(/status\s*=\s*'planned'/);
     });
 
@@ -4736,11 +4746,21 @@ describe('QUI-713: próximo pago y pago de cuota con cuotas materializadas', () 
   });
 
   describe('registerPayment con payment_schedule_id', () => {
-    it('marca la cuota como pagada si está planned o materialized', async () => {
+    it('marca como pagada una cuota materialized pagada completa', async () => {
       prismaService.purchase_orders.findUnique.mockResolvedValue({
         id: 9,
         total_amount: 1000,
       });
+      tx.$queryRaw.mockResolvedValue([
+        {
+          id: 42,
+          scheduled_date: new Date('2026-10-01T00:00:00Z'),
+          amount: 100,
+          paid_amount: 0,
+          status: 'materialized',
+          ap_payment_schedule_id: null,
+        },
+      ]);
       jest
         .spyOn(service as any, 'recalculatePaymentStatus')
         .mockResolvedValue('partial');
@@ -4755,12 +4775,514 @@ describe('QUI-713: próximo pago y pago de cuota con cuotas materializadas', () 
         payment_schedule_id: 42,
       } as any);
 
-      const arg =
-        tx.purchase_order_payment_schedules.updateMany.mock.calls[0][0];
-      expect(arg.where.id).toBe(42);
-      expect(arg.where.purchase_order_id).toBe(9);
-      expect(arg.where.status).toEqual({ in: ['planned', 'materialized'] });
-      expect(arg.data.status).toBe('paid');
+      expect(tx.purchase_order_payment_schedules.update).toHaveBeenCalledWith({
+        where: { id: 42 },
+        data: { paid_amount: 100, status: 'paid' },
+      });
     });
+  });
+});
+
+describe('QUI-714: pago por cuota en OC con crédito a cuotas', () => {
+  let service: PurchaseOrdersService;
+  let prismaService: any;
+  let tx: any;
+  let accountsPayableService: { mirrorPoPaymentToAp: jest.Mock };
+
+  /** Plan de la captura del ticket: 2 cuotas de $250.000 (+ una 3.ª en algunos casos). */
+  const cuota = (
+    id: number,
+    date: string,
+    amount: number,
+    extra: Partial<{
+      paid_amount: number;
+      status: string;
+      ap_payment_schedule_id: number | null;
+    }> = {},
+  ) => ({
+    id,
+    scheduled_date: new Date(`${date}T00:00:00Z`),
+    amount,
+    paid_amount: extra.paid_amount ?? 0,
+    status: extra.status ?? 'materialized',
+    ap_payment_schedule_id: extra.ap_payment_schedule_id ?? null,
+  });
+
+  const pay = (dto: Record<string, unknown>) =>
+    service.registerPayment(503, {
+      payment_date: '2026-09-20',
+      payment_method: 'cash',
+      ...dto,
+    } as any);
+
+  /** `update` de cada cuota de la OC: id → data. */
+  const scheduleUpdates = () =>
+    Object.fromEntries(
+      tx.purchase_order_payment_schedules.update.mock.calls.map((c: any[]) => [
+        c[0].where.id,
+        c[0].data,
+      ]),
+    );
+
+  beforeEach(async () => {
+    tx = {
+      purchase_order_payments: {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 } }),
+        create: jest.fn().mockResolvedValue({
+          id: 77,
+          amount: 0,
+          payment_method: 'cash',
+          payment_date: new Date('2026-09-20T00:00:00Z'),
+        }),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      purchase_order_payment_allocations: {
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      purchase_order_payment_schedules: {
+        update: jest.fn().mockResolvedValue({}),
+      },
+      accounts_payable: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findUnique: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      ap_payment_schedules: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findUnique: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      purchase_orders: { update: jest.fn().mockResolvedValue({}) },
+    };
+    prismaService = {
+      purchase_orders: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 503,
+          supplier_id: 8,
+          total_amount: 750000,
+          location: { store_id: 1 },
+        }),
+      },
+      purchase_order_receptions: { count: jest.fn().mockResolvedValue(1) },
+      $transaction: jest.fn((cb: any) => cb(tx)),
+    };
+    accountsPayableService = {
+      mirrorPoPaymentToAp: jest.fn().mockResolvedValue({ id: 1 }),
+    };
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        PurchaseOrdersService,
+        purchaseVatContributionProvider(),
+        { provide: StorePrismaService, useValue: prismaService },
+        { provide: StockLevelManager, useValue: {} as any },
+        { provide: CostingService, useValue: {} as any },
+        { provide: CostingMethodResolverService, useValue: {} as any },
+        { provide: InventorySerialNumbersService, useValue: {} as any },
+        { provide: SerialNumberEnforcementService, useValue: {} as any },
+        { provide: AuditService, useValue: { logCustom: jest.fn() } },
+        { provide: S3Service, useValue: {} as any },
+        { provide: SettingsService, useValue: {} as any },
+        { provide: FiscalScopeService, useValue: {} as any },
+        { provide: EventEmitter2, useValue: { emit: jest.fn() } },
+        { provide: AccountsPayableService, useValue: accountsPayableService },
+        VatResponsibilityService,
+      ],
+    }).compile();
+
+    service = module.get(PurchaseOrdersService);
+    jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(5);
+    jest
+      .spyOn(service as any, 'recalculatePaymentStatus')
+      .mockResolvedValue('partial');
+    jest
+      .spyOn(service as any, 'emitPurchaseOrderPaymentEvent')
+      .mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+    jest.restoreAllMocks();
+  });
+
+  it('varias cuotas en un solo pago: guarda el vínculo con cada una y las marca pagadas', async () => {
+    tx.$queryRaw.mockResolvedValue([
+      cuota(1, '2026-09-20', 250000),
+      cuota(2, '2026-10-20', 250000),
+      cuota(3, '2026-11-20', 250000),
+    ]);
+
+    await pay({
+      amount: 500000,
+      allocations: [
+        { payment_schedule_id: 1, amount: 250000 },
+        { payment_schedule_id: 2, amount: 250000 },
+      ],
+    });
+
+    expect(tx.purchase_order_payment_allocations.createMany).toHaveBeenCalledWith({
+      data: [
+        { purchase_order_payment_id: 77, payment_schedule_id: 1, amount: 250000 },
+        { purchase_order_payment_id: 77, payment_schedule_id: 2, amount: 250000 },
+      ],
+    });
+    expect(scheduleUpdates()).toEqual({
+      1: { paid_amount: 250000, status: 'paid' },
+      2: { paid_amount: 250000, status: 'paid' },
+    });
+  });
+
+  it('abono parcial: $100.000 de una cuota de $250.000 la deja parcial y no toca las demás', async () => {
+    tx.$queryRaw.mockResolvedValue([
+      cuota(1, '2026-09-20', 250000),
+      cuota(2, '2026-10-20', 250000),
+    ]);
+
+    await pay({
+      amount: 100000,
+      allocations: [{ payment_schedule_id: 1, amount: 100000 }],
+    });
+
+    expect(scheduleUpdates()).toEqual({
+      1: { paid_amount: 100000, status: 'partial' },
+    });
+  });
+
+  it('un segundo abono completa la cuota parcial', async () => {
+    tx.$queryRaw.mockResolvedValue([
+      cuota(1, '2026-09-20', 250000, { paid_amount: 100000, status: 'partial' }),
+      cuota(2, '2026-10-20', 250000),
+    ]);
+
+    await pay({
+      amount: 150000,
+      allocations: [{ payment_schedule_id: 1, amount: 150000 }],
+    });
+
+    expect(scheduleUpdates()).toEqual({
+      1: { paid_amount: 250000, status: 'paid' },
+    });
+  });
+
+  it('D1: un pago desde «Pagar» sin elegir cuota va a las más antiguas primero', async () => {
+    tx.$queryRaw.mockResolvedValue([
+      cuota(1, '2026-09-20', 250000),
+      cuota(2, '2026-10-20', 250000),
+      cuota(3, '2026-11-20', 250000),
+    ]);
+
+    await pay({ amount: 300000 });
+
+    expect(scheduleUpdates()).toEqual({
+      1: { paid_amount: 250000, status: 'paid' },
+      2: { paid_amount: 50000, status: 'partial' },
+    });
+  });
+
+  it('D1: una cuota ya pagada no recibe nada; el pago empieza por la primera pendiente', async () => {
+    tx.$queryRaw.mockResolvedValue([
+      cuota(1, '2026-09-20', 250000, { status: 'paid' }),
+      cuota(2, '2026-10-20', 250000),
+    ]);
+
+    await pay({ amount: 250000 });
+
+    expect(scheduleUpdates()).toEqual({
+      2: { paid_amount: 250000, status: 'paid' },
+    });
+  });
+
+  it('D2: lo que sobra de la cuota elegida pasa a la SIGUIENTE (no a la más antigua)', async () => {
+    tx.$queryRaw.mockResolvedValue([
+      cuota(1, '2026-09-20', 250000),
+      cuota(2, '2026-10-20', 250000),
+      cuota(3, '2026-11-20', 250000),
+    ]);
+
+    await pay({
+      amount: 300000,
+      allocations: [{ payment_schedule_id: 2, amount: 300000 }],
+    });
+
+    expect(scheduleUpdates()).toEqual({
+      2: { paid_amount: 250000, status: 'paid' },
+      3: { paid_amount: 50000, status: 'partial' },
+    });
+  });
+
+  it('compatibilidad: payment_schedule_id solo aplica todo el pago a esa cuota', async () => {
+    tx.$queryRaw.mockResolvedValue([
+      cuota(1, '2026-09-20', 250000),
+      cuota(2, '2026-10-20', 250000),
+    ]);
+
+    await pay({ amount: 250000, payment_schedule_id: 2 });
+
+    expect(scheduleUpdates()).toEqual({
+      2: { paid_amount: 250000, status: 'paid' },
+    });
+  });
+
+  it('lee las cuotas de la orden con FOR UPDATE dentro de la transacción del pago', async () => {
+    await pay({ amount: 1000 });
+
+    const sql: string = tx.$queryRaw.mock.calls[0][0].join('?');
+    expect(sql).toContain('purchase_order_payment_schedules');
+    expect(sql).toContain('FOR UPDATE');
+    expect(tx.$queryRaw.mock.calls[0][1]).toBe(503);
+  });
+
+  it('una OC sin cuotas registra el pago sin vínculos (comportamiento de siempre)', async () => {
+    await pay({ amount: 1000 });
+
+    expect(tx.purchase_order_payments.create).toHaveBeenCalled();
+    expect(tx.purchase_order_payment_allocations.createMany).not.toHaveBeenCalled();
+    expect(tx.purchase_order_payment_schedules.update).not.toHaveBeenCalled();
+  });
+
+  it('pago mayor que la deuda total: se rechaza como hoy y no toca ninguna cuota', async () => {
+    tx.purchase_order_payments.aggregate.mockResolvedValue({
+      _sum: { amount: 500000 },
+    });
+
+    await expect(pay({ amount: 300000 })).rejects.toThrow(
+      'El pago excedería el monto total de la orden',
+    );
+    expect(tx.purchase_order_payments.create).not.toHaveBeenCalled();
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('dinero que sobra tras saldar todas las cuotas queda sin asignar (no se rechaza)', async () => {
+    tx.$queryRaw.mockResolvedValue([cuota(2, '2026-10-20', 250000)]);
+
+    await pay({ amount: 300000 });
+
+    expect(tx.purchase_order_payment_allocations.createMany).toHaveBeenCalledWith({
+      data: [
+        { purchase_order_payment_id: 77, payment_schedule_id: 2, amount: 250000 },
+      ],
+    });
+  });
+
+  it('rechaza una cuota que no es de la orden', async () => {
+    tx.$queryRaw.mockResolvedValue([cuota(1, '2026-09-20', 250000)]);
+
+    await expect(
+      pay({
+        amount: 250000,
+        allocations: [{ payment_schedule_id: 999, amount: 250000 }],
+      }),
+    ).rejects.toThrow('La cuota #999 no pertenece a esta orden de compra');
+    expect(tx.purchase_order_payment_allocations.createMany).not.toHaveBeenCalled();
+  });
+
+  it('rechaza asignar a las cuotas más que el monto del pago', async () => {
+    tx.$queryRaw.mockResolvedValue([
+      cuota(1, '2026-09-20', 250000),
+      cuota(2, '2026-10-20', 250000),
+    ]);
+
+    await expect(
+      pay({
+        amount: 300000,
+        allocations: [
+          { payment_schedule_id: 1, amount: 250000 },
+          { payment_schedule_id: 2, amount: 250000 },
+        ],
+      }),
+    ).rejects.toThrow('Lo asignado a las cuotas supera el monto del pago');
+  });
+
+  it('rechaza una cuota repetida en el mismo pago', async () => {
+    tx.$queryRaw.mockResolvedValue([cuota(1, '2026-09-20', 250000)]);
+
+    await expect(
+      pay({
+        amount: 200000,
+        allocations: [
+          { payment_schedule_id: 1, amount: 100000 },
+          { payment_schedule_id: 1, amount: 100000 },
+        ],
+      }),
+    ).rejects.toThrow('La cuota #1 está repetida en el pago');
+  });
+
+  describe('D3: sincronía con Cuentas por Pagar', () => {
+    beforeEach(() => {
+      tx.accounts_payable.findFirst.mockResolvedValue({ id: 60 });
+      tx.accounts_payable.findUnique.mockResolvedValue({
+        original_amount: 500000,
+        paid_amount: 0,
+        balance: 500000,
+        status: 'open',
+      });
+    });
+
+    it('cuota pagada → su cuota de CxP queda procesada con el monto abonado', async () => {
+      tx.$queryRaw.mockResolvedValue([
+        cuota(1, '2026-09-20', 250000, { ap_payment_schedule_id: 900 }),
+        cuota(2, '2026-10-20', 250000, { ap_payment_schedule_id: 901 }),
+      ]);
+      tx.ap_payment_schedules.findUnique.mockResolvedValue({
+        id: 900,
+        amount: 250000,
+        status: 'scheduled',
+      });
+
+      await pay({
+        amount: 250000,
+        allocations: [{ payment_schedule_id: 1, amount: 250000 }],
+      });
+
+      expect(tx.ap_payment_schedules.update).toHaveBeenCalledTimes(1);
+      const arg = tx.ap_payment_schedules.update.mock.calls[0][0];
+      expect(arg.where).toEqual({ id: 900 });
+      expect(arg.data.status).toBe('processed');
+      expect(arg.data.paid_amount).toBe(250000);
+      expect(arg.data.processed_at).toBeInstanceOf(Date);
+    });
+
+    it('abono parcial → la cuota de CxP guarda el abono y sigue programada', async () => {
+      tx.$queryRaw.mockResolvedValue([
+        cuota(1, '2026-09-20', 250000, { ap_payment_schedule_id: 900 }),
+      ]);
+      tx.ap_payment_schedules.findUnique.mockResolvedValue({
+        id: 900,
+        amount: 250000,
+        status: 'scheduled',
+      });
+
+      await pay({
+        amount: 100000,
+        allocations: [{ payment_schedule_id: 1, amount: 100000 }],
+      });
+
+      expect(tx.ap_payment_schedules.update).toHaveBeenCalledWith({
+        where: { id: 900 },
+        data: { paid_amount: 100000 },
+      });
+    });
+
+    it('cuota materializada antes de QUI-714 (sin enlace): se enlaza por fecha y monto', async () => {
+      tx.$queryRaw.mockResolvedValue([cuota(1, '2026-09-20', 250000)]);
+      tx.ap_payment_schedules.findFirst.mockResolvedValue({ id: 905 });
+      tx.ap_payment_schedules.findUnique.mockResolvedValue({
+        id: 905,
+        amount: 250000,
+        status: 'scheduled',
+      });
+
+      await pay({ amount: 250000 });
+
+      const match = tx.ap_payment_schedules.findFirst.mock.calls[0][0];
+      expect(match.where).toEqual({
+        accounts_payable_id: 60,
+        scheduled_date: new Date('2026-09-20T00:00:00Z'),
+        amount: 250000,
+        purchase_order_schedule: { is: null },
+      });
+      expect(tx.purchase_order_payment_schedules.update).toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { ap_payment_schedule_id: 905 },
+      });
+      expect(tx.ap_payment_schedules.update.mock.calls[0][0].where).toEqual({
+        id: 905,
+      });
+    });
+
+    it('sin cuota de CxP que coincida no toca CxP; el pago sigue espejándose', async () => {
+      tx.$queryRaw.mockResolvedValue([cuota(1, '2026-09-20', 250000)]);
+
+      await pay({ amount: 250000 });
+
+      expect(tx.ap_payment_schedules.update).not.toHaveBeenCalled();
+      expect(accountsPayableService.mirrorPoPaymentToAp).toHaveBeenCalled();
+    });
+
+    it('una cuota de CxP cancelada no se reabre', async () => {
+      tx.$queryRaw.mockResolvedValue([
+        cuota(1, '2026-09-20', 250000, { ap_payment_schedule_id: 900 }),
+      ]);
+      tx.ap_payment_schedules.findUnique.mockResolvedValue({
+        id: 900,
+        amount: 250000,
+        status: 'cancelled',
+      });
+
+      await pay({ amount: 250000 });
+
+      expect(tx.ap_payment_schedules.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('allocatePaymentToSchedules (reparto puro)', () => {
+    const plan = [
+      { id: 1, amount: 250000, paid_amount: 0 },
+      { id: 2, amount: 250000, paid_amount: 0 },
+      { id: 3, amount: 250000, paid_amount: 0 },
+    ];
+
+    it('sobrante sin más cuotas después de la elegida vuelve a la más antigua', () => {
+      expect(
+        allocatePaymentToSchedules(300000, plan, [
+          { payment_schedule_id: 3, amount: 300000 },
+        ]),
+      ).toEqual([
+        { payment_schedule_id: 1, amount: 50000 },
+        { payment_schedule_id: 3, amount: 250000 },
+      ]);
+    });
+
+    it('opera en centavos: tres cuotas de $0,10 reciben exactamente $0,30', () => {
+      expect(
+        allocatePaymentToSchedules(0.3, [
+          { id: 1, amount: 0.1, paid_amount: 0 },
+          { id: 2, amount: 0.1, paid_amount: 0 },
+          { id: 3, amount: 0.1, paid_amount: 0 },
+        ]),
+      ).toEqual([
+        { payment_schedule_id: 1, amount: 0.1 },
+        { payment_schedule_id: 2, amount: 0.1 },
+        { payment_schedule_id: 3, amount: 0.1 },
+      ]);
+    });
+  });
+});
+
+describe('QUI-714: borrar un borrador limpia los vínculos pago ↔ cuota', () => {
+  it('borra purchase_order_payment_allocations de la orden antes de la orden', async () => {
+    const order: string[] = [];
+    const tx = {
+      purchase_orders: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ id: 5, status: 'draft', order_number: 'PO-5' }),
+        delete: jest.fn().mockImplementation(() => {
+          order.push('order');
+          return Promise.resolve({ id: 5 });
+        }),
+      },
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+      purchase_order_item_taxes: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      purchase_order_payment_allocations: {
+        deleteMany: jest.fn().mockImplementation(() => {
+          order.push('allocations');
+          return Promise.resolve({ count: 2 });
+        }),
+      },
+    };
+    const service = Object.create(
+      PurchaseOrdersService.prototype,
+    ) as PurchaseOrdersService;
+    (service as any).prisma = { $transaction: (cb: any) => cb(tx) };
+
+    await service.remove(5);
+
+    expect(tx.purchase_order_payment_allocations.deleteMany).toHaveBeenCalledWith({
+      where: { payment: { purchase_order_id: 5 } },
+    });
+    expect(order).toEqual(['allocations', 'order']);
   });
 });

@@ -1,4 +1,7 @@
+import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsDateString,
   IsInt,
   IsNotEmpty,
@@ -8,6 +11,7 @@ import {
   IsString,
   Max,
   Min,
+  ValidateNested,
 } from 'class-validator';
 
 /**
@@ -42,6 +46,20 @@ const PO_PAYMENT_MAX_AMOUNT = 9999999999.99;
  * abono de `create-purchase-order.dto.ts` y las cuotas del plan de pago.
  */
 const PO_PAYMENT_MIN_AMOUNT = 0.01;
+
+/**
+ * QUI-714 — cuánto de este pago va a una cuota concreta del plan.
+ */
+export class PaymentScheduleAllocationDto {
+  @IsInt()
+  @IsPositive()
+  payment_schedule_id: number;
+
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(PO_PAYMENT_MIN_AMOUNT)
+  @Max(PO_PAYMENT_MAX_AMOUNT)
+  amount: number;
+}
 
 export class RegisterPaymentDto {
   @IsNumber()
@@ -79,4 +97,19 @@ export class RegisterPaymentDto {
   @IsInt()
   @IsPositive()
   payment_schedule_id?: number;
+
+  /**
+   * QUI-714 — cuotas elegidas y cuánto va a cada una (una o varias; un monto
+   * menor que el saldo de la cuota es un abono parcial). Reemplaza a
+   * `payment_schedule_id`, que se conserva por compatibilidad (equivale a una
+   * asignación de todo el pago a esa cuota). La suma no puede superar
+   * `amount`; lo que sobre se aplica a la siguiente cuota pendiente, y un pago
+   * sin cuotas elegidas va a las más antiguas primero (ver `registerPayment`).
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(120)
+  @ValidateNested({ each: true })
+  @Type(() => PaymentScheduleAllocationDto)
+  allocations?: PaymentScheduleAllocationDto[];
 }

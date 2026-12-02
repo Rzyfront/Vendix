@@ -746,6 +746,8 @@ export interface PurchaseOrderPayment {
   notes: string | null;
   created_by?: { id: number; username?: string; user_name?: string; first_name: string; last_name: string };
   created_at: string;
+  /** QUI-714 — cuotas del plan a las que se aplicó el pago, y cuánto a cada una. */
+  schedule_allocations?: { payment_schedule_id: number; amount: number | string }[];
 }
 
 export interface PurchaseOrderTimelineEntry {

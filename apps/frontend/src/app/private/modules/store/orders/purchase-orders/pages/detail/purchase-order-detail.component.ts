@@ -93,6 +93,8 @@ interface PoPaymentSchedule {
   id: number;
   scheduled_date: string;
   amount: number | string;
+  /** QUI-714 — lo ya abonado a la cuota (una cuota `partial` tiene abono). */
+  paid_amount?: number | string | null;
   status: string;
   materialized_at?: string | null;
 }
@@ -607,7 +609,14 @@ interface ReceiveLine {
                           <tr class="border-b border-border/40">
                             <td class="py-2 text-text-muted">{{ i + 1 }}</td>
                             <td class="py-2 text-text-primary">{{ dateOnly(schedule.scheduled_date) }}</td>
-                            <td class="py-2 text-right font-medium text-text-primary">{{ money(schedule.amount) }}</td>
+                            <td class="py-2 text-right font-medium text-text-primary">
+                              {{ money(schedule.amount) }}
+                              @if (schedulePaid(schedule) > 0 && schedule.status !== 'paid') {
+                                <span class="block text-[10px] font-normal text-text-muted" data-testid="po-schedule-paid">
+                                  Abonado {{ money(schedulePaid(schedule)) }}
+                                </span>
+                              }
+                            </td>
                             <td class="py-2 text-right">
                               <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide"
                                 [class]="getPaymentScheduleStatusClass(schedule.status)">
@@ -615,8 +624,8 @@ interface ReceiveLine {
                               </span>
                             </td>
                             <td class="py-2 text-right">
-                              <!-- QUI-713: tras la recepción la cuota queda 'materialized' y sigue pendiente -->
-                              @if (schedule.status === 'planned' || schedule.status === 'materialized') {
+                              <!-- QUI-713: tras la recepción la cuota queda 'materialized' y sigue pendiente; QUI-714: con abono queda 'partial' -->
+                              @if (schedule.status === 'planned' || schedule.status === 'materialized' || schedule.status === 'partial') {
                                 <button
                                   type="button"
                                   class="inline-flex items-center justify-center w-7 h-7 rounded-md text-primary hover:bg-primary/10 transition-colors"
@@ -689,6 +698,9 @@ interface ReceiveLine {
                             {{ paymentMethodLabel(payment.payment_method) }}
                             @if (payment.reference) { <span class="text-text-muted"> · Ref: {{ payment.reference }}</span> }
                           </div>
+                          @if (paymentAllocationsLabel(payment); as allocLabel) {
+                            <div class="text-[11px] text-text-muted" data-testid="po-payment-allocations">{{ allocLabel }}</div>
+                          }
                         </div>
                       </div>
                     }
@@ -755,6 +767,7 @@ interface ReceiveLine {
       [presetAmount]="paymentModalPreset()?.amount ?? null"
       [presetDate]="paymentModalPreset()?.date ?? null"
       [presetScheduleId]="paymentModalPreset()?.paymentScheduleId ?? null"
+      [schedules]="paymentSchedules()"
       (close)="onPaymentModalClose()"
       (saved)="onPaymentSaved()"
     />
@@ -1409,11 +1422,38 @@ export class StorePurchaseOrderDetailComponent {
   payInstallment(schedule: PoPaymentSchedule): void {
     this.paymentModalView.set('pay');
     this.paymentModalPreset.set({
-      amount: Number(schedule.amount),
+      // QUI-714 — una cuota con abono propone solo lo que falta.
+      amount: Math.max(Number(schedule.amount) - this.schedulePaid(schedule), 0),
       date: this.toDateOnly(schedule.scheduled_date),
       paymentScheduleId: schedule.id,
     });
     this.showPaymentModal.set(true);
+  }
+
+  /** QUI-714 — lo abonado a una cuota del plan. */
+  schedulePaid(schedule: PoPaymentSchedule): number {
+    return Number(schedule.paid_amount ?? 0) || 0;
+  }
+
+  /**
+   * QUI-714 — a qué cuotas se aplicó un pago, por su número en el plan
+   * («Cuota #1 · Abono a cuota #2»). Vacío si el pago no tiene vínculo.
+   */
+  paymentAllocationsLabel(payment: PurchaseOrderPayment): string {
+    const allocations = payment.schedule_allocations ?? [];
+    if (allocations.length === 0) return '';
+    const plan = this.paymentSchedules();
+    return allocations
+      .map((a) => {
+        const idx = plan.findIndex((s) => s.id === a.payment_schedule_id);
+        if (idx < 0) return null;
+        const schedule = plan[idx];
+        const full =
+          Math.round(Number(a.amount) * 100) >= Math.round(Number(schedule.amount) * 100);
+        return full ? `Cuota #${idx + 1}` : `Abono a cuota #${idx + 1}`;
+      })
+      .filter((label): label is string => !!label)
+      .join(' · ');
   }
 
   /**

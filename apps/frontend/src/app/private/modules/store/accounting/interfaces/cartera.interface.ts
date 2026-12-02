@@ -107,6 +107,8 @@ export interface ApPaymentSchedule {
   accounts_payable_id: number;
   scheduled_date: string;
   amount: number;
+  /** QUI-714 — lo ya abonado (una cuota con abono sigue `scheduled`). */
+  paid_amount?: number | string | null;
   status: 'scheduled' | 'processed' | 'cancelled';
   processed_at?: string;
 }

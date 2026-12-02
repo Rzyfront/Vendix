@@ -364,3 +364,169 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
     });
   });
 });
+/**
+ * QUI-714 — pago por cuota. Plan de 5 cuotas de $250 sobre una orden de
+ * $1.250: la #1 ya está pagada y la #3 tiene un abono de $100.
+ */
+describe('PoPaymentModalComponent — pago por cuota (QUI-714)', () => {
+  let fixture: ComponentFixture<PoPaymentModalComponent>;
+  let component: PoPaymentModalComponent;
+  let http: HttpTestingController;
+
+  const ORDER = { id: 7, total_amount: 1250, paid_amount: 350, payment_plan: 'installments' };
+  const SCHEDULES = [
+    { id: 13, scheduled_date: '2026-11-20T00:00:00.000Z', amount: '250.00', paid_amount: '0.00', status: 'planned' },
+    { id: 10, scheduled_date: '2026-08-20T00:00:00.000Z', amount: '250.00', paid_amount: '250.00', status: 'paid' },
+    { id: 11, scheduled_date: '2026-09-20T00:00:00.000Z', amount: '250.00', paid_amount: '0.00', status: 'materialized' },
+    { id: 12, scheduled_date: '2026-10-20T00:00:00.000Z', amount: '250.00', paid_amount: '100.00', status: 'partial' },
+    { id: 14, scheduled_date: '2026-12-20T00:00:00.000Z', amount: '250.00', paid_amount: '0.00', status: 'planned' },
+  ];
+
+  const open = (inputs: Record<string, unknown> = {}) => {
+    fixture = TestBed.createComponent(PoPaymentModalComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('order', ORDER as any);
+    fixture.componentRef.setInput('view', 'pay');
+    fixture.componentRef.setInput('schedules', SCHEDULES as any);
+    for (const [k, v] of Object.entries(inputs)) fixture.componentRef.setInput(k, v);
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.detectChanges();
+  };
+
+  const submitAndCaptureBody = (): any => {
+    component.submit();
+    const req = http.expectOne(
+      (r) => r.method === 'POST' && r.url.endsWith('/purchase-orders/7/payments'),
+    );
+    const body = req.request.body;
+    req.flush({ data: { id: 99 } });
+    return body;
+  };
+
+  const text = (selector: string): string =>
+    ((fixture.nativeElement as HTMLElement).querySelector(selector)?.textContent ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  beforeEach(() => {
+    aiScanJobsStub.resume.calls.reset();
+    aiScanJobsStub.resume.and.returnValue(null);
+    TestBed.configureTestingModule({
+      imports: [PoPaymentModalComponent],
+      providers: [
+        { provide: AiScanJobService, useValue: aiScanJobsStub },
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: CurrencyFormatService, useFactory: buildCurrencyStub },
+        { provide: ToastService, useFactory: buildToastStub },
+        { provide: StoreSettingsFacade, useFactory: buildStoreSettingsStub },
+      ],
+    });
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => http.verify());
+
+  it('lista solo las cuotas que aún se deben, en orden del plan, con su número y saldo', () => {
+    open();
+
+    expect(component.pendingSchedules().map((s) => [s.id, s.number, s.balance])).toEqual([
+      [11, 2, 250],
+      [12, 3, 150],
+      [13, 4, 250],
+      [14, 5, 250],
+    ]);
+    const picker = text('[data-testid="po-schedule-picker"]');
+    expect(picker).toContain('Cuota #3 · 20/10/2026');
+    expect(picker).toContain('Saldo $150.00');
+    expect(picker).toContain('(abonado $100.00)');
+    expect(picker).not.toContain('Cuota #1');
+  });
+
+  it('elegir varias cuotas propone la suma de sus saldos y las envía en allocations', () => {
+    open();
+
+    component.toggleSchedule(11);
+    component.toggleSchedule(12);
+    fixture.detectChanges();
+
+    expect(component.amountValue()).toBe(400);
+    const body = submitAndCaptureBody();
+    expect(body.amount).toBe(400);
+    expect(body.allocations).toEqual([
+      { payment_schedule_id: 11, amount: 250 },
+      { payment_schedule_id: 12, amount: 150 },
+    ]);
+    expect(body.payment_schedule_id).toBeUndefined();
+  });
+
+  it('el ícono «Pagar» de una cuota llega con esa cuota elegida y su saldo', () => {
+    open({ presetScheduleId: 12, presetAmount: 150, presetDate: '2026-10-20' });
+
+    expect(component.isScheduleSelected(12)).toBeTrue();
+    expect(component.amountValue()).toBe(150);
+    expect(submitAndCaptureBody().allocations).toEqual([
+      { payment_schedule_id: 12, amount: 150 },
+    ]);
+  });
+
+  it('abono parcial: un monto menor al saldo abona la cuota sin darla por pagada', () => {
+    open();
+
+    component.toggleSchedule(11);
+    component.amountValue.set(100);
+    fixture.detectChanges();
+
+    expect(text('[data-testid="po-schedule-applied-11"]')).toBe('Abona $100.00');
+    expect(submitAndCaptureBody().allocations).toEqual([
+      { payment_schedule_id: 11, amount: 100 },
+    ]);
+  });
+
+  it('lo que sobra de la cuota elegida se muestra en la SIGUIENTE, no en la más antigua', () => {
+    open();
+
+    component.toggleSchedule(12);
+    component.amountValue.set(400);
+    fixture.detectChanges();
+
+    expect(text('[data-testid="po-schedule-applied-12"]')).toBe('Paga $150.00');
+    expect(text('[data-testid="po-schedule-applied-13"]')).toBe('Paga $250.00');
+    expect(text('[data-testid="po-schedule-applied-11"]')).toBe('');
+    expect(submitAndCaptureBody().allocations).toEqual([
+      { payment_schedule_id: 12, amount: 150 },
+    ]);
+  });
+
+  it('sin elegir cuotas es un pago general: va a las más antiguas y no envía cuotas', () => {
+    open();
+
+    component.amountValue.set(300);
+    fixture.detectChanges();
+
+    expect(text('[data-testid="po-schedule-applied-11"]')).toBe('Paga $250.00');
+    expect(text('[data-testid="po-schedule-applied-12"]')).toBe('Abona $50.00');
+    const body = submitAndCaptureBody();
+    expect(body.allocations).toBeUndefined();
+    expect(body.payment_schedule_id).toBeUndefined();
+  });
+
+  it('soltar la única cuota elegida vuelve a pago general sin cambiar el monto', () => {
+    open();
+
+    component.toggleSchedule(11);
+    component.toggleSchedule(11);
+
+    expect(component.selectedScheduleIds().size).toBe(0);
+    expect(component.amountValue()).toBe(250);
+  });
+
+  it('un padre sin cuotas conserva el contrato anterior: payment_schedule_id', () => {
+    open({ schedules: [], presetScheduleId: 12, presetAmount: 150 });
+
+    expect(fixture.nativeElement.querySelector('[data-testid="po-schedule-picker"]')).toBeNull();
+    const body = submitAndCaptureBody();
+    expect(body.payment_schedule_id).toBe(12);
+    expect(body.allocations).toBeUndefined();
+  });
+});
