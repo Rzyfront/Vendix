@@ -14,6 +14,10 @@ describe('FiscalObligationBannerComponent CTAs', () => {
     fiscalScope: signal<string>('STORE'),
     userSettings: signal<any>(null),
     updateUserSettings: jasmine.createSpy('updateUserSettings'),
+    fiscalStatus: signal<any>(null),
+    userId: signal<number | null>(7),
+    userStore: signal<any>({ id: 3 }),
+    userOrganization: signal<any>({ id: 1 }),
   };
 
   async function render(areas: FiscalArea[]) {
@@ -28,6 +32,8 @@ describe('FiscalObligationBannerComponent CTAs', () => {
   }
 
   beforeEach(() => {
+    localStorage.clear();
+    authStub.fiscalStatus.set(null);
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -37,7 +43,10 @@ describe('FiscalObligationBannerComponent CTAs', () => {
     });
   });
 
-  afterEach(() => TestBed.resetTestingModule());
+  afterEach(() => {
+    localStorage.clear();
+    TestBed.resetTestingModule();
+  });
 
   it('con invoicing pendiente el CTA principal va al asistente de activación', async () => {
     const hrefs = await render(['invoicing']);
@@ -62,5 +71,76 @@ describe('FiscalObligationBannerComponent CTAs', () => {
     const hrefs = await render(['invoicing']);
     expect(hrefs).toEqual(['/admin/invoicing/dian-config']);
     authStub.selectedAppType.set('STORE_ADMIN');
+  });
+
+  async function mount(areas: FiscalArea[]) {
+    pending.set(areas);
+    const fixture = TestBed.createComponent(FiscalObligationBannerComponent);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const expand = async () => {
+      (el.querySelector('.dismissible-banner__toggle') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+    };
+    return { fixture, el, expand };
+  }
+
+  it('aviso informativo (nómina): compacto en reposo y se puede descartar para siempre', async () => {
+    const { fixture, el, expand } = await mount(['payroll']);
+    expect(el.querySelector('.dismissible-banner--rest')).not.toBeNull();
+    expect(el.querySelector('.dismissible-banner__detail')).toBeNull();
+    await expand();
+    const forever = el.querySelector('.dismissible-banner__forever') as HTMLButtonElement;
+    expect(forever).not.toBeNull();
+    forever.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(el.querySelector('.dismissible-banner')).toBeNull();
+    expect(authStub.updateUserSettings).not.toHaveBeenCalled();
+    const raw = JSON.parse(
+      localStorage.getItem('vendix:banner-dismiss:7:store-3:fiscal-obligation')!,
+    );
+    expect(raw).toEqual(jasmine.objectContaining({ type: 'forever', version: 'payroll' }));
+  });
+
+  it('obligación crítica (facturación con ingresos sobre UVT): sin «no volver a mostrar», X pospone 24 h', async () => {
+    authStub.fiscalStatus.set({
+      invoicing: { detector_signals: { revenue_over_uvt: true } },
+    });
+    const { fixture, el, expand } = await mount(['invoicing']);
+    expect(el.querySelector('.dismissible-banner--warning')).not.toBeNull();
+    await expand();
+    expect(el.querySelector('.dismissible-banner__forever')).toBeNull();
+    (el.querySelector('.dismissible-banner__close') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const raw = JSON.parse(
+      localStorage.getItem('vendix:banner-dismiss:7:store-3:fiscal-obligation')!,
+    );
+    expect(raw.type).toBe('snoozed');
+    expect(raw.version).toBe('invoicing:critical');
+    const hours = (new Date(raw.until).getTime() - new Date(raw.at).getTime()) / 3600000;
+    expect(hours).toBe(24);
+  });
+
+  it('una obligación nueva vuelve a mostrar un aviso descartado', async () => {
+    localStorage.setItem(
+      'vendix:banner-dismiss:7:store-3:fiscal-obligation',
+      JSON.stringify({ type: 'forever', at: new Date().toISOString(), version: 'payroll' }),
+    );
+    const silenced = await mount(['payroll']);
+    expect(silenced.el.querySelector('.dismissible-banner')).toBeNull();
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        { provide: AuthFacade, useValue: authStub },
+      ],
+    });
+    const renewed = await mount(['invoicing', 'payroll']);
+    expect(renewed.el.querySelector('.dismissible-banner')).not.toBeNull();
   });
 });
