@@ -56,6 +56,8 @@ export interface PublicPlanQuote {
   return_date: string | null;
   /** Texto de la línea: «Plan (4 personas × $850.000)» / «Plan (paquete para 4 personas)». */
   label: string;
+  /** r5 P3-1: false = paquete común sin mín/máx ni eventos (la línea no dice «paquete para N»). */
+  group_sized: boolean;
 }
 
 /** Ficha pública de un plan (QUI-1060 F2). Sin costos, responsables ni contactos. */
