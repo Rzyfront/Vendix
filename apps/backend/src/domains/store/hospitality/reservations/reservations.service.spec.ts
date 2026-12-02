@@ -1481,7 +1481,7 @@ describe('LodgingReservationsService', () => {
       prisma.$transaction.mockImplementationOnce(async (fn: any) => {
         const before = paymentRequests.map((r) => ({ ...r }));
         try {
-          return await transaction(fn);
+          return await transaction!(fn);
         } catch (err) {
           before.forEach((row, i) => Object.assign(paymentRequests[i], row));
           throw err;
