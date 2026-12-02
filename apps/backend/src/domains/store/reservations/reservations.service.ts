@@ -217,7 +217,12 @@ export class ReservationsService {
   /**
    * Crea una nueva reserva
    */
-  async create(dto: CreateBookingDto) {
+  /**
+   * `options.checkoutPlanLine`: internal store-cart checkout only (never an HTTP body). Its
+   * plan bookings join (`order_id`) or are linked to (`skip_order_creation`) an order line the
+   * checkout already priced as a plan. Any other caller books a plan with its own order.
+   */
+  async create(dto: CreateBookingDto, options: { checkoutPlanLine?: boolean } = {}) {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
     if (!store_id) {
@@ -299,6 +304,12 @@ export class ReservationsService {
 
     let planBooking: PlanBookingResolution | null = null;
     if (isPlanSale(product, selectedVariant)) {
+      // r2 P3-2: a plan's seats are paid by its own server-priced line. Without an order
+      // (`skip_order_creation`) or on an order whose line was not quoted as this plan
+      // (`order_id`), seats would be taken with nothing charged for them.
+      if ((dto.skip_order_creation || dto.order_id != null) && !options.checkoutPlanLine) {
+        throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_030);
+      }
       await this.assertOrderInStore(dto.order_id, store_id);
       planBooking = await this.resolvePlanBooking(product, dto, selectedVariant);
       this.applyPlanTimeSlot(product, planBooking, dto);

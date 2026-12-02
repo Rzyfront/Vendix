@@ -2741,7 +2741,11 @@ export class CheckoutService {
           end_time: booking.end_time,
           channel: order_channel_enum.ecommerce,
           skip_order_creation: true,
-        });
+          // Modo Plan: a plan with station keeps the group and departure it was priced with.
+          pax_adults: booking.pax_adults,
+          pax_children: booking.pax_children,
+          departure_id: booking.departure_id,
+        }, { checkoutPlanLine: true });
         createdBookingIds.push(created.id);
       }
     } catch (error) {
@@ -3141,7 +3145,7 @@ export class CheckoutService {
           pax_adults: booking.pax_adults,
           pax_children: booking.pax_children,
           departure_id: booking.departure_id,
-        });
+        }, { checkoutPlanLine: true });
         this.logger.log(
           `Booking created for product ${booking.product_id} linked to order ${order.id}`,
         );

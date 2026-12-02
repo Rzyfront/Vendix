@@ -1219,6 +1219,7 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(Number(line.total_price)).toBe(3400000);
       expect(reservations.create).toHaveBeenCalledWith(
         expect.objectContaining({ product_id: OPEN_SERVICE_ID, order_id: 1, pax_adults: 4, pax_children: 0, departure_id: undefined }),
+        { checkoutPlanLine: true },
       );
     });
 
@@ -1502,6 +1503,7 @@ describe('CheckoutService - promotions and coupons', () => {
           station_id: 5,
           skip_order_creation: true,
         }),
+        { checkoutPlanLine: true },
       );
       // La reserva previa queda vinculada a la orden creada.
       expect(linkBookings).toHaveBeenCalledWith({
@@ -1554,6 +1556,7 @@ describe('CheckoutService - promotions and coupons', () => {
         expect(result.order_id).toBe(1);
         expect(reservations.create).toHaveBeenCalledWith(
           expect.objectContaining({ customer_id: 77, product_id: STATION_SERVICE_ID, station_id: 5 }),
+          { checkoutPlanLine: true },
         );
         expect(linkBookings).toHaveBeenCalledWith(
           expect.objectContaining({ where: { id: 57, store_id: 1, order_id: null } }),

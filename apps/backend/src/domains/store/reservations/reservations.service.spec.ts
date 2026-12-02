@@ -2309,10 +2309,10 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     expect(bookings).toHaveLength(0);
   });
 
-  it('un plan con orden existente (POS o checkout) ya no se rechaza: no crea otra orden, guarda personas y toma cupos', async () => {
+  it('el checkout une un plan a la orden que ya cotizó: no crea otra orden, guarda personas y toma cupos', async () => {
     const { service, bookings, servicePlans, ordersService, prisma } = build();
     prisma.orders = { findFirst: jest.fn().mockResolvedValue({ id: 321 }) };
-    await service.create({ ...planDto, order_id: 321 });
+    await service.create({ ...planDto, order_id: 321 }, { checkoutPlanLine: true });
 
     expect(ordersService.create).not.toHaveBeenCalled();
     expect(bookings[0]).toMatchObject({ order_id: 321, departure_id: 2, pax_adults: 2, pax_children: 1 });
@@ -2321,7 +2321,7 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
 
   it('paquete con variante: el plan se resuelve con el precio de la variante elegida', async () => {
     const { service, servicePlans } = build();
-    await service.create({ ...planDto, skip_order_creation: true, product_variant_id: 71 });
+    await service.create({ ...planDto, skip_order_creation: true, product_variant_id: 71 }, { checkoutPlanLine: true });
 
     expect(servicePlans.resolveBooking).toHaveBeenCalledWith(
       expect.objectContaining({ id: 200 }),
@@ -2338,13 +2338,26 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     expect(bookings[0]).toMatchObject({ departure_id: null, pax_adults: null });
   });
 
-  it('un plan con skip_order_creation tampoco se rechaza: guarda personas y toma cupos sin orden', async () => {
+  it('el checkout reserva un plan con estación antes de su orden (skip_order_creation): guarda personas y toma cupos', async () => {
     const { service, bookings, servicePlans, ordersService } = build();
-    await service.create({ ...planDto, skip_order_creation: true });
+    await service.create({ ...planDto, skip_order_creation: true }, { checkoutPlanLine: true });
 
     expect(ordersService.create).not.toHaveBeenCalled();
     expect(bookings[0]).toMatchObject({ order_id: null, departure_id: 2, pax_adults: 2 });
     expect(servicePlans.reserveSeatsInTx).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['skip_order_creation', { skip_order_creation: true }],
+    ['order_id de otra orden', { order_id: 321 }],
+  ])('POST /store/reservations rechaza un plan con %s: sin reserva ni cupos (r2 P3-2)', async (_label, extra) => {
+    const { service, bookings, servicePlans, ordersService, prisma } = build();
+    prisma.orders = { findFirst: jest.fn().mockResolvedValue({ id: 321 }) };
+    await expect(service.create({ ...planDto, ...extra })).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_030' });
+
+    expect(bookings).toHaveLength(0);
+    expect(ordersService.create).not.toHaveBeenCalled();
+    expect(servicePlans.reserveSeatsInTx).not.toHaveBeenCalled();
   });
 
   it('un paquete por horas con salida con hora empieza a esa hora, termina al cumplir la duración y no es de varios días', async () => {
