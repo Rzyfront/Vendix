@@ -5,6 +5,7 @@ import {
   Get,
   Headers,
   MessageEvent,
+  Optional,
   Param,
   ParseIntPipe,
   Post,
@@ -24,6 +25,7 @@ import {
   RequireAIFeature,
 } from '../../subscriptions/guards/ai-access.guard';
 import { AIChatService } from '../../ai-chat/ai-chat.service';
+import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
 import { VEX_DESIGN_TOOL_NAMES } from '../../../../ai-engine/tools/domains/vex-design.tools';
 import { FINISH_TURN_TOOL } from '../../../../ai-engine/tools/domains/turn.tools';
 import { DesignChatStreamIntentDto } from './vex-design.dto';
@@ -53,6 +55,8 @@ export class VexDesignController {
     private readonly design: VexDesignService,
     private readonly chatService: AIChatService,
     private readonly responseService: ResponseService,
+    // QUI-1092: plan switch `vexi_editor_enabled`; absent = fail-open.
+    @Optional() private readonly planFeatures?: PlanFeatureGateService,
   ) {}
 
   /**
@@ -69,6 +73,10 @@ export class VexDesignController {
   ) {
     const kind = this.requireDesignKind(rawKind);
     const { storeId, userId } = this.requireActor();
+    // QUI-1092: the button stays visible on every plan; designing with Vexi
+    // needs the plan switch (403 PLAN_MODULE_NOT_INCLUDED, reason
+    // 'vexi_editor', with the plans that include it).
+    await this.planFeatures?.assertIncludes('vexi_editor', storeId);
 
     // `conversation_id` es opcional en el DTO: o llega una conversación de Vex
     // perteneciente a esta tienda o se crea una nueva marcada como superficie

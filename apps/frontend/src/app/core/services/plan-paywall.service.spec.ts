@@ -1,6 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { PlanPaywallService } from './plan-paywall.service';
+import { AccessGateService } from './access-gate.service';
+import { signal } from '@angular/core';
 import { PlanPaywallOutletComponent } from '../components/plan-paywall-outlet.component';
 import type { PlanLock } from './menu-filter.service';
 
@@ -80,6 +82,58 @@ describe('PlanPaywallService (paywall de módulo)', () => {
     expect(service.notice(lock())).toBe(
       'Facturación electrónica no está incluido en tu plan. Disponible en Empresarial Pro · IA Business.',
     );
+  });
+});
+
+describe('PlanPaywallService.requireFeature (QUI-1092)', () => {
+  let service: PlanPaywallService;
+  const switches = signal<Record<string, boolean | null>>({
+    electronic_emission_enabled: null,
+    ai_workflow_nodes_enabled: null,
+    vexi_editor_enabled: null,
+  });
+  const offers = signal<Record<string, unknown[]>>({});
+
+  beforeEach(() => {
+    switches.set({ electronic_emission_enabled: null, ai_workflow_nodes_enabled: null, vexi_editor_enabled: null });
+    offers.set({});
+    const gate = {
+      planSwitch: (key: string) => switches()[key],
+      planSwitchOffers: offers,
+      currentPlan: signal({ code: 'vendix-impulsa', name: 'Vendix Impulsa', cycle: 'monthly' }),
+    };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: Router, useValue: jasmine.createSpyObj('Router', ['navigateByUrl']) },
+        { provide: AccessGateService, useValue: gate },
+      ],
+    });
+    service = TestBed.inject(PlanPaywallService);
+  });
+
+  it('interruptor encendido o sin definir: deja usar la función y no abre nada', () => {
+    expect(service.requireFeature('ai_workflow_nodes')).toBeTrue();
+    switches.set({ ...switches(), vexi_editor_enabled: true });
+    expect(service.requireFeature('vexi_editor')).toBeTrue();
+    expect(service.isOpen()).toBeFalse();
+  });
+
+  it('interruptor apagado: abre el paywall con los planes que la incluyen, cada vez que se usa', () => {
+    switches.set({ ...switches(), vexi_editor_enabled: false });
+    offers.set({ vexi_editor_enabled: [IA] });
+    expect(service.requireFeature('vexi_editor')).toBeFalse();
+    expect(service.lock()).toEqual(
+      jasmine.objectContaining({
+        key: 'vexi_editor',
+        offers: [IA],
+        recommended: IA,
+        upgradeUrl: '/admin/subscription/plans?plan=ia-business&cycle=monthly&from=vexi_editor',
+      }),
+    );
+    expect(service.lock()?.family?.name).toBe('Vexi en los editores de diseño');
+    service.close();
+    expect(service.requireFeature('vexi_editor')).toBeFalse();
+    expect(service.isOpen()).toBeTrue();
   });
 });
 

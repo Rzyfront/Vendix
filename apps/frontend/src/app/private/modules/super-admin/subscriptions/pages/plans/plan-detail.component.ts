@@ -94,6 +94,18 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
                 </h2>
                 <p class="text-text-primary">{{ emissionLabel() }}</p>
               </div>
+              <div>
+                <h2 class="text-sm font-medium text-text-secondary mb-1">Nodos de IA en flujos</h2>
+                <p class="text-text-primary" data-testid="plan-switch-ai-workflow-nodes">
+                  {{ plan()!.ai_workflow_nodes_enabled ? 'Incluidos' : 'No incluidos' }}
+                </p>
+              </div>
+              <div>
+                <h2 class="text-sm font-medium text-text-secondary mb-1">Vexi en los editores de diseño</h2>
+                <p class="text-text-primary" data-testid="plan-switch-vexi-editor">
+                  {{ plan()!.vexi_editor_enabled ? 'Incluida' : 'No incluida' }}
+                </p>
+              </div>
             </div>
 
             <div>

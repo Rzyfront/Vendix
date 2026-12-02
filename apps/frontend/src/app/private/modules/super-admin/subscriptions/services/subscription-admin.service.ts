@@ -141,6 +141,13 @@ export class SubscriptionAdminService {
       payload['electronic_emission_enabled'] =
         d.electronic_emission_enabled === null ? null : Boolean(d.electronic_emission_enabled);
     }
+    // QUI-1092: plan switches (booleans; omitted = untouched).
+    if (typeof d.ai_workflow_nodes_enabled === 'boolean') {
+      payload['ai_workflow_nodes_enabled'] = d.ai_workflow_nodes_enabled;
+    }
+    if (typeof d.vexi_editor_enabled === 'boolean') {
+      payload['vexi_editor_enabled'] = d.vexi_editor_enabled;
+    }
     if (d.sort_order !== undefined) payload['sort_order'] = Number(d.sort_order);
     if (d.is_default !== undefined) payload['is_default'] = Boolean(d.is_default);
 
@@ -260,6 +267,9 @@ export class SubscriptionAdminService {
         typeof raw.electronic_emission_enabled === 'boolean'
           ? raw.electronic_emission_enabled
           : null,
+      // QUI-1092: column defaults when an old payload omits them.
+      ai_workflow_nodes_enabled: raw.ai_workflow_nodes_enabled === true,
+      vexi_editor_enabled: raw.vexi_editor_enabled !== false,
       sort_order: Number(raw.sort_order ?? 0),
       is_default: Boolean(raw.is_default),
 

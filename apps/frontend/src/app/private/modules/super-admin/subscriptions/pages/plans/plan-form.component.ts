@@ -81,6 +81,9 @@ interface PlanFormControls {
   is_ai_plan: FormControl<boolean>;
   /** QUI-680b: tri-state selector, mapped to `electronic_emission_enabled`. */
   electronic_emission: FormControl<ElectronicEmissionOption>;
+  /** QUI-1092: plan switches, same pattern as the emission. */
+  ai_workflow_nodes_enabled: FormControl<boolean>;
+  vexi_editor_enabled: FormControl<boolean>;
   sort_order: FormControl<number>;
   is_default: FormControl<boolean>;
 }
@@ -314,8 +317,46 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
                 formControlName="electronic_emission"
                 [options]="electronicEmissionOptions"
                 [required]="true"
-                helpText="Decide solo si el plan puede EMITIR (facturas y nómina electrónica). La configuración fiscal queda abierta en todos los planes. Las pantallas de Facturación y Nómina siguen dependiendo de los módulos del plan: en un plan con módulos definidos, para emitir desde esas pantallas también debe incluir esos módulos."
+                helpText="Decide solo si el plan puede EMITIR (facturas y nómina electrónica). La configuración fiscal y las pantallas de Facturación y Nómina quedan abiertas en todos los planes."
               ></app-selector>
+            </div>
+          </div>
+
+          <!-- QUI-1092: plans differ only by switches; no plan hides a module -->
+          <div class="bg-surface rounded-card border border-border p-4 md:p-6 space-y-4">
+            <h2 class="text-sm font-semibold text-text-primary uppercase tracking-wide">
+              Interruptores del plan
+            </h2>
+            <p class="text-xs text-text-secondary">
+              Todos los planes ven todos los módulos. Con un interruptor apagado la función se ve,
+              y al usarla aparece el aviso de mejorar el plan.
+            </p>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div class="flex items-start gap-2">
+                <app-toggle
+                  formControlName="ai_workflow_nodes_enabled"
+                  data-testid="plan-switch-ai-workflow-nodes"
+                ></app-toggle>
+                <div class="flex flex-col">
+                  <span class="text-sm text-text-primary">Nodos de IA en flujos</span>
+                  <span class="text-xs text-text-secondary">
+                    LLM, transcripción de audio, voz y modelos de decisión. Apagado: los flujos se
+                    conservan y sus pasos de IA quedan en pausa.
+                  </span>
+                </div>
+              </div>
+              <div class="flex items-start gap-2">
+                <app-toggle
+                  formControlName="vexi_editor_enabled"
+                  data-testid="plan-switch-vexi-editor"
+                ></app-toggle>
+                <div class="flex flex-col">
+                  <span class="text-sm text-text-primary">Vexi en los editores de diseño</span>
+                  <span class="text-xs text-text-secondary">
+                    Diseñar apps (y flujos) conversando con Vexi.
+                  </span>
+                </div>
+              </div>
             </div>
           </div>
         }
@@ -604,6 +645,9 @@ export class PlanFormComponent {
     is_ai_plan: this.fb.nonNullable.control(false),
     // QUI-680b: a new plan starts «Sin definir» (NULL never restricts).
     electronic_emission: this.fb.nonNullable.control<ElectronicEmissionOption>('undefined'),
+    // QUI-1092: same defaults as the columns (AI nodes off, Vexi on).
+    ai_workflow_nodes_enabled: this.fb.nonNullable.control(false),
+    vexi_editor_enabled: this.fb.nonNullable.control(true),
     sort_order: this.fb.nonNullable.control(0, [Validators.min(0)]),
     is_default: this.fb.nonNullable.control(false),
   });
@@ -772,6 +816,8 @@ export class PlanFormComponent {
             is_popular: plan.is_popular,
             is_ai_plan: plan.is_ai_plan ?? false,
             electronic_emission: emissionOptionFor(plan.electronic_emission_enabled),
+            ai_workflow_nodes_enabled: plan.ai_workflow_nodes_enabled === true,
+            vexi_editor_enabled: plan.vexi_editor_enabled !== false,
             sort_order: plan.sort_order ?? 0,
             is_default: plan.is_default,
           },

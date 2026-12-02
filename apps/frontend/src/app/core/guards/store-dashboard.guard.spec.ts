@@ -53,7 +53,7 @@ describe('storeDashboardGuard (QUI-860)', () => {
         },
         {
           provide: AccessGateService,
-          useValue: { mode: () => 'audit', industries: () => null, orgPanelUi: () => null, report: () => undefined, planMode: () => 'audit', planBlocked: () => [], planOffers: () => ({}), currentPlan: () => null },
+          useValue: { mode: () => 'audit', industries: () => null, orgPanelUi: () => null, report: () => undefined, currentPlan: () => null },
         },
       ],
     });

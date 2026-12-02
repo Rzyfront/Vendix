@@ -1,0 +1,121 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import {
+  PLAN_FEATURE_SWITCH,
+  PlanFeature,
+  planModuleFamily,
+} from '../../../../common/access/plan-modules';
+import {
+  CurrentPlan,
+  PlanAccessService,
+  PlanModuleDenial,
+  upgradeUrl,
+} from './plan-access.service';
+
+/** Message of the 403 per feature; `options` is « : Plan A · Plan B» or ''. */
+const DENIAL_MESSAGES: Record<
+  PlanFeature,
+  (planName: string, options: string) => string
+> = {
+  ai_workflow_nodes: (planName, options) =>
+    `Tu plan ${planName} no incluye los nodos de IA en flujos (LLM, transcripción de audio, voz y modelos de decisión). Tus flujos se conservan y sus pasos de IA quedan en pausa; para publicarlos o ejecutarlos, cambia a un plan que los incluya${options}.`,
+  vexi_editor: (planName, options) =>
+    `Tu plan ${planName} no incluye Vexi en los editores de diseño. Para diseñar con Vexi, cambia a un plan que la incluya${options}.`,
+};
+
+/**
+ * QUI-1092: backend gate of the plan switches (`PLAN_FEATURE_SWITCH`). Same
+ * pattern as `PlanEmissionGateService`:
+ *   - switch `true`  → allowed.
+ *   - switch `false` → 403 `PLAN_MODULE_NOT_INCLUDED` with `reason` = the
+ *                      feature; `details` carries the usual paywall payload
+ *                      (sellable plans with the switch on).
+ *   - switch `null` or plan not resolvable → allowed (fail-open; the
+ *     subscription gate owns "no plan / unpaid").
+ * The feature is never hidden: only its use is refused.
+ */
+@Injectable()
+export class PlanFeatureGateService {
+  private readonly logger = new Logger(PlanFeatureGateService.name);
+
+  constructor(private readonly planAccess: PlanAccessService) {}
+
+  /**
+   * `false` only when the plan in force of the store has the switch off.
+   * Never throws: any failure resolving the plan answers `true`.
+   */
+  async isEnabled(
+    feature: PlanFeature,
+    storeId: number | null | undefined,
+  ): Promise<boolean> {
+    return (await this.resolve(feature, storeId)).enabled;
+  }
+
+  /** Throws `PLAN_MODULE_NOT_INCLUDED` (403) when the switch is off. */
+  async assertIncludes(
+    feature: PlanFeature,
+    storeId: number | null | undefined,
+  ): Promise<void> {
+    const { enabled, current } = await this.resolve(feature, storeId);
+    if (enabled) return;
+    const denial = await this.denialFor(feature, current);
+    const names = [
+      ...new Set(denial.required_plans.map((offer) => offer.name).filter(Boolean)),
+    ];
+    const options = names.length ? `: ${names.join(' · ')}` : '';
+    this.logger.log(
+      `PLAN_FEATURE_BLOCKED feature=${feature} store=${storeId} plan=${current?.code ?? 'n/a'}`,
+    );
+    throw new VendixHttpException(
+      ErrorCodes.PLAN_MODULE_NOT_INCLUDED,
+      DENIAL_MESSAGES[feature](current?.name ?? 'actual', options),
+      { ...denial, reason: feature },
+    );
+  }
+
+  private async resolve(
+    feature: PlanFeature,
+    storeId: number | null | undefined,
+  ): Promise<{ enabled: boolean; current: CurrentPlan | null }> {
+    if (!storeId) return { enabled: true, current: null };
+    try {
+      const { current, switches } = await this.planAccess.switchesForStore(
+        Number(storeId),
+      );
+      return {
+        enabled: switches[PLAN_FEATURE_SWITCH[feature]] !== false,
+        current,
+      };
+    } catch (error) {
+      this.logger.warn(
+        `plan feature gate fail-open feature=${feature} store=${storeId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return { enabled: true, current: null };
+    }
+  }
+
+  /** A failure reading the offers degrades the payload, never the decision. */
+  private async denialFor(
+    feature: PlanFeature,
+    current: CurrentPlan | null,
+  ): Promise<PlanModuleDenial> {
+    try {
+      return await this.planAccess.featureDenial(feature, current);
+    } catch (error) {
+      this.logger.warn(
+        `plan feature denial offers unavailable feature=${feature}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return {
+        module: feature,
+        module_name: planModuleFamily(feature)?.name ?? null,
+        current_plan: current,
+        required_plans: [],
+        upgrade_url: upgradeUrl(feature, null),
+      };
+    }
+  }
+}

@@ -10,6 +10,8 @@ import {
 } from '../../../../../../../../shared/workflows/contract/workflow-contract';
 import { AiStepTestResult } from '../../../../interfaces/workflow.interfaces';
 import { SubscriptionAccessService } from '../../../../../../../../core/services/subscription-access.service';
+import { AccessGateService } from '../../../../../../../../core/services/access-gate.service';
+import { PlanPaywallService } from '../../../../../../../../core/services/plan-paywall.service';
 import { WorkflowsApiService } from '../../../../services/workflows-api.service';
 import { WorkflowEditorStore } from '../../../workflow-editor.store';
 import { StageAiTestComponent } from './stage-ai-test.component';
@@ -128,5 +130,28 @@ describe('StageAiTestComponent', () => {
   it('un paso sin configurar no se puede probar', () => {
     setup(of(success), { ...stage, ai: { task: 'classify', instructions: '', inputs: ['asunto'], outputs: ['tipo'] } });
     expect(button().disabled).toBeTrue();
+  });
+
+  it('QUI-1092: con el plan sin nodos de IA abre el paywall de mejorar plan y no llama a la IA', () => {
+    setup(of(success));
+    const gate = TestBed.inject(AccessGateService);
+    gate.planSwitches.set({
+      electronic_emission_enabled: null,
+      ai_workflow_nodes_enabled: false,
+      vexi_editor_enabled: true,
+    });
+    gate.planSwitchOffers.set({
+      ai_workflow_nodes_enabled: [
+        { code: 'ia-business', name: 'IA Business', price: 190000, currency: 'COP', cycle: 'monthly' },
+      ],
+    });
+    fixture.componentInstance.setSample('asunto', 'Me cobraron dos veces');
+    fixture.componentInstance.run();
+    expect(api.testAiStep).not.toHaveBeenCalled();
+    const lock = TestBed.inject(PlanPaywallService).lock();
+    expect(lock?.key).toBe('ai_workflow_nodes');
+    expect(lock?.family?.name).toBe('Nodos de IA en flujos');
+    expect(lock?.offers.map((offer) => offer.name)).toEqual(['IA Business']);
+    expect(lock?.upgradeUrl).toBe('/admin/subscription/plans?plan=ia-business&cycle=monthly&from=ai_workflow_nodes');
   });
 });

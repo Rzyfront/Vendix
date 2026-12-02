@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { PlansService } from './plans.service';
-import { PlanModuleRulesService } from '../../../../common/access/plan-module-rules.service';
+import { PlanSwitchesService } from '../../../../common/access/plan-switches.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
 describe('PlansService', () => {
@@ -50,7 +50,7 @@ describe('PlansService', () => {
     rulesCache = { invalidate: jest.fn() };
     service = new PlansService(
       prisma,
-      rulesCache as unknown as PlanModuleRulesService,
+      rulesCache as unknown as PlanSwitchesService,
     );
   });
 
@@ -619,6 +619,91 @@ describe('PlansService', () => {
       const createArgs = tx.subscription_plans.create.mock.calls[0][0];
       expect(createArgs.data.billing_cycle).toBe('annual');
       expect(createArgs.data.is_ai_plan).toBe(true);
+    });
+  });
+
+  describe('QUI-1092 interruptores ai_workflow_nodes_enabled y vexi_editor_enabled', () => {
+    it('create sin interruptores ⇒ no los envía (default de columna: IA apagada, Vexi encendida)', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(null);
+      prisma.subscription_plans.create.mockResolvedValue(planFixture());
+
+      await service.create({ code: 'pro', name: 'Pro', base_price: 1 } as any);
+
+      const args = prisma.subscription_plans.create.mock.calls[0][0];
+      expect(args.data).not.toHaveProperty('ai_workflow_nodes_enabled');
+      expect(args.data).not.toHaveProperty('vexi_editor_enabled');
+    });
+
+    it('create con interruptores los persiste en todos los ciclos', async () => {
+      tx.subscription_plans.findUnique.mockResolvedValue(null);
+      tx.subscription_plans.create.mockImplementation(({ data }: any) => data);
+      await service.create({
+        code: 'biz',
+        name: 'Biz',
+        ai_workflow_nodes_enabled: true,
+        vexi_editor_enabled: false,
+        pricings: [
+          { billing_cycle: 'monthly', price: 1, is_default: true },
+          { billing_cycle: 'annual', price: 10, is_default: false },
+        ],
+      } as any);
+      const rows = tx.subscription_plans.create.mock.calls.map((call: any) => [
+        call[0].data.ai_workflow_nodes_enabled,
+        call[0].data.vexi_editor_enabled,
+      ]);
+      expect(rows).toEqual([
+        [true, false],
+        [true, false],
+      ]);
+      expect(rulesCache.invalidate).toHaveBeenCalledTimes(1);
+    });
+
+    it('update los propaga a todo el grupo e invalida la caché (sin desplegar código)', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
+
+      await service.update(1, {
+        ai_workflow_nodes_enabled: true,
+        vexi_editor_enabled: false,
+      } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.where.plan_group_code).toBe('pro');
+      expect(args.data).toMatchObject({
+        ai_workflow_nodes_enabled: true,
+        vexi_editor_enabled: false,
+      });
+      expect(rulesCache.invalidate).toHaveBeenCalledTimes(1);
+    });
+
+    it('update sin interruptores conserva los guardados', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
+
+      await service.update(1, { name: 'Pro 2' } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.data).not.toHaveProperty('ai_workflow_nodes_enabled');
+      expect(args.data).not.toHaveProperty('vexi_editor_enabled');
+    });
+
+    it('un ciclo nuevo hereda los interruptores guardados', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(
+        planFixture({ ai_workflow_nodes_enabled: true, vexi_editor_enabled: false }),
+      );
+      tx.subscription_plans.findMany.mockResolvedValue([
+        planFixture({ id: 1, code: 'pro', billing_cycle: 'monthly' }),
+      ]);
+      tx.subscription_plans.findUnique.mockResolvedValue(null);
+
+      await service.update(1, {
+        pricings: [
+          { billing_cycle: 'monthly', price: 99000, is_default: true },
+          { billing_cycle: 'annual', price: 990000, is_default: false },
+        ],
+      } as any);
+      expect(tx.subscription_plans.create.mock.calls[0][0].data).toMatchObject({
+        ai_workflow_nodes_enabled: true,
+        vexi_editor_enabled: false,
+      });
     });
   });
 

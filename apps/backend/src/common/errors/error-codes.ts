@@ -6587,9 +6587,11 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'Este módulo no está disponible para la industria de tu tienda.',
   },
-  // Plan access matrix (plan_module_rules): the store's plan does not include
-  // the module. `details` = { module, current_plan, required_plans,
-  // upgrade_url }; the panel paints the module paywall from it.
+  // The plan in force has a switch off: emission (QUI-680b, reason
+  // 'emission') or a QUI-1092 feature (reason 'ai_workflow_nodes' |
+  // 'vexi_editor'). No plan blocks a module any more. `details` = { module,
+  // current_plan, required_plans, upgrade_url, reason }; the panel paints the
+  // upgrade paywall from it.
   PLAN_MODULE_NOT_INCLUDED: {
     code: 'PLAN_MODULE_NOT_INCLUDED',
     httpStatus: 403,

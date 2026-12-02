@@ -2,28 +2,32 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { getPrismaClient } from './shared/client';
 import { syncSeedPlanAIEntitlements } from './shared/plan-ai-entitlements';
 import {
-  PLAN_MATRIX,
+  PLAN_LINES,
   PlanLineId,
   planLineForCode,
 } from '../../src/common/access/plan-modules';
 
 /**
  * DEV ONLY — the four commercial lines sold in production (Impulsa,
- * Emprendedor, Empresarial Pro, IA Business) with their plan-module rules and
+ * Emprendedor, Empresarial Pro, IA Business) with their plan switches and
  * the recalibrated AI caps (odd/tasks/planes-matriz-accesos.md §5.1).
  *
- * Production already has these plans (created from the super-admin UI) and
- * gets its `plan_module_rules` from migration 20261110090000_plan_module_rules.
- * This file is registered only in `prisma/seed.ts`, never in
- * `seed-production.ts`: it must not touch production rows.
+ * QUI-1092: no plan hides or blocks a module, so this seed no longer writes
+ * `plan_module_rules`. Plans differ only by their switches
+ * (`electronic_emission_enabled`, `ai_workflow_nodes_enabled`,
+ * `vexi_editor_enabled`). Production already has these plans (created from
+ * the super-admin UI) and gets its switches from migrations
+ * 20270115120000 and 20270117090000. This file is registered only in
+ * `prisma/seed.ts`, never in `seed-production.ts`: it must not touch
+ * production rows.
  *
  * AI caps: base = the exclusive annual plan (`acceso-exclusivo-annual`) for
  * Emprendedor, then the public-matrix multipliers: Impulsa ÷5, Emprendedor ×1,
  * Empresarial ×2, IA Business ×20. Rafael accepted the resulting (practically
  * unlimited) token caps on 2026-11-04.
  *
- * Idempotent: plans are upserted by `code`; rules use the unique
- * `(plan_id, module_key)` and are rewritten to the matrix mode.
+ * Idempotent: plans are upserted by `code`; switches are written on create
+ * and only filled while undefined, never overwritten on a re-seed.
  */
 
 type Degradation = 'block' | 'warn';
@@ -132,6 +136,8 @@ interface CommercialPlan {
    * line (Empresarial Pro and IA Business emit), never a runtime constant.
    */
   electronic_emission_enabled: boolean;
+  /** QUI-1092: AI nodes in workflows; on only in IA Business. */
+  ai_workflow_nodes_enabled: boolean;
   feature_matrix: Prisma.InputJsonValue;
 }
 
@@ -147,6 +153,7 @@ const COMMERCIAL_PLANS: CommercialPlan[] = [
     is_ai_plan: false,
     is_popular: false,
     electronic_emission_enabled: false,
+    ai_workflow_nodes_enabled: false,
     feature_matrix: [
       { key: 'usuarios-limitados-a-1-por-sesion', label: 'Usuarios limitados a 1 por sesión', enabled: true },
       { key: 'industrias-limitadas-a-2-por-tienda', label: 'Industrias limitadas a 2 por tienda', enabled: true },
@@ -165,6 +172,7 @@ const COMMERCIAL_PLANS: CommercialPlan[] = [
     is_ai_plan: false,
     is_popular: false,
     electronic_emission_enabled: false,
+    ai_workflow_nodes_enabled: false,
     feature_matrix: [
       { key: 'usuarios-ilimitados', label: 'Usuarios ilimitados', enabled: true },
       { key: 'industrias-ilimitadas', label: 'Industrias ilimitadas', enabled: true },
@@ -184,6 +192,7 @@ const COMMERCIAL_PLANS: CommercialPlan[] = [
     is_ai_plan: false,
     is_popular: true,
     electronic_emission_enabled: true,
+    ai_workflow_nodes_enabled: false,
     feature_matrix: [
       { key: 'todo-lo-de-emprendedor', label: 'Todo lo de Emprendedor', enabled: true },
       { key: 'facturacion-electronica-ilimitada', label: 'Facturación electrónica ilimitada', enabled: true },
@@ -202,6 +211,7 @@ const COMMERCIAL_PLANS: CommercialPlan[] = [
     is_ai_plan: true,
     is_popular: false,
     electronic_emission_enabled: true,
+    ai_workflow_nodes_enabled: true,
     feature_matrix: [
       { key: 'todo-lo-de-empresarial-pro', label: 'Todo lo de Empresarial Pro', enabled: true },
       { key: 'herramientas-y-agentes-de-ia-x100', label: 'Herramientas y Agentes de IA x100', enabled: true },
@@ -213,14 +223,13 @@ const COMMERCIAL_PLANS: CommercialPlan[] = [
 
 export interface SeedPlanCommercialLinesResult {
   plans: number;
-  rules: number;
 }
 
 export async function seedPlanCommercialLines(
   prisma?: PrismaClient,
 ): Promise<SeedPlanCommercialLinesResult> {
   const client = prisma || getPrismaClient();
-  console.log('  Seeding commercial plan lines + plan_module_rules (dev)...');
+  console.log('  Seeding commercial plan lines + plan switches (dev)...');
 
   for (const plan of COMMERCIAL_PLANS) {
     const data = {
@@ -250,55 +259,39 @@ export async function seedPlanCommercialLines(
         code: plan.code,
         ...data,
         electronic_emission_enabled: plan.electronic_emission_enabled,
+        ai_workflow_nodes_enabled: plan.ai_workflow_nodes_enabled,
       },
     });
     // T11 — the entitlement rows follow the JSON this seed rewrites.
     await syncSeedPlanAIEntitlements(client, saved.id, data.ai_feature_flags);
   }
 
-  // Rules for every non-promotional, non-archived plan of a commercial line
-  // (dev may also carry quarterly/annual copies of a line).
+  // Quarterly/annual copies of a line take the emission flag of their line
+  // only while it is still NULL, so a re-seed never overwrites a value changed
+  // from the super-admin panel.
   const plans = await client.subscription_plans.findMany({
     where: {
       archived_at: null,
       is_promotional: false,
       plan_type: { not: 'promotional' },
+      electronic_emission_enabled: null,
     },
     select: { id: true, code: true },
   });
-
-  let rules = 0;
   for (const plan of plans) {
     const line = planLineForCode(plan.code);
-    if (!line) continue;
-    // QUI-680b: plans (and quarterly/annual copies) take the emission flag of
-    // their line only while it is still NULL, so a re-seed never overwrites a
-    // value changed from the super-admin panel.
-    const lineSeed = COMMERCIAL_PLANS.find((seed) => seed.line === line.id);
-    if (lineSeed) {
-      await client.subscription_plans.updateMany({
-        where: { id: plan.id, electronic_emission_enabled: null },
-        data: { electronic_emission_enabled: lineSeed.electronic_emission_enabled },
-      });
-    }
-    const entries = [
-      ...line.blocked.map((key) => ({ key, mode: 'blocked' as const })),
-      ...line.exclusive.map((key) => ({ key, mode: 'exclusive' as const })),
-    ];
-    for (const entry of entries) {
-      await client.plan_module_rules.upsert({
-        where: {
-          plan_id_module_key: { plan_id: plan.id, module_key: entry.key },
-        },
-        update: { mode: entry.mode },
-        create: { plan_id: plan.id, module_key: entry.key, mode: entry.mode },
-      });
-      rules++;
-    }
+    const lineSeed = line
+      ? COMMERCIAL_PLANS.find((seed) => seed.line === line.id)
+      : undefined;
+    if (!lineSeed) continue;
+    await client.subscription_plans.updateMany({
+      where: { id: plan.id, electronic_emission_enabled: null },
+      data: { electronic_emission_enabled: lineSeed.electronic_emission_enabled },
+    });
   }
 
   console.log(
-    `  Commercial lines: ${COMMERCIAL_PLANS.length} plans, ${rules} rules (matrix: ${PLAN_MATRIX.length} lines).`,
+    `  Commercial lines: ${COMMERCIAL_PLANS.length} plans (${PLAN_LINES.length} lines).`,
   );
-  return { plans: COMMERCIAL_PLANS.length, rules };
+  return { plans: COMMERCIAL_PLANS.length };
 }

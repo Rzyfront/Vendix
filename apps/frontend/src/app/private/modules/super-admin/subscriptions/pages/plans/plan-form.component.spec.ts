@@ -193,4 +193,29 @@ describe('PlanFormComponent: Límites de Flujos (P7.1)', () => {
       expect(service.updatePlan.calls.mostRecent().args[1]['electronic_emission_enabled']).toBeTrue();
     });
   });
+
+  describe('QUI-1092: interruptores del plan', () => {
+    it('un plan nuevo arranca con nodos de IA apagado y Vexi encendida, y los envía', () => {
+      const cmp = setup(null);
+      expect(cmp.form.controls.ai_workflow_nodes_enabled.value).toBeFalse();
+      expect(cmp.form.controls.vexi_editor_enabled.value).toBeTrue();
+      cmp.form.patchValue({ code: 'nuevo', name: 'Nuevo' });
+      cmp.onSubmit();
+      const payload = service.createPlan.calls.mostRecent().args[0] as Record<string, unknown>;
+      expect(payload['ai_workflow_nodes_enabled']).toBeFalse();
+      expect(payload['vexi_editor_enabled']).toBeTrue();
+    });
+
+    it('carga los valores guardados y guarda lo que el admin cambia', () => {
+      const cmp = setup('7', stored({ ai_workflow_nodes_enabled: true, vexi_editor_enabled: false }));
+      expect(cmp.form.controls.ai_workflow_nodes_enabled.value).toBeTrue();
+      expect(cmp.form.controls.vexi_editor_enabled.value).toBeFalse();
+      cmp.form.controls.ai_workflow_nodes_enabled.setValue(false);
+      cmp.form.controls.vexi_editor_enabled.setValue(true);
+      cmp.onSubmit();
+      const payload = service.updatePlan.calls.mostRecent().args[1] as Record<string, unknown>;
+      expect(payload['ai_workflow_nodes_enabled']).toBeFalse();
+      expect(payload['vexi_editor_enabled']).toBeTrue();
+    });
+  });
 });

@@ -1,8 +1,12 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { Injectable, Injector, computed, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
-import { CurrentPlan, PlanOffer } from './access-gate.service';
+import { AccessGateService, CurrentPlan, PlanOffer } from './access-gate.service';
 import { PLAN_CATALOG_ROUTE, PlanLock } from './menu-filter.service';
-import { planModuleFamily } from '../../shared/constants/plan-modules';
+import {
+  PLAN_FEATURE_SWITCH,
+  type PlanFeature,
+  planModuleFamily,
+} from '../../shared/constants/plan-modules';
 
 /** `details` of the backend `403 PLAN_MODULE_NOT_INCLUDED`. */
 export interface PlanModuleDenialDetails {
@@ -13,17 +17,23 @@ export interface PlanModuleDenialDetails {
 }
 
 /**
- * Module paywall (odd/tasks/planes-matriz-accesos.md §3).
+ * Upgrade paywall of the plan (odd/tasks/planes-matriz-accesos.md §3).
  *
- * One paywall per module family and session: the first refusal opens it, the
- * next ones only get a short notice (`show` returns `false`). Opened by the
- * route guard (`panelUiGuard`) and by the HTTP interceptor on
- * `PLAN_MODULE_NOT_INCLUDED`; both feed the same `PlanLock` shape, built from
- * the backend state, so the copy never comes from a local list.
+ * QUI-1092: no plan hides or blocks a module; the paywall opens only when the
+ * user USES a feature whose plan switch is off (emission, AI workflow nodes,
+ * Vexi in the editors). Two entry points feed the same `PlanLock` shape, built
+ * from backend data so the copy never comes from a local list:
+ *   - `requireFeature(feature)`: before the action, from the access-gate
+ *     switches (`plan.switches`, `plan.switch_offers`). Always opens.
+ *   - `showFromApi(details)`: the HTTP interceptor on the backend 403
+ *     `PLAN_MODULE_NOT_INCLUDED`, once per family and session; later refusals
+ *     get a short notice (`show` returns `false`).
  */
 @Injectable({ providedIn: 'root' })
 export class PlanPaywallService {
   private readonly router = inject(Router);
+  // Resolved on use: building the paywall must not pull HttpClient/NgRx in.
+  private readonly injector = inject(Injector);
   private readonly shown = new Set<string>();
 
   readonly lock = signal<PlanLock | null>(null);
@@ -61,6 +71,48 @@ export class PlanPaywallService {
           ? details.upgrade_url
           : `${PLAN_CATALOG_ROUTE}?from=${encodeURIComponent(key)}`,
     });
+  }
+
+  /**
+   * QUI-1092: `true` when the plan in force includes `feature` (switch on or
+   * not defined). Otherwise opens the upgrade paywall with the plans that
+   * include it and returns `false`. Callers gate the USE (a click), never the
+   * rendering: the feature always stays visible. The backend checks the same
+   * switch, so a stale panel still ends in the paywall through the 403.
+   */
+  requireFeature(feature: PlanFeature): boolean {
+    const lock = this.featureLock(feature);
+    if (!lock) return true;
+    this.shown.add(lock.family?.id ?? lock.key);
+    this.lock.set(lock);
+    return false;
+  }
+
+  /** Lock of a feature whose plan switch is off; `null` when it is included. */
+  featureLock(feature: PlanFeature): PlanLock | null {
+    const accessGate = this.injector.get(AccessGateService);
+    const switchKey = PLAN_FEATURE_SWITCH[feature];
+    if (accessGate.planSwitch(switchKey) !== false) return null;
+    const offers = [...(accessGate.planSwitchOffers()[switchKey] ?? [])];
+    const currentPlan = accessGate.currentPlan();
+    const recommended =
+      offers.find((offer) => offer.cycle === currentPlan?.cycle) ??
+      offers[0] ??
+      null;
+    const params = new URLSearchParams();
+    if (recommended) {
+      params.set('plan', recommended.code);
+      params.set('cycle', recommended.cycle);
+    }
+    params.set('from', feature);
+    return {
+      key: feature,
+      family: planModuleFamily(feature),
+      currentPlan,
+      offers,
+      recommended,
+      upgradeUrl: `${PLAN_CATALOG_ROUTE}?${params.toString()}`,
+    };
   }
 
   /** Short copy for a repeated refusal: "X no está incluido … Disponible en …". */

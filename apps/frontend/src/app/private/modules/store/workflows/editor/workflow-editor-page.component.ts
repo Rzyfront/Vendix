@@ -31,6 +31,7 @@ import { WorkflowAccessPanelComponent } from '../components/workflow-access-pane
 import { WorkflowConnectionsComponent } from '../inbound/workflow-connections.component';
 import { WorkflowEditorLookups } from './workflow-editor-lookups.service';
 import { WorkflowEditorStore } from './workflow-editor.store';
+import { PlanPaywallService } from '../../../../../core/services/plan-paywall.service';
 
 type CenterView = 'canvas' | 'map' | 'matrix';
 type EditorPanel = 'stages' | 'properties';
@@ -258,6 +259,7 @@ export class WorkflowEditorPageComponent implements OnInit {
   private readonly api = inject(WorkflowsApiService);
   private readonly route = inject(ActivatedRoute);
   private readonly dialog = inject(DialogService);
+  private readonly planPaywall = inject(PlanPaywallService);
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -359,6 +361,14 @@ export class WorkflowEditorPageComponent implements OnInit {
   }
 
   async publish(): Promise<void> {
+    // QUI-1092: a flow with AI nodes publishes only on a plan with
+    // `ai_workflow_nodes_enabled`; the draft is kept, nothing is deleted.
+    if (
+      this.store.draft()?.stages.some((stage) => stage.type === 'ai') &&
+      !this.planPaywall.requireFeature('ai_workflow_nodes')
+    ) {
+      return;
+    }
     if (!(await this.store.saveNow())) {
       this.toast.error('No se pudo guardar el borrador; resuelve el aviso antes de publicar.');
       return;

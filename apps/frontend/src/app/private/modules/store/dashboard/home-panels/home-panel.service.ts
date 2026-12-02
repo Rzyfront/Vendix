@@ -125,9 +125,7 @@ export class HomePanelService {
     const storePanel = settings?.panel_ui?.STORE_ADMIN;
     const keysAllowed = panel.moduleKeys.every(
       (key) =>
-        industryAllowsKey(key, industries) &&
-        storePanel?.[key] !== false &&
-        !this.menuFilter.planDeniesKey(key),
+        industryAllowsKey(key, industries) && storePanel?.[key] !== false,
     );
     return keysAllowed && (panel.storeCondition?.(settings, industries) ?? true);
   }

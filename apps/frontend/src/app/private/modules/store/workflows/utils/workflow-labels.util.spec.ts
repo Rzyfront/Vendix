@@ -65,6 +65,18 @@ describe('workflow-labels.util — paso de IA (P6)', () => {
     ).toBe('Paso de IA fallido: La IA no se ejecutó: el plan no tiene cupo de IA');
     expect(eventDescription('ai_step_failed', {})).toBe('Paso de IA fallido');
   });
+
+  it('QUI-1092: un paso en pausa por plan dice el aviso de mejorar el plan', () => {
+    expect(eventLabel('ai_step_paused')).toBe('Paso de IA en pausa');
+    expect(
+      eventDescription('ai_step_paused', {
+        reason_code: 'plan_not_included',
+        reason: 'El paso de IA está en pausa: tu plan no incluye nodos de IA en flujos. Mejora tu plan para reanudarlo.',
+      }),
+    ).toBe(
+      'Paso de IA en pausa: El paso de IA está en pausa: tu plan no incluye nodos de IA en flujos. Mejora tu plan para reanudarlo.',
+    );
+  });
 });
 
 describe('workflow-labels.util — datos de la solicitud (P6)', () => {

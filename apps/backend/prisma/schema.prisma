@@ -13050,8 +13050,18 @@ model subscription_plans {
   ///   NULL  = not defined: never restricts (plans outside the matrix:
   ///           acceso-exclusivo, trial, promotional, legacy).
   /// Configuring the fiscal onboarding is never blocked by the plan.
-  /// Decides emission only; Invoicing/Payroll screens still follow plan_module_rules.
+  /// Decides emission only. Since QUI-1092 no plan blocks a module screen.
   electronic_emission_enabled Boolean?
+  /// QUI-1092: AI nodes in workflows (LLM, audio transcription, voice,
+  /// decision/classification models). false = visible but publishing/running
+  /// them answers 403 PLAN_MODULE_NOT_INCLUDED (reason 'ai_workflow_nodes');
+  /// existing flows are never deleted, their AI nodes stay paused.
+  /// Default false; true on IA Business (migration 20270117090000).
+  ai_workflow_nodes_enabled Boolean                        @default(false)
+  /// QUI-1092: Vexi integrated in the design editors (app editor, workflow
+  /// editor design). false = visible but answers 403 (reason 'vexi_editor').
+  /// Default true on every plan.
+  vexi_editor_enabled     Boolean                         @default(true)
   sort_order              Int                             @default(0)
   is_default              Boolean                         @default(false)
   plan_group_code         String?                         @db.VarChar(64)

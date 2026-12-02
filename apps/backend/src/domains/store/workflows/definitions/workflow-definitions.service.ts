@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
@@ -16,6 +16,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { WorkflowAccessPolicy } from '../access/workflow-access.policy';
 import { WorkflowAuditService } from '../audit/workflow-audit.service';
 import { WorkflowTx } from '../engine/workflow-engine.types';
+import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
 
 export const MAX_DRAFT_BYTES = 256 * 1024;
 /**
@@ -88,6 +89,18 @@ export function slugifyKey(text: string): string {
 const isObj = (v: unknown): v is Json =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/**
+ * QUI-1092: true when the definition has an AI node (`ai` stage: LLM, audio
+ * transcription, voice, decision/classification). Accepts raw drafts.
+ */
+export function definitionHasAiNodes(definition: unknown): boolean {
+  const stages = isObj(definition) ? definition.stages : null;
+  return (
+    Array.isArray(stages) &&
+    stages.some((stage) => isObj(stage) && stage.type === 'ai')
+  );
+}
+
 /** Draft CRUD, validation, publishing and versioning of workflow definitions. */
 @Injectable()
 export class WorkflowDefinitionsService {
@@ -96,7 +109,12 @@ export class WorkflowDefinitionsService {
 
   // Both helpers only need the store-scoped Prisma client, so they are built
   // here instead of widening the constructor every spec and the kit call.
-  constructor(private readonly prisma: StorePrismaService) {
+  constructor(
+    private readonly prisma: StorePrismaService,
+    // QUI-1092: plan switch `ai_workflow_nodes_enabled`. Optional so specs and
+    // contexts without SubscriptionsModule keep working (fail-open).
+    @Optional() private readonly planFeatures?: PlanFeatureGateService,
+  ) {
     this.access = new WorkflowAccessPolicy(prisma);
     this.audit = new WorkflowAuditService(prisma);
   }
@@ -377,6 +395,9 @@ export class WorkflowDefinitionsService {
           );
         }
         const definition = normalizeDefinition(draft as unknown as WorkflowDefinitionV1);
+        // QUI-1092: a flow with AI nodes publishes only on a plan that has
+        // them (403 PLAN_MODULE_NOT_INCLUDED, reason 'ai_workflow_nodes').
+        await this.assertAiNodesAllowed(store_id, definition);
         const hash = createHash('sha256').update(canonicalJson(definition)).digest('hex');
 
         const current = row.published_version_id
@@ -506,6 +527,8 @@ export class WorkflowDefinitionsService {
     const { store_id, user_id } = this.ctx();
     await this.access.assertCanDesign(id);
     const row = await this.load(this.prisma, store_id, id);
+    // QUI-1092: turning on a published flow with AI nodes needs the switch.
+    if (enabled) await this.assertPublishedAiNodesAllowed(store_id, row.published_version_id);
     await this.prisma.$transaction(async (tx: WorkflowTx) => {
       await tx.workflow_definitions.updateMany({
         where: { id, store_id },
@@ -526,10 +549,30 @@ export class WorkflowDefinitionsService {
   async unarchive(id: number) {
     const { store_id } = this.ctx();
     const row = await this.load(this.prisma, store_id, id);
+    // QUI-1092: back to `active` runs its AI nodes again: needs the switch.
+    await this.assertPublishedAiNodesAllowed(store_id, row.published_version_id);
     return this.setStatus(id, row.published_version_id ? 'active' : 'draft');
   }
 
   // ---- internals ---------------------------------------------------------
+
+  /** QUI-1092: 403 when the definition has AI nodes and the plan lacks them. */
+  private async assertAiNodesAllowed(storeId: number, definition: unknown): Promise<void> {
+    if (!this.planFeatures || !definitionHasAiNodes(definition)) return;
+    await this.planFeatures.assertIncludes('ai_workflow_nodes', storeId);
+  }
+
+  private async assertPublishedAiNodesAllowed(
+    storeId: number,
+    versionId: number | null,
+  ): Promise<void> {
+    if (!this.planFeatures || !versionId) return;
+    const version = await this.prisma.workflow_versions.findFirst({
+      where: { id: versionId, store_id: storeId },
+      select: { definition: true },
+    });
+    await this.assertAiNodesAllowed(storeId, version?.definition ?? null);
+  }
 
   private async setStatus(id: number, status: 'draft' | 'active' | 'archived') {
     const { store_id, user_id } = this.ctx();

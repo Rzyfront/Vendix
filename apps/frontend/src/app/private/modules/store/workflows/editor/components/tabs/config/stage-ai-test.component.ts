@@ -11,6 +11,7 @@ import {
 } from '../../../../../../../../shared/components/index';
 import type { InputType } from '../../../../../../../../shared/components/input/input.component';
 import { SubscriptionAccessService } from '../../../../../../../../core/services/subscription-access.service';
+import { PlanPaywallService } from '../../../../../../../../core/services/plan-paywall.service';
 import { WorkflowFieldDef, WorkflowStageDef } from '../../../../../../../../shared/workflows/contract/workflow-contract';
 import { AiStepTestResult } from '../../../../interfaces/workflow.interfaces';
 import { WorkflowsApiService } from '../../../../services/workflows-api.service';
@@ -110,6 +111,7 @@ export class StageAiTestComponent {
   private readonly store = inject(WorkflowEditorStore);
   private readonly destroyRef = inject(DestroyRef);
   private readonly access = inject(SubscriptionAccessService);
+  private readonly planPaywall = inject(PlanPaywallService);
 
   readonly stage = input.required<WorkflowStageDef>();
 
@@ -177,6 +179,8 @@ export class StageAiTestComponent {
   run(): void {
     const id = this.store.definitionId();
     if (this.busy() || this.blocker() || this.tooLong() || id === null) return;
+    // QUI-1092: testing runs the AI node: same plan switch as running it.
+    if (!this.planPaywall.requireFeature('ai_workflow_nodes')) return;
     this.busy.set(true);
     this.failure.set('');
     this.result.set(null);

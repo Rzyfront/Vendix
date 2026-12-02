@@ -216,6 +216,25 @@ export class CreatePlanDto {
   @IsBoolean()
   electronic_emission_enabled?: boolean | null;
 
+  /**
+   * QUI-1092: AI nodes in workflows (LLM, audio transcription, voice,
+   * decision/classification models). `false` keeps them visible but publishing
+   * or running them answers 403 (reason 'ai_workflow_nodes'). Omitted on
+   * create = column default (`false`); omitted on update keeps the value.
+   */
+  @IsOptional()
+  @IsBoolean()
+  ai_workflow_nodes_enabled?: boolean;
+
+  /**
+   * QUI-1092: Vexi integrated in the design editors. `false` keeps the button
+   * visible but answers 403 (reason 'vexi_editor'). Omitted on create =
+   * column default (`true`); omitted on update keeps the value.
+   */
+  @IsOptional()
+  @IsBoolean()
+  vexi_editor_enabled?: boolean;
+
   @IsOptional()
   @IsBoolean()
   is_default?: boolean;

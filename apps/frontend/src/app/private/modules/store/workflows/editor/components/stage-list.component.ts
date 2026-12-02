@@ -14,6 +14,7 @@ import {
   WorkflowStageType,
 } from '../../../../../../shared/workflows/contract/workflow-contract';
 import { WorkflowEditorStore } from '../workflow-editor.store';
+import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 import { STAGE_TYPE_ICON, STAGE_TYPE_LABEL } from '../workflow-editor.utils';
 
 /** Left panel: ordered stages with drag-and-drop and keyboard/menu alternatives. */
@@ -106,6 +107,7 @@ export class StageListComponent {
   protected readonly store = inject(WorkflowEditorStore);
   private readonly dialog = inject(DialogService);
   private readonly toast = inject(ToastService);
+  private readonly planPaywall = inject(PlanPaywallService);
 
   readonly types = WORKFLOW_STAGE_TYPES;
   readonly picking = signal(false);
@@ -127,6 +129,12 @@ export class StageListComponent {
   }
 
   add(type: WorkflowStageType): void {
+    // QUI-1092: the AI node stays in the list on every plan; adding it needs
+    // the plan switch `ai_workflow_nodes_enabled` (paywall otherwise).
+    if (type === 'ai' && !this.planPaywall.requireFeature('ai_workflow_nodes')) {
+      this.picking.set(false);
+      return;
+    }
     this.store.addStage(type);
     this.picking.set(false);
   }

@@ -1,40 +1,57 @@
 import { PlanAccessService, upgradeUrl } from './plan-access.service';
 
 describe('PlanAccessService', () => {
-  const OFFERS = {
-    invoicing: [
-      { code: 'empresarial-pro-monthly', name: 'Empresarial Pro', price: 89900, currency: 'COP', cycle: 'monthly' },
-      { code: 'empresarial-pro-annual', name: 'Empresarial Pro', price: 899000, currency: 'COP', cycle: 'annual' },
-    ],
-    flows: [
-      { code: 'ia-business', name: 'IA Business', price: 190000, currency: 'COP', cycle: 'monthly' },
-    ],
-  } as Record<string, any[]>;
-
-  const BLOCKED: Record<string, string[]> = {
-    'vendix-impulsa': ['flows', 'invoicing'],
-    'empresarial-pro-monthly': ['flows'],
-    'ia-business': [],
+  type Sw = {
+    electronic_emission_enabled: boolean | null;
+    ai_workflow_nodes_enabled: boolean | null;
+    vexi_editor_enabled: boolean | null;
   };
-
-  // QUI-680b: plan configuration (`electronic_emission_enabled`).
-  const EMISSION: Record<string, boolean | null> = {
-    'vendix-impulsa': false,
-    'empresarial-pro-monthly': true,
-    'ia-business': true,
-    starter: null,
+  // QUI-680b + QUI-1092: plan switches (columns of subscription_plans).
+  const SWITCHES: Record<string, Sw> = {
+    'vendix-impulsa': {
+      electronic_emission_enabled: false,
+      ai_workflow_nodes_enabled: false,
+      vexi_editor_enabled: true,
+    },
+    'empresarial-pro-monthly': {
+      electronic_emission_enabled: true,
+      ai_workflow_nodes_enabled: false,
+      vexi_editor_enabled: false,
+    },
+    'ia-business': {
+      electronic_emission_enabled: true,
+      ai_workflow_nodes_enabled: true,
+      vexi_editor_enabled: true,
+    },
+    starter: {
+      electronic_emission_enabled: null,
+      ai_workflow_nodes_enabled: null,
+      vexi_editor_enabled: null,
+    },
+  };
+  const NONE: Sw = {
+    electronic_emission_enabled: null,
+    ai_workflow_nodes_enabled: null,
+    vexi_editor_enabled: null,
   };
   const EMISSION_OFFERS = [
     { code: 'empresarial-pro-monthly', name: 'Empresarial Pro', price: 89900, currency: 'COP', cycle: 'monthly' },
     { code: 'ia-business', name: 'IA Business', price: 190000, currency: 'COP', cycle: 'monthly' },
     { code: 'empresarial-pro', name: 'Empresarial Pro', price: 899000, currency: 'COP', cycle: 'annual' },
   ];
+  const AI_OFFERS = [
+    { code: 'ia-business', name: 'IA Business', price: 190000, currency: 'COP', cycle: 'monthly' },
+  ];
+  const OFFERS: Record<string, any[]> = {
+    electronic_emission_enabled: EMISSION_OFFERS,
+    ai_workflow_nodes_enabled: AI_OFFERS,
+    vexi_editor_enabled: [],
+  };
 
   const build = (opts: {
     planByStore?: Record<number, string | null>;
     found?: boolean;
     orgStores?: number[];
-    planMode?: 'audit' | 'enforce';
     resolverError?: boolean;
   }) => {
     const resolver: any = {
@@ -44,11 +61,9 @@ describe('PlanAccessService', () => {
         return { found: opts.found ?? true, planCode: code ?? '' };
       }),
     };
-    const rules: any = {
-      blockedModules: jest.fn(async (code: string) => BLOCKED[code] ?? []),
-      offersFor: jest.fn(async (key: string) => OFFERS[key] ?? []),
-      emissionEnabled: jest.fn(async (code: string) => EMISSION[code] ?? null),
-      emissionOffers: jest.fn(async () => EMISSION_OFFERS),
+    const switches: any = {
+      switchesFor: jest.fn(async (code: string) => ({ ...(SWITCHES[code] ?? NONE) })),
+      offersWith: jest.fn(async (key: string) => OFFERS[key] ?? []),
       planByCode: jest.fn(async (code: string) =>
         code === 'vendix-impulsa'
           ? { code, name: 'Vendix Impulsa', price: 49900, currency: 'COP', cycle: 'monthly' }
@@ -56,10 +71,6 @@ describe('PlanAccessService', () => {
             ? { code, name: 'Empresarial Pro', price: 89900, currency: 'COP', cycle: 'monthly' }
             : null,
       ),
-    };
-    const mode: any = {
-      planModeForStore: jest.fn(async () => opts.planMode ?? 'audit'),
-      planModeForOrganization: jest.fn(async () => opts.planMode ?? 'audit'),
     };
     const prisma: any = {
       stores: {
@@ -69,94 +80,98 @@ describe('PlanAccessService', () => {
         findUnique: jest.fn(async ({ where }: any) =>
           where.code === 'starter'
             ? { code: 'starter', name: 'Starter', billing_cycle: 'monthly' }
-            : null,
+            : where.code === 'ia-business'
+              ? { code: 'ia-business', name: 'IA Business', billing_cycle: 'monthly' }
+              : null,
         ),
       },
     };
-    const svc = new PlanAccessService(resolver, rules, mode, prisma);
+    const svc = new PlanAccessService(resolver, switches, prisma);
     jest.spyOn((svc as any).logger, 'warn').mockImplementation(() => undefined);
-    return { svc, resolver, rules, prisma };
+    return { svc, resolver, switches, prisma };
   };
 
-  it('store state: current plan, blocked keys and the plans that include each one', async () => {
-    const { svc } = build({ planByStore: { 7: 'vendix-impulsa' } });
-    const state = await svc.storeState(7);
+  it('QUI-1092 store state: never blocks a module; exposes the switches and their offers', async () => {
+    const { svc } = build({ planByStore: { 1: 'vendix-impulsa' } });
+    const state = await svc.storeState(1);
     expect(state).toEqual({
       mode: 'audit',
       current_plan: { code: 'vendix-impulsa', name: 'Vendix Impulsa', cycle: 'monthly' },
-      blocked: ['flows', 'invoicing'],
-      required_plans: { flows: OFFERS.flows, invoicing: OFFERS.invoicing },
+      blocked: [],
+      required_plans: {},
+      switches: SWITCHES['vendix-impulsa'],
+      switch_offers: OFFERS,
     });
   });
 
-  it('store state carries the plan layer mode (enforce flag)', async () => {
-    const { svc } = build({ planByStore: { 7: 'empresarial-pro-monthly' }, planMode: 'enforce' });
-    const state = await svc.storeState(7);
-    expect(state.mode).toBe('enforce');
-    expect(state.blocked).toEqual(['flows']);
+  it('QUI-1092 a basic plan reports no blocked module at all', async () => {
+    for (const code of ['vendix-impulsa', 'empresarial-pro-monthly', 'ia-business', 'starter']) {
+      const state = await build({ planByStore: { 1: code } }).svc.storeState(1);
+      expect(state.blocked).toEqual([]);
+      expect(state.required_plans).toEqual({});
+    }
   });
 
-  it('a plan outside the matrix keeps its name and blocks nothing', async () => {
-    const { svc } = build({ planByStore: { 7: 'starter' } });
-    const state = await svc.storeState(7);
-    expect(state.current_plan).toEqual({ code: 'starter', name: 'Starter', cycle: 'monthly' });
-    expect(state.blocked).toEqual([]);
-  });
-
-  it('no subscription, no store or resolver failure → nothing blocked', async () => {
-    await expect(build({ found: false }).svc.storeState(7)).resolves.toMatchObject({
+  it('no subscription, no store or resolver failure → every switch null (never restricts)', async () => {
+    await expect(build({ found: false }).svc.storeState(1)).resolves.toMatchObject({
       current_plan: null,
       blocked: [],
+      switches: NONE,
     });
-    await expect(build({}).svc.storeState(null)).resolves.toMatchObject({ blocked: [] });
+    await expect(build({}).svc.storeState(null)).resolves.toMatchObject({ switches: NONE });
     await expect(
-      build({ resolverError: true }).svc.storeState(7),
-    ).resolves.toMatchObject({ current_plan: null, blocked: [] });
+      build({ resolverError: true, planByStore: { 1: 'vendix-impulsa' } }).svc.storeState(1),
+    ).resolves.toMatchObject({ current_plan: null, switches: NONE });
   });
 
-  it('organization: a key is blocked only when every active store lacks it', async () => {
+  it('organization: a switch is off only when every active store has it off', async () => {
     const { svc } = build({
       planByStore: { 1: 'vendix-impulsa', 2: 'empresarial-pro-monthly' },
       orgStores: [1, 2],
     });
-    await expect(svc.blockedForOrganization(9)).resolves.toEqual(['flows']);
-    const state = await svc.organizationState(9);
-    expect(state.blocked).toEqual(['flows']);
-    expect(state.current_plan).toBeNull();
-  });
-
-  it('organization with an IA Business store or without stores blocks nothing', async () => {
-    const withIa = build({
-      planByStore: { 1: 'vendix-impulsa', 2: 'ia-business' },
+    await expect(svc.switchesForOrganization(9)).resolves.toEqual({
+      electronic_emission_enabled: true,
+      ai_workflow_nodes_enabled: false,
+      vexi_editor_enabled: true,
+    });
+    const withUndefined = build({
+      planByStore: { 1: 'vendix-impulsa', 2: 'starter' },
       orgStores: [1, 2],
     });
-    await expect(withIa.svc.blockedForOrganization(9)).resolves.toEqual([]);
-    await expect(build({ orgStores: [] }).svc.blockedForOrganization(9)).resolves.toEqual([]);
-  });
-
-  it('denial payload: module, its name, current plan, offers and upgrade URL on the same cycle', async () => {
-    const { svc } = build({});
-    const current = { code: 'vendix-impulsa', name: 'Vendix Impulsa', cycle: 'annual' };
-    await expect(svc.denial('invoicing', current)).resolves.toEqual({
-      module: 'invoicing',
-      module_name: 'Facturación electrónica',
-      current_plan: current,
-      required_plans: OFFERS.invoicing,
-      upgrade_url:
-        '/admin/subscription/plans?plan=empresarial-pro-annual&cycle=annual&from=invoicing',
+    await expect(withUndefined.svc.switchesForOrganization(9)).resolves.toEqual({
+      electronic_emission_enabled: null,
+      ai_workflow_nodes_enabled: null,
+      vexi_editor_enabled: true,
+    });
+    await expect(build({ orgStores: [] }).svc.organizationState(9)).resolves.toMatchObject({
+      blocked: [],
+      switches: NONE,
     });
   });
 
-  it('denial falls back to the cheapest offer, and to a bare from= when none exists', async () => {
+  it('feature denial: offers are the plans with the switch on, same cycle preferred', async () => {
     const { svc } = build({});
-    const flows = await svc.denial('flows', null);
-    expect(flows.upgrade_url).toBe(
-      '/admin/subscription/plans?plan=ia-business&cycle=monthly&from=flows',
+    const current = { code: 'vendix-impulsa', name: 'Vendix Impulsa', cycle: 'monthly' };
+    await expect(svc.featureDenial('ai_workflow_nodes', current)).resolves.toEqual({
+      module: 'ai_workflow_nodes',
+      module_name: 'Nodos de IA en flujos',
+      current_plan: current,
+      required_plans: AI_OFFERS,
+      upgrade_url: '/admin/subscription/plans?plan=ia-business&cycle=monthly&from=ai_workflow_nodes',
+    });
+    await expect(svc.featureDenial('vexi_editor', current)).resolves.toMatchObject({
+      module: 'vexi_editor',
+      module_name: 'Vexi en los editores de diseño',
+      required_plans: [],
+      upgrade_url: '/admin/subscription/plans?from=vexi_editor',
+    });
+  });
+
+  it('upgradeUrl keeps plan, cycle and origin', () => {
+    expect(upgradeUrl('invoicing', { code: 'x', cycle: 'annual' })).toBe(
+      '/admin/subscription/plans?plan=x&cycle=annual&from=invoicing',
     );
-    const unknown = await svc.denial('unknown_key', null);
-    expect(unknown).toMatchObject({ module_name: null, required_plans: [] });
-    expect(unknown.upgrade_url).toBe('/admin/subscription/plans?from=unknown_key');
-    expect(upgradeUrl('x', null)).toBe('/admin/subscription/plans?from=x');
+    expect(upgradeUrl('invoicing', null)).toBe('/admin/subscription/plans?from=invoicing');
   });
 
   describe('emission (QUI-680b: plan configuration)', () => {

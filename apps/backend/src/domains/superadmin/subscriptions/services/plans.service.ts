@@ -6,7 +6,7 @@ import {
   AI_FEATURE_KEYS,
   isAIFeatureKey,
 } from '../../../store/subscriptions/types/access.types';
-import { PlanModuleRulesService } from '../../../../common/access/plan-module-rules.service';
+import { PlanSwitchesService } from '../../../../common/access/plan-switches.service';
 import {
   CreatePlanDto,
   UpdatePlanDto,
@@ -47,7 +47,7 @@ export class PlansService {
   constructor(
     private readonly prisma: GlobalPrismaService,
     // AccessModule es @Global: se resuelve sin importarlo en el módulo.
-    @Optional() private readonly planModuleRules?: PlanModuleRulesService,
+    @Optional() private readonly planSwitches?: PlanSwitchesService,
   ) {}
 
   /**
@@ -319,6 +319,13 @@ export class PlansService {
       is_ai_plan: dto.is_ai_plan ?? false,
       // QUI-680b: omitted = NULL ("not defined", never restricts the emission).
       electronic_emission_enabled: dto.electronic_emission_enabled ?? null,
+      // QUI-1092: omitted = the column default (AI nodes off, Vexi on).
+      ...(typeof dto.ai_workflow_nodes_enabled === 'boolean' && {
+        ai_workflow_nodes_enabled: dto.ai_workflow_nodes_enabled,
+      }),
+      ...(typeof dto.vexi_editor_enabled === 'boolean' && {
+        vexi_editor_enabled: dto.vexi_editor_enabled,
+      }),
       sort_order: dto.sort_order ?? 0,
       parent_plan_id: dto.parent_plan_id || null,
       details_md: dto.details_md ?? null,
@@ -424,7 +431,7 @@ export class PlansService {
         updated_at: new Date(),
       },
     });
-    this.planModuleRules?.invalidate();
+    this.planSwitches?.invalidate();
     return created;
   }
 
@@ -515,7 +522,7 @@ export class PlansService {
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
-    this.planModuleRules?.invalidate();
+    this.planSwitches?.invalidate();
     return group;
   }
 
@@ -846,6 +853,13 @@ export class PlansService {
       ...(dto.electronic_emission_enabled !== undefined && {
         electronic_emission_enabled: dto.electronic_emission_enabled,
       }),
+      // QUI-1092: `undefined` keeps the stored value.
+      ...(typeof dto.ai_workflow_nodes_enabled === 'boolean' && {
+        ai_workflow_nodes_enabled: dto.ai_workflow_nodes_enabled,
+      }),
+      ...(typeof dto.vexi_editor_enabled === 'boolean' && {
+        vexi_editor_enabled: dto.vexi_editor_enabled,
+      }),
       ...(dto.sort_order !== undefined && { sort_order: dto.sort_order }),
       ...(dto.parent_plan_id !== undefined && {
         parent_plan_id: dto.parent_plan_id,
@@ -989,6 +1003,11 @@ export class PlansService {
                     dto.electronic_emission_enabled !== undefined
                       ? dto.electronic_emission_enabled
                       : existing.electronic_emission_enabled,
+                  ai_workflow_nodes_enabled:
+                    dto.ai_workflow_nodes_enabled ??
+                    existing.ai_workflow_nodes_enabled,
+                  vexi_editor_enabled:
+                    dto.vexi_editor_enabled ?? existing.vexi_editor_enabled,
                   sort_order: dto.sort_order ?? existing.sort_order,
                   parent_plan_id: dto.parent_plan_id ?? existing.parent_plan_id,
                   details_md:
@@ -1023,7 +1042,8 @@ export class PlansService {
             } else {
               // plan_module_rules.plan_id y plan_ai_entitlements.plan_id son
               // ON DELETE RESTRICT: sus filas se borran primero, en la misma
-              // transacción.
+              // transacción. (QUI-1092: plan_module_rules ya no se lee; sus
+              // filas son historia inerte y solo se limpian aquí.)
               await tx.plan_module_rules.deleteMany({
                 where: { plan_id: row.id },
               });
@@ -1122,7 +1142,7 @@ export class PlansService {
     // La caché del plan (TTL 60 s) guarda reglas, datos públicos y la
     // emisión (QUI-680b): toda escritura de un plan la invalida, no solo el
     // borrado de un ciclo.
-    this.planModuleRules?.invalidate();
+    this.planSwitches?.invalidate();
     return result;
   }
 
@@ -1144,7 +1164,7 @@ export class PlansService {
       },
     });
     // An archived plan is no longer offered in any paywall.
-    this.planModuleRules?.invalidate();
+    this.planSwitches?.invalidate();
     return archived;
   }
 
@@ -1164,7 +1184,7 @@ export class PlansService {
       await tx.plan_ai_entitlements.deleteMany({ where: { plan_id: id } });
       await tx.subscription_plans.delete({ where: { id } });
     });
-    this.planModuleRules?.invalidate();
+    this.planSwitches?.invalidate();
   }
 
   /**
