@@ -15,9 +15,6 @@ interface PlanOption {
   base_price: number;
   billing_cycle: string;
   is_current?: boolean;
-  /** Plan terms; when present the change requires accepting them. */
-  terms_text?: string | null;
-  terms_version?: number;
 }
 
 interface ProrationPreview {
@@ -233,11 +230,13 @@ export class ChangePlanModalComponent {
   readonly preview = signal<ProrationPreview | null>(null);
   readonly error = signal<string | null>(null);
   readonly termsAccepted = signal(false);
-  /** Terms of the selected plan, or null when the plan has none. */
+  /** Terms the preview returned for the target plan (own text or the default). */
+  readonly previewTerms = signal<{ text: string; version: number } | null>(null);
+  /** Terms of the selected plan, or null until its preview arrives. */
   readonly selectedTerms = computed<{ text: string; version: number } | null>(() => {
-    const plan = this.plans().find((p) => p.id === this.selectedPlanId());
-    const text = plan?.terms_text?.trim() ?? '';
-    return text ? { text, version: plan?.terms_version ?? 0 } : null;
+    const terms = this.previewTerms();
+    const text = terms?.text?.trim() ?? '';
+    return text ? { text, version: terms?.version ?? 0 } : null;
   });
 
   ngOnInit(): void {
@@ -246,6 +245,7 @@ export class ChangePlanModalComponent {
 
   open(): void {
     this.preview.set(null);
+    this.previewTerms.set(null);
     this.selectedPlanId.set(null);
     this.error.set(null);
     this.termsAccepted.set(false);
@@ -256,6 +256,7 @@ export class ChangePlanModalComponent {
   close(): void {
     this.isOpen.set(false);
     this.preview.set(null);
+    this.previewTerms.set(null);
     this.selectedPlanId.set(null);
     this.error.set(null);
     this.termsAccepted.set(false);
@@ -289,6 +290,7 @@ export class ChangePlanModalComponent {
     this.selectedPlanId.set(plan.id);
     this.termsAccepted.set(false);
     this.preview.set(null);
+    this.previewTerms.set(null);
     this.error.set(null);
   }
 
@@ -305,6 +307,7 @@ export class ChangePlanModalComponent {
         next: (res) => {
           this.loadingPreview.set(false);
           if (res.success && res.data?.proration) {
+            this.previewTerms.set(res.data.terms ?? null);
             this.preview.set(res.data.proration);
           } else {
             this.error.set('No se pudo generar la preview');

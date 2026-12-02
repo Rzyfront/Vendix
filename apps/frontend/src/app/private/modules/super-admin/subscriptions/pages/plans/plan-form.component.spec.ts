@@ -251,6 +251,25 @@ describe('PlanFormComponent: Límites de Flujos (P7.1)', () => {
       expect(payload['is_api_plan']).toBeTrue();
     });
 
+    it('un plan de API se guarda con la IA apagada (plan de IA y capacidades)', () => {
+      const cmp = setup('7', stored({ is_ai_plan: true, is_api_plan: false }));
+      cmp.form.patchValue({ is_api_plan: true });
+      cmp.onSubmit();
+      const payload = service.updatePlan.calls.mostRecent().args[1] as Record<string, any>;
+      expect(payload['is_api_plan']).toBeTrue();
+      expect(payload['is_ai_plan']).toBeFalse();
+      expect(payload['ai_entitlements'].length).toBeGreaterThan(0);
+      expect(payload['ai_entitlements'].every((r: any) => r.enabled === false)).toBeTrue();
+    });
+
+    it('un plan que no es de API conserva su IA', () => {
+      const cmp = setup('7', stored({ is_ai_plan: true, is_api_plan: false }));
+      cmp.onSubmit();
+      const payload = service.updatePlan.calls.mostRecent().args[1] as Record<string, any>;
+      expect(payload['is_ai_plan']).toBeTrue();
+      expect(payload['ai_entitlements'].some((r: any) => r.enabled === true)).toBeTrue();
+    });
+
     it('un impuesto fuera de 0-100 no se guarda', () => {
       const cmp = setup('7', stored());
       cmp.form.controls.tax_rate_pct.setValue(120);

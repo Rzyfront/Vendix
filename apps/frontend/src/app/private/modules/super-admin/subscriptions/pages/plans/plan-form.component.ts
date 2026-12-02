@@ -401,7 +401,8 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
                 <div class="flex flex-col">
                   <span class="text-sm text-text-primary">Plan de API</span>
                   <span class="text-xs text-text-secondary">
-                    Plan para consumir Vendix por API. Este plan no incluye IA.
+                    Plan para consumir Vendix por API. Este plan no incluye IA: al
+                    guardarlo, el plan de IA y todas sus capacidades quedan apagados.
                   </span>
                 </div>
               </div>
@@ -1089,7 +1090,15 @@ export class PlanFormComponent {
       redemption_code: raw.redemption_code.trim() || null,
       // The COMPLETE list (one row per catalog entry) so saving never drops a
       // capability. `ai_feature_flags` is no longer sent: the backend derives it.
-      ai_entitlements: completeAIEntitlements(this.aiEntitlements()),
+      // PR A planes (3A): an API plan carries no AI, and the backend rejects
+      // it with any AI on, so every AI switch is sent off.
+      ai_entitlements: raw.is_api_plan
+        ? completeAIEntitlements(this.aiEntitlements()).map((row) => ({
+            ...row,
+            enabled: false,
+          }))
+        : completeAIEntitlements(this.aiEntitlements()),
+      ...(raw.is_api_plan && { is_ai_plan: false }),
       // Empty section = null: clears the limits so the platform defaults apply.
       workflow_limits: buildWorkflowLimits(this.limitsForm.getRawValue()),
       feature_matrix: includedItems,

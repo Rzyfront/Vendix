@@ -1163,11 +1163,15 @@ export class CheckoutComponent implements OnInit {
     return md.trim() ? markdownToHtml(md) : '';
   });
 
-  /** Terms of the selected plan, or null when the plan has none. */
+  /**
+   * Terms of the TARGET plan, read from the preview (its own text or the
+   * platform default). Never from the plan listing: promotional or redeemed
+   * plans are not listed, and the commit would be rejected without the box.
+   */
   readonly planTerms = computed<{ text: string; version: number } | null>(() => {
-    const plan = this.selectedPlan();
-    const text = plan?.terms_text?.trim() ?? '';
-    return text ? { text, version: plan?.terms_version ?? 0 } : null;
+    const terms = this.preview()?.terms;
+    const text = terms?.text?.trim() ?? '';
+    return text ? { text, version: terms?.version ?? 0 } : null;
   });
   readonly freePlan = computed(() => this.preview()?.free_plan ?? null);
   readonly proration = computed(() => this.preview()?.proration ?? null);
