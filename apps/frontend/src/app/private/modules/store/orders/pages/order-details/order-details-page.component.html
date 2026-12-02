@@ -2887,6 +2887,52 @@
                   {{ orderData.grand_total || 0 | currency }}
                 </span>
               </div>
+              <!-- QUI-576 / M1 — venta a un cliente agente retenedor: el Total
+                   no cambia; la retención es una línea propia e informativa
+                   (se declara ante la DIAN, no es saldo por cobrar); el neto
+                   recibido es lo que el cliente pagó y el saldo descuenta
+                   ambos. Sin retención este bloque no existe. -->
+              @if (withholdingSettlement(); as wh) {
+                <div
+                  class="p-3 rounded-lg border border-border bg-[var(--color-surface)] space-y-1.5"
+                  data-testid="order-withholding-settlement"
+                >
+                  @for (line of wh.lines; track line.label) {
+                    <div
+                      class="flex justify-between items-center text-sm"
+                      data-testid="order-withholding-line"
+                    >
+                      <span class="text-text-secondary">{{ line.label }}</span>
+                      <span class="font-semibold text-gray-900">{{
+                        line.amount | currency
+                      }}</span>
+                    </div>
+                  }
+                  <p
+                    class="text-xs text-text-secondary"
+                    data-testid="order-withholding-note"
+                  >
+                    La practicó el cliente como agente retenedor; se declara
+                    ante la DIAN, no es saldo por cobrar.
+                  </p>
+                  <div class="flex justify-between items-center text-sm">
+                    <span class="text-text-secondary">Neto recibido</span>
+                    <span
+                      class="font-semibold text-gray-900"
+                      data-testid="order-withholding-received"
+                      >{{ wh.received | currency }}</span
+                    >
+                  </div>
+                  <div class="flex justify-between items-center text-sm">
+                    <span class="text-text-secondary">Saldo pendiente</span>
+                    <span
+                      class="font-semibold text-gray-900"
+                      data-testid="order-withholding-pending"
+                      >{{ wh.pending | currency }}</span
+                    >
+                  </div>
+                </div>
+              }
               <!-- CP-REFUND-FLOW-REDESIGN paso 8 — filas derivadas: lo
                    facturado (`grand_total`) intacto arriba; Reembolsado y Neto
                    derivados de refunds `completed`. -->

@@ -1068,6 +1068,33 @@ describe('OrdersService', () => {
     });
   });
 
+  describe('findOne — retención sufrida (M1)', () => {
+    it('carga las retenciones sufridas de la orden (tipo y valor) y conserva withheld_amount en los pagos', async () => {
+      const payments = [
+        { id: 9, state: 'succeeded', amount: '97500.00', withheld_amount: '2500.00' },
+      ];
+      const withholding_calculations = [
+        { id: 1, withholding_type: 'retefuente', withholding_amount: '2500.00' },
+      ];
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 9, state: 'finished', order_items: [], payments, withholding_calculations,
+      });
+
+      const result = await service.findOne(9);
+
+      const args = mockPrismaService.orders.findFirst.mock.calls[0][0];
+      expect(args.include.withholding_calculations).toEqual({
+        where: { role: 'suffered' },
+        select: { id: true, withholding_type: true, withholding_amount: true },
+        orderBy: { id: 'asc' },
+      });
+      // `payments` usa `include` (todas las columnas): withheld_amount viaja.
+      expect(args.include.payments.select).toBeUndefined();
+      expect((result as any).withholding_calculations).toEqual(withholding_calculations);
+      expect(result.payments[0]).toMatchObject({ withheld_amount: '2500.00' });
+    });
+  });
+
   describe('findOne — discount snapshots', () => {
     it('includes order_promotions and coupon_uses in the detail query', async () => {
       mockPrismaService.orders.findFirst.mockResolvedValue({
