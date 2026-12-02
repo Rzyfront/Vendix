@@ -146,6 +146,9 @@ export function resolvePlanPrice(args: {
   let unitPrice: number;
   let source: 'departure_override' | 'base';
   if (departureOverride != null && Number.isFinite(Number(departureOverride))) {
+    // r5 P3-3: an event priced at 0 (or less) has no price, like a base price of 0; the
+    // panel mirror (`plan-pricing.util.ts`) already answers no_price.
+    if (Number(departureOverride) <= 0) return { ok: false, reason: 'no_price' };
     unitPrice = Number(departureOverride);
     source = 'departure_override';
   } else if (basePrice != null && Number.isFinite(Number(basePrice)) && Number(basePrice) > 0) {

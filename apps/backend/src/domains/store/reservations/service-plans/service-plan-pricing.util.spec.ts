@@ -162,6 +162,11 @@ describe('service-plan-pricing.util (QUI-1060 modo Plan)', () => {
       expect(resolvePlanPrice({ totalPax: 2, basePrice: 0 })).toEqual({ ok: false, reason: 'no_price' });
     });
 
+    it('r5 P3-3: un evento con precio especial 0 o negativo no vende el plan gratis (no_price)', () => {
+      expect(resolvePlanPrice({ totalPax: 2, basePrice: 500_000, departureOverride: 0 })).toEqual({ ok: false, reason: 'no_price' });
+      expect(resolvePlanPrice({ totalPax: 2, basePrice: 500_000, departureOverride: -1, priceMode: 'per_person' })).toEqual({ ok: false, reason: 'no_price' });
+    });
+
     it('respeta el mínimo y máximo del plan, también con override', () => {
       expect(resolvePlanPrice({ basePrice: 1, totalPax: 1, minPax: 2 })).toEqual({ ok: false, reason: 'below_min' });
       expect(resolvePlanPrice({ totalPax: 7, maxPax: 6, departureOverride: 100 })).toEqual({ ok: false, reason: 'above_max' });
