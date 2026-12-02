@@ -3,11 +3,13 @@ import {
   Injectable,
   InternalServerErrorException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import Redis from 'ioredis';
 import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { SubscriptionResolverService } from './subscription-resolver.service';
+import { AiTopupService } from './ai-topup.service';
 import {
   AI_POOL_DEFAULT_TIER,
   AI_POOL_TIER_MONTHLY_TOKENS,
@@ -57,6 +59,14 @@ const CONSUME_LUA = `
   return 1
 `;
 
+/** Dedup of a top-up charge: 1 the first time an id is seen, 0 after. */
+const TOPUP_DEDUP_LUA = `
+  if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 1 then return 0 end
+  redis.call('SADD', KEYS[1], ARGV[1])
+  redis.call('EXPIREAT', KEYS[1], ARGV[2])
+  return 1
+`;
+
 /** Where the tokens of an allowed request are charged (R23). */
 export type AiPoolSource = 'plan' | 'topup';
 
@@ -85,18 +95,28 @@ export interface AiPoolDecision {
  * Windows: month and week from the store's payment date
  * (`current_period_start`; trial start in a trial), 5 h from the first use.
  *
- * Top-up contract (T7, branch feat/cuotas-ia-recarga): override
- * `topupBalance` and `consumeTopup`. When a plan window is full and the
- * balance is > 0 the request goes on and its tokens are charged ONLY to the
- * top-up (`source: 'topup'`): the top-up has no window caps and the plan
- * stays paused until its window renews (R23).
+ * Paid top-up (T7, `AiTopupService`, R18, R23, R28): when a plan window is
+ * full and the store has an unexpired top-up with balance, the request goes
+ * on and its tokens are charged ONLY to the top-up (`source: 'topup'`): the
+ * top-up has no window caps, the plan stays paused until its window renews
+ * and then the plan pays again while the top-up stays for its own expiry.
+ * The top-up draw is atomic (`FOR UPDATE`, never negative) and only counts
+ * paid, unexpired rows. Tokens the top-up cannot cover (it ran out during
+ * the call) are added to the plan counters, which are already full, so the
+ * next request is paused for real.
+ *
+ * Soft cap (review r1 P2-1, accepted): `check` reads and `consume` adds
+ * after the call; there is no reservation. N requests that pass the gate at
+ * the same time can all finish, so the overdraft is bounded by the tokens
+ * of the calls in flight. The counters themselves are atomic and
+ * deduplicated, and the next request after the overdraft is paused.
  *
  * Store id always comes from the server context of the caller (JWT store or
  * the resolved ecommerce domain), never from a request body.
  *
- * Fail-open: when Redis or the subscription cannot be read the request goes
- * on; the subscription state gate (`canUseAIFeature`) still decides whether
- * the AI is on at all.
+ * Fail-open: when Redis, the subscription resolver or the top-up balance
+ * cannot be read the request goes on; the subscription state gate
+ * (`canUseAIFeature`) still decides whether the AI is on at all.
  */
 @Injectable()
 export class AiPoolService {
@@ -105,6 +125,7 @@ export class AiPoolService {
   constructor(
     private readonly resolver: SubscriptionResolverService,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
+    @Optional() private readonly topups?: AiTopupService,
   ) {}
 
   /** Limits + window anchor in force for the store. */
@@ -159,7 +180,7 @@ export class AiPoolService {
       }
       // A plan without AI (cap 0, API plan R33) never spends a top-up.
       if (blockedBy.tokens_cap > 0) {
-        const topup = await this.topupBalance(storeId);
+        const topup = await this.topupBalance(storeId, now);
         if (topup.tokens > 0) {
           return { ...open, source: 'topup', status };
         }
@@ -222,7 +243,7 @@ export class AiPoolService {
       );
     }
     if (!storeId || !Number.isInteger(storeId) || storeId <= 0) return;
-    const amount =
+    let amount =
       Number.isFinite(tokens) && tokens > 0 ? Math.floor(tokens) : 0;
     if (amount === 0) return;
 
@@ -235,13 +256,21 @@ export class AiPoolService {
         await this.readUsage(storeId, periods, now),
         periods,
       );
-      if (aiPoolBlockingWindow(status)) {
+      const blocking = aiPoolBlockingWindow(status);
+      // A plan without AI (cap 0, R33) never spends a top-up.
+      if (blocking && blocking.tokens_cap > 0) {
         // The request was let through by the top-up (or raced the pause):
         // the plan windows stay as they are until they renew.
-        if ((await this.topupBalance(storeId)).tokens > 0) {
-          await this.consumeTopup(storeId, amount);
-          return;
-        }
+        const remainder = await this.chargeTopup(
+          storeId,
+          amount,
+          dedupId,
+          periods,
+          now,
+        );
+        if (remainder === null) return;
+        amount = remainder;
+        if (amount === 0) return;
       }
       const keys = this.keys(storeId, periods);
       await this.redis.eval(
@@ -266,23 +295,51 @@ export class AiPoolService {
     }
   }
 
-  /**
-   * T7 seam (paid top-up, feat/cuotas-ia-recarga): tokens left in the
-   * store's unexpired top-ups. Not built yet: always 0.
-   */
-  protected async topupBalance(_storeId: number): Promise<{ tokens: number }> {
-    return { tokens: 0 };
+  /** Tokens left in the store's paid, unexpired top-ups (0 when none). */
+  private async topupBalance(
+    storeId: number,
+    now: Date,
+  ): Promise<{ tokens: number }> {
+    if (!this.topups) return { tokens: 0 };
+    const balance = await this.topups.getActiveBalance(storeId, now);
+    return { tokens: Math.max(0, balance.tokens) };
   }
 
   /**
-   * T7 seam: charge `tokens` to the store's top-ups (`source: 'topup'`, the
-   * one that expires first goes first). Not built yet: does nothing.
+   * Charges a finished call to the top-ups while the plan is full (R23).
+   * Returns the tokens the top-up did not cover (the full amount when there
+   * is no balance), which go to the plan counters; `null` when this dedup id
+   * was already charged (a retry never charges twice).
    */
-  protected async consumeTopup(
-    _storeId: number,
-    _tokens: number,
-  ): Promise<void> {
-    return;
+  private async chargeTopup(
+    storeId: number,
+    amount: number,
+    dedupId: string,
+    periods: AiPoolPeriods,
+    now: Date,
+  ): Promise<number | null> {
+    if (!this.topups) return amount;
+    if ((await this.topupBalance(storeId, now)).tokens <= 0) return amount;
+    const fresh = await this.redis.eval(
+      TOPUP_DEDUP_LUA,
+      1,
+      this.keys(storeId, periods).dedup,
+      `topup:${dedupId}`,
+      Math.ceil(periods.monthEndsAt.getTime() / 1000) + PERIOD_GRACE_SECONDS,
+    );
+    if (Number(fresh) !== 1) return null;
+    const res = await this.topups.consume(storeId, amount, now);
+    if (res.unconsumed > 0) {
+      this.logger.warn(
+        JSON.stringify({
+          event: 'AI_POOL_TOPUP_EXHAUSTED',
+          storeId,
+          consumed: res.consumed,
+          unconsumed: res.unconsumed,
+        }),
+      );
+    }
+    return res.unconsumed;
   }
 
   private warningOf(status: AiPoolStatus): string | null {
