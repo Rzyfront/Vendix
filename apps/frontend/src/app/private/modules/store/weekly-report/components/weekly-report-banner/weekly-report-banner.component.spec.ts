@@ -10,7 +10,11 @@ import { DISMISSIBLE_BANNER_REST_MAX_HEIGHT_PX } from '../../../../../../shared/
 import { phoneLayout } from '../../../../../../shared/testing/phone-layout';
 import { WeeklyReportService } from '../../services/weekly-report.service';
 import { WeeklyReportSnapshot } from '../../interfaces/weekly-report.interface';
-import { WEEKLY_REPORT_BANNER_ID, WeeklyReportBannerComponent } from './weekly-report-banner.component';
+import {
+  LEGACY_WEEKLY_DISMISS_PREFIX,
+  WEEKLY_REPORT_BANNER_ID,
+  WeeklyReportBannerComponent,
+} from './weekly-report-banner.component';
 
 const WEEK = '2026-11-23';
 
@@ -127,6 +131,31 @@ describe('WeeklyReportBannerComponent', () => {
     latest.set(report({ id: 2, week_start_date: '2026-11-30' }));
     await settle(fixture);
     expect(el.querySelector('.dismissible-banner')).not.toBeNull();
+  });
+
+  it('migrates the legacy "this week" key to a forever dismissal and removes old keys', async () => {
+    localStorage.setItem(`${LEGACY_WEEKLY_DISMISS_PREFIX}3:${WEEK}`, '1');
+    localStorage.setItem(`${LEGACY_WEEKLY_DISMISS_PREFIX}3:2026-11-16`, '1');
+    localStorage.setItem(`${LEGACY_WEEKLY_DISMISS_PREFIX}9:${WEEK}`, '1');
+    localStorage.setItem('unrelated', 'keep');
+    const { fixture, el } = await render();
+    await settle(fixture);
+    expect(el.querySelector('.dismissible-banner')).toBeNull();
+    const key = `${BANNER_DISMISS_KEY_PREFIX}:7:store-3:${WEEKLY_REPORT_BANNER_ID}`;
+    const raw = JSON.parse(localStorage.getItem(key)!);
+    expect(raw).toEqual(jasmine.objectContaining({ type: 'forever', version: WEEK }));
+    expect(
+      Object.keys(localStorage).filter((k) => k.startsWith(LEGACY_WEEKLY_DISMISS_PREFIX)),
+    ).toEqual([]);
+    expect(localStorage.getItem('unrelated')).toBe('keep');
+  });
+
+  it('a legacy key of another week does not hide this week, but is removed', async () => {
+    localStorage.setItem(`${LEGACY_WEEKLY_DISMISS_PREFIX}3:2026-11-16`, '1');
+    const { fixture, el } = await render();
+    await settle(fixture);
+    expect(el.querySelector('.dismissible-banner')).not.toBeNull();
+    expect(localStorage.getItem(`${LEGACY_WEEKLY_DISMISS_PREFIX}3:2026-11-16`)).toBeNull();
   });
 
   it('another user on the same browser still sees it', async () => {

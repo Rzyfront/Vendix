@@ -1,7 +1,18 @@
-import { Component, ChangeDetectionStrategy, inject, computed, output } from '@angular/core';
+import {
+  Component,
+  ChangeDetectionStrategy,
+  inject,
+  computed,
+  effect,
+  output,
+  untracked,
+} from '@angular/core';
 
 import { DismissibleBannerComponent } from '../../../../../../shared/components/dismissible-banner/dismissible-banner.component';
-import { BannerDismissType } from '../../../../../../shared/components/dismissible-banner/banner-dismiss.service';
+import {
+  BannerDismissService,
+  BannerDismissType,
+} from '../../../../../../shared/components/dismissible-banner/banner-dismiss.service';
 import { WeeklyReportService } from '../../services/weekly-report.service';
 import { WeeklyReportSnapshot, WeeklyTier } from '../../interfaces/weekly-report.interface';
 
@@ -14,6 +25,12 @@ const TIER_BANNER: Record<WeeklyTier, { icon: string; label: string }> = {
 
 /** Storage id used by `BannerDismissService` (per user and store). */
 export const WEEKLY_REPORT_BANNER_ID = 'weekly-report';
+
+/**
+ * Pre-shared-banner key (`<prefix>:<storeId>:<weekStartDate>` = '1', no user
+ * id). Read once to carry this week's "don't show again" over, then removed.
+ */
+export const LEGACY_WEEKLY_DISMISS_PREFIX = 'vendix:weekly-report:dismissed:';
 
 /**
  * "Tu semana en Vendix" notice, built on the shared `app-dismissible-banner`
@@ -86,6 +103,7 @@ export const WEEKLY_REPORT_BANNER_ID = 'weekly-report';
 })
 export class WeeklyReportBannerComponent {
   private readonly service = inject(WeeklyReportService);
+  private readonly dismissals = inject(BannerDismissService);
 
   readonly bannerId = WEEKLY_REPORT_BANNER_ID;
 
@@ -114,6 +132,43 @@ export class WeeklyReportBannerComponent {
     const tier: WeeklyTier = this.report()?.tier ?? 'BELOW';
     return TIER_BANNER[tier];
   });
+
+  constructor() {
+    // Legacy "No ver más esta semana": when this week's report is known,
+    // migrate its old key to a `forever` dismissal of the shared banner and
+    // delete every old key (they are no longer read anywhere).
+    let migrated = false;
+    effect(() => {
+      const r = this.report();
+      if (migrated || !r) return;
+      migrated = true;
+      untracked(() => this.migrateLegacyDismissal(r));
+    });
+  }
+
+  private migrateLegacyDismissal(r: WeeklyReportSnapshot): void {
+    let storage: Storage | null = null;
+    try {
+      storage = globalThis.localStorage ?? null;
+    } catch {
+      return;
+    }
+    if (!storage) return;
+    try {
+      const current = `${LEGACY_WEEKLY_DISMISS_PREFIX}${r.store_id}:${r.week_start_date}`;
+      if (storage.getItem(current) === '1') {
+        this.dismissals.dismissForever(this.bannerId, r.week_start_date);
+      }
+      const legacy: string[] = [];
+      for (let i = 0; i < storage.length; i++) {
+        const key = storage.key(i);
+        if (key?.startsWith(LEGACY_WEEKLY_DISMISS_PREFIX)) legacy.push(key);
+      }
+      legacy.forEach((key) => storage!.removeItem(key));
+    } catch {
+      // Storage unavailable: the banner simply shows.
+    }
+  }
 
   onOpen(): void {
     const r = this.report();
