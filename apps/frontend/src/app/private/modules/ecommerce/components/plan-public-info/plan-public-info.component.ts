@@ -19,10 +19,12 @@ import {
   formatPlanDuration,
 } from '../../../../../shared/utils/plan-itinerary.util';
 import { CatalogService, PublicServicePlan } from '../../services/catalog.service';
+import { formatArrivalTime } from '../../../store/reservations/utils/service-duration.util';
 
 /**
  * Ficha pública de un plan de varios días (QUI-1060 F2) dentro del detalle del
- * servicio: duración, eventos próximos con cupos, precio por tamaño de grupo,
+ * servicio: duración, hora de llegada, próximas fechas de inicio (sin conteo de cupos,
+ * QUI-1090 P4), precio por tamaño de grupo,
  * incluye / no incluye / recomendaciones e itinerario por día. Los planes no se
  * compran en línea (F1): el llamado a la acción es contactar a la tienda.
  */
@@ -39,6 +41,12 @@ import { CatalogService, PublicServicePlan } from '../../services/catalog.servic
             <app-icon name="calendar" [size]="14" />
             {{ duration() }}
           </span>
+          @if (arrival(); as time) {
+            <span class="inline-flex items-center gap-1" data-testid="plan-arrival-time">
+              <app-icon name="clock" [size]="14" />
+              Hora de llegada: {{ time }}
+            </span>
+          }
           @if (groupLabel()) {
             <span class="inline-flex items-center gap-1">
               <app-icon name="users" [size]="14" />
@@ -64,20 +72,17 @@ import { CatalogService, PublicServicePlan } from '../../services/catalog.servic
 
         @if (plan.departure_mode !== 'on_demand') {
           <div class="info-section">
-            <h4 class="info-label">Próximos eventos</h4>
+            <h4 class="info-label">Próximas fechas de inicio</h4>
             @if (plan.departures.length === 0) {
-              <p class="text-sm text-text-secondary">No hay eventos con cupos por ahora.</p>
+              <p class="text-sm text-text-secondary">No hay fechas programadas por ahora.</p>
             } @else {
               <ul class="flex flex-col gap-1 text-sm">
                 @for (dep of plan.departures; track dep.departure_date) {
                   <li class="flex flex-wrap justify-between gap-x-3 border-b border-border py-1 last:border-b-0">
                     <span class="text-text-primary">{{ formatDate(dep.departure_date) }}</span>
-                    <span class="text-text-secondary">
-                      {{ dep.seats_available }} {{ dep.seats_available === 1 ? 'cupo disponible' : 'cupos disponibles' }}
-                      @if (dep.price != null) {
-                        · {{ dep.price | currency }}
-                      }
-                    </span>
+                    @if (dep.price != null) {
+                      <span class="text-text-secondary">{{ dep.price | currency }}</span>
+                    }
                   </li>
                 }
               </ul>
@@ -135,7 +140,7 @@ import { CatalogService, PublicServicePlan } from '../../services/catalog.servic
 
         <div class="rounded-lg border border-border bg-surface p-3 flex flex-col gap-2" data-testid="plan-contact">
           <p class="text-sm text-text-primary">
-            Este plan se reserva directamente con {{ storeName() || 'la tienda' }}. Escríbenos para separar tu cupo.
+            Este plan se reserva directamente con {{ storeName() || 'la tienda' }}. Escríbenos para separar tu lugar.
           </p>
           @if (whatsappUrl(); as url) {
             <a
@@ -168,6 +173,9 @@ export class PlanPublicInfoComponent {
 
   readonly productId = input.required<number>();
   readonly productName = input('');
+  /** `service_arrival_time` (HH:mm) of the service; shown as «Hora de llegada: 6:00 a. m.». */
+  readonly arrivalTime = input<string | null | undefined>(null);
+  readonly arrival = computed(() => formatArrivalTime({ service_arrival_time: this.arrivalTime() }));
 
   readonly plan = signal<PublicServicePlan | null>(null);
   readonly supportEmail = signal<string | null>(null);

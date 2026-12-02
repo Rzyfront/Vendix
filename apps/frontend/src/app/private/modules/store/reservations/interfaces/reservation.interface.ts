@@ -260,8 +260,9 @@ export interface CreateBookingDto {
   date: string;
   /** Last day of a multi-day service (unit `day`); plans compute it server-side. */
   end_date?: string;
-  start_time: string;
-  end_time: string;
+  /** Optional for day-long services: the backend derives it (QUI-1090 B6). */
+  start_time?: string;
+  end_time?: string;
   channel?: string;
   notes?: string;
   provider_id?: number;

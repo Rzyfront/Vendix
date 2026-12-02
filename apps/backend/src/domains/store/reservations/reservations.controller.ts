@@ -28,6 +28,7 @@ import {
   CreateBookingDto,
   ExportBookingsQueryDto,
   RescheduleBookingDto,
+  PanelRescheduleBookingDto,
   CalendarQueryDto,
   SendConfirmationDto,
   CreateRescheduleRequestDto,
@@ -36,6 +37,8 @@ import {
   CancelBookingDto,
   DepositDecisionDto,
   RegisterPrepayPaymentDto,
+  StartBookingDto,
+  AssignBookingProviderDto,
 } from './dto';
 import { buildReportBuffer } from '@common/reports/report-builder';
 import {
@@ -595,12 +598,30 @@ export class ReservationsController {
 
   @Patch(':id/start')
   @Permissions('store:reservations:update')
-  async start(@Param('id', ParseIntPipe) id: number) {
-    const result = await this.reservationsService.start(id);
+  async start(
+    @Param('id', ParseIntPipe) id: number,
+    // QUI-1090 (B7): opcional — asigna o cambia el prestador de una reserva libre.
+    @Body() dto: StartBookingDto = {},
+  ) {
+    const result = await this.reservationsService.start(id, dto ?? {});
     return this.responseService.success(
       result,
       'Reserva iniciada exitosamente',
     );
+  }
+
+  /**
+   * QUI-1090 (S6): asigna, cambia o quita el prestador de una reserva libre
+   * sin reagendarla (no mueve la hora ni avisa al cliente).
+   */
+  @Patch(':id/provider')
+  @Permissions('store:reservations:update')
+  async assignProvider(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: AssignBookingProviderDto,
+  ) {
+    const result = await this.reservationsService.assignProvider(id, dto.provider_id ?? null);
+    return this.responseService.success(result, 'Prestador de la reserva actualizado');
   }
 
   @Patch(':id/cancel')
@@ -725,9 +746,11 @@ export class ReservationsController {
   @Permissions('store:reservations:update')
   async reschedule(
     @Param('id', ParseIntPipe) id: number,
-    @Body() dto: RescheduleBookingDto,
+    @Body() dto: PanelRescheduleBookingDto,
   ) {
-    const result = await this.reservationsService.reschedule(id, dto);
+    // QUI-1090 (r3 P2-2): un servicio por fecha puede llegar sin horas.
+    const resolved = await this.reservationsService.resolvePanelRescheduleTimes(id, dto);
+    const result = await this.reservationsService.reschedule(id, resolved);
     return this.responseService.success(
       result,
       'Reserva reprogramada exitosamente',

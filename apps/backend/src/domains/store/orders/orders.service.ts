@@ -7811,7 +7811,16 @@ export class OrdersService {
     const products =
       (await this.prisma.products.findMany({
         where: { id: { in: productIds } },
-        select: { id: true, base_price: true, is_on_sale: true, sale_price: true },
+        // QUI-1090: tipo de cobro y duración para el factor por hora.
+        select: {
+          id: true,
+          base_price: true,
+          is_on_sale: true,
+          sale_price: true,
+          product_type: true,
+          service_pricing_type: true,
+          service_duration_minutes: true,
+        },
       })) ?? [];
     const variants =
       variantIds.length > 0
@@ -7823,6 +7832,8 @@ export class OrdersService {
               price_override: true,
               is_on_sale: true,
               sale_price: true,
+              service_pricing_type: true,
+              service_duration_minutes: true,
             },
           })) ?? [])
         : [];

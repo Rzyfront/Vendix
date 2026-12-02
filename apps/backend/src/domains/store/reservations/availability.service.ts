@@ -4,6 +4,7 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { Prisma, booking_status_enum, booking_mode_enum } from '@prisma/client';
 import { BusinessHoursService } from './business-hours/business-hours.service';
 import { ProvidersService } from './providers/providers.service';
+import { dayLongServiceMinutes } from './service-plans/service-plan-pricing.util';
 import {
   resolveStoreTimezone,
   localCivil,
@@ -30,6 +31,12 @@ import { daysBetweenDateStrings } from '@common/utils/store-timezone.util';
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
+/**
+ * QUI-1090 (B5): disponibilidad nominal de una franja de reserva libre. No es un
+ * cupo: nunca baja con las reservas, solo dice "hay lugar" al cliente.
+ */
+const FREE_BOOKING_NOMINAL_AVAILABLE = 10;
+
 export interface AvailableProvider {
   id: number;
   display_name: string;
@@ -42,6 +49,12 @@ export interface AvailabilitySlot {
   end_time: string;
   available_providers: AvailableProvider[];
   total_available: number;
+  /**
+   * QUI-1090 (S9): franja de reserva libre. No hay cupos: `total_available` es
+   * un valor nominal que no baja, así que ninguna pantalla debe pintarlo como
+   * "cupos restantes". Ausente en cualquier otro modo.
+   */
+  unlimited?: boolean;
   /** Total providers offering the service for this product (denominator). */
   total_capacity?: number;
   /** Bookings overlapping this slot that are NOT in cancelled status. */
@@ -54,6 +67,8 @@ export interface AvailabilitySlot {
   station_name?: string;
   /** The station requires a deposit or a payment to book: online, it is booked by hold + payment page. */
   charges_online?: boolean;
+  /** QUI-1090 (B6): hora de llegada de un servicio de días (solo en esos servicios). */
+  arrival_time?: string | null;
 }
 
 @Injectable()
@@ -94,6 +109,11 @@ export class AvailabilityService {
         buffer_minutes: true,
         booking_mode: true,
         requires_station: true,
+        // QUI-1090 (B6): un servicio de días informa su hora de llegada.
+        service_duration_unit: true,
+        service_pricing_type: true,
+        plan_duration_days: true,
+        service_arrival_time: true,
       },
     });
 
@@ -185,12 +205,9 @@ export class AvailabilityService {
     }
 
     if (isFreeBooking) {
-      return this.generateGenericSlots(
-        product_id,
-        date_from,
-        date_to,
-        duration,
-        buffer,
+      return this.withArrivalTime(
+        await this.generateGenericSlots(product_id, date_from, date_to, duration, buffer),
+        product,
       );
     }
 
@@ -475,7 +492,28 @@ export class AvailabilityService {
     // offering this service have no schedules covering the range, the
     // truthful answer is "no availability" — generic store-hour slots
     // used to appear bookable with no professional behind them.
-    return slots;
+    return this.withArrivalTime(slots, product);
+  }
+
+  /**
+   * QUI-1090 (B6): un servicio de uno o más días se reserva por fecha. Cada
+   * fecha ofrecida lleva `arrival_time` (la hora de llegada configurada, o
+   * null) para que la página pública muestre fecha + llegada en vez de franjas.
+   * Los servicios de horas no cambian.
+   */
+  private withArrivalTime(
+    slots: AvailabilitySlot[],
+    product: {
+      service_duration_minutes: number | null;
+      service_duration_unit?: string | null;
+      service_pricing_type?: string | null;
+      plan_duration_days: number | null;
+      service_arrival_time: string | null;
+    },
+  ): AvailabilitySlot[] {
+    if (dayLongServiceMinutes(product) == null) return slots;
+    const arrival = product.service_arrival_time ?? null;
+    return slots.map((slot) => ({ ...slot, arrival_time: arrival }));
   }
 
   /**
@@ -1274,17 +1312,9 @@ export class AvailabilityService {
     const scanFrom = addDaysToDateString(date_from, -1);
     const dates = this.getDatesInRange(scanFrom, date_to);
 
-    const existingBookings = await this.prisma.bookings.findMany({
-      where: {
-        product_id,
-        date: {
-          gte: new Date(scanFrom),
-          lte: new Date(date_to),
-        },
-        status: { notIn: [booking_status_enum.cancelled] },
-      },
-      select: { date: true, end_date: true, start_time: true, end_time: true },
-    });
+    // QUI-1090 (B5): reserva libre no tiene cupos. Las reservas existentes (de
+    // un día o de varios) no descuentan franjas ni bloquean días: la rejilla es
+    // siempre la del horario de la tienda.
 
     // Resolve the store's working-days setting. Default (Mon-Fri) matches
     // the historic hardcoded skip-weekend behavior so existing stores are
@@ -1337,17 +1367,11 @@ export class AvailabilityService {
       for (const slot of daySpans) {
         const expanded = this.expandSlot(dateStr, slot);
         if (expanded.date < date_from || expanded.date > date_to) continue;
-        const bookedCount = existingBookings.filter(
-          (b) =>
-            this.formatDate(new Date(b.date)) === expanded.date &&
-            b.start_time === expanded.start_time &&
-            b.end_time === expanded.end_time,
-        ).length;
-
         slots.push({
           ...expanded,
           available_providers: [],
-          total_available: Math.max(10 - bookedCount, 0),
+          total_available: FREE_BOOKING_NOMINAL_AVAILABLE,
+          unlimited: true,
         });
       }
     }
@@ -1540,14 +1564,14 @@ export class AvailabilityService {
     provider_id?: number,
     station_id?: number,
     product_variant_id?: number,
-  ): Promise<Array<{ date: string; has_slots: boolean; slots_count: number }>> {
+  ): Promise<Array<{ date: string; has_slots: boolean; slots_count: number; unlimited?: boolean }>> {
     // Use withoutScope() — this method is called from a @Public endpoint
     // and there is no store_id in the request context.
     const db = this.prisma.withoutScope();
 
     const product = await db.products.findFirst({
       where: { id: product_id },
-      select: { id: true, store_id: true, requires_station: true },
+      select: { id: true, store_id: true, requires_station: true, booking_mode: true },
     });
     if (!product) return [];
 
@@ -1620,6 +1644,11 @@ export class AvailabilityService {
       }
     }
 
+    // QUI-1090 (S9, P2-3): en reserva libre `slots_count` cuenta franjas, no
+    // cupos. Con estación sí hay capacidad (las estaciones se ocupan): no aplica.
+    if (product.booking_mode === booking_mode_enum.free_booking && !product.requires_station) {
+      return result.map((day) => ({ ...day, unlimited: true }));
+    }
     return result;
   }
 
@@ -1636,8 +1665,8 @@ export class AvailabilityService {
    * calendario ecommerce como "no quedan cupos para hoy".
    *
    * Semántica de "está todo reservado hoy" según modo:
-   *   - `free_booking`: cada booking ocupa 1 slot del inventario único.
-   *     Si bookedCount >= total → 0.
+   *   - `free_booking` (QUI-1090): sin cupos; las reservas no descuentan
+   *     franjas, solo las franjas ya pasadas de HOY.
    *   - provider-based: un slot sigue disponible si AL MENOS uno de los
    *     providers activos del producto no tiene booking que lo solape.
    *     "Todo reservado" = cada slot-start del rango está ocupado para
@@ -1683,15 +1712,8 @@ export class AvailabilityService {
         const openMin = Math.min(...storeCoverage.map((span) => span.startMin));
         if (!minStartTime || toMinutes(minStartTime) <= openMin) total = 1;
       }
-      if (total === 0) return 0;
-      if (!isToday) return total;
-      return await this.countFreeBookingToday(
-        db,
-        product,
-        dateStr,
-        storeCoverage,
-        total,
-      );
+      // QUI-1090 (B5): sin cupos — las reservas de hoy no restan franjas.
+      return total;
     }
 
     // Provider-based
@@ -1794,33 +1816,6 @@ export class AvailabilityService {
       },
       select: { date: true, end_date: true, start_time: true, end_time: true, ...select },
     });
-  }
-
-  /**
-   * Modo `free_booking` para HOY: cada booking ocupa UN slot del inventario
-   * único. Devuelve `Math.max(total - bookedCount, 0)`.
-   */
-  private async countFreeBookingToday(
-    db: any,
-    product: { id: number; store_id: number },
-    dateStr: string,
-    windows: Span[],
-    total: number,
-  ): Promise<number> {
-    const bookings = await this.loadBookingsAround(
-      db,
-      { product_id: product.id },
-      dateStr,
-      {},
-    );
-    const blocked = new Set<string>();
-    for (const b of bookings) {
-      const span = bookingMinuteSpan(b, dateStr);
-      // Solo cuentan reservas que caen dentro del rango horario del día.
-      if (!windows.some((w) => spansOverlap(span, w))) continue;
-      blocked.add(`${span.startMin}`);
-    }
-    return Math.max(total - blocked.size, 0);
   }
 
   /**

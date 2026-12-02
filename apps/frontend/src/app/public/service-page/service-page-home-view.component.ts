@@ -30,6 +30,10 @@ import {
   serviceCategories,
   servicesInCategory,
 } from './service-page.util';
+import {
+  formatArrivalTime,
+  isDaySpanService,
+} from '../../private/modules/store/reservations/utils/service-duration.util';
 
 /**
  * The service list of a service page as it is drawn (F6-B): the owner's
@@ -115,6 +119,10 @@ import {
           <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-secondary">
             @if (showDuration() && duration(service); as d) {
               <span class="inline-flex items-center gap-1" data-testid="service-duration"><app-icon name="clock" [size]="12" /> {{ d }}</span>
+            }
+            @if (arrival(service); as time) {
+              <!-- QUI-1090 D: a day-long service is booked by start date; only the arrival time is told. -->
+              <span class="inline-flex items-center gap-1" data-testid="service-arrival"><app-icon name="calendar" [size]="12" /> Llegada {{ time }}</span>
             }
             @if (service.service_modality) {
               <span class="inline-flex items-center gap-1"><app-icon name="map-pin" [size]="12" /> {{ modality(service) }}</span>
@@ -316,6 +324,11 @@ export class ServicePageHomeViewComponent {
     const name = this.storeName();
     return name ? `Servicios de ${name}` : 'Nuestros servicios';
   });
+
+  /** Arrival time of a day-long service («6:00 a. m.»); null for hourly services or when not configured. */
+  arrival(service: ServiceCardData): string | null {
+    return isDaySpanService(service) ? formatArrivalTime(service) : null;
+  }
 
   duration(service: ServiceCardData): string | null {
     return formatDuration(service.service_duration_minutes, service.service_duration_unit);

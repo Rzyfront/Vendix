@@ -1,0 +1,69 @@
+/**
+ * QUI-1090 — parity cases for `service-rules.util.ts`. Copied BYTE FOR BYTE to the
+ * frontend next to its mirror; the backend and frontend specs both run this table.
+ */
+import type { PlanDurationFields, ServiceRuleFields, ServiceRuleOverrideFields } from './service-rules.util';
+
+export interface ServiceRuleCase {
+  name: string;
+  service: ServiceRuleFields;
+  dayLongMinutes: number | null;
+  dateOnly: boolean;
+  derivedPlanDays: number | null;
+}
+
+const free = { booking_mode: 'free_booking', requires_station: false };
+const provider = { booking_mode: 'provider_required', requires_station: false };
+const station = { booking_mode: 'free_booking', requires_station: true };
+
+export const SERVICE_RULE_CASES: ServiceRuleCase[] = [
+  { name: 'free booking × 2 days', service: { ...free, service_duration_minutes: 2880, service_duration_unit: 'day' }, dayLongMinutes: 2880, dateOnly: true, derivedPlanDays: null },
+  { name: 'provider × 2 days', service: { ...provider, service_duration_minutes: 2880, service_duration_unit: 'day' }, dayLongMinutes: 2880, dateOnly: false, derivedPlanDays: null },
+  { name: 'station × 2 days', service: { ...station, service_duration_minutes: 2880, service_duration_unit: 'day' }, dayLongMinutes: 2880, dateOnly: false, derivedPlanDays: null },
+  { name: 'free booking × 1440 min in hours', service: { ...free, service_duration_minutes: 1440, service_duration_unit: 'hour' }, dayLongMinutes: 1440, dateOnly: true, derivedPlanDays: null },
+  { name: 'free booking × 90 min', service: { ...free, service_duration_minutes: 90, service_duration_unit: 'minute' }, dayLongMinutes: null, dateOnly: false, derivedPlanDays: null },
+  { name: 'free package 480 min × 1 day', service: { ...free, service_pricing_type: 'package', service_duration_minutes: 480, plan_duration_days: 1 }, dayLongMinutes: 1440, dateOnly: true, derivedPlanDays: null },
+  { name: 'package 60 min × 3 days keeps its days', service: { ...free, service_pricing_type: 'package', service_duration_minutes: 60, plan_duration_days: 3 }, dayLongMinutes: 4320, dateOnly: true, derivedPlanDays: null },
+  { name: 'package 2880 min × 3 days derives 2', service: { ...free, service_pricing_type: 'package', service_duration_minutes: 2880, plan_duration_days: 3 }, dayLongMinutes: 2880, dateOnly: true, derivedPlanDays: 2 },
+  { name: 'former package keeps plan days but is per session', service: { ...free, service_pricing_type: 'per_session', service_duration_minutes: 60, plan_duration_days: 3 }, dayLongMinutes: null, dateOnly: false, derivedPlanDays: null },
+  { name: 'empty service', service: {}, dayLongMinutes: null, dateOnly: false, derivedPlanDays: null },
+];
+
+export interface PlanDaysChangeCase {
+  name: string;
+  edit: PlanDurationFields;
+  current: PlanDurationFields | null;
+  derive: boolean;
+}
+
+const plan3Days = { service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'day' };
+
+export const PLAN_DAYS_CHANGE_CASES: PlanDaysChangeCase[] = [
+  { name: 'create derives', edit: { service_duration_minutes: 2880 }, current: null, derive: true },
+  { name: 'rename (nothing sent) keeps', edit: {}, current: plan3Days, derive: false },
+  { name: 'same duration resent keeps', edit: { ...plan3Days, service_duration_minutes: '2880' }, current: plan3Days, derive: false },
+  { name: 'NULL stored unit vs «minute» keeps', edit: { service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'minute' }, current: { service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: null }, derive: false },
+  { name: 'new duration derives', edit: { service_duration_minutes: 1440 }, current: plan3Days, derive: true },
+  { name: 'new unit derives', edit: { service_duration_unit: 'hour' }, current: plan3Days, derive: true },
+  { name: 'new pricing type derives', edit: { service_pricing_type: 'per_session' }, current: plan3Days, derive: true },
+];
+
+export interface PriceFactorCase {
+  name: string;
+  product: ServiceRuleFields;
+  variant?: ServiceRuleOverrideFields | null;
+  factor: number;
+  applied: number;
+}
+
+export const PRICE_FACTOR_CASES: PriceFactorCase[] = [
+  { name: 'per hour 3 h', product: { product_type: 'service', service_pricing_type: 'per_hour', service_duration_minutes: 180 }, factor: 3, applied: 150000 },
+  { name: 'per hour 90 min', product: { product_type: 'service', service_pricing_type: 'per_hour', service_duration_minutes: 90 }, factor: 1.5, applied: 75000 },
+  { name: 'per hour without duration', product: { product_type: 'service', service_pricing_type: 'per_hour', service_duration_minutes: null }, factor: 1, applied: 50000 },
+  { name: 'per session', product: { product_type: 'service', service_pricing_type: 'per_session', service_duration_minutes: 180 }, factor: 1, applied: 50000 },
+  { name: 'physical product', product: { product_type: 'physical', service_pricing_type: 'per_hour', service_duration_minutes: 180 }, factor: 1, applied: 50000 },
+  { name: 'variant overrides duration', product: { product_type: 'service', service_pricing_type: 'per_hour', service_duration_minutes: 60 }, variant: { service_duration_minutes: 120 }, factor: 2, applied: 100000 },
+];
+
+/** Net price used by `PRICE_FACTOR_CASES.applied`. */
+export const PRICE_FACTOR_BASE = 50000;

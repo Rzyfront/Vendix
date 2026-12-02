@@ -6854,6 +6854,8 @@ export const ErrorCodes = {
   // tiene cerrados (sin horario configurado para ese día de la semana).
   SERVICE_PLAN_028: { code: 'SERVICE_PLAN_028', httpStatus: 400, devMessage: 'La tienda no atiende ese día: elige una fecha de salida en un día laborable.' },
   SERVICE_BOOKING_END_DATE_001: { code: 'SERVICE_BOOKING_END_DATE_001', httpStatus: 400, devMessage: 'La fecha de fin no puede ser anterior a la fecha de inicio.' },
+  // QUI-1090 (P2-6): un servicio que no se reserva por fecha necesita la hora de inicio.
+  SERVICE_BOOKING_START_TIME_001: { code: 'SERVICE_BOOKING_START_TIME_001', httpStatus: 400, devMessage: 'Elige la hora de inicio.' },
   STATION_BOOKING_010: { code: 'STATION_BOOKING_010', httpStatus: 409, devMessage: 'Esta estación cobra anticipo: reserva desde el flujo de reservas, no desde el carrito.' },
   STATION_BOOKING_011: { code: 'STATION_BOOKING_011', httpStatus: 400, devMessage: 'Una serie recurrente no se permite en estaciones con cobro para reservar o anticipo obligatorio.' },
   STATION_BOOKING_012: { code: 'STATION_BOOKING_012', httpStatus: 409, devMessage: 'La reserva tiene un cobro recibido: elige si devolverlo, dejarlo como saldo a favor o retenerlo.' },

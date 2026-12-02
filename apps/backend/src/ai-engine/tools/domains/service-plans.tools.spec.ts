@@ -129,6 +129,32 @@ describe('services.tools · manage_service_plan / get_service_plan', () => {
       ]);
     });
 
+    it('r2-P1-A: en un plan de 2880 min sin cambiar la duración, duration_days: 3 explícito se acepta', async () => {
+      const { deps, preview, run } = build();
+      const legacy = { ...PLAN_ROW, service_duration_minutes: 2880, service_duration_unit: 'day', plan_duration_days: 2 };
+      deps.productsService.findOne.mockResolvedValue(legacy);
+      const args = { action: 'set_plan', product_id: 77, plan: { duration_days: 3, duration_nights: 2 } };
+
+      const result = await preview(args);
+      expect(result.status).toBe('ok');
+      expect(result.changes).toContainEqual(expect.objectContaining({ field: 'plan_duration_days', from: 2, to: 3 }));
+
+      await run(args);
+      expect(deps.productsService.update).toHaveBeenCalledWith(
+        77,
+        expect.objectContaining({ plan_duration_days: 3, plan_duration_nights: 2 }),
+        { lean: true },
+      );
+    });
+
+    it('r2-P1-A: noches > días explícitos se siguen rechazando', async () => {
+      const { deps, run } = build();
+      deps.productsService.findOne.mockResolvedValue({ ...PLAN_ROW, service_duration_minutes: 2880, service_duration_unit: 'day' });
+      const answer = await run({ action: 'set_plan', product_id: 77, plan: { duration_days: 2, duration_nights: 3 } });
+      expect(answer.error).toContain('no pueden superar sus días');
+      expect(deps.productsService.update).not.toHaveBeenCalled();
+    });
+
     it('rechaza departure_mode inválido y tramos con mínimo mayor que máximo', async () => {
       const { deps, run } = build();
       deps.productsService.findOne.mockResolvedValue(PLAN_ROW);
@@ -147,36 +173,36 @@ describe('services.tools · manage_service_plan / get_service_plan', () => {
       const { deps, preview, run } = build();
       deps.productsService.findOne.mockResolvedValue(PLAN_ROW);
       deps.servicePlansService.createDeparture
-        .mockResolvedValueOnce({ id: 1, departure_date: '2026-12-05', capacity: 12 })
+        .mockResolvedValueOnce({ id: 1, departure_date: '2099-12-05', capacity: 12 })
         .mockRejectedValueOnce(new Error('La fecha del evento no puede estar en el pasado.'));
       const args = {
         action: 'add_departure',
         product_id: 77,
-        departure_dates: ['2026-12-12', '2026-12-05'],
+        departure_dates: ['2099-12-12', '2099-12-05'],
         capacity: 12,
       };
 
       const result = await preview(args);
       expect(result.status).toBe('ok');
-      expect(result.changes.map((c: any) => c.label)).toEqual(['Evento 2026-12-05', 'Evento 2026-12-12']);
+      expect(result.changes.map((c: any) => c.label)).toEqual(['Evento 2099-12-05', 'Evento 2099-12-12']);
       expect(result.changes[0].to).toBe('cupo 12, precio por tramos');
 
       const answer = await run(args);
       expect(deps.servicePlansService.createDeparture).toHaveBeenNthCalledWith(
         1,
         77,
-        expect.objectContaining({ departure_date: '2026-12-05', capacity: 12 }),
+        expect.objectContaining({ departure_date: '2099-12-05', capacity: 12 }),
       );
       expect(answer.eventos_creados).toHaveLength(1);
       expect(answer.eventos_fallidos).toEqual([
-        { fecha: '2026-12-12', error: 'La fecha del evento no puede estar en el pasado.' },
+        { fecha: '2099-12-12', error: 'La fecha del evento no puede estar en el pasado.' },
       ]);
     });
 
     it('add_departure sin cupo → error de validación legible, sin escribir', async () => {
       const { deps, run } = build();
       deps.productsService.findOne.mockResolvedValue(PLAN_ROW);
-      const answer = await run({ action: 'add_departure', product_id: 77, departure_date: '2026-12-05' });
+      const answer = await run({ action: 'add_departure', product_id: 77, departure_date: '2099-12-05' });
       expect(answer.error).toContain('cupo');
       expect(deps.servicePlansService.createDeparture).not.toHaveBeenCalled();
     });
@@ -184,7 +210,7 @@ describe('services.tools · manage_service_plan / get_service_plan', () => {
     it('add_departure en un servicio que no es plan → guía a set_plan', async () => {
       const { deps, preview } = build();
       deps.productsService.findOne.mockResolvedValue(SESSION_ROW);
-      const result = await preview({ action: 'add_departure', product_id: 21, departure_date: '2026-12-05', capacity: 4 });
+      const result = await preview({ action: 'add_departure', product_id: 21, departure_date: '2099-12-05', capacity: 4 });
       expect(result.status).toBe('error');
       expect(result.message).toContain('set_plan');
     });
@@ -321,17 +347,132 @@ describe('services.tools · manage_service_plan / get_service_plan', () => {
     });
   });
 
+  describe('QUI-1090 · paridad de validaciones con el panel', () => {
+    const SOLD_DEPARTURE = { id: 5, departure_date: '2099-12-05', capacity: 12, seats_sold: 8, status: 'open' };
+
+    it('add_departure rechaza una fecha pasada sin escribir', async () => {
+      const { deps, preview } = build();
+      deps.productsService.findOne.mockResolvedValue(PLAN_ROW);
+      const result = await preview({ action: 'add_departure', product_id: 77, departure_dates: ['2020-01-04', '2099-01-04'], capacity: 10 });
+      expect(result.status).toBe('error');
+      expect(result.message).toContain('pasado: 2020-01-04');
+      expect(deps.servicePlansService.createDeparture).not.toHaveBeenCalled();
+    });
+
+    it('update_departure rechaza un cupo menor a lo vendido y muestra el valor actual', async () => {
+      const { deps, preview, run } = build();
+      deps.productsService.findOne.mockResolvedValue(PLAN_ROW);
+      deps.servicePlansService.getPlan.mockResolvedValue({ departures: [SOLD_DEPARTURE] });
+
+      const low = await preview({ action: 'update_departure', product_id: 77, departure_id: 5, capacity: 6 });
+      expect(low.status).toBe('error');
+      expect(low.message).toContain('menor que los cupos ya vendidos (8)');
+
+      const ok = await preview({ action: 'update_departure', product_id: 77, departure_id: 5, capacity: 10 });
+      expect(ok.changes).toEqual([{ field: 'capacity', label: 'Cupo', from: 12, to: 10 }]);
+
+      await run({ action: 'update_departure', product_id: 77, departure_id: 5, capacity: 6 });
+      expect(deps.servicePlansService.updateDeparture).not.toHaveBeenCalled();
+    });
+
+    it('cerrar/cancelar: cancelar con cupos vendidos se rechaza; cerrar se permite', async () => {
+      const { deps, preview } = build();
+      deps.productsService.findOne.mockResolvedValue(PLAN_ROW);
+      deps.servicePlansService.getPlan.mockResolvedValue({ departures: [SOLD_DEPARTURE] });
+
+      const cancel = await preview({ action: 'remove_departure', product_id: 77, departure_id: 5 });
+      expect(cancel.status).toBe('error');
+      expect(cancel.message).toContain('8 cupo(s) vendido(s)');
+
+      const close = await preview({ action: 'update_departure', product_id: 77, departure_id: 5, status: 'closed' });
+      expect(close.status).toBe('ok');
+    });
+
+    it('update_departure de un evento que no existe → guía a get_service_plan', async () => {
+      const { deps, preview } = build();
+      deps.productsService.findOne.mockResolvedValue(PLAN_ROW);
+      deps.servicePlansService.getPlan.mockResolvedValue({ departures: [] });
+      const result = await preview({ action: 'update_departure', product_id: 77, departure_id: 99, capacity: 4 });
+      expect(result.status).toBe('error');
+      expect(result.message).toContain('get_service_plan');
+    });
+
+    it('set_itinerary rechaza mover una actividad a un día inexistente', async () => {
+      const { deps, run } = build();
+      deps.productsService.findOne.mockResolvedValue(PLAN_ROW);
+      const answer = await run({ action: 'set_itinerary', product_id: 77, activities: [{ activity_id: 12, day_number: 4 }] });
+      expect(answer.error).toContain('el día 4 no existe');
+      expect(deps.servicePlansService.updateActivity).not.toHaveBeenCalled();
+    });
+
+    it('set_plan que activa el modo Plan (cambia el tipo) rechaza días que no cuadran con la duración', async () => {
+      const { deps, run } = build();
+      // r2-P1-A: solo se derivan (y se rechazan a mano) si cambia la duración o el tipo.
+      deps.productsService.findOne.mockResolvedValue({ ...SESSION_ROW, service_duration_minutes: 2880, service_duration_unit: 'day' });
+      const answer = await run({ action: 'set_plan', product_id: 21, plan: { duration_days: 3 } });
+      expect(answer.error).toContain('2 días = 2 días');
+      expect(answer.next_step).toContain('manage_service');
+      expect(deps.productsService.update).not.toHaveBeenCalled();
+    });
+
+    it('set_plan rechaza tramos solapados', async () => {
+      const { deps, run } = build();
+      deps.productsService.findOne.mockResolvedValue(PLAN_ROW);
+      const answer = await run({
+        action: 'set_plan',
+        product_id: 77,
+        plan: { pax_prices: [{ min_pax: 1, max_pax: 5, price: 1 }, { min_pax: 3, max_pax: 8, price: 2 }] },
+      });
+      expect(answer.error).toContain('se solapan');
+      expect(deps.servicePlansService.replacePaxPrices).not.toHaveBeenCalled();
+    });
+  });
+
   describe('get_service_plan', () => {
-    it('devuelve el plan del servicio (días, salidas, tramos, actividades)', async () => {
+    it('devuelve el servicio y su plan (días, salidas, tramos, actividades)', async () => {
       const { deps, readPlan } = build();
+      deps.productsService.findOne.mockResolvedValue(PLAN_ROW);
       const plan = { product_id: 77, is_plan: true, plan_duration_days: 3, departures: [], pax_prices: [], activities: [] };
       deps.servicePlansService.getPlan.mockResolvedValue(plan);
-      expect(await readPlan({ product_id: 77, include_past: true })).toEqual(plan);
+      const answer = await readPlan({ product_id: 77, include_past: true });
+      expect(answer).toEqual({
+        ...plan,
+        servicio: expect.objectContaining({ product_id: 77, tipo_de_cobro: 'package' }),
+      });
       expect(deps.servicePlansService.getPlan).toHaveBeenCalledWith(77, true);
+    });
+
+    it('lee el precio total por hora, la hora de llegada y el modo de reserva', async () => {
+      const { deps, readPlan } = build();
+      deps.productsService.findOne.mockResolvedValue({
+        ...SESSION_ROW,
+        service_pricing_type: 'per_hour',
+        base_price: '50000.00',
+        service_duration_minutes: 180,
+        service_duration_unit: 'hour',
+        service_arrival_time: '07:30',
+        booking_mode: 'free_booking',
+      });
+      deps.servicePlansService.getPlan.mockResolvedValue({ product_id: 21, is_plan: false });
+      const { servicio } = await readPlan({ product_id: 21 });
+      expect(servicio).toEqual(
+        expect.objectContaining({
+          tipo_de_cobro: 'per_hour',
+          duracion: { minutos: 180, unidad: 'hour', texto: '3 horas' },
+          hora_de_llegada: '07:30',
+          modo_de_reserva: 'free_booking',
+          precio: expect.objectContaining({
+            precio_base_sin_impuestos: 50000,
+            horas_cobradas: 3,
+            precio_total_sin_impuestos: 150000,
+          }),
+        }),
+      );
     });
 
     it('avisa cuando el servicio no está en modo Plan', async () => {
       const { deps, readPlan } = build();
+      deps.productsService.findOne.mockResolvedValue(SESSION_ROW);
       deps.servicePlansService.getPlan.mockResolvedValue({ product_id: 21, is_plan: false });
       expect((await readPlan({ product_id: 21 })).nota).toContain('set_plan');
     });

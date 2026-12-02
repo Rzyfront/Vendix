@@ -6,6 +6,7 @@ import { VendixHttpException } from '../../../common/errors';
 import { ReservationsService } from '../../../domains/store/reservations/reservations.service';
 import { AvailabilityService } from '../../../domains/store/reservations/availability.service';
 import { CreateBookingDto } from '../../../domains/store/reservations/dto/create-booking.dto';
+import { StartBookingDto } from '../../../domains/store/reservations/dto/start-booking.dto';
 import { BookingQueryDto } from '../../../domains/store/reservations/dto/booking-query.dto';
 import { RescheduleBookingDto } from '../../../domains/store/reservations/dto/reschedule-booking.dto';
 import {
@@ -26,6 +27,12 @@ import {
 import { CreateProviderExceptionDto } from '../../../domains/store/reservations/providers/dto/create-provider-exception.dto';
 import { UpsertBusinessHoursDto } from '../../../domains/store/reservations/business-hours/dto/upsert-business-hours.dto';
 import { booking_status_enum, order_channel_enum } from '@prisma/client';
+import { ProductsService } from '../../../domains/store/products/products.service';
+import {
+  dayLongServiceMinutes,
+  isDateOnlyBooking,
+} from '../../../domains/store/reservations/service-plans/service-plan-pricing.util';
+import { toMinutes } from '../../../common/utils/schedule-window.util';
 
 export interface ReservationsToolDeps {
   reservationsService: ReservationsService;
@@ -33,7 +40,17 @@ export interface ReservationsToolDeps {
   providersService: ProvidersService;
   providerScheduleService: ProviderScheduleService;
   businessHoursService: BusinessHoursService;
+  /**
+   * QUI-1090: lee el `booking_mode` del servicio para no presentar bloqueos
+   * ni exigir prestador en reserva libre. Opcional: sin él, las tools se
+   * comportan como antes.
+   */
+  productsService?: Pick<ProductsService, 'findOne'>;
 }
+
+/** Nota que Vex repite al usuario cuando el servicio es de reserva libre. */
+const FREE_BOOKING_NOTE =
+  'Reserva libre: no se valida disponibilidad ni cupo (ninguna reserva bloquea a otra) y la reserva puede quedar sin responsable.';
 
 // Derivados de los enums Prisma generados — nunca copias a mano.
 const BOOKING_STATUSES: readonly booking_status_enum[] = Object.values(
@@ -308,6 +325,26 @@ function compactBooking(booking: any) {
   };
 }
 
+/** QUI-1090 (B7): mensajes de `ReservationsService.assignProviderOnStart`. */
+const START_PROVIDER_NOT_FREE =
+  'El prestador de esta reserva se cambia reagendándola: solo las reservas libres lo asignan al iniciar.';
+const START_PROVIDER_NOT_OFFERED =
+  'El proveedor especificado no ofrece este servicio o no esta activo';
+
+/** QUI-1090 (B7): `provider_id` opcional de start, validado como `StartBookingDto`. */
+function parseStartProvider(
+  args: Record<string, any>,
+  action: string,
+): { ok: true; providerId?: number } | { ok: false; message: string } {
+  if (args.provider_id === undefined || args.provider_id === null) return { ok: true };
+  if (action !== 'start') {
+    return { ok: false, message: 'provider_id solo aplica a start (asignar el responsable al iniciar).' };
+  }
+  const validated = toValidatedDto(StartBookingDto, { provider_id: args.provider_id });
+  if (!validated.ok) return { ok: false, message: validated.message };
+  return { ok: true, providerId: validated.dto.provider_id };
+}
+
 export function createReservationsTools(
   deps: ReservationsToolDeps,
 ): RegisteredTool[] {
@@ -317,7 +354,56 @@ export function createReservationsTools(
     providersService,
     providerScheduleService,
     businessHoursService,
+    productsService,
   } = deps;
+
+  /** true si el servicio es de reserva libre; ante cualquier duda, false (comportamiento previo). */
+  async function isFreeBookingService(productId: number): Promise<boolean> {
+    if (!productsService) return false;
+    try {
+      const product: any = await productsService.findOne(productId);
+      return product?.booking_mode === 'free_booking';
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * QUI-1090 (B6): horario efectivo de una reserva, con la misma regla que
+   * `ReservationsService.applyTimelessStart` (`isDateOnlyBooking`). Sin
+   * `start_time`, un servicio de días en reserva libre y sin estación empieza a su hora de llegada (00:00 si no tiene) y termina
+   * según su duración; uno de horas exige la hora (mismo mensaje del servicio).
+   * El DTO no se toca: el servicio completa la hora al crear.
+   */
+  async function resolveBookingTiming(dto: CreateBookingDto): Promise<
+    | { ok: true; timeless: boolean; start: string; end: string; arrival: string | null }
+    | { ok: false; message: string }
+  > {
+    if (dto.start_time) {
+      return { ok: true, timeless: false, start: dto.start_time, end: dto.end_time, arrival: null };
+    }
+    let product: any = null;
+    if (productsService) {
+      try {
+        product = await productsService.findOne(dto.product_id);
+      } catch (error: any) {
+        return { ok: false, message: `No se pudo leer el servicio: ${describeError(error)}` };
+      }
+    }
+    // P2-2: misma regla única que el servicio (`isDateOnlyBooking`): solo un
+    // servicio de días en reserva libre y sin estación se reserva sin hora.
+    if (!isDateOnlyBooking(product)) {
+      return { ok: false, message: 'Elige la hora de inicio: este servicio se reserva por franja horaria.' };
+    }
+    const durationMinutes = dayLongServiceMinutes(product) as number;
+    const arrival: string | null = product?.service_arrival_time ?? null;
+    const start = arrival ?? '00:00';
+    const endMin = (toMinutes(start) + durationMinutes) % 1440;
+    const end =
+      dto.end_time ||
+      `${String(Math.floor(endMin / 60)).padStart(2, '0')}:${String(endMin % 60).padStart(2, '0')}`;
+    return { ok: true, timeless: true, start, end, arrival };
+  }
 
   const noStore = (what: string) =>
     JSON.stringify({
@@ -623,6 +709,7 @@ export function createReservationsTools(
             : undefined;
 
         try {
+          const freeBooking = await isFreeBookingService(productId);
           if (start && end) {
             const free = await availabilityService.isSlotAvailable(
               productId,
@@ -635,6 +722,9 @@ export function createReservationsTools(
               return JSON.stringify({
                 disponible: true,
                 slot: { fecha: from, inicio: start, fin: end },
+                ...(freeBooking
+                  ? { modo_reserva: 'free_booking', nota: FREE_BOOKING_NOTE }
+                  : {}),
                 next_step:
                   'El slot está libre: puedes proponer la reserva con manage_bookings.',
               });
@@ -662,12 +752,16 @@ export function createReservationsTools(
             });
           }
 
+          // Reserva libre: la rejilla es la del horario de la tienda; filtrar
+          // por prestador la vaciaría y el conteo por slot no es un límite.
           const slots = await availabilityService.getAvailableSlots(
             productId,
             from,
             to,
             {
-              ...(providerId !== undefined ? { provider_id: providerId } : {}),
+              ...(providerId !== undefined && !freeBooking
+                ? { provider_id: providerId }
+                : {}),
               ...(variantId !== undefined ? { product_variant_id: variantId } : {}),
             },
           );
@@ -679,11 +773,19 @@ export function createReservationsTools(
             ...(slots.length > page.length && {
               nota: `Se muestran ${page.length} de ${slots.length} slots: acota el rango de fechas en vez de pedirlos todos.`,
             }),
+            ...(freeBooking
+              ? {
+                  modo_reserva: 'free_booking',
+                  reserva_libre: `${FREE_BOOKING_NOTE}${providerId !== undefined ? ' El filtro por prestador no aplica en reserva libre.' : ''}`,
+                }
+              : {}),
             slots: page.map((slot) => ({
               fecha: slot.date,
               inicio: slot.start_time,
               fin: slot.end_time,
-              proveedores_disponibles: slot.total_available,
+              ...(freeBooking
+                ? {}
+                : { proveedores_disponibles: slot.total_available }),
             })),
             next_step:
               slots.length > 0
@@ -704,7 +806,7 @@ export function createReservationsTools(
       version: '1',
       domain: 'reservations',
       description:
-        'Crea una reserva (action=create): verifica disponibilidad con check_booking_availability PRIMERO y nunca la salta. Si el slot se ocupó entre el preview y la aprobación, el handler lo rechaza con alternativas en vez de sobre-reservar. (Reprogramar llega como P1 en reschedule_booking: aquí solo se crea.)',
+        'Crea una reserva (action=create): verifica disponibilidad con check_booking_availability PRIMERO y nunca la salta. En servicios de reserva libre (free_booking) no hay cupo que validar y provider_id es opcional: la reserva puede quedar sin responsable. Un servicio que dura uno o más días se reserva por fecha, sin start_time/end_time: empieza a la hora de llegada del servicio (o a las 00:00 si no tiene) y el fin sale de la duración; un servicio de horas exige la hora. Si el slot se ocupó entre el preview y la aprobación, el handler lo rechaza con alternativas en vez de sobre-reservar. (Reprogramar llega como P1 en reschedule_booking: aquí solo se crea.)',
       parameters: {
         type: 'object',
         properties: {
@@ -723,11 +825,13 @@ export function createReservationsTools(
           },
           start_time: {
             type: 'string',
-            description: 'Hora de inicio HH:mm (24h).',
+            description:
+              'Hora de inicio HH:mm (24h). Obligatoria salvo en servicios de uno o más días: omítela y se usa la hora de llegada del servicio.',
           },
           end_time: {
             type: 'string',
-            description: 'Hora de fin HH:mm (24h).',
+            description:
+              'Hora de fin HH:mm (24h). Obligatoria con start_time; sin start_time se calcula con la duración del servicio.',
           },
           customer_id: {
             type: 'number',
@@ -736,7 +840,8 @@ export function createReservationsTools(
           },
           provider_id: {
             type: 'number',
-            description: 'Proveedor que atiende. Opcional.',
+            description:
+              'Proveedor que atiende. Opcional: en reserva libre puede quedar sin responsable.',
           },
           product_variant_id: {
             type: 'number',
@@ -767,13 +872,7 @@ export function createReservationsTools(
               'Dirección del cliente cuando service_location_type es home.',
           },
         },
-        required: [
-          'action',
-          'product_id',
-          'date',
-          'start_time',
-          'end_time',
-        ],
+        required: ['action', 'product_id', 'date'],
       },
       requiredPermissions: ['store:reservations:create'],
       requiresConfirmation: true,
@@ -838,13 +937,26 @@ export function createReservationsTools(
         }
         const dto = validated.dto;
         const date = String(dto.date).slice(0, 10);
+        const timing = await resolveBookingTiming(dto);
+        if (!timing.ok) {
+          return {
+            status: 'error',
+            target: `Nueva reserva ${date}`,
+            changes: [],
+            message: timing.message,
+          };
+        }
+        const { start, end } = timing;
+        const target = timing.timeless
+          ? `Nueva reserva ${date} (sin hora)`
+          : `Nueva reserva ${date} ${start}–${end}`;
         let free: boolean;
         try {
           free = await availabilityService.isSlotAvailable(
             dto.product_id,
             date,
-            dto.start_time,
-            dto.end_time,
+            start,
+            end,
             dto.provider_id,
           );
         } catch (error: any) {
@@ -872,7 +984,7 @@ export function createReservationsTools(
             .join(', ');
           return {
             status: 'error',
-            target: `Nueva reserva ${date} ${dto.start_time}–${dto.end_time}`,
+            target,
             changes: [],
             message:
               `Ese horario ya está ocupado${options ? `; libres ese día: ${options}` : ''}. ` +
@@ -881,13 +993,15 @@ export function createReservationsTools(
         }
         return {
           status: 'ok',
-          target: `Nueva reserva ${date} ${dto.start_time}–${dto.end_time}`,
+          target,
           changes: [
             {
               field: 'horario',
               label: 'Horario',
               from: null,
-              to: `${date} ${dto.start_time}–${dto.end_time}`,
+              to: timing.timeless
+                ? `${date} sin hora: ${timing.arrival ? `llegada ${timing.arrival}` : 'días completos desde las 00:00'}`
+                : `${date} ${start}–${end}`,
             },
             {
               field: 'servicio',
@@ -912,7 +1026,16 @@ export function createReservationsTools(
                     to: `Proveedor #${dto.provider_id}`,
                   },
                 ]
-              : []),
+              : (await isFreeBookingService(dto.product_id))
+                ? [
+                    {
+                      field: 'proveedor',
+                      label: 'Responsable',
+                      from: null,
+                      to: 'Sin asignar (reserva libre)',
+                    },
+                  ]
+                : []),
           ],
           domain: 'reservations',
         };
@@ -966,12 +1089,21 @@ export function createReservationsTools(
         }
         const dto = validated.dto;
         const date = String(dto.date).slice(0, 10);
+        const timing = await resolveBookingTiming(dto);
+        if (!timing.ok) {
+          return JSON.stringify({
+            error: timing.message,
+            next_step:
+              'Pasa start_time y end_time (HH:mm): solo los servicios de uno o más días se reservan sin hora.',
+          });
+        }
+        const { start, end } = timing;
         try {
           const free = await availabilityService.isSlotAvailable(
             dto.product_id,
             date,
-            dto.start_time,
-            dto.end_time,
+            start,
+            end,
             dto.provider_id,
           );
           if (!free) {
@@ -986,7 +1118,7 @@ export function createReservationsTools(
               })
               .catch(() => []);
             return JSON.stringify({
-              error: `El slot ${date} ${dto.start_time}–${dto.end_time} se ocupó antes de aplicar.`,
+              error: `El slot ${date} ${start}–${end} se ocupó antes de aplicar.`,
               alternativas: alternatives.slice(0, 8).map((slot) => ({
                 fecha: slot.date,
                 inicio: slot.start_time,
@@ -1004,8 +1136,9 @@ export function createReservationsTools(
               numero: created.booking_number ?? null,
               estado: created.status,
               fecha: created.date ?? date,
-              inicio: created.start_time ?? dto.start_time,
-              fin: created.end_time ?? dto.end_time,
+              inicio: created.start_time ?? start,
+              fin: created.end_time ?? end,
+              responsable_id: created.provider_id ?? dto.provider_id ?? null,
             },
             next_step:
               'La reserva quedó creada. Usa transition_booking (confirm) para confirmarla.',
@@ -1026,7 +1159,7 @@ export function createReservationsTools(
       version: '1',
       domain: 'reservations',
       description:
-        'Mueve una reserva en su ciclo de vida: confirm (pending→confirmed), start (→in_progress), cancel, complete, no_show o check_in (registra la llegada desde el staff). Lee primero get_booking para conocer el estado actual: cada transición parte de un estado válido y el service rechaza las que no aplican.',
+        'Mueve una reserva en su ciclo de vida: confirm (pending→confirmed), start (→in_progress), cancel, complete, no_show o check_in (registra la llegada desde el staff). Lee primero get_booking para conocer el estado actual: cada transición parte de un estado válido y el service rechaza las que no aplican. Al iniciar (start) una reserva libre sin estación puedes asignar o cambiar el responsable con provider_id.',
       parameters: {
         type: 'object',
         properties: {
@@ -1040,6 +1173,11 @@ export function createReservationsTools(
             enum: BOOKING_TRANSITIONS,
             description:
               'Transición: confirm, start, cancel, complete, no_show o check_in.',
+          },
+          provider_id: {
+            type: 'number',
+            description:
+              'Solo con action=start. Responsable que atenderá: asigna o cambia el prestador de una reserva libre (free_booking) sin estación. Debe ofrecer el servicio y estar activo. En otras reservas el prestador se cambia reagendando.',
           },
         },
         required: ['booking_id', 'action'],
@@ -1073,6 +1211,15 @@ export function createReservationsTools(
             message: `action "${action}" no existe. Valores válidos: ${BOOKING_TRANSITIONS.join(', ')}.`,
           };
         }
+        const startProvider = parseStartProvider(args, action);
+        if (!startProvider.ok) {
+          return {
+            status: 'error',
+            target: 'Mover reserva',
+            changes: [],
+            message: startProvider.message,
+          };
+        }
         let booking: any;
         try {
           booking = await reservationsService.findOne(bookingId);
@@ -1084,6 +1231,50 @@ export function createReservationsTools(
             message: `No se encontró la reserva ${bookingId} en esta tienda: ${describeError(error)}`,
           };
         }
+        const currentResponsible =
+          providerDisplayName(booking.provider) ||
+          (booking.provider_id ? `Proveedor #${booking.provider_id}` : 'Sin asignar');
+        let nextResponsible = currentResponsible;
+        const providerId = startProvider.providerId;
+        if (providerId !== undefined) {
+          // QUI-1090 (B7): mismas reglas que ReservationsService.assignProviderOnStart.
+          if (
+            booking.product?.booking_mode !== 'free_booking' ||
+            booking.product?.requires_station
+          ) {
+            return {
+              status: 'error',
+              target: `Reserva ${booking.booking_number ?? `#${booking.id}`}: ${bookingSubject(booking)}`,
+              changes: [],
+              message: START_PROVIDER_NOT_FREE,
+            };
+          }
+        }
+        if (providerId !== undefined && providerId !== booking.provider_id) {
+          let provider: any;
+          try {
+            provider = await providersService.findOne(providerId);
+          } catch (error: any) {
+            return {
+              status: 'error',
+              target: `Reserva ${booking.booking_number ?? `#${booking.id}`}: ${bookingSubject(booking)}`,
+              changes: [],
+              message: `No se pudo leer el proveedor ${providerId}: ${describeError(error)}`,
+            };
+          }
+          const offers = (provider?.services ?? []).some(
+            (row: any) => Number(row.product_id ?? row.product?.id) === Number(booking.product_id),
+          );
+          if (!offers || provider?.is_active === false) {
+            return {
+              status: 'error',
+              target: `Reserva ${booking.booking_number ?? `#${booking.id}`}: ${bookingSubject(booking)}`,
+              changes: [],
+              message: START_PROVIDER_NOT_OFFERED,
+            };
+          }
+          nextResponsible = providerDisplayName(provider) || `Proveedor #${providerId}`;
+        }
         return {
           status: action === 'cancel' || action === 'no_show' ? 'warning' : 'ok',
           target: `Reserva ${booking.booking_number ?? `#${booking.id}`}: ${bookingSubject(booking)}`,
@@ -1094,6 +1285,16 @@ export function createReservationsTools(
               from: booking.status,
               to: action,
             },
+            ...(action === 'start'
+              ? [
+                  {
+                    field: 'responsable',
+                    label: 'Responsable',
+                    from: currentResponsible,
+                    to: nextResponsible,
+                  },
+                ]
+              : []),
           ],
           ...(action === 'cancel' || action === 'no_show'
             ? {
@@ -1117,6 +1318,13 @@ export function createReservationsTools(
             next_step: 'Elige una transición válida y reintenta.',
           });
         }
+        const startProvider = parseStartProvider(args, action);
+        if (!startProvider.ok) {
+          return JSON.stringify({
+            error: startProvider.message,
+            next_step: 'Quita provider_id o úsalo con action=start.',
+          });
+        }
         try {
           const before: any = await reservationsService.findOne(bookingId);
           let after: any;
@@ -1125,7 +1333,13 @@ export function createReservationsTools(
               after = await reservationsService.confirm(bookingId);
               break;
             case 'start':
-              after = await reservationsService.start(bookingId);
+              // QUI-1090 (B7): el servicio valida y asigna el responsable.
+              after =
+                startProvider.providerId !== undefined
+                  ? await reservationsService.start(bookingId, {
+                      provider_id: startProvider.providerId,
+                    })
+                  : await reservationsService.start(bookingId);
               break;
             case 'cancel':
               after = await reservationsService.cancel(bookingId);
@@ -1151,6 +1365,15 @@ export function createReservationsTools(
               numero: after?.booking_number ?? before?.booking_number ?? null,
               estado_anterior: before?.status ?? null,
               estado: after?.status ?? null,
+              ...(action === 'start'
+                ? {
+                    responsable_id:
+                      after?.provider_id ??
+                      startProvider.providerId ??
+                      before?.provider_id ??
+                      null,
+                  }
+                : {}),
             },
           });
         } catch (error: any) {

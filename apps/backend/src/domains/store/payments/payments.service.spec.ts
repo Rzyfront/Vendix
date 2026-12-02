@@ -4284,6 +4284,72 @@ describe('PaymentsService', () => {
       expect(caught.errorCode).toBe('POS_PRICE_OVERRIDE_NOT_ALLOWED_001');
     });
 
+    describe('QUI-1090 S7: servicio por hora cobra precio × horas en el POS', () => {
+      const hourly = {
+        ...product,
+        id: 20,
+        name: 'Guía turístico',
+        base_price: 50000,
+        product_type: 'service',
+        service_pricing_type: 'per_hour',
+        service_duration_minutes: 180,
+        allow_pos_price_override: true,
+        cost_price: null,
+      };
+      const untaxed = (_id: number, price: number): CalcProductTaxesResult => ({
+        total_rate: 0,
+        total_tax_amount: 0,
+        base: price,
+        total: price,
+        taxes: [],
+        unclosed_residual_cents: 0,
+        invalid_inputs: [],
+        resolved_from: 'catalog',
+      });
+
+      it('3 h con base 50.000 → línea de 150.000 (mismo resolver que ecommerce y reservas)', async () => {
+        calculateProductTaxesMock.mockImplementation(async (id: number, price: number) => untaxed(id, price));
+        const result = await (service as any).buildPosOrderItem(
+          txFor(hourly),
+          { product_id: hourly.id, quantity: 1, final_unit_price: 150000 },
+          dtoStoreId,
+          posUser,
+          undefined,
+        );
+        expect(calculateProductTaxesMock).toHaveBeenCalledWith(hourly.id, 150000, expect.anything());
+        expect(result.catalog_unit_price).toBe(150000);
+        expect(result.final_unit_price).toBe(150000);
+        expect(result.is_price_overridden).toBe(false);
+      });
+
+      it('con override manual de 100.000 gana el precio del cajero', async () => {
+        calculateProductTaxesMock.mockImplementation(async (id: number, price: number) => untaxed(id, price));
+        const result = await (service as any).buildPosOrderItem(
+          txFor(hourly),
+          { product_id: hourly.id, quantity: 1, final_unit_price: 100000, price_override_reason: 'Cortesía' },
+          dtoStoreId,
+          posUser,
+          undefined,
+        );
+        expect(result.catalog_unit_price).toBe(150000);
+        expect(result.final_unit_price).toBe(100000);
+        expect(result.is_price_overridden).toBe(true);
+      });
+
+      it('por sesión no multiplica (regresión)', async () => {
+        calculateProductTaxesMock.mockImplementation(async (id: number, price: number) => untaxed(id, price));
+        const result = await (service as any).buildPosOrderItem(
+          txFor({ ...hourly, service_pricing_type: 'per_session' }),
+          { product_id: hourly.id, quantity: 1, final_unit_price: 50000 },
+          dtoStoreId,
+          posUser,
+          undefined,
+        );
+        expect(result.final_unit_price).toBe(50000);
+        expect(result.is_price_overridden).toBe(false);
+      });
+    });
+
     it('F-222: 1¢ real (declarado 13603.13 vs catálogo 13603.12) SÍ es override aunque el float diga que no', async () => {
       // El par canónico: Math.abs(13603.13-13603.12) = 0.00999999999839...,
       // así que el `>= 0.01` viejo NO armaba el guard y la venta pasaba como

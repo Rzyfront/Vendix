@@ -8,7 +8,9 @@ import {
   bookingMinuteSpan,
   bookingsOverlappingRangeWhere,
   spansOverlap,
+  toMinutes,
 } from '@common/utils/schedule-window.util';
+import { dayLongServiceMinutes, isDateOnlyBooking } from '@common/utils/service-rules.util';
 import { assertSaleNatureProducts } from '../products/services/product-usage-nature.util';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
 import { AvailabilityService } from './availability.service';
@@ -76,6 +78,10 @@ const BOOKABLE_PRODUCT_SELECT = {
   is_sellable: true,
   service_pricing_type: true,
   plan_duration_days: true,
+  // QUI-1090: a service booked by date derives its times from these.
+  service_duration_minutes: true,
+  service_duration_unit: true,
+  service_arrival_time: true,
 } as const;
 
 /** Stable link between a booking and the order line it was scheduled on (read by the POS). */
@@ -196,7 +202,7 @@ export class OrderLineBookingsService {
     input: { storeId: number; orderId: number; customerId: number; line: OrderLineBookingInput },
   ): Promise<number> {
     const { storeId, orderId, customerId, line } = input;
-    const b = line.booking;
+    const b = { ...line.booking };
     this.assertBlock(b, line.productId);
     const product = await tx.products.findFirst({
       where: { id: line.productId, store_id: storeId },
@@ -232,7 +238,20 @@ export class OrderLineBookingsService {
     if (product.requires_station && !b.station_id) {
       throw new VendixHttpException(ErrorCodes.STATION_012);
     }
-    const endDate = bookingEndDateFor(b.date!, b.start_time!, b.end_time!);
+    // QUI-1090 (B6, P1-1/P1-2): a service booked by date (one or more days, free
+    // booking, no station) ignores the time the cart sends: it starts at the
+    // service's arrival time (or 00:00) and lasts its duration, possibly several
+    // days. Same rule as `ReservationsService.applyTimelessStart`.
+    let endDate = bookingEndDateFor(b.date!, b.start_time!, b.end_time!);
+    if (isDateOnlyBooking(product)) {
+      const start = product.service_arrival_time ?? '00:00';
+      const endMin = toMinutes(start) + (dayLongServiceMinutes(product) as number);
+      const endOfDay = endMin % 1440;
+      b.start_time = start;
+      b.end_time = `${String(Math.floor(endOfDay / 60)).padStart(2, '0')}:${String(endOfDay % 60).padStart(2, '0')}`;
+      const days = Math.floor(endMin / 1440);
+      endDate = days >= 1 ? addDaysToDateString(b.date!.slice(0, 10), days) : null;
+    }
     const { providerId } = await this.requestValidator.resolveProviderAndSlot(tx, {
       storeId,
       productId: line.productId,

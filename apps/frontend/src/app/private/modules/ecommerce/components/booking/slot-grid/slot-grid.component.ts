@@ -49,6 +49,8 @@ export class SlotGridComponent {
   readonly productId = input.required<number>();
   readonly providerId = input<number | null>(null);
   readonly date = input.required<string>();   // YYYY-MM-DD
+  /** Free booking (QUI-1090 C): no seat counts are shown, only whether the slot can be taken. */
+  readonly freeBooking = input(false);
 
   readonly slotSelected = output<BookingSlot>();
 
@@ -137,6 +139,7 @@ export class SlotGridComponent {
 
   cuposLabel(slot: BookingSlot): string {
     const n = slot.total_available;
+    if (this.freeBooking()) return n <= 0 ? 'No disponible' : 'Disponible';
     if (n <= 0) return 'Reservado';
     return `${n} cupo${n === 1 ? '' : 's'}`;
   }

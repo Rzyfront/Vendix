@@ -893,6 +893,9 @@ export class LodgingFolioService {
         usage_nature: true,
         state: true,
         product_type: true,
+        // QUI-1090 (r3 P1-A): precio por hora × horas.
+        service_pricing_type: true,
+        service_duration_minutes: true,
         track_inventory: true,
         allow_pos_price_override: true,
         price_unit_quantity: true,
@@ -903,6 +906,8 @@ export class LodgingFolioService {
             price_override: true,
             is_on_sale: true,
             sale_price: true,
+            service_pricing_type: true,
+            service_duration_minutes: true,
             track_inventory_override: true,
           },
         },

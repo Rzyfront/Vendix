@@ -24,6 +24,15 @@ import {
   UpdatePlanActivityDto,
   UpdatePlanDepartureDto,
 } from '../../../domains/store/reservations/service-plans/dto/service-plan.dto';
+import {
+  derivePlanDurationDays,
+  findOverlappingTiers,
+} from '../../../domains/store/reservations/service-plans/service-plan-pricing.util';
+import {
+  resolveServicePriceFactor,
+  servicePricingFieldsOf,
+} from '../../../domains/store/products/services/price-resolver.service';
+import { isDayLongService, shouldDerivePlanDays } from '../../../common/utils/service-rules.util';
 
 /**
  * Configuración de servicios reservables y del modo Plan de varios días desde
@@ -72,6 +81,7 @@ const SERVICE_FIELD_LABELS: Record<string, string> = {
   is_featured: 'Destacado',
   service_duration_minutes: 'Duración (minutos)',
   service_duration_unit: 'Unidad de duración',
+  service_arrival_time: 'Hora de llegada',
   booking_mode: 'Modo de reserva',
   service_pricing_type: 'Tipo de cobro',
   service_modality: 'Modalidad',
@@ -266,9 +276,140 @@ function planProductFields(
         );
       }
     }
+    // Mismo rechazo que el panel y `replacePaxPrices` (SERVICE_PLAN_002), antes de aprobar.
+    const overlap = findOverlappingTiers(validated.dto.tiers);
+    if (overlap) {
+      const [a, b] = overlap.map((index) => validated.dto.tiers[index]);
+      return fail(
+        `Los tramos ${a.min_pax}-${a.max_pax} y ${b.min_pax}-${b.max_pax} personas se solapan: cada tamaño de grupo debe caer en un solo tramo.`,
+      );
+    }
     paxPrices = validated.dto;
   }
   return { ok: true, value: { fields, ...(paxPrices ? { paxPrices } : {}) } };
+}
+
+const HH_MM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Hoy (`YYYY-MM-DD`) en la zona más atrasada (UTC−12): una fecha anterior ya
+ * pasó en cualquier tienda. El rechazo exacto por zona de la tienda lo hace
+ * `ServicePlansService` (SERVICE_PLAN_004) al aplicar.
+ */
+function earliestPossibleToday(now = new Date()): string {
+  return new Date(now.getTime() - 12 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+/** Lectura del servicio para Vex: lo que el panel muestra en su ficha. */
+function serviceReadModel(product: Record<string, any>): Record<string, unknown> {
+  const minutes = has(product.service_duration_minutes) ? Number(product.service_duration_minutes) : null;
+  return {
+    product_id: product.id,
+    nombre: product.name,
+    tipo_de_cobro: product.service_pricing_type ?? null,
+    duracion: minutes
+      ? {
+          minutos: minutes,
+          unidad: product.service_duration_unit ?? 'minute',
+          texto: durationLabel(minutes, product.service_duration_unit),
+        }
+      : null,
+    hora_de_llegada: product.service_arrival_time ?? null,
+    modo_de_reserva: product.booking_mode ?? null,
+    requiere_reserva: product.requires_booking ?? null,
+    dias_del_paquete_derivados: derivePlanDurationDays(product),
+    precio: servicePriceSummary(product),
+  };
+}
+
+function round2(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+/**
+ * Precio que cobra el servicio, con la misma regla del resolver (QUI-1090 B8):
+ * por hora = base × horas de la duración; por sesión, paquete y suscripción =
+ * base. Vex lo lee en vez de calcularlo.
+ */
+function servicePriceSummary(product: Record<string, any>): Record<string, unknown> {
+  const fields = servicePricingFieldsOf({ ...product, product_type: ProductType.SERVICE });
+  const factor = resolveServicePriceFactor(fields);
+  const type = fields.service_pricing_type ?? null;
+  const base = Number(product.base_price ?? 0);
+  const total = round2(base * factor);
+  const sale =
+    product.is_on_sale === true && has(product.sale_price) ? Number(product.sale_price) : null;
+  const hours = type === 'per_hour' && factor !== 1 ? round2(factor) : null;
+  const rule =
+    type === 'per_hour'
+      ? hours != null
+        ? `Por hora: ${base} × ${hours} h = ${total} sin impuestos.`
+        : 'Por hora sin duración definida: cobra el precio base hasta que definas la duración.'
+      : type === 'package'
+        ? 'Paquete: cobra el precio del evento o el tramo por tamaño de grupo; el precio base es el respaldo.'
+        : type === 'subscription'
+          ? 'Suscripción: cobra el precio base por periodo.'
+          : 'Por sesión: cobra el precio base, sin importar la duración.';
+  return {
+    tipo_de_cobro: type,
+    precio_base_sin_impuestos: base,
+    ...(hours != null ? { horas_cobradas: hours } : {}),
+    precio_total_sin_impuestos: total,
+    ...(sale != null ? { precio_oferta_total_sin_impuestos: round2(sale * factor) } : {}),
+    regla: rule,
+  };
+}
+
+/**
+ * Coherencia del modo Plan sobre los valores efectivos (lo enviado o lo
+ * guardado), con las mismas reglas del panel y de `ProductsService`:
+ * - días derivados de la duración en un paquete (B2): al crear, o al editar
+ *   SOLO si se cambia la duración, su unidad o el tipo de cobro
+ *   (`shouldDerivePlanDays`, QUI-1090 r2-P1-A). Entonces no se fijan a mano y se
+ *   reflejan en el DTO para que la vista previa muestre lo que se guardará.
+ *   Renombrar o cambiar el precio de un plan conserva sus días, y `duration_days`
+ *   explícito se acepta (las actividades fuera de rango las rechaza
+ *   `ProductsService.update`, igual que en el panel);
+ * - noches ≤ días (SERVICE_PLAN_017) y mínimo ≤ máximo de personas (SERVICE_PLAN_003).
+ */
+function reconcilePlanFields(
+  dto: Record<string, any>,
+  current: Record<string, any> | null,
+): Failure | null {
+  const effective = (field: string) =>
+    dto[field] !== undefined ? dto[field] : (current?.[field] ?? null);
+  const minutes = effective('service_duration_minutes');
+  const derived = shouldDerivePlanDays(dto, current)
+    ? derivePlanDurationDays({
+        service_pricing_type: effective('service_pricing_type'),
+        service_duration_minutes: minutes,
+        service_duration_unit: effective('service_duration_unit'),
+      })
+    : null;
+  if (derived != null) {
+    if (dto.plan_duration_days !== undefined && dto.plan_duration_days !== derived) {
+      return fail(
+        `Los días del paquete salen de la duración del servicio (${durationLabel(Number(minutes), effective('service_duration_unit'))} = ${derived} ${derived === 1 ? 'día' : 'días'}); no se fijan a mano (recibido: ${dto.plan_duration_days}).`,
+        'Para cambiar los días cambia la duración del servicio con manage_service (duration + duration_unit "day") y omite plan.duration_days.',
+      );
+    }
+    if (current?.plan_duration_days !== derived) dto.plan_duration_days = derived;
+  }
+  const days = effective('plan_duration_days');
+  const nights = effective('plan_duration_nights');
+  if (days != null && nights != null && Number(nights) > Number(days)) {
+    return fail(
+      `Las noches del plan (${nights}) no pueden superar sus días (${days}).`,
+      'Baja plan.duration_nights o alarga la duración del servicio.',
+    );
+  }
+  const min = effective('plan_min_pax');
+  const max = effective('plan_max_pax');
+  if (min != null && max != null && Number(min) > Number(max)) {
+    return fail(`El mínimo de personas (${min}) no puede ser mayor que el máximo (${max}).`);
+  }
+  return null;
 }
 
 function tiersLabel(dto: ReplacePlanPaxPricesDto): string {
@@ -290,6 +431,8 @@ interface ServiceWrite {
   providerNames: string[];
   paxPrices?: ReplacePlanPaxPricesDto;
   warnings: string[];
+  /** Información para la persona (precio resultante, efecto del modo); no es advertencia. */
+  notes: string[];
   changes: ToolPreview['changes'];
 }
 
@@ -368,6 +511,17 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
     ].forEach((field) => copy(field));
     copy('preparation_time', 'preparation_time_minutes');
     copy('preparation_time_minutes');
+
+    // Hora de llegada (QUI-1090 B1): HH:mm, o null para quitarla.
+    if (args.service_arrival_time !== undefined) {
+      const arrival = args.service_arrival_time;
+      if (arrival !== null && !(typeof arrival === 'string' && HH_MM.test(arrival))) {
+        return fail(
+          `service_arrival_time "${arrival}" no es una hora válida: usa HH:mm de 24 h (ej. "08:00") o null para quitarla.`,
+        );
+      }
+      plain.service_arrival_time = arrival;
+    }
 
     // Enums: rechazo legible antes del DTO.
     const enumChecks: Array<[string, string[], string]> = [
@@ -458,6 +612,8 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
         : toValidatedDto(UpdateProductDto, plain);
     if (!validated.ok) return fail(validated.message);
     const dto = validated.dto as Record<string, any>;
+    const incoherent = reconcilePlanFields(dto, current);
+    if (incoherent) return incoherent;
 
     // Prestadores a asignar: deben existir en la tienda.
     const providerIds: number[] = [];
@@ -555,7 +711,39 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
     }
     const planDays = effective('plan_duration_days');
     if (hasPlan && !has(planDays)) {
-      warnings.push('El plan no tiene días definidos (plan.duration_days): no se comportará como plan de varios días hasta definirlos.');
+      warnings.push('El plan no tiene días definidos: define la duración del servicio en días (duration + duration_unit "day"); los días del paquete salen de ella.');
+    }
+
+    // Información (no cambia el estado de la vista previa): lo que cobrará y
+    // cómo se reserva, para que la persona apruebe sabiendo el efecto.
+    const notes: string[] = [];
+    const priceTouched = ['base_price', 'service_pricing_type', 'service_duration_minutes', 'sale_price', 'is_on_sale'].some(
+      (field) => dto[field] !== undefined,
+    );
+    if (priceTouched) {
+      const summary = servicePriceSummary({
+        base_price: effective('base_price'),
+        service_pricing_type: effective('service_pricing_type'),
+        service_duration_minutes: effective('service_duration_minutes'),
+        is_on_sale: effective('is_on_sale'),
+        sale_price: effective('sale_price'),
+      });
+      notes.push(`Precio resultante: ${summary.regla}`);
+    }
+    if (has(dto.service_arrival_time)) {
+      notes.push(
+        isDayLongService({
+          service_pricing_type: effective('service_pricing_type'),
+          service_duration_minutes: effective('service_duration_minutes'),
+          service_duration_unit: effective('service_duration_unit'),
+          plan_duration_days: effective('plan_duration_days'),
+        })
+          ? `Hora de llegada ${dto.service_arrival_time}: se informa al cliente en la reserva de varios días.`
+          : `Hora de llegada ${dto.service_arrival_time}: se guarda, pero el cliente solo la ve en servicios que duran 1 día o más.`,
+      );
+    }
+    if (dto.booking_mode === BookingMode.FREE_BOOKING && current?.booking_mode !== BookingMode.FREE_BOOKING) {
+      notes.push('Reserva libre: no se valida disponibilidad ni cupo y la reserva puede quedar sin responsable.');
     }
 
     const name = String(dto.name ?? current?.name ?? 'servicio');
@@ -572,6 +760,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
         providerNames,
         ...(plan.value.paxPrices ? { paxPrices: plan.value.paxPrices } : {}),
         warnings,
+        notes,
         changes,
       },
     };
@@ -630,6 +819,9 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
       const validated = toValidatedDto(UpdateProductDto, fields);
       if (!validated.ok) return fail(validated.message);
       const dto = validated.dto as Record<string, any>;
+      const incoherent = reconcilePlanFields(dto, product);
+      if (incoherent) return incoherent;
+      if (dto.plan_duration_days !== undefined) fields.plan_duration_days = dto.plan_duration_days;
       const changes: ToolPreview['changes'] = Object.keys(SERVICE_FIELD_LABELS)
         .filter((field) => dto[field] !== undefined && product[field] !== dto[field])
         .map((field) => ({
@@ -697,6 +889,13 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
       }
       if (unique.length > MAX_DEPARTURES_PER_CALL) {
         return fail(`Máximo ${MAX_DEPARTURES_PER_CALL} eventos por propuesta; recibidos ${unique.length}. Divide la carga.`);
+      }
+      const past = unique.filter((date) => ISO_DATE.test(date) && date < earliestPossibleToday());
+      if (past.length) {
+        return fail(
+          `La fecha del evento no puede estar en el pasado: ${past.join(', ')}.`,
+          'Propón solo fechas de hoy en adelante.',
+        );
       }
       const dtos: CreatePlanDepartureDto[] = [];
       for (const date of unique) {
@@ -767,15 +966,60 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
       const validated = toValidatedDto(UpdatePlanDepartureDto, plain);
       if (!validated.ok) return fail(validated.message);
       const dto = validated.dto as Record<string, any>;
+      const newDate = has(dto.departure_date) ? String(dto.departure_date).slice(0, 10) : null;
+
+      // Mismos rechazos que el panel y `updateDeparture`, antes de aprobar.
+      // Si la lectura falla, el servicio vuelve a validar al aplicar.
+      let departure: Record<string, any> | null = null;
+      let planRead = false;
+      try {
+        const plan: any = await servicePlansService.getPlan(productId, true);
+        if (Array.isArray(plan?.departures)) {
+          planRead = true;
+          departure = plan.departures.find((row: { id: number }) => row.id === departureId) ?? null;
+        }
+      } catch {
+        planRead = false;
+      }
+      if (planRead && !departure) {
+        return fail(
+          `El evento #${departureId} no existe en "${name}".`,
+          'Lee los eventos con get_service_plan y usa su id.',
+        );
+      }
+      const sold = Number(departure?.seats_sold ?? 0);
+      const dateChanges = newDate != null && newDate !== departure?.departure_date;
+      if (newDate != null && dateChanges && ISO_DATE.test(newDate) && newDate < earliestPossibleToday()) {
+        return fail(`La fecha del evento no puede estar en el pasado: ${newDate}.`);
+      }
+      if (sold > 0 && (dateChanges || dto.status === 'cancelled')) {
+        return fail(
+          `El evento #${departureId} tiene ${sold} cupo(s) vendido(s): no se puede ${dto.status === 'cancelled' ? 'cancelar' : 'cambiar de fecha'}.`,
+          'Cancela o mueve esas reservas primero.',
+        );
+      }
+      if (has(dto.capacity) && Number(dto.capacity) < sold) {
+        return fail(
+          `El cupo (${dto.capacity}) no puede ser menor que los cupos ya vendidos (${sold}).`,
+          `Usa un cupo de ${sold} o más, o cierra el evento con status "closed".`,
+        );
+      }
+      const labels: Record<string, string> = {
+        departure_date: 'Fecha',
+        capacity: 'Cupo',
+        price_override: 'Precio especial',
+        status: 'Estado',
+        notes: 'Notas',
+      };
       return {
         ok: true,
         value: {
           target: `${action === 'remove_departure' ? 'Cancelar' : 'Editar'} evento #${departureId} de ${name}`,
           changes: Object.keys(plain).map((field) => ({
             field,
-            label: field === 'status' ? 'Estado' : field,
-            from: 'actual',
-            to: dto[field],
+            label: labels[field] ?? field,
+            from: departure ? (departure[field] ?? null) : 'actual',
+            to: field === 'departure_date' ? newDate : dto[field],
           })),
           ...(action === 'remove_departure'
             ? { warning: 'El evento queda cancelado (no se borra) y deja de ofrecerse. Si ya tiene cupos vendidos se rechaza: cancela o mueve esas reservas primero.' }
@@ -843,7 +1087,9 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
     if (!has(product.plan_duration_days)) {
       return fail(
         `"${name}" no tiene días definidos: el itinerario se carga por día.`,
-        'Define plan.duration_days con set_plan antes de cargar el itinerario.',
+        derivePlanDurationDays(product) != null
+          ? 'Guarda de nuevo la duración del servicio con manage_service (duration + duration_unit "day"): de ahí salen los días del plan.'
+          : 'Define plan.duration_days con set_plan antes de cargar el itinerario.',
       );
     }
     type ActivityOp =
@@ -871,6 +1117,11 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
         if (!id) return fail(`Actividad ${index + 1}: activity_id inválido "${rawId}".`);
         const validated = toValidatedDto(UpdatePlanActivityDto, normalizeActivityOwner(fields));
         if (!validated.ok) return fail(`Actividad ${index + 1}: ${validated.message}`);
+        if (has(validated.dto.day_number) && Number(validated.dto.day_number) > Number(product.plan_duration_days)) {
+          return fail(
+            `Actividad ${index + 1}: el plan dura ${product.plan_duration_days} días; el día ${validated.dto.day_number} no existe.`,
+          );
+        }
         ops.push({ kind: 'update', id, dto: validated.dto });
       } else {
         const validated = toValidatedDto(CreatePlanActivityDto, fields);
@@ -947,7 +1198,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'reservations',
       description:
-        'Crea o edita un SERVICIO reservable (citas, tours, alquileres): precio, duración (minutos u horas/días), modo de reserva (con prestador o libre), tipo de cobro, estación, recurrencia, consulta, instrucciones y prestadores asignados. Con `plan` activa en la misma llamada el modo Plan de varios días (días/noches, salidas fijas o fecha libre, precio por tamaño de grupo). Semántica PATCH en update. Para salidas, itinerario y actividades usa manage_service_plan; para productos que no son servicio, create_product/update_product.',
+        'Crea o edita un SERVICIO reservable (citas, tours, alquileres): precio, duración (minutos u horas/días), hora de llegada, modo de reserva (con prestador o libre), tipo de cobro, estación, recurrencia, consulta, instrucciones y prestadores asignados. El tipo de cobro decide el precio: per_hour cobra base_price × horas de la duración (base 50.000 y 3 h = 150.000); per_session cobra base_price tal cual; package cobra el evento o el tramo por tamaño de grupo. La vista previa y la respuesta traen el precio resultante (no lo calcules tú). Con `plan` activa en la misma llamada el modo Plan de varios días (noches, salidas fijas o fecha libre, grupo, precio por tamaño de grupo); los días del paquete salen de la duración del servicio. Semántica PATCH en update. Para leer el servicio usa get_service_plan; para salidas, itinerario y actividades, manage_service_plan; para productos que no son servicio, create_product/update_product.',
       parameters: {
         type: 'object',
         properties: {
@@ -960,11 +1211,12 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
           sale_price: { type: 'number', description: 'Precio de oferta sin impuestos.' },
           available_for_ecommerce: { type: 'boolean', description: 'Visible en la tienda en línea.' },
           is_featured: { type: 'boolean', description: 'Destacado.' },
-          duration_minutes: { type: 'number', description: 'Duración en minutos (> 0).' },
-          duration: { type: 'number', description: 'Duración en la unidad de duration_unit (alternativa a duration_minutes).' },
+          duration_minutes: { type: 'number', description: 'Duración en minutos (> 0). En per_hour multiplica el precio; en package fija los días del paquete.' },
+          duration: { type: 'number', description: 'Duración en la unidad de duration_unit (alternativa a duration_minutes). Un paquete de 3 días: duration 3 + duration_unit "day".' },
           duration_unit: { type: 'string', enum: Object.keys(DURATION_UNITS), description: 'minute, hour o day (se guarda en minutos).' },
-          booking_mode: { type: 'string', enum: BOOKING_MODES, description: 'provider_required = se reserva con un prestador (necesita provider_ids); free_booking = reserva libre.' },
-          service_pricing_type: { type: 'string', enum: PRICING_TYPES, description: 'per_hour, per_session, package (paquete/plan) o subscription.' },
+          booking_mode: { type: 'string', enum: BOOKING_MODES, description: 'provider_required = se reserva con un prestador (necesita provider_ids); free_booking = reserva libre: sin validar disponibilidad ni cupo y la reserva puede quedar sin responsable.' },
+          service_pricing_type: { type: 'string', enum: PRICING_TYPES, description: 'per_hour = base_price × horas de la duración; per_session = base_price por sesión; package = paquete/plan (eventos y tramos); subscription = base_price por periodo.' },
+          service_arrival_time: { type: 'string', description: 'Hora de llegada HH:mm (24 h) que se informa al cliente en servicios de varios días; null la quita.' },
           service_modality: { type: 'string', enum: MODALITIES, description: 'in_person, virtual o hybrid.' },
           requires_booking: { type: 'boolean', description: 'Se vende con reserva (default true al crear).' },
           requires_station: { type: 'boolean', description: 'Necesita una estación física (silla, cancha, cabina).' },
@@ -980,7 +1232,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
           provider_ids: { type: 'array', items: { type: 'number' }, description: 'Prestadores que atienden el servicio (se suman a los ya asignados).' },
           plan: {
             type: 'object',
-            description: 'Modo Plan de varios días (fija service_pricing_type = package): {duration_days, duration_nights?, departure_mode? fixed|on_demand|both, min_pax?, max_pax?, includes?, excludes?, recommendations?, pax_prices? [{min_pax, max_pax, price}] (reemplaza los tramos)}.',
+            description: 'Modo Plan de varios días (fija service_pricing_type = package): {duration_days?, duration_nights?, departure_mode? fixed|on_demand|both, min_pax?, max_pax?, includes?, excludes?, recommendations?, pax_prices? [{min_pax, max_pax, price}] (reemplaza los tramos; no pueden solaparse)}. Si el servicio tiene duración, los días salen de ella (2 días de duración = 2 días de paquete); un duration_days distinto solo se rechaza si en la misma llamada cambia la duración; noches ≤ días; min_pax ≤ max_pax.',
           },
         },
         required: ['action'],
@@ -1004,12 +1256,13 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
             [resolved.message, resolved.nextStep].filter(Boolean).join(' '),
           );
         }
-        const { label, changes, warnings } = resolved.value;
+        const { label, changes, warnings, notes } = resolved.value;
+        const message = [...warnings, ...notes].join(' ');
         return {
           status: warnings.length ? 'warning' : 'ok',
           target: label,
           changes,
-          ...(warnings.length ? { message: warnings.join(' ') } : {}),
+          ...(message ? { message } : {}),
           domain: 'products',
         };
       },
@@ -1064,6 +1317,12 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
               .filter((field) => !failedFields.has(field)),
             ...(tramos ? { tramos } : {}),
             ...(providers ? { prestadores: providers } : {}),
+            precio: servicePriceSummary({
+              ...(write.current ?? {}),
+              ...Object.fromEntries(
+                Object.entries(write.dto).filter(([, value]) => value !== undefined),
+              ),
+            }),
           },
           ...(write.warnings.length ? { advertencias: write.warnings } : {}),
           next_step: write.dto.service_pricing_type === 'package' || write.current?.service_pricing_type === 'package'
@@ -1079,16 +1338,16 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'reservations',
       description:
-        'Modo Plan de varios días de un servicio (tours, paquetes, retiros): set_plan (días/noches, salidas fixed|on_demand|both, grupo mín/máx, precio por tamaño de grupo pax_prices), add_departure (uno o varios eventos con fecha y cupo, precio propio opcional), update_departure, remove_departure (cancela el evento, no lo borra), set_itinerary (agrega/edita/elimina actividades por día con hora y responsable; creates_task genera la tarea del CRM al confirmar cada reserva) y assign_activity_provider. Lee antes con get_service_plan para tener ids.',
+        'Modo Plan de varios días de un servicio (tours, paquetes, retiros): set_plan (noches, salidas fixed|on_demand|both, grupo mín/máx, incluye/no incluye/recomendaciones, precio por tamaño de grupo pax_prices sin solapes; los días salen de la duración del servicio y se cambian con manage_service), add_departure (fechas de hoy en adelante) (uno o varios eventos con fecha y cupo, precio propio opcional), update_departure, remove_departure (cancela el evento, no lo borra), set_itinerary (agrega/edita/elimina actividades por día con hora y responsable; creates_task genera la tarea del CRM al confirmar cada reserva) y assign_activity_provider. Lee antes con get_service_plan para tener ids.',
       parameters: {
         type: 'object',
         properties: {
           action: { type: 'string', enum: PLAN_ACTIONS, description: 'Qué cambiar del plan.' },
           product_id: { type: 'number', description: 'Servicio del plan (find_product).' },
-          plan: { type: 'object', description: 'set_plan: {duration_days, duration_nights?, departure_mode? fixed|on_demand|both, min_pax?, max_pax?, includes?, excludes?, recommendations?, pax_prices? [{min_pax, max_pax, price}] (reemplaza todos los tramos)}.' },
+          plan: { type: 'object', description: 'set_plan: {duration_days? (solo si el servicio no tiene duración), duration_nights? (≤ días), departure_mode? fixed|on_demand|both, min_pax?, max_pax?, includes?, excludes?, recommendations?, pax_prices? [{min_pax, max_pax, price}] (reemplaza todos los tramos)}.' },
           departure_date: { type: 'string', description: 'add/update_departure: fecha YYYY-MM-DD (no pasada).' },
           departure_dates: { type: 'array', items: { type: 'string' }, description: `add_departure: varias fechas YYYY-MM-DD con el mismo cupo (máx ${MAX_DEPARTURES_PER_CALL}), p. ej. todos los sábados.` },
-          capacity: { type: 'number', description: 'Cupo del evento (personas, ≥ 1; no menor que lo vendido).' },
+          capacity: { type: 'number', description: 'Cupo del evento (personas, ≥ 1; no menor que lo vendido). Para dejar de vender sin cancelar usa status "closed".' },
           price_override: { type: 'number', description: 'Precio del paquete en ese evento; null = usa los tramos por grupo.' },
           status: { type: 'string', enum: ['open', 'closed', 'cancelled'], description: 'update_departure: estado del evento.' },
           notes: { type: 'string', description: 'Notas del evento.' },
@@ -1153,7 +1412,7 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
       domain: 'reservations',
       readOnly: true,
       description:
-        'Lee el modo Plan de un servicio: días/noches, modo de salidas, grupo mín/máx, precios por tamaño de grupo, eventos (fecha, cupo, vendidos, disponibles, precio, estado) e itinerario (actividades por día con id, hora y responsable). Úsalo antes de manage_service_plan.',
+        'Lee un servicio y su modo Plan. `servicio`: tipo de cobro, duración, hora de llegada, modo de reserva y `precio` con el total que se cobra (per_hour = base × horas; per_session = base): úsalo en vez de calcularlo. Plan: días (derivados de la duración)/noches, modo de salidas, grupo mín/máx, precios por tamaño de grupo, eventos (fecha, cupo, vendidos, disponibles, precio, estado) e itinerario (actividades por día con id, hora y responsable). Úsalo antes de manage_service o manage_service_plan.',
       parameters: {
         type: 'object',
         properties: {
@@ -1172,9 +1431,13 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
         if (!productId) {
           return toolError(`product_id inválido: "${args.product_id ?? ''}".`, 'Usa find_product para obtener el product_id del servicio.');
         }
+        const loaded = await loadService(productId);
+        if (!loaded.ok) return toolError(loaded.message, loaded.nextStep);
+        const product = loaded.value;
         try {
           const plan: any = await servicePlansService.getPlan(productId, args.include_past === true);
           return JSON.stringify({
+            servicio: serviceReadModel(product),
             ...plan,
             ...(plan?.is_plan
               ? {}

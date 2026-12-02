@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { applyServicePriceFactor } from '@common/utils/service-rules.util';
 import { S3Service } from '@common/services/s3.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { StorefrontPriceService } from '../../../ecommerce/shared/services/storefront-price.service';
@@ -153,7 +154,15 @@ export class ServicePageViewService {
         name: s.name,
         description: s.description ?? null,
         price,
-        final_price: card?.final_price ?? price,
+        // QUI-1090 (r3 P2-3): sin card, el respaldo es tarifa × horas de un
+        // servicio `per_hour` (misma regla que el resolver de la tienda).
+        final_price:
+          card?.final_price ??
+          applyServicePriceFactor(price, {
+            product_type: 'service',
+            service_pricing_type: s.service_pricing_type ?? null,
+            service_duration_minutes: s.service_duration_minutes ?? null,
+          }),
         image_url: card?.image_url ?? null,
         service_duration_minutes: s.service_duration_minutes ?? null,
         service_duration_unit: s.service_duration_unit ?? null,

@@ -50,6 +50,7 @@ import {
   PriceTierSelectorComponent,
 } from '../../price-tiers';
 import { PosSaleUnitService } from '../services/pos-sale-unit.service';
+import { scheduledLineTimeLabel } from '../../reservations/utils/service-duration.util';
 import {
   formatSaleQuantity,
   isSaleUnitLine as isLineCapturedInSaleUnit,
@@ -505,7 +506,7 @@ import {
                         <div class="truncate">
                           <span class="font-bold">{{ b.date }}</span>
                           <span class="mx-1 opacity-70">|</span>
-                          <span>{{ b.start_time }} – {{ b.end_time }}</span>
+                          <span>{{ bookingTimeLabel(item, b) }}</span>
                           @if (b.provider_name) {
                             <span class="ml-1 text-violet-700 font-semibold truncate">({{ b.provider_name }})</span>
                           }
@@ -2682,6 +2683,14 @@ export class PosCartModalComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe();
     this.closeScheduler();
+  }
+
+  /**
+   * Time shown on a scheduled line. QUI-1090 D: a day-long service has no chosen time,
+   * so it reads «Inicio» (with the arrival time when the service has one).
+   */
+  bookingTimeLabel(item: { product?: any } | null | undefined, booking: any): string {
+    return scheduledLineTimeLabel(item?.product, booking);
   }
 
   schedulerFor(itemId: string): any {

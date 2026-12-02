@@ -18,14 +18,23 @@
           <app-icon name="calendar" [size]="14"></app-icon>
           {{ formatDate(prefilledDate()) }}
         </span>
-        <span class="datetime-chip">
-          <app-icon name="clock" [size]="14"></app-icon>
-          {{ formatTime(prefilledTime()) }}
-          @if (selectedService()?.service_duration_minutes) {
-            <span class="time-arrow">→</span>
-            {{ formatTime(getEndTime()) }}
+        @if (isDaysService()) {
+          @if (arrivalLabel(); as arrival) {
+            <span class="datetime-chip">
+              <app-icon name="clock" [size]="14"></app-icon>
+              Llegada {{ arrival }}
+            </span>
           }
-        </span>
+        } @else {
+          <span class="datetime-chip">
+            <app-icon name="clock" [size]="14"></app-icon>
+            {{ formatTime(prefilledTime()) }}
+            @if (selectedService()?.service_duration_minutes) {
+              <span class="time-arrow">→</span>
+              {{ formatTime(getEndTime()) }}
+            }
+          </span>
+        }
       </div>
     }
   </div>
@@ -381,11 +390,18 @@
         <div class="confirm-section">
           <div class="confirm-label">
             <app-icon name="calendar" [size]="14"></app-icon>
-            Fecha y Hora
+            {{ isDaysService() ? "Fecha de inicio" : "Fecha y Hora" }}
           </div>
           <div class="confirm-value">
-            {{ formatDate(prefilledDate()) }} &middot;
-            {{ formatTime(prefilledTime()) }} → {{ formatTime(getEndTime()) }}
+            @if (isDaysService()) {
+              {{ formatDate(prefilledDate()) }}
+              @if (arrivalLabel(); as arrival) {
+                &middot; Llegada {{ arrival }}
+              }
+            } @else {
+              {{ formatDate(prefilledDate()) }} &middot;
+              {{ formatTime(prefilledTime()) }} → {{ formatTime(getEndTime()) }}
+            }
           </div>
         </div>
 

@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { booking_status_enum, order_channel_enum } from '@prisma/client';
 import {
   createReservationsTools,
@@ -221,12 +222,11 @@ describe('reservations.tools · contrato T4', () => {
       expect(
         byName.get('check_booking_availability')!.parameters.required,
       ).toEqual(['product_id', 'date_from']);
+      // QUI-1090 B6: la hora es opcional en servicios por días.
       expect(byName.get('manage_bookings')!.parameters.required).toEqual([
         'action',
         'product_id',
         'date',
-        'start_time',
-        'end_time',
       ]);
       expect(byName.get('transition_booking')!.parameters.required).toEqual([
         'booking_id',
@@ -546,6 +546,7 @@ describe('reservations.tools · contrato T4', () => {
         fecha: '2026-10-05',
         inicio: '10:00',
         fin: '11:00',
+        responsable_id: null,
       });
       expect(answer.next_step).toContain('transition_booking');
       expect(deps.availabilityService.isSlotAvailable).toHaveBeenCalledWith(
@@ -637,6 +638,383 @@ describe('reservations.tools · contrato T4', () => {
       expect(
         deps.availabilityService.isSlotAvailable,
       ).not.toHaveBeenCalled();
+    });
+  });
+
+  // ─── QUI-1090: reserva libre sin cupo ni responsable obligatorio ───────
+  describe('reserva libre (free_booking)', () => {
+    function freeDeps(mode: 'free_booking' | 'provider_required' = 'free_booking') {
+      const deps = baseDeps();
+      return {
+        ...deps,
+        productsService: {
+          findOne: jest.fn().mockResolvedValue({ id: 21, booking_mode: mode }),
+        },
+      } satisfies ReservationsToolDeps;
+    }
+
+    it('lista la rejilla sin filtrar por prestador ni presentar conteos como bloqueo', async () => {
+      const deps = freeDeps();
+      const tools = createReservationsTools(deps);
+      deps.availabilityService.getAvailableSlots.mockResolvedValue([
+        { date: '2026-10-05', start_time: '09:00', end_time: '10:00', total_available: 0 },
+        { date: '2026-10-05', start_time: '10:00', end_time: '11:00', total_available: 10 },
+      ]);
+
+      const answer = await run(tools, 'check_booking_availability', {
+        product_id: 21,
+        date_from: '2026-10-05',
+        provider_id: 4,
+      });
+
+      expect(deps.availabilityService.getAvailableSlots).toHaveBeenCalledWith(
+        21,
+        '2026-10-05',
+        '2026-10-05',
+        {},
+      );
+      expect(answer.modo_reserva).toBe('free_booking');
+      expect(answer.reserva_libre).toContain('no se valida disponibilidad ni cupo');
+      expect(answer.reserva_libre).toContain('filtro por prestador no aplica');
+      expect(answer.slots).toEqual([
+        { fecha: '2026-10-05', inicio: '09:00', fin: '10:00' },
+        { fecha: '2026-10-05', inicio: '10:00', fin: '11:00' },
+      ]);
+    });
+
+    it('con prestador obligatorio conserva el filtro y el conteo de siempre', async () => {
+      const deps = freeDeps('provider_required');
+      const tools = createReservationsTools(deps);
+      deps.availabilityService.getAvailableSlots.mockResolvedValue([
+        { date: '2026-10-05', start_time: '09:00', end_time: '10:00', total_available: 1 },
+      ]);
+
+      const answer = await run(tools, 'check_booking_availability', {
+        product_id: 21,
+        date_from: '2026-10-05',
+        provider_id: 4,
+      });
+
+      expect(deps.availabilityService.getAvailableSlots).toHaveBeenCalledWith(
+        21,
+        '2026-10-05',
+        '2026-10-05',
+        { provider_id: 4 },
+      );
+      expect(answer.modo_reserva).toBeUndefined();
+      expect(answer.slots[0].proveedores_disponibles).toBe(1);
+    });
+
+    it('manage_bookings crea sin prestador y la vista previa lo dice', async () => {
+      const deps = freeDeps();
+      const tools = createReservationsTools(deps);
+      deps.availabilityService.isSlotAvailable.mockResolvedValue(true);
+      deps.reservationsService.create.mockResolvedValue({
+        id: 90,
+        status: 'pending',
+        provider_id: null,
+      });
+      const args = {
+        action: 'create',
+        product_id: 21,
+        date: '2026-10-05',
+        start_time: '10:00',
+        end_time: '11:00',
+      };
+
+      const result = await preview(tools, 'manage_bookings', args);
+      expect(result.status).toBe('ok');
+      expect(result.changes).toContainEqual({
+        field: 'proveedor',
+        label: 'Responsable',
+        from: null,
+        to: 'Sin asignar (reserva libre)',
+      });
+
+      const answer = await run(tools, 'manage_bookings', args);
+      const [dto] = deps.reservationsService.create.mock.calls[0];
+      expect(dto.provider_id).toBeUndefined();
+      expect(answer.reserva_creada.responsable_id).toBeNull();
+    });
+  });
+
+  // ─── QUI-1090 B6: servicios por días sin hora ──────────────────────────
+  describe('manage_bookings · servicio por días sin hora (B6)', () => {
+    function productDeps(product: Record<string, unknown>) {
+      const deps = baseDeps();
+      return {
+        ...deps,
+        productsService: {
+          findOne: jest.fn().mockResolvedValue({ id: 30, ...product }),
+        },
+      } satisfies ReservationsToolDeps;
+    }
+    const ARGS = { action: 'create', product_id: 30, date: '2026-10-05' };
+
+    it('reserva un tour de 3 días sin hora: usa la hora de llegada', async () => {
+      const deps = productDeps({
+        booking_mode: 'free_booking',
+        service_duration_minutes: 3 * 1440,
+        plan_duration_days: 3,
+        service_arrival_time: '08:00',
+      });
+      const tools = createReservationsTools(deps);
+      deps.availabilityService.isSlotAvailable.mockResolvedValue(true);
+      deps.reservationsService.create.mockResolvedValue({
+        id: 95,
+        status: 'pending',
+        date: '2026-10-05',
+        start_time: '08:00',
+        end_time: '08:00',
+      });
+
+      const result = await preview(tools, 'manage_bookings', ARGS);
+      expect(result.status).toBe('ok');
+      expect(result.target).toBe('Nueva reserva 2026-10-05 (sin hora)');
+      expect(result.changes).toContainEqual({
+        field: 'horario',
+        label: 'Horario',
+        from: null,
+        to: '2026-10-05 sin hora: llegada 08:00',
+      });
+
+      const answer = await run(tools, 'manage_bookings', ARGS);
+      expect(deps.availabilityService.isSlotAvailable).toHaveBeenLastCalledWith(
+        30,
+        '2026-10-05',
+        '08:00',
+        '08:00',
+        undefined,
+      );
+      const [dto] = deps.reservationsService.create.mock.calls[0];
+      expect(dto.start_time).toBeUndefined();
+      expect(dto.end_time).toBeUndefined();
+      expect(answer.reserva_creada).toMatchObject({
+        booking_id: 95,
+        inicio: '08:00',
+        fin: '08:00',
+      });
+    });
+
+    it('sin hora de llegada ocupa días completos desde las 00:00', async () => {
+      const deps = productDeps({
+        booking_mode: 'free_booking',
+        service_pricing_type: 'package',
+        service_duration_minutes: null,
+        plan_duration_days: 2,
+        service_arrival_time: null,
+      });
+      const tools = createReservationsTools(deps);
+      deps.availabilityService.isSlotAvailable.mockResolvedValue(true);
+
+      const result = await preview(tools, 'manage_bookings', ARGS);
+      expect(result.status).toBe('ok');
+      expect(result.changes).toContainEqual({
+        field: 'horario',
+        label: 'Horario',
+        from: null,
+        to: '2026-10-05 sin hora: días completos desde las 00:00',
+      });
+      expect(deps.availabilityService.isSlotAvailable).toHaveBeenCalledWith(
+        30,
+        '2026-10-05',
+        '00:00',
+        '00:00',
+        undefined,
+      );
+    });
+
+    it('un servicio de horas sigue exigiendo la hora', async () => {
+      const deps = productDeps({
+        service_duration_minutes: 60,
+        plan_duration_days: null,
+        service_arrival_time: null,
+      });
+      const tools = createReservationsTools(deps);
+
+      const result = await preview(tools, 'manage_bookings', ARGS);
+      expect(result.status).toBe('error');
+      expect(result.message).toContain(
+        'Elige la hora de inicio',
+      );
+
+      const answer = await run(tools, 'manage_bookings', ARGS);
+      expect(answer.error).toContain(
+        'Elige la hora de inicio',
+      );
+      expect(deps.availabilityService.isSlotAvailable).not.toHaveBeenCalled();
+      expect(deps.reservationsService.create).not.toHaveBeenCalled();
+    });
+
+    it('P1-2: un servicio de días con profesional exige la hora (misma regla que el panel)', async () => {
+      const deps = productDeps({
+        booking_mode: 'provider_required',
+        service_duration_minutes: 2 * 1440,
+        service_arrival_time: '06:00',
+      });
+      const tools = createReservationsTools(deps);
+
+      const answer = await run(tools, 'manage_bookings', ARGS);
+      expect(answer.error).toContain('Elige la hora de inicio');
+      expect(deps.availabilityService.isSlotAvailable).not.toHaveBeenCalled();
+      expect(deps.reservationsService.create).not.toHaveBeenCalled();
+    });
+
+    it('con hora explícita no consulta el servicio y conserva la hora', async () => {
+      const deps = productDeps({ service_duration_minutes: 3 * 1440 });
+      const tools = createReservationsTools(deps);
+      deps.availabilityService.isSlotAvailable.mockResolvedValue(true);
+
+      const result = await preview(tools, 'manage_bookings', {
+        ...ARGS,
+        start_time: '10:00',
+        end_time: '11:00',
+      });
+      expect(result.target).toBe('Nueva reserva 2026-10-05 10:00–11:00');
+      expect(deps.availabilityService.isSlotAvailable).toHaveBeenCalledWith(
+        30,
+        '2026-10-05',
+        '10:00',
+        '11:00',
+        undefined,
+      );
+    });
+  });
+
+  // ─── QUI-1090 B7: responsable al iniciar ───────────────────────────────
+  describe('transition_booking · responsable al iniciar (B7)', () => {
+    const FREE_BOOKING = {
+      ...BOOKING_ROW,
+      status: 'confirmed',
+      provider_id: null,
+      provider: null,
+      product: {
+        ...BOOKING_ROW.product,
+        booking_mode: 'free_booking',
+        requires_station: false,
+      },
+    };
+    const PROVIDER_4 = {
+      id: 4,
+      display_name: 'Lucía',
+      employee: null,
+      is_active: true,
+      services: [{ product_id: 21 }],
+    };
+
+    it('inicia con provider_id: la vista previa y la respuesta muestran el responsable', async () => {
+      const { deps, tools } = buildTools();
+      deps.reservationsService.findOne.mockResolvedValue(FREE_BOOKING);
+      deps.providersService.findOne.mockResolvedValue(PROVIDER_4);
+      deps.reservationsService.start.mockResolvedValue({
+        ...FREE_BOOKING,
+        status: 'in_progress',
+        provider_id: 4,
+      });
+      const args = { booking_id: 81, action: 'start', provider_id: 4 };
+
+      const result = await preview(tools, 'transition_booking', args);
+      expect(result.status).toBe('ok');
+      expect(result.changes).toContainEqual({
+        field: 'responsable',
+        label: 'Responsable',
+        from: 'Sin asignar',
+        to: 'Lucía',
+      });
+
+      const answer = await run(tools, 'transition_booking', args);
+      expect(deps.reservationsService.start).toHaveBeenCalledWith(81, {
+        provider_id: 4,
+      });
+      expect(answer.transicion).toEqual({
+        booking_id: 81,
+        numero: 'RSV-081',
+        estado_anterior: 'confirmed',
+        estado: 'in_progress',
+        responsable_id: 4,
+      });
+    });
+
+    it('inicia sin provider_id: conserva el responsable y llama start como siempre', async () => {
+      const { deps, tools } = buildTools();
+      const booking = { ...BOOKING_ROW, status: 'confirmed', provider_id: 3 };
+      deps.reservationsService.findOne.mockResolvedValue(booking);
+      deps.reservationsService.start.mockResolvedValue({
+        ...booking,
+        status: 'in_progress',
+      });
+      const args = { booking_id: 81, action: 'start' };
+
+      const result = await preview(tools, 'transition_booking', args);
+      expect(result.changes).toContainEqual({
+        field: 'responsable',
+        label: 'Responsable',
+        from: 'Andrés',
+        to: 'Andrés',
+      });
+
+      const answer = await run(tools, 'transition_booking', args);
+      expect(deps.reservationsService.start).toHaveBeenCalledWith(81);
+      expect(answer.transicion.responsable_id).toBe(3);
+      expect(deps.providersService.findOne).not.toHaveBeenCalled();
+    });
+
+    it('rechaza provider_id si la reserva no es libre (mensaje del servicio)', async () => {
+      const { deps, tools } = buildTools();
+      const booking = {
+        ...BOOKING_ROW,
+        status: 'confirmed',
+        product: { ...BOOKING_ROW.product, booking_mode: 'provider_required' },
+      };
+      deps.reservationsService.findOne.mockResolvedValue(booking);
+      const message =
+        'El prestador de esta reserva se cambia reagendándola: solo las reservas libres lo asignan al iniciar.';
+      const args = { booking_id: 81, action: 'start', provider_id: 4 };
+
+      const result = await preview(tools, 'transition_booking', args);
+      expect(result.status).toBe('error');
+      expect(result.message).toContain(message);
+
+      deps.reservationsService.start.mockRejectedValue(
+        new BadRequestException(message),
+      );
+      const answer = await run(tools, 'transition_booking', args);
+      expect(deps.reservationsService.start).toHaveBeenCalledWith(81, {
+        provider_id: 4,
+      });
+      expect(answer.error).toContain(message);
+    });
+
+    it('rechaza en la vista previa un prestador que no ofrece el servicio', async () => {
+      const { deps, tools } = buildTools();
+      deps.reservationsService.findOne.mockResolvedValue(FREE_BOOKING);
+      deps.providersService.findOne.mockResolvedValue({
+        ...PROVIDER_4,
+        services: [{ product_id: 99 }],
+      });
+
+      const result = await preview(tools, 'transition_booking', {
+        booking_id: 81,
+        action: 'start',
+        provider_id: 4,
+      });
+      expect(result.status).toBe('error');
+      expect(result.message).toContain(
+        'El proveedor especificado no ofrece este servicio o no esta activo',
+      );
+    });
+
+    it('provider_id fuera de start → error sin tocar el servicio', async () => {
+      const { deps, tools } = buildTools();
+
+      const answer = await run(tools, 'transition_booking', {
+        booking_id: 81,
+        action: 'confirm',
+        provider_id: 4,
+      });
+
+      expect(answer.error).toContain('provider_id solo aplica a start');
+      expect(deps.reservationsService.confirm).not.toHaveBeenCalled();
     });
   });
 

@@ -60,6 +60,7 @@ import {
   isSaleUnitLine as isLineCapturedInSaleUnit,
   WeighedAs,
 } from '../utils/line-units.util';
+import { scheduledLineTimeLabel } from '../../reservations/utils/service-duration.util';
 import {
   rescaleExceedsWeighMax,
   weighMaxFor,
@@ -604,7 +605,7 @@ import {
                       <div class="truncate">
                         <span class="font-bold">{{ b.date }}</span>
                         <span class="mx-1 opacity-70">|</span>
-                        <span>{{ b.start_time }} – {{ b.end_time }}</span>
+                        <span>{{ bookingTimeLabel(item, b) }}</span>
                         @if (b.provider_name) {
                           <span class="ml-1 text-violet-700 font-semibold truncate">({{ b.provider_name }})</span>
                         }
@@ -1919,6 +1920,11 @@ private cartService = inject(PosCartService);
             .subscribe();
         }
       });
+  }
+
+  /** QUI-1090 D: «Inicio» for a day-long service, the chosen time otherwise. */
+  bookingTimeLabel(item: CartItem, booking: any): string {
+    return scheduledLineTimeLabel(item.product, booking);
   }
 
   trackByItemId(_index: number, item: CartItem): string {

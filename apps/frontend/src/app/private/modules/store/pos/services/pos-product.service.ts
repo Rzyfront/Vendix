@@ -95,6 +95,12 @@ export interface Product {
   booking_mode?: 'free_booking' | 'provider_required' | string | null;
   is_eligible_for_home_service?: boolean;
   service_duration_minutes?: number | null;
+  /** QUI-1090 P1-4: `per_hour` multiplica el precio por las horas de la duración. */
+  service_pricing_type?: string | null;
+  /** QUI-1090 D: day-long services are scheduled by start date only (`isDaySpanService`). */
+  service_duration_unit?: 'minute' | 'hour' | 'day' | null;
+  service_arrival_time?: string | null;
+  plan_duration_days?: number | null;
   duration_minutes?: number | null;
   // Multi-tarifa flags (Phase 5). Packaging (units-per-package) is no longer a
   // product field — it lives on the price tier / per-product tier override and
@@ -190,6 +196,9 @@ export interface PosProductVariant {
    */
   final_price?: number | null;
   regular_final_price?: number | null;
+  /** QUI-1090 P1-4: overrides de servicio de la variante. */
+  service_pricing_type?: string | null;
+  service_duration_minutes?: number | null;
   cost_price: number | null;
   stock: number;
   available_stock?: number | null;
@@ -774,6 +783,9 @@ export class PosProductService {
             v.final_price != null ? Number(v.final_price) : null,
           regular_final_price:
             v.regular_final_price != null ? Number(v.regular_final_price) : null,
+          service_pricing_type: v.service_pricing_type ?? null,
+          service_duration_minutes:
+            v.service_duration_minutes != null ? Number(v.service_duration_minutes) : null,
           cost_price: v.cost_price != null ? Number(v.cost_price) : null,
           is_on_sale: v.is_on_sale ?? false,
           sale_price: v.sale_price != null ? Number(v.sale_price) : null,
@@ -902,6 +914,10 @@ export class PosProductService {
         booking_mode: product.booking_mode || null,
         is_eligible_for_home_service: product.is_eligible_for_home_service === true,
         service_duration_minutes: product.service_duration_minutes || null,
+        service_pricing_type: product.service_pricing_type ?? null,
+        service_duration_unit: product.service_duration_unit ?? null,
+        service_arrival_time: product.service_arrival_time ?? null,
+        plan_duration_days: product.plan_duration_days ?? null,
         service_modality: product.service_modality || null,
         _rawStockLevels: product.stock_levels,
         _rawStockQuantity: product.stock_quantity,

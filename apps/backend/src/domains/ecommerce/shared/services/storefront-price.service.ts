@@ -28,6 +28,10 @@ export interface StorefrontLineProduct {
   sale_price?: unknown;
   track_inventory: boolean;
   product_tax_assignments?: any[];
+  /** QUI-1090 (B8): un servicio por hora cobra precio × horas en el resolver. */
+  product_type?: string | null;
+  service_pricing_type?: string | null;
+  service_duration_minutes?: number | null;
 }
 
 export interface StorefrontLineVariant {
@@ -36,6 +40,8 @@ export interface StorefrontLineVariant {
   is_on_sale?: boolean;
   sale_price?: unknown;
   track_inventory_override?: boolean | null;
+  service_pricing_type?: string | null;
+  service_duration_minutes?: number | null;
 }
 
 export interface StorefrontLineInput {
@@ -175,6 +181,9 @@ export class StorefrontPriceService {
       is_on_sale: !!product?.is_on_sale,
       sale_price: this.toNullableNumber(product?.sale_price),
       track_inventory: !!product?.track_inventory,
+      product_type: product?.product_type ?? null,
+      service_pricing_type: product?.service_pricing_type ?? null,
+      service_duration_minutes: product?.service_duration_minutes ?? null,
     };
     const resolverVariant = variant
       ? {
@@ -183,6 +192,8 @@ export class StorefrontPriceService {
           is_on_sale: !!variant.is_on_sale,
           sale_price: this.toNullableNumber(variant.sale_price),
           track_inventory_override: variant.track_inventory_override ?? null,
+          service_pricing_type: variant.service_pricing_type ?? null,
+          service_duration_minutes: variant.service_duration_minutes ?? null,
         }
       : undefined;
 

@@ -6,7 +6,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { BlockQuote, quoteBlocks } from '../../../../common/utils/rate-window.util';
 import { resolveStoreTimezone } from '../../../../common/utils/store-timezone.util';
 import { ShippingTaxService } from '../../shipping/services/shipping-tax.service';
-import type { FullTaxRow } from '../../orders/utils/catalog-line-pricing.util';
+import { resolveCatalogUnitPrice, type FullTaxRow } from '../../orders/utils/catalog-line-pricing.util';
 import { buildSessionTaxedLine } from '../../service-sessions/utils/session-order-lines.util';
 
 export interface RentalQuote {
@@ -46,15 +46,16 @@ export class RentalQuoteService {
     return list.map((b) => ({ start_at: b.startAt, amount: b.cents / 100, cents: b.cents, window_id: b.windowId }));
   }
 
-  /** Catalog price of the variant/product, same precedence as the POS resolver (sale, override, base). */
+  /**
+   * Catalog price of the variant/product, same precedence as the POS resolver (sale, override,
+   * base). QUI-1090 (r3 P1-A): a `per_hour` service stores the hourly rate; the common ladder
+   * multiplies it by the hours of its duration (factor 1 for everything else).
+   */
   private catalogPrice(
-    product: Pick<products, 'is_on_sale' | 'sale_price' | 'base_price'>,
-    variant?: Pick<product_variants, 'is_on_sale' | 'sale_price' | 'price_override'> | null,
+    product: Pick<products, 'is_on_sale' | 'sale_price' | 'base_price' | 'product_type' | 'service_pricing_type' | 'service_duration_minutes'>,
+    variant?: Pick<product_variants, 'is_on_sale' | 'sale_price' | 'price_override' | 'service_pricing_type' | 'service_duration_minutes'> | null,
   ): number {
-    if (variant?.is_on_sale && variant.sale_price != null && Number(variant.sale_price) > 0) return Number(variant.sale_price);
-    if (variant?.price_override != null && Number(variant.price_override) > 0) return Number(variant.price_override);
-    if (product.is_on_sale && product.sale_price != null && Number(product.sale_price) > 0) return Number(product.sale_price);
-    return Number(product.base_price || 0);
+    return resolveCatalogUnitPrice(product, variant);
   }
 
   private async loadStation(stationId: number) {

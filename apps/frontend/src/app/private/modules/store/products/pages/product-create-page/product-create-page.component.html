@@ -246,9 +246,11 @@
 
             <app-input
               [label]="
-                saleUnitPrincipalCode()
-                  ? 'Precio por ' + saleUnitPrincipalCode() + ' (PVP)'
-                  : 'Precio Base (PVP)'
+                isService && isPerHourService()
+                  ? 'Precio por hora (PVP)'
+                  : saleUnitPrincipalCode()
+                    ? 'Precio por ' + saleUnitPrincipalCode() + ' (PVP)'
+                    : 'Precio Base (PVP)'
               "
               [currency]="true"
               formControlName="base_price"
@@ -259,6 +261,26 @@
               [required]="true"
               customWrapperClass="!mt-0"
             ></app-input>
+
+            <!-- QUI-1090 F2: servicio por hora, total = precio por hora × horas (y al revés). -->
+            @if (isService && isPerHourService()) {
+              <app-input
+                [label]="serviceHoursLabel() ? 'Valor total (' + serviceHoursLabel() + ')' : 'Valor total'"
+                [currency]="true"
+                [ngModel]="perHourTotalValue()"
+                (ngModelChange)="onPerHourTotalChange($event)"
+                [ngModelOptions]="{ standalone: true }"
+                [disabled]="!serviceHoursValue()"
+                [helperText]="
+                  serviceHoursValue()
+                    ? 'Precio por hora × horas. Si lo editas, se recalcula el precio por hora.'
+                    : 'Define la duración del servicio para calcular el total.'
+                "
+                prefix="$"
+                placeholder="0.00"
+                customWrapperClass="!mt-0"
+              ></app-input>
+            }
 
             <!-- Row 2: Unidad de venta (sección única) | Impuestos -->
             @if (!isService) {
@@ -1773,21 +1795,59 @@
           <section
             class="bg-surface rounded-2xl border border-gray-100 p-4 md:p-6 shadow-sm space-y-4"
           >
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <app-icon
                 name="briefcase"
                 size="18"
                 class="text-primary-600"
               ></app-icon>
-              <h2 class="text-base font-bold text-gray-900">
-                Detalles del Servicio
+              <h2 class="text-base font-bold text-gray-900 flex-1 min-w-0">
+                Configuración del servicio
               </h2>
+              @if (serviceHasUnsavedChanges()) {
+                <app-badge variant="warning" size="xs">Cambios sin guardar</app-badge>
+              } @else if (isEditMode()) {
+                <app-badge variant="success" size="xs">Guardado</app-badge>
+              }
             </div>
 
-            <div
-              class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 md:gap-4"
-            >
-              <div class="grid grid-cols-[1fr_auto] gap-2 items-end">
+            <!-- QUI-1090 F1: la configuración va por bloques, cada uno con su resumen. -->
+            <app-service-config-block step="1" title="Tipo de servicio" [summary]="serviceTypeSummary()">
+              <app-selector
+                label="Modalidad"
+                [options]="serviceModalityOptions"
+                formControlName="service_modality"
+                placeholder="Seleccionar modalidad"
+                tooltipText="Dónde se presta el servicio: presencial, virtual o híbrido."
+                customWrapperClass="!mt-0"
+              >
+              </app-selector>
+
+              <app-setting-toggle
+                formControlName="requires_booking"
+                label="Requiere reserva previa"
+                description="Los clientes deben agendar antes de adquirir"
+              >
+              </app-setting-toggle>
+
+              @if (productForm.get("requires_booking")?.value) {
+                <app-selector
+                  label="Modo de reserva"
+                  formControlName="booking_mode"
+                  [options]="[
+                    { value: 'provider_required', label: 'Con profesional' },
+                    { value: 'free_booking', label: 'Reserva libre' },
+                  ]"
+                  placeholder="Seleccionar modo"
+                  helpText="Con profesional: la cita bloquea la agenda de un profesional. Reserva libre: el cliente reserva sin elegir profesional; queda sin responsable fijo y puedes asignarlo al re-agendar."
+                  customWrapperClass="!mt-0"
+                >
+                </app-selector>
+              }
+            </app-service-config-block>
+
+            <app-service-config-block step="2" title="Duración" [summary]="serviceDurationSummary()">
+              <div class="grid grid-cols-[minmax(0,1fr)_auto] gap-2 items-end">
                 <app-input
                   label="Duración"
                   type="number"
@@ -1800,37 +1860,67 @@
                   label="Unidad"
                   [options]="serviceDurationUnitOptions"
                   formControlName="service_duration_unit"
-                  customWrapperClass="!mt-0 w-32"
+                  customWrapperClass="!mt-0 w-28 sm:w-32"
                 ></app-selector>
               </div>
+              @if (isDayLongServiceForm()) {
+                <app-input
+                  label="Hora de llegada (opcional)"
+                  type="time"
+                  formControlName="service_arrival_time"
+                  [error]="getErrorMessage('service_arrival_time')"
+                  helperText="Se le informa al cliente; no se pide hora al reservar"
+                  customWrapperClass="!mt-0"
+                ></app-input>
+              }
+            </app-service-config-block>
 
+            <app-service-config-block step="3" title="Cobro" [summary]="servicePricingSummary()">
               <app-selector
-                label="Modalidad"
-                [options]="serviceModalityOptions"
-                formControlName="service_modality"
-                placeholder="Seleccionar modalidad"
-                tooltipText="Dónde se presta el servicio: presencial, virtual o híbrido."
-                customWrapperClass="!mt-0"
-              >
-              </app-selector>
-
-              <app-selector
-                label="Tipo de Cobro"
+                label="Tipo de cobro"
                 [options]="servicePricingTypeOptions"
                 formControlName="service_pricing_type"
                 placeholder="Seleccionar tipo"
-                tooltipText="Forma de cobrar: por hora, por sesión, paquete o suscripción."
                 customWrapperClass="!mt-0"
               >
               </app-selector>
-            </div>
+              <p class="text-xs text-text-secondary">{{ pricingEffectText() }}</p>
+              @if (isPerHourService()) {
+                <div class="rounded-lg bg-surface-secondary p-3 text-sm">
+                  @if (serviceHoursValue()) {
+                    <span class="text-text-secondary">Precio por hora</span>
+                    {{ basePriceNumber() ?? 0 | currency }}
+                    <span class="text-text-secondary">× {{ serviceHoursLabel() }} =</span>
+                    <span class="font-semibold text-text-primary">{{ perHourTotalValue() ?? 0 | currency }}</span>
+                    <p class="mt-1 text-xs text-text-secondary">
+                      Edita el precio por hora o el valor total en la sección de precio: uno recalcula el otro.
+                    </p>
+                  } @else {
+                    <p class="text-xs text-warning">Define la duración del servicio para calcular el valor total.</p>
+                  }
+                </div>
+              } @else if (isPerSessionService()) {
+                <div class="rounded-lg bg-surface-secondary p-3 text-sm">
+                  <span class="text-text-secondary">Total por sesión (referencia):</span>
+                  <span class="font-semibold text-text-primary">{{ basePriceNumber() ?? 0 | currency }}</span>
+                </div>
+              }
+            </app-service-config-block>
 
             @if (isPackageService()) {
               <app-service-plan-section
                 [form]="productForm"
                 [productId]="productId"
+                [derivedDays]="derivedPackageDays()"
+                [basePrice]="basePriceNumber()"
+                [packageUnsaved]="packageUnsaved()"
+                [hasUnsavedChanges]="serviceHasUnsavedChanges()"
+                (saveRequested)="onServicePlanSaveRequested()"
+                class="block space-y-4"
               ></app-service-plan-section>
             }
+
+            <h3 class="pt-2 text-sm font-semibold text-text-primary">Más opciones</h3>
 
             <!-- Appointment redesign phase 2 — gating per-producto
                  para "A domicilio". El backend valida como segunda línea
@@ -1891,13 +1981,6 @@
               }
 
               <app-setting-toggle
-                formControlName="requires_booking"
-                label="Requiere reserva previa"
-                description="Los clientes deben agendar antes de adquirir"
-              >
-              </app-setting-toggle>
-
-              <app-setting-toggle
                 formControlName="is_recurring"
                 label="Servicio recurrente"
                 description="Se ofrece como suscripción o plan periódico"
@@ -1941,20 +2024,6 @@
             }
 
             @if (productForm.get("requires_booking")?.value) {
-              <app-selector
-                label="Modo de reserva"
-                formControlName="booking_mode"
-                [options]="[
-                  { value: 'provider_required', label: 'Requiere proveedor' },
-                  { value: 'free_booking', label: 'Reserva libre' },
-                ]"
-                placeholder="Seleccionar modo"
-                helpText="Reserva libre: el cliente reserva sin elegir profesional; solo se escoge horario (y estación, si el servicio la usa)."
-                tooltipText="'Requiere proveedor' asocia la cita a un profesional específico; 'Reserva libre' reserva el servicio sin elegir profesional y solo bloquea horario."
-                customWrapperClass="!mt-0"
-              >
-              </app-selector>
-
               <div class="flex items-center gap-2">
                 <app-setting-toggle
                   formControlName="is_consultation"

@@ -323,6 +323,66 @@ describe('AvailabilityService — provider_required never returns generic slots 
     expect(slots[0].total_available).toBe(10);
   });
 
+  it('QUI-1090 B5: reserva libre — 50 reservas a la misma hora no descuentan la rejilla', async () => {
+    const fifty = Array.from({ length: 50 }, () => ({
+      date: new Date('2026-08-17T00:00:00.000Z'),
+      end_date: null,
+      start_time: '08:00',
+      end_time: '09:00',
+      provider_id: null,
+    }));
+    const empty = buildService({ products: [{ ...REQUIRED, booking_mode: 'free_booking' }] });
+    const busy = buildService({ products: [{ ...REQUIRED, booking_mode: 'free_booking' }], bookings: fifty });
+    const before = await empty.service.getAvailableSlots(10, '2026-08-17', '2026-08-17');
+    const after = await busy.service.getAvailableSlots(10, '2026-08-17', '2026-08-17');
+    expect(after).toEqual(before);
+    expect(after.find((slot) => slot.start_time === '08:00')?.total_available).toBe(10);
+    expect(busy.prisma.bookings.findMany).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1090 S9: las franjas de reserva libre van marcadas unlimited; con profesional no', async () => {
+    const free = buildService({ products: [{ ...REQUIRED, booking_mode: 'free_booking' }] });
+    const freeSlots = await free.service.getAvailableSlots(10, '2026-08-17', '2026-08-17');
+    expect(freeSlots.length).toBeGreaterThan(0);
+    expect(freeSlots.every((slot) => slot.unlimited === true)).toBe(true);
+
+    const withProvider = buildService({
+      products: [REQUIRED],
+      providers: [{ id: 5, display_name: 'Ana', avatar_url: null }],
+      schedules: [{ provider_id: 5, day_of_week: 1, start_time: '08:00', end_time: '10:00', is_active: true }],
+    });
+    const providerSlots = await withProvider.service.getAvailableSlots(10, '2026-08-17', '2026-08-17');
+    expect(providerSlots.length).toBeGreaterThan(0);
+    expect(providerSlots.some((slot) => 'unlimited' in slot)).toBe(false);
+  });
+
+  it('QUI-1090 B5: el calendario de HOY no resta reservas en reserva libre (solo las franjas pasadas)', async () => {
+    const fifty = Array.from({ length: 50 }, () => ({
+      date: new Date('2026-08-17T00:00:00.000Z'),
+      end_date: null,
+      start_time: '08:00',
+      end_time: '09:00',
+    }));
+    const { service, prisma } = buildService({ products: [{ ...REQUIRED, booking_mode: 'free_booking' }], bookings: fifty });
+    const coverage = [{ startMin: 8 * 60, endMin: 10 * 60 }];
+    const count = await (service as any).computeDaySlotsUnscoped(prisma, { id: 10, store_id: 1 }, '2026-08-17', 1, coverage, undefined, '00:00');
+    expect(count).toBe(2);
+    expect(prisma.bookings.findMany).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1090 B5: con profesional, la franja ocupada sigue bloqueada', async () => {
+    const { service } = buildService({
+      products: [REQUIRED],
+      providers: [{ id: 5, display_name: 'Ana', avatar_url: null }],
+      schedules: [{ provider_id: 5, day_of_week: 1, start_time: '08:00', end_time: '10:00', is_active: true }],
+      bookings: [{ date: new Date('2026-08-17T00:00:00.000Z'), end_date: null, start_time: '08:00', end_time: '09:00', provider_id: 5 }],
+    });
+    const slots = await service.getAvailableSlots(10, '2026-08-17', '2026-08-17');
+    const byStart = Object.fromEntries(slots.map((slot) => [slot.start_time, slot]));
+    expect(byStart['08:00']).toMatchObject({ total_available: 0, is_booked: true });
+    expect(byStart['09:00']).toMatchObject({ total_available: 1, is_booked: false });
+  });
+
   it('still returns provider slots when a schedule covers the day', async () => {
     const { service } = buildService({
       products: [REQUIRED],
@@ -374,18 +434,30 @@ describe('AvailabilityService — free_booking longer than the open day (multi-d
     // 2026-08-17 is Monday; Mon-Thu open.
     const slots = await service.getAvailableSlots(10, '2026-08-17', '2026-08-20');
     expect(slots).toEqual([
-      { date: '2026-08-17', start_time: '09:00', end_time: '09:00', end_date: '2026-08-19', available_providers: [], total_available: 10 },
-      { date: '2026-08-18', start_time: '09:00', end_time: '09:00', end_date: '2026-08-20', available_providers: [], total_available: 10 },
-      { date: '2026-08-19', start_time: '09:00', end_time: '09:00', end_date: '2026-08-21', available_providers: [], total_available: 10 },
-      { date: '2026-08-20', start_time: '09:00', end_time: '09:00', end_date: '2026-08-22', available_providers: [], total_available: 10 },
+      { date: '2026-08-17', start_time: '09:00', end_time: '09:00', end_date: '2026-08-19', available_providers: [], total_available: 10, unlimited: true, arrival_time: null },
+      { date: '2026-08-18', start_time: '09:00', end_time: '09:00', end_date: '2026-08-20', available_providers: [], total_available: 10, unlimited: true, arrival_time: null },
+      { date: '2026-08-19', start_time: '09:00', end_time: '09:00', end_date: '2026-08-21', available_providers: [], total_available: 10, unlimited: true, arrival_time: null },
+      { date: '2026-08-20', start_time: '09:00', end_time: '09:00', end_date: '2026-08-22', available_providers: [], total_available: 10, unlimited: true, arrival_time: null },
     ]);
+  });
+
+  it('QUI-1090 B6: cada fecha de un servicio de días informa la hora de llegada', async () => {
+    const service = buildService({ ...tour(2880), service_arrival_time: '07:30', plan_duration_days: null });
+    const slots = await service.getAvailableSlots(10, '2026-08-17', '2026-08-17');
+    expect(slots.map((slot) => [slot.date, slot.arrival_time])).toEqual([['2026-08-17', '07:30']]);
+  });
+
+  it('QUI-1090 B6: un servicio de horas no lleva arrival_time', async () => {
+    const service = buildService({ ...tour(300), service_arrival_time: '07:30' });
+    const slots = await service.getAvailableSlots(10, '2026-08-17', '2026-08-17');
+    expect(slots.every((slot) => !('arrival_time' in slot))).toBe(true);
   });
 
   it('offers a same-day departure for a 720 min tour (09:00-21:00, no end_date)', async () => {
     const service = buildService(tour(720));
     const slots = await service.getAvailableSlots(10, '2026-08-17', '2026-08-17');
     expect(slots).toEqual([
-      { date: '2026-08-17', start_time: '09:00', end_time: '21:00', available_providers: [], total_available: 10 },
+      { date: '2026-08-17', start_time: '09:00', end_time: '21:00', available_providers: [], total_available: 10, unlimited: true },
     ]);
   });
 
@@ -434,7 +506,14 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
     const prisma: any = {
       products: { findFirst: jest.fn().mockResolvedValue(product) },
       product_variants: { findFirst: jest.fn().mockResolvedValue(null) },
-      service_providers: { findMany: jest.fn().mockResolvedValue(opts.providers ?? []) },
+      service_providers: {
+        findMany: jest.fn().mockResolvedValue(opts.providers ?? []),
+        // QUI-1038: las fechas del profesional validan primero que sea de la tienda.
+        findFirst: jest.fn(async ({ where }: any) => {
+          const found = (opts.providers ?? []).find((p: any) => p.id === where?.id);
+          return found ? { id: found.id, store_id: 1, uses_store_hours: true } : null;
+        }),
+      },
       provider_schedules: { findMany: jest.fn().mockResolvedValue(opts.schedules ?? []) },
       provider_exceptions: {
         findMany: jest.fn().mockResolvedValue([]),
@@ -710,6 +789,52 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
       prisma.withoutScope = jest.fn(() => prisma);
       const days = await service.getDayAvailabilityOverview(10, MON, MON);
       expect(days).toEqual([{ date: MON, has_slots: true, slots_count: 1 }]);
+    });
+
+    it('QUI-1090 S9: en reserva libre el calendario marca unlimited (cuenta franjas, no cupos)', async () => {
+      const { service, prisma } = buildService({
+        product: { booking_mode: 'free_booking', service_duration_minutes: 60 },
+        storeHours: everyDay('08:00', '10:00'),
+      });
+      prisma.withoutScope = jest.fn(() => prisma);
+      const days = await service.getDayAvailabilityOverview(10, MON, MON);
+      expect(days).toEqual([expect.objectContaining({ date: MON, has_slots: true, unlimited: true })]);
+    });
+
+    it('QUI-1090 P2-3: reserva libre CON estación no marca unlimited (las estaciones tienen capacidad)', async () => {
+      const { service, prisma } = buildService({
+        product: { booking_mode: 'free_booking', requires_station: true, service_duration_minutes: 60 },
+        storeHours: everyDay('08:00', '10:00'),
+      });
+      prisma.withoutScope = jest.fn(() => prisma);
+      jest
+        .spyOn(service, 'getAvailableSlots')
+        .mockResolvedValue([{ date: MON, start_time: '08:00', end_time: '09:00', station_id: 3 } as any]);
+      const days = await service.getDayAvailabilityOverview(10, MON, MON);
+      expect(days).toEqual([{ date: MON, has_slots: true, slots_count: 1 }]);
+      expect(days[0]).not.toHaveProperty('unlimited');
+    });
+
+    it('QUI-1090 T2: en reserva libre slots_count depende solo del horario (3 reservas no lo cambian; día cerrado sigue cerrado)', async () => {
+      // Abierto solo los lunes 08:00–10:00: MON abre, TUE está cerrado por horario.
+      const storeHours = [{ day_of_week: 1, start_time: '08:00', end_time: '10:00' }];
+      const three = [0, 1, 2].map(() => ({ provider_id: null, date: day(MON), end_date: null, start_time: '08:00', end_time: '09:00' }));
+      const overview = async (bookings: any[]) => {
+        const { service, prisma } = buildService({
+          product: { booking_mode: 'free_booking', service_duration_minutes: 60 },
+          storeHours,
+          bookings,
+        });
+        prisma.withoutScope = jest.fn(() => prisma);
+        return service.getDayAvailabilityOverview(10, MON, TUE);
+      };
+      const empty = await overview([]);
+      const busy = await overview(three);
+      expect(busy).toEqual(empty);
+      expect(busy).toEqual([
+        { date: MON, has_slots: true, slots_count: 2, unlimited: true },
+        { date: TUE, has_slots: false, slots_count: 0, unlimited: true },
+      ]);
     });
 
     it('P2-6: un servicio de exactamente 24 h ofrece su salida y la creación la acepta', async () => {

@@ -62,3 +62,168 @@ describe('ProductsService.assertPlanDurationChange (QUI-1060 F2)', () => {
     expect(count).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * QUI-1090 (B2): los días del paquete salen de la duración del servicio
+ * (`ceil(minutos / 1440)`); sin duración se conserva lo enviado o guardado.
+ */
+describe('ProductsService.normalizePlanDurationDays (QUI-1090 B2)', () => {
+  const service = Object.create(ProductsService.prototype) as any;
+  const normalize = (dto: Record<string, unknown>, existing?: Record<string, unknown>) => {
+    service.normalizePlanDurationDays(dto, existing);
+    return dto;
+  };
+
+  it('paquete de 2 días guarda plan_duration_days = 2 aunque el cliente mande 1', () => {
+    expect(
+      normalize({ service_pricing_type: 'package', service_duration_minutes: 2880, plan_duration_days: 1 }),
+    ).toMatchObject({ plan_duration_days: 2 });
+  });
+
+  it('redondea hacia arriba los días parciales', () => {
+    expect(normalize({ service_pricing_type: 'package', service_duration_minutes: 1500 })).toMatchObject({
+      plan_duration_days: 2,
+    });
+  });
+
+  it('sin duración conserva el plan_duration_days enviado', () => {
+    expect(normalize({ service_pricing_type: 'package', service_duration_minutes: 0, plan_duration_days: 3 })).toMatchObject({
+      plan_duration_days: 3,
+    });
+    expect(normalize({ service_pricing_type: 'package', plan_duration_days: 3 })).toMatchObject({ plan_duration_days: 3 });
+  });
+
+  it('un servicio que no es paquete no toca plan_duration_days', () => {
+    const dto = normalize({ service_pricing_type: 'per_hour', service_duration_minutes: 2880 });
+    expect(dto).not.toHaveProperty('plan_duration_days');
+  });
+
+  it('al editar usa el tipo guardado cuando solo cambia la duración', () => {
+    expect(
+      normalize({ service_duration_minutes: 4320 }, { service_pricing_type: 'package', service_duration_minutes: 60 }),
+    ).toMatchObject({ plan_duration_days: 3 });
+  });
+
+  it('P1-3: editar el nombre de un plan de 60 min con 3 días conserva los 3 días', () => {
+    const existing = { service_pricing_type: 'package', service_duration_minutes: 60, service_duration_unit: 'minute' };
+    expect(normalize({ name: 'Tour', plan_duration_days: 3 }, existing)).toMatchObject({ plan_duration_days: 3 });
+    expect(normalize({ name: 'Tour' }, existing)).not.toHaveProperty('plan_duration_days');
+  });
+
+  it('P1-3: editar el nombre de un plan de 2880 min con 3 días/2 noches conserva los 3 días', () => {
+    const existing = { service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'day' };
+    // El panel reenvía la duración guardada sin cambios: no cuenta como cambio.
+    expect(
+      normalize(
+        { name: 'Tour', service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'day', plan_duration_days: 3, plan_duration_nights: 2 },
+        existing,
+      ),
+    ).toMatchObject({ plan_duration_days: 3, plan_duration_nights: 2 });
+    expect(normalize({ name: 'Tour' }, existing)).not.toHaveProperty('plan_duration_days');
+  });
+
+  it('r2-P2-1: un plan con unidad NULL guardada (2880 min, 3 días) conserva 3 si el panel manda «minute»', () => {
+    const existing = { service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: null };
+    expect(
+      normalize(
+        { name: 'Tour', service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'minute', plan_duration_days: 3 },
+        existing,
+      ),
+    ).toMatchObject({ plan_duration_days: 3 });
+  });
+
+  it('P1-3: cambiar la duración a 2 días deriva 2', () => {
+    const existing = { service_pricing_type: 'package', service_duration_minutes: 4320, service_duration_unit: 'day' };
+    expect(
+      normalize({ service_duration_minutes: 2880, service_duration_unit: 'day', plan_duration_days: 3 }, existing),
+    ).toMatchObject({ plan_duration_days: 2 });
+  });
+
+  it('S8: un paquete de 90 minutos no cambia de modo (conserva plan_duration_days)', () => {
+    const dto = normalize({ service_pricing_type: 'package', service_duration_minutes: 90, service_duration_unit: 'minute' });
+    expect(dto).not.toHaveProperty('plan_duration_days');
+    expect(
+      normalize({ name: 'Masaje' }, { service_pricing_type: 'package', service_duration_minutes: 90, plan_duration_days: null }),
+    ).not.toHaveProperty('plan_duration_days');
+  });
+
+  it('S8: un paquete de 2 días (unidad día) deriva 2', () => {
+    expect(
+      normalize({ service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'day' }),
+    ).toMatchObject({ plan_duration_days: 2 });
+  });
+
+  it('la regla de noches ≤ días se valida sobre el valor derivado', () => {
+    const dto = normalize({ service_pricing_type: 'package', service_duration_minutes: 1440, plan_duration_days: 5, plan_duration_nights: 3 });
+    expect(() => service.assertPlanFields(dto)).toThrow(expect.objectContaining({ errorCode: 'SERVICE_PLAN_017' }));
+  });
+});
+
+/**
+ * QUI-1090 (S4): la ficha y el POS publican `final_price` con el mismo cálculo
+ * que el cobro: precio × horas para servicios por hora, impuestos encima.
+ */
+describe('ProductsService.calculateFinalPrice (QUI-1090 S4)', () => {
+  const service = Object.create(ProductsService.prototype) as ProductsService;
+  const iva19 = {
+    is_inclusive: false,
+    tax_categories: { is_inclusive: false, tax_rates: [{ rate: 0.19, is_inclusive: false }] },
+  };
+  const hourly = {
+    base_price: '50000.00',
+    is_on_sale: false,
+    sale_price: null,
+    product_type: 'service',
+    service_pricing_type: 'per_hour',
+    service_duration_minutes: 180,
+    product_tax_assignments: [iva19],
+  };
+
+  it('servicio por hora de 3 h con base 50.000 → final 178.500 (150.000 + IVA)', () => {
+    expect(service.calculateFinalPrice(hourly)).toBe(178500);
+    expect(service.getEffectiveTaxRate(hourly)).toBeCloseTo(0.19, 10);
+  });
+
+  it('un producto normal no cambia', () => {
+    expect(service.calculateFinalPrice({ ...hourly, product_type: 'physical' })).toBe(59500);
+  });
+});
+
+/**
+ * QUI-1090 (T4): la edición masiva (`ProductsBulkEditService.apply`) y la
+ * importación (`ProductsBulkService`) escriben con `ProductsService.update/create`,
+ * así que derivan los días con la misma regla (B2/S8). Se prueba el cableado de
+ * `update()` con el payload que manda la edición masiva: solo la duración.
+ */
+describe('ProductsService.update — derivación de días desde edición masiva (QUI-1090 T4)', () => {
+  const sentinel = new Error('stop-after-normalize');
+  const run = async (changes: Record<string, unknown>, existing: Record<string, unknown>) => {
+    const service = Object.create(ProductsService.prototype) as any;
+    service.prisma = { products: { findFirst: jest.fn(async () => ({ id: 7, product_type: 'service', requires_station: false, ...existing })) } };
+    service.logger = { error: jest.fn(), warn: jest.fn(), log: jest.fn() };
+    let seen: Record<string, unknown> | undefined;
+    service.assertPlanFields = (dto: Record<string, unknown>) => {
+      seen = { ...dto };
+      throw sentinel;
+    };
+    await expect(service.update(7, changes, { lean: true })).rejects.toBeDefined();
+    return seen;
+  };
+
+  it('un paquete editado en lote a 2 días (2880 min) deriva plan_duration_days = 2', async () => {
+    const dto = await run(
+      { service_duration_minutes: 2880 },
+      { service_pricing_type: 'package', service_duration_minutes: 60, service_duration_unit: null, plan_duration_days: null },
+    );
+    expect(dto).toMatchObject({ service_duration_minutes: 2880, plan_duration_days: 2 });
+  });
+
+  it('un paquete editado en lote a 90 min no cambia de modo (no recibe plan_duration_days)', async () => {
+    const dto = await run(
+      { service_duration_minutes: 90 },
+      { service_pricing_type: 'package', service_duration_minutes: 60, service_duration_unit: 'minute', plan_duration_days: null },
+    );
+    expect(dto).toBeDefined();
+    expect(dto).not.toHaveProperty('plan_duration_days');
+  });
+});

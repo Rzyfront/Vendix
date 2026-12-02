@@ -1170,12 +1170,15 @@ export class NotificationsEventsListener {
     service_name: string;
     date: string;
     start_time: string;
+    /** QUI-1090: booked by date without an arrival time. */
+    without_time?: boolean;
   }) {
+    const when = event.without_time ? 'mañana, sin hora' : `mañana a las ${event.start_time}`;
     await this.notifications_service.createAndBroadcast(
       event.store_id,
       'booking_reminder',
       'Recordatorio de Reserva',
-      `Recordatorio: ${event.customer_name} tiene reserva de ${event.service_name} mañana a las ${event.start_time} (${event.booking_number})`,
+      `Recordatorio: ${event.customer_name} tiene reserva de ${event.service_name} ${when} (${event.booking_number})`,
       { booking_id: event.booking_id, booking_number: event.booking_number },
     );
   }

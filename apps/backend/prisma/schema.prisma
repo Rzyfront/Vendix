@@ -2389,6 +2389,8 @@ model products {
   plan_duration_days             Int?
   /// Noches del plan (informativo, ≤ días).
   plan_duration_nights           Int?
+  /// QUI-1090: hora de llegada (HH:mm) informada al cliente en servicios de varios días. NULL = sin hora.
+  service_arrival_time           String?                          @db.VarChar(5)
   /// Cómo se venden las salidas del plan: fijas, a fecha libre o ambas.
   plan_departure_mode            service_plan_departure_mode_enum?
   /// Tamaño de grupo admitido (pax totales = adultos + niños).
@@ -18305,4 +18307,17 @@ model platform_alerts {
   @@index([status, severity])
   @@index([last_seen_at])
   @@index([fingerprint])
+}
+
+/// QUI-1090 (S2): marcador de una sola fila de la migración que convirtió
+/// `base_price` de los servicios por hora en tarifa por hora. Existe para que
+/// esa división nunca corra dos veces. Solo lectura para auditoría.
+model qui1090_hourly_price_migration {
+  id                    Int      @id
+  applied_at            DateTime @default(now()) @db.Timestamp(6)
+  products_updated      Int      @default(0)
+  variants_updated      Int      @default(0)
+  variants_materialized Int      @default(0)
+
+  @@map("_qui1090_hourly_price_migration")
 }

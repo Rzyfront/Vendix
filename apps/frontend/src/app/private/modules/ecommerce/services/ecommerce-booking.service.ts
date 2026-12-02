@@ -314,8 +314,9 @@ export class EcommerceBookingService {
     station_id?: number;
     provider_id?: number;
     date: string;
-    start_time: string;
-    end_time: string;
+    /** Omitted for a day-long service: the backend books whole days (QUI-1090 F3-1). */
+    start_time?: string;
+    end_time?: string;
     notes?: string;
     guest?: GuestBookingContact;
   }): Observable<{ success: boolean; data: HoldResult }> {

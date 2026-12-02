@@ -53,14 +53,19 @@ export class BookingSlotPickerComponent {
    * is preselected.
    * For `free_booking`: a synthetic slot is created from the initial times.
    */
+  /** QUI-1090 F8: the service lasts days; no time slots, only the start date. */
+  readonly daysService = input(false);
+  /** HH:mm arrival time shown (not asked) on day-long services. */
+  readonly arrivalTime = input<string | null>(null);
   readonly initialDate = input<string | null>(null);
   readonly initialStartTime = input<string | null>(null);
   readonly initialEndTime = input<string | null>(null);
 
+  /** A day-long service emits only the date (QUI-1090 F3-1): it carries no time. */
   slotSelected = output<{
     date: string;
-    start_time: string;
-    end_time: string;
+    start_time?: string;
+    end_time?: string;
   }>();
 
   private http = inject(HttpClient);
@@ -313,6 +318,12 @@ export class BookingSlotPickerComponent {
     this.slotsForSelectedDate.set(
       this.availableSlots().filter((s) => s.date === date && s.available > 0),
     );
+  }
+
+  /** Day-long service: choosing the start date is the whole selection. */
+  pickStartDate(date: string) {
+    this.selectDate(date);
+    this.slotSelected.emit({ date });
   }
 
   selectSlot(slot: AvailabilitySlot) {

@@ -30,6 +30,12 @@ import {
   cartItemToLineView,
 } from '../../components/order-line-item/order-line-item.component';
 import { cartLineKey } from '../../utils/cart-line-key.util';
+import {
+  bookingTimes,
+  formatArrivalTime,
+  isDateOnlyBookingService,
+  type ServiceDurationInfo,
+} from '../../../store/reservations/utils/service-duration.util';
 import { sumGrossSubtotal } from '../../utils/gross-subtotal.util';
 import { TableContextService } from '../../services/table-context.service';
 import { environment } from '../../../../../../environments/environment';
@@ -923,12 +929,7 @@ export class CheckoutComponent implements OnInit {
       const validKeys = new Set<string>();
 
       for (const [key, booking] of Object.entries(bookingsMap)) {
-        if (
-          !booking['product_id'] ||
-          !booking['date'] ||
-          !booking['start_time'] ||
-          !booking['end_time']
-        ) {
+        if (!booking['product_id'] || !booking['date']) {
           // Entry malformada — la saltamos (no la borramos, podrían
           // haber otras válidas en el Map).
           continue;
@@ -946,14 +947,16 @@ export class CheckoutComponent implements OnInit {
           // (puede re-emerger si el cliente vuelve a agregarlo).
           continue;
         }
+        // QUI-1090 F3-1 / P1-1: only a service booked by date travels without time.
+        const times = bookingTimes(booking['start_time'], booking['end_time']);
+        if (!times.start_time && !isDateOnlyBookingService(cartItem.product)) continue;
 
         newSelections.set(this.getBookingKey(cartItem), {
           product_id: booking['product_id'],
           product_variant_id: booking['product_variant_id'],
           station_id: booking['station_id'],
           date: booking['date'],
-          start_time: booking['start_time'],
-          end_time: booking['end_time'],
+          ...times,
           provider_id: booking['provider_id'],
           provider_name: booking['provider_name'],
           service_location_type: booking['service_location_type'],
@@ -1007,12 +1010,9 @@ export class CheckoutComponent implements OnInit {
       const legacy = sessionStorage.getItem('pending_booking');
       if (!legacy) return null;
       const booking = JSON.parse(legacy);
-      if (
-        !booking['product_id'] ||
-        !booking['date'] ||
-        !booking['start_time'] ||
-        !booking['end_time']
-      ) {
+      // QUI-1090 (r2-P3-2): no time required here; the restore step drops a
+      // timeless entry unless its service is booked by date.
+      if (!booking['product_id'] || !booking['date']) {
         sessionStorage.removeItem('pending_booking');
         return null;
       }
@@ -3324,18 +3324,27 @@ export class CheckoutComponent implements OnInit {
     this.advanceStep();
   }
 
+  /**
+   * QUI-1090 F8 / P1-1: services booked by date (one day or more, free booking, no
+   * station) pick only a start date; with a provider or a station they keep the slots.
+   */
+  isDayServiceItem(item: { product: ServiceDurationInfo }): boolean {
+    return isDateOnlyBookingService(item.product);
+  }
+
   /** Handle booking slot selection from the picker */
   onBookingSlotSelected(
     item: CartItem,
-    slot: { date: string; start_time: string; end_time: string },
+    slot: { date: string; start_time?: string; end_time?: string },
   ): void {
     const newMap = new Map(this.bookingSelections());
+    // QUI-1090 F3-1: a day-long service is booked by date only, without time fields.
+    const times = isDateOnlyBookingService(item.product) ? {} : bookingTimes(slot.start_time, slot.end_time);
     newMap.set(this.getBookingKey(item), {
       product_id: item.product_id,
       product_variant_id: item.product_variant_id || undefined,
       date: slot.date,
-      start_time: slot.start_time,
-      end_time: slot.end_time,
+      ...times,
     });
     this.bookingSelections.set(newMap);
   }
@@ -3355,6 +3364,11 @@ export class CheckoutComponent implements OnInit {
       day: 'numeric',
       month: 'short',
     });
+    // QUI-1090 D: a day-long service has no time; it starts on the date (arrival time if configured).
+    if (isDateOnlyBookingService(item.product)) {
+      const arrival = formatArrivalTime(item.product);
+      return arrival ? `Inicia ${formatted}, llegada ${arrival}` : `Inicia ${formatted}`;
+    }
     return `${formatted}, ${booking.start_time} - ${booking.end_time}`;
   }
 
@@ -3370,7 +3384,7 @@ export class CheckoutComponent implements OnInit {
         const booking = selections.get(this.getBookingKey(item));
         if (item.product?.rental_pricing_mode !== 'station_rate') return [];
         if (!booking?.station_id || !booking.date || !booking.start_time) return [];
-        return [{ key: this.getBookingKey(item), item, booking }];
+        return [{ key: this.getBookingKey(item), item, booking: { ...booking, start_time: booking.start_time } }];
       });
     });
     toObservable(requests)

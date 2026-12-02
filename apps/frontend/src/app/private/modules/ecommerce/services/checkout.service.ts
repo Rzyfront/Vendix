@@ -51,8 +51,9 @@ export interface BookingSelection {
   product_variant_id?: number;
   station_id?: number;
   date: string;
-  start_time: string;
-  end_time: string;
+  /** Omitted for a day-long service: the backend books whole days (QUI-1090 F3-1). */
+  start_time?: string;
+  end_time?: string;
   /**
    * Opcionales: cuando el cliente eligió proveedor en el flujo
    * `BookingComponent`, los propagamos para que el resumen del checkout

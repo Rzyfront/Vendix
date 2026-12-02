@@ -70,7 +70,12 @@ export interface CartItem {
     service_duration_minutes?: number;
     /** Unit the duration is shown in; absent reads as 'minute'. */
     service_duration_unit?: 'minute' | 'hour' | 'day' | null;
-    booking_mode?: 'provider_required' | 'free_booking';
+    service_arrival_time?: string | null;
+    booking_mode?: 'provider_required' | 'free_booking' | null;
+    /** QUI-1090 (P1-1): fields of the «booked by date» rule (`isDateOnlyBookingService`). */
+    requires_station?: boolean;
+    service_pricing_type?: string | null;
+    plan_duration_days?: number | null;
     /** `station_rate` is priced by the booked slot's quote (S18), not by the cart price. */
     rental_pricing_mode?: 'fixed_price' | 'station_rate' | null;
   };
@@ -483,7 +488,12 @@ export class CartService {
                       service_duration_minutes:
                         product.service_duration_minutes ?? undefined,
                       service_duration_unit: product.service_duration_unit ?? null,
+                      service_arrival_time: product.service_arrival_time ?? null,
                       rental_pricing_mode: product.rental_pricing_mode ?? null,
+                      booking_mode: product.booking_mode ?? null,
+                      requires_station: product.requires_station === true,
+                      service_pricing_type: product.service_pricing_type ?? null,
+                      plan_duration_days: product.plan_duration_days ?? null,
                     },
                     variant: localItem.product_variant_id
                       ? {

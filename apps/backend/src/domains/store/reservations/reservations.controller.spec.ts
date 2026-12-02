@@ -28,6 +28,7 @@ describe('ReservationsController — appointment redesign endpoints (smoke)', ()
       create: jest.fn(),
       confirm: jest.fn(),
       start: jest.fn(),
+      assignProvider: jest.fn().mockResolvedValue({ id: 1, provider_id: 7 }),
       cancel: jest.fn(),
       complete: jest.fn(),
       noShow: jest.fn(),
@@ -209,6 +210,18 @@ describe('ReservationsController — appointment redesign endpoints (smoke)', ()
     const dto = { action: 'retain' as const, request_id: 'r1' };
     await controller.depositDecision(7, dto);
     expect(reservationsService.decideDeposit).toHaveBeenCalledWith(7, dto);
+  });
+
+  it('QUI-1090 S6: PATCH :id/provider delega en assignProvider y requiere store:reservations:update', async () => {
+    const { controller, reservationsService } = buildController();
+    const res: any = await controller.assignProvider(1, { provider_id: 7 });
+    expect(reservationsService.assignProvider).toHaveBeenCalledWith(1, 7);
+    expect(res.data).toEqual({ id: 1, provider_id: 7 });
+    await controller.assignProvider(1, { provider_id: null });
+    expect(reservationsService.assignProvider).toHaveBeenLastCalledWith(1, null);
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, ReservationsController.prototype.assignProvider)).toEqual([
+      'store:reservations:update',
+    ]);
   });
 
   it('deposit-link and deposit-decision require store:reservations:update', () => {

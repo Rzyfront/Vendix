@@ -38,6 +38,7 @@ import { TaxesService } from '../taxes/taxes.service';
 // `tax_type_enum` de Postgres no reconozca, ni caer a un default local.
 import { TaxFiscalType } from '../taxes/dto';
 import { truncMoney } from '../taxes/utils/tax-inclusive-math.util';
+import { resolveVariantEffectivePrice } from '../taxes/utils/final-price.util';
 import { LocationsService } from '../inventory/locations/locations.service';
 import { SellableStockAllocator } from '../inventory/shared/services/sellable-stock-allocator.service';
 import {
@@ -67,7 +68,10 @@ import {
   resolveCommittedStockUnits,
   resolveWeightLinesStockUnits,
 } from '../products/services/weight-stock-units.util';
-import { PriceResolverService } from '../products/services/price-resolver.service';
+import {
+  PriceResolverService,
+  servicePricingFieldsOf,
+} from '../products/services/price-resolver.service';
 import { calculateSchedule } from '../orders/utils/installment-schedule-calculator';
 import { pickCostPrice } from '../orders/utils/resolve-cost-price';
 import { serviceBudgetBlocks } from '../orders/utils/service-budget-cap.util';
@@ -4130,30 +4134,18 @@ export class PaymentsService {
     return booking?.quoted_amount != null ? Number(booking.quoted_amount) : null;
   }
 
+  /**
+   * Precio de catálogo (neto) de una línea POS. QUI-1090 (S7): es la misma
+   * escalera que publica la ficha (`resolveVariantEffectivePrice`, F-216) y
+   * ya incluye el factor por hora del resolver, así el POS cobra lo mismo que
+   * ecommerce y reservas. Un precio editado por el cajero sigue ganando: el
+   * guard de override compara contra este valor y respeta el declarado.
+   */
   private resolveCatalogUnitBasePrice(product: any, variant?: any): number {
-    const productBase = Number(product.base_price || 0);
-
-    if (
-      variant?.is_on_sale &&
-      variant.sale_price != null &&
-      Number(variant.sale_price) > 0
-    ) {
-      return Number(variant.sale_price);
-    }
-
-    if (variant?.price_override != null && Number(variant.price_override) > 0) {
-      return Number(variant.price_override);
-    }
-
-    if (
-      product.is_on_sale &&
-      product.sale_price != null &&
-      Number(product.sale_price) > 0
-    ) {
-      return Number(product.sale_price);
-    }
-
-    return productBase;
+    return resolveVariantEffectivePrice(variant ?? null, {
+      ...product,
+      base_price: Number(product.base_price || 0),
+    });
   }
 
   private async calculateTaxCategoryTaxes(
@@ -4556,6 +4548,10 @@ export class PaymentsService {
         // Station rentals priced by time: the expected catalog price is the
         // quote stored on the booking, not the "from" base price.
         rental_pricing_mode: true,
+        // QUI-1090 (S7): un servicio por hora cobra precio × horas, igual que
+        // ecommerce y reservas (`resolveServicePriceFactor`).
+        service_pricing_type: true,
+        service_duration_minutes: true,
       },
     });
 
@@ -4578,6 +4574,8 @@ export class PaymentsService {
             // Idem: el costo de la variante sale de la misma lectura que ya
             // valida su pertenencia al producto.
             cost_price: true,
+            service_pricing_type: true,
+            service_duration_minutes: true,
           },
         })
       : null;
@@ -4605,6 +4603,7 @@ export class PaymentsService {
             // Snapshot validado ⇒ la tarifa aplica; forzamos el cálculo de
             // tarifa en vez de depender del flag (posiblemente desincronizado).
             has_multiple_price_tiers: true,
+            ...servicePricingFieldsOf(product),
           },
           variant: variant
             ? {
@@ -4621,6 +4620,8 @@ export class PaymentsService {
                     ? Number(variant.sale_price)
                     : null,
                 track_inventory_override: null,
+                service_pricing_type: variant.service_pricing_type ?? null,
+                service_duration_minutes: variant.service_duration_minutes ?? null,
               }
             : undefined,
           priceTier: {

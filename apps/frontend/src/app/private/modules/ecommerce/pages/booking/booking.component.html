@@ -38,18 +38,27 @@
             <span class="detail-value">{{ product()?.name }}</span>
           </div>
           <div class="detail-row">
-            <span class="detail-label">Fecha</span>
+            <span class="detail-label">{{ isDaysService() ? "Fecha de inicio" : "Fecha" }}</span>
             <span class="detail-value">{{
               formatDateDisplay(bookingResult().date)
             }}</span>
           </div>
-          <div class="detail-row">
-            <span class="detail-label">Horario</span>
-            <span class="detail-value"
-              >{{ formatTime(bookingResult().start_time) }} -
-              {{ formatTime(bookingResult().end_time) }}</span
-            >
-          </div>
+          @if (isDaysService()) {
+            @if (arrivalTime(); as arrival) {
+              <div class="detail-row" data-testid="booking-confirmation-arrival">
+                <span class="detail-label">Hora de llegada</span>
+                <span class="detail-value">{{ arrival }}</span>
+              </div>
+            }
+          } @else {
+            <div class="detail-row">
+              <span class="detail-label">Horario</span>
+              <span class="detail-value"
+                >{{ formatTime(bookingResult().start_time) }} -
+                {{ formatTime(bookingResult().end_time) }}</span
+              >
+            </div>
+          }
         </div>
 
         <div class="confirmation-actions">
@@ -126,11 +135,15 @@
               </div>
             </div>
           }
-          <h2 class="step-title">Selecciona una fecha</h2>
+          <h2 class="step-title">{{ isDaysService() ? "Selecciona la fecha de inicio" : "Selecciona una fecha" }}</h2>
+          @if (isDaysService() && arrivalTime(); as arrival) {
+            <p class="selected-date-label" data-testid="booking-arrival-time">Hora de llegada: {{ arrival }}</p>
+          }
 
           <!-- Mobile-first BookingCalendarComponent: verde/rojo + iconos -->
           <app-booking-calendar
             [productId]="productId()"
+            [freeBooking]="isFreeBooking()"
             (dateSelected)="onDateSelected($event)"
           />
         </div>
@@ -153,8 +166,9 @@
 
       <!-- Step 3: Time slots (or step 2 for free_booking) -->
       @if (
-        (currentStep() === 2 && !isFreeBooking()) ||
-        (currentStep() === 1 && isFreeBooking())
+        !isDaysService() &&
+        ((currentStep() === 2 && !isFreeBooking()) ||
+          (currentStep() === 1 && isFreeBooking()))
       ) {
         <div class="step-content">
           <h2 class="step-title">Selecciona un horario</h2>
@@ -188,6 +202,7 @@
             <app-slot-grid
               [productId]="productId()"
               [providerId]="providerId()"
+              [freeBooking]="isFreeBooking()"
               [date]="selectedDate()!"
               (slotSelected)="onSlotSelected($event)"
             />
@@ -202,10 +217,7 @@
       }
 
       <!-- Step 4: Confirm (or step 3 for free_booking) -->
-      @if (
-        (currentStep() === 3 && !isFreeBooking()) ||
-        (currentStep() === 2 && isFreeBooking())
-      ) {
+      @if (currentStep() === confirmStep) {
         <div class="step-content">
           <h2 class="step-title">Confirmar reserva</h2>
 
@@ -258,6 +270,12 @@
               <div class="summary-row">
                 <span class="summary-label">Profesional</span>
                 <span class="summary-value">{{ provider.display_name }}</span>
+              </div>
+            } @else if (isFreeBooking()) {
+              <!-- QUI-1090 E: free booking never asks the provider; it is assigned when the service starts. -->
+              <div class="summary-row" data-testid="booking-provider-pending">
+                <span class="summary-label">Responsable</span>
+                <span class="summary-value">Lo asigna el negocio</span>
               </div>
             }
             @if (selectedSlot()?.station_name) {
@@ -321,11 +339,19 @@
               }
             }
             <div class="summary-row">
-              <span class="summary-label">Fecha</span>
+              <span class="summary-label">{{ isDaysService() ? "Fecha de inicio" : "Fecha" }}</span>
               <span class="summary-value">{{
                 formatDateDisplay(selectedDate()!)
               }}</span>
             </div>
+            @if (isDaysService()) {
+              @if (arrivalTime(); as arrival) {
+                <div class="summary-row" data-testid="booking-summary-arrival">
+                  <span class="summary-label">Hora de llegada</span>
+                  <span class="summary-value">{{ arrival }}</span>
+                </div>
+              }
+            } @else {
             <div class="summary-row">
               <span class="summary-label">Horario</span>
               <span class="summary-value"
@@ -346,6 +372,7 @@
                 }}</span
               >
             </div>
+            }
             @if (product(); as p) {
               <div class="summary-row summary-price">
                 <span class="summary-label">Precio</span>
@@ -466,10 +493,10 @@
 
             <div class="step-actions">
               <app-button
-                (clicked)="goToStep(isFreeBooking() ? 1 : 2)"
+                (clicked)="goToStep(isDaysService() ? 0 : isFreeBooking() ? 1 : 2)"
                 variant="outline"
                 size="sm"
-                >Cambiar horario</app-button
+                >{{ isDaysService() ? "Cambiar fecha" : "Cambiar horario" }}</app-button
               >
               <app-button
                 (clicked)="confirmBooking()"

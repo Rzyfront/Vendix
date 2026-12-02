@@ -147,6 +147,17 @@ import {
   SaleUnitSectionComponent,
 } from '../../components/sale-unit-section/sale-unit-section.component';
 import { ServicePlanSectionComponent } from '../../components/service-plan-section/service-plan-section.component';
+import { ServiceConfigBlockComponent } from '../../components/service-config-block/service-config-block.component';
+import {
+  isDayLongService,
+  isPackageUnsaved,
+  packageDaysToApply,
+  perHourPriceFromTotal,
+  perHourTotal,
+  pricingTypeEffect,
+  serviceDurationMinutes,
+  serviceHours,
+} from '../../utils/service-config.util';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import {
   PriceTiersService,
@@ -277,6 +288,7 @@ interface PriceTierOverrideRow {
     MultiSelectorComponent,
     SaleUnitSectionComponent,
     ServicePlanSectionComponent,
+    ServiceConfigBlockComponent,
     TextareaComponent,
     ModalComponent,
     SettingToggleComponent,
@@ -1370,6 +1382,150 @@ export class ProductCreatePageComponent {
 
   readonly saleUnitPrice = computed(() => Number(this.basePriceValue() ?? 0));
 
+  // ===== QUI-1090 · configuración del servicio por bloques =====
+  /** Service fields the blocks read, as a signal (ReactiveForms values are not signals). */
+  private readonly serviceCfg = toSignal(
+    this.productForm.valueChanges.pipe(
+      startWith(null),
+      map(() => this.readServiceCfg()),
+    ),
+    { initialValue: this.readServiceCfg() },
+  );
+
+  private readServiceCfg() {
+    const v = this.productForm.getRawValue();
+    return {
+      amount: v.service_duration_minutes as unknown,
+      unit: (v.service_duration_unit as string | null) ?? 'minute',
+      pricingType: (v.service_pricing_type as string | null) ?? null,
+      modality: (v.service_modality as string | null) ?? null,
+      requiresBooking: !!v.requires_booking,
+      bookingMode: (v.booking_mode as string | null) ?? null,
+      basePrice: v.base_price as unknown,
+      arrival: (v.service_arrival_time as string | null) ?? null,
+      dirty: this.productForm.dirty,
+    };
+  }
+
+  /** Pricing type of the service as saved (F6); null while creating. */
+  readonly savedServicePricingType = signal<string | null>(null);
+  /** Arrival time stored on the loaded service: a cleared value must still be sent. */
+  private loadedArrivalTime: string | null = null;
+  readonly serviceDurationMinutesValue = computed(() =>
+    serviceDurationMinutes(this.serviceCfg().amount, this.serviceCfg().unit),
+  );
+  readonly serviceHoursValue = computed(() => serviceHours(this.serviceDurationMinutesValue()));
+  readonly isPerHourService = computed(() => this.serviceCfg().pricingType === 'per_hour');
+  readonly isPerSessionService = computed(() => this.serviceCfg().pricingType === 'per_session');
+  readonly isPackagePricing = computed(() => this.serviceCfg().pricingType === 'package');
+  readonly isDayLongServiceForm = computed(() =>
+    isDayLongService(this.serviceDurationMinutesValue(), this.serviceCfg().unit),
+  );
+  /** Duration of the service as saved (P1-3); null while creating or loading. */
+  private readonly savedServiceDuration = signal<{ minutes: number | null; unit: string } | null>(null);
+  /**
+   * Package days derived from the service duration (F3). QUI-1090 (P1-3): only when the
+   * duration is in days and, while editing, only when the duration or the pricing type
+   * changed; opening or renaming a QUI-1060 plan keeps its stored days.
+   */
+  readonly derivedPackageDays = computed(() => {
+    const cfg = this.serviceCfg();
+    const saved = this.savedServiceDuration();
+    return packageDaysToApply(
+      { minutes: this.serviceDurationMinutesValue(), unit: cfg.unit, pricingType: cfg.pricingType },
+      !this.isEditMode() ? undefined : saved && { ...saved, pricingType: this.savedServicePricingType() },
+    );
+  });
+  /** Form says «Paquete» but the saved service is another type (F6). */
+  readonly packageUnsaved = computed(
+    () => this.isEditMode() && isPackageUnsaved(this.serviceCfg().pricingType, this.savedServicePricingType()),
+  );
+  readonly serviceHasUnsavedChanges = computed(() => this.serviceCfg().dirty);
+  readonly pricingEffectText = computed(() => pricingTypeEffect(this.serviceCfg().pricingType));
+  readonly basePriceNumber = computed(() => this.numOrNull(this.serviceCfg().basePrice));
+
+  /** Total typed by the user, kept while price and hours are the ones it produced (no valueChanges loop). */
+  private readonly perHourTotalDraft = signal<{ total: number | null; price: number | null; hours: number | null } | null>(null);
+  readonly perHourTotalValue = computed(() => {
+    const price = this.basePriceNumber();
+    const hours = this.serviceHoursValue();
+    const draft = this.perHourTotalDraft();
+    if (draft && draft.price === price && draft.hours === hours) return draft.total;
+    return perHourTotal(price, hours);
+  });
+  /** Hours shown next to the total; day units are a 24 h reference. */
+  readonly serviceHoursLabel = computed(() => {
+    const hours = this.serviceHoursValue();
+    if (!hours) return '';
+    const shown = Number.isInteger(hours) ? `${hours}` : hours.toFixed(2);
+    if (this.serviceCfg().unit === 'day') {
+      const days = Number(this.serviceCfg().amount);
+      return `${shown} h (${days} ${days === 1 ? 'día' : 'días'} × 24 h, referencia)`;
+    }
+    return `${shown} h`;
+  });
+
+  readonly serviceTypeSummary = computed(() => {
+    const c = this.serviceCfg();
+    const modality = this.serviceModalityOptions.find((o) => o.value === c.modality)?.label ?? 'Sin modalidad';
+    const booking = !c.requiresBooking
+      ? 'Sin reserva previa'
+      : c.bookingMode === 'free_booking'
+        ? 'Reserva libre'
+        : c.bookingMode === 'provider_required'
+          ? 'Reserva con profesional'
+          : 'Elige el modo de reserva';
+    return `Servicio · ${modality} · ${booking}`;
+  });
+  readonly serviceDurationSummary = computed(() => {
+    const c = this.serviceCfg();
+    if (!this.serviceDurationMinutesValue()) return 'Sin duración definida';
+    const unit = this.serviceDurationUnitOptions.find((o) => o.value === c.unit)?.label.toLowerCase() ?? 'minutos';
+    let text = `${c.amount} ${unit}`;
+    if (this.isDayLongServiceForm()) text += c.arrival ? ` · llegada ${c.arrival}` : ' · sin hora de llegada';
+    return text;
+  });
+  readonly servicePricingSummary = computed(() => {
+    const c = this.serviceCfg();
+    const label = this.servicePricingTypeOptions.find((o) => o.value === c.pricingType)?.label;
+    if (!label) return 'Sin tipo de cobro';
+    if (c.pricingType === 'per_hour' && this.serviceHoursLabel()) return `${label} · ${this.serviceHoursLabel()}`;
+    return label;
+  });
+
+  /** Keeps the package days equal to the service duration (F3; the backend normalizes the same way). */
+  private readonly syncPackageDays = effect(() => {
+    const days = this.derivedPackageDays();
+    if (!this.isPackagePricing() || days == null) return;
+    untracked(() => {
+      const ctrl = this.productForm.get('plan_duration_days');
+      if (ctrl && this.numOrNull(ctrl.value) !== days) ctrl.setValue(days, { emitEvent: false });
+    });
+  });
+
+  /** F2: editing the total recalculates the price per hour (total ÷ hours, 2 decimals). */
+  onPerHourTotalChange(value: unknown): void {
+    const hours = this.serviceHoursValue();
+    const total = this.numOrNull(value);
+    const price = perHourPriceFromTotal(total, hours);
+    this.perHourTotalDraft.set({ total, price, hours });
+    if (price == null) return;
+    const ctrl = this.productForm.get('base_price');
+    if (!ctrl || this.numOrNull(ctrl.value) === price) return;
+    ctrl.markAsDirty();
+    ctrl.setValue(price);
+  }
+
+  /** F6: «Guardar servicio» only takes the user to the save button; it never saves by itself. */
+  onServicePlanSaveRequested(): void {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    // P3: the header action is found by its id (`save`), not by its label («Guardar»/«Crear»).
+    const saveButton = document.querySelector<HTMLButtonElement>(
+      'app-sticky-header [data-action-id="save"] button',
+    );
+    saveButton?.focus({ preventScroll: true });
+  }
+
   /** Resumen de una línea (S4, S7): misma frase en la sección y el lateral. */
   readonly saleUnitSummary = computed(() =>
     saleUnitSummaryText(
@@ -1768,6 +1924,7 @@ export class ProductCreatePageComponent {
         is_recurring: false,
         is_eligible_for_home_service: false,
         service_instructions: '',
+        service_arrival_time: null,
         is_consultation: false,
         send_preconsultation: false,
         consultation_template_id: null,
@@ -2881,6 +3038,8 @@ export class ProductCreatePageComponent {
         is_recurring: [false],
         recurrence_interval_days: [30, [Validators.required, Validators.min(1)]],
         service_instructions: [''],
+        // QUI-1090 F8: arrival time (HH:mm) of a service that lasts days.
+        service_arrival_time: [null as string | null, [Validators.pattern(/^([01]\d|2[0-3]):[0-5]\d$/)]],
         is_consultation: [false],
         send_preconsultation: [false],
         consultation_template_id: [null],
@@ -3135,6 +3294,16 @@ export class ProductCreatePageComponent {
     this.productsService.getProductById(id).subscribe({
       next: (product: Product) => {
         this.product = product;
+        this.savedServicePricingType.set(product?.service_pricing_type ?? null);
+        {
+          // Same amount/unit the form shows (`durationForDisplay`), so an untouched form reads unchanged.
+          const shown = this.durationForDisplay(product?.service_duration_minutes, product?.service_duration_unit);
+          this.savedServiceDuration.set({
+            minutes: serviceDurationMinutes(shown.amount, shown.unit),
+            unit: shown.unit,
+          });
+        }
+        this.loadedArrivalTime = product?.service_arrival_time ?? null;
         this.lodgingUnitType.set(product?.lodging_unit_type ?? null);
         this.productMinStockLevel.set(product?.min_stock_level ?? null);
         this.onlinePurchaseProduct.set(product);
@@ -3239,6 +3408,7 @@ export class ProductCreatePageComponent {
       rental_pricing_mode: product.rental_pricing_mode || 'none',
       service_modality: product.service_modality || null,
       service_pricing_type: product.service_pricing_type || null,
+      service_arrival_time: product.service_arrival_time ?? null,
       plan_duration_days: product.plan_duration_days ?? null,
       plan_duration_nights: product.plan_duration_nights ?? null,
       plan_departure_mode: product.plan_departure_mode ?? null,
@@ -4831,6 +5001,7 @@ export class ProductCreatePageComponent {
       service_pricing_type: 'Tipo de precio del servicio',
       plan_duration_days: 'Duración del plan (días)',
       plan_duration_nights: 'Noches del plan',
+      service_arrival_time: 'Hora de llegada',
       plan_min_pax: 'Mínimo de personas del plan',
       plan_max_pax: 'Máximo de personas del plan',
       service_instructions: 'Instrucciones del servicio',
@@ -5205,6 +5376,20 @@ export class ProductCreatePageComponent {
     return ProductUtils.generateSlug(typed);
   }
 
+  /**
+   * QUI-1090 F8: the arrival time only applies to services that last days. The key is sent
+   * only when it matters (a day-long service, or clearing a stored value), so services that
+   * never used it keep the previous payload.
+   */
+  private arrivalTimePayload(formValue: Record<string, any>): { service_arrival_time?: string | null } {
+    const minutes = serviceDurationMinutes(formValue['service_duration_minutes'], formValue['service_duration_unit']);
+    const value = isDayLongService(minutes, formValue['service_duration_unit'])
+      ? (formValue['service_arrival_time'] as string | null) || null
+      : null;
+    if (value === null && this.loadedArrivalTime === null) return {};
+    return { service_arrival_time: value };
+  }
+
   /** El formulario del servicio es de tipo paquete: muestra la sección «Plan / paquete». */
   isPackageService(): boolean {
     return this.productForm.get('service_pricing_type')?.value === 'package';
@@ -5419,6 +5604,7 @@ export class ProductCreatePageComponent {
             : null,
         service_modality: formValue.service_modality || undefined,
         service_pricing_type: formValue.service_pricing_type || undefined,
+        ...this.arrivalTimePayload(formValue),
         ...this.planPayload(formValue),
         requires_booking: !!formValue.requires_booking,
         requires_station: !!formValue.requires_station,
@@ -5782,6 +5968,7 @@ export class ProductCreatePageComponent {
     if (field.errors['min']) return `Valor mínimo: ${field.errors['min'].min}`;
     if (field.errors['max']) return `Valor máximo: ${field.errors['max'].max}`;
     if (field.errors['pattern'] && fieldName === 'scale_code') return 'Debe ser un número entero';
+    if (field.errors['pattern'] && fieldName === 'service_arrival_time') return 'Usa el formato HH:mm';
     // QUI-504: el slug se valida con ValidationUtils.slugValidator (regex
     // /^[a-z0-9-]+$/). Si el operador pega algo con espacios, mayúsculas o
     // caracteres raros, mostramos mensaje específico en lugar del genérico.
