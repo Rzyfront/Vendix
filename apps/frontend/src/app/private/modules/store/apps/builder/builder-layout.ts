@@ -10,7 +10,10 @@
 export interface BuilderPanelsState {
   outlineCollapsed: boolean;
   inspectorCollapsed: boolean;
-  /** The user reopened the inspector while Vex was open: Vex no longer hides it. */
+  /**
+   * The user toggled the inspector by hand while Vex was open: Vex no longer
+   * moves it, and closing Vex leaves it as the user left it.
+   */
   inspectorPinned: boolean;
   /** Inspector state before Vex minimized it, restored when Vex closes. */
   inspectorBeforeVex: boolean | null;
@@ -42,13 +45,13 @@ export function panelsOnDesignChat(state: BuilderPanelsState, open: boolean): Bu
   };
 }
 
-/** The user toggles the inspector; reopening it while Vex is open keeps it open. */
+/** The user toggles the inspector; while Vex is open the user's choice wins over Vex's. */
 export function panelsOnInspectorToggle(state: BuilderPanelsState, vexOpen: boolean): BuilderPanelsState {
   const collapsed = !state.inspectorCollapsed;
   return {
     ...state,
     inspectorCollapsed: collapsed,
-    inspectorPinned: vexOpen ? !collapsed : state.inspectorPinned,
+    inspectorPinned: vexOpen ? true : state.inspectorPinned,
   };
 }
 

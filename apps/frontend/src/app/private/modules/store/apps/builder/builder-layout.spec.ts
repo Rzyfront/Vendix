@@ -49,6 +49,16 @@ describe('builder layout (QUI-1091)', () => {
     expect(state.inspectorCollapsed).toBeTrue();
   });
 
+  it('does not reopen an inspector the user minimized by hand while Vex assisted', () => {
+    let state = panelsOnDesignChat(INITIAL_BUILDER_PANELS, true);
+    state = panelsOnInspectorToggle(state, true); // reopened by hand
+    state = panelsOnInspectorToggle(state, true); // minimized by hand
+    expect(state.inspectorCollapsed).toBeTrue();
+    state = panelsOnDesignChat(state, false);
+    expect(state.inspectorCollapsed).toBeTrue();
+    expect(state.inspectorPinned).toBeFalse();
+  });
+
   it('gives the preview the space of the collapsed panels', () => {
     expect(contentGridColumns(false, false, false)).toBe('lg:grid-cols-[minmax(0,16rem)_minmax(0,22rem)_minmax(0,1fr)]');
     expect(contentGridColumns(true, false, false)).toBe('lg:grid-cols-[2.75rem_minmax(0,22rem)_minmax(0,1fr)]');

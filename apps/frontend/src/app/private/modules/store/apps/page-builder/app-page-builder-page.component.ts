@@ -336,7 +336,7 @@ export class AppPageBuilderPageComponent<S = unknown, C = unknown> implements On
     const kind = this.adapter().kind;
     return supportsVexDesignChat(kind) ? kind : null;
   });
-  /** El chat de diseño con Vex solo se muestra con permiso de edición y nunca en Tienda en línea (`store_home`). */
+  /** El chat de diseño con Vex solo se muestra con permiso de edición (QUI-1091: también en Tienda en línea). */
   readonly canUseDesignChat = computed(() => {
     if (!this.designChatKind()) return false;
     return this.auth.hasPermission?.('store:apps:manage') === true;

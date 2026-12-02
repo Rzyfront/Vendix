@@ -10,6 +10,7 @@ import {
   input,
   output,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -35,6 +36,18 @@ import {
   VexDesignStreamChunk,
 } from '../services/vex-design-chat.service';
 
+/** Prefijo de los turnos de audio de este chat en el pipeline de voz compartido. */
+const DESIGN_TURN_PREFIX = 'vex-design-msg:';
+
+/** QUI-1091: propuesta de logo de la tienda en línea (cambio sensible, se confirma aparte). */
+export interface VexDesignStoreLogoProposal {
+  proposalId: string;
+  mediaId: number;
+  summary: string;
+  previewUrl: string | null;
+  status: 'pending' | 'applying' | 'applied' | 'dismissed';
+}
+
 export type VexDesignProposalStatus = 'pending' | 'applied' | 'discarded';
 
 export interface VexDesignChangeProposal {
@@ -58,6 +71,8 @@ export interface VexDesignChatMessage {
   error?: boolean;
   /** Nombres de las fotos adjuntas a este mensaje del usuario. */
   attachments?: string[];
+  /** QUI-1091: logo de la tienda en línea que Vex propone; se aplica solo al confirmar. */
+  storeLogo?: VexDesignStoreLogoProposal;
 }
 
 export interface VexDesignApplyEvent {
@@ -86,6 +101,11 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
     'Aplica el estilo Hospitalidad cálida',
     'Pon la portada con estilo oscuro moderno',
     'Agrega una sección de comodidades del hotel',
+  ],
+  store_home: [
+    'Ponla con los colores de mi tienda',
+    'Cambia el título de la portada para invitar a comprar',
+    'Usa esta foto como logo de la tienda',
   ],
 };
 
@@ -312,6 +332,57 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
                   </div>
                 </div>
               }
+
+              @if (msg.storeLogo; as logo) {
+                <div
+                  class="w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-2.5 text-xs shadow-sm"
+                  data-testid="vex-design-store-logo"
+                  [attr.data-status]="logo.status"
+                >
+                  <div class="flex items-start gap-2">
+                    @if (logo.previewUrl) {
+                      <img [src]="logo.previewUrl" alt="Logo propuesto" class="h-10 w-10 shrink-0 rounded-md border border-[var(--color-border)] object-contain" />
+                    }
+                    <div class="min-w-0">
+                      <p class="font-medium text-[var(--color-text-primary)]">{{ logo.summary }}</p>
+                      <p class="mt-0.5 text-[11px] text-[var(--color-text-secondary)]">
+                        Es el logo de tu tienda: también se ve en el panel. No cambia hasta que confirmes.
+                      </p>
+                    </div>
+                  </div>
+                  <div class="mt-2 flex flex-wrap items-center gap-2">
+                    @if (logo.status === 'applied') {
+                      <span class="rounded-full bg-[var(--color-background)] px-2 py-0.5 text-[10px] font-semibold text-[var(--color-success,#16a34a)]">
+                        Logo actualizado
+                      </span>
+                    } @else if (logo.status === 'dismissed') {
+                      <span class="rounded-full bg-[var(--color-background)] px-2 py-0.5 text-[10px] font-medium text-[var(--color-text-secondary)]">
+                        Descartado
+                      </span>
+                    } @else {
+                      <button
+                        type="button"
+                        class="inline-flex items-center gap-1 rounded-lg bg-[var(--color-primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--color-text-on-primary,#fff)] hover:opacity-90 disabled:opacity-50"
+                        [disabled]="logo.status === 'applying' || streaming()"
+                        (click)="confirmStoreLogo(msg.id)"
+                        data-testid="vex-design-store-logo-confirm"
+                      >
+                        <app-icon name="check" [size]="12" />
+                        Confirmar
+                      </button>
+                      <button
+                        type="button"
+                        class="inline-flex items-center gap-1 rounded-lg border border-[var(--color-border)] px-2.5 py-1 text-[11px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-background)] disabled:opacity-50"
+                        [disabled]="logo.status === 'applying'"
+                        (click)="dismissStoreLogo(msg.id)"
+                        data-testid="vex-design-store-logo-dismiss"
+                      >
+                        Descartar
+                      </button>
+                    }
+                  </div>
+                </div>
+              }
             </div>
           }
         }
@@ -529,15 +600,8 @@ export class VexDesignChatPanelComponent {
   readonly maxPhotos = DESIGN_CHAT_MAX_PHOTOS;
   readonly photos = signal<File[]>([]);
   readonly uploading = signal(false);
-  /** Vistas previas (URL de objeto) de las fotos pendientes; se revocan al cambiar. */
-  readonly photoPreviews = computed(() => {
-    this.revokePreviewUrls();
-    return this.photos().map((file, index) => {
-      const url = URL.createObjectURL(file);
-      this.previewUrls.push(url);
-      return { key: `${index}-${file.name}-${file.size}`, index, name: file.name, url };
-    });
-  });
+  /** Vistas previas (URL de objeto) de las fotos pendientes; se rehacen en `setPhotos`. */
+  readonly photoPreviews = signal<{ key: string; index: number; name: string; url: string }[]>([]);
   private previewUrls: string[] = [];
 
   /** El panel no admite otra acción mientras Vex responde o se suben fotos. */
@@ -548,6 +612,8 @@ export class VexDesignChatPanelComponent {
   readonly voiceEnabled = signal(false);
   readonly voiceNotice = signal<string | null>(null);
   private voiceHeld = false;
+  /** Este chat dictó o está dictando: sus errores de voz sí se muestran. */
+  private voiceInUse = false;
   readonly loadingAudioMessageId = signal<string | null>(null);
   private readonly activeAudioMessage = signal<{ turnId: string; messageId: string } | null>(null);
   readonly speakingMessageId = computed<string | null>(() => {
@@ -631,7 +697,8 @@ export class VexDesignChatPanelComponent {
 
     effect(() => {
       const err = this.pipeline.errorMessage();
-      if (err) this.voiceNotice.set(err);
+      // Errores de otras superficies (Vex principal, Vexi) no se muestran aquí.
+      if (err && untracked(() => this.voiceInUse)) this.voiceNotice.set(err);
     });
 
     // Al abrir el panel, mueve el foco al campo de entrada sin bloquear el editor.
@@ -703,7 +770,7 @@ export class VexDesignChatPanelComponent {
         const ids = items.map((item) => item.id);
         this.uploading.set(false);
         this.activeSub = null;
-        this.photos.set([]);
+        this.setPhotos([]);
         this.startTurn(content, ids, photos.map((file) => file.name));
       },
       error: (err) => {
@@ -786,6 +853,18 @@ export class VexDesignChatPanelComponent {
             this.liveStatus.set(`Cambio listo para aplicar: ${proposal.summary}`);
             return;
           }
+          if (chunk.type === 'design_store_logo_proposal' && chunk.proposal_id && chunk.media_id) {
+            const storeLogo: VexDesignStoreLogoProposal = {
+              proposalId: chunk.proposal_id,
+              mediaId: chunk.media_id,
+              summary: chunk.summary || 'Cambiar el logo de la tienda en línea',
+              previewUrl: chunk.preview_url ?? null,
+              status: 'pending',
+            };
+            this.updateMessage(assistantMsgId, (msg) => ({ ...msg, storeLogo }));
+            this.liveStatus.set(`Confirma el cambio: ${storeLogo.summary}`);
+            return;
+          }
           if (chunk.type === 'text' && chunk.content) {
             this.updateMessage(assistantMsgId, (msg) => ({
               ...msg,
@@ -835,6 +914,33 @@ export class VexDesignChatPanelComponent {
       ),
     );
     this.liveStatus.set('Generación detenida.');
+  }
+
+  /** QUI-1091: el dueño confirma el logo de la tienda en línea; solo aquí se aplica. */
+  confirmStoreLogo(messageId: string): void {
+    const logo = this.messages().find((m) => m.id === messageId)?.storeLogo;
+    const conversationId = this.conversationId();
+    if (!logo || logo.status !== 'pending' || !conversationId) return;
+    const setStatus = (status: VexDesignStoreLogoProposal['status']) =>
+      this.updateMessage(messageId, (msg) => (msg.storeLogo ? { ...msg, storeLogo: { ...msg.storeLogo, status } } : msg));
+    setStatus('applying');
+    this.chatService.confirmStoreLogo(this.kind(), conversationId, logo.proposalId).subscribe({
+      next: () => {
+        setStatus('applied');
+        this.liveStatus.set('Logo de la tienda en línea actualizado');
+      },
+      error: (err) => {
+        setStatus('pending');
+        this.errorMessage.set(parseApiError(err).userMessage || 'No se pudo cambiar el logo de la tienda.');
+      },
+    });
+  }
+
+  /** Descarta la propuesta de logo sin tocar la tienda. */
+  dismissStoreLogo(messageId: string): void {
+    this.updateMessage(messageId, (msg) =>
+      msg.storeLogo?.status === 'pending' ? { ...msg, storeLogo: { ...msg.storeLogo, status: 'dismissed' } } : msg,
+    );
   }
 
   /** Aplica la propuesta de un mensaje al borrador del editor y refresca la vista previa. */
@@ -969,13 +1075,26 @@ export class VexDesignChatPanelComponent {
     input.value = '';
     if (!files.length) return;
     const { accepted, error } = mergeDesignChatPhotos(this.photos(), files);
-    this.photos.set(accepted);
+    this.setPhotos(accepted);
     this.errorMessage.set(error);
   }
 
   removePhoto(index: number): void {
-    this.photos.update((list) => list.filter((_, i) => i !== index));
+    this.setPhotos(this.photos().filter((_, i) => i !== index));
     this.errorMessage.set(null);
+  }
+
+  /** Actualiza las fotos pendientes y sus vistas previas, revocando las anteriores. */
+  private setPhotos(files: File[]): void {
+    this.revokePreviewUrls();
+    this.photos.set(files);
+    this.photoPreviews.set(
+      files.map((file, index) => {
+        const url = URL.createObjectURL(file);
+        this.previewUrls.push(url);
+        return { key: `${index}-${file.name}-${file.size}`, index, name: file.name, url };
+      }),
+    );
   }
 
   private revokePreviewUrls(): void {
@@ -1001,6 +1120,7 @@ export class VexDesignChatPanelComponent {
       (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(pointer.pointerId);
     }
     this.stopListening();
+    this.voiceInUse = true;
     // Solo dictado: sin contexto de conversación el pipeline transcribe y
     // devuelve el texto; no enlaza confirmaciones de voz del Vex principal.
     void this.pipeline.startRecording().then((started) => {
@@ -1031,7 +1151,8 @@ export class VexDesignChatPanelComponent {
     this.listenRequestId++;
     this.loadingAudioMessageId.set(null);
     this.activeAudioMessage.set(null);
-    this.pipeline.interrupt();
+    // El pipeline es global: solo se corta el audio que puso este chat.
+    if (this.pipeline.activeTurnId()?.startsWith(DESIGN_TURN_PREFIX)) this.pipeline.interrupt();
   }
 
   /** «Escuchar» / «Detener»: solo un mensaje habla a la vez. */
@@ -1066,7 +1187,7 @@ export class VexDesignChatPanelComponent {
             'Parte del audio no se pudo generar. Vuelve a tocar «Escuchar» para oírlo completo.',
           );
         }
-        const turnId = `vex-design-msg:${msg.id}:${Date.now()}`;
+        const turnId = `${DESIGN_TURN_PREFIX}${msg.id}:${Date.now()}`;
         this.activeAudioMessage.set({ turnId, messageId: msg.id });
         this.pipeline.startTurn(turnId);
         [...segments]
@@ -1148,6 +1269,8 @@ export class VexDesignChatPanelComponent {
         return 'Aplicando cambio en el borrador…';
       case 'vex_design_discard':
         return 'Deshaciendo el último cambio…';
+      case 'vex_design_propose_store_logo':
+        return 'Preparando el cambio de logo de la tienda…';
       default:
         return 'Vex está trabajando…';
     }
