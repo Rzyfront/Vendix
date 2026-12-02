@@ -196,6 +196,25 @@ describe('ServicePlanSectionComponent (QUI-1090)', () => {
     expect(plans.createDeparture).not.toHaveBeenCalled();
   });
 
+  it('r2 P2-2: legacy group-size prices show a notice that they are no longer used', async () => {
+    plans.get.and.returnValue(
+      of({
+        departures: [],
+        activities: [],
+        pax_prices: [{ id: 1, min_pax: 1, max_pax: 4, price: 900000 }, { id: 2, min_pax: 5, max_pax: 8, price: 1500000 }],
+      } as unknown as ServicePlan),
+    );
+    const el = await create({ productId: 7, basePrice: 850000, packageUnsaved: false });
+    const notice = el.querySelector('[data-test="legacy-tiers"]');
+    expect(notice?.textContent).toContain('Este plan tenía precios por tamaño de grupo (2');
+    expect(notice?.textContent).toContain('tramos) que ya no se usan');
+  });
+
+  it('r2 P2-2: without legacy prices there is no notice', async () => {
+    const el = await create({ productId: 7, basePrice: 850000, packageUnsaved: false });
+    expect(el.querySelector('[data-test="legacy-tiers"]')).toBeNull();
+  });
+
   it('F6: a saved package loads its plan normally', async () => {
     await create({ productId: 7, packageUnsaved: false });
     expect(plans.get).toHaveBeenCalledWith(7);

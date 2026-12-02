@@ -172,6 +172,13 @@ const MODE_LABELS: Record<PlanDepartureMode, string> = {
             customWrapperClass="!mt-0"
           ></app-selector>
           <p class="text-xs text-text-secondary" data-test="price-example">{{ priceExample() }}</p>
+          @if (legacyTierCount() > 0) {
+            <p class="rounded-lg border border-warning/40 bg-warning/10 p-2 text-xs text-text-primary" data-test="legacy-tiers">
+              Este plan tenía precios por tamaño de grupo ({{ legacyTierCount() }}
+              {{ legacyTierCount() === 1 ? 'tramo' : 'tramos' }}) que ya no se usan: ahora se cobra con el
+              precio del servicio y el modo elegido. Revisa ese precio antes de vender.
+            </p>
+          }
         </div>
 
         <div class="rounded-lg bg-surface-secondary p-3 space-y-2">
@@ -460,6 +467,8 @@ export class ServicePlanSectionComponent implements OnInit {
     return nights != null && days != null && nights > days ? 'Las noches no pueden superar los días del paquete.' : null;
   });
   readonly activities = signal<PlanActivity[]>([]);
+  /** r2 P2-2: legacy group-size prices saved before the simple config; they no longer price anything. */
+  readonly legacyTierCount = signal(0);
   readonly showDepartures = computed(() => this.mode() === 'fixed' || this.mode() === 'both');
 
   /** The two ways to charge the plan; the package option states the people range it covers. */
@@ -566,6 +575,7 @@ export class ServicePlanSectionComponent implements OnInit {
   private reset(): void {
     this.departures.set([]);
     this.activities.set([]);
+    this.legacyTierCount.set(0);
   }
 
   private load(productId: number): void {
@@ -577,6 +587,7 @@ export class ServicePlanSectionComponent implements OnInit {
         next: (plan) => {
           this.departures.set(plan.departures);
           this.activities.set(plan.activities ?? []);
+          this.legacyTierCount.set(plan.pax_prices?.length ?? 0);
           this.loading.set(false);
         },
         error: (err) => {
