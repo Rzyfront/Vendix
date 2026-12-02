@@ -1218,6 +1218,8 @@ model stores {
   // SaaS Subscription (one per store)
   subscription                  store_subscriptions?
   subscription_payment_methods  subscription_payment_methods[]
+  // Cuotas de IA T7 — recargas pagas de tokens (R10, R18, R23, R28).
+  ai_topups                     store_ai_topups[]
   inventory_valuation_snapshots inventory_valuation_snapshots[]
   fiscal_status_audit_log       fiscal_status_audit_log[]
 
@@ -13375,6 +13377,37 @@ model subscription_payment_methods {
   @@index([store_id, state])
   @@index([store_subscription_id, is_default])
   @@index([store_id, provider_payment_source_id], map: "idx_spm_store_psid")
+}
+
+/// Cuotas de IA T7 (R10, R18, R23, R28) — paid AI token top-ups.
+/// Each row is one purchase: tokens are credited only once the charge is
+/// confirmed (state=paid) and expire 30 days after their own purchase.
+/// Consumption draws from the earliest-expiring paid row first.
+model store_ai_topups {
+  id                     Int       @id @default(autoincrement())
+  store_id               Int
+  store_subscription_id  Int?
+  tokens_purchased       Int
+  tokens_used            Int       @default(0)
+  amount                 Decimal   @db.Decimal(12, 2)
+  currency               String    @default("COP") @db.VarChar(3)
+  /// pending | paid | failed
+  state                  String    @default("pending") @db.VarChar(16)
+  idempotency_key        String    @db.VarChar(128)
+  reference              String    @unique @db.VarChar(128)
+  gateway_transaction_id String?   @db.VarChar(64)
+  payment_method_id      Int?
+  failure_reason         String?   @db.Text
+  purchased_at           DateTime? @db.Timestamp(6)
+  expires_at             DateTime? @db.Timestamp(6)
+  metadata               Json?
+  created_at             DateTime  @default(now()) @db.Timestamp(6)
+  updated_at             DateTime  @default(now()) @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict)
+
+  @@unique([store_id, idempotency_key])
+  @@index([store_id, state, expires_at])
 }
 
 model subscription_events {

@@ -847,6 +847,11 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.subscription_payment_methods;
   }
 
+  // Cuotas de IA T7 — paid AI token top-ups (cross-store reconciliation).
+  get store_ai_topups() {
+    return this.baseClient.store_ai_topups;
+  }
+
   get partner_commissions() {
     return this.baseClient.partner_commissions;
   }

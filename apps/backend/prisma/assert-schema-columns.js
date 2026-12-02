@@ -398,6 +398,8 @@ const REQUIRED_TABLES = [
   'service_plan_booking_tasks',
   // QUI-658 — Web Push del feed de plataforma (20270114100000).
   'platform_push_subscriptions',
+  // Cuotas de IA T7 — recarga paga de tokens (20270119100000).
+  'store_ai_topups',
 ];
 
 /** Tipos enum que el schema referencia y la base debe conocer. */

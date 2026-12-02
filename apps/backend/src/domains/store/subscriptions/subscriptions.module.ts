@@ -13,6 +13,8 @@ import { SubscriptionStateService } from './services/subscription-state.service'
 import { SubscriptionAccessController } from './controllers/subscription-access.controller';
 import { StoreSubscriptionsController } from './controllers/store-subscriptions.controller';
 import { SubscriptionCheckoutController } from './controllers/subscription-checkout.controller';
+import { AiTopupController } from './controllers/ai-topup.controller';
+import { AiTopupService } from './services/ai-topup.service';
 import { AiAccessGuard } from './guards/ai-access.guard';
 import { StoreOperationsGuard } from './guards/store-operations.guard';
 import { PlanAccessService } from './services/plan-access.service';
@@ -72,6 +74,8 @@ import { NotificationsModule } from '../notifications/notifications.module';
     SubscriptionAccessController,
     StoreSubscriptionsController,
     SubscriptionCheckoutController,
+    // Cuotas de IA T7 — recarga paga de tokens.
+    AiTopupController,
   ],
   providers: [
     SubscriptionResolverService,
@@ -124,8 +128,11 @@ import { NotificationsModule } from '../notifications/notifications.module';
     // ScheduleModule.forRoot() is loaded once from JobsModule; the cron
     // registry is global so registering this provider here is enough.
     ReconcileStuckPendingJob,
+    // Cuotas de IA T7 — recarga paga de tokens (consumida por la bolsa de IA).
+    AiTopupService,
   ],
   exports: [
+    AiTopupService,
     SubscriptionResolverService,
     SubscriptionAccessService,
     AIEntitlementsResolverService,
