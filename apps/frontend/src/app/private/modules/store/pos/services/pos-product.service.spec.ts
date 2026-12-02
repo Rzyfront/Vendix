@@ -157,3 +157,43 @@ describe('PosProductService — modo de cobro del alquiler', () => {
   });
 });
 
+/**
+ * Editor de pedidos del POS: un plan no se puede agregar a un pedido existente
+ * (SERVICE_PLAN_030), así que su buscador pide `exclude_plans=true`. Una venta
+ * nueva no manda el filtro y sigue viendo los planes.
+ */
+describe('PosProductService — editor de pedidos sin planes', () => {
+  let service: PosProductService;
+  let http: HttpTestingController;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: StoreContextService, useValue: {} },
+        { provide: StoreSettingsFacade, useValue: { settings: () => null } },
+      ],
+    });
+    service = TestBed.inject(PosProductService);
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => http.verify());
+
+  function paramsOf(filters: Record<string, unknown>) {
+    service.searchProducts({ pos_optimized: true, ...filters } as any).subscribe();
+    const req = http.expectOne((r) => r.url.endsWith('/store/products'));
+    const params = req.request.params;
+    req.flush({ success: true, data: [], meta: { total: 0, page: 1, limit: 20, totalPages: 0 } });
+    return params;
+  }
+
+  it('editando un pedido pide exclude_plans=true', () => {
+    expect(paramsOf({ exclude_plans: true }).get('exclude_plans')).toBe('true');
+  });
+
+  it('una venta nueva no manda el filtro', () => {
+    expect(paramsOf({}).has('exclude_plans')).toBeFalse();
+  });
+});

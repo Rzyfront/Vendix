@@ -1408,6 +1408,39 @@ describe('ProductsService', () => {
       });
     });
 
+    describe('exclude_plans — el editor de pedidos del POS no lista planes (SERVICE_PLAN_030)', () => {
+      // Positive form (not a NOT block): a normal service has a NULL
+      // service_pricing_type and must keep showing.
+      const notPlanWhere = {
+        OR: [
+          { service_pricing_type: null },
+          { service_pricing_type: { not: 'package' } },
+          { requires_booking: false },
+          { requires_station: true, rental_pricing_mode: 'station_rate' },
+        ],
+      };
+      const listArgs = async (query: any) => {
+        mockPrismaService.products.findMany.mockResolvedValue([]);
+        mockPrismaService.products.count.mockResolvedValue(0);
+        mockPrismaService.products.findMany.mockClear();
+        await service.findAll({ page: 1, limit: 10, ...query });
+        return mockPrismaService.products.findMany.mock.calls[0][0];
+      };
+
+      it('con exclude_plans el listado del POS excluye planes y conserva el filtro de vendibles', async () => {
+        const args = await listArgs({ pos_optimized: true, exclude_plans: true });
+        expect(args.where.AND).toEqual(expect.arrayContaining([notPlanWhere]));
+        expect(args.where.NOT).toBeDefined();
+      });
+
+      it('sin exclude_plans (venta nueva) los planes siguen apareciendo', async () => {
+        for (const query of [{ pos_optimized: true }, {}]) {
+          const args = await listArgs(query);
+          expect(JSON.stringify(args.where)).not.toContain('service_pricing_type');
+        }
+      });
+    });
+
     describe('S13 — la subconsulta de receta corre solo donde se usa', () => {
       const list = async (
         industries: string[] | null,

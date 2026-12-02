@@ -97,6 +97,8 @@ export interface TrigramFilterSet {
    * habitación), false = sin ellas. El caller ya resolvió el default del POS.
    */
   readonly isLodging?: boolean | null;
+  /** POS order editor: hide service plans (they cannot be added there, SERVICE_PLAN_030). */
+  readonly excludePlans?: boolean | null;
   /**
    * Naturaleza de uso. El caller ya la resolvió: con `posOptimized` siempre
    * llega `sale` (espejo de buildProductWhere).
@@ -268,6 +270,16 @@ export function buildTrigramFilterClauses(
     clauses.push(
       `${f.isLodging ? '' : 'NOT '}EXISTS (SELECT 1 FROM public.lodging_unit_types lut WHERE lut.product_id = p.id)`,
     );
+  }
+  if (f.excludePlans !== undefined && f.excludePlans !== null) {
+    assertBoolean(f.excludePlans, 'excludePlans');
+    // Mirror of PRODUCT_NOT_PLAN_WHERE (isPlanProduct), null-safe: a normal
+    // service has a NULL service_pricing_type. No param: $n numbering unchanged.
+    if (f.excludePlans) {
+      clauses.push(
+        `NOT (p.service_pricing_type IS NOT DISTINCT FROM 'package' AND p.requires_booking = true AND NOT (p.requires_station = true AND p.rental_pricing_mode IS NOT DISTINCT FROM 'station_rate'))`,
+      );
+    }
   }
   if (f.ids !== undefined && f.ids !== null) {
     if (!Array.isArray(f.ids) || f.ids.length === 0) {

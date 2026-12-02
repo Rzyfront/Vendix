@@ -1747,6 +1747,22 @@ export class ProductQueryDto {
   is_sellable?: boolean;
 
   /**
+   * POS order editor: `true` hides service plans, which cannot be added to an
+   * existing order (SERVICE_PLAN_030). Absent or `false` → no filter. Same raw
+   * `@Transform` as `pos_optimized` so `?exclude_plans=false` is really false.
+   */
+  @IsOptional()
+  @Transform(({ obj, key }) => {
+    const raw = obj?.[key];
+    if (raw === undefined || raw === null || raw === '') return undefined;
+    if (raw === true || raw === 'true') return true;
+    if (raw === false || raw === 'false') return false;
+    return raw;
+  })
+  @IsBoolean()
+  exclude_plans?: boolean;
+
+  /**
    * Restaurant Suite — filtra el listado a productos producibles por lote
    * (insumos con stock propio). El form de Producción envía `is_batch_produced=true`.
    * Por defecto undefined para no alterar las lecturas del catálogo.

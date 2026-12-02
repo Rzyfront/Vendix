@@ -1294,6 +1294,8 @@ export class PosProductSelectionComponent {
   readonly queueEnabled = input<boolean>(false);
   readonly queueCount = input<number>(0);
   readonly canCreateCustomItems = input<boolean>(true);
+  /** POS order editor: the search never lists plans (SERVICE_PLAN_030). */
+  readonly excludePlans = input<boolean>(false);
 
   readonly productSelected = output<any>();
   readonly productAddedToCart = output<{ product: any; quantity: number }>();
@@ -1414,6 +1416,20 @@ export class PosProductSelectionComponent {
     // must refetch. Keyed on the open session id so unrelated session updates
     // (totals, status polling) never retrigger; the first run is the initial
     // load already issued above.
+    // Entering or leaving the order editor changes whether plans are listed:
+    // refetch on change only (the first run is the initial load above).
+    let lastExcludePlans: boolean | undefined;
+    effect(() => {
+      const exclude = this.excludePlans();
+      if (lastExcludePlans === undefined) {
+        lastExcludePlans = exclude;
+        return;
+      }
+      if (exclude === lastExcludePlans) return;
+      lastExcludePlans = exclude;
+      untracked(() => this.loadProducts());
+    });
+
     let lastRegisterSessionKey: number | null | undefined;
     effect(() => {
       const session = this.cashRegisterService.activeSession();
@@ -1598,6 +1614,9 @@ export class PosProductSelectionComponent {
       // NOT NULL DEFAULT TRUE, así que solo oculta lo marcado a propósito.
       is_sellable: true,
     };
+    if (this.excludePlans()) {
+      filters.exclude_plans = true;
+    }
 
     const searchTerm = this.searchQuery().trim();
     if (searchTerm) {
