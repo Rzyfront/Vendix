@@ -2,7 +2,11 @@ import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { provideRouter } from '@angular/router';
 
-import { FiscalObligationBannerComponent } from './fiscal-obligation-banner.component';
+import {
+  FISCAL_CRITICAL_DETAIL,
+  FISCAL_CRITICAL_TITLE,
+  FiscalObligationBannerComponent,
+} from './fiscal-obligation-banner.component';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { FiscalArea } from '../../../core/models/fiscal-status.model';
 
@@ -123,6 +127,28 @@ describe('FiscalObligationBannerComponent CTAs', () => {
     expect(raw.version).toBe('invoicing:critical');
     const hours = (new Date(raw.until).getTime() - new Date(raw.at).getTime()) / 3600000;
     expect(hours).toBe(24);
+  });
+
+  it('crítico: título y detalle de obligación y role="alert"; sugerencia: role="status"', async () => {
+    const info = await mount(['invoicing']);
+    const infoBanner = info.el.querySelector('.dismissible-banner') as HTMLElement;
+    expect(infoBanner.getAttribute('role')).toBe('status');
+    expect(infoBanner.querySelector('.dismissible-banner__title')?.textContent).toContain(
+      'puede ayudarte',
+    );
+    authStub.fiscalStatus.set({
+      invoicing: { detector_signals: { revenue_over_uvt: true } },
+    });
+    info.fixture.detectChanges();
+    await info.fixture.whenStable();
+    const banner = info.el.querySelector('.dismissible-banner') as HTMLElement;
+    expect(banner.getAttribute('role')).toBe('alert');
+    expect(banner.querySelector('.dismissible-banner__title')?.textContent?.trim()).toBe(
+      FISCAL_CRITICAL_TITLE,
+    );
+    expect(banner.querySelector('.dismissible-banner__summary')?.textContent?.trim()).toBe(
+      FISCAL_CRITICAL_DETAIL,
+    );
   });
 
   it('una obligación nueva vuelve a mostrar un aviso descartado', async () => {

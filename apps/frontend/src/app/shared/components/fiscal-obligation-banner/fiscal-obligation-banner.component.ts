@@ -17,6 +17,11 @@ import {
 /** Snooze for critical notices: they come back the next day, never silenced. */
 export const FISCAL_CRITICAL_SNOOZE_MS = DAY_MS;
 
+/** Critical copy: an obligation, not a suggestion. */
+export const FISCAL_CRITICAL_TITLE = 'Debes activar la facturación electrónica';
+export const FISCAL_CRITICAL_DETAIL =
+  'Tus ingresos superan el tope de UVT de la DIAN, así que la facturación electrónica es obligatoria. Actívala para evitar sanciones.';
+
 /**
  * Fiscal activation notice for the admin layouts.
  *
@@ -24,8 +29,8 @@ export const FISCAL_CRITICAL_SNOOZE_MS = DAY_MS;
  * be snoozed 7 days or dismissed forever. When electronic invoicing is
  * pending AND the detector reports revenue over the UVT threshold, invoicing
  * stops being a suggestion and becomes a legal obligation: the banner is
- * critical (warning tone), only allows a 24h snooze and never "don't show
- * again". The dismissal version is the set of pending areas (+ critical
+ * critical (warning tone, `role="alert"`, its own "Debes activar…" copy),
+ * only allows a 24h snooze and never "don't show again". The dismissal version is the set of pending areas (+ critical
  * flag), so a new obligation re-shows a previously dismissed banner.
  */
 @Component({
@@ -43,6 +48,7 @@ export const FISCAL_CRITICAL_SNOOZE_MS = DAY_MS;
         [title]="title()"
         [detail]="detail()"
         [tone]="critical() ? 'warning' : 'primary'"
+        [role]="critical() ? 'alert' : 'status'"
         [allowForever]="!critical()"
         [snooze]="snoozeMs()"
       >
@@ -126,6 +132,7 @@ export class FiscalObligationBannerComponent {
   );
 
   readonly title = computed(() => {
+    if (this.critical()) return FISCAL_CRITICAL_TITLE;
     const labels = this.areaLabels();
     if (labels.length === 1) {
       return `${labels[0]} puede ayudarte a vender mejor`;
@@ -134,6 +141,7 @@ export class FiscalObligationBannerComponent {
   });
 
   readonly detail = computed(() => {
+    if (this.critical()) return FISCAL_CRITICAL_DETAIL;
     const labels = this.areaLabels();
     if (labels.length === 1 && this.pendingAreas()[0] === 'payroll') {
       return 'Detectamos empleados activos; puedes centralizar pagos, desprendibles y soportes sin bloquear tu operación.';
