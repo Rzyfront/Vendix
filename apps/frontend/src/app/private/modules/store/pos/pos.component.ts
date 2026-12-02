@@ -3413,7 +3413,15 @@ export class PosComponent {
     // with the booking; an adopted cart gets the line by PUT /items, which
     // links the (orderless) booking. Compensation lives in the service.
     if (prod.requires_station === true) {
-      const blocker = this.cartService.stationBookingOrderBlocker();
+      // QUI-649 (r4 P3-2) — only a new booking turns the cart into an
+      // order; a saved one goes in as a local line (same rule as the cart
+      // and the cart modal).
+      const isNewBooking = !(
+        Number(booking?.booking_id ?? booking?.id ?? 0) > 0
+      );
+      const blocker = isNewBooking
+        ? this.cartService.stationBookingOrderBlocker()
+        : null;
       if (blocker) {
         this.toastService.error(blocker);
         return;

@@ -36,14 +36,11 @@ import {
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
-import { applyAdoptedStationBooking } from '../utils/station-booking-blocks.util';
+import { scheduleStationLineFromCart } from '../utils/schedule-station-line.util';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
 import { PosScaleService } from '../services/pos-scale.service';
 import { BookingSchedulerModalComponent } from '../../../../../shared/components/booking-scheduler-modal/booking-scheduler-modal.component';
-import {
-  PosCartService,
-  StationBookingCartError,
-} from '../services/pos-cart.service';
+import { PosCartService } from '../services/pos-cart.service';
 import { PosPreCuentaPrintService } from '../services/pos-pre-cuenta-print.service';
 import { PosApiService } from '../services/pos-api.service';
 import {
@@ -2617,61 +2614,30 @@ export class PosCartModalComponent {
     // order's service line, the others are carried over). Compensation
     // lives in PosCartService.scheduleStationBooking.
     if (target.product?.requires_station === true) {
-      const isNewBooking = !(
-        Number(enrichedBooking.booking_id ?? enrichedBooking.id ?? 0) > 0
-      );
-      const blocker = isNewBooking
-        ? this.cartService.stationBookingOrderBlocker(target.id)
-        : null;
-      if (blocker) {
-        this.toastService.error(blocker);
-        return;
-      }
-      this.stationPersistBusy.set(true);
-      this.cartService
-        .scheduleStationBooking({
-          block: {
+      scheduleStationLineFromCart({
+        cartService: this.cartService,
+        destroyRef: this.destroyRef,
+        toast: this.toastService,
+        busy: this.stationPersistBusy,
+        itemId: target.id,
+        block: {
+          ...enrichedBooking,
+          customer_id:
+            booking.customer_id ??
+            booking.customer?.id ??
+            this.cartState()?.customer?.id ??
+            null,
+        },
+        fallbackCustomerId: this.cartState()?.customer?.id ?? null,
+        blocks: this.cartBookingsByItemId,
+        emit: (next) => this.bookingsChanged.emit(next),
+        onAdopted: () => this.closeScheduler(),
+        onAttached: (bookingId) =>
+          this.attachScheduledBooking(target, booking, {
             ...enrichedBooking,
-            customer_id:
-              booking.customer_id ??
-              booking.customer?.id ??
-              this.cartState()?.customer?.id ??
-              null,
-          },
-          fallbackCustomerId: this.cartState()?.customer?.id ?? null,
-          replacesItemId: target.id,
-        })
-        .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe({
-          next: (scheduled) => {
-            this.stationPersistBusy.set(false);
-            if (scheduled.outcome === 'adopted') {
-              applyAdoptedStationBooking({
-                adopted: scheduled.state,
-                warnings: scheduled.warnings,
-                replacedItemId: target.id,
-                blocks: this.cartBookingsByItemId,
-                emit: (next) => this.bookingsChanged.emit(next),
-                toast: this.toastService,
-              });
-              this.closeScheduler();
-              return;
-            }
-            this.attachScheduledBooking(target, booking, {
-              ...enrichedBooking,
-              booking_id: scheduled.bookingId,
-            });
-          },
-          error: (err) => {
-            this.stationPersistBusy.set(false);
-            this.toastService.error(
-              err instanceof StationBookingCartError
-                ? err.message
-                : err?.error?.message ||
-                    'No se pudo reservar la estación. Elige otro horario.',
-            );
-          },
-        });
+            booking_id: bookingId,
+          }),
+      });
       return;
     }
     this.attachScheduledBooking(target, booking, enrichedBooking);

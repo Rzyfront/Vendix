@@ -9,7 +9,6 @@ import { map, distinctUntilChanged, skip, switchMap, catchError } from 'rxjs/ope
 import { toSignal, toObservable, takeUntilDestroyed} from '@angular/core/rxjs-interop';
 import {
   PosCartService,
-  StationBookingCartError,
   CartState,
   CartItem,
   PromotionTierProgress } from '../services/pos-cart.service';
@@ -27,7 +26,7 @@ import { PosSessionStatusBarComponent } from '../components/pos-session-status-b
 import { PosCashRegisterService } from '../services/pos-cash-register.service';
 import { BookingSchedulerModalComponent } from '../../../../../shared/components/booking-scheduler-modal/booking-scheduler-modal.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
-import { applyAdoptedStationBooking } from '../utils/station-booking-blocks.util';
+import { scheduleStationLineFromCart } from '../utils/schedule-station-line.util';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { PosCustomerTierButtonComponent } from '../components/pos-customer-tier-button.component';
 import type { CustomerTierRef } from '../utils/customer-tier-prompt.util';
@@ -2488,61 +2487,30 @@ private cartService = inject(PosCartService);
     // order's service line, the others are carried over). Compensation
     // lives in PosCartService.scheduleStationBooking.
     if (target.product?.requires_station === true) {
-      const isNewBooking = !(
-        Number(enrichedBooking.booking_id ?? enrichedBooking.id ?? 0) > 0
-      );
-      const blocker = isNewBooking
-        ? this.cartService.stationBookingOrderBlocker(target.id)
-        : null;
-      if (blocker) {
-        this.toastService.error(blocker);
-        return;
-      }
-      this.stationPersistBusy.set(true);
-      this.cartService
-        .scheduleStationBooking({
-          block: {
+      scheduleStationLineFromCart({
+        cartService: this.cartService,
+        destroyRef: this.destroyRef,
+        toast: this.toastService,
+        busy: this.stationPersistBusy,
+        itemId: target.id,
+        block: {
+          ...enrichedBooking,
+          customer_id:
+            booking.customer_id ??
+            booking.customer?.id ??
+            this.cartState()?.customer?.id ??
+            null,
+        },
+        fallbackCustomerId: this.cartState()?.customer?.id ?? null,
+        blocks: this.cartBookingsByItemId,
+        emit: (next) => this.bookingsChanged.emit(next),
+        onAdopted: () => this.closeScheduler(),
+        onAttached: (bookingId) =>
+          this.attachScheduledBooking(target, booking, {
             ...enrichedBooking,
-            customer_id:
-              booking.customer_id ??
-              booking.customer?.id ??
-              this.cartState()?.customer?.id ??
-              null,
-          },
-          fallbackCustomerId: this.cartState()?.customer?.id ?? null,
-          replacesItemId: target.id,
-        })
-        .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe({
-          next: (scheduled) => {
-            this.stationPersistBusy.set(false);
-            if (scheduled.outcome === 'adopted') {
-              applyAdoptedStationBooking({
-                adopted: scheduled.state,
-                warnings: scheduled.warnings,
-                replacedItemId: target.id,
-                blocks: this.cartBookingsByItemId,
-                emit: (next) => this.bookingsChanged.emit(next),
-                toast: this.toastService,
-              });
-              this.closeScheduler();
-              return;
-            }
-            this.attachScheduledBooking(target, booking, {
-              ...enrichedBooking,
-              booking_id: scheduled.bookingId,
-            });
-          },
-          error: (err) => {
-            this.stationPersistBusy.set(false);
-            this.toastService.error(
-              err instanceof StationBookingCartError
-                ? err.message
-                : err?.error?.message ||
-                    'No se pudo reservar la estación. Elige otro horario.',
-            );
-          },
-        });
+            booking_id: bookingId,
+          }),
+      });
       return;
     }
     this.attachScheduledBooking(target, booking, enrichedBooking);
