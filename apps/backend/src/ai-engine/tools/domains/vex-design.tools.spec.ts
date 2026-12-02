@@ -80,6 +80,8 @@ describe('vex-design tools contract (F4)', () => {
 
     const prisma = {
       store_apps: { findFirst: jest.fn().mockResolvedValue(null) },
+      // QUI-1091: la propuesta de logo lee el logo actual de la tienda.
+      stores: { findFirst: jest.fn().mockResolvedValue({ logo_url: null }) },
       store_app_media: {
         findFirst: jest.fn().mockImplementation(async ({ where }: any) => {
           return (
@@ -144,7 +146,6 @@ describe('vex-design tools contract (F4)', () => {
   });
 
   it('QUI-1091: vex_design_propose_store_logo propone una foto propia y rechaza la de otra tienda', async () => {
-    (service as any).prisma.stores = { findFirst: jest.fn().mockResolvedValue({ logo_url: null }) };
     mediaRows[0].s3_key = 'stores/1/apps/espresso.png';
     mediaRows[1].s3_key = 'stores/2/apps/otra.png';
     const tool = registry.get('vex_design_propose_store_logo')!;
