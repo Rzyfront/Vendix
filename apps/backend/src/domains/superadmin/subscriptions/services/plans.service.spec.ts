@@ -25,6 +25,9 @@ describe('PlansService', () => {
       store_subscriptions: {
         count: jest.fn().mockResolvedValue(0),
       },
+      subscription_terms_acceptances: {
+        count: jest.fn().mockResolvedValue(0),
+      },
       plan_module_rules: {
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
@@ -43,6 +46,9 @@ describe('PlansService', () => {
         create: jest.fn(),
         update: jest.fn(),
         delete: jest.fn(),
+      },
+      subscription_terms_acceptances: {
+        count: jest.fn().mockResolvedValue(0),
       },
       // Execute the callback with the tx client and ignore the isolation opts.
       $transaction: jest.fn((fn: any) => fn(tx)),
@@ -454,6 +460,25 @@ describe('PlansService', () => {
 
       expect(tx.subscription_plans.delete).toHaveBeenCalledWith({
         where: { id: 2 },
+      });
+    });
+
+    it('archives (never deletes) a removed cycle with recorded terms acceptances', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
+      tx.subscription_plans.findMany.mockResolvedValue([
+        planFixture({ id: 1, code: 'pro', billing_cycle: 'monthly' }),
+        planFixture({ id: 2, code: 'pro-annual', billing_cycle: 'annual' }),
+      ]);
+      tx.store_subscriptions.count.mockResolvedValue(0);
+      tx.subscription_terms_acceptances.count.mockResolvedValue(1);
+
+      await service.update(1, {
+        pricings: [{ billing_cycle: 'monthly', price: 99000, is_default: true }],
+      } as any);
+
+      expect(tx.subscription_plans.delete).not.toHaveBeenCalled();
+      expect(tx.subscription_terms_acceptances.count).toHaveBeenCalledWith({
+        where: { plan_id: 2 },
       });
     });
 
@@ -997,6 +1022,17 @@ describe('PlansService', () => {
       ).toBeLessThan(tx.subscription_plans.delete.mock.invocationCallOrder[0]);
       expect(prisma.subscription_plans.delete).not.toHaveBeenCalled();
       expect(rulesCache.invalidate).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses to delete a plan with recorded terms acceptances (archive it instead)', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
+      prisma.subscription_terms_acceptances.count.mockResolvedValue(2);
+
+      await expect(service.remove(1)).rejects.toMatchObject({
+        errorCode: ErrorCodes.SYS_CONFLICT_001.code,
+      });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(tx.subscription_plans.delete).not.toHaveBeenCalled();
     });
 
     it('throws SYS_NOT_FOUND_001 when plan missing', async () => {

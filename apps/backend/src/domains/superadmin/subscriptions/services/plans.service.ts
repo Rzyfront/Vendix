@@ -23,6 +23,10 @@ import {
   planAIEntitlements,
   writeAIEntitlementsToLegacyFlags,
 } from '../../../store/subscriptions/services/ai-entitlements.logic';
+import {
+  resolveTermsCreate,
+  resolveTermsUpdate,
+} from '../utils/plan-terms.util';
 import { withAIEngineDefaults } from '../../../store/subscriptions/services/ai-engine-plan-defaults';
 import {
   aiEntitlementRowData,
@@ -40,10 +44,6 @@ interface PlanAIWrite {
   overwrite?: Set<string>;
 }
 
-import {
-  resolveTermsCreate,
-  resolveTermsUpdate,
-} from '../utils/plan-terms.util';
 @Injectable()
 export class PlansService {
   private readonly logger = new Logger(PlansService.name);
@@ -766,17 +766,23 @@ export class PlansService {
     tx: Prisma.TransactionClient,
     planId: number,
   ) {
-    return tx.store_subscriptions.count({
-      where: {
-        OR: [
-          { plan_id: planId },
-          { paid_plan_id: planId },
-          { pending_plan_id: planId },
-          { scheduled_plan_id: planId },
-          { promotional_plan_id: planId },
-        ],
-      },
-    });
+    const [subscriptions, termsAcceptances] = await Promise.all([
+      tx.store_subscriptions.count({
+        where: {
+          OR: [
+            { plan_id: planId },
+            { paid_plan_id: planId },
+            { pending_plan_id: planId },
+            { scheduled_plan_id: planId },
+            { promotional_plan_id: planId },
+          ],
+        },
+      }),
+      // Terms acceptances are an append-only audit log (FK RESTRICT): a row
+      // someone accepted terms on is archived, never deleted.
+      tx.subscription_terms_acceptances.count({ where: { plan_id: planId } }),
+    ]);
+    return subscriptions + termsAcceptances;
   }
 
   async update(id: number, dto: UpdatePlanDto) {
@@ -1232,6 +1238,19 @@ export class PlansService {
 
     if (!existing) {
       throw new VendixHttpException(ErrorCodes.SYS_NOT_FOUND_001);
+    }
+
+    // Terms acceptances are audit records and are never deleted: a plan
+    // someone accepted terms on can only be archived.
+    const termsAcceptances =
+      await this.prisma.subscription_terms_acceptances.count({
+        where: { plan_id: id },
+      });
+    if (termsAcceptances > 0) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_CONFLICT_001,
+        'El plan tiene aceptaciones de términos registradas; archívalo en lugar de eliminarlo',
+      );
     }
 
     // Las reglas de la matriz y los derechos de IA (FK RESTRICT) caen antes
