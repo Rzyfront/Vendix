@@ -250,7 +250,7 @@ const BADGE_LABEL: Record<string, string> = {
       <div class="flex items-center gap-2" data-testid="enabled-cell">
         <app-toggle
           [checked]="row.enabled"
-          [disabled]="row.status === 'archived' || !!row.ai_plan_locked"
+          [disabled]="row.status === 'archived' || (!!row.ai_plan_locked && !row.enabled)"
           [ariaLabel]="'Interruptor de ' + row.name"
           (toggled)="setEnabled(row, $event)"
         />
@@ -355,7 +355,9 @@ export class WorkflowsPageComponent implements OnInit {
             ? 'inactive'
             : 'draft',
       version_text: this.versionText(row),
-      enabled: !row.ai_plan_locked && row.is_enabled !== false,
+      // A plan-locked flow can still be switched OFF (never on): the switch
+      // shows the stored value and only the "on" direction hits the paywall.
+      enabled: row.is_enabled !== false,
       enabled_text: row.ai_plan_locked
         ? 'Inactivo: tiene nodos de IA y tu plan no los incluye'
         : row.is_enabled !== false

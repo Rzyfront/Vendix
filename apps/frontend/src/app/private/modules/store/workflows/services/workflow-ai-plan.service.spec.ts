@@ -1,4 +1,7 @@
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { NavigationEnd, Router } from '@angular/router';
+import { Subject } from 'rxjs';
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
@@ -11,8 +14,10 @@ describe('WorkflowAiPlanService (QUI-1094)', () => {
   let http: HttpTestingController;
   let paywall: jasmine.SpyObj<PlanPaywallService>;
   let toast: jasmine.SpyObj<ToastService>;
+  let events: Subject<unknown>;
+  const userStore = signal<{ id: number } | null>({ id: 1 });
 
-  const caps = (ai: boolean) => ({
+  const caps = (ai: boolean | null) => ({
     ai_workflow_nodes_enabled: ai,
     current_plan: { code: 'emprendedor-pro-mensual', name: 'Emprendedor', cycle: 'monthly' },
     required_plans: [{ code: 'ia-business-mensual', name: 'IA Business', price: 1, currency: 'COP', cycle: 'monthly' }],
@@ -22,6 +27,8 @@ describe('WorkflowAiPlanService (QUI-1094)', () => {
   beforeEach(() => {
     paywall = jasmine.createSpyObj('PlanPaywallService', ['showFromApi']);
     toast = jasmine.createSpyObj('ToastService', ['info']);
+    events = new Subject<unknown>();
+    userStore.set({ id: 1 });
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -29,6 +36,8 @@ describe('WorkflowAiPlanService (QUI-1094)', () => {
         provideHttpClientTesting(),
         { provide: PlanPaywallService, useValue: paywall },
         { provide: ToastService, useValue: toast },
+        { provide: AuthFacade, useValue: { userStore } },
+        { provide: Router, useValue: { events } },
       ],
     });
     svc = TestBed.inject(WorkflowAiPlanService);
@@ -36,10 +45,12 @@ describe('WorkflowAiPlanService (QUI-1094)', () => {
   });
   afterEach(() => http.verify());
 
-  const load = (ai: boolean) => {
+  const isPlanCall = (r: { url: string }) => r.url.endsWith('/store/workflows/ai-plan');
+  const load = (ai: boolean | null) => {
     svc.ensureLoaded();
-    http.expectOne((r) => r.url.endsWith('/store/workflows/ai-plan')).flush({ data: caps(ai) });
+    http.expectOne(isPlanCall).flush({ data: caps(ai) });
   };
+  const navigate = (url: string) => events.next(new NavigationEnd(1, url, url));
 
   it('mientras no sabe el plan deja usar el nodo (el backend decide)', () => {
     expect(svc.allowAiNode()).toBeTrue();
@@ -77,5 +88,43 @@ describe('WorkflowAiPlanService (QUI-1094)', () => {
     svc.ensureLoaded();
     http.expectNone((r) => r.url.endsWith('/store/workflows/ai-plan'));
     expect(svc.capabilities()?.ai_workflow_nodes_enabled).toBeTrue();
+  });
+
+  it('null (plan desconocido) cuenta como permitido', () => {
+    load(null);
+    expect(svc.aiNodesEnabled()).toBeTrue();
+    expect(svc.allowAiNode()).toBeTrue();
+    expect(paywall.showFromApi).not.toHaveBeenCalled();
+  });
+
+  it('al cambiar de tienda olvida el plan anterior y vuelve a consultarlo', () => {
+    load(false);
+    expect(svc.aiNodesEnabled()).toBeFalse();
+    userStore.set({ id: 2 });
+    expect(svc.capabilities()).toBeNull();
+    expect(svc.aiNodesEnabled()).toBeTrue();
+    load(true);
+    expect(svc.aiNodesEnabled()).toBeTrue();
+  });
+
+  it('al volver del paywall/checkout vuelve a consultar el plan', () => {
+    load(false);
+    navigate('/admin/subscription/plans?plan=ia-business-mensual');
+    navigate('/admin/subscription/checkout');
+    svc.ensureLoaded();
+    http.expectNone(isPlanCall);
+    navigate('/admin/workflows');
+    expect(svc.capabilities()).toBeNull();
+    load(true);
+    expect(svc.aiNodesEnabled()).toBeTrue();
+  });
+
+  it('navegar entre pantallas que no son de suscripción no invalida', () => {
+    load(false);
+    navigate('/admin/workflows');
+    navigate('/admin/workflows/1/editor');
+    svc.ensureLoaded();
+    http.expectNone(isPlanCall);
+    expect(svc.aiNodesEnabled()).toBeFalse();
   });
 });

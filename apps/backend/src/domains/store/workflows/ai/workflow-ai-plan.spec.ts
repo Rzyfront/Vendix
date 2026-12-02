@@ -37,11 +37,17 @@ const PLANS = [
 ];
 
 /** Real gate over a mocked plan in force and plan table. */
-function planService(code: string | null, plans: Array<Record<string, unknown>> = PLANS) {
+function planService(
+  code: string | null,
+  plans: Array<Record<string, unknown>> = PLANS,
+  trial = false,
+) {
   const current = code
     ? { code, name: String(plans.find((p) => p.code === code)?.name ?? code), cycle: 'monthly' }
     : null;
-  const planAccess = { currentPlanForStore: jest.fn().mockResolvedValue(current) };
+  const planAccess = {
+    currentPlanStateForStore: jest.fn().mockResolvedValue({ plan: current, trial }),
+  };
   const globalPrisma = { subscription_plans: { findMany: jest.fn().mockResolvedValue(plans) } };
   return new WorkflowAiPlanService(planAccess as any, globalPrisma as any);
 }
@@ -98,7 +104,7 @@ describe('QUI-1094 · plan switch «Nodos de IA en flujos»', () => {
       expect(definitionHasAiNodes(null)).toBe(false);
     });
 
-    it('the feature_matrix key wins when present (enabled !== false); otherwise is_ai_plan decides', () => {
+    it('the feature_matrix key wins when present (only false is off); otherwise is_ai_plan decides', () => {
       const entry = (enabled?: unknown) => ({ key: FEATURE, label: 'Flujos', ...(enabled === undefined ? {} : { enabled }) });
       expect(resolveAiWorkflowNodesFlag({ is_ai_plan: false, feature_matrix: [entry(true)] })).toBe(true);
       expect(resolveAiWorkflowNodesFlag({ is_ai_plan: false, feature_matrix: [entry()] })).toBe(true);
@@ -107,6 +113,15 @@ describe('QUI-1094 · plan switch «Nodos de IA en flujos»', () => {
       expect(resolveAiWorkflowNodesFlag({ is_ai_plan: false, feature_matrix: [] })).toBe(false);
       expect(resolveAiWorkflowNodesFlag({ is_ai_plan: true, feature_matrix: null })).toBe(true);
       expect(resolveAiWorkflowNodesFlag({})).toBe(false);
+    });
+
+    it('unknown is null: no plan row, or a trial plan without the key', () => {
+      const entry = (enabled: boolean) => ({ key: FEATURE, enabled });
+      expect(resolveAiWorkflowNodesFlag(null)).toBeNull();
+      expect(resolveAiWorkflowNodesFlag(undefined)).toBeNull();
+      expect(resolveAiWorkflowNodesFlag({ is_ai_plan: false, feature_matrix: [] }, { trial: true })).toBeNull();
+      expect(resolveAiWorkflowNodesFlag({ is_ai_plan: false, feature_matrix: [entry(false)] }, { trial: true })).toBe(false);
+      expect(resolveAiWorkflowNodesFlag({ is_ai_plan: false, feature_matrix: [entry(true)] }, { trial: true })).toBe(true);
     });
   });
 
@@ -120,14 +135,43 @@ describe('QUI-1094 · plan switch «Nodos de IA en flujos»', () => {
       expect(low.upgrade_url).toContain('plan=ia-business-mensual');
     });
 
-    it('a store without a resolvable plan has no switch', async () => {
-      expect((await planService(null).capabilities(1)).ai_workflow_nodes_enabled).toBe(false);
+    it('true, false and null from the plan in force', async () => {
+      expect(await planService('ia-business-mensual').aiNodesAllowed(1)).toBe(true);
+      expect(await planService('emprendedor-pro-mensual').aiNodesAllowed(1)).toBe(false);
+      expect(await planService(null).aiNodesAllowed(1)).toBeNull();
     });
 
-    it('fails open when the plan layer errors', async () => {
+    it('a store without a resolvable plan (currentPlan → null) is unknown and never locked', async () => {
+      const svc = planService(null);
+      expect((await svc.capabilities(1)).ai_workflow_nodes_enabled).toBeNull();
+      expect(await svc.isLocked(1, aiFlow())).toBe(false);
+    });
+
+    it('a plan code without a plan row is unknown and never locked', async () => {
+      const svc = planService('plan-borrado');
+      expect((await svc.capabilities(1)).ai_workflow_nodes_enabled).toBeNull();
+      expect(await svc.isLocked(1, aiFlow())).toBe(false);
+    });
+
+    it('a trial plan without the key is unknown and never locked; with the key it decides', async () => {
+      expect(await planService('emprendedor-pro-mensual', PLANS, true).isLocked(1, aiFlow())).toBe(false);
+      const off = [{ ...PLANS[0], feature_matrix: [{ key: FEATURE, enabled: false }] }];
+      expect(await planService('emprendedor-pro-mensual', off, true).isLocked(1, aiFlow())).toBe(true);
+    });
+
+    it('a DB error never locks (plan layer or plan table)', async () => {
       const svc = planService('emprendedor-pro-mensual');
-      (svc as any).planAccess.currentPlanForStore.mockRejectedValue(new Error('db down'));
-      expect(await svc.aiNodesAllowed(1)).toBe(true);
+      (svc as any).planAccess.currentPlanStateForStore.mockRejectedValue(new Error('db down'));
+      expect(await svc.aiNodesAllowed(1)).toBeNull();
+      expect(await svc.isLocked(1, aiFlow())).toBe(false);
+      const table = planService('emprendedor-pro-mensual');
+      (table as any).globalPrisma.subscription_plans.findMany.mockRejectedValue(new Error('db down'));
+      expect(await table.isLocked(1, aiFlow())).toBe(false);
+    });
+
+    it('only false locks: a flow with AI nodes is locked only on the plan without the switch', async () => {
+      expect(await planService('emprendedor-pro-mensual').isLocked(1, aiFlow())).toBe(true);
+      expect(await planService('ia-business-mensual').isLocked(1, aiFlow())).toBe(false);
     });
   });
 
@@ -136,7 +180,7 @@ describe('QUI-1094 · plan switch «Nodos de IA en flujos»', () => {
     const outbox = (kind: string) => kit.db.table('workflow_outbox').filter((r) => r.kind === kind);
     const instances = () => kit.db.table('workflow_instances');
 
-    function wire(code: string) {
+    function wire(code: string | null) {
       (kit.engine as any).starter.aiPlan = planService(code);
       (kit.aiStep as any).aiPlan = planService(code);
     }
@@ -202,6 +246,27 @@ describe('QUI-1094 · plan switch «Nodos de IA en flujos»', () => {
         .table('workflow_instance_events')
         .find((e) => e.instance_id === started.instance.id && e.type === 'ai_step_failed');
       expect(failed?.payload).toMatchObject({ reason_code: 'plan_locked' });
+    });
+
+    it('an unknown plan (null) neither blocks the start nor settles the AI step as plan_locked', async () => {
+      wire(null);
+      seedDefinition(kit.db, aiFlow());
+      const started = await kit.engine.start({ definitionKey: 'pqr' });
+      expect(started.instance.status).toBe('active');
+      const task = kit.db.table('workflow_tasks').find((t) => t.instance_id === started.instance.id)!;
+      await kit.engine.completeTask({
+        taskId: task.id,
+        outcome: 'submit',
+        values: { asunto: 'Cobro doble' },
+        expectedRowVersion: started.instance.row_version,
+      });
+      const r = outbox('ai_step')[0];
+      const row: AiStepRow = { id: r.id, store_id: r.store_id, instance_id: r.instance_id, payload: r.payload };
+      await kit.aiStep.execute(row).catch(() => undefined);
+      const locked = kit.db
+        .table('workflow_instance_events')
+        .find((e) => e.instance_id === started.instance.id && (e.payload as any)?.reason_code === 'plan_locked');
+      expect(locked).toBeUndefined();
     });
   });
 

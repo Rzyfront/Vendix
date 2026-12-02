@@ -29,15 +29,18 @@ interface PlanFlagsRow {
   currency: string;
   cycle: string;
   sellable: boolean;
-  ai_workflow_nodes_enabled: boolean;
+  /** Inputs of `resolveAiWorkflowNodesFlag` (the trial rule needs the store). */
+  source: { feature_matrix: unknown; is_ai_plan: unknown };
 }
 
 export interface WorkflowAiPlanCapabilities {
   /**
    * The plan in force has «Flujos Automatizados impulsados con IA»: AI nodes
-   * and Vex in the flow editor.
+   * and Vex in the flow editor. `null` = unknown (no plan resolved, no plan
+   * row, trial plan without the key, or an error): allowed. Only `false`
+   * blocks.
    */
-  ai_workflow_nodes_enabled: boolean;
+  ai_workflow_nodes_enabled: boolean | null;
   current_plan: CurrentPlan | null;
   /** Sellable plans with the switch on, cheapest first (paywall). */
   required_plans: PlanModuleDenial['required_plans'];
@@ -54,12 +57,18 @@ export function definitionHasAiNodes(
 }
 
 /**
- * Value of the AI workflow switch of a `subscription_plans` row. The only
- * place that tolerates plans without the key: when `feature_matrix` lists
- * the key it wins (`enabled !== false`); otherwise the plan has it only when
- * it is an AI plan (`is_ai_plan`).
+ * Value of the AI workflow switch for the plan in force. `null` means unknown
+ * and never blocks; only `false` does.
+ *  - No plan row → `null`.
+ *  - `feature_matrix` lists the key → its `enabled` (only `false` is off).
+ *  - Trial plan without the key → `null`.
+ *  - Otherwise (resolved plan without the key) → `is_ai_plan`.
  */
-export function resolveAiWorkflowNodesFlag(row: Record<string, unknown>): boolean {
+export function resolveAiWorkflowNodesFlag(
+  row: Record<string, unknown> | null | undefined,
+  opts: { trial?: boolean } = {},
+): boolean | null {
+  if (!row) return null;
   const matrix = Array.isArray(row.feature_matrix) ? row.feature_matrix : [];
   const entry = matrix.find(
     (item): item is Record<string, unknown> =>
@@ -68,6 +77,7 @@ export function resolveAiWorkflowNodesFlag(row: Record<string, unknown>): boolea
       (item as Record<string, unknown>).key === AI_WORKFLOW_NODES_FEATURE_KEY,
   );
   if (entry) return entry.enabled !== false;
+  if (opts.trial) return null;
   return row.is_ai_plan === true;
 }
 
@@ -78,8 +88,9 @@ export function resolveAiWorkflowNodesFlag(row: Record<string, unknown>): boolea
  * steps. The flow and its nodes are kept untouched, so it works again as soon
  * as the store is back on a plan with the switch.
  *
- * Fail-open on infrastructure errors (like the rest of the plan layer); a
- * store whose plan cannot be resolved has no switch.
+ * Fail-open: only an explicit `false` blocks. A store whose plan cannot be
+ * resolved, a plan without a row, a trial without the key or any error reads
+ * `null` (allowed), like the rest of the plan layer.
  */
 @Injectable()
 export class WorkflowAiPlanService {
@@ -92,27 +103,30 @@ export class WorkflowAiPlanService {
   ) {}
 
   async capabilities(storeId: number): Promise<WorkflowAiPlanCapabilities> {
-    const [current, plans] = await Promise.all([
-      this.planAccess.currentPlanForStore(storeId),
+    const [{ plan: current, trial }, plans] = await Promise.all([
+      this.planAccess.currentPlanStateForStore(storeId),
       this.plans(),
     ]);
     const row = current ? plans.get(current.code) : undefined;
     const required_plans = [...plans.values()]
-      .filter((p) => p.sellable && p.ai_workflow_nodes_enabled)
+      .filter((p) => p.sellable && resolveAiWorkflowNodesFlag(p.source) === true)
       .sort((a, b) => a.price - b.price)
       .map(({ code, name, price, currency, cycle }) => ({ code, name, price, currency, cycle }));
     const preferred =
       required_plans.find((p) => p.cycle === current?.cycle) ?? required_plans[0] ?? null;
     return {
-      ai_workflow_nodes_enabled: row?.ai_workflow_nodes_enabled ?? false,
+      ai_workflow_nodes_enabled: resolveAiWorkflowNodesFlag(row?.source, { trial }),
       current_plan: current,
       required_plans,
       upgrade_url: upgradeUrl(AI_WORKFLOW_NODES_MODULE, preferred),
     };
   }
 
-  /** Whether the store may run AI nodes. Fail-open on errors. */
-  async aiNodesAllowed(storeId: number): Promise<boolean> {
+  /**
+   * The AI switch of the store: `false` blocks; `true` and `null` (unknown,
+   * including errors) allow. Consumers must compare with `=== false`.
+   */
+  async aiNodesAllowed(storeId: number): Promise<boolean | null> {
     try {
       return (await this.capabilities(storeId)).ai_workflow_nodes_enabled;
     } catch (error) {
@@ -121,7 +135,7 @@ export class WorkflowAiPlanService {
           error instanceof Error ? error.message : String(error)
         }`,
       );
-      return true;
+      return null;
     }
   }
 
@@ -131,7 +145,7 @@ export class WorkflowAiPlanService {
     definition: Pick<WorkflowDefinitionV1, 'stages'> | null | undefined,
   ): Promise<boolean> {
     if (!definitionHasAiNodes(definition)) return false;
-    return !(await this.aiNodesAllowed(storeId));
+    return (await this.aiNodesAllowed(storeId)) === false;
   }
 
   /** 403 `PLAN_MODULE_NOT_INCLUDED` (paywall) for a locked flow. */
@@ -201,7 +215,7 @@ export class WorkflowAiPlanService {
           !row.archived_at &&
           !row.is_promotional &&
           row.resellable !== false,
-        ai_workflow_nodes_enabled: resolveAiWorkflowNodesFlag(row),
+        source: { feature_matrix: row.feature_matrix, is_ai_plan: row.is_ai_plan },
       });
     }
     this.cache = { rows: map, at: now };

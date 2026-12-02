@@ -176,12 +176,11 @@ describe('WorkflowsPageComponent', () => {
   describe('QUI-1094: flujo con nodos de IA y plan sin el interruptor', () => {
     const locked = { ...row, is_enabled: true, ai_plan_locked: true };
 
-    it('se ve inactivo con el aviso de mejorar plan y el interruptor bloqueado', async () => {
+    it('se ve inactivo con el aviso de mejorar plan', async () => {
       api.listDefinitions.and.returnValue(of(list([locked])) as never);
       await render();
       const view = fixture.componentInstance.definitionRows()[0];
       expect(view.status_badge).toBe('ai_locked');
-      expect(view.enabled).toBeFalse();
       expect(view.enabled_text).toContain('nodos de IA');
       expect(text()).toContain('Inactivo · mejora tu plan');
       expect(aiPlan.ensureLoaded).toHaveBeenCalled();
@@ -194,6 +193,18 @@ describe('WorkflowsPageComponent', () => {
       c.setEnabled(c.definitionRows()[0], true);
       expect(api.setDefinitionEnabled).not.toHaveBeenCalled();
       expect(aiPlan.openPaywall).toHaveBeenCalled();
+    });
+
+    it('se puede apagar aunque esté bloqueado por plan', async () => {
+      api.listDefinitions.and.returnValue(of(list([locked])) as never);
+      api.setDefinitionEnabled.and.returnValue(of({ ...locked, is_enabled: false }) as never);
+      await render();
+      const c = fixture.componentInstance;
+      expect(c.definitionRows()[0].enabled).toBeTrue();
+      c.setEnabled(c.definitionRows()[0], false);
+      expect(api.setDefinitionEnabled).toHaveBeenCalledWith(locked.id, false);
+      expect(aiPlan.openPaywall).not.toHaveBeenCalled();
+      expect(c.definitionRows()[0].enabled).toBeFalse();
     });
 
     it('un flujo sin nodos de IA no cambia', async () => {

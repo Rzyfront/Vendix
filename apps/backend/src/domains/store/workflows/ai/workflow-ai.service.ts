@@ -102,6 +102,9 @@ export interface WorkflowAiUsageInput {
 export type WorkflowAiUsageRef = Omit<WorkflowAiUsageInput, 'status'>;
 
 /** Errors of configuration or permission: retrying the same call cannot help. */
+/** The provider answered successfully with an empty transcription (final, not retried). */
+export const EMPTY_TRANSCRIPTION_CODE = 'EMPTY_TRANSCRIPTION';
+
 const NON_RETRYABLE_CODES = new Set(['SUBSCRIPTION_005', 'AI_APP_001', 'AI_APP_003', 'AI_CONFIG_001', 'AI_PROVIDER_002']);
 
 /**
@@ -195,9 +198,14 @@ export class WorkflowAiService {
   ): Promise<WorkflowAiMediaResult<{ text: string }>> {
     return this.media(ref, async () => {
       const r = await this.ai.runTranscription(ref.appKey, { inputAudio: audio });
+      const ok = !!r.success && typeof r.text === 'string' && r.text.trim().length > 0;
+      // The provider answered but heard nothing: retrying the same audio gives
+      // the same empty text, so it is a final failure (not retried).
+      const empty = !ok && !!r.success;
       return {
-        ok: !!r.success && typeof r.text === 'string' && r.text.trim().length > 0,
+        ok,
         error: r.error ?? 'Empty transcription',
+        ...(empty ? { code: EMPTY_TRANSCRIPTION_CODE, retryable: false } : {}),
         model: r.model ?? null,
         tokens: r.usage?.totalTokens ?? 0,
         value: { text: (r.text ?? '').trim() },
@@ -224,7 +232,17 @@ export class WorkflowAiService {
 
   private async media<T>(
     ref: WorkflowAiUsageRef,
-    call: () => Promise<{ ok: boolean; error: string; model: string | null; tokens: number; value: T }>,
+    call: () => Promise<{
+      ok: boolean;
+      error: string;
+      model: string | null;
+      tokens: number;
+      value: T;
+      /** Failure code when `ok` is false (default null). */
+      code?: string;
+      /** Whether a non-ok answer may be retried (default true). */
+      retryable?: boolean;
+    }>,
   ): Promise<WorkflowAiMediaResult<T>> {
     const quota = await this.quota();
     if (quota.state === 'blocked') return (await this.skipped(ref, quota)) as WorkflowAiMediaResult<T>;
@@ -244,7 +262,12 @@ export class WorkflowAiService {
     const tokens = { prompt: out.tokens, completion: 0, total: out.tokens };
     if (!out.ok) {
       await this.recordUsage({ ...ref, status: 'failed', model: out.model, tokens });
-      return { status: 'failed', error: out.error, code: null, retryable: true };
+      return {
+        status: 'failed',
+        error: out.error,
+        code: out.code ?? null,
+        retryable: out.retryable ?? true,
+      };
     }
     await this.recordUsage({ ...ref, status: 'success', model: out.model, tokens });
     await this.warnAfterSpend(quota, tokens.total);

@@ -262,12 +262,19 @@ describe('WorkflowAiService', () => {
       expect(create.mock.calls[0][0].data.status).toBe('skipped_quota');
     });
 
-    it('an empty transcription is a retryable failure recorded as failed', async () => {
+    it('an empty transcription (provider answered ok) is a final, non-retryable failure recorded as failed', async () => {
       const { service, ai, create } = build();
-      ai.runTranscription.mockResolvedValue({ success: true, text: '' });
+      ai.runTranscription.mockResolvedValue({ success: true, text: '   ' });
       const r = await service.transcribe(ref, { data: 'YWJj', format: 'mp3' });
-      expect(r).toMatchObject({ status: 'failed', retryable: true });
+      expect(r).toMatchObject({ status: 'failed', retryable: false, code: 'EMPTY_TRANSCRIPTION' });
       expect(create.mock.calls[0][0].data.status).toBe('failed');
+    });
+
+    it('a transcription the provider reports as failed stays retryable', async () => {
+      const { service, ai } = build();
+      ai.runTranscription.mockResolvedValue({ success: false, error: 'timeout' });
+      const r = await service.transcribe(ref, { data: 'YWJj', format: 'mp3' });
+      expect(r).toMatchObject({ status: 'failed', retryable: true, code: null });
     });
   });
 });

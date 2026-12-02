@@ -115,6 +115,24 @@ describe('QUI-1094 · nodos de IA de audio (transcripción y voz)', () => {
     expect(events(id).find((e) => e.type === 'ai_step_failed')?.payload).toMatchObject({ reason_code: 'no_input' });
   });
 
+  it('transcripción vacía: no se reintenta y el paso queda fallido como sin entrada', async () => {
+    const { id, row } = await toAiStage(
+      flow({ task: 'transcribe', inputs: ['nota'], outputs: ['texto'] }, ['nota']),
+      { nota: 7 },
+    );
+    files.findOne.mockResolvedValue({ id: 7, s3_key: 'k/7', mime_type: 'audio/ogg', size_bytes: 3, original_name: 'n.ogg' });
+    s3.downloadFile.mockResolvedValue(Buffer.from('abc'));
+    gateway.transcribe.mockResolvedValue({
+      status: 'failed',
+      error: 'Empty transcription',
+      code: 'EMPTY_TRANSCRIPTION',
+      retryable: false,
+    });
+    await expect(kit.aiStep.execute(row)).resolves.toBeUndefined();
+    expect(gateway.transcribe).toHaveBeenCalledTimes(1);
+    expect(events(id).find((e) => e.type === 'ai_step_failed')?.payload).toMatchObject({ reason_code: 'no_input' });
+  });
+
   it('voz: genera el audio, lo guarda como archivo de la solicitud y lo une al expediente', async () => {
     const { id, row } = await toAiStage(
       flow({ task: 'speak', inputs: ['texto'], outputs: ['audio'] }, ['texto']),
