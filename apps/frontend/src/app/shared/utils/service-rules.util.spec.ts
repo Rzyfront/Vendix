@@ -4,6 +4,9 @@ import {
   derivePlanDurationDays,
   isDateOnlyBooking,
   isDayLongService,
+  isGroupPackage,
+  isMultiDayPlan,
+  planDaysOf,
   resolveServicePriceFactor,
   shouldDerivePlanDays,
 } from './service-rules.util';
@@ -17,6 +20,9 @@ describe('service-rules (QUI-1090)', () => {
       expect(isDayLongService(c.service)).toBe(c.dayLongMinutes != null);
       expect(isDateOnlyBooking(c.service)).toBe(c.dateOnly);
       expect(derivePlanDurationDays(c.service)).toBe(c.derivedPlanDays);
+      expect(isGroupPackage(c.service)).toBe(c.groupPackage);
+      expect(planDaysOf(c.service)).toBe(c.planDays);
+      expect(isMultiDayPlan(c.service)).toBe(c.multiDay);
     });
   }
 

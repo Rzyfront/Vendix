@@ -1,4 +1,7 @@
+import { validate } from 'class-validator';
+import { plainToInstance } from 'class-transformer';
 import { ProductsService } from './products.service';
+import { CreateProductDto, UpdateProductDto } from './dto';
 
 /**
  * QUI-1060 modo Plan: coherencia de la ficha del plan al crear/editar el servicio.
@@ -104,10 +107,22 @@ describe('ProductsService.normalizePlanDurationDays (QUI-1090 B2)', () => {
     ).toMatchObject({ plan_duration_days: 3 });
   });
 
-  it('P1-3: editar el nombre de un plan de 60 min con 3 días conserva los 3 días', () => {
+  it('S3: un paquete de 60 min (por horas) no guarda días ni noches aunque el cliente los mande', () => {
     const existing = { service_pricing_type: 'package', service_duration_minutes: 60, service_duration_unit: 'minute' };
-    expect(normalize({ name: 'Tour', plan_duration_days: 3 }, existing)).toMatchObject({ plan_duration_days: 3 });
+    expect(normalize({ name: 'Tour', plan_duration_days: 3, plan_duration_nights: 2 }, existing)).toMatchObject({
+      plan_duration_days: null,
+      plan_duration_nights: null,
+    });
+    // Renombrar sin enviar días no escribe nada.
     expect(normalize({ name: 'Tour' }, existing)).not.toHaveProperty('plan_duration_days');
+  });
+
+  it('S3: al pasar de 2 días a 3 horas los días y noches quedan en null', () => {
+    const existing = { service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'day' };
+    expect(normalize({ service_duration_minutes: 180, service_duration_unit: 'hour' }, existing)).toMatchObject({
+      plan_duration_days: null,
+      plan_duration_nights: null,
+    });
   });
 
   it('P1-3: editar el nombre de un plan de 2880 min con 3 días/2 noches conserva los 3 días', () => {
@@ -139,9 +154,9 @@ describe('ProductsService.normalizePlanDurationDays (QUI-1090 B2)', () => {
     ).toMatchObject({ plan_duration_days: 2 });
   });
 
-  it('S8: un paquete de 90 minutos no cambia de modo (conserva plan_duration_days)', () => {
+  it('S3: un paquete de 90 minutos no tiene días', () => {
     const dto = normalize({ service_pricing_type: 'package', service_duration_minutes: 90, service_duration_unit: 'minute' });
-    expect(dto).not.toHaveProperty('plan_duration_days');
+    expect(dto).toMatchObject({ plan_duration_days: null, plan_duration_nights: null });
     expect(
       normalize({ name: 'Masaje' }, { service_pricing_type: 'package', service_duration_minutes: 90, plan_duration_days: null }),
     ).not.toHaveProperty('plan_duration_days');
@@ -218,12 +233,26 @@ describe('ProductsService.update — derivación de días desde edición masiva 
     expect(dto).toMatchObject({ service_duration_minutes: 2880, plan_duration_days: 2 });
   });
 
-  it('un paquete editado en lote a 90 min no cambia de modo (no recibe plan_duration_days)', async () => {
+  it('un paquete editado en lote a 90 min queda sin días (plan_duration_days = null)', async () => {
     const dto = await run(
       { service_duration_minutes: 90 },
       { service_pricing_type: 'package', service_duration_minutes: 60, service_duration_unit: 'minute', plan_duration_days: null },
     );
-    expect(dto).toBeDefined();
-    expect(dto).not.toHaveProperty('plan_duration_days');
+    expect(dto).toMatchObject({ plan_duration_days: null, plan_duration_nights: null });
+  });
+});
+
+describe('plan_price_mode en el DTO de producto (S2)', () => {
+  const errorsFor = async (cls: any, value: unknown) => {
+    const dto = plainToInstance(cls, { name: 'Plan', base_price: 10, plan_price_mode: value });
+    const errors = await validate(dto as object, { skipMissingProperties: true });
+    return errors.filter((e) => e.property === 'plan_price_mode');
+  };
+
+  it.each([CreateProductDto, UpdateProductDto])('%p acepta per_group y per_person y rechaza otro valor', async (cls) => {
+    expect(await errorsFor(cls, 'per_group')).toHaveLength(0);
+    expect(await errorsFor(cls, 'per_person')).toHaveLength(0);
+    expect(await errorsFor(cls, undefined)).toHaveLength(0);
+    expect(await errorsFor(cls, 'tiers')).toHaveLength(1);
   });
 });

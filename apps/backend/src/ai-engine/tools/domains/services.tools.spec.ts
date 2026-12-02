@@ -157,17 +157,14 @@ describe('services.tools · manage_service', () => {
   });
 
   describe('camino feliz', () => {
-    it('create: servicio de 3 días en modo Plan con tramos y prestador', async () => {
+    it('create: servicio de 3 días en modo Plan por persona con prestador', async () => {
       const { deps, preview, run } = build();
       deps.providersService.findOne.mockResolvedValue({ id: 4, display_name: 'Guía Ana' });
       deps.productsService.create.mockResolvedValue({ id: 77, name: 'Tour Eje Cafetero' });
-      deps.servicePlansService.replacePaxPrices.mockResolvedValue([
-        { min_pax: 1, max_pax: 4, price: 900000 },
-      ]);
       const args = {
         action: 'create',
         name: 'Tour Eje Cafetero',
-        base_price: 0,
+        base_price: 900000,
         duration: 3,
         duration_unit: 'day',
         provider_ids: [4],
@@ -175,7 +172,7 @@ describe('services.tools · manage_service', () => {
           duration_days: 3,
           duration_nights: 2,
           departure_mode: 'fixed',
-          pax_prices: [{ min_pax: 1, max_pax: 4, price: 900000 }],
+          price_mode: 'per_person',
         },
       };
 
@@ -189,7 +186,7 @@ describe('services.tools · manage_service', () => {
           'service_pricing_type',
           'plan_duration_days',
           'plan_departure_mode',
-          'pax_prices',
+          'plan_price_mode',
           'provider_ids',
         ]),
       );
@@ -206,11 +203,10 @@ describe('services.tools · manage_service', () => {
           plan_duration_days: 3,
           plan_duration_nights: 2,
           plan_departure_mode: 'fixed',
+          plan_price_mode: 'per_person',
         }),
       );
-      expect(deps.servicePlansService.replacePaxPrices).toHaveBeenCalledWith(77, [
-        expect.objectContaining({ min_pax: 1, max_pax: 4, price: 900000 }),
-      ]);
+      expect(deps.servicePlansService.replacePaxPrices).not.toHaveBeenCalled();
       expect(deps.providersService.assignService).toHaveBeenCalledWith(4, 77);
       expect(answer.data.product_id).toBe(77);
       expect(answer.next_step).toContain('manage_service_plan');
@@ -306,19 +302,63 @@ describe('services.tools · manage_service', () => {
       expect(result.status).toBe('ok');
     });
 
-    it('si fallan los tramos, campos no los reporta como aplicados', async () => {
-      const { deps, run } = build();
-      deps.productsService.create.mockResolvedValue({ id: 90 });
-      deps.servicePlansService.replacePaxPrices.mockRejectedValue(new Error('Los tramos se solapan.'));
-      const answer = await run({
+    it('S16: pax_prices ya no existe: mensaje claro y no escribe nada', async () => {
+      const { deps, preview, run } = build();
+      const args = {
         action: 'create',
         name: 'Tour',
-        base_price: 0,
+        base_price: 10,
         booking_mode: 'free_booking',
-        plan: { duration_days: 2, pax_prices: [{ min_pax: 1, max_pax: 4, price: 10 }] },
+        plan: { price_mode: 'per_group', pax_prices: [{ min_pax: 1, max_pax: 4, price: 10 }] },
+      };
+      const result = await preview(args);
+      expect(result.status).toBe('error');
+      expect(result.message).toContain('plan.pax_prices ya no existe');
+      expect(result.message).toContain('plan.price_mode');
+      const answer = await run(args);
+      expect(answer.error).toContain('pax_prices ya no existe');
+      expect(deps.productsService.create).not.toHaveBeenCalled();
+    });
+
+    it('S16: plan.price_mode inválido se rechaza con los valores válidos', async () => {
+      const { run } = build();
+      const answer = await run({ action: 'create', name: 'Tour', base_price: 10, plan: { price_mode: 'tiers' } });
+      expect(answer.error).toContain('per_group, per_person');
+    });
+
+    it('S16: paquete por horas (3 h) es válido sin días ni noches y guarda price_mode', async () => {
+      const { deps, preview, run } = build();
+      deps.productsService.create.mockResolvedValue({ id: 91 });
+      const args = {
+        action: 'create',
+        name: 'Pasa Día',
+        base_price: 100000,
+        booking_mode: 'free_booking',
+        duration: 3,
+        duration_unit: 'hour',
+        plan: { price_mode: 'per_person', min_pax: 2, max_pax: 10 },
+      };
+      const result = await preview(args);
+      expect(result.status).toBe('ok');
+      expect(result.changes.map((c: any) => c.field)).not.toContain('plan_duration_days');
+      await run(args);
+      expect(deps.productsService.create).toHaveBeenCalledWith(
+        expect.objectContaining({ service_duration_minutes: 180, service_pricing_type: 'package', plan_price_mode: 'per_person' }),
+      );
+    });
+
+    it('S16: un paquete por horas rechaza plan.duration_days y duration_nights explícitos', async () => {
+      const { run } = build();
+      const answer = await run({
+        action: 'create',
+        name: 'Pasa Día',
+        base_price: 100000,
+        booking_mode: 'free_booking',
+        duration: 3,
+        duration_unit: 'hour',
+        plan: { duration_days: 2, duration_nights: 1 },
       });
-      expect(answer.summary).toContain('Pendiente: Precios por grupo no guardados');
-      expect(answer.data.campos).not.toContain('pax_prices');
+      expect(answer.error).toContain('dura menos de un día');
     });
 
     it('update sin cambios reales → error legible, sin escribir', async () => {
@@ -486,27 +526,6 @@ describe('services.tools · manage_service', () => {
       const result = await preview({ action: 'update', product_id: 77, plan: { duration_nights: 4 } });
       expect(result.status).toBe('error');
       expect(result.message).toContain('no pueden superar sus días');
-    });
-
-    it('rechaza tramos solapados sin escribir nada', async () => {
-      const { deps, preview, run } = build();
-      deps.productsService.findOne.mockResolvedValue(PACKAGE_ROW);
-      const args = {
-        action: 'update',
-        product_id: 77,
-        plan: {
-          pax_prices: [
-            { min_pax: 1, max_pax: 4, price: 900000 },
-            { min_pax: 4, max_pax: 8, price: 800000 },
-          ],
-        },
-      };
-      const result = await preview(args);
-      expect(result.status).toBe('error');
-      expect(result.message).toContain('1-4 y 4-8 personas se solapan');
-      await run(args);
-      expect(deps.productsService.update).not.toHaveBeenCalled();
-      expect(deps.servicePlansService.replacePaxPrices).not.toHaveBeenCalled();
     });
   });
 });

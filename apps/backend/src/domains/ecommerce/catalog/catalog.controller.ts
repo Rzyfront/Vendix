@@ -1,8 +1,9 @@
-import { Controller, Get, Param, ParseIntPipe, Query, Header } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseIntPipe, Post, Query, Header } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { CatalogService } from './catalog.service';
 import { ServicePlanPublicService } from './service-plan-public.service';
 import { CatalogQueryDto } from './dto/catalog-query.dto';
+import { PlanQuoteDto } from './dto/plan-quote.dto';
 import { Public } from '@common/decorators/public.decorator';
 
 @Controller('ecommerce/catalog')
@@ -72,6 +73,22 @@ export class CatalogController {
   @Header('Cache-Control', 'no-store')
   async getServicePlan(@Param('productId', ParseIntPipe) productId: number) {
     const data = await this.servicePlanPublic.getPublicPlan(productId);
+    return { success: true, data };
+  }
+
+  /**
+   * Cotiza un plan para un grupo (y evento o fecha): el precio sale del servidor
+   * con la misma regla que la reserva; el cliente no manda precio.
+   */
+  @Public()
+  @Throttle({ default: { limit: 100, ttl: 60000 } })
+  @Post('plans/:productId/quote')
+  @Header('Cache-Control', 'no-store')
+  async quoteServicePlan(
+    @Param('productId', ParseIntPipe) productId: number,
+    @Body() body: PlanQuoteDto,
+  ) {
+    const data = await this.servicePlanPublic.quotePlan(productId, body);
     return { success: true, data };
   }
 

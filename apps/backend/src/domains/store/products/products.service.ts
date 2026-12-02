@@ -1015,8 +1015,8 @@ export class ProductsService {
     } | null,
   ): void {
     // QUI-1090 (r2-P2-1): regla compartida; una unidad NULL guardada cuenta como 'minute'.
-    if (!shouldDerivePlanDays(dto, existing)) return;
-    const derived = derivePlanDurationDays({
+    const shouldDerive = shouldDerivePlanDays(dto, existing);
+    const effective = {
       service_duration_unit:
         dto.service_duration_unit !== undefined
           ? dto.service_duration_unit
@@ -1029,7 +1029,17 @@ export class ProductsService {
         dto.service_duration_minutes !== undefined
           ? dto.service_duration_minutes
           : (existing?.service_duration_minutes ?? null),
-    });
+    };
+    const derived = derivePlanDurationDays(effective);
+    // Un paquete con duración menor a un día (horas o minutos) no tiene días ni
+    // noches: ambos quedan en null aunque el cliente los mande.
+    const hasDuration = Number(effective.service_duration_minutes ?? 0) > 0;
+    if (effective.service_pricing_type === 'package' && hasDuration && derived == null) {
+      if (shouldDerive || dto.plan_duration_days !== undefined) dto.plan_duration_days = null;
+      if (shouldDerive || dto.plan_duration_nights !== undefined) dto.plan_duration_nights = null;
+      return;
+    }
+    if (!shouldDerive) return;
     if (derived != null) {
       dto.plan_duration_days = derived;
     }
@@ -3612,6 +3622,7 @@ export class ProductsService {
             // QUI-1060: el modal de reservas decide con estos si pide fecha fin o es un plan.
             service_duration_unit: product.service_duration_unit,
             plan_duration_days: product.plan_duration_days,
+            plan_price_mode: product.plan_price_mode ?? 'per_group',
             // QUI-1090 (B1): hora de llegada informada en servicios de varios días.
             service_arrival_time: product.service_arrival_time ?? null,
             image_url: signed_image_url || null,
@@ -3846,6 +3857,7 @@ export class ProductsService {
           // QUI-1060: el modal de reservas decide con estos si pide fecha fin o es un plan.
           service_duration_unit: product.service_duration_unit,
           plan_duration_days: product.plan_duration_days,
+          plan_price_mode: product.plan_price_mode ?? 'per_group',
           // QUI-1090 (B1): hora de llegada informada en servicios de varios días.
           service_arrival_time: product.service_arrival_time ?? null,
           image_url: signed_image_url || null,
@@ -4185,6 +4197,7 @@ export class ProductsService {
       plan_departure_mode: product.plan_departure_mode,
       plan_min_pax: product.plan_min_pax,
       plan_max_pax: product.plan_max_pax,
+      plan_price_mode: product.plan_price_mode ?? 'per_group',
       plan_includes: product.plan_includes,
       plan_excludes: product.plan_excludes,
       plan_recommendations: product.plan_recommendations,

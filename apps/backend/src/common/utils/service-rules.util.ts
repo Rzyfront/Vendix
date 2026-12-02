@@ -99,15 +99,41 @@ export function shouldDerivePlanDays(
   );
 }
 
+/** True when the service is a group package (any duration unit). */
+export function isGroupPackage(service: ServiceRuleFields | null | undefined): boolean {
+  return service?.service_pricing_type === 'package';
+}
+
+/**
+ * Days of a package: derived from the duration when it is in days; the stored
+ * `plan_duration_days` only counts in the legacy case with NO duration at all.
+ * A package shorter than one day (hours, minutes) has no days: null.
+ */
+export function planDaysOf(service: ServiceRuleFields | null | undefined): number | null {
+  if (!service) return null;
+  const derived = derivePlanDurationDays(service);
+  if (derived != null) return derived;
+  if (finiteNumber(service.service_duration_minutes) > 0) return null;
+  const days = finiteNumber(service.plan_duration_days);
+  return Number.isInteger(days) && days >= 1 ? days : null;
+}
+
+/** True for a group package that lasts one day or more (return date, nights, no time). */
+export function isMultiDayPlan(service: ServiceRuleFields | null | undefined): boolean {
+  return isGroupPackage(service) && (planDaysOf(service) ?? 0) >= 1;
+}
+
 /**
  * Minutes of a service that lasts one day or more, or null when it lasts less.
- * Uses the duration when it is in days; otherwise the days of a package.
+ * Uses the duration when it is in days; the stored package days only count in the
+ * legacy case without a duration (a 3-hour package is not a full day).
  */
 export function dayLongServiceMinutes(service: ServiceRuleFields | null | undefined): number | null {
   if (!service) return null;
   if (isDayLongDuration(service)) {
     return Math.max(finiteNumber(service.service_duration_minutes), MINUTES_PER_DAY);
   }
+  if (finiteNumber(service.service_duration_minutes) > 0) return null;
   const days = finiteNumber(service.plan_duration_days);
   if (service.service_pricing_type === 'package' && Number.isInteger(days) && days >= 1) {
     return days * MINUTES_PER_DAY;

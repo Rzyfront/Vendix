@@ -35,6 +35,7 @@ function buildDb() {
   const products: Row[] = [
     { id: 10, store_id: 1, state: 'active', product_type: 'service', service_pricing_type: 'package', plan_duration_days: 3, plan_duration_nights: 2, plan_departure_mode: 'both', plan_min_pax: 1, plan_max_pax: 8 },
     { id: 11, store_id: 1, state: 'active', product_type: 'service', service_pricing_type: 'per_hour', plan_duration_days: null },
+    { id: 12, store_id: 1, state: 'active', product_type: 'service', service_pricing_type: 'package', plan_duration_days: null, service_duration_minutes: 480, service_duration_unit: 'hour', plan_price_mode: 'per_person', plan_departure_mode: 'on_demand' },
     { id: 20, store_id: 2, state: 'active', product_type: 'service', service_pricing_type: 'package', plan_duration_days: 2, plan_departure_mode: 'fixed' },
   ];
   const providers: Row[] = [
@@ -237,6 +238,18 @@ describe('Itinerario del plan (QUI-1060 F2)', () => {
       await expectCode(service.reorderActivities(10, 1, [b.id]), 'SERVICE_PLAN_024');
       await expectCode(service.reorderActivities(10, 1, [b.id, other.id]), 'SERVICE_PLAN_024');
       await expectCode(service.reorderActivities(10, 1, [a.id, a.id]), 'SERVICE_PLAN_024');
+    });
+
+    it('un paquete por horas tiene un solo día de itinerario (día 1)', async () => {
+      const { service } = buildDb();
+      await expect(service.createActivity(12, { day_number: 1, title: 'Salida del muelle' })).resolves.toMatchObject({ day_number: 1 });
+      await expectCode(service.createActivity(12, { day_number: 2, title: 'No existe' }), 'SERVICE_PLAN_019');
+    });
+
+    it('getPlan expone cómo se cobra y si es de varios días', async () => {
+      const { service } = buildDb();
+      expect(await service.getPlan(12)).toMatchObject({ is_plan: true, is_multi_day: false, plan_price_mode: 'per_person' });
+      expect(await service.getPlan(10)).toMatchObject({ is_plan: true, is_multi_day: true, plan_price_mode: 'per_group' });
     });
 
     it('getPlan devuelve el itinerario ordenado por día y orden', async () => {

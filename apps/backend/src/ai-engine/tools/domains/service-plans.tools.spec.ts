@@ -87,21 +87,13 @@ describe('services.tools · manage_service_plan / get_service_plan', () => {
   });
 
   describe('set_plan', () => {
-    it('activa el modo Plan en un servicio por sesión y guarda los tramos', async () => {
+    it('activa el modo Plan en un servicio por sesión y guarda price_mode', async () => {
       const { deps, preview, run } = build();
-      deps.productsService.findOne.mockResolvedValue(SESSION_ROW);
-      deps.servicePlansService.replacePaxPrices.mockResolvedValue([]);
+      deps.productsService.findOne.mockResolvedValue({ ...SESSION_ROW, service_duration_minutes: null });
       const args = {
         action: 'set_plan',
         product_id: 21,
-        plan: {
-          duration_days: 3,
-          departure_mode: 'both',
-          pax_prices: [
-            { min_pax: 1, max_pax: 4, price: 500 },
-            { min_pax: 5, max_pax: 12, price: 400 },
-          ],
-        },
+        plan: { duration_days: 3, departure_mode: 'both', price_mode: 'per_person' },
       };
 
       const result = await preview(args);
@@ -110,7 +102,7 @@ describe('services.tools · manage_service_plan / get_service_plan', () => {
         'service_pricing_type',
         'plan_duration_days',
         'plan_departure_mode',
-        'pax_prices',
+        'plan_price_mode',
       ]);
 
       await run(args);
@@ -120,13 +112,25 @@ describe('services.tools · manage_service_plan / get_service_plan', () => {
           service_pricing_type: 'package',
           plan_duration_days: 3,
           plan_departure_mode: 'both',
+          plan_price_mode: 'per_person',
         }),
         { lean: true },
       );
-      expect(deps.servicePlansService.replacePaxPrices).toHaveBeenCalledWith(21, [
-        expect.objectContaining({ min_pax: 1, max_pax: 4, price: 500 }),
-        expect.objectContaining({ min_pax: 5, max_pax: 12, price: 400 }),
-      ]);
+      expect(deps.servicePlansService.replacePaxPrices).not.toHaveBeenCalled();
+    });
+
+    it('S16: set_plan sobre un servicio de 60 min lo deja como paquete por horas y rechaza días explícitos', async () => {
+      const { deps, run } = build();
+      deps.productsService.findOne.mockResolvedValue({ ...SESSION_ROW, service_duration_minutes: 60, service_duration_unit: 'minute' });
+      const ok = await run({ action: 'set_plan', product_id: 21, plan: { price_mode: 'per_group' } });
+      expect(ok.error).toBeUndefined();
+      expect(deps.productsService.update).toHaveBeenCalledWith(
+        21,
+        expect.objectContaining({ service_pricing_type: 'package', plan_price_mode: 'per_group' }),
+        { lean: true },
+      );
+      const bad = await run({ action: 'set_plan', product_id: 21, plan: { duration_days: 3 } });
+      expect(bad.error).toContain('dura menos de un día');
     });
 
     it('r2-P1-A: en un plan de 2880 min sin cambiar la duración, duration_days: 3 explícito se acepta', async () => {
@@ -155,7 +159,7 @@ describe('services.tools · manage_service_plan / get_service_plan', () => {
       expect(deps.productsService.update).not.toHaveBeenCalled();
     });
 
-    it('rechaza departure_mode inválido y tramos con mínimo mayor que máximo', async () => {
+    it('rechaza departure_mode inválido y pax_prices (ya no existen)', async () => {
       const { deps, run } = build();
       deps.productsService.findOne.mockResolvedValue(PLAN_ROW);
       expect((await run({ action: 'set_plan', product_id: 77, plan: { departure_mode: 'weekly' } })).error).toContain(
@@ -163,7 +167,7 @@ describe('services.tools · manage_service_plan / get_service_plan', () => {
       );
       expect(
         (await run({ action: 'set_plan', product_id: 77, plan: { pax_prices: [{ min_pax: 6, max_pax: 2, price: 1 }] } })).error,
-      ).toContain('mínimo mayor que el máximo');
+      ).toContain('pax_prices ya no existe');
       expect(deps.productsService.update).not.toHaveBeenCalled();
     });
   });
@@ -185,7 +189,7 @@ describe('services.tools · manage_service_plan / get_service_plan', () => {
       const result = await preview(args);
       expect(result.status).toBe('ok');
       expect(result.changes.map((c: any) => c.label)).toEqual(['Evento 2099-12-05', 'Evento 2099-12-12']);
-      expect(result.changes[0].to).toBe('cupo 12, precio por tramos');
+      expect(result.changes[0].to).toBe('cupo 12, precio del plan');
 
       const answer = await run(args);
       expect(deps.servicePlansService.createDeparture).toHaveBeenNthCalledWith(
@@ -415,7 +419,7 @@ describe('services.tools · manage_service_plan / get_service_plan', () => {
       expect(deps.productsService.update).not.toHaveBeenCalled();
     });
 
-    it('set_plan rechaza tramos solapados', async () => {
+    it('set_plan rechaza pax_prices con un mensaje claro', async () => {
       const { deps, run } = build();
       deps.productsService.findOne.mockResolvedValue(PLAN_ROW);
       const answer = await run({
@@ -423,7 +427,7 @@ describe('services.tools · manage_service_plan / get_service_plan', () => {
         product_id: 77,
         plan: { pax_prices: [{ min_pax: 1, max_pax: 5, price: 1 }, { min_pax: 3, max_pax: 8, price: 2 }] },
       });
-      expect(answer.error).toContain('se solapan');
+      expect(answer.error).toContain('pax_prices ya no existe');
       expect(deps.servicePlansService.replacePaxPrices).not.toHaveBeenCalled();
     });
   });
@@ -432,9 +436,11 @@ describe('services.tools · manage_service_plan / get_service_plan', () => {
     it('devuelve el servicio y su plan (días, salidas, tramos, actividades)', async () => {
       const { deps, readPlan } = build();
       deps.productsService.findOne.mockResolvedValue(PLAN_ROW);
-      const plan = { product_id: 77, is_plan: true, plan_duration_days: 3, departures: [], pax_prices: [], activities: [] };
-      deps.servicePlansService.getPlan.mockResolvedValue(plan);
+      const plan = { product_id: 77, is_plan: true, plan_duration_days: 3, departures: [], activities: [] };
+      deps.servicePlansService.getPlan.mockResolvedValue({ ...plan, pax_prices: [] });
       const answer = await readPlan({ product_id: 77, include_past: true });
+      // Los tramos retirados no se le muestran a Vex.
+      expect(answer).not.toHaveProperty('pax_prices');
       expect(answer).toEqual({
         ...plan,
         servicio: expect.objectContaining({ product_id: 77, tipo_de_cobro: 'package' }),

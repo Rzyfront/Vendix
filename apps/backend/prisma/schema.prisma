@@ -2396,6 +2396,8 @@ model products {
   /// Tamaño de grupo admitido (pax totales = adultos + niños).
   plan_min_pax                   Int?
   plan_max_pax                   Int?
+  /// Cómo se cobra el paquete: per_group = precio único del paquete, per_person = precio base por persona.
+  plan_price_mode                plan_price_mode_enum             @default(per_group)
   /// Ficha informativa del plan.
   plan_includes                  String?                          @db.Text
   plan_excludes                  String?                          @db.Text
@@ -17297,6 +17299,12 @@ enum service_plan_departure_mode_enum {
   both
 }
 
+/// Cómo se cobra un plan: precio único del paquete o precio por persona.
+enum plan_price_mode_enum {
+  per_group
+  per_person
+}
+
 /// QUI-1060: estado de una salida fija de un plan.
 enum service_plan_departure_status_enum {
   open
@@ -17314,6 +17322,8 @@ model service_plan_departures {
   capacity       Int
   seats_sold     Int                                @default(0)
   price_override Decimal?                           @db.Decimal(12, 2)
+  /// Hora de salida (HH:mm) de una salida fija de un paquete por horas. NULL = sin hora.
+  departure_time String?                            @db.VarChar(5)
   status         service_plan_departure_status_enum @default(open)
   notes          String?                            @db.Text
   created_at     DateTime                           @default(now()) @db.Timestamptz(6)

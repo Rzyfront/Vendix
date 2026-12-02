@@ -65,6 +65,12 @@ export class CreatePlanDepartureDto {
   @Max(9_999_999_999.99)
   price_override?: number | null;
 
+  /** Hora de salida (HH:mm) de una salida fija de un paquete por horas. */
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? (value.trim() === '' ? null : value.trim()) : value))
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, { message: 'La hora de salida debe tener formato HH:mm' })
+  departure_time?: string | null;
+
   @IsOptional()
   @IsString()
   @MaxLength(500)
@@ -89,6 +95,12 @@ export class UpdatePlanDepartureDto {
   @Min(0, { message: 'El precio del evento no puede ser negativo' })
   @Max(9_999_999_999.99)
   price_override?: number | null;
+
+  /** Hora de salida (HH:mm) de una salida fija de un paquete por horas. */
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? (value.trim() === '' ? null : value.trim()) : value))
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, { message: 'La hora de salida debe tener formato HH:mm' })
+  departure_time?: string | null;
 
   @IsOptional()
   @IsIn(['open', 'closed', 'cancelled'], { message: 'El estado del evento no es válido' })

@@ -24,6 +24,9 @@ function matches(row: Row, where: Row = {}): boolean {
 }
 
 const PLAN = {
+  name: 'Expedición Cabo',
+  base_price: 850_000,
+  plan_price_mode: 'per_group',
   state: 'active',
   available_for_ecommerce: true,
   is_sellable: true,
@@ -43,6 +46,8 @@ function build() {
     { ...PLAN, id: 11, store_id: 1, service_pricing_type: 'per_hour', plan_duration_days: null },
     { ...PLAN, id: 12, store_id: 1, plan_duration_days: 2, available_for_ecommerce: false },
     { ...PLAN, id: 20, store_id: 2, plan_duration_days: 2 },
+    // Paquete por horas (8 h): fecha + hora + personas, sin regreso.
+    { ...PLAN, id: 13, store_id: 1, name: 'Pasa Día', plan_duration_days: 1, service_duration_minutes: 480, service_duration_unit: 'hour', plan_price_mode: 'per_person', base_price: 100_000, plan_departure_mode: 'on_demand', plan_min_pax: 1 },
   ];
   const tiers: Row[] = [
     { store_id: 1, product_id: 10, min_pax: 2, max_pax: 4, price: 1_800_000 },
@@ -51,7 +56,7 @@ function build() {
   const day = (d: string) => new Date(`${d}T00:00:00.000Z`);
   const departures: Row[] = [
     { id: 1, store_id: 1, product_id: 10, departure_date: day('2000-01-10'), capacity: 10, seats_sold: 0, price_override: null, status: 'open' },
-    { id: 2, store_id: 1, product_id: 10, departure_date: day('2099-02-10'), capacity: 10, seats_sold: 4, price_override: 1_500_000, status: 'open', notes: 'interna' },
+    { id: 2, store_id: 1, product_id: 10, departure_date: day('2099-02-10'), departure_time: '06:30', capacity: 10, seats_sold: 4, price_override: 1_500_000, status: 'open', notes: 'interna' },
     { id: 3, store_id: 1, product_id: 10, departure_date: day('2099-03-10'), capacity: 10, seats_sold: 0, price_override: null, status: 'closed' },
     { id: 4, store_id: 1, product_id: 10, departure_date: day('2099-04-10'), capacity: 10, seats_sold: 0, price_override: null, status: 'cancelled' },
     { id: 5, store_id: 1, product_id: 10, departure_date: day('2099-05-10'), capacity: 6, seats_sold: 6, price_override: null, status: 'open' },
@@ -98,6 +103,11 @@ describe('ServicePlanPublicService (QUI-1060 F2)', () => {
     const plan = await build().getPublicPlan(10);
     expect(plan).toEqual({
       product_id: 10,
+      price_mode: 'per_group',
+      base_price: 850_000,
+      is_multi_day: true,
+      duration_minutes: null,
+      duration_unit: null,
       duration_days: 3,
       duration_nights: 2,
       arrival_time: null,
@@ -107,12 +117,25 @@ describe('ServicePlanPublicService (QUI-1060 F2)', () => {
       includes: 'Hotel y desayunos',
       excludes: 'Vuelos',
       recommendations: 'Bloqueador',
-      pax_prices: [{ min_pax: 2, max_pax: 4, price: 1_800_000 }],
-      departures: [{ departure_date: '2099-02-10', seats_available: 6, price: 1_500_000 }],
+      pax_prices: [],
+      departures: [{ id: 2, departure_date: '2099-02-10', departure_time: '06:30', seats_available: 6, price: 1_500_000 }],
       itinerary: [
         { day_number: 1, date: null, activities: [{ start_time: '07:00', title: 'Salida', description: 'Desde el hotel' }] },
         { day_number: 2, date: null, activities: [{ start_time: null, title: 'Lancha', description: null }] },
       ],
+    });
+  });
+
+  it('un paquete por horas no es de varios días: sin noches y con duración en minutos', async () => {
+    const plan = await build().getPublicPlan(13);
+    expect(plan).toMatchObject({
+      price_mode: 'per_person',
+      base_price: 100_000,
+      is_multi_day: false,
+      duration_minutes: 480,
+      duration_unit: 'hour',
+      duration_days: 1,
+      duration_nights: null,
     });
   });
 
@@ -136,5 +159,61 @@ describe('ServicePlanPublicService (QUI-1060 F2)', () => {
   it('un servicio que no es plan o no está publicado no tiene ficha de plan', async () => {
     await expect(build().getPublicPlan(11)).rejects.toMatchObject({ errorCode: 'PROD_FIND_001' });
     await expect(build().getPublicPlan(12)).rejects.toMatchObject({ errorCode: 'PROD_FIND_001' });
+  });
+});
+
+
+describe('ServicePlanPublicService.quotePlan (S7)', () => {
+  beforeEach(() => {
+    domainStoreId = 1;
+  });
+
+  it('por paquete: el precio es el del plan sin importar cuántas personas (dentro de mín–máx)', async () => {
+    const quote = await build().quotePlan(10, { date: '2099-07-01', pax_adults: 3, pax_children: 1 });
+    expect(quote).toEqual({
+      price: 850_000,
+      unit_price: 850_000,
+      price_mode: 'per_group',
+      total_pax: 4,
+      return_date: '2099-07-03',
+      label: 'Expedición Cabo (paquete para 4 personas)',
+    });
+  });
+
+  it('por persona: precio × personas y sin regreso en un paquete por horas', async () => {
+    const quote = await build().quotePlan(13, { date: '2099-07-01', pax_adults: 4 });
+    expect(quote).toEqual({
+      price: 400_000,
+      unit_price: 100_000,
+      price_mode: 'per_person',
+      total_pax: 4,
+      return_date: null,
+      label: 'Pasa Día (4 personas × $100.000)',
+    });
+  });
+
+  it('con evento: usa el precio del evento y su fecha', async () => {
+    const quote = await build().quotePlan(10, { departure_id: 2, pax_adults: 2 });
+    expect(quote).toMatchObject({ price: 1_500_000, return_date: '2099-02-12' });
+  });
+
+  it('valida mín–máx, adultos, cupos, evento y fecha pasada con el código del servidor', async () => {
+    const svc = build();
+    await expect(svc.quotePlan(10, { date: '2099-07-01', pax_adults: 1 })).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_010' });
+    await expect(svc.quotePlan(10, { date: '2099-07-01', pax_adults: 0, pax_children: 3 })).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_010' });
+    await expect(svc.quotePlan(10, { departure_id: 2, pax_adults: 7 })).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_008' });
+    await expect(svc.quotePlan(10, { departure_id: 3, pax_adults: 2 })).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_007' });
+    await expect(svc.quotePlan(10, { departure_id: 2, date: '2099-02-11', pax_adults: 2 })).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_014' });
+    await expect(svc.quotePlan(10, { date: '2001-01-01', pax_adults: 2 })).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_004' });
+  });
+
+  it('el modo de eventos se respeta: a fecha libre no admite evento', async () => {
+    await expect(build().quotePlan(13, { departure_id: 2, pax_adults: 2 })).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_012' });
+  });
+
+  it('otro dominio o un servicio que no es plan no se cotiza', async () => {
+    await expect(build().quotePlan(11, { date: '2099-07-01', pax_adults: 2 })).rejects.toMatchObject({ errorCode: 'PROD_FIND_001' });
+    domainStoreId = 2;
+    await expect(build().quotePlan(10, { date: '2099-07-01', pax_adults: 2 })).rejects.toMatchObject({ errorCode: 'PROD_FIND_001' });
   });
 });

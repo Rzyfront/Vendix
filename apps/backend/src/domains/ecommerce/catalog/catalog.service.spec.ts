@@ -1396,6 +1396,8 @@ describe('CatalogService public smart search (D.3)', () => {
         'is_available',
         'is_available_now',
         'is_featured',
+        // Paquete de varios días (true) o por horas/minutos (false).
+        'is_multi_day',
         'is_on_sale',
         // QUI-1060 F2: la tarjeta de un plan abre su ficha (booleano, sin datos internos).
         'is_plan',
@@ -1404,6 +1406,8 @@ describe('CatalogService public smart search (D.3)', () => {
         'next_available',
         // Duración del plan (número de días; null si no es plan).
         'plan_duration_days',
+        // Cómo se cobra el plan (per_group | per_person); null si no es plan.
+        'plan_price_mode',
         'preparation_time_minutes',
         'price_from',
         'price_unit',

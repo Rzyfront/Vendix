@@ -2,7 +2,9 @@ import {
   derivePlanDurationDays,
   dayLongServiceMinutes,
   findOverlappingTiers,
+  isMultiDayPlan,
   isPlanProduct,
+  planLineName,
   planReturnDate,
   resolvePlanPrice,
 } from './service-plan-pricing.util';
@@ -15,12 +17,20 @@ describe('service-plan-pricing.util (QUI-1060 modo Plan)', () => {
   ];
 
   describe('isPlanProduct', () => {
-    it('solo un servicio con precio tipo paquete y días es plan', () => {
+    it('todo paquete es plan, en cualquier unidad de duración', () => {
       expect(isPlanProduct({ service_pricing_type: 'package', plan_duration_days: 3 })).toBe(true);
-      expect(isPlanProduct({ service_pricing_type: 'package', plan_duration_days: null })).toBe(false);
+      expect(isPlanProduct({ service_pricing_type: 'package', plan_duration_days: null })).toBe(true);
       expect(isPlanProduct({ service_pricing_type: 'per_hour', plan_duration_days: 3 })).toBe(false);
       expect(isPlanProduct({ service_pricing_type: null, plan_duration_days: null })).toBe(false);
       expect(isPlanProduct(null)).toBe(false);
+    });
+  });
+
+  describe('isMultiDayPlan', () => {
+    it('solo un paquete de uno o más días es de varios días', () => {
+      expect(isMultiDayPlan({ service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'day' })).toBe(true);
+      expect(isMultiDayPlan({ service_pricing_type: 'package', service_duration_minutes: 480, service_duration_unit: 'hour', plan_duration_days: 1 })).toBe(false);
+      expect(isMultiDayPlan({ service_pricing_type: 'per_session', plan_duration_days: 3 })).toBe(false);
     });
   });
 
@@ -51,47 +61,58 @@ describe('service-plan-pricing.util (QUI-1060 modo Plan)', () => {
   });
 
   describe('resolvePlanPrice', () => {
-    it('cobra el tramo que contiene el total de personas', () => {
-      const result = resolvePlanPrice({ tiers, totalPax: 4 });
-      expect(result).toEqual({ ok: true, price: 2_000_000, source: 'tier', tier: tiers[1] });
-    });
-
-    it('el precio de la salida reemplaza al tramo', () => {
-      const result = resolvePlanPrice({ tiers, totalPax: 4, departureOverride: 1_800_000 });
-      expect(result).toEqual({ ok: true, price: 1_800_000, source: 'departure_override', tier: null });
-    });
-
-    it('sin tramo que aplique responde no_tier', () => {
-      expect(resolvePlanPrice({ tiers, totalPax: 9 })).toEqual({ ok: false, reason: 'no_tier' });
-      // S5: tener precio base no tapa un tramo faltante cuando la tienda definió tramos.
-      expect(resolvePlanPrice({ tiers, totalPax: 9, basePrice: 500_000 })).toEqual({ ok: false, reason: 'no_tier' });
-    });
-
-    it('QUI-1090 S5: sin tramos cobra el precio base; sin precio base sigue en no_tier', () => {
-      expect(resolvePlanPrice({ tiers: [], totalPax: 2, basePrice: 500_000 })).toEqual({
-        ok: true,
-        price: 500_000,
-        source: 'base',
-        tier: null,
+    it('per_group cobra el precio del paquete igual de N a M personas', () => {
+      const base = { basePrice: 850_000, priceMode: 'per_group' as const, minPax: 2, maxPax: 10 };
+      expect(resolvePlanPrice({ ...base, totalPax: 2 })).toEqual({
+        ok: true, price: 850_000, unitPrice: 850_000, source: 'base', priceMode: 'per_group', totalPax: 2,
       });
-      expect(resolvePlanPrice({ tiers: [], totalPax: 2 })).toEqual({ ok: false, reason: 'no_tier' });
-      // P2-1: un base de 0 no vende el plan gratis.
-      expect(resolvePlanPrice({ tiers: [], totalPax: 2, basePrice: 0 })).toEqual({ ok: false, reason: 'no_tier' });
-      expect(resolvePlanPrice({ tiers: [], totalPax: 5, maxPax: 4, basePrice: 500_000 })).toEqual({
-        ok: false,
-        reason: 'above_max',
+      expect(resolvePlanPrice({ ...base, totalPax: 10 })).toMatchObject({ ok: true, price: 850_000 });
+    });
+
+    it('per_person multiplica por el total de personas (adultos + niños)', () => {
+      expect(resolvePlanPrice({ basePrice: 850_000, priceMode: 'per_person', totalPax: 4 })).toEqual({
+        ok: true, price: 3_400_000, unitPrice: 850_000, source: 'base', priceMode: 'per_person', totalPax: 4,
       });
+    });
+
+    it('sin modo cobra por paquete', () => {
+      expect(resolvePlanPrice({ basePrice: 500_000, totalPax: 3 })).toMatchObject({ ok: true, price: 500_000, priceMode: 'per_group' });
+    });
+
+    it('el precio del evento reemplaza al base en ambos modos', () => {
+      expect(resolvePlanPrice({ basePrice: 1, departureOverride: 900_000, priceMode: 'per_group', totalPax: 4 })).toMatchObject({
+        ok: true, price: 900_000, unitPrice: 900_000, source: 'departure_override',
+      });
+      expect(resolvePlanPrice({ basePrice: 1, departureOverride: 900_000, priceMode: 'per_person', totalPax: 4 })).toMatchObject({
+        ok: true, price: 3_600_000, source: 'departure_override',
+      });
+    });
+
+    it('sin precio base (o en 0) responde no_price; nunca no_tier', () => {
+      expect(resolvePlanPrice({ totalPax: 2 })).toEqual({ ok: false, reason: 'no_price' });
+      expect(resolvePlanPrice({ totalPax: 2, basePrice: 0 })).toEqual({ ok: false, reason: 'no_price' });
     });
 
     it('respeta el mínimo y máximo del plan, también con override', () => {
-      expect(resolvePlanPrice({ tiers, totalPax: 1, minPax: 2 })).toEqual({ ok: false, reason: 'below_min' });
-      expect(
-        resolvePlanPrice({ tiers, totalPax: 7, maxPax: 6, departureOverride: 100 }),
-      ).toEqual({ ok: false, reason: 'above_max' });
+      expect(resolvePlanPrice({ basePrice: 1, totalPax: 1, minPax: 2 })).toEqual({ ok: false, reason: 'below_min' });
+      expect(resolvePlanPrice({ totalPax: 7, maxPax: 6, departureOverride: 100 })).toEqual({ ok: false, reason: 'above_max' });
     });
 
     it('un grupo vacío no tiene precio', () => {
-      expect(resolvePlanPrice({ tiers, totalPax: 0 })).toEqual({ ok: false, reason: 'no_pax' });
+      expect(resolvePlanPrice({ basePrice: 1, totalPax: 0 })).toEqual({ ok: false, reason: 'no_pax' });
+    });
+  });
+
+  describe('planLineName', () => {
+    it('por persona: «Plan (4 personas × $850.000)»', () => {
+      expect(planLineName('Plan Cabo', { priceMode: 'per_person', totalPax: 4, unitPrice: 850_000 })).toBe('Plan Cabo (4 personas × $850.000)');
+    });
+    it('por paquete: «Plan (paquete para 4 personas)»', () => {
+      expect(planLineName('Plan Cabo', { priceMode: 'per_group', totalPax: 4, unitPrice: 850_000 })).toBe('Plan Cabo (paquete para 4 personas)');
+      expect(planLineName('Plan Cabo', { priceMode: 'per_group', totalPax: 1, unitPrice: 1 })).toBe('Plan Cabo (paquete para 1 persona)');
+    });
+    it('acepta un formateador de dinero propio', () => {
+      expect(planLineName('P', { priceMode: 'per_person', totalPax: 2, unitPrice: 5 }, (v) => `COP ${v}`)).toBe('P (2 personas × COP 5)');
     });
   });
 });
@@ -116,7 +137,9 @@ describe('QUI-1090: reglas de servicios por días', () => {
 
   it('dayLongServiceMinutes: duración de un día o más, o los días de un paquete; null si dura horas', () => {
     expect(dayLongServiceMinutes({ service_duration_minutes: 2880 })).toBe(2880);
-    expect(dayLongServiceMinutes({ service_pricing_type: 'package', service_duration_minutes: 60, plan_duration_days: 2 })).toBe(2880);
+    // Un paquete con duración en horas ya no es de días aunque conserve plan_duration_days.
+    expect(dayLongServiceMinutes({ service_pricing_type: 'package', service_duration_minutes: 60, plan_duration_days: 2 })).toBeNull();
+    expect(dayLongServiceMinutes({ service_pricing_type: 'package', service_duration_minutes: null, plan_duration_days: 2 })).toBe(2880);
     // P2-2: un servicio que dejó de ser paquete no se reserva por días aunque conserve plan_duration_days.
     expect(dayLongServiceMinutes({ service_pricing_type: 'per_session', service_duration_minutes: 60, plan_duration_days: 2 })).toBeNull();
     expect(dayLongServiceMinutes({ service_duration_minutes: 60, plan_duration_days: null })).toBeNull();
