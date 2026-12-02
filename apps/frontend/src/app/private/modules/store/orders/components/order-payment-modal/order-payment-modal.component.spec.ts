@@ -108,7 +108,7 @@ describe('OrderPaymentModalComponent Fase 2 (paso 8) — cobro manual', () => {
   function setup(
     remaining: number,
     grandTotal: number,
-    payments: Array<Pick<Payment, 'state' | 'amount'>> = [],
+    payments: Array<Pick<Payment, 'state' | 'amount' | 'withheld_amount'>> = [],
   ): OrderPaymentModalComponent {
     const fixture = TestBed.createComponent(OrderPaymentModalComponent);
     fixture.componentRef.setInput('isCreditOrder', false);
@@ -182,6 +182,21 @@ describe('OrderPaymentModalComponent Fase 2 (paso 8) — cobro manual', () => {
     const component = setup(0, 38000.01, [{ state: 'succeeded', amount: 10000.02 }]);
     expect(component.chargeAmount()).toBe(27999.99);
     expect(component.collectorRemaining()).toBe(27999.99);
+  });
+
+  it('M1 — la retención practicada por el cliente salda la orden: no se sugiere cobrarla', () => {
+    // Venta de 100.000 a un agente retenedor: cobró 97.500 netos y retuvo 2.500.
+    const saldada = setup(2500, 100000, [
+      { state: 'succeeded', amount: 97500, withheld_amount: '2500.00' },
+    ]);
+    expect(saldada.chargeAmount()).toBe(0);
+    expect(saldada.collectorRemaining()).toBe(0);
+
+    // Abono parcial con retención: solo queda lo que falta tras neto + retención.
+    const parcial = setup(0, 100000, [
+      { state: 'succeeded', amount: 47500, withheld_amount: 2500 },
+    ]);
+    expect(parcial.chargeAmount()).toBe(50000);
   });
 
   it('conserva un saldo persistido menor al máximo real', () => {

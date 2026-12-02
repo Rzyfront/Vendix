@@ -1966,6 +1966,19 @@ export class OrdersService {
         refunds: {
           select: { state: true, amount: true },
         },
+        // QUI-576 / M1 — retenciones SUFRIDAS que el cliente agente retenedor
+        // practicó sobre el cobro: el detalle las muestra como línea propia e
+        // informativa (tipo + valor), no como saldo por cobrar. El monto que
+        // salda la orden sigue saliendo de `payments.withheld_amount`.
+        withholding_calculations: {
+          where: { role: 'suffered' },
+          select: {
+            id: true,
+            withholding_type: true,
+            withholding_amount: true,
+          },
+          orderBy: { id: 'asc' },
+        },
         // Reseña de experiencia de compra (null si no existe).
         order_review: {
           select: {

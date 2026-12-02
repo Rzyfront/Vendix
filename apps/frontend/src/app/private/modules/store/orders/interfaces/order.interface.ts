@@ -245,6 +245,16 @@ export interface Order {
   addresses_orders_shipping_address_idToaddresses?: Address;
   payments?: Payment[];
   /**
+   * QUI-576 / M1 — retenciones SUFRIDAS (el cliente agente retenedor las
+   * practicó sobre el cobro). Informativas: se declaran ante la DIAN, no son
+   * saldo por cobrar. Solo las trae el detalle (`GET /store/orders/:id`).
+   */
+  withholding_calculations?: Array<{
+    id: number;
+    withholding_type?: 'retefuente' | 'reteiva' | 'reteica' | null;
+    withholding_amount: number | string;
+  }>;
+  /**
    * QUI-1063 — presente solo cuando la orden nació de una reserva de hotel:
    * dice a qué reserva pertenece y los anticipos recibidos, para poder
    * seguirlos desde Órdenes antes del check-in.
@@ -726,7 +736,14 @@ export interface Payment {
   id: number;
   order_id: number;
   customer_id?: number;
+  /** Lo recaudado (neto). */
   amount: number;
+  /**
+   * QUI-576 — retención que el cliente agente retenedor practicó sobre este
+   * cobro (Decimal serializado). Lo que el pago SALDÓ de la orden es
+   * `amount + withheld_amount`; ver `order-settlement.util.ts`.
+   */
+  withheld_amount?: number | string | null;
   currency: string;
   state: PaymentStatus;
   receipt_s3_key?: string | null;
