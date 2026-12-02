@@ -397,6 +397,72 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
     });
   });
 
+  describe('auto-asignación del profesional (r2 P2-1, P2-2)', () => {
+    const twoProviders = [
+      { provider_id: 5, product_id: 20, provider: { id: 5, is_active: true, store_id: STORE } },
+      { provider_id: 8, product_id: 20, provider: { id: 8, is_active: true, store_id: STORE } },
+      { provider_id: 9, product_id: 20, provider: { id: 9, is_active: false, store_id: STORE } },
+      { provider_id: 66, product_id: 20, provider: { id: 66, is_active: true, store_id: OTHER_STORE } },
+    ];
+    const autoLine = (orderItemId: number) => ({
+      ...plainLine,
+      orderItemId,
+      booking: { ...plainLine.booking, provider_id: null },
+    });
+
+    it('bloquea antes de leer agendas a todos los profesionales activos que podrían asignarse, ordenados y una sola vez', async () => {
+      const db = memoryDb({ products, providerServices: twoProviders });
+      const { service } = build({ freeProviders: [{ id: 8 }] });
+      await db.$transaction(async (tx) => {
+        await service.createForOrder(tx, { storeId: STORE, orderId: 1, customerId: 9, lines: [autoLine(2)] });
+        expect(tx.$executeRawUnsafe.mock.calls.map((c: unknown[]) => c[1])).toEqual([
+          'booking_provider:3:5:2030-01-10',
+          'booking_provider:3:8:2030-01-10',
+        ]);
+        const lastLock = Math.max(...tx.$executeRawUnsafe.mock.invocationCallOrder);
+        expect(lastLock).toBeLessThan(tx.bookings.findMany.mock.invocationCallOrder[0]);
+      });
+      expect(db.state.bookings[0]).toMatchObject({ provider_id: 8 });
+    });
+
+    it('un deadlock de Postgres (40P01) llega como POS_BOOKING_SLOT_TAKEN (409), no como 500', async () => {
+      const db = memoryDb({ products, providerServices: twoProviders });
+      const { service } = build({ freeProviders: [{ id: 5 }] });
+      await expect(
+        db.$transaction(async (tx) => {
+          tx.$executeRawUnsafe.mockRejectedValueOnce(
+            Object.assign(new Error('Raw query failed. Code: `40P01`. Message: `deadlock detected`'), {
+              code: 'P2010',
+              meta: { code: '40P01' },
+            }),
+          );
+          return service.createForOrder(tx, { storeId: STORE, orderId: 1, customerId: 9, lines: [autoLine(2)] });
+        }),
+      ).rejects.toMatchObject({ errorCode: 'POS_BOOKING_SLOT_TAKEN' });
+      expect(db.state.bookings).toHaveLength(0);
+    });
+
+    it('dos líneas de la misma venta a la misma hora: la segunda recibe otro profesional libre', async () => {
+      const db = memoryDb({ products, providerServices: twoProviders });
+      const { service } = build({ freeProviders: [{ id: 5 }, { id: 8 }] });
+      await db.$transaction((tx) =>
+        service.createForOrder(tx, { storeId: STORE, orderId: 1, customerId: 9, lines: [autoLine(2), autoLine(3)] }),
+      );
+      expect(db.state.bookings.map((b) => b.provider_id)).toEqual([5, 8]);
+    });
+
+    it('si la misma venta ya ocupó a todos los libres: rechazo y nada se crea', async () => {
+      const db = memoryDb({ products, providerServices: twoProviders });
+      const { service } = build({ freeProviders: [{ id: 5 }] });
+      await expect(
+        db.$transaction((tx) =>
+          service.createForOrder(tx, { storeId: STORE, orderId: 1, customerId: 9, lines: [autoLine(2), autoLine(3)] }),
+        ),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(db.state.bookings).toHaveLength(0);
+    });
+  });
+
   describe('profesional sin estación: concurrencia y medianoche (P2-2, P3)', () => {
     it('toma pg_advisory_xact_lock(tienda, profesional, día) antes de revisar su agenda', async () => {
       const db = memoryDb({ products, providerServices });
@@ -480,7 +546,7 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
     const station = { requires_station: true };
     const plain = { requires_station: false };
     const orderBookings = () => [
-      { id: 1, store_id: STORE, order_id: 50, product_id: 10, product_variant_id: null, product: station, status: 'confirmed' },
+      { id: 1, booking_number: 'BKG-1', store_id: STORE, order_id: 50, product_id: 10, product_variant_id: null, product: station, status: 'confirmed' },
       { id: 2, store_id: STORE, order_id: 50, product_id: 20, product_variant_id: null, product: plain, status: 'confirmed' },
       { id: 3, store_id: STORE, order_id: 50, product_id: 20, product_variant_id: null, product: plain, status: 'pending' },
       { id: 4, store_id: STORE, order_id: 50, product_id: 20, product_variant_id: null, product: plain, status: 'completed' },
@@ -493,7 +559,7 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
       const cancelled = await db.$transaction((tx) =>
         service.cancelOrderBookings(tx, { storeId: STORE, orderId: 50, keepBookingIds: [], unclaimedLines: [] }),
       );
-      expect(cancelled).toEqual([1, 2, 3]);
+      expect(cancelled).toEqual({ cancelled: [1, 2, 3], keptWithDeposit: [] });
     });
 
     it('una línea conservada sin booking_id retiene UNA reserva sin estación de su producto; la de estación nunca', async () => {
@@ -507,7 +573,7 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
           unclaimedLines: [{ product_id: 20, product_variant_id: null }, { product_id: 10, product_variant_id: null }],
         }),
       );
-      expect(cancelled).toEqual([1, 3]);
+      expect(cancelled.cancelled).toEqual([1, 3]);
       expect(db.state.bookings.find((b) => b.id === 2)?.status).toBe('confirmed');
     });
 
@@ -517,7 +583,7 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
       const cancelled = await db.$transaction((tx) =>
         service.cancelOrderBookings(tx, { storeId: STORE, orderId: 50, keepBookingIds: [2] }),
       );
-      expect(cancelled).toEqual([1, 3]);
+      expect(cancelled.cancelled).toEqual([1, 3]);
       expect(db.state.bookings.map((b) => [b.id, b.status])).toEqual([
         [1, 'cancelled'], [2, 'confirmed'], [3, 'cancelled'], [4, 'completed'], [5, 'confirmed'],
       ]);
@@ -527,14 +593,38 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
       ]);
     });
 
-    it('con skipWithDeposit conserva la reserva con anticipo', async () => {
+    it('con skipWithDeposit conserva la reserva con anticipo y la devuelve para avisar (r2 P2-4)', async () => {
       const db = memoryDb({ products, bookings: orderBookings(), deposits: [{ store_id: STORE, booking_id: 1 }] });
       const { service } = build();
       const cancelled = await db.$transaction((tx) =>
         service.cancelOrderBookings(tx, { storeId: STORE, orderId: 50, skipWithDeposit: true }),
       );
-      expect(cancelled).toEqual([2, 3]);
+      expect(cancelled).toEqual({ cancelled: [2, 3], keptWithDeposit: [{ id: 1, booking_number: 'BKG-1' }] });
       expect(db.state.bookings.find((b) => b.id === 1)?.status).toBe('confirmed');
+    });
+
+    it('con rejectWithDeposit (PUT /items) rechaza con ORDER_BOOKING_HAS_DEPOSIT y no cancela nada (r2 P1)', async () => {
+      const db = memoryDb({ products, bookings: orderBookings(), deposits: [{ store_id: STORE, booking_id: 1 }] });
+      const { service, coordinator } = build();
+      await expect(
+        db.$transaction((tx) =>
+          service.cancelOrderBookings(tx, { storeId: STORE, orderId: 50, keepBookingIds: [], rejectWithDeposit: true }),
+        ),
+      ).rejects.toMatchObject({
+        errorCode: 'ORDER_BOOKING_HAS_DEPOSIT',
+        message: 'La reserva BKG-1 tiene anticipo; cancélala desde Reservas.',
+      });
+      expect(coordinator.releaseBooking).not.toHaveBeenCalled();
+      expect(db.state.bookings.filter((b) => b.status === 'cancelled')).toHaveLength(0);
+    });
+
+    it('con rejectWithDeposit y la reserva con anticipo conservada: cancela las demás sin rechazo', async () => {
+      const db = memoryDb({ products, bookings: orderBookings(), deposits: [{ store_id: STORE, booking_id: 1 }] });
+      const { service } = build();
+      const result = await db.$transaction((tx) =>
+        service.cancelOrderBookings(tx, { storeId: STORE, orderId: 50, keepBookingIds: [1], rejectWithDeposit: true }),
+      );
+      expect(result).toEqual({ cancelled: [2, 3], keptWithDeposit: [] });
     });
 
     it('relinkKeptBookings apunta la reserva conservada a la línea recreada', async () => {

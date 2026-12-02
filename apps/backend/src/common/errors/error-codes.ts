@@ -1789,6 +1789,14 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'The order_id does not belong to the store in context.',
   },
+  // QUI-1089 r2 — PUT /items would cancel a booking that holds a deposit
+  // (service_deposits): its money is settled from Reservations, never here.
+  ORDER_BOOKING_HAS_DEPOSIT: {
+    code: 'ORDER_BOOKING_HAS_DEPOSIT',
+    httpStatus: 409,
+    devMessage:
+      'Removing this line would cancel a booking with a deposit; cancel it from Reservations.',
+  },
   // QUI-1089 — booking blocks travel only with a new POS sale; an adopted
   // order schedules its lines through PUT /store/orders/:id/items.
   POS_BOOKING_ADOPTED_ORDER: {

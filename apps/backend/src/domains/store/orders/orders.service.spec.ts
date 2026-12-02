@@ -5202,7 +5202,7 @@ describe('OrdersService', () => {
           assertBlock: jest.fn(),
           assertCustomer: jest.fn(),
           createForOrder: jest.fn().mockResolvedValue([501]),
-          cancelOrderBookings: jest.fn().mockResolvedValue([]),
+          cancelOrderBookings: jest.fn().mockResolvedValue({ cancelled: [], keptWithDeposit: [] }),
           relinkKeptBookings: jest.fn().mockResolvedValue(undefined),
           announceCreated: jest.fn().mockResolvedValue(undefined),
         };
@@ -5260,6 +5260,7 @@ describe('OrdersService', () => {
           orderId: 700,
           keepBookingIds: [],
           unclaimedLines: [expect.objectContaining({ product_id: 1, quantity: 2 })],
+          rejectWithDeposit: true,
         });
         // Cancelled inside the same transaction, before the lines are recreated.
         expect(lineBookings.cancelOrderBookings.mock.invocationCallOrder[0]).toBeLessThan(
@@ -5275,12 +5276,28 @@ describe('OrdersService', () => {
           orderId: 700,
           keepBookingIds: [3],
           unclaimedLines: [],
+          rejectWithDeposit: true,
         });
         expect(lineBookings.relinkKeptBookings).toHaveBeenCalledWith(mockPrismaService, {
           storeId: 1,
           orderId: 700,
           links: [{ bookingId: 3, orderItemId: 61 }],
         });
+        expect(lineBookings.createForOrder).not.toHaveBeenCalled();
+      });
+
+      it('r2 P1: quitar la línea de una reserva con anticipo rechaza el PUT completo y no recrea líneas', async () => {
+        arrangeBooking();
+        lineBookings.cancelOrderBookings.mockRejectedValue(
+          new VendixHttpException(
+            ErrorCodes.ORDER_BOOKING_HAS_DEPOSIT,
+            'La reserva BKG-1 tiene anticipo; cancélala desde Reservas.',
+          ),
+        );
+        await expect(
+          service.updateOrderItems(700, { items: [{ ...serviceLine, quantity: 2 }] } as any),
+        ).rejects.toMatchObject({ errorCode: 'ORDER_BOOKING_HAS_DEPOSIT' });
+        expect(mockPrismaService.order_items.create).not.toHaveBeenCalled();
         expect(lineBookings.createForOrder).not.toHaveBeenCalled();
       });
 

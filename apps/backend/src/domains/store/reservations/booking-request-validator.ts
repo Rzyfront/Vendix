@@ -23,6 +23,12 @@ export interface BookingRequestCheck {
   isOpenEnded?: boolean;
   /** QUI-1060: a plan is sold by departures and seats, not by provider slots. */
   isPlan?: boolean;
+  /**
+   * QUI-1089 r2 — extra check for auto-assignment, read with the caller's
+   * transaction: the first available professional that also passes it is
+   * assigned (a POS sale skips the ones its earlier lines already booked).
+   */
+  isProviderFree?: (providerId: number) => Promise<boolean>;
 }
 
 /**
@@ -84,8 +90,15 @@ export class BookingRequestValidator {
           undefined,
           input.endDate,
         );
-        if (availableProviders.length > 0) {
-          resolvedProviderId = availableProviders[0].id;
+        for (const candidate of availableProviders) {
+          if (!input.isProviderFree || (await input.isProviderFree(candidate.id))) {
+            resolvedProviderId = candidate.id;
+            break;
+          }
+        }
+        if (availableProviders.length > 0 && !resolvedProviderId) {
+          // Every free professional is taken by this same sale.
+          throw new ConflictException('El horario solicitado no esta disponible');
         }
         // Providers exist but none is free: the availability check below rejects.
       }

@@ -37,6 +37,21 @@ export interface OrderLineBookingInput {
   booking: OrderLineBookingBlock;
 }
 
+export interface CancelOrderBookingsResult {
+  /** Bookings cancelled (allocation released). */
+  cancelled: number[];
+  /** Bookings left active because they hold a deposit (`skipWithDeposit`). */
+  keptWithDeposit: Array<{ id: number; booking_number: string }>;
+}
+
+/** Postgres deadlock (40P01), raw or wrapped by Prisma. */
+export function isDeadlockError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { code?: unknown; meta?: { code?: unknown }; message?: unknown };
+  if (e.code === '40P01' || e.meta?.code === '40P01') return true;
+  return typeof e.message === 'string' && /40P01|deadlock detected/i.test(e.message);
+}
+
 /** States that still hold the provider's time. */
 const PROVIDER_BUSY_STATES = [
   'pending',
@@ -123,15 +138,57 @@ export class OrderLineBookingsService {
   ): Promise<number[]> {
     if (input.lines.length === 0) return [];
     this.assertCustomer(input.customerId, true);
-    // P2-2: serialize concurrent sales of the same professional and day
-    // before checking their agenda. All keys first, in a fixed order, so two
-    // sales never wait on each other in opposite order.
-    await this.lockProviderDays(tx, input.storeId, input.lines.map((line) => line.booking));
-    const ids: number[] = [];
-    for (const line of input.lines) {
-      ids.push(await this.createOne(tx, { ...input, customerId: input.customerId!, line }));
+    try {
+      // P2-2: serialize concurrent sales of the same professional and day
+      // before checking their agenda. All keys first, in a fixed order, so two
+      // sales never wait on each other in opposite order. r2 P2-1: a line
+      // without professional may be auto-assigned any active professional of
+      // its service, so all of them are locked here too (never later).
+      const lockBlocks = await this.withAutoAssignCandidates(tx, input.storeId, input.lines);
+      await this.lockProviderDays(tx, input.storeId, lockBlocks);
+      const ids: number[] = [];
+      for (const line of input.lines) {
+        ids.push(await this.createOne(tx, { ...input, customerId: input.customerId!, line }));
+      }
+      return ids;
+    } catch (error: unknown) {
+      // r2 P2-1: Postgres aborts one of two crossing sales with 40P01; the
+      // cashier gets the same clear 409 as a taken slot, never a 500.
+      if (isDeadlockError(error)) {
+        throw new VendixHttpException(
+          ErrorCodes.POS_BOOKING_SLOT_TAKEN,
+          'Otra venta estaba agendando al mismo profesional. Intenta de nuevo.',
+          { stage: 'booking_create' },
+        );
+      }
+      throw error;
     }
-    return ids;
+  }
+
+  /**
+   * Lock blocks of the sale: each line with its professional, and each line
+   * without one once per active professional that could be auto-assigned.
+   */
+  private async withAutoAssignCandidates(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    lines: OrderLineBookingInput[],
+  ): Promise<OrderLineBookingBlock[]> {
+    const blocks: OrderLineBookingBlock[] = [];
+    for (const line of lines) {
+      blocks.push(line.booking);
+      if (line.booking.provider_id) continue;
+      const candidates = await tx.provider_services.findMany({
+        where: { product_id: line.productId, provider: { store_id: storeId } },
+        include: { provider: { select: { id: true, is_active: true } } },
+      });
+      for (const candidate of candidates) {
+        if (candidate.provider.is_active) {
+          blocks.push({ ...line.booking, provider_id: candidate.provider.id });
+        }
+      }
+    }
+    return blocks;
   }
 
   async createOne(
@@ -186,10 +243,14 @@ export class OrderLineBookingsService {
       startTime: b.start_time!,
       endTime: b.end_time!,
       endDate,
+      // r2 P2-2: the auto-assigned professional must also be free of the
+      // bookings this same sale already created (read with the transaction).
+      isProviderFree: product.requires_station
+        ? undefined
+        : async (candidateId) => !(await this.findProviderConflict(tx, storeId, { ...b, provider_id: candidateId })),
     });
     if (!product.requires_station && providerId) {
-      // A professional auto-assigned above was not in the lock keys: lock now.
-      if (!b.provider_id) await this.lockProviderDays(tx, storeId, [{ ...b, provider_id: providerId }]);
+      // Every candidate professional was locked by `createForOrder`.
       await this.assertProviderFree(tx, storeId, { ...b, provider_id: providerId });
     }
 
@@ -254,8 +315,10 @@ export class OrderLineBookingsService {
    * keeps one booking WITHOUT station of its product/variant. Station lines
    * always name their booking (SERVICE_BOOKING_001), so they never claim.
    * `skipWithDeposit` leaves untouched a booking with deposit movements: its
-   * money is settled from the booking (`ReservationsService.cancel`).
-   * Returns the cancelled ids.
+   * money is settled from the booking (`ReservationsService.cancel`), and it
+   * is returned in `keptWithDeposit` so the caller warns the operator.
+   * `rejectWithDeposit` (r2 P1, `PUT /items`) throws ORDER_BOOKING_HAS_DEPOSIT
+   * instead, before anything is cancelled.
    */
   async cancelOrderBookings(
     tx: Prisma.TransactionClient,
@@ -265,8 +328,9 @@ export class OrderLineBookingsService {
       keepBookingIds?: Iterable<number>;
       unclaimedLines?: ReadonlyArray<{ product_id?: number | null; product_variant_id?: number | null }>;
       skipWithDeposit?: boolean;
+      rejectWithDeposit?: boolean;
     },
-  ): Promise<number[]> {
+  ): Promise<CancelOrderBookingsResult> {
     const keep = new Set(input.keepBookingIds ?? []);
     const active = await tx.bookings.findMany({
       where: {
@@ -274,7 +338,13 @@ export class OrderLineBookingsService {
         order_id: input.orderId,
         status: { in: [...CANCELLABLE_WITH_ORDER_STATES] },
       },
-      select: { id: true, product_id: true, product_variant_id: true, product: { select: { requires_station: true } } },
+      select: {
+        id: true,
+        booking_number: true,
+        product_id: true,
+        product_variant_id: true,
+        product: { select: { requires_station: true } },
+      },
       orderBy: { id: 'asc' },
     });
     const claims = [...(input.unclaimedLines ?? [])];
@@ -292,16 +362,29 @@ export class OrderLineBookingsService {
         return false;
       })
       .map((booking) => booking.id);
-    if (toCancel.length > 0 && input.skipWithDeposit) {
+    const keptWithDeposit: CancelOrderBookingsResult['keptWithDeposit'] = [];
+    if (toCancel.length > 0 && (input.skipWithDeposit || input.rejectWithDeposit)) {
       const withDeposit = await tx.service_deposits.findMany({
         where: { store_id: input.storeId, booking_id: { in: toCancel } },
         select: { booking_id: true },
       });
       const held = new Set(withDeposit.map((d) => d.booking_id));
-      if (held.size > 0) {
+      const heldRows = active.filter((booking) => held.has(booking.id));
+      if (heldRows.length > 0 && input.rejectWithDeposit) {
+        const numbers = heldRows.map((booking) => booking.booking_number).join(', ');
+        throw new VendixHttpException(
+          ErrorCodes.ORDER_BOOKING_HAS_DEPOSIT,
+          `La reserva ${numbers} tiene anticipo; cancélala desde Reservas.`,
+          { stage: 'booking_cancel', booking_ids: heldRows.map((booking) => booking.id) },
+        );
+      }
+      if (heldRows.length > 0) {
         this.logger.warn(
           `Order ${input.orderId}: bookings ${[...held].join(',')} kept (deposit to settle from the booking)`,
         );
+      }
+      for (const booking of heldRows) {
+        keptWithDeposit.push({ id: booking.id, booking_number: booking.booking_number });
       }
       toCancel = toCancel.filter((id) => !held.has(id));
     }
@@ -312,7 +395,7 @@ export class OrderLineBookingsService {
         data: { status: 'cancelled', updated_at: new Date() },
       });
     }
-    return toCancel;
+    return { cancelled: toCancel, keptWithDeposit };
   }
 
   /**
@@ -404,12 +487,27 @@ export class OrderLineBookingsService {
     storeId: number,
     b: OrderLineBookingBlock,
   ): Promise<void> {
+    if (await this.findProviderConflict(tx, storeId, b)) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_BOOKING_SLOT_TAKEN,
+        'El profesional ya tiene una cita en ese horario. Elige otro horario.',
+        { stage: 'booking_create', date: b.date, start_time: b.start_time },
+      );
+    }
+  }
+
+  /** Active booking of the professional overlapping the slot (read with `tx`). */
+  private async findProviderConflict(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    b: OrderLineBookingBlock,
+  ): Promise<boolean> {
     const day = b.date!.slice(0, 10);
     const span = bookingMinuteSpan(
       { date: day, start_time: b.start_time!, end_time: b.end_time! },
       day,
     );
-    if (span.endMin <= span.startMin) return;
+    if (span.endMin <= span.startMin) return false;
     const scanTo = bookingEndDateFor(day, b.start_time!, b.end_time!) ?? day;
     const candidates = await tx.bookings.findMany({
       where: {
@@ -422,14 +520,7 @@ export class OrderLineBookingsService {
       },
       select: { id: true, date: true, end_date: true, start_time: true, end_time: true },
     });
-    const taken = candidates.find((other) => spansOverlap(span, bookingMinuteSpan(other, day)));
-    if (taken) {
-      throw new VendixHttpException(
-        ErrorCodes.POS_BOOKING_SLOT_TAKEN,
-        'El profesional ya tiene una cita en ese horario. Elige otro horario.',
-        { stage: 'booking_create', date: b.date, start_time: b.start_time },
-      );
-    }
+    return candidates.some((other) => spansOverlap(span, bookingMinuteSpan(other, day)));
   }
 
   /** Per-day `BKG-YYYYMMDD-NNNN`, same format as the reservations module. */

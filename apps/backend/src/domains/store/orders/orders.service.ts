@@ -3861,7 +3861,9 @@ export class OrdersService {
       // QUI-1089 (P1-1): every active booking of the order (with or without
       // station) whose line is not kept is cancelled and its allocation
       // released: a removed line or an emptied cart leaves no booking holding
-      // the station or the professional.
+      // the station or the professional. r2 P1: a booking with a deposit is
+      // never cancelled here (its money would stay held): the whole PUT is
+      // rejected with ORDER_BOOKING_HAS_DEPOSIT (POS and AI tool alike).
       const retainedBookingIds = dto.items
         .map((item) => item.booking_id)
         .filter((bookingId): bookingId is number => typeof bookingId === 'number');
@@ -3873,6 +3875,7 @@ export class OrdersService {
           unclaimedLines: dto.items.filter(
             (item) => item.product_id != null && typeof item.booking_id !== 'number' && !item.booking,
           ),
+          rejectWithDeposit: true,
         });
       } else {
         const existingStationBookings = await tx.bookings.findMany({
