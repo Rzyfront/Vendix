@@ -46,7 +46,7 @@ const REQUIRED_COLUMNS = [
   'purchase_order_payment_schedules.ap_payment_schedule_id',
   'ap_payment_schedules.paid_amount',
   'purchase_order_payment_allocations.amount',
-  // --- Retención sufrida saldada y reversada (20270115130000_withholding_settlement_columns) ---
+  // --- Retención sufrida saldada y reversada (20270116091000_withholding_settlement_columns) ---
   // Prisma nombra todas las columnas de `payments` y `refunds` en cada
   // SELECT: sin la migración, cobrar, listar órdenes, abrir caja o devolver
   // da 500.
