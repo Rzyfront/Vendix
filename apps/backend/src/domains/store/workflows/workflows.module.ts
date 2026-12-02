@@ -30,6 +30,7 @@ import { WorkflowEventsService } from './engine/workflow-events.service';
 import { WorkflowLoaderService } from './engine/workflow-loader.service';
 import { WorkflowOutboxDispatcher } from './engine/workflow-outbox.dispatcher';
 import { WorkflowAiStepService } from './engine/workflow-ai-step.service';
+import { WorkflowAiMediaService } from './engine/workflow-ai-media.service';
 import { WorkflowReferenceService } from './engine/workflow-reference.service';
 import { DossierWorkflowRequirementsService } from './engine/workflow-requirements.service';
 import { WorkflowStageService } from './engine/workflow-stage.service';
@@ -69,6 +70,7 @@ import { WorkflowMetricsService } from './metrics/workflow-metrics.service';
 import { WorkflowAnalyticsService } from './metrics/workflow-analytics.service';
 import { WorkflowAiService } from './ai/workflow-ai.service';
 import { WorkflowAiUsageController } from './ai/workflow-ai-usage.controller';
+import { WorkflowAiPlanService } from './ai/workflow-ai-plan.service';
 import { WorkflowAiUsageService } from './ai/workflow-ai-usage.service';
 import { WorkflowInsightsController } from './ai/workflow-insights.controller';
 import { WorkflowInsightsCron } from './ai/workflow-insights.cron';
@@ -224,6 +226,8 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     // P6.3: single gateway for every AI call of Flows (quota, ledger, alerts).
     WorkflowAiService,
     WorkflowAiUsageService,
+    // QUI-1094: plan gate of the AI nodes (flow level).
+    WorkflowAiPlanService,
     // P6.4: weekly AI narrative of the analytics (hourly cron, Monday 08:00 store time).
     WorkflowInsightsService,
     WorkflowInsightsCron,
@@ -245,6 +249,8 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     WorkflowEngineService,
     WorkflowOutboxDispatcher,
     WorkflowAiStepService,
+    // QUI-1094: audio AI nodes (transcription / voice).
+    WorkflowAiMediaService,
     WorkflowTimersCron,
     WorkflowScheduleCron,
     // P3.6: registros personalizados y su disparador por fecha.

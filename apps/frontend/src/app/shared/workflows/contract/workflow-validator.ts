@@ -41,6 +41,8 @@ import {
   WORKFLOW_AI_TASKS,
   WORKFLOW_AI_OUTPUT_TYPES,
   WORKFLOW_AI_FORBIDDEN_INPUT_TYPES,
+  WORKFLOW_AI_MEDIA_INPUT_TYPES,
+  WORKFLOW_AI_MEDIA_TASKS,
   WorkflowAiTask,
   SYSTEM_STAGE_TYPES,
   WorkflowFieldType,
@@ -2727,9 +2729,11 @@ function checkAi(
     bad("task", `la tarea de IA debe ser ${WORKFLOW_AI_TASKS.join(", ")}.`);
   }
   const ins = raw["instructions"];
+  // QUI-1094: the audio tasks need no instructions (an empty text is fine).
+  const media = taskOk && (WORKFLOW_AI_MEDIA_TASKS as readonly unknown[]).includes(task);
   if (
-    !isNonEmptyStr(ins) ||
-    ins.length > WORKFLOW_LIMITS.maxAiInstructions
+    !(media ? isStr(ins) : isNonEmptyStr(ins)) ||
+    (ins as string).length > WORKFLOW_LIMITS.maxAiInstructions
   ) {
     bad(
       "instructions",
@@ -2755,9 +2759,10 @@ function checkAi(
     }
     return [...seen];
   };
-  const inputs = keyList("inputs", WORKFLOW_LIMITS.maxAiInputs, 1);
+  const inputs = keyList("inputs", media ? 1 : WORKFLOW_LIMITS.maxAiInputs, 1);
   const single =
-    taskOk && (task === "classify" || task === "decide" || task === "summarize" || task === "draft");
+    taskOk &&
+    (media || task === "classify" || task === "decide" || task === "summarize" || task === "draft");
   const outputs = keyList(
     "outputs",
     single ? 1 : WORKFLOW_LIMITS.maxAiOutputs,
@@ -2770,6 +2775,14 @@ function checkAi(
     const f = fields.get(k);
     if (!f) {
       c.err("FIELD_UNKNOWN", `${path}.inputs`, `${L} lee el campo "${k}", que no está declarado.`, sk);
+    } else if (media) {
+      const allowed = WORKFLOW_AI_MEDIA_INPUT_TYPES[task as WorkflowAiTask] ?? [];
+      if (!allowed.includes(f.type)) {
+        bad(
+          "inputs",
+          `el campo "${k}" es de tipo ${f.type} y la tarea "${String(task)}" solo lee campos de tipo ${allowed.join(", ")}.`,
+        );
+      }
     } else if ((WORKFLOW_AI_FORBIDDEN_INPUT_TYPES as readonly string[]).includes(f.type)) {
       bad("inputs", `el campo "${k}" es de tipo ${f.type} y la IA no lo puede leer.`);
     }

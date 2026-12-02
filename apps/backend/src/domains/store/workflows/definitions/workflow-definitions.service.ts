@@ -168,8 +168,12 @@ export class WorkflowDefinitionsService {
       store_id,
       rows.map((r: any) => r.published_version_id),
     );
+    const locked = await this.aiLockedIds(store_id, rows);
     return {
-      data: rows.map((r: any) => this.present(r, versions.get(r.published_version_id) ?? null)),
+      data: rows.map((r: any) => ({
+        ...this.present(r, versions.get(r.published_version_id) ?? null),
+        ai_plan_locked: locked.has(r.id),
+      })),
       total,
       page,
       limit,
@@ -185,9 +189,11 @@ export class WorkflowDefinitionsService {
           row.published_version_id,
         ) ?? null)
       : null;
+    const locked = await this.aiLockedIds(store_id, [row]);
     return {
       ...this.present(row, version),
       has_unpublished_changes: this.hasUnpublishedChanges(row, version),
+      ai_plan_locked: locked.has(row.id),
     };
   }
 
@@ -608,6 +614,46 @@ export class WorkflowDefinitionsService {
       throw new VendixHttpException(ErrorCodes.WORKFLOW_DEFINITION_NOT_FOUND);
     }
     return row;
+  }
+
+  /**
+   * QUI-1094: flows whose PUBLISHED version has AI nodes while the plan lacks
+   * «Nodos de IA en flujos». They read as inactive with the upgrade notice.
+   */
+  private async aiLockedIds(
+    storeId: number,
+    rows: Array<{ id: number; published_version_id?: number | null }>,
+  ): Promise<Set<number>> {
+    const out = new Set<number>();
+    if (!this.planFeatures) return out;
+    const published = await this.loadVersionDefinitions(
+      storeId,
+      rows.map((r) => r.published_version_id),
+    );
+    const withAi = rows.filter((r) =>
+      definitionHasAiNodes(r.published_version_id ? published.get(r.published_version_id) : null),
+    );
+    if (withAi.length === 0) return out;
+    if (await this.planFeatures.isEnabled('ai_workflow_nodes', storeId)) return out;
+    for (const r of withAi) out.add(r.id);
+    return out;
+  }
+
+  private async loadVersionDefinitions(
+    storeId: number,
+    ids: Array<number | null | undefined>,
+  ): Promise<Map<number, WorkflowDefinitionV1>> {
+    const wanted = ids.filter((i): i is number => !!i);
+    const out = new Map<number, WorkflowDefinitionV1>();
+    if (wanted.length === 0) return out;
+    const rows = await this.prisma.workflow_versions.findMany({
+      where: { id: { in: wanted }, store_id: storeId },
+      select: { id: true, definition: true },
+    });
+    for (const r of rows as Array<{ id: number; definition: unknown }>) {
+      out.set(r.id, r.definition as WorkflowDefinitionV1);
+    }
+    return out;
   }
 
   private async versionSummaries(

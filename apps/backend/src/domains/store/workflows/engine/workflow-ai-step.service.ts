@@ -16,6 +16,7 @@ import {
   validateAiStepAnswer,
 } from './workflow-ai-step.logic';
 import { WorkflowAdvanceService } from './workflow-advance.service';
+import { WorkflowAiMediaService, isMediaTask } from './workflow-ai-media.service';
 import { WorkflowEngineService } from './workflow-engine.service';
 import {
   WorkflowIdempotencyConflict,
@@ -47,7 +48,13 @@ interface LoadedAiStep {
 }
 
 type Settlement =
-  | { answer: AiStepAnswer; model: string | null; tokens: WorkflowAiTokens }
+  | {
+      answer: AiStepAnswer;
+      model: string | null;
+      tokens: WorkflowAiTokens;
+      /** QUI-1094 `speak`: the generated audio joins the dossier. */
+      attach?: { fieldKey: string; fileId: number };
+    }
   | { failure: AiStepFailure };
 
 const SYSTEM = { type: 'system', id: null } as const;
@@ -96,6 +103,8 @@ export class WorkflowAiStepService {
     private readonly ai: WorkflowAiService,
     // QUI-1092: plan switch `ai_workflow_nodes_enabled`; absent = fail-open.
     @Optional() private readonly planFeatures?: PlanFeatureGateService,
+    // QUI-1094: audio nodes (transcribe / speak).
+    @Optional() private readonly media?: WorkflowAiMediaService,
   ) {
     warnIfPlanFeatureGateMissing(planFeatures, WorkflowAiStepService.name);
   }
@@ -110,6 +119,15 @@ export class WorkflowAiStepService {
       !(await this.planFeatures.isEnabled('ai_workflow_nodes', instance.store_id))
     ) {
       await this.pause(loaded, row);
+      return;
+    }
+    if (isMediaTask(stage.ai?.task)) {
+      if (!this.media) {
+        await this.settle(loaded, { failure: aiStepFailure('provider_error') });
+        return;
+      }
+      // A retryable provider failure throws here, like the text path.
+      await this.settle(loaded, await this.media.run(instance, definition, stage));
       return;
     }
     const result = await this.ai.run({
@@ -316,6 +334,9 @@ export class WorkflowAiStepService {
       },
       idempotencyKey: this.resolutionKey(fresh),
     });
+    if (outcome.attach && this.media) {
+      await this.media.attach(tx, fresh, stage, outcome.attach);
+    }
     await this.continueFlow(tx, { ...fresh, data, row_version: fresh.row_version + 1 }, stage);
   }
 

@@ -13,7 +13,9 @@ import {
   coerceSample,
   confidenceText,
   formatOutputValue,
+  isMediaTask,
   isSingleOutputTask,
+  maxInputsFor,
   testDataSize,
   withAiReview,
   withTask,
@@ -141,5 +143,28 @@ describe('stage-ai-config.utils', () => {
     expect(off.assignee).toBeUndefined();
     expect(off.due).toBeUndefined();
     expect(off.transitions).toEqual([{ on: 'auto', to: 'fin' }]);
+  });
+});
+
+describe('stage-ai-config.utils — nodos de audio (QUI-1094)', () => {
+  it('transcribir lee solo un campo Archivo y escribe texto', () => {
+    const t = ai({ task: 'transcribe', instructions: '', inputs: [], outputs: [] });
+    expect(allowedInputFields(FIELDS, t).map((f) => f.key)).toEqual(['adjunto']);
+    expect(allowedOutputFields(FIELDS, t).map((f) => f.key)).toEqual(['asunto', 'detalle', 'respuesta']);
+    expect(maxInputsFor('transcribe')).toBe(1);
+  });
+
+  it('voz lee un campo de texto y escribe un campo Archivo', () => {
+    const s = ai({ task: 'speak', instructions: '', inputs: [], outputs: [] });
+    expect(allowedInputFields(FIELDS, s).map((f) => f.key)).toEqual(['asunto', 'detalle', 'respuesta']);
+    expect(allowedOutputFields(FIELDS, s).map((f) => f.key)).toEqual(['adjunto']);
+  });
+
+  it('cambiar a transcribir deja solo entradas válidas y no pide instrucciones', () => {
+    const next = withTask(ai({ inputs: ['asunto', 'adjunto'], outputs: ['tipo'] }), 'transcribe', FIELDS);
+    expect(next.inputs).toEqual(['adjunto']);
+    expect(next.outputs).toEqual([]);
+    expect(isMediaTask('transcribe')).toBeTrue();
+    expect(aiConfigHints({ ...next, inputs: ['adjunto'], outputs: ['respuesta'] })).toEqual([]);
   });
 });

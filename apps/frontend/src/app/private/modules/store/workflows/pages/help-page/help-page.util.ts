@@ -38,6 +38,8 @@ const AI_TASK_LABEL: Record<WorkflowAiTask, string> = {
   summarize: 'Resumir',
   draft: 'Redactar',
   decide: 'Decidir la rama',
+  transcribe: 'Transcribir audio',
+  speak: 'Voz (texto a audio)',
 };
 
 const HOOK_LABEL: Record<WorkflowHookPoint, string> = {
