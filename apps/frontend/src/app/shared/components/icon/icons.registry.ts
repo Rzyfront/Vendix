@@ -130,6 +130,7 @@ import {
   Smartphone,
   Send,
   Zap,
+  Rocket,
   Monitor,
   Bell,
   FilterX,
@@ -557,6 +558,8 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
   smartphone: Smartphone,
   send: Send,
   zap: Zap,
+  // cuotas-ia-planes: IA x10 Turbo badge (R30).
+  rocket: Rocket,
   monitor: Monitor,
   bell: Bell,
   'filter-x': FilterX,
