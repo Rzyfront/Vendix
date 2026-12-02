@@ -248,6 +248,39 @@ const DISMISS_KEY_PREFIX = 'vendix:weekly-report:dismissed';
         outline: 2px solid #ec4899;
         outline-offset: -1px;
       }
+
+      /*
+       * Phones: hard cap of 60px at rest (padding, border and the options
+       * button included). No overflow:hidden on the root so the options
+       * menu can still drop below the banner.
+       */
+      @media (max-width: 640px) {
+        .wr-banner {
+          box-sizing: border-box;
+          min-height: 0;
+          max-height: 60px;
+        }
+        .wr-banner__open {
+          overflow: hidden;
+          gap: 0.5rem;
+          padding: 0.5rem 0.25rem 0.5rem 0.75rem;
+        }
+        .wr-banner__icon {
+          width: 1.75rem;
+          height: 1.75rem;
+        }
+        .wr-banner__title,
+        .wr-banner__detail {
+          overflow: hidden;
+          white-space: nowrap;
+          text-overflow: ellipsis;
+          line-height: 1.125rem;
+        }
+        .wr-banner__menu-btn {
+          min-width: 2.5rem;
+          min-height: 2.5rem;
+        }
+      }
     `,
   ],
 })
