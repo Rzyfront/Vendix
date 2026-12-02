@@ -39,6 +39,7 @@ const buildToastStub = () =>
   ({
     success: (_msg: string) => undefined,
     error: (_msg: string) => undefined,
+    warning: (_msg: string) => undefined,
   }) as unknown as ToastService;
 
 /**
@@ -180,6 +181,282 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
     expect(Array.isArray(body.payment_installments)).toBe(true);
     expect(body.payment_installments.length).toBe(2);
     req.flush({ data: { id: 1, payment_plan: 'installments' } });
+  });
+
+  // QUI-713 — mismo defecto que el paso Pago del wizard: CUOTAS no se
+  // autorrellena al borrarlo. Se usa el `<input>` real del template.
+  describe('QUI-713 — campo CUOTAS del plan', () => {
+    function openInstallments(): HTMLInputElement {
+      const btn = fixture.nativeElement.querySelector(
+        'button[aria-label="Crédito con cuotas"]',
+      ) as HTMLButtonElement;
+      btn.click();
+      fixture.detectChanges();
+      const el = fixture.nativeElement.querySelector(
+        'input.po-installments-input',
+      ) as HTMLInputElement;
+      expect(el).withContext('input CUOTAS').not.toBeNull();
+      return el;
+    }
+
+    function fire(el: HTMLInputElement, value: string, kind: 'input' | 'change'): void {
+      el.value = value;
+      el.dispatchEvent(new Event(kind));
+      fixture.detectChanges();
+    }
+
+    it('borrar CUOTAS y teclear 4 deja 4 cuotas (no 14)', () => {
+      const el = openInstallments();
+      expect(el.value).toBe('2');
+      fire(el, '', 'input');
+      expect(el.value).toBe('');
+      expect(component.installmentsArray.length).toBe(2);
+      fire(el, '4', 'input');
+      expect(component.installmentsArray.length).toBe(2);
+      fire(el, '4', 'change');
+      expect(el.value).toBe('4');
+      expect(component.installmentsArray.length).toBe(4);
+    });
+
+    it('confirmar vacío o no numérico conserva el valor; 0 y decimales se normalizan', () => {
+      const el = openInstallments();
+      fire(el, '', 'change');
+      expect(el.value).toBe('2');
+      expect(component.installmentsArray.length).toBe(2);
+      fire(el, 'abc', 'change');
+      expect(el.value).toBe('2');
+      fire(el, '0', 'change');
+      expect(el.value).toBe('1');
+      expect(component.installmentsArray.length).toBe(1);
+      fire(el, '3.7', 'change');
+      expect(el.value).toBe('3');
+      expect(component.installmentsArray.length).toBe(3);
+    });
+
+    it('confirmar el mismo número no borra cuotas editadas a mano', () => {
+      const el = openInstallments();
+      const amount = component.installmentsArray.at(0).controls['amount'];
+      amount.setValue(123);
+      fire(el, '', 'change');
+      fire(el, '2', 'change');
+      expect(component.installmentsArray.at(0).controls['amount']).toBe(amount);
+      expect(amount.value).toBe(123);
+    });
+
+    it('Enter recalcula el plan sin perder el foco y el change posterior es no-op', () => {
+      const el = openInstallments();
+      const reset = spyOn(component, 'resetInstallments').and.callThrough();
+      el.focus();
+      el.value = '5';
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      fixture.detectChanges();
+      expect(document.activeElement).toBe(el);
+      expect(el.value).toBe('5');
+      expect(component.installmentsArray.length).toBe(5);
+      expect(reset).toHaveBeenCalledTimes(1);
+      const rows = [...component.installmentsArray.controls];
+
+      fire(el, el.value, 'change');
+      expect(reset).toHaveBeenCalledTimes(1);
+      expect(component.installmentsArray.controls).toEqual(rows);
+    });
+
+    it('un negativo en CUOTAS queda en 1 cuota', () => {
+      const el = openInstallments();
+      fire(el, '-3', 'change');
+      expect(el.value).toBe('1');
+      expect(component.installmentsArray.length).toBe(1);
+    });
+
+    it('reparte con residuo en la última cuota: total 100 en 7 cuotas suma exactamente 100', () => {
+      fixture.componentRef.setInput('order', { ...ORDER, total_amount: 100 } as any);
+      setMode('installments');
+      component.resetInstallments(7);
+      fixture.detectChanges();
+      const amounts = component.installmentsArray.controls.map((g) =>
+        Number(g.controls['amount'].value),
+      );
+      expect(amounts.length).toBe(7);
+      expect(amounts.slice(0, 6).every((a) => a === 14.29)).toBeTrue();
+      expect(amounts[6]).toBe(14.26);
+      expect(Math.round(amounts.reduce((s, a) => s + a, 0) * 100)).toBe(10000);
+      expect(component.installmentsBalanced()).toBeTrue();
+    });
+
+    it('total 1,00 en 150 cuotas cuadra pero deja cuotas < 0,01: el plan no es válido', () => {
+      fixture.componentRef.setInput('order', { ...ORDER, total_amount: 1 } as any);
+      setMode('installments');
+      component.resetInstallments(150);
+      fixture.detectChanges();
+      const amounts = component.installmentsArray.controls.map((g) =>
+        Number(g.controls['amount'].value),
+      );
+      expect(amounts[149]).toBeLessThan(0.01);
+      expect(component.installmentsBalanced()).toBeTrue();
+      expect(component.isPlanValid()).toBeFalse();
+      component.submit();
+      http.expectNone((r) => r.url.endsWith('/payment-plan'));
+
+      component.resetInstallments(100);
+      fixture.detectChanges();
+      expect(component.isPlanValid()).toBeTrue();
+    });
+
+    it('«+ Agregar cuota» con monto 0: el plan cuadra, «Guardar Plan» se deshabilita y se dice por qué', () => {
+      openInstallments();
+      const warning = () =>
+        fixture.nativeElement.querySelector('[data-testid="po-installment-min-warning"]') as HTMLElement | null;
+      const saveBtn = () =>
+        fixture.nativeElement.querySelector('[data-testid="po-submit-plan"] button') as HTMLButtonElement;
+      expect(warning()).toBeNull();
+      expect(saveBtn().disabled).toBeFalse();
+
+      (fixture.nativeElement.querySelector('button.po-add') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(component.installmentsArray.length).toBe(3);
+      expect(component.installmentsBalanced()).toBeTrue();
+      expect(saveBtn().disabled).toBeTrue();
+      expect(warning()?.textContent).toContain('hay cuotas menores a 0,01');
+
+      component.removeInstallment(2);
+      fixture.detectChanges();
+      expect(warning()).toBeNull();
+      expect(saveBtn().disabled).toBeFalse();
+    });
+
+    describe('Guardar Plan en el mismo clic que confirma CUOTAS', () => {
+      const pointerDown = () =>
+        document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      const planRequests = () =>
+        http.match((r) => r.url.endsWith('/purchase-orders/1/payment-plan'));
+      /** Botón real «Guardar Plan»: ejercita su `[disabled]` y el `(clicked)` del template. */
+      const clickSave = () => {
+        const btn = fixture.nativeElement.querySelector(
+          '[data-testid="po-submit-plan"] button',
+        ) as HTMLButtonElement;
+        expect(btn).withContext('botón Guardar Plan').not.toBeNull();
+        expect(btn.disabled).withContext('Guardar Plan habilitado').toBeFalse();
+        btn.click();
+        fixture.detectChanges();
+      };
+
+      it('no envía el plan recién regenerado; el siguiente clic lo guarda', () => {
+        const toast = TestBed.inject(ToastService);
+        const warning = spyOn(toast, 'warning');
+        const el = openInstallments();
+        const amount = component.installmentsArray.at(0).controls['amount'];
+        amount.setValue(400);
+        fire(el, '3', 'input');
+
+        // Clic en «Guardar Plan» sin salir de CUOTAS: pointerdown → blur → change → click.
+        pointerDown();
+        fire(el, '3', 'change');
+        clickSave();
+
+        expect(planRequests().length).toBe(0);
+        expect(warning).toHaveBeenCalledTimes(1);
+        expect(component.installmentsArray.length).toBe(3);
+        expect(component.saving()).toBeFalse();
+
+        // Segundo clic, ya viendo el plan nuevo: se guarda tal cual se muestra.
+        pointerDown();
+        clickSave();
+        const reqs = planRequests();
+        expect(reqs.length).toBe(1);
+        const body = reqs[0].request.body as any;
+        expect(body.payment_installments.length).toBe(3);
+        expect(
+          Math.round(body.payment_installments.reduce((s: number, i: any) => s + i.amount, 0) * 100),
+        ).toBe(100000);
+        reqs[0].flush({ data: { id: 1, payment_plan: 'installments' } });
+        expect(warning).toHaveBeenCalledTimes(1);
+      });
+
+      it('el bloqueo es de un solo uso: un segundo clic sin pointerdown/keydown guarda', () => {
+        const toast = TestBed.inject(ToastService);
+        const warning = spyOn(toast, 'warning');
+        const el = openInstallments();
+
+        // Activación sintética (lector de pantalla / control por voz): ningún
+        // pointerdown ni keydown llega al documento entre los dos clics.
+        pointerDown();
+        fire(el, '3', 'change');
+        clickSave();
+        expect(planRequests().length).toBe(0);
+        expect(warning).toHaveBeenCalledTimes(1);
+
+        clickSave();
+        const reqs = planRequests();
+        expect(reqs.length).toBe(1);
+        expect((reqs[0].request.body as any).payment_installments.length).toBe(3);
+        reqs[0].flush({ data: { id: 1, payment_plan: 'installments' } });
+        expect(warning).toHaveBeenCalledTimes(1);
+      });
+
+      it('regenerar otra vez rearma el bloqueo para ese nuevo plan', () => {
+        const toast = TestBed.inject(ToastService);
+        const warning = spyOn(toast, 'warning');
+        const el = openInstallments();
+        pointerDown();
+        fire(el, '3', 'change');
+        clickSave();
+        fire(el, '5', 'change');
+        clickSave();
+        expect(planRequests().length).toBe(0);
+        expect(warning).toHaveBeenCalledTimes(2);
+        expect(component.installmentsArray.length).toBe(5);
+      });
+
+      it('confirmar con Tab y luego hacer clic guarda sin aviso', () => {
+        const toast = TestBed.inject(ToastService);
+        const warning = spyOn(toast, 'warning');
+        const el = openInstallments();
+        el.focus();
+        el.value = '4';
+        // Tab: keydown (nuevo gesto) → blur → change.
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+        el.blur();
+        fire(el, '4', 'change');
+        expect(component.installmentsArray.length).toBe(4);
+
+        pointerDown();
+        clickSave();
+        const reqs = planRequests();
+        expect(reqs.length).toBe(1);
+        expect((reqs[0].request.body as any).payment_installments.length).toBe(4);
+        reqs[0].flush({ data: { id: 1, payment_plan: 'installments' } });
+        expect(warning).not.toHaveBeenCalled();
+      });
+
+      it('confirmar con Enter y luego hacer clic guarda sin aviso', () => {
+        const toast = TestBed.inject(ToastService);
+        const warning = spyOn(toast, 'warning');
+        const el = openInstallments();
+        el.focus();
+        el.value = '4';
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        fixture.detectChanges();
+        expect(component.installmentsArray.length).toBe(4);
+
+        pointerDown();
+        clickSave();
+        const reqs = planRequests();
+        expect(reqs.length).toBe(1);
+        expect((reqs[0].request.body as any).payment_installments.length).toBe(4);
+        reqs[0].flush({ data: { id: 1, payment_plan: 'installments' } });
+        expect(warning).not.toHaveBeenCalled();
+      });
+
+      it('confirmar el mismo número en el clic no bloquea el guardado', () => {
+        const el = openInstallments();
+        pointerDown();
+        fire(el, '2', 'change');
+        component.submit();
+        const reqs = planRequests();
+        expect(reqs.length).toBe(1);
+        reqs[0].flush({ data: { id: 1, payment_plan: 'installments' } });
+      });
+    });
   });
 
   // ── Vista `pay` (POST /payments) ──
