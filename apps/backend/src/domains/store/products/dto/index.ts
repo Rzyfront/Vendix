@@ -714,6 +714,12 @@ export class CreateProductDto {
   @Max(365)
   plan_duration_nights?: number | null;
 
+  // QUI-1090 (B1): hora que se le informa al cliente en servicios de varios días.
+  @ApiPropertyOptional({ nullable: true, example: '08:00', description: 'Hora de llegada (HH:mm) informada al cliente en servicios de varios días.' })
+  @IsOptional()
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, { message: 'La hora de llegada debe tener el formato HH:mm' })
+  service_arrival_time?: string | null;
+
   @ApiPropertyOptional({ enum: ['fixed', 'on_demand', 'both'], nullable: true })
   @IsOptional()
   @IsIn(['fixed', 'on_demand', 'both'], { message: 'El modo de eventos del plan debe ser fijos, a fecha libre o ambos' })
@@ -1347,6 +1353,12 @@ export class UpdateProductDto {
   @Min(0, { message: 'Las noches del plan no pueden ser negativas' })
   @Max(365)
   plan_duration_nights?: number | null;
+
+  // QUI-1090 (B1): hora que se le informa al cliente en servicios de varios días.
+  @ApiPropertyOptional({ nullable: true, example: '08:00', description: 'Hora de llegada (HH:mm) informada al cliente en servicios de varios días.' })
+  @IsOptional()
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, { message: 'La hora de llegada debe tener el formato HH:mm' })
+  service_arrival_time?: string | null;
 
   @ApiPropertyOptional({ enum: ['fixed', 'on_demand', 'both'], nullable: true })
   @IsOptional()
@@ -2326,6 +2338,12 @@ export class UpdateProductWithVariantsDto {
   @Min(0, { message: 'Las noches del plan no pueden ser negativas' })
   @Max(365)
   plan_duration_nights?: number | null;
+
+  // QUI-1090 (B1): hora que se le informa al cliente en servicios de varios días.
+  @ApiPropertyOptional({ nullable: true, example: '08:00', description: 'Hora de llegada (HH:mm) informada al cliente en servicios de varios días.' })
+  @IsOptional()
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, { message: 'La hora de llegada debe tener el formato HH:mm' })
+  service_arrival_time?: string | null;
 
   @ApiPropertyOptional({ enum: ['fixed', 'on_demand', 'both'], nullable: true })
   @IsOptional()

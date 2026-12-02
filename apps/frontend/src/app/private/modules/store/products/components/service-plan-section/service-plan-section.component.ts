@@ -7,12 +7,14 @@ import {
   effect,
   inject,
   input,
+  output,
   signal,
   untracked,
 } from '@angular/core';
 import { FormGroup, FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
+  BadgeComponent,
   ButtonComponent,
   IconComponent,
   InputComponent,
@@ -33,6 +35,8 @@ import {
   ServicePlansService,
 } from '../../services/service-plans.service';
 import { ServicePlanItineraryComponent } from './service-plan-itinerary.component';
+import { ServiceConfigBlockComponent } from '../service-config-block/service-config-block.component';
+import { groupPricePreview, tierPricePerPerson } from '../../utils/service-config.util';
 
 interface TierRow {
   min_pax: number | null;
@@ -52,10 +56,24 @@ const STATUS_LABELS: Record<PlanDepartureStatus, string> = {
   cancelled: 'Cancelada',
 };
 
+interface PlanFormValues {
+  nights: number | null;
+  days: number | null;
+  minPax: number | null;
+  maxPax: number | null;
+}
+
+const MODE_LABELS: Record<PlanDepartureMode, string> = {
+  fixed: 'Fechas fijas',
+  on_demand: 'Fecha libre',
+  both: 'Fechas fijas y fecha libre',
+};
+
 /**
- * Sección «Plan / paquete» del formulario de servicio (QUI-1060). Los campos del plan viven en el
- * formulario del padre (`plan_*`); los tramos de precio y las salidas se guardan por su cuenta
- * contra `/store/service-plans` y solo se gestionan con el servicio ya guardado.
+ * Sección «Plan / paquete» del formulario de servicio (QUI-1060), rediseñada en los bloques
+ * «Paquete / eventos» e «Itinerario» (QUI-1090). Los campos del plan viven en el formulario
+ * del padre (`plan_*`); los tramos de precio y las salidas se guardan por su cuenta contra
+ * `/store/service-plans` y solo se gestionan con el servicio ya guardado como paquete.
  */
 @Component({
   selector: 'app-service-plan-section',
@@ -72,41 +90,91 @@ const STATUS_LABELS: Record<PlanDepartureStatus, string> = {
     TextareaComponent,
     CurrencyPipe,
     ServicePlanItineraryComponent,
+    ServiceConfigBlockComponent,
+    BadgeComponent,
   ],
   template: `
-    <section class="space-y-4 rounded-lg border border-border bg-surface p-4">
-      <div class="flex items-center gap-2">
-        <app-icon name="calendar" [size]="16"></app-icon>
-        <h3 class="text-sm font-semibold text-text-primary">Plan / paquete</h3>
-      </div>
+    <!-- Bloque 4 · Paquete / eventos (QUI-1090 F1) -->
+    <app-service-config-block step="4" title="Paquete / eventos" [summary]="packageSummary()" blockId="service-block-package">
+      @if (hasUnsavedChanges()) {
+        <app-badge blockBadge variant="warning" size="xs">Cambios sin guardar</app-badge>
+      } @else if (productId()) {
+        <app-badge blockBadge variant="success" size="xs">Guardado</app-badge>
+      }
+
+      @if (packageUnsaved() && productId()) {
+        <div
+          class="rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-text-primary space-y-2"
+          role="status"
+        >
+          <p>
+            El servicio guardado todavía no es un paquete. Guarda el servicio con tipo de cobro «Paquete»
+            para agregar eventos, tramos e itinerario.
+          </p>
+          <app-button variant="primary" size="sm" (clicked)="saveRequested.emit()">
+            <app-icon slot="icon" name="save" [size]="14"></app-icon>
+            Guardar servicio
+          </app-button>
+        </div>
+      }
 
       <div [formGroup]="form()" class="space-y-4">
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <app-input
-            label="Duración (días)"
-            type="number"
-            min="1"
-            formControlName="plan_duration_days"
-            placeholder="Ej. 3"
-            customWrapperClass="!mt-0"
-          ></app-input>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          @if (derivedDays() != null) {
+            <app-input
+              label="Duración (días)"
+              type="number"
+              [ngModel]="derivedDays()"
+              [ngModelOptions]="{ standalone: true }"
+              [disabled]="true"
+              helperText="Sale de la duración del servicio"
+              customWrapperClass="!mt-0"
+            ></app-input>
+          } @else {
+            <div class="space-y-1">
+              <app-input
+                label="Duración (días)"
+                type="number"
+                min="1"
+                formControlName="plan_duration_days"
+                placeholder="Ej. 3"
+                customWrapperClass="!mt-0"
+              ></app-input>
+              <p class="text-xs text-warning">
+                Define la duración del servicio en el bloque «Duración» para calcular los días del paquete.
+              </p>
+            </div>
+          }
           <app-input
             label="Noches"
             type="number"
             min="0"
+            [max]="effectiveDays() ?? undefined"
             formControlName="plan_duration_nights"
             placeholder="Ej. 2"
+            [error]="nightsError() ?? undefined"
             customWrapperClass="!mt-0"
           ></app-input>
+        </div>
+
+        <div class="space-y-2">
           <app-selector
             label="Eventos"
             [options]="departureModeOptions"
             formControlName="plan_departure_mode"
-            placeholder="Seleccionar modo"
+            placeholder="¿Cómo se eligen las fechas?"
             customWrapperClass="!mt-0"
           ></app-selector>
+          <ul class="space-y-1 text-xs text-text-secondary">
+            @for (opt of departureModeHelp; track opt.value) {
+              <li [class.font-semibold]="mode() === opt.value" [class.text-text-primary]="mode() === opt.value">
+                {{ opt.text }}
+              </li>
+            }
+          </ul>
         </div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+
+        <div class="grid grid-cols-2 gap-3">
           <app-input
             label="Mínimo de personas"
             type="number"
@@ -152,73 +220,123 @@ const STATUS_LABELS: Record<PlanDepartureStatus, string> = {
           Cargando tramos, eventos e itinerario...
         </div>
       } @else {
-        <!-- Tramos de precio por tamaño de grupo -->
-        <div class="space-y-3">
-          <div class="flex items-center justify-between">
+        <!-- Precio por tamaño de grupo (F5) -->
+        <div class="space-y-3 border-t border-border pt-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <h4 class="text-sm font-medium text-text-primary">Precio por tamaño de grupo</h4>
-            <app-button variant="outline" size="sm" (clicked)="addTier()">
-              <app-icon slot="icon" name="plus" [size]="14"></app-icon>
-              Agregar tramo
-            </app-button>
+            @if (tiersDirty()) {
+              <app-badge variant="warning" size="xs">Tramos sin guardar</app-badge>
+            }
           </div>
-          @if (tiers().length === 0) {
-            <p class="text-xs text-text-secondary">Aún no hay tramos. El plan no podrá reservarse sin tarifa.</p>
-          }
+          <p class="text-xs text-text-secondary">
+            El precio del paquete cambia según cuántas personas viajan: cada tramo es el precio total para un
+            grupo de ese tamaño. Si no hay tramos, se cobra el precio base del servicio.
+          </p>
+
           @for (tier of tiers(); track $index; let i = $index) {
-            <div class="grid grid-cols-[1fr_1fr_1.5fr_auto] gap-2 items-end">
+            <div class="rounded-lg border border-border p-3 space-y-2">
+              <div class="grid grid-cols-2 gap-2">
+                <app-input
+                  label="Desde (personas)"
+                  type="number"
+                  min="1"
+                  [ngModel]="tier.min_pax"
+                  (ngModelChange)="updateTier(i, 'min_pax', $event)"
+                  [ngModelOptions]="{ standalone: true }"
+                  customWrapperClass="!mt-0"
+                ></app-input>
+                <app-input
+                  label="Hasta (personas)"
+                  type="number"
+                  min="1"
+                  [ngModel]="tier.max_pax"
+                  (ngModelChange)="updateTier(i, 'max_pax', $event)"
+                  [ngModelOptions]="{ standalone: true }"
+                  customWrapperClass="!mt-0"
+                ></app-input>
+              </div>
               <app-input
-                label="Mín. pax"
-                type="number"
-                min="1"
-                [ngModel]="tier.min_pax"
-                (ngModelChange)="updateTier(i, 'min_pax', $event)"
-                [ngModelOptions]="{ standalone: true }"
-                customWrapperClass="!mt-0"
-              ></app-input>
-              <app-input
-                label="Máx. pax"
-                type="number"
-                min="1"
-                [ngModel]="tier.max_pax"
-                (ngModelChange)="updateTier(i, 'max_pax', $event)"
-                [ngModelOptions]="{ standalone: true }"
-                customWrapperClass="!mt-0"
-              ></app-input>
-              <app-input
-                label="Precio del paquete"
+                label="Precio del paquete para el grupo"
                 [currency]="true"
                 [ngModel]="tier.price"
                 (ngModelChange)="updateTier(i, 'price', $event)"
                 [ngModelOptions]="{ standalone: true }"
                 customWrapperClass="!mt-0"
               ></app-input>
-              <app-button variant="ghost" size="sm" (clicked)="removeTier(i)">
-                <app-icon name="trash-2" [size]="14"></app-icon>
-              </app-button>
+              <div class="flex items-center justify-between gap-2 text-xs text-text-secondary">
+                <span>
+                  @if (perPerson(tier); as pp) {
+                    Desde {{ pp | currency }} por persona (con {{ tier.max_pax }} personas)
+                  } @else {
+                    Completa el tramo para ver el precio por persona.
+                  }
+                </span>
+                <app-button variant="ghost" size="sm" (clicked)="removeTier(i)" ariaLabel="Eliminar tramo">
+                  <app-icon name="trash-2" [size]="14"></app-icon>
+                </app-button>
+              </div>
             </div>
           }
+
           @if (tiersError()) {
             <p class="text-xs text-error">{{ tiersError() }}</p>
           }
-          @if (tiers().length > 0 || tiersDirty()) {
-            <app-button
-              variant="primary"
-              size="sm"
-              [disabled]="savingTiers() || !!tiersError()"
-              [loading]="savingTiers()"
-              (clicked)="saveTiers()"
-            >
-              Guardar tramos
+
+          <div class="flex flex-col sm:flex-row gap-2">
+            <app-button variant="outline" size="sm" (clicked)="addTier()" [fullWidth]="true">
+              <app-icon slot="icon" name="plus" [size]="14"></app-icon>
+              Agregar tramo
             </app-button>
-          }
+            @if (tiers().length > 0 || tiersDirty()) {
+              <app-button
+                variant="primary"
+                size="sm"
+                [fullWidth]="true"
+                [disabled]="savingTiers() || !!tiersError() || packageUnsaved()"
+                [loading]="savingTiers()"
+                (clicked)="saveTiers()"
+              >
+                Guardar tramos
+              </app-button>
+            }
+          </div>
+
+          <!-- Vista previa de totales -->
+          <div class="rounded-lg bg-surface-secondary p-3 space-y-2">
+            <p class="text-xs font-medium text-text-primary">Vista previa: lo que paga el grupo</p>
+            <ul class="grid grid-cols-1 sm:grid-cols-2 gap-1 text-xs">
+              @for (row of preview(); track row.pax) {
+                <li class="flex items-center justify-between gap-2">
+                  <span class="text-text-secondary">{{ row.pax }} {{ row.pax === 1 ? 'persona' : 'personas' }}</span>
+                  @switch (row.status) {
+                    @case ('ok') {
+                      <span class="text-right text-text-primary">
+                        {{ row.total | currency }}
+                        <span class="text-text-secondary">({{ row.perPerson | currency }} c/u)</span>
+                      </span>
+                    }
+                    @case ('below_min') {
+                      <span class="text-text-secondary">Menos del mínimo</span>
+                    }
+                    @case ('above_max') {
+                      <span class="text-text-secondary">Más del máximo</span>
+                    }
+                    @default {
+                      <span class="text-warning">Sin tramo: no se puede reservar</span>
+                    }
+                  }
+                </li>
+              }
+            </ul>
+          </div>
         </div>
 
         <!-- Eventos programados -->
         @if (showDepartures()) {
-          <div class="space-y-3">
-            <h4 class="text-sm font-medium text-text-primary">Eventos programados</h4>
+          <div class="space-y-3 border-t border-border pt-3">
+            <h4 class="text-sm font-medium text-text-primary">Fechas fijas</h4>
 
-            <div class="grid grid-cols-1 md:grid-cols-[1fr_1fr_1fr_auto] gap-2 items-end">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <app-input
                 label="Fecha del evento"
                 type="date"
@@ -238,6 +356,7 @@ const STATUS_LABELS: Record<PlanDepartureStatus, string> = {
                 customWrapperClass="!mt-0"
               ></app-input>
               <app-input
+                class="sm:col-span-2"
                 label="Precio especial (opcional)"
                 [currency]="true"
                 [ngModel]="newOverride()"
@@ -245,116 +364,121 @@ const STATUS_LABELS: Record<PlanDepartureStatus, string> = {
                 [ngModelOptions]="{ standalone: true }"
                 customWrapperClass="!mt-0"
               ></app-input>
-              <app-button
-                variant="primary"
-                size="sm"
-                [disabled]="!canAddDeparture() || savingDeparture()"
-                [loading]="savingDeparture()"
-                (clicked)="addDeparture()"
-              >
-                <app-icon slot="icon" name="plus" [size]="14"></app-icon>
-                Agregar evento
-              </app-button>
             </div>
+            <app-button
+              variant="primary"
+              size="sm"
+              [fullWidth]="true"
+              [disabled]="!canAddDeparture() || savingDeparture() || packageUnsaved()"
+              [loading]="savingDeparture()"
+              (clicked)="addDeparture()"
+            >
+              <app-icon slot="icon" name="plus" [size]="14"></app-icon>
+              Agregar evento
+            </app-button>
 
             @if (departures().length === 0) {
               <p class="text-xs text-text-secondary">No hay eventos próximos.</p>
             } @else {
-              <div class="overflow-x-auto">
-                <table class="w-full text-sm">
-                  <thead>
-                    <tr class="text-left text-xs text-text-secondary">
-                      <th class="py-2 pr-3 font-medium">Fecha</th>
-                      <th class="py-2 pr-3 font-medium">Cupo</th>
-                      <th class="py-2 pr-3 font-medium">Vendidos</th>
-                      <th class="py-2 pr-3 font-medium">Disponibles</th>
-                      <th class="py-2 pr-3 font-medium">Precio especial</th>
-                      <th class="py-2 pr-3 font-medium">Estado</th>
-                      <th class="py-2"></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    @for (dep of departures(); track dep.id) {
-                      <tr class="border-t border-border">
-                        <td class="py-2 pr-3">{{ formatDate(dep.departure_date) }}</td>
-                        @if (editingId() === dep.id) {
-                          <td class="py-2 pr-3">
-                            <app-input
-                              type="number"
-                              min="1"
-                              [ngModel]="draft().capacity"
-                              (ngModelChange)="patchDraft({ capacity: toNumber($event) })"
-                              [ngModelOptions]="{ standalone: true }"
-                              customWrapperClass="!mt-0"
-                            ></app-input>
-                          </td>
-                          <td class="py-2 pr-3">{{ dep.seats_sold }}</td>
-                          <td class="py-2 pr-3">{{ dep.seats_available }}</td>
-                          <td class="py-2 pr-3">
-                            <app-input
-                              [currency]="true"
-                              [ngModel]="draft().price_override"
-                              (ngModelChange)="patchDraft({ price_override: toNumber($event) })"
-                              [ngModelOptions]="{ standalone: true }"
-                              customWrapperClass="!mt-0"
-                            ></app-input>
-                          </td>
-                          <td class="py-2 pr-3">
-                            <app-selector
-                              [options]="statusOptions"
-                              [ngModel]="draft().status"
-                              (ngModelChange)="patchDraft({ status: $event })"
-                              [ngModelOptions]="{ standalone: true }"
-                              customWrapperClass="!mt-0"
-                            ></app-selector>
-                          </td>
-                          <td class="py-2 text-right whitespace-nowrap">
-                            <app-button
-                              variant="primary"
-                              size="sm"
-                              [disabled]="savingDeparture()"
-                              [loading]="savingDeparture()"
-                              (clicked)="saveDeparture(dep)"
-                            >
-                              Guardar
-                            </app-button>
-                            <app-button variant="ghost" size="sm" (clicked)="editingId.set(null)">Cancelar</app-button>
-                          </td>
-                        } @else {
-                          <td class="py-2 pr-3">{{ dep.capacity }}</td>
-                          <td class="py-2 pr-3">{{ dep.seats_sold }}</td>
-                          <td class="py-2 pr-3">{{ dep.seats_available }}</td>
-                          <td class="py-2 pr-3">
+              <ul class="space-y-2">
+                @for (dep of departures(); track dep.id) {
+                  <li class="rounded-lg border border-border p-3 text-sm space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="font-medium text-text-primary">{{ formatDate(dep.departure_date) }}</span>
+                      <span class="text-xs text-text-secondary">{{ statusLabel(dep.status) }}</span>
+                    </div>
+                    @if (editingId() === dep.id) {
+                      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <app-input
+                          label="Cupo"
+                          type="number"
+                          min="1"
+                          [ngModel]="draft().capacity"
+                          (ngModelChange)="patchDraft({ capacity: toNumber($event) })"
+                          [ngModelOptions]="{ standalone: true }"
+                          customWrapperClass="!mt-0"
+                        ></app-input>
+                        <app-input
+                          label="Precio especial"
+                          [currency]="true"
+                          [ngModel]="draft().price_override"
+                          (ngModelChange)="patchDraft({ price_override: toNumber($event) })"
+                          [ngModelOptions]="{ standalone: true }"
+                          customWrapperClass="!mt-0"
+                        ></app-input>
+                        <app-selector
+                          label="Estado"
+                          [options]="statusOptions"
+                          [ngModel]="draft().status"
+                          (ngModelChange)="patchDraft({ status: $event })"
+                          [ngModelOptions]="{ standalone: true }"
+                          customWrapperClass="!mt-0"
+                        ></app-selector>
+                      </div>
+                      <div class="flex flex-wrap justify-end gap-2">
+                        <app-button variant="ghost" size="sm" (clicked)="editingId.set(null)">Cancelar</app-button>
+                        <app-button
+                          variant="primary"
+                          size="sm"
+                          [disabled]="savingDeparture()"
+                          [loading]="savingDeparture()"
+                          (clicked)="saveDeparture(dep)"
+                        >
+                          Guardar
+                        </app-button>
+                      </div>
+                    } @else {
+                      <div class="flex items-end justify-between gap-2">
+                        <dl class="grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-text-secondary">
+                          <dt>Cupo</dt>
+                          <dd class="text-text-primary">{{ dep.capacity }}</dd>
+                          <dt>Vendidos</dt>
+                          <dd class="text-text-primary">{{ dep.seats_sold }}</dd>
+                          <dt>Disponibles</dt>
+                          <dd class="text-text-primary">{{ dep.seats_available }}</dd>
+                          <dt>Precio especial</dt>
+                          <dd class="text-text-primary">
                             @if (dep.price_override != null) {
                               {{ dep.price_override | currency }}
                             } @else {
-                              <span class="text-text-secondary">—</span>
+                              —
                             }
-                          </td>
-                          <td class="py-2 pr-3">{{ statusLabel(dep.status) }}</td>
-                          <td class="py-2 text-right">
-                            <app-button variant="ghost" size="sm" (clicked)="startEdit(dep)">
-                              <app-icon name="edit" [size]="14"></app-icon>
-                            </app-button>
-                          </td>
-                        }
-                      </tr>
+                          </dd>
+                        </dl>
+                        <app-button
+                          variant="ghost"
+                          size="sm"
+                          [disabled]="packageUnsaved()"
+                          (clicked)="startEdit(dep)"
+                          ariaLabel="Editar evento"
+                        >
+                          <app-icon name="edit" [size]="14"></app-icon>
+                        </app-button>
+                      </div>
                     }
-                  </tbody>
-                </table>
-              </div>
+                  </li>
+                }
+              </ul>
             }
           </div>
         }
+      }
+    </app-service-config-block>
 
-        <!-- Itinerario por día (QUI-1060 F2) -->
+    <!-- Bloque 5 · Itinerario (QUI-1090 F1/F7) -->
+    <app-service-config-block step="5" title="Itinerario" [summary]="itinerarySummary()" blockId="service-block-itinerary">
+      @if (!productId() || packageUnsaved()) {
+        <p class="text-xs text-text-secondary">
+          Guarda el servicio como «Paquete» para armar el itinerario día por día.
+        </p>
+      } @else if (!loading()) {
         <app-service-plan-itinerary
           [productId]="productId()!"
-          [durationDays]="durationDays()"
+          [durationDays]="effectiveDays()"
           [(activities)]="activities"
         ></app-service-plan-itinerary>
       }
-    </section>
+    </app-service-config-block>
   `,
 })
 export class ServicePlanSectionComponent implements OnInit {
@@ -366,11 +490,26 @@ export class ServicePlanSectionComponent implements OnInit {
   readonly form = input.required<FormGroup>();
   /** Id del servicio guardado; null al crear. */
   readonly productId = input<number | null>(null);
+  /** Days derived from the service duration (F3); null when the service has no duration. */
+  readonly derivedDays = input<number | null>(null);
+  /** Service base price: charged when the package has no tiers (F5). */
+  readonly basePrice = input<number | null>(null);
+  /** The form says «Paquete» but the saved service does not (F6). */
+  readonly packageUnsaved = input(false);
+  /** The service form has changes not saved yet (F6 chip). */
+  readonly hasUnsavedChanges = input(false);
+  /** «Guardar servicio» pressed: the page scrolls to its save button (never saves by itself). */
+  readonly saveRequested = output<void>();
 
   readonly departureModeOptions: SelectorOption[] = [
-    { value: 'fixed', label: 'Eventos fijos' },
+    { value: 'fixed', label: 'Fechas fijas' },
     { value: 'on_demand', label: 'Fecha libre' },
     { value: 'both', label: 'Ambos' },
+  ];
+  readonly departureModeHelp: { value: PlanDepartureMode; text: string }[] = [
+    { value: 'fixed', text: 'Fechas fijas: el paquete sale en fechas que tú defines, con cupo.' },
+    { value: 'on_demand', text: 'Fecha libre: el cliente elige el día.' },
+    { value: 'both', text: 'Ambos: fechas fijas y también fecha libre.' },
   ];
   readonly statusOptions: SelectorOption[] = [
     { value: 'open', label: STATUS_LABELS.open },
@@ -380,8 +519,15 @@ export class ServicePlanSectionComponent implements OnInit {
 
   readonly loading = signal(false);
   readonly mode = signal<PlanDepartureMode | null>(null);
-  /** Duración del formulario, en vivo: el itinerario muestra los días 1..N. */
-  readonly durationDays = signal<number | null>(null);
+  /** Plan fields of the parent form, live (ReactiveForms values are not signals). */
+  readonly planValues = signal<PlanFormValues>({ nights: null, days: null, minPax: null, maxPax: null });
+  /** Package days: derived from the service duration, else the editable field. */
+  readonly effectiveDays = computed(() => this.derivedDays() ?? this.planValues().days);
+  readonly nightsError = computed(() => {
+    const { nights } = this.planValues();
+    const days = this.effectiveDays();
+    return nights != null && days != null && nights > days ? 'Las noches no pueden superar los días del paquete.' : null;
+  });
   readonly activities = signal<PlanActivity[]>([]);
   readonly showDepartures = computed(() => this.mode() === 'fixed' || this.mode() === 'both');
 
@@ -390,6 +536,34 @@ export class ServicePlanSectionComponent implements OnInit {
   readonly tiersDirty = signal(false);
   readonly savingTiers = signal(false);
   readonly tiersError = computed(() => this.validateTiers(this.tiers()));
+  readonly preview = computed(() =>
+    groupPricePreview({
+      tiers: this.tiers(),
+      basePrice: this.basePrice(),
+      minPax: this.planValues().minPax,
+      maxPax: this.planValues().maxPax,
+    }),
+  );
+
+  readonly packageSummary = computed(() => {
+    const parts: string[] = [];
+    const days = this.effectiveDays();
+    const { nights, minPax, maxPax } = this.planValues();
+    if (days) parts.push(`${days} ${days === 1 ? 'día' : 'días'}`);
+    if (nights != null) parts.push(`${nights} ${nights === 1 ? 'noche' : 'noches'}`);
+    const mode = this.mode();
+    if (mode) parts.push(MODE_LABELS[mode]);
+    if (minPax != null || maxPax != null) parts.push(`${minPax ?? 1}–${maxPax ?? '∞'} personas`);
+    const tiers = this.tiers().length;
+    if (tiers) parts.push(`${tiers} ${tiers === 1 ? 'tramo' : 'tramos'}`);
+    return parts.length ? parts.join(' · ') : 'Define días, fechas y personas del paquete.';
+  });
+  readonly itinerarySummary = computed(() => {
+    const days = this.effectiveDays();
+    if (!days) return 'Sin días definidos todavía.';
+    const count = this.activities().length;
+    return `${days} ${days === 1 ? 'día' : 'días'} · ${count} ${count === 1 ? 'actividad' : 'actividades'}`;
+  });
 
   // Eventos
   readonly departures = signal<PlanDeparture[]>([]);
@@ -409,18 +583,22 @@ export class ServicePlanSectionComponent implements OnInit {
   constructor() {
     effect(() => {
       const id = this.productId();
-      untracked(() => (id ? this.load(id) : this.reset()));
+      // A service not saved as a package has no plan yet: loading it would only surface SERVICE_PLAN_001.
+      const unsaved = this.packageUnsaved();
+      untracked(() => (id && !unsaved ? this.load(id) : this.reset()));
     });
   }
 
   ngOnInit(): void {
-    const days = this.form().get('plan_duration_days');
-    if (days) {
-      this.durationDays.set(this.toNumber(days.value));
-      days.valueChanges
-        .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe((value) => this.durationDays.set(this.toNumber(value)));
-    }
+    const form = this.form();
+    const readPlan = (): PlanFormValues => ({
+      nights: this.toNumber(form.get('plan_duration_nights')?.value),
+      days: this.toNumber(form.get('plan_duration_days')?.value),
+      minPax: this.toNumber(form.get('plan_min_pax')?.value),
+      maxPax: this.toNumber(form.get('plan_max_pax')?.value),
+    });
+    this.planValues.set(readPlan());
+    form.valueChanges.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => this.planValues.set(readPlan()));
     const control = this.form().get('plan_departure_mode');
     if (!control) return;
     this.mode.set((control.value as PlanDepartureMode | null) ?? null);
@@ -498,7 +676,7 @@ export class ServicePlanSectionComponent implements OnInit {
 
   saveTiers(): void {
     const productId = this.productId();
-    if (!productId || this.tiersError()) return;
+    if (!productId || this.tiersError() || this.packageUnsaved()) return;
     this.savingTiers.set(true);
     const payload: PlanPaxPrice[] = this.tiers().map((t) => ({
       min_pax: t.min_pax as number,
@@ -526,7 +704,7 @@ export class ServicePlanSectionComponent implements OnInit {
 
   addDeparture(): void {
     const productId = this.productId();
-    if (!productId || !this.canAddDeparture()) return;
+    if (!productId || !this.canAddDeparture() || this.packageUnsaved()) return;
     this.savingDeparture.set(true);
     this.plansService
       .createDeparture(productId, {
@@ -589,6 +767,10 @@ export class ServicePlanSectionComponent implements OnInit {
   }
 
   // ---- Helpers ----
+
+  perPerson(tier: TierRow): number | null {
+    return tierPricePerPerson(tier);
+  }
 
   toNumber(value: unknown): number | null {
     if (value === null || value === undefined || value === '') return null;

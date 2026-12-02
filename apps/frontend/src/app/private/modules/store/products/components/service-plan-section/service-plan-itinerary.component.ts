@@ -66,7 +66,8 @@ const emptyDraft = (day: number): ActivityDraft => ({
   supplier_name: '',
   supplier_contact: '',
   cost: null,
-  creates_task: false,
+  // QUI-1090 F7: new activities create their agenda task by default.
+  creates_task: true,
   is_public: true,
 });
 
@@ -92,11 +93,11 @@ const emptyDraft = (day: number): ActivityDraft => ({
   ],
   template: `
     <div class="space-y-3">
-      <h4 class="text-sm font-medium text-text-primary">Itinerario</h4>
 
       @if (!durationDays()) {
         <p class="text-xs text-text-secondary">
-          Indica la duración (días) y guarda el servicio para armar el itinerario.
+          Este paquete aún no tiene días. Define la duración del servicio en el bloque «Duración» y guarda
+          el servicio para armar el itinerario día por día.
         </p>
       } @else {
         @if (outside().length > 0) {
@@ -291,7 +292,7 @@ const emptyDraft = (day: number): ActivityDraft => ({
             customWrapperClass="!mt-0"
           ></app-input>
         }
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 items-start">
           <app-input
             label="Costo interno (opcional)"
             [currency]="true"
@@ -299,11 +300,16 @@ const emptyDraft = (day: number): ActivityDraft => ({
             (ngModelChange)="patch({ cost: toNumber($event) })"
             customWrapperClass="!mt-0"
           ></app-input>
-          <app-toggle
-            label="Crear tarea al vender"
-            [checked]="draft().creates_task"
-            (changed)="patch({ creates_task: $event })"
-          ></app-toggle>
+          <div class="space-y-1">
+            <app-toggle
+              label="Crear tarea"
+              [checked]="draft().creates_task"
+              (changed)="patch({ creates_task: $event })"
+            ></app-toggle>
+            <p class="text-xs text-text-secondary">
+              Crea una tarea en la agenda del responsable al confirmar la reserva.
+            </p>
+          </div>
           <app-toggle
             label="Visible al cliente"
             [checked]="draft().is_public"

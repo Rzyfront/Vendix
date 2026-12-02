@@ -38,7 +38,10 @@ import {
 import { SellableStockAllocator } from '../../inventory/shared/services/sellable-stock-allocator.service';
 import { PromotionEngineService } from '../../promotions/promotion-engine/promotion-engine.service';
 import { CouponsService } from '../../coupons/coupons.service';
-import { PriceResolverService } from '../../products/services/price-resolver.service';
+import {
+  PriceResolverService,
+  servicePricingFieldsOf,
+} from '../../products/services/price-resolver.service';
 import { resolveTierSnapshotsForItems } from '../../products/services/tier-snapshot.util';
 import { TaxFiscalType } from '../../taxes/dto';
 import { OrderItemChangesDto } from './dto/order-item-changes.dto';
@@ -1059,13 +1062,24 @@ export class OrderItemChangesService {
               is_on_sale: true,
               sale_price: true,
               has_multiple_price_tiers: true,
+              // QUI-1090 (r3 P1-A): precio por hora × horas.
+              product_type: true,
+              service_pricing_type: true,
+              service_duration_minutes: true,
             },
           })
         : [];
       const retierVariants: any[] = variantIds.length
         ? await db.product_variants.findMany({
             where: { id: { in: variantIds } },
-            select: { id: true, price_override: true, is_on_sale: true, sale_price: true },
+            select: {
+              id: true,
+              price_override: true,
+              is_on_sale: true,
+              sale_price: true,
+              service_pricing_type: true,
+              service_duration_minutes: true,
+            },
           })
         : [];
       const productById = new Map<number, any>(retierProducts.map((p) => [p.id, p]));
@@ -1135,6 +1149,7 @@ export class OrderItemChangesService {
                   track_inventory: true,
                   // Snapshot validado: la tarifa aplica (misma regla del cobro POS).
                   has_multiple_price_tiers: true,
+                  ...servicePricingFieldsOf(product),
                 },
                 variant: variant
                   ? {
@@ -1144,6 +1159,11 @@ export class OrderItemChangesService {
                       is_on_sale: !!variant.is_on_sale,
                       sale_price: variant.sale_price != null ? Number(variant.sale_price) : null,
                       track_inventory_override: null,
+                      service_pricing_type: variant.service_pricing_type ?? null,
+                      service_duration_minutes:
+                        variant.service_duration_minutes != null
+                          ? Number(variant.service_duration_minutes)
+                          : null,
                     }
                   : undefined,
                 priceTier: {
@@ -1255,6 +1275,9 @@ export class OrderItemChangesService {
           usage_nature: true,
           state: true,
           product_type: true,
+          // QUI-1090 (r3 P1-A): precio por hora × horas.
+          service_pricing_type: true,
+          service_duration_minutes: true,
           track_inventory: true,
           price_unit_quantity: true,
           product_variants: { select: { id: true }, take: 1 },
@@ -1281,6 +1304,8 @@ export class OrderItemChangesService {
                 price_override: true,
                 is_on_sale: true,
                 sale_price: true,
+                service_pricing_type: true,
+                service_duration_minutes: true,
                 track_inventory_override: true,
               },
             })

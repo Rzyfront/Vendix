@@ -2547,6 +2547,10 @@ export class PosCartService {
         track_inventory: product.track_inventory ?? true,
         // Packaging is tier-owned now; the product only carries the flag.
         has_multiple_price_tiers: product.has_multiple_price_tiers === true,
+        // QUI-1090 (P1-4): servicio por hora = neto × horas, como el backend.
+        product_type: product.product_type ?? null,
+        service_pricing_type: product.service_pricing_type ?? null,
+        service_duration_minutes: product.service_duration_minutes ?? null,
       },
       variant
         ? {
@@ -2555,6 +2559,8 @@ export class PosCartService {
             is_on_sale: variant.is_on_sale ?? false,
             sale_price: variant.sale_price ?? null,
             track_inventory_override: variant.track_inventory_override ?? null,
+            service_pricing_type: variant.service_pricing_type ?? null,
+            service_duration_minutes: variant.service_duration_minutes ?? null,
           }
         : undefined,
       tier
@@ -3615,6 +3621,9 @@ export class PosCartService {
         is_on_sale: product.is_on_sale ?? false,
         sale_price: product.sale_price ?? null,
         track_inventory: product.track_inventory ?? true,
+        product_type: product.product_type ?? null,
+        service_pricing_type: product.service_pricing_type ?? null,
+        service_duration_minutes: product.service_duration_minutes ?? null,
       },
       variant
         ? {
@@ -3623,6 +3632,8 @@ export class PosCartService {
             is_on_sale: variant.is_on_sale ?? false,
             sale_price: variant.sale_price ?? null,
             track_inventory_override: variant.track_inventory_override ?? null,
+            service_pricing_type: variant.service_pricing_type ?? null,
+            service_duration_minutes: variant.service_duration_minutes ?? null,
           }
         : undefined,
     );

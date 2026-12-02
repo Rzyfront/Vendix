@@ -366,6 +366,9 @@ const REQUIRED_COLUMNS = [
   'refresh_tokens.store_id',
   'refresh_tokens.app_type',
   'subscription_plans.max_concurrent_sessions',
+  // QUI-1090 — hora de llegada de servicios de varios días (20270118080000):
+  // catálogo, carrito y reservas la seleccionan.
+  'products.service_arrival_time',
 ];
 
 /** Tablas cuya ausencia completa es igual de fatal. */

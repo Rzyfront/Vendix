@@ -41,7 +41,7 @@
           [class.cal-cell--today]="cell.isToday"
           [disabled]="!cell.available"
           (click)="selectCell(cell)"
-          [attr.aria-label]="cell.iso + ' ' + (cell.available ? 'disponible' : 'no disponible')"
+          [attr.aria-label]="cell.iso + ' ' + (cell.available ? 'disponible' : freeBooking() ? 'cerrado' : 'no disponible')"
         >
           @if (cell.available) {
             <app-icon name="check" [size]="14"></app-icon>
@@ -68,7 +68,7 @@
     </span>
     <span class="booking-calendar__legend-item">
       <span class="dot dot--unavailable"></span>
-      No disponible
+      {{ freeBooking() ? 'Cerrado' : 'No disponible' }}
     </span>
     <span class="booking-calendar__legend-item">
       <span class="dot dot--selected"></span>

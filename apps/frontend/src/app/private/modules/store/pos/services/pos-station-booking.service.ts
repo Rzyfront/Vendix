@@ -25,10 +25,13 @@ export class PosStationBookingService {
    */
   rescheduleBooking(block: Record<string, any>): Observable<any> {
     const bookingId = Number(block['booking_id'] ?? block['id'] ?? 0);
+    // QUI-1090 (r3 P2-2): a date-only service is rescheduled without hours; the
+    // server derives start/end with the same rule as on creation.
     const reschedule: Record<string, any> = {
       date: block['date'],
-      start_time: block['start_time'],
-      end_time: block['end_time'],
+      ...(block['timeless']
+        ? {}
+        : { start_time: block['start_time'], end_time: block['end_time'] }),
     };
     const stationId = Number(block['station_id'] ?? 0);
     if (Number.isFinite(stationId) && stationId > 0) {

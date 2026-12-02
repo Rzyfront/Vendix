@@ -7,6 +7,7 @@ import type {
   ActiveProductPromotion,
   ActivePromotionProductInput,
 } from '../../promotions/dto/promotion-quote.interface';
+import { servicePricingFieldsOf } from '../../products/services/price-resolver.service';
 import { MAX_BLOCK_PRODUCT_IDS } from './app-page.contract';
 
 /** Máximo de variantes proyectadas en la vista previa por producto. */
@@ -49,6 +50,10 @@ export interface PreviewProductRow {
   sale_price?: unknown;
   is_on_sale?: boolean | null;
   track_inventory?: boolean | null;
+  /** QUI-1090: el factor por hora del servicio entra en el precio de la tarjeta. */
+  product_type?: string | null;
+  service_pricing_type?: string | null;
+  service_duration_minutes?: number | null;
   product_images?: { image_url?: string | null }[];
   product_categories?: Array<{ category_id?: number | null; categories?: { id?: number | null } | null }> | null;
   product_tax_assignments?: Array<{
@@ -66,6 +71,8 @@ export interface PreviewProductRow {
     sale_price?: unknown;
     is_on_sale?: boolean | null;
     track_inventory_override?: boolean | null;
+    service_pricing_type?: string | null;
+    service_duration_minutes?: number | null;
     product_images?: { image_url?: string | null } | null;
     stock_levels?: Array<{ quantity_available?: unknown }> | null;
   }>;
@@ -106,6 +113,9 @@ export function buildPreviewProductSelect(includeDescription = false) {
     sale_price: true,
     is_on_sale: true,
     track_inventory: true,
+    product_type: true,
+    service_pricing_type: true,
+    service_duration_minutes: true,
     product_images: {
       select: { image_url: true },
       orderBy: PREVIEW_IMAGE_ORDER,
@@ -136,6 +146,8 @@ export function buildPreviewProductSelect(includeDescription = false) {
         sale_price: true,
         is_on_sale: true,
         track_inventory_override: true,
+        service_pricing_type: true,
+        service_duration_minutes: true,
         product_images: { select: { image_url: true } },
         stock_levels: { select: { quantity_available: true } },
       },
@@ -273,6 +285,7 @@ export async function resolvePreviewProductCards(
       is_on_sale: Boolean(row.is_on_sale),
       track_inventory: Boolean(row.track_inventory),
       product_tax_assignments: row.product_tax_assignments ?? [],
+      ...servicePricingFieldsOf(row),
     };
     const finalPrice = deps.storefrontPrice.resolveCatalogFinalPrice(productInput, null, saleUnit);
     const regularFinalPrice = deps.storefrontPrice.resolveCatalogRegularFinalPrice(
@@ -344,6 +357,7 @@ export async function resolvePreviewProductCards(
           is_on_sale: Boolean(row.is_on_sale),
           track_inventory: Boolean(row.track_inventory),
           product_tax_assignments: row.product_tax_assignments ?? [],
+          ...servicePricingFieldsOf(row),
         };
         const variantRows = row.product_variants ?? [];
         // Firmar las URLs de todas las variantes en paralelo: hasta 24 por
@@ -362,6 +376,9 @@ export async function resolvePreviewProductCards(
             sale_price: v.sale_price,
             is_on_sale: Boolean(v.is_on_sale),
             track_inventory_override: v.track_inventory_override ?? null,
+            service_pricing_type: v.service_pricing_type ?? null,
+            service_duration_minutes:
+              v.service_duration_minutes != null ? Number(v.service_duration_minutes) : null,
           };
           const variantFinal = deps.storefrontPrice.resolveCatalogFinalPrice(
             productInput,

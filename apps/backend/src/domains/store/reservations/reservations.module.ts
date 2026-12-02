@@ -132,6 +132,7 @@ export class ReservationsModule implements OnModuleInit {
         providersService: this.providersService,
         providerScheduleService: this.providerScheduleService,
         businessHoursService: this.businessHoursService,
+        productsService: this.productsService,
       }),
     );
     this.toolRegistry.registerMany(

@@ -97,6 +97,92 @@ describe('ReservationsService — state machine (appointments redesign)', () => 
     expect(result.series_index).toBe(2);
   });
 
+  describe('QUI-1090 B7: prestador pendiente en reserva libre', () => {
+    const withProduct = (ctx: any, product: any, assignment: any = { provider: { id: 7, is_active: true } }) => {
+      ctx.prisma.products.findFirst = jest.fn().mockResolvedValue(product);
+      ctx.prisma.provider_services = { findFirst: jest.fn().mockResolvedValue(assignment) };
+      return ctx;
+    };
+
+    it('una reserva libre sin prestador recibe uno al iniciar', async () => {
+      const ctx = withProduct(buildService(), { booking_mode: 'free_booking', requires_station: false });
+      ctx.bookings.push({ id: 1, status: 'confirmed', product_id: 10, provider_id: null });
+      await ctx.service.start(1, { provider_id: 7 });
+      expect(ctx.bookings[0]).toMatchObject({ provider_id: 7, status: 'in_progress' });
+      expect(ctx.emits.find((e: any) => e.name === 'booking.started').payload.provider_id).toBe(7);
+    });
+
+    it('P2-5: si la transición falla, el prestador no queda cambiado', async () => {
+      const ctx = withProduct(buildService(), { booking_mode: 'free_booking', requires_station: false });
+      ctx.bookings.push({ id: 1, status: 'confirmed', product_id: 10, provider_id: null });
+      ctx.prisma.bookings.updateMany = jest.fn().mockResolvedValue({ count: 0 });
+      await expect(ctx.service.start(1, { provider_id: 7 })).rejects.toThrow('cambió de estado');
+      expect(ctx.prisma.bookings.update).not.toHaveBeenCalled();
+      expect(ctx.bookings[0]).toMatchObject({ provider_id: null, status: 'confirmed' });
+    });
+
+    it('iniciar sin cuerpo funciona como siempre', async () => {
+      const ctx = withProduct(buildService(), { booking_mode: 'free_booking', requires_station: false });
+      ctx.bookings.push({ id: 1, status: 'confirmed', product_id: 10, provider_id: null });
+      await ctx.service.start(1);
+      expect(ctx.bookings[0]).toMatchObject({ provider_id: null, status: 'in_progress' });
+    });
+
+    it('rechaza un prestador que no ofrece el servicio, sin iniciar', async () => {
+      const ctx = withProduct(buildService(), { booking_mode: 'free_booking', requires_station: false }, null);
+      ctx.bookings.push({ id: 1, status: 'confirmed', product_id: 10, provider_id: null });
+      await expect(ctx.service.start(1, { provider_id: 9 })).rejects.toBeInstanceOf(BadRequestException);
+      expect(ctx.bookings[0]).toMatchObject({ provider_id: null, status: 'confirmed' });
+    });
+
+    it('S6: cambia el prestador de una reserva libre sin reagendar ni emitir eventos', async () => {
+      const ctx = withProduct(buildService(), { booking_mode: 'free_booking', requires_station: false });
+      ctx.bookings.push({ id: 1, status: 'confirmed', product_id: 10, provider_id: 3, date: '2026-09-01', start_time: '10:00' });
+      const result: any = await ctx.service.assignProvider(1, 7);
+      expect(ctx.bookings[0]).toMatchObject({ provider_id: 7, status: 'confirmed', date: '2026-09-01', start_time: '10:00' });
+      expect(result.provider_id).toBe(7);
+      expect(ctx.emits).toHaveLength(0);
+    });
+
+    it('S6: se asigna también con el servicio en curso y se puede quitar (null)', async () => {
+      const ctx = withProduct(buildService(), { booking_mode: 'free_booking', requires_station: false });
+      ctx.bookings.push({ id: 1, status: 'in_progress', product_id: 10, provider_id: null });
+      await ctx.service.assignProvider(1, 7);
+      expect(ctx.bookings[0]).toMatchObject({ provider_id: 7, status: 'in_progress' });
+      await ctx.service.assignProvider(1, null);
+      expect(ctx.bookings[0].provider_id).toBeNull();
+      expect(ctx.prisma.provider_services.findFirst).toHaveBeenCalledTimes(1);
+    });
+
+    it('S6: no cambia el prestador de una reserva cerrada ni con profesional obligatorio', async () => {
+      const closed = withProduct(buildService(), { booking_mode: 'free_booking', requires_station: false });
+      closed.bookings.push({ id: 1, status: 'completed', product_id: 10, provider_id: 3 });
+      await expect(closed.service.assignProvider(1, 7)).rejects.toBeInstanceOf(BadRequestException);
+      expect(closed.bookings[0].provider_id).toBe(3);
+
+      const required = withProduct(buildService(), { booking_mode: 'provider_required', requires_station: false });
+      required.bookings.push({ id: 1, status: 'confirmed', product_id: 10, provider_id: 3 });
+      await expect(required.service.assignProvider(1, 7)).rejects.toBeInstanceOf(BadRequestException);
+      expect(required.bookings[0].provider_id).toBe(3);
+    });
+
+    it('S6: rechaza un prestador inactivo o que no ofrece el servicio', async () => {
+      const ctx = withProduct(buildService(), { booking_mode: 'free_booking', requires_station: false }, {
+        provider: { id: 9, is_active: false },
+      });
+      ctx.bookings.push({ id: 1, status: 'confirmed', product_id: 10, provider_id: null });
+      await expect(ctx.service.assignProvider(1, 9)).rejects.toBeInstanceOf(BadRequestException);
+      expect(ctx.bookings[0].provider_id).toBeNull();
+    });
+
+    it('con profesional obligatorio no se cambia al iniciar (se reagenda)', async () => {
+      const ctx = withProduct(buildService(), { booking_mode: 'provider_required', requires_station: false });
+      ctx.bookings.push({ id: 1, status: 'confirmed', product_id: 10, provider_id: 3 });
+      await expect(ctx.service.start(1, { provider_id: 7 })).rejects.toBeInstanceOf(BadRequestException);
+      expect(ctx.bookings[0]).toMatchObject({ provider_id: 3, status: 'confirmed' });
+    });
+  });
+
   it('markArriving only allows confirmed → arriving', async () => {
     const { service, bookings } = buildService();
     bookings.push({ id: 1, status: 'confirmed' });
@@ -208,7 +294,7 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
    * callback throws, the in-memory `bookings` array is left empty, which
    * is the visible equivalent of a Prisma rollback.
    */
-  function buildServiceForCreate() {
+  function buildServiceForCreate(servicePlans?: any) {
     const bookings: any[] = [];
     const products: any[] = [
       {
@@ -234,6 +320,8 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
         // — that's how we simulate a rollback without a real DB.
         const txProxy = {
           bookings: {
+            // QUI-1090 P1-2: re-check of the provider's agenda inside the transaction.
+            count: jest.fn(() => Promise.resolve(0)),
             create: jest.fn(({ data }: any) => {
               const created = {
                 id: 999,
@@ -389,12 +477,19 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
       tablesService,
       tableSessionsService,
       orderHistory,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      servicePlans,
     );
 
     return {
       service,
       prisma,
       bookings,
+      availabilityService,
       txBookings,
       products,
       customers,
@@ -487,6 +582,171 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
     expect(ctx.prisma.orders.findFirst).toHaveBeenCalledWith({
       where: { id: 777, store_id: 1 },
       select: { id: true },
+    });
+  });
+
+  describe('QUI-1090 B6: servicios por días sin hora', () => {
+    const twoDays = {
+      id: 100,
+      name: 'Tour 2 días',
+      base_price: '500000.00',
+      is_on_sale: false,
+      sale_price: null,
+      track_inventory: false,
+      requires_booking: true,
+      booking_mode: 'free_booking',
+      service_duration_minutes: 2880,
+      plan_duration_days: null,
+    };
+    const { start_time: _s, end_time: _e, ...dtoWithoutTime } = baseDto;
+
+    it('se crea sin start_time con la hora de llegada y la respuesta la informa', async () => {
+      const ctx = buildServiceForCreate();
+      ctx.products[0] = { ...twoDays, service_arrival_time: '08:00' };
+      const result: any = await ctx.service.create({ ...dtoWithoutTime });
+      expect(ctx.bookings).toHaveLength(1);
+      expect(ctx.bookings[0]).toMatchObject({ start_time: '08:00', end_time: '08:00' });
+      expect(new Date(ctx.bookings[0].end_date).toISOString().slice(0, 10)).toBe('2026-09-03');
+      expect(result.product.service_arrival_time).toBe('08:00');
+    });
+
+    it('sin hora de llegada no inventa una hora: ocupa días completos desde las 00:00', async () => {
+      const ctx = buildServiceForCreate();
+      ctx.products[0] = { ...twoDays, service_arrival_time: null };
+      await ctx.service.create({ ...dtoWithoutTime });
+      expect(ctx.bookings[0]).toMatchObject({ start_time: '00:00', end_time: '00:00' });
+      expect(new Date(ctx.bookings[0].end_date).toISOString().slice(0, 10)).toBe('2026-09-03');
+    });
+
+    it('T1: en el canal online la hora recibida (00:00–23:59) se normaliza a días completos', async () => {
+      const ctx = buildServiceForCreate();
+      ctx.products[0] = { ...twoDays, service_arrival_time: null };
+      await ctx.service.create({ ...baseDto, start_time: '00:00', end_time: '23:59', channel: 'ecommerce' as any });
+      expect(ctx.bookings[0]).toMatchObject({ start_time: '00:00', end_time: '00:00' });
+      expect(new Date(ctx.bookings[0].end_date).toISOString().slice(0, 10)).toBe('2026-09-03');
+    });
+
+    it('T1: en POS/panel la hora que se manda se respeta (B6 sin cambios)', async () => {
+      const ctx = buildServiceForCreate();
+      ctx.products[0] = { ...twoDays, service_arrival_time: null };
+      await ctx.service.create({ ...baseDto, start_time: '10:00', end_time: '10:00' });
+      expect(ctx.bookings[0]).toMatchObject({ start_time: '10:00', end_time: '10:00' });
+    });
+
+    it('P1-2: en POS/panel un servicio por días con profesional exige la hora y no crea nada sin ella', async () => {
+      const ctx = buildServiceForCreate();
+      ctx.products[0] = { ...twoDays, booking_mode: 'provider_required' };
+      await expect(ctx.service.create({ ...dtoWithoutTime })).rejects.toMatchObject({
+        errorCode: 'SERVICE_BOOKING_START_TIME_001',
+        message: 'Elige la hora de inicio.',
+      });
+      expect(ctx.bookings).toHaveLength(0);
+    });
+
+    it('P1-2: con profesional y hora, la franja se conserva y se valida (no se fuerza 00:00)', async () => {
+      const ctx = buildServiceForCreate();
+      ctx.products[0] = { ...twoDays, booking_mode: 'provider_required', service_arrival_time: '06:00' };
+      ctx.prisma.provider_services = {
+        findFirst: jest.fn().mockResolvedValue({ provider: { id: 5, is_active: true } }),
+      };
+      await ctx.service.create({ ...baseDto, provider_id: 5, start_time: '09:00', end_time: '09:00' });
+      expect(ctx.availabilityService.isSlotAvailable).toHaveBeenCalled();
+      expect(ctx.availabilityService.isSlotAvailable.mock.calls[0].slice(1, 3)).toEqual(['2026-09-01', '09:00']);
+      expect(ctx.bookings[0]).toMatchObject({ start_time: '09:00' });
+    });
+
+    it('P1-1: en el canal online un servicio por días con profesional conserva la franja elegida', async () => {
+      const ctx = buildServiceForCreate();
+      ctx.products[0] = { ...twoDays, booking_mode: 'provider_required' };
+      ctx.prisma.provider_services = {
+        findFirst: jest.fn().mockResolvedValue({ provider: { id: 5, is_active: true } }),
+      };
+      await ctx.service.create({ ...baseDto, provider_id: 5, start_time: '09:00', end_time: '09:00', channel: 'ecommerce' as any });
+      expect(ctx.bookings[0]).toMatchObject({ start_time: '09:00', end_time: '09:00' });
+    });
+
+    it('P1-1: un servicio por días con estación exige la hora en cualquier canal', async () => {
+      const ctx = buildServiceForCreate();
+      ctx.products[0] = { ...twoDays, requires_station: true };
+      await expect(ctx.service.create({ ...dtoWithoutTime, channel: 'ecommerce' as any })).rejects.toMatchObject({
+        errorCode: 'SERVICE_BOOKING_START_TIME_001',
+      });
+      expect(ctx.bookings).toHaveLength(0);
+    });
+
+    it('un servicio de horas sigue exigiendo start_time', async () => {
+      const ctx = buildServiceForCreate();
+      ctx.products[0] = { ...twoDays, service_duration_minutes: 60 };
+      await expect(ctx.service.create({ ...dtoWithoutTime })).rejects.toMatchObject({ errorCode: 'SERVICE_BOOKING_START_TIME_001' });
+      expect(ctx.bookings).toHaveLength(0);
+    });
+  });
+
+  it('QUI-1090 B9: reserva libre — 50 reservas a la misma hora no fallan', async () => {
+    const ctx = buildServiceForCreate();
+    ctx.products[0] = { ...ctx.products[0], booking_mode: 'free_booking' };
+    for (let i = 0; i < 50; i++) {
+      await ctx.service.create({ ...baseDto, skip_order_creation: true });
+    }
+    expect(ctx.bookings).toHaveLength(50);
+    expect(ctx.bookings.every((b) => b.provider_id == null)).toBe(true);
+  });
+
+  describe('QUI-1090 S1: el cupo de un evento fijo se respeta también en reserva libre', () => {
+    const freePlan = {
+      id: 100,
+      name: 'Tour en grupo',
+      base_price: '400000.00',
+      is_on_sale: false,
+      sale_price: null,
+      track_inventory: false,
+      requires_booking: true,
+      requires_station: false,
+      booking_mode: 'free_booking',
+      product_type: 'service',
+      service_pricing_type: 'package',
+      plan_duration_days: 2,
+      plan_departure_mode: 'fixed',
+      plan_min_pax: 1,
+      plan_max_pax: 10,
+    };
+    const { start_time: _s, end_time: _e, ...dtoWithoutTime } = baseDto;
+
+    function plansWithCapacity(capacity: number) {
+      let sold = 0;
+      return {
+        resolveBooking: jest.fn(async (_product: any, input: any) => ({
+          date: input.date,
+          endDate: '2026-09-02',
+          departureId: input.departure_id,
+          paxAdults: input.pax_adults ?? 1,
+          paxChildren: 0,
+          totalPax: input.pax_adults ?? 1,
+          price: 400000,
+          priceSource: 'tier',
+        })),
+        reserveSeatsInTx: jest.fn(async (_tx: any, args: any) => {
+          if (sold + args.pax > capacity) {
+            throw Object.assign(new Error('sin cupo'), { errorCode: 'SERVICE_PLAN_008' });
+          }
+          sold += args.pax;
+        }),
+      };
+    }
+
+    it('evento con cupo 2 acepta 2 reservas y rechaza la 3.ª sin persistirla', async () => {
+      const plans = plansWithCapacity(2);
+      const ctx = buildServiceForCreate(plans);
+      ctx.products[0] = { ...freePlan };
+      const dto = { ...dtoWithoutTime, departure_id: 7, pax_adults: 1 };
+      await ctx.service.create(dto);
+      await ctx.service.create(dto);
+      await expect(ctx.service.create(dto)).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_008' });
+      expect(plans.reserveSeatsInTx).toHaveBeenCalledTimes(3);
+      expect(plans.reserveSeatsInTx).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ departureId: 7, pax: 1 }),
+      );
     });
   });
 
@@ -795,20 +1055,113 @@ describe('ReservationsService.hold — free_booking multi-day tour (hotfix)', ()
 
   it('accepts the opening-time departure and stores end_date = start + duration (D+2)', async () => {
     const { service, prisma } = build({ booking_mode: 'free_booking', service_duration_minutes: 2880 });
-    await service.hold(dto);
+    await service.hold({ ...dto });
+    // QUI-1090 (T1): online, the hour of a by-date service is normalized to the full day.
     expect(prisma.bookings.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ end_date: new Date('2026-11-04'), end_time: '09:00' }),
+        data: expect.objectContaining({ end_date: new Date('2026-11-04'), start_time: '00:00', end_time: '00:00' }),
       }),
     );
   });
 
   it('keeps the legacy end_date rule for a same-length overnight service (D+1)', async () => {
     const { service, prisma } = build({ booking_mode: 'free_booking', service_duration_minutes: 1440 });
-    await service.hold(dto);
+    await service.hold({ ...dto });
     expect(prisma.bookings.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ end_date: new Date('2026-11-03') }) }),
     );
+  });
+});
+
+describe('ReservationsService.hold — QUI-1090 T1: servicios por días sin hora en el canal online', () => {
+  function build(product: Record<string, unknown>) {
+    const prisma: any = {
+      products: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 3,
+          name: 'Tour 2 días',
+          requires_booking: true,
+          requires_station: false,
+          booking_mode: 'free_booking',
+          service_duration_minutes: 2880,
+          service_pricing_type: 'per_session',
+          plan_duration_days: null,
+          service_arrival_time: null,
+          ...product,
+        }),
+      },
+      product_variants: { findFirst: jest.fn().mockResolvedValue(null) },
+      bookings: { create: jest.fn().mockResolvedValue({ id: 11 }), findFirst: jest.fn().mockResolvedValue(null) },
+      $transaction: jest.fn(async (cb: any) => cb(prisma)),
+    };
+    const availability = { isSlotAvailable: jest.fn().mockResolvedValue(true) };
+    const service = new ReservationsService(
+      prisma,
+      availability as any,
+      {} as any,
+      { signUrl: jest.fn((u: string) => Promise.resolve(u)) } as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { record: jest.fn() } as any,
+    );
+    jest.spyOn(service as any, 'generateBookingNumber').mockResolvedValue('BK-1');
+    jest.spyOn(service as any, 'mapBooking').mockImplementation(async (b: any) => b);
+    return { service, prisma, availability };
+  }
+  const base = { customer_id: 1, product_id: 3, date: '2026-11-02' } as any;
+  const fullDay = expect.objectContaining({
+    data: expect.objectContaining({ start_time: '00:00', end_time: '00:00', end_date: new Date('2026-11-04') }),
+  });
+
+  it('un servicio de 2 días se aparta sin hora y ocupa días completos (00:00 → 00:00 del día siguiente al último)', async () => {
+    const { service, prisma } = build({});
+    await service.hold({ ...base });
+    expect(prisma.bookings.create).toHaveBeenCalledWith(fullDay);
+  });
+
+  it('la hora 00:00–23:59 del frontend anterior se ignora y se normaliza igual', async () => {
+    const { service, prisma } = build({});
+    await service.hold({ ...base, start_time: '00:00', end_time: '23:59' });
+    expect(prisma.bookings.create).toHaveBeenCalledWith(fullDay);
+  });
+
+  it('con hora de llegada configurada el inicio es esa hora (regla de B6)', async () => {
+    const { service, prisma } = build({ service_arrival_time: '08:00' });
+    await service.hold({ ...base, start_time: '00:00', end_time: '23:59' });
+    expect(prisma.bookings.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ start_time: '08:00', end_time: '08:00', end_date: new Date('2026-11-04') }),
+      }),
+    );
+  });
+
+  it('un servicio por hora sin hora se sigue rechazando', async () => {
+    const { service, prisma } = build({ service_duration_minutes: 60 });
+    await expect(service.hold({ ...base })).rejects.toMatchObject({ errorCode: 'SERVICE_BOOKING_START_TIME_001' });
+    expect(prisma.bookings.create).not.toHaveBeenCalled();
+  });
+
+  it('un servicio por días con profesional conserva la franja recibida y la valida', async () => {
+    const { service, prisma, availability } = build({ booking_mode: 'provider_required' });
+    await service.hold({ ...base, start_time: '09:00', end_time: '09:00' });
+    expect(availability.isSlotAvailable).toHaveBeenCalledWith(3, '2026-11-02', '09:00', '09:00', undefined, undefined, '2026-11-04');
+    expect(prisma.bookings.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ start_time: '09:00' }) }),
+    );
+  });
+
+  it('P1-1: un servicio por días con profesional sin hora se rechaza con un mensaje humano', async () => {
+    const { service, prisma } = build({ booking_mode: 'provider_required' });
+    await expect(service.hold({ ...base })).rejects.toMatchObject({ message: 'Elige la hora de inicio.' });
+    expect(prisma.bookings.create).not.toHaveBeenCalled();
+  });
+
+  it('T5: un servicio por días con estación sigue pidiendo franja', async () => {
+    const { service, prisma } = build({ requires_station: true });
+    await expect(service.hold({ ...base })).rejects.toMatchObject({ errorCode: 'SERVICE_BOOKING_START_TIME_001' });
+    expect(prisma.bookings.create).not.toHaveBeenCalled();
   });
 });
 
@@ -2066,5 +2419,71 @@ describe('ReservationsService.findAll — agenda con reservas de varios días (Q
     await service.findAll({} as any);
     expect(whereOf(prisma).OR).toBeUndefined();
     expect(whereOf(prisma).AND).toBeUndefined();
+  });
+});
+
+describe('ReservationsService.resolvePanelRescheduleTimes — QUI-1090 r3 P2-2', () => {
+  function build(product: Record<string, unknown>) {
+    const prisma: any = {
+      bookings: { findFirst: jest.fn().mockResolvedValue({ product_id: 3 }) },
+      products: {
+        findFirst: jest.fn().mockResolvedValue({
+          service_duration_minutes: 2880,
+          service_duration_unit: 'day',
+          service_pricing_type: 'fixed',
+          plan_duration_days: null,
+          service_arrival_time: null,
+          booking_mode: 'free_booking',
+          requires_station: false,
+          ...product,
+        }),
+      },
+    };
+    const service = new ReservationsService(
+      prisma,
+      {} as any,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { record: jest.fn() } as any,
+      {} as any,
+    );
+    return { service, prisma };
+  }
+
+  it('servicio de días sin horas: inicio = llegada y fin = inicio + duración (como al crear)', async () => {
+    const { service } = build({ service_duration_minutes: 1440, service_arrival_time: '15:00' });
+    const dto = await service.resolvePanelRescheduleTimes(7, { date: '2026-12-10' });
+    expect(dto).toMatchObject({ date: '2026-12-10', start_time: '15:00', end_time: '15:00' });
+  });
+
+  it('servicio de días sin llegada: 00:00 + duración, nunca 23:59', async () => {
+    const { service } = build({ service_duration_minutes: 2880 });
+    const dto = await service.resolvePanelRescheduleTimes(7, { date: '2026-12-10' });
+    expect(dto.start_time).toBe('00:00');
+    expect(dto.end_time).toBe('00:00');
+  });
+
+  it('servicio por horas sin horas → 400 con mensaje humano', async () => {
+    const { service } = build({ service_duration_minutes: 60, service_duration_unit: 'minute' });
+    await expect(
+      service.resolvePanelRescheduleTimes(7, { date: '2026-12-10' }),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ error_code: 'SERVICE_BOOKING_START_TIME_001' }),
+    });
+  });
+
+  it('con horas explícitas no consulta nada y las conserva', async () => {
+    const { service, prisma } = build({});
+    const dto = await service.resolvePanelRescheduleTimes(7, {
+      date: '2026-12-10',
+      start_time: '09:00',
+      end_time: '10:00',
+    });
+    expect(dto).toMatchObject({ start_time: '09:00', end_time: '10:00' });
+    expect(prisma.bookings.findFirst).not.toHaveBeenCalled();
   });
 });

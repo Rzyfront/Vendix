@@ -1,4 +1,9 @@
 import { resolveLineTotals } from './tax-inclusive-math.util';
+import {
+  applyServicePriceFactor,
+  ServicePricingFields,
+  ServicePricingOverrideFields,
+} from '../../products/services/price-resolver.service';
 
 /**
  * Precio FINAL con impuesto (display-only) — helpers puros compartidos.
@@ -37,14 +42,14 @@ interface TaxAssignmentLike {
   } | null;
 }
 
-interface ProductLike {
+interface ProductLike extends ServicePricingFields {
   base_price?: number | string | null;
   is_on_sale?: boolean | null;
   sale_price?: number | string | null;
   product_tax_assignments?: TaxAssignmentLike[] | null;
 }
 
-interface VariantLike {
+interface VariantLike extends ServicePricingOverrideFields {
   is_on_sale?: boolean | null;
   sale_price?: number | string | null;
   price_override?: number | string | null;
@@ -99,6 +104,20 @@ export function extractTypedRates(product: ProductLike | null | undefined): Type
  * misma divergencia.
  */
 export function resolveVariantEffectivePrice(
+  variant: VariantLike | null | undefined,
+  product: ProductLike | null | undefined,
+): number {
+  // QUI-1090 (S4/S7): un servicio por hora vale precio × horas también en la
+  // ficha, el POS y su cobro, con la misma regla del resolver (ecommerce y
+  // reservas). Sin campos de servicio el factor es 1 y nada cambia.
+  return applyServicePriceFactor(
+    resolveShelfLadderPrice(variant, product),
+    product ?? null,
+    variant ?? null,
+  );
+}
+
+function resolveShelfLadderPrice(
   variant: VariantLike | null | undefined,
   product: ProductLike | null | undefined,
 ): number {

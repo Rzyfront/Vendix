@@ -542,6 +542,33 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
     });
   });
 
+  it('QUI-1090: un servicio por días (reserva libre, sin estación) arranca a la hora de llegada y termina al cumplir su duración', async () => {
+    const days = {
+      id: 30,
+      store_id: STORE,
+      requires_station: false,
+      ...bookable,
+      booking_mode: 'free_booking',
+      service_duration_minutes: 2880,
+      service_duration_unit: 'day',
+      service_arrival_time: '06:00',
+    };
+    const db = memoryDb({ products: [days], providerServices: [{ provider_id: 5, product_id: 30, provider: { id: 5, is_active: true, store_id: STORE } }] });
+    const { service } = build();
+    await db.$transaction((tx) =>
+      service.createForOrder(tx, {
+        storeId: STORE,
+        orderId: 1,
+        customerId: 9,
+        // The cart sends the shared fallback (arrival → 23:59); the server derives the real span.
+        lines: [{ orderItemId: 3, productId: 30, productVariantId: null, booking: { provider_id: 5, date: '2030-01-10', start_time: '06:00', end_time: '23:59' } }],
+      }),
+    );
+    expect(db.state.bookings[0].start_time).toBe('06:00');
+    expect(db.state.bookings[0].end_time).toBe('06:00');
+    expect(dayOf(db.state.bookings[0].end_date)).toBe('2030-01-12');
+  });
+
   describe('cancelOrderBookings (P1-1)', () => {
     const station = { requires_station: true };
     const plain = { requires_station: false };

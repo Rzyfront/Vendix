@@ -12,7 +12,10 @@ import { MenuAvailabilityCheckerService } from '../../store/menus/menu-availabil
 import { PosSearchPathService } from '../../store/settings/pos-smart-search/pos-search-path.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { resolvePreviewProductCards } from '../../store/apps/shared/app-page-products.helper';
-import { CatalogQueryDto } from './dto/catalog-query.dto';
+import {
+  CatalogQueryDto,
+  MAX_CATALOG_QUERY_IDS,
+} from './dto/catalog-query.dto';
 import { CatalogService } from './catalog.service';
 
 describe('CatalogService reviews', () => {
@@ -1399,6 +1402,8 @@ describe('CatalogService public smart search (D.3)', () => {
         'loose_unit_price',
         'name',
         'next_available',
+        // Duración del plan (número de días; null si no es plan).
+        'plan_duration_days',
         'preparation_time_minutes',
         'price_from',
         'price_unit',
@@ -1406,12 +1411,17 @@ describe('CatalogService public smart search (D.3)', () => {
         'regular_final_price',
         'rental_pricing_mode',
         'requires_booking',
+        // Booleano: el servicio pide escoger estación al reservar.
+        'requires_station',
         'sale_price',
         'sale_unit',
         'sale_unit_count',
+        'service_arrival_time',
         'service_duration_minutes',
         'service_duration_unit',
         'service_modality',
+        // QUI-1090: tipo de precio público del servicio (fijo / por hora).
+        'service_pricing_type',
         'sku',
         'slug',
         'stock_quantity',
@@ -1444,7 +1454,7 @@ describe('CatalogService public smart search (D.3)', () => {
     expect(new Set(keys).size).toBe(3);
   });
 
-  it('ids: respeta el orden solicitado, deduplica y aplica tope de 50', async () => {
+  it('ids: respeta el orden solicitado, deduplica y aplica el tope de ids', async () => {
     prisma.products.findMany.mockResolvedValue([
       listedProduct(10),
       listedProduct(30),
@@ -1458,22 +1468,29 @@ describe('CatalogService public smart search (D.3)', () => {
     } as any);
     expect(ordered.data.map((p: any) => p.id)).toEqual([30, 10, 20]);
 
-    const sixty = Array.from({ length: 60 }, (_, i) => i + 1).join(',');
+    const overCap = Array.from(
+      { length: MAX_CATALOG_QUERY_IDS + 20 },
+      (_, i) => i + 1,
+    ).join(',');
     prisma.products.findMany.mockResolvedValueOnce([]);
     prisma.products.count.mockResolvedValueOnce(0);
-    await service.getProducts({ ids: sixty, limit: 50 } as any);
+    await service.getProducts({ ids: overCap, limit: 100 } as any);
     const lastWhere = prisma.products.findMany.mock.calls.at(-1)[0].where;
-    expect(lastWhere.id.in).toHaveLength(50);
+    expect(lastWhere.id.in).toHaveLength(MAX_CATALOG_QUERY_IDS);
     expect(lastWhere.id.in[0]).toBe(1);
-    expect(lastWhere.id.in[49]).toBe(50);
+    expect(lastWhere.id.in[MAX_CATALOG_QUERY_IDS - 1]).toBe(
+      MAX_CATALOG_QUERY_IDS,
+    );
   });
 });
 
 describe('CatalogQueryDto y paridad precio vista previa == público', () => {
-  it('rechaza include_variants fuera de true/false y más de 50 ids; acepta valores válidos', async () => {
+  it('rechaza include_variants fuera de true/false y más ids que el tope; acepta valores válidos', async () => {
     const valid = plainToInstance(CatalogQueryDto, {
       include_variants: 'true',
-      ids: Array.from({ length: 50 }, (_, i) => i + 1).join(','),
+      ids: Array.from({ length: MAX_CATALOG_QUERY_IDS }, (_, i) => i + 1).join(
+        ',',
+      ),
     });
     expect(await validate(valid)).toEqual([]);
 
@@ -1500,7 +1517,10 @@ describe('CatalogQueryDto y paridad precio vista previa == público', () => {
     ).toBe(true);
 
     const tooManyIds = plainToInstance(CatalogQueryDto, {
-      ids: Array.from({ length: 51 }, (_, i) => i + 1).join(','),
+      ids: Array.from(
+        { length: MAX_CATALOG_QUERY_IDS + 1 },
+        (_, i) => i + 1,
+      ).join(','),
     });
     const idsErrors = await validate(tooManyIds);
     expect(idsErrors.some((e) => e.property === 'ids')).toBe(true);

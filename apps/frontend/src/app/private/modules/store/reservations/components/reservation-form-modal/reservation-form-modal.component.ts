@@ -27,6 +27,7 @@ import { environment } from '../../../../../../../environments/environment';
 import { debounceTime, Subject, switchMap, of, forkJoin, finalize, map, catchError } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { bookingPaymentUrl } from '../../utils/booking-display.util';
+import { arrivalTimeLabel, isDateOnlyBookingService } from '../../utils/service-duration.util';
 import { ServicePlan, ServicePlansService } from '../../../products/services/service-plans.service';
 import { computePlanReturnDate, planPriceFailureMessage, resolvePlanPackagePrice } from '../../utils/plan-pricing.util';
 import { PaymentMethodsService } from '../../../settings/payments/services/payment-methods.service';
@@ -260,6 +261,24 @@ export class ReservationFormModalComponent {
     () => this.selectedService()?.service_duration_unit === 'day' && !this.isPlan() && !this.loadingPlan(),
   );
 
+  /**
+   * QUI-1090 F8 / P1-2: a service booked by date (one day or more, free booking, no
+   * station; `isDateOnlyBookingService`) asks only the start date. With a provider or a
+   * station the time step, the slots and the availability check stay as before, and
+   * «Reservar ahora» follows the hourly path.
+   */
+  readonly isDaysService = computed(
+    () => isDateOnlyBookingService(this.selectedService()) && !this.isPlan() && !this.loadingPlan(),
+  );
+  /** Arrival time (HH:mm) configured on the service, shown instead of a time picker. */
+  readonly arrivalTime = computed(() => arrivalTimeLabel(this.selectedService()));
+
+  /** QUI-1090 F9: in free booking the provider is optional; chosen at step 0 or left unassigned. */
+  readonly freeProviderOptions = computed(() => [
+    { value: '', label: 'Sin asignar' },
+    ...this.providers().map((provider) => ({ value: String(provider.id), label: providerDisplayName(provider) })),
+  ]);
+
   private readonly planLoader = effect(() => {
     const service = this.selectedService();
     untracked(() => this.loadPlan(service));
@@ -327,10 +346,11 @@ export class ReservationFormModalComponent {
     if (this.isPlan()) {
       return [{ label: 'Servicio' }, { label: 'Cliente' }, { label: 'Confirmación' }];
     }
+    const days = this.isDaysService();
     if (this.isFreeBooking()) {
       return [
         { label: 'Servicio' },
-        { label: 'Horario' },
+        ...(days ? [] : [{ label: 'Horario' }]),
         { label: 'Cliente' },
         { label: 'Confirmación' },
       ];
@@ -338,7 +358,7 @@ export class ReservationFormModalComponent {
     return [
       { label: 'Servicio' },
       { label: 'Proveedor' },
-      { label: 'Horario' },
+      ...(days ? [] : [{ label: 'Horario' }]),
       { label: 'Cliente' },
       { label: 'Confirmación' },
     ];
@@ -387,9 +407,12 @@ export class ReservationFormModalComponent {
   // Dynamic step numbers
   // Un plan salta proveedor y horario: Servicio → Cliente → Confirmación.
   readonly providerStep = computed(() => this.isPlan() || this.isFreeBooking() ? -1 : 1);
-  readonly slotStep = computed(() => this.isPlan() ? -1 : this.isFreeBooking() ? 1 : 2);
-  readonly customerStep = computed(() => this.isPlan() ? 1 : this.isFreeBooking() ? 2 : 3);
-  readonly confirmStep = computed(() => this.isPlan() ? 2 : this.isFreeBooking() ? 3 : 4);
+  /** Plans and day-long services have no time step (QUI-1090 F8). */
+  readonly slotStep = computed(() =>
+    this.isPlan() || this.isDaysService() ? -1 : this.isFreeBooking() ? 1 : 2,
+  );
+  readonly customerStep = computed(() => (this.providerStep() >= 0 ? 1 : 0) + (this.slotStep() >= 0 ? 1 : 0) + 1);
+  readonly confirmStep = computed(() => this.customerStep() + 1);
 
   /**
    * Free slots for the SELECTED day only. The wizard's step 3 (Horario)
@@ -751,6 +774,7 @@ export class ReservationFormModalComponent {
       const product = this.initialProduct();
       this.selectedService.set(product);
       this.isFreeBooking.set(product.booking_mode === 'free_booking');
+      if (product.booking_mode === 'free_booking') this.loadFreeProviders(product.id);
       if (product.requires_station) this.loadStations();
       // Auto-set today's date para el flujo desde POS
       const today = new Date();
@@ -879,7 +903,28 @@ export class ReservationFormModalComponent {
     this.isFreeBooking.set(service.booking_mode === 'free_booking');
     this.selectedStation.set(null);
     this.stations.set([]);
+    this.selectedProvider.set(null);
+    this.providers.set([]);
     if (service.requires_station) this.loadStations();
+    if (service.booking_mode === 'free_booking') this.loadFreeProviders(service.id);
+  }
+
+  /** F9: providers offered (optionally) in free booking; none is the default («Sin asignar»). */
+  private loadFreeProviders(productId: number): void {
+    this.reservationsService
+      .getProvidersForService(productId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (providers) => {
+          if (this.selectedService()?.id === productId) this.providers.set(providers ?? []);
+        },
+        error: () => this.providers.set([]),
+      });
+  }
+
+  onFreeProviderChange(value: unknown): void {
+    const provider = this.providers().find((entry) => String(entry.id) === String(value ?? '')) ?? null;
+    this.selectProvider(provider);
   }
 
   private loadStations(): void {
@@ -942,7 +987,7 @@ export class ReservationFormModalComponent {
       // Si la fecha elegida es HOY y la tienda ya cerró sus horarios
       // (todos los slots restantes son del pasado), no dejamos avanzar:
       // mostramos un toast claro para que el usuario elija otra fecha.
-      if (this.selectedDate() === this.todayString) {
+      if (this.selectedDate() === this.todayString && !this.isDaysService()) {
         this.guardTodayHasSlotsOrToast();
         return;
       }
@@ -956,14 +1001,14 @@ export class ReservationFormModalComponent {
         // grid (y el fallback de `unavailableSlots` pueda pintar rojo los
         // huecos antes de la apertura), cargamos availability/calendar
         // cuando llegamos al slotStep en modo free_booking.
-        this.loadAvailableSlots();
+        if (!this.isDaysService()) this.loadAvailableSlots();
         this.currentStep.set(step + 1);
       }
       return;
     }
 
     if (step === this.providerStep()) {
-      this.loadAvailableSlots();
+      if (!this.isDaysService()) this.loadAvailableSlots();
       this.currentStep.set(step + 1);
       return;
     }
@@ -1148,8 +1193,9 @@ export class ReservationFormModalComponent {
     if (this.requiresStation() && preferredStationId && !this.selectedStation()) {
       this.selectStation(preferredStationId);
     }
-    // Load provider schedule for time validation
-    if (provider?.id) {
+    // Load provider schedule for time validation. QUI-1090 (r3 P2-1): in free booking the
+    // optional provider is only who attends; slots and validation keep the store's hours.
+    if (provider?.id && !this.isFreeBooking()) {
       this.reservationsService.getProviderSchedule(provider.id).subscribe({
         next: (blocks) => this.providerScheduleBlocks.set(blocks || []),
         error: () => this.providerScheduleBlocks.set([]),
@@ -1164,7 +1210,9 @@ export class ReservationFormModalComponent {
     const date = this.selectedDate();
     if (!productId || !date) return;
 
-    const providerId = this.selectedProvider()?.id;
+    // QUI-1090 (r3 P2-1): free booking never filters slots by the optional provider (the
+    // backend answers no slots for a provider in free booking), same as the detail modal.
+    const providerId = this.isFreeBooking() ? undefined : this.selectedProvider()?.id;
     const variantId = this.selectedVariant()?.id;
 
     // Step 3 (Horario) now shows a SINGLE day view, so we only need to
@@ -1510,6 +1558,11 @@ export class ReservationFormModalComponent {
       if (this.planUsesDeparture() && this.planDepartureId() != null) {
         dto.departure_id = this.planDepartureId() as number;
       }
+    } else if (this.isDaysService()) {
+      // F8: the backend derives start/end time (arrival time when configured).
+      delete dto.start_time;
+      delete dto.end_time;
+      if (this.isMultiDayService() && this.endDate()) dto.end_date = this.endDate();
     } else if (this.isMultiDayService() && this.endDate()) {
       dto.end_date = this.endDate();
     }
@@ -1600,6 +1653,13 @@ export class ReservationFormModalComponent {
       const mm = String(now.getMonth() + 1).padStart(2, '0');
       const dd = String(now.getDate()).padStart(2, '0');
       this.selectedDate.set(`${yyyy}-${mm}-${dd}`);
+    }
+
+    if (this.isDaysService()) {
+      this.skipAvailabilityCheck.set(true);
+      this.directBooking.set(true);
+      this.currentStep.set(this.customerStep());
+      return;
     }
 
     // Hora actual como inicio

@@ -1,0 +1,34 @@
+import {
+  applyServicePriceFactor,
+  dayLongServiceMinutes,
+  derivePlanDurationDays,
+  isDateOnlyBooking,
+  isDayLongService,
+  resolveServicePriceFactor,
+  shouldDerivePlanDays,
+} from './service-rules.util';
+import { PLAN_DAYS_CHANGE_CASES, PRICE_FACTOR_BASE, PRICE_FACTOR_CASES, SERVICE_RULE_CASES } from './service-rules.cases';
+
+/** Same case table as the backend spec (QUI-1090 parity); the backend checks the copies are identical. */
+describe('service-rules (QUI-1090)', () => {
+  for (const c of SERVICE_RULE_CASES) {
+    it(`${c.name}: days, date-only booking and package days`, () => {
+      expect(dayLongServiceMinutes(c.service)).toBe(c.dayLongMinutes);
+      expect(isDayLongService(c.service)).toBe(c.dayLongMinutes != null);
+      expect(isDateOnlyBooking(c.service)).toBe(c.dateOnly);
+      expect(derivePlanDurationDays(c.service)).toBe(c.derivedPlanDays);
+    });
+  }
+
+  for (const c of PRICE_FACTOR_CASES) {
+    it(`price factor: ${c.name}`, () => {
+      expect(resolveServicePriceFactor(c.product, c.variant)).toBe(c.factor);
+      expect(applyServicePriceFactor(PRICE_FACTOR_BASE, c.product, c.variant)).toBe(c.applied);
+    });
+  }
+  for (const c of PLAN_DAYS_CHANGE_CASES) {
+    it(`plan days change: ${c.name}`, () => {
+      expect(shouldDerivePlanDays(c.edit, c.current)).toBe(c.derive);
+    });
+  }
+});

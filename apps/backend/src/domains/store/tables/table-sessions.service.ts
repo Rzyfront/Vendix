@@ -800,6 +800,9 @@ export class TableSessionsService {
         usage_nature: true,
         state: true,
         product_type: true,
+        // QUI-1090 (r3 P1-A): precio por hora × horas.
+        service_pricing_type: true,
+        service_duration_minutes: true,
         track_inventory: true,
         // QUI-648 / ADR-08 commit 5 (F-038/F-080) — escala de precio del
         // catálogo, para snapshotear `price_unit_quantity` en la línea igual
@@ -908,6 +911,8 @@ export class TableSessionsService {
         track_inventory_override: boolean | null;
         is_on_sale: boolean;
         sale_price: Prisma.Decimal | number | null;
+        service_pricing_type: string | null;
+        service_duration_minutes: number | null;
       };
       const variantById = new Map<number, VariantPriceRow>();
       if (variantIds.length > 0) {
@@ -921,6 +926,8 @@ export class TableSessionsService {
               track_inventory_override: true,
               is_on_sale: true,
               sale_price: true,
+              service_pricing_type: true,
+              service_duration_minutes: true,
             },
           });
         for (const v of variants) variantById.set(v.id, v);

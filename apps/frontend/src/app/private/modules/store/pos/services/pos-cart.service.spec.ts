@@ -2246,3 +2246,127 @@ describe('keepStationOfBookings (QUI-1089)', () => {
     expect(result.items[0].booking?.station_id).toBe(3);
   });
 });
+
+/**
+ * QUI-1090 (P1-4): «Alquiler sala · 3 h» (per_hour, 180 min, base 50.000/h,
+ * IVA 19 %). El carrito debe cuadrar subtotal 150.000, IVA 28.500 y total
+ * 178.500, con o sin `final_price`, con tarifa de cliente y con override manual.
+ */
+describe('PosCartService — servicio por hora (QUI-1090 P1-4)', () => {
+  let service: PosCartService;
+
+  const iva19 = [
+    {
+      product_id: 9001,
+      tax_category_id: 1,
+      is_inclusive: false,
+      tax_categories: {
+        id: 1,
+        name: 'IVA',
+        is_inclusive: false,
+        tax_rates: [{ id: 1, rate: '0.19', is_inclusive: false }],
+      },
+    },
+  ];
+
+  const salaProduct = (over: Record<string, unknown> = {}) =>
+    ({
+      id: 9001,
+      name: 'Alquiler sala · 3 h',
+      sku: 'SALA-3H',
+      price: 50000,
+      final_price: 178500,
+      stock: 0,
+      track_inventory: false,
+      isActive: true,
+      has_variants: false,
+      has_multiple_price_tiers: false,
+      enabled_price_tier_ids: [],
+      product_variants: [],
+      product_type: 'service',
+      service_pricing_type: 'per_hour',
+      service_duration_minutes: 180,
+      tax_assignments: iva19,
+      ...over,
+    }) as any;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [
+        PosCartService,
+        PriceResolverService,
+        { provide: PosProductService, useValue: { getProductById: () => of(null) } },
+        { provide: PosApiService, useValue: {} },
+        {
+          provide: PosSaleUnitService,
+          useValue: {
+            configFor: () => ({ priceUnitQuantity: 1, unitsPerCapture: 1, captureUnit: null }),
+          },
+        },
+        { provide: PriceTierCacheService, useValue: {} },
+        {
+          provide: WithholdingTaxService,
+          useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) },
+        },
+        { provide: CurrencyFormatService, useValue: {} },
+        { provide: AuthFacade, useValue: { userStore: () => ({ id: 1 }) } },
+        { provide: StoreSettingsFacade, useValue: { settings: () => ({ inventory: { allow_negative_stock: false } }) } },
+        { provide: PosStationBookingService, useValue: stationBookingsStub() },
+      ],
+    });
+    service = TestBed.inject(PosCartService);
+  });
+
+  it('con final_price del servidor: subtotal 150.000, IVA 28.500, total 178.500', (done) => {
+    service.addToCart({ product: salaProduct(), quantity: 1 }).subscribe((state) => {
+      expect(state.items[0].unitPrice).toBe(150000);
+      expect(state.summary.subtotal).toBe(150000);
+      expect(state.summary.taxAmount).toBe(28500);
+      expect(state.summary.total).toBe(178500);
+      done();
+    });
+  });
+
+  it('sin final_price: el respaldo local da los mismos 150.000 / 28.500 / 178.500', (done) => {
+    service
+      .addToCart({ product: salaProduct({ final_price: undefined }), quantity: 1 })
+      .subscribe((state) => {
+        expect(state.summary.subtotal).toBe(150000);
+        expect(state.summary.taxAmount).toBe(28500);
+        expect(state.summary.total).toBe(178500);
+        done();
+      });
+  });
+
+  it('con tarifa de cliente (10 % de descuento): 135.000 neto, IVA 25.650, total 160.650', (done) => {
+    const tier = { id: 501, name: 'Cliente', discount_percentage: 10 } as any;
+    const product = salaProduct({
+      has_multiple_price_tiers: true,
+      enabled_price_tier_ids: [501],
+    });
+    service.addToCart({ product, quantity: 1 }).subscribe((added) => {
+      service.applyTierToCartItem(added.items[0].id, tier, []).subscribe((state) => {
+        expect(state.items[0].unitPrice).toBe(135000);
+        expect(state.items[0].finalPrice).toBe(160650);
+        expect(state.summary.subtotal).toBe(135000);
+        expect(state.summary.taxAmount).toBe(25650);
+        expect(state.summary.total).toBe(160650);
+        done();
+      });
+    });
+  });
+
+  it('el override manual del cajero gana y no se multiplica por las horas', (done) => {
+    service.addToCart({ product: salaProduct(), quantity: 1 }).subscribe((added) => {
+      service
+        .updateCartItemPrice({ itemId: added.items[0].id, finalPrice: 119000 } as any)
+        .subscribe((state) => {
+          expect(state.items[0].finalPrice).toBe(119000);
+          expect(state.summary.total).toBe(119000);
+          expect(state.summary.subtotal).toBe(100000);
+          expect(state.summary.taxAmount).toBe(19000);
+          done();
+        });
+    });
+  });
+});

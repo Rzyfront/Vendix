@@ -5,6 +5,7 @@ import {
   IsOptional,
   Matches,
   ValidateNested,
+  ValidateIf,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { GuestBookingDto } from './guest-booking.dto';
@@ -28,12 +29,21 @@ export class HoldBookingDto {
   @IsDateString()
   date: string;
 
+  /**
+   * QUI-1090 (T1): opcional en servicios por días de reserva libre sin estación;
+   * ahí el backend ignora la hora recibida y aplica la regla de B6 (hora de
+   * llegada o día completo desde las 00:00). El resto la sigue exigiendo (lo
+   * valida `ReservationsService`).
+   */
+  @IsOptional()
   @IsString()
   @Matches(/^([01]\d|2[0-3]):([0-5]\d)$/, {
     message: 'start_time debe tener formato HH:mm',
   })
+  // Tipo `string`: `ReservationsService` la completa antes de usarla.
   start_time: string;
 
+  @ValidateIf((o: HoldBookingDto) => !!o.start_time || o.end_time != null)
   @IsString()
   @Matches(/^([01]\d|2[0-3]):([0-5]\d)$/, {
     message: 'end_time debe tener formato HH:mm',

@@ -31,6 +31,8 @@ export interface PlanBookingProduct {
   plan_departure_mode: 'fixed' | 'on_demand' | 'both' | null;
   plan_min_pax: number | null;
   plan_max_pax: number | null;
+  /** QUI-1090 (S5): precio del plan cuando no tiene tramos por grupo. */
+  base_price?: Prisma.Decimal | number | string | null;
 }
 
 /** Lo que la reserva de un plan guarda: fechas, salida, grupo y precio del paquete. */
@@ -43,7 +45,7 @@ export interface PlanBookingResolution {
   paxChildren: number;
   totalPax: number;
   price: number;
-  priceSource: 'tier' | 'departure_override';
+  priceSource: 'tier' | 'departure_override' | 'base';
 }
 
 const PLAN_PRODUCT_SELECT = {
@@ -106,6 +108,10 @@ type DepartureRow = {
   status: 'open' | 'closed' | 'cancelled';
   notes: string | null;
 };
+
+/** QUI-1090 (B3): mensaje accionable de SERVICE_PLAN_001 (tramos, eventos y actividades). */
+export const SERVICE_PLAN_NOT_PACKAGE_MESSAGE =
+  'Guarda el servicio con tipo de cobro «Paquete» antes de cargar eventos o tramos.';
 
 @Injectable()
 export class ServicePlansService {
@@ -499,6 +505,7 @@ export class ServicePlansService {
       minPax: product.plan_min_pax,
       maxPax: product.plan_max_pax,
       departureOverride: override,
+      basePrice: product.base_price != null ? Number(product.base_price) : null,
     });
     if (!priced.ok) {
       if (priced.reason === 'no_tier') {
@@ -585,7 +592,9 @@ export class ServicePlansService {
   private async findPackageProduct(productId: number) {
     const product = await this.findServiceProduct(productId);
     if (product.product_type !== 'service' || product.service_pricing_type !== 'package') {
-      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_001);
+      // QUI-1090 (B3): el caso típico es elegir «Paquete» en el formulario y
+      // cargar eventos antes de guardar; el mensaje dice qué hacer.
+      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_001, SERVICE_PLAN_NOT_PACKAGE_MESSAGE);
     }
     return product;
   }

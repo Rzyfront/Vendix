@@ -342,4 +342,171 @@ describe('services.tools · manage_service', () => {
       expect(answer.next_step).toBeTruthy();
     });
   });
+
+  describe('QUI-1090 · rediseño de servicios', () => {
+    const PACKAGE_ROW = {
+      id: 77,
+      name: 'Tour Eje Cafetero',
+      product_type: 'service',
+      requires_booking: true,
+      booking_mode: 'free_booking',
+      service_pricing_type: 'package',
+      service_duration_minutes: 4320,
+      service_duration_unit: 'day',
+      plan_duration_days: 3,
+      plan_duration_nights: 2,
+    };
+
+    it('por hora: la vista previa y la respuesta traen base × horas', async () => {
+      const { deps, preview, run } = build();
+      deps.productsService.create.mockResolvedValue({ id: 30 });
+      const args = {
+        action: 'create',
+        name: 'Alquiler de cancha',
+        base_price: 50000,
+        service_pricing_type: 'per_hour',
+        duration: 3,
+        duration_unit: 'hour',
+        booking_mode: 'free_booking',
+      };
+
+      const result = await preview(args);
+      expect(result.status).toBe('ok');
+      expect(result.message).toContain('50000 × 3 h = 150000');
+
+      const answer = await run(args);
+      expect(answer.data.precio).toEqual(
+        expect.objectContaining({
+          tipo_de_cobro: 'per_hour',
+          precio_base_sin_impuestos: 50000,
+          horas_cobradas: 3,
+          precio_total_sin_impuestos: 150000,
+        }),
+      );
+    });
+
+    it('por sesión: cobra el base sin importar la duración', async () => {
+      const { deps, run } = build();
+      deps.productsService.findOne.mockResolvedValue({ ...SERVICE_ROW, base_price: 50000, service_duration_minutes: 180 });
+      const answer = await run({ action: 'update', product_id: 21, base_price: 60000 });
+      expect(answer.data.precio.precio_total_sin_impuestos).toBe(60000);
+      expect(answer.data.precio.regla).toContain('Por sesión');
+    });
+
+    it('hora de llegada: guarda HH:mm, null la quita y rechaza formatos inválidos', async () => {
+      const { deps, run } = build();
+      deps.productsService.findOne.mockResolvedValue(PACKAGE_ROW);
+
+      await run({ action: 'update', product_id: 77, service_arrival_time: '08:00' });
+      expect(deps.productsService.update).toHaveBeenLastCalledWith(
+        77,
+        expect.objectContaining({ service_arrival_time: '08:00' }),
+        { lean: true },
+      );
+
+      deps.productsService.findOne.mockResolvedValue({ ...PACKAGE_ROW, service_arrival_time: '08:00' });
+      await run({ action: 'update', product_id: 77, service_arrival_time: null });
+      expect(deps.productsService.update).toHaveBeenLastCalledWith(
+        77,
+        expect.objectContaining({ service_arrival_time: null }),
+        { lean: true },
+      );
+
+      const bad = await run({ action: 'update', product_id: 77, service_arrival_time: '8am' });
+      expect(bad.error).toContain('HH:mm');
+      expect(deps.productsService.update).toHaveBeenCalledTimes(2);
+    });
+
+    it('cambia booking_mode a reserva libre sin pedir prestadores', async () => {
+      const { deps, preview, run } = build();
+      deps.productsService.findOne.mockResolvedValue(SERVICE_ROW);
+      const args = { action: 'update', product_id: 21, booking_mode: 'free_booking' };
+
+      const result = await preview(args);
+      expect(result.status).toBe('ok');
+      expect(result.message).toContain('Reserva libre');
+
+      await run(args);
+      expect(deps.productsService.update).toHaveBeenCalledWith(
+        21,
+        expect.objectContaining({ booking_mode: 'free_booking' }),
+        { lean: true },
+      );
+    });
+
+    it('días del paquete: salen de la duración y rechaza días que no cuadran', async () => {
+      const { deps, preview, run } = build();
+      deps.productsService.findOne.mockResolvedValue(PACKAGE_ROW);
+
+      const derived = await preview({ action: 'update', product_id: 77, duration: 2, duration_unit: 'day' });
+      expect(derived.changes).toContainEqual(
+        expect.objectContaining({ field: 'plan_duration_days', from: 3, to: 2 }),
+      );
+
+      const mismatch = await run({
+        action: 'update',
+        product_id: 77,
+        duration: 2,
+        duration_unit: 'day',
+        plan: { duration_days: 3, duration_nights: 1 },
+      });
+      expect(mismatch.error).toContain('salen de la duración del servicio');
+      expect(deps.productsService.update).not.toHaveBeenCalled();
+    });
+
+    it('r2-P1-A: renombrar un plan de 2880 min con 3 días no toca los días', async () => {
+      const { deps, preview, run } = build();
+      deps.productsService.findOne.mockResolvedValue({ ...PACKAGE_ROW, service_duration_minutes: 2880 });
+      const args = { action: 'update', product_id: 77, name: 'Tour Cocora' };
+
+      const result = await preview(args);
+      expect(result.status).toBe('ok');
+      expect(result.changes.map((c: any) => c.field)).toEqual(['name']);
+
+      await run(args);
+      const dto = deps.productsService.update.mock.calls[0][1];
+      expect(dto).toMatchObject({ name: 'Tour Cocora' });
+      expect(dto).not.toHaveProperty('plan_duration_days');
+    });
+
+    it('r2-P1-A: cambiar la duración a 2 días deriva 2', async () => {
+      const { deps, run } = build();
+      deps.productsService.findOne.mockResolvedValue({ ...PACKAGE_ROW, service_duration_unit: null });
+      await run({ action: 'update', product_id: 77, duration: 2, duration_unit: 'day' });
+      expect(deps.productsService.update).toHaveBeenCalledWith(
+        77,
+        expect.objectContaining({ service_duration_minutes: 2880, plan_duration_days: 2 }),
+        { lean: true },
+      );
+    });
+
+    it('rechaza noches > días antes de aprobar', async () => {
+      const { deps, preview } = build();
+      deps.productsService.findOne.mockResolvedValue(PACKAGE_ROW);
+      const result = await preview({ action: 'update', product_id: 77, plan: { duration_nights: 4 } });
+      expect(result.status).toBe('error');
+      expect(result.message).toContain('no pueden superar sus días');
+    });
+
+    it('rechaza tramos solapados sin escribir nada', async () => {
+      const { deps, preview, run } = build();
+      deps.productsService.findOne.mockResolvedValue(PACKAGE_ROW);
+      const args = {
+        action: 'update',
+        product_id: 77,
+        plan: {
+          pax_prices: [
+            { min_pax: 1, max_pax: 4, price: 900000 },
+            { min_pax: 4, max_pax: 8, price: 800000 },
+          ],
+        },
+      };
+      const result = await preview(args);
+      expect(result.status).toBe('error');
+      expect(result.message).toContain('1-4 y 4-8 personas se solapan');
+      await run(args);
+      expect(deps.productsService.update).not.toHaveBeenCalled();
+      expect(deps.servicePlansService.replacePaxPrices).not.toHaveBeenCalled();
+    });
+  });
 });

@@ -260,17 +260,23 @@ export class ServiceBudgetsService {
       is_on_sale: boolean | null;
       sale_price: Prisma.Decimal | number | null;
       allow_pos_price_override: boolean | null;
+      product_type?: string | null;
+      service_pricing_type?: string | null;
+      service_duration_minutes?: number | null;
     }>();
     const variantByKey = new Map<string, {
       price_override?: Prisma.Decimal | number | null;
       is_on_sale?: boolean | null;
       sale_price?: Prisma.Decimal | number | null;
+      service_pricing_type?: string | null;
+      service_duration_minutes?: number | null;
     }>();
     let taxRowsByProduct = new Map<number, FullTaxRow[]>();
     if (productIds.length > 0) {
       const found = await this.prisma.products.findMany({
         where: { id: { in: productIds }, store_id: this.storeId },
-        select: { id: true, name: true, base_price: true, is_on_sale: true, sale_price: true, allow_pos_price_override: true },
+        // QUI-1090 (r3 P1-A): campos de servicio para precio por hora × horas.
+        select: { id: true, name: true, base_price: true, is_on_sale: true, sale_price: true, allow_pos_price_override: true, product_type: true, service_pricing_type: true, service_duration_minutes: true },
       });
       const missing = productIds.filter((id) => !found.some((row) => row.id === id));
       if (missing.length > 0) {
@@ -281,7 +287,7 @@ export class ServiceBudgetsService {
         if (item.product_id != null && item.product_variant_id != null) {
           const variant = await this.prisma.product_variants.findFirst({
             where: { id: item.product_variant_id, product_id: item.product_id },
-            select: { id: true, price_override: true, is_on_sale: true, sale_price: true },
+            select: { id: true, price_override: true, is_on_sale: true, sale_price: true, service_pricing_type: true, service_duration_minutes: true },
           });
           if (!variant) throw new BadRequestException('La variante no pertenece al producto indicado');
           variantByKey.set(`${item.product_id}:${item.product_variant_id}`, variant);

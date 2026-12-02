@@ -11,7 +11,7 @@ import {
   crmTaskData,
   crmTaskReminderRecipients,
 } from '../../customers/crm/tasks/crm-task-notifications';
-import { isPlanProduct } from './service-plan-pricing.util';
+import { derivePlanDurationDays, isPlanProduct } from './service-plan-pricing.util';
 import {
   activityDate,
   activityStartsAt,
@@ -58,6 +58,8 @@ type BookingRow = {
     name: string | null;
     service_pricing_type: string | null;
     plan_duration_days: number | null;
+    service_duration_minutes?: number | null;
+    service_duration_unit?: string | null;
   } | null;
 };
 
@@ -110,7 +112,11 @@ export class ServicePlanTasksService {
   ): Promise<PlanTasksSyncResult> {
     const result: PlanTasksSyncResult = { created: 0, rescheduled: 0, cancelled: 0 };
     const booking = await this.findBooking(bookingId);
-    if (!booking?.product || !isPlanProduct(booking.product)) return result;
+    if (!booking?.product) return result;
+    if (!isPlanProduct(booking.product)) {
+      await this.warnSilentItinerary(booking);
+      return result;
+    }
 
     if (booking.status === 'cancelled') {
       result.cancelled = await this.cancelPending(booking, now);
@@ -196,7 +202,7 @@ export class ServicePlanTasksService {
   // ---------------------------------------------------------------------------
 
   private async findBooking(bookingId: number): Promise<BookingRow | null> {
-    return (await this.prisma.bookings.findFirst({
+    const booking = (await this.prisma.bookings.findFirst({
       where: { id: bookingId },
       select: {
         id: true,
@@ -207,10 +213,45 @@ export class ServicePlanTasksService {
         customer_id: true,
         created_by_user_id: true,
         product: {
-          select: { id: true, name: true, service_pricing_type: true, plan_duration_days: true },
+          select: {
+            id: true,
+            name: true,
+            service_pricing_type: true,
+            plan_duration_days: true,
+            service_duration_minutes: true,
+            service_duration_unit: true,
+          },
         },
       },
     })) as BookingRow | null;
+    // QUI-1090 (B4): un paquete guardado antes de B2 puede tener la duración
+    // del servicio pero no los días del plan; se derivan con la misma regla.
+    if (booking?.product && booking.product.plan_duration_days == null) {
+      booking.product.plan_duration_days = derivePlanDurationDays(booking.product);
+    }
+    return booking;
+  }
+
+  /**
+   * QUI-1090 (B4): una reserva vendida que no genera tareas era silencio total.
+   * Se avisa cuando el servicio es paquete sin días, o cuando tiene itinerario
+   * pero no es paquete; un servicio normal sin itinerario no hace ruido.
+   */
+  private async warnSilentItinerary(booking: BookingRow): Promise<void> {
+    if (!booking.product || !SOLD_STATUSES.has(booking.status)) return;
+    const isPackage = booking.product.service_pricing_type === 'package';
+    if (!isPackage) {
+      const activities = await this.prisma.service_plan_activities.count({
+        where: { store_id: booking.store_id, product_id: booking.product.id },
+      });
+      if (activities === 0) return;
+    }
+    this.logger.warn(
+      `Plan tasks skipped for booking_id=${booking.id} product_id=${booking.product.id}: ` +
+        (isPackage
+          ? 'package service has no plan days and no service duration'
+          : `service pricing type is "${booking.product.service_pricing_type ?? 'none'}", not "package"`),
+    );
   }
 
   /**

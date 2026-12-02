@@ -531,10 +531,13 @@ export class ReservationsComponent {
       );
       return;
     }
+    // QUI-1090 (r3 P2-2): a date-only service is rescheduled without hours; the
+    // server derives start/end with the same rule as on creation (never 00:00–23:59).
     const body = {
       date: payload.date,
-      start_time: payload.start_time,
-      end_time: payload.end_time,
+      ...(payload.timeless
+        ? {}
+        : { start_time: payload.start_time, end_time: payload.end_time }),
       provider_id: payload.provider_id ?? null,
       notes: payload.notes ?? '',
       service_location_type: payload.service_location_type ?? 'shop',

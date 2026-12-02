@@ -150,6 +150,8 @@ export interface EcommerceProduct {
   service_duration_minutes?: number | null;
   /** Unit the duration is shown in; null/absent reads as 'minute'. */
   service_duration_unit?: 'minute' | 'hour' | 'day' | null;
+  /** HH:mm the customer is told to arrive on day-long services (QUI-1090 F8). */
+  service_arrival_time?: string | null;
   /** `station_rate` prices by station and start time (public quote); null otherwise. */
   rental_pricing_mode?: 'fixed_price' | 'station_rate' | null;
   /**
@@ -164,6 +166,9 @@ export interface EcommerceProduct {
   is_plan?: boolean;
   requires_station?: boolean;
   booking_mode?: 'provider_required' | 'free_booking';
+  /** QUI-1090 (P1-1): fields of the «booked by date» rule. */
+  service_pricing_type?: string | null;
+  plan_duration_days?: number | null;
   brand: { id: number; name: string } | null;
   categories: { id: number; name: string; slug: string }[];
   variant_count?: number;

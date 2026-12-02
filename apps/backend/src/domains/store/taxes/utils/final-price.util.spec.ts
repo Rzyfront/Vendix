@@ -94,6 +94,37 @@ describe('final-price.util', () => {
     });
   });
 
+  describe('QUI-1090 S4: servicio por hora — ficha y cobro del mismo cálculo', () => {
+    const hourly = {
+      base_price: 50000,
+      product_type: 'service',
+      service_pricing_type: 'per_hour',
+      service_duration_minutes: 180,
+      product_tax_assignments: [exc19],
+    };
+
+    it('el precio efectivo es base × horas', () => {
+      expect(resolveVariantEffectivePrice(null, hourly)).toBe(150000);
+    });
+
+    it('el final con impuestos se calcula sobre el total multiplicado', () => {
+      expect(calculateVariantFinalPrice(null, hourly)).toBe(178500);
+    });
+
+    it('la variante con su propia duración y precio manda', () => {
+      expect(
+        resolveVariantEffectivePrice({ price_override: 40000, service_duration_minutes: 120 }, hourly),
+      ).toBe(80000);
+    });
+
+    it('por sesión, paquete o un producto no-servicio no multiplican', () => {
+      expect(resolveVariantEffectivePrice(null, { ...hourly, service_pricing_type: 'per_session' })).toBe(50000);
+      expect(resolveVariantEffectivePrice(null, { ...hourly, service_pricing_type: 'package' })).toBe(50000);
+      expect(resolveVariantEffectivePrice(null, { ...hourly, product_type: 'physical' })).toBe(50000);
+      expect(resolveVariantEffectivePrice(null, { base_price: 50000 })).toBe(50000);
+    });
+  });
+
   describe('resolveVariantEffectivePrice (sale > override > base)', () => {
     const product = { base_price: 8000 };
     it('prioriza sale cuando hay oferta', () => {

@@ -492,6 +492,53 @@ describe('products.tools · contrato canónico T4', () => {
       });
     });
 
+    it('QUI-1090 (r3 P2-3): servicio por hora de 3 h a $50.000/h → net_price $150.000', async () => {
+      const { deps, tools } = buildTools();
+      const SERVICE_ROW = {
+        ...PRODUCT_ROW,
+        id: 102,
+        name: 'Alquiler sala',
+        product_type: 'service',
+        track_inventory: false,
+        base_price: 50000,
+        service_pricing_type: 'per_hour',
+        service_duration_minutes: 180,
+        product_tax_assignments: [],
+        stock_levels: [],
+        product_variants: [
+          {
+            id: 9,
+            name: '2 horas',
+            price_override: null,
+            is_on_sale: false,
+            sale_price: null,
+            track_inventory_override: null,
+            service_duration_minutes: 120,
+            service_pricing_type: null,
+          },
+        ],
+        _count: { product_variants: 1 },
+      };
+      deps.priceResolver.resolvePrice.mockReturnValue({
+        unitPrice: 100000,
+        unitPriceWithTax: 100000,
+        source: 'base',
+      });
+      mockIdPass(deps, [102], [SERVICE_ROW]);
+
+      const answer = await run(tools, 'find_product', { query: 'Alquiler sala' });
+
+      expect(answer.products[0].net_price).toBe(150000);
+      const [params] = deps.priceResolver.resolvePrice.mock.calls[0];
+      expect(params.product).toMatchObject({
+        product_type: 'service',
+        service_pricing_type: 'per_hour',
+        service_duration_minutes: 180,
+      });
+      expect(params.variant).toMatchObject({ service_duration_minutes: 120 });
+      expect(answer.products[0].variants[0].net_price).toBe(100000);
+    });
+
     it('(a) sad: sin tienda → error y cero queries', async () => {
       const { deps, tools } = buildTools();
 

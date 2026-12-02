@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { resolveServicePriceFactor as sharedServicePriceFactor } from '@common/utils/service-rules.util';
 import { resolvePackSize } from './packaging.util';
 import {
   applyTierAdjustment,
@@ -13,13 +14,76 @@ export interface PriceResolverParams {
     sale_price: number | null;
     track_inventory: boolean;
     has_multiple_price_tiers?: boolean;
-  };
+  } & ServicePricingFields;
   variant?: {
     price_override: number | null;
     is_on_sale: boolean;
     sale_price: number | null;
     track_inventory_override: boolean | null;
+  } & ServicePricingOverrideFields;
+}
+
+/**
+ * QUI-1090: campos de servicio que deciden cuántas "unidades de precio" cobra
+ * una línea. Opcionales: un caller que no los manda conserva el precio de hoy.
+ */
+export interface ServicePricingFields {
+  product_type?: string | null;
+  service_pricing_type?: string | null;
+  service_duration_minutes?: number | null;
+}
+
+/** Override por variante: un valor no nulo gana sobre el del producto. */
+export interface ServicePricingOverrideFields {
+  service_pricing_type?: string | null;
+  service_duration_minutes?: number | null;
+}
+
+/**
+ * QUI-1090 (B8, P1-4): factor por el que se multiplica el precio neto de un
+ * servicio (`per_hour` = horas de la duración; todo lo demás, 1). Vive en
+ * `@common/utils/service-rules.util`, espejo byte a byte del price-resolver del
+ * frontend (POS), para que carrito y cobro digan el mismo número.
+ */
+export function resolveServicePriceFactor(
+  product: ServicePricingFields | null | undefined,
+  variant?: ServicePricingOverrideFields | null,
+): number {
+  return sharedServicePriceFactor(product, variant);
+}
+
+/** Copia los campos de servicio de una fila de Prisma (o DTO) al resolver. */
+export function servicePricingFieldsOf(
+  source: Partial<Record<keyof ServicePricingFields, unknown>> | null | undefined,
+): ServicePricingFields {
+  const minutes = source?.service_duration_minutes;
+  return {
+    product_type: (source?.product_type as string | null | undefined) ?? null,
+    service_pricing_type:
+      (source?.service_pricing_type as string | null | undefined) ?? null,
+    service_duration_minutes: minutes != null ? Number(minutes) : null,
   };
+}
+
+function round2(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function applyFactor(value: number, factor: number): number {
+  return factor === 1 ? value : round2(value * factor);
+}
+
+/**
+ * QUI-1090 (S4/S7): aplica el factor de servicio a un precio ya resuelto por
+ * otra escalera (ficha y cobro POS). Mismo factor y mismo redondeo que el
+ * resolver, para que ficha, POS, ecommerce y reservas digan el mismo número.
+ */
+export function applyServicePriceFactor(
+  value: number,
+  product: ServicePricingFields | null | undefined,
+  variant?: ServicePricingOverrideFields | null,
+): number {
+  return applyFactor(value, resolveServicePriceFactor(product, variant));
 }
 
 /**
@@ -121,6 +185,10 @@ export class PriceResolverService {
     const { product, variant } = params;
     const totalTaxRate = taxRate ?? this.DEFAULT_TAX_RATE;
     const currency = this.DEFAULT_CURRENCY;
+    // QUI-1090 (B8): un servicio por hora cobra precio neto × horas. El factor
+    // se aplica a TODOS los montos (base, neto, compareAt) en `buildResult`,
+    // así el impuesto se calcula sobre el precio ya multiplicado.
+    const factor = resolveServicePriceFactor(product, variant);
 
     // Initialize with base product values
     let unitBasePrice = product.base_price;
@@ -156,6 +224,7 @@ export class PriceResolverService {
         isOnSale,
         source,
         reason,
+        factor,
       );
     }
 
@@ -178,6 +247,7 @@ export class PriceResolverService {
         isOnSale,
         source,
         reason,
+        factor,
       );
     }
 
@@ -205,6 +275,7 @@ export class PriceResolverService {
         isOnSale,
         source,
         reason,
+        factor,
       );
     }
 
@@ -226,6 +297,7 @@ export class PriceResolverService {
       isOnSale,
       source,
       reason,
+      factor,
     );
   }
 
@@ -241,15 +313,20 @@ export class PriceResolverService {
     isOnSale: boolean,
     source: PriceResolutionSource,
     reason: string,
+    serviceFactor = 1,
   ): PriceResolutionResult {
+    const effectiveBase = applyFactor(unitBasePrice, serviceFactor);
+    const effectiveUnit = applyFactor(unitPrice, serviceFactor);
+    const effectiveCompareAt =
+      compareAtPrice != null ? applyFactor(compareAtPrice, serviceFactor) : null;
     // Calculate price with tax: unitPrice * (1 + taxRate)
-    const unitPriceWithTax = unitPrice * (1 + totalTaxRate);
+    const unitPriceWithTax = effectiveUnit * (1 + totalTaxRate);
 
     return {
-      unitBasePrice,
-      unitPrice,
+      unitBasePrice: effectiveBase,
+      unitPrice: effectiveUnit,
       unitPriceWithTax,
-      compareAtPrice,
+      compareAtPrice: effectiveCompareAt,
       isOnSale,
       totalTaxRate,
       currency,
@@ -337,9 +414,14 @@ export class PriceResolverService {
     // product base price, identical to the legacy cascade's notion of base).
     const variantHasOverride =
       variant?.price_override != null && variant.price_override > 0;
-    const ruleBasePrice = variantHasOverride
-      ? Number(variant!.price_override)
-      : Number(product.base_price);
+    // QUI-1090 (B8): la tarifa se aplica sobre el precio del servicio ya
+    // multiplicado por sus horas (misma regla que la cascada legacy).
+    const ruleBasePrice = applyFactor(
+      variantHasOverride
+        ? Number(variant!.price_override)
+        : Number(product.base_price),
+      resolveServicePriceFactor(product, variant),
+    );
 
     // (b) Override lookup — variant-specific first, then product base.
     const overrides = tierOverrides ?? [];

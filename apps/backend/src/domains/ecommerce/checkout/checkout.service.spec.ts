@@ -2737,4 +2737,107 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(prisma.payments.create).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('previewCouponDiscount — precio real del servicio por hora (QUI-1090 r4 P2-A)', () => {
+    // Motor de promociones neutro: el subtotal es lo que la vista previa cotizó.
+    // El cupón: 10 % con compra mínima de 100.000, igual que el cobro real.
+    beforeEach(() => {
+      promotionEngine.quoteDiscounts.mockImplementation(async (input: any) => {
+        const subtotal = input.items.reduce(
+          (acc: number, it: any) => acc + it.unit_price * it.quantity,
+          0,
+        );
+        return {
+          subtotal,
+          total_discount: 0,
+          promotional_subtotal: subtotal,
+          applied_promotions: [],
+          items: input.items.map((it: any) => ({
+            product_id: it.product_id,
+            final_line_total: it.unit_price * it.quantity,
+          })),
+          order_promotions_snapshot: [],
+        };
+      });
+      couponsService.validate.mockImplementation(async (args: any) => {
+        if (args.cart_subtotal < 100000) {
+          throw new VendixHttpException({
+            code: 'CPN_MIN_001',
+            httpStatus: 400,
+            devMessage: 'Minimum not reached',
+          });
+        }
+        return { coupon_id: 9, discount_amount: args.cart_subtotal * 0.1 };
+      });
+    });
+
+    const sellable = {
+      id: 77,
+      state: 'active',
+      is_sellable: true,
+      is_ingredient: false,
+      usage_nature: 'sale',
+      is_on_sale: false,
+      sale_price: 0,
+    };
+
+    it('servicio per_hour de 180 min a 50.000/h cotiza 150.000 y el cupón descuenta 15.000', async () => {
+      prisma.products.findFirst = jest.fn().mockResolvedValue({
+        ...sellable,
+        product_type: 'service',
+        service_pricing_type: 'per_hour',
+        service_duration_minutes: 180,
+        base_price: 50000,
+      });
+
+      const res = await service.previewCouponDiscount({
+        coupon_code: 'diez',
+        items: [{ product_id: 77, quantity: 1 }],
+      } as any);
+
+      const quoted = promotionEngine.quoteDiscounts.mock.calls[0][0];
+      expect(quoted.items[0].unit_price).toBe(150000);
+      expect(res).toMatchObject({
+        valid: true,
+        discount_amount: 15000,
+        subtotal: 150000,
+      });
+    });
+
+    it('regla F: un producto normal cotiza su precio y una oferta apagada no se usa', async () => {
+      prisma.products.findFirst = jest.fn().mockResolvedValue({
+        ...sellable,
+        product_type: 'physical',
+        base_price: 120000,
+        sale_price: 90000,
+        is_on_sale: false,
+      });
+
+      const res = await service.previewCouponDiscount({
+        coupon_code: 'diez',
+        items: [{ product_id: 77, quantity: 1 }],
+      } as any);
+
+      expect(promotionEngine.quoteDiscounts.mock.calls[0][0].items[0].unit_price).toBe(120000);
+      expect(res).toMatchObject({ valid: true, discount_amount: 12000 });
+    });
+
+    it('regla F: un servicio que no es por hora cotiza su precio sin factor', async () => {
+      prisma.products.findFirst = jest.fn().mockResolvedValue({
+        ...sellable,
+        product_type: 'service',
+        service_pricing_type: 'fixed',
+        service_duration_minutes: 180,
+        base_price: 50000,
+      });
+
+      const res = await service.previewCouponDiscount({
+        coupon_code: 'diez',
+        items: [{ product_id: 77, quantity: 1 }],
+      } as any);
+
+      expect(promotionEngine.quoteDiscounts.mock.calls[0][0].items[0].unit_price).toBe(50000);
+      expect(res).toMatchObject({ valid: false, reason: 'CPN_MIN_001' });
+    });
+  });
 });

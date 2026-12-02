@@ -249,6 +249,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PROD_SVC_001:
     'Los servicios no pueden tener peso, dimensiones ni inventario fisico.',
   PROD_SVC_002: 'No se puede cambiar el tipo de un producto existente.',
+  // QUI-1090: tiers, events or itinerary on a service not saved as a package yet.
+  SERVICE_PLAN_001:
+    'Guarda el servicio con tipo de cobro «Paquete» antes de cargar eventos o tramos.',
   PROD_VALIDATE_002:
     'Debes configurar un SKU para el producto antes de activar las variantes.',
   PROD_VALIDATE_003: 'El SKU de la variante no puede estar vacío.',

@@ -20,7 +20,7 @@
             {{ formatDate(selectedDate()) }}
           </span>
         }
-        @if (startTime()) {
+        @if (startTime() && !isDaysService()) {
           <span class="datetime-chip">
             <app-icon name="clock" [size]="14"></app-icon>
             {{ formatTime(startTime()) }}
@@ -196,7 +196,7 @@
                 <app-icon name="calendar" [size]="14"></app-icon>
               </div>
               <span class="section-title"
-                ><span class="title-text">{{ isPlan() ? "Fecha de salida" : "Fecha" }}</span
+                ><span class="title-text">{{ isPlan() ? "Fecha de salida" : isDaysService() ? "Fecha de inicio" : "Fecha" }}</span
                 ><span class="title-required">*</span></span
               >
             </div>
@@ -232,6 +232,38 @@
           <div class="loading-state mt-4">
             <app-spinner size="sm" color="primary"></app-spinner>
             <span class="loading-text">Cargando datos del plan...</span>
+          </div>
+        }
+
+        <!-- F8: servicio por días, sin hora de inicio ni franjas -->
+        @if (isDaysService() && arrivalTime()) {
+          <p class="text-xs text-text-secondary mt-3">
+            <app-icon name="clock" [size]="12"></app-icon>
+            Hora de llegada: {{ arrivalTime() }}. No se pide hora al reservar.
+          </p>
+        }
+
+        <!-- F9: reserva libre, prestador opcional -->
+        @if (isFreeBooking() && !isPlan()) {
+          <div class="form-section mt-4">
+            <div class="section-header">
+              <div class="section-icon-badge">
+                <app-icon name="user" [size]="14"></app-icon>
+              </div>
+              <span class="section-title">
+                <span class="title-text">Prestador</span>
+                <span class="title-optional">(opcional)</span>
+              </span>
+            </div>
+            <app-selector
+              [ngModel]="selectedProvider() ? '' + selectedProvider().id : ''"
+              (ngModelChange)="onFreeProviderChange($event)"
+              [options]="freeProviderOptions()"
+              placeholder="Sin asignar"
+            ></app-selector>
+            @if (!selectedProvider()) {
+              <p class="text-xs text-text-secondary mt-1">Sin responsable fijo. Puedes asignarlo al re-agendar.</p>
+            }
           </div>
         }
 
@@ -781,7 +813,7 @@
         <div class="confirm-section">
           <div class="confirm-label">
             <app-icon name="calendar" [size]="14"></app-icon>
-            {{ isPlan() ? "Salida y regreso" : "Fecha y Hora" }}
+            {{ isPlan() ? "Salida y regreso" : isDaysService() ? "Fecha de inicio" : "Fecha y Hora" }}
           </div>
           <div class="confirm-value">
             @if (isPlan()) {
@@ -791,11 +823,17 @@
               @if (isMultiDayService() && endDate()) {
                 &rarr; {{ formatDate(endDate()) }}
               }
-              &middot;
-              {{ formatTime(startTime()) }} &rarr;
-              {{ formatTime(endTime() || getEndTime()) }}
-              @if (endsNextDay()) {
-                <span class="deposit-panel-hint">(termina el día siguiente)</span>
+              @if (isDaysService()) {
+                @if (arrivalTime()) {
+                  &middot; Llegada {{ arrivalTime() }}
+                }
+              } @else {
+                &middot;
+                {{ formatTime(startTime()) }} &rarr;
+                {{ formatTime(endTime() || getEndTime()) }}
+                @if (endsNextDay()) {
+                  <span class="deposit-panel-hint">(termina el día siguiente)</span>
+                }
               }
             }
           </div>
