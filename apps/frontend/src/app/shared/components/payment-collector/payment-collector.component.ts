@@ -902,11 +902,15 @@ export class PaymentCollectorComponent implements OnInit {
           this.resyncLegOneAfterAdd = false;
           return;
         }
-        if (this.resyncLegOneAfterAdd && this.legsForm.length === 2) {
+        if (this.resyncLegOneAfterAdd) {
+          // Un solo intento por cada 1 → 2: la bandera se apaga en el primer
+          // paso del effect, resincronice o no.
           this.resyncLegOneAfterAdd = false;
-          const second = this.toCents(this.legsForm.at(1).controls.amount.value);
-          if (second === 0) this.writeLegOneProgrammatic(total);
-          return;
+          if (this.legsForm.length === 2) {
+            const second = this.toCents(this.legsForm.at(1).controls.amount.value);
+            if (second === 0) this.writeLegOneProgrammatic(total);
+            return;
+          }
         }
         if (this.legsForm.length !== 1) return;
         const current = this.toCents(this.legsForm.at(0).controls.amount.value);
@@ -1167,9 +1171,15 @@ export class PaymentCollectorComponent implements OnInit {
     if (rowId == null) return;
     const amount = Math.max(0, this.remaining());
     // QUI-576 (P3-5) — 1 → 2 tramos con el tramo 1 sin editar: el effect lo
-    // resincroniza si el total cambia por el número de tramos.
+    // resincroniza si el total cambia por el número de tramos. Solo cambia
+    // cuando el tramo 1 era un método no directo (Wallet, Wompi o contra
+    // entrega: un solo tramo así cobra el bruto, dos tramos cobran el neto).
+    // Con un tramo 1 directo el total no cambia y la bandera no se arma, así
+    // un cambio posterior del total (p. ej. la propina) no reescribe el tramo 1.
     this.resyncLegOneAfterAdd =
-      this.legsForm.length === 1 && !this.manuallyEditedLegs();
+      this.legsForm.length === 1 &&
+      !this.manuallyEditedLegs() &&
+      this.isNonDirectLegMethod(this.legMethod(0));
     this.legsForm.push(
       this.createLegGroup({
         storePaymentMethodId: rowId,
@@ -1198,6 +1208,20 @@ export class PaymentCollectorComponent implements OnInit {
     const group = this.legGroupOrNull(index);
     if (!group) return null;
     return this.legMethodById(group.controls.storePaymentMethodId.value);
+  }
+
+  /**
+   * QUI-576 — método no directo (Wallet, Wompi o contra entrega). Como tramo
+   * único cobra el bruto; misma regla que `resolvePosWithholdingToCollect`.
+   */
+  private isNonDirectLegMethod(method: PaymentMethod | null): boolean {
+    if (!method) return false;
+    return (
+      method.type === PaymentMethodType.WALLET ||
+      method.type === PaymentMethodType.WOMPI ||
+      method.type === PaymentMethodType.CASH_ON_DELIVERY ||
+      method.processingMode === 'ON_DELIVERY'
+    );
   }
 
   /**

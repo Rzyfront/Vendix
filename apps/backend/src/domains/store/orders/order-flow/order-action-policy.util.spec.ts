@@ -57,6 +57,7 @@ function directPayment(amount: number): NonNullable<OrderActionSnapshot['payment
   return {
     state: 'succeeded',
     amount,
+    withheld_amount: 0,
     store_payment_method: { system_payment_method: { processing_mode: 'DIRECT', type: 'cash' } },
   };
 }
@@ -65,6 +66,7 @@ function gatewayPayment(amount: number): NonNullable<OrderActionSnapshot['paymen
   return {
     state: 'succeeded',
     amount,
+    withheld_amount: 0,
     store_payment_method: { system_payment_method: { processing_mode: 'ONLINE', type: 'wompi' } },
   };
 }
@@ -75,6 +77,7 @@ function bankTransferPayment(amount: number): NonNullable<OrderActionSnapshot['p
   return {
     state: 'succeeded',
     amount,
+    withheld_amount: 0,
     store_payment_method: { system_payment_method: { processing_mode: 'ONLINE', type: 'bank_transfer' } },
   };
 }
@@ -1147,6 +1150,7 @@ describe('order-action-policy — requiresPaymentRegistration (Fase 2 paso 6)', 
   const manualPending = (type = 'bank_transfer', processing_mode = 'ONLINE') => ({
     state: 'pending',
     amount: 100,
+    withheld_amount: 0,
     store_payment_method: { system_payment_method: { processing_mode, type } },
   });
 
@@ -1172,10 +1176,10 @@ describe('order-action-policy — requiresPaymentRegistration (Fase 2 paso 6)', 
   });
 
   it.each([
-    ['wompi pendiente saldado', { remaining_balance: 0, payments: [{ state: 'pending', amount: 100, store_payment_method: { system_payment_method: { processing_mode: 'ONLINE', type: 'wompi' } } }] }],
-    ['wallet pendiente saldado', { remaining_balance: 0, payments: [{ state: 'pending', amount: 100, store_payment_method: { system_payment_method: { processing_mode: 'DIRECT', type: 'wallet' } } }] }],
-    ['contra entrega saldada', { remaining_balance: 0, payments: [{ state: 'pending', amount: 100, store_payment_method: { system_payment_method: { processing_mode: 'ON_DELIVERY', type: 'cash_on_delivery' } } }] }],
-    ['pending sin método resoluble saldado (fail-closed)', { remaining_balance: 0, payments: [{ state: 'pending', amount: 100, store_payment_method: null }] }],
+    ['wompi pendiente saldado', { remaining_balance: 0, payments: [{ state: 'pending', amount: 100, withheld_amount: 0, store_payment_method: { system_payment_method: { processing_mode: 'ONLINE', type: 'wompi' } } }] }],
+    ['wallet pendiente saldado', { remaining_balance: 0, payments: [{ state: 'pending', amount: 100, withheld_amount: 0, store_payment_method: { system_payment_method: { processing_mode: 'DIRECT', type: 'wallet' } } }] }],
+    ['contra entrega saldada', { remaining_balance: 0, payments: [{ state: 'pending', amount: 100, withheld_amount: 0, store_payment_method: { system_payment_method: { processing_mode: 'ON_DELIVERY', type: 'cash_on_delivery' } } }] }],
+    ['pending sin método resoluble saldado (fail-closed)', { remaining_balance: 0, payments: [{ state: 'pending', amount: 100, withheld_amount: 0, store_payment_method: null }] }],
     ['sin pagos y sin saldo', { remaining_balance: 0, payments: [] }],
   ])('%s → no registra (sigue confirm_payment)', (_label, snapshot) => {
     expect(requiresPaymentRegistration(order({ state: 'pending_payment', ...snapshot }))).toBe(false);

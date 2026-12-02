@@ -5176,6 +5176,83 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
     expect(refundFlow.completeCancellationNonCashRefunds).not.toHaveBeenCalled();
   });
 
+  // QUI-576 (regla A, P3-1 r3) — venta de 100.000 a un cliente agente
+  // retenedor pagada en dos tramos (efectivo 60.000 y tarjeta 40.000 de lo
+  // saldado). Cada tramo trae su `withheld_amount`. La cadena siguiente
+  // (cálculo → evento → asiento) la cubre `cancel-order-withholding.wiring.spec.ts`.
+  it('QUI-576: cancelación con retención: caja saca el neto, cada pierna lleva su retención y lo planeado es lo saldado', async () => {
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(
+      cancelableOrder([
+        buildPayment({
+          id: CASH_PAYMENT_ID,
+          state: 'succeeded',
+          store_payment_method_id: CASH_METHOD_ID,
+          amount: new Prisma.Decimal('58386.55'),
+          withheld_amount: new Prisma.Decimal('1613.45'),
+        }),
+        buildPayment({
+          id: CARD_PAYMENT_ID,
+          state: 'succeeded',
+          store_payment_method_id: CARD_METHOD_ID,
+          amount: new Prisma.Decimal('38924.36'),
+          withheld_amount: new Prisma.Decimal('1075.64'),
+        }),
+      ]),
+    );
+    prismaMock.payments.findMany.mockImplementation(async (args: any) =>
+      args?.where?.NOT
+        ? [
+            {
+              id: CARD_PAYMENT_ID,
+              amount: new Prisma.Decimal('38924.36'),
+              withheld_amount: new Prisma.Decimal('1075.64'),
+              store_payment_method: { system_payment_method: { type: 'card' } },
+            },
+          ]
+        : [
+            {
+              id: CASH_PAYMENT_ID,
+              amount: new Prisma.Decimal('58386.55'),
+              withheld_amount: new Prisma.Decimal('1613.45'),
+            },
+          ],
+    );
+    const created = [{ refund: { id: 383 }, breakdown: {}, leg: { payment_id: CARD_PAYMENT_ID } }];
+    refundFlow.recordCancellationPendingRefunds.mockResolvedValue(created);
+
+    await service.cancelOrder(ORDER_ID, DTO);
+
+    // Los dos `select` traen la retención de cada pago.
+    for (const [query] of prismaMock.payments.findMany.mock.calls) {
+      expect(query.select).toEqual(expect.objectContaining({ withheld_amount: true }));
+    }
+    // Del cajón sale el NETO cobrado en efectivo, nunca lo saldado.
+    expect(movements.recordCompensationCashMovementDurable).toHaveBeenCalledTimes(1);
+    const [movement] = movements.recordCompensationCashMovementDurable.mock.calls[0];
+    expect(new Prisma.Decimal(movement.amount).toFixed(2)).toBe('58386.55');
+    // El documental de caja recibe el neto y la retención de ese pago.
+    expect(refundFlow.recordCancellationCashRefund).toHaveBeenCalledWith(
+      prismaMock, expect.objectContaining({ id: ORDER_ID }),
+      [CASH_PAYMENT_ID], new Prisma.Decimal('58386.55'), DTO.reason,
+      new Prisma.Decimal('1613.45'),
+    );
+    // La pierna de tarjeta lleva su retención y lo ya planeado es lo saldado
+    // por el efectivo (neto + retención = 60.000).
+    expect(refundFlow.recordCancellationPendingRefunds).toHaveBeenCalledTimes(1);
+    const [, , legs, reason, alreadyPlanned] =
+      refundFlow.recordCancellationPendingRefunds.mock.calls[0];
+    expect(reason).toBe(DTO.reason);
+    expect(legs).toHaveLength(1);
+    expect(legs[0]).toMatchObject({ payment_id: CARD_PAYMENT_ID, method_type: 'card' });
+    expect(new Prisma.Decimal(legs[0].amount).toFixed(2)).toBe('38924.36');
+    expect(new Prisma.Decimal(legs[0].withheld_amount).toFixed(2)).toBe('1075.64');
+    expect(new Prisma.Decimal(alreadyPlanned).toFixed(2)).toBe('60000.00');
+    expect(refundFlow.emitCancellationCashRefund).toHaveBeenCalledTimes(1);
+    expect(refundFlow.completeCancellationNonCashRefunds).toHaveBeenCalledWith(
+      expect.objectContaining({ id: ORDER_ID }), created, { keepGatewayFunds: false },
+    );
+  });
+
 });
 
 /**

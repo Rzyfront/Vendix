@@ -979,6 +979,43 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     return `$${Number(amount || 0).toLocaleString('es-CO')}`;
   }
 
+  /** QUI-576 (P3-3) — pagos devueltos de la orden, sólo para la retención.
+   * Nunca lanza: sin ellos la tirilla imprime lo de los pagos `succeeded`. */
+  private async loadRefundedPaymentsForWithholding(orderId: number): Promise<any[]> {
+    try {
+      return await this.prisma.payments.findMany({
+        where: { order_id: orderId, state: { in: ['partially_refunded', 'refunded'] } },
+        select: { state: true, amount: true, withheld_amount: true, gateway_response: true },
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Ticket withholding: refunded payments of order #${orderId} unavailable: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return [];
+    }
+  }
+
+  /**
+   * QUI-576 — Σ de la retención sufrida que saldó parte de la orden en los
+   * cobros POS de contado (`payments.withheld_amount`, pagos liquidados).
+   * P3-3: un pago devuelto (`partially_refunded`/`refunded`) sigue contando:
+   * la venta original sí tuvo esa retención y la reimpresión la muestra. 0
+   * sin retención.
+   */
+  private resolveSufferedWithholding(payments: any[]): number {
+    const settledStates = new Set(['succeeded', 'partially_refunded', 'refunded']);
+    let cents = 0;
+    for (const payment of payments || []) {
+      if (!payment || !settledStates.has(payment.state)) continue;
+      // `payments.withheld_amount`; sin la columna, el metadata histórico.
+      const value = paymentWithheldDecimal(payment).toNumber();
+      if (value > 0) cents += Math.round(value * 100);
+    }
+    return cents / 100;
+  }
+
   /**
    * Efectivo entregado y vuelto, leídos del tramo en efectivo de la orden.
    *
@@ -1001,43 +1038,6 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
    * cruzar el recibido de un pago con el vuelto de otro imprimiría una cuenta
    * que nunca ocurrió.
    */
-  /**
-   * QUI-576 — Σ de la retención sufrida que saldó parte de la orden en los
-   * cobros POS de contado (`payments.withheld_amount`, pagos liquidados).
-   * P3-3: un pago devuelto (`partially_refunded`/`refunded`) sigue contando:
-   * la venta original sí tuvo esa retención y la reimpresión la muestra. 0
-   * sin retención.
-   */
-  /** QUI-576 (P3-3) — pagos devueltos de la orden, sólo para la retención.
-   * Nunca lanza: sin ellos la tirilla imprime lo de los pagos `succeeded`. */
-  private async loadRefundedPaymentsForWithholding(orderId: number): Promise<any[]> {
-    try {
-      return await this.prisma.payments.findMany({
-        where: { order_id: orderId, state: { in: ['partially_refunded', 'refunded'] } },
-        select: { state: true, amount: true, withheld_amount: true, gateway_response: true },
-      });
-    } catch (error) {
-      this.logger.warn(
-        `Ticket withholding: refunded payments of order #${orderId} unavailable: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-      return [];
-    }
-  }
-
-  private resolveSufferedWithholding(payments: any[]): number {
-    const settledStates = new Set(['succeeded', 'partially_refunded', 'refunded']);
-    let cents = 0;
-    for (const payment of payments || []) {
-      if (!payment || !settledStates.has(payment.state)) continue;
-      // `payments.withheld_amount`; sin la columna, el metadata histórico.
-      const value = paymentWithheldDecimal(payment).toNumber();
-      if (value > 0) cents += Math.round(value * 100);
-    }
-    return cents / 100;
-  }
-
   private resolveCashTender(payments: any[]): {
     amount_received?: number;
     change_due?: number;

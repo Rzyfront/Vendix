@@ -437,6 +437,39 @@ describe('PaymentCollectorComponent — modo multi «Varios métodos» (Paso 5)'
     sub.unsubscribe();
   });
 
+  // QUI-576 (P3-3 r3) — 1 → 2 tramos: un solo tramo Wallet cobra el bruto y
+  // dos tramos cobran el neto, así que el padre baja el total. El tramo 1 sin
+  // editar se resincroniza una vez y la bandera interna queda apagada.
+  it('QUI-576: Wallet → 2 tramos resincroniza el tramo 1 al neto y apaga la bandera', () => {
+    fixture.componentRef.setInput('paymentMethods', [multiCashMethod, multiWalletMethod]);
+    fixture.detectChanges();
+    component.setMultiEnabled(true);
+    fixture.detectChanges();
+    component.setLegMethod(0, multiWalletMethod);
+    fixture.detectChanges();
+
+    component.addLeg();
+    expect((component as any).resyncLegOneAfterAdd).toBeTrue();
+    fixture.componentRef.setInput('amount', 97310.91);
+    fixture.detectChanges();
+
+    expect(component.legs()[0].amount).toBe(97310.91);
+    expect((component as any).resyncLegOneAfterAdd).toBeFalse();
+  });
+
+  it('QUI-576: con tramo 1 directo la bandera no se arma y un cambio posterior del total no reescribe el tramo 1', () => {
+    component.setMultiEnabled(true);
+    fixture.detectChanges();
+    expect(component.legs()[0].methodType).toBe(PaymentMethodType.CASH);
+
+    component.addLeg();
+    expect((component as any).resyncLegOneAfterAdd).toBeFalse();
+    fixture.componentRef.setInput('amount', 120000);
+    fixture.detectChanges();
+
+    expect(component.legs()[0].amount).toBe(100000);
+  });
+
   it('Enter no pasa de Método a Monto si una transferencia hace sobrar dinero', () => {
     fixture.componentRef.setInput('layout', 'stepped');
     fixture.detectChanges();

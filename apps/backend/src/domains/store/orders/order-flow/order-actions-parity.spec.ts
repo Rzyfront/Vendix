@@ -100,6 +100,7 @@ function baseOrder(
 const directPayment = (amount: number) => ({
   state: 'succeeded',
   amount,
+  withheld_amount: 0,
   store_payment_method: { system_payment_method: { processing_mode: 'DIRECT', type: 'cash' } },
 });
 
@@ -153,6 +154,7 @@ describe('order-actions-parity — pending_payment (web ids: confirm-payment|cre
       payments: [{
         state: 'pending',
         amount: 100,
+        withheld_amount: 0,
         store_payment_method: { system_payment_method: { processing_mode: 'ONLINE', type: 'bank_transfer' } },
       }],
     });

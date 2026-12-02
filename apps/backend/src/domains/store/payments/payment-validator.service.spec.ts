@@ -13,9 +13,9 @@ describe('shared order settlement predicate', () => {
     const order = {
       grand_total: '0.30',
       payments: [
-        { state: 'succeeded', amount: '0.10' },
-        { state: 'captured', amount: '0.20' },
-        { state: 'pending', amount: '100.00' },
+        { state: 'succeeded', amount: '0.10', withheld_amount: 0 },
+        { state: 'captured', amount: '0.20', withheld_amount: 0 },
+        { state: 'pending', amount: '100.00', withheld_amount: 0 },
       ],
     };
 
@@ -50,13 +50,27 @@ describe('shared order settlement predicate', () => {
     expect(isOrderFullyPaid(order)).toBe(true);
   });
 
-  it('QUI-576: sin withheld_amount la orden con amount neto sigue debiendo la diferencia', () => {
+  it('QUI-576: con withheld_amount en 0 la orden con amount neto sigue debiendo la diferencia', () => {
     const order = {
       grand_total: '100000.00',
-      payments: [{ state: 'succeeded', amount: '97310.91' }],
+      payments: [{ state: 'succeeded', amount: '97310.91', withheld_amount: 0 }],
     };
 
     expect(isOrderFullyPaid(order)).toBe(false);
+  });
+
+  it('QUI-576: fila histórica sin la columna usa metadata.withholding_amount', () => {
+    // El tipo exige `withheld_amount`, pero una fila leída antes de la
+    // migración no lo trae: el helper cae al metadata del pago.
+    const legacyPayment = {
+      state: 'succeeded',
+      amount: '97310.91',
+      gateway_response: { metadata: { withholding_amount: 2689.09 } },
+    } as unknown as { state: string; amount: string; withheld_amount: string };
+    const order = { grand_total: '100000.00', payments: [legacyPayment] };
+
+    expect(getSettledOrderAmount(order).equals('100000.00')).toBe(true);
+    expect(isOrderFullyPaid(order)).toBe(true);
   });
 });
 
