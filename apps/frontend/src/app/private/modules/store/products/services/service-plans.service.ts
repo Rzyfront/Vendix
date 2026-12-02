@@ -3,6 +3,7 @@ import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
+import type { PlanQuote, PlanQuoteBody } from '../../../../../shared/utils/plan-quote.util';
 
 export type PlanDepartureMode = 'fixed' | 'on_demand' | 'both';
 export type PlanDepartureStatus = 'open' | 'closed' | 'cancelled';
@@ -206,9 +207,9 @@ export class ServicePlansService {
   }
 
   /** Server quote for a group package (same body/response as the public quote). */
-  quote(productId: number, body: import('../../../../../shared/utils/plan-quote.util').PlanQuoteBody): Observable<import('../../../../../shared/utils/plan-quote.util').PlanQuote> {
+  quote(productId: number, body: PlanQuoteBody): Observable<PlanQuote> {
     return this.http
-      .post<{ data?: import('../../../../../shared/utils/plan-quote.util').PlanQuote }>(`${this.apiUrl}/${productId}/quote`, body)
-      .pipe(map((res) => res?.data ?? (res as unknown as import('../../../../../shared/utils/plan-quote.util').PlanQuote)));
+      .post<{ data?: PlanQuote }>(`${this.apiUrl}/${productId}/quote`, body)
+      .pipe(map((res) => res?.data ?? (res as unknown as PlanQuote)));
   }
 }

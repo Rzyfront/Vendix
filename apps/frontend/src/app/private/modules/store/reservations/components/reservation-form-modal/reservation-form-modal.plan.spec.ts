@@ -29,7 +29,11 @@ describe('ReservationFormModalComponent — plan en cualquier unidad (S12)', () 
       ...extra,
     }) as ServicePlan;
 
-  const create = (service: Record<string, unknown>, plan: ServicePlan) => {
+  const create = (
+    service: Record<string, unknown>,
+    plan: ServicePlan,
+    opts: { quote?: jasmine.Spy; initialProduct?: unknown } = {},
+  ) => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       imports: [ReservationFormModalComponent],
@@ -39,7 +43,11 @@ describe('ReservationFormModalComponent — plan en cualquier unidad (S12)', () 
         { provide: ServiceStationsService, useValue: { getAvailability: () => of([]), list: () => of({ data: [] }) } },
         { provide: ToastService, useValue: { warning: () => undefined, error: () => undefined } },
         { provide: PaymentMethodsService, useValue: {} },
-        { provide: ServicePlansService, useValue: { get: () => of(plan) } },
+        {
+          provide: ServicePlansService,
+          // Default: the server quote answers nothing, so the local summary stays visible.
+          useValue: { get: () => of(plan), quote: opts.quote ?? (() => of(null)) },
+        },
         {
           provide: CurrencyFormatService,
           useValue: { format: (v: number) => `$${v.toLocaleString('es-CO')}` },
@@ -48,6 +56,7 @@ describe('ReservationFormModalComponent — plan en cualquier unidad (S12)', () 
     }).overrideComponent(ReservationFormModalComponent, { set: { template: '' } });
     const fixture = TestBed.createComponent(ReservationFormModalComponent);
     const component = fixture.componentInstance;
+    if (opts.initialProduct) fixture.componentRef.setInput('initialProduct', opts.initialProduct);
     component.selectedService.set({
       id: 9,
       service_pricing_type: 'package',
@@ -139,4 +148,35 @@ describe('ReservationFormModalComponent — plan en cualquier unidad (S12)', () 
     c.selectedDate.set('2999-01-01');
     expect(c.planPastDateMessage()).toBeNull();
   });
+
+  it('PR #1510 r3 P2-2: shows the server quote (variant, taxes) instead of the browser price', () => {
+    const quote = jasmine.createSpy('quote').and.returnValue(
+      of({
+        price: 1_200_000,
+        final_price: 1_428_000,
+        unit_price: 1_200_000,
+        price_mode: 'per_group',
+        total_pax: 4,
+        return_date: null,
+        label: 'Tour (paquete para 4 personas)',
+      }),
+    );
+    const c = create(HOURLY, planOf({ plan_price_mode: 'per_group' }), {
+      quote,
+      initialProduct: { id: 9, selected_variant: { id: 71 } },
+    });
+    c.selectedDate.set('2099-07-01');
+    c.setPax('adults', 4);
+    TestBed.flushEffects();
+
+    expect(quote).toHaveBeenCalledWith(9, {
+      date: '2099-07-01',
+      pax_adults: 4,
+      pax_children: 0,
+      product_variant_id: 71,
+    });
+    expect(c.planPriceValue()).toBe(1_428_000);
+    expect(c.planPriceText()).toBe('Tour (paquete para 4 personas)');
+  });
 });
+
