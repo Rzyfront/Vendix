@@ -7,9 +7,10 @@ import {
   Validators,
   FormGroup,
 } from '@angular/forms';
-import { Router, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Store } from '@ngrx/store';
 import { AuthService } from '../../../../core/services/auth.service';
+import { PlanIntentService } from '../../../../core/services/plan-intent.service';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import * as AuthActions from '../../../../core/store/auth/auth.actions';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
@@ -201,6 +202,7 @@ interface RegistrationError {
                 ¿Ya tienes cuenta?
                 <a
                   [routerLink]="['/auth', 'login']"
+                  [queryParams]="loginQueryParams"
                   class="font-medium text-[var(--color-primary)] hover:text-[var(--color-secondary)] active:opacity-70 transition-opacity"
                 >
                   Inicia sesión
@@ -258,6 +260,18 @@ export class RegisterOwnerComponent implements OnInit {
   private appConfigService = inject(AppConfigService);
   private configFacade = inject(ConfigFacade);
   private store = inject(Store);
+  private route = inject(ActivatedRoute);
+  private planIntent = inject(PlanIntentService);
+
+  /** Plan chosen on the pricing page (`?plan=<code|id>&cycle=`), if any. */
+  private readonly queryPlan = this.route.snapshot.queryParamMap.get('plan');
+  private readonly queryCycle = this.route.snapshot.queryParamMap.get('cycle');
+
+  /** S5: the login link keeps the chosen plan so it is not lost. */
+  readonly loginQueryParams: Record<string, string> = {
+    ...(this.queryPlan ? { plan: this.queryPlan } : {}),
+    ...(this.queryPlan && this.queryCycle ? { cycle: this.queryCycle } : {}),
+  };
 
   readonly registrationState = signal<RegistrationState>('idle');
   readonly registrationError = signal<RegistrationError | null>(null);
@@ -292,7 +306,8 @@ export class RegisterOwnerComponent implements OnInit {
   });
 
   ngOnInit(): void {
-    // logoUrl es ahora computed() — no necesita inicialización
+    // S1/S4: always remember where the visitor came from (no plan => trial).
+    this.planIntent.captureFromQuery(this.route.snapshot.queryParamMap, { always: true });
   }
 
   onFieldBlur(fieldName: string): void {
@@ -312,7 +327,21 @@ export class RegisterOwnerComponent implements OnInit {
       this.isLoading.set(true);
       this.clearError();
 
-      this.authService.registerOwner(this.registerForm.value).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      const intent = this.planIntent.read();
+      const payload = {
+        ...this.registerForm.value,
+        ...(intent?.plan
+          ? {
+              intended_plan: {
+                plan: intent.plan,
+                ...(intent.cycle ? { billing_cycle: intent.cycle } : {}),
+                source: intent.source,
+              },
+            }
+          : {}),
+      };
+
+      this.authService.registerOwner(payload).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: async (result) => {
           if (result.success && result.data) {
             // Restaurar el estado de la aplicación con el nuevo usuario

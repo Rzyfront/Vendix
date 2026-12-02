@@ -6,6 +6,7 @@ import { Router } from '@angular/router';
 import { Store } from '@ngrx/store';
 import { AuthService } from '../../services/auth.service';
 import { OnboardingWizardService } from '../../services/onboarding-wizard.service';
+import { PlanIntentRedirectService } from '../../services/plan-intent-redirect.service';
 import { TokenRefreshTimerService } from '../../services/token-refresh-timer.service';
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import {
@@ -41,6 +42,7 @@ export class AuthEffects {
   private manifestService = inject(ManifestService);
   private onboardingWizardService = inject(OnboardingWizardService);
   private tokenRefreshTimer = inject(TokenRefreshTimerService);
+  private planIntentRedirect = inject(PlanIntentRedirectService);
   private tenantFacade = inject(TenantFacade);
   private store = inject(Store);
 
@@ -126,7 +128,10 @@ export class AuthEffects {
     () =>
       this.actions$.pipe(
         ofType(AuthActions.loginSuccess, AuthActions.loginCustomerSuccess),
-        tap(async ({ roles, message, updated_environment, expires_in }) => {
+        tap(async (action) => {
+          const { roles, updated_environment, expires_in } = action;
+          const user = (action as { user?: unknown }).user;
+          const isOwnerLogin = action.type === AuthActions.loginSuccess.type;
           // CRITICAL: Clear the logout flag on successful login
           if (typeof localStorage !== 'undefined') {
             localStorage.removeItem('vendix_logged_out_recently');
@@ -147,6 +152,7 @@ export class AuthEffects {
             if (!currentConfig || !updated_environment) {
               // Normal flow if no environment update is needed (e.g. standard login)
               // But we should check if we are in ecommerce and user is customer
+              if (isOwnerLogin) void this.planIntentRedirect.openAfterLogin(user);
               return;
             }
 
@@ -172,6 +178,10 @@ export class AuthEffects {
 
             // 5. Navegar
             await this.router.navigateByUrl(targetRoute, { replaceUrl: true });
+
+            // S5: a login that does not go to onboarding opens the purchase of the
+            // plan chosen before signing up (no-op without a plan intent).
+            if (isOwnerLogin) void this.planIntentRedirect.openAfterLogin(user);
           } catch (error) {
             console.error(
               '[AuthEffects] Error during post-login redirection:',

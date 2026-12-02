@@ -1,0 +1,184 @@
+import { Injectable, inject } from '@angular/core';
+import { Router } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
+import { AuthFacade } from '../store/auth/auth.facade';
+import { ConfigFacade } from '../store/config';
+import { EnvironmentSwitchService } from './environment-switch.service';
+import { PlanIntentService } from './plan-intent.service';
+import { PlanIntentStoreChooser } from './plan-intent-store-chooser.service';
+import {
+  IntentPlanRow,
+  isApiPlan,
+  resolveIntendedPlan,
+} from './plan-intent.util';
+import { StoreSubscriptionService } from '../../private/modules/store/subscription/services/store-subscription.service';
+import { PublicPlansService } from '../../public/pricing/services/public-plans.service';
+import type { PlanIntentStoreOption } from '../../shared/components/plan-intent-store-chooser/plan-intent-store-chooser.component';
+
+export type PurchaseOrigin = 'onboarding' | 'login';
+
+export type PurchaseOutcome =
+  | 'none'
+  | 'already-active'
+  | 'checkout'
+  | 'plans-fallback'
+  | 'cancelled';
+
+/**
+ * S5/S8 — opens the purchase of the plan the visitor chose before signing up:
+ * picks the store (asking when there are several), then sends the person to the
+ * existing checkout page. Nothing here charges anything.
+ */
+@Injectable({ providedIn: 'root' })
+export class PlanIntentRedirectService {
+  private readonly router = inject(Router);
+  private readonly planIntent = inject(PlanIntentService);
+  private readonly envSwitch = inject(EnvironmentSwitchService);
+  private readonly chooser = inject(PlanIntentStoreChooser);
+  private readonly subscriptions = inject(StoreSubscriptionService);
+  private readonly publicPlans = inject(PublicPlansService);
+  private readonly authFacade = inject(AuthFacade);
+  private readonly configFacade = inject(ConfigFacade);
+
+  /** True when the owner already finished onboarding (so login may open checkout). */
+  isOnboardingDone(user: any): boolean {
+    return (
+      user?.organizations?.onboarding === true ||
+      user?.store?.organizations?.onboarding === true
+    );
+  }
+
+  /** After a login that did NOT land in onboarding. No-op without a plan intent. */
+  async openAfterLogin(user: any): Promise<PurchaseOutcome> {
+    const roles: string[] = Array.isArray(user?.roles) ? user.roles : [];
+    // Only the owner buys plans; staff logging in must never open a checkout.
+    if (!roles.some((r) => String(r).toLowerCase() === 'owner')) return 'none';
+    if (!this.isOnboardingDone(user)) return 'none';
+    const intent = this.planIntent.read();
+    if (!intent?.plan) return 'none';
+    this.planIntent.syncToServer().subscribe();
+    return this.openPurchase('login');
+  }
+
+  /** After the onboarding environment switch, when «Pagar» was chosen. */
+  async openAfterOnboarding(): Promise<PurchaseOutcome> {
+    if (!this.planIntent.consumeCheckoutOnEnter()) return 'none';
+    return this.openPurchase('onboarding');
+  }
+
+  async openPurchase(from: PurchaseOrigin): Promise<PurchaseOutcome> {
+    const intent = this.planIntent.read();
+    if (!intent?.plan) return 'none';
+    if (isApiPlan({ code: intent.plan })) return 'none';
+
+    const environment = this.configFacade.getCurrentConfig()?.domainConfig?.environment;
+    if (environment !== 'STORE_ADMIN' && environment !== 'ORG_ADMIN') return 'none';
+
+    // 1. Which store (S8).
+    const user = this.authFacade.getCurrentUser();
+    const lastUsedId = user?.main_store_id ?? user?.store?.id ?? null;
+    const currentSlug: string | null = environment === 'STORE_ADMIN' ? (user?.store?.slug ?? null) : null;
+    const stores = await this.listStores(lastUsedId);
+
+    let targetSlug: string | null = currentSlug;
+    if (stores.length > 1) {
+      const picked = await this.chooser.choose(stores);
+      if (!picked) return 'cancelled';
+      targetSlug = picked.slug;
+    } else if (stores.length === 1) {
+      targetSlug = stores[0].slug;
+    }
+    if (!targetSlug) return 'none';
+
+    if (targetSlug !== currentSlug || environment !== 'STORE_ADMIN') {
+      try {
+        const switched = await this.envSwitch.performEnvironmentSwitch('STORE_ADMIN', targetSlug);
+        if (!switched) return 'cancelled';
+      } catch {
+        return 'cancelled';
+      }
+    }
+
+    // 2. Resolve plan row + current subscription in that store.
+    const [storePlans, publicPlans, current] = await Promise.all([
+      this.loadStorePlans(),
+      this.loadPublicPlans(),
+      this.loadCurrent(),
+    ]);
+
+    const resolvedPublic = resolveIntendedPlan(publicPlans, intent);
+    const row =
+      (resolvedPublic &&
+        storePlans.find((p) => String(p.id) === String(resolvedPublic.id))) ||
+      resolveIntendedPlan(storePlans, intent);
+
+    if (!row) {
+      await this.router.navigate(['/admin/subscription/plans'], {
+        queryParams: {
+          plan: intent.plan,
+          ...(intent.cycle ? { cycle: intent.cycle } : {}),
+        },
+      });
+      return 'plans-fallback';
+    }
+
+    if (
+      current?.state === 'active' &&
+      (String(current.plan_id) === String(row.id) || current.plan_code === row.code)
+    ) {
+      this.planIntent.clearEverywhere();
+      return 'already-active';
+    }
+
+    // The checkout must not reopen by itself after a reload.
+    this.planIntent.capture({
+      plan: intent.plan,
+      cycle: intent.cycle,
+      source: intent.source,
+    });
+    await this.router.navigate(['/admin/subscription/checkout', String(row.id)], {
+      queryParams: { from },
+    });
+    return 'checkout';
+  }
+
+  /** Stores of the organization, last used first. Empty when it cannot be listed. */
+  private async listStores(lastUsedId: number | null): Promise<PlanIntentStoreOption[]> {
+    try {
+      const list = (await firstValueFrom(this.planIntent.listPurchaseStores())) ?? [];
+      const mapped = list.map((s) => ({ id: s.id, name: s.name, slug: s.slug }));
+      return [...mapped].sort(
+        (a, b) => Number(b.id === lastUsedId) - Number(a.id === lastUsedId),
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  private async loadStorePlans(): Promise<IntentPlanRow[]> {
+    try {
+      const res = await firstValueFrom(this.subscriptions.getPlans());
+      return (res?.data ?? []) as unknown as IntentPlanRow[];
+    } catch {
+      return [];
+    }
+  }
+
+  private async loadPublicPlans(): Promise<IntentPlanRow[]> {
+    try {
+      const res = await firstValueFrom(this.publicPlans.list$);
+      return (res?.data ?? []) as unknown as IntentPlanRow[];
+    } catch {
+      return [];
+    }
+  }
+
+  private async loadCurrent(): Promise<{ state?: string; plan_id?: string | number; plan_code?: string } | null> {
+    try {
+      const res = await firstValueFrom(this.subscriptions.getCurrent());
+      return (res?.data as any) ?? null;
+    } catch {
+      return null;
+    }
+  }
+}

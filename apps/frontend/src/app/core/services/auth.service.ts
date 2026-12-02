@@ -67,6 +67,12 @@ export interface RegisterOwnerDto {
   first_name: string;
   last_name: string;
   phone?: string;
+  /** Plan chosen on the pricing page, remembered server-side for 7 days. */
+  intended_plan?: {
+    plan: string;
+    billing_cycle?: 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'lifetime';
+    source?: 'pricing' | 'trial';
+  };
 }
 
 @Injectable({

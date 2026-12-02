@@ -31,6 +31,12 @@ import {
   AiPlanBadgeComponent,
   aiPlanBadgeLevel,
 } from '../../../../../../shared/components/ai-plan-badge/ai-plan-badge.component';
+import { PlanIntentService } from '../../../../../../core/services/plan-intent.service';
+import {
+  CheckoutOutcome,
+  parseCheckoutOrigin,
+  resolveCheckoutOutcome,
+} from './checkout-origin.util';
 
 // S2.1 — Map backend coupon validation `reason` codes to user-facing
 // Spanish copy. Kept inline (rather than i18n keys) to match the existing
@@ -865,6 +871,11 @@ export class CheckoutComponent implements OnInit {
   private facade = inject(SubscriptionFacade);
   private subscriptionService = inject(StoreSubscriptionService);
   private toastService = inject(ToastService);
+  private planIntent = inject(PlanIntentService);
+  /** S7: where the person came from (`?from=onboarding|login`); null keeps the old behavior. */
+  private readonly origin = parseCheckoutOrigin(
+    this.route.snapshot.queryParamMap.get('from'),
+  );
   private wompiCheckoutService = inject(WompiCheckoutService);
 
   readonly preview = signal<CheckoutPreviewResponse | null>(null);
@@ -1633,6 +1644,7 @@ export class CheckoutComponent implements OnInit {
     this.paymentSucceeded.set(false);
     await this.wompiCheckoutService.openWidget(config, {
       onApproved: () => {
+        this.applyOutcome('approved');
         this.paymentSucceeded.set(true);
         this.committing.set(false);
         // Always refresh first; the response might already be `active` if
@@ -1649,6 +1661,12 @@ export class CheckoutComponent implements OnInit {
       onDeclined: () => {
         this.committing.set(false);
         this.facade.loadCurrent();
+        if (this.origin === 'onboarding') {
+          // The paid change is reverted (backend restores the trial) and the
+          // person lands in the panel with a retry notice.
+          this.cancelThenApplyOutcome('declined');
+          return;
+        }
         this.toastService.error(
           'El pago fue rechazado. Intenta con otro método de pago.',
         );
@@ -1661,6 +1679,7 @@ export class CheckoutComponent implements OnInit {
         this.committing.set(false);
         this.facade.loadCurrent();
         this.facade.pollSubscriptionUntilActive({ invoiceId });
+        if (this.applyOutcome('pending')) return;
         this.toastService.info(
           'Pago pendiente de confirmación. Verificando…',
         );
@@ -1675,6 +1694,10 @@ export class CheckoutComponent implements OnInit {
         // True abandonment — wipe the pending change server-side so the
         // subscription returns to its previous state. If the HTTP call
         // fails, fall back to the cron's 60-minute reconciler.
+        if (this.origin === 'onboarding') {
+          this.cancelThenApplyOutcome('closed');
+          return;
+        }
         this.subscriptionService.cancelPendingChange().subscribe({
           next: () => {
             this.facade.loadCurrent();
@@ -1694,6 +1717,38 @@ export class CheckoutComponent implements OnInit {
         this.toastService.error(
           'No se pudo abrir el widget de pago. Intenta de nuevo.',
         );
+      },
+    });
+  }
+
+  /**
+   * S7 — applies the origin-specific effect of a payment outcome. Returns true
+   * when a notice replaced the checkout's own message and navigation.
+   */
+  private applyOutcome(outcome: CheckoutOutcome): boolean {
+    const effect = resolveCheckoutOutcome(this.origin, outcome);
+    if (effect.clearIntent) this.planIntent.clearEverywhere();
+    if (!effect.notice) return false;
+    if (effect.notice.severity === 'warning') {
+      this.toastService.warning(effect.notice.message, undefined, 8000);
+    } else {
+      this.toastService.info(effect.notice.message, undefined, 8000);
+    }
+    if (effect.navigateTo) void this.router.navigateByUrl(effect.navigateTo);
+    return true;
+  }
+
+  /** Reverts the pending paid change (trial is restored server-side), then notifies. */
+  private cancelThenApplyOutcome(outcome: CheckoutOutcome): void {
+    this.subscriptionService.cancelPendingChange().subscribe({
+      next: () => {
+        this.facade.loadCurrent();
+        this.applyOutcome(outcome);
+      },
+      error: () => {
+        // The cron reconciler reverts it later; the notice is still accurate.
+        this.facade.loadCurrent();
+        this.applyOutcome(outcome);
       },
     });
   }

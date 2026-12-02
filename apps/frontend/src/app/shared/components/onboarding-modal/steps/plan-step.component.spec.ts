@@ -1,0 +1,135 @@
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { registerLocaleData } from '@angular/common';
+import localeEsCo from '@angular/common/locales/es-CO';
+import { TestBed, ComponentFixture } from '@angular/core/testing';
+import { Router } from '@angular/router';
+import { of } from 'rxjs';
+import { PlanStepComponent } from './plan-step.component';
+import { PublicPlansService } from '../../../../public/pricing/services/public-plans.service';
+import {
+  PLAN_INTENT_STORAGE_KEY,
+  PlanIntentService,
+} from '../../../../core/services/plan-intent.service';
+import { AuthFacade } from '../../../../core/store/auth/auth.facade';
+import { PARTNER_PANEL_URL } from '../../../../core/services/plan-intent.util';
+
+registerLocaleData(localeEsCo, 'es-CO');
+
+const feat = (label: string) => ({ key: label, label, enabled: true });
+
+const PLANS = [
+  { id: 1, code: 'vendix-impulsa', name: 'Vendix Impulsa', billing_cycle: 'monthly', plan_group_code: 'impulsa', base_price: 50000, currency: 'COP', features: [feat('POS en la nube'), feat('Inventario')] },
+  { id: 2, code: 'emp-m', name: 'Emprendedor', billing_cycle: 'monthly', plan_group_code: 'emp', base_price: 90000, currency: 'COP', features: [] },
+  { id: 3, code: 'emp-a', name: 'Emprendedor', billing_cycle: 'annual', plan_group_code: 'emp', base_price: 900000, currency: 'COP', features: [] },
+  { id: 4, code: 'vendix-api', name: 'API', billing_cycle: 'annual', plan_group_code: 'api', base_price: 100000, currency: 'COP', features: [] },
+  { id: 5, code: 'promo', name: 'Promo', billing_cycle: 'annual', plan_group_code: 'promo', base_price: 10, currency: 'COP', is_promotional: true, features: [] },
+];
+
+describe('PlanStepComponent', () => {
+  let fixture: ComponentFixture<PlanStepComponent>;
+  let intents: PlanIntentService;
+  let router: jasmine.SpyObj<Router>;
+
+  async function create(): Promise<HTMLElement> {
+    fixture = TestBed.createComponent(PlanStepComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  const text = (el: HTMLElement) => (el.textContent ?? '').replace(/\s+/g, ' ');
+  const button = (el: HTMLElement, label: string) =>
+    Array.from(el.querySelectorAll('button')).find((b) =>
+      (b.textContent ?? '').includes(label),
+    ) as HTMLButtonElement | undefined;
+
+  beforeEach(() => {
+    localStorage.removeItem(PLAN_INTENT_STORAGE_KEY);
+    router = jasmine.createSpyObj('Router', ['navigateByUrl']);
+    router.navigateByUrl.and.resolveTo(true);
+    TestBed.configureTestingModule({
+      imports: [PlanStepComponent],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: Router, useValue: router },
+        { provide: PublicPlansService, useValue: { list$: of({ success: true, data: PLANS }) } },
+        { provide: AuthFacade, useValue: { isAuthenticated: () => false } },
+      ],
+    });
+    intents = TestBed.inject(PlanIntentService);
+  });
+
+  afterEach(() => localStorage.removeItem(PLAN_INTENT_STORAGE_KEY));
+
+  it('pricing source: «Pagar <plan>» is primary with the intent preselected, and the trial link is small', async () => {
+    intents.capture({ plan: 'emp-a', cycle: 'annual' });
+    const el = await create();
+    expect(button(el, 'Pagar Emprendedor')).toBeTruthy();
+    expect(button(el, 'Continuar con la prueba gratuita')).toBeUndefined();
+    expect(button(el, 'Quiero la prueba gratis')).toBeTruthy();
+    expect(el.querySelector('[data-plan-id="3"][aria-pressed="true"]')).toBeTruthy();
+  });
+
+  it('does not list promotional plans', async () => {
+    const el = await create();
+    expect(el.querySelector('[data-plan-id="5"]')).toBeNull();
+  });
+
+  it('«Pagar» captures the choice with checkout_on_enter and continues', async () => {
+    intents.capture({ plan: 'emp-a', cycle: 'annual' });
+    const el = await create();
+    const next = jasmine.createSpy('next');
+    fixture.componentInstance.continued.subscribe(next);
+    button(el, 'Pagar Emprendedor')!.click();
+    expect(intents.read()).toEqual(
+      jasmine.objectContaining({ plan: 'emp-a', cycle: 'annual', checkout_on_enter: true }),
+    );
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('«Quiero la prueba gratis» clears the intent and continues', async () => {
+    intents.capture({ plan: 'emp-a', cycle: 'annual' });
+    const el = await create();
+    const next = jasmine.createSpy('next');
+    fixture.componentInstance.continued.subscribe(next);
+    button(el, 'Quiero la prueba gratis')!.click();
+    expect(intents.read()).toBeNull();
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('trial source: «Continuar con la prueba gratuita» is the main button and plans show a secondary «Pagar»', async () => {
+    intents.capture({});
+    const el = await create();
+    const trial = button(el, 'Continuar con la prueba gratuita')!;
+    expect(trial).toBeTruthy();
+    expect(button(el, 'Quiero la prueba gratis')).toBeUndefined();
+    expect(el.querySelectorAll('[data-plan-id]').length).toBeGreaterThan(0);
+    const next = jasmine.createSpy('next');
+    fixture.componentInstance.continued.subscribe(next);
+    trial.click();
+    expect(intents.read()).toBeNull();
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows what the trial includes using the features of «Vendix Impulsa»', async () => {
+    intents.capture({});
+    const el = await create();
+    expect(text(el)).toContain('POS en la nube');
+    expect(text(el)).toContain('Vendix Impulsa');
+  });
+
+  it('API plan: explains per-business billing, offers the partner panel and no trial link', async () => {
+    intents.capture({ plan: 'vendix-api', cycle: 'annual' });
+    const el = await create();
+    expect(text(el)).toContain(
+      'El plan API se paga por cada comercio que conectes. No tiene prueba gratis.',
+    );
+    expect(button(el, 'Quiero la prueba gratis')).toBeUndefined();
+    expect(button(el, 'Pagar API')).toBeUndefined();
+    button(el, 'Entrar al panel de aliado')!.click();
+    expect(router.navigateByUrl).toHaveBeenCalledWith(PARTNER_PANEL_URL);
+  });
+});

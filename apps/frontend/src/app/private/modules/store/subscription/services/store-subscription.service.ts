@@ -4,6 +4,7 @@ import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import {
   SubscriptionPlan,
+  CurrentSubscription,
   Invoice,
   CheckoutPreviewResponse,
   PaymentMethod,
@@ -110,6 +111,11 @@ export class StoreSubscriptionService {
 
   private getApiUrl(endpoint: string): string {
     return `${environment.apiUrl}/store/subscriptions${endpoint ? '/' + endpoint : ''}`;
+  }
+
+  /** Current subscription of the store in context (GET /store/subscriptions/current). */
+  getCurrent(): Observable<ApiResponse<CurrentSubscription | null>> {
+    return this.http.get<ApiResponse<CurrentSubscription | null>>(this.getApiUrl('current'));
   }
 
   getPlans(): Observable<ApiResponse<SubscriptionPlan[]>> {
