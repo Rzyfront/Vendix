@@ -290,6 +290,16 @@ export class CheckoutService {
         'Cada plan con un grupo distinto se compra por separado.',
       );
     }
+    // The order is charged before the bookings take their seats: check the seats first, adding
+    // every group of this line that goes on the same event.
+    const paxByDeparture = new Map<number, number>();
+    for (const r of resolutions) {
+      if (r.departureId == null) continue;
+      paxByDeparture.set(r.departureId, (paxByDeparture.get(r.departureId) ?? 0) + r.totalPax);
+    }
+    for (const [departureId, pax] of paxByDeparture) {
+      await this.servicePlans!.assertDepartureSeats(product.id, departureId, pax);
+    }
     return resolutions[0];
   }
 

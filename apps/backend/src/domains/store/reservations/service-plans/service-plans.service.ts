@@ -563,6 +563,23 @@ export class ServicePlansService {
   }
 
   /**
+   * Rejects (SERVICE_PLAN_008) when a departure has fewer seats left than `pax`. A read-only
+   * pre-check for channels that charge before the booking takes the seats (online checkout).
+   */
+  async assertDepartureSeats(productId: number, departureId: number, pax: number): Promise<void> {
+    const departure = await this.findDeparture(productId, departureId);
+    this.assertSeatsLeft(Math.max(departure.capacity - departure.seats_sold, 0), pax);
+  }
+
+  private assertSeatsLeft(seatsLeft: number, pax: number): void {
+    if (pax <= seatsLeft) return;
+    throw new VendixHttpException(
+      ErrorCodes.SERVICE_PLAN_008,
+      `No quedan cupos suficientes en este evento: ${seatsLeft === 1 ? 'queda 1 cupo' : `quedan ${seatsLeft} cupos`}.`,
+    );
+  }
+
+  /**
    * Cotización para el panel y el POS: misma resolución que la reserva (`resolveBooking` →
    * `resolvePlanPrice`), con la misma forma de respuesta que la cotización pública. Sin fecha
    * ni evento cotiza para hoy; con evento y sin fecha usa la fecha del evento. Con evento,
@@ -594,12 +611,7 @@ export class ServicePlansService {
       pax_adults: dto.pax_adults,
       pax_children: dto.pax_children ?? 0,
     });
-    if (seatsLeft != null && resolved.totalPax > seatsLeft) {
-      throw new VendixHttpException(
-        ErrorCodes.SERVICE_PLAN_008,
-        `No quedan cupos suficientes en este evento: ${seatsLeft === 1 ? 'queda 1 cupo' : `quedan ${seatsLeft} cupos`}.`,
-      );
-    }
+    if (seatsLeft != null) this.assertSeatsLeft(seatsLeft, resolved.totalPax);
     return {
       price: resolved.price,
       unit_price: resolved.unitPrice,

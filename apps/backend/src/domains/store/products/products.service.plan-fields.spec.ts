@@ -77,6 +77,16 @@ describe('ProductsService.normalizePlanDurationDays (QUI-1090 B2)', () => {
     return dto;
   };
 
+  it('un servicio normal que manda plan_price_mode null no lo envía a la base (columna NOT NULL)', () => {
+    const dto = normalize({ service_pricing_type: 'per_session', plan_price_mode: null, name: 'Corte' });
+    expect('plan_price_mode' in dto).toBe(false);
+    expect(dto.name).toBe('Corte');
+  });
+
+  it('un plan conserva plan_price_mode = per_person', () => {
+    expect(normalize({ service_pricing_type: 'package', plan_price_mode: 'per_person' }).plan_price_mode).toBe('per_person');
+  });
+
   it('paquete de 2 días guarda plan_duration_days = 2 aunque el cliente mande 1', () => {
     expect(
       normalize({ service_pricing_type: 'package', service_duration_minutes: 2880, plan_duration_days: 1 }),

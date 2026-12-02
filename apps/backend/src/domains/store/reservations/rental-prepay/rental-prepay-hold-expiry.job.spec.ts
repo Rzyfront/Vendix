@@ -6,7 +6,11 @@ import { RentalPrepayHoldExpiryJob } from './rental-prepay-hold-expiry.job';
 describe('RentalPrepayHoldExpiryJob', () => {
   function build(rows: any[] = [{ id: 31, purpose: 'service_rental:77', status: 'pending' }]) {
     const tx: any = {
-      bookings: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      bookings: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findFirst: jest.fn().mockResolvedValue({ store_id: 1, departure_id: null, pax_adults: null, pax_children: null }),
+      },
+      $executeRaw: jest.fn().mockResolvedValue(1),
       payment_requests: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     };
     const prisma: any = {
@@ -32,11 +36,20 @@ describe('RentalPrepayHoldExpiryJob', () => {
     expect(emitter.emit).toHaveBeenCalledWith('booking.hold_expired', { store_id: 1, booking_id: 77 });
   });
 
+  it('un hold de plan sobre un evento devuelve sus cupos al vencer', async () => {
+    const { job, tx } = build();
+    tx.bookings.findFirst.mockResolvedValue({ store_id: 1, departure_id: 9, pax_adults: 3, pax_children: 1 });
+    await expect(job.expireStore()).resolves.toBe(1);
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(tx.$executeRaw.mock.calls[0].slice(1)).toEqual([4, 9, 1]);
+  });
+
   it('una reserva que ya no está pendiente se deja intacta (solo se vence la solicitud)', async () => {
     const { job, tx, coordinator } = build();
     tx.bookings.updateMany.mockResolvedValue({ count: 0 });
     await expect(job.expireStore()).resolves.toBe(0);
     expect(coordinator.releaseBooking).not.toHaveBeenCalled();
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
   });
 
   it('ignora propósitos que no son de alquiler', async () => {

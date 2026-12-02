@@ -89,7 +89,7 @@ describe('CheckoutService - promotions and coupons', () => {
   let prisma: any;
   let storePrisma: any;
   let rentalQuote: { quote: jest.Mock };
-  let servicePlans: { resolveBooking: jest.Mock };
+  let servicePlans: { resolveBooking: jest.Mock; assertDepartureSeats: jest.Mock };
   // Use `any` so jest mock methods (quoteDiscounts, applyPromotion) don't
   // get filtered out by the strict shape of jest.Mocked<...>.
   let promotionEngine: any;
@@ -244,7 +244,7 @@ describe('CheckoutService - promotions and coupons', () => {
     };
 
     rentalQuote = { quote: jest.fn() };
-    servicePlans = { resolveBooking: jest.fn() };
+    servicePlans = { resolveBooking: jest.fn(), assertDepartureSeats: jest.fn().mockResolvedValue(undefined) };
     storePrisma = {
       shipping_methods: {
         findMany: jest.fn().mockResolvedValue([]),
@@ -1251,6 +1251,27 @@ describe('CheckoutService - promotions and coupons', () => {
         } as any),
       ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_010' });
       expect(prisma.orders.create).not.toHaveBeenCalled();
+    });
+
+    it('plan in cart on an event without enough seats is rejected before any order', async () => {
+      mockPlanProduct();
+      const { reservations } = mockBookingLinking();
+      mockOrderCreate(3400000);
+      servicePlans.resolveBooking.mockResolvedValue({ ...planResolution, departureId: 9 });
+      servicePlans.assertDepartureSeats.mockRejectedValue(
+        Object.assign(new Error('no seats'), { errorCode: 'SERVICE_PLAN_008' }),
+      );
+
+      await expect(
+        service.checkout({
+          payment_method_id: 7,
+          items: [{ product_id: OPEN_SERVICE_ID, quantity: 1 }],
+          bookings: [{ product_id: OPEN_SERVICE_ID, date: '2026-11-02', pax_adults: 4, departure_id: 9 }],
+        } as any),
+      ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_008' });
+      expect(servicePlans.assertDepartureSeats).toHaveBeenCalledWith(OPEN_SERVICE_ID, 9, 4);
+      expect(prisma.orders.create).not.toHaveBeenCalled();
+      expect(reservations.create).not.toHaveBeenCalled();
     });
 
     it('M-1: a station_rate line with quantity > 1 is rejected before anything is created', async () => {

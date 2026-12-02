@@ -5430,7 +5430,7 @@ export class ProductCreatePageComponent {
    */
   private planPayload(formValue: Record<string, any>): {
     plan_duration_nights: number | null;
-    plan_price_mode: 'per_group' | 'per_person' | null;
+    plan_price_mode?: 'per_group' | 'per_person';
     plan_departure_mode: 'fixed' | 'on_demand' | 'both' | null;
     plan_min_pax: number | null;
     plan_max_pax: number | null;
@@ -5441,7 +5441,7 @@ export class ProductCreatePageComponent {
     if (formValue['service_pricing_type'] !== 'package') {
       return {
         plan_duration_nights: null,
-        plan_price_mode: null,
+        // NOT NULL column: a non-package service leaves the mode untouched.
         plan_departure_mode: null,
         plan_min_pax: null,
         plan_max_pax: null,

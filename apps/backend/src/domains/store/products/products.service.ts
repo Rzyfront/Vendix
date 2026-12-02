@@ -1014,6 +1014,8 @@ export class ProductsService {
       service_duration_unit?: string | null;
     } | null,
   ): void {
+    // `plan_price_mode` is NOT NULL: a null from a client means "leave it as is".
+    if (dto.plan_price_mode === null) delete dto.plan_price_mode;
     // QUI-1090 (r2-P2-1): regla compartida; una unidad NULL guardada cuenta como 'minute'.
     const shouldDerive = shouldDerivePlanDays(dto, existing);
     const effective = {

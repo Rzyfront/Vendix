@@ -27,6 +27,7 @@ import {
   writeSessionOrderTotals,
 } from '../service-sessions/utils/session-order-lines.util';
 import type { BookingDepositDto, DepositDecisionDto } from './dto';
+import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
 
 type Tx = Prisma.TransactionClient;
 
@@ -550,6 +551,8 @@ export class ReservationDepositsService {
           });
           if (booking.count !== 1) return false;
           await this.allocationCoordinator.releaseBooking(tx, store_id, bookingId, 'expired');
+          // A plan hold on an event gives its seats back (same claim, same transaction).
+          await releasePlanSeatsForBookingInTx(tx, bookingId);
           await tx.service_deposits.updateMany({
             where: { id: row.id, status: 'pending' },
             data: { status: 'cancelled', updated_at: now },
