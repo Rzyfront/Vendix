@@ -11,6 +11,7 @@ import { catchError, finalize, shareReplay, switchMap, timeout } from 'rxjs/oper
 import { environment } from '../../../environments/environment';
 import { AuthService } from '../services/auth.service';
 import { SessionService } from '../services/session.service';
+import { isBuilderPreviewFrame, mayAttachAuthToken } from '../utils/builder-preview-frame.util';
 
 /**
  * Shared module-scoped state across all invocations of the functional
@@ -131,7 +132,8 @@ export const authInterceptorFn: HttpInterceptorFn = (
   // Add auth token to request if available and URL starts with API base
   const authToken = authService.getToken();
 
-  if (authToken && req.url.startsWith(environment.apiUrl)) {
+  // QUI-1091: inside a builder preview frame the public API goes anonymous.
+  if (authToken && mayAttachAuthToken(req.url, environment.apiUrl, isBuilderPreviewFrame())) {
     req = addTokenToRequest(req, authToken);
   }
 

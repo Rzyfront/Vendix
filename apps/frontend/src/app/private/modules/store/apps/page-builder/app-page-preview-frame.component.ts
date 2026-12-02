@@ -156,21 +156,35 @@ export class AppPagePreviewFrameComponent {
     };
     // The preview is a picture of the page: links and buttons never leave it;
     // a click on a section selects it in the editor.
+    // QUI-1091: the page's own handlers (router links, cart, login, booking)
+    // never run here, so the preview behaves as an anonymous visitor and the
+    // admin's session never reaches a public flow.
     const onClick = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null;
-      if (target?.closest?.('a[href], button, form')) event.preventDefault();
+      event.preventDefault();
+      event.stopPropagation();
       const section = target?.closest?.('[data-block-id]');
       const id = section?.getAttribute('data-block-id');
       if (id) this.select(id);
     };
-    const onSubmit = (event: Event) => event.preventDefault();
+    const block = (event: Event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    const onKeydown = (event: KeyboardEvent) => {
+      if (event.key === 'Enter' || event.key === ' ') block(event);
+    };
     view?.addEventListener('message', onMessage);
     this.doc.addEventListener('click', onClick, true);
-    this.doc.addEventListener('submit', onSubmit, true);
+    this.doc.addEventListener('auxclick', block, true);
+    this.doc.addEventListener('submit', block, true);
+    this.doc.addEventListener('keydown', onKeydown, true);
     destroyRef.onDestroy(() => {
       view?.removeEventListener('message', onMessage);
       this.doc.removeEventListener('click', onClick, true);
-      this.doc.removeEventListener('submit', onSubmit, true);
+      this.doc.removeEventListener('auxclick', block, true);
+      this.doc.removeEventListener('submit', block, true);
+      this.doc.removeEventListener('keydown', onKeydown, true);
       this.doc.documentElement.style.removeProperty('--ap-hero-min-h');
       style.remove();
     });

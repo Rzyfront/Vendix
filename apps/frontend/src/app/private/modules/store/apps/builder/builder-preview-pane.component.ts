@@ -65,7 +65,9 @@ import type { BuilderDevice } from './builder.types';
              [style.height.px]="frameHeight()"
              [style.transform]="'translateX(-50%) scale(' + scale() + ')'"
              [style.border-radius.px]="device() === 'mobile' ? 28 : 10">
-          <iframe #frame [src]="safeSrc()" title="Vista previa de la página" class="block h-full w-full border-0"></iframe>
+          <!-- QUI-1091: visitante anónimo. Sin formularios, ventanas nuevas ni navegación del panel. -->
+          <iframe #frame [src]="safeSrc()" title="Vista previa de la página" class="block h-full w-full border-0"
+                  sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer"></iframe>
         </div>
         @if (!ready()) {
           <div class="absolute inset-0 flex items-center justify-center gap-2 text-sm text-[var(--color-text-secondary)]">
