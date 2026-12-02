@@ -154,33 +154,22 @@ describe('ServicePlansService (QUI-1060)', () => {
   });
 
   describe('tramos de precio', () => {
-    it('rechaza tramos solapados sin escribir nada', async () => {
+    // r4 P3-5: tiers were retired; the endpoint only deletes old ones (empty list).
+    it('rechaza tramos nuevos (SERVICE_PLAN_031) sin escribir nada', async () => {
       const { service, tiers } = buildDb();
+      const before = tiers.length;
       await expectCode(
-        service.replacePaxPrices(10, [
-          { min_pax: 1, max_pax: 4, price: 1 },
-          { min_pax: 4, max_pax: 6, price: 2 },
-        ]),
-        'SERVICE_PLAN_002',
+        service.replacePaxPrices(10, [{ min_pax: 1, max_pax: 2, price: 900_000 }]),
+        'SERVICE_PLAN_031',
       );
-      expect(tiers.filter((t) => t.store_id === 1)).toHaveLength(2);
+      expect(tiers).toHaveLength(before);
     });
 
-    it('rechaza un tramo con mínimo mayor que máximo', async () => {
-      const { service } = buildDb();
-      await expectCode(service.replacePaxPrices(10, [{ min_pax: 5, max_pax: 2, price: 1 }]), 'SERVICE_PLAN_003');
-    });
-
-    it('reemplaza los tramos del plan y no toca los de otra tienda', async () => {
+    it('una lista vacía borra los tramos viejos del plan y no toca los de otra tienda', async () => {
       const { service, tiers } = buildDb();
-      const saved = await service.replacePaxPrices(10, [
-        { min_pax: 1, max_pax: 2, price: 900_000 },
-        { min_pax: 3, max_pax: 6, price: 1_700_000 },
-      ]);
-      expect(saved.map((t) => [t.min_pax, t.max_pax, t.price])).toEqual([
-        [1, 2, 900_000],
-        [3, 6, 1_700_000],
-      ]);
+      const saved = await service.replacePaxPrices(10, []);
+      expect(saved).toEqual([]);
+      expect(tiers.filter((t) => t.store_id === 1 && t.product_id === 10)).toHaveLength(0);
       expect(tiers.find((t) => t.store_id === 2)).toMatchObject({ min_pax: 1, max_pax: 99 });
     });
 

@@ -17,7 +17,6 @@ import { assertPlanDurationKeepsActivities } from './service-plan-duration.util'
 import { supplierContactLine } from './service-plan-tasks.util';
 import { buildPublicItinerary, compareActivities, type PublicItineraryDay } from './service-plan-itinerary.util';
 import {
-  findOverlappingTiers,
   isGroupPackage,
   isMultiDayPlan,
   isPlanProduct,
@@ -200,38 +199,16 @@ export class ServicePlansService {
   // Tramos de precio por tamaño de grupo
   // ---------------------------------------------------------------------------
 
-  /** Reemplaza todos los tramos del plan. Valida min ≤ max y que no se solapen. */
+  /**
+   * @deprecated Group-size tiers were retired (the plan price is the service price, per
+   * person or per package). r4 P3-5: only an empty list is accepted, to delete old tiers;
+   * new tiers are rejected (SERVICE_PLAN_031) so nobody configures prices with no effect.
+   */
   async replacePaxPrices(productId: number, tiers: PlanPaxTierDto[]) {
     await this.findPackageProduct(productId);
-    for (const tier of tiers) {
-      if (tier.min_pax > tier.max_pax) throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_003);
-    }
-    const overlap = findOverlappingTiers(tiers);
-    if (overlap) {
-      const [a, b] = overlap;
-      throw new VendixHttpException(
-        ErrorCodes.SERVICE_PLAN_002,
-        `Los tramos ${tiers[a].min_pax}-${tiers[a].max_pax} y ${tiers[b].min_pax}-${tiers[b].max_pax} personas se solapan.`,
-      );
-    }
+    if (tiers.length > 0) throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_031);
     const storeId = this.requireStoreId();
-    const now = new Date();
-    await this.prisma.$transaction(async (tx) => {
-      await tx.service_plan_pax_prices.deleteMany({ where: { store_id: storeId, product_id: productId } });
-      if (tiers.length > 0) {
-        await tx.service_plan_pax_prices.createMany({
-          data: tiers.map((t) => ({
-            store_id: storeId,
-            product_id: productId,
-            min_pax: t.min_pax,
-            max_pax: t.max_pax,
-            price: new Prisma.Decimal(t.price),
-            created_at: now,
-            updated_at: now,
-          })),
-        });
-      }
-    });
+    await this.prisma.service_plan_pax_prices.deleteMany({ where: { store_id: storeId, product_id: productId } });
     const saved = await this.prisma.service_plan_pax_prices.findMany({
       where: { product_id: productId },
       orderBy: { min_pax: 'asc' },
