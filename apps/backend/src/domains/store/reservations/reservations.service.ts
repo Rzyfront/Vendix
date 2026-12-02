@@ -1628,7 +1628,7 @@ export class ReservationsService {
     try {
       const booking = await this.prisma.bookings.findFirst({
         where: { id: bookingId },
-        select: { order_id: true, status: true },
+        select: { order_id: true, status: true, product_id: true },
       });
       if (!booking?.order_id || !['cancelled', 'no_show'].includes(booking.status)) return;
       const order = await this.prisma.orders.findFirst({
@@ -1637,6 +1637,7 @@ export class ReservationsService {
           id: true,
           state: true,
           service_session_id: true,
+          order_items: { select: { product_id: true } },
           payments: {
             select: {
               amount: true,
@@ -1668,9 +1669,12 @@ export class ReservationsService {
       const sharedWith = await this.prisma.bookings.count({
         where: { order_id: order.id, id: { not: bookingId }, status: { notIn: ['cancelled', 'no_show'] } },
       });
-      if (paid || pending || sharedWith > 0) {
+      // A mixed order (the booked service plus other products) is never cancelled
+      // with the booking: the other lines are still sold.
+      const otherLines = order.order_items.filter((item) => item.product_id !== booking.product_id).length;
+      if (paid || pending || sharedWith > 0 || otherLines > 0) {
         this.logger.warn(
-          `Booking ${bookingId}: order ${order.id} kept (paid=${paid}, pending=${pending}, shared=${sharedWith})`,
+          `Booking ${bookingId}: order ${order.id} kept (paid=${paid}, pending=${pending}, shared=${sharedWith}, other_lines=${otherLines})`,
         );
         return;
       }

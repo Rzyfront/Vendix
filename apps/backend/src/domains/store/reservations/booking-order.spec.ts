@@ -20,6 +20,7 @@ function build(
     sessionId?: number | null;
     paymentForm?: string | null;
     remaining?: number;
+    otherProductLines?: number;
   } = {},
 ) {
   const order = {
@@ -30,11 +31,15 @@ function build(
     payment_form: options.paymentForm ?? null,
     service_session_id: options.sessionId ?? null,
     payments: options.payments ?? [],
+    order_items: [
+      { product_id: 50 },
+      ...Array.from({ length: options.otherProductLines ?? 0 }, (_, i) => ({ product_id: 900 + i })),
+    ],
   };
   let bookingStatus = 'confirmed';
   const prisma = {
     bookings: {
-      findFirst: jest.fn(async () => ({ order_id: 300, status: bookingStatus })),
+      findFirst: jest.fn(async () => ({ order_id: 300, status: bookingStatus, product_id: 50 })),
       count: jest.fn(async () => options.sharedWith ?? 0),
     },
     orders: {
@@ -113,7 +118,7 @@ describe('Service booking order (QUI-1063)', () => {
     });
 
     it('an order shared with another live booking, or already closed, stays as it is', async () => {
-      for (const options of [{ sharedWith: 1 }, { orderState: 'finished' }, { sessionId: 8 }]) {
+      for (const options of [{ sharedWith: 1 }, { orderState: 'finished' }, { sessionId: 8 }, { otherProductLines: 1 }]) {
         const { service, ordersService } = build(options);
         await service.cancel(12);
         expect(ordersService.update).not.toHaveBeenCalled();
