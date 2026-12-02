@@ -543,11 +543,6 @@ export class LodgingBookingEngineService {
     }
   }
 
-  /**
-   * The hold's payment page as the traveler sees it (read-only): resumable
-   * while its request is pending and in time, `awaiting` while a receipt is
-   * under review, and the store's rejection reason when it gave one.
-   */
   /** QUI-1063c — the hold's transfer receipt is under the store's review. */
   private async requestInReview(store_id: number, reservation_id: number): Promise<boolean> {
     const row = await this.prisma.payment_requests.findFirst({
@@ -557,6 +552,11 @@ export class LodgingBookingEngineService {
     return !!row;
   }
 
+  /**
+   * The hold's payment page as the traveler sees it (read-only): resumable
+   * while its request is pending and in time, `awaiting` while a receipt is
+   * under review, and the store's rejection reason when it gave one.
+   */
   private async pageState(reservation_id: number): Promise<{
     request_id: number | null;
     awaiting: boolean;
@@ -1118,7 +1118,7 @@ export class LodgingBookingEngineService {
       findGuestDomain(this.prisma, event.store_id),
     ]);
     const message = receiptRejectedEmail({
-      guest_name: reservation.customer?.first_name?.trim() || 'Hola',
+      guest_name: reservation.customer?.first_name?.trim() || 'huésped',
       store_name: reservation.store?.name ?? 'el hotel',
       reservation_number: reservation.reservation_number,
       reason: event.rejection_reason,

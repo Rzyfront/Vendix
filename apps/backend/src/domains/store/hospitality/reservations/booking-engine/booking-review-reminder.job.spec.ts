@@ -97,6 +97,20 @@ describe('BookingReviewReminderJob (QUI-1063c, decisión 8)', () => {
     expect(events.emitAsync).not.toHaveBeenCalled();
   });
 
+  it('QUI-1063c (P3-4): busca el aviso previo solo entre los de su tipo creados desde el comprobante', async () => {
+    const { job, db } = build([request(25)]);
+    await job.run(NOW);
+    expect(db.notifications.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          store_id: 10,
+          type: 'payment_received',
+          created_at: { gte: hoursAgo(25) },
+        }),
+      }),
+    );
+  });
+
   it('cada 24 h vuelve a avisar (día 2 a las 48 h) mientras siga en revisión', async () => {
     const submitted_at = hoursAgo(49).toISOString();
     const { job, events } = build(

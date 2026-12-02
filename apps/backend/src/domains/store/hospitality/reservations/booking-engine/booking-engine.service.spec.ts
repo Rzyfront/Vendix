@@ -922,6 +922,21 @@ describe('LodgingBookingEngineService (H6.6)', () => {
       expect(html).not.toContain('href=');
     });
 
+    it('sin nombre del huésped saluda con «Hola huésped», nunca «Hola Hola»', async () => {
+      const { service, prisma, email } = build();
+      prisma.lodging_reservations.findFirst.mockResolvedValueOnce({
+        ...tentative,
+        customer: { email: 'ana@example.com', first_name: '  ' },
+      });
+
+      await service.onPaymentRequestRejected(rejected());
+
+      const [, , html, text] = (email.sendEmail as jest.Mock).mock.calls[0];
+      expect(text).toContain('Hola huésped,');
+      expect(html).toContain('Hola <strong>huésped</strong>,');
+      expect(text).not.toContain('Hola Hola');
+    });
+
     it('no escribe si la reserva ya no espera el pago, ni por solicitudes que no son de un hold', async () => {
       const { service, prisma, email, runner } = build();
       prisma.lodging_reservations.findFirst.mockResolvedValueOnce(null);

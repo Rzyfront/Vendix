@@ -55,10 +55,10 @@ const MAX_POLLS = 24; // ~2 minutes
                 @if (r.rejection_reason && r.can_resume) {
                   <!-- QUI-1063c (decision 7): a late rejection leaves a short window to resend. -->
                   <p data-testid="hotel-receipt-resend">
-                    Envía un nuevo comprobante con «Pagar» antes del {{ time }} (hora del hotel). Si no, la habitación se libera.
+                    Envía un nuevo comprobante con «Pagar» antes del {{ time }}{{ hotelZoneNote() }}. Si no, la habitación se libera.
                   </p>
                 } @else {
-                  <p data-testid="hotel-hold-until">Paga antes del {{ time }} (hora del hotel)</p>
+                  <p data-testid="hotel-hold-until">Paga antes del {{ time }}{{ hotelZoneNote() }}</p>
                 }
               }
               @if (polling()) {
@@ -153,6 +153,12 @@ export class HotelReservationStatusComponent implements OnInit {
       minute: '2-digit',
     });
   });
+
+  /**
+   * QUI-1063c (P3-3) — only claim the hotel's time zone when the API sent it;
+   * an older API falls back to the browser's zone and says nothing.
+   */
+  readonly hotelZoneNote = computed(() => (this.reservation()?.timezone ? ' (hora del hotel)' : ''));
 
   readonly statusLabel = computed(() => {
     const r = this.reservation();

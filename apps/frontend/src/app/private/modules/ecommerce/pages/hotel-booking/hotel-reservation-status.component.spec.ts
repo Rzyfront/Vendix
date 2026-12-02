@@ -30,6 +30,7 @@ describe('HotelReservationStatusComponent (QUI-1063)', () => {
     checkout_url: null,
     can_resume: true,
     rejection_reason: null,
+    timezone: 'America/Bogota',
   };
 
   async function render(reservation: HotelReservation) {
@@ -99,6 +100,14 @@ describe('HotelReservationStatusComponent (QUI-1063)', () => {
     const { el, fixture } = await render(base);
     expect(el.querySelector('[data-testid="hotel-hold-until"]')?.textContent?.trim()).toMatch(/^Paga antes del .+ \(hora del hotel\)$/);
     expect(el.querySelector('[data-testid="hotel-receipt-resend"]')).toBeNull();
+    fixture.destroy();
+  });
+
+  it('QUI-1063c (P3-3): sin la zona horaria del API no dice «(hora del hotel)»', async () => {
+    const { el, fixture } = await render({ ...base, timezone: undefined });
+    const text = el.querySelector('[data-testid="hotel-hold-until"]')?.textContent?.trim() ?? '';
+    expect(text).toMatch(/^Paga antes del .+$/);
+    expect(text).not.toContain('hora del hotel');
     fixture.destroy();
   });
 

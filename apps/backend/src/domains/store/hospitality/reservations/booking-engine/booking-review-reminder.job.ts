@@ -54,8 +54,12 @@ export class BookingReviewReminderJob {
         const days = Math.floor((now.getTime() - request.transfer_submitted_at.getTime()) / DAY_MS);
         try {
           const already = await db.notifications.findFirst({
+            // QUI-1063c (P3-4) — type + created_at narrow the JSON lookup to
+            // this receipt's reminders (index on store_id, created_at).
             where: {
               store_id: request.store_id,
+              type: 'payment_received',
+              created_at: { gte: request.transfer_submitted_at },
               AND: [
                 { data: { path: ['payment_request_id'], equals: request.id } },
                 { data: { path: ['review_reminder_day'], equals: days } },
