@@ -369,6 +369,9 @@ const REQUIRED_COLUMNS = [
   // QUI-1090 — hora de llegada de servicios de varios días (20270118080000):
   // catálogo, carrito y reservas la seleccionan.
   'products.service_arrival_time',
+  // Cuotas de IA · T5 (20270119110000): cada paso de IA de un flujo escribe su
+  // costo; el reporte de costos de Súper Admin lo lee.
+  'workflow_ai_usage.cost_usd',
 ];
 
 /** Tablas cuya ausencia completa es igual de fatal. */

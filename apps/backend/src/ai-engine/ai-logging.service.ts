@@ -191,13 +191,26 @@ export class AILoggingService {
     );
   }
 
+  /**
+   * USD cost of one call (T5, R21). The provider-billed cost wins when it was
+   * reported (OpenRouter `usage.cost`); otherwise the config's per-model
+   * pricing (`settings.pricing`, USD per 1k tokens) prices the tokens. Neither
+   * known → 0, and the report flags the call as unpriced.
+   */
   calculateCost(
     configSettings: Record<string, any> | undefined,
     promptTokens: number,
     completionTokens: number,
     cacheReadTokens = 0,
     cacheCreationTokens = 0,
+    providerCost?: unknown,
   ): number {
+    if (
+      typeof providerCost === 'number' &&
+      Number.isFinite(providerCost) &&
+      providerCost >= 0
+    )
+      return Number(providerCost.toFixed(8));
     const pricing = configSettings?.pricing as
       | {
           input_per_1k?: number;
