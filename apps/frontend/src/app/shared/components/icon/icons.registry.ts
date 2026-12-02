@@ -364,6 +364,7 @@ import {
   Hotel,
   BedDouble,
   BellOff,
+  Rocket,
 } from 'lucide-angular';
 
 /**
@@ -816,6 +817,8 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
 
   // Vex: «No sugerir en este chat» (volume-2 is registered above).
   'bell-off': BellOff,
+  // cuotas-ia-planes: «IA x10 Turbo» badge (R30).
+  rocket: Rocket,
 } as const;
 
 export type IconName = keyof typeof ICON_REGISTRY;

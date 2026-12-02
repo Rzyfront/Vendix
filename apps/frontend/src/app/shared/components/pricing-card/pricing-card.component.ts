@@ -2,6 +2,10 @@ import { Component, computed, input, output } from '@angular/core';
 import { CurrencyPipe } from '@angular/common';
 import { ButtonComponent } from '../button/button.component';
 import { IconComponent } from '../icon/icon.component';
+import {
+  AiPlanBadgeComponent,
+  AiPlanBadgeLevel,
+} from '../ai-plan-badge/ai-plan-badge.component';
 
 export interface PricingCardFeature {
   key: string;
@@ -42,7 +46,7 @@ export interface PricingCardSelectEvent {
 @Component({
   selector: 'app-pricing-card',
   standalone: true,
-  imports: [ButtonComponent, IconComponent, CurrencyPipe],
+  imports: [ButtonComponent, IconComponent, CurrencyPipe, AiPlanBadgeComponent],
   template: `
     <article
       class="relative flex flex-col h-full min-w-0 rounded-2xl overflow-hidden transition-all duration-300"
@@ -91,6 +95,11 @@ export interface PricingCardSelectEvent {
         <div class="p-4 md:p-6 pb-3 md:pb-4 pt-8 md:pt-10 space-y-1.5 md:space-y-2">
           @if (isAiPlan()) {
             <span class="ai-plan-card__badge">✦ Plan IA</span>
+          }
+          @if (aiBadgeLevel()) {
+            <div class="flex">
+              <app-ai-plan-badge [nivel]="aiBadgeLevel()" />
+            </div>
           }
           <div class="flex items-center gap-1.5 md:gap-2 flex-wrap min-w-0">
             <h3
@@ -210,6 +219,8 @@ export class PricingCardComponent {
   readonly plan = input.required<PricingCardPlan>();
   readonly loading = input<boolean>(false);
   readonly ctaLabel = input<string>('Seleccionar');
+  /** cuotas-ia-planes (R5/R6): AI level badge. `null` (default) = no badge. */
+  readonly aiBadgeLevel = input<AiPlanBadgeLevel | null>(null);
   /**
    * Phase 4 — Status of the currently active subscription, propagated from
    * the parent (typically `plan-catalog`). Combined with `is_current=true`
