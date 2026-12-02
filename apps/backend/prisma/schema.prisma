@@ -18100,6 +18100,8 @@ model workflow_ai_usage {
   prompt_tokens     Int      @default(0)
   completion_tokens Int      @default(0)
   total_tokens      Int      @default(0)
+  /// T5 (R21): internal USD cost of the call (0 = unknown). Never shown to the store.
+  cost_usd          Decimal  @default(0) @db.Decimal(12, 8)
   /// success | failed | skipped_quota
   status            String   @db.VarChar(20)
   created_at        DateTime @default(now()) @db.Timestamp(6)

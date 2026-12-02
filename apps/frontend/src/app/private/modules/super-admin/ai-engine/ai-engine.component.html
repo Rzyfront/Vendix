@@ -106,6 +106,19 @@
         ></span>
       }
     </button>
+    <button
+      (click)="switchTab('costs')"
+      class="px-4 py-2.5 text-sm font-medium transition-colors relative"
+      [class.text-primary]="activeTab() === 'costs'"
+      [class.text-text-secondary]="activeTab() !== 'costs'"
+    >
+      Costos
+      @if (activeTab() === "costs") {
+        <span
+          class="absolute bottom-0 left-0 right-0 h-0.5 bg-primary rounded-t-full"
+        ></span>
+      }
+    </button>
   </div>
 
   <!-- Voces (F8 T49): catálogo de voces de lectura -->
@@ -121,6 +134,11 @@
   <!-- Salud por app (ia-cargas F6): solo lectura, carga al abrir la pestaña -->
   @if (activeTab() === "health") {
     <app-ai-app-health-panel></app-ai-app-health-panel>
+  }
+
+  <!-- Costos de IA (T5, R21, R27): interno, solo lectura, carga al abrir -->
+  @if (activeTab() === "costs") {
+    <app-ai-cost-report-panel></app-ai-cost-report-panel>
   }
 
   <!-- ═══════════════════════════════════════ -->

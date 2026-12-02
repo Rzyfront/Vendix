@@ -161,6 +161,11 @@ export interface AIResponse {
     cacheReadTokens?: number;
     /** Input tokens written to the provider prompt cache (Anthropic). */
     cacheCreationTokens?: number;
+    /**
+     * T5: real USD cost the provider billed for this call (OpenRouter
+     * `usage.cost`). Absent = not reported. Internal; never sent to a client.
+     */
+    cost?: number;
   };
   model?: string;
   error?: string;
@@ -333,6 +338,8 @@ export interface AIStreamChunk {
     cacheReadTokens?: number;
     /** Input tokens written to the provider prompt cache (Anthropic). */
     cacheCreationTokens?: number;
+    /** T5: provider-billed USD cost (internal; stripped for clients). */
+    cost?: number;
   };
   error?: string;
   /** D0 terminal semantics; `done`/success alone never verifies an objective. */
@@ -351,6 +358,8 @@ export interface AIImageResponse {
     promptTokens: number;
     completionTokens: number;
     totalTokens: number;
+    /** T5: provider-billed USD cost (internal). */
+    cost?: number;
   };
   error?: string;
 }
@@ -364,6 +373,8 @@ export interface AIImageStreamChunk {
     promptTokens: number;
     completionTokens: number;
     totalTokens: number;
+    /** T5: provider-billed USD cost (internal). */
+    cost?: number;
   };
   model?: string;
   revisedPrompt?: string;
@@ -385,6 +396,8 @@ export interface AIEmbeddingResponse {
     promptTokens: number;
     completionTokens: number;
     totalTokens: number;
+    /** T5: provider-billed USD cost (internal). */
+    cost?: number;
   };
   error?: string;
 }

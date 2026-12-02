@@ -92,6 +92,7 @@
               <app-pricing-card
                 [plan]="plan"
                 [ctaLabel]="'Empezar ahora'"
+                [aiBadgeLevel]="aiBadgeLevel(plan)"
                 (select)="onSelectPlan($event)"
               />
             }

@@ -9,6 +9,7 @@ import {
   PricingCardComponent,
   ToastService,
 } from '../../../../../../shared/components/index';
+import { aiPlanBadgeLevel } from '../../../../../../shared/components/ai-plan-badge/ai-plan-badge.component';
 import { SubscriptionFacade } from '../../../../../../core/store/subscription/subscription.facade';
 import { StoreSubscriptionService } from '../../services/store-subscription.service';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
@@ -251,6 +252,9 @@ export class PlanCatalogComponent implements OnInit {
 
   readonly plans = signal<SubscriptionPlan[]>([]);
   readonly loading = signal(false);
+  /** R5/R25 — nivel de IA del plan para la insignia del catálogo del panel.
+   * Sin tanda de IA (o plan de API) devuelve `null` y la tarjeta no la pinta. */
+  readonly aiBadgeLevel = (plan: SubscriptionPlan) => aiPlanBadgeLevel(plan);
   /** Phase 4 — Forwarded into each pricing-card so the current plan in
    * `pending_payment` switches its CTA to "Completar pago" instead of being
    * disabled with "Plan actual". */

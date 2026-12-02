@@ -27,6 +27,10 @@ import {
 } from '../../../../../../core/services/wompi-checkout.service';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { markdownToHtml } from '../../../../../../shared/utils/markdown.util';
+import {
+  AiPlanBadgeComponent,
+  aiPlanBadgeLevel,
+} from '../../../../../../shared/components/ai-plan-badge/ai-plan-badge.component';
 
 // S2.1 — Map backend coupon validation `reason` codes to user-facing
 // Spanish copy. Kept inline (rather than i18n keys) to match the existing
@@ -79,6 +83,7 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
     ReactiveFormsModule,
     StickyHeaderComponent,
     AddressFormFieldsComponent,
+    AiPlanBadgeComponent,
   ],
   template: `
     <div class="w-full space-y-6">
@@ -239,6 +244,12 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
                         </span>
                       }
                     </div>
+                    <!-- cuotas-ia-planes (R5/R6): AI level of the plan being bought -->
+                    @if (selectedPlanAiBadge(); as aiLevel) {
+                      <div class="flex">
+                        <app-ai-plan-badge [nivel]="aiLevel" />
+                      </div>
+                    }
                     @if (sp.description) {
                       <p class="text-xs md:text-sm text-text-secondary leading-relaxed">{{ sp.description }}</p>
                     }
@@ -861,6 +872,8 @@ export class CheckoutComponent implements OnInit {
   readonly committing = signal(false);
   readonly hasError = signal(false);
   readonly selectedPlan = signal<SubscriptionPlan | null>(null);
+  /** cuotas-ia-planes (R5/R6): AI badge of the plan being bought; `null` = none (R33). */
+  readonly selectedPlanAiBadge = computed(() => aiPlanBadgeLevel(this.selectedPlan()));
   // G8 — checkbox obligatorio de aceptación de política de no-reembolso.
   readonly noRefundAcknowledged = signal(false);
 
