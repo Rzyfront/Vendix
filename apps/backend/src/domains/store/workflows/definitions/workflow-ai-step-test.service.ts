@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { WorkflowDefinitionV1, findStage, normalizeDefinition } from '@common/workflows/contract';
 import {
@@ -12,6 +13,10 @@ import {
 } from '../engine/workflow-ai-step.logic';
 import { WorkflowAiStepTestDto } from '../dto/workflow-ai-step-test.dto';
 import { WorkflowDefinitionsService } from './workflow-definitions.service';
+import {
+  PlanFeatureGateService,
+  warnIfPlanFeatureGateMissing,
+} from '../../subscriptions/services/plan-feature-gate.service';
 
 const MAX_TEST_DATA_CHARS = 20_000;
 
@@ -39,9 +44,17 @@ export class WorkflowAiStepTestService {
   constructor(
     private readonly definitions: WorkflowDefinitionsService,
     private readonly ai: WorkflowAiService,
-  ) {}
+    @Optional() private readonly planFeatures?: PlanFeatureGateService,
+  ) {
+    warnIfPlanFeatureGateMissing(planFeatures, WorkflowAiStepTestService.name);
+  }
 
   async test(id: number, dto: WorkflowAiStepTestDto): Promise<AiStepTestResult> {
+    // QUI-1092: testing an AI node runs it: same plan switch as running it.
+    await this.planFeatures?.assertIncludes(
+      'ai_workflow_nodes',
+      RequestContextService.getStoreId(),
+    );
     // Store-scoped: a foreign id is a 404 here.
     const draft = await this.definitions.getDraft(id);
     const raw = draft.definition ?? (await this.definitions.export(id)).definition;

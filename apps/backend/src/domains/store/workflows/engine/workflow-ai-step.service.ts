@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
   WorkflowDefinitionV1,
@@ -25,7 +25,11 @@ import {
 import { WorkflowEventsService } from './workflow-events.service';
 import { systemIdempotencyKey } from './workflow-idempotency';
 import { WorkflowLoaderService } from './workflow-loader.service';
-import { WorkflowStageService } from './workflow-stage.service';
+import { AI_STEP_OUTBOX_KIND, WorkflowStageService } from './workflow-stage.service';
+import {
+  PlanFeatureGateService,
+  warnIfPlanFeatureGateMissing,
+} from '../../subscriptions/services/plan-feature-gate.service';
 import { WorkflowTickService } from './workflow-tick.service';
 
 /** What the dispatcher hands over: the claimed `ai_step` outbox row. */
@@ -49,6 +53,28 @@ type Settlement =
 const SYSTEM = { type: 'system', id: null } as const;
 
 /**
+ * QUI-1092: a paused AI step (plan without `ai_workflow_nodes_enabled`) is
+ * checked again with a growing backoff, so it resumes by itself after an
+ * upgrade without piling up outbox rows: 1 h, 2 h, 4 h, 8 h, 16 h, then every
+ * 24 h (`AI_STEP_PAUSE_MAX_RECHECK_MS`). The attempt travels in the re-queued
+ * payload (`pause_attempt`).
+ */
+export const AI_STEP_PAUSE_RECHECK_MS = 60 * 60 * 1000;
+export const AI_STEP_PAUSE_MAX_RECHECK_MS = 24 * 60 * 60 * 1000;
+
+/** Delay before the next check of a paused AI step (attempt 0 = first pause). */
+export function aiStepPauseDelayMs(attempt: number): number {
+  const safe = Number.isFinite(attempt) && attempt > 0 ? Math.floor(attempt) : 0;
+  return Math.min(
+    AI_STEP_PAUSE_RECHECK_MS * 2 ** Math.min(safe, 16),
+    AI_STEP_PAUSE_MAX_RECHECK_MS,
+  );
+}
+
+export const AI_STEP_PAUSED_REASON =
+  'El paso de IA está en pausa: tu plan no incluye los flujos automatizados impulsados con IA. Mejora tu plan para reanudarlo.';
+
+/**
  * P6.1: runs the AI of an `ai` stage from its `ai_step` outbox row. The model
  * call goes through the metered gateway OUTSIDE any transaction; only its
  * validated answer (or the failure) is written, in one transaction under the
@@ -68,13 +94,24 @@ export class WorkflowAiStepService {
     private readonly ticker: WorkflowTickService,
     private readonly engine: WorkflowEngineService,
     private readonly ai: WorkflowAiService,
-  ) {}
+    // QUI-1092: plan switch `ai_workflow_nodes_enabled`; absent = fail-open.
+    @Optional() private readonly planFeatures?: PlanFeatureGateService,
+  ) {
+    warnIfPlanFeatureGateMissing(planFeatures, WorkflowAiStepService.name);
+  }
 
   /** A retryable provider failure throws so the outbox retries with backoff. */
   async execute(row: AiStepRow): Promise<void> {
     const loaded = await this.load(row);
     if (!loaded) return;
     const { instance, definition, stage } = loaded;
+    if (
+      this.planFeatures &&
+      !(await this.planFeatures.isEnabled('ai_workflow_nodes', instance.store_id))
+    ) {
+      await this.pause(loaded, row);
+      return;
+    }
     const result = await this.ai.run({
       appKey: WORKFLOW_AI_STEP_APP_KEY,
       purpose: 'ai_step',
@@ -137,6 +174,77 @@ export class WorkflowAiStepService {
 
   private resolutionKey(instance: Pick<WorkflowInstanceRow, 'id' | 'stage_entry_seq'>): string {
     return systemIdempotencyKey(`ai_step:${instance.id}:${instance.stage_entry_seq}`);
+  }
+
+  /**
+   * QUI-1092: the plan in force has no AI nodes. The step neither runs nor
+   * degrades: the request stays at the stage with its data (the flow is never
+   * deleted), the history records `ai_step_paused` once per stage entry with
+   * the upgrade notice, the owners are told once, and the step is re-queued
+   * to be checked again with a growing backoff (`aiStepPauseDelayMs`).
+   */
+  private async pause(loaded: LoadedAiStep, row: AiStepRow): Promise<void> {
+    const { instance, stage } = loaded;
+    await this.prisma.$transaction(async (tx: WorkflowTx) => {
+      await this.events.lockInstance(tx, instance.store_id, instance.id);
+      const fresh = (await tx.workflow_instances.findFirst({
+        where: { id: instance.id, store_id: instance.store_id },
+      })) as WorkflowInstanceRow | null;
+      if (
+        !fresh ||
+        fresh.status !== 'active' ||
+        fresh.current_stage_key !== stage.key ||
+        fresh.stage_entry_seq !== instance.stage_entry_seq
+      ) {
+        return;
+      }
+      const pausedKey = systemIdempotencyKey(`ai_step_paused:${fresh.id}:${fresh.stage_entry_seq}`);
+      const already = await tx.workflow_instance_events.findFirst({
+        where: { store_id: fresh.store_id, idempotency_key: pausedKey },
+        select: { id: true },
+      });
+      if (!already) {
+        await this.events.append(tx, {
+          store_id: fresh.store_id,
+          instance_id: fresh.id,
+          type: 'ai_step_paused',
+          from_stage_key: stage.key,
+          to_stage_key: stage.key,
+          actor: SYSTEM,
+          payload: {
+            task: stage.ai?.task ?? null,
+            reason_code: 'plan_not_included',
+            reason: AI_STEP_PAUSED_REASON,
+            feature: 'ai_workflow_nodes',
+          },
+          idempotencyKey: pausedKey,
+        });
+        const owners = await this.engine.flowOwners(tx, fresh);
+        if (owners.length > 0) {
+          await this.events.enqueue(tx, {
+            store_id: fresh.store_id,
+            instance_id: fresh.id,
+            kind: 'notify',
+            payload: {
+              title: `${fresh.reference} · ${fresh.title}`,
+              message: `Paso de IA en pausa en "${stage.name}": ${AI_STEP_PAUSED_REASON}`,
+              user_ids: owners,
+            },
+          });
+        }
+      }
+      const attempt = Number(row.payload.pause_attempt ?? 0) || 0;
+      await this.events.enqueue(tx, {
+        store_id: fresh.store_id,
+        instance_id: fresh.id,
+        kind: AI_STEP_OUTBOX_KIND,
+        payload: { ...row.payload, pause_attempt: attempt + 1 },
+        available_at: new Date(Date.now() + aiStepPauseDelayMs(attempt)),
+      });
+    });
+    this.logger.log(
+      `ai_step ${row.id} paused: plan without ai_workflow_nodes (store ${instance.store_id}, instance ${instance.id})`,
+    );
   }
 
   private async settle(loaded: LoadedAiStep, outcome: Settlement): Promise<void> {

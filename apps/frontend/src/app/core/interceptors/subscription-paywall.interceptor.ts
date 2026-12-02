@@ -116,9 +116,11 @@ export const subscriptionPaywallInterceptor: HttpInterceptorFn = (req, next) => 
           return throwError(() => err);
         }
 
-        // Plan layer (planes-matriz-accesos): the module is not in the plan.
-        // Its own paywall (module, plans that include it, «Ver planes y
-        // mejorar»), once per module per session. Re-thrown like the rest.
+        // Plan switch off (QUI-680b emission, QUI-1092 AI workflow nodes and
+        // Vex in the design editors): no plan blocks a module, but using a feature
+        // the plan turns off answers this code. Upgrade paywall (feature,
+        // plans that include it, «Ver planes y mejorar»), once per feature
+        // per session. Re-thrown like the rest.
         // Never during a sale (`isSaleFlow`: sale endpoint or a screen with a
         // sale in progress): a paywall must not cover a cart or a payment.
         // The backend already recorded the refusal in its access audit.

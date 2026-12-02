@@ -94,6 +94,18 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
                 </h2>
                 <p class="text-text-primary">{{ emissionLabel() }}</p>
               </div>
+              <div>
+                <h2 class="text-sm font-medium text-text-secondary mb-1">Vex en los editores de diseño</h2>
+                <p class="text-text-primary" data-testid="plan-switch-vex-editor">
+                  {{ plan()!.vex_editor_enabled ? 'Incluido' : 'No incluido' }}
+                </p>
+              </div>
+              <div>
+                <h2 class="text-sm font-medium text-text-secondary mb-1">Contabilidad automática</h2>
+                <p class="text-text-primary" data-testid="plan-switch-auto-accounting">
+                  {{ plan()!.auto_accounting_enabled ? 'Incluida' : 'No incluida' }}
+                </p>
+              </div>
             </div>
 
             <div>

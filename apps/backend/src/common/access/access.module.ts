@@ -3,7 +3,7 @@ import { AccessAuditLogger } from './access-audit.logger';
 import { AccessGateModeService } from './access-gate-mode.service';
 import { AccessGateService } from './access-gate.service';
 import { IndustryModuleGuard } from '../guards/industry-module.guard';
-import { PlanModuleRulesService } from './plan-module-rules.service';
+import { PlanSwitchesService } from './plan-switches.service';
 
 /**
  * Global so `@UseGuards(IndustryModuleGuard)` resolves in any domain module
@@ -16,14 +16,14 @@ import { PlanModuleRulesService } from './plan-module-rules.service';
     AccessGateModeService,
     AccessGateService,
     IndustryModuleGuard,
-    PlanModuleRulesService,
+    PlanSwitchesService,
   ],
   exports: [
     AccessAuditLogger,
     AccessGateModeService,
     AccessGateService,
     IndustryModuleGuard,
-    PlanModuleRulesService,
+    PlanSwitchesService,
   ],
 })
 export class AccessModule {}

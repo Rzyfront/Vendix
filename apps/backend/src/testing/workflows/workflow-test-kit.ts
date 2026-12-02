@@ -94,6 +94,11 @@ export function buildWorkflowKit(opts: { unscopedTx?: boolean } = {}) {
   );
   // The metered AI gateway is a mock: specs script `aiGateway.run`.
   const aiGateway = { run: jest.fn() };
+  // QUI-1092: plan switch `ai_workflow_nodes_enabled`; on by default.
+  const planFeatures = {
+    isEnabled: jest.fn(async () => true),
+    assertIncludes: jest.fn(async () => undefined),
+  };
   const aiStep = new WorkflowAiStepService(
     prisma,
     loader,
@@ -103,6 +108,7 @@ export function buildWorkflowKit(opts: { unscopedTx?: boolean } = {}) {
     ticker,
     engine,
     aiGateway as any,
+    planFeatures as any,
   );
   const instances = new WorkflowInstancesService(prisma, assignment, requirements, dossiers, events);
   const workflowFiles = new WorkflowFilesService(
@@ -135,6 +141,7 @@ export function buildWorkflowKit(opts: { unscopedTx?: boolean } = {}) {
     workflowAudit,
     aiStep,
     aiGateway,
+    planFeatures,
     groups,
     dossiers,
     requirements,

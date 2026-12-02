@@ -11,6 +11,7 @@ import {
   PlanIncludedItem,
   slugifyFeatureKey,
 } from '../../../../../shared/utils/plan-features.util';
+import { AI_WORKFLOWS_FEATURE_KEY } from '../../../../../shared/constants/plan-modules';
 
 /** Estado visible del ítem. Se deriva de `enabled` + `is_limited`. */
 type IncludeState = 'included' | 'limited' | 'excluded';
@@ -291,7 +292,9 @@ export class PlanIncludesEditorComponent {
       label,
       state: !item.enabled ? 'excluded' : item.is_limited ? 'limited' : 'included',
       value: item.value ?? '',
-      autoKey: isDerivedKey(key, label),
+      // QUI-1092: the AI-workflows key is the source of truth of the plan
+      // switch `ai_workflow_nodes_enabled`; renaming its label must not move it.
+      autoKey: key !== AI_WORKFLOWS_FEATURE_KEY && isDerivedKey(key, label),
       limit: typeof item.limit === 'number' ? item.limit : null,
       unit: item.unit ?? null,
     };

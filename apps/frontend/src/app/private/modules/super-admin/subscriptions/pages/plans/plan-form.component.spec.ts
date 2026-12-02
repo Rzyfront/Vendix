@@ -193,4 +193,32 @@ describe('PlanFormComponent: Límites de Flujos (P7.1)', () => {
       expect(service.updatePlan.calls.mostRecent().args[1]['electronic_emission_enabled']).toBeTrue();
     });
   });
+
+  describe('QUI-1092: interruptores del plan', () => {
+    it('un plan nuevo arranca con Vex encendido y contabilidad automática apagada, y los envía', () => {
+      const cmp = setup(null);
+      expect(cmp.form.controls.vex_editor_enabled.value).toBeTrue();
+      expect(cmp.form.controls.auto_accounting_enabled.value).toBeFalse();
+      cmp.form.patchValue({ code: 'nuevo', name: 'Nuevo' });
+      cmp.onSubmit();
+      const payload = service.createPlan.calls.mostRecent().args[0] as Record<string, unknown>;
+      expect(payload['vex_editor_enabled']).toBeTrue();
+      expect(payload['auto_accounting_enabled']).toBeFalse();
+      // Flujos con IA: sin interruptor nuevo, es el ítem existente del feature_matrix.
+      expect(payload).not.toEqual(jasmine.objectContaining({ ai_workflow_nodes_enabled: jasmine.anything() }));
+      expect('ai_workflow_nodes_enabled' in cmp.form.controls).toBeFalse();
+    });
+
+    it('carga los valores guardados y guarda lo que el admin cambia', () => {
+      const cmp = setup('7', stored({ vex_editor_enabled: false, auto_accounting_enabled: true }));
+      expect(cmp.form.controls.vex_editor_enabled.value).toBeFalse();
+      expect(cmp.form.controls.auto_accounting_enabled.value).toBeTrue();
+      cmp.form.controls.vex_editor_enabled.setValue(true);
+      cmp.form.controls.auto_accounting_enabled.setValue(false);
+      cmp.onSubmit();
+      const payload = service.updatePlan.calls.mostRecent().args[1] as Record<string, unknown>;
+      expect(payload['vex_editor_enabled']).toBeTrue();
+      expect(payload['auto_accounting_enabled']).toBeFalse();
+    });
+  });
 });

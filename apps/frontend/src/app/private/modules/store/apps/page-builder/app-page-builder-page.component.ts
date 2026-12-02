@@ -4,6 +4,7 @@ import { Observable, forkJoin, of } from 'rxjs';
 import { catchError, map, switchMap } from 'rxjs/operators';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { PlanPaywallService } from '../../../../../core/services/plan-paywall.service';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import {
   StickyHeaderActionButton,
@@ -285,6 +286,7 @@ export class AppPageBuilderPageComponent<S = unknown, C = unknown> implements On
   private readonly appsService = inject(StoreAppsService);
   private readonly auth = inject(AuthFacade);
   private readonly toast = inject(ToastService);
+  private readonly planPaywall = inject(PlanPaywallService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly adapter = input.required<AppPageBuilderAdapter<S, C>>();
@@ -619,6 +621,9 @@ export class AppPageBuilderPageComponent<S = unknown, C = unknown> implements On
       this.panels.update((p) => panelsOnDesignChat(p, false));
       return;
     }
+    // QUI-1092: the button is visible on every plan; designing with Vex needs
+    // the plan switch `vex_editor_enabled` (the backend checks it too).
+    if (!this.planPaywall.requireFeature('vex_editor')) return;
     this.designChatMounted.set(true);
     this.designChatOpen.set(true);
     this.panels.update((p) => panelsOnDesignChat(p, true));

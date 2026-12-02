@@ -18,6 +18,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { environment } from '../../../../../../../environments/environment';
 import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
 import { AppType } from '../../../../../../core/models/environment.enum';
+import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 
 /**
  * Fila del catálogo de mapping keys servido por
@@ -300,6 +301,7 @@ export class AccountMappingsComponent {
   private http = inject(HttpClient);
   private toast = inject(ToastService);
   private tenantFacade = inject(TenantFacade);
+  private planPaywall = inject(PlanPaywallService);
   // State signals
   readonly loading = toSignal(this.store.select(selectAccountMappingsLoading), {
     initialValue: false,
@@ -481,6 +483,11 @@ export class AccountMappingsComponent {
       return;
     }
     const new_value = !this.isFlowEnabled(group_key);
+    // QUI-1092: turning a flow on needs automatic accounting in the plan;
+    // otherwise the upgrade paywall opens. Turning it off is always allowed.
+    if (new_value && !this.planPaywall.requireFeature('auto_accounting')) {
+      return;
+    }
     const updatedToggles = { ...this.flow_toggles(), [flow_key]: new_value };
     this.flow_toggles.set(updatedToggles);
     this.http

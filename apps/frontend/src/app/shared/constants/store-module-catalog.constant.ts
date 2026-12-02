@@ -246,7 +246,7 @@ export const MODULE_ROUTES: Record<string, string> = {
 export const MODULE_ROUTE_ALIASES: Record<string, string[]> = {
   ecommerce: ['/admin/apps/ecommerce'],
   // QUI-680: the DIAN activation wizard is fiscal onboarding, open on every
-  // plan (`PLAN_ONBOARDING_KEYS`); the plan only stops the emission. Longest
+  // plan (since QUI-1092 no plan blocks any module); the plan only stops the emission. Longest
   // prefix wins over `invoicing: '/admin/invoicing'`, for the URL guard and the
   // access gate alike.
   invoicing_dian_config: ['/admin/invoicing/activation'],
@@ -402,11 +402,11 @@ export const ORG_MODULE_ROUTES: Record<string, string[]> = {
   purchase_orders: ['/admin/purchase-orders'],
   invoicing: ['/admin/invoicing'],
   // QUI-680: fiscal onboarding (activation wizard, DIAN config, resolutions) is
-  // open on every plan (`PLAN_ONBOARDING_KEYS`); the plan only stops emission.
+  // open on every plan (since QUI-1092 no plan blocks any module); the plan only stops emission.
   invoicing_dian_config: ['/admin/invoicing/activation', '/admin/invoicing/dian-config'],
   invoicing_resolutions: ['/admin/invoicing/resolutions'],
   // QUI-680b: accounting configuration is fiscal onboarding, open on every
-  // plan (`PLAN_ONBOARDING_KEYS`); longest prefix wins over `accounting`.
+  // plan (since QUI-1092 no plan blocks any module); longest prefix wins over `accounting`.
   // Journal entries, cartera, taxes and consolidation stay on `accounting`.
   accounting_chart_of_accounts: ['/admin/accounting/chart-of-accounts'],
   accounting_fiscal_periods: ['/admin/accounting/fiscal-periods'],

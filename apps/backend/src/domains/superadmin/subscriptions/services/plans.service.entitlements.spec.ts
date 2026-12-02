@@ -3,7 +3,7 @@ import { validate } from 'class-validator';
 import { Prisma } from '@prisma/client';
 import { PlansService } from './plans.service';
 import { PromotionalService } from './promotional.service';
-import { PlanModuleRulesService } from '../../../../common/access/plan-module-rules.service';
+import { PlanSwitchesService } from '../../../../common/access/plan-switches.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { CreatePlanDto } from '../dto';
 import { AI_ENGINE_PLAN_DEFAULTS } from '../../../store/subscriptions/services/ai-engine-plan-defaults';
@@ -104,7 +104,7 @@ describe('PlansService — ai_entitlements (T12)', () => {
     };
     service = new PlansService(prisma, {
       invalidate: jest.fn(),
-    } as unknown as PlanModuleRulesService);
+    } as unknown as PlanSwitchesService);
   });
 
   function plan(overrides: Record<string, unknown> = {}) {

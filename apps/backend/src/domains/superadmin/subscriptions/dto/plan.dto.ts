@@ -216,6 +216,26 @@ export class CreatePlanDto {
   @IsBoolean()
   electronic_emission_enabled?: boolean | null;
 
+  /**
+   * QUI-1092: Vex integrated in the design editors (apps and pages only).
+   * `false` keeps the button visible but answers 403 (reason 'vex_editor').
+   * Omitted on create = column default (`true`); omitted on update keeps the
+   * value. Workflows are NOT governed here: they follow the `feature_matrix`
+   * key `flujos-automatizados-impulsados-con-ia`.
+   */
+  @IsOptional()
+  @IsBoolean()
+  vex_editor_enabled?: boolean;
+
+  /**
+   * QUI-1092: automatic journal entries of the business flows. `false` = no
+   * automatic entry is created (manual accounting stays available). Omitted
+   * on create = column default (`false`); omitted on update keeps the value.
+   */
+  @IsOptional()
+  @IsBoolean()
+  auto_accounting_enabled?: boolean;
+
   @IsOptional()
   @IsBoolean()
   is_default?: boolean;

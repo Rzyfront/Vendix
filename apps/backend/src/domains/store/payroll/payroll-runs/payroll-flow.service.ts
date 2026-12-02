@@ -98,9 +98,9 @@ export class PayrollFlowService {
   ) {}
 
   /**
-   * QUI-680: transmitir la nómina electrónica exige un plan que incluya
-   * `payroll`, aunque se llegue por un camino interno que no pasa por el
-   * `PlanAccessGuard`. Va antes de cualquier transmisión o cambio de estado.
+   * QUI-680: transmitir la nómina electrónica exige un plan con la emisión
+   * encendida (`electronic_emission_enabled`), llegue por donde llegue. Va
+   * antes de cualquier transmisión o cambio de estado.
    */
   private async assertPlanIncludesPayroll(run: {
     organization_id: number | null;

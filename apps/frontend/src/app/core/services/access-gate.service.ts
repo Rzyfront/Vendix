@@ -3,6 +3,11 @@ import { Injectable, inject, signal } from '@angular/core';
 import { firstValueFrom, timeout } from 'rxjs';
 import { environment } from '../../../environments/environment';
 import { AuthFacade } from '../store/auth/auth.facade';
+import {
+  PLAN_SWITCH_KEYS,
+  type PlanSwitchKey,
+  type PlanSwitches,
+} from '../../shared/constants/plan-modules';
 
 /** `audit`: the gate only records. `enforce`: the industry layer blocks. */
 export type AccessGateMode = 'audit' | 'enforce';
@@ -24,7 +29,7 @@ export interface AccessAuditEvent {
   route?: string;
 }
 
-/** A sellable plan that includes a module (paywall offer). */
+/** A sellable plan that includes a feature (paywall offer). */
 export interface PlanOffer {
   code: string;
   name: string;
@@ -39,15 +44,20 @@ export interface CurrentPlan {
   cycle: string | null;
 }
 
-/** Plan layer of the gate state (`plan_module_rules`). */
+/**
+ * Plan layer of the gate state. QUI-1092: no plan hides or blocks a module
+ * (`blocked` / `required_plans` always come empty and are ignored); the plan
+ * only reports its switches (`PLAN_SWITCH_KEYS`) and the sellable plans with
+ * each switch on.
+ */
 export interface PlanGateState {
-  /** Own flag: `enforce` only when the backend plan key is on. */
-  mode?: AccessGateMode;
   current_plan?: CurrentPlan | null;
-  /** Module keys the plan in force does not include. */
-  blocked?: string[];
-  /** Sellable plans that include each blocked key, cheapest first. */
-  required_plans?: Record<string, PlanOffer[]>;
+  switches?: Partial<Record<PlanSwitchKey, boolean | null>> | null;
+  switch_offers?: Partial<Record<PlanSwitchKey, PlanOffer[]>> | null;
+}
+
+function emptySwitches(): PlanSwitches {
+  return Object.fromEntries(PLAN_SWITCH_KEYS.map((key) => [key, null])) as PlanSwitches;
 }
 
 interface AccessGateState {
@@ -88,14 +98,21 @@ export class AccessGateService {
   /** ORG_ADMIN ceiling, `organization_settings.panel_ui.ORG_ADMIN`. */
   readonly orgPanelUi = signal<Record<string, boolean> | null>(null);
   /**
-   * Plan layer (odd/tasks/planes-matriz-accesos.md). Its mode is separate from
-   * the industry one: `audit` until the backend plan flag is on. Empty until
-   * loaded, so nothing is locked by default.
+   * QUI-1092: switches of the plan in force (`electronic_emission_enabled`,
+   * `ai_workflow_nodes_enabled` (from the plan's `feature_matrix` key
+   * `flujos-automatizados-impulsados-con-ia`), `vex_editor_enabled`,
+   * `auto_accounting_enabled`). `null` = not defined or not loaded yet: never
+   * restricts. Read them with `planSwitch(key)`.
    */
-  readonly planMode = signal<AccessGateMode>('audit');
-  readonly planBlocked = signal<readonly string[]>([]);
-  readonly planOffers = signal<Readonly<Record<string, PlanOffer[]>>>({});
+  readonly planSwitches = signal<Readonly<PlanSwitches>>(emptySwitches());
+  /** Sellable plans with each switch on, cheapest first (paywall offers). */
+  readonly planSwitchOffers = signal<Readonly<Partial<Record<PlanSwitchKey, PlanOffer[]>>>>({});
   readonly currentPlan = signal<CurrentPlan | null>(null);
+
+  /** `false` only when the plan in force has the switch off. */
+  planSwitch(key: PlanSwitchKey): boolean | null {
+    return this.planSwitches()[key];
+  }
 
   private loadedFor: string | null = null;
   private failedAt: number | null = null;
@@ -169,13 +186,13 @@ export class AccessGateService {
   }
 
   private applyPlan(plan: PlanGateState | null): void {
-    this.planMode.set(plan?.mode === 'enforce' ? 'enforce' : 'audit');
-    this.planBlocked.set(
-      Array.isArray(plan?.blocked)
-        ? plan.blocked.filter((key): key is string => typeof key === 'string')
-        : [],
-    );
-    this.planOffers.set(plan?.required_plans ?? {});
+    const switches = emptySwitches();
+    for (const key of PLAN_SWITCH_KEYS) {
+      const value = plan?.switches?.[key];
+      switches[key] = typeof value === 'boolean' ? value : null;
+    }
+    this.planSwitches.set(switches);
+    this.planSwitchOffers.set(plan?.switch_offers ?? {});
     this.currentPlan.set(plan?.current_plan ?? null);
   }
 
