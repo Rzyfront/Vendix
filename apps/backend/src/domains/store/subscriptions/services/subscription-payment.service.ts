@@ -1,4 +1,5 @@
 import { jobOrigin } from '../../../../common/queue/job-origin';
+import { TRIAL_CONVERSION_SNAPSHOT_KEY } from './trial-conversion-snapshot';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -1043,6 +1044,15 @@ export class SubscriptionPaymentService {
       sub.pending_revert_state === 'trial'
     ) {
       updateData.trial_ends_at = null;
+    }
+
+    // The payment is confirmed: the trial snapshot kept for a possible revert
+    // of a trial conversion has nothing left to restore.
+    const subMetadata = sub.metadata as Record<string, unknown> | null;
+    if (subMetadata && TRIAL_CONVERSION_SNAPSHOT_KEY in subMetadata) {
+      const { [TRIAL_CONVERSION_SNAPSHOT_KEY]: _snapshot, ...restMetadata } =
+        subMetadata;
+      updateData.metadata = restMetadata as Prisma.InputJsonValue;
     }
 
     const updated = await tx.store_subscriptions.update({

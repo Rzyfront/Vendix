@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { restoreTrialConversionSnapshotInTx } from '../services/trial-conversion-snapshot';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
@@ -168,6 +169,11 @@ export class ReconcileStuckPendingJob {
       }
     }
 
+    // Read before the branches below null the pending_* columns.
+    const wasTrialConversion =
+      sub.pending_change_kind === 'trial_conversion' ||
+      invoice.change_kind === 'trial_conversion';
+
     await this.prisma.withoutScope().$transaction(
       async (tx: Prisma.TransactionClient) => {
         if (invoice.state === 'issued') {
@@ -206,6 +212,12 @@ export class ReconcileStuckPendingJob {
               },
             },
           );
+
+          // A trial conversion that never confirmed puts the original trial
+          // (plan, prices, period, features) back.
+          if (revertState === 'trial' && wasTrialConversion) {
+            await restoreTrialConversionSnapshotInTx(tx, sub.id);
+          }
 
           this.logger.warn(
             JSON.stringify({
@@ -254,6 +266,10 @@ export class ReconcileStuckPendingJob {
                 triggeredByJob: 'reconcile-stuck-pending',
               },
             );
+
+            if (sub.pending_revert_state === 'trial' && wasTrialConversion) {
+              await restoreTrialConversionSnapshotInTx(tx, sub.id);
+            }
           }
 
           this.logger.warn(

@@ -7,6 +7,11 @@ import {
   ParseIntPipe,
   Post,
 } from '@nestjs/common';
+import {
+  TRIAL_CONVERSION_SNAPSHOT_KEY,
+  buildTrialConversionSnapshot,
+  restoreTrialConversionSnapshotInTx,
+} from '../services/trial-conversion-snapshot';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
@@ -958,25 +963,30 @@ export class SubscriptionCheckoutController {
         },
       });
 
+      // 1b. Keep the original trial so a reverted conversion (declined, closed,
+      // never confirmed) can restore it instead of leaving the paid plan on a
+      // `trial` row.
+      const trialSnapshot = buildTrialConversionSnapshot(sub);
+
       // 2. Reset plan + period (anti-arrastre: no carry-over of trial days).
       const reactivated = await this.proration.applyResubscribe(
         sub.id,
         dto.planId,
       );
 
-      // 3. Persist coupon for application after listener flips to `active`.
-      if (couponCode) {
-        const reactMeta = {
-          ...(reactivated.metadata && typeof reactivated.metadata === 'object'
-            ? (reactivated.metadata as Record<string, unknown>)
-            : {}),
-          pending_coupon_code: couponCode,
-        };
-        await this.prisma.store_subscriptions.update({
-          where: { id: reactivated.id },
-          data: { metadata: reactMeta as Prisma.InputJsonValue },
-        });
-      }
+      // 3. Persist coupon (applied after listener flips to `active`) and the
+      // trial snapshot together in the subscription metadata.
+      const reactMeta = {
+        ...(reactivated.metadata && typeof reactivated.metadata === 'object'
+          ? (reactivated.metadata as Record<string, unknown>)
+          : {}),
+        ...(couponCode ? { pending_coupon_code: couponCode } : {}),
+        [TRIAL_CONVERSION_SNAPSHOT_KEY]: trialSnapshot,
+      };
+      await this.prisma.store_subscriptions.update({
+        where: { id: reactivated.id },
+        data: { metadata: reactMeta as Prisma.InputJsonValue },
+      });
 
       // 4. Issue invoice for the new plan's full price.
       const invoice = await this.billing.issueInvoice(reactivated.id, {
@@ -1516,6 +1526,7 @@ export class SubscriptionCheckoutController {
         pending_plan_id: true,
         pending_change_invoice_id: true,
         pending_revert_state: true,
+        pending_change_kind: true,
       },
     });
 
@@ -1528,6 +1539,7 @@ export class SubscriptionCheckoutController {
     }
 
     const revertState: string = subAny.pending_revert_state ?? 'cancelled';
+    const wasTrialConversion = subAny.pending_change_kind === 'trial_conversion';
 
     await this.prisma.$transaction(async (tx) => {
       await this.voidPendingChange(subAny, tx);
@@ -1536,6 +1548,9 @@ export class SubscriptionCheckoutController {
         triggeredByUserId: context?.user_id ?? undefined,
         payload: { cancelled_pending_plan_id: subAny.pending_plan_id },
       });
+      if (revertState === 'trial' && wasTrialConversion) {
+        await restoreTrialConversionSnapshotInTx(tx, sub.id);
+      }
     });
 
     this.resolver.invalidate(storeId).catch((err) =>
