@@ -696,6 +696,7 @@ export const testimonialsFields = (): FieldDef[] => [
       { key: 'city', label: 'Ciudad', kind: 'text', max: 60 },
       { key: 'quote', label: 'Testimonio', kind: 'text', max: 400, multiline: true },
       { key: 'rating', label: 'Estrellas (1-5)', kind: 'int', min: 1, max: 5 },
+      { key: 'link_url', label: 'Enlace a la publicación', kind: 'url', placeholder: 'https://…' },
     ],
   },
 ];
@@ -831,6 +832,13 @@ export const galleryFields = (): FieldDef[] => [
     emptyLabel: 'Por defecto',
   },
   { key: 'image_urls', label: 'Imágenes', kind: 'media_list', max: 12 },
+];
+
+/** Bloque «Video»: un video de YouTube o Vimeo por enlace (https). */
+export const videoFields = (): FieldDef[] => [
+  titleField(),
+  { key: 'subtitle', label: 'Subtítulo', kind: 'text', max: 200, multiline: true },
+  { key: 'video_url', label: 'Enlace del video (YouTube o Vimeo)', kind: 'url', placeholder: 'https://…' },
 ];
 
 export const ctaFields = (): FieldDef[] => [

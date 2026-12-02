@@ -11,7 +11,10 @@ import {
 import { listPresetsForApp } from './vex-design.presets';
 import type {
   DesignChatAppKind,
+  VexDesignCatalogItem,
   VexDesignGalleryMediaSummary,
+  VexDesignStoreContext,
+  VexDesignUploadedMedia,
 } from './vex-design.types';
 
 /** Etiquetas legibles en español para los tipos de bloque del catálogo. */
@@ -36,6 +39,7 @@ export const BLOCK_TYPE_LABELS: Readonly<Record<string, string>> = {
   amenities: 'Comodidades',
   location: 'Ubicación',
   checkin_info: 'Check-in en línea',
+  video: 'Video',
 };
 
 export const APP_KIND_LABELS: Readonly<Record<DesignChatAppKind, string>> = {
@@ -80,6 +84,10 @@ function describeField(name: string, spec: FieldSpec): string {
     case 'int':
       return `${name}(${spec.min}..${spec.max})`;
     case 'url':
+      // Enlaces (no imágenes): se escriben con set_block_prop.
+      if (name === 'video_url' || name === 'link_url') {
+        return `${name}(enlace https)`;
+      }
       return `${name}(media_via_set_block_media)`;
     case 'url_list':
       return `${name}(media_list_via_set_block_media,max:${spec.max})`;
@@ -111,8 +119,10 @@ export function buildDesignChatPromptContext(params: {
   appKind: DesignChatAppKind;
   draft: AppPageDocument;
   galleryImages: VexDesignGalleryMediaSummary[];
+  storeContext?: VexDesignStoreContext | null;
+  uploadedMedia?: VexDesignUploadedMedia[];
 }): string {
-  const { appKind, draft, galleryImages } = params;
+  const { appKind, draft, galleryImages, storeContext, uploadedMedia } = params;
   const catalog = APP_PAGE_BLOCKS[appKind];
   const singleBlocks = SINGLE_APP_PAGE_BLOCKS[appKind];
   const presets = listPresetsForApp(appKind);
@@ -156,9 +166,19 @@ export function buildDesignChatPromptContext(params: {
     '2. Aplica UNA operación por llamada a `vex_design_patch`. Si la persona pide varios cambios (ej. foto de galería + fondo oscuro), haz llamadas sucesivas de una operación cada una.',
     '3. Nunca inventes props ni tipos de bloque que no estén en el catálogo de abajo.',
     '4. Para poner imágenes usa SIEMPRE `set_block_media` con un `media_id` real de la galería de la tienda. NUNCA inventes ni pegues URLs externas.',
+    '4b. Video: bloque `video` con `video_url` = enlace https de YouTube o Vimeo (se escribe con set_block_prop; no es una imagen). Carrusel: bloque `gallery` con `variant: "carousel"`. Referencias con enlace a una publicación: items de `testimonials` con `link_url` (enlace https, "Ver publicación"; se escribe con set_block_prop sobre `items`). Disponibilidad de `video` solo en las apps cuyo catálogo lo lista abajo.',
+    '4c. Logo/marca de la PÁGINA pública: op="set_brand" con `logo_media_id` (media_id de la galería), `primary_color` y/o `secondary_color` (#RRGGBB). Cambia el logo de la página pública, NO el del panel ni los Ajustes de la tienda.',
     '5. Tus cambios modifican SOLO el borrador de esta conversación (nunca guardan ni publican la app). Al terminar, responde en español conciso resumiendo los cambios aplicados para que el dueño los revise en la vista previa y pulse «Aplicar» o «Guardar».',
     `6. Máximo ${MAX_APP_PAGE_BLOCKS} bloques en la página. Para editar la portada usa block_id="hero".`,
     '',
+    ...formatStoreContext(storeContext),
+    '',
+    ...(uploadedMedia && uploadedMedia.length > 0
+      ? [
+          `Fotos que el usuario acaba de subir a la galería en este mensaje: ${uploadedMedia.map((m) => `media_id=${m.id}${m.alt ? ` (${clip(m.alt, 80)})` : ''}`).join(', ')}. Úsalas con set_block_media en la sección que pidió (o set_brand si pidió el logo).`,
+          '',
+        ]
+      : []),
     'PORTADA (block_id="hero") — campos permitidos:',
     heroLine,
     '',
@@ -177,6 +197,56 @@ export function buildDesignChatPromptContext(params: {
     'BORRADOR ACTUAL:',
     JSON.stringify(draftSummary),
   ].join('\n');
+}
+
+const MAX_CONTEXT_NAME = 60;
+
+function clip(text: string, max: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function formatCatalogItems(
+  label: string,
+  group: { total: number; items: VexDesignCatalogItem[] },
+): string {
+  if (group.total === 0) return `- ${label}: ninguno activo todavía.`;
+  const lines = group.items.map(
+    (item) =>
+      `  · ${clip(item.name, MAX_CONTEXT_NAME)}${item.price ? ` — ${item.price}` : ''}${item.has_image ? ' (con foto)' : ' (sin foto)'}`,
+  );
+  const more =
+    group.total > group.items.length
+      ? [`  · …y ${group.total - group.items.length} más`]
+      : [];
+  return [`- ${label} (${group.total} activos):`, ...lines, ...more].join('\n');
+}
+
+/** Sección "Contexto de la tienda" del prompt: nicho, branding y resumen del catálogo. */
+export function formatStoreContext(
+  ctx: VexDesignStoreContext | null | undefined,
+): string[] {
+  if (!ctx) {
+    return [
+      'CONTEXTO DE LA TIENDA:',
+      '- (no se pudo leer la configuración de la tienda; si piden "los colores de mi tienda", dilo y no inventes colores)',
+    ];
+  }
+  const { branding } = ctx;
+  const colors = [
+    branding.primary_color ? `principal ${branding.primary_color}` : null,
+    branding.secondary_color ? `secundario ${branding.secondary_color}` : null,
+    branding.accent_color ? `acento ${branding.accent_color}` : null,
+  ].filter((c): c is string => c !== null);
+  return [
+    'CONTEXTO DE LA TIENDA:',
+    `- Nombre: ${ctx.name ? clip(ctx.name, MAX_CONTEXT_NAME) : '(sin nombre)'}`,
+    `- Tipo y nicho: ${ctx.store_type ?? 'no definido'}${ctx.industries.length ? ` / ${ctx.industries.join(', ')}` : ''}`,
+    `- Branding de la tienda (Ajustes): ${colors.length ? colors.join(', ') : 'SIN colores de marca configurados'}; logo: ${branding.has_logo ? 'sí' : 'no'}`,
+    formatCatalogItems('Productos', ctx.products),
+    formatCatalogItems('Servicios', ctx.services),
+    'Cuando la persona pida "los colores de mi tienda", usa EXACTAMENTE los colores del branding de arriba: `set_theme` (primary_color, secondary_color, accent_color) y/o `set_brand` (primary_color, secondary_color), sin alterarlos. Si el branding no tiene colores configurados, díselo y propón una paleta SIN presentarla como la de su tienda.',
+  ];
 }
 
 export function blockLabel(typeOrId: string): string {

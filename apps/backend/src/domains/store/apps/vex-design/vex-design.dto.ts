@@ -1,4 +1,6 @@
 import {
+  ArrayMaxSize,
+  IsArray,
   IsInt,
   IsObject,
   IsOptional,
@@ -26,4 +28,12 @@ export class DesignChatStreamIntentDto {
   @IsOptional()
   @IsObject()
   draft?: Record<string, unknown>;
+
+  /** Fotos recién subidas a la galería de la tienda en este mensaje (máx 6). */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(6)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  media_ids?: number[];
 }

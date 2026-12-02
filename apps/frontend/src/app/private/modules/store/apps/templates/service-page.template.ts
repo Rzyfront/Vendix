@@ -9,6 +9,7 @@ import {
   servicesFields,
   stepsFields,
   testimonialsFields,
+  videoFields,
   titleField,
 } from './app-page.types';
 
@@ -87,9 +88,16 @@ export const SERVICE_PAGE_TEMPLATE: AppPageTemplate = {
       ],
     },
     {
+      type: 'video',
+      label: 'Video',
+      description: 'Un video de YouTube o Vimeo por enlace.',
+      icon: 'video',
+      fields: videoFields(),
+    },
+    {
       type: 'gallery',
       label: 'Galería',
-      description: 'Fotos de tu trabajo y de tu local.',
+      description: 'Fotos de tu trabajo y de tu local. Admite diseño de carrusel.',
       icon: 'image',
       fields: galleryFields(),
     },

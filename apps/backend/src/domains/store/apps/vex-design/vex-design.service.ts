@@ -40,7 +40,10 @@ import {
   VexDesignSession,
   VexDesignSetBlockMediaOp,
   VexDesignSetBlockPropOp,
+  VexDesignSetBrandOp,
   VexDesignSetThemeOp,
+  VexDesignStoreContext,
+  VexDesignUploadedMedia,
   isDesignChatAppKind,
 } from './vex-design.types';
 
@@ -51,6 +54,14 @@ const BLOCK_ID_SAFE_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
 /** Propiedades de URL prohibidas en escritura directa para evitar URLs externas. */
 const URL_PROP_KINDS = new Set<FieldSpec['kind']>(['url', 'url_list']);
+
+/** Campos `url` que son enlaces (video, publicación), no imágenes: se aceptan por set_block_prop. */
+const LINK_URL_PROPS = new Set(['video_url', 'link_url']);
+
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+/** Tope de ítems de catálogo (productos / servicios) que se resumen en el prompt. */
+const CONTEXT_CATALOG_LIMIT = 15;
 
 function cloneDoc(doc: AppPageDocument): AppPageDocument {
   return JSON.parse(JSON.stringify(doc)) as AppPageDocument;
@@ -204,15 +215,153 @@ export class VexDesignService {
   async buildPromptContext(
     storeId: number,
     conversationId: number,
+    options?: { uploadedMediaIds?: number[] },
   ): Promise<string | null> {
     const session = await this.loadSession(storeId, conversationId);
     if (!session) return null;
-    const galleryImages = await this.listStoreGalleryImages(storeId);
+    // Solo fotos activas de ESTA tienda; los ids ajenos se ignoran en silencio.
+    const uploadedMedia = await this.resolveUploadedMedia(
+      storeId,
+      options?.uploadedMediaIds,
+    );
+    const galleryImages = await this.listStoreGalleryImages(
+      storeId,
+      uploadedMedia.map((m) => m.id),
+    );
+    const storeContext = await this.readStoreContext(storeId);
     return buildDesignChatPromptContext({
       appKind: session.app_kind,
       draft: session.current_document,
       galleryImages,
+      storeContext,
+      uploadedMedia,
     });
+  }
+
+  /** Filtra los ids a imágenes activas de la tienda (kind image, no borradas). */
+  private async resolveUploadedMedia(
+    storeId: number,
+    ids?: number[],
+  ): Promise<VexDesignUploadedMedia[]> {
+    const unique = [
+      ...new Set((ids ?? []).filter((id) => Number.isInteger(id) && id > 0)),
+    ].slice(0, 6);
+    if (unique.length === 0) return [];
+    try {
+      const rows = await this.prisma.store_app_media.findMany({
+        where: {
+          id: { in: unique },
+          store_id: storeId,
+          kind: 'image',
+          deleted_at: null,
+        },
+        select: { id: true, alt: true },
+      });
+      return rows
+        .filter((row) => unique.includes(row.id))
+        .map((row) => ({ id: row.id, alt: row.alt }));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Lee (acotado y por tienda) nombre, nicho, branding y resumen del catálogo.
+   * `stores` no tiene scope automático: se filtra siempre por `storeId`.
+   * Un fallo de lectura devuelve `null` (el prompt lo declara, no inventa).
+   */
+  private async readStoreContext(
+    storeId: number,
+  ): Promise<VexDesignStoreContext | null> {
+    try {
+      const [store, settingsRow] = await Promise.all([
+        this.prisma.stores.findFirst({
+          where: { id: storeId },
+          select: {
+            name: true,
+            logo_url: true,
+            store_type: true,
+            industries: true,
+          },
+        }),
+        this.prisma.store_settings.findFirst({
+          where: { store_id: storeId },
+          select: { settings: true },
+        }),
+      ]);
+      const settings = isPlainObject(settingsRow?.settings)
+        ? settingsRow.settings
+        : {};
+      const branding = isPlainObject(settings['branding'])
+        ? settings['branding']
+        : {};
+      const color = (value: unknown): string | null =>
+        typeof value === 'string' && HEX_COLOR_RE.test(value.trim())
+          ? value.trim()
+          : null;
+
+      const catalogSelect = {
+        name: true,
+        base_price: true,
+        product_images: { take: 1, select: { id: true } },
+      } as const;
+      const readGroup = async (type: 'physical' | 'service') => {
+        const where = {
+          store_id: storeId,
+          state: 'active' as const,
+          product_type: type,
+        };
+        const [total, rows] = await Promise.all([
+          this.prisma.products.count({ where }),
+          this.prisma.products.findMany({
+            where,
+            orderBy: { id: 'desc' },
+            take: CONTEXT_CATALOG_LIMIT,
+            select: catalogSelect,
+          }),
+        ]);
+        return {
+          total,
+          items: rows.map((row) => ({
+            name: String(row.name),
+            price:
+              row.base_price !== null && row.base_price !== undefined
+                ? String(row.base_price)
+                : null,
+            has_image: (row.product_images?.length ?? 0) > 0,
+          })),
+        };
+      };
+      const [products, services] = await Promise.all([
+        readGroup('physical'),
+        readGroup('service'),
+      ]);
+
+      return {
+        name: store?.name ?? null,
+        store_type: store?.store_type ?? null,
+        industries: Array.isArray(store?.industries)
+          ? store.industries.map(String)
+          : [],
+        branding: {
+          primary_color: color(branding['primary_color']),
+          secondary_color: color(branding['secondary_color']),
+          accent_color: color(branding['accent_color']),
+          has_logo: Boolean(
+            (typeof branding['logo_url'] === 'string' &&
+              branding['logo_url']) ||
+              store?.logo_url,
+          ),
+        },
+        products,
+        services,
+      };
+    } catch (error) {
+      this.logger.warn(
+        `No se pudo leer el contexto de la tienda ${storeId} para el diseño: ${(error as Error).message}`,
+      );
+      return null;
+    }
   }
 
   /** Devuelve el último cambio registrado en la sesión (para emitir frames SSE). */
@@ -333,6 +482,13 @@ export class VexDesignService {
       }
       case 'apply_preset': {
         const res = this.applyPreset(session.app_kind, draft, operation);
+        if (!res.ok) return res;
+        summary = res.summary;
+        touchedBlockId = null;
+        break;
+      }
+      case 'set_brand': {
+        const res = await this.applySetBrand(session, draft, operation);
         if (!res.ok) return res;
         summary = res.summary;
         touchedBlockId = null;
@@ -669,6 +825,89 @@ export class VexDesignService {
       touchedBlockId: block.id,
       summary: `${blockLabel(block.type)}: ${this.describePropChange(prop, op.value)}`,
     };
+  }
+
+  /** Cambia el logo / colores de la PÁGINA pública (`document.brand`), nunca `store_settings`. */
+  private async applySetBrand(
+    session: VexDesignSession,
+    draft: AppPageDocument,
+    op: VexDesignSetBrandOp,
+  ): Promise<{ ok: true; summary: string } | { ok: false; error: string }> {
+    const hasLogo = op.logo_media_id !== undefined && op.logo_media_id !== null;
+    const hasPrimary =
+      op.primary_color !== undefined && op.primary_color !== null;
+    const hasSecondary =
+      op.secondary_color !== undefined && op.secondary_color !== null;
+    if (!hasLogo && !hasPrimary && !hasSecondary) {
+      return {
+        ok: false,
+        error:
+          'Indica al menos "logo_media_id", "primary_color" o "secondary_color" para cambiar la marca de la página.',
+      };
+    }
+    for (const [key, value] of [
+      ['primary_color', op.primary_color],
+      ['secondary_color', op.secondary_color],
+    ] as const) {
+      if (
+        value !== undefined &&
+        value !== null &&
+        (typeof value !== 'string' || !HEX_COLOR_RE.test(value))
+      ) {
+        return {
+          ok: false,
+          error: `"${key}" debe ser un color hexadecimal #RRGGBB (por ejemplo #1A73E8).`,
+        };
+      }
+    }
+
+    const nextBrand: Record<string, unknown> = { ...(draft.brand ?? {}) };
+    const parts: string[] = [];
+
+    if (hasLogo) {
+      const mediaId = op.logo_media_id;
+      if (typeof mediaId !== 'number' || !Number.isInteger(mediaId) || mediaId < 1) {
+        return {
+          ok: false,
+          error:
+            'Debes indicar un "logo_media_id" entero positivo de la galería de la tienda (nunca una URL externa).',
+        };
+      }
+      // Validación estricta de tenant: solo imágenes activas de ESTA tienda.
+      const media = await this.prisma.store_app_media.findFirst({
+        where: {
+          id: mediaId,
+          store_id: session.store_id,
+          kind: 'image',
+          deleted_at: null,
+        },
+        select: { id: true, public_token: true, alt: true },
+      });
+      if (!media) {
+        return {
+          ok: false,
+          error: `No encontré la imagen #${mediaId} en la galería de esta tienda.`,
+        };
+      }
+      nextBrand['logo_url'] = this.buildStableMediaUrl(
+        media.public_token,
+        session.media_base_url,
+      );
+      parts.push(
+        media.alt ? `logo «${media.alt}»` : `logo de la galería (#${media.id})`,
+      );
+    }
+    if (hasPrimary) {
+      nextBrand['primary_color'] = op.primary_color;
+      parts.push(`color principal ${op.primary_color}`);
+    }
+    if (hasSecondary) {
+      nextBrand['secondary_color'] = op.secondary_color;
+      parts.push(`color secundario ${op.secondary_color}`);
+    }
+
+    draft.brand = nextBrand as AppPageDocument['brand'];
+    return { ok: true, summary: `Marca de la página: ${parts.join(', ')}` };
   }
 
   private async applySetBlockMedia(
@@ -1073,6 +1312,13 @@ export class VexDesignService {
       (Array.isArray(candidate) && candidate.length === 0);
 
     if (URL_PROP_KINDS.has(fieldSpec.kind)) {
+      // Enlaces (video, publicación): no son imágenes, se aceptan como https.
+      if (LINK_URL_PROPS.has(prop)) {
+        return isEmptyValue(value) ||
+          (typeof value === 'string' && /^https:\/\//i.test(value.trim()))
+          ? null
+          : `"${prop}" debe ser un enlace que empiece por https://.`;
+      }
       if (!isEmptyValue(value)) {
         return context === 'add_block'
           ? `Para agregar imágenes en "${prop}" usa "set_block_media" después de crear el bloque.`
@@ -1083,7 +1329,9 @@ export class VexDesignService {
 
     if (fieldSpec.kind === 'list' && Array.isArray(value)) {
       const urlKeys = Object.entries(fieldSpec.item)
-        .filter(([, sub]) => URL_PROP_KINDS.has(sub.kind))
+        .filter(
+          ([k, sub]) => URL_PROP_KINDS.has(sub.kind) && !LINK_URL_PROPS.has(k),
+        )
         .map(([k]) => k);
       if (urlKeys.length > 0) {
         for (const item of value) {
@@ -1152,6 +1400,7 @@ export class VexDesignService {
 
   private async listStoreGalleryImages(
     storeId: number,
+    includeIds: number[] = [],
   ): Promise<VexDesignGalleryMediaSummary[]> {
     try {
       const rows = await this.prisma.store_app_media.findMany({
@@ -1164,7 +1413,22 @@ export class VexDesignService {
         take: 20,
         select: { id: true, alt: true, app_kind: true },
       });
-      return rows.map((row) => ({
+      let all = rows;
+      // Las fotos recién subidas siempre aparecen aunque no entren en las 20 últimas.
+      const missing = includeIds.filter((id) => !rows.some((r) => r.id === id));
+      if (missing.length > 0) {
+        const extra = await this.prisma.store_app_media.findMany({
+          where: {
+            id: { in: missing },
+            store_id: storeId,
+            kind: 'image',
+            deleted_at: null,
+          },
+          select: { id: true, alt: true, app_kind: true },
+        });
+        all = [...extra, ...rows];
+      }
+      return all.map((row) => ({
         id: row.id,
         alt: row.alt,
         app_kind: row.app_kind,

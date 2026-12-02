@@ -68,6 +68,51 @@ describe('AppPageViewComponent (apps-f2 T3)', () => {
     expect(el.querySelector('[data-testid="app-page-placeholder"]')).toBeNull();
   });
 
+  it('video block embeds YouTube/Vimeo, links other https, and renders nothing without a valid url', () => {
+    const doc = (url: unknown) =>
+      page({ blocks: [{ id: 'video', type: 'video', enabled: true, props: { title: 'Mira', video_url: url } }] });
+
+    const yt = render(doc('https://youtu.be/dQw4w9WgXcQ'));
+    const iframe = yt.querySelector('[data-testid="video-embed"] iframe') as HTMLIFrameElement;
+    expect(iframe.getAttribute('src')).toBe('https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ');
+    expect(iframe.getAttribute('title')).toBe('Mira');
+    expect(iframe.getAttribute('loading')).toBe('lazy');
+    expect(iframe.getAttribute('referrerpolicy')).toBe('strict-origin-when-cross-origin');
+
+    const vimeo = render(doc('https://vimeo.com/76979871'));
+    expect(vimeo.querySelector('iframe')?.getAttribute('src')).toBe('https://player.vimeo.com/video/76979871');
+
+    const link = render(doc('https://example.com/v')).querySelector('[data-testid="video-link"]');
+    expect(link?.getAttribute('href')).toBe('https://example.com/v');
+    expect(link?.getAttribute('target')).toBe('_blank');
+    expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(link?.textContent).toContain('Ver video');
+
+    const none = render(doc('http://youtu.be/dQw4w9WgXcQ'));
+    expect(none.querySelector('[data-block="video"]')).toBeNull();
+    expect(none.querySelector('iframe')).toBeNull();
+  });
+
+  it('testimonial shows «Ver publicación» only for an https link_url', () => {
+    const doc = (link: string) =>
+      page({
+        blocks: [
+          {
+            id: 'testimonials',
+            type: 'testimonials',
+            enabled: true,
+            props: { title: 'Clientes', items: [{ name: 'Ana', quote: 'Genial', link_url: link }] },
+          },
+        ],
+      });
+    const ok = render(doc('https://instagram.com/p/abc')).querySelector('[data-testid="testimonial-link"]');
+    expect(ok?.getAttribute('href')).toBe('https://instagram.com/p/abc');
+    expect(ok?.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(ok?.textContent).toContain('Ver publicación');
+    expect(render(doc('javascript:alert(1)')).querySelector('[data-testid="testimonial-link"]')).toBeNull();
+    expect(render(page()).querySelector('[data-testid="testimonial-link"]')).toBeNull();
+  });
+
   it('part="hero" and part="blocks" render only their half', () => {
     expect(render(page(), { part: 'hero' }).querySelector('[data-block]')).toBeNull();
     const blocksOnly = render(page(), { part: 'blocks' });

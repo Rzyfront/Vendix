@@ -126,6 +126,7 @@ export class VexDesignController {
     const promptContext = await this.design.buildPromptContext(
       storeId,
       conversationId,
+      { uploadedMediaIds: dto.media_ids },
     );
     if (!promptContext) {
       throw new BadRequestException(

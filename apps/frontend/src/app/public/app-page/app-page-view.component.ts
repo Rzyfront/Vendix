@@ -1,4 +1,6 @@
 import { DOCUMENT, NgTemplateOutlet } from '@angular/common';
+import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
+import { VideoEmbed, parseVideoEmbed } from './app-page-video';
 import { VexiPublicPresenceService } from '../vexi-public/vexi-public-presence.service';
 import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import {
@@ -669,6 +671,9 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
                           </div>
                         }
                         <blockquote class="text-sm text-text-primary">{{ t['quote'] }}</blockquote>
+                        @if (httpsLink(t['link_url']); as postUrl) {
+                          <a class="ap-accent-text text-xs font-semibold underline" [href]="postUrl" target="_blank" rel="noopener noreferrer" data-testid="testimonial-link">Ver publicación</a>
+                        }
                         <figcaption class="mt-auto text-xs text-text-secondary">
                           <span class="font-semibold text-text-primary">{{ t['name'] }}</span>
                           @if (t['city']) {
@@ -678,6 +683,37 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
                       </figure>
                     }
                   </div>
+                }
+                @case ('video') {
+                  @let embed = videoOf(item.block);
+                  <ng-container *ngTemplateOutlet="head; context: { b: item.block }" />
+                  @if (text(item.block, 'subtitle')) {
+                    <p class="mb-4 text-sm text-text-secondary" data-testid="video-subtitle">{{ text(item.block, 'subtitle') }}</p>
+                  }
+                  @if (embed && embed.provider !== 'link') {
+                    <div class="ap-round relative mx-auto aspect-video w-full max-w-3xl overflow-hidden rounded-2xl border border-border bg-black" data-testid="video-embed">
+                      <iframe
+                        class="absolute inset-0 h-full w-full"
+                        [src]="videoSrc(embed.embedUrl)"
+                        [attr.title]="titleOf(item.block) || 'Video'"
+                        loading="lazy"
+                        allow="accelerometer; encrypted-media; picture-in-picture; fullscreen"
+                        referrerpolicy="strict-origin-when-cross-origin"
+                        allowfullscreen
+                      ></iframe>
+                    </div>
+                  } @else if (embed) {
+                    <a
+                      class="ap-card mx-auto flex max-w-3xl items-center justify-between gap-3 rounded-2xl border border-border bg-surface p-5 text-sm font-semibold text-text-primary"
+                      [href]="embed.url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid="video-link"
+                    >
+                      <span>Ver video</span>
+                      <app-icon name="external-link" [size]="16" />
+                    </a>
+                  }
                 }
                 @case ('shipping_warranty') {
                   <ng-container *ngTemplateOutlet="head; context: { b: item.block }" />
@@ -972,6 +1008,8 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
 export class AppPageViewComponent {
   private readonly vexiPresence = inject(VexiPublicPresenceService);
   private readonly document = inject(DOCUMENT);
+  private readonly sanitizer = inject(DomSanitizer);
+  private readonly videoSrcCache = new Map<string, SafeResourceUrl>();
 
   readonly kind = input.required<PageAppKind>();
   readonly page = input<AppPageDocument | null>(null);
@@ -1163,6 +1201,8 @@ export class AppPageViewComponent {
       if (!blockConditionsMet(block.props, facts)) continue;
       // Sin nada que mostrar, el detalle de la estadía no deja un hueco.
       if (block.type === 'stay_detail' && this.stayParts(block).length === 0) continue;
+      // Video sin enlace válido no pinta nada (el editor sí lo conserva para seleccionarlo).
+      if (block.type === 'video' && !this.videoOf(block) && !this.blockIds() && !preview) continue;
       if (def.existing) {
         if (preview) out.push({ block, placeholder: { id: block.id, label: def.label } });
         continue;
@@ -1172,6 +1212,22 @@ export class AppPageViewComponent {
     return out;
   });
 
+  videoOf(block: AppPageBlock): VideoEmbed | null {
+    return parseVideoEmbed(blockText(block.props, 'video_url'));
+  }
+  /** Solo recibe URLs de incrustación armadas por `parseVideoEmbed` (hosts fijos de YouTube y Vimeo). */
+  videoSrc(embedUrl: string): SafeResourceUrl {
+    let safe = this.videoSrcCache.get(embedUrl);
+    if (!safe) {
+      safe = this.sanitizer.bypassSecurityTrustResourceUrl(embedUrl);
+      this.videoSrcCache.set(embedUrl, safe);
+    }
+    return safe;
+  }
+  httpsLink(value: string | undefined): string | null {
+    const v = (value ?? '').trim();
+    return /^https:\/\//i.test(v) ? v : null;
+  }
   titleOf(block: AppPageBlock): string {
     return blockText(block.props, 'title');
   }

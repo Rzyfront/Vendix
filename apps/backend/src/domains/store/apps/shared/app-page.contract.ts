@@ -258,6 +258,8 @@ const TESTIMONIALS: FieldsSpec = {
       city: text(60),
       quote: text(400),
       rating: int(1, 5),
+      /** Enlace opcional a la publicación original ("Ver publicación"). */
+      link_url: url,
     },
   },
 };
@@ -340,6 +342,8 @@ export const APP_PAGE_BLOCKS: Record<PageAppKind, Record<string, FieldsSpec>> =
       }),
       gallery: withBlockStyle(GALLERY),
       testimonials: withBlockStyle(TESTIMONIALS),
+      /** Video por enlace (YouTube/Vimeo u otro https). */
+      video: withBlockStyle({ title: TITLE, subtitle: SUBTITLE, video_url: url }),
       /** Existing: "Complementa tu compra". */
       complements: withBlockStyle({ title: TITLE }),
       /** Bloque configurable de productos con selección manual/automática, variantes y diseño. */
@@ -391,6 +395,8 @@ export const APP_PAGE_BLOCKS: Record<PageAppKind, Record<string, FieldsSpec>> =
       }),
       gallery: withBlockStyle(GALLERY),
       testimonials: withBlockStyle(TESTIMONIALS),
+      /** Video por enlace (YouTube/Vimeo u otro https). */
+      video: withBlockStyle({ title: TITLE, subtitle: SUBTITLE, video_url: url }),
       faq: withBlockStyle(FAQ),
       /** Existing: the secondary "también puedes comprar" products. */
       products: withBlockStyle(PRODUCTS_BLOCK),
@@ -415,6 +421,8 @@ export const APP_PAGE_BLOCKS: Record<PageAppKind, Record<string, FieldsSpec>> =
       }),
       gallery: withBlockStyle(GALLERY),
       testimonials: withBlockStyle(TESTIMONIALS),
+      /** Video por enlace (YouTube/Vimeo u otro https). */
+      video: withBlockStyle({ title: TITLE, subtitle: SUBTITLE, video_url: url }),
       location: withBlockStyle({
         title: TITLE,
         address: text(200),

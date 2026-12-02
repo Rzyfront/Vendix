@@ -35,6 +35,7 @@ export const VEX_DESIGN_OPERATIONS = [
   'remove_block',
   'reorder_blocks',
   'apply_preset',
+  'set_brand',
 ] as const;
 
 export type VexDesignOpName = (typeof VEX_DESIGN_OPERATIONS)[number];
@@ -85,6 +86,14 @@ export interface VexDesignApplyPresetOp {
   preset_id: string;
 }
 
+/** Cambia la marca de la PÁGINA pública (`document.brand`), nunca `store_settings`. */
+export interface VexDesignSetBrandOp {
+  op: 'set_brand';
+  logo_media_id?: number;
+  primary_color?: string;
+  secondary_color?: string;
+}
+
 export type VexDesignOperation =
   | VexDesignSetThemeOp
   | VexDesignSetBlockPropOp
@@ -92,7 +101,8 @@ export type VexDesignOperation =
   | VexDesignAddBlockOp
   | VexDesignRemoveBlockOp
   | VexDesignReorderBlocksOp
-  | VexDesignApplyPresetOp;
+  | VexDesignApplyPresetOp
+  | VexDesignSetBrandOp;
 
 export interface VexDesignChangeEntry {
   /** Identificador del turno que agrupa varios parches como un solo punto de deshacer. */
@@ -135,6 +145,33 @@ export interface VexDesignGalleryMediaSummary {
   id: number;
   alt: string | null;
   app_kind: string | null;
+}
+
+/** Foto recién subida a la galería que se anuncia en el turno actual. */
+export interface VexDesignUploadedMedia {
+  id: number;
+  alt: string | null;
+}
+
+/** Contexto de la tienda que se inyecta en el prompt de diseño (ya acotado). */
+export interface VexDesignStoreContext {
+  name: string | null;
+  store_type: string | null;
+  industries: string[];
+  branding: {
+    primary_color: string | null;
+    secondary_color: string | null;
+    accent_color: string | null;
+    has_logo: boolean;
+  };
+  products: { total: number; items: VexDesignCatalogItem[] };
+  services: { total: number; items: VexDesignCatalogItem[] };
+}
+
+export interface VexDesignCatalogItem {
+  name: string;
+  price: string | null;
+  has_image: boolean;
 }
 
 export interface VexDesignReadResult {

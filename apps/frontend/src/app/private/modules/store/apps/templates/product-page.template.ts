@@ -8,6 +8,7 @@ import {
   productsFields,
   stepsFields,
   testimonialsFields,
+  videoFields,
   titleField,
 } from './app-page.types';
 
@@ -68,9 +69,16 @@ export const PRODUCT_PAGE_TEMPLATE: AppPageTemplate = {
       ],
     },
     {
+      type: 'video',
+      label: 'Video',
+      description: 'Un video de YouTube o Vimeo por enlace.',
+      icon: 'video',
+      fields: videoFields(),
+    },
+    {
       type: 'gallery',
       label: 'Galería',
-      description: 'Fotos adicionales del producto en uso.',
+      description: 'Fotos adicionales del producto en uso. Admite diseño de carrusel.',
       icon: 'image',
       fields: galleryFields(),
     },

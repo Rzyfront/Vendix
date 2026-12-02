@@ -122,6 +122,28 @@ describe('VexDesignController (F4 endpoint y SSE)', () => {
     });
   });
 
+  it('media_ids: solo fotos de la tienda llegan al contexto del turno', async () => {
+    const mediaFindMany = (service as any).prisma.store_app_media.findMany as jest.Mock;
+    mediaFindMany.mockImplementation(({ where }: any) =>
+      Promise.resolve(where.id ? [{ id: 31, alt: 'Mi logo' }] : []),
+    );
+    await RequestContextService.run(ctx, async () => {
+      await controller.createStreamIntent('product_page', {
+        content: 'Usa esta foto como logo',
+        draft: sampleDraft() as any,
+        media_ids: [31, 777],
+      });
+      const context = chatService.createDesignStreamIntent.mock.calls[0][2];
+      expect(context.prompt_context).toContain('media_id=31 (Mi logo)');
+      expect(context.prompt_context).not.toContain('media_id=777');
+      expect(mediaFindMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: { in: [31, 777] }, store_id: 22 }),
+        }),
+      );
+    });
+  });
+
   it('rechaza reutilizar un conversation_id que pertenece a otro agente (ej. vexi)', async () => {
     chatService.getConversation.mockResolvedValueOnce({
       id: 777,

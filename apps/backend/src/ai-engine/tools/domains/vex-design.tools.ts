@@ -164,7 +164,7 @@ export function createVexDesignTools({
       version: '1',
       requiredPermissions: ['store:apps:manage'],
       description:
-        'Aplica UNA sola operación validada al borrador de la app abierta (nunca guarda ni publica) y devuelve el documento resultante + un resumen legible. Operaciones: set_theme (tokens cerrados de tema), set_block_prop (solo props del catálogo del bloque o "hero"), set_block_media (imagen de la galería por media_id entero, nunca URL externa), add_block, remove_block, reorder_blocks y apply_preset (presets por industria).',
+        'Aplica UNA sola operación validada al borrador de la app abierta (nunca guarda ni publica) y devuelve el documento resultante + un resumen legible. Operaciones: set_theme (tokens cerrados de tema), set_block_prop (solo props del catálogo del bloque o "hero"), set_block_media (imagen de la galería por media_id entero, nunca URL externa), add_block, remove_block, reorder_blocks, apply_preset (presets por industria) y set_brand (logo de la página pública con un media_id de la galería y/o colores #RRGGBB de la marca de la página; no cambia el logo del panel ni los Ajustes de la tienda). Los enlaces de video (video_url) y de publicación (link_url de testimonios) sí se escriben con set_block_prop como URL https.',
       parameters: {
         type: 'object',
         properties: {
@@ -235,6 +235,19 @@ export function createVexDesignTools({
             items: { type: 'string' },
             description:
               'Solo para reorder_blocks: lista completa de ids de bloques en el nuevo orden.',
+          },
+          logo_media_id: {
+            type: 'number',
+            description:
+              'Solo para set_brand: id de la imagen de la galería de la tienda que será el logo de la página pública.',
+          },
+          primary_color: {
+            type: 'string',
+            description: 'Solo para set_brand: color principal de la marca de la página (#RRGGBB).',
+          },
+          secondary_color: {
+            type: 'string',
+            description: 'Solo para set_brand: color secundario de la marca de la página (#RRGGBB).',
           },
           preset_id: {
             type: 'string',
@@ -410,6 +423,22 @@ function buildOperationFromArgs(
       return {
         ok: true,
         op: { op: 'apply_preset', preset_id: args.preset_id },
+      };
+    case 'set_brand':
+      return {
+        ok: true,
+        op: {
+          op: 'set_brand',
+          ...(args.logo_media_id !== undefined
+            ? { logo_media_id: args.logo_media_id }
+            : {}),
+          ...(args.primary_color !== undefined
+            ? { primary_color: args.primary_color }
+            : {}),
+          ...(args.secondary_color !== undefined
+            ? { secondary_color: args.secondary_color }
+            : {}),
+        },
       };
     default:
       return {

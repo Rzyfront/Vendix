@@ -108,6 +108,7 @@ const META: Record<string, PageBlockMeta> = {
   policies: { category: 'trust' },
   location: { category: 'stay' },
   gallery: { category: 'trust' },
+  video: { category: 'trust' },
   testimonials: { category: 'trust' },
   faq: { category: 'trust' },
   products: {

@@ -7,6 +7,7 @@ import {
   stayDetailFields,
   subtitleField,
   testimonialsFields,
+  videoFields,
   titleField,
 } from './app-page.types';
 
@@ -76,9 +77,16 @@ export const BOOKING_TEMPLATE: AppPageTemplate = {
       ],
     },
     {
+      type: 'video',
+      label: 'Video',
+      description: 'Un video de YouTube o Vimeo por enlace.',
+      icon: 'video',
+      fields: videoFields(),
+    },
+    {
       type: 'gallery',
       label: 'Galería',
-      description: 'Fotos del alojamiento y sus espacios.',
+      description: 'Fotos del alojamiento y sus espacios. Admite diseño de carrusel.',
       icon: 'image',
       fields: galleryFields(),
     },
