@@ -5179,6 +5179,67 @@ describe('OrdersService', () => {
       expect(mockPrismaService.order_items.deleteMany).not.toHaveBeenCalled();
     });
 
+    describe('QUI-1089: servicio agendado en el carrito (PUT items)', () => {
+      const booking = { date: '2030-01-10', start_time: '10:00', end_time: '11:00', provider_id: 5 };
+      const serviceLine = { product_id: 1, product_name: 'Test product', quantity: 1, unit_price: 11900, total_price: 11900 };
+      let lineBookings: { assertBlock: jest.Mock; assertCustomer: jest.Mock; createForOrder: jest.Mock };
+      const arrangeBooking = () => {
+        arrange();
+        mockPrismaService.orders.findFirst.mockResolvedValue({
+          id: 700, store_id: 1, state: 'draft', shipping_cost: '0.00', customer_id: 9,
+        } as any);
+        mockPrismaService.order_items.findMany.mockResolvedValue([
+          { id: 61, product_id: 1, product_variant_id: null },
+        ] as any);
+        lineBookings = {
+          assertBlock: jest.fn(),
+          assertCustomer: jest.fn(),
+          createForOrder: jest.fn().mockResolvedValue([501]),
+        };
+        (service as any).orderLineBookings = lineBookings;
+      };
+      afterEach(() => {
+        delete (service as any).orderLineBookings;
+        mockPrismaService.order_items.findMany.mockReset();
+      });
+
+      it('crea la reserva de la línea nueva dentro de la transacción que guarda las líneas', async () => {
+        arrangeBooking();
+        await service.updateOrderItems(700, { items: [{ ...serviceLine, booking }] } as any);
+
+        expect(lineBookings.assertCustomer).toHaveBeenCalledWith(9, true);
+        expect(lineBookings.createForOrder).toHaveBeenCalledWith(mockPrismaService, {
+          storeId: 1,
+          orderId: 700,
+          customerId: 9,
+          lines: [{ orderItemId: 61, productId: 1, productVariantId: null, booking }],
+        });
+        expect(mockPrismaService.order_items.create).toHaveBeenCalled();
+      });
+
+      it('si la reserva falla (horario tomado), el PUT falla completo', async () => {
+        arrangeBooking();
+        lineBookings.createForOrder.mockRejectedValue(new VendixHttpException(ErrorCodes.POS_BOOKING_SLOT_TAKEN));
+        await expect(
+          service.updateOrderItems(700, { items: [{ ...serviceLine, booking }] } as any),
+        ).rejects.toMatchObject({ errorCode: 'POS_BOOKING_SLOT_TAKEN' });
+      });
+
+      it('una línea con reserva y booking a la vez se rechaza antes de escribir', async () => {
+        arrangeBooking();
+        await expect(
+          service.updateOrderItems(700, { items: [{ ...serviceLine, booking_id: 3, booking }] } as any),
+        ).rejects.toMatchObject({ errorCode: 'POS_BOOKING_INVALID' });
+        expect(mockPrismaService.order_items.deleteMany).not.toHaveBeenCalled();
+      });
+
+      it('sin servicio agendado no se crea ninguna reserva (comportamiento previo)', async () => {
+        arrangeBooking();
+        await service.updateOrderItems(700, { items: [{ ...serviceLine, quantity: 2 }] } as any);
+        expect(lineBookings.createForOrder).not.toHaveBeenCalled();
+      });
+    });
+
     describe('QUI-940: sesión cerrada en PUT items', () => {
       const withClosedSession = async (fn: () => Promise<void>) => {
         const contextSpy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({

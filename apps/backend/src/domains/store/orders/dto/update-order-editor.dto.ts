@@ -17,6 +17,7 @@ import {
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
 import { order_delivery_type_enum } from '@prisma/client';
+import { OrderLineBookingDto } from './order-line-booking.dto';
 
 /**
  * CP-POS-SVC-PERF-001 / C.4 — atomic booking sub-DTO. Attached to a
@@ -37,53 +38,11 @@ import { order_delivery_type_enum } from '@prisma/client';
  * does not — moving it here fixes the `Cannot access
  * 'UpdateOrderEditorItemBookingDto' before initialization` boot crash.
  */
-export class UpdateOrderEditorItemBookingDto {
+export class UpdateOrderEditorItemBookingDto extends OrderLineBookingDto {
   @IsOptional()
   @IsInt()
   @Min(1)
   booking_id?: number;
-
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  station_id?: number;
-
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  provider_id?: number | null;
-
-  /** ISO date YYYY-MM-DD. Required for new bookings. */
-  @IsOptional()
-  @IsString()
-  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
-    message: 'date debe tener formato YYYY-MM-DD',
-  })
-  date?: string;
-
-  /** "HH:mm". Required for new bookings. */
-  @IsOptional()
-  @IsString()
-  @Matches(/^\d{2}:\d{2}$/, {
-    message: 'start_time debe tener formato HH:mm',
-  })
-  start_time?: string;
-
-  @IsOptional()
-  @IsString()
-  @Matches(/^\d{2}:\d{2}$/, {
-    message: 'end_time debe tener formato HH:mm',
-  })
-  end_time?: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(500)
-  notes?: string;
-
-  @IsOptional()
-  @IsIn(['shop', 'home'])
-  service_location_type?: 'shop' | 'home';
 }
 
 /**

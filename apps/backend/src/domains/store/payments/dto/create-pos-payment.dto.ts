@@ -21,6 +21,7 @@ import { table_status_enum } from '@prisma/client';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { PaymentLegDto } from './payment-leg.dto';
 import { ScheduleInputDto } from '../../scheduled-orders/dto/scheduled-orders.dto';
+import { OrderLineBookingDto } from '../../orders/dto/order-line-booking.dto';
 
 /** Nota libre de una adición elegida (QUI-994). Mismo límite que la nota de línea. */
 export class PosOptionNoteDto {
@@ -285,6 +286,15 @@ export class PosOrderItemDto {
   @IsArray()
   @IsString({ each: true })
   serial_numbers?: string[];
+
+  // QUI-1089: schedule of a service line configured in the POS cart. The
+  // booking is created inside the sale's transaction (station allocation
+  // included): if anything fails, neither the order nor its bookings exist.
+  // Only for a new sale; an adopted order schedules via PUT /orders/:id/items.
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => OrderLineBookingDto)
+  booking?: OrderLineBookingDto;
 }
 
 export class PosInstallmentTermsDto {

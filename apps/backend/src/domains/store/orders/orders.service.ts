@@ -136,6 +136,10 @@ import { InvoicingService } from '../invoicing/invoicing.service';
 import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-balance.service';
 import { OrderHistoryService } from './order-history/order-history.service';
 import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
+import {
+  OrderLineBookingsService,
+  matchLineBookingsToOrderItems,
+} from '../reservations/order-line-bookings.service';
 import { syncOrderPromotionUsage } from '../promotions/promotion-usage.util';
 import {
   type DepositRow,
@@ -430,6 +434,9 @@ export class OrdersService {
     @Optional()
     @Inject(forwardRef(() => CreditNoteBalanceService))
     private readonly creditNoteBalance?: CreditNoteBalanceService,
+    // QUI-1089 — reservas de las líneas agendadas en el POS, creadas en la
+    // transacción que persiste las líneas (`PUT /:id/items`).
+    @Optional() private readonly orderLineBookings?: OrderLineBookingsService,
   ) {}
 
   /**
@@ -3765,8 +3772,26 @@ export class OrdersService {
     const stationProductIdsForReplacement = new Set(stationProductsForReplacement.filter((product) => product.requires_station).map((product) => product.id));
     const stationReplacementLines = dto.items.filter((item) => item.product_id != null && stationProductIdsForReplacement.has(item.product_id));
     const replacementBookingIds = stationReplacementLines.map((item) => item.booking_id).filter((bookingId): bookingId is number => typeof bookingId === 'number');
-    if (stationReplacementLines.some((item) => item.quantity !== 1 || !item.booking_id) || new Set(replacementBookingIds).size !== replacementBookingIds.length) {
+    // QUI-1089: a new station line brings its schedule (`booking`) and the
+    // booking is created below, in the same transaction; a kept line keeps
+    // its `booking_id`. Never both.
+    if (stationReplacementLines.some((item) => item.quantity !== 1 || (!item.booking_id === !item.booking)) || new Set(replacementBookingIds).size !== replacementBookingIds.length) {
       throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_001, 'Cada línea de servicio con estación debe conservar o indicar una reserva asignada, una unidad por reserva.');
+    }
+    const newLineBookingItems = dto.items.filter((item) => item.booking);
+    if (newLineBookingItems.length > 0) {
+      if (!this.orderLineBookings) throw new VendixHttpException(ErrorCodes.STATION_012);
+      for (const item of newLineBookingItems) {
+        if (item.quantity !== 1 || !item.product_id || item.booking_id) {
+          throw new VendixHttpException(
+            ErrorCodes.POS_BOOKING_INVALID,
+            'Cada servicio agendado va en su propia línea, una unidad por reserva.',
+            { stage: 'booking_validation', product_id: item.product_id ?? null },
+          );
+        }
+        this.orderLineBookings.assertBlock(item.booking!, item.product_id);
+      }
+      this.orderLineBookings.assertCustomer(order.customer_id, true);
     }
     if (stationProductIdsForReplacement.size && !this.allocationCoordinator) throw new VendixHttpException(ErrorCodes.STATION_012);
     if (replacementBookingIds.length) {
@@ -4065,6 +4090,22 @@ export class OrdersService {
           data: { order_id: id, updated_at: new Date() },
         });
         if (linked.count !== 1) throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_001);
+      }
+
+      // QUI-1089 — reservas nuevas de las líneas agendadas en el carrito.
+      // Si una falla (estación u horario tomado), la transacción revierte
+      // también las líneas: la orden queda como estaba.
+      if (newLineBookingItems.length > 0) {
+        const recreatedItems = await tx.order_items.findMany({
+          where: { order_id: id },
+          select: { id: true, product_id: true, product_variant_id: true },
+        });
+        await this.orderLineBookings!.createForOrder(tx, {
+          storeId: order.store_id,
+          orderId: id,
+          customerId: order.customer_id,
+          lines: matchLineBookingsToOrderItems(dto.items, recreatedItems),
+        });
       }
 
       // Update order totals

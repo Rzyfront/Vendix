@@ -251,6 +251,8 @@ export class ReservationsService {
     if (isPlanProduct(product) && (dto.order_id || dto.skip_order_creation)) {
       throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_018);
     }
+    // QUI-1089 / QUI-966: a booking only joins an order of this store.
+    await this.assertOrderInStore(dto.order_id, store_id);
     const planBooking = isPlanProduct(product) ? await this.resolvePlanBooking(product, dto) : null;
 
     // S21: bookings can cross midnight (`end_time <= start_time` ends on D+1) and, on
@@ -919,6 +921,29 @@ export class ReservationsService {
     return addDaysToDateString(date.slice(0, 10), days);
   }
 
+  /**
+   * QUI-1089 / QUI-966 — the `order_id` a booking is created with (or linked
+   * to) must belong to the store in context. A missing order and another
+   * store's order get the same answer, so no other tenant is revealed.
+   */
+  private async assertOrderInStore(
+    orderId: number | null | undefined,
+    storeId: number,
+  ): Promise<void> {
+    if (orderId == null) return;
+    const order = await this.prisma.orders.findFirst({
+      where: { id: orderId, store_id: storeId },
+      select: { id: true },
+    });
+    if (!order) {
+      throw new VendixHttpException(
+        ErrorCodes.BOOKING_ORDER_STORE_001,
+        'La orden indicada no pertenece a esta tienda.',
+        { order_id: orderId },
+      );
+    }
+  }
+
   async hold(dto: {
     customer_id: number;
     product_id: number;
@@ -937,6 +962,8 @@ export class ReservationsService {
     if (!store_id) {
       throw new BadRequestException('No se encontro contexto de tienda');
     }
+    // QUI-1089 / QUI-966: a booking only joins an order of this store.
+    await this.assertOrderInStore(dto.order_id, store_id);
 
     const product = await this.prisma.products.findFirst({
       where: { id: dto.product_id },

@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
+import { OrderLineBookingsService } from '../reservations/order-line-bookings.service';
 import { PaymentGatewayService, PaymentValidatorService } from './services';
 import { WebhookHandlerService } from './services/webhook-handler.service';
 import { PaymentError, PaymentErrorCodes } from './utils';
@@ -1848,6 +1849,51 @@ describe('PaymentsService', () => {
       }));
       expect(client.payments.findFirst).not.toHaveBeenCalled();
       expect(client.orders.create).not.toHaveBeenCalled();
+    });
+
+    describe('QUI-1089: servicio agendado que viaja con la venta', () => {
+      const booking = { date: '2030-01-10', start_time: '10:00', end_time: '11:00', station_id: 7 };
+      const serviceItem = { ...item, item_type: 'product', product_id: 10 };
+      beforeEach(() => {
+        (service as any).orderLineBookings = new OrderLineBookingsService({} as any);
+      });
+      afterEach(() => {
+        delete (service as any).orderLineBookings;
+      });
+
+      it('una orden adoptada no acepta reservas al cobrar: rechaza sin crear ni ligar nada', async () => {
+        const client = tx();
+        await expect(
+          (service as any).createOrUpdateOrderFromPos(client, dto({ items: [{ ...serviceItem, booking }] }), user),
+        ).rejects.toMatchObject({ errorCode: 'POS_BOOKING_ADOPTED_ORDER' });
+        expect(client.orders.create).not.toHaveBeenCalled();
+        expect(client.orders.update).not.toHaveBeenCalled();
+        expect(client.bookings.updateMany).not.toHaveBeenCalled();
+      });
+
+      it('una venta nueva con servicio agendado y sin cliente se rechaza antes de crear la orden', async () => {
+        const client = tx();
+        await expect(
+          (service as any).createOrUpdateOrderFromPos(
+            client,
+            dto({ order_id: undefined, items: [{ ...serviceItem, booking }] }),
+            user,
+          ),
+        ).rejects.toMatchObject({ errorCode: 'POS_BOOKING_REQUIRES_CUSTOMER' });
+        expect(client.orders.create).not.toHaveBeenCalled();
+      });
+
+      it('un servicio agendado sin hora de fin se rechaza antes de crear la orden', async () => {
+        const client = tx();
+        await expect(
+          (service as any).createOrUpdateOrderFromPos(
+            client,
+            dto({ order_id: undefined, customer_id: 9, items: [{ ...serviceItem, booking: { ...booking, end_time: undefined } }] }),
+            user,
+          ),
+        ).rejects.toMatchObject({ errorCode: 'POS_BOOKING_INVALID' });
+        expect(client.orders.create).not.toHaveBeenCalled();
+      });
     });
 
     it('rejects an order with an active financial split with SPLIT_ACCOUNT_LOCKED before claiming it', async () => {

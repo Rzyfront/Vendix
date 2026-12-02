@@ -10,6 +10,10 @@ import {
 import * as crypto from 'crypto';
 import { assertNotLodgingFolioOrder } from '../orders/shared/lodging-folio-policy';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
+import {
+  OrderLineBookingsService,
+  matchLineBookingsToOrderItems,
+} from '../reservations/order-line-bookings.service';
 import { ScheduledOrdersService } from '../scheduled-orders/scheduled-orders.service';
 import {
   OptionPricingService,
@@ -275,6 +279,9 @@ export class PaymentsService {
     @Optional() private readonly scheduledOrdersService?: ScheduledOrdersService,
     // Adiciones de producto (precio y snapshot por línea). Mismo `@Optional()`.
     @Optional() private readonly optionPricingService?: OptionPricingService,
+    // QUI-1089 — reservas de las líneas agendadas en el carrito, creadas dentro
+    // de la transacción de la venta. Mismo `@Optional()`.
+    @Optional() private readonly orderLineBookings?: OrderLineBookingsService,
   ) {}
 
   async processPayment(createPaymentDto: CreatePaymentDto, user: any) {
@@ -6614,6 +6621,33 @@ export class PaymentsService {
       }
     }
 
+    // QUI-1089 — servicios agendados en el carrito: la reserva viaja con la
+    // línea y nace dentro de esta transacción. Una orden adoptada agenda por
+    // `PUT /orders/:id/items`, nunca al cobrar.
+    const lineBookingItems = (dto.items ?? []).filter((item) => item.booking);
+    if (lineBookingItems.length > 0) {
+      if (existingOrder) {
+        throw new VendixHttpException(ErrorCodes.POS_BOOKING_ADOPTED_ORDER);
+      }
+      if (!this.orderLineBookings) {
+        throw new VendixHttpException(ErrorCodes.STATION_012);
+      }
+      for (const item of lineBookingItems) {
+        if (item.quantity !== 1 || !item.product_id) {
+          throw new VendixHttpException(
+            ErrorCodes.POS_BOOKING_INVALID,
+            'Cada servicio agendado va en su propia línea, una unidad por reserva.',
+            { stage: 'booking_validation', product_id: item.product_id ?? null },
+          );
+        }
+        this.orderLineBookings.assertBlock(item.booking!, item.product_id);
+      }
+      this.orderLineBookings.assertCustomer(
+        dto.customer_alias ? null : dto.customer_id,
+        true,
+      );
+    }
+
     // Venta normal (sin sesión de mesa): los ítems son obligatorios para
     // construir la orden. `dto.items` es opcional a nivel de DTO solo para
     // soportar el cierre de mesa (manejado arriba), así que lo estrechamos
@@ -7064,9 +7098,24 @@ export class PaymentsService {
           }
         }
 
+        // QUI-1089 — reservas de las líneas agendadas en el carrito, en esta
+        // misma transacción: si una falla (estación u horario tomado), no
+        // queda ni la orden ni ninguna reserva.
+        const lineBookingIds = lineBookingItems.length > 0
+          ? await this.orderLineBookings!.createForOrder(tx, {
+              storeId: dtoStoreId,
+              orderId: order.id,
+              customerId: order.customer_id,
+              lines: matchLineBookingsToOrderItems(
+                items,
+                (order.order_items ?? []) as Array<{ id: number; product_id: number | null; product_variant_id: number | null }>,
+              ),
+            })
+          : [];
+
         // Link pending bookings to this order
         if (dto.booking_ids?.length || (order.order_items ?? []).length) {
-          const suppliedBookingIds = dto.booking_ids ?? [];
+          const suppliedBookingIds = [...(dto.booking_ids ?? []), ...lineBookingIds];
           const orderProductIds = [...new Set((order.order_items ?? []).map((item: any) => item.product_id).filter((id: unknown): id is number => typeof id === 'number'))];
           const stationProducts = await tx.products.findMany({
             where: { store_id: dtoStoreId, id: { in: orderProductIds }, requires_station: true },

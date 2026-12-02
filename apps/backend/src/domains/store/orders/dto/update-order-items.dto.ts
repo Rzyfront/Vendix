@@ -10,6 +10,7 @@ import {
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
 import { CreateOrderItemDto } from './create-order.dto';
+import { OrderLineBookingDto } from './order-line-booking.dto';
 
 /**
  * N2 (PR #1003): `option_ids` se declara solo para responder un error claro
@@ -31,6 +32,14 @@ export class UpdateOrderItemDto extends CreateOrderItemDto {
   @IsOptional()
   @IsIn(['stock', 'production'])
   fulfillment_destination?: 'stock' | 'production';
+
+  // QUI-1089: schedule of a NEW service line, configured in the POS cart.
+  // The booking is created in the same transaction that persists the line;
+  // a line that already has its booking sends `booking_id` instead.
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => OrderLineBookingDto)
+  booking?: OrderLineBookingDto;
 }
 
 export class UpdateOrderItemsDto {

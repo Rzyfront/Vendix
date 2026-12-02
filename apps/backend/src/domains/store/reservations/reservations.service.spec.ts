@@ -300,6 +300,12 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
           );
         }),
       },
+      // QUI-1089: orders of store 1 (the context store); 888 is another store's.
+      orders: {
+        findFirst: jest.fn(({ where }: any) =>
+          Promise.resolve(where.id !== 888 && where.store_id === 1 ? { id: where.id } : null),
+        ),
+      },
       users: {
         findUnique: jest.fn(({ where }: any) =>
           Promise.resolve(customers.find((c) => c.id === where.id) ?? null),
@@ -465,6 +471,23 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
     // The order_id is set on the booking, but in a real DB the caller
     // would have to assert the link themselves; the auto-link is skipped
     // because the caller provided their own order_id.
+  });
+
+  it('QUI-1089: an order_id of another store is rejected and no booking is created', async () => {
+    const ctx = buildServiceForCreate();
+    await expect(ctx.service.create({ ...baseDto, order_id: 888 })).rejects.toMatchObject({
+      errorCode: 'BOOKING_ORDER_STORE_001',
+    });
+    expect(ctx.bookings.length).toBe(0);
+  });
+
+  it('QUI-1089: the order_id is checked against the store in context', async () => {
+    const ctx = buildServiceForCreate();
+    await ctx.service.create({ ...baseDto, order_id: 777 });
+    expect(ctx.prisma.orders.findFirst).toHaveBeenCalledWith({
+      where: { id: 777, store_id: 1 },
+      select: { id: true },
+    });
   });
 
   it('S21: a booking that crosses midnight is stored with end_date = D+1', async () => {
@@ -656,6 +679,11 @@ describe('ReservationsService.hold — provider_id del técnico', () => {
       provider_services: {
         findFirst: jest.fn().mockResolvedValue(providerAssignment),
       },
+      orders: {
+        findFirst: jest.fn(({ where }: any) =>
+          Promise.resolve(where.id !== 888 && where.store_id === 1 ? { id: where.id } : null),
+        ),
+      },
       bookings: {
         create: jest.fn().mockResolvedValue({ id: 11 }),
         findFirst: jest.fn().mockResolvedValue(null),
@@ -699,6 +727,22 @@ describe('ReservationsService.hold — provider_id del técnico', () => {
       select: { id: true },
     });
     expect(prisma.bookings.create).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1089: rechaza vincular el hold a una orden de otra tienda y no crea la reserva', async () => {
+    const { service, prisma } = build({ id: 5 });
+    await expect(service.hold({ ...dto, order_id: 888 })).rejects.toMatchObject({
+      errorCode: 'BOOKING_ORDER_STORE_001',
+    });
+    expect(prisma.bookings.create).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1089: acepta el hold con una orden de la misma tienda', async () => {
+    const { service, prisma } = build({ id: 5 });
+    await service.hold({ ...dto, order_id: 42 });
+    expect(prisma.bookings.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ order_id: 42 }) }),
+    );
   });
 
   it('guarda el técnico cuando es de la tienda y ofrece el servicio', async () => {
