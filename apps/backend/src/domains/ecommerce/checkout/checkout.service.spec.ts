@@ -1585,6 +1585,37 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(prisma.orders.create).not.toHaveBeenCalled();
     });
 
+    it('#1512 r1 P2-2: a stock failure after the order undoes the checkout: order and payment cancelled, stock and booking released', async () => {
+      mockServiceProducts();
+      const { reservations } = mockBookingLinking();
+      reservations.create.mockResolvedValue({ id: 92 });
+      mockOrderCreate(10000);
+      prisma.payments.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+      const stock = (service as any).stockLevelManager;
+      (service as any).stockValidatorService.resolveEffectiveTracking.mockReturnValue(true);
+      stock.reserveStock.mockRejectedValueOnce(new VendixHttpException(ErrorCodes.INV_STOCK_001));
+      stock.releaseReservationsByReference = jest.fn().mockResolvedValue(undefined);
+
+      await expect(
+        service.checkout({
+          payment_method_id: 7,
+          items: [{ product_id: OPEN_SERVICE_ID, quantity: 1 }],
+          bookings: [{ product_id: OPEN_SERVICE_ID, date: '2026-11-02', start_time: '09:00', end_time: '10:00' }],
+        } as any),
+      ).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'INV_STOCK_001' }) });
+
+      expect(prisma.orders.updateMany).toHaveBeenCalledWith({
+        where: { id: 1, store_id: STORE_ID },
+        data: expect.objectContaining({ state: 'cancelled' }),
+      });
+      expect(prisma.payments.updateMany).toHaveBeenCalledWith({
+        where: { id: 999, order_id: 1, state: 'pending' },
+        data: expect.objectContaining({ state: 'cancelled' }),
+      });
+      expect(stock.releaseReservationsByReference).toHaveBeenCalledWith('order', 1, 'cancelled');
+      expect(reservations.cancel).toHaveBeenCalledWith(92);
+    });
+
     it('S1: a booking without station is created before the order and linked to it afterwards', async () => {
       mockServiceProducts();
       const { reservations, linkBookings } = mockBookingLinking();

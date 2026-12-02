@@ -436,6 +436,49 @@ export class CheckoutService {
     );
   }
 
+  /**
+   * #1512 r1 P2-2 — `reserveStock` rejected a line after the order, its pending
+   * payment and the linked bookings exist: the checkout is undone like the
+   * other post-order failures (order and payment cancelled, stock reserved for
+   * earlier lines and the booked slots released). Best effort: the business
+   * error the customer sees is the one rethrown by the caller.
+   */
+  private async compensateStockFailure(
+    order: { id: number; store_id: number },
+    bookingIds: number[],
+    paymentId: number | null,
+    scheduled: boolean,
+  ): Promise<void> {
+    const reason = 'Inventario no disponible';
+    const steps: Array<[string, () => Promise<unknown>]> = [
+      ['order', () => this.prisma.orders.updateMany({
+        where: { id: order.id, store_id: order.store_id },
+        data: { state: 'cancelled', updated_at: new Date() },
+      })],
+      ['payment', async () => paymentId != null && this.prisma.payments.updateMany({
+        where: { id: paymentId, order_id: order.id, state: 'pending' },
+        data: { state: 'cancelled', updated_at: new Date() },
+      })],
+      ['stock', () => this.stockLevelManager.releaseReservationsByReference('order', order.id, 'cancelled')],
+      ['bookings', () => this.cancelCheckoutBookings(bookingIds)],
+      ['schedule', async () => scheduled && this.scheduledOrdersService?.cancelForOrder(order.id, reason)],
+    ];
+    for (const [name, step] of steps) {
+      try {
+        await step();
+      } catch (error) {
+        this.logger.error(`Checkout order ${order.id}: ${name} not compensated after a stock failure: ${error instanceof Error ? error.message : 'unknown error'}`);
+      }
+    }
+    // QUI-995: production orders of the cancelled sale are released too.
+    await requestProductionSaleSync(
+      this.eventEmitter as any,
+      this.logger,
+      { order_id: order.id, store_id: order.store_id, disposition: 'release', reason },
+      PRODUCTION_SALE_CANCELLED_EVENT,
+    );
+  }
+
   private async cancelCheckoutBookings(bookingIds: number[]): Promise<void> {
     for (const bookingId of bookingIds) {
       try {
@@ -3195,6 +3238,9 @@ export class CheckoutService {
         // caso de "debe fallar fuerte en vez de corromper la fila". Los fallos
         // genuinos de infraestructura conservan la tolerancia previa.
         if (error instanceof VendixHttpException) {
+          // #1512 r1 P2-2: the bookings were created and linked before this loop;
+          // a rejected checkout must not leave an orphan order holding their slots.
+          await this.compensateStockFailure(order, createdBookingIds, created_payment?.id ?? null, dto.schedule != null);
           throw error;
         }
 
