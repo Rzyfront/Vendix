@@ -72,6 +72,9 @@ export class AbandonedPlanBookingJob {
             order: {
               state: { in: [...OPEN_ORDER_STATES] },
               payments: {
+                // Only an order that started a payment can be abandoned: a WhatsApp
+                // checkout without assigned shipping has no payment row (paid outside).
+                some: {},
                 none: {
                   OR: [
                     { state: { in: [...SETTLED_PAYMENT_STATES] } },
@@ -80,6 +83,13 @@ export class AbandonedPlanBookingJob {
                       state: 'pending',
                       gateway_reference: null,
                       store_payment_method: { system_payment_method: { processing_mode: { not: 'ONLINE' } } },
+                    },
+                    // Bank transfer / voucher are seeded as ONLINE but paid outside a
+                    // gateway: a pending one (or any with its receipt) is under review.
+                    { state: 'pending', receipt_s3_key: { not: null } },
+                    {
+                      state: 'pending',
+                      store_payment_method: { system_payment_method: { type: { in: ['bank_transfer', 'voucher'] } } },
                     },
                   ],
                 },

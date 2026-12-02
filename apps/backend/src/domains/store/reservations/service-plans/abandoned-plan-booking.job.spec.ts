@@ -69,6 +69,23 @@ describe('AbandonedPlanBookingJob', () => {
     expect(orderRule).toContain('"gateway_reference":null');
   });
 
+  it('never releases a booking paid by bank transfer / voucher awaiting review, or an order without any payment row', async () => {
+    const { job, prisma } = build();
+    await job.releaseStore(NOW);
+    const { where } = prisma.bookings.findMany.mock.calls[0][0];
+    const orderBranch = where.OR.find((branch: any) => branch.order).order;
+    // Transfer and voucher are seeded as ONLINE methods but are paid outside a gateway:
+    // a pending one (with or without its receipt) is a payment under review, not an abandonment.
+    expect(orderBranch.payments.none.OR).toEqual(
+      expect.arrayContaining([
+        { state: 'pending', receipt_s3_key: { not: null } },
+        { state: 'pending', store_payment_method: { system_payment_method: { type: { in: ['bank_transfer', 'voucher'] } } } },
+      ]),
+    );
+    // WhatsApp checkout without assigned shipping has no payment row: the store collects outside.
+    expect(orderBranch.payments.some).toEqual({});
+  });
+
   it('skips a booking with an open payment request (owned by the hold job)', async () => {
     const { job, prisma, tx } = build(undefined, [{ purpose: 'service_rental:77' }]);
     await expect(job.releaseStore(NOW)).resolves.toBe(0);
