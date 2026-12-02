@@ -14,6 +14,7 @@ import { AIVoiceProfilesController } from './ai-voice-profiles.controller';
 import { AIVoiceProfilesService } from './ai-voice-profiles.service';
 import { CodeModeRunsController } from './codemode-runs.controller';
 import { CodeModeRunsService } from './codemode-runs.service';
+import { AICostReportService } from './ai-cost-report.service';
 import { SkillsModule } from '../../../ai-engine/skills/skills.module';
 
 @Module({
@@ -36,6 +37,7 @@ import { SkillsModule } from '../../../ai-engine/skills/skills.module';
     AISkillsService,
     AIVoiceProfilesService,
     CodeModeRunsService,
+    AICostReportService,
   ],
   exports: [AIEngineConfigService, AIEngineAppsService, AIAgentsService],
 })

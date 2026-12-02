@@ -192,6 +192,7 @@ export class OpenAICompatibleProvider implements AIProvider {
               cacheReadTokens:
                 response.usage.prompt_tokens_details.cached_tokens,
             }),
+            ...providerReportedCost(response.usage),
           })
         : undefined;
       const completedCalls = options?.agenticStream
@@ -220,6 +221,7 @@ export class OpenAICompatibleProvider implements AIProvider {
                 promptTokens: response.usage.prompt_tokens || 0,
                 completionTokens: response.usage.completion_tokens || 0,
                 totalTokens: response.usage.total_tokens || 0,
+                ...providerReportedCost(response.usage),
               }
             : undefined,
         model: response.model,
@@ -1183,6 +1185,7 @@ export class OpenAICompatibleProvider implements AIProvider {
       let totalPromptTokens = 0;
       let totalCompletionTokens = 0;
       let observedUsage: Partial<NonNullable<AIResponse['usage']>> | undefined;
+      let streamCost: { cost?: number } = {};
 
       // Tool calls arrive as deltas keyed by `index`, with `function.arguments`
       // split across chunks — often a few characters at a time. They have to be
@@ -1245,8 +1248,10 @@ export class OpenAICompatibleProvider implements AIProvider {
               undefined && {
               cacheReadTokens: chunk.usage.prompt_tokens_details.cached_tokens,
             }),
+            ...providerReportedCost(chunk.usage),
           };
           totalPromptTokens = chunk.usage.prompt_tokens || 0;
+          streamCost = providerReportedCost(chunk.usage);
           totalCompletionTokens = chunk.usage.completion_tokens || 0;
         }
       }
@@ -1307,6 +1312,7 @@ export class OpenAICompatibleProvider implements AIProvider {
           promptTokens: totalPromptTokens,
           completionTokens: totalCompletionTokens,
           totalTokens: totalPromptTokens + totalCompletionTokens,
+          ...streamCost,
         },
       };
     } catch (error: any) {
@@ -2156,6 +2162,7 @@ export class OpenAICompatibleProvider implements AIProvider {
       totalTokens:
         usage.total_tokens ||
         (usage.input_tokens || 0) + (usage.output_tokens || 0),
+      ...providerReportedCost(usage),
     };
   }
 
@@ -2168,6 +2175,7 @@ export class OpenAICompatibleProvider implements AIProvider {
         usage.total_tokens ||
         (usage.input_tokens || usage.prompt_tokens || 0) +
           (usage.output_tokens || usage.completion_tokens || 0),
+      ...providerReportedCost(usage),
     };
   }
 
@@ -2180,6 +2188,7 @@ export class OpenAICompatibleProvider implements AIProvider {
         usage.total_tokens ||
         (usage.prompt_tokens || usage.input_tokens || 0) +
           (usage.completion_tokens || usage.output_tokens || 0),
+      ...providerReportedCost(usage),
     };
   }
 
@@ -2423,4 +2432,17 @@ export class OpenAICompatibleProvider implements AIProvider {
     );
     return result;
   }
+}
+
+/**
+ * T5 (R21): the real USD cost of a call as the provider bills it. OpenRouter
+ * sends it in `usage.cost` (credits = USD); any other shape is unknown and the
+ * engine falls back to the config's per-model pricing. Internal only: the
+ * client-bound filter (`withoutClientCost`) removes `usage.cost`.
+ */
+export function providerReportedCost(usage: unknown): { cost?: number } {
+  const cost = (usage as { cost?: unknown } | null | undefined)?.cost;
+  return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0
+    ? { cost }
+    : {};
 }

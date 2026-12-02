@@ -100,6 +100,8 @@ export interface WorkflowAiUsageInput {
   appKey?: string | null;
   model?: string | null;
   tokens?: Partial<WorkflowAiTokens> | null;
+  /** T5 (R21): internal USD cost of the call, when the engine knew it. */
+  costUsd?: number | null;
   definitionId?: number | null;
   instanceId?: number | null;
   stageKey?: string | null;
@@ -178,7 +180,13 @@ export class WorkflowAiService {
 
     const tokens = tokensOf(response);
     if (!response.success || !response.content) {
-      await this.recordUsage({ ...usageRef(input), status: 'failed', model: response.model ?? null, tokens });
+      await this.recordUsage({
+        ...usageRef(input),
+        status: 'failed',
+        model: response.model ?? null,
+        tokens,
+        costUsd: response.cost_usd ?? null,
+      });
       return {
         status: 'failed',
         error: response.error ?? 'Empty AI response',
@@ -187,7 +195,13 @@ export class WorkflowAiService {
       };
     }
 
-    await this.recordUsage({ ...usageRef(input), status: 'success', model: response.model ?? null, tokens });
+    await this.recordUsage({
+      ...usageRef(input),
+      status: 'success',
+      model: response.model ?? null,
+      tokens,
+      costUsd: response.cost_usd ?? null,
+    });
     await this.warnAfterSpend(quota, tokens.total);
     return {
       status: 'success',
@@ -218,6 +232,7 @@ export class WorkflowAiService {
         ...(empty ? { code: EMPTY_TRANSCRIPTION_CODE, retryable: false } : {}),
         model: r.model ?? null,
         tokens: r.usage?.totalTokens ?? 0,
+        costUsd: r.usage?.cost ?? null,
         value: { text: (r.text ?? '').trim() },
       };
     });
@@ -252,6 +267,8 @@ export class WorkflowAiService {
       error: string;
       model: string | null;
       tokens: number;
+      /** T5: internal USD cost when the provider reported it. */
+      costUsd?: number | null;
       value: T;
       /** Failure code when `ok` is false (default null). */
       code?: string;
@@ -276,7 +293,7 @@ export class WorkflowAiService {
     }
     const tokens = { prompt: out.tokens, completion: 0, total: out.tokens };
     if (!out.ok) {
-      await this.recordUsage({ ...ref, status: 'failed', model: out.model, tokens });
+      await this.recordUsage({ ...ref, status: 'failed', model: out.model, tokens, costUsd: out.costUsd });
       return {
         status: 'failed',
         error: out.error,
@@ -284,7 +301,7 @@ export class WorkflowAiService {
         retryable: out.retryable ?? true,
       };
     }
-    await this.recordUsage({ ...ref, status: 'success', model: out.model, tokens });
+    await this.recordUsage({ ...ref, status: 'success', model: out.model, tokens, costUsd: out.costUsd });
     await this.warnAfterSpend(quota, tokens.total);
     return { status: 'success', value: out.value, model: out.model, tokens };
   }
@@ -307,6 +324,7 @@ export class WorkflowAiService {
           prompt_tokens: input.tokens?.prompt ?? 0,
           completion_tokens: input.tokens?.completion ?? 0,
           total_tokens: input.tokens?.total ?? 0,
+          cost_usd: validCost(input.costUsd) ? input.costUsd : 0,
           status: input.status,
         },
       });
@@ -399,6 +417,10 @@ function stateOf(percent: number | null): WorkflowAiQuotaState {
   if (percent >= WORKFLOW_AI_BLOCK_PERCENT) return 'blocked';
   if (percent >= WORKFLOW_AI_WARNING_PERCENT) return 'warning';
   return 'ok';
+}
+
+function validCost(value: number | null | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
 function tokensOf(response: AIResponse): WorkflowAiTokens {

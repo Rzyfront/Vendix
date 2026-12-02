@@ -545,13 +545,15 @@ export class MarketingAdCreativesService {
               );
               subscriber.next({
                 type: 'ai-chunk',
-                data: JSON.stringify({
-                  type: 'completed',
-                  creative: savedCreative,
-                  usage: chunk.usage,
-                  model: chunk.model,
-                  revisedPrompt: chunk.revisedPrompt,
-                }),
+                data: JSON.stringify(
+                  withoutClientCost({
+                    type: 'completed',
+                    creative: savedCreative,
+                    usage: chunk.usage,
+                    model: chunk.model,
+                    revisedPrompt: chunk.revisedPrompt,
+                  }),
+                ),
               } as MessageEvent);
 
               // Post copy runs only after image succeeds — saves tokens on failure.
@@ -1420,7 +1422,7 @@ export class MarketingAdCreativesService {
           completed_at: new Date(),
           updated_at: new Date(),
           generation_metadata: {
-            usage: chunk.usage || null,
+            usage: withoutClientCost({ usage: chunk.usage || null }).usage,
             revised_prompt: chunk.revisedPrompt || null,
             qr_overlay: Boolean(composedImage),
           },
@@ -2287,7 +2289,7 @@ export class MarketingAdCreativesService {
       upload.thumbKey || null,
       chunk.model || null,
       JSON.stringify({
-        usage: chunk.usage || null,
+        usage: withoutClientCost({ usage: chunk.usage || null }).usage,
         revised_prompt: chunk.revisedPrompt || null,
         qr_overlay: Boolean(chunk.qrOverlay),
       }),
