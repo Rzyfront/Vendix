@@ -1,5 +1,8 @@
 import { jobOrigin } from '../../../../common/queue/job-origin';
-import { TRIAL_CONVERSION_SNAPSHOT_KEY } from './trial-conversion-snapshot';
+import {
+  TRIAL_CONVERSION_SNAPSHOT_KEY,
+  restoreTrialConversionSnapshotInTx,
+} from './trial-conversion-snapshot';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -2848,6 +2851,7 @@ export class SubscriptionPaymentService {
           store_id: true,
           state: true,
           pending_revert_state: true,
+          pending_change_kind: true,
         },
       });
 
@@ -2876,6 +2880,17 @@ export class SubscriptionPaymentService {
             payload: { invoice_id: invoiceId },
           },
         );
+        // S7: a failed trial→paid charge puts the original trial back (default
+        // plan, prices, period, trial end) instead of the paid plan in 'trial'.
+        if (
+          subForRevert.pending_revert_state === 'trial' &&
+          subForRevert.pending_change_kind === 'trial_conversion'
+        ) {
+          await restoreTrialConversionSnapshotInTx(
+            client as Prisma.TransactionClient,
+            subForRevert.id,
+          );
+        }
       }
     } catch (revertErr: any) {
       this.logger.warn(

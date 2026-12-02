@@ -1283,6 +1283,98 @@ describe('SubscriptionPaymentService', () => {
       );
     });
 
+    it('restores the trial snapshot when a trial_conversion charge fails (S7)', async () => {
+      prismaMock.subscription_invoices.findUnique.mockResolvedValue(
+        invoiceFixture({ id: 502 }),
+      );
+      prismaMock.subscription_payments.create.mockResolvedValue({ id: 90 });
+      prismaMock.subscription_payments.update.mockResolvedValue({
+        id: 90,
+        state: 'failed',
+      });
+      prismaMock.store_subscriptions.findFirst = jest.fn().mockResolvedValue({
+        id: 201,
+        store_id: 11,
+        state: 'pending_payment',
+        pending_revert_state: 'trial',
+        pending_change_kind: 'trial_conversion',
+      });
+      prismaMock.store_subscriptions.findUnique = jest.fn().mockResolvedValue({
+        id: 201,
+        metadata: {
+          pending_coupon_code: 'X',
+          trial_conversion_snapshot: {
+            plan_id: 1,
+            effective_price: '0',
+            vendix_base_price: '0',
+            partner_margin_amount: '0',
+            current_period_start: '2026-12-01T00:00:00.000Z',
+            current_period_end: '2026-12-15T00:00:00.000Z',
+            next_billing_at: null,
+            trial_ends_at: '2026-12-15T00:00:00.000Z',
+            resolved_features: { ai: true },
+          },
+        },
+      });
+      prismaMock.store_subscriptions.update = jest
+        .fn()
+        .mockResolvedValue({ id: 201 });
+      wompiProcessorMock.processPayment.mockResolvedValue({
+        success: false,
+        message: 'Card declined',
+      });
+
+      await service.charge(502);
+
+      expect(stateServiceMock.transitionInTx).toHaveBeenCalledWith(
+        expect.anything(),
+        11,
+        'trial',
+        expect.anything(),
+      );
+      const restore = prismaMock.store_subscriptions.update.mock.calls
+        .map((c: any[]) => c[0])
+        .find((arg: any) => arg.data.plan_id === 1);
+      expect(restore).toBeDefined();
+      expect(restore.data.trial_ends_at).toEqual(
+        new Date('2026-12-15T00:00:00.000Z'),
+      );
+      expect(restore.data.metadata).toEqual({ pending_coupon_code: 'X' });
+    });
+
+    it('does not touch plan fields when a non-trial pending change fails', async () => {
+      prismaMock.subscription_invoices.findUnique.mockResolvedValue(
+        invoiceFixture({ id: 503 }),
+      );
+      prismaMock.subscription_payments.create.mockResolvedValue({ id: 91 });
+      prismaMock.subscription_payments.update.mockResolvedValue({
+        id: 91,
+        state: 'failed',
+      });
+      prismaMock.store_subscriptions.findFirst = jest.fn().mockResolvedValue({
+        id: 202,
+        store_id: 12,
+        state: 'pending_payment',
+        pending_revert_state: 'active',
+        pending_change_kind: 'upgrade',
+      });
+      prismaMock.store_subscriptions.update = jest
+        .fn()
+        .mockResolvedValue({ id: 202 });
+      wompiProcessorMock.processPayment.mockResolvedValue({
+        success: false,
+        message: 'Card declined',
+      });
+
+      await service.charge(503);
+
+      const calls = prismaMock.store_subscriptions.update.mock.calls.map(
+        (c: any[]) => c[0],
+      );
+      expect(calls).toHaveLength(1);
+      expect(calls[0].data.plan_id).toBeUndefined();
+    });
+
     it('skips revert when no pending change linked to the invoice', async () => {
       prismaMock.subscription_invoices.findUnique.mockResolvedValue(
         invoiceFixture({ id: 501 }),
