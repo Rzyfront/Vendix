@@ -16,6 +16,8 @@ import { AILoggingService } from '../../../ai-engine/ai-logging.service';
 import { ResponseService } from '../../../common/responses/response.service';
 import { CreateAIConfigDto, UpdateAIConfigDto, AIConfigQueryDto } from './dto';
 import { AIAppHealthQueryDto } from './dto/ai-app-health-query.dto';
+import { AICostReportQueryDto } from './dto/ai-cost-report-query.dto';
+import { AICostReportService } from './ai-cost-report.service';
 import { RolesGuard } from '../../auth/guards/roles.guard';
 import { Roles } from '../../auth/decorators/roles.decorator';
 import { UserRole } from '../../auth/enums/user-role.enum';
@@ -29,6 +31,7 @@ export class AIEngineController {
     private readonly aiEngineConfigService: AIEngineConfigService,
     private readonly aiLoggingService: AILoggingService,
     private readonly responseService: ResponseService,
+    private readonly costReportService: AICostReportService,
   ) {}
 
   @Post()
@@ -127,6 +130,24 @@ export class AIEngineController {
       app_key: query.app_key,
     });
     return this.responseService.success(report, 'AI app health retrieved');
+  }
+
+  /**
+   * Internal cost report (T5, R21, R27): tokens and real USD cost in a date
+   * range — overall, by store, model, tool, agent/app and flow. Super admin
+   * only (class guard); never exposed to a store.
+   */
+  @Get('cost-report')
+  @ApiOperation({
+    summary: 'AI cost report (overall, store, model, tool, agent, flow)',
+  })
+  @ApiResponse({ status: 200, description: 'AI cost report retrieved' })
+  async getCostReport(@Query() query: AICostReportQueryDto) {
+    const report = await this.costReportService.getReport({
+      date_from: query.date_from ? new Date(query.date_from) : undefined,
+      date_to: query.date_to ? new Date(query.date_to) : undefined,
+    });
+    return this.responseService.success(report, 'AI cost report retrieved');
   }
 
   @Get('tools')
