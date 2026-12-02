@@ -1,6 +1,6 @@
 import { providerDisplayName } from '../../../../../shared/utils/provider-display-name';
 import { Injectable, signal, computed, inject, DestroyRef, effect, untracked } from '@angular/core';
-import { Observable, defer, of, throwError, forkJoin } from 'rxjs';
+import { AsyncSubject, Observable, defer, of, throwError, forkJoin } from 'rxjs';
 import {
   catchError,
   delay,
@@ -8,6 +8,7 @@ import {
   tap,
   debounceTime,
   distinctUntilChanged,
+  finalize,
   switchMap,
 } from 'rxjs/operators';
 import { toObservable, takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -652,8 +653,23 @@ export class PosCartService {
     const orphanIds = this.stationBookings.posCreatedBookingIds(
       this.cartState().items,
     );
-    this.stationBookings.cancelOrphanBookings(orphanIds).subscribe();
-    return this.clearCart();
+    // The cancel runs on its own subscription (not tied to the caller), as
+    // before; its result is only read to warn the cashier.
+    const failed$ = new AsyncSubject<number[]>();
+    this.stationBookings.cancelOrphanBookings(orphanIds).subscribe(failed$);
+    return forkJoin([failed$, this.clearCart()]).pipe(
+      switchMap(([notCancelled, state]) =>
+        // QUI-649 (r3 P3-3): the cart is emptied, but a booking stayed alive.
+        notCancelled.length > 0
+          ? throwError(
+              () =>
+                new StationBookingCartError(
+                  'Carrito vaciado, pero la reserva no se pudo cancelar y sigue ocupando la estación: cancélala desde Reservas.',
+                ),
+            )
+          : of(state),
+      ),
+    );
   }
 
   /**
@@ -999,7 +1015,13 @@ export class PosCartService {
     resolved: Array<{ item: any; product: Product | null }>,
   ): CartState {
     const discounts = this.mapOrderPromotionsToDiscounts(order);
-    const bookingRows = Array.isArray(order?.bookings) ? order.bookings : [];
+    // QUI-649 (r3 P1-1) — `order.bookings` also lists cancelled bookings
+    // (a line removed by PUT /items keeps its cancelled booking on the
+    // order). Only live ones may reach a line or the payment ids: the PUT
+    // rejects any other `booking_id` (SERVICE_BOOKING_001).
+    const bookingRows = (Array.isArray(order?.bookings) ? order.bookings : []).filter(
+      isLiveOrderBooking,
+    );
     const pendingBookings = bookingRows.map((b: any) => ({
       id: Number(b.id || 0),
       booking_number: b.booking_number || '',
@@ -1511,6 +1533,10 @@ export class PosCartService {
       Number(request.block['booking_id'] ?? request.block['id'] ?? 0) > 0
     );
     const addsLine = adoptedOrderId != null && isNew && request.line != null;
+    // QUI-649 (r3 P3-4) — a saved booking (with id) scheduled from the grid
+    // on a free cart still needs its line: it is added locally, as
+    // `addScheduledServiceToCart` did before.
+    const addsSavedLine = adoptedOrderId == null && !isNew && request.line != null;
     const link =
       adoptedOrderId == null
         ? {}
@@ -1518,15 +1544,21 @@ export class PosCartService {
           ? { orderless: true }
           : { orderId: adoptedOrderId };
 
-    return this.stationBookings
-      .persistScheduledStationBooking(
+    // QUI-649 (r3 P2-2) — booking created here that has neither reached the
+    // cart nor been cancelled yet. If the caller unsubscribes in between
+    // (the POS route is left while "Agendando"), `finalize` cancels it: the
+    // compensation must not depend on the component's lifecycle.
+    let unsettledBookingId = 0;
+    return defer(() =>
+      this.stationBookings.persistScheduledStationBooking(
         request.block,
         request.fallbackCustomerId ?? null,
         link,
-      )
-      .pipe(
+      ),
+    ).pipe(
         switchMap((booking: any) => {
           const bookingId = Number(booking?.id ?? booking?.booking_id ?? 0);
+          if (isNew) unsettledBookingId = bookingId;
           const result = (
             outcome: StationBookingScheduled['outcome'],
             state: CartState,
@@ -1553,6 +1585,15 @@ export class PosCartService {
               catchError((err) => this.discardScheduledBooking(bookingId, err)),
             );
           }
+          if (addsSavedLine) {
+            const line = request.line!;
+            return defer(() =>
+              this.addToCart({
+                ...line,
+                booking: { ...(line.booking ?? {}), booking_id: bookingId },
+              } as AddToCartRequest),
+            ).pipe(map((state) => result('added', state)));
+          }
           if (adoptedOrderId != null || !isNew) {
             return of(result('attached', this.cartState()));
           }
@@ -1575,6 +1616,18 @@ export class PosCartService {
             map(({ state, warnings }) => result('adopted', state, warnings)),
             catchError((err) => this.discardScheduledBooking(bookingId, err)),
           );
+        }),
+        // In the cart, or its cancel already ran (discardScheduledBooking).
+        tap({
+          next: () => (unsettledBookingId = 0),
+          error: () => (unsettledBookingId = 0),
+        }),
+        finalize(() => {
+          if (unsettledBookingId > 0) {
+            const orphan = unsettledBookingId;
+            unsettledBookingId = 0;
+            this.stationBookings.cancelOrphanBookings([orphan]).subscribe();
+          }
         }),
       );
   }
@@ -1702,6 +1755,16 @@ export class PosCartService {
       return of({ fresh: base, local, outdated: false });
     }
 
+    // QUI-649 (r3 P2-1) — "changed" means the lines sent changed, not any
+    // `cartState.set` (promotions refresh, rates, customer hydration).
+    const carryOf = (state: CartState) =>
+      JSON.stringify(
+        this.serializeItemsForAdoptedOrder(
+          state.items.filter((item) => item.id !== options.replacesItemId),
+        ),
+      );
+    const sent = carryOf(local);
+
     return this.posApi
       .updateOrderItems(
         orderId,
@@ -1710,10 +1773,12 @@ export class PosCartService {
       .pipe(
         switchMap(() => this.fetchOrderState(orderId)),
         switchMap((fresh) => {
-          const changed = this.cartState() !== local;
-          return changed && attempt < 2
-            ? this.carryLocalCartInto(orderId, base, options, attempt + 1)
-            : of({ fresh, local, outdated: changed });
+          const latest = this.cartState();
+          const changed = carryOf(latest) !== sent;
+          if (changed && attempt < 2) {
+            return this.carryLocalCartInto(orderId, base, options, attempt + 1);
+          }
+          return of({ fresh, local: changed ? local : latest, outdated: changed });
         }),
       );
   }
@@ -3947,6 +4012,17 @@ export interface StationBookingScheduled {
 
 const nullableId = (value: unknown): number | null =>
   value == null || value === '' ? null : Number(value);
+
+/**
+ * QUI-649 (r3 P1-1) — a booking the order can still hold: `pending` or
+ * `confirmed`, the only states `PUT /items` accepts. A row without status
+ * (older payloads) is kept.
+ */
+export function isLiveOrderBooking(row: { status?: string | null } | null | undefined): boolean {
+  if (!row) return false;
+  const status = row.status == null ? '' : String(row.status).toLowerCase();
+  return status === '' || status === 'pending' || status === 'confirmed';
+}
 
 /**
  * QUI-649 (P1-2) — assigns the order's bookings to its lines, each booking
