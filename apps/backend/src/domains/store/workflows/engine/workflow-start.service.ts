@@ -113,12 +113,8 @@ export class WorkflowStartService {
     return this.aiPlan ? this.aiPlan.isLocked(ctx.store_id, definition) : false;
   }
 
-  private async assertAiPlan(
-    ctx: WorkflowCallContext,
-    definition: WorkflowDefinitionV1,
-    flowName?: string | null,
-  ): Promise<void> {
-    if (this.aiPlan) await this.aiPlan.assertDefinitionAllowed(ctx.store_id, definition, flowName);
+  private async assertAiPlan(ctx: WorkflowCallContext, definition: WorkflowDefinitionV1): Promise<void> {
+    if (this.aiPlan) await this.aiPlan.assertDefinitionAllowed(ctx.store_id, definition);
   }
 
   /**
@@ -171,7 +167,7 @@ export class WorkflowStartService {
     }
     // P2.11: a switched-off flow starts nothing new.
     if (def.is_enabled === false) throw new VendixHttpException(ErrorCodes.WORKFLOW_DISABLED);
-    await this.assertAiPlan(ctx, definition, def.name);
+    await this.assertAiPlan(ctx, definition);
     await this.assertMayStart(tx, ctx, definition);
     const stage = startStage(definition);
     if (!stage) throw new VendixHttpException(ErrorCodes.WORKFLOW_STAGE_NOT_FOUND);
@@ -456,7 +452,7 @@ export class WorkflowStartService {
     }
     if (def.is_enabled === false) throw new VendixHttpException(ErrorCodes.WORKFLOW_DISABLED);
     const definition = await this.loader.loadDefinition(tx, def.published_version_id);
-    await this.assertAiPlan(ctx, definition, def.name);
+    await this.assertAiPlan(ctx, definition);
     const trigger = (definition.triggers ?? []).find(
       (t) => t.kind === 'event' && t.event === input.event,
     );
@@ -529,7 +525,7 @@ export class WorkflowStartService {
     }
     if (def.is_enabled === false) throw new VendixHttpException(ErrorCodes.WORKFLOW_DISABLED);
     const definition = await this.loader.loadDefinition(tx, def.published_version_id);
-    await this.assertAiPlan(ctx, definition, def.name);
+    await this.assertAiPlan(ctx, definition);
     const trigger = (definition.triggers ?? []).find(
       (t) =>
         t.kind === input.kind &&

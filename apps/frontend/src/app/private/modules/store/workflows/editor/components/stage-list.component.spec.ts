@@ -2,7 +2,7 @@ import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
-import { WorkflowAiPlanService } from '../../services/workflow-ai-plan.service';
+import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 import { WorkflowEditorStore } from '../workflow-editor.store';
 import { CanvasPaletteComponent } from './canvas/canvas-palette.component';
 import { AI_NODE_PALETTE, STAGE_PALETTE } from './canvas/canvas.utils';
@@ -10,7 +10,7 @@ import { StageListComponent } from './stage-list.component';
 
 describe('QUI-1094 · nodos de IA al agregar etapas', () => {
   let store: { draft: ReturnType<typeof signal>; selectedKey: ReturnType<typeof signal>; issuesByStage: ReturnType<typeof signal>; addStage: jasmine.Spy };
-  let aiPlan: jasmine.SpyObj<WorkflowAiPlanService>;
+  let paywall: jasmine.SpyObj<PlanPaywallService>;
 
   beforeEach(() => {
     store = {
@@ -19,7 +19,7 @@ describe('QUI-1094 · nodos de IA al agregar etapas', () => {
       issuesByStage: signal(new Map()),
       addStage: jasmine.createSpy('addStage').and.returnValue('llm'),
     };
-    aiPlan = jasmine.createSpyObj('WorkflowAiPlanService', ['allowAiNode', 'ensureLoaded', 'openPaywall']);
+    paywall = jasmine.createSpyObj('PlanPaywallService', ['requireFeature']);
     TestBed.configureTestingModule({
       imports: [StageListComponent, CanvasPaletteComponent],
       providers: [
@@ -27,7 +27,7 @@ describe('QUI-1094 · nodos de IA al agregar etapas', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: WorkflowEditorStore, useValue: store },
-        { provide: WorkflowAiPlanService, useValue: aiPlan },
+        { provide: PlanPaywallService, useValue: paywall },
       ],
     });
   });
@@ -36,24 +36,24 @@ describe('QUI-1094 · nodos de IA al agregar etapas', () => {
   const form = STAGE_PALETTE.find((e) => e.type === 'form')!;
 
   it('con el interruptor, agrega el nodo LLM como paso de IA con su tarea', () => {
-    aiPlan.allowAiNode.and.returnValue(true);
+    paywall.requireFeature.and.returnValue(true);
     const c = TestBed.createComponent(StageListComponent).componentInstance;
     c.addEntry(llm);
     expect(store.addStage).toHaveBeenCalledWith('ai', 'draft');
   });
 
   it('sin el interruptor, el nodo de IA no se agrega (el gate abre el paywall)', () => {
-    aiPlan.allowAiNode.and.returnValue(false);
+    paywall.requireFeature.and.returnValue(false);
     const c = TestBed.createComponent(StageListComponent).componentInstance;
     c.addEntry(llm);
-    expect(aiPlan.allowAiNode).toHaveBeenCalled();
+    expect(paywall.requireFeature).toHaveBeenCalledWith('ai_workflow_nodes');
     expect(store.addStage).not.toHaveBeenCalled();
   });
 
   it('los pasos que no son de IA no pasan por el gate de plan', () => {
     const c = TestBed.createComponent(StageListComponent).componentInstance;
     c.addEntry(form);
-    expect(aiPlan.allowAiNode).not.toHaveBeenCalled();
+    expect(paywall.requireFeature).not.toHaveBeenCalled();
     expect(store.addStage).toHaveBeenCalledWith('form', undefined);
   });
 

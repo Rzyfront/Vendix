@@ -70,7 +70,6 @@ import { WorkflowMetricsService } from './metrics/workflow-metrics.service';
 import { WorkflowAnalyticsService } from './metrics/workflow-analytics.service';
 import { WorkflowAiService } from './ai/workflow-ai.service';
 import { WorkflowAiUsageController } from './ai/workflow-ai-usage.controller';
-import { WorkflowAiPlanController } from './ai/workflow-ai-plan.controller';
 import { WorkflowAiPlanService } from './ai/workflow-ai-plan.service';
 import { WorkflowAiUsageService } from './ai/workflow-ai-usage.service';
 import { WorkflowInsightsController } from './ai/workflow-insights.controller';
@@ -184,8 +183,6 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     WorkflowAnalyticsController,
     // P6.3/P6.4: AI consumption of the plan and weekly AI summaries.
     WorkflowAiUsageController,
-    // QUI-1094: plan switch «Nodos de IA en flujos» (editor + paywall).
-    WorkflowAiPlanController,
     WorkflowInsightsController,
     WorkGroupsController,
     DocumentFilesController,

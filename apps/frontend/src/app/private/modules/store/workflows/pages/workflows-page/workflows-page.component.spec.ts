@@ -38,7 +38,7 @@ describe('WorkflowsPageComponent', () => {
     api.listDefinitions.and.returnValue(of(list([row])) as never);
     api.listInstances.and.returnValue(of(list([])) as never);
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']);
-    aiPlan = jasmine.createSpyObj('WorkflowAiPlanService', ['ensureLoaded', 'openPaywall', 'allowAiNode']);
+    aiPlan = jasmine.createSpyObj('WorkflowAiPlanService', ['openPaywall', 'allowAiNode']);
     TestBed.configureTestingModule({
       imports: [WorkflowsPageComponent],
       providers: [
@@ -183,7 +183,6 @@ describe('WorkflowsPageComponent', () => {
       expect(view.status_badge).toBe('ai_locked');
       expect(view.enabled_text).toContain('nodos de IA');
       expect(text()).toContain('Inactivo · mejora tu plan');
-      expect(aiPlan.ensureLoaded).toHaveBeenCalled();
     });
 
     it('intentar encenderlo abre el paywall y no llama al servidor', async () => {

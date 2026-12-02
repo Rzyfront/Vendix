@@ -351,7 +351,6 @@ export class WorkflowEditorPageComponent implements OnInit {
       return;
     }
     this.lookups.load();
-    this.aiPlan.ensureLoaded();
     this.store.load(id);
   }
 

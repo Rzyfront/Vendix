@@ -519,7 +519,6 @@ export class WorkflowsPageComponent implements OnInit {
         // Only the filter options: the list below reports its own load error.
         error: () => undefined,
       });
-    this.aiPlan.ensureLoaded();
     this.loadStats();
     this.load();
   }
