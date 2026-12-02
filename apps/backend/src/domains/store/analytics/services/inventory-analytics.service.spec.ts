@@ -315,124 +315,383 @@ describe('InventoryAnalyticsService', () => {
 
   // ==================== DATA-SCOPE-1 ====================
 
-  describe('getInventorySummary (DATA-SCOPE-1: one scope universe)', () => {
-    it('counts come from the scoped store products; value AND quantity come from the valuation (same universe), never the product loop', async () => {
-      // Scoped product universe: 3 SKUs -> 1 out_of_stock (0), 1 low (<=5), 1 in.
-      prisma.products.findMany.mockResolvedValue([
-        { id: 1, stock_quantity: 0, min_stock_level: 0, reorder_point: 5 },
-        { id: 2, stock_quantity: 3, min_stock_level: 0, reorder_point: 5 },
-        { id: 3, stock_quantity: 50, min_stock_level: 0, reorder_point: 5 },
-      ]);
+  describe('getInventorySummary (QUI-616: one stock_levels snapshot)', () => {
+    /** Stock row as returned by the valuation reader's stock_levels.findMany. */
+    function stockRow(row: {
+      product_id: number;
+      location_id?: number;
+      product_variant_id?: number | null;
+      quantity_on_hand: number;
+      cost_per_unit?: number | null;
+    }) {
+      const locationId = row.location_id ?? 1;
+      return {
+        location_id: locationId,
+        product_id: row.product_id,
+        product_variant_id: row.product_variant_id ?? null,
+        quantity_on_hand: row.quantity_on_hand,
+        cost_per_unit: row.cost_per_unit ?? null,
+        inventory_locations: {
+          id: locationId,
+          name: `Bodega ${locationId}`,
+          store_id: 1,
+        },
+        products: { cost_price: 999 },
+        product_variants: null,
+      };
+    }
 
-      // Valuation is authoritative for value + on-hand quantity (store universe).
-      //
-      // La forma es `{ rows, coverage, totals }`, no un arreglo suelto: el total
-      // viaja junto a su cobertura de costo porque un valor calculado sobre
-      // unidades sin costo registrado está SUBESTIMADO, y sin la cobertura al
-      // lado "vale poco" y "no sabemos cuánto vale" se ven idénticos.
-      const valuationSpy = jest
-        .spyOn(service, 'getInventoryValuation')
-        .mockResolvedValue({
-          rows: [
-            {
-              location_id: 1,
-              location_name: 'A',
-              total_quantity: 200,
-              total_value: 5000,
-              average_cost: 25,
-              percentage_of_total: 100,
-            },
-          ],
-          coverage: {
-            units_total: 200,
-            units_without_cost: 0,
-            coverage_ratio: 1,
-            is_authoritative: true,
-          },
-          totals: {
-            total_quantity: 200,
-            total_value: 5000,
-            average_cost: 25,
-            total_locations: 1,
-          },
-        } as any);
+    /** Tracked product of the current store (scoped client). */
+    function trackedProduct(id: number, reorder_point = 5) {
+      // stock_quantity is the DENORMALIZED total; it is deliberately wrong here
+      // so any count derived from it fails the assertions.
+      return { id, stock_quantity: 777, min_stock_level: 0, reorder_point };
+    }
 
-      const summary = await service.getInventorySummary({} as any);
-
-      expect(summary.total_sku_count).toBe(3);
-      expect(summary.out_of_stock_count).toBe(1);
-      expect(summary.low_stock_count).toBe(1);
-
-      // The fix: value AND quantity are from the valuation (same universe), NOT
-      // the product loop (which would total 53 units, not 200).
-      expect(summary.total_stock_value).toBe(5000);
-      expect(summary.total_quantity_on_hand).toBe(200);
-
-      // The counts read the scoped client, never an org-wide withoutScope read.
-      expect(prisma.products.findMany).toHaveBeenCalledTimes(1);
-      expect(prisma.withoutScope).not.toHaveBeenCalled();
-      expect(valuationSpy).toHaveBeenCalledTimes(1);
-    });
-
-    // ==================== QUI-553 ====================
-
-    it('QUI-553: the product universe stays the STORE even for an ORGANIZATION-scope org — never withoutScope + stores.organization_id', async () => {
-      // Store products of the CURRENT store only: 2 SKUs -> 1 agotado, 1 sano.
-      prisma.products.findMany.mockResolvedValue([
-        { id: 1, stock_quantity: 0, min_stock_level: 0, reorder_point: 5 },
-        { id: 2, stock_quantity: 100, min_stock_level: 0, reorder_point: 5 },
-      ]);
-
-      // Any org-wide read would have to come through withoutScope(); if the
-      // service ever widens the universe again, this spy catches it.
-      const orgProductsFindMany = jest.fn().mockResolvedValue([
-        { id: 1, stock_quantity: 0, min_stock_level: 0, reorder_point: 5 },
-        { id: 2, stock_quantity: 100, min_stock_level: 0, reorder_point: 5 },
-        { id: 3, stock_quantity: 0, min_stock_level: 0, reorder_point: 5 },
-      ]);
+    /**
+     * Wires the readers the snapshot walks: stock_levels + cost layers through
+     * withoutScope() (store filter explicit), plus an org-wide products spy
+     * that must never be used.
+     */
+    function mockSnapshot(options: {
+      products: ReturnType<typeof trackedProduct>[];
+      stockLevels: ReturnType<typeof stockRow>[];
+      layers?: Array<{
+        product_id: number;
+        product_variant_id: number | null;
+        location_id: number;
+        quantity_remaining: number;
+        unit_cost: number;
+      }>;
+    }) {
+      prisma.products.findMany.mockResolvedValue(options.products);
+      const stockLevelsFindMany = jest
+        .fn()
+        .mockResolvedValue(options.stockLevels);
+      const costLayersFindMany = jest
+        .fn()
+        .mockResolvedValue(options.layers ?? []);
+      const snapshotsFindMany = jest.fn().mockResolvedValue([]);
+      const orgProductsFindMany = jest.fn().mockResolvedValue([]);
       prisma.withoutScope.mockReturnValue({
+        stock_levels: { findMany: stockLevelsFindMany },
+        inventory_cost_layers: { findMany: costLayersFindMany },
+        inventory_valuation_snapshots: { findMany: snapshotsFindMany },
         products: { findMany: orgProductsFindMany },
       });
+      return {
+        stockLevelsFindMany,
+        costLayersFindMany,
+        snapshotsFindMany,
+        orgProductsFindMany,
+      };
+    }
 
-      jest.spyOn(service, 'getInventoryValuation').mockResolvedValue({
-        rows: [
+    it('regression: total_stock_value, units and cost coverage are IDENTICAL to Valoración for the same store', async () => {
+      mockSnapshot({
+        products: [trackedProduct(1), trackedProduct(2), trackedProduct(3)],
+        stockLevels: [
+          // 5 units costed by layers: 5 x 10 = 50.
+          stockRow({ product_id: 1, quantity_on_hand: 5, cost_per_unit: 99 }),
+          // No layer, unit cost recorded: 3 x 4 = 12.
+          stockRow({ product_id: 2, quantity_on_hand: 3, cost_per_unit: 4 }),
+          // No layer, no unit cost: enters at 0 and is flagged.
+          stockRow({ product_id: 3, quantity_on_hand: 2 }),
+        ],
+        layers: [
           {
+            product_id: 1,
+            product_variant_id: null,
             location_id: 1,
-            location_name: 'A',
-            total_quantity: 10,
-            total_value: 100,
-            average_cost: 10,
-            percentage_of_total: 100,
+            quantity_remaining: 5,
+            unit_cost: 10,
           },
         ],
-        coverage: {
-          units_total: 10,
-          units_without_cost: 0,
-          coverage_ratio: 1,
-          is_authoritative: true,
-        },
-        totals: {
-          total_quantity: 10,
-          total_value: 100,
-          average_cost: 10,
-          total_locations: 1,
-        },
-      } as any);
+      });
 
       const summary = await service.getInventorySummary({} as any);
+      const valuation = await service.getInventoryValuation({} as any);
+
+      expect(summary.total_stock_value).toBe(62);
+      expect(summary.total_stock_value).toBe(valuation.totals.total_value);
+      expect(summary.total_quantity_on_hand).toBe(10);
+      expect(summary.total_quantity_on_hand).toBe(
+        valuation.totals.total_quantity,
+      );
+      expect(summary.coverage).toEqual(valuation.coverage);
+      expect(summary.coverage).toEqual({
+        units_total: 10,
+        units_without_cost: 2,
+        coverage_ratio: 0.8,
+        is_authoritative: false,
+      });
+      // One SKU (product 3) has stock that entered the value at 0.
+      expect(summary.skus_without_cost_layer).toBe(1);
+    });
+
+    it('regression: Valoración rows per warehouse are unchanged by the shared reader (value, unauditable units, average cost, share)', async () => {
+      mockSnapshot({
+        products: [trackedProduct(1), trackedProduct(2), trackedProduct(3)],
+        stockLevels: [
+          // Bodega 1: 5 units costed by layers (5 x 10 = 50) ...
+          stockRow({ product_id: 1, location_id: 1, quantity_on_hand: 5, cost_per_unit: 99 }),
+          // ... plus 2 units with no layer and no unit cost: value 0, unauditable.
+          stockRow({ product_id: 3, location_id: 1, quantity_on_hand: 2 }),
+          // Bodega 2: no layer, unit cost recorded: 3 x 4 = 12.
+          stockRow({ product_id: 2, location_id: 2, quantity_on_hand: 3, cost_per_unit: 4 }),
+        ],
+        layers: [
+          {
+            product_id: 1,
+            product_variant_id: null,
+            location_id: 1,
+            quantity_remaining: 5,
+            unit_cost: 10,
+          },
+        ],
+      });
+
+      const valuation = await service.getInventoryValuation({} as any);
+
+      // Same shape and figures the pre-QUI-616 inline aggregation produced,
+      // sorted by value (desc).
+      expect(valuation.rows).toEqual([
+        {
+          location_id: 1,
+          location_name: 'Bodega 1',
+          total_quantity: 7,
+          total_value: 50,
+          unauditable_quantity: 2,
+          average_cost: 50 / 7,
+          percentage_of_total: (50 / 62) * 100,
+        },
+        {
+          location_id: 2,
+          location_name: 'Bodega 2',
+          total_quantity: 3,
+          total_value: 12,
+          unauditable_quantity: 0,
+          average_cost: 4,
+          percentage_of_total: (12 / 62) * 100,
+        },
+      ]);
+      expect(valuation.totals).toEqual({
+        total_quantity: 10,
+        total_value: 62,
+        average_cost: 6.2,
+        total_locations: 2,
+      });
+    });
+
+    it('a product with no reorder_point nor min_stock_level is classified with the store settings threshold', async () => {
+      prisma.store_settings.findFirst.mockResolvedValue({
+        settings: { inventory: { low_stock_threshold: 4 } },
+      });
+      mockSnapshot({
+        // reorder_point 0 and min_stock_level 0 -> fall back to settings (4).
+        products: [trackedProduct(1, 0), trackedProduct(2, 0)],
+        stockLevels: [
+          stockRow({ product_id: 1, quantity_on_hand: 4, cost_per_unit: 1 }),
+          // 5 > 4: in stock (with the default threshold of 10 it would be low).
+          stockRow({ product_id: 2, quantity_on_hand: 5, cost_per_unit: 1 }),
+        ],
+      });
+
+      const summary = await service.getInventorySummary({} as any);
+
+      expect(summary.total_sku_count).toBe(2);
+      expect(summary.low_stock_count).toBe(1);
+      expect(summary.out_of_stock_count).toBe(0);
+      expect(summary.low_stock_percentage).toBe(50);
+    });
+
+    it('an untracked product with stock enters the value and units, never the SKU counts nor skus_without_cost_layer', async () => {
+      mockSnapshot({
+        // Only tracked products form the SKU universe (8 and 9 are untracked).
+        products: [trackedProduct(1), trackedProduct(2)],
+        stockLevels: [
+          stockRow({ product_id: 1, quantity_on_hand: 20, cost_per_unit: 1 }),
+          // Tracked, no cost: one SKU without cost.
+          stockRow({ product_id: 2, quantity_on_hand: 3 }),
+          // Untracked with cost: 6 x 2 = 12 in the value.
+          stockRow({ product_id: 9, quantity_on_hand: 6, cost_per_unit: 2 }),
+          // Untracked without cost: in the uncosted units, not a SKU.
+          stockRow({ product_id: 8, quantity_on_hand: 4 }),
+        ],
+      });
+
+      const summary = await service.getInventorySummary({} as any);
+      const valuation = await service.getInventoryValuation({} as any);
+
+      expect(summary.total_sku_count).toBe(2);
+      expect(summary.out_of_stock_count).toBe(0);
+      expect(summary.low_stock_count).toBe(1);
+      expect(summary.total_quantity_on_hand).toBe(33);
+      expect(summary.total_stock_value).toBe(32);
+      expect(summary.total_stock_value).toBe(valuation.totals.total_value);
+      expect(summary.coverage.units_without_cost).toBe(7);
+      expect(summary.skus_without_cost_layer).toBe(1);
+    });
+
+    it('starts the independent reads together instead of one after another', async () => {
+      const { costLayersFindMany } = mockSnapshot({
+        products: [trackedProduct(1)],
+        stockLevels: [],
+      });
+      let releaseStock!: (rows: unknown[]) => void;
+      const stockLevelsFindMany = jest.fn(
+        () => new Promise((resolve) => (releaseStock = resolve)),
+      );
+      prisma.withoutScope.mockReturnValue({
+        stock_levels: { findMany: stockLevelsFindMany },
+        inventory_cost_layers: { findMany: costLayersFindMany },
+      });
+
+      const pending = service.getInventorySummary({} as any);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // stock_levels has not answered yet, and every other read already ran.
+      expect(costLayersFindMany).toHaveBeenCalledTimes(1);
+      expect(prisma.products.findMany).toHaveBeenCalledTimes(1);
+      expect(prisma.store_settings.findFirst).toHaveBeenCalledTimes(2);
+
+      releaseStock([
+        stockRow({ product_id: 1, quantity_on_hand: 4, cost_per_unit: 1 }),
+      ]);
+      const summary = await pending;
+      expect(summary.total_quantity_on_hand).toBe(4);
+    });
+
+    it('counts and percentages come from the SAME stock_levels universe, never products.stock_quantity', async () => {
+      mockSnapshot({
+        products: [
+          trackedProduct(1),
+          trackedProduct(2),
+          trackedProduct(3),
+          trackedProduct(4),
+        ],
+        stockLevels: [
+          stockRow({ product_id: 1, quantity_on_hand: 0, cost_per_unit: 1 }),
+          stockRow({ product_id: 2, quantity_on_hand: 3, cost_per_unit: 1 }),
+          stockRow({ product_id: 3, quantity_on_hand: 50, cost_per_unit: 1 }),
+          stockRow({ product_id: 4, quantity_on_hand: 5, cost_per_unit: 1 }),
+        ],
+      });
+
+      const summary = await service.getInventorySummary({} as any);
+
+      expect(summary.total_sku_count).toBe(4);
+      expect(summary.out_of_stock_count).toBe(1);
+      expect(summary.low_stock_count).toBe(2);
+      expect(summary.out_of_stock_percentage).toBe(25);
+      expect(summary.low_stock_percentage).toBe(50);
+      // Units on hand are the same rows the counts were classified on (58),
+      // not the denormalized 4 x 777.
+      expect(summary.total_quantity_on_hand).toBe(58);
+      expect(summary.total_stock_value).toBe(58);
+      expect(summary.skus_without_cost_layer).toBe(0);
+      expect(summary.coverage.is_authoritative).toBe(true);
+    });
+
+    it('a product in two warehouses (one empty) and with two variants is ONE SKU, not out of stock', async () => {
+      mockSnapshot({
+        products: [trackedProduct(1), trackedProduct(2, 3)],
+        stockLevels: [
+          // Product 1: warehouse 1 empty, warehouse 2 has 30.
+          stockRow({ product_id: 1, location_id: 1, quantity_on_hand: 0, cost_per_unit: 2 }),
+          stockRow({ product_id: 1, location_id: 2, quantity_on_hand: 30, cost_per_unit: 2 }),
+          // Product 2: variant 21 sold out, variant 22 has 20 (summed: 20 > 3).
+          stockRow({ product_id: 2, product_variant_id: 21, quantity_on_hand: 0, cost_per_unit: 2 }),
+          stockRow({ product_id: 2, product_variant_id: 22, location_id: 2, quantity_on_hand: 20, cost_per_unit: 2 }),
+        ],
+      });
+
+      const summary = await service.getInventorySummary({} as any);
+
+      expect(summary.total_sku_count).toBe(2);
+      expect(summary.out_of_stock_count).toBe(0);
+      expect(summary.low_stock_count).toBe(0);
+      expect(summary.out_of_stock_percentage).toBe(0);
+      expect(summary.total_quantity_on_hand).toBe(50);
+    });
+
+    it('a tracked product with NO stock record in the store counts as out of stock', async () => {
+      mockSnapshot({
+        products: [trackedProduct(1), trackedProduct(2)],
+        stockLevels: [
+          stockRow({ product_id: 1, quantity_on_hand: 20, cost_per_unit: 1 }),
+        ],
+      });
+
+      const summary = await service.getInventorySummary({} as any);
+
+      expect(summary.total_sku_count).toBe(2);
+      expect(summary.out_of_stock_count).toBe(1);
+      expect(summary.out_of_stock_percentage).toBe(50);
+      expect(summary.low_stock_count).toBe(0);
+    });
+
+    it('QUI-553: reads stock_levels and cost layers of the CURRENT store only, and the product universe from the scoped client', async () => {
+      const { stockLevelsFindMany, costLayersFindMany, orgProductsFindMany } =
+        mockSnapshot({
+          products: [trackedProduct(1)],
+          stockLevels: [
+            stockRow({ product_id: 1, location_id: 7, quantity_on_hand: 4, cost_per_unit: 1 }),
+          ],
+        });
+
+      await service.getInventorySummary({ location_id: 7 } as any);
+
+      const stockWhere = stockLevelsFindMany.mock.calls[0][0].where;
+      expect(stockWhere.inventory_locations).toEqual({
+        organization_id: 1,
+        store_id: 1,
+      });
+      expect(stockWhere.location_id).toBe(7);
+      expect(stockWhere.products).toEqual({ state: 'active' });
+      // Only the location is joined; catalog cost_price is never read (QUI-619).
+      expect(stockLevelsFindMany.mock.calls[0][0].include).toEqual({
+        inventory_locations: { select: { id: true, name: true, store_id: true } },
+      });
+      const layerWhere = costLayersFindMany.mock.calls[0][0].where;
+      expect(layerWhere.inventory_locations).toEqual({
+        organization_id: 1,
+        store_id: 1,
+      });
+      expect(layerWhere.location_id).toBe(7);
 
       expect(orgProductsFindMany).not.toHaveBeenCalled();
       expect(prisma.products.findMany).toHaveBeenCalledTimes(1);
-      const whereArg = prisma.products.findMany.mock.calls[0][0].where;
-      expect(whereArg.stores).toBeUndefined();
-      expect(whereArg.state).toBe('active');
-      expect(whereArg.track_inventory).toBe(true);
+      const productWhere = prisma.products.findMany.mock.calls[0][0].where;
+      expect(productWhere.stores).toBeUndefined();
+      expect(productWhere.state).toBe('active');
+      expect(productWhere.track_inventory).toBe(true);
+    });
 
-      // Counts describe the store universe (2 SKUs), not the org one (3).
-      expect(summary.total_sku_count).toBe(2);
-      expect(summary.out_of_stock_count).toBe(1);
-      expect(summary.total_stock_value).toBe(100);
-      expect(summary.total_quantity_on_hand).toBe(10);
+    it('is a snapshot of the present: emits as_of + store timezone and ignores the date window and as_of', async () => {
+      const { stockLevelsFindMany, snapshotsFindMany } = mockSnapshot({
+        products: [trackedProduct(1)],
+        stockLevels: [
+          stockRow({ product_id: 1, quantity_on_hand: 4, cost_per_unit: 1 }),
+        ],
+      });
+
+      const before = Date.now();
+      const summary = await service.getInventorySummary({
+        start_date: '2025-01-01',
+        end_date: '2025-01-31',
+        as_of: '2025-01-31',
+      } as any);
+      const after = Date.now();
+
+      const asOf = new Date(summary.as_of).getTime();
+      expect(asOf).toBeGreaterThanOrEqual(before);
+      expect(asOf).toBeLessThanOrEqual(after);
+      expect(summary.timezone).toBe('America/Bogota');
+      // The historical snapshot reader is never used by the summary.
+      expect(snapshotsFindMany).not.toHaveBeenCalled();
+      expect(stockLevelsFindMany).toHaveBeenCalledTimes(1);
+      expect(summary.total_quantity_on_hand).toBe(4);
     });
 
     it('QUI-553: rejects with a typed store-context error when there is no store in context, instead of consolidating the organization', async () => {
@@ -447,6 +706,7 @@ describe('InventoryAnalyticsService', () => {
         VendixHttpException,
       );
       expect(prisma.products.findMany).not.toHaveBeenCalled();
+      expect(prisma.withoutScope).not.toHaveBeenCalled();
     });
   });
 

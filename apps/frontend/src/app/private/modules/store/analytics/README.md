@@ -104,7 +104,7 @@ All analytics endpoints use the base path `/store/analytics`:
 | GET | `/overview/trends` | Overview trends |
 | GET | `/sales/summary` | Sales KPIs |
 | GET | `/sales/by-product` | Sales by product |
-| GET | `/inventory/summary` | Inventory KPIs |
+| GET | `/inventory/summary` | Inventory KPIs: snapshot of the present (`as_of`, store `timezone`); counts, value and units from one `stock_levels` read; value identical to `/inventory/valuation`; `coverage` + `skus_without_cost_layer`. Ignores the date window. |
 | GET | `/customers/summary` | Customer KPIs |
 | GET | `/purchases/summary` | Purchases KPIs |
 | GET | `/reviews/summary` | Reviews KPIs |

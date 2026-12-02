@@ -1,4 +1,12 @@
 <div class="space-y-6 w-full max-w-[1600px] mx-auto py-4">
+  <!-- Snapshot instant: the cards are a balance, not a period -->
+  @if (snapshotLabel()) {
+    <p class="text-xs text-[var(--color-text-secondary)] px-1">
+      Existencias al {{ snapshotLabel() }} (hora de la tienda). Es una foto
+      del inventario actual: no cambia con el período seleccionado.
+    </p>
+  }
+
   <!-- Stats Cards -->
   @if (loading()) {
     <div class="stats-container sticky top-0 z-20 bg-background md:static md:bg-transparent">
@@ -51,6 +59,22 @@
         iconColor="text-red-600"
       ></app-stats>
     </div>
+
+    @if (uncostedSkuText()) {
+      <div
+        class="flex items-start gap-3 p-3 rounded-lg bg-warning-light border border-warning/30"
+        role="status"
+      >
+        <app-icon
+          name="alert-triangle"
+          [size]="16"
+          class="text-warning shrink-0 mt-0.5"
+        ></app-icon>
+        <p class="text-xs text-[var(--color-text-secondary)] leading-relaxed">
+          {{ uncostedSkuText() }}
+        </p>
+      </div>
+    }
   }
 
     <app-card shadow="none" [padding]="false" overflow="hidden" [showHeader]="true">

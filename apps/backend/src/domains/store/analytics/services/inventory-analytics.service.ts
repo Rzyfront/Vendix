@@ -38,12 +38,16 @@ import type { StoreSettings } from '../../settings/interfaces/store-settings.int
 import { resolveProductLowStockThreshold } from '../../inventory/shared/helpers/low-stock-threshold.helper';
 import {
   buildCostCoverage,
+  classifyStockStatus,
   COMPLETED_SALE_STATES,
   INBOUND_MOVEMENT_TYPES,
   OUTBOUND_MOVEMENT_TYPES,
   PURCHASE_COMMITTED_STATES,
+  resolveStockRowValue,
+  shareOfUniverse,
   TRANSFER_MOVEMENT_TYPE,
   sqlStateList,
+  type CostCoverage,
 } from '../analytics-metrics.contract';
 import {
   formatAggregateQuantity,
@@ -168,14 +172,64 @@ export interface IngredientConsumptionExportDetailRow {
 }
 
 /**
- * Minimal product projection used to compute the summary's count KPIs over a
- * scope-coherent universe (see {@link InventoryAnalyticsService.getInventorySummary}).
+ * Tracked product of the current store: the SKU universe of the summary and
+ * the source of each SKU's low-stock threshold. Its quantity is NEVER read
+ * from here (`products.stock_quantity` is denormalized), only from stock_levels.
  */
 interface SummaryProductRow {
   id: number;
-  stock_quantity: number | null;
   min_stock_level: number | null;
   reorder_point: number | null;
+}
+
+/**
+ * One stock_levels row of the current store, valued with the current
+ * valuation rule ({@link resolveStockRowValue}). getInventoryValuation() and
+ * getInventorySummary() read these SAME rows, so their totals cannot diverge.
+ */
+interface ValuedStockRow {
+  location_id: number;
+  location_name: string;
+  product_id: number;
+  quantity: number;
+  value: number;
+  /** `false` = no cost layer and no unit cost: entered the value at 0. */
+  costed: boolean;
+}
+
+/** Cost coverage of a current valuation total. */
+export interface StockValueCoverage extends CostCoverage {
+  /** `false` when part of the on-hand units entered the value at 0. */
+  is_authoritative: boolean;
+}
+
+/**
+ * Resumen de Inventario: a snapshot of the PRESENT stock of the current store.
+ * Counts, value and units come from ONE stock_levels read.
+ */
+export interface InventorySummaryResult {
+  /** Active, inventory-tracked products of the store (SKU = product). */
+  total_sku_count: number;
+  /** Identical to the Valoración total for the same store and location. */
+  total_stock_value: number;
+  low_stock_count: number;
+  out_of_stock_count: number;
+  /** Over `total_sku_count`. */
+  low_stock_percentage: number;
+  /** Over `total_sku_count`. */
+  out_of_stock_percentage: number;
+  total_quantity_on_hand: number;
+  /**
+   * SKUs (tracked products, same universe as `total_sku_count`) with on-hand
+   * units that entered the value at 0 (no cost layer, no unit cost). Untracked
+   * products still count in `coverage` units, not here.
+   */
+  skus_without_cost_layer: number;
+  coverage: StockValueCoverage;
+  /** ISO instant the snapshot was taken. */
+  as_of: string;
+  /** Store IANA timezone to render `as_of` ("hora de la tienda"). */
+  timezone: string;
 }
 
 /**
@@ -248,70 +302,101 @@ export class InventoryAnalyticsService {
     return resolveStoreTimezone(this.prisma, context.store_id);
   }
 
-  async getInventorySummary(query: InventoryAnalyticsQueryDto) {
-    const settings = await this.loadMergedSettings();
+  /**
+   * Resumen de Inventario (QUI-616): the state of THIS store's stock right now.
+   *
+   * Every figure comes from ONE read of the store's stock_levels (+ open cost
+   * layers), the same rows Valoración reads:
+   *  - value, units and cost coverage: every row, with the valuation rule, so
+   *    `total_stock_value` is identical to getInventoryValuation();
+   *  - counts: SKU = product. Its variants and every location of the store are
+   *    summed; a tracked product with no stock row counts as out of stock.
+   *    Percentages divide by that same SKU universe.
+   *
+   * It is a snapshot, not a period: the date window and `as_of` are ignored
+   * (historical value lives in getInventoryValuation's `as_of`), and the
+   * response carries the instant it was taken.
+   *
+   * Scope is ALWAYS the current store, never the organization (QUI-553);
+   * org-wide inventory lives in /organization/reports/inventory/*.
+   */
+  async getInventorySummary(
+    query: InventoryAnalyticsQueryDto,
+  ): Promise<InventorySummaryResult> {
+    const context = this.requireStoreContext();
+    const asOf = new Date();
+    // Independent reads: run them together (QUI-616 review, P3-2).
+    const [settings, timezone, products, stockRows] = await Promise.all([
+      this.loadMergedSettings(),
+      this.getStoreTimezone(),
+      this.loadScopedSummaryProducts(),
+      this.loadCurrentValuedStockRows(context, query.location_id),
+    ]);
+    // SKU universe of the counts: tracked products of the store.
+    const skuIds = new Set(products.map((product) => product.id));
 
-    // DATA-SCOPE-1: every KPI in this report shares ONE scope universe, and
-    // that universe is ALWAYS the current store — never the organization, not
-    // even when operating_scope = ORGANIZATION (QUI-553). A store panel that
-    // consolidated other stores' inventory reported stock the store does not
-    // own, and contradicted getLowStockAlerts()/getStockLevels(), which read
-    // the store-scoped client. Consolidated org-wide inventory lives in
-    // /organization/reports/inventory/* (see vendix-operating-scope).
-    // getInventoryValuation() resolves the same store universe, so the
-    // product-derived counts below and the stock value/quantity agree.
-    const products = await this.loadScopedSummaryProducts();
+    let totalValue = 0;
+    let totalQuantity = 0;
+    let unitsWithoutCost = 0;
+    const quantityByProduct = new Map<number, number>();
+    const productsWithoutCost = new Set<number>();
 
-    let totalSkuCount = 0;
-    let lowStockCount = 0;
-    let outOfStockCount = 0;
-
-    for (const product of products) {
-      totalSkuCount++;
-      const qty = Number(product.stock_quantity || 0);
-      const reorderPoint = resolveProductLowStockThreshold(settings, product);
-
-      if (qty === 0) {
-        outOfStockCount++;
-      } else if (qty <= reorderPoint) {
-        lowStockCount++;
+    for (const row of stockRows) {
+      totalValue += row.value;
+      totalQuantity += row.quantity;
+      if (!row.costed && row.quantity > 0) {
+        unitsWithoutCost += row.quantity;
+        // Only SKUs of the counts' universe; an untracked product still
+        // enters the value and the unit coverage, never a SKU figure.
+        if (skuIds.has(row.product_id)) productsWithoutCost.add(row.product_id);
       }
+      quantityByProduct.set(
+        row.product_id,
+        (quantityByProduct.get(row.product_id) ?? 0) + row.quantity,
+      );
     }
 
-    // Stock value AND on-hand quantity come from the authoritative valuation
-    // (stock_levels + cost layers), resolved in the SAME operating-scope
-    // universe as the product counts above. Never derive value from
-    // products.cost_price (see vendix-inventory-valuation).
-    const valuation = await this.getInventoryValuation(query);
-    const totalStockValue = valuation.totals.total_value;
-    const totalQuantity = valuation.totals.total_quantity;
+    let lowStockCount = 0;
+    let outOfStockCount = 0;
+    for (const product of products) {
+      const status = classifyStockStatus(
+        quantityByProduct.get(product.id) ?? 0,
+        resolveProductLowStockThreshold(settings, product),
+      );
+      if (status === 'out_of_stock') outOfStockCount++;
+      else if (status === 'low_stock') lowStockCount++;
+    }
+    const totalSkuCount = products.length;
 
     return {
       total_sku_count: totalSkuCount,
-      total_stock_value: totalStockValue,
+      total_stock_value: totalValue,
       low_stock_count: lowStockCount,
       out_of_stock_count: outOfStockCount,
-      low_stock_percentage:
-        totalSkuCount > 0 ? (lowStockCount / totalSkuCount) * 100 : 0,
-      out_of_stock_percentage:
-        totalSkuCount > 0 ? (outOfStockCount / totalSkuCount) * 100 : 0,
+      low_stock_percentage: shareOfUniverse(lowStockCount, totalSkuCount),
+      out_of_stock_percentage: shareOfUniverse(outOfStockCount, totalSkuCount),
       total_quantity_on_hand: totalQuantity,
+      skus_without_cost_layer: productsWithoutCost.size,
+      coverage: this.buildStockValueCoverage(totalQuantity, unitsWithoutCost),
+      as_of: asOf.toISOString(),
+      timezone,
     };
   }
 
   /**
-   * Loads the active, inventory-tracked product universe of the CURRENT STORE,
-   * so the summary KPIs share ONE scope universe with getInventoryValuation().
-   *
-   * QUI-553: this used to widen the universe to every store of the organization
-   * when operating_scope = ORGANIZATION (withoutScope() + a manual
-   * products.stores.organization_id filter). A store panel must never report
-   * another store's stock, so the universe is now the store in every scope —
-   * the same isolation the scoped client already applies to
-   * getLowStockAlerts() and getStockLevels(). Org-wide consolidation is served
-   * by /organization/reports/inventory/* (see vendix-operating-scope).
+   * Loads the active, inventory-tracked products of the CURRENT STORE (the
+   * scoped client already restricts products to it). QUI-553: never widened to
+   * the organization, not even when operating_scope = ORGANIZATION.
    */
   private async loadScopedSummaryProducts(): Promise<SummaryProductRow[]> {
+    return this.prisma.products.findMany({
+      where: { state: 'active', track_inventory: true },
+      select: { id: true, min_stock_level: true, reorder_point: true },
+    });
+  }
+
+  /** Organization + store of the request, or a typed context error. */
+  private requireStoreContext(): { organization_id: number; store_id: number } {
     const context = RequestContextService.getContext();
     if (!context?.organization_id) {
       throw new VendixHttpException(ErrorCodes.ORG_CONTEXT_001);
@@ -319,16 +404,117 @@ export class InventoryAnalyticsService {
     if (!context.store_id) {
       throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
     }
+    return {
+      organization_id: context.organization_id,
+      store_id: context.store_id,
+    };
+  }
 
-    const select = {
-      id: true,
-      stock_quantity: true,
-      min_stock_level: true,
-      reorder_point: true,
-    } as const;
+  /**
+   * Current stock_levels of the store's locations (active products only), each
+   * valued with {@link resolveStockRowValue} against its open cost layers.
+   * Single reader behind Valoración and the Resumen de Inventario.
+   *
+   * withoutScope() is needed because this joins through inventory_locations
+   * and inventory_cost_layers; store isolation is reinstated explicitly by the
+   * `store_id` filter on every read.
+   */
+  private async loadCurrentValuedStockRows(
+    context: { organization_id: number; store_id: number },
+    locationId?: number,
+  ): Promise<ValuedStockRow[]> {
+    const baseClient = this.prisma.withoutScope() as any;
+    const locationScope = {
+      organization_id: context.organization_id,
+      store_id: context.store_id,
+    };
 
-    // The scoped client already restricts products to the current store.
-    return this.prisma.products.findMany({ where: { state: 'active', track_inventory: true }, select });
+    // Both reads are independent (QUI-616 review, P3-2).
+    const [stockLevels, layers] = await Promise.all([
+      baseClient.stock_levels.findMany({
+        where: {
+          ...(locationId && { location_id: locationId }),
+          inventory_locations: locationScope,
+          // Archived/inactive products are left out of the stock value.
+          products: {
+            state: 'active',
+          },
+        },
+        // Only the location is read; catalog cost_price is never used (QUI-619).
+        include: {
+          inventory_locations: {
+            select: {
+              id: true,
+              name: true,
+              store_id: true,
+            },
+          },
+        },
+      }),
+      baseClient.inventory_cost_layers.findMany({
+        where: {
+          quantity_remaining: { gt: 0 },
+          inventory_locations: locationScope,
+          ...(locationId && { location_id: locationId }),
+        },
+        select: {
+          product_id: true,
+          product_variant_id: true,
+          location_id: true,
+          quantity_remaining: true,
+          unit_cost: true,
+        },
+      }),
+    ]);
+
+    const layerValueByStockKey = new Map<string, number>();
+    for (const layer of layers) {
+      const key = this.getStockKey(
+        layer.location_id,
+        layer.product_id,
+        layer.product_variant_id,
+      );
+      const value =
+        Number(layer.quantity_remaining || 0) * Number(layer.unit_cost || 0);
+      layerValueByStockKey.set(
+        key,
+        (layerValueByStockKey.get(key) || 0) + value,
+      );
+    }
+
+    return stockLevels.map((sl: any): ValuedStockRow => {
+      const quantity = Number(sl.quantity_on_hand || 0);
+      const { value, costed } = resolveStockRowValue({
+        quantity,
+        layerValue: layerValueByStockKey.get(
+          this.getStockKey(sl.location_id, sl.product_id, sl.product_variant_id),
+        ),
+        unitCost: sl.cost_per_unit ? Number(sl.cost_per_unit) : null,
+      });
+      return {
+        location_id: sl.inventory_locations?.id || 0,
+        location_name: sl.inventory_locations?.name || 'Sin ubicación',
+        product_id: sl.product_id,
+        quantity,
+        value,
+        costed,
+      };
+    });
+  }
+
+  /**
+   * Coverage of a current valuation total: a value built on units without a
+   * real cost is UNDERESTIMATED, and without this figure "vale poco" and "no
+   * sabemos cuánto vale" look identical. It travels with the number.
+   */
+  private buildStockValueCoverage(
+    totalQuantity: number,
+    unitsWithoutCost: number,
+  ): StockValueCoverage {
+    return {
+      ...buildCostCoverage(totalQuantity, unitsWithoutCost),
+      is_authoritative: unitsWithoutCost === 0,
+    };
   }
 
   /**
@@ -1221,98 +1407,28 @@ export class InventoryAnalyticsService {
    * /organization/reports/inventory/*.
    */
   async getInventoryValuation(query: InventoryAnalyticsQueryDto) {
-    const context = RequestContextService.getContext();
-    if (!context?.organization_id) {
-      throw new VendixHttpException(ErrorCodes.ORG_CONTEXT_001);
-    }
-    if (!context.store_id) {
-      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
-    }
-
-    // withoutScope() is needed because this reader joins through
-    // inventory_locations and inventory_cost_layers; the store isolation is
-    // reinstated explicitly by storeFilter below.
-    const baseClient = this.prisma.withoutScope() as any;
+    const context = this.requireStoreContext();
     const asOf = (query as any).as_of ? new Date((query as any).as_of) : null;
-    const storeFilter = { store_id: context.store_id };
 
     if (asOf) {
-      return this.getHistoricalInventoryValuation(baseClient, {
-        organizationId: context.organization_id,
-        storeId: context.store_id,
-        locationId: query.location_id,
-        asOf,
-      });
-    }
-
-    const stockLevels = await baseClient.stock_levels.findMany({
-      where: {
-        ...(query.location_id && { location_id: query.location_id }),
-        inventory_locations: {
-          organization_id: context.organization_id,
-          ...storeFilter,
+      // withoutScope(): the snapshot read reinstates the store filter itself.
+      return this.getHistoricalInventoryValuation(
+        this.prisma.withoutScope() as any,
+        {
+          organizationId: context.organization_id,
+          storeId: context.store_id,
+          locationId: query.location_id,
+          asOf,
         },
-        // Excluir productos archivados/inactivos del cálculo de valorización.
-        // Mismo filtro que "Unidades en Mano" — el cálculo de `total_value`
-        // itera sobre estos stock_levels, así que si el producto está
-        // archivado, su `quantity_on_hand * cost` no entra al total.
-        products: {
-          state: 'active',
-        },
-      },
-      include: {
-        inventory_locations: {
-          select: {
-            id: true,
-            name: true,
-            store_id: true,
-          },
-        },
-        products: {
-          select: {
-            cost_price: true,
-          },
-        },
-        product_variants: {
-          select: {
-            cost_price: true,
-          },
-        },
-      },
-    });
-
-    const layers = await baseClient.inventory_cost_layers.findMany({
-      where: {
-        quantity_remaining: { gt: 0 },
-        inventory_locations: {
-          organization_id: context.organization_id,
-          ...storeFilter,
-        },
-        ...(query.location_id && { location_id: query.location_id }),
-      },
-      select: {
-        product_id: true,
-        product_variant_id: true,
-        location_id: true,
-        quantity_remaining: true,
-        unit_cost: true,
-      },
-    });
-
-    const layerValueByStockKey = new Map<string, number>();
-    for (const layer of layers) {
-      const key = this.getStockKey(
-        layer.location_id,
-        layer.product_id,
-        layer.product_variant_id,
-      );
-      const value =
-        Number(layer.quantity_remaining || 0) * Number(layer.unit_cost || 0);
-      layerValueByStockKey.set(
-        key,
-        (layerValueByStockKey.get(key) || 0) + value,
       );
     }
+
+    // QUI-616: same reader (and value rule) as getInventorySummary(), so the
+    // Resumen de Inventario total is identical to this one.
+    const stockRows = await this.loadCurrentValuedStockRows(
+      context,
+      query.location_id,
+    );
 
     // Aggregate by location
     const locationMap = new Map<
@@ -1330,56 +1446,29 @@ export class InventoryAnalyticsService {
     // conocido: entraron al total valuadas en cero.
     let unitsWithoutCost = 0;
 
-    for (const sl of stockLevels) {
-      const locationId = sl.inventory_locations?.id || 0;
-      const locationName = sl.inventory_locations?.name || 'Sin ubicación';
-      const qty = Number(sl.quantity_on_hand || 0);
-      const stockKey = this.getStockKey(
-        sl.location_id,
-        sl.product_id,
-        sl.product_variant_id,
-      );
-      const layerValue = layerValueByStockKey.get(stockKey);
-
-      // QUI-619: the previous code used a silent fallback to
-      // products.cost_price (current catalog price) when no cost layer
-      // existed. That mixed historical and current prices silently — a
-      // closed period would change retroactively when the catalog price
-      // was edited, which is unauditable for accounting. Now:
-      //  - if a cost layer exists -> use it (auditable, CPP/FIFO snapshot)
-      //  - else if stock_levels.cost_per_unit is set -> use it (auditable,
-      //    set by an inventory write that recorded the cost at the time)
-      //  - else -> mark as UNAUDITABLE; contribute 0 to the value, roll the
-      //    qty into `unauditable_quantity` so the UI can render an explicit
-      //    "X unidades sin costo registrado — este valor no es auditable".
-      let value = 0;
-      let unauditableQty = 0;
-      if (layerValue !== undefined) {
-        value = layerValue;
-      } else if (sl.cost_per_unit) {
-        value = qty * Number(sl.cost_per_unit);
-      } else {
-        unauditableQty = qty;
-      }
-      totalValue += value;
-      totalQuantity += qty;
-      // QUI-619: la condicion correcta es 'no hay layer Y no hay cost_per_unit'.
-      // Antes referenciaba `cost` que no existe en este scope — eso era un
-      // bug pre-existente que rompia el build.
-      if (layerValue === undefined && !sl.cost_per_unit && qty > 0) {
-        unitsWithoutCost += qty;
+    for (const row of stockRows) {
+      // QUI-619: a row with no cost layer AND no stock_levels.cost_per_unit
+      // contributes 0 to the value (never products.cost_price) and rolls its
+      // qty into `unauditable_quantity`, so the UI renders "X unidades sin
+      // costo registrado — este valor no es auditable" instead of a silent,
+      // mixed number. See resolveStockRowValue in the metrics contract.
+      const unauditableQty = row.costed ? 0 : row.quantity;
+      totalValue += row.value;
+      totalQuantity += row.quantity;
+      if (!row.costed && row.quantity > 0) {
+        unitsWithoutCost += row.quantity;
       }
 
-      const existing = locationMap.get(locationId) || {
-        name: locationName,
+      const existing = locationMap.get(row.location_id) || {
+        name: row.location_name,
         quantity: 0,
         value: 0,
         unauditable_quantity: 0,
       };
-      existing.quantity += qty;
-      existing.value += value;
+      existing.quantity += row.quantity;
+      existing.value += row.value;
       existing.unauditable_quantity += unauditableQty;
-      locationMap.set(locationId, existing);
+      locationMap.set(row.location_id, existing);
     }
 
     const rows = Array.from(locationMap.entries())
@@ -1408,10 +1497,7 @@ export class InventoryAnalyticsService {
        * "no sabemos cuánto vale": los dos se ven idénticos. La cobertura viaja
        * junto al número, nunca aparte.
        */
-      coverage: {
-        ...buildCostCoverage(totalQuantity, unitsWithoutCost),
-        is_authoritative: unitsWithoutCost === 0,
-      },
+      coverage: this.buildStockValueCoverage(totalQuantity, unitsWithoutCost),
       totals: {
         total_quantity: totalQuantity,
         total_value: totalValue,

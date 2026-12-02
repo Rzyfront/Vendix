@@ -312,6 +312,76 @@ export function computeGrowth(
   return ((current - previous) / Math.abs(previous)) * 100;
 }
 
+// =============================================================================
+// CURRENT STOCK SNAPSHOT (Resumen de Inventario / Valoración) — QUI-616
+// -----------------------------------------------------------------------------
+// The inventory summary and the valuation report read the SAME stock_levels
+// rows of the current store. These helpers are the single definition of how a
+// row is valued and how a SKU is classified, so the two screens cannot drift.
+// =============================================================================
+
+/** Stock status of one SKU in a current-stock snapshot. */
+export type StockStatus = 'out_of_stock' | 'low_stock' | 'in_stock';
+
+/**
+ * Classifies a SKU's on-hand quantity against its low-stock threshold
+ * (resolved with `resolveProductLowStockThreshold`).
+ *
+ * Same rule the other inventory readers already apply: exactly 0 units is
+ * `out_of_stock`; at or below the threshold is `low_stock`.
+ */
+export function classifyStockStatus(
+  quantity: number,
+  lowStockThreshold: number,
+): StockStatus {
+  if (quantity === 0) return 'out_of_stock';
+  if (quantity <= lowStockThreshold) return 'low_stock';
+  return 'in_stock';
+}
+
+/**
+ * Share of a count over its OWN universe, as a percentage. The numerator must
+ * be a subset of the universe it is divided by (e.g. low-stock SKUs over every
+ * SKU of the same snapshot). An empty universe has no share: `0`.
+ */
+export function shareOfUniverse(part: number, universe: number): number {
+  return universe > 0 ? (part / universe) * 100 : 0;
+}
+
+/** Inputs to value ONE stock_levels row at its current cost. */
+export interface StockRowValueInput {
+  /** `stock_levels.quantity_on_hand`. */
+  quantity: number;
+  /** Σ(quantity_remaining × unit_cost) of the row's open cost layers; `undefined` when it has none. */
+  layerValue: number | undefined;
+  /** `stock_levels.cost_per_unit` when one was recorded; `null` otherwise. */
+  unitCost: number | null;
+}
+
+/** Value of one stock_levels row and whether it came from a real cost. */
+export interface StockRowValue {
+  value: number;
+  /** `false` = no cost layer and no unit cost: the row entered the total at 0. */
+  costed: boolean;
+}
+
+/**
+ * Current value of one stock_levels row (QUI-619). Never `products.cost_price`
+ * (catalog price, not stock cost):
+ *  1. open cost layers → their remaining value (CPP/FIFO snapshot);
+ *  2. else `stock_levels.cost_per_unit` → quantity × unit cost;
+ *  3. else → 0, flagged `costed: false` so coverage can warn about it.
+ */
+export function resolveStockRowValue(input: StockRowValueInput): StockRowValue {
+  if (input.layerValue !== undefined) {
+    return { value: input.layerValue, costed: true };
+  }
+  if (input.unitCost !== null) {
+    return { value: input.quantity * input.unitCost, costed: true };
+  }
+  return { value: 0, costed: false };
+}
+
 /**
  * SINGLE rounding policy for every emitted number: round-half-away-from-zero to
  * 2 decimals. The `Number.EPSILON` nudge cancels binary-float artifacts
