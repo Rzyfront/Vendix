@@ -46,6 +46,7 @@ import { PosProductService, Product, PosProductVariant } from './pos-product.ser
 import {
   PosStationBookingService,
   newBookingBlock,
+  stationBookingWithOptionsBlocker,
 } from './pos-station-booking.service';
 import { PriceResolverService } from '../../../../../shared/services/pricing';
 import {
@@ -1544,17 +1545,14 @@ export class PosCartService {
   /**
    * QUI-649 — reason why a station booking cannot be scheduled on the
    * current cart, or null. Business rule kept by Rafael in QUI-1089: a free
-   * cart with add-on lines cannot schedule a station service.
+   * cart with add-on lines cannot schedule a station service (the pay and
+   * draft paths apply the same rule, `findUnscheduledStationLine`).
    */
   stationBookingOrderBlocker(excludeItemId?: string): string | null {
-    const state = this.cartState();
-    if (state.linkedOrderId != null) return null;
-    const withOptions = state.items.some(
-      (item) => item.id !== excludeItemId && (item.option_ids?.length ?? 0) > 0,
-    );
-    return withOptions
-      ? 'Un servicio con estación se reserva junto con el pedido, y un pedido guardado no admite productos con adiciones. Cobra primero esos productos o agenda el servicio en un pedido nuevo.'
-      : null;
+    return stationBookingWithOptionsBlocker(this.cartState(), {
+      scheduling: true,
+      excludeItemId,
+    });
   }
 
   /**

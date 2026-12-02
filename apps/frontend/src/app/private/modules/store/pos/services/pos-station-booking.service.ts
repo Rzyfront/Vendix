@@ -77,6 +77,43 @@ export function newBookingBlock(
 }
 
 /**
+ * QUI-649 / QUI-1089 — business rule kept by Rafael: a station service is
+ * not scheduled in the same sale as products with add-ons. Shared by the
+ * scheduler (before adding the schedule) and every pay/draft path (so
+ * scheduling first and adding add-ons afterwards is blocked too).
+ */
+export const STATION_BOOKING_WITH_OPTIONS_MESSAGE =
+  'Un servicio con estación no se agenda en la misma venta que productos con adiciones. Cobra primero esos productos y agenda el servicio en una venta aparte.';
+
+/** Whether the line carries a new (not yet saved) station schedule. */
+function hasNewStationBooking(item: CartItem): boolean {
+  return item?.product?.requires_station === true && newBookingBlock(item) !== undefined;
+}
+
+/**
+ * Message of the rule above, or null. Only a free cart: an adopted order
+ * schedules through `PUT /items`, which carries no add-ons.
+ *  - `scheduling`: the scheduler is about to add a station schedule
+ *    (`excludeItemId` = the line being scheduled, which does not count).
+ *  - otherwise (pay/draft): the cart already holds a new station schedule.
+ */
+export function stationBookingWithOptionsBlocker(
+  cartState: CartState | null | undefined,
+  opts: { scheduling?: boolean; excludeItemId?: string } = {},
+): string | null {
+  if (!cartState || cartState.linkedOrderId != null) return null;
+  const items = cartState.items ?? [];
+  if (!opts.scheduling && !items.some(hasNewStationBooking)) return null;
+  const withOptions = items.some(
+    (item) =>
+      item.id !== opts.excludeItemId &&
+      !hasNewStationBooking(item) &&
+      (item.option_ids?.length ?? 0) > 0,
+  );
+  return withOptions ? STATION_BOOKING_WITH_OPTIONS_MESSAGE : null;
+}
+
+/**
  * Pre-pay guard for station services (QUI-970, criterion 4). Returns
  * an actionable message when a `requires_station` line cannot be
  * charged yet, or null when every station line is ready: it has a saved
@@ -122,5 +159,5 @@ export function findUnscheduledStationLine(
       return `"${name}" quedó agendado sin estación: reabre Agendar y elige una estación libre.`;
     }
   }
-  return null;
+  return stationBookingWithOptionsBlocker(cartState);
 }

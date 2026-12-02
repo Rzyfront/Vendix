@@ -634,7 +634,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   POS_BOOKING_SLOT_TAKEN:
     'El profesional ya tiene una cita en ese horario. Reagenda el servicio en el carrito y vuelve a cobrar.',
   POS_BOOKING_REQUIRES_CUSTOMER: 'Para agendar un servicio la orden requiere un cliente asignado.',
-  POS_BOOKING_INVALID: 'El servicio agendado requiere fecha, hora de inicio y hora de fin.',
+  POS_BOOKING_INVALID:
+    'No se pudo agendar el servicio: revisa el servicio, la fecha y el horario (una unidad por cita).',
+  POS_BOOKING_UNAVAILABLE:
+    'No se pudo agendar el servicio con la orden en este momento. Intenta de nuevo o agenda desde Reservas.',
   POS_BOOKING_ADOPTED_ORDER:
     'Esta orden ya existe: agrega el servicio a la orden antes de cobrarla.',
   BOOKING_ORDER_STORE_001: 'La orden indicada no pertenece a esta tienda.',

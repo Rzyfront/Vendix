@@ -13,6 +13,7 @@ import { PosCashRegisterService } from './pos-cash-register.service';
 import { CartItem, CartState, fulfillmentModeForLine } from '../models/cart.model';
 import {
   findUnscheduledStationLine,
+  stationBookingWithOptionsBlocker,
   newBookingBlock,
 } from './pos-station-booking.service';
 import {
@@ -1215,6 +1216,11 @@ export class PosPaymentService {
     if (!user_id) {
       return throwError(() => new Error('Usuario no identificado.'));
     }
+
+    // QUI-1089: a draft also creates the station booking with the order, so
+    // the "station + add-ons" rule applies here too.
+    const stationWithOptions = stationBookingWithOptionsBlocker(cartState);
+    if (stationWithOptions) return throwError(() => new Error(stationWithOptions));
 
     const register_id = this.getRegisterId(); // Optional for drafts
 

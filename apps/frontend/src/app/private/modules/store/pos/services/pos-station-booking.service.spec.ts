@@ -8,6 +8,8 @@ import {
   PosStationBookingService,
   findUnscheduledStationLine,
   newBookingBlock,
+  stationBookingWithOptionsBlocker,
+  STATION_BOOKING_WITH_OPTIONS_MESSAGE,
 } from './pos-station-booking.service';
 import { environment } from '../../../../../../environments/environment';
 
@@ -222,5 +224,47 @@ describe('newBookingBlock (QUI-1089)', () => {
         line({ booking_id: 41, date: '2026-12-02', start_time: '09:00', end_time: '09:30' }),
       ),
     ).toBeUndefined();
+  });
+});
+
+// QUI-649 / QUI-1089 — rule kept by Rafael: no station schedule in the same
+// sale as products with add-ons, checked when scheduling AND when charging.
+describe('stationBookingWithOptionsBlocker (QUI-1089)', () => {
+  const stationProduct: any = { id: 968, name: 'Lavado', requires_station: true };
+  const plainProduct: any = { id: 10, name: 'Hamburguesa', requires_station: false };
+  const scheduled = {
+    id: 's',
+    product: stationProduct,
+    quantity: 1,
+    booking: { station_id: 7, date: '2030-01-10', start_time: '10:00', end_time: '11:00' },
+  };
+  const withOptions = { id: 'a', product: plainProduct, quantity: 1, option_ids: [77] };
+  const plain = { id: 'b', product: plainProduct, quantity: 1 };
+
+  it('agendar primero y agregar adiciones después: el cobro se bloquea con el mismo mensaje', () => {
+    const cart: any = { linkedOrderId: null, items: [scheduled, withOptions] };
+    expect(stationBookingWithOptionsBlocker(cart)).toBe(STATION_BOOKING_WITH_OPTIONS_MESSAGE);
+    expect(findUnscheduledStationLine(cart)).toBe(STATION_BOOKING_WITH_OPTIONS_MESSAGE);
+  });
+
+  it('el mensaje ya no habla de guardar un pedido al agendar', () => {
+    expect(STATION_BOOKING_WITH_OPTIONS_MESSAGE).toContain('adiciones');
+    expect(STATION_BOOKING_WITH_OPTIONS_MESSAGE).not.toContain('pedido guardado');
+  });
+
+  it('al agendar: bloquea si otra línea tiene adiciones, no la línea que se agenda', () => {
+    const cart: any = { linkedOrderId: null, items: [withOptions, plain] };
+    expect(stationBookingWithOptionsBlocker(cart, { scheduling: true })).toBe(
+      STATION_BOOKING_WITH_OPTIONS_MESSAGE,
+    );
+    expect(stationBookingWithOptionsBlocker(cart, { scheduling: true, excludeItemId: 'a' })).toBeNull();
+  });
+
+  it('no bloquea sin adiciones, sin servicio de estación agendado, con reserva ya guardada ni en orden adoptada', () => {
+    expect(stationBookingWithOptionsBlocker({ linkedOrderId: null, items: [scheduled, plain] } as any)).toBeNull();
+    expect(stationBookingWithOptionsBlocker({ linkedOrderId: null, items: [withOptions, plain] } as any)).toBeNull();
+    const saved = { ...scheduled, booking: { ...scheduled.booking, booking_id: 55 } };
+    expect(stationBookingWithOptionsBlocker({ linkedOrderId: null, items: [saved, withOptions] } as any)).toBeNull();
+    expect(stationBookingWithOptionsBlocker({ linkedOrderId: 500, items: [scheduled, withOptions] } as any)).toBeNull();
   });
 });

@@ -918,6 +918,18 @@ describe('PosPaymentService.processSaleWithPayment — agenda con la orden (QUI-
     expect(payload.items[0].booking).toBeUndefined();
   });
 
+  it('schedule first, add add-ons later: the sale and the draft are blocked with the rule message (nothing sent)', async () => {
+    const withOptions = { ...serviceLine('o', 1, false), option_ids: [77] };
+    const blocked = cart([serviceLine('a', 968, true, stationSchedule), withOptions]);
+    await expectAsync(
+      firstValueFrom(service.processSaleWithPayment(blocked, request, 'current_user')),
+    ).toBeRejectedWithError(/adiciones/);
+    await expectAsync(
+      firstValueFrom(service.saveDraft(blocked, 'current_user')),
+    ).toBeRejectedWithError(/adiciones/);
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it('a new station schedule is ready to charge: the sale is not blocked by the pre-pay guard', async () => {
     const result = await firstValueFrom(service.processSaleWithPayment(
       cart([serviceLine('a', 968, true, stationSchedule)]),
