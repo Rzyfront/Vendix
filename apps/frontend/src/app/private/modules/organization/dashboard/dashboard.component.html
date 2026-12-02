@@ -15,19 +15,10 @@
   </div>
 
   @if (failedStoresText()) {
-    <div
-      class="flex items-start gap-3 p-3 rounded-lg bg-warning-light border border-warning/30"
-      role="status"
-    >
-      <app-icon
-        name="alert-triangle"
-        [size]="16"
-        class="text-warning shrink-0 mt-0.5"
-      />
-      <p class="text-xs text-text-secondary leading-relaxed">
-        {{ failedStoresText() }}
-      </p>
-    </div>
+    <app-failed-stores-notice
+      [count]="failedStoresCount()"
+      [text]="failedStoresText()"
+    />
   }
 
   <div class="grid grid-cols-1 gap-4 lg:grid-cols-3">
