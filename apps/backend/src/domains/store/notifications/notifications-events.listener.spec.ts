@@ -488,6 +488,79 @@ describe('NotificationsEventsListener — comprobante de transferencia por confi
   });
 });
 
+describe('NotificationsEventsListener — comprobante de reserva sin revisar (QUI-1063c)', () => {
+  it('reminds the store how long the receipt has waited and that the booking does not expire', async () => {
+    const notificationsService = { createAndBroadcast: jest.fn().mockResolvedValue({}) } as any;
+    const listener = new NotificationsEventsListener(
+      notificationsService,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+    );
+
+    await listener.handlePaymentRequestReviewReminder({
+      store_id: 10,
+      payment_request_id: 70,
+      purpose: 'lodging_hold:40',
+      description: 'Reserva H-0040 · Doble',
+      amount: 225000,
+      days: 2,
+      submitted_at: '2026-12-03T10:00:00.000Z',
+      hold_open: true,
+    });
+
+    expect(notificationsService.createAndBroadcast).toHaveBeenCalledWith(
+      10,
+      'payment_received',
+      'Comprobante sin revisar',
+      'El comprobante de transferencia de «Reserva H-0040 · Doble» lleva 48 h en revisión. La reserva no vence mientras tanto: confírmalo o recházalo.',
+      {
+        payment_request_id: 70,
+        amount: 225000,
+        purpose: 'lodging_hold:40',
+        review_reminder_day: 2,
+        submitted_at: '2026-12-03T10:00:00.000Z',
+        route: '/admin/reservations/payment-requests',
+      },
+    );
+  });
+});
+
+describe('NotificationsEventsListener — comprobante sin revisar de una reserva ya confirmada (QUI-1063c, P3-7)', () => {
+  it('does not claim the booking never expires once the desk confirmed it by hand', async () => {
+    const notificationsService = { createAndBroadcast: jest.fn().mockResolvedValue({}) } as any;
+    const listener = new NotificationsEventsListener(
+      notificationsService,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+    );
+
+    await listener.handlePaymentRequestReviewReminder({
+      store_id: 10,
+      payment_request_id: 70,
+      purpose: 'lodging_hold:40',
+      description: 'Reserva H-0040 · Doble',
+      amount: 225000,
+      days: 1,
+      submitted_at: '2026-12-03T10:00:00.000Z',
+      hold_open: false,
+    });
+
+    const message = notificationsService.createAndBroadcast.mock.calls[0][3];
+    expect(message).toBe(
+      'El comprobante de transferencia de «Reserva H-0040 · Doble» lleva 24 h en revisión. La reserva ya no está pendiente de pago: confírmalo o recházalo para cerrar la solicitud.',
+    );
+    expect(message).not.toContain('no vence');
+  });
+});
+
 describe('NotificationsEventsListener — recordatorio de cuota de crédito (campana)', () => {
   const baseEvent = {
     store_id: 10,

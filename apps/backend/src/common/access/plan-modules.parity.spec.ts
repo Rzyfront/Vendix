@@ -1,17 +1,14 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { MODULE_INDUSTRIES } from './module-industries';
+import * as planModules from './plan-modules';
 import {
-  EMPRESARIAL_MODULE_KEYS,
-  PLAN_MATRIX,
-  PLAN_MODULE_API_ROUTES,
+  AI_WORKFLOWS_FEATURE_KEY,
+  PLAN_FEATURE_SWITCH,
   PLAN_MODULE_FAMILIES,
-  PlanModuleRule,
-  isPlanExemptKey,
-  planBlockedModules,
+  PLAN_SWITCH_KEYS,
+  aiWorkflowNodesFromFeatureMatrix,
   planLineForCode,
-  planModuleForApiPath,
-  requiredPlanCodes,
+  planModuleFamily,
 } from './plan-modules';
 
 // Three byte-identical copies (no executable shared package between runtimes).
@@ -24,47 +21,12 @@ const COPIES = [
     path: 'apps/frontend/src/app/shared/constants/plan-modules.ts',
   },
 ];
-const MIGRATION = join(
+const SWITCH_MIGRATION = join(
   REPO_ROOT,
-  'apps/backend/prisma/migrations/20261110090000_plan_module_rules/migration.sql',
-);
-// Applied migrations are immutable: D2 takes flows/documents out in a later one.
-const RELEASED_FROM_IA_BUSINESS = ['flows', 'documents'];
-const RELEASE_MIGRATION = join(
-  REPO_ROOT,
-  'apps/backend/prisma/migrations/20261116090000_plan_rules_release_flows_documents/migration.sql',
+  'apps/backend/prisma/migrations/20270117090000_plan_feature_switches/migration.sql',
 );
 
-/** Rows the migration would write for one plan code, built from PLAN_MATRIX. */
-function matrixRules(codes: string[]): PlanModuleRule[] {
-  return codes.flatMap((code) => {
-    const line = planLineForCode(code);
-    if (!line) return [];
-    return [
-      ...line.blocked.map((key) => ({
-        plan_code: code,
-        module_key: key,
-        mode: 'blocked' as const,
-      })),
-      ...line.exclusive.map((key) => ({
-        plan_code: code,
-        module_key: key,
-        mode: 'exclusive' as const,
-      })),
-    ];
-  });
-}
-
-const PROD_CODES = [
-  'vendix-impulsa',
-  'emprendedor-pro-monthly',
-  'emprendedor-pro-annual',
-  'empresarial-pro-monthly',
-  'ia-business',
-  'acceso-exclusivo-annual',
-];
-
-describe('plan-modules — parity with the copies and the migration', () => {
+describe('plan-modules — parity with the copies', () => {
   it('the three copies are byte-identical', () => {
     const [canonical, ...rest] = COPIES.map((c) =>
       readFileSync(join(REPO_ROOT, c.path)),
@@ -75,185 +37,100 @@ describe('plan-modules — parity with the copies and the migration', () => {
       );
     });
   });
+});
 
-  it('the seed migration minus the D2 release is exactly PLAN_MATRIX (prefix, mode and keys per line)', () => {
-    const sql = readFileSync(MIGRATION, 'utf8');
-    const blocks = sql.split('-- ').filter((b) => /^[a-z-]+%: /.test(b));
-    expect(blocks).toHaveLength(PLAN_MATRIX.length);
-    for (const line of PLAN_MATRIX) {
-      const [prefix] = line.code_prefixes;
-      const mode = line.blocked.length ? 'blocked' : 'exclusive';
-      const keys = line.blocked.length ? line.blocked : line.exclusive;
-      const block = blocks.find((b) => b.startsWith(`${prefix}%: `));
-      expect({ line: line.id, found: !!block }).toEqual({ line: line.id, found: true });
-      expect(block).toContain(`'${mode}'::"plan_module_rule_mode_enum"`);
-      expect(block).toContain(`LIKE '${prefix}%'`);
-      const seeded = [...block!.matchAll(/\('([a-z_]+)'\)/g)]
-        .map((m) => m[1])
-        .filter(
-          (key) =>
-            prefix !== 'ia-business' || !RELEASED_FROM_IA_BUSINESS.includes(key),
-        );
-      expect(seeded.sort()).toEqual([...keys].sort());
+describe('plan-modules — QUI-1092: no module matrix, only switches', () => {
+  it('the module matrix and the API route map are gone', () => {
+    const exported = Object.keys(planModules);
+    for (const retired of [
+      'PLAN_MATRIX',
+      'planBlockedModules',
+      'requiredPlanCodes',
+      'PLAN_MODULE_API_ROUTES',
+      'PLAN_GATE_EXEMPT_API_PREFIXES',
+      'planModuleForApiPath',
+      'mappedPlanModuleForApiPath',
+      'isPlanExemptKey',
+    ]) {
+      expect(exported).not.toContain(retired);
     }
   });
 
-  it('the D2 release deletes only the exclusive flows/documents rows of ia-business%', () => {
-    const sql = readFileSync(RELEASE_MIGRATION, 'utf8');
-    expect(sql).toContain('-- DATA IMPACT:');
+  it('switch names are the contract consumed by the frontend (QUI-1094)', () => {
+    expect(PLAN_SWITCH_KEYS).toEqual([
+      'electronic_emission_enabled',
+      'ai_workflow_nodes_enabled',
+      'vex_editor_enabled',
+      'auto_accounting_enabled',
+    ]);
+    expect(PLAN_FEATURE_SWITCH).toEqual({
+      ai_workflow_nodes: 'ai_workflow_nodes_enabled',
+      vex_editor: 'vex_editor_enabled',
+      auto_accounting: 'auto_accounting_enabled',
+    });
+    expect(AI_WORKFLOWS_FEATURE_KEY).toBe('flujos-automatizados-impulsados-con-ia');
+  });
+
+  it('ai_workflow_nodes_enabled comes from the existing feature_matrix key', () => {
+    const on = [{ key: AI_WORKFLOWS_FEATURE_KEY, label: 'Flujos Automatizados impulsados con IA', enabled: true }];
+    const off = [{ ...on[0], enabled: false }];
+    // Declared key wins, any plan, array or legacy object shape.
+    expect(aiWorkflowNodesFromFeatureMatrix(on, 'emprendedor-pro-monthly')).toBe(true);
+    expect(aiWorkflowNodesFromFeatureMatrix(off, 'ia-business')).toBe(false);
+    expect(aiWorkflowNodesFromFeatureMatrix(off, 'trial-default')).toBe(false);
+    expect(aiWorkflowNodesFromFeatureMatrix({ [AI_WORKFLOWS_FEATURE_KEY]: true }, 'x')).toBe(true);
+    expect(aiWorkflowNodesFromFeatureMatrix({ [AI_WORKFLOWS_FEATURE_KEY]: { enabled: false } }, 'x')).toBe(false);
+    // Absent key: commercial line → ticket default (on only in IA Business).
+    expect(aiWorkflowNodesFromFeatureMatrix([], 'vendix-impulsa')).toBe(false);
+    expect(aiWorkflowNodesFromFeatureMatrix([], 'empresarial-pro-annual')).toBe(false);
+    expect(aiWorkflowNodesFromFeatureMatrix([], 'ia-business-quarterly')).toBe(true);
+    // Absent key outside the lines (trial, exclusive, promo, legacy): never restricts.
+    expect(aiWorkflowNodesFromFeatureMatrix({ pos: true }, 'trial-default')).toBeNull();
+    expect(aiWorkflowNodesFromFeatureMatrix(null, 'acceso-exclusivo-annual')).toBeNull();
+    expect(aiWorkflowNodesFromFeatureMatrix([], null)).toBeNull();
+  });
+
+  it('every feature has paywall copy', () => {
+    expect(planModuleFamily('ai_workflow_nodes')?.name).toBe('Flujos automatizados impulsados con IA');
+    expect(planModuleFamily('vex_editor')?.name).toBe('Vex en los editores de diseño');
+    expect(planModuleFamily('vex_editor')?.value).not.toMatch(/vexi|flujo/i);
+    expect(planModuleFamily('auto_accounting')?.name).toBe('Contabilidad automática');
+    expect(planModuleFamily('invoicing')?.name).toBe('Facturación electrónica');
+    expect(planModuleFamily('payroll')?.name).toBe('Nómina');
+    const ids = PLAN_MODULE_FAMILIES.map((family) => family.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('the switch migration is additive, idempotent and documents each default', () => {
+    const sql = readFileSync(SWITCH_MIGRATION, 'utf8');
+    expect(sql).toMatch(/-- DATA IMPACT:/);
+    expect(sql).toMatch(
+      /ADD COLUMN IF NOT EXISTS "vex_editor_enabled" BOOLEAN NOT NULL DEFAULT TRUE/,
+    );
+    expect(sql).toMatch(
+      /ADD COLUMN "auto_accounting_enabled" BOOLEAN NOT NULL DEFAULT FALSE/,
+    );
+    // The backfill runs only when the column is new (never overwrites an admin edit).
+    expect(sql).toMatch(/IF NOT EXISTS \(\s*SELECT 1\s+FROM information_schema\.columns/);
+    // Off only in Impulsa and Emprendedor; every other existing plan keeps it.
+    expect(sql).toMatch(
+      /SET "auto_accounting_enabled" = TRUE\s+WHERE NOT \(\s*"name" IN \('Vendix Impulsa', 'Emprendedor'\)/,
+    );
+    // No column for the AI workflow switch, nothing named Vexi.
+    expect(sql).not.toMatch(/ADD COLUMN[^;]*ai_workflow_nodes_enabled/);
+    expect(sql).not.toMatch(/vexi/i);
     const statements = sql
       .split('\n')
-      .filter((line) => !line.startsWith('--'))
+      .filter((line) => !line.trim().startsWith('--'))
       .join('\n');
-    expect(statements.match(/DELETE FROM/g)).toHaveLength(1);
-    expect(statements).not.toMatch(/\b(TRUNCATE|DROP|CASCADE|UPDATE)\b/);
-    expect(statements).toContain(`"mode" = 'exclusive'`);
-    expect(statements).toContain(`"module_key" IN ('flows', 'documents')`);
-    expect(statements).toContain(`"code" LIKE 'ia-business%'`);
-  });
-});
-
-describe('plan-modules — matrix invariants', () => {
-  it('every Empresarial key is a known panel key', () => {
-    for (const key of EMPRESARIAL_MODULE_KEYS) {
-      expect({ key, known: key in MODULE_INDUSTRIES }).toEqual({ key, known: true });
-    }
-  });
-
-  it('every API-mapped key and every paywall family key is a gated key', () => {
-    const gated = new Set([...EMPRESARIAL_MODULE_KEYS]);
-    for (const key of Object.keys(PLAN_MODULE_API_ROUTES)) {
-      expect({ key, gated: gated.has(key) }).toEqual({ key, gated: true });
-    }
-    for (const family of PLAN_MODULE_FAMILIES) {
-      for (const key of family.keys) expect(gated.has(key)).toBe(true);
-    }
-    for (const key of gated) {
-      expect({ key, family: PLAN_MODULE_FAMILIES.some((f) => f.keys.includes(key)) }).toEqual({
-        key,
-        family: true,
-      });
-    }
-  });
-
-  it('no gated key is exempt (dashboard, subscription, account, help stay open)', () => {
-    for (const key of [...EMPRESARIAL_MODULE_KEYS]) {
-      expect(isPlanExemptKey(key)).toBe(false);
-    }
-    for (const key of [
-      'dashboard',
-      'subscription',
-      'consultations',
-      'help',
-      'help_support',
-      'help_pqrs',
-      'settings_general',
-      'settings_security',
-    ]) {
-      expect(isPlanExemptKey(key)).toBe(true);
-    }
-  });
-});
-
-describe('plan-modules — evaluation over the seeded matrix', () => {
-  const rules = matrixRules(PROD_CODES);
-
-  it('Impulsa and Emprendedor lack fiscal/accounting modules and the IA Business ones', () => {
-    for (const code of ['vendix-impulsa', 'emprendedor-pro-monthly', 'emprendedor-pro-annual']) {
-      const blocked = planBlockedModules(code, rules);
-      expect(blocked).toEqual(
-        [...EMPRESARIAL_MODULE_KEYS].sort(),
-      );
-    }
-  });
-
-  it('Empresarial Pro includes every gated module', () => {
-    expect(planBlockedModules('empresarial-pro-monthly', rules)).toEqual([]);
-  });
-
-  it('flows and documents are never gated by plan: the industry grants them (D2)', () => {
-    const everyLine = [
-      'vendix-impulsa',
-      'emprendedor-pro-monthly',
-      'empresarial-pro-monthly',
-      'ia-business',
-    ];
-    for (const plan of everyLine) {
-      const blocked = planBlockedModules(plan, rules);
-      expect(blocked).not.toContain('flows');
-      expect(blocked).not.toContain('documents');
-    }
-    expect(requiredPlanCodes('flows', rules)).toEqual([]);
-    expect(requiredPlanCodes('documents', rules)).toEqual([]);
-    expect(rules.some((r) => ['flows', 'documents'].includes(r.module_key))).toBe(false);
-  });
-
-  it('IA Business includes everything', () => {
-    expect(planBlockedModules('ia-business', rules)).toEqual([]);
-  });
-
-  it('a plan outside the matrix (promotional, no plan) is never blocked', () => {
-    expect(planBlockedModules('acceso-exclusivo-annual', rules)).toEqual([]);
-    expect(planBlockedModules(null, rules)).toEqual([]);
-    expect(planBlockedModules('', rules)).toEqual([]);
-  });
-
-  it('an exempt key is never blocked even if a rule names it', () => {
-    const extra: PlanModuleRule[] = [
-      ...rules,
-      { plan_code: 'vendix-impulsa', module_key: 'dashboard', mode: 'blocked' },
-      { plan_code: 'ia-business', module_key: 'subscription', mode: 'exclusive' },
-    ];
-    const blocked = planBlockedModules('vendix-impulsa', extra);
-    expect(blocked).not.toContain('dashboard');
-    expect(blocked).not.toContain('subscription');
-  });
-
-  it('required plans: invoicing → Empresarial + IA Business', () => {
-    expect(requiredPlanCodes('invoicing', rules)).toEqual([
-      'empresarial-pro-monthly',
-      'ia-business',
-    ]);
-    expect(requiredPlanCodes('pos', rules)).toEqual([]);
+    expect(statements).not.toMatch(/\b(DROP|TRUNCATE|DELETE|CASCADE)\b/i);
+    expect(statements).not.toMatch(/plan_module_rules/);
   });
 
   it('plan line by code prefix, case-insensitive; promotional codes are outside', () => {
     expect(planLineForCode('EMPRESARIAL-PRO-annual')?.id).toBe('empresarial');
+    expect(planLineForCode('ia-business-quarterly')?.id).toBe('ia_business');
     expect(planLineForCode('acceso-exclusivo-annual')).toBeNull();
     expect(planLineForCode(undefined)).toBeNull();
-  });
-});
-
-describe('plan-modules — API route → module', () => {
-  it.each([
-    ['/api/store/invoicing', 'invoicing'],
-    ['/api/store/invoicing/invoices/12?x=1', 'invoicing'],
-    ['/api/store/invoicing/resolutions/3', 'invoicing_resolutions'],
-    ['/api/store/accounting/journal-entries', 'accounting_journal_entries'],
-    ['/api/store/accounting/reports/balance', 'reports_accounting'],
-    ['/api/store/payroll/runs/1', 'payroll'],
-    ['/api/store/reports/payroll/summary', 'reports_payroll'],
-    ['/api/store/fiscal/obligations', 'fiscal_operations'],
-    ['/api/organization/accounting/mappings', 'accounting_account_mappings'],
-    ['/api/store/taxes/ica/', 'taxes_ica'],
-  ])('%s → %s', (path, key) => {
-    expect(planModuleForApiPath(path)).toBe(key);
-  });
-
-  it.each([
-    '/api/store/invoicing/scan-draft/upload',
-    '/api/store/invoicing/pos/status',
-    '/api/store/accounting/chart-of-accounts',
-    '/api/store/payroll/employees',
-    '/api/store/taxes',
-    '/api/store/accounts-receivable',
-    '/api/store/dashboard',
-    '/api/store/subscriptions/current',
-    '/api/store/access-gate',
-    '/api/store/invoicingx',
-    '/api/health',
-    '',
-  ])('%s is not gated', (path) => {
-    expect(planModuleForApiPath(path)).toBeNull();
   });
 });

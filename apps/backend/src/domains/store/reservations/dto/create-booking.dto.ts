@@ -67,14 +67,21 @@ export class CreateBookingDto {
   @IsDateString()
   date: string;
 
+  /**
+   * QUI-1090 (B6): opcional en servicios de uno o más días; el backend usa la
+   * hora de llegada del servicio. Obligatoria en el resto (lo valida el servicio).
+   */
+  @IsOptional()
   @IsString()
   @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, {
     message: 'start_time debe tener formato HH:mm',
   })
+  // Tipo `string`: `ReservationsService.create` la completa antes de usarla.
   start_time: string;
 
   /** Required unless `is_open_ended`. `end_time <= start_time` ends the next day (S21). */
-  @ValidateIf((o: CreateBookingDto) => !o.is_open_ended)
+  // QUI-1090 (B6): sin `start_time` el backend calcula el fin.
+  @ValidateIf((o: CreateBookingDto) => !o.is_open_ended && (!!o.start_time || o.end_time != null))
   @IsString()
   @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, {
     message: 'end_time debe tener formato HH:mm',

@@ -1,8 +1,13 @@
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 
-import { OPTIONS_ON_SAVED_ORDER_MESSAGE, PosCartService } from './pos-cart.service';
+import {
+  OPTIONS_ON_SAVED_ORDER_MESSAGE,
+  PosCartService,
+  keepStationOfBookings,
+} from './pos-cart.service';
 import { PosProductService } from './pos-product.service';
 import { PosApiService } from './pos-api.service';
 import { PosSaleUnitService } from './pos-sale-unit.service';
@@ -15,18 +20,11 @@ import { StoreSettingsFacade } from '../../../../../core/store/store-settings/st
 import { PosStationBookingService } from './pos-station-booking.service';
 
 /**
- * QUI-970 — PosCartService injects PosStationBookingService (HttpClient-backed)
- * to release the orderless station bookings this POS created. These specs do
- * not exercise HTTP: by default no line owns a POS-created booking.
+ * PosCartService injects PosStationBookingService (HttpClient-backed). These
+ * specs do not exercise HTTP: rescheduling a saved booking is its only call.
  */
-const stationBookingsStub = (posCreatedIds: number[] = []) => ({
-  posCreatedBookingIds: jasmine
-    .createSpy('posCreatedBookingIds')
-    .and.returnValue(posCreatedIds),
-  cancelOrphanBookings: jasmine
-    .createSpy('cancelOrphanBookings')
-    .and.returnValue(of(undefined)),
-  forgetAll: jasmine.createSpy('forgetAll'),
+const stationBookingsStub = () => ({
+  rescheduleBooking: jasmine.createSpy('rescheduleBooking').and.returnValue(of({ id: 41 })),
 });
 
 /**
@@ -270,6 +268,7 @@ describe('PosCartService — loadFromOrder (editor hydration)', () => {
  */
 describe('PosCartService — removeFromCart (modo adoptado)', () => {
   let service: PosCartService;
+  let stationBookings: ReturnType<typeof stationBookingsStub>;
   let posApi: { updateOrderItems: jasmine.Spy; getOrderById: jasmine.Spy; cancelOrder: jasmine.Spy };
 
   const embeddedProduct = (id: number) => ({
@@ -303,6 +302,7 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
   };
 
   beforeEach(() => {
+    stationBookings = stationBookingsStub();
     posApi = {
       updateOrderItems: jasmine.createSpy('updateOrderItems'),
       getOrderById: jasmine.createSpy('getOrderById'),
@@ -314,8 +314,18 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
         PosCartService,
         { provide: PosProductService, useValue: { getProductById: () => of(null) } },
         { provide: PosApiService, useValue: posApi },
-        { provide: PosSaleUnitService, useValue: {} },
-        { provide: PriceResolverService, useValue: {} },
+        {
+          provide: PosSaleUnitService,
+          useValue: {
+            configFor: () => ({ priceUnitQuantity: 1, unitsPerCapture: 1, captureUnit: null }),
+          },
+        },
+        {
+          provide: PriceResolverService,
+          useValue: {
+            resolve: (product: any) => ({ unitPrice: Number(product?.base_price ?? 0) }),
+          },
+        },
         { provide: PriceTierCacheService, useValue: {} },
         {
           provide: WithholdingTaxService,
@@ -330,7 +340,7 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
         // aserción. Mismo doble que ya usan los demás describes del archivo.
         { provide: AuthFacade, useValue: { userStore: () => ({ id: 1 }) } },
         { provide: StoreSettingsFacade, useValue: { settings: () => ({ inventory: { allow_negative_stock: false } }) } },
-        { provide: PosStationBookingService, useValue: stationBookingsStub() },
+        { provide: PosStationBookingService, useValue: stationBookings },
       ],
     });
 
@@ -353,6 +363,42 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
     service.clearCart().subscribe((state) => {
       expect(posApi.cancelOrder).toHaveBeenCalledTimes(1);
       expect(state.linkedOrderId).toBeNull();
+      done();
+    });
+  });
+
+  // QUI-1089 r2 P2-4
+  it('Vaciar: avisa al cajero de la reserva con anticipo que la cancelación conservó', (done) => {
+    const toast = TestBed.inject(ToastService);
+    spyOn(toast, 'warning');
+    posApi.cancelOrder.and.returnValue(
+      of({
+        success: true,
+        data: {
+          id: 500,
+          kept_booking_ids: [31],
+          warnings: ['La reserva BKG-20261202-0001 tiene anticipo; cancélala desde Reservas.'],
+        },
+      }),
+    );
+    seedCart(500);
+    service.clearCart().subscribe((state) => {
+      expect(toast.warning).toHaveBeenCalledOnceWith(
+        'La reserva BKG-20261202-0001 tiene anticipo; cancélala desde Reservas.',
+        undefined,
+        6000,
+      );
+      expect(state.linkedOrderId).toBeNull();
+      done();
+    });
+  });
+
+  it('Vaciar sin reservas retenidas no muestra avisos', (done) => {
+    const toast = TestBed.inject(ToastService);
+    spyOn(toast, 'warning');
+    seedCart(500);
+    service.clearCart().subscribe(() => {
+      expect(toast.warning).not.toHaveBeenCalled();
       done();
     });
   });
@@ -477,6 +523,374 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
       done();
     });
   });
+
+  // QUI-1089 — scheduling only stores the schedule on the cart line; the
+  // reservation is created by the backend together with the order.
+  describe('agendar servicio (QUI-1089)', () => {
+    const stationProduct = { ...embeddedProduct(968), requires_station: true };
+    // Real contract: GET /store/orders/:id carries no booking id per line.
+    const stationLine = (id: number) => ({
+      id,
+      product_id: 968,
+      product_name: 'Cambio de aceite',
+      quantity: 1,
+      unit_price: 50000,
+      final_unit_price: 50000,
+      total_price: 50000,
+      tax_amount_item: 0,
+      products: stationProduct,
+    });
+    const productLine = (id: number, productId: number, price = 1000) => ({
+      id,
+      product_id: productId,
+      product_name: `Producto ${productId}`,
+      quantity: 1,
+      unit_price: price,
+      final_unit_price: price,
+      total_price: price,
+      tax_amount_item: 0,
+      products: embeddedProduct(productId),
+    });
+    const booking = (id: number) => ({
+      id,
+      product_id: 968,
+      product_variant_id: null,
+      date: '2026-12-02',
+      start_time: '09:00',
+      end_time: '09:30',
+    });
+    const order = (id: number, items: any[], bookings: any[]) => ({
+      id,
+      order_number: `ORD${id}`,
+      users: { id: 99, first_name: 'Juan', last_name: 'Pérez' },
+      order_promotions: [],
+      coupon_uses: [],
+      bookings,
+      order_items: items,
+    });
+    const block = {
+      product_id: 968,
+      station_id: 3,
+      date: '2026-12-02',
+      start_time: '09:00',
+      end_time: '09:30',
+    };
+    const plainBlock = {
+      product_id: 970,
+      date: '2026-12-03',
+      start_time: '10:00',
+      end_time: '10:45',
+    };
+    const lineRequest = (productId: number, requiresStation: boolean) =>
+      ({
+        product: {
+          id: String(productId),
+          name: 'Servicio',
+          requires_station: requiresStation,
+          product_type: 'service',
+          track_inventory: false,
+        },
+        quantity: 1,
+      }) as any;
+    const serviceLine = (id: string, productId: number, requiresStation: boolean, bookingData?: any) =>
+      ({
+        ...cartLine(id, productId),
+        product: {
+          id: String(productId),
+          name: 'Servicio',
+          requires_station: requiresStation,
+          product_type: 'service',
+        },
+        ...(bookingData ? { booking: bookingData } : {}),
+      }) as any;
+    const freeCart = (items: any[], extra: Record<string, any> = {}) =>
+      service.cartState.set({
+        ...service.cartState(),
+        linkedOrderId: null,
+        linkedOrderNumber: null,
+        items,
+        ...extra,
+      });
+    const adoptedCart = (items: any[]) =>
+      service.cartState.set({
+        ...service.cartState(),
+        linkedOrderId: 500,
+        linkedOrderNumber: 'ORD500',
+        items,
+      });
+    const expectNoBackendCalls = () => {
+      expect(posApi.updateOrderItems).not.toHaveBeenCalled();
+      expect(posApi.getOrderById).not.toHaveBeenCalled();
+      expect(posApi.cancelOrder).not.toHaveBeenCalled();
+      expect(stationBookings.rescheduleBooking).not.toHaveBeenCalled();
+    };
+
+    // P1-2
+    it('asigna cada reserva de la orden a una sola línea: dos servicios iguales con estación', (done) => {
+      service
+        .loadFromOrder(
+          order(700, [stationLine(1), stationLine(2)], [booking(41), booking(42)]),
+        )
+        .subscribe((state) => {
+          expect(state.items.map((i) => i.booking?.booking_id)).toEqual([41, 42]);
+          posApi.updateOrderItems.and.returnValue(of({ id: 700 }));
+          posApi.getOrderById.and.returnValue(
+            of(order(700, [stationLine(1), stationLine(2), productLine(3, 1)], [booking(41), booking(42)])),
+          );
+          service
+            .addToCart({ product: { id: '1', name: 'Producto 1', track_inventory: false } as any, quantity: 1 })
+            .subscribe(() => {
+              const payload = posApi.updateOrderItems.calls.mostRecent().args[1];
+              expect(payload.filter((l: any) => l.product_id === 968).map((l: any) => l.booking_id)).toEqual([41, 42]);
+              done();
+            });
+        });
+    });
+
+    // QUI-1089 r2 P3-2
+    it('un horario legado [BOOKING:{…}] sin id no se hidrata como agenda nueva; con id sí', (done) => {
+      const legacyBlock = '{"date":"2026-12-02","start_time":"09:00","end_time":"09:30"}';
+      service
+        .loadFromOrder(
+          order(700, [
+            { ...stationLine(1), notes: `[BOOKING:${legacyBlock}]` },
+            { ...stationLine(2), notes: '[BOOKING:{"id":77,"date":"2026-12-02","start_time":"10:00","end_time":"10:30"}]' },
+          ], []),
+        )
+        .subscribe((state) => {
+          expect(state.items[0].booking).toBeUndefined();
+          expect(state.items[1].booking?.booking_id).toBe(77);
+          expect(state.pendingBookings.map((b) => b.id)).toEqual([77]);
+          done();
+        });
+    });
+
+    // r2 P3-1
+    it('ignora las reservas canceladas de la orden: la línea toma la viva y el PUT no envía la cancelada', (done) => {
+      service
+        .loadFromOrder(
+          order(700, [stationLine(1)], [
+            { ...booking(41), status: 'cancelled' },
+            { ...booking(42), start_time: '11:00', end_time: '11:30', status: 'confirmed' },
+          ]),
+        )
+        .subscribe((state) => {
+          expect(state.items[0].booking?.booking_id).toBe(42);
+          expect(state.items[0].booking?.start_time).toBe('11:00');
+          expect(state.pendingBookings.map((b) => b.id)).toEqual([42]);
+          posApi.updateOrderItems.and.returnValue(of({ id: 700 }));
+          posApi.getOrderById.and.returnValue(
+            of(order(700, [stationLine(1), productLine(2, 1)], [{ ...booking(42), status: 'pending' }])),
+          );
+          service
+            .addToCart({ product: { id: '1', name: 'Producto 1', track_inventory: false } as any, quantity: 1 })
+            .subscribe(() => {
+              const payload = posApi.updateOrderItems.calls.mostRecent().args[1];
+              expect(payload.find((l: any) => l.product_id === 968).booking_id).toBe(42);
+              done();
+            });
+        });
+    });
+
+    describe('carrito libre: agendar no llama al backend', () => {
+      it('estación + línea nueva: la línea queda con su agenda y su estación, sin llamadas', (done) => {
+        freeCart([cartLine('a', 1)]);
+        service
+          .scheduleServiceLine({ block, line: lineRequest(968, true) })
+          .subscribe(({ state, bookingId }) => {
+            expect(bookingId).toBe(0);
+            const line = state.items.find((i) => i.product.id === '968');
+            expect(line?.booking?.station_id).toBe(3);
+            expect(line?.booking?.date).toBe('2026-12-02');
+            expect(line?.booking?.start_time).toBe('09:00');
+            expect(line?.booking?.booking_id).toBeUndefined();
+            expect(state.linkedOrderId).toBeNull();
+            expectNoBackendCalls();
+            done();
+          });
+      });
+
+      it('sin estación + línea nueva: la línea queda con su agenda, sin llamadas', (done) => {
+        freeCart([]);
+        service
+          .scheduleServiceLine({ block: plainBlock, line: lineRequest(970, false) })
+          .subscribe(({ state }) => {
+            expect(state.items.length).toBe(1);
+            expect(state.items[0].booking?.date).toBe('2026-12-03');
+            expect(state.items[0].booking?.station_id).toBeNull();
+            expectNoBackendCalls();
+            done();
+          });
+      });
+
+      it('línea existente (replacesItemId): se agenda sin mutar el objeto anterior', (done) => {
+        const original = serviceLine('svc', 968, true);
+        freeCart([cartLine('a', 1), original]);
+        service
+          .scheduleServiceLine({ block, replacesItemId: 'svc' })
+          .subscribe(({ state }) => {
+            const line = state.items.find((i) => i.id === 'svc');
+            expect(line?.booking?.station_id).toBe(3);
+            expect(original.booking).toBeUndefined();
+            expect(state.items.find((i) => i.id === 'a')?.booking).toBeUndefined();
+            expectNoBackendCalls();
+            done();
+          });
+      });
+
+      it('una línea que ya no está en el carrito falla sin tocar nada', (done) => {
+        freeCart([cartLine('a', 1)]);
+        service.scheduleServiceLine({ block, replacesItemId: 'gone' }).subscribe({
+          next: () => fail('debía fallar'),
+          error: (err) => {
+            expect(err.message).toContain('ya no está en el carrito');
+            expect(service.cartState().items.length).toBe(1);
+            expectNoBackendCalls();
+            done();
+          },
+        });
+      });
+    });
+
+    describe('orden en curso: el booking viaja en PUT /items', () => {
+      it('un servicio nuevo lleva `booking` (sin booking_id) y el ya reservado solo `booking_id`', (done) => {
+        adoptedCart([serviceLine('old', 968, true, { ...block, booking_id: 41 })]);
+        posApi.updateOrderItems.and.returnValue(of({ id: 500 }));
+        posApi.getOrderById.and.returnValue(
+          of(order(500, [stationLine(1), stationLine(2)], [booking(41), booking(42)])),
+        );
+
+        service
+          .scheduleServiceLine({ block, line: lineRequest(968, true) })
+          .subscribe(() => {
+            const [orderId, payload] = posApi.updateOrderItems.calls.mostRecent().args;
+            expect(orderId).toBe(500);
+            expect(payload.length).toBe(2);
+            const saved = payload.find((l: any) => l.booking_id === 41);
+            const added = payload.find((l: any) => l.booking_id === undefined);
+            expect(saved.booking).toBeUndefined();
+            expect(added.booking).toEqual({
+              station_id: 3,
+              date: '2026-12-02',
+              start_time: '09:00',
+              end_time: '09:30',
+            });
+            expect(stationBookings.rescheduleBooking).not.toHaveBeenCalled();
+            expect(service.cartState().items.map((i) => i.booking?.booking_id).sort()).toEqual([41, 42]);
+            done();
+          });
+      });
+
+      it('agendar una línea existente de la orden envía su bloque en el PUT', (done) => {
+        adoptedCart([serviceLine('svc', 970, false)]);
+        posApi.updateOrderItems.and.returnValue(of({ id: 500 }));
+        posApi.getOrderById.and.returnValue(
+          of(order(500, [{ ...productLine(1, 970), products: embeddedProduct(970) }], [])),
+        );
+
+        service
+          .scheduleServiceLine({ block: plainBlock, replacesItemId: 'svc' })
+          .subscribe(() => {
+            const payload = posApi.updateOrderItems.calls.mostRecent().args[1];
+            expect(payload[0].booking).toEqual({
+              date: '2026-12-03',
+              start_time: '10:00',
+              end_time: '10:45',
+            });
+            done();
+          });
+      });
+
+      it('si el servidor rechaza (409) el carrito no cambia y el error se propaga', (done) => {
+        adoptedCart([cartLine('a', 1)]);
+        const before = service.cartState();
+        const conflict = { status: 409, error: { error_code: 'STATION_008', message: 'Ese horario se cruza' } };
+        posApi.updateOrderItems.and.returnValue(throwError(() => conflict));
+
+        service.scheduleServiceLine({ block, line: lineRequest(968, true) }).subscribe({
+          next: () => fail('debía fallar'),
+          error: (err) => {
+            expect(err).toBe(conflict);
+            expect(service.cartState()).toBe(before);
+            expect(service.loading()).toBeFalse();
+            expect(posApi.getOrderById).not.toHaveBeenCalled();
+            expect(posApi.cancelOrder).not.toHaveBeenCalled();
+            done();
+          },
+        });
+      });
+    });
+
+    describe('reagendar una reserva guardada', () => {
+      it('sin estación: mueve la reserva con reschedule y la línea conserva la nueva fecha', (done) => {
+        const saved = { ...plainBlock, booking_id: 55 };
+        freeCart([serviceLine('svc', 970, false, { date: '2026-12-01', start_time: '08:00', end_time: '08:45', booking_id: 55 })]);
+
+        service
+          .scheduleServiceLine({ block: saved, replacesItemId: 'svc' })
+          .subscribe(({ state, bookingId }) => {
+            expect(stationBookings.rescheduleBooking).toHaveBeenCalledOnceWith(saved);
+            expect(bookingId).toBe(55);
+            expect(state.items[0].booking?.date).toBe('2026-12-03');
+            expect(state.items[0].booking?.booking_id).toBe(55);
+            expect(posApi.updateOrderItems).not.toHaveBeenCalled();
+            done();
+          });
+      });
+
+      it('si el reagendado falla, la línea conserva su agenda anterior', (done) => {
+        const old = { date: '2026-12-01', start_time: '08:00', end_time: '08:45', booking_id: 55 };
+        freeCart([serviceLine('svc', 970, false, old)]);
+        const taken = { status: 409, error: { message: 'Horario ocupado' } };
+        stationBookings.rescheduleBooking.and.returnValue(throwError(() => taken));
+
+        service
+          .scheduleServiceLine({ block: { ...plainBlock, booking_id: 55 }, replacesItemId: 'svc' })
+          .subscribe({
+            next: () => fail('debía fallar'),
+            error: (err) => {
+              expect(err).toBe(taken);
+              expect(service.cartState().items[0].booking).toEqual(old);
+              done();
+            },
+          });
+      });
+
+      it('grilla: una reserva ya guardada en carrito libre agrega su línea con su id', (done) => {
+        freeCart([]);
+        service
+          .scheduleServiceLine({ block: { ...block, booking_id: 55 }, line: lineRequest(968, true) })
+          .subscribe(({ state }) => {
+            expect(state.items.map((i) => i.booking?.booking_id)).toEqual([55]);
+            expect(posApi.getOrderById).not.toHaveBeenCalled();
+            done();
+          });
+      });
+    });
+  });
+
+  describe('stationBookingOrderBlocker (QUI-649)', () => {
+    it('bloquea agendar en carrito libre con líneas con adiciones (el pedido guardado no las admite)', () => {
+      service.cartState.set({
+        ...service.cartState(),
+        linkedOrderId: null,
+        items: [{ ...cartLine('a', 1), option_ids: [77] }, cartLine('b', 2)],
+      });
+      expect(service.stationBookingOrderBlocker()).toContain('adiciones');
+      expect(service.stationBookingOrderBlocker('a')).toBeNull();
+    });
+
+    it('no bloquea con carrito libre sin adiciones ni con pedido ya adoptado', () => {
+      seedCart(null);
+      expect(service.stationBookingOrderBlocker()).toBeNull();
+      service.cartState.set({
+        ...service.cartState(),
+        linkedOrderId: 500,
+        items: [{ ...cartLine('a', 1), option_ids: [77] }],
+      });
+      expect(service.stationBookingOrderBlocker()).toBeNull();
+    });
+  });
 });
 
 /**
@@ -566,28 +980,6 @@ describe('PosCartService — removeFromCart (modo libre, QUI-806)', () => {
       done();
     });
   });
-  it('libera la reserva de estación creada por el POS al quitar su línea (QUI-970)', (done) => {
-    seedCartWithOneItem();
-    service.cartState.set({
-      ...service.cartState(),
-      pendingBookings: [
-        { id: 42, booking_number: 'BK-42' } as any,
-        { id: 7, booking_number: 'BK-7' } as any,
-      ],
-    });
-    stationBookings.posCreatedBookingIds.and.returnValue([42]);
-
-    service.removeFromCart('only-item').subscribe(() => {
-      expect(stationBookings.posCreatedBookingIds).toHaveBeenCalledWith([
-        jasmine.objectContaining({ id: 'only-item' }),
-      ]);
-      expect(stationBookings.cancelOrphanBookings).toHaveBeenCalledWith([42]);
-      // Sólo sale la reserva huérfana; las demás siguen en el carrito.
-      expect(service.cartState().pendingBookings.map((b) => b.id)).toEqual([7]);
-      done();
-    });
-  });
-
   it('repesar anota la unidad elegida y, sin ella, la limpia (PR #1062 ronda 4, punto 2)', () => {
     service.cartState.set({
       ...service.cartState(),
@@ -648,15 +1040,6 @@ describe('PosCartService — removeFromCart (modo libre, QUI-806)', () => {
     expect(stockUnitsPerUnit).toHaveBeenCalledWith(line.product, 'g');
     expect(line.weight_unit).toBe('g');
     expect(line.stock_units_per_weight_unit).toBe(1);
-  });
-
-  it('sin reserva creada por el POS no cancela nada al quitar la línea', (done) => {
-    seedCartWithOneItem();
-
-    service.removeFromCart('only-item').subscribe(() => {
-      expect(stationBookings.cancelOrphanBookings).not.toHaveBeenCalled();
-      done();
-    });
   });
 });
 
@@ -1837,4 +2220,153 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
     );
   });
 
+});
+
+describe('keepStationOfBookings (QUI-1089)', () => {
+  const line = (id: string, booking: any) => ({ id, booking }) as any;
+  const state = (items: any[]) => ({ items }) as any;
+
+  it('la reserva que acaba de crear el PUT conserva su estación (sin booking_id previo)', () => {
+    const fresh = state([
+      line('a', { booking_id: 51, date: '2030-01-10', start_time: '10:00', end_time: '11:00' }),
+      line('b', { booking_id: 52, date: '2030-01-10', start_time: '12:00', end_time: '13:00' }),
+    ]);
+    const result = keepStationOfBookings(fresh, [
+      { station_id: 7, station_name: 'Bahía 1', date: '2030-01-10', start_time: '12:00', end_time: '13:00' },
+    ]);
+    expect(result.items[0].booking?.station_id).toBeUndefined();
+    expect(result.items[1].booking).toEqual(
+      jasmine.objectContaining({ booking_id: 52, station_id: 7, station_name: 'Bahía 1' }),
+    );
+  });
+
+  it('una reserva guardada sigue emparejándose por booking_id', () => {
+    const fresh = state([line('a', { booking_id: 51, date: '2030-01-10', start_time: '10:00', end_time: '11:00' })]);
+    const result = keepStationOfBookings(fresh, [{ booking_id: 51, station_id: 3 }]);
+    expect(result.items[0].booking?.station_id).toBe(3);
+  });
+});
+
+/**
+ * QUI-1090 (P1-4): «Alquiler sala · 3 h» (per_hour, 180 min, base 50.000/h,
+ * IVA 19 %). El carrito debe cuadrar subtotal 150.000, IVA 28.500 y total
+ * 178.500, con o sin `final_price`, con tarifa de cliente y con override manual.
+ */
+describe('PosCartService — servicio por hora (QUI-1090 P1-4)', () => {
+  let service: PosCartService;
+
+  const iva19 = [
+    {
+      product_id: 9001,
+      tax_category_id: 1,
+      is_inclusive: false,
+      tax_categories: {
+        id: 1,
+        name: 'IVA',
+        is_inclusive: false,
+        tax_rates: [{ id: 1, rate: '0.19', is_inclusive: false }],
+      },
+    },
+  ];
+
+  const salaProduct = (over: Record<string, unknown> = {}) =>
+    ({
+      id: 9001,
+      name: 'Alquiler sala · 3 h',
+      sku: 'SALA-3H',
+      price: 50000,
+      final_price: 178500,
+      stock: 0,
+      track_inventory: false,
+      isActive: true,
+      has_variants: false,
+      has_multiple_price_tiers: false,
+      enabled_price_tier_ids: [],
+      product_variants: [],
+      product_type: 'service',
+      service_pricing_type: 'per_hour',
+      service_duration_minutes: 180,
+      tax_assignments: iva19,
+      ...over,
+    }) as any;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [
+        PosCartService,
+        PriceResolverService,
+        { provide: PosProductService, useValue: { getProductById: () => of(null) } },
+        { provide: PosApiService, useValue: {} },
+        {
+          provide: PosSaleUnitService,
+          useValue: {
+            configFor: () => ({ priceUnitQuantity: 1, unitsPerCapture: 1, captureUnit: null }),
+          },
+        },
+        { provide: PriceTierCacheService, useValue: {} },
+        {
+          provide: WithholdingTaxService,
+          useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) },
+        },
+        { provide: CurrencyFormatService, useValue: {} },
+        { provide: AuthFacade, useValue: { userStore: () => ({ id: 1 }) } },
+        { provide: StoreSettingsFacade, useValue: { settings: () => ({ inventory: { allow_negative_stock: false } }) } },
+        { provide: PosStationBookingService, useValue: stationBookingsStub() },
+      ],
+    });
+    service = TestBed.inject(PosCartService);
+  });
+
+  it('con final_price del servidor: subtotal 150.000, IVA 28.500, total 178.500', (done) => {
+    service.addToCart({ product: salaProduct(), quantity: 1 }).subscribe((state) => {
+      expect(state.items[0].unitPrice).toBe(150000);
+      expect(state.summary.subtotal).toBe(150000);
+      expect(state.summary.taxAmount).toBe(28500);
+      expect(state.summary.total).toBe(178500);
+      done();
+    });
+  });
+
+  it('sin final_price: el respaldo local da los mismos 150.000 / 28.500 / 178.500', (done) => {
+    service
+      .addToCart({ product: salaProduct({ final_price: undefined }), quantity: 1 })
+      .subscribe((state) => {
+        expect(state.summary.subtotal).toBe(150000);
+        expect(state.summary.taxAmount).toBe(28500);
+        expect(state.summary.total).toBe(178500);
+        done();
+      });
+  });
+
+  it('con tarifa de cliente (10 % de descuento): 135.000 neto, IVA 25.650, total 160.650', (done) => {
+    const tier = { id: 501, name: 'Cliente', discount_percentage: 10 } as any;
+    const product = salaProduct({
+      has_multiple_price_tiers: true,
+      enabled_price_tier_ids: [501],
+    });
+    service.addToCart({ product, quantity: 1 }).subscribe((added) => {
+      service.applyTierToCartItem(added.items[0].id, tier, []).subscribe((state) => {
+        expect(state.items[0].unitPrice).toBe(135000);
+        expect(state.items[0].finalPrice).toBe(160650);
+        expect(state.summary.subtotal).toBe(135000);
+        expect(state.summary.taxAmount).toBe(25650);
+        expect(state.summary.total).toBe(160650);
+        done();
+      });
+    });
+  });
+
+  it('el override manual del cajero gana y no se multiplica por las horas', (done) => {
+    service.addToCart({ product: salaProduct(), quantity: 1 }).subscribe((added) => {
+      service
+        .updateCartItemPrice({ itemId: added.items[0].id, finalPrice: 119000 } as any)
+        .subscribe((state) => {
+          expect(state.items[0].finalPrice).toBe(119000);
+          expect(state.summary.total).toBe(119000);
+          expect(state.summary.subtotal).toBe(100000);
+          expect(state.summary.taxAmount).toBe(19000);
+          done();
+        });
+    });
+  });
 });

@@ -18,8 +18,10 @@ import {
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
 import { table_status_enum } from '@prisma/client';
+import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { PaymentLegDto } from './payment-leg.dto';
 import { ScheduleInputDto } from '../../scheduled-orders/dto/scheduled-orders.dto';
+import { OrderLineBookingDto } from '../../orders/dto/order-line-booking.dto';
 
 /** Nota libre de una adición elegida (QUI-994). Mismo límite que la nota de línea. */
 export class PosOptionNoteDto {
@@ -284,6 +286,15 @@ export class PosOrderItemDto {
   @IsArray()
   @IsString({ each: true })
   serial_numbers?: string[];
+
+  // QUI-1089: schedule of a service line configured in the POS cart. The
+  // booking is created inside the sale's transaction (station allocation
+  // included): if anything fails, neither the order nor its bookings exist.
+  // Only for a new sale; an adopted order schedules via PUT /orders/:id/items.
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => OrderLineBookingDto)
+  booking?: OrderLineBookingDto;
 }
 
 export class PosInstallmentTermsDto {
@@ -514,6 +525,16 @@ export class CreatePosPaymentDto {
   @Min(1)
   @Type(() => Number)
   bank_account_id?: number;
+
+  /**
+   * QUI-576 — el cliente declara que cobra el NETO a un cliente agente
+   * retenedor (total − retención sufrida) en un cobro directo de contado. Lo
+   * envía el POS web. Sin la bandera (POS móvil y demás clientes) el backend
+   * cobra el bruto y la retención se emite como antes de QUI-576.
+   */
+  @IsOptional()
+  @IsBoolean()
+  collect_net_of_withholding?: boolean;
 
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
@@ -860,6 +881,13 @@ export class UpdateOrderWithPaymentDto {
   notes?: string;
 }
 
+/** QUI-576 — Retención sufrida aplicada a un cobro POS de contado. */
+export interface PosPaymentWithholdingSummary {
+  /** Σ de `lines[].amount`: lo que el cliente retuvo y no entró a caja. */
+  total: number;
+  lines: WithholdingLine[];
+}
+
 // DTO de respuesta para procesamiento POS
 export class PosPaymentResponseDto {
   success: boolean;
@@ -898,6 +926,13 @@ export class PosPaymentResponseDto {
    * compatibilidad con la app móvil.
    */
   payments?: NonNullable<PosPaymentResponseDto['payment']>[];
+  /**
+   * QUI-576 — Retención sufrida que el cliente agente retenedor practicó
+   * sobre un cobro POS de contado. `payment.amount` (o la Σ de `payments`) es
+   * lo cobrado (neto); `total` explica la diferencia contra el total de la
+   * orden. Ausente sin retención.
+   */
+  withholding?: PosPaymentWithholdingSummary;
   nextAction?: {
     type: 'redirect' | '3ds' | 'await' | 'none';
     url?: string;

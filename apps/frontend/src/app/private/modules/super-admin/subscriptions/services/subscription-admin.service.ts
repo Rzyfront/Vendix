@@ -136,6 +136,26 @@ export class SubscriptionAdminService {
     // Display
     if (d.is_popular !== undefined) payload['is_popular'] = Boolean(d.is_popular);
     if (d.is_ai_plan !== undefined) payload['is_ai_plan'] = Boolean(d.is_ai_plan);
+    // QUI-680b: tri-state, `null` travels as null (never coerced to false).
+    if (d.electronic_emission_enabled !== undefined) {
+      payload['electronic_emission_enabled'] =
+        d.electronic_emission_enabled === null ? null : Boolean(d.electronic_emission_enabled);
+    }
+    // QUI-1092: plan switches (booleans; omitted = untouched).
+    if (typeof d.vex_editor_enabled === 'boolean') {
+      payload['vex_editor_enabled'] = d.vex_editor_enabled;
+    }
+    if (typeof d.auto_accounting_enabled === 'boolean') {
+      payload['auto_accounting_enabled'] = d.auto_accounting_enabled;
+    }
+    // QUI-1093: empty = `null` (unlimited); never coerced to 0.
+    if (d.max_concurrent_sessions !== undefined) {
+      const sessions = Number(d.max_concurrent_sessions);
+      payload['max_concurrent_sessions'] =
+        d.max_concurrent_sessions === null || !Number.isFinite(sessions) || sessions < 1
+          ? null
+          : Math.trunc(sessions);
+    }
     if (d.sort_order !== undefined) payload['sort_order'] = Number(d.sort_order);
     if (d.is_default !== undefined) payload['is_default'] = Boolean(d.is_default);
 
@@ -251,6 +271,17 @@ export class SubscriptionAdminService {
 
       is_popular: Boolean(raw.is_popular),
       is_ai_plan: Boolean(raw.is_ai_plan),
+      electronic_emission_enabled:
+        typeof raw.electronic_emission_enabled === 'boolean'
+          ? raw.electronic_emission_enabled
+          : null,
+      // QUI-1092: column defaults when an old payload omits them.
+      vex_editor_enabled: raw.vex_editor_enabled !== false,
+      auto_accounting_enabled: raw.auto_accounting_enabled === true,
+      max_concurrent_sessions:
+        typeof raw.max_concurrent_sessions === 'number' && raw.max_concurrent_sessions > 0
+          ? raw.max_concurrent_sessions
+          : null,
       sort_order: Number(raw.sort_order ?? 0),
       is_default: Boolean(raw.is_default),
 

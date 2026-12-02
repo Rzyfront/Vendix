@@ -38,6 +38,7 @@ import { LodgingGuestMessagesJob } from './guest-messages/guest-messages.job';
 import { WalletModule } from '../../wallet/wallet.module';
 import { KitchenFireModule } from '../../kitchen-fire/kitchen-fire.module';
 import { PaymentLinksModule } from '../../payment-links/payment-links.module';
+import { PaymentRequestsModule } from '../../payment-requests/payment-requests.module';
 import { LodgingDepositsController } from './deposits/deposits.controller';
 import { LodgingDepositsService } from './deposits/deposits.service';
 import { OrderStockCommitModule } from '../../inventory/shared/order-stock-commit.module';
@@ -56,6 +57,7 @@ import { LodgingInventoryBlocksService } from './blocks/inventory-blocks.service
 
 import { LodgingBookingEngineService } from './booking-engine/booking-engine.service';
 import { BookingHoldExpiryJob } from './booking-engine/booking-hold-expiry.job';
+import { BookingReviewReminderJob } from './booking-engine/booking-review-reminder.job';
 import { EmailModule } from '../../../../email/email.module';
 import { S3Module } from '@common/services/s3.module';
 import { LodgingVatExemptServicesController } from './reports/vat-exempt-services.controller';
@@ -88,6 +90,8 @@ import { LodgingKeyHandoversService } from './key-handovers/key-handovers.servic
     // Wompi payment link.
     WalletModule,
     PaymentLinksModule,
+    // QUI-1063 — the booking engine charges the hold on the store's payment page.
+    PaymentRequestsModule,
     KitchenFireModule,
     // H3.6 — a room charge commits stock like a paid POS sale and closes the
     // table session it came from. H3.8 — the split folio reuses the tables'
@@ -153,6 +157,7 @@ import { LodgingKeyHandoversService } from './key-handovers/key-handovers.servic
     LodgingInventoryBlocksService,
     LodgingBookingEngineService,
     BookingHoldExpiryJob,
+    BookingReviewReminderJob,
     LodgingNightAuditService,
     LodgingPerformanceService,
     LodgingPickupService,

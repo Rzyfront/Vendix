@@ -1,6 +1,10 @@
-import { Module, OnModuleInit } from '@nestjs/common';
+import { Module, OnModuleInit, Optional } from '@nestjs/common';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createWorkflowsTools } from '../../../ai-engine/tools/domains/workflows.tools';
+import { createVexFlowDesignTools } from '../../../ai-engine/tools/domains/vex-flow-design.tools';
+import { AIChatModule } from '../ai-chat/ai-chat.module';
+import { WorkflowVexDesignController } from './vex-design/workflow-vex-design.controller';
+import { WorkflowVexDesignService } from './vex-design/workflow-vex-design.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { resolveStoreTimezone } from '../../../common/utils/store-timezone.util';
@@ -30,6 +34,7 @@ import { WorkflowEventsService } from './engine/workflow-events.service';
 import { WorkflowLoaderService } from './engine/workflow-loader.service';
 import { WorkflowOutboxDispatcher } from './engine/workflow-outbox.dispatcher';
 import { WorkflowAiStepService } from './engine/workflow-ai-step.service';
+import { WorkflowAiMediaService } from './engine/workflow-ai-media.service';
 import { WorkflowReferenceService } from './engine/workflow-reference.service';
 import { DossierWorkflowRequirementsService } from './engine/workflow-requirements.service';
 import { WorkflowStageService } from './engine/workflow-stage.service';
@@ -69,6 +74,8 @@ import { WorkflowMetricsService } from './metrics/workflow-metrics.service';
 import { WorkflowAnalyticsService } from './metrics/workflow-analytics.service';
 import { WorkflowAiService } from './ai/workflow-ai.service';
 import { WorkflowAiUsageController } from './ai/workflow-ai-usage.controller';
+import { WorkflowAiPlanService } from './ai/workflow-ai-plan.service';
+import { PlanFeatureGateService } from '../subscriptions/services/plan-feature-gate.service';
 import { WorkflowAiUsageService } from './ai/workflow-ai-usage.service';
 import { WorkflowInsightsController } from './ai/workflow-insights.controller';
 import { WorkflowInsightsCron } from './ai/workflow-insights.cron';
@@ -171,6 +178,8 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     // P7.1 / P7.2: shared with DocumentsModule (storage limit, download audit).
     WorkflowLimitsModule,
     WorkflowAuditModule,
+    // QUI-1094: «Diseñar con Vex» reutiliza el stream SSE de Vex (`AIChatService`).
+    AIChatModule,
   ],
   controllers: [
     WorkflowDefinitionsController,
@@ -181,6 +190,8 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     WorkflowAnalyticsController,
     // P6.3/P6.4: AI consumption of the plan and weekly AI summaries.
     WorkflowAiUsageController,
+    // QUI-1094: «Diseñar con Vex» en el editor de flujos.
+    WorkflowVexDesignController,
     WorkflowInsightsController,
     WorkGroupsController,
     DocumentFilesController,
@@ -224,6 +235,8 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     // P6.3: single gateway for every AI call of Flows (quota, ledger, alerts).
     WorkflowAiService,
     WorkflowAiUsageService,
+    // QUI-1094: plan gate of the AI nodes (flow level).
+    WorkflowAiPlanService,
     // P6.4: weekly AI narrative of the analytics (hourly cron, Monday 08:00 store time).
     WorkflowInsightsService,
     WorkflowInsightsCron,
@@ -245,6 +258,8 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     WorkflowEngineService,
     WorkflowOutboxDispatcher,
     WorkflowAiStepService,
+    // QUI-1094: audio AI nodes (transcription / voice).
+    WorkflowAiMediaService,
     WorkflowTimersCron,
     WorkflowScheduleCron,
     // P3.6: registros personalizados y su disparador por fecha.
@@ -303,6 +318,8 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     // P7.3: who designs, sees and acts on each flow.
     WorkflowAccessPolicy,
     WorkflowAccessService,
+    // QUI-1094: borrador efímero de «Diseñar con Vex».
+    WorkflowVexDesignService,
     // P7.6: full ZIP export, processed in the background and expired after 7 days.
     WorkflowExportService,
     WorkflowExportBuilder,
@@ -334,6 +351,8 @@ export class WorkflowsModule implements OnModuleInit {
     private readonly engine: WorkflowEngineService,
     private readonly prisma: StorePrismaService,
     private readonly globalPrisma: GlobalPrismaService,
+    private readonly vexDesign: WorkflowVexDesignService,
+    @Optional() private readonly planFeatures?: PlanFeatureGateService,
   ) {}
 
   /**
@@ -378,6 +397,13 @@ export class WorkflowsModule implements OnModuleInit {
           });
           return store?.industries ?? null;
         },
+      }),
+    );
+    // QUI-1094: herramientas de «Diseñar con Vex» (solo en el chat del editor).
+    this.toolRegistry.registerMany(
+      createVexFlowDesignTools({
+        design: this.vexDesign,
+        planFeatures: this.planFeatures,
       }),
     );
   }

@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { applyServicePriceFactor } from '@common/utils/service-rules.util';
 
 export interface McpResource {
   uri: string;
@@ -238,6 +239,8 @@ export class McpResourceProvider {
           sale_price: true,
           is_on_sale: true,
           product_type: true,
+          service_pricing_type: true,
+          service_duration_minutes: true,
           stock_quantity: true,
           available_for_ecommerce: true,
           brands: { select: { id: true, name: true } },
@@ -258,6 +261,11 @@ export class McpResourceProvider {
         slug: p.slug,
         sku: p.sku,
         base_price: p.base_price,
+        // QUI-1090 r4 (P2-A): `base_price` de un servicio por hora es la
+        // tarifa de UNA hora; `effective_base_price` es lo que cuesta el
+        // servicio (tarifa × horas). Sin campos de servicio son iguales.
+        service_pricing_type: p.service_pricing_type,
+        effective_base_price: applyServicePriceFactor(Number(p.base_price ?? 0), p),
         sale_price: p.sale_price,
         is_on_sale: p.is_on_sale,
         product_type: p.product_type,
@@ -405,6 +413,8 @@ export class McpResourceProvider {
           sale_price: true,
           is_on_sale: true,
           product_type: true,
+          service_pricing_type: true,
+          service_duration_minutes: true,
           stock_quantity: true,
           available_for_ecommerce: true,
           brands: { select: { id: true, name: true } },
@@ -425,6 +435,11 @@ export class McpResourceProvider {
         slug: p.slug,
         sku: p.sku,
         base_price: p.base_price,
+        // QUI-1090 r4 (P2-A): `base_price` de un servicio por hora es la
+        // tarifa de UNA hora; `effective_base_price` es lo que cuesta el
+        // servicio (tarifa × horas). Sin campos de servicio son iguales.
+        service_pricing_type: p.service_pricing_type,
+        effective_base_price: applyServicePriceFactor(Number(p.base_price ?? 0), p),
         sale_price: p.sale_price,
         is_on_sale: p.is_on_sale,
         product_type: p.product_type,

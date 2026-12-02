@@ -7,6 +7,7 @@ import {
 import { resolveLineTotals } from '../../taxes/utils/tax-inclusive-math.util';
 import { TaxFiscalType } from '../../taxes/dto';
 import { resolvePriceUnitScale } from '../../products/services/price-unit.util';
+import { applyServicePriceFactor } from '@common/utils/service-rules.util';
 
 /**
  * Extraído de `TableSessionsService.addItems` (QUI-650) para que la cuenta
@@ -87,19 +88,41 @@ export interface CatalogPriceVariant {
   price_override?: Prisma.Decimal | number | null;
   is_on_sale?: boolean | null;
   sale_price?: Prisma.Decimal | number | null;
+  /** QUI-1090: override de servicio por variante (no nulo gana). */
+  service_pricing_type?: string | null;
+  service_duration_minutes?: number | null;
 }
 
 export interface CatalogPriceProduct {
   base_price?: Prisma.Decimal | number | null;
   is_on_sale?: boolean | null;
   sale_price?: Prisma.Decimal | number | null;
+  /** QUI-1090: sin estos campos el factor es 1 (producto normal). */
+  product_type?: string | null;
+  service_pricing_type?: string | null;
+  service_duration_minutes?: number | null;
 }
 
 /**
  * Escalera de precio de catálogo (misma que el cobro POS):
  * oferta de variante → override de variante → oferta del producto → base.
+ *
+ * QUI-1090 (r3 P1-A): un servicio `per_hour` guarda la tarifa POR HORA; el
+ * precio de la línea es tarifa × horas, igual que el POS
+ * (`resolveVariantEffectivePrice`) y el resolver. Productos normales: factor 1.
  */
 export function resolveCatalogUnitPrice(
+  product: CatalogPriceProduct,
+  variant?: CatalogPriceVariant | null,
+): number {
+  return applyServicePriceFactor(
+    resolveCatalogLadderPrice(product, variant),
+    product,
+    variant ?? null,
+  );
+}
+
+function resolveCatalogLadderPrice(
   product: CatalogPriceProduct,
   variant?: CatalogPriceVariant | null,
 ): number {

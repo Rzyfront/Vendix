@@ -31,6 +31,7 @@ import { AutoEntryService } from '../accounting/auto-entries/auto-entry.service'
 import { AuditResource } from '../../../common/audit/audit.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { resolveKitchenMode } from './kitchen-mode.util';
+import { resolveKitchenBusinessDate } from './kitchen-business-date.util';
 import { closeSupersededKitchenRows } from './kitchen-superseded-rows.util';
 import type { UomRef } from '../../../common/money-kernel/uom-conversion';
 import {
@@ -504,13 +505,7 @@ export class KitchenFireService {
     const row = await this.prisma.store_settings.findUnique({
       where: { store_id }, select: { settings: true },
     });
-    const settings = (row?.settings ?? {}) as any;
-    const timezone = settings?.general?.timezone || 'America/Bogota';
-    const cutoffHour = Number(settings?.operations?.ticket_closing_hour ?? settings?.restaurant_ops?.business_day_cutoff_hour ?? 3) || 0;
-    const shifted = new Date(Date.now() - cutoffHour * 3_600_000);
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
-    }).format(shifted);
+    return resolveKitchenBusinessDate(row?.settings, new Date());
   }
 
   /**
@@ -2198,6 +2193,10 @@ export class KitchenFireService {
             // F-008: `orders` NO tiene `cancelled_at` (solo `order_items`).
             // El guard anti-replay del remake lo deriva de aquí (máximo).
             cancelled_at: true,
+            // QUI-761 r4 P1-1 — hecho de servicio: con la opción B una línea
+            // entregada por el mesero deja su fila KDS `expired`, así que el
+            // veto del paso 4 no puede mirar solo `kitchen_ticket_items`.
+            delivered_at: true,
             products: {
               select: {
                 id: true,
@@ -2262,7 +2261,21 @@ export class KitchenFireService {
     //    Se levanta SOLO en el remake post-cancelación: la orden cancelada ya
     //    entregó (o desechó) esos platos y el remake los cocina de nuevo por
     //    decisión explícita del operador.
+    //
+    //    QUI-761 r4 P1-1 — el veto mira también `order_items.delivered_at`:
+    //    una línea vencida (`expired`) que el mesero entregó conserva su fila
+    //    KDS `expired` (opción B), y sin esto se recocinaría y reconsumiría.
     if (!postCancelRemake) {
+      const servedIds = order.order_items
+        .filter((it) => it.delivered_at != null)
+        .map((it) => it.id);
+      if (servedIds.length > 0) {
+        throw new VendixHttpException(
+          ErrorCodes.KITCHEN_FIRE_NOT_RESENDABLE,
+          `Los items #${servedIds.join(', ')} ya fueron entregados y no se reenvían. ` +
+            `Cree un nuevo pedido si el cliente quiere repetir el plato.`,
+        );
+      }
       const deliveredRows = await this.prisma.kitchen_ticket_items.findMany({
         where: {
           order_item_id: { in: order.order_items.map((it) => it.id) },
@@ -3570,6 +3583,38 @@ export class KitchenFireService {
   }
 
   /**
+   * QUI-761 — `expired` es terminal PARA EL KDS: el barrido de fin de día de
+   * negocio (`KitchenTicketExpiryJob`) lo asigna a tickets que nadie entregó y
+   * ninguna transición manual del KDS (start/ready/delivered/cancel/revert) lo
+   * reabre. Del lado orden el mesero SÍ puede marcar la línea entregada
+   * (`canDeliverItem`, QUI-761 P2-1 opción B): se estampa `delivered_at` en la
+   * línea y la fila KDS queda `expired`. Reenviarlo a cocina (ticket nuevo)
+   * también sigue disponible.
+   *
+   * Excepciones del lado orden (deliberadas, fijadas en
+   * `order-flow.kitchen-sync.spec.ts`):
+   *  1. Cancelar la línea u orden pasa la fila `expired` a `cancelled`
+   *     (`OrderFlowService.cancelLatestKitchenItemInTx`). Si con eso todas las
+   *     filas del ticket quedan `cancelled`/`delivered` y alguna está
+   *     `delivered`, la CABECERA pasa de `expired` a `delivered`.
+   *  2. Entrega por despacho (`fromDispatch`): la remisión entregada es el
+   *     hecho físico, así que `syncKitchenOnOrderItemDelivered` reescribe la
+   *     fila `expired` a `delivered` sin exigir `ready`.
+   */
+  private assertTicketNotExpired(status: string, to: string): void {
+    if (status !== 'expired') return;
+    throw new VendixHttpException(
+      ErrorCodes.KITCHEN_TICKET_EXPIRED,
+      undefined,
+      {
+        from: status,
+        to,
+        hint: 'Este plato venció al cerrar el día de negocio sin entregarse y ya no admite cambios en cocina.',
+      },
+    );
+  }
+
+  /**
    * Resolve a ticket by id, scoped to the current store. Used by every
    * mutation below. Throws KITCHEN_TICKET_NOT_FOUND if the id doesn't
    * belong to the current store (also serves as a tenant guard).
@@ -3697,6 +3742,7 @@ export class KitchenFireService {
     // ajeno, pero el "Tomar control" explícito vive en el botón del status
     // bar — esta mutación NO estampa `force_taken_by_user_id` por sí sola.
     await this.kdsSessionsService.assertCanMutateStationTicket(ticket.kds_id);
+    this.assertTicketNotExpired(ticket.status, 'in_preparation');
 
     if (ticket.status === 'cancelled') {
       throw new VendixHttpException(
@@ -3825,6 +3871,7 @@ export class KitchenFireService {
     // Ver `startPreparation` — station-lock guard uniforme en todas las
     // mutaciones de cocina.
     await this.kdsSessionsService.assertCanMutateStationTicket(ticket.kds_id);
+    this.assertTicketNotExpired(ticket.status, 'ready');
 
     if (ticket.status === 'cancelled') {
       throw new VendixHttpException(
@@ -3950,6 +3997,7 @@ export class KitchenFireService {
 
     // Ver `startPreparation` — station-lock guard uniforme.
     await this.kdsSessionsService.assertCanMutateStationTicket(ticket.kds_id);
+    this.assertTicketNotExpired(ticket.status, 'delivered');
 
     if (ticket.status === 'cancelled') {
       throw new VendixHttpException(
@@ -4155,6 +4203,8 @@ export class KitchenFireService {
         where: { order_id: orderId, store_id: storeId },
         select: { status: true },
       });
+      // QUI-761 — `expired` is deliberately NOT terminal here: nobody
+      // delivered it, so an expired ticket never moves the order to delivered.
       const allTerminal = orderTickets.every(
         (t) => t.status === 'delivered' || t.status === 'cancelled',
       );
@@ -4260,6 +4310,7 @@ export class KitchenFireService {
 
     // Ver `startPreparation` — station-lock guard uniforme.
     await this.kdsSessionsService.assertCanMutateStationTicket(ticket.kds_id);
+    this.assertTicketNotExpired(ticket.status, 'cancelled');
 
     if (ticket.status === 'cancelled') {
       throw new VendixHttpException(
@@ -4666,7 +4717,8 @@ export class KitchenFireService {
       where: {
         order_item_id: { in: ids },
         kitchen_ticket: { order_id: orderId },
-        status: { notIn: ['delivered', 'cancelled'] as any },
+        // QUI-761 — expired rows are terminal too: a refund never rewrites them.
+        status: { notIn: ['delivered', 'cancelled', 'expired'] as any },
       },
       data: { status: 'cancelled', updated_at: new Date() },
     });
@@ -4743,6 +4795,7 @@ export class KitchenFireService {
 
     // Ver `startPreparation` — station-lock guard uniforme.
     await this.kdsSessionsService.assertCanMutateStationTicket(ticket.kds_id);
+    this.assertTicketNotExpired(ticket.status, 'revert');
 
     // Mapa de retroceso un-paso. `pending` no tiene estado previo.
     const REVERT_MAP: Record<string, string | null> = {

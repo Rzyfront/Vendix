@@ -916,6 +916,8 @@
                   "
                   [serviceDuration]="item.product.service_duration_minutes || 60"
                   [bookingMode]="item.product.booking_mode || 'provider_required'"
+                  [daysService]="isDayServiceItem(item)"
+                  [arrivalTime]="item.product.service_arrival_time ?? null"
                   (slotSelected)="onBookingSlotSelected(item, $event)"
                 />
               }

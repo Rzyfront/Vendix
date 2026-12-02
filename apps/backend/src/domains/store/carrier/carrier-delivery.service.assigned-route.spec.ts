@@ -1,0 +1,394 @@
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { RequestContextService } from '@common/context/request-context.service';
+import { VendixHttpException } from 'src/common/errors';
+import { CarrierDeliveryService } from './carrier-delivery.service';
+
+/**
+ * QUI-660 — planillas del panel asignadas a un repartidor (modo push).
+ *
+ * La visibilidad en la app Repartos depende de a quién está asignada la ruta
+ * (`driver_user_id`), no de quién la creó; la ruta del pool (`GET route` sin
+ * `route_id`, claim/tomar-en-recorrido) no cambia.
+ */
+describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
+  const STORE_ID = 10;
+  const USER_ID = 5;
+
+  let prisma: any;
+  let routeFlow: any;
+  let dispatchNotes: any;
+  let eventEmitter: { emit: jest.Mock };
+  let service: CarrierDeliveryService;
+
+  const assignedRoute = (overrides: Record<string, unknown> = {}) => ({
+    id: 300,
+    store_id: STORE_ID,
+    driver_user_id: USER_ID,
+    is_carrier_route: false,
+    status: 'dispatched',
+    stops: [
+      { id: 1, dispatch_note_id: 91, stop_sequence: 1 },
+      { id: 2, dispatch_note_id: 92, stop_sequence: 2 },
+    ],
+    ...overrides,
+  });
+
+  beforeEach(() => {
+    prisma = {
+      dispatch_routes: {
+        findFirst: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
+      },
+      orders: { updateMany: jest.fn(), findFirst: jest.fn() },
+      dispatch_route_stops: { findFirst: jest.fn() },
+      user_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+    };
+    routeFlow = {
+      dispatch: jest.fn().mockResolvedValue({ ok: true }),
+      startStop: jest.fn().mockResolvedValue({ ok: true }),
+      settleStop: jest.fn().mockResolvedValue({ settled: true }),
+      releaseStop: jest.fn().mockResolvedValue({ released: true }),
+      reorderStops: jest.fn().mockResolvedValue({ reordered: true }),
+      close: jest.fn(),
+    };
+    dispatchNotes = {
+      findOne: jest.fn().mockResolvedValue({ id: 92 }),
+      updateCustomerAddressSnapshot: jest
+        .fn()
+        .mockResolvedValue({ id: 92, updated: true }),
+    };
+    eventEmitter = { emit: jest.fn() };
+    service = new CarrierDeliveryService(
+      prisma,
+      dispatchNotes,
+      {} as any,
+      {} as any,
+      routeFlow,
+      eventEmitter as unknown as EventEmitter2,
+      {} as any,
+    );
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+      store_id: STORE_ID,
+      user_id: USER_ID,
+    } as any);
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  describe('listMyRoutes / getMyRouteById', () => {
+    it('filtra por store_id + driver_user_id y NO por is_carrier_route', async () => {
+      await service.listMyRoutes({ page: 1, limit: 20 });
+      const where = prisma.dispatch_routes.findMany.mock.calls[0][0].where;
+      expect(where).toEqual({
+        store_id: STORE_ID,
+        driver_user_id: USER_ID,
+        is_primary_driver_external: false,
+      });
+      expect(where).not.toHaveProperty('is_carrier_route');
+      expect(prisma.dispatch_routes.count).toHaveBeenCalledWith({ where });
+    });
+
+    it('active=true limita a estados activos', async () => {
+      await service.listMyRoutes({ page: 1, limit: 20, active: true });
+      const where = prisma.dispatch_routes.findMany.mock.calls[0][0].where;
+      expect(where).toEqual({
+        store_id: STORE_ID,
+        driver_user_id: USER_ID,
+        is_primary_driver_external: false,
+        status: { in: ['draft', 'dispatched', 'in_transit'] },
+      });
+    });
+
+    it('getMyRouteById devuelve una planilla asignada (is_carrier_route=false)', async () => {
+      prisma.dispatch_routes.findFirst.mockResolvedValue(assignedRoute());
+      const route = await service.getMyRouteById(300);
+      expect(route.id).toBe(300);
+      const where = prisma.dispatch_routes.findFirst.mock.calls[0][0].where;
+      expect(where).toEqual({
+        id: 300,
+        store_id: STORE_ID,
+        driver_user_id: USER_ID,
+        is_primary_driver_external: false,
+      });
+    });
+
+    it('planilla asignada a otro repartidor → 404', async () => {
+      prisma.dispatch_routes.findFirst.mockResolvedValue(null);
+      await expect(service.getMyRouteById(301)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+  });
+
+  describe('resolución de ruta para ejecución', () => {
+    it('sin route_id sigue resolviendo la ruta del pool (is_carrier_route:true)', async () => {
+      prisma.dispatch_routes.findFirst.mockResolvedValue(null);
+      const result = await service.getActiveRouteWithPayout();
+      expect(result.route).toBeNull();
+      const where = prisma.dispatch_routes.findFirst.mock.calls[0][0].where;
+      expect(where).toEqual({
+        store_id: STORE_ID,
+        driver_user_id: USER_ID,
+        is_carrier_route: true,
+        status: { in: ['draft', 'dispatched', 'in_transit'] },
+      });
+    });
+
+    it('sin route_id (ruta del pool) también pasa el user_id del JWT al motor (r3 P2-1)', async () => {
+      prisma.dispatch_routes.findFirst.mockResolvedValue(
+        assignedRoute({ is_carrier_route: true }),
+      );
+      await service.startStop(1);
+      expect(routeFlow.startStop).toHaveBeenCalledWith(300, 1, {
+        expectedDriverUserId: USER_ID,
+      });
+      await service.dispatch();
+      expect(routeFlow.dispatch).toHaveBeenCalledWith(300, {
+        expectedDriverUserId: USER_ID,
+      });
+    });
+
+    it('con route_id resuelve solo rutas activas donde soy el conductor', async () => {
+      prisma.dispatch_routes.findFirst.mockResolvedValue(assignedRoute());
+      const result = await service.getActiveRouteWithPayout(300);
+      expect(result.route?.id).toBe(300);
+      expect(result.stops).toHaveLength(2);
+      const where = prisma.dispatch_routes.findFirst.mock.calls[0][0].where;
+      expect(where).toEqual({
+        id: 300,
+        store_id: STORE_ID,
+        driver_user_id: USER_ID,
+        // P3-1: con conductor externo, un driver_user_id viejo no da acceso.
+        is_primary_driver_external: false,
+        status: { in: ['draft', 'dispatched', 'in_transit'] },
+      });
+      expect(where).not.toHaveProperty('is_carrier_route');
+    });
+
+    it('con route_id ajeno o inactivo → 404 CARRIER_NO_ACTIVE_ROUTE', async () => {
+      prisma.dispatch_routes.findFirst.mockResolvedValue(null);
+      const err = await service.dispatch(999).catch((e) => e);
+      expect(err).toBeInstanceOf(VendixHttpException);
+      expect(err.getStatus()).toBe(404);
+      expect(err.getResponse()).toEqual(
+        expect.objectContaining({ error_code: 'CARRIER_NO_ACTIVE_ROUTE' }),
+      );
+      expect(routeFlow.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('dispatch con route_id delega en el motor con esa ruta', async () => {
+      prisma.dispatch_routes.findFirst.mockResolvedValue(
+        assignedRoute({ status: 'draft' }),
+      );
+      await service.dispatch(300);
+      expect(routeFlow.dispatch).toHaveBeenCalledWith(300, { expectedDriverUserId: USER_ID });
+    });
+
+    it('startStop con route_id y parada de la ruta → delega', async () => {
+      prisma.dispatch_routes.findFirst.mockResolvedValue(assignedRoute());
+      await service.startStop(2, 300);
+      expect(routeFlow.startStop).toHaveBeenCalledWith(300, 2, { expectedDriverUserId: USER_ID });
+    });
+
+    it('startStop con route_id y parada de otra ruta → 403', async () => {
+      prisma.dispatch_routes.findFirst.mockResolvedValue(assignedRoute());
+      await expect(service.startStop(77, 300)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(routeFlow.startStop).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('operaciones de una planilla asignada con route_id (P2-5)', () => {
+    beforeEach(() => {
+      prisma.dispatch_routes.findFirst.mockResolvedValue(assignedRoute());
+    });
+
+    const expectResolvedAssigned = () => {
+      const where = prisma.dispatch_routes.findFirst.mock.calls[0][0].where;
+      expect(where).toEqual(
+        expect.objectContaining({
+          id: 300,
+          store_id: STORE_ID,
+          driver_user_id: USER_ID,
+        }),
+      );
+      expect(where).not.toHaveProperty('is_carrier_route');
+    };
+
+    it('settleStop delega en el motor con la ruta asignada', async () => {
+      const dto = { result: 'delivered' } as any;
+      await expect(service.settleStop(2, dto, 300)).resolves.toEqual({
+        settled: true,
+      });
+      expectResolvedAssigned();
+      expect(routeFlow.settleStop).toHaveBeenCalledWith(300, 2, dto, { expectedDriverUserId: USER_ID });
+    });
+
+    it('settleStop con parada ajena → 403 sin tocar el motor', async () => {
+      await expect(
+        service.settleStop(77, {} as any, 300),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(routeFlow.settleStop).not.toHaveBeenCalled();
+    });
+
+    it('releaseStop delega y NO reexpone si la orden no vino del pool', async () => {
+      prisma.dispatch_route_stops.findFirst.mockResolvedValue({
+        dispatch_note: { order_id: 801 },
+      });
+      prisma.orders.findFirst.mockResolvedValue({ dispatch_pool_at: null });
+      const dto = { reason: 'cliente ausente' } as any;
+
+      await expect(service.releaseStop(2, dto, 300)).resolves.toEqual({
+        released: true,
+      });
+
+      expectResolvedAssigned();
+      expect(routeFlow.releaseStop).toHaveBeenCalledWith(300, 2, dto, { expectedDriverUserId: USER_ID });
+      expect(prisma.dispatch_route_stops.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 2, route_id: 300 } }),
+      );
+      expect(prisma.orders.updateMany).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('releaseStop reexpone al pool solo si la orden venía del pool (comportamiento actual)', async () => {
+      prisma.dispatch_route_stops.findFirst.mockResolvedValue({
+        dispatch_note: { order_id: 801 },
+      });
+      prisma.orders.findFirst.mockResolvedValue({
+        dispatch_pool_at: new Date('2026-12-01T10:00:00Z'),
+      });
+
+      await service.releaseStop(2, {} as any, 300);
+
+      expect(prisma.orders.updateMany).toHaveBeenCalledWith({
+        where: { id: 801, store_id: STORE_ID },
+        data: { claimed_by_carrier_user_id: null },
+      });
+      expect(eventEmitter.emit).toHaveBeenCalledWith('order.awaiting_carrier', {
+        order_id: 801,
+        store_id: STORE_ID,
+      });
+    });
+
+    it('close delega en el motor con la ruta asignada y calcula el payout', async () => {
+      prisma.user_settings.findFirst.mockResolvedValue({
+        config: {
+          carrier_tariff: { mode: 'per_stop', amount: '1500', currency: 'COP' },
+        },
+      });
+      routeFlow.close.mockResolvedValue({
+        id: 300,
+        cash_variance: -2000,
+        stops: [
+          { id: 1, result: 'delivered' },
+          { id: 2, result: 'delivered' },
+        ],
+      });
+      const dto = { cash_counted: '48000' } as any;
+
+      const result = await service.close(dto, 300);
+
+      expectResolvedAssigned();
+      expect(routeFlow.close).toHaveBeenCalledWith(300, dto, { expectedDriverUserId: USER_ID });
+      expect(result.variance).toBe('-2000');
+      expect(result.payout).toEqual({
+        mode: 'per_stop',
+        amount: '1500',
+        currency: 'COP',
+        earned: '3000',
+      });
+    });
+
+    it('close con route_id ajeno → 404 sin cerrar nada', async () => {
+      prisma.dispatch_routes.findFirst.mockResolvedValue(null);
+      const err = await service.close({} as any, 999).catch((e) => e);
+      expect(err).toBeInstanceOf(VendixHttpException);
+      expect(err.getStatus()).toBe(404);
+      expect(routeFlow.close).not.toHaveBeenCalled();
+    });
+
+    it('reorderStops con paradas de la ruta → delega', async () => {
+      const dto = {
+        order: [
+          { stopId: 2, sequence: 1 },
+          { stopId: 1, sequence: 2 },
+        ],
+      } as any;
+      await service.reorderStops(dto, 300);
+      expectResolvedAssigned();
+      expect(routeFlow.reorderStops).toHaveBeenCalledWith(300, dto, { expectedDriverUserId: USER_ID });
+    });
+
+    it('reorderStops con una parada ajena → 403', async () => {
+      const dto = {
+        order: [
+          { stopId: 1, sequence: 1 },
+          { stopId: 77, sequence: 2 },
+        ],
+      } as any;
+      await expect(service.reorderStops(dto, 300)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(routeFlow.reorderStops).not.toHaveBeenCalled();
+    });
+
+    it('getStopDetail devuelve la remisión de la parada de la ruta asignada', async () => {
+      await expect(service.getStopDetail(2, 300)).resolves.toEqual({ id: 92 });
+      expectResolvedAssigned();
+      expect(dispatchNotes.findOne).toHaveBeenCalledWith(92);
+    });
+
+    it('getStopDetail con parada ajena → 403', async () => {
+      await expect(service.getStopDetail(77, 300)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(dispatchNotes.findOne).not.toHaveBeenCalled();
+    });
+
+    it('updateStopAddress re-snapshotea la remisión de la parada asignada', async () => {
+      const dto = { address_line1: 'Calle 1 # 2-3' } as any;
+      await service.updateStopAddress(1, dto, 300);
+      expectResolvedAssigned();
+      expect(dispatchNotes.updateCustomerAddressSnapshot).toHaveBeenCalledWith(
+        91,
+        dto,
+      );
+    });
+
+    it('updateStopAddress con parada ajena → 403', async () => {
+      await expect(
+        service.updateStopAddress(77, {} as any, 300),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(
+        dispatchNotes.updateCustomerAddressSnapshot,
+      ).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('claim (tomar-en-recorrido)', () => {
+    it('sigue resolviendo la ruta del pool (is_carrier_route:true), nunca una asignada', async () => {
+      prisma.orders.updateMany.mockResolvedValue({ count: 1 });
+      prisma.dispatch_routes.findFirst.mockResolvedValue({
+        id: 400,
+        is_carrier_route: true,
+        stops: [],
+      });
+      // El paso 3 (adjuntar remisión) no está mockeado: solo interesa la
+      // resolución de ruta del paso 2.
+      await service.claim(55).catch(() => undefined);
+      const where = prisma.dispatch_routes.findFirst.mock.calls[0][0].where;
+      expect(where).toEqual(
+        expect.objectContaining({
+          driver_user_id: USER_ID,
+          is_carrier_route: true,
+        }),
+      );
+      expect(where).not.toHaveProperty('id');
+    });
+  });
+});

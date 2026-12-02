@@ -6,6 +6,7 @@ import {
   PriceTierLike,
   ProductPriceTierOverrideLike,
 } from './types';
+import { resolveServicePriceFactor } from '../../utils/service-rules.util';
 import { resolvePackSize } from './packaging.util';
 import { applyTierAdjustment, describeTierAdjustment } from './tier-adjustment.util';
 
@@ -34,6 +35,15 @@ import { applyTierAdjustment, describeTierAdjustment } from './tier-adjustment.u
  * precio resuelto antes de enviar al backend. El backend re-resuelve el
  * precio canónico y persiste el snapshot — el frontend solo presenta.
  */
+function round2(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+/** QUI-1090: factor de servicio por hora aplicado al neto (mismo redondeo que el backend). */
+function applyFactor(value: number, factor: number): number {
+  return factor === 1 ? value : round2(value * factor);
+}
+
 @Injectable({
   providedIn: 'root',
 })
@@ -44,6 +54,20 @@ export class PriceResolverService {
    * Cascada legacy, sin lógica de multi-tarifa.
    */
   resolve(product: ProductLike, variant?: VariantLike | undefined): PriceResolution {
+    const factor = resolveServicePriceFactor(product, variant);
+    const base = this.resolveLegacy(product, variant);
+    if (factor === 1) return base;
+    return {
+      ...base,
+      unitBasePrice: applyFactor(base.unitBasePrice, factor),
+      unitPrice: applyFactor(base.unitPrice, factor),
+      unitPriceWithTax: applyFactor(base.unitPriceWithTax, factor),
+      compareAtPrice:
+        base.compareAtPrice != null ? applyFactor(base.compareAtPrice, factor) : null,
+    };
+  }
+
+  private resolveLegacy(product: ProductLike, variant?: VariantLike | undefined): PriceResolution {
     const basePrice = Number(product.base_price) || 0;
     const salePrice = Number(product.sale_price) || 0;
     const totalTaxRate = 0; // Se calculará con tax_assignments si está disponible
@@ -178,9 +202,12 @@ export class PriceResolverService {
     const basePrice = Number(product.base_price) || 0;
     const variantHasOverride =
       variant?.price_override != null && Number(variant.price_override) > 0;
-    const ruleBasePrice = variantHasOverride
-      ? Number(variant!.price_override)
-      : basePrice;
+    // QUI-1090: la tarifa se aplica sobre el neto ya multiplicado por horas; el
+    // override del tramo es el precio del paquete completo y no se multiplica.
+    const ruleBasePrice = applyFactor(
+      variantHasOverride ? Number(variant!.price_override) : basePrice,
+      resolveServicePriceFactor(product, variant),
+    );
 
     // (b) Override lookup — variant-specific first, then product base.
     const overrides = tierOverrides ?? [];

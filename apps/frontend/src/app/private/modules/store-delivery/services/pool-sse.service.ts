@@ -18,6 +18,116 @@ export type PoolSseConnectionState =
 const POOL_RECONNECT_WINDOW_MS = 5 * 60_000;
 
 /**
+ * QUI-660 — aviso dirigido al repartidor: la tienda le asignó (o le quitó) una
+ * planilla. El backend solo lo envía a su destinatario.
+ */
+export interface RouteAssignmentEvent {
+  type: 'route_assigned' | 'route_unassigned';
+  route_id: number;
+  route_number: string;
+}
+
+/**
+ * Interpreta el `data` de un mensaje del stream. Devuelve el aviso de
+ * asignación si lo es; `null` para `pool_changed` y para cualquier otro
+ * payload (incl. no-JSON), que se tratan como "nudge" del pool.
+ */
+export function parseRouteAssignmentEvent(data: string): RouteAssignmentEvent | null {
+  try {
+    const payload = JSON.parse(data) as Partial<RouteAssignmentEvent> | null;
+    if (
+      payload &&
+      (payload.type === 'route_assigned' || payload.type === 'route_unassigned') &&
+      typeof payload.route_id === 'number'
+    ) {
+      return {
+        type: payload.type,
+        route_id: payload.route_id,
+        route_number: String(payload.route_number ?? ''),
+      };
+    }
+  } catch {
+    // payload no-JSON → nudge del pool
+  }
+  return null;
+}
+
+/** QUI-660 r3 — qué cambió la tienda en una planilla ya asignada. */
+export type RouteUpdateChange =
+  | 'dispatched'
+  | 'voided'
+  | 'stops_added'
+  | 'edited'
+  | 'reordered'
+  | 'stop_updated'
+  | 'closed';
+
+const ROUTE_UPDATE_CHANGES: readonly RouteUpdateChange[] = [
+  'dispatched',
+  'voided',
+  'stops_added',
+  'edited',
+  'reordered',
+  'stop_updated',
+  'closed',
+];
+
+/**
+ * QUI-660 r3 — aviso dirigido: la tienda cambió una planilla asignada a este
+ * repartidor (despachó, anuló, agregó/reordenó paradas, editó, liquidó o
+ * liberó una parada, cerró).
+ */
+export interface RouteUpdatedEvent {
+  type: 'route_updated';
+  route_id: number;
+  route_number: string;
+  change: RouteUpdateChange;
+}
+
+/**
+ * Hermano de {@link parseRouteAssignmentEvent}: devuelve el aviso
+ * `route_updated` si lo es; `null` para cualquier otro payload. Un `change`
+ * desconocido se trata como `edited` (refresco genérico).
+ */
+export function parseRouteUpdatedEvent(data: string): RouteUpdatedEvent | null {
+  try {
+    const payload = JSON.parse(data) as
+      | (Omit<Partial<RouteUpdatedEvent>, 'change'> & { change?: unknown })
+      | null;
+    if (
+      payload &&
+      payload.type === 'route_updated' &&
+      typeof payload.route_id === 'number'
+    ) {
+      const change = ROUTE_UPDATE_CHANGES.find((c) => c === payload.change) ?? 'edited';
+      return {
+        type: 'route_updated',
+        route_id: payload.route_id,
+        route_number: String(payload.route_number ?? ''),
+        change,
+      };
+    }
+  } catch {
+    // payload no-JSON → nudge del pool
+  }
+  return null;
+}
+
+/** Texto del toast para un aviso `route_updated`. */
+export function routeUpdatedMessage(event: RouteUpdatedEvent): string {
+  switch (event.change) {
+    case 'dispatched':
+      return `La tienda despachó la planilla ${event.route_number}`;
+    case 'voided':
+      return `La tienda anuló la planilla ${event.route_number}`;
+    case 'closed':
+      return `La tienda cerró la planilla ${event.route_number}`;
+    default:
+      return `La tienda actualizó la planilla ${event.route_number}`;
+  }
+}
+
+/**
  * SSE dedicado del pool de reparto (`GET /store/carrier/pool/stream`).
  *
  * Calco enfocado de `KdsSseService`: envuelve el `EventSource` del navegador con
@@ -56,6 +166,24 @@ export class PoolSseService {
    * inicial) para disparar el refetch.
    */
   readonly poolChanged = signal(0);
+  /**
+   * QUI-660 — último aviso de planilla asignada/desasignada (objeto nuevo en
+   * cada aviso, así un `effect` reacciona aunque se repita la misma planilla).
+   * No incrementa `poolChanged`: el pool no cambió.
+   */
+  readonly routeAssigned = signal<RouteAssignmentEvent | null>(null);
+  /**
+   * QUI-660 r3 — último aviso `route_updated` (objeto nuevo en cada aviso). No
+   * incrementa `poolChanged`.
+   */
+  readonly routeUpdated = signal<RouteUpdatedEvent | null>(null);
+  /**
+   * QUI-660 — contador de reaperturas del stream tras una caída. Un aviso
+   * emitido mientras el stream estaba caído se pierde; quien lo lea en un
+   * `effect` (ignorando el 0 inicial) debe re-listar lo que dependa de avisos
+   * (p. ej. las planillas asignadas).
+   */
+  readonly reconnected = signal(0);
   readonly connectionState = signal<PoolSseConnectionState>('idle');
 
   /** Abre el stream. Idempotente: no-op si ya está abierto/conectando. */
@@ -82,6 +210,10 @@ export class PoolSseService {
       this.eventSource = null;
     }
     this.connectionState.set('closed');
+    // El servicio es singleton: sin limpiar, al volver a montar la cáscara el
+    // `effect` leería el último aviso y repetiría el toast.
+    this.routeAssigned.set(null);
+    this.routeUpdated.set(null);
   }
 
   ngOnDestroy(): void {
@@ -127,9 +259,11 @@ export class PoolSseService {
 
     es.onopen = () => {
       if (this.eventSource !== es) return;
+      const wasReconnect = this.reconnectAttempt > 0;
       this.reconnectAttempt = 0;
       this.reconnectStartedAt = null;
       this.connectionState.set('open');
+      if (wasReconnect) this.reconnected.update((n) => n + 1);
     };
 
     es.onmessage = (event: MessageEvent) => {
@@ -137,8 +271,18 @@ export class PoolSseService {
       if (typeof event.data !== 'string') return;
       // Líneas de comentario SSE (heartbeats) empiezan con ":" — ignorar.
       if (event.data.startsWith(':')) return;
-      // Cualquier evento del stream es un "nudge": la página hace refetch.
-      // No parseamos el payload — el tipo (`pool_changed`) es informativo.
+      // QUI-660: los avisos de asignación van a su propio signal; cualquier
+      // otro evento (`pool_changed`) es un "nudge": la página hace refetch.
+      const assignment = parseRouteAssignmentEvent(event.data);
+      if (assignment) {
+        this.routeAssigned.set(assignment);
+        return;
+      }
+      const updated = parseRouteUpdatedEvent(event.data);
+      if (updated) {
+        this.routeUpdated.set(updated);
+        return;
+      }
       this.poolChanged.update((n) => n + 1);
     };
 

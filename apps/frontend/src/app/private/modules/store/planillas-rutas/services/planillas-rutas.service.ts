@@ -52,7 +52,10 @@ export class PlanillasRutasService {
   list(query: DispatchRouteQuery = {}): Observable<PaginatedDispatchRoutesResponse> {
     const params = new URLSearchParams();
     Object.entries(query).forEach(([k, v]) => {
-      if (v !== undefined && v !== null && v !== '') {
+      if (Array.isArray(v)) {
+        // Arrays go comma-separated (`status=draft,dispatched`); empty → omitted.
+        if (v.length > 0) params.append(k, v.join(','));
+      } else if (v !== undefined && v !== null && v !== '') {
         params.append(k, String(v));
       }
     });
@@ -217,6 +220,19 @@ export class PlanillasRutasService {
         // Original HttpErrorResponse is rethrown on purpose: the page needs
         // `error_code` (DISPATCH_ROUTE_NOT_RESPONSIBLE) for parseApiError.
       );
+  }
+
+  /**
+   * QUI-660 — assign (or remove with `null`) the carrier of a panel route. The
+   * carrier then sees and operates it from the Repartos app. The original
+   * HttpErrorResponse is rethrown so the modal can use `parseApiError`.
+   */
+  assignCarrier(id: number, driverUserId: number | null): Observable<DispatchRoute> {
+    return this.http
+      .patch<any>(`${this.apiUrl}/store/dispatch-routes/${id}/carrier-assignment`, {
+        driver_user_id: driverUserId,
+      })
+      .pipe(map((r) => r.data as DispatchRoute));
   }
 
   settleStop(id: number, stopId: number, dto: SettleStopDto): Observable<any> {

@@ -148,7 +148,7 @@ describe('ProductPageBuilderPageComponent (F6-B)', () => {
     expect(builder().blocks().map((b) => b.id)).toEqual(['hero']);
     expect(builder().page()).toEqual({ schema_version: 1, blocks: [] });
     expect(builder().dirty()).toBeFalse();
-    expect(actionIds()).toEqual(['publish']);
+    expect(actionIds()).toEqual(['gallery', 'publish']);
     expect(builder().subtitle()).toBe('https://mitienda-crema.vendix.online');
     expect(builder().settings()).toEqual({
       product: { id: 1, name: 'Crema', slug: 'crema' },
@@ -161,7 +161,7 @@ describe('ProductPageBuilderPageComponent (F6-B)', () => {
 
     builder().setProp({ blockId: 'hero', key: 'title', value: 'Crema que cuida' });
     await refresh();
-    expect(actionIds()).toEqual(['save', 'publish']);
+    expect(actionIds()).toEqual(['gallery', 'save', 'publish']);
     expect(builder().subtitle()).toContain('Cambios sin guardar');
 
     builder().save();
@@ -173,12 +173,12 @@ describe('ProductPageBuilderPageComponent (F6-B)', () => {
 
   it('publicada: los cambios se publican en vivo («Publicar cambios»), sin volver a publicar la app', async () => {
     await render(appDetail({ status: 'published' }));
-    expect(actionIds()).toEqual(['unpublish']);
+    expect(actionIds()).toEqual(['gallery', 'unpublish']);
 
     builder().addBlock('faq');
     await refresh();
     const publish = builder().actions().find((a) => a.id === 'publish');
-    expect(actionIds()).toEqual(['unpublish', 'publish']);
+    expect(actionIds()).toEqual(['gallery', 'unpublish', 'publish']);
     expect(publish?.label).toBe('Publicar cambios');
     expect(builder().subtitle()).toContain('Cambios sin publicar');
 
@@ -241,7 +241,7 @@ describe('ProductPageBuilderPageComponent (F6-B)', () => {
     (el().querySelector('[data-testid="product-page-complement-2"] button') as HTMLButtonElement).click();
     await refresh();
     expect(builder().settings()?.complements).toEqual([]);
-    expect(actionIds()).toEqual(['save', 'publish']);
+    expect(actionIds()).toEqual(['gallery', 'save', 'publish']);
 
     builder().save();
     await refresh();

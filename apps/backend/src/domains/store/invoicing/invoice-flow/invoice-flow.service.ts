@@ -118,6 +118,7 @@ import type {
   EmitReadinessVerdict,
 } from './emit-readiness.contract';
 import { FiscalProductionReadinessService } from '../providers/fiscal-production-readiness.service';
+import { PlanEmissionGateService } from '../../subscriptions/services/plan-emission-gate.service';
 import {
   EMIT_READINESS_CTA,
   exceptionToFinding,
@@ -784,6 +785,11 @@ export class InvoiceFlowService {
     // bloque del emisor se omite).
     @Optional()
     private readonly fiscalReadiness?: FiscalProductionReadinessService,
+    // QUI-680: el plan bloquea transmitir/aceptar si no incluye la emisión.
+    // Opcional por los specs que construyen con `new` y contextos sin
+    // `SubscriptionsModule`; sin él no se consulta el plan.
+    @Optional()
+    private readonly planEmissionGate?: PlanEmissionGateService,
   ) {}
 
   /**
@@ -1122,6 +1128,9 @@ export class InvoiceFlowService {
    * futura auto-emisión desde POS) que no pasan por el controller. Solo
    * responsables fiscales con `fiscal_status.invoicing` ACTIVE/LOCKED
    * pueden transmitir/aceptar; fail-closed ante área inactiva.
+   *
+   * Con el área activa, el plan tiene que incluir la emisión (QUI-680,
+   * `PLAN_MODULE_NOT_INCLUDED`).
    */
   private async assertInvoicingAreaActive(invoice: {
     organization_id: number | null;
@@ -1137,6 +1146,11 @@ export class InvoiceFlowService {
         'Fiscal area "invoicing" is inactive for this tenant',
       );
     }
+
+    await this.planEmissionGate?.assertIncludes('invoicing', {
+      organization_id: invoice.organization_id,
+      store_id: invoice.store_id,
+    });
   }
 
   private getContext() {
@@ -1181,7 +1195,7 @@ export class InvoiceFlowService {
       select: {
         grand_total: true,
         payment_form: true,
-        payments: { select: { state: true, amount: true } },
+        payments: { select: { state: true, amount: true, withheld_amount: true } },
       },
     });
     if (!order || order.payment_form === '2') return null;
@@ -1895,6 +1909,13 @@ export class InvoiceFlowService {
   async validate(id: number) {
     let invoice = await this.getInvoice(id);
     this.validateTransition(invoice.status, 'validated');
+    // QUI-680: `validate()` puede numerar un borrador sin número (más abajo),
+    // y un consecutivo gastado no se devuelve. Un borrador creado antes de
+    // bajar a un plan sin FE no puede gastarlo: el plan se juzga antes.
+    await this.planEmissionGate?.assertIncludes('invoicing', {
+      organization_id: invoice.organization_id,
+      store_id: invoice.store_id,
+    });
     await this.assertOrderPaidForEmission(invoice);
     await this.assertFiscalPeriodOpen(
       invoice.accounting_entity_id,

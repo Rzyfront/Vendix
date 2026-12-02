@@ -4,6 +4,7 @@ import {
   WorkflowDefinitionV1,
   WorkflowStageDef,
   WorkflowConditionGroup,
+  WorkflowAiTask,
   WorkflowStageType,
   WorkflowTransitionDef,
 } from '../../../../../../../shared/workflows/contract/workflow-contract';
@@ -59,19 +60,69 @@ const PALETTE_HINT: Record<WorkflowStageType, string> = {
 };
 
 export interface PaletteEntry {
+  /** Unique id of the entry (drag payload): the type, or `ai:<task>`. */
+  id: string;
   type: WorkflowStageType;
   label: string;
   icon: string;
   hint: string;
+  /** QUI-1094: AI nodes are `ai` stages preset with a task. */
+  aiTask?: WorkflowAiTask;
 }
 
-/** Every stage type of the contract, in contract order. */
-export const STAGE_PALETTE: readonly PaletteEntry[] = WORKFLOW_STAGE_TYPES.map((type) => ({
-  type,
-  label: STAGE_TYPE_LABEL[type],
-  icon: STAGE_TYPE_ICON[type],
-  hint: PALETTE_HINT[type],
-}));
+/**
+ * QUI-1094: the AI nodes of the palette. Both are `ai` stages (same engine,
+ * plan gate and AI accounting); they differ only in the preset task.
+ */
+export const AI_NODE_PALETTE: readonly PaletteEntry[] = [
+  {
+    id: 'ai:draft',
+    type: 'ai',
+    label: 'LLM',
+    icon: 'sparkles',
+    hint: 'Prompt configurable: lee datos del flujo y devuelve una respuesta',
+    aiTask: 'draft',
+  },
+  {
+    id: 'ai:classify',
+    type: 'ai',
+    label: 'Decisión IA',
+    icon: 'git-branch',
+    hint: 'Clasifica o decide con IA y enruta según la clase',
+    aiTask: 'classify',
+  },
+  {
+    id: 'ai:transcribe',
+    type: 'ai',
+    label: 'Transcripción',
+    icon: 'audio-lines',
+    hint: 'Convierte una nota de voz (campo Archivo) en texto',
+    aiTask: 'transcribe',
+  },
+  {
+    id: 'ai:speak',
+    type: 'ai',
+    label: 'Voz',
+    icon: 'volume-2',
+    hint: 'Lee un texto en voz alta y guarda el audio en un campo Archivo',
+    aiTask: 'speak',
+  },
+];
+
+/** Every stage type of the contract, in contract order; `ai` as its AI nodes. */
+export const STAGE_PALETTE: readonly PaletteEntry[] = WORKFLOW_STAGE_TYPES.flatMap((type) =>
+  type === 'ai'
+    ? AI_NODE_PALETTE
+    : [
+        {
+          id: type,
+          type,
+          label: STAGE_TYPE_LABEL[type],
+          icon: STAGE_TYPE_ICON[type],
+          hint: PALETTE_HINT[type],
+        },
+      ],
+);
 
 export interface CanvasPoint {
   x: number;

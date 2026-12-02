@@ -29,7 +29,12 @@ import * as InventoryActions from './state/inventory-overview.actions';
 import * as InventorySelectors from './state/inventory-overview.selectors';
 
 import { EChartsOption } from 'echarts';
-import { getDefaultStartDate, getDefaultEndDate, formatChartPeriod } from '../../../../../../../shared/utils/date.util';
+import {
+  getDefaultStartDate,
+  getDefaultEndDate,
+  formatChartPeriod,
+  formatStoreDateTime,
+} from '../../../../../../../shared/utils/date.util';
 import { queryParamsToDateRange } from '../../../../shared/utils/date-range-params.util';
 import { truncateLabel, compactCountAxis } from '../../../../../../../shared/utils/chart-labels.util';
 import { AnalyticsCardComponent } from '../../../components/analytics-card/analytics-card.component';
@@ -98,6 +103,39 @@ export class InventoryOverviewComponent implements OnInit, OnDestroy {
   readonly lowStockPct = toSignal(this.lowStockPct$, { initialValue: '0' });
   readonly outOfStockPct = toSignal(this.outOfStockPct$, { initialValue: '0' });
   readonly dateRange = toSignal(this.dateRange$);
+
+  /**
+   * Instant of the stock snapshot in the STORE's timezone ("4 ago 2026, 10:32").
+   * The summary is a balance, not a period: the date filter does not change it.
+   */
+  readonly snapshotLabel = computed(() => {
+    const summary = this.summary();
+    if (!summary?.as_of || !summary.timezone) return '';
+    return formatStoreDateTime(summary.as_of, summary.timezone, {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+  });
+
+  /** Warning when part of the stock entered the value at $0 (no cost recorded). */
+  readonly uncostedSkuText = computed(() => {
+    const summary = this.summary();
+    const skus = summary?.skus_without_cost_layer ?? 0;
+    if (!summary || skus === 0) return '';
+    const { units_without_cost, units_total } = summary.coverage;
+    const subject =
+      skus === 1
+        ? '1 SKU con existencias no tiene costo registrado'
+        : `${skus.toLocaleString('es-CO')} SKU con existencias no tienen costo registrado`;
+    const units = (n: number) => Number(n ?? 0).toLocaleString('es-CO');
+    // Zero formatted with the store currency (symbol, position, decimals).
+    const zero = this.currencyService.format(0, 0);
+    return `${subject} (${units(units_without_cost)} de ${units(units_total)} unidades) y entra${skus === 1 ? '' : 'n'} al valor en ${zero}. El valor en stock está subestimado hasta que se registre ese costo.`;
+  });
 
   // Chart options
   movementTrendChartOptions = signal<EChartsOption>({});

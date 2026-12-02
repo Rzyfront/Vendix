@@ -34,7 +34,7 @@
       </div>
       <div class="progress-total">
         <span class="progress-total-label">TOTAL A PAGAR</span>
-        <span class="progress-total-value">{{ totalToPay() | currency }}</span>
+        <span class="progress-total-value">{{ totalToCollect() | currency }}</span>
       </div>
     </div>
 
@@ -94,6 +94,11 @@
                 [customerId]="cartCustomerId()"
               ></app-pos-holder-warning>
             }
+            <!-- QUI-576 — aviso + certificado opcional del cliente agente retenedor. -->
+            <app-pos-withholding-certificate-notice
+              [withholdingAmount]="saleWithholding()"
+              [customerId]="cartCustomerId()"
+            ></app-pos-withholding-certificate-notice>
             <app-pos-payment-step
               [cartState]="cartState()"
               [checkoutIntent]="effectiveIntent()"
@@ -448,7 +453,7 @@
               >{{ summaryExpanded() ? 'Ocultar resumen' : 'Ver resumen' }} ·
               {{ cartState()?.summary?.itemCount || 0 }} productos</span
             >
-            <span class="summary-toggle-total">{{ totalToPay() | currency }}</span>
+            <span class="summary-toggle-total">{{ totalToCollect() | currency }}</span>
             <app-icon
               name="chevron-down"
               [size]="16"
@@ -548,12 +553,24 @@
                 <span class="summary-value">{{ paymentStep()!.tipAmount() | currency }}</span>
               </div>
             }
+            <!-- QUI-576 — retención del cliente agente retenedor: el POS
+                 cobra el neto (total − retención). -->
+            @if (withholdingToCollect() > 0) {
+              <div class="summary-row">
+                <span>Retención del cliente</span>
+                <span class="summary-value discount"
+                  >-{{ withholdingToCollect() | currency }}</span
+                >
+              </div>
+            }
           </div>
 
           <!-- F-134 (C.9, major) -->
           <div class="total-section" aria-live="polite" aria-atomic="true">
-            <p class="total-label">Total a Pagar</p>
-            <p class="total-amount">{{ totalToPay() | currency }}</p>
+            <p class="total-label">
+              {{ withholdingToCollect() > 0 ? 'Total a cobrar' : 'Total a Pagar' }}
+            </p>
+            <p class="total-amount">{{ totalToCollect() | currency }}</p>
           </div>
         </section>
       </aside>
@@ -586,7 +603,7 @@
       <!-- F-134 (C.9, major) -->
       <div class="footer-left" aria-live="polite" aria-atomic="true">
         <span class="footer-total-label">Total</span>
-        <span class="footer-total-amount">{{ totalToPay() | currency }}</span>
+        <span class="footer-total-amount">{{ totalToCollect() | currency }}</span>
       </div>
       <div class="footer-actions">
         <!-- Cancelar al extremo izquierdo (margin-right:auto empuja el resto a la

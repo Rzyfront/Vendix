@@ -108,3 +108,143 @@ describe('WithholdingTaxService.findAllCalculations', () => {
     );
   });
 });
+
+/**
+ * QUI-576 — el preview de la retención sufrida del POS agrupa bienes y
+ * servicios igual que el cobro (`resolveSufferedByOperation`), porque el POS
+ * cobra el neto (total − esta retención) y ambos números deben coincidir.
+ */
+describe('WithholdingTaxService.previewWithholding — suffered por grupos', () => {
+  const { RequestContextService } = jest.requireActual(
+    '@common/context/request-context.service',
+  );
+  const resolveSufferedByOperation = jest.fn().mockResolvedValue({
+    lines: [{ amount: 100 }, { amount: 25.5 }],
+    uvt_value_used: 0,
+    counterparty_type: null,
+  });
+  const service = new WithholdingTaxService(
+    {} as any,
+    undefined as any,
+    undefined as any,
+    undefined as any,
+    { isAreaEnabled: jest.fn().mockResolvedValue(true) } as any,
+    { resolveSufferedByOperation } as any,
+  );
+
+  beforeEach(() => {
+    resolveSufferedByOperation.mockClear();
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ organization_id: 1, store_id: 2 } as any);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('con items: los pasa tal cual (bienes y servicios aparte)', async () => {
+    const result = await service.previewWithholding({
+      role: 'suffered',
+      customer_id: 9,
+      base: 1500,
+      ivaAmount: 190,
+      items: [
+        { product_type: null, base: 1000, ivaAmount: 190 },
+        { product_type: 'service', base: 500, ivaAmount: 0 },
+      ],
+    } as any);
+
+    expect(resolveSufferedByOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        customer_id: 9,
+        items: [
+          { product_type: null, base: 1000, ivaAmount: 190 },
+          { product_type: 'service', base: 500, ivaAmount: 0 },
+        ],
+      }),
+    );
+    expect(result.total_withholding).toBe(125.5);
+  });
+
+  it('sin items: un solo grupo con base/ivaAmount (histórico)', async () => {
+    await service.previewWithholding({
+      role: 'suffered',
+      customer_id: 9,
+      base: 1500,
+      ivaAmount: 190,
+    } as any);
+
+    expect(resolveSufferedByOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        items: [{ product_type: null, base: 1500, ivaAmount: 190 }],
+      }),
+    );
+  });
+
+  it('items: [] se trata como sin items: un solo grupo con base/ivaAmount', async () => {
+    await service.previewWithholding({
+      role: 'suffered',
+      customer_id: 9,
+      base: 1500,
+      ivaAmount: 190,
+      items: [],
+    } as any);
+
+    expect(resolveSufferedByOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        items: [{ product_type: null, base: 1500, ivaAmount: 190 }],
+      }),
+    );
+  });
+
+  it('practiced con items: va por resolvePracticed con base/ivaAmount e ignora los items', async () => {
+    const resolvePracticed = jest.fn().mockResolvedValue({
+      lines: [{ amount: 40 }],
+      uvt_value_used: 0,
+      counterparty_type: null,
+    });
+    const practicedService = new WithholdingTaxService(
+      {} as any,
+      undefined as any,
+      undefined as any,
+      undefined as any,
+      { isAreaEnabled: jest.fn().mockResolvedValue(true) } as any,
+      { resolveSufferedByOperation, resolvePracticed } as any,
+    );
+
+    const result = await practicedService.previewWithholding({
+      role: 'practiced',
+      supplier_id: 4,
+      base: 1500,
+      ivaAmount: 190,
+      items: [{ product_type: 'service', base: 1500, ivaAmount: 190 }],
+    } as any);
+
+    expect(resolvePracticed).toHaveBeenCalledWith(
+      expect.objectContaining({ supplier_id: 4, base: 1500, ivaAmount: 190 }),
+    );
+    expect(resolvePracticed.mock.calls[0][0]).not.toHaveProperty('items');
+    expect(resolveSufferedByOperation).not.toHaveBeenCalled();
+    expect(result.total_withholding).toBe(40);
+  });
+});
+
+/**
+ * QUI-576 (P2-4) — el DTO del preview rechaza bases e impuestos negativos.
+ */
+describe('PreviewWithholdingItemDto — @Min(0)', () => {
+  const { validate } = jest.requireActual('class-validator');
+  const { plainToInstance } = jest.requireActual('class-transformer');
+  const { PreviewWithholdingItemDto } = jest.requireActual(
+    './dto/preview-withholding.dto',
+  );
+
+  it('base o ivaAmount negativos son inválidos; 0 es válido', async () => {
+    const errorsOf = async (plain: Record<string, unknown>) =>
+      (await validate(plainToInstance(PreviewWithholdingItemDto, plain))).map(
+        (error: { property: string }) => error.property,
+      );
+
+    expect(await errorsOf({ base: -1, ivaAmount: 0 })).toEqual(['base']);
+    expect(await errorsOf({ base: 100, ivaAmount: -5 })).toEqual(['ivaAmount']);
+    expect(await errorsOf({ base: 0, ivaAmount: 0 })).toEqual([]);
+  });
+});

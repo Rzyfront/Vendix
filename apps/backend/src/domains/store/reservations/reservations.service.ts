@@ -21,6 +21,7 @@ import {
 import {
   CreateBookingDto,
   RescheduleBookingDto,
+  PanelRescheduleBookingDto,
   CancelBookingDto,
   DepositDecisionDto,
   BookingQueryDto,
@@ -30,11 +31,15 @@ import { AvailabilityService } from './availability.service';
 import { OrdersService } from '../orders/orders.service';
 import { resolveStoreTimezone, localDateString } from '@common/utils/store-timezone.util';
 import { S3Service } from '@common/services/s3.service';
-import { PriceResolverService } from '../products/services/price-resolver.service';
+import {
+  PriceResolverService,
+  servicePricingFieldsOf,
+} from '../products/services/price-resolver.service';
 import { TablesService } from '../tables/tables.service';
 import { TableSessionsService } from '../tables/table-sessions.service';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
+import { BookingRequestValidator } from './booking-request-validator';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { assertSaleNatureProducts } from '../products/services/product-usage-nature.util';
 import { ReservationDepositsService, type BookingCancelActor } from './reservation-deposits.service';
@@ -45,12 +50,17 @@ import { ServiceDepositsService } from '../service-deposits/service-deposits.ser
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
 import { SAFE_USER_SELECT } from '@common/utils/safe-user-select.util';
 import { ServicePlansService, type PlanBookingResolution } from './service-plans/service-plans.service';
-import { isPlanProduct } from './service-plans/service-plan-pricing.util';
+import {
+  dayLongServiceMinutes,
+  isDateOnlyBooking,
+  isPlanProduct,
+} from './service-plans/service-plan-pricing.util';
 import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
 
 @Injectable()
 export class ReservationsService {
   private readonly logger = new Logger(ReservationsService.name);
+  private readonly bookingRequestValidator: BookingRequestValidator;
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -74,7 +84,9 @@ export class ReservationsService {
     @Optional() private readonly serviceDeposits?: ServiceDepositsService,
     // QUI-1060 modo Plan: salidas, cupos y precio por grupo. Optional: other services never touch it.
     @Optional() private readonly servicePlans?: ServicePlansService,
-  ) {}
+  ) {
+    this.bookingRequestValidator = new BookingRequestValidator(availabilityService);
+  }
 
   // Estado maquina de transiciones validas
   // Includes the appointment redesign states (arriving, attending) that the
@@ -115,6 +127,8 @@ export class ReservationsService {
         is_consultation: true,
         requires_station: true,
         booking_mode: true,
+        // QUI-1090 (B6): la reserva de un servicio de días informa la hora de llegada.
+        service_arrival_time: true,
         consultation_template_id: true,
         preconsultation_template_id: true,
         product_images: {
@@ -229,6 +243,10 @@ export class ReservationsService {
         plan_departure_mode: true,
         plan_min_pax: true,
         plan_max_pax: true,
+        // QUI-1090: precio por hora (B8) y hora de llegada (B6).
+        product_type: true,
+        service_duration_unit: true,
+        service_arrival_time: true,
       },
     });
 
@@ -238,6 +256,9 @@ export class ReservationsService {
     // Insumo y Uso interno nunca se venden: el cobro los rechazaría (422) y la
     // reserva quedaría trabada. Se valida aquí, antes de crear orden o reserva.
     assertSaleNatureProducts([product]);
+    // QUI-1090 (B6): un servicio de días puede reservarse sin hora; el backend
+    // la completa antes de cualquier validación que la use.
+    this.applyTimelessStart(product, dto, dto.channel === 'ecommerce');
 
     // QUI-1060: a multi-day booking never ends before it starts.
     if (dto.end_date && dto.end_date.slice(0, 10) < dto.date.slice(0, 10)) {
@@ -251,6 +272,8 @@ export class ReservationsService {
     if (isPlanProduct(product) && (dto.order_id || dto.skip_order_creation)) {
       throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_018);
     }
+    // QUI-1089 / QUI-966: a booking only joins an order of this store.
+    await this.assertOrderInStore(dto.order_id, store_id);
     const planBooking = isPlanProduct(product) ? await this.resolvePlanBooking(product, dto) : null;
 
     // S21: bookings can cross midnight (`end_time <= start_time` ends on D+1) and, on
@@ -276,6 +299,8 @@ export class ReservationsService {
       is_on_sale: boolean;
       sale_price: Prisma.Decimal | null;
       track_inventory_override: boolean | null;
+      service_pricing_type: string | null;
+      service_duration_minutes: number | null;
     } | null = null;
     if (dto.product_variant_id) {
       selectedVariant = await this.prisma.product_variants.findFirst({
@@ -286,6 +311,8 @@ export class ReservationsService {
           is_on_sale: true,
           sale_price: true,
           track_inventory_override: true,
+          service_pricing_type: true,
+          service_duration_minutes: true,
         },
       });
       if (!selectedVariant) {
@@ -311,92 +338,24 @@ export class ReservationsService {
       throw new VendixHttpException(ErrorCodes.STATION_BOOKING_002);
     }
 
-    // 2. Resolver provider_id
-    let resolvedProviderId: number | null = dto.provider_id ?? null;
-
-    if (dto.provider_id) {
-      // Validar que el provider existe y ofrece este servicio
-      const providerAssignment = await this.prisma.provider_services.findFirst({
-        where: { provider_id: dto.provider_id, product_id: dto.product_id },
-        include: { provider: { select: { id: true, is_active: true } } },
-      });
-
-      if (!providerAssignment || !providerAssignment.provider.is_active) {
-        throw new BadRequestException(
-          'El proveedor especificado no ofrece este servicio o no esta activo',
-        );
-      }
-    } else if (
-      product.booking_mode === booking_mode_enum.provider_required &&
-      !dto.skip_availability_check &&
-      !isOpenEnded &&
-      // A plan is sold by departures/dates and seats, not by hourly provider slots.
-      !planBooking
-    ) {
-      // Check if there are ANY providers for this service
-      const serviceProviders = await this.prisma.provider_services.findMany({
-        where: { product_id: dto.product_id },
-        include: { provider: { select: { id: true, is_active: true } } },
-      });
-
-      const activeProviders = serviceProviders.filter(
-        (sp) => sp.provider.is_active,
-      );
-
-      if (activeProviders.length > 0) {
-        // Auto-asignar el primer provider disponible
-        const availableProviders =
-          await this.availabilityService.getAvailableProvidersForSlot(
-            dto.product_id,
-            dto.date,
-            dto.start_time,
-            endTime,
-            undefined,
-            // QUI-1060: a multi-day slot is validated on its whole span.
-            endDateValue,
-          );
-
-        if (availableProviders.length > 0) {
-          resolvedProviderId = availableProviders[0].id;
-        }
-        // If no available providers for this slot but providers exist, we'll validate below
-      }
-      // If NO providers configured at all, skip provider validation (fallback)
-    }
-
-    // 3. Validar disponibilidad del slot (a menos que se indique lo contrario)
-    const isFreeBooking =
-      product.booking_mode === booking_mode_enum.free_booking;
-    const noProvidersConfigured = !resolvedProviderId && !dto.provider_id;
-    const shouldSkipAvailability =
-      dto.skip_availability_check || isFreeBooking || noProvidersConfigured || isOpenEnded || !!planBooking;
-
-    if (!shouldSkipAvailability) {
-      const isAvailable = await this.availabilityService.isSlotAvailable(
-        dto.product_id,
-        dto.date,
-        dto.start_time,
+    // 2-4. Professional, slot and customer checks (QUI-1089: shared with the
+    // bookings created with a POS order, see `BookingRequestValidator`).
+    const { providerId: resolvedProviderId, availabilityChecked } =
+      await this.bookingRequestValidator.resolveProviderAndSlot(this.prisma, {
+        storeId: store_id,
+        productId: dto.product_id,
+        bookingMode: product.booking_mode,
+        providerId: dto.provider_id,
+        customerId: dto.customer_id,
+        date: dto.date,
+        startTime: dto.start_time,
         endTime,
-        resolvedProviderId ?? undefined,
-        undefined,
-        // QUI-1060: same span availability offered (multi-day included).
-        endDateValue,
-      );
-
-      if (!isAvailable) {
-        throw new ConflictException('El horario solicitado no esta disponible');
-      }
-    }
-
-    // 4. Validar que el cliente no tenga reservas superpuestas
-    if (dto.customer_id) {
-      await this.availabilityService.validateNoOverlapForCustomer(
-        dto.customer_id,
-        dto.date,
-        dto.start_time,
-        endTime,
-      );
-    }
+        endDate: endDateValue,
+        skipAvailabilityCheck: dto.skip_availability_check,
+        isOpenEnded,
+        isPlan: !!planBooking,
+      });
+    const shouldSkipAvailability = !availabilityChecked;
 
     // 5. Generar numero de reserva
     const booking_number = await this.generateBookingNumber(store_id, dto.date);
@@ -429,6 +388,7 @@ export class ReservationsService {
           sale_price:
             product.sale_price != null ? Number(product.sale_price) : null,
           track_inventory: product.track_inventory,
+          ...servicePricingFieldsOf(product),
         },
         variant: selectedVariant
           ? {
@@ -443,6 +403,9 @@ export class ReservationsService {
                   : null,
               track_inventory_override:
                 selectedVariant.track_inventory_override,
+              service_pricing_type: selectedVariant.service_pricing_type ?? null,
+              service_duration_minutes:
+                selectedVariant.service_duration_minutes ?? null,
             }
           : undefined,
       });
@@ -655,12 +618,15 @@ export class ReservationsService {
           base_price: Number(product.base_price), is_on_sale: product.is_on_sale,
           sale_price: product.sale_price != null ? Number(product.sale_price) : null,
           track_inventory: product.track_inventory,
+          ...servicePricingFieldsOf(product),
         },
         variant: selectedVariant ? {
           price_override: selectedVariant.price_override != null ? Number(selectedVariant.price_override) : null,
           is_on_sale: selectedVariant.is_on_sale,
           sale_price: selectedVariant.sale_price != null ? Number(selectedVariant.sale_price) : null,
           track_inventory_override: selectedVariant.track_inventory_override,
+          service_pricing_type: selectedVariant.service_pricing_type ?? null,
+          service_duration_minutes: selectedVariant.service_duration_minutes ?? null,
         } : undefined,
       });
       // A station-rate rental is charged at its frozen quote; any other product keeps the catalog price.
@@ -771,6 +737,47 @@ export class ReservationsService {
   }
 
   /**
+   * QUI-1090 (B6, P1-1/P1-2): «se reserva por fecha» es una sola regla,
+   * `isDateOnlyBooking` (espejo del frontend): servicio de uno o más días, en
+   * reserva libre y sin estación. Solo entonces la hora es opcional:
+   *  - inicio = `service_arrival_time` del servicio, o 00:00 (la columna no
+   *    admite NULL);
+   *  - fin = inicio + duración (el `end_date` lo calcula el flujo de siempre).
+   * Con `normalize` (canal online: reserva, hold y checkout) la hora que mande
+   * el cliente se ignora y se aplica la misma regla.
+   *
+   * Cualquier otro servicio (horas, con profesional o con estación) conserva el
+   * comportamiento de siempre: exige la hora de la franja elegida.
+   */
+  private applyTimelessStart(
+    product: {
+      service_duration_minutes: number | null;
+      service_duration_unit?: string | null;
+      service_pricing_type?: string | null;
+      plan_duration_days: number | null;
+      service_arrival_time?: string | null;
+      booking_mode?: booking_mode_enum | null;
+      requires_station?: boolean | null;
+    },
+    dto: { start_time?: string; end_time?: string },
+    normalize = false,
+  ): void {
+    const byDate = isDateOnlyBooking(product);
+    if (!byDate) {
+      if (!dto.start_time) throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_START_TIME_001);
+      return;
+    }
+    if (dto.start_time && !normalize) return;
+    const durationMinutes = dayLongServiceMinutes(product) as number;
+    const start = product.service_arrival_time ?? '00:00';
+    dto.start_time = start;
+    if (!dto.end_time || normalize) {
+      const endMin = (toMinutes(start) + durationMinutes) % 1440;
+      dto.end_time = `${String(Math.floor(endMin / 60)).padStart(2, '0')}:${String(endMin % 60).padStart(2, '0')}`;
+    }
+  }
+
+  /**
    * QUI-1060 modo Plan: validates the plan booking (departure mode, open departure,
    * group size, package price, return date). Seats are taken later, inside the
    * booking transaction. A plan is never a station, open-ended or deposit booking.
@@ -784,6 +791,7 @@ export class ReservationsService {
       plan_departure_mode: 'fixed' | 'on_demand' | 'both' | null;
       plan_min_pax: number | null;
       plan_max_pax: number | null;
+      base_price?: Prisma.Decimal | number | string | null;
     },
     dto: CreateBookingDto,
   ): Promise<PlanBookingResolution> {
@@ -919,6 +927,29 @@ export class ReservationsService {
     return addDaysToDateString(date.slice(0, 10), days);
   }
 
+  /**
+   * QUI-1089 / QUI-966 — the `order_id` a booking is created with (or linked
+   * to) must belong to the store in context. A missing order and another
+   * store's order get the same answer, so no other tenant is revealed.
+   */
+  private async assertOrderInStore(
+    orderId: number | null | undefined,
+    storeId: number,
+  ): Promise<void> {
+    if (orderId == null) return;
+    const order = await this.prisma.orders.findFirst({
+      where: { id: orderId, store_id: storeId },
+      select: { id: true },
+    });
+    if (!order) {
+      throw new VendixHttpException(
+        ErrorCodes.BOOKING_ORDER_STORE_001,
+        'La orden indicada no pertenece a esta tienda.',
+        { order_id: orderId },
+      );
+    }
+  }
+
   async hold(dto: {
     customer_id: number;
     product_id: number;
@@ -937,6 +968,8 @@ export class ReservationsService {
     if (!store_id) {
       throw new BadRequestException('No se encontro contexto de tienda');
     }
+    // QUI-1089 / QUI-966: a booking only joins an order of this store.
+    await this.assertOrderInStore(dto.order_id, store_id);
 
     const product = await this.prisma.products.findFirst({
       where: { id: dto.product_id },
@@ -947,8 +980,11 @@ export class ReservationsService {
         requires_station: true,
         booking_mode: true,
         service_duration_minutes: true,
+        service_duration_unit: true,
         service_pricing_type: true,
         plan_duration_days: true,
+        // QUI-1090 (T1): un servicio de días se aparta sin hora.
+        service_arrival_time: true,
       },
     });
 
@@ -965,6 +1001,8 @@ export class ReservationsService {
     if (isPlanProduct(product)) {
       throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_018);
     }
+    // QUI-1090 (T1): el hold es del canal online; misma normalización que `create`.
+    this.applyTimelessStart(product, dto, true);
     if (product.requires_station && !this.allocationCoordinator) {
       throw new VendixHttpException(ErrorCodes.STATION_012, 'No se pudo validar la asignación requerida para este servicio.');
     }
@@ -1393,8 +1431,16 @@ export class ReservationsService {
   /**
    * Inicia una reserva (confirmed -> in_progress)
    */
-  async start(id: number) {
-    const booking = await this.transition(id, 'in_progress');
+  async start(id: number, dto: { provider_id?: number } = {}) {
+    // QUI-1090 (B7): una reserva libre puede quedar sin prestador y recibirlo
+    // (o cambiarlo) al iniciar. P2-5: el prestador se escribe en la misma
+    // actualización condicional que cambia el estado; si la transición falla,
+    // el prestador no queda cambiado.
+    const extraData =
+      dto.provider_id != null && (await this.assignProviderOnStart(id, dto.provider_id))
+        ? { provider_id: dto.provider_id }
+        : undefined;
+    const booking = await this.transition(id, 'in_progress', extraData);
     this.eventEmitter.emit('booking.started', {
       store_id: booking.store_id,
       provider_id: booking.provider_id,
@@ -1411,6 +1457,90 @@ export class ReservationsService {
       start_time: booking.start_time,
     });
     return booking;
+  }
+
+  /**
+   * QUI-1090 (B7): asigna o cambia el prestador justo antes de iniciar. La
+   * reserva debe poder pasar a `in_progress`; el resto de reglas son las de
+   * `assignProvider`. Solo valida: devuelve si hay que escribir el prestador.
+   */
+  private async assignProviderOnStart(id: number, providerId: number): Promise<boolean> {
+    const booking = await this.findOne(id);
+    const allowed = this.VALID_TRANSITIONS[booking.status] || [];
+    if (!allowed.includes('in_progress')) {
+      throw new BadRequestException(`No se puede cambiar de "${booking.status}" a "in_progress"`);
+    }
+    return this.validateFreeBookingProvider(booking, providerId);
+  }
+
+  /**
+   * QUI-1090 (S6): asigna, cambia o quita (`null`) el prestador de una reserva
+   * ya creada sin reagendarla: no mueve fecha ni hora, no avisa al cliente y
+   * no emite eventos de reagenda. Solo aplica a reservas libres sin estación y
+   * que siguen abiertas (pendiente, confirmada, llegando, en atención o en
+   * curso). Con profesional obligatorio o estación el prestador está atado a
+   * la disponibilidad y se cambia reagendando.
+   */
+  async assignProvider(id: number, providerId: number | null) {
+    const booking = await this.findOne(id);
+    if (!this.PROVIDER_ASSIGNABLE_STATUSES.has(booking.status)) {
+      throw new BadRequestException(
+        `No se puede cambiar el prestador de una reserva en estado "${booking.status}".`,
+      );
+    }
+    await this.applyFreeBookingProvider(booking, providerId);
+    return this.findOne(id);
+  }
+
+  /** Estados en los que el prestador de una reserva libre se puede asignar o cambiar. */
+  private readonly PROVIDER_ASSIGNABLE_STATUSES = new Set<string>([
+    'pending',
+    'confirmed',
+    'arriving',
+    'attending',
+    'in_progress',
+  ]);
+
+  /**
+   * Regla única de B7/S6: solo `free_booking` sin estación; el prestador debe
+   * ofrecer el servicio y estar activo. `null` deja la reserva sin prestador.
+   */
+  private async applyFreeBookingProvider(
+    booking: { id: number; product_id: number; provider_id: number | null },
+    providerId: number | null,
+  ): Promise<void> {
+    if (!(await this.validateFreeBookingProvider(booking, providerId))) return;
+    await this.prisma.bookings.update({
+      where: { id: booking.id },
+      data: { provider_id: providerId },
+    });
+  }
+
+  /** Reglas de `applyFreeBookingProvider` sin escribir; true si el prestador cambia. */
+  private async validateFreeBookingProvider(
+    booking: { id: number; product_id: number; provider_id: number | null },
+    providerId: number | null,
+  ): Promise<boolean> {
+    const product = await this.prisma.products.findFirst({
+      where: { id: booking.product_id },
+      select: { booking_mode: true, requires_station: true },
+    });
+    if (product?.booking_mode !== booking_mode_enum.free_booking || product.requires_station) {
+      throw new BadRequestException(
+        'El prestador de esta reserva se cambia reagendándola: solo las reservas libres lo asignan o cambian directamente.',
+      );
+    }
+    if (booking.provider_id === providerId) return false;
+    if (providerId != null) {
+      const assignment = await this.prisma.provider_services.findFirst({
+        where: { provider_id: providerId, product_id: booking.product_id },
+        include: { provider: { select: { id: true, is_active: true } } },
+      });
+      if (!assignment || !assignment.provider.is_active) {
+        throw new BadRequestException('El proveedor especificado no ofrece este servicio o no esta activo');
+      }
+    }
+    return true;
   }
 
   /**
@@ -1469,7 +1599,7 @@ export class ReservationsService {
         grand_total: true,
         payment_form: true,
         remaining_balance: true,
-        payments: { select: { amount: true, state: true } },
+        payments: { select: { amount: true, withheld_amount: true, state: true } },
       },
     });
     if (!order || order.payment_form === '2') return false;
@@ -1507,7 +1637,7 @@ export class ReservationsService {
           id: true,
           state: true,
           service_session_id: true,
-          payments: { select: { amount: true, state: true } },
+          payments: { select: { amount: true, withheld_amount: true, state: true } },
         },
       });
       if (!order || !['created', 'pending_payment', 'draft'].includes(order.state)) return;
@@ -1653,6 +1783,45 @@ export class ReservationsService {
    * Para preservar paridad exacta con el comportamiento previo
    * (reschedule siempre directo), el default del setting es `true`.
    */
+  /**
+   * QUI-1090 (r3 P2-2): el panel re-agenda un servicio por fecha sin horas; el
+   * inicio y el fin salen de `applyTimelessStart` (llegada o 00:00 + duración),
+   * igual que al crear. Un servicio que no es por fecha sin horas → 400 humano.
+   */
+  async resolvePanelRescheduleTimes(
+    id: number,
+    dto: PanelRescheduleBookingDto,
+  ): Promise<RescheduleBookingDto> {
+    if (dto.start_time && dto.end_time) return dto as RescheduleBookingDto;
+    const booking = await this.prisma.bookings.findFirst({
+      where: { id },
+      select: { product_id: true },
+    });
+    if (!booking) throw new NotFoundException('Reserva no encontrada');
+    const product = await this.prisma.products.findFirst({
+      where: { id: booking.product_id },
+      select: {
+        service_duration_minutes: true,
+        service_duration_unit: true,
+        service_pricing_type: true,
+        plan_duration_days: true,
+        service_arrival_time: true,
+        booking_mode: true,
+        requires_station: true,
+      },
+    });
+    if (!product) throw new NotFoundException('Producto no encontrado');
+    const times: { start_time?: string; end_time?: string } = {
+      start_time: dto.start_time,
+      end_time: dto.end_time,
+    };
+    this.applyTimelessStart(product, times);
+    if (!times.start_time || !times.end_time) {
+      throw new BadRequestException('Elige la hora de inicio y de fin.');
+    }
+    return { ...dto, start_time: times.start_time, end_time: times.end_time };
+  }
+
   async reschedule(id: number, dto: RescheduleBookingDto) {
     const booking = await this.findOne(id);
     this.assertNotPlanBooking(booking);
@@ -2495,7 +2664,7 @@ export class ReservationsService {
   /**
    * Ejecuta una transicion de estado validando la maquina de estados
    */
-  private async transition(id: number, targetStatus: string) {
+  private async transition(id: number, targetStatus: string, extraData?: { provider_id: number }) {
     const booking = await this.findOne(id);
     const allowed = this.VALID_TRANSITIONS[booking.status] || [];
 
@@ -2518,7 +2687,7 @@ export class ReservationsService {
       // auto-cancel job) makes this a no-op, so plan seats are given back only once.
       const claim = await tx.bookings.updateMany({
         where: { id, status: booking.status as booking_status_enum },
-        data: { status: targetStatus as booking_status_enum, updated_at: new Date() },
+        data: { status: targetStatus as booking_status_enum, updated_at: new Date(), ...extraData },
       });
       if (claim.count !== 1) {
         throw new ConflictException('La reserva cambió de estado mientras se procesaba. Recarga e intenta de nuevo.');

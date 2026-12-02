@@ -19,6 +19,7 @@
 import type { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { buildOrderSaleTaxPayload } from './order-sale-tax-payload.util';
+import { settledPaymentAmount } from './payment-settled-amount.util';
 
 export interface PaymentSaleShareInput {
   subtotal_amount: number;
@@ -249,6 +250,13 @@ export function prorateWithholdingLines(
     .filter((line) => line.amount > 0);
 }
 
+/**
+ * QUI-576 — Monto que un pago SALDÓ de la orden (`amount + withheld_amount`).
+ * Vive en `payment-settled-amount.util.ts`; se re-exporta aquí por los
+ * consumidores existentes.
+ */
+export { settledPaymentAmount };
+
 /** Campos de venta del evento `payment.received` para un pago de la orden. */
 export interface PaymentReceivedSaleFields {
   subtotal_amount: number;
@@ -324,15 +332,23 @@ export async function resolvePaymentReceivedSaleFields(
   };
   if (!order) return legacy;
 
-  const prior = await tx.payments.findMany({
+  const prior_rows = await tx.payments.findMany({
     where: {
       order_id: args.order_id,
       state: { in: ['succeeded', 'captured'] },
       id: { not: args.payment_id },
     },
-    select: { amount: true },
+    select: { amount: true, withheld_amount: true, gateway_response: true },
     orderBy: { id: 'asc' },
   });
+  // QUI-576 — un cobro POS de contado a un cliente agente retenedor cobra el
+  // NETO y la retención sufrida salda el resto de su porción de la orden
+  // (`gateway_response.metadata.withholding_amount`). Para repartir la venta,
+  // cada pago previo pesa lo que SALDÓ (cobrado + retención), no sólo lo
+  // cobrado; sin retención es el `amount` de siempre.
+  const prior = prior_rows.map((row) => ({
+    amount: settledPaymentAmount(row),
+  }));
   // Descuento de orden: impuesto por tipo neto del descuento y 4175 sólo por
   // la parte de base. Sin descuento (o si no reconcilia) sigue el reparto
   // histórico, idéntico.

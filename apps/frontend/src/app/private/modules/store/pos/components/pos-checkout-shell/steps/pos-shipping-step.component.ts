@@ -1635,6 +1635,8 @@ export class PosShippingStepComponent {
               success: true,
               order: response.order,
               payment: response.payment,
+              // QUI-576 — retención sufrida: explica Total vs lo cobrado.
+              withholding: response.withholding,
               change: response.change,
               message: response.message,
               isShippingOrder: true,

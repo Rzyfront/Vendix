@@ -378,7 +378,7 @@ export class LodgingRoomChargesService {
     const order = await tx.orders.findUnique({
       where: { id: order_id },
       include: {
-        payments: { select: { id: true, amount: true, state: true } },
+        payments: { select: { id: true, amount: true, withheld_amount: true, state: true } },
         lodging_folio: { select: { id: true } },
       },
     });

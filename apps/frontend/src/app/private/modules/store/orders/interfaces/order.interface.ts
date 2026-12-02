@@ -1,5 +1,6 @@
 import type { OrderReview } from '../../customers/reviews/models/review.model';
 import type { InsufficientStockItem } from '../../../../../core/utils/parse-api-error';
+import type { WithholdingLine } from '../../withholding-tax/interfaces/withholding.interface';
 
 // Order channel types
 export type OrderChannel = 'pos' | 'ecommerce' | 'agent' | 'whatsapp' | 'marketplace';
@@ -113,6 +114,21 @@ export interface LodgingOrderDeposit {
   /** «Pendiente de pago» / «Cancelado»; null cuando está completado. */
   status_label: string | null;
   created_at: string | null;
+}
+
+/**
+ * QUI-1063 — resumen del anticipo de la reserva junto al total de la orden.
+ * Strings decimales de 2 dec. Solo lectura: el anticipo sigue siendo anticipo
+ * de cliente (2805); no cambia `total_paid` ni el estado de pago.
+ */
+export interface LodgingDepositSummary {
+  received: string;
+  applied: string;
+  retained: string;
+  /** Aún retenido para la reserva: recibido − aplicado − retenido. */
+  available: string;
+  /** max(0, total − pagado − disponible): lo aplicado ya está en `total_paid`. */
+  pending_balance: string;
 }
 
 export interface Order {
@@ -229,6 +245,16 @@ export interface Order {
   addresses_orders_shipping_address_idToaddresses?: Address;
   payments?: Payment[];
   /**
+   * QUI-576 / M1 — retenciones SUFRIDAS (el cliente agente retenedor las
+   * practicó sobre el cobro). Informativas: se declaran ante la DIAN, no son
+   * saldo por cobrar. Solo las trae el detalle (`GET /store/orders/:id`).
+   */
+  withholding_calculations?: Array<{
+    id: number;
+    withholding_type?: 'retefuente' | 'reteiva' | 'reteica' | null;
+    withholding_amount: number | string;
+  }>;
+  /**
    * QUI-1063 — presente solo cuando la orden nació de una reserva de hotel:
    * dice a qué reserva pertenece y los anticipos recibidos, para poder
    * seguirlos desde Órdenes antes del check-in.
@@ -251,6 +277,7 @@ export interface Order {
        * anticipo recibido.
        */
       deposit_movements?: LodgingOrderDeposit[];
+      deposit_summary?: LodgingDepositSummary;
     };
   } | null;
   // Reseña de experiencia de compra (null si el cliente aún no calificó).
@@ -596,11 +623,11 @@ export interface OrderItem {
    */
   kitchen_ticket_items?: Array<{
     id: number;
-    status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled';
+    status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled' | 'expired';
     kitchen_ticket_id: number;
     kitchen_ticket?: {
       id: number;
-      status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled';
+      status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled' | 'expired';
       daily_number?: number | null;
       fired_at?: string | Date | null;
     };
@@ -709,7 +736,14 @@ export interface Payment {
   id: number;
   order_id: number;
   customer_id?: number;
+  /** Lo recaudado (neto). */
   amount: number;
+  /**
+   * QUI-576 — retención que el cliente agente retenedor practicó sobre este
+   * cobro (Decimal serializado). Lo que el pago SALDÓ de la orden es
+   * `amount + withheld_amount`; ver `order-settlement.util.ts`.
+   */
+  withheld_amount?: number | string | null;
   currency: string;
   state: PaymentStatus;
   receipt_s3_key?: string | null;
@@ -1216,7 +1250,12 @@ export type OrderEventType =
   | 'item_delivery_reverted'
   | 'shipping_assigned'
   | 'invoice_issued'
-  | 'kitchen_fired';
+  | 'kitchen_fired'
+  // QUI-1063 — pasos sintéticos de solo lectura derivados del libro de
+  // anticipos de la reserva (nunca filas de `order_events`).
+  | 'lodging_deposit_received'
+  | 'lodging_deposit_applied'
+  | 'lodging_deposit_retained';
 
 /** Mirrors the backend's `OrderEventSource` (order-history.types.ts). */
 export type OrderEventSource = 'http' | 'webhook' | 'job' | 'listener' | 'system';
@@ -1228,7 +1267,8 @@ export interface OrderEventActor {
 
 /** One row from `order_events`, as mapped by `OrdersService.getTimeline`. */
 export interface OrderEvent {
-  id: number;
+  /** Numérico en filas reales; `lodging-deposit-<id>` en pasos sintéticos. */
+  id: number | string;
   event_type: OrderEventType;
   from_state: OrderState | null;
   to_state: OrderState | null;
@@ -1341,6 +1381,16 @@ export interface RefundCalculationResult {
   is_full_refund: boolean;
   already_refunded: number;
   max_refundable: number;
+  /**
+   * QUI-576 (regla A) — retención sufrida (1355xx) que esta devolución
+   * reversa. 0 sin retención. El backend la manda siempre; opcional por
+   * respuestas cacheadas o antiguas.
+   */
+  withholding_reversal?: number;
+  /** QUI-576 — dinero que sale: `total_refund − withholding_reversal`. */
+  cash_refund?: number;
+  /** QUI-576 — `withholding_reversal` por concepto (`[]` sin retención). */
+  withholding_reversal_lines?: WithholdingLine[];
 }
 
 export interface RefundRecord {
@@ -1523,7 +1573,13 @@ export interface ItemChangesPreviewLine {
   action: 'add' | 'increase' | 'decrease' | 'remove' | 'reprice';
   quantity_before: number | null;
   quantity_after: number;
-  kitchen_status: 'none' | 'pending' | 'in_preparation' | 'ready' | 'delivered';
+  kitchen_status:
+    | 'none'
+    | 'pending'
+    | 'in_preparation'
+    | 'ready'
+    | 'delivered'
+    | 'expired';
   kitchen_ticket_number: number | null;
   kitchen_effect: 'none' | 'fire' | 'cancel_ticket_item';
   stock_effect:

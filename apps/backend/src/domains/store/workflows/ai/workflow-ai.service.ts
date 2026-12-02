@@ -15,7 +15,14 @@ export const WORKFLOW_AI_STEP_APP_KEY = 'workflow_ai_step';
 /** Keep in sync with `prisma/seeds/workflow-insights-summary.application.ts`. */
 export const WORKFLOW_INSIGHTS_APP_KEY = 'workflow_insights_summary';
 
-export const WORKFLOW_AI_PURPOSES = ['ai_step', 'ai_step_test', 'document_read', 'insights_summary'] as const;
+// QUI-1094: `vex_design` = turns of «Diseñar con Vex» in the flow editor.
+export const WORKFLOW_AI_PURPOSES = [
+  'ai_step',
+  'ai_step_test',
+  'document_read',
+  'insights_summary',
+  'vex_design',
+] as const;
 export type WorkflowAiPurpose = (typeof WORKFLOW_AI_PURPOSES)[number];
 
 export type WorkflowAiUsageStatus = 'success' | 'failed' | 'skipped_quota';
@@ -82,6 +89,11 @@ export type WorkflowAiRunResult =
   | { status: 'skipped_quota'; quota: WorkflowAiQuota }
   | { status: 'failed'; error: string; code: string | null; retryable: boolean };
 
+/** QUI-1094: result of an audio call (transcription or speech). */
+export type WorkflowAiMediaResult<T> =
+  | { status: 'success'; value: T; model: string | null; tokens: WorkflowAiTokens }
+  | Exclude<WorkflowAiRunResult, { status: 'success' }>;
+
 export interface WorkflowAiUsageInput {
   purpose: WorkflowAiPurpose;
   status: WorkflowAiUsageStatus;
@@ -95,6 +107,12 @@ export interface WorkflowAiUsageInput {
 
 /** What a ledger row is attributed to, before its status is known. */
 export type WorkflowAiUsageRef = Omit<WorkflowAiUsageInput, 'status'>;
+
+/** The provider answered successfully with an empty transcription (final, not retried). */
+export const EMPTY_TRANSCRIPTION_CODE = 'EMPTY_TRANSCRIPTION';
+
+/** The provider answered successfully with no audio (final, not retried). */
+export const EMPTY_AUDIO_CODE = 'EMPTY_AUDIO';
 
 /** Errors of configuration or permission: retrying the same call cannot help. */
 const NON_RETRYABLE_CODES = new Set(['SUBSCRIPTION_005', 'AI_APP_001', 'AI_APP_003', 'AI_CONFIG_001', 'AI_PROVIDER_002']);
@@ -178,6 +196,97 @@ export class WorkflowAiService {
       model: response.model ?? null,
       tokens,
     };
+  }
+
+  /**
+   * QUI-1094: speech to text through a `transcription` application. Same soft
+   * quota block and ledger as `run`; the engine meters the provider call.
+   */
+  async transcribe(
+    ref: WorkflowAiUsageRef & { appKey: string },
+    audio: { data: string; format: string },
+  ): Promise<WorkflowAiMediaResult<{ text: string }>> {
+    return this.media(ref, async () => {
+      const r = await this.ai.runTranscription(ref.appKey, { inputAudio: audio });
+      const ok = !!r.success && typeof r.text === 'string' && r.text.trim().length > 0;
+      // The provider answered but heard nothing: retrying the same audio gives
+      // the same empty text, so it is a final failure (not retried).
+      const empty = !ok && !!r.success;
+      return {
+        ok,
+        error: r.error ?? 'Empty transcription',
+        ...(empty ? { code: EMPTY_TRANSCRIPTION_CODE, retryable: false } : {}),
+        model: r.model ?? null,
+        tokens: r.usage?.totalTokens ?? 0,
+        value: { text: (r.text ?? '').trim() },
+      };
+    });
+  }
+
+  /** QUI-1094: text to speech through a `speech` application (`{{text}}`). */
+  async speak(
+    ref: WorkflowAiUsageRef & { appKey: string },
+    text: string,
+  ): Promise<WorkflowAiMediaResult<{ audioBase64: string; contentType: string }>> {
+    return this.media(ref, async () => {
+      const r = await this.ai.runSpeech(ref.appKey, { text });
+      const ok = !!r.success && !!r.audioBase64;
+      // The provider answered but returned no audio: retrying would pay again
+      // for the same empty answer, so it is a final failure (not retried).
+      const empty = !ok && !!r.success;
+      return {
+        ok,
+        error: r.error ?? 'Empty audio',
+        ...(empty ? { code: EMPTY_AUDIO_CODE, retryable: false } : {}),
+        model: r.model ?? null,
+        tokens: 0,
+        value: { audioBase64: r.audioBase64 ?? '', contentType: r.contentType || 'audio/mpeg' },
+      };
+    });
+  }
+
+  private async media<T>(
+    ref: WorkflowAiUsageRef,
+    call: () => Promise<{
+      ok: boolean;
+      error: string;
+      model: string | null;
+      tokens: number;
+      value: T;
+      /** Failure code when `ok` is false (default null). */
+      code?: string;
+      /** Whether a non-ok answer may be retried (default true). */
+      retryable?: boolean;
+    }>,
+  ): Promise<WorkflowAiMediaResult<T>> {
+    const quota = await this.quota();
+    if (quota.state === 'blocked') return (await this.skipped(ref, quota)) as WorkflowAiMediaResult<T>;
+    let out: Awaited<ReturnType<typeof call>>;
+    try {
+      out = await call();
+    } catch (e) {
+      const code = e instanceof VendixHttpException ? e.errorCode : null;
+      await this.recordUsage({ ...ref, status: 'failed' });
+      return {
+        status: 'failed',
+        error: (e as Error)?.message ?? 'AI call failed',
+        code,
+        retryable: code === null || !NON_RETRYABLE_CODES.has(code),
+      };
+    }
+    const tokens = { prompt: out.tokens, completion: 0, total: out.tokens };
+    if (!out.ok) {
+      await this.recordUsage({ ...ref, status: 'failed', model: out.model, tokens });
+      return {
+        status: 'failed',
+        error: out.error,
+        code: out.code ?? null,
+        retryable: out.retryable ?? true,
+      };
+    }
+    await this.recordUsage({ ...ref, status: 'success', model: out.model, tokens });
+    await this.warnAfterSpend(quota, tokens.total);
+    return { status: 'success', value: out.value, model: out.model, tokens };
   }
 
   /**

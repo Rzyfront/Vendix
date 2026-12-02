@@ -13,6 +13,7 @@ import {
   enforceApproval,
   operationIsGoverned,
 } from '../workflows/gates/approval-gate';
+import { lockPurchaseOrderRow } from '../orders/purchase-orders/purchase-order-row-lock';
 
 @Injectable()
 export class AccountsPayableService {
@@ -143,7 +144,7 @@ export class AccountsPayableService {
         }),
         this.prisma.ap_payment_schedules.aggregate({
           where: { status: 'scheduled' },
-          _sum: { amount: true },
+          _sum: { amount: true, paid_amount: true },
           _count: true,
         }),
         this.prisma.ap_payments.aggregate({
@@ -162,7 +163,10 @@ export class AccountsPayableService {
         count: total_overdue._count,
       },
       total_scheduled: {
-        amount: Number(total_scheduled._sum.amount || 0),
+        // QUI-714 — lo programado es lo que falta: se descuentan los abonos.
+        amount:
+          Number(total_scheduled._sum.amount || 0) -
+          Number(total_scheduled._sum.paid_amount || 0),
         count: total_scheduled._count,
       },
       paid_this_month: Number(paid_month._sum.amount || 0),
@@ -218,6 +222,12 @@ export class AccountsPayableService {
 
     const result = await this.prisma.$transaction(async (tx) => {
       await consumeApproval(tx, gate);
+      // QUI-714 — una CxP que nace de una OC bloquea primero la orden, igual
+      // que el pago desde la OC y la recepción: mismo orden de bloqueo
+      // (orden → CxP) en los tres caminos, sin abrazo mortal entre ellos.
+      if (ap.source_type === 'purchase_order' && ap.source_id != null) {
+        await lockPurchaseOrderRow(tx, ap.source_id);
+      }
       // 1. Create ap_payment record
       const payment = await tx.ap_payments.create({
         data: {
@@ -507,6 +517,13 @@ export class AccountsPayableService {
     const contribution = Math.max(Number(data.gross_reception_share), 0);
 
     return this.prisma.$transaction(async (tx) => {
+      // QUI-714 — bloqueo de la orden ANTES de leer nada: un pago de la OC que
+      // llegue a la vez espera a que el plan quede materializado (o la
+      // materialización espera al pago) y no se pisa el `paid_amount` ni el
+      // estado de las cuotas. Mismo orden de bloqueo que `registerPayment`.
+      if (data.source_id) {
+        await lockPurchaseOrderRow(tx, data.source_id);
+      }
       // 1. Idempotency: if this reception is already linked to a CxP, return it.
       const existing_link = await tx.ap_reception_links.findUnique({
         where: { reception_id: data.reception_id },
@@ -557,26 +574,44 @@ export class AccountsPayableService {
         // Va DENTRO de la misma transacción que crea la CxP a propósito: una
         // CxP con calendario a medias es peor que una sin calendario, porque
         // parece configurada.
+        //
+        // QUI-714 — una cuota con abono ('partial') también se debe: se copia
+        // con lo abonado y conserva su estado. Cada cuota de la OC queda
+        // enlazada a la suya en CxP (`ap_payment_schedule_id`) para que sus
+        // pagos marquen ambas (D3). Una fila por cuota (no createMany) porque
+        // el enlace necesita el id creado; un plan tiene pocas cuotas.
         if (data.source_id) {
           const planned = await tx.purchase_order_payment_schedules.findMany({
             where: {
               purchase_order_id: data.source_id,
-              status: 'planned',
+              status: { in: ['planned', 'partial'] },
+              ap_payment_schedule_id: null,
             },
-            orderBy: { scheduled_date: 'asc' },
+            orderBy: [{ scheduled_date: 'asc' }, { id: 'asc' }],
           });
-          if (planned.length > 0) {
-            await tx.ap_payment_schedules.createMany({
-              data: planned.map((p: { scheduled_date: Date; amount: unknown }) => ({
+          for (const p of planned as Array<{
+            id: number;
+            scheduled_date: Date;
+            amount: unknown;
+            paid_amount: unknown;
+            status: string;
+          }>) {
+            const apSchedule = await tx.ap_payment_schedules.create({
+              data: {
                 accounts_payable_id: result_ap.id,
                 scheduled_date: p.scheduled_date,
                 amount: p.amount as never,
+                paid_amount: (p.paid_amount ?? 0) as never,
                 status: 'scheduled',
-              })),
+              },
             });
-            await tx.purchase_order_payment_schedules.updateMany({
-              where: { id: { in: planned.map((p: { id: number }) => p.id) } },
-              data: { status: 'materialized', materialized_at: new Date() },
+            await tx.purchase_order_payment_schedules.update({
+              where: { id: p.id },
+              data: {
+                ap_payment_schedule_id: apSchedule.id,
+                materialized_at: new Date(),
+                ...(p.status === 'planned' ? { status: 'materialized' } : {}),
+              },
             });
           }
         }

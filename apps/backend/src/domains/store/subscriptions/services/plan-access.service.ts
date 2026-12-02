@@ -1,12 +1,19 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
-import { AccessGateModeService } from '../../../../common/access/access-gate-mode.service';
 import { AccessGateMode } from '../../../../common/access/access-audit.types';
 import {
-  PlanModuleRulesService,
   PlanOffer,
-} from '../../../../common/access/plan-module-rules.service';
-import { planModuleFamily } from '../../../../common/access/plan-modules';
+  PlanSwitchesService,
+  undefinedSwitches,
+} from '../../../../common/access/plan-switches.service';
+import {
+  PLAN_FEATURE_SWITCH,
+  PLAN_SWITCH_KEYS,
+  PlanFeature,
+  PlanSwitchKey,
+  PlanSwitches,
+  planModuleFamily,
+} from '../../../../common/access/plan-modules';
 import { SubscriptionResolverService } from './subscription-resolver.service';
 
 /** Panel route of the plan catalog; the paywall CTA preselects plan/cycle. */
@@ -18,17 +25,29 @@ export interface CurrentPlan {
   cycle: string | null;
 }
 
-/** Plan layer of `GET /{store|organization}/access-gate`. */
+/**
+ * Plan layer of `GET /{store|organization}/access-gate`.
+ *
+ * QUI-1092: no plan hides or blocks a module, so `blocked` and
+ * `required_plans` are always empty (kept for clients that still read them).
+ * The plan only reports its switches (`switches`, names in
+ * `PLAN_SWITCH_KEYS`) and, per switch, the sellable plans that have it on
+ * (`switch_offers`), so the panel can open the paywall without a round trip.
+ */
 export interface PlanGateState {
   mode: AccessGateMode;
   current_plan: CurrentPlan | null;
-  /** Module keys the plan does not include (exempt keys never appear). */
+  /** @deprecated QUI-1092: always empty, no plan blocks a module. */
   blocked: string[];
-  /** Sellable plans that include each blocked key, cheapest first. */
+  /** @deprecated QUI-1092: always empty. */
   required_plans: Record<string, PlanOffer[]>;
+  /** Switches of the plan in force; `null` = not defined, never restricts. */
+  switches: PlanSwitches;
+  /** Sellable plans with each switch on, cheapest first. */
+  switch_offers: Record<PlanSwitchKey, PlanOffer[]>;
 }
 
-/** `details` of `403 PLAN_MODULE_NOT_INCLUDED`. */
+/** `details` of `403 PLAN_MODULE_NOT_INCLUDED` (emission and switches). */
 export interface PlanModuleDenial {
   module: string;
   module_name: string | null;
@@ -51,17 +70,17 @@ export function upgradeUrl(
 }
 
 /**
- * Plan layer of the access gate (odd/tasks/planes-matriz-accesos.md §4.2).
+ * Plan layer of the access gate.
  *
  * The plan in force is resolved exactly as the AI gate does
  * (`SubscriptionResolverService`: trial → `plan_id`, otherwise the paid plan;
  * promotions and partner overrides only reshape AI caps, never the plan
- * identity). A store without a plan, or whose plan is outside the matrix
- * (promotional, archived, legacy), is never blocked here: the subscription
- * gate owns "no plan / unpaid".
+ * identity). A store without a resolvable plan is never restricted here: the
+ * subscription gate owns "no plan / unpaid".
  *
- * Organization panel: a module is blocked only when EVERY active store of the
- * organization lacks it (same union rule as the industry layer).
+ * QUI-1092: the module matrix is retired; the plan is read only through its
+ * switches (`PlanSwitchesService`). Organization panel: a switch restricts
+ * only when EVERY active store of the organization has it off (union rule).
  */
 @Injectable()
 export class PlanAccessService {
@@ -69,8 +88,7 @@ export class PlanAccessService {
 
   constructor(
     private readonly resolver: SubscriptionResolverService,
-    private readonly rules: PlanModuleRulesService,
-    private readonly modeService: AccessGateModeService,
+    private readonly switches: PlanSwitchesService,
     private readonly globalPrisma: GlobalPrismaService,
   ) {}
 
@@ -78,7 +96,7 @@ export class PlanAccessService {
     try {
       const resolved = await this.resolver.resolveSubscription(storeId);
       if (!resolved.found || !resolved.planCode) return null;
-      const known = await this.rules.planByCode(resolved.planCode);
+      const known = await this.switches.planByCode(resolved.planCode);
       if (known) {
         return { code: known.code, name: known.name, cycle: known.cycle };
       }
@@ -90,7 +108,7 @@ export class PlanAccessService {
         ? { code: row.code, name: row.name, cycle: row.billing_cycle }
         : { code: resolved.planCode, name: resolved.planCode, cycle: null };
     } catch (error) {
-      // Fail-open: an unresolvable plan never blocks.
+      // Fail-open: an unresolvable plan never restricts.
       this.logger.warn(
         `plan resolve failed for store=${storeId}: ${
           error instanceof Error ? error.message : String(error)
@@ -100,90 +118,146 @@ export class PlanAccessService {
     }
   }
 
-  async blockedForStore(storeId: number): Promise<{
+  /** Every switch of the plan in force of a store (all `null` without plan). */
+  async switchesForStore(storeId: number): Promise<{
     current: CurrentPlan | null;
-    blocked: string[];
+    switches: PlanSwitches;
   }> {
     const current = await this.currentPlanForStore(storeId);
-    const blocked = current ? await this.rules.blockedModules(current.code) : [];
-    return { current, blocked };
+    const switches = current
+      ? await this.switches.switchesFor(current.code)
+      : undefinedSwitches();
+    return { current, switches };
   }
 
-  async blockedForOrganization(organizationId: number): Promise<string[]> {
+  /**
+   * Organization union rule: a switch restricts (`false`) only when EVERY
+   * active store has it `false`; one store with it on, undefined or
+   * unresolvable keeps it open (`null`).
+   */
+  async switchesForOrganization(organizationId: number): Promise<PlanSwitches> {
     const stores = await this.globalPrisma.stores.findMany({
       where: { organization_id: organizationId, is_active: true },
       select: { id: true },
     });
-    if (!stores.length) return [];
-    let common: Set<string> | null = null;
-    for (const store of stores) {
-      const { blocked } = await this.blockedForStore(store.id);
-      const set = new Set(blocked);
-      common = common
-        ? new Set([...common].filter((key) => set.has(key)))
-        : set;
-      if (!common.size) return [];
+    const result = undefinedSwitches();
+    if (!stores.length) return result;
+    const perStore = await Promise.all(
+      stores.map(async (store) => (await this.switchesForStore(store.id)).switches),
+    );
+    for (const key of PLAN_SWITCH_KEYS) {
+      if (perStore.every((switches) => switches[key] === false)) {
+        result[key] = false;
+      } else if (perStore.some((switches) => switches[key] === true)) {
+        result[key] = true;
+      }
     }
-    return [...(common ?? [])].sort();
+    return result;
+  }
+
+  /**
+   * QUI-680b: emission capability of the plan in force of a store, read from
+   * the plan configuration (`electronic_emission_enabled`). `enabled` is
+   * `null` when the store has no resolvable plan or the plan leaves it
+   * undefined: never restricts.
+   */
+  async emissionForStore(storeId: number): Promise<{
+    current: CurrentPlan | null;
+    enabled: boolean | null;
+  }> {
+    const { current, switches } = await this.switchesForStore(storeId);
+    return { current, enabled: switches.electronic_emission_enabled };
+  }
+
+  /**
+   * QUI-680b, organization fiscal scope: emission is blocked only when EVERY
+   * active store of the organization has a plan configured not to emit
+   * (`false`).
+   */
+  async emissionBlockedForOrganization(
+    organizationId: number,
+  ): Promise<boolean> {
+    const switches = await this.switchesForOrganization(organizationId);
+    return switches.electronic_emission_enabled === false;
+  }
+
+  /**
+   * Payload of the emission 403: the offers are the sellable plans configured
+   * to emit.
+   */
+  async emissionDenial(
+    family: string,
+    current: CurrentPlan | null,
+  ): Promise<PlanModuleDenial> {
+    return this.denialWith(
+      family,
+      current,
+      await this.switches.offersWith('electronic_emission_enabled'),
+    );
+  }
+
+  /** QUI-1092: payload of the 403 of a switch that is off. */
+  async featureDenial(
+    feature: PlanFeature,
+    current: CurrentPlan | null,
+  ): Promise<PlanModuleDenial> {
+    return this.denialWith(
+      feature,
+      current,
+      await this.switches.offersWith(PLAN_FEATURE_SWITCH[feature]),
+    );
   }
 
   async storeState(storeId: number | null | undefined): Promise<PlanGateState> {
-    if (!storeId) return this.emptyState('audit');
-    const [mode, { current, blocked }] = await Promise.all([
-      this.modeService.planModeForStore(storeId),
-      this.blockedForStore(storeId),
-    ]);
-    return {
-      mode,
-      current_plan: current,
-      blocked,
-      required_plans: await this.offersByKey(blocked),
-    };
+    if (!storeId) return this.state(null, undefinedSwitches());
+    const { current, switches } = await this.switchesForStore(storeId);
+    return this.state(current, switches);
   }
 
   async organizationState(
     organizationId: number | null | undefined,
   ): Promise<PlanGateState> {
-    const mode = await this.modeService.planModeForOrganization();
-    if (!organizationId) return this.emptyState(mode);
-    const blocked = await this.blockedForOrganization(organizationId);
-    return {
-      mode,
-      current_plan: null,
-      blocked,
-      required_plans: await this.offersByKey(blocked),
-    };
+    if (!organizationId) return this.state(null, undefinedSwitches());
+    return this.state(null, await this.switchesForOrganization(organizationId));
   }
 
-  /** Payload of the 403 for one denied module. */
-  async denial(
-    moduleKey: string,
+  private denialWith(
+    key: string,
     current: CurrentPlan | null,
-  ): Promise<PlanModuleDenial> {
-    const offers = await this.rules.offersFor(moduleKey);
+    offers: PlanOffer[],
+  ): PlanModuleDenial {
     const preferred =
       offers.find((offer) => offer.cycle === current?.cycle) ??
       offers[0] ??
       null;
     return {
-      module: moduleKey,
-      module_name: planModuleFamily(moduleKey)?.name ?? null,
+      module: key,
+      module_name: planModuleFamily(key)?.name ?? null,
       current_plan: current,
       required_plans: offers,
-      upgrade_url: upgradeUrl(moduleKey, preferred),
+      upgrade_url: upgradeUrl(key, preferred),
     };
   }
 
-  private async offersByKey(
-    keys: string[],
-  ): Promise<Record<string, PlanOffer[]>> {
-    const entries = await Promise.all(
-      keys.map(async (key) => [key, await this.rules.offersFor(key)] as const),
+  private async state(
+    current: CurrentPlan | null,
+    switches: PlanSwitches,
+  ): Promise<PlanGateState> {
+    const offers = await Promise.all(
+      PLAN_SWITCH_KEYS.map(
+        async (key) => [key, await this.switches.offersWith(key)] as const,
+      ),
     );
-    return Object.fromEntries(entries);
-  }
-
-  private emptyState(mode: AccessGateMode): PlanGateState {
-    return { mode, current_plan: null, blocked: [], required_plans: {} };
+    return {
+      mode: 'audit',
+      current_plan: current,
+      blocked: [],
+      required_plans: {},
+      switches,
+      switch_offers: Object.fromEntries(offers) as Record<
+        PlanSwitchKey,
+        PlanOffer[]
+      >,
+    };
   }
 }

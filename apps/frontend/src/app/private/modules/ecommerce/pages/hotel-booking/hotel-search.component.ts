@@ -9,6 +9,7 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { HotelRoomType, HotelBookingService, HotelSearchResult } from '../../services/hotel-booking.service';
 import { StoreUiService } from '../../services/store-ui.service';
 import { apiMessage, dateFromToday, formatDateOnly } from './hotel-date.util';
+import { paymentPageUrl } from '../../../../../public/payment-request/return-path.util';
 
 /** H6.6 — storefront hotel search: dates + guests → available room types → hold → Wompi. */
 @Component({
@@ -255,7 +256,15 @@ export class HotelSearchComponent implements OnInit {
       })
       .subscribe({
         next: (hold) => {
-          window.location.href = hold.checkout_url;
+          // QUI-1063 — the store's payment page, same as a service booking
+          // (`booking.component` holdAndPay), with "Ver mi reserva" back to its status.
+          if (hold.payment_path) {
+            this.router.navigateByUrl(paymentPageUrl(hold.payment_path, `/hotel/reserva/${hold.reservation_id}`));
+          } else if (hold.checkout_url) {
+            window.location.href = hold.checkout_url;
+          } else {
+            this.router.navigate(['/hotel/reserva', hold.reservation_id]);
+          }
         },
         error: (err) => {
           this.reservingId.set(null);

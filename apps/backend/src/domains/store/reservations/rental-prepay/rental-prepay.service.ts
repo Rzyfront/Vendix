@@ -267,7 +267,7 @@ export class RentalPrepayService {
       if (booking.order_id != null) {
         const order = await tx.orders.findUnique({
           where: { id: booking.order_id },
-          include: { payments: { select: { amount: true, state: true } } },
+          include: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
         });
         if (order) {
           const remainingCents = toCents(order.grand_total) - toCents(getSettledOrderAmount(order));
@@ -407,7 +407,7 @@ export class RentalPrepayService {
       booking.order_id != null
         ? this.prisma.orders.findFirst({
             where: { id: booking.order_id, store_id: storeId },
-            select: { grand_total: true, state: true, payments: { select: { amount: true, state: true } } },
+            select: { grand_total: true, state: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
           })
         : Promise.resolve(null),
       this.prisma.payment_requests.findFirst({
@@ -889,7 +889,7 @@ export class RentalPrepayService {
       if (duplicate) return { duplicate: true as const };
       const order = await tx.orders.findUnique({
         where: { id: orderId },
-        include: { payments: { select: { amount: true, state: true } } },
+        include: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
       });
       if (!order) return null;
       // A cancelled rental order takes no payment and is never invoiced (the session was cancelled under it).

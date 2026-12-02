@@ -618,6 +618,13 @@ jobs:
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/workflows/engine/workflow-postgres.integration.spec.ts
           src/domains/store/workflows/gates/approval-gate.postgres.integration.spec.ts
+      # Edición masiva de productos (QUI-754): la guardia optimista de los
+      # ajustes relativos compara Decimal(12,2) e IS NULL en Postgres real.
+      - name: Jest — guardia optimista de precios contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/products/services/optimistic-price-guard.postgres.integration.spec.ts
       # Vendix Platform · enlace CRM ↔ organización cliente: guard de tienda
       # plataforma (404 a cualquier otra tienda), permisos de sistema y, contra
       # Postgres, el trigger del candado, los únicos parciales y la carrera.
@@ -697,7 +704,9 @@ jobs:
           --include='**/orders/components/order-payment-modal/order-payment-modal.component.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.component.spec.ts'
           --include='**/orders/pages/order-details/cancel-order-default-disposition.spec.ts'
+          --include='**/orders/pages/order-details/lodging-order-deposit.util.spec.ts'
           --include='**/shared/components/item-cancellation-modal/item-cancellation-modal.component.spec.ts'
+          --include='**/dispatch-notes/components/wizard/route-step.component.spec.ts'
           --include='**/orders/utils/fiscal-alert-dictionary.spec.ts'
           --include='**/orders/utils/cancel-credit-note.util.spec.ts'
           --include='**/pos/components/pos-checkout-shell/pos-checkout-shell.component.spec.ts'
@@ -953,6 +962,7 @@ jobs:
           --include='**/reports/guards/report-industry.guard.spec.ts'
           --include='**/reports/components/reports-catalog/reports-catalog.component.spec.ts'
           --include='**/reports/hotel-night-audit-access.spec.ts'
+          --include='**/payment-requests/payment-requests-access.spec.ts'
           --include='**/analytics/components/analytics-shell/analytics-shell.component.spec.ts'
           --include='**/reservations/utils/plan-pricing.util.spec.ts'
           --include='**/reservations/utils/plan-receipt.util.spec.ts'
@@ -961,6 +971,11 @@ jobs:
           --include='**/public/service-page/service-page.util.spec.ts'
           --include='**/store/accounting/components/bank-reconciliation/bank-accounts.component.spec.ts'
           --include='**/private/modules/organization/dashboard/dashboard.component.spec.ts'
+          --include='**/ecommerce/pages/hotel-booking/hotel-reservation-status.component.spec.ts'
+          --include='**/store/payment-requests/interfaces/payment-request.interface.spec.ts'
+          --include='**/public/payment-request/return-path.util.spec.ts'
+          --include='**/public/payment-request/payment-request-page.component.spec.ts'
+          --include='**/store-delivery/state/active-route.store.spec.ts'
 
   mobile:
     name: Mobile

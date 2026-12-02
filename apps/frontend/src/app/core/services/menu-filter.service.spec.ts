@@ -29,9 +29,6 @@ function accessGateStub() {
     orgPanelUi: signal<Record<string, boolean> | null>(null),
     report: jasmine.createSpy('report'),
     currentApp: () => 'STORE_ADMIN' as const,
-    planMode: signal<'audit' | 'enforce'>('audit'),
-    planBlocked: signal<readonly string[]>([]),
-    planOffers: signal<Record<string, any[]>>({}),
     currentPlan: signal<any>(null),
   };
 }
@@ -743,6 +740,16 @@ describe('MenuFilterService — apps-module (keys opt-out y catálogo Apps)', ()
     expect(MODULE_ROUTES['ecommerce']).toBe('/admin/ecommerce');
   });
 
+  it('QUI-680: el asistente fiscal y su panel de activación resuelven a `settings`, no a `fiscal_operations`', () => {
+    for (const url of ['/admin/fiscal/wizard', '/admin/fiscal/activation']) {
+      expect(service.resolveKeysForRoute(url)).withContext(url).toEqual(['settings']);
+      expect(service.resolveGateKeysForRoute(url)).withContext(url).toEqual(['settings']);
+    }
+    // Las pestañas operativas no se vuelven `settings`.
+    expect(service.resolveKeysForRoute('/admin/fiscal/dashboard')).toEqual(['fiscal_dashboard']);
+    expect(service.resolveGateKeysForRoute('/admin/fiscal/dashboard')).not.toContain('settings');
+  });
+
   it('QUI-993: la ruta de Adiciones resuelve a su key de submódulo, no a la de Productos', () => {
     expect(service.resolveKeysForRoute('/admin/products/option-groups')).toContain(
       'products_option_groups',
@@ -1134,19 +1141,13 @@ describe('MenuFilterService — industria siempre aplicada (flujos-documental S6
  * and Apps keep the module with a lock; URL and Vexi refuse only with the plan
  * flag on. Audit (default) lets everything through and records would_block.
  */
-describe('MenuFilterService — capa plan (planes-matriz-accesos)', () => {
+describe('MenuFilterService — QUI-1092: ningún plan esconde ni bloquea módulos', () => {
   let service: MenuFilterService;
   let gate: ReturnType<typeof accessGateStub>;
-  const EMPRESARIAL = {
-    code: 'empresarial-pro-monthly', name: 'Empresarial Pro', price: 89900, currency: 'COP', cycle: 'monthly',
-  };
-  const EMPRESARIAL_ANNUAL = { ...EMPRESARIAL, code: 'empresarial-pro-annual', price: 899000, cycle: 'annual' };
 
   beforeEach(() => {
     gate = accessGateStub();
-    gate.planBlocked.set(['invoicing', 'flows']);
-    gate.planOffers.set({ invoicing: [EMPRESARIAL, EMPRESARIAL_ANNUAL] });
-    gate.currentPlan.set({ code: 'vendix-impulsa', name: 'Vendix Impulsa', cycle: 'annual' });
+    gate.currentPlan.set({ code: 'vendix-impulsa', name: 'Vendix Impulsa', cycle: 'monthly' });
     const authFacade = {
       isOwner: () => true,
       isModuleVisible: () => true,
@@ -1169,70 +1170,36 @@ describe('MenuFilterService — capa plan (planes-matriz-accesos)', () => {
     service = TestBed.inject(MenuFilterService);
   });
 
-  it('canSeeKey niega por la capa plan solo las keys que el plan no incluye', () => {
-    expect(service.canSeeKey('invoicing')).toEqual(
-      jasmine.objectContaining({ allowed: false, layer: 'plan' }),
-    );
-    expect(service.canSeeKey('pos').allowed).toBeTrue();
-  });
-
-  it('auditoría (por defecto): las 4 superficies dejan pasar y registran would_block en la capa plan', () => {
-    for (const surface of ['sidebar', 'url', 'apps_card', 'vexi'] as const) {
-      gate.report.calls.reset();
-      expect(service.applyAccessGate(['invoicing'], true, surface)).toBeTrue();
-      expect(gate.report).toHaveBeenCalledOnceWith(
-        jasmine.objectContaining({ key: 'invoicing', layer: 'plan', decision: 'would_block', surface }),
-      );
+  it('con un plan básico los módulos que antes vendía Empresarial Pro pasan en las 4 superficies, sin capa plan', () => {
+    const formerlyGated = [
+      'invoicing',
+      'accounting',
+      'accounting_journal_entries',
+      'taxes_ica',
+      'cartera_receivables',
+      'payroll',
+      'payroll_runs',
+      'fiscal_operations',
+    ];
+    for (const key of formerlyGated) {
+      const verdict = service.canSeeKey(key);
+      expect(verdict.layer).withContext(key).not.toBe('plan');
+      expect(verdict.allowed).withContext(key).toBeTrue();
+      for (const surface of ['sidebar', 'url', 'apps_card', 'vexi'] as const) {
+        expect(service.applyAccessGate([key], true, surface)).withContext(`${key} ${surface}`).toBeTrue();
+      }
     }
-    expect(service.isPlanLocked(['invoicing'])).toBeFalse();
+    expect(gate.report.calls.allArgs().some(([event]) => event.layer === 'plan')).toBeFalse();
   });
 
-  it('flag del plan encendido: sidebar y Apps siguen mostrando con candado; URL y Vexi bloquean', () => {
-    gate.planMode.set('enforce');
-    expect(service.applyAccessGate(['invoicing'], true, 'sidebar')).toBeTrue();
-    expect(service.applyAccessGate(['invoicing'], true, 'apps_card')).toBeTrue();
-    expect(service.applyAccessGate(['invoicing'], true, 'url')).toBeFalse();
-    expect(service.applyAccessGate(['invoicing'], true, 'vexi')).toBeFalse();
-    expect(gate.report).toHaveBeenCalledWith(
-      jasmine.objectContaining({ layer: 'plan', decision: 'blocked', surface: 'url' }),
-    );
-    expect(service.isPlanLocked(['invoicing'])).toBeTrue();
-    expect(service.isPlanLocked(['pos'])).toBeFalse();
-  });
-
-  it('el flag de industria no enciende la capa plan', () => {
-    gate.mode.set('enforce');
-    expect(service.applyAccessGate(['invoicing'], true, 'url')).toBeTrue();
-  });
-
-  it('un ítem con alguna key incluida en el plan no queda bloqueado', () => {
-    gate.planMode.set('enforce');
-    expect(service.applyAccessGate(['invoicing', 'pos'], true, 'url')).toBeTrue();
-    expect(service.planLockForKeys(['invoicing', 'pos'])).toBeNull();
-  });
-
-  it('el candado lleva familia, plan actual, ofertas y la URL de mejora en el mismo ciclo', () => {
-    const lock = service.planLockForKeys(['invoicing'])!;
-    expect(lock.family?.name).toBe('Facturación electrónica');
-    expect(lock.currentPlan?.name).toBe('Vendix Impulsa');
-    expect(lock.recommended?.code).toBe('empresarial-pro-annual');
-    expect(lock.upgradeUrl).toBe(
-      '/admin/subscription/plans?plan=empresarial-pro-annual&cycle=annual&from=invoicing',
-    );
-  });
-
-  it('dashboard y suscripción nunca quedan bajo la capa plan', () => {
-    gate.planMode.set('enforce');
-    expect(service.canSeeKey('dashboard').allowed).toBeTrue();
-    expect(service.planLockForKeys(['dashboard'])).toBeNull();
+  it('ya no expone la capa plan (candados ni paywall de módulo)', () => {
+    const api = service as unknown as Record<string, unknown>;
+    for (const retired of ['planDeniesKey', 'planLockForKeys', 'planLockForRoute', 'isPlanLocked']) {
+      expect(api[retired]).withContext(retired).toBeUndefined();
+    }
   });
 });
 
-/**
- * P5.7: Flujos and Documentos are sidebar parents; every screen is a child
- * with its own panel_ui key (opt-out), permission prefilter and the
- * always-enforced `administration` industry. Runs the real sidebar tree.
- */
 describe('MenuFilterService — hijos de Flujos y Documentos (P5.7)', () => {
   let service: MenuFilterService;
   let panelUiState: WritableSignal<Record<string, boolean>>;

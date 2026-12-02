@@ -650,10 +650,10 @@ describe('payment-validator — isOrderFullyPaid fiscal-aware (paso 2)', () => {
   it('las piernas partially_refunded/refunded cuentan como settled', () => {
     const settled = getSettledOrderAmount({
       payments: [
-        { state: 'succeeded', amount: 6000 },
-        { state: 'partially_refunded', amount: 4000 },
-        { state: 'refunded', amount: 2000 },
-        { state: 'failed', amount: 99999 },
+        { state: 'succeeded', amount: 6000, withheld_amount: 0 },
+        { state: 'partially_refunded', amount: 4000, withheld_amount: 0 },
+        { state: 'refunded', amount: 2000, withheld_amount: 0 },
+        { state: 'failed', amount: 99999, withheld_amount: 0 },
       ],
     });
 
@@ -676,7 +676,7 @@ describe('payment-validator — isOrderFullyPaid fiscal-aware (paso 2)', () => {
     expect(
       isOrderFullyPaid({
         grand_total: 10000,
-        payments: [{ state: 'partially_refunded', amount: 10000 }],
+        payments: [{ state: 'partially_refunded', amount: 10000, withheld_amount: 0 }],
         refunds: [{ state: 'completed', amount: 10000 }],
       }),
     ).toBe(true);
@@ -686,13 +686,13 @@ describe('payment-validator — isOrderFullyPaid fiscal-aware (paso 2)', () => {
     expect(
       isOrderFullyPaid({
         grand_total: 10000,
-        payments: [{ state: 'succeeded', amount: 10000 }],
+        payments: [{ state: 'succeeded', amount: 10000, withheld_amount: 0 }],
       }),
     ).toBe(true);
     expect(
       isOrderFullyPaid({
         grand_total: 10000,
-        payments: [{ state: 'succeeded', amount: 6000 }],
+        payments: [{ state: 'succeeded', amount: 6000, withheld_amount: 0 }],
       }),
     ).toBe(false);
   });

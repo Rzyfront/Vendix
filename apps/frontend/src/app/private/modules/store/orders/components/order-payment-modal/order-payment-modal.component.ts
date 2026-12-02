@@ -25,7 +25,7 @@ import {
 } from '../../../../../../shared/models/payment-method.model';
 import { Order } from '../../interfaces/order.interface';
 import { OrderCouponSectionComponent } from '../order-coupon-section/order-coupon-section.component';
-import { SETTLED_PAYMENT_STATES_FE } from '../../utils/order-settlement.util';
+import { sumSettledPayments } from '../../utils/order-settlement.util';
 import { StorePaymentMethod } from '../../../settings/payments/interfaces/payment-methods.interface';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
@@ -179,9 +179,8 @@ export class OrderPaymentModalComponent {
     const order = this.order();
     const grandTotal = Number(order?.grand_total) || 0;
     if (this.manualPaymentPending()) {
-      const settledAmount = (order?.payments ?? [])
-        .filter((payment) => SETTLED_PAYMENT_STATES_FE.has(payment.state))
-        .reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0);
+      // QUI-576 / M1 — la retención del cliente también salda la orden.
+      const settledAmount = sumSettledPayments(order?.payments);
       const liveBalance = Math.max(0, Math.round((grandTotal - settledAmount) * 100) / 100);
       return this.remainingBalance() > 0
         ? Math.min(this.remainingBalance(), liveBalance)

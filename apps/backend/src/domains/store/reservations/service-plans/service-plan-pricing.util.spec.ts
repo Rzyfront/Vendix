@@ -1,4 +1,6 @@
 import {
+  derivePlanDurationDays,
+  dayLongServiceMinutes,
   findOverlappingTiers,
   isPlanProduct,
   planReturnDate,
@@ -61,6 +63,24 @@ describe('service-plan-pricing.util (QUI-1060 modo Plan)', () => {
 
     it('sin tramo que aplique responde no_tier', () => {
       expect(resolvePlanPrice({ tiers, totalPax: 9 })).toEqual({ ok: false, reason: 'no_tier' });
+      // S5: tener precio base no tapa un tramo faltante cuando la tienda definió tramos.
+      expect(resolvePlanPrice({ tiers, totalPax: 9, basePrice: 500_000 })).toEqual({ ok: false, reason: 'no_tier' });
+    });
+
+    it('QUI-1090 S5: sin tramos cobra el precio base; sin precio base sigue en no_tier', () => {
+      expect(resolvePlanPrice({ tiers: [], totalPax: 2, basePrice: 500_000 })).toEqual({
+        ok: true,
+        price: 500_000,
+        source: 'base',
+        tier: null,
+      });
+      expect(resolvePlanPrice({ tiers: [], totalPax: 2 })).toEqual({ ok: false, reason: 'no_tier' });
+      // P2-1: un base de 0 no vende el plan gratis.
+      expect(resolvePlanPrice({ tiers: [], totalPax: 2, basePrice: 0 })).toEqual({ ok: false, reason: 'no_tier' });
+      expect(resolvePlanPrice({ tiers: [], totalPax: 5, maxPax: 4, basePrice: 500_000 })).toEqual({
+        ok: false,
+        reason: 'above_max',
+      });
     });
 
     it('respeta el mínimo y máximo del plan, también con override', () => {
@@ -73,5 +93,33 @@ describe('service-plan-pricing.util (QUI-1060 modo Plan)', () => {
     it('un grupo vacío no tiene precio', () => {
       expect(resolvePlanPrice({ tiers, totalPax: 0 })).toEqual({ ok: false, reason: 'no_pax' });
     });
+  });
+});
+
+describe('QUI-1090: reglas de servicios por días', () => {
+  it('derivePlanDurationDays: ceil(minutos / 1440) solo para paquetes con duración en días', () => {
+    expect(derivePlanDurationDays({ service_pricing_type: 'package', service_duration_minutes: 2880 })).toBe(2);
+    expect(
+      derivePlanDurationDays({ service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'day' }),
+    ).toBe(2);
+    // S8: un paquete de minutos u horas no se convierte en plan de 1 día.
+    expect(derivePlanDurationDays({ service_pricing_type: 'package', service_duration_minutes: 60 })).toBeNull();
+    expect(
+      derivePlanDurationDays({ service_pricing_type: 'package', service_duration_minutes: 90, service_duration_unit: 'minute' }),
+    ).toBeNull();
+    expect(
+      derivePlanDurationDays({ service_pricing_type: 'package', service_duration_minutes: 600, service_duration_unit: 'hour' }),
+    ).toBeNull();
+    expect(derivePlanDurationDays({ service_pricing_type: 'package', service_duration_minutes: 0 })).toBeNull();
+    expect(derivePlanDurationDays({ service_pricing_type: 'per_hour', service_duration_minutes: 2880 })).toBeNull();
+  });
+
+  it('dayLongServiceMinutes: duración de un día o más, o los días de un paquete; null si dura horas', () => {
+    expect(dayLongServiceMinutes({ service_duration_minutes: 2880 })).toBe(2880);
+    expect(dayLongServiceMinutes({ service_pricing_type: 'package', service_duration_minutes: 60, plan_duration_days: 2 })).toBe(2880);
+    // P2-2: un servicio que dejó de ser paquete no se reserva por días aunque conserve plan_duration_days.
+    expect(dayLongServiceMinutes({ service_pricing_type: 'per_session', service_duration_minutes: 60, plan_duration_days: 2 })).toBeNull();
+    expect(dayLongServiceMinutes({ service_duration_minutes: 60, plan_duration_days: null })).toBeNull();
+    expect(dayLongServiceMinutes(null)).toBeNull();
   });
 });

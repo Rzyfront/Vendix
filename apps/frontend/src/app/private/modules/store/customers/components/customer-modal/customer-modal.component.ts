@@ -189,7 +189,7 @@ interface AddressDtoPayload {
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <app-input
                 formControlName="first_name"
-                label="Nombre *"
+                label="Nombre"
                 placeholder="Ej. María"
                 [required]="true"
                 [error]="getFieldError('first_name')"
@@ -199,7 +199,7 @@ interface AddressDtoPayload {
 
               <app-input
                 formControlName="last_name"
-                label="Apellido *"
+                label="Apellido"
                 placeholder="Ej. Rodríguez"
                 [required]="true"
                 [error]="getFieldError('last_name')"
@@ -210,7 +210,7 @@ interface AddressDtoPayload {
           } @else {
             <app-input
               formControlName="legal_name"
-              label="Razón social *"
+              label="Razón social"
               placeholder="Ej. Acme S.A.S"
               [required]="true"
               [error]="getFieldError('legal_name')"
@@ -233,7 +233,7 @@ interface AddressDtoPayload {
 
             <app-input
               formControlName="phone"
-              label="Teléfono *"
+              label="Teléfono"
               type="tel"
               placeholder="+57 300 000 0000"
               [required]="true"
@@ -318,7 +318,7 @@ interface AddressDtoPayload {
 
               <app-input
                 formControlName="email"
-                label="Correo electrónico *"
+                label="Correo electrónico"
                 placeholder="cliente@ejemplo.com"
                 type="email"
                 [required]="true"
@@ -330,7 +330,7 @@ interface AddressDtoPayload {
               @if (person_type() !== 'JURIDICA') {
                 <app-input
                   formControlName="first_name"
-                  label="Nombre *"
+                  label="Nombre"
                   placeholder="Ej. María"
                   [required]="true"
                   [error]="getFieldError('first_name')"
@@ -340,7 +340,7 @@ interface AddressDtoPayload {
 
                 <app-input
                   formControlName="last_name"
-                  label="Apellido *"
+                  label="Apellido"
                   placeholder="Ej. Rodríguez"
                   [required]="true"
                   [error]="getFieldError('last_name')"
@@ -351,7 +351,7 @@ interface AddressDtoPayload {
                 <div class="md:col-span-2">
                   <app-input
                     formControlName="legal_name"
-                    label="Razón social *"
+                    label="Razón social"
                     placeholder="Ej. Acme S.A.S"
                     [required]="true"
                     [error]="getFieldError('legal_name')"
@@ -368,7 +368,8 @@ interface AddressDtoPayload {
               >
                 <app-selector
                   formControlName="document_type"
-                  label="Tipo de documento *"
+                  label="Tipo de documento"
+                  [required]="true"
                   placeholder="Tipo"
                   [errorText]="getFieldError('document_type')"
                   [options]="documentTypeOptions"
@@ -376,7 +377,7 @@ interface AddressDtoPayload {
 
                 <app-input
                   formControlName="document_number"
-                  label="Número de documento *"
+                  label="Número de documento"
                   [required]="true"
                   [placeholder]="documentNumberPlaceholder()"
                   [error]="getFieldError('document_number')"

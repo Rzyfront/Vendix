@@ -79,8 +79,34 @@ interface PlanFormControls {
   // Display
   is_popular: FormControl<boolean>;
   is_ai_plan: FormControl<boolean>;
+  /** QUI-680b: tri-state selector, mapped to `electronic_emission_enabled`. */
+  electronic_emission: FormControl<ElectronicEmissionOption>;
+  /**
+   * QUI-1092: plan switches, same pattern as the emission. The AI workflow
+   * switch is NOT here: it is the existing «Incluye» item
+   * `flujos-automatizados-impulsados-con-ia` of `feature_matrix`.
+   */
+  vex_editor_enabled: FormControl<boolean>;
+  auto_accounting_enabled: FormControl<boolean>;
+  /** QUI-1093: empty = unlimited concurrent sessions. */
+  max_concurrent_sessions: FormControl<number | null>;
   sort_order: FormControl<number>;
   is_default: FormControl<boolean>;
+}
+
+/**
+ * QUI-680b: the selector needs string values; `undefined` keeps NULL
+ * («Sin definir»). A boolean toggle would load NULL as false and, on save,
+ * block the emission of plans outside the matrix (acceso-exclusivo).
+ */
+type ElectronicEmissionOption = 'included' | 'not_included' | 'undefined';
+
+function emissionOptionFor(value: boolean | null | undefined): ElectronicEmissionOption {
+  return value === true ? 'included' : value === false ? 'not_included' : 'undefined';
+}
+
+function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
+  return option === 'included' ? true : option === 'not_included' ? false : null;
 }
 
 @Component({
@@ -282,6 +308,80 @@ interface PlanFormControls {
                 [min]="0"
                 formControlName="sort_order"
                 [control]="form.get('sort_order')"
+              ></app-input>
+            </div>
+          </div>
+
+          <!-- QUI-680b: emission is plan configuration -->
+          <div class="bg-surface rounded-card border border-border p-4 md:p-6 space-y-4">
+            <h2 class="text-sm font-semibold text-text-primary uppercase tracking-wide">
+              Facturación electrónica
+            </h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <app-selector
+                label="Emisión de documentos electrónicos y nómina electrónica"
+                formControlName="electronic_emission"
+                [options]="electronicEmissionOptions"
+                [required]="true"
+                helpText="Decide solo si el plan puede EMITIR (facturas y nómina electrónica). La configuración fiscal y las pantallas de Facturación y Nómina quedan abiertas en todos los planes."
+              ></app-selector>
+            </div>
+          </div>
+
+          <!-- QUI-1092: plans differ only by switches; no plan hides a module -->
+          <div class="bg-surface rounded-card border border-border p-4 md:p-6 space-y-4">
+            <h2 class="text-sm font-semibold text-text-primary uppercase tracking-wide">
+              Interruptores del plan
+            </h2>
+            <p class="text-xs text-text-secondary">
+              Todos los planes ven todos los módulos. Con un interruptor apagado la función se ve,
+              y al usarla aparece el aviso de mejorar el plan. Los flujos automatizados con IA
+              (nodos de IA y Vex en el editor de flujos) se encienden con el ítem «Flujos
+              Automatizados impulsados con IA» de la pestaña «Incluye».
+            </p>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div class="flex items-start gap-2">
+                <app-toggle
+                  formControlName="vex_editor_enabled"
+                  data-testid="plan-switch-vex-editor"
+                ></app-toggle>
+                <div class="flex flex-col">
+                  <span class="text-sm text-text-primary">Vex en los editores de diseño</span>
+                  <span class="text-xs text-text-secondary">
+                    Diseñar apps y páginas conversando con Vex.
+                  </span>
+                </div>
+              </div>
+              <div class="flex items-start gap-2">
+                <app-toggle
+                  formControlName="auto_accounting_enabled"
+                  data-testid="plan-switch-auto-accounting"
+                ></app-toggle>
+                <div class="flex flex-col">
+                  <span class="text-sm text-text-primary">Contabilidad automática</span>
+                  <span class="text-xs text-text-secondary">
+                    Ventas, compras, pagos y producción generan su asiento solos. Apagado: no se
+                    crean asientos automáticos; la contabilidad manual sigue disponible.
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- QUI-1093: concurrent store-administration sessions -->
+          <div class="bg-surface rounded-card border border-border p-4 md:p-6 space-y-4">
+            <h2 class="text-sm font-semibold text-text-primary uppercase tracking-wide">
+              Acceso
+            </h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <app-input
+                label="Usuarios conectados a la vez"
+                type="number"
+                [min]="1"
+                placeholder="Ilimitado"
+                formControlName="max_concurrent_sessions"
+                [control]="form.get('max_concurrent_sessions')"
+                helperText="Cuántas sesiones del panel de la tienda pueden estar abiertas al mismo tiempo. Cada equipo cuenta como una sesión. Vacío = ilimitado. No cuentan los clientes del e-commerce ni Súper Admin/soporte. Un navegador cerrado sin cerrar sesión retiene su cupo hasta 90 minutos sin actividad; el dueño de la tienda puede liberarlo al entrar."
               ></app-input>
             </div>
           </div>
@@ -505,6 +605,12 @@ export class PlanFormComponent {
     { value: 'promotional', label: 'Promocional' },
   ];
 
+  readonly electronicEmissionOptions = [
+    { value: 'included', label: 'Incluida' },
+    { value: 'not_included', label: 'No incluida' },
+    { value: 'undefined', label: 'Sin definir — no restringe' },
+  ];
+
   readonly planStateOptions = [
     { value: 'draft', label: 'Borrador' },
     { value: 'active', label: 'Activo' },
@@ -563,6 +669,16 @@ export class PlanFormComponent {
     // Display
     is_popular: this.fb.nonNullable.control(false),
     is_ai_plan: this.fb.nonNullable.control(false),
+    // QUI-680b: a new plan starts «Sin definir» (NULL never restricts).
+    electronic_emission: this.fb.nonNullable.control<ElectronicEmissionOption>('undefined'),
+    // QUI-1092: same defaults as the columns (Vex on, automatic accounting off).
+    vex_editor_enabled: this.fb.nonNullable.control(true),
+    auto_accounting_enabled: this.fb.nonNullable.control(false),
+    // QUI-1093: a new plan starts unlimited (empty = NULL).
+    max_concurrent_sessions: this.fb.control<number | null>(null, [
+      Validators.min(1),
+      Validators.max(1000),
+    ]),
     sort_order: this.fb.nonNullable.control(0, [Validators.min(0)]),
     is_default: this.fb.nonNullable.control(false),
   });
@@ -730,6 +846,10 @@ export class PlanFormComponent {
             promo_priority: plan.promo_priority ?? 0,
             is_popular: plan.is_popular,
             is_ai_plan: plan.is_ai_plan ?? false,
+            electronic_emission: emissionOptionFor(plan.electronic_emission_enabled),
+            vex_editor_enabled: plan.vex_editor_enabled !== false,
+            auto_accounting_enabled: plan.auto_accounting_enabled === true,
+            max_concurrent_sessions: plan.max_concurrent_sessions ?? null,
             sort_order: plan.sort_order ?? 0,
             is_default: plan.is_default,
           },
@@ -844,8 +964,12 @@ export class PlanFormComponent {
     // rechaza con 400 y el usuario perdería el resto del formulario.
     const includedItems = this.includedItems().filter((item) => item.label.trim().length > 0);
 
+    const { electronic_emission, ...formValues } = raw;
     const payload: Record<string, any> = {
-      ...raw,
+      ...formValues,
+      // QUI-680b: always sent with the value shown (NULL included), so saving
+      // never turns «Sin definir» into «No incluida».
+      electronic_emission_enabled: emissionValueFor(electronic_emission),
       // Campos canónicos derivados del ciclo default (back-compat)
       base_price: isFree ? 0 : Number(pricingFirst.price ?? 0),
       currency: pricingFirst.currency_code ?? 'COP',

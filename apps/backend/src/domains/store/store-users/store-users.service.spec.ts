@@ -8,6 +8,7 @@ import {
   QueryStoreUsersLookupDto,
 } from './dto';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import { RequestContextService } from '@common/context/request-context.service';
 
 /**
  * Regression for the "Buscar mesero" tip-selector leak: ecommerce customers
@@ -170,6 +171,36 @@ describe('StoreUsersService — resolver usuarios por ids', () => {
     expect(call.where).toEqual({ user: { state: 'active' } });
     expect(call.skip).toBe(10);
     expect(call.take).toBe(10);
+  });
+
+  describe('findAll role filter (QUI-660)', () => {
+    beforeEach(() => {
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        store_id: 10,
+      } as any);
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    it('role=carrier exige el rol org-wide o de ESTA tienda', async () => {
+      await service.findAll({ role: 'carrier' });
+
+      const call = prisma.store_users.findMany.mock.calls[0][0];
+      expect(call.where.user.user_roles).toEqual({
+        some: {
+          roles: { name: 'carrier' },
+          OR: [{ store_id: null }, { store_id: 10 }],
+        },
+      });
+    });
+
+    it('otros roles conservan el filtro por nombre de siempre', async () => {
+      await service.findAll({ role: 'cashier' });
+
+      const call = prisma.store_users.findMany.mock.calls[0][0];
+      expect(call.where.user.user_roles).toEqual({
+        some: { roles: { name: 'cashier' } },
+      });
+    });
   });
 
   it('parseIdList descarta basura, duplicados y vacíos', () => {

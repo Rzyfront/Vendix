@@ -1,4 +1,6 @@
-import type { BuilderCatalog, BuilderOperationMode } from '../builder/builder.types';
+import type { BuilderBlockDef, BuilderCatalog, BuilderFieldDef, BuilderOperationMode } from '../builder/builder.types';
+import { builderField } from '../page-builder/page-builder-document';
+import { APP_GALLERY_VARIANT_OPTIONS, APP_HERO_VARIANT_OPTIONS, BLOCK_APPEARANCE_FIELDS } from '../templates';
 
 /**
  * F6-A — the landing's block catalog for the page builder engine. Each entry
@@ -17,7 +19,7 @@ export const LANDING_OPERATION_MODE: BuilderOperationMode = 'both';
 /** Same cap as the backend contract (`crm-blocks.contract.ts`, MAX_BLOCKS). */
 export const LANDING_MAX_BLOCKS = 20;
 
-export const LANDING_BUILDER_CATALOG: BuilderCatalog = {
+const LANDING_BASE_CATALOG: BuilderCatalog = {
   appKind: 'landing',
   maxBlocks: LANDING_MAX_BLOCKS,
   categories: [
@@ -212,4 +214,51 @@ export const LANDING_BUILDER_CATALOG: BuilderCatalog = {
       ],
     },
   ],
+};
+
+/** Shared «Apariencia» fields (background color/image, veil, spacing, align) of every section. */
+const APPEARANCE_FIELDS: BuilderFieldDef[] = BLOCK_APPEARANCE_FIELDS.map(builderField);
+
+/**
+ * QUI-1091 S4 — display options appended after each section's own fields (the
+ * existing keys and their order never change). Absent props render as before.
+ */
+const EXTRA_FIELDS: Readonly<Record<string, BuilderFieldDef[]>> = {
+  hero: [
+    { key: 'image_url', label: 'Imagen de portada', kind: 'media', hint: 'Se ve según el diseño elegido. Sin imagen, la portada es la de siempre.' },
+    {
+      key: 'images',
+      label: 'Carrusel de imágenes',
+      kind: 'list',
+      itemLabel: 'Imagen',
+      max: 6,
+      item: [{ key: 'url', label: 'Imagen', kind: 'media', placeholder: 'O pega una URL https://…' }],
+      emptyHint: 'Con dos o más imágenes la portada muestra un carrusel.',
+    },
+    {
+      key: 'variant',
+      label: 'Diseño de la portada',
+      kind: 'select',
+      options: APP_HERO_VARIANT_OPTIONS,
+      emptyLabel: 'Por defecto',
+    },
+  ],
+  store_gallery: [
+    {
+      key: 'variant',
+      label: 'Diseño de la galería',
+      kind: 'select',
+      options: APP_GALLERY_VARIANT_OPTIONS,
+      emptyLabel: 'Cuadrícula (por defecto)',
+    },
+  ],
+};
+
+function withDisplayOptions(block: BuilderBlockDef): BuilderBlockDef {
+  return { ...block, fields: [...block.fields, ...(EXTRA_FIELDS[block.type] ?? []), ...APPEARANCE_FIELDS] };
+}
+
+export const LANDING_BUILDER_CATALOG: BuilderCatalog = {
+  ...LANDING_BASE_CATALOG,
+  blocks: LANDING_BASE_CATALOG.blocks.map(withDisplayOptions),
 };

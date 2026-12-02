@@ -278,6 +278,110 @@ describe('RefundFlowService — caja del reembolso (B18, B25)', () => {
     expect(movements.recordRefundCashMovementDurable).not.toHaveBeenCalled();
   });
 
+  describe('QUI-576 P0-2 — venta POS de contado con retención sufrida', () => {
+    // Venta 100.000; el cliente retuvo 2.689,09 y pagó 97.310,91 en efectivo.
+    const reversalLines = [
+      {
+        withholding_type: 'retefuente',
+        concept_code: 'RETCOMP-025',
+        rate: 0.025,
+        base: 84034,
+        amount: 2100.85,
+        role: 'suffered',
+        account_role: 'withholding.suffered.retefuente_receivable',
+      },
+      {
+        withholding_type: 'reteica',
+        concept_code: 'RETEICABOG-966',
+        rate: 0.007,
+        base: 84034,
+        amount: 588.24,
+        role: 'suffered',
+        account_role: 'withholding.suffered.reteica_receivable',
+      },
+    ];
+    const withholdingCalculation = {
+      ...baseCalculation,
+      subtotal_refund: 100000,
+      total_refund: 100000,
+      is_full_refund: true,
+      max_refundable: 100000,
+      withholding_reversal: 2689.09,
+      cash_refund: 97310.91,
+      withholding_reversal_lines: reversalLines,
+    };
+    const posCashPayment = { ...cashPayment(100, 97310.91), withheld_amount: 2689.09 };
+
+    it('persiste el valor devuelto (bruto), saca de caja el neto y emite la reversa de 1355', async () => {
+      jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(7);
+      withOrder([posCashPayment]);
+      mockCalculationService.calculate.mockResolvedValue({ ...withholdingCalculation });
+
+      await service.createRefund(1, dto({ refund_method: 'cash' }) as any);
+
+      expect(mockPrisma.refunds.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ amount: 100000, subtotal_refund: 100000 }),
+        }),
+      );
+      expect(
+        movements.recordRefundCashMovementDurable.mock.calls.map(([i]) => [
+          i.payment_id,
+          i.amount,
+        ]),
+      ).toEqual([[100, 97310.91]]);
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'refund.completed',
+        expect.objectContaining({
+          amount: 97310.91,
+          subtotal: 100000,
+          withholding_reversal: reversalLines,
+        }),
+      );
+    });
+
+    it('varios pagos: el reparto del neto no pasa lo cobrado (payment.amount) de cada pago', async () => {
+      jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(7);
+      withOrder([
+        { ...cashPayment(100, 60000), withheld_amount: 1658.3 },
+        { ...cashPayment(101, 37310.91), withheld_amount: 1030.79 },
+      ]);
+      mockCalculationService.calculate.mockResolvedValue({ ...withholdingCalculation });
+
+      await service.createRefund(1, dto() as any);
+
+      expect(
+        movements.recordRefundCashMovementDurable.mock.calls.map(([i]) => [
+          i.payment_id,
+          i.amount,
+        ]),
+      ).toEqual([
+        [100, 60000],
+        [101, 37310.91],
+      ]);
+    });
+
+    it('sin retención: el evento no lleva withholding_reversal y sale el total', async () => {
+      jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(7);
+      withOrder([cashPayment(100, 5000)]);
+      mockCalculationService.calculate.mockResolvedValue({
+        ...baseCalculation,
+        withholding_reversal: 0,
+        cash_refund: 1000,
+        withholding_reversal_lines: [],
+      });
+
+      await service.createRefund(1, dto({ refund_method: 'cash' }) as any);
+
+      const completed = eventEmitter.emit.mock.calls.find(([name]) => name === 'refund.completed');
+      expect(completed?.[1]).toEqual(expect.objectContaining({ amount: 1000 }));
+      expect(completed?.[1]).not.toHaveProperty('withholding_reversal');
+      expect(movements.recordRefundCashMovementDurable).toHaveBeenCalledWith(
+        expect.objectContaining({ payment_id: 100, amount: 1000 }),
+      );
+    });
+  });
+
   describe('QUI-893 — gate de caja antes de la tx', () => {
     const gate = () =>
       (service as any).sessionsService.assertSessionForSales as jest.Mock;

@@ -12,6 +12,9 @@ import { selectAccountMappings, selectAccountMappingsLoading } from '../../state
 import { saveAccountMappings } from '../../state/actions/accounting.actions';
 import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { AppType } from '../../../../../../core/models/environment.enum';
+import { AccessGateService } from '../../../../../../core/services/access-gate.service';
+import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 
 @Component({ selector: 'app-card', standalone: true, template: '<ng-content />' })
 class CardStub {
@@ -139,5 +142,72 @@ describe('AccountMappingsComponent — D.2 prepared disposition keys', () => {
     expect(store.dispatch).toHaveBeenCalledWith(saveAccountMappings({
       mappings: [{ mapping_key: keys[0], account_id: 777 }],
     }));
+  });
+});
+
+describe('AccountMappingsComponent — QUI-1092 automatic accounting switch', () => {
+  let fixture: ComponentFixture<AccountMappingsComponent>;
+  let http: { get: jasmine.Spy; patch: jasmine.Spy };
+
+  const autoAccounting = signal<boolean | null>(null);
+  const setSwitch = (value: boolean | null) => autoAccounting.set(value);
+  const gateStub = {
+    planSwitch: (key: string) => (key === 'auto_accounting_enabled' ? autoAccounting() : null),
+    planSwitchOffers: () => ({}),
+    currentPlan: () => null,
+  };
+
+  beforeEach(async () => {
+    http = {
+      get: jasmine.createSpy('get').and.callFake((url: string) =>
+        url.includes('account-mappings/keys')
+          ? of({ data: [] })
+          : of({ data: { settings: { module_flows: { accounting: { invoicing: false } } } } }),
+      ),
+      patch: jasmine.createSpy('patch').and.returnValue(of({})),
+    };
+    await TestBed.configureTestingModule({
+      imports: [AccountMappingsComponent],
+      providers: [
+        { provide: Store, useValue: { select: () => of([]), dispatch: jasmine.createSpy('dispatch') } },
+        { provide: HttpClient, useValue: http },
+        { provide: TenantFacade, useValue: { currentEnvironment: signal(AppType.STORE_ADMIN) } },
+        { provide: AccessGateService, useValue: gateStub },
+        { provide: ToastService, useValue: { error: jasmine.createSpy('error'), success: jasmine.createSpy('success') } },
+      ],
+    }).overrideComponent(AccountMappingsComponent, {
+      set: { imports: [FormsModule, NgClass, CardStub, ButtonStub, IconStub, EmptyStateStub, AccountSelectStub] },
+    }).compileComponents();
+
+    autoAccounting.set(null);
+    fixture = TestBed.createComponent(AccountMappingsComponent);
+    fixture.detectChanges();
+    fixture.componentInstance.flow_toggles.set({ invoicing: false });
+  });
+
+  it('con el plan sin contabilidad automática, activar un flujo abre el aviso de mejorar plan y no guarda', () => {
+    setSwitch(false);
+    fixture.componentInstance.toggleFlow('invoicing');
+    expect(http.patch).not.toHaveBeenCalled();
+    expect(fixture.componentInstance.isFlowEnabled('invoicing')).toBeFalse();
+    const lock = TestBed.inject(PlanPaywallService).lock();
+    expect(lock?.key).toBe('auto_accounting');
+    expect(lock?.family?.name).toBe('Contabilidad automática');
+  });
+
+  it('desactivar un flujo sigue permitido aunque el plan no incluya la contabilidad automática', () => {
+    setSwitch(false);
+    fixture.componentInstance.flow_toggles.set({ invoicing: true });
+    fixture.componentInstance.toggleFlow('invoicing');
+    expect(http.patch).toHaveBeenCalledTimes(1);
+    expect(TestBed.inject(PlanPaywallService).lock()).toBeNull();
+  });
+
+  it('con el interruptor sin definir (null) activar un flujo guarda como siempre', () => {
+    setSwitch(null);
+    fixture.componentInstance.toggleFlow('invoicing');
+    expect(http.patch).toHaveBeenCalledTimes(1);
+    expect(fixture.componentInstance.isFlowEnabled('invoicing')).toBeTrue();
+    expect(TestBed.inject(PlanPaywallService).lock()).toBeNull();
   });
 });

@@ -13,7 +13,7 @@ import {
 const STORE_ID = 10;
 
 function build(opts: { used?: number; cap?: number | null; allowed?: boolean; reason?: string } = {}) {
-  const ai = { run: jest.fn() };
+  const ai = { run: jest.fn(), runTranscription: jest.fn(), runSpeech: jest.fn() };
   const create = jest.fn().mockResolvedValue({ id: 1 });
   const prisma = { workflow_ai_usage: { create } };
   const access = {
@@ -232,5 +232,59 @@ describe('WorkflowAiService', () => {
       expect.any(String),
       expect.objectContaining({ threshold: 80 }),
     );
+  });
+
+  describe('QUI-1094 audio calls', () => {
+    const ref = { appKey: 'vexi_voice_stt', purpose: 'ai_step' as const, definitionId: 7, instanceId: 70, stageKey: 'voz' };
+
+    it('transcribe returns the text and writes one success ledger row', async () => {
+      const { service, ai, create } = build();
+      ai.runTranscription.mockResolvedValue({ success: true, text: ' Hola ', model: 'stt', usage: { totalTokens: 12 } });
+      const r = await service.transcribe(ref, { data: 'YWJj', format: 'mp3' });
+      expect(ai.runTranscription).toHaveBeenCalledWith('vexi_voice_stt', { inputAudio: { data: 'YWJj', format: 'mp3' } });
+      expect(r).toMatchObject({ status: 'success', value: { text: 'Hola' }, tokens: { total: 12 } });
+      expect(create.mock.calls[0][0].data).toMatchObject({ purpose: 'ai_step', status: 'success', total_tokens: 12, stage_key: 'voz' });
+    });
+
+    it('speak passes the text as {{text}} and returns the audio', async () => {
+      const { service, ai } = build();
+      ai.runSpeech.mockResolvedValue({ success: true, audioBase64: 'SUQz', contentType: 'audio/mpeg' });
+      const r = await service.speak({ ...ref, appKey: 'vexi_voice_tts' }, 'Hola');
+      expect(ai.runSpeech).toHaveBeenCalledWith('vexi_voice_tts', { text: 'Hola' });
+      expect(r).toMatchObject({ status: 'success', value: { audioBase64: 'SUQz', contentType: 'audio/mpeg' } });
+    });
+
+    it('with the quota used up the audio call is skipped and recorded', async () => {
+      const { service, ai, create } = build({ used: 1000 });
+      const r = await service.speak({ ...ref, appKey: 'vexi_voice_tts' }, 'Hola');
+      expect(r.status).toBe('skipped_quota');
+      expect(ai.runSpeech).not.toHaveBeenCalled();
+      expect(create.mock.calls[0][0].data.status).toBe('skipped_quota');
+    });
+
+    it('an empty transcription (provider answered ok) is a final, non-retryable failure recorded as failed', async () => {
+      const { service, ai, create } = build();
+      ai.runTranscription.mockResolvedValue({ success: true, text: '   ' });
+      const r = await service.transcribe(ref, { data: 'YWJj', format: 'mp3' });
+      expect(r).toMatchObject({ status: 'failed', retryable: false, code: 'EMPTY_TRANSCRIPTION' });
+      expect(create.mock.calls[0][0].data.status).toBe('failed');
+    });
+
+    it('an empty speech answer (provider answered ok) is a final, non-retryable failure with one call', async () => {
+      const { service, ai, create } = build();
+      ai.runSpeech.mockResolvedValue({ success: true, audioBase64: '' });
+      const r = await service.speak({ ...ref, appKey: 'vexi_voice_tts' }, 'Hola');
+      expect(r).toMatchObject({ status: 'failed', retryable: false, code: 'EMPTY_AUDIO' });
+      expect(ai.runSpeech).toHaveBeenCalledTimes(1);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(create.mock.calls[0][0].data.status).toBe('failed');
+    });
+
+    it('a transcription the provider reports as failed stays retryable', async () => {
+      const { service, ai } = build();
+      ai.runTranscription.mockResolvedValue({ success: false, error: 'timeout' });
+      const r = await service.transcribe(ref, { data: 'YWJj', format: 'mp3' });
+      expect(r).toMatchObject({ status: 'failed', retryable: true, code: null });
+    });
   });
 });

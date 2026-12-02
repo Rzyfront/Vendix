@@ -5,6 +5,7 @@ import {
   Get,
   Headers,
   MessageEvent,
+  Optional,
   Param,
   ParseIntPipe,
   Post,
@@ -24,9 +25,13 @@ import {
   RequireAIFeature,
 } from '../../subscriptions/guards/ai-access.guard';
 import { AIChatService } from '../../ai-chat/ai-chat.service';
+import {
+  PlanFeatureGateService,
+  warnIfPlanFeatureGateMissing,
+} from '../../subscriptions/services/plan-feature-gate.service';
 import { VEX_DESIGN_TOOL_NAMES } from '../../../../ai-engine/tools/domains/vex-design.tools';
 import { FINISH_TURN_TOOL } from '../../../../ai-engine/tools/domains/turn.tools';
-import { DesignChatStreamIntentDto } from './vex-design.dto';
+import { ConfirmStoreLogoDto, DesignChatStreamIntentDto } from './vex-design.dto';
 import { VexDesignService } from './vex-design.service';
 import {
   DESIGN_CHAT_APP_KINDS,
@@ -43,8 +48,7 @@ const DESIGN_TURN_TOOLS: string[] = [...VEX_DESIGN_TOOL_NAMES, FINISH_TURN_TOOL]
  * apps. Reutiliza el flujo SSE existente de Vex (`AIChatService`) acotado a la
  * app abierta y a las herramientas `vex_design_*`.
  *
- * Alcance: `product_page`, `service_page` y `booking`. `store_home` (Tienda en
- * línea) se rechaza explícitamente.
+ * Alcance: `product_page`, `service_page`, `booking` y (QUI-1091) `store_home`.
  */
 @Controller('store/apps/design-chat')
 @UseGuards(PermissionsGuard)
@@ -53,7 +57,11 @@ export class VexDesignController {
     private readonly design: VexDesignService,
     private readonly chatService: AIChatService,
     private readonly responseService: ResponseService,
-  ) {}
+    // QUI-1092: plan switch `vex_editor_enabled`; absent = fail-open.
+    @Optional() private readonly planFeatures?: PlanFeatureGateService,
+  ) {
+    warnIfPlanFeatureGateMissing(planFeatures, VexDesignController.name);
+  }
 
   /**
    * Handshake previo al SSE: valida la app y el borrador, crea o reutiliza una
@@ -69,6 +77,10 @@ export class VexDesignController {
   ) {
     const kind = this.requireDesignKind(rawKind);
     const { storeId, userId } = this.requireActor();
+    // QUI-1092: the button stays visible on every plan; designing with Vex
+    // needs the plan switch (403 PLAN_MODULE_NOT_INCLUDED, reason
+    // 'vex_editor', with the plans that include it).
+    await this.planFeatures?.assertIncludes('vex_editor', storeId);
 
     // `conversation_id` es opcional en el DTO: o llega una conversación de Vex
     // perteneciente a esta tienda o se crea una nueva marcada como superficie
@@ -126,6 +138,7 @@ export class VexDesignController {
     const promptContext = await this.design.buildPromptContext(
       storeId,
       conversationId,
+      { uploadedMediaIds: dto.media_ids },
     );
     if (!promptContext) {
       throw new BadRequestException(
@@ -271,6 +284,33 @@ export class VexDesignController {
               }
             }
 
+            // QUI-1091: Vex propuso el logo de la tienda en línea; el panel
+            // muestra la tarjeta para que el dueño lo confirme.
+            if (
+              storeId &&
+              chunk.type === 'tool_result' &&
+              !chunk.tool?.failed &&
+              chunk.tool?.name === 'vex_design_propose_store_logo'
+            ) {
+              const pending = await this.design.getPendingStoreLogo(
+                storeId,
+                conversationId,
+              );
+              if (pending) {
+                subscriber.next({
+                  data: JSON.stringify({
+                    type: 'design_store_logo_proposal',
+                    app_kind: kind,
+                    proposal_id: pending.proposal_id,
+                    media_id: pending.media_id,
+                    summary: pending.summary,
+                    preview_url: pending.preview_url,
+                  }),
+                  type: 'ai-chunk',
+                } as MessageEvent);
+              }
+            }
+
             if (chunk.type === 'done' || chunk.type === 'error') {
               subscriber.complete();
             }
@@ -341,6 +381,33 @@ export class VexDesignController {
       throw new BadRequestException(result.error);
     }
     return this.responseService.success(result, 'Cambio descartado');
+  }
+
+  /**
+   * QUI-1091 — el dueño confirma el logo de la tienda en línea que Vex propuso
+   * en esta conversación. Sin esta llamada el logo nunca cambia.
+   */
+  @Permissions('store:settings:update')
+  @Post(':kind/conversations/:conversationId/store-logo/confirm')
+  async confirmStoreLogo(
+    @Param('kind') rawKind: string,
+    @Param('conversationId', ParseIntPipe) conversationId: number,
+    @Body() dto: ConfirmStoreLogoDto,
+  ) {
+    this.requireDesignKind(rawKind);
+    const { storeId, userId } = this.requireActor();
+    await this.chatService.getConversation(conversationId);
+
+    const result = await this.design.confirmStoreLogo({
+      storeId,
+      userId,
+      conversationId,
+      proposalId: dto.proposal_id,
+    });
+    if (!result.ok) {
+      throw new BadRequestException(result.error);
+    }
+    return this.responseService.success(result, 'Logo de la tienda actualizado');
   }
 
   /** Revierte el borrador al documento previo al inicio de la conversación. */

@@ -10,7 +10,25 @@ import {
   UpdateProductDto,
   UpdateProductPromotionsDto,
 } from '../../../domains/store/products/dto';
-import { PriceResolverService } from '../../../domains/store/products/services/price-resolver.service';
+import {
+  applyServicePriceFactor,
+  PriceResolverService,
+  servicePricingFieldsOf,
+} from '../../../domains/store/products/services/price-resolver.service';
+
+/** QUI-1090: override de servicio por variante (no nulo gana sobre el producto). */
+function variantServiceFieldsOf(variant: any): {
+  service_pricing_type: string | null;
+  service_duration_minutes: number | null;
+} {
+  return {
+    service_pricing_type: variant?.service_pricing_type ?? null,
+    service_duration_minutes:
+      variant?.service_duration_minutes != null
+        ? Number(variant.service_duration_minutes)
+        : null,
+  };
+}
 import { SettingsService } from '../../../domains/store/settings/settings.service';
 import { resolvePricedUnits } from '../../../domains/store/products/services/tier-margin.util';
 import {
@@ -288,10 +306,14 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           ? Array.from(availableByVariant.values()).reduce((a, b) => a + b, 0)
           : baseAvailable;
 
-        const netPrice =
+        // QUI-1090 (r3 P2-3): un servicio `per_hour` vale tarifa × horas, igual
+        // que el POS (`calculateFinalPrice` ya lo aplica en `unit_price`).
+        const netPrice = applyServicePriceFactor(
           product.is_on_sale && toNumberOrNull(product.sale_price)
             ? toNumber(product.sale_price)
-            : toNumber(product.base_price);
+            : toNumber(product.base_price),
+          servicePricingFieldsOf(product),
+        );
 
         const variants = (product.product_variants ?? []).map(
           (variant: any) => {
@@ -304,6 +326,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
                   is_on_sale: product.is_on_sale === true,
                   sale_price: toNumberOrNull(product.sale_price),
                   track_inventory: product.track_inventory === true,
+                  ...servicePricingFieldsOf(product),
                 },
                 variant: {
                   price_override: toNumberOrNull(variant.price_override),
@@ -311,6 +334,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
                   sale_price: toNumberOrNull(variant.sale_price),
                   track_inventory_override:
                     variant.track_inventory_override ?? null,
+                  ...variantServiceFieldsOf(variant),
                 },
               },
               taxRate,
@@ -1751,6 +1775,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
                   is_on_sale: product.is_on_sale === true,
                   sale_price: toNumberOrNull(product.sale_price),
                   track_inventory: product.track_inventory === true,
+                  ...servicePricingFieldsOf(product),
                 },
                 variant: {
                   price_override: toNumberOrNull(variant.price_override),
@@ -1758,6 +1783,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
                   sale_price: toNumberOrNull(variant.sale_price),
                   track_inventory_override:
                     variant.track_inventory_override ?? null,
+                  ...variantServiceFieldsOf(variant),
                 },
               },
               taxRate,
@@ -2101,6 +2127,8 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           sale_price: toNumberOrNull(product.sale_price),
           track_inventory: product.track_inventory === true,
           has_multiple_price_tiers: product.has_multiple_price_tiers === true,
+          // QUI-1090 (r3 P2-3): precio por hora × horas.
+          ...servicePricingFieldsOf(product),
         };
 
         const toVariantInput = (variant: any) => ({
@@ -2111,6 +2139,7 @@ export function createProductTools(deps: ProductToolDeps): RegisteredTool[] {
           is_on_sale: variant.is_on_sale === true,
           sale_price: toNumberOrNull(variant.sale_price),
           track_inventory_override: variant.track_inventory_override ?? null,
+          ...variantServiceFieldsOf(variant),
         });
 
         /**

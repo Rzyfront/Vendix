@@ -37,6 +37,7 @@ import type { PriceTier, ProductPriceTierOverride } from '../../../price-tiers/i
 import { PriceTierCacheService } from '../../../price-tiers/services/price-tier-cache.service';
 import { PriceTierSelectorComponent } from '../../../price-tiers/components/price-tier-selector/price-tier-selector.component';
 import { PriceResolverService } from '../../../../../../shared/services/pricing';
+import { applyServicePriceFactor } from '../../../../../../shared/utils/service-rules.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { toLocalDateString } from '../../../../../../shared/utils/date.util';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
@@ -1189,7 +1190,15 @@ export class QuotationFormModalComponent implements OnInit {
   }
 
   addProductWithVariant(product: any, variant: any): void {
-    const basePrice = this.isContractMode() ? 0 : (variant?.price_override ?? product.price);
+    // QUI-1090 (r3 P1-A): un servicio `per_hour` guarda la tarifa por hora; la
+    // línea se cotiza a tarifa × horas, igual que el POS y el backend.
+    const basePrice = this.isContractMode()
+      ? 0
+      : applyServicePriceFactor(
+          Number(variant?.price_override ?? product.price ?? 0),
+          product,
+          variant,
+        );
     const taxEntries = taxEntriesFromAssignments(product.tax_assignments);
     const taxRate = taxEntries.reduce((sum, entry) => sum + entry.rate, 0);
 
@@ -1600,6 +1609,12 @@ export class QuotationFormModalComponent implements OnInit {
       override_units_per_package: o.override_units_per_package ?? null,
     }));
 
+    // QUI-1090 (r3 P1-A): campos de servicio para que la tarifa se aplique sobre
+    // tarifa × horas de un servicio `per_hour` (la variante con duración propia gana).
+    const variantId = Number(group.get('product_variant_id')?.value);
+    const serviceVariant = Number.isFinite(variantId)
+      ? (product?.product_variants ?? []).find((v) => Number(v.id) === variantId)
+      : undefined;
     const resolution = this.priceResolver.resolveWithTier(
       {
         id: String(productId),
@@ -1608,8 +1623,21 @@ export class QuotationFormModalComponent implements OnInit {
         sale_price: product?.sale_price ?? null,
         track_inventory: product?.track_inventory ?? true,
         has_multiple_price_tiers: !!group.get('has_multiple_price_tiers')?.value,
+        product_type: product?.product_type ?? null,
+        service_pricing_type: product?.service_pricing_type ?? null,
+        service_duration_minutes: product?.service_duration_minutes ?? null,
       },
-      undefined,
+      serviceVariant
+        ? {
+            id: String(serviceVariant.id),
+            price_override: null,
+            is_on_sale: false,
+            sale_price: null,
+            track_inventory_override: null,
+            service_pricing_type: serviceVariant.service_pricing_type ?? null,
+            service_duration_minutes: serviceVariant.service_duration_minutes ?? null,
+          }
+        : undefined,
       tier
         ? {
             id: tier.id,

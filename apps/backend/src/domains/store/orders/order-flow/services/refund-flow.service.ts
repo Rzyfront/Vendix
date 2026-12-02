@@ -122,7 +122,11 @@ export interface DishRefundPostCommit {
 export interface CancellationPendingLeg {
   payment_id?: number;
   ar_payment_id?: number;
+  /** Dinero del pago (`payments.amount`, neto si hubo retención). */
   amount: Prisma.Decimal;
+  /** QUI-576 — retención sufrida que saldó el pago (`payments.withheld_amount`).
+   * El reembolso documental de la pierna es `amount + withheld_amount`. */
+  withheld_amount?: Prisma.Decimal;
   /** Concrete rail for the audit notes (e.g. 'card', 'wompi', 'abono CxC #5 (transferencia)'). */
   method_label: string;
   /** Raw method type of the leg (`system_payment_methods.type` for a payment,
@@ -314,15 +318,19 @@ export class RefundFlowService {
     paymentIds: number[],
     amount: Prisma.Decimal,
     reason: string,
+    /** QUI-576 — retención sufrida que saldaron esos pagos (`withheld_amount`). */
+    withheldAmount: Prisma.Decimal.Value = 0,
   ) {
     const breakdown = await this.calculationService.calculateCancellationCashRefund(
-      order.id, amount, tx, order,
+      order.id, amount, tx, order, withheldAmount,
     );
     const refund = await tx.refunds.create({
       data: {
         order_id: order.id,
         payment_id: paymentIds.length === 1 ? paymentIds[0] : null,
+        // QUI-576 (regla A) — documental = lo saldado; sale `breakdown.cash`.
         amount: breakdown.amount,
+        withholding_reversed: breakdown.withholdingReversal,
         subtotal_refund: breakdown.subtotal,
         tax_refund: breakdown.tax,
         shipping_refund: breakdown.shipping,
@@ -395,8 +403,12 @@ export class RefundFlowService {
     const ceiling = await this.calculationService.calculate(
       { order_id: order.id, items: [], include_shipping: false, skip_paid_cap: true }, tx,
     );
+    // QUI-576 — el techo se mide contra lo documental (lo saldado).
     const plannedTotal = legs.reduce(
-      (acc, leg) => acc.plus(new Prisma.Decimal(leg.amount as any)),
+      (acc, leg) =>
+        acc
+          .plus(new Prisma.Decimal(leg.amount as any))
+          .plus(new Prisma.Decimal(leg.withheld_amount ?? 0)),
       new Prisma.Decimal(alreadyPlanned as any),
     );
     if (plannedTotal.greaterThan(new Prisma.Decimal(ceiling.max_refundable).plus(0.01))) {
@@ -437,14 +449,16 @@ export class RefundFlowService {
         continue;
       }
       const breakdown = await this.calculationService.calculateCancellationRefund(
-        order.id, amount, tx, order,
+        order.id, amount, tx, order, undefined, leg.withheld_amount ?? 0,
       );
       const refund = await tx.refunds.create({
         data: {
           order_id: order.id,
           payment_id: leg.payment_id ?? null,
           ar_payment_id: leg.ar_payment_id ?? null,
+          // QUI-576 (regla A) — documental = lo saldado; sale `breakdown.cash`.
           amount: breakdown.amount,
+          withholding_reversed: breakdown.withholdingReversal,
           subtotal_refund: breakdown.subtotal,
           tax_refund: breakdown.tax,
           shipping_refund: breakdown.shipping,
@@ -520,12 +534,16 @@ export class RefundFlowService {
       });
     }
     const totalTax = result.breakdown.tax.plus(result.breakdown.shippingTax);
+    // QUI-576 (regla A) — `amount` es el dinero que sale (neto); el asiento
+    // reconstruye el valor devuelto (bruto) = amount + Σ withholding_reversal
+    // y acredita la 1355xx. Sin retención el payload es el histórico.
+    const withholdingReversalLines = result.breakdown.withholdingReversalLines ?? [];
     this.eventEmitter.emit('refund.completed', {
       refund_id: result.refund.id,
       order_id: order.id,
       organization_id: store.organization_id,
       store_id: order.store_id,
-      amount: Number(result.breakdown.amount),
+      amount: Number(result.breakdown.cash ?? result.breakdown.amount),
       subtotal: Number(result.breakdown.subtotal),
       tax: Number(totalTax),
       tax_amount: Number(totalTax),
@@ -535,6 +553,9 @@ export class RefundFlowService {
       user_id: RequestContextService.getUserId(),
       refund_method: refundMethod,
       effective_channel: effectiveChannel,
+      ...(withholdingReversalLines.length > 0
+        ? { withholding_reversal: withholdingReversalLines }
+        : {}),
     });
   }
 
@@ -613,7 +634,7 @@ export class RefundFlowService {
         const outcome = await this.dispatchRefundProcessor(
           { id: order.id, payments: [{ ...payment, state: 'succeeded' }] },
           refund,
-          Number(breakdown.amount),
+          Number(breakdown.cash ?? breakdown.amount),
         );
         gatewayOk = outcome.status === 'completed';
         // Reversa exitosa: `dispatchRefundProcessor` ya persistió `completed`.
@@ -673,7 +694,7 @@ export class RefundFlowService {
     // Contra-movimiento de caja no efectivo (rama no efectivo de la reversa de
     // pagos): solo si el cobro dejó un movimiento `sale` que contrarrestar.
     if (leg.payment_id != null) {
-      await this.recordCancellationNonCashMovement(order, refund.id, leg.payment_id, Number(breakdown.amount), userId);
+      await this.recordCancellationNonCashMovement(order, refund.id, leg.payment_id, Number(breakdown.cash ?? breakdown.amount), userId);
     }
 
     // Wallet / voucher: la devolución es saldo interno; mismo crédito durable
@@ -687,7 +708,7 @@ export class RefundFlowService {
         try {
           await this.walletService.creditForRefund(
             orderRow.customer_id,
-            Number(breakdown.amount),
+            Number(breakdown.cash ?? breakdown.amount),
             { refund_id: refund.id, order_id: order.id, user_id: userId },
           );
         } catch (error) {
@@ -880,6 +901,10 @@ export class RefundFlowService {
       include_shipping: dto.include_shipping,
       include_pending_states: true,
     });
+    // QUI-576 (P0-2, regla A) — dinero que sale por el canal: el valor
+    // devuelto menos la retención sufrida reversada. Sin retención (o un
+    // resultado sin el campo) es exactamente `total_refund`.
+    const cashRefund = Number(calculation.cash_refund ?? calculation.total_refund);
 
     // REFUND OVERHAUL — resolve missing location_id for `restock` and `write_off`
     // to the store's canonical default warehouse. Fallback chain mirrors
@@ -1021,6 +1046,9 @@ export class RefundFlowService {
             order_id: orderId,
             payment_id: linkedPaymentId,
             amount: calculation.total_refund,
+            // QUI-576 (P2-1/P3-4) — retención sufrida reversada por este
+            // reembolso; el dinero que sale es `amount - withholding_reversed`.
+            withholding_reversed: calculation.withholding_reversal ?? 0,
             subtotal_refund: calculation.subtotal_refund,
             tax_refund: calculation.tax_refund,
             shipping_refund: calculation.shipping_refund,
@@ -1351,7 +1379,10 @@ export class RefundFlowService {
             typeByPaymentId: new Map(
               (order.payments ?? []).map((p) => [p.id, paymentTypeOf(p)]),
             ),
-            total: Number(calculation.total_refund),
+            // QUI-576 (P0-2) — sale el dinero NETO: la retención sufrida
+            // reversada no se le devuelve al cliente (vuelve a 1355xx en el
+            // asiento). Sin retención `cash_refund === total_refund`.
+            total: cashRefund,
             refundId: completedRefund.id,
           },
           tx,
@@ -1401,7 +1432,7 @@ export class RefundFlowService {
             const dispatchResult = await this.dispatchRefundProcessor(
               order,
               completedRefund,
-              Number(calculation.total_refund),
+              cashRefund,
             );
             dispatchStatus = dispatchResult.status;
           } catch (err) {
@@ -1462,7 +1493,9 @@ export class RefundFlowService {
               order_id: orderId,
               organization_id: order.stores?.organization_id,
               store_id: order.store_id,
-              amount: calculation.total_refund,
+              // QUI-576 (P0-2) — `amount` es lo que sale por el canal (neto);
+              // el valor devuelto (bruto) = amount + Σ withholding_reversal.
+              amount: cashRefund,
               subtotal: calculation.subtotal_refund,
               // Productos + impuesto del envío devuelto.
               tax: refund_tax_total,
@@ -1482,6 +1515,11 @@ export class RefundFlowService {
               // adivinarlo desde `refund_method` (que es intención del
               // operador, no el canal final).
               effective_channel: effectiveChannel,
+              // QUI-576 (P0-2) — reversa de la retención sufrida por concepto
+              // (CR 1355xx). Aditivo: ausente/[] sin retención.
+              ...(calculation.withholding_reversal_lines?.length
+                ? { withholding_reversal: calculation.withholding_reversal_lines }
+                : {}),
             });
           }
 
@@ -1574,7 +1612,7 @@ export class RefundFlowService {
           try {
             await this.walletService.creditForRefund(
               order.customer_id,
-              Number(calculation.total_refund),
+              cashRefund,
               {
                 refund_id: completedRefund.id,
                 order_id: orderId,
@@ -1582,7 +1620,7 @@ export class RefundFlowService {
               },
             );
             this.logger.log(
-              `Wallet credited: customer=${order.customer_id} amount=${calculation.total_refund} refund=#${completedRefund.id}`,
+              `Wallet credited: customer=${order.customer_id} amount=${cashRefund} refund=#${completedRefund.id}`,
             );
           } catch (e) {
             this.logger.error(
@@ -2916,11 +2954,19 @@ export class RefundFlowService {
       // listener ordinario NO postee un segundo asiento: el carril único
       // sigue siendo la delivery durable de arriba.
       const fiscal = this.buildManualResolveFiscalPayload(order, refund);
+      // QUI-576 (regla A) — el dinero que se paga es el NETO: el valor
+      // documental (`refunds.amount`) menos la retención sufrida que este
+      // reembolso reversa (`refunds.withholding_reversed`). Sin retención es
+      // `fiscal.amount` intacto. El asiento lo postea la entrega durable.
+      const payoutAmount = new Prisma.Decimal(fiscal.amount)
+        .minus(new Prisma.Decimal(refund.withholding_reversed ?? 0))
+        .toDecimalPlaces(2)
+        .toNumber();
       try {
         this.eventEmitter.emit('refund.completed', {
           refund_id: refundId, order_id: orderId,
           organization_id: order.stores.organization_id, store_id: order.store_id,
-          amount: fiscal.amount,
+          amount: payoutAmount,
           subtotal: fiscal.subtotal,
           tax: fiscal.tax,
           tax_amount: fiscal.tax_amount,
@@ -2957,11 +3003,11 @@ export class RefundFlowService {
         try {
           await this.walletService.creditForRefund(
             order.customer_id,
-            fiscal.amount,
+            payoutAmount,
             { refund_id: refundId, order_id: orderId, user_id: userId },
           );
           this.logger.log(
-            `Wallet credited: customer=${order.customer_id} amount=${fiscal.amount} refund=#${refundId} (manual resolve)`,
+            `Wallet credited: customer=${order.customer_id} amount=${payoutAmount} refund=#${refundId} (manual resolve)`,
           );
         } catch (e) {
           this.logger.error(
@@ -2981,7 +3027,7 @@ export class RefundFlowService {
           refund_id: refundId,
           order_id: orderId,
           payment_id: refund.payment_id ?? null,
-          amount: fiscal.amount,
+          amount: payoutAmount,
           channel: effectiveChannel,
         });
       } else if (userId && effectiveChannel) {
@@ -3000,7 +3046,7 @@ export class RefundFlowService {
           tramos: [
             {
               payment_id: refund.payment_id ?? null,
-              amount: fiscal.amount,
+              amount: payoutAmount,
               method: resolveNonCashMovementMethod(
                 linkedPayment?.store_payment_method?.system_payment_method?.type ??
                   null,

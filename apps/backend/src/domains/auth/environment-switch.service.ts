@@ -27,6 +27,11 @@ import { omitSensitiveUserFields } from '@common/utils/safe-user-select.util';
 import { signUserAvatar } from './helpers/sign-user-avatar.helper';
 import { isSessionBlockedState } from './constants/account-state.constants';
 import { VendixHttpException, ErrorCodes } from '../../common/errors';
+import {
+  ConcurrentSessionsService,
+  SessionsDb,
+  STORE_ADMIN_APP_TYPE,
+} from './services/concurrent-sessions.service';
 
 @Injectable()
 export class EnvironmentSwitchService {
@@ -37,6 +42,7 @@ export class EnvironmentSwitchService {
     private readonly auditService: AuditService,
     private readonly defaultPanelUIService: DefaultPanelUIService,
     private readonly s3Service: S3Service,
+    private readonly concurrentSessions: ConcurrentSessionsService,
   ) {}
 
   async switchEnvironment(
@@ -44,6 +50,12 @@ export class EnvironmentSwitchService {
     targetEnvironment: 'STORE_ADMIN' | 'ORG_ADMIN',
     storeSlug?: string,
     client_info?: { ip_address?: string; user_agent?: string },
+    session_options?: {
+      /** QUI-1093: sesiones que el owner elige cerrar para entrar. */
+      close_session_ids?: number[];
+      /** QUI-1093: llave de la sesión del dispositivo que hace el cambio. */
+      current_session_key?: string | null;
+    },
   ) {
     // Validar que el usuario exista
     const user = await this.prismaService.users.findUnique({
@@ -303,11 +315,18 @@ export class EnvironmentSwitchService {
     // ✅ Incluir app_type en el payload — DomainScopeGuard depende de este claim
     // para enrutar /store/* vs /organization/*. targetEnvironment es la fuente
     // autoritativa: el usuario está cambiando explícitamente de dominio.
+    // QUI-1093: el dispositivo conserva su sesión (misma llave `sid`) al
+    // cambiar de entorno; sólo cambia la tienda/app que ocupa.
+    const session_key = await this.reusableSessionKey(
+      user.id,
+      session_options?.current_session_key,
+    );
     const payload = {
       sub: user.id,
       organization_id: organization_id,
       store_id: store_id,
       app_type: targetEnvironment,
+      sid: session_key ?? this.concurrentSessions.newSessionKey(),
     };
 
     const accessTokenExpiry =
@@ -324,7 +343,44 @@ export class EnvironmentSwitchService {
     });
 
     // Guardar sesión en DB
-    await this.createUserSession(user.id, refresh_token, client_info);
+    const saveSession = (db: SessionsDb) =>
+      this.createUserSession(
+        user.id,
+        refresh_token,
+        client_info,
+        {
+          store_id,
+          app_type: targetEnvironment,
+          session_key: payload.sid,
+          reuse: session_key !== null,
+        },
+        db,
+      );
+
+    // QUI-1093 — entrar a la app de administración de la tienda ocupa un cupo
+    // del tope de sesiones concurrentes del plan. La sesión del propio
+    // dispositivo no compite consigo misma: el cambio la reutiliza. El conteo
+    // y la escritura de la fila van bajo el candado de la tienda: dos entradas
+    // simultáneas con el cupo justo no pueden pasar las dos.
+    if (targetEnvironment === STORE_ADMIN_APP_TYPE && store_id) {
+      const lock_store_id = store_id;
+      await this.concurrentSessions.withStoreLock(lock_store_id, async (tx) => {
+        await this.concurrentSessions.assertCanOpen({
+          actor: {
+            userId: user.id,
+            organizationId: user.organization_id,
+            roleNames: user_role_names,
+          },
+          storeId: lock_store_id,
+          closeSessionIds: session_options?.close_session_ids,
+          currentSessionKey: session_options?.current_session_key ?? null,
+          db: tx,
+        });
+        await saveSession(tx);
+      });
+    } else {
+      await saveSession(this.prismaService);
+    }
 
     // Actualizar app_type directamente (NO usar config.app legacy)
     await this.prismaService.user_settings.upsert({
@@ -514,6 +570,25 @@ export class EnvironmentSwitchService {
     return Array.from(permissions);
   }
 
+  /**
+   * QUI-1093: llave de la sesión activa del dispositivo que hace el cambio,
+   * si pertenece al usuario; `null` = se abre una sesión nueva (tokens
+   * emitidos antes de las llaves).
+   */
+  private async reusableSessionKey(
+    user_id: number,
+    session_key: string | null | undefined,
+  ): Promise<string | null> {
+    if (!session_key) return null;
+    const row = await this.prismaService.refresh_tokens.findUnique({
+      where: { session_key },
+      select: { user_id: true, revoked: true, expires_at: true },
+    });
+    if (!row || row.user_id !== user_id || row.revoked) return null;
+    if (row.expires_at <= new Date()) return null;
+    return session_key;
+  }
+
   private async createUserSession(
     user_id: number,
     refresh_token: string,
@@ -521,6 +596,15 @@ export class EnvironmentSwitchService {
       ip_address?: string;
       user_agent?: string;
     },
+    session_scope?: {
+      store_id: number | null;
+      app_type: string;
+      session_key: string;
+      /** true: actualiza la fila de la sesión existente en vez de crear otra. */
+      reuse: boolean;
+    },
+    /** QUI-1093: transacción del candado por tienda; el cliente global si no. */
+    db: SessionsDb = this.prismaService,
   ) {
     const refreshTokenExpiry =
       this.configService.get<string>('JWT_REFRESH_EXPIRES_IN') || '7d';
@@ -531,7 +615,30 @@ export class EnvironmentSwitchService {
       getRefreshTokenHmacSecret(),
     );
 
-    await this.prismaService.refresh_tokens.create({
+    const scope = {
+      store_id: session_scope?.store_id ?? null,
+      app_type: session_scope?.app_type ?? null,
+      session_key: session_scope?.session_key ?? null,
+    };
+
+    if (session_scope?.reuse) {
+      await db.refresh_tokens.update({
+        where: { session_key: session_scope.session_key },
+        data: {
+          token: hashedRefreshToken,
+          expires_at: new Date(Date.now() + expiryMs),
+          ip_address: client_info?.ip_address || null,
+          user_agent: client_info?.user_agent || null,
+          device_fingerprint: device_fingerprint,
+          last_used: new Date(),
+          store_id: scope.store_id,
+          app_type: scope.app_type,
+        },
+      });
+      return;
+    }
+
+    await db.refresh_tokens.create({
       data: {
         user_id: user_id,
         token: hashedRefreshToken,
@@ -541,6 +648,7 @@ export class EnvironmentSwitchService {
         device_fingerprint: device_fingerprint,
         last_used: new Date(),
         revoked: false,
+        ...scope,
       },
     });
   }

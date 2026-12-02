@@ -5,7 +5,6 @@ import { MenuItem } from '../../shared/components/sidebar/sidebar.component';
 import { AuthFacade } from '../store/auth/auth.facade';
 import { ToastService } from '../../shared/components/toast/toast.service';
 import { AccessGateService } from '../services/access-gate.service';
-import { PlanPaywallService } from '../services/plan-paywall.service';
 import { IndustryPaywallService } from '../services/industry-paywall.service';
 
 /**
@@ -44,7 +43,6 @@ export const panelUiGuard: CanActivateFn = async (
   const accessGate = inject(AccessGateService);
   const router = inject(Router);
   const toast = inject(ToastService);
-  const paywall = inject(PlanPaywallService);
   const industryPaywall = inject(IndustryPaywallService);
 
   // Compuertas de escape: la ruta terminal y la ruta "sin acceso" nunca se
@@ -81,8 +79,25 @@ export const panelUiGuard: CanActivateFn = async (
     // Índice pre-F4: las rutas que F4 añade (`MODULE_GATE_ROUTES`) solo
     // alimentan la auditoría y no bloquean.
     const keys = menuFilter.resolveKeysForRoute(state.url);
+    // QUI-1063: una ruta compartida por módulos alternativos
+    // (`MODULE_ROUTE_ANY_OF`, p. ej. Solicitudes de pago: reservas de
+    // servicios u hotel) abre si una de sus keys pasa industria y panel_ui.
+    const openAlternative =
+      keys.length > 1 &&
+      menuFilter.routeAcceptsAnyKey(state.url) &&
+      keys.some((key) => {
+        const { blockedBy } = menuFilter.diagnoseModule(
+          key,
+          tree.length ? tree : undefined,
+        );
+        return (
+          blockedBy !== 'industry' &&
+          blockedBy !== 'user_panel_ui' &&
+          blockedBy !== 'store_panel_ui'
+        );
+      });
     // Ruta sin módulo `panel_ui` en el índice vigente → no la bloquea.
-    if (keys.length) {
+    if (keys.length && !openAlternative) {
       // A.2 (ADR-02, ERR-03): la industria también cierra la URL directa.
       // El mensaje es el de ERR-03, no el ERR-10 de panel_ui: el bloqueo es
       // estructural (giro de la tienda), no un toggle pedible al admin.
@@ -132,15 +147,7 @@ export const panelUiGuard: CanActivateFn = async (
     }
     return true;
   }
-  // Plan layer (planes-matriz-accesos §3): the module is not in the plan →
-  // module paywall, once per module family and session; later attempts get a
-  // short notice. Inside the app the user stays where they were; on a first
-  // load they land on the first active module (the dashboard is never gated).
-  const planLock = menuFilter.planLockForKeys(gateKeys);
-  if (planLock) {
-    if (!paywall.show(planLock)) toast.info(paywall.notice(planLock));
-    return router.navigated ? false : redirect();
-  }
+  // QUI-1092: no plan layer here: no plan hides or blocks a module.
   // Industry layer on an always-enforced module (`flows`, `documents`): the
   // industry paywall explains it and, for the owner, links to the settings.
   if (menuFilter.isIndustryLocked(gateKeys)) {
@@ -166,19 +173,12 @@ export const orgPanelUiGuard: CanActivateFn = async (
   const accessGate = inject(AccessGateService);
   const router = inject(Router);
   const toast = inject(ToastService);
-  const paywall = inject(PlanPaywallService);
 
   await accessGate.ensureLoaded('ORG_ADMIN');
   const keys = menuFilter.resolveGateKeysForRoute(state.url, 'ORG_ADMIN');
   if (menuFilter.applyAccessGate(keys, true, 'url', state.url)) return true;
 
-  // Plan layer: the organization has no plans page, so a notice is enough.
-  const planLock = menuFilter.planLockForKeys(keys);
-  toast.info(
-    planLock
-      ? paywall.notice(planLock)
-      : menuFilter.industryBlockMessage(keys),
-  );
+  toast.info(menuFilter.industryBlockMessage(keys));
   if (state.url !== '/admin/dashboard') router.navigateByUrl('/admin/dashboard');
   return false;
 };

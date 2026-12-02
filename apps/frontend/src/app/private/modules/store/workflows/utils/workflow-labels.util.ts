@@ -79,6 +79,7 @@ export const EVENT_LABEL: Record<string, string> = {
   migrated: 'Solicitud migrada',
   ai_step_completed: 'Paso de IA completado',
   ai_step_failed: 'Paso de IA fallido',
+  ai_step_paused: 'Paso de IA en pausa',
   external_upload: 'Documento enviado por el solicitante',
   external_message: 'Respuesta del solicitante',
   email_received: 'Correo recibido',
@@ -159,6 +160,7 @@ export function eventDescription(
       return `${label}${task ? ': ' + task : ''}${confidence ? ` (confianza ${confidence})` : ''}`;
     }
     case 'ai_step_failed':
+    case 'ai_step_paused':
       return p['reason'] ? `${label}: ${text(p['reason'])}` : label;
     case 'migrated':
       return `Migrada de v${text(p['from_version'])} a v${text(p['to_version'])}`;

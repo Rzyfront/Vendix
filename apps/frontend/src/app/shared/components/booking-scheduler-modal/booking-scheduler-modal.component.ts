@@ -22,6 +22,11 @@ import { ToastService } from '../toast/toast.service';
 import { toLocalDateString } from '../../utils/date.util';
 import { environment } from '../../../../environments/environment';
 import { StepsLineComponent, StepsLineItem } from '../steps-line/steps-line.component';
+import {
+  dayServiceFallbackTimes,
+  formatArrivalTime,
+  isDateOnlyBookingService,
+} from '../../../private/modules/store/reservations/utils/service-duration.util';
 import { InputsearchComponent } from '../inputsearch/inputsearch.component';
 
 export type SchedulerWizardStep = 'date_time' | 'provider' | 'customer' | 'confirm';
@@ -149,7 +154,8 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
     <app-modal
       [isOpen]="true"
       [title]="modalTitle()"
-      [showCloseButton]="true"
+      [showCloseButton]="!confirmBusy()"
+      [closeOnEscape]="!confirmBusy()"
       size="lg"
       (closed)="onCancel()"
     >
@@ -351,6 +357,19 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                 }
               </div>
 
+              @if (isDaysService()) {
+                <!-- QUI-1090 D: a day-long service is scheduled by start date only; no time is asked nor validated. -->
+                <div class="md:col-span-5 space-y-1.5" data-testid="scheduler-days-service">
+                  <label class="text-[11px] font-bold text-text-primary uppercase tracking-wider">Fecha de inicio</label>
+                  <div class="rounded-xl border border-border bg-surface shadow-2xs p-3 space-y-1.5 text-xs">
+                    <p class="font-bold text-text-primary">{{ formattedSelectedDate() }}</p>
+                    @if (arrivalLabel(); as arrival) {
+                      <p class="text-text-secondary" data-testid="scheduler-arrival-time">Hora de llegada: {{ arrival }}</p>
+                    }
+                    <p class="text-text-secondary">Este servicio dura días: solo se elige la fecha de inicio, sin horario.</p>
+                  </div>
+                </div>
+              } @else {
               <!-- Columna Derecha: Timeline del Día (Particionado en 30 minutos) -->
               <div class="md:col-span-5 space-y-1.5">
                 <div class="flex items-center justify-between">
@@ -415,6 +434,7 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                   }
                 </div>
               </div>
+              }
             </div>
 
             <!-- Barra de Progreso Dinámica e Informativa (Se llena progresivamente al completar Fecha y Hora) -->
@@ -424,7 +444,12 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                 <div class="flex items-center gap-1.5 font-bold text-text-primary">
                   <app-icon [name]="step1ProgressPercent() === 100 ? 'calendar-check' : 'calendar'" [size]="14" class="text-primary"></app-icon>
                   <span>{{ formattedSelectedDate() }}</span>
-                  @if (isTimeSelected()) {
+                  @if (isDaysService()) {
+                    @if (arrivalLabel(); as arrival) {
+                      <span class="text-text-secondary">•</span>
+                      <span class="text-primary">Llegada {{ arrival }}</span>
+                    }
+                  } @else if (isTimeSelected()) {
                     <span class="text-text-secondary">•</span>
                     <span class="text-primary font-mono">{{ startTime() }} – {{ endTime() }}</span>
                     <span class="text-[10px] text-emerald-700 bg-emerald-100 px-1.5 py-0.2 rounded font-semibold">({{ formattedDuration() }})</span>
@@ -533,8 +558,8 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                     <app-icon name="users" [size]="18"></app-icon>
                   </div>
                   <div class="min-w-0 flex-1">
-                    <h5 class="text-xs font-bold text-text-primary truncate">Cualquiera disponible</h5>
-                    <p class="text-[10px] text-text-secondary truncate">Asignación automática</p>
+                    <h5 class="text-xs font-bold text-text-primary truncate">{{ isFreeBooking() ? 'Sin asignar' : 'Cualquiera disponible' }}</h5>
+                    <p class="text-[10px] text-text-secondary truncate">{{ isFreeBooking() ? 'Sin responsable fijo. Puedes asignarlo al re-agendar.' : 'Asignación automática' }}</p>
                   </div>
                 </div>
               }
@@ -694,10 +719,17 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                 <div class="p-2.5 rounded-xl bg-surface/80 border border-border/50">
                   <span class="text-[10px] text-text-muted flex items-center gap-1.5 font-semibold">
                     <app-icon name="calendar" [size]="13" class="text-primary"></app-icon>
-                    Fecha y Horario
+                    {{ isDaysService() ? 'Fecha de inicio' : 'Fecha y Horario' }}
                   </span>
                   <p class="font-bold text-text-primary mt-0.5">
-                    {{ formattedSelectedDate() }} | {{ startTime() }} – {{ endTime() }}
+                    @if (isDaysService()) {
+                      {{ formattedSelectedDate() }}
+                      @if (arrivalLabel(); as arrival) {
+                        | Llegada {{ arrival }}
+                      }
+                    } @else {
+                      {{ formattedSelectedDate() }} | {{ startTime() }} – {{ endTime() }}
+                    }
                   </p>
                 </div>
 
@@ -707,7 +739,7 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                     Especialista Asignado
                   </span>
                   <p class="font-bold text-text-primary mt-0.5">
-                    {{ providerName() || 'Cualquiera disponible' }}
+                    {{ providerName() || (isFreeBooking() ? 'Sin responsable fijo. Puedes asignarlo al re-agendar.' : 'Cualquiera disponible') }}
                   </p>
                 </div>
 
@@ -758,7 +790,7 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
             Cancelar
           </app-button>
         } @else {
-          <app-button variant="outline" size="sm" (clicked)="goPreviousStep()">
+          <app-button variant="outline" size="sm" [disabled]="confirmBusy()" (clicked)="goPreviousStep()">
             <app-icon slot="icon" name="chevron-left" [size]="14"></app-icon>
             Atrás
           </app-button>
@@ -825,7 +857,7 @@ export class BookingSchedulerModalComponent {
   readonly calendarViewMode = signal<CalendarViewMode>('month');
 
   readonly wizardSteps = computed<StepsLineItem[]>(() => [
-    { label: 'Fecha y Hora', completed: this.isDateTimeConfigured() },
+    { label: this.isDaysService() ? 'Fecha' : 'Fecha y Hora', completed: this.isDateTimeConfigured() },
     { label: 'Especialista', completed: this.isProviderConfigured() },
     { label: 'Cliente', completed: !!this.selectedCustomer() },
     { label: 'Confirmación', completed: false },
@@ -899,6 +931,22 @@ export class BookingSchedulerModalComponent {
   readonly isProviderRequired = computed<boolean>(() => {
     return this.resolvedProduct()?.booking_mode === 'provider_required';
   });
+
+  /** Free booking: the provider is optional and assigned when the service starts (QUI-1090 E). */
+  readonly isFreeBooking = computed<boolean>(() => {
+    return this.resolvedProduct()?.booking_mode === 'free_booking';
+  });
+
+  /**
+   * QUI-1090 D / P1-2 (single rule, `isDateOnlyBookingService`): a service booked by date
+   * (one day or more, free booking, no station) asks only the start date; no time is asked
+   * nor validated against slots. With a provider the slots and the provider's agenda are
+   * kept; a station service keeps its slots (the station is allocated per time range).
+   */
+  readonly isDaysService = computed<boolean>(() => isDateOnlyBookingService(this.resolvedProduct()));
+
+  /** Arrival time of a day-long service («6:00 a. m.»), when configured. */
+  readonly arrivalLabel = computed<string | null>(() => formatArrivalTime(this.resolvedProduct()));
 
   /** Service id behind this scheduling flow, from any input shape. */
   readonly serviceId = computed<number | null>(() => {
@@ -1215,7 +1263,7 @@ export class BookingSchedulerModalComponent {
    */
   readonly availableProvidersForSlot = computed<ProviderOption[]>(() => {
     const all = this.providers();
-    if (!this.isProviderRequired()) return all;
+    if (!this.isProviderRequired() || this.isDaysService()) return all;
     if (!this.serviceId() || this.slotsLoadedFor() !== this.date()) return all;
     const slot = this.mergedDaySlots().find((s) => s.start_time === this.startTime());
     if (!slot) return [];
@@ -1227,6 +1275,7 @@ export class BookingSchedulerModalComponent {
   readonly noAvailabilityForSlot = computed<boolean>(() => {
     return (
       this.isProviderRequired() &&
+      !this.isDaysService() &&
       !!this.serviceId() &&
       !this.slotsError() &&
       this.slotsLoadedFor() === this.date() &&
@@ -1240,12 +1289,13 @@ export class BookingSchedulerModalComponent {
   });
 
   readonly step1ProgressPercent = computed<number>(() => {
-    if (this.date() && this.isTimeSelected()) return 100;
+    if (this.date() && (this.isDaysService() || this.isTimeSelected())) return 100;
     if (this.date()) return 50;
     return 0;
   });
 
   readonly isDateTimeConfigured = computed<boolean>(() => {
+    if (this.isDaysService()) return !!this.date();
     return !!this.date() && this.isTimeSelected();
   });
 
@@ -1362,7 +1412,8 @@ export class BookingSchedulerModalComponent {
     effect(() => {
       const pid = this.serviceId();
       const dateStr = this.date();
-      if (pid && dateStr) {
+      // A day-long service has no slots to load: nothing blocks its start date.
+      if (pid && dateStr && !this.isDaysService()) {
         this.loadDaySlots(pid, dateStr);
       }
     });
@@ -1386,6 +1437,7 @@ export class BookingSchedulerModalComponent {
     // the professional doesn't work) or at the chosen station.
     effect(() => {
       if (!this.isProviderRequired() && !this.requiresStation()) return;
+      if (this.isDaysService()) return;
       if (!this.serviceId() || this.slotsLoadedFor() !== this.date()) return;
       if (this.slotsError()) return;
       const id = this.providerId();
@@ -1644,6 +1696,9 @@ export class BookingSchedulerModalComponent {
   }
 
   onCancel(): void {
+    // QUI-649 (r4 P1-1) — while "Agendando" the booking and its order are
+    // being saved: closing now would leave the adoption half done.
+    if (this.confirmBusy()) return;
     this.cancelled.emit();
   }
 
@@ -1651,6 +1706,13 @@ export class BookingSchedulerModalComponent {
     if (this.confirmBusy()) return;
     const prodId = this.resolvedProduct()?.id ? Number(this.resolvedProduct()!.id) : undefined;
     const variantId = this.productVariantId() ?? this.cartItem()?.variant_id ?? this.existingBooking()?.product_variant_id ?? undefined;
+    // QUI-1090 D: a day-long service carries no chosen time. `timeless` lets the POS omit
+    // the time on POST /store/reservations (the backend derives it); the order editor still
+    // requires one, so the shared fallback travels for it.
+    const timeless = this.isDaysService();
+    const times = timeless
+      ? dayServiceFallbackTimes(this.resolvedProduct())
+      : { start_time: this.startTime(), end_time: this.endTime() };
     const payload = {
       product_id: prodId,
       product_variant_id: variantId,
@@ -1658,8 +1720,9 @@ export class BookingSchedulerModalComponent {
       // (no `id`); backend rows use `id`. Both shapes reschedule.
       booking_id: this.existingBooking()?.booking_id ?? this.existingBooking()?.id ?? undefined,
       date: this.date(),
-      start_time: this.startTime(),
-      end_time: this.endTime(),
+      start_time: times.start_time,
+      end_time: times.end_time,
+      timeless: timeless || undefined,
       provider_id: this.providerId(),
       provider_name: this.providerName() || undefined,
       station_id: this.stationId() ?? undefined,

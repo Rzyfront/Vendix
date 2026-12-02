@@ -3,7 +3,9 @@ import {
   amountDueNow,
   bookingConfirmationEmail,
   bookingHoldMinutes,
+  DEFAULT_PAYMENT_RESUBMIT_MINUTES,
   holdExpiry,
+  paymentResubmitMinutes,
   policyText,
 } from './booking-engine-text';
 
@@ -23,6 +25,20 @@ describe('booking engine text (H6.6)', () => {
     expect(holdExpiry(new Date('2026-11-01T15:00:00.000Z'), 15).toISOString()).toBe(
       '2026-11-01T15:15:00.000Z',
     );
+  });
+
+  it('QUI-1063c: el plazo para reenviar un comprobante es el ajuste de la tienda (120 por defecto, entre 15 y 1440)', () => {
+    expect(DEFAULT_PAYMENT_RESUBMIT_MINUTES).toBe(120);
+    expect(paymentResubmitMinutes(undefined)).toBe(120);
+    expect(paymentResubmitMinutes(null)).toBe(120);
+    expect(paymentResubmitMinutes('')).toBe(120);
+    expect(paymentResubmitMinutes(15)).toBe(15);
+    expect(paymentResubmitMinutes(1440)).toBe(1440);
+    expect(paymentResubmitMinutes('90')).toBe(90);
+    expect(paymentResubmitMinutes(14)).toBe(120);
+    expect(paymentResubmitMinutes(1441)).toBe(120);
+    expect(paymentResubmitMinutes(30.5)).toBe(120);
+    expect(paymentResubmitMinutes('abc')).toBe(120);
   });
 
   it('muestra la política antes de pagar', () => {

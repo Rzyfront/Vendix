@@ -205,6 +205,48 @@ export class CreatePlanDto {
   @IsBoolean()
   is_ai_plan?: boolean;
 
+  /**
+   * QUI-680b: emission of electronic documents and electronic payroll.
+   * `true` emits, `false` blocks the emission (403 with reason 'emission'),
+   * `null` = not defined, never restricts. Omitted on create = `null`; omitted
+   * on update keeps the stored value, `null` clears it. `@IsOptional` already
+   * lets `null` through without running `@IsBoolean`.
+   */
+  @IsOptional()
+  @IsBoolean()
+  electronic_emission_enabled?: boolean | null;
+
+  /**
+   * QUI-1092: Vex integrated in the design editors (apps and pages only).
+   * `false` keeps the button visible but answers 403 (reason 'vex_editor').
+   * Omitted on create = column default (`true`); omitted on update keeps the
+   * value. Workflows are NOT governed here: they follow the `feature_matrix`
+   * key `flujos-automatizados-impulsados-con-ia`.
+   */
+  @IsOptional()
+  @IsBoolean()
+  vex_editor_enabled?: boolean;
+
+  /**
+   * QUI-1092: automatic journal entries of the business flows. `false` = no
+   * automatic entry is created (manual accounting stays available). Omitted
+   * on create = column default (`false`); omitted on update keeps the value.
+   */
+  @IsOptional()
+  @IsBoolean()
+  auto_accounting_enabled?: boolean;
+
+  /**
+   * QUI-1093: how many store-administration sessions (one per device) of a
+   * store may be open at the same time. `null` = unlimited. Omitted on create
+   * = `null`; omitted on update keeps the stored value, `null` clears it.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(1000)
+  max_concurrent_sessions?: number | null;
+
   @IsOptional()
   @IsBoolean()
   is_default?: boolean;

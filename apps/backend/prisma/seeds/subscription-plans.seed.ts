@@ -177,7 +177,9 @@ export async function seedSubscriptionPlans(
     }
 
     const created = await tx.subscription_plans.create({
-      data: planData,
+      // QUI-1092: the trial keeps automatic accounting (the column default is
+      // false for new plans). Create only: a re-seed never overwrites it.
+      data: { ...planData, auto_accounting_enabled: true },
     });
     await syncSeedPlanAIEntitlements(tx, created.id, aiFeatureFlags);
     plansCreated++;

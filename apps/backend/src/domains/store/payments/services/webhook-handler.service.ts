@@ -28,6 +28,7 @@ import {
 import { OrderStockCommitService } from '../../inventory/shared/services/order-stock-commit.service';
 import { buildOrderSaleTaxPayload } from '../utils/order-sale-tax-payload.util';
 import { resolvePaymentReceivedSaleFields } from '../utils/payment-sale-share.util';
+import { settledPaymentDecimal } from '../utils/payment-settled-amount.util';
 
 interface WebhookPaymentTransition {
   paymentId: number | null;
@@ -406,7 +407,8 @@ export class WebhookHandlerService {
     const order = await tx.orders.findUnique({ where: { id: orderId }, include: { payments: true } });
     if (!order || order.active_financial_split_id) return false;
     const paid = order.payments.filter((p) => ['succeeded', 'captured'].includes(p.state))
-      .reduce((total, p) => total.plus(p.amount), new Prisma.Decimal(0));
+      // QUI-576 — lo SALDADO (neto + retención sufrida).
+      .reduce((total, p) => total.plus(settledPaymentDecimal(p)), new Prisma.Decimal(0));
     return paid.greaterThanOrEqualTo(order.grand_total);
   }
 

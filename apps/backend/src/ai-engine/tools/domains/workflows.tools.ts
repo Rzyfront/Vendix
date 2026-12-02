@@ -3,6 +3,7 @@ import {
   STAGE_OUTCOMES,
   WORKFLOW_ACTIONS,
   WORKFLOW_AI_FORBIDDEN_INPUT_TYPES,
+  WORKFLOW_AI_MEDIA_INPUT_TYPES,
   WORKFLOW_AI_OUTPUT_TYPES,
   WORKFLOW_AI_TASKS,
   WORKFLOW_END_OUTCOMES,
@@ -145,6 +146,8 @@ const AI_TASK_ES: Record<string, string> = {
   summarize: 'resumir',
   draft: 'redactar',
   decide: 'decidir rama',
+  transcribe: 'transcribir audio',
+  speak: 'voz (texto a audio)',
 };
 
 const END_OUTCOME_ES: Record<string, string> = {
@@ -241,7 +244,7 @@ const SCHEMA_RULES_ES = [
   'Tú propones el JSON; la validez la decide siempre el validador, nunca tú.',
 ];
 
-function schemaReference(ctx: WorkflowValidationContext) {
+export function schemaReference(ctx: WorkflowValidationContext) {
   const {
     maxStages,
     maxFields,
@@ -280,6 +283,8 @@ function schemaReference(ctx: WorkflowValidationContext) {
       tasks: WORKFLOW_AI_TASKS,
       output_types: WORKFLOW_AI_OUTPUT_TYPES,
       forbidden_input_types: WORKFLOW_AI_FORBIDDEN_INPUT_TYPES,
+      // QUI-1094: transcribe/speak read exactly one field of these types; instructions optional.
+      media_input_types: WORKFLOW_AI_MEDIA_INPUT_TYPES,
       on_error_then: WORKFLOW_ERROR_THEN,
       limits: {
         max_instructions: WORKFLOW_LIMITS.maxAiInstructions,

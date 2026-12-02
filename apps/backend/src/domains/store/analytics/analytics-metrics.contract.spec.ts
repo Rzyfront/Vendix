@@ -10,6 +10,10 @@ import {
   sqlStateList,
   CostCoverage,
   buildCostCoverage,
+  // CURRENT STOCK SNAPSHOT block — QUI-616
+  classifyStockStatus,
+  shareOfUniverse,
+  resolveStockRowValue,
   lineStockUnitsSql,
   lineCogsSql,
   // CASH BASIS block — every symbol below MUST stay exported. Merging any
@@ -535,6 +539,33 @@ describe('Analytics-metrics contract (Anchor regression)', () => {
 
     it('rechaza un alias que no es un identificador SQL', () => {
       expect(() => lineCogsSql('oi; DROP TABLE x')).toThrow('Invalid SQL alias');
+    });
+  });
+
+  describe('Current stock snapshot — QUI-616', () => {
+    it('classifyStockStatus: 0 units is out of stock, at or below the threshold is low, above it is in stock', () => {
+      expect(classifyStockStatus(0, 5)).toBe('out_of_stock');
+      expect(classifyStockStatus(1, 5)).toBe('low_stock');
+      expect(classifyStockStatus(5, 5)).toBe('low_stock');
+      expect(classifyStockStatus(6, 5)).toBe('in_stock');
+    });
+
+    it('shareOfUniverse: percentage over its own universe, 0 for an empty universe', () => {
+      expect(shareOfUniverse(1, 4)).toBe(25);
+      expect(shareOfUniverse(0, 4)).toBe(0);
+      expect(shareOfUniverse(0, 0)).toBe(0);
+    });
+
+    it('resolveStockRowValue: cost layers first, then the unit cost, else 0 flagged as not costed', () => {
+      expect(
+        resolveStockRowValue({ quantity: 5, layerValue: 50, unitCost: 99 }),
+      ).toEqual({ value: 50, costed: true });
+      expect(
+        resolveStockRowValue({ quantity: 3, layerValue: undefined, unitCost: 4 }),
+      ).toEqual({ value: 12, costed: true });
+      expect(
+        resolveStockRowValue({ quantity: 2, layerValue: undefined, unitCost: null }),
+      ).toEqual({ value: 0, costed: false });
     });
   });
 });

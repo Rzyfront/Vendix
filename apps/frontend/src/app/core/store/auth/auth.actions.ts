@@ -8,6 +8,8 @@ export const login = createAction(
     password: string;
     store_slug?: string;
     organization_slug?: string;
+    /** QUI-1093: sesiones que el owner eligió cerrar para entrar. */
+    close_session_ids?: number[];
   }>(),
 );
 

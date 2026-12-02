@@ -213,6 +213,15 @@ import { ShippingAddressModalComponent } from '../../orders/components/shipping-
               <span class="confirm-grand-label">Total:</span>
               <span class="confirm-grand-amount">{{ formatCurrency(orderTotal) }}</span>
             </div>
+            <!-- QUI-576 — el cliente agente retenedor retuvo parte del total:
+                 se cobró el neto. Esta fila explica la diferencia entre el
+                 Total y lo cobrado que aparece abajo. -->
+            @if (withholdingTotal() > 0) {
+              <div class="confirm-sum-row">
+                <span>Retención del cliente:</span>
+                <span>-{{ formatCurrency(withholdingTotal()) }}</span>
+              </div>
+            }
           </div>
     
           <!-- Payment Info -->
@@ -1069,6 +1078,13 @@ export class PosOrderConfirmationComponent {
   orderDiscount = 0;
   orderTax = 0;
   orderTotal = 0;
+  /**
+   * QUI-576 — retención sufrida del cobro (`PosSalePaymentResponse.withholding.total`).
+   * `computed` sobre `orderData()` (zoneless): no un campo escrito en un effect.
+   */
+  readonly withholdingTotal = computed<number>(
+    () => Number(this.orderData()?.withholding?.total ?? 0) || 0,
+  );
   // Persisted discount snapshots — populated only when the POS payment
   // response includes them; never recalculated client-side.
   appliedPromotions: Array<{

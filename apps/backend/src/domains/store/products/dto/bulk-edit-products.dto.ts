@@ -13,11 +13,14 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
   ValidateNested,
+  ValidationArguments,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import {
   BookingMode,
+  PriceAdjustmentOp,
   PricingType,
   ProductState,
   ProductType,
@@ -218,9 +221,9 @@ export type BulkEditItemStatus = 'ok' | 'warning' | 'error';
  * - `variants`: reescribe la matriz de variantes del producto.
  * - `name`, `description`: no tiene sentido darle el mismo nombre o la misma
  *   descripción a N productos.
- * - `category_ids`, `brand_id`:
- *   son relacionales y requieren semántica de añadir / quitar / reemplazar;
- *   fuera del alcance de esta iteración.
+ * - `category_ids`, `brand_id`, `tax_category_ids`: NO viajan crudos. Se
+ *   editan con acciones de modo EXPLÍCITO (`category_action`, `brand_action`,
+ *   `tax_category_action`); el backend nunca asume un modo (QUI-753).
  * - `enabled_price_tier_ids`: NO viaja crudo; se edita con la acción
  *   relacional `price_tier_action` (añadir / quitar / reemplazar).
  */
@@ -289,6 +292,130 @@ export class BulkRelationalPriceTierActionDto {
   ids: number[];
 }
 
+/**
+ * Acción relacional sobre las categorías (`product_categories`, M-N) — QUI-753.
+ *
+ * - ADD: unión con las categorías actuales (no duplica filas).
+ * - REMOVE: diferencia; ids que el producto no tiene no son error.
+ * - REPLACE: exactamente `ids` (destructivo: la UI lo marca así).
+ *
+ * Duplicados, categorías inexistentes o de otra tienda ⇒ 400 PROD_VALIDATE_001
+ * para TODO el lote; en ADD y REPLACE tampoco se admiten archivadas.
+ */
+export class BulkRelationalCategoryActionDto {
+  @IsEnum(RelationalActionMode, {
+    message: 'El modo de operación debe ser add, remove o replace',
+  })
+  mode: RelationalActionMode;
+
+  @IsArray()
+  @ArrayNotEmpty({ message: 'Debes seleccionar al menos una categoría' })
+  @ArrayMaxSize(100, { message: 'Máximo 100 categorías por operación' })
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  @Type(() => Number)
+  ids: number[];
+}
+
+/** Modos de la marca (FK escalar `products.brand_id`). */
+export enum BrandActionMode {
+  SET = 'set',
+  CLEAR = 'clear',
+}
+
+/**
+ * En SET falta elegir la marca; en CLEAR sobra el id (mismo texto que el
+ * servicio), para que `{ mode: 'clear', id: 0 }` no pida elegir una marca.
+ */
+function brandIdMessage(args: ValidationArguments): string {
+  return (args.object as BulkBrandActionDto).mode === BrandActionMode.CLEAR
+    ? 'Para quitar la marca no se envía id'
+    : 'Debes elegir la marca a asignar';
+}
+
+/**
+ * Acción sobre la marca — QUI-753. `set` exige `id` (marca de la tienda, no
+ * archivada); `clear` deja el producto sin marca y no admite `id` (lo rechaza
+ * el servicio con 400 PROD_VALIDATE_001).
+ */
+export class BulkBrandActionDto {
+  @IsEnum(BrandActionMode, {
+    message: 'El modo de la marca debe ser set o clear',
+  })
+  mode: BrandActionMode;
+
+  @ValidateIf(
+    (o: BulkBrandActionDto) =>
+      o.mode === BrandActionMode.SET ||
+      (o.id !== undefined && o.id !== null),
+  )
+  @IsInt({ message: brandIdMessage })
+  @Min(1, { message: brandIdMessage })
+  @Type(() => Number)
+  id?: number | null;
+}
+
+/**
+ * Instrucción RELATIVA sobre un campo de precio — QUI-754. El cálculo lo hace
+ * el backend (`applyPriceAdjustment`), nunca el navegador.
+ */
+export class BulkPriceAdjustmentDto {
+  @IsEnum(PriceAdjustmentOp, {
+    message:
+      'La operación debe ser increase_pct, decrease_pct, increase_amount o decrease_amount',
+  })
+  op: PriceAdjustmentOp;
+
+  @IsNumber(
+    { maxDecimalPlaces: 2 },
+    { message: 'El valor del ajuste debe ser un número con máximo 2 decimales' },
+  )
+  @Type(() => Number)
+  @Min(0.01, { message: 'El valor del ajuste debe ser mayor que cero' })
+  value: number;
+
+  /** Redondeo opcional al múltiplo más cercano: 1 = unidad, 100 = centena. */
+  @IsOptional()
+  @IsNumber(
+    { maxDecimalPlaces: 2 },
+    { message: 'El redondeo debe ser un número con máximo 2 decimales' },
+  )
+  @Type(() => Number)
+  @Min(0.01, { message: 'El redondeo debe ser mayor que cero' })
+  round_to?: number;
+}
+
+/**
+ * Ajustes relativos por campo — QUI-754. «Fijar» sigue siendo el campo escalar
+ * de siempre (`base_price`, …); mandar el campo fijo y su ajuste a la vez es
+ * 400 PROD_VALIDATE_001.
+ */
+export class BulkPriceAdjustmentsDto {
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => BulkPriceAdjustmentDto)
+  base_price?: BulkPriceAdjustmentDto;
+
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => BulkPriceAdjustmentDto)
+  cost_price?: BulkPriceAdjustmentDto;
+
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => BulkPriceAdjustmentDto)
+  sale_price?: BulkPriceAdjustmentDto;
+
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => BulkPriceAdjustmentDto)
+  profit_margin?: BulkPriceAdjustmentDto;
+}
+
 export class BulkEditableChangesDto {
   // ===== Impuestos =====
   @IsOptional()
@@ -301,6 +428,26 @@ export class BulkEditableChangesDto {
   @ValidateNested()
   @Type(() => BulkRelationalPriceTierActionDto)
   price_tier_action?: BulkRelationalPriceTierActionDto;
+
+  // ===== Categorías y marca (QUI-753) =====
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => BulkRelationalCategoryActionDto)
+  category_action?: BulkRelationalCategoryActionDto;
+
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => BulkBrandActionDto)
+  brand_action?: BulkBrandActionDto;
+
+  // ===== Ajustes relativos de precio (QUI-754) =====
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => BulkPriceAdjustmentsDto)
+  price_adjustments?: BulkPriceAdjustmentsDto;
 
   // ===== Tipo y estado =====
   @IsOptional()

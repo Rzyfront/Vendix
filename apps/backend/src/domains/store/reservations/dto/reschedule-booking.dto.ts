@@ -1,5 +1,6 @@
 import { IsDateString, IsString, IsOptional, IsBoolean, IsInt, Matches } from 'class-validator';
 import { Type } from 'class-transformer';
+import { OmitType } from '@nestjs/mapped-types';
 
 export class RescheduleBookingDto {
   @IsOptional()
@@ -42,4 +43,30 @@ export class RescheduleBookingDto {
   @IsOptional()
   @IsBoolean()
   reopen_order?: boolean;
+}
+
+/**
+ * QUI-1090 (r3 P2-2): re-agendado desde el panel. Las horas son opcionales
+ * SOLO para un servicio que se reserva por fecha (`isDateOnlyBooking`): el
+ * servidor deriva inicio y fin con la misma regla que al crear. Cualquier otro
+ * servicio sin horas recibe un 400 con mensaje humano
+ * (`ReservationsService.resolvePanelRescheduleTimes`).
+ */
+export class PanelRescheduleBookingDto extends OmitType(RescheduleBookingDto, [
+  'start_time',
+  'end_time',
+] as const) {
+  @IsOptional()
+  @IsString()
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, {
+    message: 'start_time debe tener formato HH:mm',
+  })
+  start_time?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, {
+    message: 'end_time debe tener formato HH:mm',
+  })
+  end_time?: string;
 }

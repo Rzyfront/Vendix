@@ -1,23 +1,38 @@
 import type { AppPageDocument, AppPageTheme } from '../shared/app-page.contract';
+import { appSections } from '../shared/app-sections.registry';
 
 /**
  * Apps F4 — tipos del chat de diseño con Vex en el constructor de apps.
  *
- * Alcance: todas las apps con editor de página EXCEPTO Tienda en línea
- * (`store_home`), que queda intocada.
+ * Alcance: todas las apps con editor de página, incluido el inicio de
+ * tienda (`store_home`, QUI-1091, valida contra su propio contrato). La
+ * Tienda en línea (`ecommerce`) queda fuera: está apagada en el registro de
+ * secciones. QUI-1091 Fase B suma `landing`, cuyo borrador es un
+ * `CrmLandingDocument` (no un `AppPageDocument`).
+ *
+ * Nota de tipos: `current_document` y los resultados se tipan como
+ * `AppPageDocument` por compatibilidad con los consumidores de las páginas;
+ * cuando `app_kind === 'landing'` el valor real es un `CrmLandingDocument`
+ * y solo se reenvía como JSON (ver `vex-design.landing.ts`).
  */
 export const DESIGN_CHAT_APP_KINDS = [
   'product_page',
   'service_page',
   'booking',
+  'store_home',
+  'landing',
 ] as const;
 
 export type DesignChatAppKind = (typeof DESIGN_CHAT_APP_KINDS)[number];
 
+/** Apps del chat de diseño cuyo documento es un `AppPageDocument`. */
+export type PageDesignKind = Exclude<DesignChatAppKind, 'landing'>;
+
 export function isDesignChatAppKind(kind: unknown): kind is DesignChatAppKind {
   return (
     typeof kind === 'string' &&
-    (DESIGN_CHAT_APP_KINDS as readonly string[]).includes(kind)
+    (DESIGN_CHAT_APP_KINDS as readonly string[]).includes(kind) &&
+    appSections(kind).enabled
   );
 }
 
@@ -35,6 +50,7 @@ export const VEX_DESIGN_OPERATIONS = [
   'remove_block',
   'reorder_blocks',
   'apply_preset',
+  'set_brand',
 ] as const;
 
 export type VexDesignOpName = (typeof VEX_DESIGN_OPERATIONS)[number];
@@ -85,6 +101,14 @@ export interface VexDesignApplyPresetOp {
   preset_id: string;
 }
 
+/** Cambia la marca de la PÁGINA pública (`document.brand`), nunca `store_settings`. */
+export interface VexDesignSetBrandOp {
+  op: 'set_brand';
+  logo_media_id?: number;
+  primary_color?: string;
+  secondary_color?: string;
+}
+
 export type VexDesignOperation =
   | VexDesignSetThemeOp
   | VexDesignSetBlockPropOp
@@ -92,7 +116,8 @@ export type VexDesignOperation =
   | VexDesignAddBlockOp
   | VexDesignRemoveBlockOp
   | VexDesignReorderBlocksOp
-  | VexDesignApplyPresetOp;
+  | VexDesignApplyPresetOp
+  | VexDesignSetBrandOp;
 
 export interface VexDesignChangeEntry {
   /** Identificador del turno que agrupa varios parches como un solo punto de deshacer. */
@@ -128,13 +153,52 @@ export interface VexDesignSession {
   /** Última entrada descartada para propagar su `touched_block_id` en el stream SSE. */
   last_discarded?: VexDesignDiscardedInfo | null;
   media_base_url?: string;
+  /** QUI-1091: logo de la tienda en línea propuesto por Vex, pendiente de confirmar. */
+  pending_store_logo?: VexDesignStoreLogoProposal | null;
   updated_at: string;
+}
+
+/** QUI-1091: propuesta de logo de la tienda en línea (se aplica solo al confirmar). */
+export interface VexDesignStoreLogoProposal {
+  proposal_id: string;
+  media_id: number;
+  summary: string;
+  /** URL estable de la imagen para mostrarla en la tarjeta de confirmación. */
+  preview_url: string | null;
+  created_at: string;
 }
 
 export interface VexDesignGalleryMediaSummary {
   id: number;
   alt: string | null;
   app_kind: string | null;
+}
+
+/** Foto recién subida a la galería que se anuncia en el turno actual. */
+export interface VexDesignUploadedMedia {
+  id: number;
+  alt: string | null;
+}
+
+/** Contexto de la tienda que se inyecta en el prompt de diseño (ya acotado). */
+export interface VexDesignStoreContext {
+  name: string | null;
+  store_type: string | null;
+  industries: string[];
+  branding: {
+    primary_color: string | null;
+    secondary_color: string | null;
+    accent_color: string | null;
+    has_logo: boolean;
+  };
+  products: { total: number; items: VexDesignCatalogItem[] };
+  services: { total: number; items: VexDesignCatalogItem[] };
+}
+
+export interface VexDesignCatalogItem {
+  name: string;
+  price: string | null;
+  has_image: boolean;
 }
 
 export interface VexDesignReadResult {
@@ -144,6 +208,7 @@ export interface VexDesignReadResult {
   blocks: Array<{
     id: string;
     type: string;
+    /** En la landing es `!hidden`. */
     enabled: boolean;
     props: Record<string, unknown>;
   }>;
@@ -162,6 +227,30 @@ export interface VexDesignPatchSuccess {
   history_depth: number;
   can_discard: boolean;
 }
+
+/**
+ * QUI-1091 — imagen de la galería de ESTA tienda que Vex propone como logo de
+ * la tienda en línea (`stores.logo_url` + `store_settings.branding.logo_url`).
+ */
+export interface VexDesignStoreLogoCandidate {
+  media_id: number;
+  alt: string | null;
+  s3_key: string;
+  /** Hay un logo configurado hoy (se reemplaza al confirmar). */
+  has_current_logo: boolean;
+}
+
+export type VexDesignStoreLogoCheck =
+  | { ok: true; candidate: VexDesignStoreLogoCandidate }
+  | VexDesignErrorResult;
+
+export type VexDesignStoreLogoProposeResult =
+  | { ok: true; proposal: VexDesignStoreLogoProposal }
+  | VexDesignErrorResult;
+
+export type VexDesignStoreLogoResult =
+  | { ok: true; media_id: number; summary: string }
+  | VexDesignErrorResult;
 
 export interface VexDesignErrorResult {
   ok: false;

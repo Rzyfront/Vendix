@@ -190,6 +190,254 @@ describe('OrderFlowService — sincronía cancelado/entregado orden↔cocina', (
     });
   });
 
+  describe('QUI-761 — filas expired ceden ante la cancelación del lado orden', () => {
+    const expiredPreparedItem = {
+      inventory_consumed_at_fire: true,
+      products: { product_type: 'prepared' },
+      kitchen_ticket_items: [
+        {
+          id: 900,
+          status: 'expired',
+          kitchen_ticket_id: TICKET_ID,
+          kitchen_ticket: { id: TICKET_ID, status: 'expired' },
+        },
+      ],
+    };
+
+    it('cancelLatestKitchenItemInTx con última fila expired → fila y ticket cancelled', async () => {
+      const { service, txMock } = buildService({
+        latestKti: { id: 900, status: 'expired', kitchen_ticket_id: TICKET_ID },
+        ticketRows: [{ status: 'cancelled' }],
+      });
+
+      const res = await (service as any).cancelLatestKitchenItemInTx(txMock, ORDER_ID, ITEM_ID);
+
+      expect(res).toEqual({ ticketId: TICKET_ID, result: 'cancelled' });
+      expect(txMock.kitchen_ticket_items.update).toHaveBeenCalledWith({
+        where: { id: 900 },
+        data: expect.objectContaining({ status: 'cancelled' }),
+      });
+      expect(txMock.kitchen_tickets.update).toHaveBeenCalledWith({
+        where: { id: TICKET_ID },
+        data: expect.objectContaining({ status: 'cancelled' }),
+      });
+    });
+
+    it('con un hermano aún expired → solo la fila cambia y el ticket sigue expired', async () => {
+      const { service, txMock } = buildService({
+        latestKti: { id: 900, status: 'expired', kitchen_ticket_id: TICKET_ID },
+        ticketRows: [{ status: 'cancelled' }, { status: 'expired' }],
+      });
+
+      const res = await (service as any).cancelLatestKitchenItemInTx(txMock, ORDER_ID, ITEM_ID);
+
+      expect(res).toEqual({ ticketId: TICKET_ID, result: 'updated' });
+      expect(txMock.kitchen_tickets.update).not.toHaveBeenCalled();
+    });
+
+    it('excepción P3-4 (1): cancelar el expired con un hermano delivered → la cabecera pasa de expired a delivered', async () => {
+      const { service, txMock } = buildService({
+        latestKti: { id: 900, status: 'expired', kitchen_ticket_id: TICKET_ID },
+        ticketRows: [{ status: 'cancelled' }, { status: 'delivered' }],
+      });
+
+      const res = await (service as any).cancelLatestKitchenItemInTx(txMock, ORDER_ID, ITEM_ID);
+
+      expect(res).toEqual({ ticketId: TICKET_ID, result: 'updated' });
+      expect(txMock.kitchen_ticket_items.update).toHaveBeenCalledWith({
+        where: { id: 900 },
+        data: expect.objectContaining({ status: 'cancelled' }),
+      });
+      expect(txMock.kitchen_tickets.update).toHaveBeenCalledTimes(1);
+      expect(txMock.kitchen_tickets.update).toHaveBeenCalledWith({
+        where: { id: TICKET_ID },
+        data: expect.objectContaining({ status: 'delivered' }),
+      });
+    });
+
+    it('excepción P3-4 (2): la entrega por despacho (fromDispatch) reescribe la fila expired a delivered', async () => {
+      const { service, prismaMock, kitchenFireService } = buildService();
+      // r4 P3-4 — filas en memoria y mocks que aplican el `where` real (como
+      // `kitchen-ticket-expiry.job.spec.ts`), no respuestas por orden de llamada.
+      type Row = { id: number; order_item_id: number; status: string; kitchen_ticket_id: number };
+      const rows: Row[] = [
+        { id: 900, order_item_id: ITEM_ID, status: 'expired', kitchen_ticket_id: TICKET_ID },
+      ];
+      const matches = (r: Row, where: any) =>
+        (where.id === undefined ||
+          (typeof where.id === 'number' ? r.id === where.id : where.id.lt === undefined || r.id < where.id.lt)) &&
+        (where.order_item_id === undefined || r.order_item_id === where.order_item_id) &&
+        (where.kitchen_ticket_id === undefined || r.kitchen_ticket_id === where.kitchen_ticket_id) &&
+        (where.status?.notIn === undefined || !where.status.notIn.includes(r.status));
+      prismaMock.kitchen_ticket_items = {
+        findFirst: jest.fn(async ({ where }: any) =>
+          rows.filter((r) => matches(r, where)).sort((a, b) => b.id - a.id)[0] ?? null,
+        ),
+        findMany: jest.fn(async ({ where }: any) => rows.filter((r) => matches(r, where))),
+        update: jest.fn(async ({ where, data }: any) => {
+          rows.filter((r) => matches(r, where)).forEach((r) => (r.status = data.status));
+          return {};
+        }),
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          const hit = rows.filter((r) => matches(r, where));
+          hit.forEach((r) => (r.status = data.status));
+          return { count: hit.length };
+        }),
+      };
+      prismaMock.kitchen_tickets = {
+        update: jest.fn().mockResolvedValue({}),
+        findMany: jest.fn().mockResolvedValue([]),
+      };
+
+      await (service as any).syncKitchenOnOrderItemDelivered(ORDER_ID, ITEM_ID, STORE_ID, {
+        fromDispatch: true,
+      });
+
+      expect(rows[0].status).toBe('delivered');
+      expect(prismaMock.kitchen_ticket_items.update).toHaveBeenCalledWith({
+        where: { id: 900 },
+        data: expect.objectContaining({ status: 'delivered' }),
+      });
+      expect(prismaMock.kitchen_tickets.update).toHaveBeenCalledWith({
+        where: { id: TICKET_ID },
+        data: expect.objectContaining({ status: 'delivered' }),
+      });
+      expect(kitchenFireService.emitTicketUpdatedEvent).toHaveBeenCalledWith(TICKET_ID);
+    });
+
+    it('sin despacho, la entrega del lado orden no toca una fila expired', async () => {
+      const { service, prismaMock } = buildService();
+      prismaMock.kitchen_ticket_items = {
+        findFirst: jest.fn().mockResolvedValue({ id: 900, status: 'expired', kitchen_ticket_id: TICKET_ID }),
+        update: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn(),
+        findMany: jest.fn(),
+      };
+
+      await (service as any).syncKitchenOnOrderItemDelivered(ORDER_ID, ITEM_ID, STORE_ID);
+
+      expect(prismaMock.kitchen_ticket_items.update).not.toHaveBeenCalled();
+    });
+
+    it('classifyOrderItemCancellation: plato preparado con última fila expired exige disposición (como ready)', async () => {
+      const { service, prismaMock } = buildService({ item: expiredPreparedItem });
+
+      const c = await service.classifyOrderItemCancellation(prismaMock, { id: ORDER_ID }, ITEM_ID);
+
+      expect(c).toEqual(
+        expect.objectContaining({
+          wasFired: true,
+          preparedFired: true,
+          isPendingTicket: false,
+          requiresCancellationType: true,
+          blocked: expect.objectContaining({
+            phase: 'cancellation_type',
+            message: 'El plato venció sin entregarse: elige reutilizar o desechar los insumos.',
+          }),
+        }),
+      );
+    });
+
+    it('classifyOrderItemCancellation: control ready exige la misma disposición', async () => {
+      const { service, prismaMock } = buildService({
+        item: {
+          ...expiredPreparedItem,
+          kitchen_ticket_items: [
+            { id: 900, status: 'ready', kitchen_ticket_id: TICKET_ID, kitchen_ticket: { id: TICKET_ID, status: 'ready' } },
+          ],
+        },
+      });
+
+      const c = await service.classifyOrderItemCancellation(prismaMock, { id: ORDER_ID }, ITEM_ID);
+
+      expect(c).toEqual(
+        expect.objectContaining({
+          isPendingTicket: false,
+          requiresCancellationType: true,
+          blocked: expect.objectContaining({ phase: 'cancellation_type' }),
+        }),
+      );
+    });
+
+    it('classifyOrderItemCancellation: control pending sigue reutilizando sin preguntar', async () => {
+      const { service, prismaMock } = buildService({
+        item: {
+          ...expiredPreparedItem,
+          kitchen_ticket_items: [
+            { id: 900, status: 'pending', kitchen_ticket_id: TICKET_ID, kitchen_ticket: { id: TICKET_ID, status: 'pending' } },
+          ],
+        },
+      });
+
+      const c = await service.classifyOrderItemCancellation(prismaMock, { id: ORDER_ID }, ITEM_ID);
+
+      expect(c).toEqual(
+        expect.objectContaining({
+          isPendingTicket: true,
+          requiresCancellationType: false,
+          resolvedType: 'after_fire_reused',
+          blocked: null,
+        }),
+      );
+    });
+
+    it.each([
+      ['after_fire_reused', 'reuse'],
+      ['after_fire_waste', 'waste'],
+    ] as const)(
+      'cancelOrderItem de un plato expired con %s → la fila expired queda cancelled y la disposición es %s',
+      async (cancellationType, disposition) => {
+        const { service, txMock, kitchenFireService } = buildService({
+          item: expiredPreparedItem,
+          latestKti: { id: 900, status: 'expired', kitchen_ticket_id: TICKET_ID },
+          ticketRows: [{ status: 'cancelled' }],
+        });
+        txMock.order_items.findFirst = jest.fn().mockResolvedValue({ cancelled_at: null });
+        txMock.order_items.findMany.mockResolvedValue([{ total_price: 1000, order_item_taxes: [] }]);
+        const dispose = jest
+          .spyOn(service as any, 'disposeConsumedPreparedLeaves')
+          .mockResolvedValue([]);
+        jest.spyOn(service as any, 'auditPreparedDispositionInTx').mockResolvedValue(undefined);
+
+        await service.cancelOrderItem(ORDER_ID, ITEM_ID, 'cliente se fue', cancellationType);
+
+        // Not the pending path: the KDS row yields via the order↔kitchen sync.
+        expect(kitchenFireService.cancelTicketItemInTx).not.toHaveBeenCalled();
+        expect(txMock.kitchen_ticket_items.update).toHaveBeenCalledWith({
+          where: { id: 900 },
+          data: expect.objectContaining({ status: 'cancelled' }),
+        });
+        expect(txMock.kitchen_tickets.update).toHaveBeenCalledWith({
+          where: { id: TICKET_ID },
+          data: expect.objectContaining({ status: 'cancelled' }),
+        });
+        expect(dispose).toHaveBeenCalledWith(
+          txMock,
+          ORDER_ID,
+          ITEM_ID,
+          expect.anything(),
+          disposition,
+          'cliente se fue',
+          expect.anything(),
+          TICKET_ID,
+        );
+        expect(kitchenFireService.emitTicketCancelledEvent).toHaveBeenCalledWith(TICKET_ID);
+      },
+    );
+
+    it('cancelOrderItem de un plato expired sin disposición → bloqueado, no toca cocina', async () => {
+      const { service, txMock, kitchenFireService } = buildService({
+        item: expiredPreparedItem,
+        latestKti: { id: 900, status: 'expired', kitchen_ticket_id: TICKET_ID },
+      });
+
+      await expect(service.cancelOrderItem(ORDER_ID, ITEM_ID, 'cliente se fue')).rejects.toBeDefined();
+
+      expect(kitchenFireService.cancelTicketItemInTx).not.toHaveBeenCalled();
+      expect(txMock.kitchen_ticket_items.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe('R2 — cancelOrderItem / cancelDeliveredOrderItem', () => {
     it('cancelOrderItem con fila KDS delivered (línea aún sin delivered_at) → fila cancelled in-tx + SSE ticket', async () => {
       const { service, txMock, kitchenFireService } = buildService({
@@ -292,7 +540,7 @@ describe('OrderFlowService — sincronía cancelado/entregado orden↔cocina', (
       await (service as any).syncKitchenOnOrderItemDelivered(ORDER_ID, ITEM_ID, STORE_ID);
 
       expect(prismaMock.kitchen_ticket_items.updateMany).toHaveBeenCalledWith({
-        where: { order_item_id: ITEM_ID, id: { lt: 900 }, status: { notIn: ['delivered', 'cancelled'] } },
+        where: { order_item_id: ITEM_ID, id: { lt: 900 }, status: { notIn: ['delivered', 'cancelled', 'expired'] } },
         data: expect.objectContaining({ status: 'cancelled' }),
       });
       expect(prismaMock.kitchen_tickets.update).toHaveBeenCalledWith(

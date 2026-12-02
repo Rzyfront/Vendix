@@ -11,7 +11,12 @@ import {
 import { PaymentMethodsCatalogService } from '../../../../../shared/services/payment-methods-catalog.service';
 import { PosCashRegisterService } from './pos-cash-register.service';
 import { CartItem, CartState, fulfillmentModeForLine } from '../models/cart.model';
-import { findUnscheduledStationLine } from './pos-station-booking.service';
+import {
+  findUnscheduledStationLine,
+  findUnsavedScheduleOnLinkedOrder,
+  stationBookingWithOptionsBlocker,
+  newBookingBlock,
+} from './pos-station-booking.service';
 import {
   resolveLineUnits,
   resolveSaleUnitSnapshot,
@@ -48,10 +53,36 @@ export interface PosSalePaymentResponse {
    * no la trae y `payment` sigue siendo el primero.
    */
   payments?: PosPaymentLegResult[];
+  /**
+   * QUI-576 — retención sufrida que el cliente agente retenedor practicó
+   * sobre el cobro POS de contado. `payment.amount` (o la Σ de `payments`)
+   * es lo cobrado (neto); `total` explica la diferencia contra el total de
+   * la orden. Ausente sin retención.
+   */
+  withholding?: PosSaleWithholding;
   message?: string;
   change?: number;
   nextAction?: { type: 'redirect' | '3ds' | 'await' | 'none'; url?: string; data?: any };
   previous_table_status?: TableStatus;
+}
+
+/** QUI-576 — Línea de retención sufrida tal como la devuelve el backend. */
+export interface PosSaleWithholdingLine {
+  withholding_type: 'retefuente' | 'reteiva' | 'reteica';
+  concept_code: string;
+  concept_id?: number;
+  rate: number;
+  base: number;
+  amount: number;
+  role: 'practiced' | 'suffered' | 'self';
+  account_role: string;
+  account_code?: string | null;
+}
+
+/** QUI-576 — `PosPaymentResponseDto.withholding`. */
+export interface PosSaleWithholding {
+  total: number;
+  lines: PosSaleWithholdingLine[];
 }
 
 /**
@@ -256,10 +287,25 @@ export class PosPaymentService {
   private mapCartItemsForPos(
     cartState: CartState,
     forceTakeaway = false,
+    hasOrderId: boolean = cartState.linkedOrderId != null,
   ): any[] {
-    return cartState.items.map((item) =>
-      this.mapCartItemForPos(item, forceTakeaway),
-    );
+    // QUI-1089 — a sale that creates its order carries the schedule of each
+    // service line (`booking`): the backend creates the reservations in the
+    // same transaction. An order already in progress (the sale sends
+    // `order_id`) gets them through `PUT /items` instead, so it sends none.
+    const carriesBookings = !hasOrderId;
+    return cartState.items.map((item) => {
+      const mapped = this.mapCartItemForPos(item, forceTakeaway);
+      const booking = carriesBookings ? newBookingBlock(item) : undefined;
+      return booking ? { ...mapped, booking } : mapped;
+    });
+  }
+
+  /** Saved booking ids of the cart; schedules not created yet (id 0) are excluded. */
+  private savedBookingIds(cartState: CartState): number[] {
+    return (cartState.pendingBookings ?? [])
+      .map((b) => Number(b.id))
+      .filter((id) => Number.isFinite(id) && id > 0);
   }
 
   private getAppliedPromotionIds(cartState: CartState): number[] {
@@ -556,6 +602,8 @@ export class PosPaymentService {
     // before charging — the payments gate rejects them otherwise.
     const unscheduledStation = findUnscheduledStationLine(cartState);
     if (unscheduledStation) return throwError(() => new Error(unscheduledStation));
+    const unsavedSchedule = findUnsavedScheduleOnLinkedOrder(cartState);
+    if (unsavedSchedule) return throwError(() => new Error(unsavedSchedule));
 
     // QUI-649 — bifurcar al processor de orden adoptada: carga el
     // `linkedOrderId` directamente, con table session + restaurant table
@@ -632,16 +680,26 @@ export class PosPaymentService {
         : {}),
       requires_payment: true,
       payment_form: '1', // DIAN: contado
+      // QUI-576 (P1-4) — el POS web cobra el NETO a un cliente agente
+      // retenedor (total − retención) en el cobro directo de contado, igual
+      // que su preview (`resolvePosChargeRoute` → `pos_payments`). Sin la
+      // bandera el backend cobra el bruto (contrato del POS móvil).
+      collect_net_of_withholding: true,
       ...(hasMultiPayments
         ? { payments: multiPayments }
         : {
             store_payment_method_id: parseInt(paymentRequest.paymentMethod.id),
-            amount_received: Number(
-              parseFloat(
-                (paymentRequest.cashReceived ||
-                  cartState.summary.total + (paymentRequest.tip_amount ?? 0)).toString(),
-              ).toFixed(2),
-            ),
+            // QUI-576 (P2-2) — sólo el efectivo informa lo recibido. Sin
+            // `cashReceived` (tarjeta, transferencia…) se omite y el backend
+            // usa el total a cobrar (el NETO si hay retención), en vez del
+            // bruto que mandaba este fallback.
+            ...(paymentRequest.cashReceived
+              ? {
+                  amount_received: Number(
+                    parseFloat(paymentRequest.cashReceived.toString()).toFixed(2),
+                  ),
+                }
+              : {}),
             payment_reference: paymentRequest.reference || '',
             // QUI-728 (E.1) — el selector de cuentas del collector emite
             // `bankAccountId`; `pos-payment-step` lo pasa como `bank_account_id` y
@@ -667,7 +725,7 @@ export class PosPaymentService {
       update_inventory: true,
       coupon_id: cartState.appliedCoupon?.id,
       coupon_code: cartState.appliedCoupon?.code,
-      booking_ids: cartState.pendingBookings?.map(b => b.id) || [],
+      booking_ids: this.savedBookingIds(cartState),
       // Bug 1 / Obj 4 (Fase K): when the cashier opened/selected a
       // table from the inline picker in `pos-payment-interface`, the
       // backend closes out the table's existing draft order instead
@@ -725,6 +783,8 @@ export class PosPaymentService {
             // Multimétodo: el backend solo trae `payments[]` si el cobro
             // usó tramos; se propaga tal cual para el tiquete local.
             ...(data.payments != null ? { payments: data.payments } : {}),
+            // QUI-576 — la retención explica Total vs lo cobrado en el modal.
+            ...(data.withholding != null ? { withholding: data.withholding } : {}),
             message: data.message,
             change: data.payment?.change,
             nextAction: data.payment?.nextAction || data.nextAction,
@@ -776,6 +836,8 @@ export class PosPaymentService {
     // before charging — the payments gate rejects them otherwise.
     const unscheduledStation = findUnscheduledStationLine(cartState);
     if (unscheduledStation) return throwError(() => new Error(unscheduledStation));
+    const unsavedSchedule = findUnsavedScheduleOnLinkedOrder(cartState);
+    if (unsavedSchedule) return throwError(() => new Error(unsavedSchedule));
 
     const customerAlias = shippingData.customerAlias?.trim() || undefined;
     if (!cartState.customer && !customerAlias) {
@@ -810,7 +872,11 @@ export class PosPaymentService {
       // QUI-653 — el envío (recoger en tienda o domicilio) siempre se empaca
       // para llevar: estampa `is_takeaway` en todas las líneas para que el
       // ticket KDS lo muestre. Esta función solo sirve al flujo de envío.
-      items: this.mapCartItemsForPos(cartState, true),
+      items: this.mapCartItemsForPos(
+        cartState,
+        true,
+        (editingOrderId ?? cartState.linkedOrderId) != null,
+      ),
       subtotal: Number(
         parseFloat(cartState.summary.subtotal.toString()).toFixed(2),
       ),
@@ -855,7 +921,7 @@ export class PosPaymentService {
       update_inventory: true,
       coupon_id: cartState.appliedCoupon?.id,
       coupon_code: cartState.appliedCoupon?.code,
-      booking_ids: cartState.pendingBookings?.map(b => b.id) || [],
+      booking_ids: this.savedBookingIds(cartState),
     };
 
     if (creditConfig) {
@@ -876,6 +942,9 @@ export class PosPaymentService {
       // el saldo y dejar la orden en `pending_payment` hasta el recaudo.
       sale_data['requires_payment'] = true;
       sale_data['payment_form'] = '1'; // DIAN: contado
+      // QUI-576 (P1-4) — el envío también va por `pos_payments`: cobra el
+      // NETO a un cliente agente retenedor, igual que su preview.
+      sale_data['collect_net_of_withholding'] = true;
       // B11 — cobro multimétodo de contado con envío: mismo patrón que
       // `processSaleWithPayment` (2+ tramos ⇒ `payments[]`, se omiten las
       // claves escalares de método). El collector ya impide que un tramo sea
@@ -891,12 +960,13 @@ export class PosPaymentService {
         sale_data['store_payment_method_id'] = parseInt(
           paymentRequest.paymentMethod.id,
         );
-        sale_data['amount_received'] = Number(
-          parseFloat(
-            (paymentRequest.cashReceived ||
-              totalWithShipping + (paymentRequest.tip_amount ?? 0)).toString(),
-          ).toFixed(2),
-        );
+        // QUI-576 (P2-2) — sólo el efectivo informa lo recibido; sin
+        // `cashReceived` el backend usa el total a cobrar (neto con retención).
+        if (paymentRequest.cashReceived) {
+          sale_data['amount_received'] = Number(
+            parseFloat(paymentRequest.cashReceived.toString()).toFixed(2),
+          );
+        }
         sale_data['payment_reference'] = paymentRequest.reference || '';
         // QUI-728 (E.1) — misma cuenta de destino en la venta con envío.
         if (paymentRequest.bank_account_id != null) {
@@ -922,6 +992,8 @@ export class PosPaymentService {
             success: true,
             order: data.order,
             payment: mappedPayment,
+            // QUI-576 — la retención explica Total vs lo cobrado.
+            ...(data.withholding != null ? { withholding: data.withholding } : {}),
             message: data.message,
             change: data.payment?.change,
           };
@@ -968,6 +1040,8 @@ export class PosPaymentService {
     // before charging — the payments gate rejects them otherwise.
     const unscheduledStation = findUnscheduledStationLine(cartState);
     if (unscheduledStation) return throwError(() => new Error(unscheduledStation));
+    const unsavedSchedule = findUnsavedScheduleOnLinkedOrder(cartState);
+    if (unsavedSchedule) return throwError(() => new Error(unsavedSchedule));
 
     // Backend recalculates discounts from `promotion_ids` + `coupon_code`.
     // See `processSaleWithPayment` comment for full rationale.
@@ -999,7 +1073,7 @@ export class PosPaymentService {
       update_inventory: true,
       coupon_id: cartState.appliedCoupon?.id,
       coupon_code: cartState.appliedCoupon?.code,
-      booking_ids: cartState.pendingBookings?.map(b => b.id) || [],
+      booking_ids: this.savedBookingIds(cartState),
     };
 
     return this.http.post<any>(this.apiUrl, credit_data).pipe(
@@ -1056,6 +1130,8 @@ export class PosPaymentService {
     // before charging — the payments gate rejects them otherwise.
     const unscheduledStation = findUnscheduledStationLine(cartState);
     if (unscheduledStation) return throwError(() => new Error(unscheduledStation));
+    const unsavedSchedule = findUnsavedScheduleOnLinkedOrder(cartState);
+    if (unsavedSchedule) return throwError(() => new Error(unsavedSchedule));
 
     // Backend recalculates discounts from `promotion_ids` + `coupon_code`.
     // See `processSaleWithPayment` comment for full rationale.
@@ -1090,7 +1166,7 @@ export class PosPaymentService {
       update_inventory: true,
       coupon_id: cartState.appliedCoupon?.id,
       coupon_code: cartState.appliedCoupon?.code,
-      booking_ids: cartState.pendingBookings?.map(b => b.id) || [],
+      booking_ids: this.savedBookingIds(cartState),
       installment_terms: {
         num_installments: creditConfig.num_installments,
         frequency: creditConfig.frequency,
@@ -1149,6 +1225,11 @@ export class PosPaymentService {
     if (!user_id) {
       return throwError(() => new Error('Usuario no identificado.'));
     }
+
+    // QUI-1089: a draft also creates the station booking with the order, so
+    // the "station + add-ons" rule applies here too.
+    const stationWithOptions = stationBookingWithOptionsBlocker(cartState);
+    if (stationWithOptions) return throwError(() => new Error(stationWithOptions));
 
     const register_id = this.getRegisterId(); // Optional for drafts
 

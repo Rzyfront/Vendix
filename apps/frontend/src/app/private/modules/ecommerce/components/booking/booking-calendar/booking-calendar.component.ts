@@ -13,7 +13,7 @@ import { map } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import { IconComponent, SpinnerComponent } from '../../../../../../shared/components';
 
-interface DayInfo {
+export interface DayInfo {
   date: string;          // YYYY-MM-DD
   has_slots: boolean;
   slots_count: number;
@@ -34,6 +34,27 @@ interface CalendarCell {
 // inside unavailable cells. 3-letter words fit at 9-10px on mobile and
 // give the user consistent context for what weekday each column is.
 const SPANISH_DAYS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+/**
+ * Whether a calendar day can be picked (QUI-1090 C).
+ * - Past days never.
+ * - Professional booking: the day must have real slots left (`has_slots`).
+ * - Free booking: bookings never block a day, so the only reason to close it is the
+ *   store schedule (closed day, or today after closing), which the overview reports as
+ *   `slots_count = 0`. A day the overview did not report (error, old payload) stays open:
+ *   the free mode fails open instead of blocking the customer.
+ */
+export function isBookableDay(
+  info: Pick<DayInfo, 'has_slots' | 'slots_count'> | undefined,
+  iso: string,
+  today: string,
+  freeBooking: boolean,
+): boolean {
+  if (iso < today) return false;
+  if (!freeBooking) return !!info?.has_slots;
+  if (!info) return true;
+  return info.has_slots || Number(info.slots_count) > 0;
+}
+
 const SPANISH_MONTHS = [
   'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
   'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
@@ -61,6 +82,8 @@ export class BookingCalendarComponent implements OnInit {
 
   readonly productId = input.required<number>();
   readonly providerId = input<number | null>(null);
+  /** Free booking (`booking_mode = free_booking`): existing bookings never block a day. */
+  readonly freeBooking = input(false);
 
   readonly dateSelected = output<string>();
 
@@ -115,7 +138,7 @@ export class BookingCalendarComponent implements OnInit {
         inMonth: true,
         isToday: iso === today,
         isPast: iso < today,
-        available: !!info?.has_slots && iso >= today,
+        available: isBookableDay(info, iso, today, this.freeBooking()),
         slots_count: info?.slots_count ?? 0,
       });
     }

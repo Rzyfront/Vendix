@@ -13,7 +13,10 @@ import {
 import { RequestContextService } from '@common/context/request-context.service';
 import { isPlanProduct } from '../../store/reservations/service-plans/service-plan-pricing.util';
 import { S3Service } from '@common/services/s3.service';
-import { PriceResolverService } from '../../store/products/services/price-resolver.service';
+import {
+  PriceResolverService,
+  servicePricingFieldsOf,
+} from '../../store/products/services/price-resolver.service';
 import {
   resolveDefaultSaleUnit,
   resolveDefaultSaleUnits,
@@ -1485,10 +1488,16 @@ export class CatalogService {
       is_plan: isPlanProduct(product),
       service_duration_minutes: product.service_duration_minutes,
       service_duration_unit: product.service_duration_unit ?? null,
+      // QUI-1090 (B1): hora de llegada de un servicio de varios días.
+      service_arrival_time: product.service_arrival_time ?? null,
       rental_pricing_mode: product.rental_pricing_mode ?? null,
       service_modality: product.service_modality,
       booking_mode: product.booking_mode,
       preparation_time_minutes: product.preparation_time_minutes ?? null,
+      // QUI-1090 (P1-1): campos de la regla «se reserva por fecha» para el carrito invitado.
+      requires_station: product.requires_station === true,
+      service_pricing_type: product.service_pricing_type ?? null,
+      plan_duration_days: isPlanProduct(product) ? product.plan_duration_days : null,
     };
   }
 
@@ -1639,6 +1648,8 @@ export class CatalogService {
       requires_booking: product.requires_booking,
       service_duration_minutes: product.service_duration_minutes,
       service_duration_unit: product.service_duration_unit ?? null,
+      // QUI-1090 (B1): hora de llegada de un servicio de varios días.
+      service_arrival_time: product.service_arrival_time ?? null,
       rental_pricing_mode: product.rental_pricing_mode ?? null,
       // The booking page asks the station availability (and its station_id) only when this holds.
       requires_station: product.requires_station === true,
@@ -1647,6 +1658,8 @@ export class CatalogService {
       preparation_time_minutes: product.preparation_time_minutes ?? null,
       // QUI-1060 F2: la ficha pide la ficha del plan (`plans/:id`) solo cuando esto es true.
       is_plan: isPlanProduct(product),
+      // QUI-1090 (P2-2): el frontend decide «se reserva por fecha» con la misma regla del backend.
+      service_pricing_type: product.service_pricing_type ?? null,
       plan_duration_days: isPlanProduct(product) ? product.plan_duration_days : null,
       plan_duration_nights: isPlanProduct(product) ? (product.plan_duration_nights ?? null) : null,
     };
@@ -2185,6 +2198,7 @@ export class CatalogService {
           sale_price:
             product.sale_price != null ? Number(product.sale_price) : null,
           track_inventory: product.track_inventory,
+          ...servicePricingFieldsOf(product),
         },
         variant: variant
           ? {
@@ -2196,6 +2210,9 @@ export class CatalogService {
               sale_price:
                 variant.sale_price != null ? Number(variant.sale_price) : null,
               track_inventory_override: variant.track_inventory_override,
+              service_pricing_type: variant.service_pricing_type ?? null,
+              service_duration_minutes:
+                variant.service_duration_minutes ?? null,
             }
           : undefined,
       },

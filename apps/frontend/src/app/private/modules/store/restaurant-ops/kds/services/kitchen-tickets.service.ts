@@ -275,6 +275,8 @@ export class KitchenTicketsService {
         return 'Entregado';
       case 'cancelled':
         return 'Cancelado';
+      case 'expired':
+        return 'Vencido';
     }
   }
 

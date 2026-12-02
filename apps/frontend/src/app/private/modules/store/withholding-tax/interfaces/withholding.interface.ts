@@ -74,6 +74,19 @@ export interface PreviewWithholdingRequest {
   customer_id?: number;
   ivaAmount?: number;
   year?: number;
+  /**
+   * QUI-576 — sólo `role='suffered'`: grupos por tipo de operación (bienes /
+   * servicios), igual que el cobro del POS. Sin `items`, un solo grupo.
+   */
+  items?: PreviewWithholdingItem[];
+}
+
+/** QUI-576 — un grupo de líneas del carrito para el preview de retención. */
+export interface PreviewWithholdingItem {
+  /** `products.product_type`; sólo `'service'` cuenta como servicio. */
+  product_type?: string | null;
+  base: number;
+  ivaAmount?: number;
 }
 
 /** `data` payload of the preview response (unwrapped from ResponseService). */

@@ -143,6 +143,10 @@ import {
   isOrderFullyPaid,
 } from '../../payments/services/payment-validator.service';
 import {
+  paymentWithheldDecimal,
+  settledPaymentDecimal,
+} from '../../payments/utils/payment-settled-amount.util';
+import {
   normalizePaymentLegs,
   type NormalizedLeg,
   type PaymentLegMethodInfo,
@@ -168,6 +172,7 @@ import {
 import { mergeStoreSettingsWithDefaults } from '../../settings/defaults/default-store-settings';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import { releaseOrderPromotionUsage } from '../../promotions/promotion-usage.util';
+import { OrderLineBookingsService } from '../../reservations/order-line-bookings.service';
 
 type OrderState = order_state_enum;
 
@@ -531,6 +536,9 @@ export class OrderFlowService {
     // los specs históricos. Sin resolver, `emitLegPaymentReceivedEvents`
     // degrada a retención vacía (`logger.warn`), nunca falla el cobro.
     @Optional() private readonly withholdingFlow?: WithholdingFlowService,
+    // QUI-1089 (P1-1): cancelar la orden cancela sus reservas activas y
+    // libera estación/profesional en la misma transacción. Posición final.
+    @Optional() private readonly orderLineBookings?: OrderLineBookingsService,
   ) {}
 
   /**
@@ -1007,7 +1015,7 @@ export class OrderFlowService {
         orderBy: { id: 'asc' },
         include: {
           stores: { select: { id: true, organization_id: true, industries: true } },
-          payments: { select: { state: true, amount: true } },
+          payments: { select: { state: true, amount: true, withheld_amount: true } },
           order_items: {
             include: {
               products: { select: { product_type: true, requires_serial_numbers: true } },
@@ -1345,7 +1353,7 @@ export class OrderFlowService {
         grand_total: true,
         remaining_balance: true,
         payment_form: true,
-        payments: { select: { state: true, amount: true } },
+        payments: { select: { state: true, amount: true, withheld_amount: true } },
         stores: { select: { organization_id: true } },
       },
     });
@@ -3698,7 +3706,9 @@ export class OrderFlowService {
     const order = await this.getOrder(orderId);
     const gross = (order.payments ?? [])
       .filter((p) => SETTLED_PAYMENT_STATES.has(p.state))
-      .reduce((sum, p) => sum.plus(new Prisma.Decimal(p.amount ?? 0)), new Prisma.Decimal(0));
+      // QUI-576 — lo SALDADO (neto + retención sufrida). `refunds.amount` es el
+      // valor documental (bruto), así que se resta contra lo saldado.
+      .reduce((sum, p) => sum.plus(settledPaymentDecimal(p)), new Prisma.Decimal(0));
     const refunds = await this.prisma.refunds.findMany({
       where: { order_id: orderId, state: 'completed' },
       select: { amount: true },
@@ -3833,7 +3843,7 @@ export class OrderFlowService {
     if (['cancelled', 'refunded'].includes(order.state)) return;
     if (requireSplit && !order.active_financial_split_id) return;
     const paid = order.payments.filter((p) => ['succeeded', 'captured'].includes(p.state))
-      .reduce((sum, p) => sum.plus(p.amount), new Prisma.Decimal(0));
+      .reduce((sum, p) => sum.plus(settledPaymentDecimal(p)), new Prisma.Decimal(0));
     if (paid.lt(order.grand_total)) return;
     const table = await this.prisma.table_sessions.findFirst({ where: { order_id: orderId, store_id: order.store_id }, select: { id: true } });
     if (!requireSplit && !table && !serviceSession) return;
@@ -3948,7 +3958,7 @@ export class OrderFlowService {
         const settledBeforeConfirm = order.payments.reduce(
           (sum, payment) =>
             ['succeeded', 'captured'].includes(payment.state)
-              ? sum.plus(payment.amount)
+              ? sum.plus(settledPaymentDecimal(payment))
               : sum,
           new Prisma.Decimal(0),
         );
@@ -3983,8 +3993,9 @@ export class OrderFlowService {
       const settledAfterConfirm = order.payments.reduce((sum, payment) => {
         const effectiveState =
           payment.id === pendingPayment?.id ? 'succeeded' : payment.state;
+        // QUI-576: lo saldado incluye la retención sufrida del pago.
         return ['succeeded', 'captured'].includes(effectiveState)
-          ? sum.plus(payment.amount)
+          ? sum.plus(settledPaymentDecimal(payment))
           : sum;
       }, new Prisma.Decimal(0));
       const remainingAfterConfirm = Prisma.Decimal.max(
@@ -4036,7 +4047,7 @@ export class OrderFlowService {
       ['succeeded', 'captured'].includes(payment.state),
     );
     const settledTotal = settledPayments.reduce(
-      (sum, payment) => sum.plus(payment.amount),
+      (sum, payment) => sum.plus(settledPaymentDecimal(payment)),
       new Prisma.Decimal(0),
     );
     if (
@@ -5707,7 +5718,10 @@ export class OrderFlowService {
       if (!latest) {
         return;
       }
-      // The waiter may hand off only a ready dish. A delivered remisión is
+      // The waiter may hand off only a ready dish. QUI-761 P2-1: an `expired`
+      // dish is also deliverable from the order (`canDeliverItem`), but its
+      // KDS row stays `expired` (history of the closed business day): only
+      // `delivered_at` is stamped on the line. A delivered remisión is
       // different: the customer already received the order, so the order-side
       // delivery fact wins even if KDS still says pending/in_preparation.
       // Modo cocina fisico: no hay tablero que marque `ready`; una fila
@@ -6083,6 +6097,11 @@ export class OrderFlowService {
     }
     const wasFired = base.wasFired;
     const preparedFired = wasFired && item.products?.product_type === 'prepared';
+    // QUI-761 — `expired` deliberately falls into the disposition branch, like
+    // `in_preparation`/`ready`: an expired dish may have been cooked before the
+    // business day closed, so staff choose whether to reuse or waste the
+    // ingredients. Its KDS row still yields to `cancelled` via
+    // `cancelLatestKitchenItemInTx`.
     const isPendingTicket = wasFired && base.ticketStatus === 'pending';
     const requiresCancellationType = preparedFired && !isPendingTicket;
     const result = { ...base, preparedFired, isPendingTicket, requiresCancellationType };
@@ -6091,8 +6110,11 @@ export class OrderFlowService {
         ...result,
         blocked: {
           code: ErrorCodes.TABLE_SESSION_ADD_ITEMS_INVALID,
+          // QUI-761 — an expired dish never reached the customer: own wording.
           message:
-            'El plato ya está en preparación o más avanzado: elige reutilizar los insumos o desecharlos antes de cancelar.',
+            base.latestKitchenItemStatus === 'expired'
+              ? 'El plato venció sin entregarse: elige reutilizar o desechar los insumos.'
+              : 'El plato ya está en preparación o más avanzado: elige reutilizar los insumos o desecharlos antes de cancelar.',
           phase: 'cancellation_type',
         },
       };
@@ -6604,8 +6626,13 @@ export class OrderFlowService {
   /**
    * Sincronía cancelado orden↔cocina (regla del dueño): toda cancelación de
    * una línea del lado orden deja su ÚLTIMA fila `kitchen_ticket_items` en
-   * `cancelled`, sea cual sea su estado (pending, in_preparation, ready y
-   * también `delivered`), dentro de la misma tx del llamador.
+   * `cancelled`, sea cual sea su estado (pending, in_preparation, ready,
+   * `expired` y también `delivered`), dentro de la misma tx del llamador.
+   * QUI-761 — `expired` cede aquí a propósito: es terminal para el KDS (sus
+   * transiciones, el refund y el cierre de filas superadas no lo tocan), pero
+   * cancelar la línea u orden lo pasa a `cancelled` como a cualquier fila
+   * viva; la disposición reuse/waste la elige el personal (puede haberse
+   * cocinado antes del cierre).
    *
    * `KitchenFireService.cancelTicketItemInTx` rechaza `delivered`, así que
    * acá se escribe directo la fila por PK y se recalcula el encabezado con la
@@ -8029,6 +8056,9 @@ export class OrderFlowService {
     // CLAIM + payment-cancel + KDS/item branch + metadata write share ONE
     // transaction so they commit atomically (pattern of reactivateOrder).
     const cancelledTicketIds: number[] = [];
+    // QUI-1089 r2 P2-4: bookings kept because they hold a deposit; the
+    // response tells the operator to cancel them from Reservations.
+    let keptBookingsWithDeposit: Array<{ id: number; booking_number: string }> = [];
     const updatedTicketIds: number[] = [];
     const preparedStockAfterCommit: Array<() => void> = [];
     const preparedDispositions: Array<{
@@ -8085,6 +8115,7 @@ export class OrderFlowService {
         }
         cancellationRefund = await this.refundFlowService.recordCancellationCashRefund(
           tx, freshOrder, cashReversal.paymentIds, cashReversal.amount, dto.reason,
+          cashReversal.withheld,
         );
       }
       // ADR-12: CxC fiada — anula el saldo no cobrado y convierte cada abono
@@ -8099,6 +8130,7 @@ export class OrderFlowService {
         ...nonCashLegs.map((leg) => ({
           payment_id: leg.payment_id,
           amount: leg.amount,
+          withheld_amount: leg.withheld_amount,
           method_label: `pago #${leg.payment_id} (${leg.method_type ?? 'método desconocido'})`,
           method_type: leg.method_type,
         })),
@@ -8113,7 +8145,8 @@ export class OrderFlowService {
           freshOrder,
           pendingLegs,
           dto.reason,
-          cashReversal ? cashReversal.amount : new Prisma.Decimal(0),
+          // QUI-576 — lo documental ya planeado (dinero + retención reversada).
+          cashReversal ? cashReversal.amount.plus(cashReversal.withheld) : new Prisma.Decimal(0),
         );
       }
       // ATOMIC CLAIM — the conditional UPDATE is the source of truth that
@@ -8142,6 +8175,16 @@ export class OrderFlowService {
       // La venta no ocurrió: devuelve el uso de sus promociones para que no
       // agote el `usage_limit` (el historial en order_promotions se conserva).
       await releaseOrderPromotionUsage(tx, orderId);
+
+      // QUI-1089 (P1-1): la orden cancelada no deja reservas ocupando la
+      // estación o al profesional. Una reserva con anticipo se conserva: su
+      // dinero se liquida desde la reserva (`ReservationsService.cancel`).
+      const bookingOutcome = await this.orderLineBookings?.cancelOrderBookings(tx, {
+        storeId: freshOrder.store_id,
+        orderId,
+        skipWithDeposit: true,
+      });
+      keptBookingsWithDeposit = bookingOutcome?.keptWithDeposit ?? [];
 
       // Winner (ADR-13): cancel pending attempts plus EVERY received leg
       // (`succeeded`/`captured`) — the cash legs the cash-out just returned
@@ -8292,7 +8335,9 @@ export class OrderFlowService {
 
       // Sincronía cancelado orden↔cocina: con la orden cancelada NINGUNA fila
       // KDS puede seguir viva ni `delivered` (líneas no `prepared`, tickets ya
-      // entregados y cualquier fila que las ramas de arriba no cubrieran).
+      // entregados, filas `expired` (QUI-761: ceden a `cancelled` como
+      // cualquier fila viva, con la disposición que eligió el personal) y
+      // cualquier fila que las ramas de arriba no cubrieran).
       // Los tickets con filas vivas pasan a `cancelled` y se emiten post-commit.
       const liveKdsRows = await tx.kitchen_ticket_items.findMany({
         where: {
@@ -8455,18 +8500,29 @@ export class OrderFlowService {
       `Order #${orderId} cancelled: ${dto.reason} ` +
         `(kitchenDisposition=${dto.kitchenDisposition ?? 'n/a'} ticketsCancelled=${cancelledTicketIds.length})`,
     );
+    const warnings: string[] = [];
     if (unadjusted.length > 0) {
       const numbers = unadjusted
         .map((entry) => entry.order_number ?? `#${entry.production_order_id}`)
         .join(', ');
+      warnings.push(
+        `La venta se canceló, pero lo producido no se pudo ajustar. Ajústalo desde ${
+          unadjusted.length === 1 ? 'la orden' : 'las órdenes'
+        } de producción ${numbers}.`,
+      );
+    }
+    for (const booking of keptBookingsWithDeposit) {
+      warnings.push(`La reserva ${booking.booking_number} tiene anticipo; cancélala desde Reservas.`);
+    }
+    if (keptBookingsWithDeposit.length > 0) {
       return {
         ...updatedOrder,
-        warnings: [
-          `La venta se canceló, pero lo producido no se pudo ajustar. Ajústalo desde ${
-            unadjusted.length === 1 ? 'la orden' : 'las órdenes'
-          } de producción ${numbers}.`,
-        ],
+        warnings,
+        kept_booking_ids: keptBookingsWithDeposit.map((booking) => booking.id),
       };
+    }
+    if (warnings.length > 0) {
+      return { ...updatedOrder, warnings };
     }
     return updatedOrder;
   }
@@ -8693,6 +8749,9 @@ export class OrderFlowService {
     payments: { id: number; state: string }[];
   }, client: Prisma.TransactionClient | StorePrismaService = this.prisma): Promise<{
     amount: Prisma.Decimal;
+    /** QUI-576 — retención sufrida que saldaron esos pagos (Σ `withheld_amount`).
+     * No sale del cajón: el reembolso documental la reversa contra la 1355xx. */
+    withheld: Prisma.Decimal;
     paymentIds: number[];
     /** Desglose por pago en efectivo (un movimiento de caja por pago). */
     payments: { id: number; amount: Prisma.Decimal }[];
@@ -8711,7 +8770,7 @@ export class OrderFlowService {
           system_payment_method: { type: { in: CASH_METHOD_ENUM_VALUES } },
         },
       },
-      select: { id: true, amount: true },
+      select: { id: true, amount: true, withheld_amount: true },
     });
     if (cashPayments.length === 0) {
       return null;
@@ -8727,8 +8786,14 @@ export class OrderFlowService {
       return null;
     }
 
+    const withheld = cashPayments.reduce(
+      (acc, p) => acc.plus(paymentWithheldDecimal(p)),
+      new Prisma.Decimal(0),
+    );
+
     return {
       amount,
+      withheld,
       paymentIds: cashPayments.map((p) => p.id),
       payments: cashPayments.map((p) => ({
         id: p.id,
@@ -8752,7 +8817,7 @@ export class OrderFlowService {
    */
   private async resolveCancelNonCashLegs(order: {
     payments: { id: number; state: string }[];
-  }, tx: Prisma.TransactionClient | StorePrismaService): Promise<{ payment_id: number; amount: Prisma.Decimal; method_type: string | null }[]> {
+  }, tx: Prisma.TransactionClient | StorePrismaService): Promise<{ payment_id: number; amount: Prisma.Decimal; withheld_amount: Prisma.Decimal; method_type: string | null }[]> {
     const receivedIds = order.payments
       .filter((p) => p.state === 'succeeded' || p.state === 'captured')
       .map((p) => p.id);
@@ -8772,6 +8837,7 @@ export class OrderFlowService {
       select: {
         id: true,
         amount: true,
+        withheld_amount: true,
         store_payment_method: {
           select: { system_payment_method: { select: { type: true } } },
         },
@@ -8780,6 +8846,7 @@ export class OrderFlowService {
     return rows.map((row) => ({
       payment_id: row.id,
       amount: new Prisma.Decimal(row.amount as any),
+      withheld_amount: paymentWithheldDecimal(row),
       method_type: row.store_payment_method?.system_payment_method?.type ?? null,
     }));
   }
@@ -9426,7 +9493,7 @@ export class OrderFlowService {
           grand_total: true,
           remaining_balance: true,
           payment_form: true,
-          payments: { select: { state: true, amount: true } },
+          payments: { select: { state: true, amount: true, withheld_amount: true } },
         },
       });
       for (const candidate of candidates ?? []) {
@@ -11834,7 +11901,7 @@ export class OrderFlowService {
           delivery_type: true,
           grand_total: true,
           active_financial_split_id: true,
-          payments: { select: { state: true, amount: true } },
+          payments: { select: { state: true, amount: true, withheld_amount: true } },
         },
       });
       // cod-auto-invoicing S2 — un domicilio se factura al ENTREGARSE y
@@ -11850,10 +11917,8 @@ export class OrderFlowService {
 
       const paid = (order.payments ?? [])
         .filter((p) => p.state === 'succeeded' || p.state === 'captured')
-        .reduce(
-          (sum, p) => sum.plus(new Prisma.Decimal(p.amount ?? 0)),
-          new Prisma.Decimal(0),
-        );
+        // QUI-576 — lo SALDADO (neto + retención sufrida), no sólo el neto.
+        .reduce((sum, p) => sum.plus(settledPaymentDecimal(p)), new Prisma.Decimal(0));
       if (paid.lt(new Prisma.Decimal(order.grand_total ?? 0))) return;
 
       const latestInvoice = await this.prisma.invoices.findFirst({
@@ -11981,6 +12046,7 @@ export class OrderFlowService {
             select: {
               state: true,
               amount: true,
+              withheld_amount: true,
               created_at: true,
               gateway_response: true,
             },
@@ -11999,8 +12065,9 @@ export class OrderFlowService {
       const collected = (order.payments ?? []).filter(
         (p) => p.state === 'succeeded' || p.state === 'captured',
       );
+      // QUI-576 — lo SALDADO (neto + retención sufrida), no sólo el neto.
       const paid = collected.reduce(
-        (sum, p) => sum.plus(new Prisma.Decimal(p.amount ?? 0)),
+        (sum, p) => sum.plus(settledPaymentDecimal(p)),
         new Prisma.Decimal(0),
       );
       if (paid.lt(new Prisma.Decimal(order.grand_total ?? 0))) return;

@@ -1,6 +1,7 @@
 import { WorkflowAiDef, WorkflowDefinitionV1, WorkflowFieldDef, WorkflowStageDef } from '../../../../../shared/workflows/contract/workflow-contract';
 import { validateWorkflowDefinition } from '../../../../../shared/workflows/contract/workflow-validator';
 import {
+  aiNodeName,
   conditionFieldOptions,
   describeWait,
   STAGE_TYPE_ICON,
@@ -178,5 +179,16 @@ describe('workflow-editor.utils — posiciones del lienzo (P5.1)', () => {
       fields: [],
       stages: out,
     }).valid).toBeTrue();
+  });
+});
+
+describe('workflow-editor.utils — nodos de IA (QUI-1094)', () => {
+  it('aiNodeName nombra el nodo por su tarea', () => {
+    expect(aiNodeName('draft')).toBe('LLM');
+    expect(aiNodeName('classify')).toBe('Decisión IA');
+    expect(aiNodeName('decide')).toBe('Decisión IA');
+    expect(aiNodeName('extract')).toBe('Paso de IA');
+    expect(aiNodeName('transcribe')).toBe('Transcripción');
+    expect(aiNodeName('speak')).toBe('Voz');
   });
 });

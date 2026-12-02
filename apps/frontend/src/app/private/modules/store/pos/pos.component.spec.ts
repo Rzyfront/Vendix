@@ -1,5 +1,5 @@
 import { signal } from '@angular/core';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { PosComponent, resolvePosPaymentCustomerName } from './pos.component';
 
 describe('POS paid-order customer name', () => {
@@ -52,7 +52,6 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
       mode: signal('create-payment'),
       initialEntrega: signal(null),
       cartSummary: () => ({ subtotal: 100, taxAmount: 0, discountAmount: 0, total: 100 }),
-      firePendingBookingsAfterDraft: jasmine.createSpy('firePendingBookingsAfterDraft'),
       toastService: { success: jasmine.createSpy('success') },
       clearCartAfterCompletedSale: jasmine.createSpy('clearCartAfterCompletedSale'),
       focusSearchSoon: jasmine.createSpy('focusSearchSoon'),
@@ -318,5 +317,101 @@ describe('POS apply customer tier from the order', () => {
     component.onApplyCustomerTier();
     expect(toastService.error).toHaveBeenCalledWith('El cliente ya no tiene una tarifa asignada');
     expect(cartService.applyTierToCartItems).not.toHaveBeenCalled();
+  });
+});
+
+describe('POS agenda un servicio desde la grilla (QUI-1089)', () => {
+  const destroyRef = { onDestroy: () => () => undefined };
+  const stationBooking = { booking_id: 41, date: '2026-12-02', start_time: '09:00', end_time: '09:30' };
+  const newSchedule = { station_id: 3, date: '2026-12-02', start_time: '09:00', end_time: '09:30' };
+  const line = (id: string, productId: number, booking: any) => ({
+    id,
+    product: { id: String(productId), name: `Producto ${productId}` },
+    quantity: 1,
+    booking,
+  });
+  const harness = (scheduleResult: any, blocker: string | null = null) => {
+    const component = Object.create(PosComponent.prototype) as any;
+    const cartService = {
+      stationBookingOrderBlocker: jasmine.createSpy('stationBookingOrderBlocker').and.returnValue(blocker),
+      scheduleServiceLine: jasmine.createSpy('scheduleServiceLine').and.returnValue(scheduleResult),
+      addPendingBooking: jasmine.createSpy('addPendingBooking').and.returnValue(of(null)),
+    };
+    Object.assign(component, {
+      cartBookingsFromChild: signal(new Map()),
+      cartService,
+      selectedCustomer: signal({ id: 99 }),
+      pendingBookingProduct: signal({ id: 968, name: 'Cambio de aceite', requires_station: true }),
+      pendingBookingVariant: signal(null),
+      showReservationModal: signal(true),
+      stationPersistBusy: signal(false),
+      focusSearchSoon: () => undefined,
+      toastService: { success: jasmine.createSpy('success'), error: jasmine.createSpy('error') },
+      destroyRef,
+    });
+    return { component, cartService };
+  };
+
+  it('guarda la agenda en el carrito y cierra el agendador', () => {
+    const state = { items: [line('new', 968, newSchedule)] };
+    const { component, cartService } = harness(of({ state, bookingId: 0 }));
+    component.onPosServiceScheduled({ ...newSchedule });
+    const args = cartService.scheduleServiceLine.calls.mostRecent().args[0];
+    expect(args.block).toEqual(jasmine.objectContaining({ product_id: 968, station_id: 3, customer_id: 99 }));
+    expect(args.line.booking).toBeUndefined();
+    expect(component.showReservationModal()).toBeFalse();
+    expect(component.stationPersistBusy()).toBeFalse();
+    expect([...component.cartBookingsFromChild().keys()]).toEqual(['new']);
+    expect(component.toastService.error).not.toHaveBeenCalled();
+  });
+
+  it('si el servidor rechaza, muestra el mensaje y deja el agendador abierto', () => {
+    const { component } = harness(
+      throwError(() => ({ status: 409, error: { error_code: 'STATION_008', message: 'Ese horario se cruza con otra asignación.' } })),
+    );
+    component.onPosServiceScheduled({ ...newSchedule });
+    expect(component.toastService.error).toHaveBeenCalledTimes(1);
+    expect(component.showReservationModal()).toBeTrue();
+    expect(component.stationPersistBusy()).toBeFalse();
+    expect(component.cartBookingsFromChild().size).toBe(0);
+  });
+
+  it('el bloqueo de estación con adiciones se mantiene y no llama al carrito', () => {
+    const { component, cartService } = harness(of(null), 'No admite adiciones');
+    component.onPosServiceScheduled({ ...newSchedule });
+    expect(component.toastService.error).toHaveBeenCalledWith('No admite adiciones');
+    expect(cartService.scheduleServiceLine).not.toHaveBeenCalled();
+  });
+
+  it('reagendar una reserva guardada no pasa por el bloqueo de estación', () => {
+    const state = { items: [line('x', 968, stationBooking)] };
+    const { component, cartService } = harness(of({ state, bookingId: 41 }), 'No admite adiciones');
+    component.onPosServiceScheduled({ ...stationBooking });
+    expect(cartService.stationBookingOrderBlocker).not.toHaveBeenCalled();
+    expect(cartService.scheduleServiceLine).toHaveBeenCalledTimes(1);
+  });
+
+  // P3-4
+  it('la línea agregada a la orden en curso se identifica por su booking_id', () => {
+    const component = Object.create(PosComponent.prototype) as any;
+    Object.assign(component, {
+      cartBookingsFromChild: signal(new Map()),
+      cartService: { addPendingBooking: jasmine.createSpy('addPendingBooking').and.returnValue(of(null)) },
+      selectedCustomer: signal(null),
+      pendingBookingProduct: signal(null),
+      pendingBookingVariant: signal(null),
+      toastService: { success: jasmine.createSpy('success') },
+      destroyRef,
+    });
+    const state = {
+      items: [line('new', 968, { ...stationBooking, booking_id: 42 }), line('other', 1, undefined)],
+    };
+    component.afterScheduledServiceAdded(
+      { id: 968, name: 'Cambio de aceite' },
+      null,
+      { ...stationBooking, booking_id: 42, station_id: 3 },
+      state,
+    );
+    expect([...component.cartBookingsFromChild().keys()]).toEqual(['new']);
   });
 });

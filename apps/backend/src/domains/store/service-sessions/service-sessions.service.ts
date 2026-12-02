@@ -4,7 +4,12 @@ import { entity_type_enum, order_items, Prisma } from '@prisma/client';
 import { filter } from 'rxjs';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
-import { resolveFullTaxRowsByProductId } from '../orders/utils/catalog-line-pricing.util';
+import {
+  CatalogPriceProduct,
+  CatalogPriceVariant,
+  resolveCatalogUnitPrice,
+  resolveFullTaxRowsByProductId,
+} from '../orders/utils/catalog-line-pricing.util';
 import {
   addSessionExtensionLine,
   buildSessionGrossTaxedLine,
@@ -70,7 +75,7 @@ const OPEN_RENTAL_ORDER_STATES = ['draft', 'created', 'pending_payment'] as cons
  * `remaining_balance`/`total_paid` are not maintained for booking orders (`OrdersService.create`
  * leaves the schema default 0), so an unpaid booking would otherwise read as settled.
  */
-function rentalOrderBalance(row: { state: string; grand_total: Prisma.Decimal | number | string | null; payments: ReadonlyArray<{ state: string; amount: Prisma.Decimal | number | string }> }) {
+function rentalOrderBalance(row: { state: string; grand_total: Prisma.Decimal | number | string | null; payments: ReadonlyArray<{ state: string; amount: Prisma.Decimal | number | string; withheld_amount: Prisma.Decimal | number | string }> }) {
   const paidCents = toCents(getSettledOrderAmount(row));
   const owedCents = row.state === 'cancelled' ? 0 : Math.max(0, toCents(row.grand_total) - paidCents);
   return { paidCents, owedCents };
@@ -107,18 +112,14 @@ export type PriceRow = { sale_price?: Prisma.Decimal | number | null; is_on_sale
 
 /**
  * Precio publicado con la misma escalera que la mesa y el POS: oferta de la variante →
- * precio propio de la variante → oferta del producto → precio base.
+ * precio propio de la variante → oferta del producto → precio base. QUI-1090 (r3 P1-A):
+ * delega en la función común, que multiplica la tarifa de un servicio `per_hour` por sus horas.
  */
 function catalogUnitPrice(
-  product: PriceRow & { base_price: Prisma.Decimal | number | null },
-  variant?: (PriceRow & { price_override?: Prisma.Decimal | number | null }) | null,
+  product: CatalogPriceProduct,
+  variant?: CatalogPriceVariant | null,
 ): number {
-  const variantSale = variant?.is_on_sale === true ? Number(variant.sale_price ?? 0) : 0;
-  if (variantSale > 0) return variantSale;
-  const override = Number(variant?.price_override ?? NaN);
-  if (Number.isFinite(override) && override > 0) return override;
-  const sale = product.is_on_sale === true ? Number(product.sale_price ?? 0) : 0;
-  return sale > 0 ? sale : Number(product.base_price ?? 0);
+  return resolveCatalogUnitPrice(product, variant);
 }
 
 /** Fin previsto de un walk-in: el indicado si es futuro; si no, ahora + duración del servicio (o 60 min). */
@@ -236,7 +237,7 @@ export class ServiceSessionsService {
     });
     const [stationService, product] = await Promise.all([
       this.prisma.service_station_services.findFirst({ where: { store_id: storeId, station_id: stationId, product_id: productId } }),
-      this.prisma.products.findFirst({ where: { id: productId, store_id: storeId }, select: { id: true, name: true, base_price: true, sale_price: true, is_on_sale: true, product_type: true, state: true, booking_mode: true, service_duration_minutes: true, buffer_minutes: true, rental_pricing_mode: true } }),
+      this.prisma.products.findFirst({ where: { id: productId, store_id: storeId }, select: { id: true, name: true, base_price: true, sale_price: true, is_on_sale: true, product_type: true, service_pricing_type: true, state: true, booking_mode: true, service_duration_minutes: true, buffer_minutes: true, rental_pricing_mode: true } }),
     ]);
     if (!station || product?.product_type !== 'service') {
       throw new VendixHttpException(ErrorCodes.STATION_001);
@@ -245,7 +246,7 @@ export class ServiceSessionsService {
     const variant = dto.product_variant_id
       ? await this.prisma.product_variants.findFirst({
           where: { id: dto.product_variant_id, product_id: productId },
-          select: { id: true, name: true, sku: true, price_override: true, sale_price: true, is_on_sale: true, service_duration_minutes: true },
+          select: { id: true, name: true, sku: true, price_override: true, sale_price: true, is_on_sale: true, service_duration_minutes: true, service_pricing_type: true },
         })
       : null;
     if (dto.product_variant_id && !variant) {
@@ -1197,7 +1198,7 @@ export class ServiceSessionsService {
           if (lockedRental.state !== 'cancelled') {
             const rentalTotals = await tx.orders.findFirst({
               where: { id: rentalOrderId, store_id: storeId },
-              select: { customer_id: true, grand_total: true, payments: { select: { amount: true, state: true } } },
+              select: { customer_id: true, grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
             });
             if (rentalTotals) {
               remaining += centsToAmount(rentalOrderBalance({ ...rentalTotals, state: lockedRental.state }).owedCents);
@@ -1246,7 +1247,7 @@ export class ServiceSessionsService {
           const rental = await lockOrderLifecycle(tx, rentalOrderId, storeId);
           const rentalTotals = await tx.orders.findFirst({
             where: { id: rentalOrderId, store_id: storeId },
-            select: { grand_total: true, payments: { select: { amount: true, state: true } } },
+            select: { grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
           });
           const rentalPaidCents = rentalTotals ? rentalOrderBalance({ ...rentalTotals, state: rental.state }).paidCents : 0;
           if ((OPEN_RENTAL_ORDER_STATES as readonly string[]).includes(rental.state) && rentalPaidCents === 0) {
@@ -1587,7 +1588,7 @@ export class ServiceSessionsService {
     const rentalOrder = session.rental_order_id
       ? await this.prisma.orders.findFirst({
           where: { id: session.rental_order_id, store_id: storeId },
-          select: { id: true, state: true, grand_total: true, payments: { select: { amount: true, state: true } } },
+          select: { id: true, state: true, grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
         })
       : null;
     const rentalBalance = rentalOrder ? rentalOrderBalance(rentalOrder) : null;
@@ -1858,7 +1859,7 @@ export class ServiceSessionsService {
     const variant = dto.product_variant_id
       ? await tx.product_variants.findFirst({
           where: { id: dto.product_variant_id, product_id: product.id },
-          select: { id: true, name: true, sku: true, price_override: true, is_on_sale: true, sale_price: true, track_inventory_override: true },
+          select: { id: true, name: true, sku: true, price_override: true, is_on_sale: true, sale_price: true, track_inventory_override: true, service_pricing_type: true, service_duration_minutes: true },
         })
       : null;
     if (dto.product_variant_id && !variant) {

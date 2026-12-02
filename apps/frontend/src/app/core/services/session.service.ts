@@ -8,7 +8,34 @@ export type LogoutReason =
   | 'explicit'
   | 'session_expired'
   | 'token_refresh_failed'
-  | 'token_refresh_timeout';
+  | 'token_refresh_timeout'
+  // QUI-1093: tope de usuarios conectados a la vez del plan.
+  | 'session_closed_by_owner'
+  | 'session_limit_reached'
+  | 'store_inactive';
+
+/**
+ * QUI-1093: aviso que sobrevive a la recarga completa del cierre de sesión y
+ * que el login muestra al volver (ver `consumeSessionNotice`).
+ */
+export const SESSION_NOTICE_STORAGE_KEY = 'vendix_session_notice';
+
+const SESSION_NOTICES: Partial<Record<LogoutReason, string>> = {
+  session_closed_by_owner:
+    'El dueño de la tienda cerró tu sesión para entrar, porque el plan alcanzó su límite de usuarios conectados a la vez.',
+  session_limit_reached:
+    'Tu sesión se cerró porque la tienda alcanzó el límite de usuarios conectados a la vez de su plan.',
+  store_inactive:
+    'Tu sesión se cerró porque la tienda está inactiva. Elige otra tienda o pide que la reactiven.',
+};
+
+/** Lee y borra el aviso pendiente del último cierre de sesión. */
+export function consumeSessionNotice(): string | null {
+  if (typeof sessionStorage === 'undefined') return null;
+  const notice = sessionStorage.getItem(SESSION_NOTICE_STORAGE_KEY);
+  if (notice) sessionStorage.removeItem(SESSION_NOTICE_STORAGE_KEY);
+  return notice;
+}
 
 /**
  * SessionService - Coordina el cierre de sesión de forma centralizada.
@@ -111,6 +138,16 @@ export class SessionService {
           'Sesión expirada',
         );
         break;
+      case 'session_closed_by_owner':
+      case 'session_limit_reached':
+      case 'store_inactive': {
+        const notice = SESSION_NOTICES[reason] ?? '';
+        this.toast.warning(notice, 'Sesión cerrada', 6000);
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem(SESSION_NOTICE_STORAGE_KEY, notice);
+        }
+        break;
+      }
     }
   }
 

@@ -17,6 +17,8 @@ import { environment } from '../../../../../../../../environments/environment';
 import { debounceTime, Subject, switchMap, of } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
+import { formatArrivalTime, isDateOnlyBookingService } from '../../../utils/service-duration.util';
+
 @Component({
   selector: 'app-quick-book-from-slot-modal',
   standalone: true,
@@ -81,6 +83,13 @@ export class QuickBookFromSlotModalComponent {
       !this.selectedCustomer(),
   );
   private destroyRef = inject(DestroyRef);
+
+  /**
+   * QUI-1090 D / P1-2: a service booked by date (one day or more, free booking, no station)
+   * starts on the clicked date and the clicked hour is ignored; any other mode keeps the hour.
+   */
+  readonly isDaysService = computed(() => isDateOnlyBookingService(this.selectedService()));
+  readonly arrivalLabel = computed(() => formatArrivalTime(this.selectedService()));
 
   readonly wizardSteps: StepsLineItem[] = [
     { label: 'Servicio' },
@@ -280,12 +289,15 @@ export class QuickBookFromSlotModalComponent {
     if (!this.selectedService() || !this.selectedCustomer()) return;
 
     this.submitting.set(true);
+    // A day-long service sends no time: the backend derives it (arrival time when configured).
+    const times = this.isDaysService()
+      ? {}
+      : { start_time: this.prefilledTime(), end_time: this.getEndTime() };
     this.reservationsService.createReservation({
       customer_id: this.selectedCustomer().id,
       product_id: this.selectedService().id,
       date: this.prefilledDate(),
-      start_time: this.prefilledTime(),
-      end_time: this.getEndTime(),
+      ...times,
       notes: this.notes() || undefined,
       channel: 'pos',
       provider_id: this.selectedProvider()?.id || undefined,

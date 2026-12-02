@@ -217,6 +217,7 @@ export class GuestOrderPrintService {
       ready: 'Listo',
       delivered: 'Entregado',
       cancelled: 'Cancelado',
+      expired: 'Vencido',
     };
 
     const storeName = store?.name || 'Tienda';

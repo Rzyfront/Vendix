@@ -120,7 +120,7 @@ import { StopDetailModalComponent } from '../../store/planillas-rutas/components
             [readonly]="true"
             [autoOrient]="true"
             [manageableNext]="true"
-            [showApplyOrder]="true"
+            [showApplyOrder]="canApplyOrder()"
             [applying]="applying()"
             (applyOrder)="onApplyOrder($event)"
             (manageNext)="onManageNext($event)"
@@ -180,6 +180,11 @@ import { StopDetailModalComponent } from '../../store/planillas-rutas/components
 })
 export class MapaPageComponent {
   private readonly store = inject(ActiveRouteStore);
+  /**
+   * QUI-660 — «Aplicar orden óptimo» solo cuando el backend lo admite: una
+   * planilla asignada en tránsito no se reordena (gate aprobado del motor).
+   */
+  readonly canApplyOrder = this.store.canReorderStops;
   private readonly router = inject(Router);
   private readonly repartosService = inject(RepartosService);
   private readonly toast = inject(ToastService);
@@ -275,7 +280,7 @@ export class MapaPageComponent {
     const stop = this.settleStop();
     if (!stop) return;
     this.repartosService
-      .settleStop(stop.id, dto)
+      .settleStop(stop.id, dto, this.store.selectedRouteId())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
@@ -308,10 +313,10 @@ export class MapaPageComponent {
    * `/repartos`. Guard anti-doble-tap con el signal `applying`.
    */
   onApplyOrder(entries: RouteMapReorderEntry[]): void {
-    if (this.applying()) return;
+    if (this.applying() || !this.store.canReorderStops()) return;
     this.applying.set(true);
     this.repartosService
-      .reorderStops(entries)
+      .reorderStops(entries, this.store.selectedRouteId())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {

@@ -39,6 +39,28 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Pago por cuota en OC (20270116090000, QUI-714) ---
+  // Prisma nombra todas las columnas del modelo en cada SELECT: sin la
+  // migración, abrir el detalle de una OC, pagarla o abrir una CxP da 500.
+  'purchase_order_payment_schedules.paid_amount',
+  'purchase_order_payment_schedules.ap_payment_schedule_id',
+  'ap_payment_schedules.paid_amount',
+  'purchase_order_payment_allocations.amount',
+  // --- Retención sufrida saldada y reversada (20270116091000_withholding_settlement_columns) ---
+  // Prisma nombra todas las columnas de `payments` y `refunds` en cada
+  // SELECT: sin la migración, cobrar, listar órdenes, abrir caja o devolver
+  // da 500.
+  'payments.withheld_amount',
+  'refunds.withholding_reversed',
+  // --- Emisión electrónica por configuración del plan (20270115120000) ---
+  // Prisma nombra todas las columnas de subscription_plans en cada SELECT:
+  // sin la migración, resolver la suscripción, el catálogo de planes y el
+  // gate de emisión dan 500.
+  'subscription_plans.electronic_emission_enabled',
+  // --- Interruptores por plan (20270117090000, QUI-1092) ---
+  // Mismo motivo: todo SELECT de subscription_plans los nombra.
+  'subscription_plans.vex_editor_enabled',
+  'subscription_plans.auto_accounting_enabled',
   // --- Sesión de producción del día y planta por defecto (20270112120000) ---
   // Todo movimiento de inventario, toda orden de producción y las plantas
   // nombran estas columnas en su SELECT/RETURNING: sin la migración, mover
@@ -333,6 +355,20 @@ const REQUIRED_COLUMNS = [
   'bookings.pax_children',
   // QUI-1060 F3 — tercero del itinerario elegido de los proveedores (20261230150000).
   'service_plan_activities.supplier_id',
+  // QUI-658 — scope explícito de notificaciones (20270114100000): el feed de
+  // superadmin filtra y el emisor de plataforma escribe esta columna.
+  'notifications.scope',
+  // QUI-1093 — tope de sesiones concurrentes (20270117090100): login y refresh
+  // escriben estas columnas de refresh_tokens, y todo SELECT de
+  // subscription_plans nombra max_concurrent_sessions. Sin la migración el
+  // login cae con 500 para todos.
+  'refresh_tokens.session_key',
+  'refresh_tokens.store_id',
+  'refresh_tokens.app_type',
+  'subscription_plans.max_concurrent_sessions',
+  // QUI-1090 — hora de llegada de servicios de varios días (20270118080000):
+  // catálogo, carrito y reservas la seleccionan.
+  'products.service_arrival_time',
 ];
 
 /** Tablas cuya ausencia completa es igual de fatal. */
@@ -360,6 +396,8 @@ const REQUIRED_TABLES = [
   'service_plan_activities',
   // QUI-1060 F3 — tareas CRM generadas por las actividades del plan (20261230150000).
   'service_plan_booking_tasks',
+  // QUI-658 — Web Push del feed de plataforma (20270114100000).
+  'platform_push_subscriptions',
 ];
 
 /** Tipos enum que el schema referencia y la base debe conocer. */
@@ -373,6 +411,8 @@ const REQUIRED_ENUM_TYPES = [
   // QUI-1060 — modo Plan (20261229090000).
   'service_plan_departure_mode_enum',
   'service_plan_departure_status_enum',
+  // QUI-658 — scope de notificaciones (20270114100000).
+  'notification_scope_enum',
 ];
 
 /**

@@ -39,7 +39,10 @@ import { writeInvoiceDeliveryEvent } from '../invoicing/delivery/invoice-deliver
 import { InvoiceDeliveryService } from '../invoicing/delivery/invoice-delivery.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { SmsSpendLimitReachedEvent } from '../../../messaging/spend/sms-spend.service';
-import type { PaymentRequestReceiptSubmittedEvent } from '../../ecommerce/payment-requests/interfaces/payment-request-events.interface';
+import type {
+  PaymentRequestReceiptSubmittedEvent,
+  PaymentRequestReviewReminderEvent,
+} from '../../ecommerce/payment-requests/interfaces/payment-request-events.interface';
 
 /**
  * QUI-854 — customer-facing order state labels, same wording as the
@@ -457,6 +460,35 @@ export class NotificationsEventsListener {
         payment_request_id: event.payment_request_id,
         amount: event.amount,
         purpose: event.purpose,
+        route: '/admin/reservations/payment-requests',
+      },
+    );
+  }
+
+  /**
+   * QUI-1063c (decision 8) — a hotel booking's receipt still under review
+   * after 24 h, and every 24 h after that: the reservation never expires
+   * meanwhile, so the store is reminded until it confirms or rejects it.
+   * `review_reminder_day` + `submitted_at` let the job send each day once.
+   */
+  @OnEvent('payment_request.review_reminder')
+  async handlePaymentRequestReviewReminder(event: PaymentRequestReviewReminderEvent) {
+    const subject = event.description ? `de «${event.description}»` : 'de una reserva';
+    await this.notifications_service.createAndBroadcast(
+      event.store_id,
+      'payment_received',
+      'Comprobante sin revisar',
+      `El comprobante de transferencia ${subject} lleva ${event.days * 24} h en revisión. ${
+        event.hold_open
+          ? 'La reserva no vence mientras tanto: confírmalo o recházalo.'
+          : 'La reserva ya no está pendiente de pago: confírmalo o recházalo para cerrar la solicitud.'
+      }`,
+      {
+        payment_request_id: event.payment_request_id,
+        amount: event.amount,
+        purpose: event.purpose,
+        review_reminder_day: event.days,
+        submitted_at: event.submitted_at,
         route: '/admin/reservations/payment-requests',
       },
     );
@@ -1138,12 +1170,15 @@ export class NotificationsEventsListener {
     service_name: string;
     date: string;
     start_time: string;
+    /** QUI-1090: booked by date without an arrival time. */
+    without_time?: boolean;
   }) {
+    const when = event.without_time ? 'mañana, sin hora' : `mañana a las ${event.start_time}`;
     await this.notifications_service.createAndBroadcast(
       event.store_id,
       'booking_reminder',
       'Recordatorio de Reserva',
-      `Recordatorio: ${event.customer_name} tiene reserva de ${event.service_name} mañana a las ${event.start_time} (${event.booking_number})`,
+      `Recordatorio: ${event.customer_name} tiene reserva de ${event.service_name} ${when} (${event.booking_number})`,
       { booking_id: event.booking_id, booking_number: event.booking_number },
     );
   }

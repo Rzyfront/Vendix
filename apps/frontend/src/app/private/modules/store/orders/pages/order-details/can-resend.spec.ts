@@ -18,9 +18,10 @@ type ItemShape = {
   inventory_consumed_at_fire?: boolean;
   cancellation_type?: string | null;
   cancelled_at?: string | null;
+  delivered_at?: string | null;
   kitchen_ticket_items?: Array<{
     id: number;
-    status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled';
+    status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled' | 'expired';
     kitchen_ticket_id: number;
   }>;
 };
@@ -118,6 +119,24 @@ describe('canResendOrderItem (QUI-762)', () => {
       ],
     };
     expect(canResendOrderItem(i, 'processing')).toBe(true);
+  });
+
+  it('QUI-761 P3-5: una fila expired de una línea no entregada no bloquea (reenviar es la vía de recuperación)', () => {
+    const i: ItemShape = {
+      inventory_consumed_at_fire: true,
+      delivered_at: null,
+      kitchen_ticket_items: [{ id: 1, status: 'expired', kitchen_ticket_id: 1 }],
+    };
+    expect(canResendOrderItem(i, 'processing')).toBe(true);
+  });
+
+  it('QUI-761 r4 P1-1: una línea vencida y ya entregada no es reenviable', () => {
+    const i: ItemShape = {
+      inventory_consumed_at_fire: true,
+      delivered_at: '2026-12-01T20:00:00.000Z',
+      kitchen_ticket_items: [{ id: 1, status: 'expired', kitchen_ticket_id: 1 }],
+    };
+    expect(canResendOrderItem(i, 'processing')).toBe(false);
   });
 
   it('cualquier delivered en CUALQUIER kitchen_ticket_item bloquea', () => {

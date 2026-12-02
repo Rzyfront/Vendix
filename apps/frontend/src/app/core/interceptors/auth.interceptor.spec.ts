@@ -18,6 +18,7 @@ import { AuthService } from '../services/auth.service';
 import { SessionService } from '../services/session.service';
 import { environment } from '../../../environments/environment';
 import { PLATFORM_ID, signal } from '@angular/core';
+import { IN_BUILDER_PREVIEW_FRAME } from '../utils/builder-preview-frame.util';
 
 /**
  * Base URL the interceptor's URL guard checks against. All API specs
@@ -31,6 +32,8 @@ describe('authInterceptorFn', () => {
   let httpMock: HttpTestingController;
   let httpClient: HttpClient;
   let authServiceSpy: jasmine.SpyObj<AuthService>;
+  /** QUI-1091: whether the interceptor runs inside a builder preview frame. */
+  let inPreviewFrame = false;
   let sessionServiceSpy: jasmine.SpyObj<SessionService> & {
     isTerminating: ReturnType<typeof signal<boolean>>;
   };
@@ -54,6 +57,7 @@ describe('authInterceptorFn', () => {
         { provide: AuthService, useValue: authSpy },
         { provide: SessionService, useValue: sessionSpy },
         { provide: PLATFORM_ID, useValue: 'browser' },
+        { provide: IN_BUILDER_PREVIEW_FRAME, useValue: () => inPreviewFrame },
       ],
     });
 
@@ -72,6 +76,7 @@ describe('authInterceptorFn', () => {
     // module-scoped refresh state so the next test starts fresh.
     localStorage.removeItem('vendix_auth_state');
     __resetAuthInterceptorForTests();
+    inPreviewFrame = false;
     httpMock.verify();
   });
 
@@ -204,6 +209,247 @@ describe('authInterceptorFn', () => {
       expect(sessionServiceSpy.terminateSession).toHaveBeenCalledWith(
         'token_refresh_failed',
       );
+    });
+
+    // QUI-1093 — tope de usuarios conectados a la vez del plan.
+    it('sale al login con el motivo cuando el owner cerró esta sesión', () => {
+      authServiceSpy.refreshToken.and.returnValue(
+        rxjsThrowError(
+          () =>
+            new HttpErrorResponse({
+              status: 401,
+              error: { error_code: 'AUTH_SESSION_CLOSED_001' },
+            }),
+        ) as any,
+      );
+
+      httpClient.get(`${API}/test`).subscribe({ error: () => undefined });
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+
+      expect(sessionServiceSpy.terminateSession).toHaveBeenCalledWith(
+        'session_closed_by_owner',
+      );
+    });
+
+    it('sale al login con el motivo cuando la tienda alcanzó el tope al renovar', () => {
+      authServiceSpy.refreshToken.and.returnValue(
+        rxjsThrowError(
+          () =>
+            new HttpErrorResponse({
+              status: 403,
+              error: { error_code: 'AUTH_SESSION_LIMIT_001' },
+            }),
+        ) as any,
+      );
+
+      httpClient.get(`${API}/test`).subscribe({ error: () => undefined });
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+
+      expect(sessionServiceSpy.terminateSession).toHaveBeenCalledWith(
+        'session_limit_reached',
+      );
+    });
+
+    /**
+     * QUI-1093 r1 — forma real: el refresh viaja por HTTP (y por este mismo
+     * interceptor) y el backend responde con el status del código y el cuerpo
+     * de `AllExceptionsFilter` (`error_code`, `message`).
+     */
+    function refreshOverHttp(status: number, error_code: string): void {
+      authServiceSpy.getToken.and.returnValue('old-token');
+      authServiceSpy.refreshToken.and.callFake(
+        () => httpClient.post(`${API}/auth/refresh`, { refresh_token: 'rt' }) as any,
+      );
+
+      httpClient.get(`${API}/test`).subscribe({ error: () => undefined });
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+      httpMock.expectOne(`${API}/auth/refresh`).flush(
+        {
+          statusCode: status,
+          error_code,
+          message: 'motivo',
+          timestamp: '2026-12-02T10:00:00.000Z',
+          path: '/api/auth/refresh',
+        },
+        { status, statusText: 'Error' },
+      );
+    }
+
+    it('refresh real 401 AUTH_SESSION_CLOSED_001: avisa que el dueño cerró la sesión sin volver a refrescar', () => {
+      refreshOverHttp(401, 'AUTH_SESSION_CLOSED_001');
+
+      expect(authServiceSpy.refreshToken).toHaveBeenCalledTimes(1);
+      expect(sessionServiceSpy.terminateSession).toHaveBeenCalledOnceWith(
+        'session_closed_by_owner',
+      );
+    });
+
+    it('refresh real 403 AUTH_SESSION_LIMIT_001: avisa el tope del plan', () => {
+      refreshOverHttp(403, 'AUTH_SESSION_LIMIT_001');
+
+      expect(sessionServiceSpy.terminateSession).toHaveBeenCalledOnceWith(
+        'session_limit_reached',
+      );
+    });
+
+    it('refresh real 403 AUTH_STORE_INACTIVE_001: avisa que la tienda está inactiva', () => {
+      refreshOverHttp(403, 'AUTH_STORE_INACTIVE_001');
+
+      expect(sessionServiceSpy.terminateSession).toHaveBeenCalledOnceWith(
+        'store_inactive',
+      );
+    });
+
+    it('propaga el error del reintento (5xx) sin cerrar la sesión', () => {
+      authServiceSpy.refreshToken.and.returnValue(
+        of({ data: { access_token: 'new-token' } }) as any,
+      );
+
+      let captured: unknown = null;
+      let completed = false;
+      httpClient.post(`${API}/test`, {}).subscribe({
+        error: (err: unknown) => (captured = err),
+        complete: () => (completed = true),
+      });
+
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+
+      const retry = httpMock.expectOne(`${API}/test`);
+      expect(retry.request.headers.get('Authorization')).toBe(
+        'Bearer new-token',
+      );
+      retry.flush({}, { status: 504, statusText: 'Gateway Timeout' });
+
+      expect(completed).toBeFalse();
+      expect(captured instanceof HttpErrorResponse).toBeTrue();
+      expect((captured as HttpErrorResponse).status).toBe(504);
+      expect(sessionServiceSpy.terminateSession).not.toHaveBeenCalled();
+    });
+
+    // Review #1482 r7 P3-3: un 4xx de negocio en el reintento (p. ej. 409 de
+    // conflicto en cualquier pantalla) llega al llamante y no cierra la sesión.
+    it('propaga el error del reintento (4xx de negocio) sin cerrar la sesión', () => {
+      authServiceSpy.refreshToken.and.returnValue(
+        of({ data: { access_token: 'new-token' } }) as any,
+      );
+
+      let captured: unknown = null;
+      httpClient.patch(`${API}/test`, {}).subscribe({
+        error: (err: unknown) => (captured = err),
+      });
+
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush(
+          { message: 'Conflicto' },
+          { status: 409, statusText: 'Conflict' },
+        );
+
+      expect(captured instanceof HttpErrorResponse).toBeTrue();
+      expect((captured as HttpErrorResponse).status).toBe(409);
+      expect(sessionServiceSpy.terminateSession).not.toHaveBeenCalled();
+      httpMock.expectNone(`${API}/test`);
+    });
+
+    it('reintento con 401 cierra la sesión', () => {
+      authServiceSpy.refreshToken.and.returnValue(
+        of({ data: { access_token: 'new-token' } }) as any,
+      );
+
+      let captured: unknown = null;
+      let completed = false;
+      httpClient.post(`${API}/test`, {}).subscribe({
+        error: (err: unknown) => (captured = err),
+        complete: () => (completed = true),
+      });
+
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+      const retry = httpMock.expectOne(`${API}/test`);
+      expect(retry.request.headers.get('Authorization')).toBe(
+        'Bearer new-token',
+      );
+      retry.flush({}, { status: 401, statusText: 'Unauthorized' });
+
+      // Comportamiento anterior: sesión terminada y EMPTY (sin error al llamante).
+      expect(captured).toBeNull();
+      expect(completed).toBeTrue();
+      expect(sessionServiceSpy.terminateSession).toHaveBeenCalledWith(
+        'token_refresh_failed',
+      );
+      httpMock.expectNone(`${API}/test`);
+    });
+
+    it('propaga el error de red del reintento sin cerrar la sesión', () => {
+      authServiceSpy.refreshToken.and.returnValue(
+        of({ data: { access_token: 'new-token' } }) as any,
+      );
+
+      let captured: unknown = null;
+      httpClient.get(`${API}/test`).subscribe({
+        error: (err: unknown) => (captured = err),
+      });
+
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+      httpMock
+        .expectOne(`${API}/test`)
+        .error(new ProgressEvent('error'), { status: 0 });
+
+      expect(captured instanceof HttpErrorResponse).toBeTrue();
+      expect((captured as HttpErrorResponse).status).toBe(0);
+      expect(sessionServiceSpy.terminateSession).not.toHaveBeenCalled();
+    });
+
+    // Un 429 en el reintento (no en `auth/refresh`) es un límite de la ruta
+    // pedida: se propaga, no cierra la sesión y no activa el enfriamiento del
+    // refresco, así que el siguiente 401 vuelve a renovar.
+    it('propaga un 429 del reintento sin cerrar la sesión ni bloquear el refresco', async () => {
+      authServiceSpy.refreshToken.and.returnValue(
+        of({ data: { access_token: 'new-token' } }) as any,
+      );
+
+      let captured: unknown = null;
+      httpClient.get(`${API}/test`).subscribe({
+        error: (err: unknown) => (captured = err),
+      });
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush(
+          { retryAfter: 300 },
+          { status: 429, statusText: 'Too Many Requests' },
+        );
+
+      expect(captured instanceof HttpErrorResponse).toBeTrue();
+      expect((captured as HttpErrorResponse).status).toBe(429);
+      expect(sessionServiceSpy.terminateSession).not.toHaveBeenCalled();
+
+      await Promise.resolve();
+
+      httpClient.get(`${API}/next`).subscribe({ error: () => undefined });
+      httpMock
+        .expectOne(`${API}/next`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+      const retry = httpMock.expectOne(`${API}/next`);
+      retry.flush({ data: 'ok' });
+
+      expect(authServiceSpy.refreshToken).toHaveBeenCalledTimes(2);
     });
 
     it('does NOT terminate the session when the refresh is rate limited', () => {
@@ -388,6 +634,61 @@ describe('authInterceptorFn', () => {
         'Bearer new-access-token',
       );
       retryReq.flush({ data: 'success' });
+    });
+  });
+  describe('dentro del marco de vista previa del constructor (QUI-1091)', () => {
+    beforeEach(() => {
+      inPreviewFrame = true;
+      authServiceSpy.getToken.and.returnValue('test-token');
+      localStorage.setItem(
+        'vendix_auth_state',
+        JSON.stringify({ tokens: { access_token: 'test-token', refresh_token: 'test-refresh' } }),
+      );
+    });
+
+    it('un 401 no renueva ni cierra la sesión: devuelve el error y avisa al editor', () => {
+      const posted: unknown[] = [];
+      spyOn(window.parent, 'postMessage').and.callFake((message: unknown, targetOrigin?: unknown) => {
+        posted.push({ message, targetOrigin });
+      });
+
+      let captured: HttpErrorResponse | null = null;
+      httpClient.get(`${API}/store/settings`).subscribe({
+        error: (err: HttpErrorResponse) => (captured = err),
+      });
+
+      const req = httpMock.expectOne(`${API}/store/settings`);
+      expect(req.request.headers.get('Authorization')).toBe('Bearer test-token');
+      req.flush({}, { status: 401, statusText: 'Unauthorized' });
+
+      expect(captured!.status).toBe(401);
+      expect(authServiceSpy.refreshToken).not.toHaveBeenCalled();
+      expect(sessionServiceSpy.terminateSession).not.toHaveBeenCalled();
+      expect(posted).toEqual([
+        {
+          message: { channel: 'vendix-page-builder-preview', type: 'session-expired' },
+          targetOrigin: window.location.origin,
+        },
+      ]);
+      expect(JSON.parse(localStorage.getItem('vendix_auth_state')!).tokens.refresh_token).toBe('test-refresh');
+    });
+
+    it('sin refresh token tampoco cierra la sesión del editor', () => {
+      spyOn(window.parent, 'postMessage');
+      localStorage.removeItem('vendix_auth_state');
+
+      httpClient.get(`${API}/test`).subscribe({ error: () => undefined });
+      httpMock.expectOne(`${API}/test`).flush({}, { status: 401, statusText: 'Unauthorized' });
+
+      expect(sessionServiceSpy.terminateSession).not.toHaveBeenCalled();
+      expect(authServiceSpy.refreshToken).not.toHaveBeenCalled();
+    });
+
+    it('la API pública de la tienda va sin token', () => {
+      httpClient.get(`${API}/ecommerce/catalog`).subscribe();
+      const req = httpMock.expectOne(`${API}/ecommerce/catalog`);
+      expect(req.request.headers.get('Authorization')).toBeNull();
+      req.flush({});
     });
   });
 });

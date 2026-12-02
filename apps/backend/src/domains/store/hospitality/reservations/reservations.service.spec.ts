@@ -5,6 +5,8 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '@common/errors';
 import {
   AUTO_NO_SHOW_REASON,
+  HOLD_ALREADY_PAID_MESSAGE,
+  HOLD_RECEIPT_IN_REVIEW_MESSAGE,
   LodgingReservationsService,
   nextReservationNumber,
 } from './reservations.service';
@@ -13,6 +15,9 @@ import { LodgingAvailabilityService } from './lodging-availability.service';
 import { formatShortDate, stayNights } from './stay-dates';
 import { CancelReservationDto, CreateReservationDto, ReservationQueryDto } from './dto';
 import { canTransition, noShowArrivalCutoff } from './reservation-status';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { PaymentRequestsService } from '../../payment-requests/payment-requests.service';
+import { WEB_HOLD_REQUEST_CANCELLED_REASON } from './booking-engine/booking-engine.service';
 
 interface NightRow {
   reservation_room_id: number;
@@ -104,7 +109,11 @@ function createFakeStore(
     arrival_date: Date;
     customer_id?: number;
     total_amount?: Prisma.Decimal;
+    hold_expires_at?: Date | null;
   }[] = [];
+  // QUI-1063c (P3-1) — `hold_expires_at: { lt }` of the expiry job's release.
+  const stillDue = (r: { hold_expires_at?: Date | null }, where: any) =>
+    !where.hold_expires_at?.lt || (r.hold_expires_at != null && r.hold_expires_at < where.hold_expires_at.lt);
   const rooms: {
     id: number;
     reservation_id: number;
@@ -117,6 +126,14 @@ function createFakeStore(
   const events: Record<string, unknown>[] = [];
   let lock: Promise<void> = Promise.resolve();
 
+  // QUI-1063 — payment pages of web holds (`lodging_hold:<id>`).
+  const paymentRequests: Array<Record<string, any>> = [];
+  const matchesRequest = (row: Record<string, any>, where: Record<string, any>) =>
+    (where.id === undefined || row.id === where.id) &&
+    (where.store_id === undefined || row.store_id === where.store_id) &&
+    (where.purpose === undefined || row.purpose === where.purpose) &&
+    (where.status === undefined ||
+      (typeof where.status === 'object' ? where.status.in.includes(row.status) : row.status === where.status));
   const tables = {
     lodging_unit_types: {
       findFirst: jest.fn(async ({ where }: any) =>
@@ -197,7 +214,8 @@ function createFakeStore(
           const r = reservations.find(
             (x) =>
               x.id === args.where.id &&
-              (!args.where.status?.in || args.where.status.in.includes(x.status)),
+              (!args.where.status?.in || args.where.status.in.includes(x.status)) &&
+              stillDue(x, args.where),
           );
           if (!r) return null;
           const active = rooms
@@ -221,7 +239,9 @@ function createFakeStore(
       ),
       updateMany: jest.fn(async ({ where, data }: any) => {
         await yieldTurn();
-        const hit = reservations.filter((r) => r.id === where.id && r.status === where.status);
+        const hit = reservations.filter(
+          (r) => r.id === where.id && r.status === where.status && stillDue(r, where),
+        );
         hit.forEach((r) => Object.assign(r, data));
         return { count: hit.length };
       }),
@@ -271,6 +291,15 @@ function createFakeStore(
     },
     // QUI-1063 — no folio unless a test creates one.
     lodging_folios: { findFirst: jest.fn(async () => null) },
+    payment_requests: {
+      findFirst: jest.fn(async ({ where }: any) => paymentRequests.find((r) => matchesRequest(r, where)) ?? null),
+      findMany: jest.fn(async ({ where }: any) => paymentRequests.filter((r) => matchesRequest(r, where))),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const hit = paymentRequests.filter((r) => matchesRequest(r, where));
+        hit.forEach((r) => Object.assign(r, data));
+        return { count: hit.length };
+      }),
+    },
     lodging_inventory_blocks: { findMany: jest.fn(async () => []) },
     lodging_allotments: {
       findMany: jest.fn(async ({ where }: any) =>
@@ -328,7 +357,7 @@ function createFakeStore(
       }
     }),
   };
-  return { prisma, nights, reservations, rooms, events };
+  return { prisma, nights, reservations, rooms, events, paymentRequests };
 }
 
 const stay = {
@@ -1320,6 +1349,221 @@ describe('LodgingReservationsService', () => {
     });
   });
 
+  describe('QUI-1063 — la página de pago del hold web', () => {
+    const hold = { expires_at: new Date('2026-11-01T17:30:00Z'), reason: 'Reserva web: pendiente de pago en línea' };
+    const request = (status: string, payment_link_id: number | null = null) => ({
+      id: 70,
+      store_id: 5,
+      purpose: 'lodging_hold:1',
+      status,
+      payment_link_id,
+    });
+
+    it('recepción no cancela un hold con comprobante en revisión: 409 y la reserva sigue retenida', async () => {
+      const { service, reservations, nights, paymentRequests } = build(1);
+      await service.create(sale(stay), hold);
+      paymentRequests.push(request('awaiting_confirmation'));
+
+      const body = await expectCode(service.cancel(1, 'Cliente desistió'), 'PAYMENT_REQUEST_AWAITING_CONFIRMATION');
+      expect(body.message).toBe(HOLD_RECEIPT_IN_REVIEW_MESSAGE);
+      expect(reservations[0].status).toBe('tentative');
+      expect(nights.filter((n) => n.is_active)).toHaveLength(3);
+      expect(paymentRequests[0].status).toBe('awaiting_confirmation');
+    });
+
+    it('el job no libera un hold con comprobante en revisión', async () => {
+      const { service, reservations, paymentRequests, deposits } = build(1);
+      await service.create(sale(stay), hold);
+      paymentRequests.push(request('awaiting_confirmation'));
+
+      expect(await service.releaseHold(1, 'Reserva web vencida sin pago', { request_status: 'expired' })).toBe(false);
+      expect(reservations[0].status).toBe('tentative');
+      expect(deposits.deactivateLinks).not.toHaveBeenCalled();
+    });
+
+    it('liberar el hold vencido deja su solicitud vencida y desactiva su link Wompi', async () => {
+      const { service, reservations, paymentRequests, deposits } = build(1);
+      await service.create(sale(stay), hold);
+      paymentRequests.push(request('pending', 900));
+
+      expect(await service.releaseHold(1, 'Reserva web vencida sin pago', { request_status: 'expired' })).toBe(true);
+      expect(reservations[0].status).toBe('cancelled');
+      expect(paymentRequests[0].status).toBe('expired');
+      expect(deposits.deactivateLinks).toHaveBeenCalledWith([900]);
+    });
+
+    it('recepción cancela un hold sin comprobante: su solicitud queda vencida (un Wompi tardío se registra) y su link se desactiva', async () => {
+      const { service, reservations, paymentRequests, deposits } = build(1);
+      await service.create(sale(stay), hold);
+      paymentRequests.push(request('pending', 900));
+
+      await service.cancel(1, 'Cliente desistió');
+      expect(reservations[0].status).toBe('cancelled');
+      // `expired`, not `cancelled`: `allow_late` still settles a Wompi payment and flags it for refund.
+      expect(paymentRequests[0].status).toBe('expired');
+      expect(deposits.deactivateLinks).toHaveBeenCalledWith([900]);
+    });
+
+    it('liberar sin pedir estado (reemplazo) deja la solicitud vencida; solo `cancelled` si se pide', async () => {
+      const { service, paymentRequests } = build(1);
+      await service.create(sale(stay), hold);
+      paymentRequests.push(request('pending'));
+      expect(await service.releaseHold(1, 'Reserva web reemplazada por una nueva del mismo huésped')).toBe(true);
+      expect(paymentRequests[0].status).toBe('expired');
+    });
+
+    it('la página que no se abrió (nada se pudo pagar) se cierra como cancelada', async () => {
+      const { service, paymentRequests } = build(1);
+      await service.create(sale(stay), hold);
+      paymentRequests.push(request('pending'));
+      expect(
+        await service.releaseHold(1, 'No se pudo iniciar el pago en línea', { request_status: 'cancelled' }),
+      ).toBe(true);
+      expect(paymentRequests[0].status).toBe('cancelled');
+    });
+
+    it('una solicitud ya pagada (liquidación pendiente) no se libera: recepción recibe 409 de pago y el job la conserva', async () => {
+      const { service, reservations, paymentRequests } = build(1);
+      await service.create(sale(stay), hold);
+      paymentRequests.push(request('paid'));
+
+      const body = await expectCode(service.cancel(1, 'Cliente desistió'), 'PAYMENT_REQUEST_INVALID_STATE');
+      expect(body.message).toBe(HOLD_ALREADY_PAID_MESSAGE);
+      expect(await service.releaseHold(1, 'Reserva web vencida sin pago')).toBe(false);
+      expect(reservations[0].status).toBe('tentative');
+      expect(paymentRequests[0].status).toBe('paid');
+    });
+
+    it('si la solicitud cambia a pagada entre la lectura y el cierre, el 409 dice pagada (no comprobante)', async () => {
+      const { service, prisma, paymentRequests } = build(1);
+      await service.create(sale(stay), hold);
+      paymentRequests.push(request('pending'));
+      // Wompi settles it between the `findMany` and the claim.
+      prisma.payment_requests.updateMany.mockImplementationOnce(async () => {
+        paymentRequests[0].status = 'paid';
+        return { count: 0 };
+      });
+      const body = await expectCode(service.cancel(1, 'Cliente desistió'), 'PAYMENT_REQUEST_INVALID_STATE');
+      expect(body.message).toBe(HOLD_ALREADY_PAID_MESSAGE);
+    });
+
+    it('QUI-1063c (P3-1): el job no libera un hold cuyo plazo un rechazo tardío acaba de extender', async () => {
+      const { service, reservations, nights, paymentRequests, deposits } = build(1);
+      await service.create(sale(stay), hold);
+      paymentRequests.push(request('pending', 900));
+      // The job listed the hold with its old deadline; the rejection then moved it to 18:30.
+      const cutoff = new Date('2026-11-01T17:55:00Z');
+      reservations[0].hold_expires_at = new Date('2026-11-01T18:30:00Z');
+
+      expect(
+        await service.releaseHold(1, 'Reserva web vencida sin pago', { request_status: 'expired', expired_before: cutoff }),
+      ).toBe(false);
+      expect(reservations[0].status).toBe('tentative');
+      expect(nights.filter((n) => n.is_active)).toHaveLength(3);
+      expect(paymentRequests[0].status).toBe('pending');
+      expect(deposits.deactivateLinks).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1063c (P3-1): si el plazo cambia entre la lectura y la liberación, se deshace todo (la solicitud sigue pendiente)', async () => {
+      const { service, prisma, reservations, nights, paymentRequests } = build(1);
+      await service.create(sale(stay), hold);
+      paymentRequests.push(request('pending'));
+      const cutoff = new Date('2026-11-01T17:55:00Z');
+      // The rejection commits right after the job read the old deadline (17:30).
+      prisma.payment_requests.updateMany.mockImplementationOnce(async ({ where, data }: any) => {
+        reservations[0].hold_expires_at = new Date('2026-11-01T18:30:00Z');
+        const hit = paymentRequests.filter((r) => r.id === where.id && r.status === where.status);
+        hit.forEach((r) => Object.assign(r, data));
+        return { count: hit.length };
+      });
+      // A real transaction rolls back: the claim is undone when the callback throws.
+      const transaction = prisma.$transaction.getMockImplementation();
+      prisma.$transaction.mockImplementationOnce(async (fn: any) => {
+        const before = paymentRequests.map((r) => ({ ...r }));
+        try {
+          return await transaction!(fn);
+        } catch (err) {
+          before.forEach((row, i) => Object.assign(paymentRequests[i], row));
+          throw err;
+        }
+      });
+
+      expect(
+        await service.releaseHold(1, 'Reserva web vencida sin pago', { request_status: 'expired', expired_before: cutoff }),
+      ).toBe(false);
+      expect(reservations[0].status).toBe('tentative');
+      expect(nights.filter((n) => n.is_active)).toHaveLength(3);
+      expect(paymentRequests[0].status).toBe('pending');
+    });
+
+    it('QUI-1063c (P3-1): con el plazo aún vencido, el job sí libera el hold', async () => {
+      const { service, reservations, paymentRequests } = build(1);
+      await service.create(sale(stay), hold);
+      paymentRequests.push(request('pending'));
+      expect(
+        await service.releaseHold(1, 'Reserva web vencida sin pago', {
+          request_status: 'expired',
+          expired_before: new Date('2026-11-01T17:55:00Z'),
+        }),
+      ).toBe(true);
+      expect(reservations[0].status).toBe('cancelled');
+      expect(paymentRequests[0].status).toBe('expired');
+    });
+
+    it('QUI-1063c (P2-3): cancelar la solicitud → evento → hold cancelado, noches libres y la solicitud sigue cancelada', async () => {
+      const { service, prisma, reservations, nights, paymentRequests, events } = build(1);
+      await service.create(sale(stay), hold);
+      paymentRequests.push(request('awaiting_confirmation'));
+      const bus = new EventEmitter2();
+      const seenAtEmit: string[] = [];
+      // Same call the booking engine's `payment_request.cancelled` listener makes.
+      bus.on('payment_request.cancelled', async (event: { purpose: string }) => {
+        seenAtEmit.push(paymentRequests[0].status);
+        expect(event.purpose).toBe('lodging_hold:1');
+        await service.releaseHold(1, WEB_HOLD_REQUEST_CANCELLED_REASON, { request_status: 'cancelled' });
+      });
+      const requestsService = new PaymentRequestsService(
+        prisma as any,
+        bus,
+        {} as any,
+        {} as any,
+        { deactivate: jest.fn() } as any,
+        { success: (data: unknown) => data } as any,
+      );
+
+      await requestsService.cancel(70);
+
+      // Cancelled before the event: an `awaiting_confirmation` request would keep the hold.
+      expect(seenAtEmit).toEqual(['cancelled']);
+      expect(reservations[0]).toMatchObject({ status: 'cancelled', hold_expires_at: null });
+      expect(nights.filter((n) => n.is_active)).toHaveLength(0);
+      expect(paymentRequests[0].status).toBe('cancelled');
+      expect(events[events.length - 1]).toMatchObject({
+        from_status: 'tentative',
+        to_status: 'cancelled',
+        reason: WEB_HOLD_REQUEST_CANCELLED_REASON,
+      });
+    });
+
+    it('QUI-1063c (P2-3): si se emitiera antes de cancelar, el hold con comprobante en revisión no se liberaría', async () => {
+      const { service, reservations, nights, paymentRequests } = build(1);
+      await service.create(sale(stay), hold);
+      paymentRequests.push(request('awaiting_confirmation'));
+      expect(
+        await service.releaseHold(1, WEB_HOLD_REQUEST_CANCELLED_REASON, { request_status: 'cancelled' }),
+      ).toBe(false);
+      expect(reservations[0].status).toBe('tentative');
+      expect(nights.filter((n) => n.is_active)).toHaveLength(3);
+    });
+
+    it('una reserva confirmada (no tentativa) se cancela sin mirar solicitudes de hold', async () => {
+      const { service, prisma } = build(1);
+      const created = await service.create(sale(stay));
+      await service.cancel(created.id, 'Cliente desistió');
+      expect(prisma.payment_requests.findFirst).not.toHaveBeenCalled();
+    });
+  });
+
   describe('QUI-1063 — la orden de la reserva', () => {
     const hold = { expires_at: new Date('2026-11-01T17:30:00Z'), reason: 'Reserva web: pendiente de pago en línea' };
     it('una reserva confirmada nace con su orden (una vez, tras el commit)', async () => {
@@ -1355,9 +1599,33 @@ describe('LodgingReservationsService', () => {
       expect(cancelFolio).toHaveBeenCalledWith(expect.anything(), {
         store_id: 5,
         reservation_id: created.id,
+        reservation_number: created.reservation_number,
+        to: 'cancelled',
         reason: 'Cliente desistió',
         now: expect.any(Date),
       });
+    });
+
+    it('el no-show cancela la orden con to: no_show y el número de la reserva', async () => {
+      jest.useFakeTimers({ now: new Date('2026-11-09T15:00:00Z'), doNotFake: ['setImmediate', 'nextTick'] });
+      try {
+        const { service } = build(1);
+        const cancelFolio = jest.spyOn(LodgingFolioService, 'cancelReservationFolioInTx').mockResolvedValue(true);
+        const created = await service.create(sale(stay));
+
+        jest.setSystemTime(new Date('2026-11-10T23:00:00Z'));
+        await service.markNoShow(created.id, 'No llegó');
+        expect(cancelFolio).toHaveBeenCalledWith(expect.anything(), {
+          store_id: 5,
+          reservation_id: created.id,
+          reservation_number: created.reservation_number,
+          to: 'no_show',
+          reason: 'No llegó',
+          now: expect.any(Date),
+        });
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('un hold vencido que se libera no tiene orden que cancelar pero se revisa igual', async () => {

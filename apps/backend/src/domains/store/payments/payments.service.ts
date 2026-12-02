@@ -10,6 +10,10 @@ import {
 import * as crypto from 'crypto';
 import { assertNotLodgingFolioOrder } from '../orders/shared/lodging-folio-policy';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
+import {
+  OrderLineBookingsService,
+  matchLineBookingsToOrderItems,
+} from '../reservations/order-line-bookings.service';
 import { ScheduledOrdersService } from '../scheduled-orders/scheduled-orders.service';
 import {
   OptionPricingService,
@@ -34,6 +38,7 @@ import { TaxesService } from '../taxes/taxes.service';
 // `tax_type_enum` de Postgres no reconozca, ni caer a un default local.
 import { TaxFiscalType } from '../taxes/dto';
 import { truncMoney } from '../taxes/utils/tax-inclusive-math.util';
+import { resolveVariantEffectivePrice } from '../taxes/utils/final-price.util';
 import { LocationsService } from '../inventory/locations/locations.service';
 import { SellableStockAllocator } from '../inventory/shared/services/sellable-stock-allocator.service';
 import {
@@ -63,7 +68,10 @@ import {
   resolveCommittedStockUnits,
   resolveWeightLinesStockUnits,
 } from '../products/services/weight-stock-units.util';
-import { PriceResolverService } from '../products/services/price-resolver.service';
+import {
+  PriceResolverService,
+  servicePricingFieldsOf,
+} from '../products/services/price-resolver.service';
 import { calculateSchedule } from '../orders/utils/installment-schedule-calculator';
 import { pickCostPrice } from '../orders/utils/resolve-cost-price';
 import { serviceBudgetBlocks } from '../orders/utils/service-budget-cap.util';
@@ -100,6 +108,8 @@ import { WebhookHandlerService } from './services/webhook-handler.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { WithholdingFlowService } from '../withholding-tax/withholding-flow.service';
 import type { WithholdingResolution } from '../withholding-tax/withholding-flow.service';
+import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
+import { buildWithholdingAccountRole } from '@common/interfaces/withholding-breakdown.interface';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { findLinesAwaitingKitchenDelivery } from '../kitchen-fire/kitchen-superseded-rows.util';
 import { TableSessionsService } from '../tables/table-sessions.service';
@@ -273,6 +283,9 @@ export class PaymentsService {
     @Optional() private readonly scheduledOrdersService?: ScheduledOrdersService,
     // Adiciones de producto (precio y snapshot por línea). Mismo `@Optional()`.
     @Optional() private readonly optionPricingService?: OptionPricingService,
+    // QUI-1089 — reservas de las líneas agendadas en el carrito, creadas dentro
+    // de la transacción de la venta. Mismo `@Optional()`.
+    @Optional() private readonly orderLineBookings?: OrderLineBookingsService,
   ) {}
 
   async processPayment(createPaymentDto: CreatePaymentDto, user: any) {
@@ -1046,7 +1059,50 @@ export class PaymentsService {
       },
       payment: payments[0],
       payments,
+      // QUI-576 — el replay devuelve la misma retención que el cobro original.
+      ...(await this.rebuildPosReplayWithholding(claimed.orders.id, rows)),
     };
+  }
+
+  /**
+   * QUI-576 — Reconstruye `withholding` de un cobro POS ya registrado: el total
+   * es la Σ `withheld_amount` de sus tramos y las líneas salen de las
+   * `withholding_calculations` sufridas que el cobro persistió para la orden.
+   * `{}` sin retención (respuesta histórica intacta).
+   */
+  private async rebuildPosReplayWithholding(
+    orderId: number,
+    rows: ReadonlyArray<{ withheld_amount?: Prisma.Decimal | number | string | null }>,
+  ): Promise<Pick<PosPaymentResponseDto, 'withholding'>> {
+    const total = this.roundMoney(
+      rows.reduce((sum, row) => sum + Number(row.withheld_amount ?? 0), 0),
+    );
+    if (!(total > 0)) return {};
+    const calculations = await this.prisma.withholding_calculations.findMany({
+      where: { order_id: orderId, role: 'suffered' },
+      select: {
+        concept_id: true,
+        withholding_type: true,
+        base_amount: true,
+        withholding_rate: true,
+        withholding_amount: true,
+        concept: { select: { code: true } },
+      },
+      orderBy: { id: 'asc' },
+    });
+    const lines: WithholdingLine[] = calculations
+      .filter((row) => row.withholding_type != null)
+      .map((row) => ({
+        withholding_type: row.withholding_type!,
+        concept_code: row.concept?.code ?? '',
+        concept_id: row.concept_id,
+        rate: Number(row.withholding_rate),
+        base: Number(row.base_amount),
+        amount: Number(row.withholding_amount),
+        role: 'suffered' as const,
+        account_role: buildWithholdingAccountRole('suffered', row.withholding_type!),
+      }));
+    return { withholding: { total, lines } };
   }
 
   async processPosPayment(
@@ -1250,6 +1306,8 @@ export class PaymentsService {
       // con READ COMMITTED no ven filas sin commitear: emitir dentro del
       // `$transaction` dejaba la CxC en `null` silencioso, sin log.
       let emitCreditSaleAfterCommit: (() => void) | undefined;
+      // QUI-1089: reservas de la venta, anunciadas («Nueva Reserva») tras el commit.
+      let createdLineBookingIds: number[] = [];
       const result = await this.prisma.$transaction(async (tx) => {
         // 1. Create or update order. Backend recalculates promotions/coupon
         // server-side and returns the persistence-ready snapshots so this
@@ -1260,6 +1318,8 @@ export class PaymentsService {
           user,
         ))!;
         const order = orderCreation.order;
+        createdLineBookingIds =
+          ('lineBookingIds' in orderCreation ? orderCreation.lineBookingIds : undefined) ?? [];
         // Flujos P1.3: a POS sale whose discount a flow governs is not saved
         // until its request is approved (409 while pending; the request
         // commits on its own). Once approved, the cashier repeats the same
@@ -1279,6 +1339,21 @@ export class PaymentsService {
             user_id: user?.id ?? null,
           });
         }
+        // CASO 2 (suffered) — QUI-576 (decisión del dueño 1-dic-2026): un
+        // cliente agente retenedor nos retiene IGUAL de contado que a crédito.
+        // Se resuelve UNA vez, AQUÍ, antes de crear el pago, porque en el cobro
+        // directo la retención reduce lo que se cobra (el POS cobra el neto) y
+        // la ruta multimétodo valida los tramos contra ese neto. La comparten
+        // `payment.received` y `credit_sale.created` (excluyentes). Los
+        // borradores no son ventas: sin retención.
+        const wh: WithholdingResolution = createPosPaymentDto.is_draft
+          ? { lines: [], uvt_value_used: 0, counterparty_type: null }
+          : await this.resolvePosSufferedWithholding(
+              tx,
+              order,
+              createPosPaymentDto,
+            );
+
         // PR #840: dine_in (table consumption) keeps direct_delivery handover
         // semantics — goods leave our hands at charge (stock commit + COGS).
         // Only the label changed; every predicate below must treat both alike.
@@ -1293,17 +1368,24 @@ export class PaymentsService {
         // adoptó arriba con mesa, promociones y cupón), así que la ruta puede
         // rechazar los tramos inválidos aquí, antes del auto-fire de cocina y
         // del inventario.
+        // QUI-576: con `collect_net_of_withholding` los tramos de un
+        // multimétodo (siempre métodos directos) suman el NETO a cobrar =
+        // total − retención sufrida. Sin la bandera, el bruto (histórico).
         const paymentRoute = await this.resolvePosPaymentRoute(
           tx,
           createPosPaymentDto,
-          this.roundMoney(
-            Number(
-              order?.grand_total ??
-                order?.total_amount ??
-                createPosPaymentDto.total_amount ??
-                0,
+          this.resolveDirectPayable(
+            this.roundMoney(
+              Number(
+                order?.grand_total ??
+                  order?.total_amount ??
+                  createPosPaymentDto.total_amount ??
+                  0,
+              ),
             ),
-          ),
+            wh.lines,
+            createPosPaymentDto.collect_net_of_withholding === true,
+          ).payable,
         );
         if (immediateSerialized) {
           if (!createPosPaymentDto.requires_payment || paymentRoute.isDigitalPayment || paymentRoute.isOnDelivery) {
@@ -1911,6 +1993,7 @@ export class PaymentsService {
             createPosPaymentDto,
             isOnDelivery,
             orderCreation.discount_already_applied_to_lines,
+            wh.lines,
           );
           if (
             orderCreation.tableSessionOrderId != null &&
@@ -2147,58 +2230,8 @@ export class PaymentsService {
           });
           const tax_breakdown = sale_tax.tax_breakdown;
 
-          // CASO 2 (suffered): a customer who is a withholding agent retains
-          // us on this sale, turning the withheld amount into an advance asset
-          // (1355). Resolve ONCE here so both the payment.received and the
-          // credit_sale.created branches (mutually exclusive) share the same
-          // result without duplicating work or persistence. Zero-regression:
-          // tenant.is_withholding_agent=false or no customer_id → lines:[]; we
-          // degrade to an empty resolution on any failure so the sale never
-          // breaks because of withholding.
-          //
-          // Retención POR TIPO DE OPERACIÓN (decisión del dueño 2026-09-26):
-          // bienes y servicios se agrupan aparte, cada uno con su propia base
-          // e IVA, en vez de resolver una única tarifa para toda la orden
-          // (que antes siempre premiaba `RTE_HONOR_PN` — ver
-          // `WithholdingResolverService.evaluate` gate `suffered` (c)).
-          let wh: WithholdingResolution = {
-            lines: [],
-            uvt_value_used: 0,
-            counterparty_type: null,
-          };
-          try {
-            const customer_id = order.customer_id
-              ? Number(order.customer_id)
-              : null;
-            const withholdingItems = orderItemsWithTaxes.map((item) => ({
-              product_type: item.item_type,
-              base: Number(item.total_price || 0),
-              // Mismo agregado que antes viajaba como `order.tax_amount`
-              // (todos los tipos de la línea, no sólo IVA), ahora repartido
-              // por línea para que cada grupo aporte SU parte al `ivaAmount`
-              // que usa reteIVA.
-              ivaAmount: (item.order_item_taxes || []).reduce(
-                (sum, tax) => sum + Number(tax.tax_amount || 0),
-                0,
-              ),
-            }));
-            wh = await this.withholdingFlow.resolveSufferedByOperation({
-              organization_id: order.stores?.organization_id,
-              store_id: createPosPaymentDto.store_id,
-              customer_id,
-              items: withholdingItems,
-              // Sin `client` las 6 lecturas de la cadena salen por una segunda
-              // conexión del pool mientras esta transacción sostiene locks.
-              client: tx,
-            });
-          } catch (error) {
-            this.logger.warn(
-              `resolveSufferedByOperation failed for order ${order.id}; degrading to no withholding: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-            );
-            wh = { lines: [], uvt_value_used: 0, counterparty_type: null };
-          }
+          // La retención sufrida (`wh`) ya se resolvió arriba, antes del
+          // cobro (QUI-576): en el pago directo reduce lo que se cobra.
 
           // 4a. Emit order.created event
           await recordTriggerEvent(tx, 'order.created', {
@@ -2240,14 +2273,18 @@ export class PaymentsService {
                 payment.leg_payments.length > 0
                   ? payment.leg_payments
                   : [payment];
-              // La retención se reconoce UNA vez por orden: se prorratea
-              // entre los tramos en proporción a su monto (residuo en el
-              // último), igual que `sale_share`. Con un solo tramo (escalar
-              // o multimétodo de un solo pago) devuelve `wh.lines` intacto.
-              const withholdingByLeg = splitWithholdingLines(
-                wh.lines,
-                emittedPayments.map((legPayment) => Number(legPayment.amount)),
-              );
+              // QUI-576 — sin `collect_net_of_withholding` (POS móvil y demás
+              // clientes) se conserva el reparto histórico: la retención se
+              // prorratea entre los tramos por su monto (residuo en el último).
+              const legacyWithholdingByLeg =
+                createPosPaymentDto.collect_net_of_withholding === true
+                  ? null
+                  : splitWithholdingLines(
+                      wh.lines,
+                      emittedPayments.map((legPayment) =>
+                        Number(legPayment.amount),
+                      ),
+                    );
               for (const [legIndex, legPayment] of emittedPayments.entries()) {
                 const share = legPayment.sale_share as
                   | PaymentReceivedSaleFields
@@ -2272,7 +2309,15 @@ export class PaymentsService {
                   tax_breakdown: share
                     ? (share.tax_breakdown ?? [])
                     : tax_breakdown,
-                  withholding_breakdown: withholdingByLeg[legIndex] ?? [],
+                  // QUI-576 — la porción de retención de ESTE tramo, la
+                  // misma que redujo su cobro en `processPosPaymentTransaction`
+                  // (una vez por orden, prorrateada entre tramos). Leerla de la
+                  // fila garantiza DR caja (neto) + DR 1355 = CR venta (bruto).
+                  withholding_breakdown: legacyWithholdingByLeg
+                    ? (legacyWithholdingByLeg[legIndex] ?? [])
+                    : ((legPayment.withholding_breakdown as
+                        | WithholdingLine[]
+                        | undefined) ?? []),
                   // Con descuento de orden: sólo su parte de BASE (4175); el
                   // impuesto ya viene neto del descuento (misma proyección que
                   // la factura). Sin descuento = `orders.discount_amount`.
@@ -2303,6 +2348,29 @@ export class PaymentsService {
             // branch (mutually exclusive with credit_sale.created). Safe to
             // call unconditionally: persistWithholdingLines filters empty/
             // concept-less lines and writes nothing when wh.lines is empty.
+            // QUI-576: con `collect_net_of_withholding` sólo se persiste la
+            // retención que de verdad se practicó en ESTE cobro, la misma que
+            // va al asiento (DR 1355):
+            // - Directo de contado (escalar o multimétodo): sus
+            //   `withholding_applied_lines` (`[]` si no redujo el cobro).
+            // - Contra entrega: `[]`, explícito. El POS deja el pago `pending`
+            //   por el BRUTO y no emite `payment.received`; el cierre de ruta
+            //   (`applyDispatchCodPayment`) cobra el efectivo sin retención y,
+            //   si el cliente la practica, la parada la declara y la persiste
+            //   `CashSettlementService.emitWithholding`. Persistirla aquí la
+            //   registraba sin cobro ni asiento (y la duplicaba con la parada).
+            // - Pasarela (Wallet/Wompi escalar) no llega aquí: corre después
+            //   del commit con `payment = null` dentro de la transacción, y
+            //   cobra el bruto. Si llegara, `?? []` la deja vacía.
+            // Sin la bandera (POS móvil y demás clientes): `wh.lines`, histórico.
+            const persistedSufferedLines: WithholdingLine[] =
+              createPosPaymentDto.collect_net_of_withholding !== true
+                ? wh.lines
+                : isOnDelivery
+                  ? []
+                  : ((payment.withholding_applied_lines as
+                      | WithholdingLine[]
+                      | undefined) ?? []);
             await this.withholdingFlow.persistWithholdingLines({
               organization_id: order.stores?.organization_id,
               store_id: createPosPaymentDto.store_id,
@@ -2316,7 +2384,7 @@ export class PaymentsService {
               role: 'suffered',
               counterparty_type: wh.counterparty_type,
               uvt_value_used: wh.uvt_value_used,
-              lines: wh.lines,
+              lines: persistedSufferedLines,
               // `client: tx` es lo que ata estas filas a la venta. Sin él se
               // confirmaban por su cuenta y un rollback posterior (p.ej. el
               // `coupon_uses.create` de más abajo violando su unique) revertía la
@@ -2761,6 +2829,10 @@ export class PaymentsService {
           })),
           applied_promotions: appliedPromotionsResponse,
           applied_coupons: appliedCouponsResponse,
+          // QUI-576 — retención sufrida que el cliente agente retenedor
+          // practicó en este cobro de contado (el POS cobró el neto). Sólo
+          // aparece cuando hubo retención: el contrato sin ella no cambia.
+          ...this.summarizeAppliedWithholding(payment),
           payment: payment
             ? {
                 id: payment.id,
@@ -2812,6 +2884,10 @@ export class PaymentsService {
       if ((result as any)._idempotentReplay === true) {
         delete (result as any)._idempotentReplay;
         return result as PosPaymentResponseDto;
+      }
+
+      if (result.success && createdLineBookingIds.length > 0) {
+        await this.orderLineBookings?.announceCreated(createdLineBookingIds, this.prisma);
       }
 
       // QUI-540: emitir `credit_sale.created` AFTER the payment $transaction
@@ -4058,30 +4134,18 @@ export class PaymentsService {
     return booking?.quoted_amount != null ? Number(booking.quoted_amount) : null;
   }
 
+  /**
+   * Precio de catálogo (neto) de una línea POS. QUI-1090 (S7): es la misma
+   * escalera que publica la ficha (`resolveVariantEffectivePrice`, F-216) y
+   * ya incluye el factor por hora del resolver, así el POS cobra lo mismo que
+   * ecommerce y reservas. Un precio editado por el cajero sigue ganando: el
+   * guard de override compara contra este valor y respeta el declarado.
+   */
   private resolveCatalogUnitBasePrice(product: any, variant?: any): number {
-    const productBase = Number(product.base_price || 0);
-
-    if (
-      variant?.is_on_sale &&
-      variant.sale_price != null &&
-      Number(variant.sale_price) > 0
-    ) {
-      return Number(variant.sale_price);
-    }
-
-    if (variant?.price_override != null && Number(variant.price_override) > 0) {
-      return Number(variant.price_override);
-    }
-
-    if (
-      product.is_on_sale &&
-      product.sale_price != null &&
-      Number(product.sale_price) > 0
-    ) {
-      return Number(product.sale_price);
-    }
-
-    return productBase;
+    return resolveVariantEffectivePrice(variant ?? null, {
+      ...product,
+      base_price: Number(product.base_price || 0),
+    });
   }
 
   private async calculateTaxCategoryTaxes(
@@ -4484,6 +4548,10 @@ export class PaymentsService {
         // Station rentals priced by time: the expected catalog price is the
         // quote stored on the booking, not the "from" base price.
         rental_pricing_mode: true,
+        // QUI-1090 (S7): un servicio por hora cobra precio × horas, igual que
+        // ecommerce y reservas (`resolveServicePriceFactor`).
+        service_pricing_type: true,
+        service_duration_minutes: true,
       },
     });
 
@@ -4506,6 +4574,8 @@ export class PaymentsService {
             // Idem: el costo de la variante sale de la misma lectura que ya
             // valida su pertenencia al producto.
             cost_price: true,
+            service_pricing_type: true,
+            service_duration_minutes: true,
           },
         })
       : null;
@@ -4533,6 +4603,7 @@ export class PaymentsService {
             // Snapshot validado ⇒ la tarifa aplica; forzamos el cálculo de
             // tarifa en vez de depender del flag (posiblemente desincronizado).
             has_multiple_price_tiers: true,
+            ...servicePricingFieldsOf(product),
           },
           variant: variant
             ? {
@@ -4549,6 +4620,8 @@ export class PaymentsService {
                     ? Number(variant.sale_price)
                     : null,
                 track_inventory_override: null,
+                service_pricing_type: variant.service_pricing_type ?? null,
+                service_duration_minutes: variant.service_duration_minutes ?? null,
               }
             : undefined,
           priceTier: {
@@ -6395,6 +6468,21 @@ export class PaymentsService {
   }
 
   /**
+   * QUI-1089 (P2-1) — `settings.reservations.allow_bookings_without_payment`
+   * (Ajustes → Reservas). Missing or malformed value = `true`, the default
+   * the POS used in develop.
+   */
+  private async allowsBookingsWithoutPayment(tx: any, storeId: number): Promise<boolean> {
+    const row = await tx.store_settings.findUnique({
+      where: { store_id: storeId },
+      select: { settings: true },
+    });
+    const raw = (row?.settings as { reservations?: { allow_bookings_without_payment?: unknown } } | null)
+      ?.reservations?.allow_bookings_without_payment;
+    return typeof raw === 'boolean' ? raw : true;
+  }
+
+  /**
    * Valida la propina entrante contra `settings.pos.tips` ANTES de cualquier
    * escritura. Sin propina en el DTO no lee settings ni industria.
    */
@@ -6555,6 +6643,44 @@ export class PaymentsService {
       if (!dto.schedule) {
         await this.assertAdoptedOptionsScheduled(tx, existingOrder.id, dtoStoreId);
       }
+    }
+
+    // QUI-1089 — servicios agendados en el carrito: la reserva viaja con la
+    // línea y nace dentro de esta transacción. Una orden adoptada agenda por
+    // `PUT /orders/:id/items`, nunca al cobrar.
+    // P2-1 — `reservations.allow_bookings_without_payment` apagada: un
+    // borrador (sin pago) no crea las reservas de servicios SIN estación, igual
+    // que en develop (`firePendingBookingsAfterDraft` solo las creaba al
+    // guardar con la opción encendida, o al cobrar). Las de estación nacían al
+    // agendar sin mirar la opción (QUI-649) y siguen naciendo con la orden.
+    const skipBookingsWithoutStation =
+      dto.is_draft === true &&
+      (dto.items ?? []).some((item) => item.booking && !item.booking.station_id) &&
+      !(await this.allowsBookingsWithoutPayment(tx, dtoStoreId));
+    const lineBookingItems = (dto.items ?? []).filter(
+      (item) => item.booking && !(skipBookingsWithoutStation && !item.booking.station_id),
+    );
+    if (lineBookingItems.length > 0) {
+      if (existingOrder) {
+        throw new VendixHttpException(ErrorCodes.POS_BOOKING_ADOPTED_ORDER);
+      }
+      if (!this.orderLineBookings) {
+        throw new VendixHttpException(ErrorCodes.POS_BOOKING_UNAVAILABLE);
+      }
+      for (const item of lineBookingItems) {
+        if (item.quantity !== 1 || !item.product_id) {
+          throw new VendixHttpException(
+            ErrorCodes.POS_BOOKING_INVALID,
+            'Cada servicio agendado va en su propia línea, una unidad por reserva.',
+            { stage: 'booking_validation', product_id: item.product_id ?? null },
+          );
+        }
+        this.orderLineBookings.assertBlock(item.booking!, item.product_id);
+      }
+      this.orderLineBookings.assertCustomer(
+        dto.customer_alias ? null : dto.customer_id,
+        true,
+      );
     }
 
     // Venta normal (sin sesión de mesa): los ítems son obligatorios para
@@ -7007,9 +7133,25 @@ export class PaymentsService {
           }
         }
 
+        // QUI-1089 — reservas de las líneas agendadas en el carrito, en esta
+        // misma transacción: si una falla (estación u horario tomado), no
+        // queda ni la orden ni ninguna reserva.
+        const lineBookingIds = lineBookingItems.length > 0
+          ? await this.orderLineBookings!.createForOrder(tx, {
+              storeId: dtoStoreId,
+              orderId: order.id,
+              customerId: order.customer_id,
+              lines: matchLineBookingsToOrderItems(
+                // Lines whose booking is skipped (P2-1) still occupy their row.
+                items.map((item) => (lineBookingItems.includes(item) ? item : { ...item, booking: undefined })),
+                (order.order_items ?? []) as Array<{ id: number; product_id: number | null; product_variant_id: number | null }>,
+              ),
+            })
+          : [];
+
         // Link pending bookings to this order
         if (dto.booking_ids?.length || (order.order_items ?? []).length) {
-          const suppliedBookingIds = dto.booking_ids ?? [];
+          const suppliedBookingIds = [...(dto.booking_ids ?? []), ...lineBookingIds];
           const orderProductIds = [...new Set((order.order_items ?? []).map((item: any) => item.product_id).filter((id: unknown): id is number => typeof id === 'number'))];
           const stationProducts = await tx.products.findMany({
             where: { store_id: dtoStoreId, id: { in: orderProductIds }, requires_station: true },
@@ -7060,6 +7202,9 @@ export class PaymentsService {
           // Internal discriminator for transaction callers; never part of
           // the public POS response. Table close-outs return false above.
           created: !existingOrder,
+          // QUI-1089 — reservas creadas en esta transacción: `booking.created`
+          // sale después del commit (ver `processPosPayment`).
+          lineBookingIds,
           // QUI-431 — se propaga al caller para reutilizar la detección de
           // serializados en el gate de inventario y la máquina de estados.
           hasSerialized: await this.orderHasSerializedItems(
@@ -7120,6 +7265,133 @@ export class PaymentsService {
   }
 
   /**
+   * QUI-576 — Retención sufrida de una venta POS (CASO 2): el cliente agente
+   * retenedor nos retiene sobre esta venta y lo retenido es un anticipo de
+   * impuesto (activo 1355xx). Se resuelve POR TIPO DE OPERACIÓN (bienes y
+   * servicios aparte, decisión del dueño 2026-09-26) desde las líneas
+   * persistidas de la orden, dentro de la transacción del cobro.
+   *
+   * Cero regresión: sin cliente, cliente no retenedor o sin conceptos →
+   * `lines: []` (lo decide `resolveSuffered`). Cualquier fallo degrada a "sin retención" (se cobra el total,
+   * como antes): la venta nunca se rompe por la retención.
+   */
+  private async resolvePosSufferedWithholding(
+    tx: any,
+    order: any,
+    dto: CreatePosPaymentDto,
+  ): Promise<WithholdingResolution> {
+    const empty: WithholdingResolution = {
+      lines: [],
+      uvt_value_used: 0,
+      counterparty_type: null,
+    };
+    try {
+      const customer_id = order.customer_id ? Number(order.customer_id) : null;
+      const items: Array<{
+        item_type: string | null;
+        total_price: unknown;
+        order_item_taxes: Array<{ tax_amount: unknown }> | null;
+      }> = await tx.order_items.findMany({
+        // Un ítem cancelado no es parte de la venta (mismo filtro que el
+        // `tax_breakdown` del asiento).
+        where: { order_id: order.id, cancelled_at: null },
+        select: {
+          item_type: true,
+          total_price: true,
+          order_item_taxes: { select: { tax_amount: true } },
+        },
+      });
+      return await this.withholdingFlow.resolveSufferedByOperation({
+        organization_id: order.stores?.organization_id,
+        store_id: dto.store_id,
+        customer_id,
+        items: (items ?? []).map((item) => ({
+          product_type: item.item_type,
+          base: Number(item.total_price || 0),
+          // Mismo agregado histórico del POS: todos los impuestos de la
+          // línea, repartidos por línea para que cada grupo aporte SU parte
+          // al `ivaAmount` que usa reteIVA.
+          ivaAmount: (item.order_item_taxes || []).reduce(
+            (sum, tax) => sum + Number(tax.tax_amount || 0),
+            0,
+          ),
+        })),
+        // Sin `client` las lecturas de la cadena salen por una segunda
+        // conexión del pool mientras esta transacción sostiene locks.
+        client: tx,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `resolveSufferedByOperation failed for order ${order?.id}; degrading to no withholding: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return empty;
+    }
+  }
+
+  /**
+   * QUI-576 — Resumen para la respuesta HTTP de la retención aplicada al
+   * cobro (Σ de las porciones de cada tramo). `{}` sin retención.
+   */
+  private summarizeAppliedWithholding(payment: any): {
+    withholding?: { total: number; lines: WithholdingLine[] };
+  } {
+    const legs: any[] = payment?.leg_payments ?? (payment ? [payment] : []);
+    const byConcept = new Map<string, WithholdingLine>();
+    for (const leg of legs) {
+      for (const line of (leg?.withholding_breakdown ?? []) as WithholdingLine[]) {
+        const key = `${line.withholding_type}|${line.concept_code}`;
+        const prev = byConcept.get(key);
+        byConcept.set(
+          key,
+          prev
+            ? { ...prev, amount: this.roundMoney(prev.amount + Number(line.amount || 0)) }
+            : { ...line, amount: this.roundMoney(Number(line.amount || 0)) },
+        );
+      }
+    }
+    const lines = [...byConcept.values()].filter((line) => line.amount > 0);
+    const total = this.roundMoney(
+      lines.reduce((sum, line) => sum + line.amount, 0),
+    );
+    return total > 0 ? { withholding: { total, lines } } : {};
+  }
+
+  /**
+   * QUI-576 — Neto a cobrar en un pago directo de contado: total − retención
+   * sufrida. Devuelve también las líneas que SÍ se aplican al cobro: si la
+   * retención no es un número positivo menor que el total (dato imposible),
+   * se ignora y se cobra el total, como antes.
+   *
+   * Sólo descuenta con `collectNet` (`collect_net_of_withholding: true`, lo
+   * envía el POS web). Sin la bandera se cobra el bruto, como antes del PR.
+   */
+  private resolveDirectPayable(
+    grossPayable: number,
+    lines: WithholdingLine[] | undefined,
+    collectNet: boolean,
+  ): { payable: number; withholding: number; lines: WithholdingLine[] } {
+    if (!collectNet) {
+      return { payable: grossPayable, withholding: 0, lines: [] };
+    }
+    const applicable = (lines ?? []).filter(
+      (line) => Number(line.amount || 0) > 0,
+    );
+    const withholding = this.roundMoney(
+      applicable.reduce((sum, line) => sum + Number(line.amount || 0), 0),
+    );
+    if (withholding <= 0 || withholding >= grossPayable) {
+      return { payable: grossPayable, withholding: 0, lines: [] };
+    }
+    return {
+      payable: this.roundMoney(grossPayable - withholding),
+      withholding,
+      lines: applicable,
+    };
+  }
+
+  /**
    * Process payment transaction for POS
    */
   /**
@@ -7172,6 +7444,7 @@ export class PaymentsService {
     dtoStoreId: number,
     payableAmount: number,
     discountAlreadyApplied?: boolean,
+    withholdingLines: WithholdingLine[] = [],
   ) {
     const requestedLegs = Array.isArray(dto.payments) ? dto.payments : [];
     const legMethodIds = [
@@ -7189,13 +7462,31 @@ export class PaymentsService {
       { allowWallet: true },
     );
 
+    // QUI-576 — `payableAmount` ya es el NETO (total − retención) y los
+    // tramos suman ese neto. La retención se reconoce UNA vez por orden y se
+    // prorratea entre los tramos por su monto (residuo en el último), igual
+    // que `sale_share`. Cada tramo salda en la orden su monto + su porción de
+    // retención, y su porción de venta se calcula sobre ese bruto.
+    const withholdingByLeg = splitWithholdingLines(
+      withholdingLines,
+      legs.map((leg) => Number(leg.amount)),
+    );
+
     const created: any[] = [];
     const isWalletMulti = legs.some((leg) =>
       methodsById[leg.store_payment_method_id]?.type === 'wallet',
     );
     let walletKeyClaimed = false;
-    for (const leg of legs) {
+    for (const [legIndex, leg] of legs.entries()) {
       const isWallet = methodsById[leg.store_payment_method_id]?.type === 'wallet';
+      const legWithholdingLines = withholdingByLeg[legIndex] ?? [];
+      const legWithholding = this.roundMoney(
+        legWithholdingLines.reduce(
+          (sum, line) => sum + Number(line.amount || 0),
+          0,
+        ),
+      );
+      const legSettled = this.roundMoney(Number(leg.amount) + legWithholding);
       // QUI-728 por tramo: la cuenta destino se resuelve y valida dentro de
       // la misma transacción antes de persistir `bank_account_id`.
       let resolvedBankAccountId: number | null = null;
@@ -7221,6 +7512,9 @@ export class PaymentsService {
           // Sin redondeo: el DTO ya limita a 2 decimales y la Σ en centavos
           // es exacta; redondear por tramo podría descuadrar el saldo final.
           amount: leg.amount,
+          // QUI-576 — retención sufrida que salda este tramo además de
+          // `amount`. Lo saldado del tramo es `amount + withheld_amount`.
+          withheld_amount: legWithholding > 0 ? legWithholding : 0,
           currency: dto.currency,
           state: isWallet ? 'pending' : 'succeeded',
           transaction_id: isWallet ? null : await this.generateTransactionId(),
@@ -7236,6 +7530,9 @@ export class PaymentsService {
               seller_user_id: dto.seller_user_id,
               amount_received: legReceived,
               is_pos_payment: true,
+              // QUI-576 — retención sufrida que salda este tramo además de
+              // `amount` (lo cobrado). La lee `resolvePaymentReceivedSaleFields`.
+              ...(legWithholding > 0 ? { withholding_amount: legWithholding } : {}),
               ...(isWalletMulti ? { pos_multi_attempt_key: dto.idempotency_key } : {}),
             },
           },
@@ -7295,6 +7592,7 @@ export class PaymentsService {
                   register_id: dto.register_id,
                   seller_user_id: dto.seller_user_id,
                   is_pos_payment: true,
+                  ...(legWithholding > 0 ? { withholding_amount: legWithholding } : {}),
                   pos_multi_attempt_key: dto.idempotency_key,
                   pos_attempt_fingerprint: this.posWalletAttemptFingerprint(dto),
                 },
@@ -7321,7 +7619,8 @@ export class PaymentsService {
       }
 
       // Aditivo y seguro para N llamadas: re-lee el total fresco en `tx`.
-      await this.applyOrderBalanceOnPayment(tx, order.id, leg.amount);
+      // QUI-576: la retención del tramo también salda la orden.
+      await this.applyOrderBalanceOnPayment(tx, order.id, legSettled);
 
       await this.orderHistory?.record(tx, {
         orderId: order.id,
@@ -7338,9 +7637,13 @@ export class PaymentsService {
       settledPayment.sale_share = await resolvePaymentReceivedSaleFields(tx, {
         order_id: order.id,
         payment_id: settledPayment.id,
-        amount: Number(leg.amount),
+        // QUI-576: la porción de venta es la del BRUTO del tramo (cobrado +
+        // retención); el asiento debita caja por el cobrado y 1355 por la
+        // retención.
+        amount: legSettled,
         discount_already_applied_to_lines: discountAlreadyApplied,
       });
+      settledPayment.withholding_breakdown = legWithholdingLines;
       created.push(settledPayment);
     }
 
@@ -7357,6 +7660,12 @@ export class PaymentsService {
     dto: CreatePosPaymentDto,
     resolvedIsOnDelivery?: boolean,
     discountAlreadyApplied?: boolean,
+    /**
+     * QUI-576 — retención sufrida de la venta. Sólo la usan los cobros
+     * directos de contado (efectivo, tarjeta, transferencia, multimétodo):
+     * se cobra el neto. Pasarela y contra entrega cobran el total, como antes.
+     */
+    withholdingLines: WithholdingLine[] = [],
   ) {
     // store_id is guaranteed by processPosPayment (resolved from RequestContext).
     // Re-assert here so PaymentGateway gets a non-null storeId.
@@ -7397,15 +7706,26 @@ export class PaymentsService {
     // Cobro multimétodo de contado: `payments[]` gana sobre el contrato
     // escalar. Cada tramo crea su fila `succeeded` en esta misma transacción
     // (todo o nada); el escalar sigue el camino de abajo sin cambios.
+    // QUI-576 — neto del cobro directo de contado: total − retención sufrida.
+    const direct = this.resolveDirectPayable(
+      payableAmount,
+      withholdingLines,
+      dto.collect_net_of_withholding === true,
+    );
+
     if (Array.isArray(dto.payments) && dto.payments.length > 0) {
-      return await this.processMultiLegDirectPayment(
+      const multi = await this.processMultiLegDirectPayment(
         tx,
         order,
         dto,
         dtoStoreId,
-        payableAmount,
+        direct.payable,
         discountAlreadyApplied,
+        direct.lines,
       );
+      // Retención que de verdad redujo el cobro (la que se persiste).
+      multi.withholding_applied_lines = direct.lines;
+      return multi;
     }
 
     // Get payment method details
@@ -7554,19 +7874,24 @@ export class PaymentsService {
     }
 
     // Direct methods (cash, card, bank_transfer) - existing flow continues below
+    // QUI-576 — se cobra el NETO (total − retención sufrida del cliente agente
+    // retenedor). Sin retención `netPayable === payableAmount` (histórico).
+    const netPayable = direct.payable;
     // Calculate change for cash payments
     let change = 0;
     const amountReceived =
       dto.amount_received !== undefined && dto.amount_received !== null
         ? Number(dto.amount_received)
-        : payableAmount;
+        : netPayable;
     if (paymentMethod.system_payment_method.type === 'cash') {
-      if (amountReceived < payableAmount) {
+      if (amountReceived < netPayable) {
         throw new BadRequestException(
-          'El monto recibido no puede ser menor al total de la orden.',
+          direct.withholding > 0
+            ? `El monto recibido no puede ser menor al total a cobrar: ${netPayable} (total menos la retención del cliente de ${direct.withholding}).`
+            : 'El monto recibido no puede ser menor al total de la orden.',
         );
       }
-      change = this.roundMoney(amountReceived - payableAmount);
+      change = this.roundMoney(amountReceived - netPayable);
     }
 
     // QUI-728 — si el pago es por transferencia y el cajero eligió cuenta, la
@@ -7592,7 +7917,9 @@ export class PaymentsService {
         store_payment_method_id: dto.store_payment_method_id,
         // QUI-728 — cuenta bancaria de destino del pago por transferencia.
         bank_account_id: resolvedBankAccountId,
-        amount: payableAmount,
+        amount: netPayable,
+        // QUI-576 — retención sufrida que salda la orden además de `amount`.
+        withheld_amount: direct.withholding > 0 ? direct.withholding : 0,
         currency: dto.currency,
         state: 'succeeded',
         transaction_id: await this.generateTransactionId(),
@@ -7604,6 +7931,11 @@ export class PaymentsService {
             seller_user_id: dto.seller_user_id,
             amount_received: amountReceived,
             is_pos_payment: true,
+            // QUI-576 — retención sufrida que salda la orden además de
+            // `amount` (lo cobrado). La lee `resolvePaymentReceivedSaleFields`.
+            ...(direct.withholding > 0
+              ? { withholding_amount: direct.withholding }
+              : {}),
           },
         },
       },
@@ -7623,6 +7955,7 @@ export class PaymentsService {
     // ya finalizado, con propina/envío incluidos porque `createOrUpdateOrderFromPos`
     // /`applyPosPaymentToTableSession` ya escribieron grand_total ANTES de este
     // punto). El helper re-lee grand_total fresco dentro del `tx`.
+    // QUI-576: lo cobrado (neto) + la retención sufrida saldan el total.
     await this.applyOrderBalanceOnPayment(tx, order.id, payableAmount);
 
     await this.orderHistory?.record(tx, {
@@ -7631,7 +7964,7 @@ export class PaymentsService {
       organizationId: order.stores?.organization_id ?? undefined,
       type: 'payment_registered',
       paymentId: payment.id,
-      amount: payableAmount,
+      amount: netPayable,
     });
 
     // La respuesta lee el vuelto de `payment.change` top-level, pero esta
@@ -7639,6 +7972,10 @@ export class PaymentsService {
     // pasarela sí lo fija, arriba). Sin esto el vuelto nunca llegaba al
     // contrato HTTP — y el vuelto por tramo pasa por este mismo punto.
     payment.change = change;
+    // QUI-576 — porción de retención de este cobro: la emite
+    // `payment.received` (DR 1355) y la muestra la respuesta/recibo.
+    payment.withholding_breakdown = direct.lines;
+    payment.withholding_applied_lines = direct.lines;
 
     return payment;
   }

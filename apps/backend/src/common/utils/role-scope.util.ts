@@ -340,3 +340,28 @@ export function resolveNewRoleOwnership(actor: RoleActor): {
   // superadmin: la propiedad la decide el DTO, no el contexto.
   return { organization_id: null, store_id: null };
 }
+
+/**
+ * QUI-660 — Filtro de `user_roles` para "tiene el rol `roleName` VÁLIDO en la
+ * tienda `storeId`": la asignación org-wide (`store_id` NULL) o la específica de
+ * esa tienda. Mismo criterio que `buildActiveUserRolesWhere`, para que la regla
+ * de quién es repartidor de una tienda coincida con los permisos que el JWT le
+ * resuelve allí (un rol solo en la tienda B no cuenta en la A).
+ */
+export function buildUserRoleInStoreWhere(
+  roleName: string,
+  storeId: number,
+): Prisma.user_rolesWhereInput {
+  return {
+    roles: { name: roleName },
+    OR: [{ store_id: null }, { store_id: storeId }],
+  };
+}
+
+/** QUI-660 — Rol de sistema del repartidor (app Repartos). */
+export const CARRIER_ROLE_NAME = 'carrier';
+
+/** QUI-660 — Regla única de "repartidor de esta tienda" (asignación y selector). */
+export function carrierRoleWhere(storeId: number): Prisma.user_rolesWhereInput {
+  return buildUserRoleInStoreWhere(CARRIER_ROLE_NAME, storeId);
+}

@@ -91,6 +91,21 @@ describe('KitchenFireService.cancelTicket — stock disposition by KDS stage', (
 
   afterEach(() => jest.restoreAllMocks());
 
+  it('QUI-761 — un ticket expired rechaza toda transición sin escribir nada', async () => {
+    const { service, tx, stock } = harness('expired' as any);
+    for (const call of [
+      () => service.startPreparation(55),
+      () => service.markReady(55),
+      () => service.markDelivered(55),
+      () => service.cancelTicket(55),
+      () => service.revertTicket(55),
+    ]) {
+      await expect(call()).rejects.toMatchObject({ errorCode: 'KITCHEN_TICKET_EXPIRED' });
+    }
+    expect(tx.kitchen_tickets.updateMany).not.toHaveBeenCalled();
+    expect(stock.updateStock).not.toHaveBeenCalled();
+  });
+
   it('pending restores each consumed leaf once and reverses COGS even when waste was requested', async () => {
     const { service, tx, stock, accounting, prisma } = harness('pending');
     await service.cancelTicket(55, 'waste');
@@ -455,6 +470,38 @@ describe('KitchenFireService — remake consumption after D2 reuse', () => {
     if (expectedTickets === 1) {
       expect(tx.kitchen_tickets.create.mock.calls[0][0].data.kds_id).toBe(5);
     }
+  });
+
+  it('QUI-761 r4 P1-1: una línea vencida YA entregada no se reenvía (422, sin ticket ni consumo)', async () => {
+    const served = { ...orderItem(7, null as any), delivered_at: new Date('2026-09-23T22:00:00Z') };
+    const { service, prisma, tx, fire, events } = harness([served]);
+    prisma.orders.findUnique.mockResolvedValue({ state: 'processing' });
+    // La fila KDS quedó `expired` (opción B): ninguna fila `delivered` que vete.
+    prisma.kitchen_ticket_items = { findMany: jest.fn().mockResolvedValue([]) };
+    const result = service.resendOrderItems({ order_id: 100, order_item_ids: [7], reason: 'lost_command' });
+    await expect(result).rejects.toMatchObject({ errorCode: 'KITCHEN_FIRE_NOT_RESENDABLE' });
+    const err: any = await result.catch((e) => e);
+    expect(err.getStatus()).toBe(422);
+    expect(fire).not.toHaveBeenCalled();
+    expect(tx.kitchen_tickets.create).not.toHaveBeenCalled();
+    expect(events.emit).not.toHaveBeenCalled();
+  });
+
+  it('QUI-761 r4 P1-1: una línea vencida NO entregada sí se reenvía', async () => {
+    const pending = { ...orderItem(7, null as any), delivered_at: null };
+    const { service, prisma, tx } = harness([pending]);
+    prisma.orders.findUnique.mockResolvedValue({ state: 'processing' });
+    prisma.kitchen_ticket_items = { findMany: jest.fn().mockResolvedValue([]) };
+    (service as any).orderHistoryService = { record: jest.fn().mockResolvedValue({ id: 1 }) };
+    await service.resendOrderItems({ order_id: 100, order_item_ids: [7], reason: 'lost_command' });
+    expect(tx.kitchen_tickets.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-761 r4 P1-1: el remake post-cancelación de un plato entregado sigue permitido', async () => {
+    const served = { ...orderItem(7, 'after_fire_reused'), delivered_at: new Date('2026-09-23T09:00:00Z') };
+    const { service, fire } = harness([served]);
+    await service.resendOrderItems({ order_id: 100, order_item_ids: [7], reason: 'remake_dish' });
+    expect(fire).toHaveBeenCalledTimes(1);
   });
 
   it('rejects a replay after a post-cancel remake ticket without a second stock exit', async () => {
@@ -2668,7 +2715,7 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
         where: {
           order_item_id: 21,
           id: { lt: 900 },
-          status: { notIn: ['delivered', 'cancelled'] },
+          status: { notIn: ['delivered', 'cancelled', 'expired'] },
         },
         data: expect.objectContaining({ status: 'cancelled' }),
       });
@@ -2699,6 +2746,29 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
       expect(eventEmitter.emit).toHaveBeenCalledWith(
         'kitchen.order_all_delivered',
         { orderId: 100, storeId: 1 },
+      );
+    });
+
+    it('QUI-761 — un ticket delivered + uno expired en la orden NO emite kitchen.order_all_delivered', async () => {
+      prismaMock.kitchen_tickets.findFirst.mockResolvedValue(
+        makeTicket('ready', [takeawayItem(11, true)]),
+      );
+      prismaMock.kitchen_ticket_items.findMany.mockResolvedValue([
+        { order_item_id: 21 },
+      ]);
+      prismaMock.kitchen_tickets.findMany.mockResolvedValue([
+        { status: 'delivered' },
+        { status: 'expired' },
+      ]);
+
+      await service.markDelivered(555);
+
+      expect(prismaMock.kitchen_tickets.update).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 555 } }),
+      );
+      expect(eventEmitter.emit).not.toHaveBeenCalledWith(
+        'kitchen.order_all_delivered',
+        expect.anything(),
       );
     });
 

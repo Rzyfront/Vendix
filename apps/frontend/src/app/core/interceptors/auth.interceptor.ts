@@ -11,6 +11,17 @@ import { catchError, finalize, shareReplay, switchMap, timeout } from 'rxjs/oper
 import { environment } from '../../../environments/environment';
 import { AuthService } from '../services/auth.service';
 import { SessionService } from '../services/session.service';
+import {
+  IN_BUILDER_PREVIEW_FRAME,
+  mayAttachAuthToken,
+  notifyEditorSessionExpired,
+} from '../utils/builder-preview-frame.util';
+import {
+  SESSION_CLOSED_CODE,
+  SESSION_LIMIT_CODE,
+  STORE_INACTIVE_CODE,
+  sessionErrorCode,
+} from '../utils/session-limit';
 
 /**
  * Shared module-scoped state across all invocations of the functional
@@ -108,6 +119,22 @@ function handleRefreshFailure(
     return throwError(() => error);
   }
 
+  // QUI-1093 — el owner cerró esta sesión para entrar, o la tienda alcanzó
+  // el tope de sesiones de su plan: se sale al login con el motivo.
+  const sessionCode = sessionErrorCode(error);
+  if (sessionCode === SESSION_CLOSED_CODE) {
+    sessionService.terminateSession('session_closed_by_owner');
+    return EMPTY;
+  }
+  if (sessionCode === SESSION_LIMIT_CODE) {
+    sessionService.terminateSession('session_limit_reached');
+    return EMPTY;
+  }
+  if (sessionCode === STORE_INACTIVE_CODE) {
+    sessionService.terminateSession('store_inactive');
+    return EMPTY;
+  }
+
   if (error instanceof Error && error.name === 'TimeoutError') {
     sessionService.terminateSession('token_refresh_timeout');
   } else {
@@ -122,6 +149,7 @@ export const authInterceptorFn: HttpInterceptorFn = (
 ): Observable<HttpEvent<unknown>> => {
   const authService = inject(AuthService);
   const sessionService = inject(SessionService);
+  const inPreviewFrame = inject(IN_BUILDER_PREVIEW_FRAME)();
 
   // Si la sesión se está terminando, cancelar requests pendientes
   if (sessionService.isTerminating()) {
@@ -131,7 +159,8 @@ export const authInterceptorFn: HttpInterceptorFn = (
   // Add auth token to request if available and URL starts with API base
   const authToken = authService.getToken();
 
-  if (authToken && req.url.startsWith(environment.apiUrl)) {
+  // QUI-1091: inside a builder preview frame the public API goes anonymous.
+  if (authToken && mayAttachAuthToken(req.url, environment.apiUrl, inPreviewFrame)) {
     req = addTokenToRequest(req, authToken);
   }
 
@@ -141,12 +170,26 @@ export const authInterceptorFn: HttpInterceptorFn = (
         error instanceof HttpErrorResponse &&
         error.status === 401 &&
         req.url.startsWith(environment.apiUrl) &&
-        !req.url.includes('/auth/login')
+        !req.url.includes('/auth/login') &&
+        // QUI-1093: el refresh responde 401 con su motivo (p. ej. sesión
+        // cerrada por el owner). Ese 401 lo resuelve `handleRefreshFailure`
+        // de quien lanzó el refresh; tratarlo aquí volvería a refrescar
+        // dentro del propio refresh y la sesión se colgaría hasta el timeout.
+        !req.url.includes('/auth/refresh')
       ) {
         // Only handle as session expiration if we actually sent a token.
         // A 401 on a request WITHOUT a token means the user is simply
         // not authenticated — not that their session expired.
         if (!req.headers.has('Authorization')) {
+          return throwError(() => error);
+        }
+
+        // QUI-1091: a builder preview frame shares the editor's stored
+        // session. It never renews it (both would rotate the same refresh
+        // token) nor ends it (that would also sign the editor out): it hands
+        // the 401 back to the caller and asks the editor to renew.
+        if (inPreviewFrame) {
+          notifyEditorSessionExpired();
           return throwError(() => error);
         }
 
@@ -212,7 +255,14 @@ function handle401Error(
     );
   }
 
+  // `handleRefreshFailure` envuelve SOLO los errores del refresco. El error
+  // del reintento de la petición original (502, 504, red caída…, salvo un
+  // 401, que cierra la sesión) se propaga
+  // tal cual al llamante: el reintento pudo llegar al backend y escribir, así
+  // que cerrar la sesión y completar en vacío haría creer al llamante que la
+  // petición nunca salió.
   return activeRefresh$!.pipe(
+    catchError((err) => handleRefreshFailure(err, sessionService)),
     switchMap((response: any) => {
       const newToken = response.data?.access_token;
       const newRefreshToken = response.data?.refresh_token;
@@ -220,7 +270,21 @@ function handle401Error(
       if (newToken) {
         refreshBlockedUntilMs = 0;
         updateTokensInAuthState(newToken, newRefreshToken);
-        return next(addTokenToRequest(request, newToken));
+        // Un 401 en el reintento, con el token recién emitido, significa que
+        // el backend rechaza la sesión renovada: se cierra como antes. El
+        // resto de errores del reintento (5xx, red caída) se propagan.
+        return next(addTokenToRequest(request, newToken)).pipe(
+          catchError((retryError: unknown) => {
+            if (
+              retryError instanceof HttpErrorResponse &&
+              retryError.status === 401
+            ) {
+              sessionService.terminateSession('token_refresh_failed');
+              return EMPTY;
+            }
+            return throwError(() => retryError);
+          }),
+        );
       }
 
       // Respuesta 2xx pero sin token: la sesión no se puede renovar y no hay
@@ -228,7 +292,6 @@ function handle401Error(
       sessionService.terminateSession('token_refresh_failed');
       return EMPTY;
     }),
-    catchError((err) => handleRefreshFailure(err, sessionService)),
     // Reset the dedup state in a microtask so the test's synchronous
     // flush chain (which subscribes AND completes in the same tick)
     // doesn't trigger a second refreshToken() call before a

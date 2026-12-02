@@ -111,3 +111,70 @@ export function toPublicPaymentMethod(m: StorePaymentMethodRow) {
   if (instructions) base.payment_instructions = instructions;
   return base;
 }
+
+/** How the payment page renders a method: pay with Wompi, send a transfer receipt, or read instructions. */
+export type PublicMethodKind = 'wompi' | 'transfer' | 'info';
+
+/** A method the payment page shows, ready to render. */
+export interface OnlinePageMethod {
+  /** Only transfers carry the id back (to say which account was paid). */
+  id?: number;
+  kind: PublicMethodKind;
+  name: unknown;
+  logo_url: unknown;
+  payment_instructions?: Record<string, unknown>;
+}
+
+/** The slice of a prisma client the payment page method listing needs. */
+export interface StorePaymentMethodsReader {
+  store_payment_methods: { findMany(args: any): Promise<unknown[]> };
+}
+
+/**
+ * Methods of the store's payment page (payment requests) for `amount`: online
+ * ones only (no cash, wallet or cash-on-delivery), within each method's
+ * min/max. Shared by the page and by flows that send the buyer to it (the
+ * hotel booking engine), so both offer exactly the same methods.
+ */
+export async function listOnlinePageMethods(
+  prisma: StorePaymentMethodsReader,
+  amount: number,
+): Promise<OnlinePageMethod[]> {
+  const rows = (await prisma.store_payment_methods.findMany({
+    where: buildPaymentMethodsWhere({
+      allowedModes: ONLINE_PAGE_PROCESSING_MODES,
+      isPickup: false,
+      isAuthenticated: false,
+    }),
+    include: { system_payment_method: true },
+    orderBy: { display_order: 'asc' },
+  })) as Array<StorePaymentMethodRow>;
+  const methods: OnlinePageMethod[] = [];
+  for (const row of rows) {
+    if (row.min_amount != null && amount < Number(row.min_amount)) continue;
+    if (row.max_amount != null && amount > Number(row.max_amount)) continue;
+    const m = toPublicPaymentMethod(row);
+    const type = m.type as string;
+    const instructions = m.payment_instructions as Record<string, unknown> | undefined;
+    const kind: PublicMethodKind | null =
+      type === 'wompi' ? 'wompi' : type === 'bank_transfer' ? 'transfer' : instructions ? 'info' : null;
+    if (!kind) continue;
+    methods.push({
+      ...(kind === 'transfer' ? { id: m.id as number } : {}),
+      kind,
+      name: m.name,
+      logo_url: m.logo_url,
+      ...(instructions ? { payment_instructions: instructions } : {}),
+    });
+  }
+  return methods;
+}
+
+/**
+ * True when the payment page can actually collect `amount`: it offers Wompi
+ * or a bank transfer (an instructions-only method has nothing to submit, so
+ * the payment could never be settled from the page).
+ */
+export function canCollectOnPage(methods: OnlinePageMethod[]): boolean {
+  return methods.some((m) => m.kind === 'wompi' || m.kind === 'transfer');
+}

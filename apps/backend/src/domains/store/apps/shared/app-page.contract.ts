@@ -258,6 +258,8 @@ const TESTIMONIALS: FieldsSpec = {
       city: text(60),
       quote: text(400),
       rating: int(1, 5),
+      /** Enlace opcional a la publicación original ("Ver publicación"). */
+      link_url: url,
     },
   },
 };
@@ -340,6 +342,8 @@ export const APP_PAGE_BLOCKS: Record<PageAppKind, Record<string, FieldsSpec>> =
       }),
       gallery: withBlockStyle(GALLERY),
       testimonials: withBlockStyle(TESTIMONIALS),
+      /** Video por enlace (YouTube/Vimeo u otro https). */
+      video: withBlockStyle({ title: TITLE, subtitle: SUBTITLE, video_url: url }),
       /** Existing: "Complementa tu compra". */
       complements: withBlockStyle({ title: TITLE }),
       /** Bloque configurable de productos con selección manual/automática, variantes y diseño. */
@@ -391,6 +395,8 @@ export const APP_PAGE_BLOCKS: Record<PageAppKind, Record<string, FieldsSpec>> =
       }),
       gallery: withBlockStyle(GALLERY),
       testimonials: withBlockStyle(TESTIMONIALS),
+      /** Video por enlace (YouTube/Vimeo u otro https). */
+      video: withBlockStyle({ title: TITLE, subtitle: SUBTITLE, video_url: url }),
       faq: withBlockStyle(FAQ),
       /** Existing: the secondary "también puedes comprar" products. */
       products: withBlockStyle(PRODUCTS_BLOCK),
@@ -415,6 +421,8 @@ export const APP_PAGE_BLOCKS: Record<PageAppKind, Record<string, FieldsSpec>> =
       }),
       gallery: withBlockStyle(GALLERY),
       testimonials: withBlockStyle(TESTIMONIALS),
+      /** Video por enlace (YouTube/Vimeo u otro https). */
+      video: withBlockStyle({ title: TITLE, subtitle: SUBTITLE, video_url: url }),
       location: withBlockStyle({
         title: TITLE,
         address: text(200),
@@ -457,6 +465,11 @@ const HERO_BASE: FieldsSpec = {
   image_url: url,
   button_label: text(40),
 };
+
+/** Campos de portada que admite cada app (la Tienda en línea usa la portada base). */
+export function appHeroFieldsFor(kind: PageAppKind): FieldsSpec {
+  return kind === 'store_home' ? HERO_BASE : APP_HERO_FIELDS;
+}
 
 /** Portada extendida con variantes y apariencia (Product Page, Service Page y Booking). */
 export const APP_HERO_FIELDS: FieldsSpec = {

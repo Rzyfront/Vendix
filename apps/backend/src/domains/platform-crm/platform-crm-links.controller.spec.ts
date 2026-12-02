@@ -1,6 +1,5 @@
 import {
   Controller,
-  Get,
   INestApplication,
   Logger,
   Post,
@@ -15,14 +14,9 @@ import { GlobalPrismaService } from '../../prisma/services/global-prisma.service
 import { PlatformOrgService } from '../../common/services/platform-org.service';
 import { AllExceptionsFilter } from '../../common/filters/http-exception.filter';
 import { DomainScopeGuard } from '../../common/guards/domain-scope.guard';
-import { AccessAuditLogger } from '../../common/access/access-audit.logger';
-import { AccessGateModeService } from '../../common/access/access-gate-mode.service';
-import { PLAN_MODULE_API_ROUTES } from '../../common/access/plan-modules';
 import { StoreOperationsGuard } from '../store/subscriptions/guards/store-operations.guard';
-import { PlanAccessGuard } from '../store/subscriptions/guards/plan-access.guard';
 import { SubscriptionAccessService } from '../store/subscriptions/services/subscription-access.service';
 import { SubscriptionGateConfig } from '../store/subscriptions/config/subscription-gate.config';
-import { PlanAccessService } from '../store/subscriptions/services/plan-access.service';
 import { PlatformCrmLinksController } from './platform-crm-links.controller';
 import { PlatformCrmLinksService } from './platform-crm-links.service';
 import { PlatformCrmAccountService } from './platform-crm-account.service';
@@ -42,9 +36,10 @@ import { PlatformStoreGuard } from './platform-store.guard';
  * App Nest REAL con prefijo `api`, el filtro global de `main.ts`
  * (`AllExceptionsFilter`) y la cadena de guards de `app.module.ts` en su orden:
  * `DomainScopeGuard` → `StoreOperationsGuard` (gate de suscripción) →
- * `PlanAccessGuard` → `PlatformStoreGuard` → `PermissionsGuard`. Los servicios
- * de los guards globales son dobles: la tienda ajena tiene la suscripción
- * BLOQUEADA y un plan que no incluye ningún módulo, con el gate en `enforce`.
+ * `PlatformStoreGuard` → `PermissionsGuard` (QUI-1092: ya no hay guard de
+ * plan; ningún plan bloquea módulos). Los servicios de los guards globales
+ * son dobles: la tienda ajena tiene la suscripción BLOQUEADA, con el gate en
+ * `enforce`.
  * `JwtAuthGuard` lo reemplaza un middleware que deja en `req.user` lo mismo que
  * `JwtStrategy` (el token ya validado). Solo el servicio de negocio es un doble
  * (se comprueba que nunca se alcanza en un rechazo).
@@ -181,14 +176,6 @@ class GateProbeController {
   }
 }
 
-@Controller('store/accounting/plan-probe')
-class PlanProbeController {
-  @Get()
-  read() {
-    return { ok: true };
-  }
-}
-
 describe('PlatformCrmLinksController · aislamiento por tienda (candados 1, 4 y 5)', () => {
   let app: INestApplication;
   /** La misma app sin `PlatformCrmLinksController`: la vara de «ruta inexistente». */
@@ -272,27 +259,16 @@ describe('PlatformCrmLinksController · aislamiento por tienda (candados 1, 4 y 
         : { allowed: true, mode: 'allow', subscription_state: 'active', has_record: true },
     ),
   };
-  const planAccess = {
-    blockedForStore: jest.fn(async (storeId: number) => ({
-      current: null,
-      blocked: storeId === TENANT_STORE ? Object.keys(PLAN_MODULE_API_ROUTES) : [],
-    })),
-    denial: jest.fn(async () => ({})),
-  };
 
   async function createApp(controllers: Type<unknown>[]): Promise<INestApplication> {
     const moduleRef = await Test.createTestingModule({
-      controllers: [...controllers, GateProbeController, PlanProbeController],
+      controllers: [...controllers, GateProbeController],
       providers: [
         // Mismo orden que app.module.ts (JwtAuthGuard → middleware de abajo).
         { provide: APP_GUARD, useClass: DomainScopeGuard },
         { provide: APP_GUARD, useClass: StoreOperationsGuard },
-        { provide: APP_GUARD, useClass: PlanAccessGuard },
         { provide: SubscriptionAccessService, useValue: subscriptionAccess },
         { provide: SubscriptionGateConfig, useValue: { isEnforce: () => true } },
-        { provide: PlanAccessService, useValue: planAccess },
-        { provide: AccessGateModeService, useValue: { planModeForStore: async () => 'enforce' } },
-        { provide: AccessAuditLogger, useValue: { record: jest.fn() } },
         PlatformStoreGuard,
         PlatformOrgService,
         { provide: GlobalPrismaService, useValue: { withoutScope: () => db } },
@@ -393,15 +369,9 @@ describe('PlatformCrmLinksController · aislamiento por tienda (candados 1, 4 y 
       status: 403,
       code: 'SUBSCRIPTION_004',
     });
-    // Plan: su plan no incluye ningún módulo mapeado.
-    const plan = await probe('get', '/api/store/accounting/plan-probe', USERS.tenantOwner);
-    expect({ status: plan.status, code: plan.body.error_code }).toEqual({
-      status: 403,
-      code: 'PLAN_MODULE_NOT_INCLUDED',
-    });
   });
 
-  it('tienda ajena con la suscripción bloqueada y un plan sin módulos → el 404 de una ruta inexistente, nunca el error del gate', async () => {
+  it('tienda ajena con la suscripción bloqueada → el 404 de una ruta inexistente, nunca el error del gate', async () => {
     // Fija `@SkipSubscriptionGate()` y que ningún guard global responda antes
     // que `PlatformStoreGuard`: sin el decorador, POST y DELETE darían el 403
     // SUBSCRIPTION_004 de la sonda de arriba.

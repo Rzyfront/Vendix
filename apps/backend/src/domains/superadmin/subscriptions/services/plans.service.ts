@@ -6,7 +6,7 @@ import {
   AI_FEATURE_KEYS,
   isAIFeatureKey,
 } from '../../../store/subscriptions/types/access.types';
-import { PlanModuleRulesService } from '../../../../common/access/plan-module-rules.service';
+import { PlanSwitchesService } from '../../../../common/access/plan-switches.service';
 import {
   CreatePlanDto,
   UpdatePlanDto,
@@ -47,7 +47,7 @@ export class PlansService {
   constructor(
     private readonly prisma: GlobalPrismaService,
     // AccessModule es @Global: se resuelve sin importarlo en el módulo.
-    @Optional() private readonly planModuleRules?: PlanModuleRulesService,
+    @Optional() private readonly planSwitches?: PlanSwitchesService,
   ) {}
 
   /**
@@ -317,6 +317,18 @@ export class PlansService {
       promo_priority: dto.promo_priority ?? 0,
       is_popular: dto.is_popular ?? false,
       is_ai_plan: dto.is_ai_plan ?? false,
+      // QUI-680b: omitted = NULL ("not defined", never restricts the emission).
+      electronic_emission_enabled: dto.electronic_emission_enabled ?? null,
+      // QUI-1092: omitted = the column default (Vex on, automatic
+      // accounting off). The AI workflow switch lives in `feature_matrix`.
+      ...(typeof dto.vex_editor_enabled === 'boolean' && {
+        vex_editor_enabled: dto.vex_editor_enabled,
+      }),
+      ...(typeof dto.auto_accounting_enabled === 'boolean' && {
+        auto_accounting_enabled: dto.auto_accounting_enabled,
+      }),
+      // QUI-1093: omitted = NULL (unlimited concurrent sessions).
+      max_concurrent_sessions: dto.max_concurrent_sessions ?? null,
       sort_order: dto.sort_order ?? 0,
       parent_plan_id: dto.parent_plan_id || null,
       details_md: dto.details_md ?? null,
@@ -406,7 +418,7 @@ export class PlansService {
     const planType = this.resolvePlanType(dto.plan_type, dto.is_promotional);
     const isPromotional = planType === 'promotional';
 
-    return this.prisma.subscription_plans.create({
+    const created = await this.prisma.subscription_plans.create({
       data: {
         ...this.buildSharedCreateData(dto, isPromotional, ai.flags),
         // Nested create: the plan and its AI rows land in one statement.
@@ -422,6 +434,8 @@ export class PlansService {
         updated_at: new Date(),
       },
     });
+    this.planSwitches?.invalidate();
+    return created;
   }
 
   /**
@@ -458,7 +472,7 @@ export class PlansService {
     const groupCode = dto.plan_group_code ?? dto.code;
     const shared = this.buildSharedCreateData(dto, isPromotional, ai.flags);
 
-    return this.prisma.$transaction(
+    const group = await this.prisma.$transaction(
       async (tx) => {
         const created: any[] = [];
 
@@ -511,6 +525,8 @@ export class PlansService {
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
+    this.planSwitches?.invalidate();
+    return group;
   }
 
   async findAll(query: PlanQueryDto) {
@@ -836,6 +852,21 @@ export class PlansService {
       }),
       ...(dto.is_popular !== undefined && { is_popular: dto.is_popular }),
       ...(dto.is_ai_plan !== undefined && { is_ai_plan: dto.is_ai_plan }),
+      // QUI-680b: `undefined` keeps it; `null` clears it ("not defined").
+      ...(dto.electronic_emission_enabled !== undefined && {
+        electronic_emission_enabled: dto.electronic_emission_enabled,
+      }),
+      // QUI-1092: `undefined` keeps the stored value.
+      ...(typeof dto.vex_editor_enabled === 'boolean' && {
+        vex_editor_enabled: dto.vex_editor_enabled,
+      }),
+      ...(typeof dto.auto_accounting_enabled === 'boolean' && {
+        auto_accounting_enabled: dto.auto_accounting_enabled,
+      }),
+      // QUI-1093: `undefined` keeps it; `null` clears it (unlimited).
+      ...(dto.max_concurrent_sessions !== undefined && {
+        max_concurrent_sessions: dto.max_concurrent_sessions,
+      }),
       ...(dto.sort_order !== undefined && { sort_order: dto.sort_order }),
       ...(dto.parent_plan_id !== undefined && {
         parent_plan_id: dto.parent_plan_id,
@@ -844,7 +875,6 @@ export class PlansService {
       updated_at: new Date(),
     };
 
-    let removedPlan = false;
     const result = await this.prisma.$transaction(
       async (tx) => {
         // 0. Auto-heal a legacy row whose plan_group_code is NULL. `groupCode`
@@ -976,6 +1006,19 @@ export class PlansService {
                   promo_priority: dto.promo_priority ?? existing.promo_priority,
                   is_popular: dto.is_popular ?? existing.is_popular,
                   is_ai_plan: dto.is_ai_plan ?? existing.is_ai_plan,
+                  electronic_emission_enabled:
+                    dto.electronic_emission_enabled !== undefined
+                      ? dto.electronic_emission_enabled
+                      : existing.electronic_emission_enabled,
+                  vex_editor_enabled:
+                    dto.vex_editor_enabled ?? existing.vex_editor_enabled,
+                  auto_accounting_enabled:
+                    dto.auto_accounting_enabled ??
+                    existing.auto_accounting_enabled,
+                  max_concurrent_sessions:
+                    dto.max_concurrent_sessions !== undefined
+                      ? dto.max_concurrent_sessions
+                      : existing.max_concurrent_sessions,
                   sort_order: dto.sort_order ?? existing.sort_order,
                   parent_plan_id: dto.parent_plan_id ?? existing.parent_plan_id,
                   details_md:
@@ -1010,7 +1053,8 @@ export class PlansService {
             } else {
               // plan_module_rules.plan_id y plan_ai_entitlements.plan_id son
               // ON DELETE RESTRICT: sus filas se borran primero, en la misma
-              // transacción.
+              // transacción. (QUI-1092: plan_module_rules ya no se lee; sus
+              // filas son historia inerte y solo se limpian aquí.)
               await tx.plan_module_rules.deleteMany({
                 where: { plan_id: row.id },
               });
@@ -1018,7 +1062,6 @@ export class PlansService {
                 where: { plan_id: row.id },
               });
               await tx.subscription_plans.delete({ where: { id: row.id } });
-              removedPlan = true;
             }
           }
 
@@ -1107,8 +1150,10 @@ export class PlansService {
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
-    // Un plan borrado deja la caché de la matriz (TTL 60 s) con reglas viejas.
-    if (removedPlan) this.planModuleRules?.invalidate();
+    // La caché del plan (TTL 60 s) guarda reglas, datos públicos y la
+    // emisión (QUI-680b): toda escritura de un plan la invalida, no solo el
+    // borrado de un ciclo.
+    this.planSwitches?.invalidate();
     return result;
   }
 
@@ -1121,7 +1166,7 @@ export class PlansService {
       throw new VendixHttpException(ErrorCodes.SYS_NOT_FOUND_001);
     }
 
-    return this.prisma.subscription_plans.update({
+    const archived = await this.prisma.subscription_plans.update({
       where: { id },
       data: {
         state: 'archived',
@@ -1129,6 +1174,9 @@ export class PlansService {
         updated_at: new Date(),
       },
     });
+    // An archived plan is no longer offered in any paywall.
+    this.planSwitches?.invalidate();
+    return archived;
   }
 
   async remove(id: number) {
@@ -1147,7 +1195,7 @@ export class PlansService {
       await tx.plan_ai_entitlements.deleteMany({ where: { plan_id: id } });
       await tx.subscription_plans.delete({ where: { id } });
     });
-    this.planModuleRules?.invalidate();
+    this.planSwitches?.invalidate();
   }
 
   /**

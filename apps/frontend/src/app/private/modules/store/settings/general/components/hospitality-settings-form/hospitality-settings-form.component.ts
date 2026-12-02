@@ -40,6 +40,7 @@ const NUMERIC_FIELDS = new Set([
   'default_overbooking_allowance',
   'sire_overdue_hours',
   'booking_hold_minutes',
+  'payment_resubmit_minutes',
   'ical_import_interval_minutes',
 ]);
 
@@ -196,6 +197,19 @@ const OTHER_ORIGIN = '__other__';
         (inputChange)="onFieldChange()"
       ></app-input>
       <app-input
+        [formControl]="resubmitMinutesControl"
+        [control]="resubmitMinutesControl"
+        [error]="wholeNumberError(resubmitMinutesControl)"
+        [required]="true"
+        type="number"
+        [min]="15"
+        [max]="1440"
+        label="Plazo para reenviar un comprobante rechazado (minutos)"
+        helperText="Si el hotel rechaza el comprobante de una reserva en línea ya vencida, el huésped tiene este tiempo para enviar otro antes de que se libere la habitación."
+        size="sm"
+        (inputChange)="onFieldChange()"
+      ></app-input>
+      <app-input
         [formControl]="icalIntervalControl"
         [control]="icalIntervalControl"
         [error]="wholeNumberError(icalIntervalControl)"
@@ -295,6 +309,12 @@ export class HospitalitySettingsForm {
     validators: [Validators.required, Validators.min(5), Validators.max(120), wholeNumber],
   });
 
+  /** QUI-1063c (decision 7) — window to resend a receipt rejected after the hold expired. */
+  readonly resubmitMinutesControl = new FormControl<number>(120, {
+    nonNullable: true,
+    validators: [Validators.required, Validators.min(15), Validators.max(1440), wholeNumber],
+  });
+
   readonly icalIntervalControl = new FormControl<number>(15, {
     nonNullable: true,
     validators: [Validators.required, Validators.min(5), Validators.max(1440), wholeNumber],
@@ -322,6 +342,7 @@ export class HospitalitySettingsForm {
     sire_overdue_hours: this.sireOverdueControl,
     default_overbooking_allowance: this.overbookingControl,
     booking_hold_minutes: this.holdMinutesControl,
+    payment_resubmit_minutes: this.resubmitMinutesControl,
     ical_import_interval_minutes: this.icalIntervalControl,
     room_charge_origin: this.roomChargeOriginControl,
   });

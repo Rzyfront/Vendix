@@ -25,6 +25,8 @@ export interface PublicServicePlan {
   product_id: number;
   duration_days: number;
   duration_nights: number | null;
+  /** QUI-1090 (B1): hora de llegada (HH:mm) informada al cliente, o null. */
+  arrival_time: string | null;
   departure_mode: 'fixed' | 'on_demand' | 'both';
   min_pax: number | null;
   max_pax: number | null;
@@ -64,6 +66,7 @@ export class ServicePlanPublicService {
         service_pricing_type: true,
         plan_duration_days: true,
         plan_duration_nights: true,
+        service_arrival_time: true,
         plan_departure_mode: true,
         plan_min_pax: true,
         plan_max_pax: true,
@@ -120,6 +123,7 @@ export class ServicePlanPublicService {
       product_id: product.id,
       duration_days: days,
       duration_nights: product.plan_duration_nights,
+      arrival_time: product.service_arrival_time ?? null,
       departure_mode: mode,
       min_pax: product.plan_min_pax,
       max_pax: product.plan_max_pax,

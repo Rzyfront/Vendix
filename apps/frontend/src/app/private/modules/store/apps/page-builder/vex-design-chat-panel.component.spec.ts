@@ -4,6 +4,11 @@ import { provideRouter } from '@angular/router';
 import { provideHttpClient } from '@angular/common/http';
 import { Subject, of, throwError } from 'rxjs';
 
+import { VexiRealtimeService } from '../../../../../core/services/vexi-realtime.service';
+import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
+import { VexApiService } from '../../vex/services/vex-api.service';
+import { AppMediaService } from '../services/app-media.service';
+
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { BuilderPreviewPaneComponent } from '../builder/builder-preview-pane.component';
@@ -50,6 +55,27 @@ function darkHeroDraft(): AppPageDocument {
   };
 }
 
+function createPipelineStub() {
+  return {
+    recording: signal(false),
+    state: signal<string>('idle'),
+    errorMessage: signal<string | null>(null),
+    activeTurnId: signal<string | null>(null),
+    startRecording: jasmine.createSpy('startRecording').and.resolveTo(true),
+    stopRecording: jasmine.createSpy('stopRecording').and.resolveTo('Pon la portada oscura'),
+    cancelRecording: jasmine.createSpy('cancelRecording'),
+    primeAudio: jasmine.createSpy('primeAudio'),
+    interrupt: jasmine.createSpy('interrupt'),
+    startTurn: jasmine.createSpy('startTurn'),
+    enqueue: jasmine.createSpy('enqueue'),
+    finishTurn: jasmine.createSpy('finishTurn'),
+  };
+}
+
+const tick = async () => {
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+};
+
 describe('VexDesignChatPanelComponent (F4)', () => {
   let fixture: ComponentFixture<VexDesignChatPanelComponent>;
   let chatService: jasmine.SpyObj<VexDesignChatService>;
@@ -57,6 +83,9 @@ describe('VexDesignChatPanelComponent (F4)', () => {
   let applied: VexDesignApplyEvent[];
   let discarded: VexDesignDiscardEvent[];
   let closedCount: number;
+  let pipeline: ReturnType<typeof createPipelineStub>;
+  let vexApi: { synthesizeSpeech: jasmine.Spy };
+  let appMedia: { upload: jasmine.Spy };
 
   beforeEach(async () => {
     stream$ = new Subject<VexDesignStreamChunk>();
@@ -69,6 +98,7 @@ describe('VexDesignChatPanelComponent (F4)', () => {
       'streamDesign',
       'discardLast',
       'resetConversation',
+      'confirmStoreLogo',
     ]);
     chatService.createStreamIntent.and.returnValue(
       of({
@@ -101,15 +131,34 @@ describe('VexDesignChatPanelComponent (F4)', () => {
       }),
     );
 
+    pipeline = createPipelineStub();
+    vexApi = {
+      synthesizeSpeech: jasmine
+        .createSpy('synthesizeSpeech')
+        .and.returnValue(
+          of({
+            segments: [{ index: 0, audio_base64: 'QUJD', content_type: 'audio/mpeg' }],
+            complete: true,
+          }),
+        ),
+    };
+    appMedia = {
+      upload: jasmine.createSpy('upload').and.returnValue(of([{ id: 5 }, { id: 8 }])),
+    };
+
     await TestBed.configureTestingModule({
       imports: [VexDesignChatPanelComponent],
       providers: [
         provideZonelessChangeDetection(),
         { provide: VexDesignChatService, useValue: chatService },
+        { provide: VexiVoicePipelineService, useValue: pipeline },
+        { provide: VexiRealtimeService, useValue: { voiceConsentEnabled: () => Promise.resolve(true) } },
+        { provide: VexApiService, useValue: vexApi },
+        { provide: AppMediaService, useValue: appMedia },
       ],
     }).compileComponents();
 
-    fixture = TestBed.createComponent(VexDesignChatPanelComponent);
+    fixture = TestBed.createComponent(VexDesignChatPanelComponent) as ComponentFixture<VexDesignChatPanelComponent>;
     fixture.componentRef.setInput('kind', 'product_page');
     fixture.componentRef.setInput('draft', baseDraft());
     fixture.componentRef.setInput('open', true);
@@ -349,7 +398,263 @@ describe('VexDesignChatPanelComponent (F4)', () => {
     expect(el().querySelector('[data-testid="vex-design-apply"]')).toBeNull();
     expect(el().querySelector('[data-testid="vex-design-stale"]')).not.toBeNull();
   });
+
+  describe('logo de la tienda en línea (QUI-1091)', () => {
+    const propose = () => {
+      fixture.componentInstance.sendPrompt('Usa esta foto como logo de la tienda');
+      stream$.next({
+        type: 'design_store_logo_proposal',
+        proposal_id: 'p-1',
+        media_id: 31,
+        summary: 'Cambiar el logo de la tienda en línea por la imagen #31',
+        preview_url: 'https://api.vendix.online/api/public/apps/media/t',
+      });
+      stream$.next({ type: 'text', content: 'Te dejé el cambio para que lo confirmes.' });
+      stream$.next({ type: 'done' });
+      fixture.detectChanges();
+    };
+    const card = () => el().querySelector('[data-testid="vex-design-store-logo"]');
+
+    it('muestra la propuesta y no aplica nada hasta confirmar', () => {
+      propose();
+      expect(card()?.getAttribute('data-status')).toBe('pending');
+      expect(card()?.textContent).toContain('imagen #31');
+      expect(chatService.confirmStoreLogo).not.toHaveBeenCalled();
+      expect(applied.length).toBe(0);
+    });
+
+    it('«Confirmar» aplica el logo con la propuesta de esta conversación', () => {
+      chatService.confirmStoreLogo.and.returnValue(of({ ok: true, media_id: 31, summary: 'ok' }));
+      propose();
+      (el().querySelector('[data-testid="vex-design-store-logo-confirm"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(chatService.confirmStoreLogo).toHaveBeenCalledOnceWith('product_page', 77, 'p-1');
+      expect(card()?.getAttribute('data-status')).toBe('applied');
+    });
+
+    it('«Descartar» no llama al servidor; un error al confirmar deja la propuesta pendiente', () => {
+      chatService.confirmStoreLogo.and.returnValue(throwError(() => new Error('boom')));
+      propose();
+      (el().querySelector('[data-testid="vex-design-store-logo-confirm"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(card()?.getAttribute('data-status')).toBe('pending');
+      expect(fixture.componentInstance.errorMessage()).toBeTruthy();
+
+      chatService.confirmStoreLogo.calls.reset();
+      (el().querySelector('[data-testid="vex-design-store-logo-dismiss"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(card()?.getAttribute('data-status')).toBe('dismissed');
+      expect(chatService.confirmStoreLogo).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('voz (S6)', () => {
+    const mic = () => el().querySelector('[data-testid="vex-design-mic"]') as HTMLButtonElement | null;
+
+    beforeEach(async () => {
+      await tick();
+      fixture.detectChanges();
+    });
+
+    it('muestra el micrófono solo con consentimiento de voz y con aria-label', () => {
+      expect(mic()).not.toBeNull();
+      expect(mic()!.getAttribute('aria-label')).toBe('Mantén presionado para dictar');
+    });
+
+    it('mantener y soltar dicta con el pipeline y envía el texto por sendPrompt', async () => {
+      mic()!.dispatchEvent(new Event('pointerdown', { cancelable: true }));
+      await tick();
+      expect(pipeline.startRecording).toHaveBeenCalled();
+
+      mic()!.dispatchEvent(new Event('pointerup', { cancelable: true }));
+      await tick();
+      expect(pipeline.stopRecording).toHaveBeenCalled();
+      expect(chatService.createStreamIntent).toHaveBeenCalledWith(
+        'product_page',
+        jasmine.objectContaining({ content: 'Pon la portada oscura' }),
+      );
+    });
+
+    it('si la persona suelta antes de que abra el micrófono, cancela la grabación', async () => {
+      let resolveStart!: (v: boolean) => void;
+      pipeline.startRecording.and.returnValue(new Promise<boolean>((r) => (resolveStart = r)));
+      mic()!.dispatchEvent(new Event('pointerdown', { cancelable: true }));
+      mic()!.dispatchEvent(new Event('pointerup', { cancelable: true }));
+      resolveStart(true);
+      await tick();
+      expect(pipeline.cancelRecording).toHaveBeenCalled();
+    });
+
+    it('no muestra errores de voz de otra superficie (Vex principal, Vexi)', async () => {
+      pipeline.errorMessage.set('Error del Vex principal');
+      await tick();
+      fixture.detectChanges();
+      expect(el().querySelector('[data-testid="vex-design-voice-notice"]')).toBeNull();
+    });
+
+    it('muestra el error del pipeline cuando este chat dicta', async () => {
+      mic()!.dispatchEvent(new Event('pointerdown', { cancelable: true }));
+      await tick();
+      pipeline.errorMessage.set('No tengo permiso para usar el micrófono.');
+      await tick();
+      fixture.detectChanges();
+      expect(el().querySelector('[data-testid="vex-design-voice-notice"]')?.textContent).toContain(
+        'No tengo permiso',
+      );
+    });
+
+    it('«Escuchar» sintetiza el mensaje y lo reproduce; solo uno a la vez', async () => {
+      pipeline.activeTurnId.set('vex-main-turn-1');
+      fixture.componentInstance.sendPrompt('Hola');
+      stream$.next({ type: 'text', content: 'Listo, cambié la portada.' });
+      stream$.next({ type: 'done' });
+      stream$.complete();
+      fixture.detectChanges();
+
+      const listen = el().querySelector('[data-testid="vex-design-listen"]') as HTMLButtonElement;
+      expect(listen).not.toBeNull();
+      listen.click();
+      await tick();
+
+      expect(vexApi.synthesizeSpeech).toHaveBeenCalledWith('Listo, cambié la portada.');
+      expect(pipeline.startTurn).toHaveBeenCalledTimes(1);
+      expect(pipeline.enqueue).toHaveBeenCalledTimes(1);
+      expect(pipeline.finishTurn).toHaveBeenCalledTimes(1);
+      // El audio de otra superficie (Vex principal) no se corta desde aquí.
+      expect(pipeline.interrupt).not.toHaveBeenCalled();
+
+      // Con el mensaje hablando, el mismo botón detiene.
+      const turnId = pipeline.startTurn.calls.mostRecent().args[0] as string;
+      pipeline.activeTurnId.set(turnId);
+      fixture.detectChanges();
+      const stopBtn = el().querySelector('[data-testid="vex-design-listen"]') as HTMLButtonElement;
+      expect(stopBtn.textContent).toContain('Detener');
+      pipeline.interrupt.calls.reset();
+      stopBtn.click();
+      expect(pipeline.interrupt).toHaveBeenCalled();
+      expect(vexApi.synthesizeSpeech).toHaveBeenCalledTimes(1);
+    });
+
+    it('al destruir el panel cancela la grabación y detiene su lectura', () => {
+      pipeline.cancelRecording.calls.reset();
+      pipeline.interrupt.calls.reset();
+      pipeline.activeTurnId.set('vex-design-msg:m1:1');
+      fixture.destroy();
+      expect(pipeline.cancelRecording).toHaveBeenCalled();
+      expect(pipeline.interrupt).toHaveBeenCalled();
+    });
+
+    it('al destruir el panel no corta el audio del Vex principal', () => {
+      pipeline.interrupt.calls.reset();
+      pipeline.activeTurnId.set('vex-main-turn-1');
+      fixture.destroy();
+      expect(pipeline.interrupt).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('fotos (S8)', () => {
+    const png = (name: string) => new File([new Uint8Array(10)], name, { type: 'image/png' });
+    const attach = (...files: File[]) => {
+      const input = el().querySelector('[data-testid="vex-design-photo-input"]') as HTMLInputElement;
+      const dt = new DataTransfer();
+      files.forEach((f) => dt.items.add(f));
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+    };
+
+    it('adjunta fotos, muestra chips y permite quitarlas', () => {
+      attach(png('a.png'), png('b.png'));
+      expect(el().querySelectorAll('[data-testid="vex-design-photo-chip"]').length).toBe(2);
+      (el().querySelector('[data-testid="vex-design-photo-remove"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(el().querySelectorAll('[data-testid="vex-design-photo-chip"]').length).toBe(1);
+    });
+
+    it('sube primero y luego llama a stream-intent con media_ids; usa el texto por defecto sin texto', () => {
+      attach(png('a.png'), png('b.png'));
+      fixture.componentInstance.sendPrompt('');
+      fixture.detectChanges();
+
+      expect(appMedia.upload).toHaveBeenCalledWith(jasmine.any(Array), 'product_page');
+      expect((appMedia.upload.calls.mostRecent().args[0] as File[]).length).toBe(2);
+      expect(chatService.createStreamIntent).toHaveBeenCalledWith(
+        'product_page',
+        jasmine.objectContaining({
+          content: 'Usa estas fotos en la página',
+          mediaIds: [5, 8],
+        }),
+      );
+      const userMsg = el().querySelector('[data-testid="vex-design-msg-attachments"]');
+      expect(userMsg?.textContent).toContain('2 fotos');
+      expect(fixture.componentInstance.photos().length).toBe(0);
+    });
+
+    it('conserva texto con fotos y envía el texto escrito', () => {
+      attach(png('a.png'));
+      fixture.componentInstance.sendPrompt('Pon esta foto en la portada');
+      expect(chatService.createStreamIntent).toHaveBeenCalledWith(
+        'product_page',
+        jasmine.objectContaining({ content: 'Pon esta foto en la portada', mediaIds: [5, 8] }),
+      );
+    });
+
+    it('si la subida falla muestra el error, conserva texto y fotos y no llama a stream-intent', () => {
+      appMedia.upload.and.returnValue(throwError(() => new Error('boom')));
+      attach(png('a.png'));
+      fixture.componentInstance.promptText.set('Pon esta foto');
+      fixture.componentInstance.sendPrompt(fixture.componentInstance.promptText());
+      fixture.detectChanges();
+
+      expect(chatService.createStreamIntent).not.toHaveBeenCalled();
+      expect(fixture.componentInstance.errorMessage()).toBeTruthy();
+      expect(fixture.componentInstance.photos().length).toBe(1);
+      expect(fixture.componentInstance.promptText()).toBe('Pon esta foto');
+      expect(fixture.componentInstance.streaming()).toBeFalse();
+      expect(fixture.componentInstance.uploading()).toBeFalse();
+    });
+
+    it('las vistas previas se revocan al quitar una foto y al destruir el panel', () => {
+      const revoke = spyOn(URL, 'revokeObjectURL').and.callThrough();
+      attach(png('a.png'), png('b.png'));
+      const first = fixture.componentInstance.photoPreviews().map((p) => p.url);
+      expect(first.length).toBe(2);
+      fixture.componentInstance.removePhoto(0);
+      expect(first.every((url) => revoke.calls.allArgs().some(([u]) => u === url))).toBeTrue();
+      const remaining = fixture.componentInstance.photoPreviews();
+      expect(remaining.map((p) => p.name)).toEqual(['b.png']);
+      fixture.destroy();
+      expect(revoke).toHaveBeenCalledWith(remaining[0].url);
+    });
+
+    it('sin fotos no sube nada ni envía media_ids', () => {
+      fixture.componentInstance.sendPrompt('Solo texto');
+      expect(appMedia.upload).not.toHaveBeenCalled();
+      const payload = chatService.createStreamIntent.calls.mostRecent().args[1];
+      expect(payload.mediaIds).toBeUndefined();
+    });
+  });
+
+  it('QUI-1091: con kind landing sugiere pedidos de landing y envía el borrador de la landing', () => {
+    fixture.componentRef.setInput('kind', 'landing');
+    fixture.componentRef.setInput('draft', { schema_version: 1, blocks: [{ id: 'faq_1', type: 'faq', props: {} }] });
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.suggestions().some((t: string) => t.includes('formulario'))).toBeTrue();
+
+    fixture.componentInstance.sendPrompt('Pon el formulario antes de las preguntas frecuentes');
+    fixture.detectChanges();
+
+    expect(chatService.createStreamIntent).toHaveBeenCalledWith(
+      'landing',
+      jasmine.objectContaining({
+        draft: { schema_version: 1, blocks: [{ id: 'faq_1', type: 'faq', props: {} }] },
+      }),
+    );
+  });
 });
+
+
 
 @Component({
   selector: 'app-builder-preview-pane',
@@ -441,11 +746,10 @@ describe('AppPageBuilderPageComponent · integración chat Vex (F4)', () => {
     return { fixture, apps };
   }
 
-  it('oculta el chat en store_home incluso cuando el usuario tiene permiso', async () => {
+  it('QUI-1091: muestra el chat en store_home cuando el usuario tiene permiso', async () => {
     const { fixture } = await mount('store_home', true);
-    expect(fixture.componentInstance.canUseDesignChat()).toBe(false);
-    expect(fixture.componentInstance.actions().some((a) => a.id === 'design-chat')).toBe(false);
-    expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid="vex-design-chat-panel"]')).toBeNull();
+    expect(fixture.componentInstance.canUseDesignChat()).toBe(true);
+    expect(fixture.componentInstance.actions().some((a) => a.id === 'design-chat')).toBe(true);
   });
 
   it('oculta el chat en product_page si el usuario no tiene permiso store:apps:manage', async () => {

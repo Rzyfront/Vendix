@@ -3,6 +3,7 @@ import { Router, Routes, UrlMatchResult, UrlSegment } from '@angular/router';
 import { provideState } from '@ngrx/store';
 import { provideEffects } from '@ngrx/effects';
 import { AuthGuard } from '../../core/guards/auth.guard';
+import { stayInBuilderPreviewFrame } from '../../core/utils/builder-preview-frame.util';
 import { fiscalManagementGuard } from '../../core/guards/fiscal-management.guard';
 import { onboardingGuard } from '../../core/guards/onboarding.guard';
 import { subscriptionManagementGuard } from '../../core/guards/subscription-management.guard';
@@ -66,6 +67,7 @@ export const storeAdminRoutes: Routes = [
   {
     path: 'admin/apps/landing/preview-frame',
     canActivate: [AuthGuard],
+    canDeactivate: [stayInBuilderPreviewFrame],
     loadComponent: () =>
       import(
         '../../private/modules/store/apps/landing-builder/landing-preview-frame.component'
@@ -76,6 +78,7 @@ export const storeAdminRoutes: Routes = [
   {
     path: 'admin/apps/page-preview/:kind',
     canActivate: [AuthGuard],
+    canDeactivate: [stayInBuilderPreviewFrame],
     loadComponent: () =>
       import(
         '../../private/modules/store/apps/page-builder/app-page-preview-frame.component'

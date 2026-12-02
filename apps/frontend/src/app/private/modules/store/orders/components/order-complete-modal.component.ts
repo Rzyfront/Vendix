@@ -24,7 +24,10 @@ import { PaymentMethodsService } from '../../settings/payments/services/payment-
 import { PaymentMethodState } from '../../settings/payments/interfaces/payment-methods.interface';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DestroyRef, inject } from '@angular/core';
-import { SETTLED_PAYMENT_STATES_FE } from '../utils/order-settlement.util';
+import {
+  SETTLED_PAYMENT_STATES_FE,
+  summarizeOrderSettlement,
+} from '../utils/order-settlement.util';
 import { CurrencyPipe } from '../../../../../shared/pipes/currency';
 import type { IconName } from '../../../../../shared/components/icon/icons.registry';
 
@@ -53,6 +56,8 @@ export interface OrderCompletionSummary {
   payments?: Array<{
     state?: string;
     amount?: number | string;
+    /** QUI-576 — retención practicada por el cliente (salda la orden). */
+    withheld_amount?: number | string | null;
     store_payment_method?: {
       display_name?: string | null;
       system_payment_method?: { display_name?: string };
@@ -311,6 +316,13 @@ interface OrderWorkflowStep {
                 La orden está a crédito; no requiere cobro ahora.
               } @else if (settledPaymentTotal() > 0) {
                 {{ paymentMethodLabel() }} · {{ settledPaymentTotal() | currency }}
+                @if (settledWithheldTotal() > 0) {
+                  <span class="block" data-testid="complete-withholding-note">
+                    Retención practicada por el cliente:
+                    {{ settledWithheldTotal() | currency }} (se declara ante la
+                    DIAN, no es saldo por cobrar)
+                  </span>
+                }
               } @else {
                 El pago ya está registrado.
               }
@@ -560,18 +572,23 @@ export class OrderCompleteModalComponent {
       SETTLED_PAYMENT_STATES_FE.has(payment.state ?? ''),
     );
     if (settledPayments.length === 0) return Math.max(remaining, grandTotal);
-    const settledAmount = settledPayments.reduce(
-      (sum, payment) => sum + Number(payment.amount ?? 0),
-      0,
-    );
+    // QUI-576 / M1 — `amount + withheld_amount`: la retención no es saldo.
+    const settledAmount = summarizeOrderSettlement(settledPayments).settled;
     if (settledAmount >= grandTotal - 0.01) return 0;
     return remaining;
   });
   readonly grandTotal = computed(() => Number(this.order()?.grand_total ?? 0));
-  readonly settledPaymentTotal = computed(() =>
-    (this.order()?.payments ?? [])
-      .filter((payment) => SETTLED_PAYMENT_STATES_FE.has(payment.state ?? ''))
-      .reduce((sum, payment) => sum + Number(payment.amount ?? 0), 0),
+  /** QUI-576 / M1 — neto recibido (Σ amount) y retención del cliente. */
+  readonly settlementSummary = computed(() =>
+    summarizeOrderSettlement(this.order()?.payments),
+  );
+  /** Neto recibido: lo que el cliente efectivamente pagó. */
+  readonly settledPaymentTotal = computed(
+    () => this.settlementSummary().received,
+  );
+  /** Retención practicada por el cliente (informativa, no es saldo). */
+  readonly settledWithheldTotal = computed(
+    () => this.settlementSummary().withheld,
   );
   readonly paymentMethodLabel = computed(() => {
     const payment = (this.order()?.payments ?? []).find((row) =>

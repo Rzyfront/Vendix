@@ -2,6 +2,10 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { isDateOnlyBooking } from '../common/utils/service-rules.util';
+
+/** Rules closer than this make no sense for a booking without a time. */
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Maps time_before strings to milliseconds */
 const TIME_BEFORE_MS: Record<string, number> = {
@@ -80,7 +84,18 @@ export class BookingRemindersJob {
               customer: {
                 select: { first_name: true, last_name: true, email: true },
               },
-              product: { select: { name: true } },
+              product: {
+                select: {
+                  name: true,
+                  service_pricing_type: true,
+                  service_duration_minutes: true,
+                  service_duration_unit: true,
+                  plan_duration_days: true,
+                  booking_mode: true,
+                  requires_station: true,
+                  service_arrival_time: true,
+                },
+              },
             },
           });
 
@@ -97,6 +112,18 @@ export class BookingRemindersJob {
             if (bookingDatetime < targetStart || bookingDatetime > targetEnd) {
               continue;
             }
+
+            // QUI-1090 (r2-P2-2): a booking by date without an arrival time is
+            // stored at 00:00. Reminders closer than a day (1h, 2h, 30m) would
+            // fire late the night before: skip them; the rest say «sin hora».
+            // r3-P3-2: decided by the booking too — a date booking created with
+            // an explicit hour (API/Vex) keeps its short reminders.
+            const withoutTime =
+              !!booking.product &&
+              booking.start_time === '00:00' &&
+              isDateOnlyBooking(booking.product) &&
+              !booking.product.service_arrival_time;
+            if (withoutTime && ms < DAY_MS) continue;
 
             // Check deduplication via booking_reminder_logs
             const alreadySent =
@@ -132,7 +159,8 @@ export class BookingRemindersJob {
               customer_email: booking.customer?.email,
               service_name: booking.product?.name || 'Servicio',
               date: dateStr,
-              start_time: booking.start_time,
+              start_time: withoutTime ? 'sin hora' : booking.start_time,
+              without_time: withoutTime,
               time_before: rule.time_before,
               channels: rule.channels,
             });

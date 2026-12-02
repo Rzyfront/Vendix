@@ -57,6 +57,20 @@ describe('RentalQuoteService', () => {
     expect(q.amount).toBe(90000);
   });
 
+  it('QUI-1090 (r3 P1-A): fixed_price of a per_hour service of 3 h charges rate × hours', async () => {
+    prisma.products.findFirst.mockResolvedValue(
+      product({
+        rental_pricing_mode: 'fixed_price',
+        base_price: 50000,
+        product_type: 'service',
+        service_pricing_type: 'per_hour',
+        service_duration_minutes: 180,
+      }),
+    );
+    const q = await run(() => service.quote({ productId: 1, stationId: 5, startAt }));
+    expect(q).toMatchObject({ amount: 150000, cents: 15000000, pricing_mode: 'fixed_price' });
+  });
+
   it('station_rate sums every block priced by its own start', async () => {
     // 120 min / 60 = 2 blocks: 20:00 and 21:00, both in the window.
     const q = await run(() => service.quote({ productId: 1, stationId: 5, startAt }));

@@ -36,11 +36,11 @@ import {
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
 import { PosScaleService } from '../services/pos-scale.service';
 import { BookingSchedulerModalComponent } from '../../../../../shared/components/booking-scheduler-modal/booking-scheduler-modal.component';
 import { PosCartService } from '../services/pos-cart.service';
-import { PosStationBookingService } from '../services/pos-station-booking.service';
 import { PosPreCuentaPrintService } from '../services/pos-pre-cuenta-print.service';
 import { PosApiService } from '../services/pos-api.service';
 import {
@@ -50,6 +50,7 @@ import {
   PriceTierSelectorComponent,
 } from '../../price-tiers';
 import { PosSaleUnitService } from '../services/pos-sale-unit.service';
+import { scheduledLineTimeLabel } from '../../reservations/utils/service-duration.util';
 import {
   formatSaleQuantity,
   isSaleUnitLine as isLineCapturedInSaleUnit,
@@ -505,7 +506,7 @@ import {
                         <div class="truncate">
                           <span class="font-bold">{{ b.date }}</span>
                           <span class="mx-1 opacity-70">|</span>
-                          <span>{{ b.start_time }} – {{ b.end_time }}</span>
+                          <span>{{ bookingTimeLabel(item, b) }}</span>
                           @if (b.provider_name) {
                             <span class="ml-1 text-violet-700 font-semibold truncate">({{ b.provider_name }})</span>
                           }
@@ -1925,7 +1926,6 @@ export class PosCartModalComponent {
   private readonly authFacade = inject(AuthFacade);
   private readonly priceTierCache = inject(PriceTierCacheService);
   private readonly cartService = inject(PosCartService);
-  private readonly stationBookingService = inject(PosStationBookingService);
   private readonly toastService = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly saleUnitService = inject(PosSaleUnitService);
@@ -2607,43 +2607,51 @@ export class PosCartModalComponent {
       product_variant_id: target.variant_id ?? booking.product_variant_id ?? null,
       cart_item_id: target.id,
     };
-    // QUI-970: station lines persist the booking NOW — the payments gate
-    // needs a booking with a live allocation before charging. On error
-    // the scheduler stays open so the cashier picks another slot.
-    if (target.product?.requires_station === true) {
-      this.stationPersistBusy.set(true);
-      this.stationBookingService
-        .persistScheduledStationBooking(
-          {
-            ...enrichedBooking,
-            customer_id:
-              booking.customer_id ??
-              booking.customer?.id ??
-              this.cartState()?.customer?.id ??
-              null,
-          },
-          this.cartState()?.customer?.id ?? null,
-        )
-        .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe({
-          next: (created) => {
-            this.stationPersistBusy.set(false);
-            this.attachScheduledBooking(target, booking, {
-              ...enrichedBooking,
-              booking_id: created?.id ?? created?.booking_id ?? 0,
-            });
-          },
-          error: (err) => {
-            this.stationPersistBusy.set(false);
-            this.toastService.error(
-              err?.error?.message ||
-                'No se pudo reservar la estación. Elige otro horario.',
-            );
-          },
-        });
+    // QUI-1089: scheduling only stores the schedule on the cart line; the
+    // reservation is created together with the order. Moving a saved
+    // booking is the only immediate call. On error the scheduler stays open
+    // so the cashier picks another slot, and the cart is untouched.
+    const block = {
+      ...enrichedBooking,
+      customer_id:
+        booking.customer_id ??
+        booking.customer?.id ??
+        this.cartState()?.customer?.id ??
+        null,
+    };
+    const isNewStationBooking =
+      target.product?.requires_station === true &&
+      !(Number(booking.booking_id ?? booking.id ?? 0) > 0);
+    const blocker = isNewStationBooking
+      ? this.cartService.stationBookingOrderBlocker(target.id)
+      : null;
+    if (blocker) {
+      this.toastService.error(blocker);
       return;
     }
-    this.attachScheduledBooking(target, booking, enrichedBooking);
+    this.stationPersistBusy.set(true);
+    this.cartService
+      .scheduleServiceLine({ block, replacesItemId: target.id })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ bookingId }) => {
+          this.stationPersistBusy.set(false);
+          this.attachScheduledBooking(
+            target,
+            booking,
+            bookingId > 0
+              ? { ...enrichedBooking, booking_id: bookingId }
+              : enrichedBooking,
+          );
+        },
+        error: (err) => {
+          this.stationPersistBusy.set(false);
+          this.toastService.error(
+            extractApiErrorMessage(err) ||
+              'No se pudo agendar el servicio. Elige otro horario.',
+          );
+        },
+      });
   }
 
   private attachScheduledBooking(
@@ -2655,7 +2663,7 @@ export class PosCartModalComponent {
     const next = new Map(this.cartBookingsByItemId());
     next.set(target.id, enrichedBooking);
     this.cartBookingsByItemId.set(next);
-    target.booking = enrichedBooking;
+    // CP-POS-SVC-BOOKING-001 — bubble up so parent POS shell attaches booking block to cart line
     this.bookingsChanged.emit(next);
     this.cartService
       .addPendingBooking({
@@ -2675,6 +2683,14 @@ export class PosCartModalComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe();
     this.closeScheduler();
+  }
+
+  /**
+   * Time shown on a scheduled line. QUI-1090 D: a day-long service has no chosen time,
+   * so it reads «Inicio» (with the arrival time when the service has one).
+   */
+  bookingTimeLabel(item: { product?: any } | null | undefined, booking: any): string {
+    return scheduledLineTimeLabel(item?.product, booking);
   }
 
   schedulerFor(itemId: string): any {

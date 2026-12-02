@@ -7,6 +7,11 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { AutoEntryService } from './auto-entry.service';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
 import { buildManualRefundFiscalPayload } from './manual-refund-accounting.util';
+import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
+import {
+  SUFFERED_WITHHOLDING_SELECT,
+  buildWithholdingReversalLines,
+} from '../../orders/order-flow/utils/withholding-reversal-lines.util';
 
 export const MANUAL_REFUND_DELIVERY_KEY = 'manual_refund_delivery_v1';
 export const MANUAL_REFUND_DELIVERY_SOURCE = 'manual_refund.delivery';
@@ -86,7 +91,7 @@ export class ManualRefundDeliveryService {
           },
         });
         const refundSelect = {
-          id: true, amount: true, subtotal_refund: true, tax_refund: true, shipping_refund: true, notes: true,
+          id: true, amount: true, withholding_reversed: true, subtotal_refund: true, tax_refund: true, shipping_refund: true, notes: true,
           refund_items: { select: { tax_amount: true, order_items: {
             select: { order_item_taxes: { select: { tax_type: true, tax_amount: true } } },
           } } },
@@ -105,6 +110,29 @@ export class ManualRefundDeliveryService {
           throw new Error(`Refund #${payload.refund_id} prior snapshot is incomplete`);
         }
         const fiscal = buildManualRefundFiscalPayload(order, refund, prior);
+        // QUI-576 (regla A) — `refunds.amount` es el valor documental; el
+        // dinero que salió es `amount − withholding_reversed` y la retención
+        // sufrida se reversa contra la 1355xx (mismas líneas por concepto que
+        // la devolución ordinaria). Sin retención el payload es el histórico.
+        const reversedCents = new Prisma.Decimal(refund.withholding_reversed ?? 0)
+          .times(100).toDecimalPlaces(0).toNumber();
+        let withholdingPayload: { amount: number; withholding_reversal: WithholdingLine[] } | null = null;
+        if (reversedCents > 0) {
+          const priorReversedCents = prior.reduce(
+            (sum, row) => sum + new Prisma.Decimal(row.withholding_reversed ?? 0)
+              .times(100).toDecimalPlaces(0).toNumber(),
+            0,
+          );
+          const rows = await tx.withholding_calculations.findMany({
+            where: { order_id: payload.order_id, role: 'suffered' },
+            select: SUFFERED_WITHHOLDING_SELECT,
+            orderBy: { id: 'asc' },
+          });
+          withholdingPayload = {
+            amount: new Prisma.Decimal(fiscal.amount).minus(reversedCents / 100).toDecimalPlaces(2).toNumber(),
+            withholding_reversal: buildWithholdingReversalLines(rows, priorReversedCents, reversedCents),
+          };
+        }
         if (!(await this.fiscalGate.isSubflowEnabled(payload.organization_id, payload.store_id, 'returns'))) {
           await tx.accounting_entry_failures.update({ where: { id: failureId },
             data: { error_message: 'SKIPPED_FLOW_DISABLED: returns accounting subflow is inactive' } });
@@ -123,6 +151,7 @@ export class ManualRefundDeliveryService {
           refund_method: payload.payout_channel,
           effective_channel: payload.payout_channel,
           ...fiscal,
+          ...(withholdingPayload ?? {}),
         }, tx));
         if (!entry) {
           await tx.accounting_entry_failures.update({ where: { id: failureId },

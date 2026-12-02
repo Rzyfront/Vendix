@@ -12,6 +12,7 @@ import {
   isCodAwaitingConfirmation, isOrderEligibleForSplitCreation,
   isManualPaymentPending, isOrderSplitLocked, OrderDetailsPageComponent,
   productionDetailTarget,
+  getUnpaidBalanceForFinish, hasUnregisteredOrderBalance, buildOrderWithholdingSettlement,
 } from './order-details-page.component';
 import { Order, OrderItem, OrderEvent } from '../../interfaces/order.interface';
 import {
@@ -991,5 +992,70 @@ describe('QUI-1063 — orden de reserva de hotel en el detalle', () => {
 
     expect(pipe.transform(arrival, 'dd/MM/yy', 'UTC')).toBe('01/12/26');
     expect(pipe.transform(arrival, 'dd/MM/yy', '-0500')).toBe('30/11/26');
+  });
+});
+
+/**
+ * M1 (review del release #1505, viene de #1480/QUI-576) — venta POS de contado
+ * a un cliente agente retenedor: se cobró el NETO y la retención salda el resto.
+ * La retención se muestra como línea informativa, nunca como saldo por cobrar,
+ * y no hay «Confirmar/Registrar pago» con saldo 0.
+ */
+describe('M1 — la retención de una venta saldada no es deuda del cliente', () => {
+  const withheldOrder = (over: Record<string, unknown> = {}) =>
+    ({
+      id: 77,
+      state: 'finished',
+      grand_total: 100000,
+      remaining_balance: 0,
+      payment_form: '1',
+      order_items: [{ id: 1, cancelled_at: null }],
+      invoices: [],
+      payments: [
+        { id: 1, state: 'succeeded', amount: '97500.00', withheld_amount: '2500.00' },
+      ],
+      withholding_calculations: [
+        { id: 1, withholding_type: 'retefuente', withholding_amount: '2500.00' },
+      ],
+      ...over,
+    }) as unknown as Order;
+
+  it('saldo 0: no hay saldo por registrar ni por cobrar (sin «Registrar pago»)', () => {
+    const order = withheldOrder();
+    expect(hasUnregisteredOrderBalance(order)).toBeFalse();
+    // Aun si el saldo persistido no estuviera sano, el espejo local da 0.
+    expect(getUnpaidBalanceForFinish({ ...order, remaining_balance: 2500 } as Order)).toBe(0);
+    expect(isOrderEligibleForSplitCreation({ ...order, state: 'created' } as Order)).toBeFalse();
+  });
+
+  it('muestra la retención como línea propia, el neto recibido y saldo pendiente 0', () => {
+    expect(buildOrderWithholdingSettlement(withheldOrder())).toEqual({
+      lines: [{ label: 'Retención en la fuente', amount: 2500 }],
+      withheld: 2500,
+      received: 97500,
+      pending: 0,
+    });
+  });
+
+  it('retención parcial: el saldo pendiente es solo lo que falta tras neto + retención', () => {
+    const order = withheldOrder({
+      remaining_balance: 50000,
+      payments: [{ id: 1, state: 'succeeded', amount: 47500, withheld_amount: 2500 }],
+    });
+    expect(hasUnregisteredOrderBalance(order)).toBeTrue();
+    expect(getUnpaidBalanceForFinish(order)).toBe(50000);
+    expect(buildOrderWithholdingSettlement(order)?.pending).toBe(50000);
+  });
+
+  it('venta sin retención: idéntica a hoy y sin bloque de retención', () => {
+    const order = withheldOrder({
+      payments: [{ id: 1, state: 'succeeded', amount: 97500 }],
+      withholding_calculations: [],
+      remaining_balance: 2500,
+    });
+    expect(buildOrderWithholdingSettlement(order)).toBeNull();
+    expect(hasUnregisteredOrderBalance(order)).toBeTrue();
+    expect(getUnpaidBalanceForFinish(order)).toBe(2500);
+    expect(hasUnregisteredOrderBalance(withheldOrder({ payment_form: '2' }))).toBeFalse();
   });
 });

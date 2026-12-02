@@ -16,6 +16,7 @@ import {
   getSettledOrderAmount,
   isOrderFullyPaid,
 } from '../../payments/services/payment-validator.service';
+import { settledPaymentAmount } from '../../payments/utils/payment-settled-amount.util';
 
 /**
  * order-truth-and-invoice-tz plan — Step 1.
@@ -60,6 +61,9 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
   payments?: ReadonlyArray<
     NonNullable<OrderCancellationSnapshot['payments']>[number] & {
       amount?: Prisma.Decimal | number | string;
+      /** QUI-576: retención sufrida que saldó el pago (`payments.withheld_amount`).
+       * Lo saldado por el pago es `amount + withheld_amount`. */
+      withheld_amount: Prisma.Decimal | number | string;
     }
   >;
   refunds?: ReadonlyArray<{ state?: string | null; amount?: Prisma.Decimal | number | string }>;
@@ -113,6 +117,7 @@ function toSettlementSnapshot(order: OrderActionSnapshot) {
     payments: (order.payments ?? []).map((p) => ({
       state: p.state,
       amount: p.amount ?? 0,
+      withheld_amount: p.withheld_amount ?? 0,
     })),
     refunds: (order.refunds ?? []).map((r) => ({
       state: r.state ?? '',
@@ -300,7 +305,8 @@ export function getUnpaidBalanceForFinish(
   }
   const settled = (order.payments ?? [])
     .filter((p) => SETTLED_PAYMENT_STATES.has(p.state))
-    .reduce((sum, p) => sum + Number((p as any).amount ?? 0), 0);
+    // QUI-576: lo saldado incluye la retención sufrida del cobro POS.
+    .reduce((sum, p) => sum + settledPaymentAmount(p), 0);
   const hasSettled = (order.payments ?? []).some((p) => SETTLED_PAYMENT_STATES.has(p.state));
   if (!hasSettled) return grand;
   if (settled >= grand - 0.01) return 0;
@@ -392,7 +398,11 @@ export interface FastTrackSnapshot {
    * habilita (el cobro se omite, solo avanza el ciclo de vida). */
   active_financial_split_id?: number | null;
   grand_total?: Prisma.Decimal | number | string | null;
-  payments?: ReadonlyArray<{ state: string; amount?: Prisma.Decimal | number | string }>;
+  payments?: ReadonlyArray<{
+    state: string;
+    amount?: Prisma.Decimal | number | string;
+    withheld_amount: Prisma.Decimal | number | string;
+  }>;
   refunds?: ReadonlyArray<{ state?: string | null; amount?: Prisma.Decimal | number | string }>;
   delivery_type?: string | null;
   shipping_method_id?: number | null;
@@ -569,7 +579,9 @@ export function kitchenHandoffBlocker(
     if (item.cancelled_at) continue;
     const latestTicketStatus = item.kitchen_ticket_items?.[0]?.status;
     if (latestTicketStatus != null) {
-      if (latestTicketStatus === 'delivered') continue;
+      // QUI-761 — an `expired` row (business day closed without delivery) is
+      // terminal: it no longer holds the order back, so it can be finished.
+      if (latestTicketStatus === 'delivered' || latestTicketStatus === 'expired') continue;
       const itemName = item.product_name || 'este producto';
       if (latestTicketStatus === 'cancelled') {
         return { reason: 'cancelled_ticket', itemName };
@@ -748,6 +760,9 @@ const ITEM_UNDELIVERABLE_ORDER_STATES = new Set(['cancelled', 'refunded']);
 
 /** `deliver` (item) — mirrors `OrderFlowService.deliverOrderItem`:
  *  - a `prepared` item needs its latest kitchen-ticket-item `ready`.
+ *  - QUI-761 P2-1 (Rafael, option B): a latest row `expired` is deliverable
+ *    like `ready` (order and table/tab), even though the kitchen never
+ *    marked it ready; the KDS row stays `expired`.
  *  - B1b NEW: the order itself must not be `cancelled`/`refunded` — voided
  *    money/inventory should never be able to mark a line "delivered" after
  *    the fact.
@@ -786,11 +801,14 @@ export function canDeliverItem(item: OrderItemActionSnapshot): OrderActionResult
     item.kitchen_mode === 'physical' &&
     (item.latestKitchenStatus === 'pending' ||
       item.latestKitchenStatus === 'in_preparation');
-  if (
-    requiresKitchen &&
-    item.latestKitchenStatus !== 'ready' &&
-    !physicalDeliverable
-  ) {
+  // QUI-761 P2-1 (decisión de Rafael, opción B) — `expired` (business day
+  // closed without delivery) is deliverable from the order like `ready`: the
+  // kitchen can no longer mark it ready, so the waiter's delivery is the fact
+  // that closes the line. Accepted consequence: the dish ends delivered even
+  // though the kitchen never marked it ready. Resend and cancel stay available.
+  const kitchenHandedOff =
+    item.latestKitchenStatus === 'ready' || item.latestKitchenStatus === 'expired';
+  if (requiresKitchen && !kitchenHandedOff && !physicalDeliverable) {
     return { enabled: false, reason: ErrorCodes.ORDER_ITEM_NOT_DELIVERABLE.code };
   }
   return { enabled: true };
@@ -846,6 +864,19 @@ export function canReverseDeliveredItem(item: OrderItemActionSnapshot): OrderAct
 export function canResendItem(item: OrderItemActionSnapshot): OrderActionResult {
   if (item.item_type !== 'prepared') return { enabled: false };
   if (!item.latestKitchenStatus) return { enabled: false };
+  // QUI-761 r4 P1-1 — the service fact vetoes, not only the KDS row: with
+  // option B a line delivered by the waiter keeps its KDS row `expired`, so
+  // `delivered_at` is the only proof the customer already has the dish.
+  // Exception: the post-cancel remake (only reachable on a `cancelled`
+  // order, gated by its persisted decision in `resendOrderItems`).
+  if (item.delivered_at != null && item.order_state !== 'cancelled') {
+    return { enabled: false, reason: 'KITCHEN_FIRE_NOT_RESENDABLE' };
+  }
+  // QUI-761 P3-5 — resending a line whose latest row is `expired` and that
+  // was NOT delivered is allowed on purpose: it is the recovery path for a
+  // dish whose business day closed without delivery (the waiter may also
+  // deliver it directly, P2-1). The resend creates a new ticket; the expired
+  // row stays as history. Rows `delivered`/`cancelled` veto too.
   if (['delivered', 'cancelled'].includes(item.latestKitchenStatus)) {
     return { enabled: false, reason: 'KITCHEN_FIRE_NOT_RESENDABLE' };
   }

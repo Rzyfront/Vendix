@@ -53,3 +53,35 @@ describe('DTOs de producto de alquiler (ValidationPipe real)', () => {
     expect(dto.rental_pricing_mode).toBeUndefined();
   });
 });
+
+/** QUI-1090 (B1): hora de llegada HH:mm, opcional y anulable. */
+describe('service_arrival_time en DTOs de producto (QUI-1090)', () => {
+  const pipe = new ValidationPipe({
+    transform: true,
+    whitelist: true,
+    forbidNonWhitelisted: true,
+    transformOptions: { enableImplicitConversion: true },
+  });
+  const run = (metatype: new () => object, payload: Record<string, unknown>) =>
+    pipe.transform(payload, { type: 'body', metatype });
+
+  it('acepta HH:mm válido al crear y editar', async () => {
+    const created: any = await run(CreateProductDto, { name: 'Tour', base_price: 1, service_arrival_time: '08:30' });
+    expect(created.service_arrival_time).toBe('08:30');
+    const updated: any = await run(UpdateProductDto, { service_arrival_time: '23:59' });
+    expect(updated.service_arrival_time).toBe('23:59');
+  });
+
+  it('acepta null y ausencia', async () => {
+    const cleared: any = await run(UpdateProductDto, { service_arrival_time: null });
+    expect(cleared.service_arrival_time).toBeNull();
+    const absent: any = await run(UpdateProductDto, {});
+    expect(absent.service_arrival_time).toBeUndefined();
+  });
+
+  it('rechaza horas fuera de formato', async () => {
+    for (const bad of ['24:00', '8:30', '08:60', '0830']) {
+      await expect(run(UpdateProductDto, { service_arrival_time: bad })).rejects.toBeDefined();
+    }
+  });
+});

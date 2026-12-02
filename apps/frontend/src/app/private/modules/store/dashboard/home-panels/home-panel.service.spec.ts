@@ -21,7 +21,6 @@ describe('HomePanelService (QUI-967)', () => {
   const industries = signal<string[]>(['retail']);
   let owner = false;
   let permissions: string[] = [];
-  let planDenied: string[] = [];
   let userHidden: string[] = [];
 
   const ids = (service: HomePanelService) =>
@@ -38,14 +37,12 @@ describe('HomePanelService (QUI-967)', () => {
         wanted.some((p) => permissions.includes(p)),
     };
     const menuFilter = {
-      planDeniesKey: (key: string) => planDenied.includes(key),
-      // Mirrors canSeeKey: user panel_ui ∧ industry (store/plan already tested
-      // by the store eligibility layer).
+      // Mirrors canSeeKey: user panel_ui ∧ industry (store already tested by
+      // the store eligibility layer; QUI-1092: no plan layer).
       canSeeKey: (key: string) => ({
         allowed:
           !userHidden.includes(key) &&
-          industryAllowsKey(key, industries()) &&
-          !planDenied.includes(key),
+          industryAllowsKey(key, industries()),
         layer: null,
         industries: industries(),
       }),
@@ -66,7 +63,6 @@ describe('HomePanelService (QUI-967)', () => {
     industries.set(['retail']);
     owner = true;
     permissions = [];
-    planDenied = [];
     userHidden = [];
   });
 
@@ -215,12 +211,6 @@ describe('HomePanelService (QUI-967)', () => {
       panel_ui: { STORE_ADMIN: { customers_pipeline: false } },
     });
     expect(ids(service)).toEqual(['summary']);
-  });
-
-  it('a panel the plan does not include is not eligible', () => {
-    planDenied = ['customers_pipeline'];
-    const service = setup();
-    expect(service.eligiblePanels().map((p) => p.id)).not.toContain('crm_pipeline');
   });
 
   it('registers its entry rule for the sidebar and the guards', () => {

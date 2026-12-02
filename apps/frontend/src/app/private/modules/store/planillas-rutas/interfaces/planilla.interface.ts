@@ -170,6 +170,11 @@ export interface DispatchRoute {
   external_driver_name?: string | null;
   external_driver_id_number?: string | null;
   is_primary_driver_external: boolean;
+  /**
+   * true = route the carrier assembled from the pool (Repartos); false = route
+   * planned in this panel (it can be assigned to a carrier, QUI-660).
+   */
+  is_carrier_route?: boolean;
   assistants?: any;
   origin_location_id?: number | null;
   planned_date: string;
@@ -214,7 +219,8 @@ export interface DispatchRouteQuery {
   page?: number;
   limit?: number;
   search?: string;
-  status?: DispatchRouteStatus;
+  /** One status or several (serialized comma-separated, e.g. `draft,dispatched`). */
+  status?: DispatchRouteStatus | DispatchRouteStatus[];
   vehicle_id?: number;
   driver_user_id?: number;
   date_from?: string;

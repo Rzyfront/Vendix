@@ -49,6 +49,15 @@ export function hasCancellationDecision(
  *    persistida: sin esta excepción el remake post-cancelación quedaría
  *    muerto en la UI aunque el backend lo acepte.
  *  - Sin decisión, el veto actual queda intacto.
+ *  - QUI-761 r4 P1-1: una línea con `delivered_at` (el cliente ya tiene
+ *    el plato) veta SALVO decisión persistida, aunque su fila KDS siga
+ *    `expired` (opción B: el mesero entrega un vencido sin tocar el KDS).
+ *  - QUI-761 P3-5: una fila `expired` de una línea vencida y NO entregada
+ *    (el día de negocio cerró sin entregarla) NO veta: reenviarla está
+ *    permitido a propósito porque es la vía de recuperación del plato
+ *    vencido (crea un ticket nuevo; la fila vencida queda como historia).
+ *    Espejo de `canResendItem` del backend, que veta `delivered_at` y las
+ *    filas `delivered`/`cancelled`.
  *
  * Pura: no toca signals ni estado de componente. Exportada para que el
  * spec la pruebe sin instanciar `OrderDetailsPageComponent`.
@@ -60,6 +69,7 @@ export function canResendOrderItem(
     | 'kitchen_ticket_items'
     | 'cancellation_type'
     | 'cancelled_at'
+    | 'delivered_at'
   >,
   orderState: OrderState | string | null | undefined,
 ): boolean {
@@ -79,6 +89,7 @@ export function canResendOrderItem(
     // Remake post-cancelación: solo con decisión persistida.
     return decided;
   }
+  if (!decided && item.delivered_at != null) return false;
   const items = item.kitchen_ticket_items ?? [];
   if (!decided && items.some((k) => k.status === 'delivered')) return false;
   return true;

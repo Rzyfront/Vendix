@@ -2,6 +2,10 @@ import { BadRequestException } from '@nestjs/common';
 import { DispatchRoutesService } from './dispatch-routes.service';
 import { RouteFlowService } from './route-flow/route-flow.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import { RouteNumberGenerator } from './utils/route-number-generator';
+import { GeocodingService } from '../../ecommerce/geocoding/geocoding.service';
 
 describe('DispatchRoutesService — create (route assembly + numbering)', () => {
   let service: DispatchRoutesService;
@@ -109,6 +113,7 @@ describe('DispatchRoutesService — create (route assembly + numbering)', () => 
       routeNumberGeneratorMock as any,
       {} as any,
       routeFlow,
+      { emit: jest.fn() } as any,
     );
   });
 
@@ -317,6 +322,7 @@ describe('DispatchRoutesService — addStops (eligibility + auto-confirm)', () =
       { generateNextNumber: jest.fn() } as any,
       {} as any,
       routeFlow,
+      { emit: jest.fn() } as any,
     );
   });
 
@@ -399,5 +405,79 @@ describe('DispatchRoutesService — addStops (eligibility + auto-confirm)', () =
         order_id: 8000,
       }),
     );
+  });
+
+  // QUI-660 r3 (P2-2): la tienda agrega paradas a una planilla asignada.
+  describe('aviso «planilla actualizada» (stops_added)', () => {
+    const arrange = (routeRow: Record<string, unknown>) => {
+      prismaMock.dispatch_routes.findFirst.mockResolvedValue({
+        status: 'draft',
+        stops: [],
+        ...routeRow,
+      });
+      prismaMock.dispatch_notes.findMany
+        .mockResolvedValueOnce([
+          {
+            id: 904,
+            store_id: STORE_ID,
+            dispatch_number: 'REM-904',
+            status: 'confirmed',
+            sales_order_id: null,
+            order_id: null,
+            grand_total: 100,
+            needs_collection: undefined,
+            invoice: null,
+          },
+        ])
+        .mockResolvedValueOnce([]);
+      prismaMock.dispatch_route_stops.findMany.mockResolvedValue([]);
+      prismaMock.dispatch_route_stops.createMany.mockResolvedValue({ count: 1 });
+      prismaMock.dispatch_routes.update.mockImplementation((args: any) => ({
+        ...routeRow,
+        ...args.data,
+      }));
+      const routesEmitter = { emit: jest.fn() };
+      const svc = new DispatchRoutesService(
+        prismaMock as unknown as StorePrismaService,
+        { generateNextNumber: jest.fn() } as unknown as RouteNumberGenerator,
+        {} as unknown as GeocodingService,
+        routeFlow,
+        routesEmitter as unknown as EventEmitter2,
+      );
+      return { svc, routesEmitter };
+    };
+
+    it('planilla del panel asignada → avisa al conductor', async () => {
+      const { svc, routesEmitter } = arrange({
+        id: 1,
+        route_number: 'PLN-1',
+        is_carrier_route: false,
+        is_primary_driver_external: false,
+        driver_user_id: 7,
+      });
+      await svc.addStops(1, { stops: [{ dispatch_note_id: 904 }] } as any);
+      expect(routesEmitter.emit).toHaveBeenCalledWith(
+        'dispatch_route.carrier_route_updated',
+        {
+          store_id: STORE_ID,
+          route_id: 1,
+          route_number: 'PLN-1',
+          driver_user_id: 7,
+          change: 'stops_added',
+        },
+      );
+    });
+
+    it('ruta del pool del repartidor → sin aviso', async () => {
+      const { svc, routesEmitter } = arrange({
+        id: 1,
+        route_number: 'PLN-1',
+        is_carrier_route: true,
+        is_primary_driver_external: false,
+        driver_user_id: 7,
+      });
+      await svc.addStops(1, { stops: [{ dispatch_note_id: 904 }] } as any);
+      expect(routesEmitter.emit).not.toHaveBeenCalled();
+    });
   });
 });

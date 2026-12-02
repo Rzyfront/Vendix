@@ -1307,4 +1307,281 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
       expect(cashSettlementMock.emitPaymentReceived).toHaveBeenCalledTimes(2);
     });
   });
+
+  // ── QUI-660 r3 (P2-1): conductor esperado bajo el lock de la fila ─────
+  describe('expectedDriverUserId — el motor re-exige el conductor bajo FOR UPDATE', () => {
+    const DRIVER = 9;
+    let lockedDriver: number | null;
+    const driverLockCalls = () =>
+      prismaMock.$queryRaw.mock.calls.filter((c: [TemplateStringsArray]) =>
+        c[0].join('?').includes('SELECT driver_user_id'),
+      );
+    const routeWithDriver = (overrides: any = {}) =>
+      buildRoute({
+        is_carrier_route: false,
+        is_primary_driver_external: false,
+        driver_user_id: DRIVER,
+        ...overrides,
+      });
+    const dispatchableStop = () =>
+      buildStop({
+        status: 'pending',
+        dispatch_note: {
+          ...buildStop().dispatch_note,
+          customer_address: { address_line1: 'Calle 1', city: 'Bogota' },
+        },
+      });
+    const closedStops = [
+      {
+        id: 1,
+        route_id: ROUTE_ID,
+        status: 'delivered',
+        result: 'delivered',
+        is_prepaid: false,
+        payment_method: 'cash',
+        collected_amount: new Prisma.Decimal(200),
+        anticipo_amount: new Prisma.Decimal(0),
+        change_amount: new Prisma.Decimal(0),
+        withholding_amount: new Prisma.Decimal(0),
+        credit_amount: new Prisma.Decimal(0),
+        dispatch_note: null,
+      },
+    ];
+
+    /** Each case: arrange the route, then call the method with `opts`. */
+    const cases: Array<
+      [string, () => void, (opts?: { expectedDriverUserId?: number }) => Promise<unknown>]
+    > = [
+      [
+        'dispatch',
+        () => {
+          const r = routeWithDriver({ status: 'draft', stops: [dispatchableStop()] });
+          prismaMock.dispatch_routes.findFirst.mockResolvedValue(r);
+          prismaMock.dispatch_routes.update.mockResolvedValue({ ...r, status: 'dispatched' });
+        },
+        (opts) => service.dispatch(ROUTE_ID, opts),
+      ],
+      [
+        'startStop',
+        () => {
+          prismaMock.dispatch_routes.findFirst.mockResolvedValue(
+            routeWithDriver({ status: 'dispatched' }),
+          );
+          prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(
+            buildStop({ status: 'pending' }),
+          );
+        },
+        (opts) => service.startStop(ROUTE_ID, STOP_ID, opts),
+      ],
+      [
+        'settleStop',
+        () => {
+          prismaMock.dispatch_routes.findFirst.mockResolvedValue(routeWithDriver());
+          prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(buildStop());
+        },
+        (opts) =>
+          service.settleStop(
+            ROUTE_ID,
+            STOP_ID,
+            { result: 'delivered', collected_amount: 200, payment_method: 'cash' } as any,
+            opts,
+          ),
+      ],
+      [
+        'releaseStop',
+        () => {
+          prismaMock.dispatch_routes.findFirst.mockResolvedValue(routeWithDriver());
+          prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(buildStop());
+        },
+        (opts) => service.releaseStop(ROUTE_ID, STOP_ID, { reason: 'x' } as any, opts),
+      ],
+      [
+        'reorderStops',
+        () => {
+          prismaMock.dispatch_routes.findFirst.mockResolvedValue(
+            routeWithDriver({ status: 'dispatched' }),
+          );
+          prismaMock.dispatch_route_stops.findMany.mockResolvedValue([{ id: STOP_ID }]);
+        },
+        (opts) =>
+          service.reorderStops(ROUTE_ID, { order: [{ stopId: STOP_ID, sequence: 1 }] }, opts),
+      ],
+      [
+        'close',
+        () => {
+          const r = routeWithDriver({
+            stops: closedStops,
+            vehicle_id: null,
+            external_carrier_supplier_id: null,
+            shipping_method_id: null,
+          });
+          prismaMock.dispatch_routes.findFirst.mockResolvedValue(r);
+          prismaMock.dispatch_routes.findFirstOrThrow.mockResolvedValue(r);
+          prismaMock.dispatch_routes.update.mockImplementation((a: any) => ({
+            ...r,
+            ...a.data,
+          }));
+        },
+        (opts) => service.close(ROUTE_ID, { declared_cash: 200 } as any, opts),
+      ],
+    ];
+
+    const writeMocks = () => [
+      prismaMock.dispatch_routes.update,
+      prismaMock.dispatch_route_stops.update,
+      prismaMock.dispatch_route_stops.updateMany,
+      prismaMock.dispatch_route_stop_history.create,
+    ];
+
+    beforeEach(() => {
+      lockedDriver = DRIVER;
+      const defaultQueryRaw = prismaMock.$queryRaw.getMockImplementation();
+      prismaMock.$queryRaw.mockImplementation((strings: TemplateStringsArray, ...rest: unknown[]) =>
+        strings.join('?').includes('SELECT driver_user_id')
+          ? [{ driver_user_id: lockedDriver, is_primary_driver_external: false }]
+          : defaultQueryRaw(strings, ...rest),
+      );
+    });
+
+    it.each(cases)(
+      '%s: conductor bloqueado distinto al esperado → 404 CARRIER_NO_ACTIVE_ROUTE y sin escritura',
+      async (_name, arrange, call) => {
+        arrange();
+        lockedDriver = 8; // la tienda reasignó entre la lectura y la escritura
+        const err: any = await call({ expectedDriverUserId: DRIVER }).catch((e) => e);
+        expect(err).toBeInstanceOf(VendixHttpException);
+        expect(err.errorCode).toBe('CARRIER_NO_ACTIVE_ROUTE');
+        expect(err.getStatus()).toBe(404);
+        expect(driverLockCalls()).toHaveLength(1);
+        const sql = driverLockCalls()[0][0].join('?');
+        expect(sql).toContain('FOR UPDATE');
+        expect(sql).toContain('store_id');
+        for (const write of writeMocks()) expect(write).not.toHaveBeenCalled();
+        expect(eventEmitterMock.emit).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(cases)('%s: conductor bloqueado igual al esperado → escribe', async (_name, arrange, call) => {
+      arrange();
+      await call({ expectedDriverUserId: DRIVER });
+      expect(driverLockCalls()).toHaveLength(1);
+      expect(writeMocks().some((w) => w.mock.calls.length > 0)).toBe(true);
+    });
+
+    it.each(cases)('%s: sin opts no consulta el conductor (panel igual que antes)', async (_name, arrange, call) => {
+      arrange();
+      await call();
+      expect(driverLockCalls()).toHaveLength(0);
+      expect(writeMocks().some((w) => w.mock.calls.length > 0)).toBe(true);
+    });
+  });
+
+  // ── QUI-660 r3 (P2-2): aviso «planilla actualizada» al repartidor ────
+  describe('dispatch_route.carrier_route_updated', () => {
+    const updatedEvents = () =>
+      eventEmitterMock.emit.mock.calls.filter(
+        (c: [string]) => c[0] === 'dispatch_route.carrier_route_updated',
+      );
+    const draftAssigned = (overrides: any = {}) =>
+      buildRoute({
+        status: 'draft',
+        is_carrier_route: false,
+        is_primary_driver_external: false,
+        driver_user_id: 9,
+        stops: [
+          buildStop({
+            status: 'pending',
+            dispatch_note: {
+              ...buildStop().dispatch_note,
+              customer_address: { address_line1: 'Calle 1', city: 'Bogota' },
+            },
+          }),
+        ],
+        ...overrides,
+      });
+
+    it('la tienda despacha una planilla asignada → avisa al conductor (dispatched)', async () => {
+      context.user_id = 42;
+      const r = draftAssigned();
+      prismaMock.dispatch_routes.findFirst.mockResolvedValue(r);
+      prismaMock.dispatch_routes.update.mockResolvedValue({ ...r, status: 'dispatched' });
+      await service.dispatch(ROUTE_ID);
+      expect(updatedEvents()).toEqual([
+        [
+          'dispatch_route.carrier_route_updated',
+          {
+            store_id: STORE_ID,
+            route_id: ROUTE_ID,
+            route_number: 'PLN2606190001',
+            driver_user_id: 9,
+            change: 'dispatched',
+          },
+        ],
+      ]);
+    });
+
+    it('el propio conductor despacha → sin aviso', async () => {
+      context.user_id = 9;
+      const r = draftAssigned();
+      prismaMock.dispatch_routes.findFirst.mockResolvedValue(r);
+      prismaMock.dispatch_routes.update.mockResolvedValue({ ...r, status: 'dispatched' });
+      await service.dispatch(ROUTE_ID);
+      expect(updatedEvents()).toHaveLength(0);
+    });
+
+    it('liquidar desde el panel → stop_updated', async () => {
+      context.user_id = 42;
+      prismaMock.dispatch_routes.findFirst.mockResolvedValue(
+        buildRoute({ is_carrier_route: false, is_primary_driver_external: false, driver_user_id: 9 }),
+      );
+      prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(buildStop());
+      await service.settleStop(ROUTE_ID, STOP_ID, {
+        result: 'delivered',
+        collected_amount: 200,
+        payment_method: 'cash',
+      } as any);
+      expect(updatedEvents()).toHaveLength(1);
+      expect(updatedEvents()[0][1].change).toBe('stop_updated');
+    });
+
+    // QUI-660 r5 (P3): iniciar una parada desde el panel también avisa.
+    const arrangeStart = () => {
+      prismaMock.dispatch_routes.findFirst.mockResolvedValue(
+        buildRoute({
+          status: 'dispatched',
+          is_carrier_route: false,
+          is_primary_driver_external: false,
+          driver_user_id: 9,
+        }),
+      );
+      prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(
+        buildStop({ status: 'pending' }),
+      );
+    };
+
+    it('iniciar una parada desde el panel → stop_updated', async () => {
+      context.user_id = 42;
+      arrangeStart();
+      await service.startStop(ROUTE_ID, STOP_ID);
+      expect(updatedEvents()).toEqual([
+        [
+          'dispatch_route.carrier_route_updated',
+          {
+            store_id: STORE_ID,
+            route_id: ROUTE_ID,
+            route_number: 'PLN2606190001',
+            driver_user_id: 9,
+            change: 'stop_updated',
+          },
+        ],
+      ]);
+    });
+
+    it('el propio conductor inicia la parada → sin aviso', async () => {
+      context.user_id = 9;
+      arrangeStart();
+      await service.startStop(ROUTE_ID, STOP_ID);
+      expect(updatedEvents()).toHaveLength(0);
+    });
+  });
 });

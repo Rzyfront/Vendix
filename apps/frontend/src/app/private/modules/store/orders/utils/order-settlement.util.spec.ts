@@ -1,0 +1,100 @@
+import {
+  buildWithholdingDisplayLines,
+  paymentSettledAmount,
+  paymentWithheldAmount,
+  summarizeOrderSettlement,
+  sumSettledPayments,
+} from './order-settlement.util';
+
+/**
+ * QUI-576 / M1 — espejo de `payment-settled-amount.util.ts` (backend): lo que
+ * un pago SALDÓ de la orden es `amount + withheld_amount`. La retención la
+ * practicó el cliente agente retenedor; no es deuda suya.
+ */
+describe('order-settlement.util — retención practicada por el cliente (M1)', () => {
+  it('sin retención devuelve lo mismo que antes (Σ amount)', () => {
+    const payments = [
+      { state: 'succeeded', amount: 60000 },
+      { state: 'captured', amount: '40000.00' },
+      { state: 'pending', amount: 99999 },
+    ];
+    expect(summarizeOrderSettlement(payments)).toEqual({
+      received: 100000,
+      withheld: 0,
+      settled: 100000,
+    });
+    expect(sumSettledPayments(payments)).toBe(100000);
+    expect(paymentWithheldAmount({ amount: 5 })).toBe(0);
+    expect(paymentSettledAmount({ amount: 5 })).toBe(5);
+  });
+
+  it('con retención saldada: neto + retención = total, saldo 0', () => {
+    const grandTotal = 100000;
+    const payments = [
+      { state: 'succeeded', amount: '97500.00', withheld_amount: '2500.00' },
+    ];
+    const summary = summarizeOrderSettlement(payments);
+    expect(summary).toEqual({ received: 97500, withheld: 2500, settled: 100000 });
+    expect(grandTotal - summary.settled).toBe(0);
+  });
+
+  it('con retención parcial: el saldo es lo que falta tras neto + retención', () => {
+    const payments = [
+      { state: 'succeeded', amount: 47500, withheld_amount: 2500 },
+    ];
+    expect(100000 - sumSettledPayments(payments)).toBe(50000);
+  });
+
+  it('filtra por estados y cae a la copia histórica en gateway_response.metadata', () => {
+    const legacy = {
+      state: 'succeeded',
+      amount: 97500,
+      gateway_response: { metadata: { withholding_amount: 2500 } },
+    };
+    expect(paymentWithheldAmount(legacy)).toBe(2500);
+    // La columna, aunque sea 0, manda sobre la copia histórica.
+    expect(paymentWithheldAmount({ ...legacy, withheld_amount: '0.00' })).toBe(0);
+    expect(
+      sumSettledPayments(
+        [legacy, { state: 'refunded', amount: 1000, withheld_amount: 10 }],
+        new Set(['succeeded']),
+      ),
+    ).toBe(100000);
+    // Valores inválidos o negativos no suman.
+    expect(paymentWithheldAmount({ withheld_amount: 'abc' })).toBe(0);
+    expect(paymentWithheldAmount({ withheld_amount: -5 })).toBe(0);
+  });
+
+  describe('buildWithholdingDisplayLines', () => {
+    it('sin retención no hay líneas', () => {
+      expect(buildWithholdingDisplayLines(0, [])).toEqual([]);
+    });
+
+    it('una línea por tipo cuando las filas tipadas cuadran con lo retenido', () => {
+      expect(
+        buildWithholdingDisplayLines(3000, [
+          { withholding_type: 'retefuente', withholding_amount: '2500.00' },
+          { withholding_type: 'reteica', withholding_amount: '500.00' },
+        ]),
+      ).toEqual([
+        { label: 'Retención en la fuente', amount: 2500 },
+        { label: 'ReteICA', amount: 500 },
+      ]);
+    });
+
+    it('línea genérica si no hay tipo, hay filas sin tipo o no cuadran', () => {
+      const generic = [{ label: 'Retención practicada por el cliente', amount: 2500 }];
+      expect(buildWithholdingDisplayLines(2500, undefined)).toEqual(generic);
+      expect(
+        buildWithholdingDisplayLines(2500, [
+          { withholding_type: null, withholding_amount: 2500 },
+        ]),
+      ).toEqual(generic);
+      expect(
+        buildWithholdingDisplayLines(2500, [
+          { withholding_type: 'reteiva', withholding_amount: 1000 },
+        ]),
+      ).toEqual(generic);
+    });
+  });
+});

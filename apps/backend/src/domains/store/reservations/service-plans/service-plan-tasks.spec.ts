@@ -34,10 +34,16 @@ function buildDb(opts: { status?: string; bookingDate?: string } = {}) {
     { id: 10, store_id: 1, name: 'Eje Cafetero 3D/2N', service_pricing_type: 'package', plan_duration_days: 3 },
     { id: 11, store_id: 1, name: 'Corte de pelo', service_pricing_type: 'per_hour', plan_duration_days: null },
     { id: 20, store_id: 2, name: 'Plan ajeno', service_pricing_type: 'package', plan_duration_days: 2 },
+    // QUI-1090 B4: paquete guardado sin días pero con duración de 2 días.
+    { id: 12, store_id: 1, name: 'Tayrona 2D', service_pricing_type: 'package', plan_duration_days: null, service_duration_minutes: 2880 },
+    // QUI-1090 B4: itinerario cargado en un servicio que no es paquete.
+    { id: 13, store_id: 1, name: 'Tour sin paquete', service_pricing_type: 'per_session', plan_duration_days: null, service_duration_minutes: 2880 },
   ];
   const bookings: Row[] = [
     { id: 1, store_id: 1, product_id: 10, booking_number: 'BKG-1', date: new Date(`${opts.bookingDate ?? '2099-03-10'}T00:00:00.000Z`), status: opts.status ?? 'confirmed', customer_id: 300, created_by_user_id: 77 },
     { id: 2, store_id: 1, product_id: 11, booking_number: 'BKG-2', date: new Date('2099-03-10T00:00:00.000Z'), status: 'confirmed', customer_id: 300, created_by_user_id: 77 },
+    { id: 4, store_id: 1, product_id: 12, booking_number: 'BKG-4', date: new Date('2099-03-10T00:00:00.000Z'), status: 'confirmed', customer_id: 300, created_by_user_id: 77 },
+    { id: 5, store_id: 1, product_id: 13, booking_number: 'BKG-5', date: new Date('2099-03-10T00:00:00.000Z'), status: 'confirmed', customer_id: 300, created_by_user_id: 77 },
     { id: 3, store_id: 2, product_id: 20, booking_number: 'BKG-3', date: new Date('2099-03-10T00:00:00.000Z'), status: 'confirmed', customer_id: 301, created_by_user_id: 88 },
   ];
   const activities: Row[] = [
@@ -51,6 +57,10 @@ function buildDb(opts: { status?: string; bookingDate?: string } = {}) {
     { id: 103, store_id: 1, product_id: 10, day_number: 2, start_time: '14:00', title: 'Almuerzo', provider_id: null, supplier_id: null, supplier_name: null, supplier_contact: null, creates_task: false },
     // Tercero registrado, día 2 sin hora.
     { id: 104, store_id: 1, product_id: 10, day_number: 2, start_time: null, title: 'Finca cafetera', provider_id: null, supplier_id: 40, supplier_name: 'Copia vieja', supplier_contact: 'viejo', creates_task: true },
+    { id: 110, store_id: 1, product_id: 12, day_number: 1, start_time: '07:00', title: 'Salida a Tayrona', provider_id: 5, supplier_id: null, supplier_name: null, supplier_contact: null, creates_task: true },
+    { id: 111, store_id: 1, product_id: 12, day_number: 2, start_time: '16:00', title: 'Regreso', provider_id: 5, supplier_id: null, supplier_name: null, supplier_contact: null, creates_task: true },
+    { id: 120, store_id: 1, product_id: 13, day_number: 1, start_time: '07:00', title: 'Salida', provider_id: 5, supplier_id: null, supplier_name: null, supplier_contact: null, creates_task: true },
+    { id: 121, store_id: 1, product_id: 13, day_number: 2, start_time: '16:00', title: 'Regreso', provider_id: 5, supplier_id: null, supplier_name: null, supplier_contact: null, creates_task: true },
     { id: 900, store_id: 2, product_id: 20, day_number: 1, start_time: null, title: 'Ajena', provider_id: null, supplier_id: null, supplier_name: null, supplier_contact: null, creates_task: true },
   ];
   const providers: Row[] = [
@@ -91,6 +101,7 @@ function buildDb(opts: { status?: string; bookingDate?: string } = {}) {
     },
     service_plan_activities: {
       findMany: jest.fn(async ({ where }: Row) => scoped(activities).filter((r) => matches(r, where)).map((r) => ({ ...r }))),
+      count: jest.fn(async ({ where }: Row) => scoped(activities).filter((r) => matches(r, where)).length),
     },
     service_providers: {
       findFirst: jest.fn(async ({ where }: Row) => {
@@ -276,6 +287,32 @@ describe('Tareas del plan (QUI-1060 F3)', () => {
       expect(pickup.description).toContain('Fecha de la actividad: 20/04/2099 08:00');
       expect(byTitle(tasks, 'Paseo en jeep').due_at.toISOString()).toBe('2099-04-19T14:30:00.000Z');
       expect(done.due_at).toBe(doneDue);
+    });
+  });
+
+  describe('QUI-1090 B4: itinerario → tareas sin silencio', () => {
+    it('paquete con duración de 2 días y sin días guardados: 2 actividades → 2 tareas', async () => {
+      const { service, tasks, links } = buildDb();
+      await expect(service.syncBooking(4, 9, NOW)).resolves.toEqual({ created: 2, rescheduled: 0, cancelled: 0 });
+      expect(tasks).toHaveLength(2);
+      expect(links.map((l) => l.activity_id).sort()).toEqual([110, 111]);
+    });
+
+    it('sin tipo paquete: 0 tareas y un warning con booking_id y motivo', async () => {
+      const { service, tasks } = buildDb();
+      const warn = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+      await expect(service.syncBooking(5, 9, NOW)).resolves.toEqual({ created: 0, rescheduled: 0, cancelled: 0 });
+      expect(tasks).toHaveLength(0);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toContain('booking_id=5');
+      expect(warn.mock.calls[0][0]).toContain('not "package"');
+    });
+
+    it('servicio normal sin itinerario: sin tareas y sin ruido', async () => {
+      const { service } = buildDb();
+      const warn = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+      await service.syncBooking(2, 9, NOW);
+      expect(warn).not.toHaveBeenCalled();
     });
   });
 

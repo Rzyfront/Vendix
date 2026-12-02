@@ -75,6 +75,7 @@ const META: Record<string, PageBlockMeta> = {
   how_it_works: { category: 'product' },
   specifications: { category: 'product' },
   gallery: { category: 'product' },
+  video: { category: 'product' },
   testimonials: { category: 'trust' },
   shipping_warranty: { category: 'trust' },
   faq: { category: 'trust' },

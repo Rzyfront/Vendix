@@ -136,8 +136,19 @@ import { InvoicingService } from '../invoicing/invoicing.service';
 import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-balance.service';
 import { OrderHistoryService } from './order-history/order-history.service';
 import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
+import {
+  OrderLineBookingsService,
+  matchLineBookingsToOrderItems,
+  pairLinesToOrderItems,
+} from '../reservations/order-line-bookings.service';
 import { syncOrderPromotionUsage } from '../promotions/promotion-usage.util';
-import { splitDepositsForOrderDetail } from '../hospitality/reservations/deposits/lodging-deposit-math';
+import {
+  type DepositRow,
+  type DepositSummary,
+  depositSummary,
+  depositTimelineEvents,
+  splitDepositsForOrderDetail,
+} from '../hospitality/reservations/deposits/lodging-deposit-math';
 import {
   EMPTY_SHIPPING_TAX,
   type ShippingTaxSnapshot,
@@ -291,6 +302,34 @@ export type SortableOrderColumn = (typeof SORTABLE_COLUMNS)[number];
 
 const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
+/**
+ * QUI-1063 — local projection of the `lodging_folio.reservation` read by
+ * `findOne` (deposit ledger + what the detail adds on top of it).
+ */
+interface LodgingDepositProjection {
+  id: number;
+  kind: DepositRow['kind'];
+  status: DepositRow['status'];
+  amount: Prisma.Decimal | number | string;
+  method?: string | null;
+  payment_id?: number | null;
+  created_at: Date | string | null;
+}
+
+interface LodgingOrderProjection {
+  grand_total: Prisma.Decimal | number | string | null;
+  total_paid: Prisma.Decimal | number | string | null;
+  state?: string | null;
+  lodging_folio?: {
+    reservation?: {
+      reservation_number: string;
+      deposits?: LodgingDepositProjection[];
+      deposit_movements?: LodgingDepositProjection[];
+      deposit_summary?: DepositSummary;
+    } | null;
+  } | null;
+}
+
 @Injectable()
 export class OrdersService {
   private readonly logger = new Logger(OrdersService.name);
@@ -396,6 +435,9 @@ export class OrdersService {
     @Optional()
     @Inject(forwardRef(() => CreditNoteBalanceService))
     private readonly creditNoteBalance?: CreditNoteBalanceService,
+    // QUI-1089 — reservas de las líneas agendadas en el POS, creadas en la
+    // transacción que persiste las líneas (`PUT /:id/items`).
+    @Optional() private readonly orderLineBookings?: OrderLineBookingsService,
   ) {}
 
   /**
@@ -1924,6 +1966,19 @@ export class OrdersService {
         refunds: {
           select: { state: true, amount: true },
         },
+        // QUI-576 / M1 — retenciones SUFRIDAS que el cliente agente retenedor
+        // practicó sobre el cobro: el detalle las muestra como línea propia e
+        // informativa (tipo + valor), no como saldo por cobrar. El monto que
+        // salda la orden sigue saliendo de `payments.withheld_amount`.
+        withholding_calculations: {
+          where: { role: 'suffered' },
+          select: {
+            id: true,
+            withholding_type: true,
+            withholding_amount: true,
+          },
+          orderBy: { id: 'asc' },
+        },
         // Reseña de experiencia de compra (null si no existe).
         order_review: {
           select: {
@@ -1985,12 +2040,18 @@ export class OrdersService {
                 departure_date: true,
                 total_amount: true,
                 deposits: {
+                  ...(context?.store_id
+                    ? { where: { store_id: context.store_id } }
+                    : {}),
                   select: {
                     id: true,
                     kind: true,
                     status: true,
                     amount: true,
                     method: true,
+                    // QUI-1063 — cruza la fila `applied` con su
+                    // `payment_registered` en el historial.
+                    payment_id: true,
                     created_at: true,
                   },
                   orderBy: { id: 'asc' },
@@ -2161,8 +2222,17 @@ export class OrdersService {
     // `retained` (penalidad) son débitos del mismo dinero recibido. «Anticipos
     // recibidos» lista solo `received`; lo demás va aparte en
     // `deposit_movements`, rotulado. Etiquetas ya en español.
-    const lodgingReservation = (order as any).lodging_folio?.reservation;
+    const lodgingReservation = (order as unknown as LodgingOrderProjection)
+      .lodging_folio?.reservation;
     if (lodgingReservation?.deposits) {
+      // Resumen (recibido/aplicado/retenido/disponible y saldo tras el
+      // anticipo) con TODAS las filas, antes de que el split deje solo
+      // `received` en `deposits`. Solo lectura: no toca `total_paid`.
+      // Orden cancelada/reembolsada: saldo pendiente 0.
+      lodgingReservation.deposit_summary = depositSummary(
+        lodgingReservation.deposits,
+        order,
+      );
       const { received, movements } = splitDepositsForOrderDetail(
         lodgingReservation.deposits,
       );
@@ -3716,8 +3786,26 @@ export class OrdersService {
     const stationProductIdsForReplacement = new Set(stationProductsForReplacement.filter((product) => product.requires_station).map((product) => product.id));
     const stationReplacementLines = dto.items.filter((item) => item.product_id != null && stationProductIdsForReplacement.has(item.product_id));
     const replacementBookingIds = stationReplacementLines.map((item) => item.booking_id).filter((bookingId): bookingId is number => typeof bookingId === 'number');
-    if (stationReplacementLines.some((item) => item.quantity !== 1 || !item.booking_id) || new Set(replacementBookingIds).size !== replacementBookingIds.length) {
+    // QUI-1089: a new station line brings its schedule (`booking`) and the
+    // booking is created below, in the same transaction; a kept line keeps
+    // its `booking_id`. Never both.
+    if (stationReplacementLines.some((item) => item.quantity !== 1 || (!item.booking_id === !item.booking)) || new Set(replacementBookingIds).size !== replacementBookingIds.length) {
       throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_001, 'Cada línea de servicio con estación debe conservar o indicar una reserva asignada, una unidad por reserva.');
+    }
+    const newLineBookingItems = dto.items.filter((item) => item.booking);
+    if (newLineBookingItems.length > 0) {
+      if (!this.orderLineBookings) throw new VendixHttpException(ErrorCodes.POS_BOOKING_UNAVAILABLE);
+      for (const item of newLineBookingItems) {
+        if (item.quantity !== 1 || !item.product_id || item.booking_id) {
+          throw new VendixHttpException(
+            ErrorCodes.POS_BOOKING_INVALID,
+            'Cada servicio agendado va en su propia línea, una unidad por reserva.',
+            { stage: 'booking_validation', product_id: item.product_id ?? null },
+          );
+        }
+        this.orderLineBookings.assertBlock(item.booking!, item.product_id);
+      }
+      this.orderLineBookings.assertCustomer(order.customer_id, true);
     }
     if (stationProductIdsForReplacement.size && !this.allocationCoordinator) throw new VendixHttpException(ErrorCodes.STATION_012);
     if (replacementBookingIds.length) {
@@ -3761,6 +3849,8 @@ export class OrdersService {
     // a real shortfall. Declared outside the tx so it survives into the
     // final return below.
     const stockWarnings: InsufficientStockItem[] = [];
+    // QUI-1089: bookings created in the transaction, announced after commit.
+    let createdLineBookingIds: number[] = [];
     const finalOrder = await this.prisma.$transaction(async (tx) => {
       // ERR-07 / DB-14 — invariante "prepared + variantes exige variante".
       // Único enforcement centralizado (mismo helper que `create` y
@@ -3781,18 +3871,39 @@ export class OrdersService {
           },
         },
       });
-      const existingStationBookings = await tx.bookings.findMany({
-        where: { store_id: order.store_id, order_id: id, product: { requires_station: true }, status: { in: ['pending', 'confirmed'] } },
-        select: { id: true },
-      });
-      if (existingStationBookings.length > 0 && !this.allocationCoordinator) {
-        throw new VendixHttpException(ErrorCodes.STATION_012);
-      }
-      const retainedBookingIds = new Set(replacementBookingIds);
-      for (const existingBooking of existingStationBookings) {
-        if (!retainedBookingIds.has(existingBooking.id)) {
-          await this.allocationCoordinator!.releaseBooking(tx, order.store_id, existingBooking.id, 'cancelled');
-          await tx.bookings.update({ where: { id: existingBooking.id }, data: { status: 'cancelled', updated_at: new Date() } });
+      // QUI-1089 (P1-1): every active booking of the order (with or without
+      // station) whose line is not kept is cancelled and its allocation
+      // released: a removed line or an emptied cart leaves no booking holding
+      // the station or the professional. r2 P1: a booking with a deposit is
+      // never cancelled here (its money would stay held): the whole PUT is
+      // rejected with ORDER_BOOKING_HAS_DEPOSIT (POS and AI tool alike).
+      const retainedBookingIds = dto.items
+        .map((item) => item.booking_id)
+        .filter((bookingId): bookingId is number => typeof bookingId === 'number');
+      if (this.orderLineBookings) {
+        await this.orderLineBookings.cancelOrderBookings(tx, {
+          storeId: order.store_id,
+          orderId: id,
+          keepBookingIds: retainedBookingIds,
+          unclaimedLines: dto.items.filter(
+            (item) => item.product_id != null && typeof item.booking_id !== 'number' && !item.booking,
+          ),
+          rejectWithDeposit: true,
+        });
+      } else {
+        const existingStationBookings = await tx.bookings.findMany({
+          where: { store_id: order.store_id, order_id: id, product: { requires_station: true }, status: { in: ['pending', 'confirmed'] } },
+          select: { id: true },
+        });
+        if (existingStationBookings.length > 0 && !this.allocationCoordinator) {
+          throw new VendixHttpException(ErrorCodes.STATION_012);
+        }
+        const retained = new Set(retainedBookingIds);
+        for (const existingBooking of existingStationBookings) {
+          if (!retained.has(existingBooking.id)) {
+            await this.allocationCoordinator!.releaseBooking(tx, order.store_id, existingBooking.id, 'cancelled');
+            await tx.bookings.update({ where: { id: existingBooking.id }, data: { status: 'cancelled', updated_at: new Date() } });
+          }
         }
       }
 
@@ -4018,6 +4129,36 @@ export class OrdersService {
         if (linked.count !== 1) throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_001);
       }
 
+      // QUI-1089 — reservas nuevas de las líneas agendadas en el carrito.
+      // Si una falla (estación u horario tomado), la transacción revierte
+      // también las líneas: la orden queda como estaba.
+      // The lines were recreated: the kept bookings point to their new rows
+      // (`cart_item_id`, read by the POS) before the new ones are created.
+      if (this.orderLineBookings && (newLineBookingItems.length > 0 || retainedBookingIds.length > 0)) {
+        const recreatedItems = await tx.order_items.findMany({
+          where: { order_id: id },
+          select: { id: true, product_id: true, product_variant_id: true },
+        });
+        const orderItemIdByLine = pairLinesToOrderItems(dto.items, recreatedItems);
+        await this.orderLineBookings.relinkKeptBookings(tx, {
+          storeId: order.store_id,
+          orderId: id,
+          links: dto.items.flatMap((item, index) =>
+            typeof item.booking_id === 'number' && orderItemIdByLine[index] != null
+              ? [{ bookingId: item.booking_id, orderItemId: orderItemIdByLine[index]! }]
+              : [],
+          ),
+        });
+        if (newLineBookingItems.length > 0) {
+          createdLineBookingIds = await this.orderLineBookings.createForOrder(tx, {
+            storeId: order.store_id,
+            orderId: id,
+            customerId: order.customer_id,
+            lines: matchLineBookingsToOrderItems(dto.items, recreatedItems),
+          });
+        }
+      }
+
       // Update order totals
       await tx.orders.update({
         where: { id },
@@ -4096,6 +4237,8 @@ export class OrdersService {
       }
       throw error;
     });
+    // QUI-1089: "Nueva Reserva" only once the bookings are committed.
+    await this.orderLineBookings?.announceCreated(createdLineBookingIds, this.prisma);
     // QUI-995: lines added or removed -> re-sync the linked production orders.
     await requestProductionSaleSync(
       this.eventEmitter as any,
@@ -6855,14 +6998,57 @@ export class OrdersService {
     orderId: number,
   ): Promise<{ legacy: boolean; events: unknown[] }> {
     // Ensure order exists and belongs to store (handled by findOne/scoped prisma)
-    await this.findOne(orderId);
+    const order = (await this.findOne(
+      orderId,
+    )) as unknown as LodgingOrderProjection;
+
+    // QUI-1063 — pasos de solo lectura derivados del libro de anticipos de la
+    // reserva (recibido / aplicado / retenido). No se escriben en
+    // `order_events` ni `audit_logs`; ids string que no chocan con los reales.
+    const reservation = order?.lodging_folio?.reservation;
+    const depositRows = reservation
+      ? [...(reservation.deposits ?? []), ...(reservation.deposit_movements ?? [])]
+      : [];
+    const toDepositEvents = (rows: LodgingDepositProjection[]) =>
+      reservation
+        ? depositTimelineEvents(reservation.reservation_number, rows)
+        : [];
+    // Fecha nula o inválida cuenta como 0 al ordenar.
+    const time = (value: unknown) => {
+      if (value == null) return 0;
+      const ms = new Date(value as string | Date).getTime();
+      return Number.isNaN(ms) ? 0 : ms;
+    };
+    const byDate = (a: { created_at: unknown }, b: { created_at: unknown }) =>
+      time(a.created_at) - time(b.created_at);
 
     if (this.orderHistoryService) {
       const events = await this.orderHistoryService.listForOrder(orderId);
       if (events.length > 0) {
-        return {
-          legacy: false,
-          events: events.map((evt) => ({
+        // QUI-1063 — `applyDeposit` registra a la vez la fila `applied` y un
+        // `payment_registered` con el mismo `payment_id`: no se duplica el
+        // paso; el evento real se anota (solo en la respuesta) con la reserva.
+        const appliedByPayment = new Map<number, string>();
+        for (const row of depositRows) {
+          if (
+            reservation &&
+            row.kind === 'applied' &&
+            row.status === 'completed' &&
+            row.payment_id != null
+          ) {
+            appliedByPayment.set(row.payment_id, reservation.reservation_number);
+          }
+        }
+        const annotated = new Set<number>();
+        const mapped: Array<{ created_at: unknown }> = events.map((evt) => {
+          const reservationNumber =
+            evt.event_type === 'payment_registered' && evt.payment_id != null
+              ? appliedByPayment.get(evt.payment_id)
+              : undefined;
+          if (reservationNumber && evt.payment_id != null) {
+            annotated.add(evt.payment_id);
+          }
+          return {
             id: evt.id,
             event_type: evt.event_type,
             from_state: evt.from_state,
@@ -6877,9 +7063,24 @@ export class OrdersService {
             payment_id: evt.payment_id,
             order_item_id: evt.order_item_id,
             amount: evt.amount,
-            payload: evt.payload,
+            payload: reservationNumber
+              ? {
+                  ...((evt.payload as Record<string, unknown> | null) ?? {}),
+                  lodging_deposit_applied: { reservation_number: reservationNumber },
+                }
+              : evt.payload,
             created_at: evt.created_at,
-          })),
+          };
+        });
+        const depositEvents = toDepositEvents(
+          depositRows.filter(
+            (row) =>
+              !(row.kind === 'applied' && row.payment_id != null && annotated.has(row.payment_id)),
+          ),
+        );
+        return {
+          legacy: false,
+          events: [...mapped, ...depositEvents].sort(byDate),
         };
       }
     }
@@ -6911,7 +7112,14 @@ export class OrdersService {
       },
     });
 
-    return { legacy: true, events: logs };
+    // Rama legacy: no hay `payment_registered`, el sintético se mantiene.
+    const depositEvents = toDepositEvents(depositRows);
+    if (depositEvents.length === 0) return { legacy: true, events: logs };
+    // Rama legacy: descendente, igual que `audit_logs`.
+    return {
+      legacy: true,
+      events: [...logs, ...depositEvents].sort((a, b) => byDate(b, a)),
+    };
   }
 
   /**
@@ -7616,7 +7824,16 @@ export class OrdersService {
     const products =
       (await this.prisma.products.findMany({
         where: { id: { in: productIds } },
-        select: { id: true, base_price: true, is_on_sale: true, sale_price: true },
+        // QUI-1090: tipo de cobro y duración para el factor por hora.
+        select: {
+          id: true,
+          base_price: true,
+          is_on_sale: true,
+          sale_price: true,
+          product_type: true,
+          service_pricing_type: true,
+          service_duration_minutes: true,
+        },
       })) ?? [];
     const variants =
       variantIds.length > 0
@@ -7628,6 +7845,8 @@ export class OrdersService {
               price_override: true,
               is_on_sale: true,
               sale_price: true,
+              service_pricing_type: true,
+              service_duration_minutes: true,
             },
           })) ?? [])
         : [];

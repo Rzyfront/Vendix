@@ -9,6 +9,10 @@ export interface ProductLike {
   // Packaging (units-per-package) now lives on the price tier / override,
   // not on the product. See packaging.util.ts.
   has_multiple_price_tiers?: boolean | null;
+  // QUI-1090: campos de servicio (opcionales; sin ellos el precio no cambia).
+  product_type?: string | null;
+  service_pricing_type?: string | null;
+  service_duration_minutes?: number | string | null;
 }
 
 export interface VariantLike {
@@ -17,6 +21,8 @@ export interface VariantLike {
   is_on_sale: boolean;
   sale_price: number | null;
   track_inventory_override: boolean | null;
+  service_pricing_type?: string | null;
+  service_duration_minutes?: number | string | null;
 }
 
 /**

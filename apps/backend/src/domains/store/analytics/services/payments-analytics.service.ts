@@ -115,6 +115,9 @@ const toIso = (v: unknown): string | null =>
  * en TZ de tienda vía `parseDateRange`): el 64 % de los `succeeded` en prod no
  * tiene `paid_at`. "Recaudado" = `CASH_INCOME_PAYMENT_STATES`; reembolsado =
  * refunds en `REFUND_CASH_OUT_STATES`; neto = monto − reembolsado.
+ * QUI-576: el reembolsado es el DINERO que salió (`refunds.amount −
+ * refunds.withholding_reversed`); `payments.amount` ya es el neto cobrado y la
+ * retención sufrida reversada nunca fue dinero del pago.
  */
 @Injectable()
 export class PaymentsAnalyticsService {
@@ -289,7 +292,7 @@ export class PaymentsAnalyticsService {
       ${PaymentsAnalyticsService.BASE_JOINS}
       LEFT JOIN bank_accounts ba ON ba.id = p.bank_account_id
       LEFT JOIN LATERAL (
-        SELECT SUM(r.amount) AS refunded
+        SELECT SUM(r.amount - r.withholding_reversed) AS refunded
         FROM refunds r
         WHERE r.payment_id = p.id AND r.state IN (${refundStates})
       ) rf ON TRUE
@@ -405,7 +408,7 @@ export class PaymentsAnalyticsService {
           COALESCE(SUM(rf.refunded), 0) AS total_refunded
         ${PaymentsAnalyticsService.BASE_JOINS}
         LEFT JOIN LATERAL (
-          SELECT SUM(r.amount) AS refunded
+          SELECT SUM(r.amount - r.withholding_reversed) AS refunded
           FROM refunds r
           WHERE r.payment_id = p.id AND r.state IN (${refundStates})
         ) rf ON TRUE

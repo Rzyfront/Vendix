@@ -1552,6 +1552,19 @@ export class HospitalitySettingsDto {
   booking_hold_minutes?: number;
 
   @ApiProperty({
+    example: 120,
+    required: false,
+    description:
+      'QUI-1063c — minutes a guest gets to resend a transfer receipt the hotel rejected after the web hold expired (15-1440).',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(15)
+  @Max(1440)
+  payment_resubmit_minutes?: number;
+
+  @ApiProperty({
     example: 15,
     required: false,
     description:

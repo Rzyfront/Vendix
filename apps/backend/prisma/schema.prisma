@@ -131,6 +131,7 @@ model users {
   document_acceptances       document_acceptances[]
   notification_subscriptions notification_subscriptions[]
   push_subscriptions         push_subscriptions[]
+  platform_push_subscriptions platform_push_subscriptions[]
   notification_deliveries    notification_deliveries[]
   created_tickets            support_tickets[]            @relation("ticket_creator")
   assigned_tickets           support_tickets[]            @relation("ticket_assigned")
@@ -528,8 +529,15 @@ model refresh_tokens {
   revoked_reason     String?   @db.VarChar(255)
   updated_at         DateTime? @default(now()) @db.Timestamp(6)
   user_agent         String?
+  /// QUI-1093: store and app the device session is open in, and the opaque
+  /// session key carried by its JWTs (`sid`). Used to count the concurrent
+  /// STORE_ADMIN sessions of a store against its plan.
+  store_id           Int?
+  app_type           String?   @db.VarChar(40)
+  session_key        String?   @unique @db.VarChar(64)
   users              users?    @relation(fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
+  @@index([store_id, app_type, revoked])
   @@index([user_id, revoked])
   @@index([expires_at])
   @@index([revoked])
@@ -2196,6 +2204,10 @@ model payments {
   order_id                Int
   customer_id             Int?
   amount                  Decimal                   @db.Decimal(12, 2)
+  // QUI-576: retención sufrida que el cliente agente retenedor practicó sobre
+  // este cobro. `amount` es lo recaudado (neto); lo que el pago SALDÓ de la
+  // orden es `amount + withheld_amount`. 0 en todo pago sin retención.
+  withheld_amount         Decimal                   @default(0) @db.Decimal(12, 2)
   currency                String?                   @db.VarChar(10)
   state                   payments_state_enum
   transaction_id          String?                   @unique @db.VarChar(255)
@@ -2377,6 +2389,8 @@ model products {
   plan_duration_days             Int?
   /// Noches del plan (informativo, ≤ días).
   plan_duration_nights           Int?
+  /// QUI-1090: hora de llegada (HH:mm) informada al cliente en servicios de varios días. NULL = sin hora.
+  service_arrival_time           String?                          @db.VarChar(5)
   /// Cómo se venden las salidas del plan: fijas, a fecha libre o ambas.
   plan_departure_mode            service_plan_departure_mode_enum?
   /// Tamaño de grupo admitido (pax totales = adultos + niños).
@@ -3701,6 +3715,10 @@ model refunds {
   ar_payment_id         Int?               @unique
   customer_id           Int?
   amount                Decimal            @db.Decimal(12, 2)
+  // QUI-576 — retención sufrida (1355xx) que este reembolso reversó. `amount`
+  // es el valor documental (bruto); el dinero que salió es
+  // `amount - withholding_reversed`. 0 en todo reembolso sin retención.
+  withholding_reversed  Decimal            @default(0) @db.Decimal(12, 2)
   subtotal_refund       Decimal?           @default(0) @db.Decimal(12, 2)
   tax_refund            Decimal?           @default(0) @db.Decimal(12, 2)
   shipping_refund       Decimal?           @default(0) @db.Decimal(12, 2)
@@ -4510,8 +4528,29 @@ model purchase_order_payments {
   ap_payment         ap_payments?                 @relation("po_payment_ap_payment", fields: [ap_payment_id], references: [id])
   ap_payment_mirrors ap_payments[]                @relation("ap_payment_po_payment")
   attachments        purchase_order_attachments[] @relation("po_payment_attachments")
+  /// QUI-714 — a qué cuotas del plan se aplicó este pago y cuánto a cada una.
+  schedule_allocations purchase_order_payment_allocations[]
 
   @@index([purchase_order_id])
+}
+
+/// QUI-714 — vínculo pago ↔ cuota del plan de la OC. Un pago puede cubrir
+/// varias cuotas y una cuota puede recibir varios abonos. La suma por cuota es
+/// `purchase_order_payment_schedules.paid_amount`. Las FKs son RESTRICT: son
+/// traza de un movimiento de dinero; el único borrado físico (OC en borrador)
+/// las limpia explícitamente antes de borrar la orden.
+model purchase_order_payment_allocations {
+  id                        Int      @id @default(autoincrement())
+  purchase_order_payment_id Int
+  payment_schedule_id       Int
+  amount                    Decimal  @db.Decimal(12, 2)
+  created_at                DateTime @default(now()) @db.Timestamp(6)
+
+  payment  purchase_order_payments          @relation(fields: [purchase_order_payment_id], references: [id], onDelete: Restrict, map: "po_payment_allocations_payment_id_fkey")
+  schedule purchase_order_payment_schedules @relation(fields: [payment_schedule_id], references: [id], onDelete: Restrict)
+
+  @@unique([purchase_order_payment_id, payment_schedule_id], map: "po_payment_allocations_payment_schedule_key")
+  @@index([payment_schedule_id])
 }
 
 model purchase_order_receptions {
@@ -5416,11 +5455,14 @@ enum notification_type_enum {
 
 model notifications {
   id         Int                        @id @default(autoincrement())
-  // store_id is nullable to support super-admin-level notifications
-  // (e.g. "new PQR arrived on the platform"). When null, the
-  // notification is scoped to the super-admin role via the `data`
-  // JSON payload instead of a specific store. Store-scoped rows
-  // (existing behaviour) keep their FK.
+  /// QUI-658 — explicit audience. `store` rows belong to one store
+  /// (store_id NOT NULL); `platform` rows belong to the super-admin feed
+  /// (store_id NULL). The DB CHECK `notifications_scope_store_consistency_chk`
+  /// makes any other combination impossible from every emitter.
+  scope      notification_scope_enum    @default(store)
+  // store_id is set only for scope = store. Platform rows (scope = platform)
+  // keep it NULL; the store a platform fact refers to (if any) travels in
+  // `data`. Per-user targeting lives in `data.target_user_id`.
   store_id   Int?
   type       notification_type_enum
   severity   notification_severity_enum @default(info)
@@ -5438,6 +5480,9 @@ model notifications {
   @@index([store_id, created_at(sort: Desc)])
   @@index([store_id, severity, is_read])
   @@index([created_at(sort: Desc)])
+  @@index([scope, is_read])
+  @@index([scope, created_at(sort: Desc)])
+  @@index([scope, severity, is_read])
 }
 
 model store_weekly_reports {
@@ -5490,6 +5535,24 @@ model push_subscriptions {
 
   @@unique([store_id, user_id, endpoint])
   @@index([store_id, user_id])
+}
+
+/// QUI-658 — Web Push subscriptions of super-admins for the platform
+/// notification feed. Kept apart from `push_subscriptions` (which is keyed by
+/// store) so platform pushes never depend on a store context.
+model platform_push_subscriptions {
+  id         Int      @id @default(autoincrement())
+  user_id    Int
+  endpoint   String   @db.Text
+  p256dh     String   @db.Text
+  auth       String   @db.Text
+  user_agent String?  @db.VarChar(512)
+  created_at DateTime @default(now()) @db.Timestamp(6)
+  updated_at DateTime @default(now()) @db.Timestamp(6)
+  users      users    @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([user_id, endpoint])
+  @@index([user_id])
 }
 
 /// Canal de entrega de un aviso personal (odd/tasks/recordatorios-notificaciones.md §3.1c).
@@ -12133,9 +12196,14 @@ model ap_payment_schedules {
   amount              Decimal   @db.Decimal(12, 2)
   status              String    @default("scheduled") @db.VarChar(20)
   processed_at        DateTime? @db.Timestamp(6)
+  /// QUI-714 — abonado a esta cuota desde el pago de la OC. Con saldo sigue
+  /// `scheduled` (aún se debe); saldada pasa a `processed`.
+  paid_amount         Decimal   @default(0.00) @db.Decimal(12, 2)
   created_at          DateTime  @default(now()) @db.Timestamp(6)
 
   accounts_payable accounts_payable @relation(fields: [accounts_payable_id], references: [id])
+  /// QUI-714 — cuota de la OC de la que nació esta fila (si nació de una).
+  purchase_order_schedule purchase_order_payment_schedules? @relation("po_schedule_ap_schedule")
 
   @@index([scheduled_date, status])
 }
@@ -12931,6 +12999,13 @@ enum commission_accrual_state_enum {
   failed
 }
 
+/// QUI-658 — audience of a `notifications` row: `store` (one store's bell,
+/// store_id NOT NULL) or `platform` (super-admin feed, store_id NULL).
+enum notification_scope_enum {
+  store
+  platform
+}
+
 enum notification_severity_enum {
   info
   warning
@@ -12976,6 +13051,31 @@ model subscription_plans {
   redemption_code         String?                         @unique @db.VarChar(64)
   is_popular              Boolean                         @default(false)
   is_ai_plan              Boolean                         @default(false)
+  /// QUI-680b: whether the plan emits electronic documents (invoice, credit and
+  /// debit notes, support document, POS equivalent document) and electronic
+  /// payroll. Tri-state on purpose:
+  ///   true  = emits.
+  ///   false = emission blocked (403 PLAN_MODULE_NOT_INCLUDED, reason 'emission').
+  ///   NULL  = not defined: never restricts (plans outside the matrix:
+  ///           acceso-exclusivo, trial, promotional, legacy).
+  /// Configuring the fiscal onboarding is never blocked by the plan.
+  /// Decides emission only. Since QUI-1092 no plan blocks a module screen.
+  electronic_emission_enabled Boolean?
+  /// QUI-1092: Vex integrated in the design editors (apps and pages only;
+  /// workflows follow the feature_matrix key
+  /// 'flujos-automatizados-impulsados-con-ia', exposed as
+  /// ai_workflow_nodes_enabled, never a column). false = visible but answers
+  /// 403 (reason 'vex_editor'). Default true on every plan.
+  vex_editor_enabled      Boolean                         @default(true)
+  /// QUI-1092: automatic journal entries of the business flows (sales,
+  /// purchases, payments, production...). false = no automatic entry is
+  /// created; manual accounting stays available, the module is never hidden.
+  /// Default false for new plans; migration 20270117090000 backfills true on
+  /// every existing plan except the Vendix Impulsa and Emprendedor lines.
+  auto_accounting_enabled Boolean                         @default(false)
+  /// QUI-1093: how many STORE_ADMIN device sessions of one store may be open
+  /// at the same time. NULL = unlimited (default for every existing plan).
+  max_concurrent_sessions Int?
   sort_order              Int                             @default(0)
   is_default              Boolean                         @default(false)
   plan_group_code         String?                         @db.VarChar(64)
@@ -13573,6 +13673,8 @@ enum kitchen_ticket_state_enum {
   ready
   delivered
   cancelled
+  /// QUI-761 — vencido al cerrar el día de negocio sin entregarse
+  expired
 }
 
 // Per-item lifecycle inside a kitchen ticket (some items may fire late).
@@ -13582,6 +13684,8 @@ enum kitchen_ticket_item_state_enum {
   ready
   delivered
   cancelled
+  /// QUI-761 — vencido junto con su ticket al cerrar el día de negocio
+  expired
 }
 
 /// Dimension classification of a unit of measure. Mass and volume are
@@ -14447,11 +14551,19 @@ model purchase_order_payment_schedules {
   scheduled_date    DateTime  @db.Date
   amount            Decimal   @db.Decimal(12, 2)
   /// `planned` mientras espera CxP; `materialized` una vez copiada.
+  /// QUI-714: `partial` con un abono (0 < paid_amount < amount) y `paid` saldada.
   status            String    @default("planned") @db.VarChar(20)
   materialized_at   DateTime? @db.Timestamp(6)
+  /// QUI-714 — suma de lo aplicado a esta cuota (`purchase_order_payment_allocations`).
+  /// Solo es saldo vivo en cuotas pendientes; una `paid` anterior a QUI-714 lo deja en 0.
+  paid_amount       Decimal   @default(0.00) @db.Decimal(12, 2)
+  /// QUI-714 — cuota de Cuentas por Pagar en la que se materializó esta cuota.
+  ap_payment_schedule_id Int? @unique
   created_at        DateTime  @default(now()) @db.Timestamp(6)
 
-  purchase_orders purchase_orders @relation(fields: [purchase_order_id], references: [id], onDelete: Cascade)
+  purchase_orders     purchase_orders                      @relation(fields: [purchase_order_id], references: [id], onDelete: Cascade)
+  ap_payment_schedule ap_payment_schedules?                @relation("po_schedule_ap_schedule", fields: [ap_payment_schedule_id], references: [id], onDelete: SetNull)
+  allocations         purchase_order_payment_allocations[]
 
   @@index([purchase_order_id])
 }
@@ -18195,4 +18307,17 @@ model platform_alerts {
   @@index([status, severity])
   @@index([last_seen_at])
   @@index([fingerprint])
+}
+
+/// QUI-1090 (S2): marcador de una sola fila de la migración que convirtió
+/// `base_price` de los servicios por hora en tarifa por hora. Existe para que
+/// esa división nunca corra dos veces. Solo lectura para auditoría.
+model qui1090_hourly_price_migration {
+  id                    Int      @id
+  applied_at            DateTime @default(now()) @db.Timestamp(6)
+  products_updated      Int      @default(0)
+  variants_updated      Int      @default(0)
+  variants_materialized Int      @default(0)
+
+  @@map("_qui1090_hourly_price_migration")
 }

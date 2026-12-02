@@ -159,4 +159,66 @@ describe('PlanFormComponent: Límites de Flujos (P7.1)', () => {
       { agent_key: 'vex', capability_key: 'agent', enabled: true, cap_value: 200, on_limit: 'warn' },
     );
   });
+
+  describe('QUI-680b: emisión electrónica (tri-estado)', () => {
+    it('a new plan starts «Sin definir» and sends electronic_emission_enabled: null', () => {
+      const cmp = setup(null);
+      expect(cmp.form.controls.electronic_emission.value).toBe('undefined');
+      cmp.form.patchValue({ code: 'nuevo', name: 'Nuevo' });
+      cmp.onSubmit();
+      const payload = service.createPlan.calls.mostRecent().args[0] as Record<string, unknown>;
+      expect(payload['electronic_emission_enabled']).toBeNull();
+      expect('electronic_emission' in payload).toBeFalse();
+    });
+
+    it('a stored NULL is saved back as NULL, never as false', () => {
+      const cmp = setup('7', stored({ electronic_emission_enabled: null }));
+      expect(cmp.form.controls.electronic_emission.value).toBe('undefined');
+      cmp.onSubmit();
+      expect(service.updatePlan.calls.mostRecent().args[1]['electronic_emission_enabled']).toBeNull();
+    });
+
+    it('loads true/false and saves the option the admin picks', () => {
+      const included = setup('7', stored({ electronic_emission_enabled: true }));
+      expect(included.form.controls.electronic_emission.value).toBe('included');
+      included.form.controls.electronic_emission.setValue('not_included');
+      included.onSubmit();
+      expect(service.updatePlan.calls.mostRecent().args[1]['electronic_emission_enabled']).toBeFalse();
+
+      TestBed.resetTestingModule();
+      const notIncluded = setup('8', stored({ electronic_emission_enabled: false }));
+      expect(notIncluded.form.controls.electronic_emission.value).toBe('not_included');
+      notIncluded.form.controls.electronic_emission.setValue('included');
+      notIncluded.onSubmit();
+      expect(service.updatePlan.calls.mostRecent().args[1]['electronic_emission_enabled']).toBeTrue();
+    });
+  });
+
+  describe('QUI-1092: interruptores del plan', () => {
+    it('un plan nuevo arranca con Vex encendido y contabilidad automática apagada, y los envía', () => {
+      const cmp = setup(null);
+      expect(cmp.form.controls.vex_editor_enabled.value).toBeTrue();
+      expect(cmp.form.controls.auto_accounting_enabled.value).toBeFalse();
+      cmp.form.patchValue({ code: 'nuevo', name: 'Nuevo' });
+      cmp.onSubmit();
+      const payload = service.createPlan.calls.mostRecent().args[0] as Record<string, unknown>;
+      expect(payload['vex_editor_enabled']).toBeTrue();
+      expect(payload['auto_accounting_enabled']).toBeFalse();
+      // Flujos con IA: sin interruptor nuevo, es el ítem existente del feature_matrix.
+      expect(payload).not.toEqual(jasmine.objectContaining({ ai_workflow_nodes_enabled: jasmine.anything() }));
+      expect('ai_workflow_nodes_enabled' in cmp.form.controls).toBeFalse();
+    });
+
+    it('carga los valores guardados y guarda lo que el admin cambia', () => {
+      const cmp = setup('7', stored({ vex_editor_enabled: false, auto_accounting_enabled: true }));
+      expect(cmp.form.controls.vex_editor_enabled.value).toBeFalse();
+      expect(cmp.form.controls.auto_accounting_enabled.value).toBeTrue();
+      cmp.form.controls.vex_editor_enabled.setValue(true);
+      cmp.form.controls.auto_accounting_enabled.setValue(false);
+      cmp.onSubmit();
+      const payload = service.updatePlan.calls.mostRecent().args[1] as Record<string, unknown>;
+      expect(payload['vex_editor_enabled']).toBeTrue();
+      expect(payload['auto_accounting_enabled']).toBeFalse();
+    });
+  });
 });

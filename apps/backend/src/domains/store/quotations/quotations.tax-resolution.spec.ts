@@ -47,7 +47,18 @@ const requestContext = {
   is_owner: true,
 };
 
-function buildService(catalog: Record<number, { base_price: number; rates: CatalogRate[] }>) {
+function buildService(
+  catalog: Record<
+    number,
+    {
+      base_price: number;
+      rates: CatalogRate[];
+      product_type?: string;
+      service_pricing_type?: string;
+      service_duration_minutes?: number;
+    }
+  >,
+) {
   const prisma: any = {
     products: {
       findMany: jest.fn(({ where }: any) =>
@@ -57,6 +68,9 @@ function buildService(catalog: Record<number, { base_price: number; rates: Catal
             base_price: catalog[id].base_price,
             is_on_sale: false,
             sale_price: null,
+            product_type: catalog[id].product_type ?? 'physical',
+            service_pricing_type: catalog[id].service_pricing_type ?? null,
+            service_duration_minutes: catalog[id].service_duration_minutes ?? null,
           })),
         ),
       ),
@@ -264,6 +278,47 @@ describe('QuotationsService — impuesto resuelto en servidor (P1-1)', () => {
     expect(item.final_unit_price).toBe(11900);
     expect(item.is_price_overridden).toBe(true);
     expect(dto.total_amount).toBe(35700);
+  });
+
+  it('QUI-1090 (r3 P1-A): servicio por hora de 3 h a $50.000/h cotizado a $150.000 no es bruto declarado', async () => {
+    const { service, prisma, ordersCreate } = buildService({
+      7: {
+        base_price: 50000,
+        rates: [IVA_EXCL],
+        product_type: 'service',
+        service_pricing_type: 'per_hour',
+        service_duration_minutes: 180,
+      },
+    });
+    prisma.quotations.findFirst.mockResolvedValue({
+      id: 1,
+      status: 'accepted',
+      destination: 'sale',
+      customer_id: 3,
+      quotation_number: 'QT-3',
+      channel: 'pos',
+      quotation_items: [
+        {
+          product_id: 7,
+          product_name: 'Servicio por hora',
+          quantity: 1,
+          unit_price: 150000,
+          discount_amount: 0,
+          price_unit_quantity: null,
+        },
+      ],
+    });
+
+    await RequestContextService.run(requestContext as any, () =>
+      service.convertToOrder(1),
+    );
+
+    const item = ordersCreate.mock.calls[0][0].items[0];
+    // declared_gross = false: el IVA agregado se suma sobre $150.000.
+    expect(item.unit_price).toBe(150000);
+    expect(item.tax_amount_item).toBe(28500);
+    expect(item.final_unit_price).toBe(178500);
+    expect(item.is_price_overridden).toBeUndefined();
   });
 
   it('línea libre: la tasa digitada se suma sobre el precio, sin tipo fiscal', () => {

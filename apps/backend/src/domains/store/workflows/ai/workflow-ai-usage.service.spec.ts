@@ -30,7 +30,7 @@ describe('WorkflowAiUsageService', () => {
   beforeEach(() => jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(STORE_ID));
   afterEach(() => jest.restoreAllMocks());
 
-  it('aggregates by flow (tokens desc) and by purpose with all four purposes', async () => {
+  it('aggregates by flow (tokens desc) and by purpose with every purpose (Vex design turns included)', async () => {
     const { service } = build([
       { definition_id: 1, purpose: 'ai_step', status: 'success', calls: 3, tokens: 300 },
       { definition_id: 1, purpose: 'ai_step_test', status: 'success', calls: 1, tokens: 50 },
@@ -53,6 +53,7 @@ describe('WorkflowAiUsageService', () => {
       { purpose: 'ai_step_test', calls: 1, tokens: 50 },
       { purpose: 'document_read', calls: 0, tokens: 0 },
       { purpose: 'insights_summary', calls: 1, tokens: 20 },
+      { purpose: 'vex_design', calls: 0, tokens: 0 },
     ]);
   });
 
@@ -73,7 +74,7 @@ describe('WorkflowAiUsageService', () => {
     const { service } = build();
     const report = await service.report('2026-10', NOW);
     expect(report).toMatchObject({ flows_tokens: 0, calls: 0, skipped: 0, by_flow: [] });
-    expect(report.by_purpose).toHaveLength(4);
+    expect(report.by_purpose).toHaveLength(5);
   });
 
   it('carries the plan quota only for the current month', async () => {

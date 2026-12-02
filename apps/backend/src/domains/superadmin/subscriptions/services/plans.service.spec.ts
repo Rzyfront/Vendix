@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { PlansService } from './plans.service';
-import { PlanModuleRulesService } from '../../../../common/access/plan-module-rules.service';
+import { PlanSwitchesService } from '../../../../common/access/plan-switches.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
 describe('PlansService', () => {
@@ -50,7 +50,7 @@ describe('PlansService', () => {
     rulesCache = { invalidate: jest.fn() };
     service = new PlansService(
       prisma,
-      rulesCache as unknown as PlanModuleRulesService,
+      rulesCache as unknown as PlanSwitchesService,
     );
   });
 
@@ -485,7 +485,7 @@ describe('PlansService', () => {
       expect(rulesCache.invalidate).toHaveBeenCalledTimes(1);
     });
 
-    it('no toca reglas ni caché al archivar un ciclo referenciado', async () => {
+    it('no toca reglas al archivar un ciclo referenciado (la caché sí se invalida)', async () => {
       prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
       tx.subscription_plans.findMany.mockResolvedValue([
         planFixture({ id: 1, code: 'pro', billing_cycle: 'monthly' }),
@@ -499,7 +499,8 @@ describe('PlansService', () => {
 
       expect(tx.plan_module_rules.deleteMany).not.toHaveBeenCalled();
       expect(tx.plan_ai_entitlements.deleteMany).not.toHaveBeenCalled();
-      expect(rulesCache.invalidate).not.toHaveBeenCalled();
+      // QUI-680b: every plan write refreshes the plan cache (emission flag).
+      expect(rulesCache.invalidate).toHaveBeenCalledTimes(1);
     });
 
     it('propagates feature_matrix to the whole group as a plain array', async () => {
@@ -618,6 +619,252 @@ describe('PlansService', () => {
       const createArgs = tx.subscription_plans.create.mock.calls[0][0];
       expect(createArgs.data.billing_cycle).toBe('annual');
       expect(createArgs.data.is_ai_plan).toBe(true);
+    });
+  });
+
+  describe('QUI-1092 interruptores vex_editor_enabled y auto_accounting_enabled (flujos con IA = clave del feature_matrix)', () => {
+    it('create sin interruptores ⇒ no los envía (default de columna: Vex encendido, contabilidad automática apagada)', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(null);
+      prisma.subscription_plans.create.mockResolvedValue(planFixture());
+
+      await service.create({ code: 'pro', name: 'Pro', base_price: 1 } as any);
+
+      const args = prisma.subscription_plans.create.mock.calls[0][0];
+      expect(args.data).not.toHaveProperty('vex_editor_enabled');
+      expect(args.data).not.toHaveProperty('auto_accounting_enabled');
+      // No column for the AI workflow switch.
+      expect(args.data).not.toHaveProperty('ai_workflow_nodes_enabled');
+    });
+
+    it('create con interruptores los persiste en todos los ciclos', async () => {
+      tx.subscription_plans.findUnique.mockResolvedValue(null);
+      tx.subscription_plans.create.mockImplementation(({ data }: any) => data);
+      await service.create({
+        code: 'biz',
+        name: 'Biz',
+        vex_editor_enabled: false,
+        auto_accounting_enabled: true,
+        pricings: [
+          { billing_cycle: 'monthly', price: 1, is_default: true },
+          { billing_cycle: 'annual', price: 10, is_default: false },
+        ],
+      } as any);
+      const rows = tx.subscription_plans.create.mock.calls.map((call: any) => [
+        call[0].data.vex_editor_enabled,
+        call[0].data.auto_accounting_enabled,
+      ]);
+      expect(rows).toEqual([
+        [false, true],
+        [false, true],
+      ]);
+      expect(rulesCache.invalidate).toHaveBeenCalledTimes(1);
+    });
+
+    it('update los propaga a todo el grupo e invalida la caché (sin desplegar código)', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
+
+      await service.update(1, {
+        vex_editor_enabled: false,
+        auto_accounting_enabled: true,
+      } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.where.plan_group_code).toBe('pro');
+      expect(args.data).toMatchObject({
+        vex_editor_enabled: false,
+        auto_accounting_enabled: true,
+      });
+      expect(rulesCache.invalidate).toHaveBeenCalledTimes(1);
+    });
+
+    it('update sin interruptores conserva los guardados', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
+
+      await service.update(1, { name: 'Pro 2' } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.data).not.toHaveProperty('vex_editor_enabled');
+      expect(args.data).not.toHaveProperty('auto_accounting_enabled');
+      // No column for the AI workflow switch.
+      expect(args.data).not.toHaveProperty('ai_workflow_nodes_enabled');
+    });
+
+    it('un ciclo nuevo hereda los interruptores guardados', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(
+        planFixture({ vex_editor_enabled: false, auto_accounting_enabled: true }),
+      );
+      tx.subscription_plans.findMany.mockResolvedValue([
+        planFixture({ id: 1, code: 'pro', billing_cycle: 'monthly' }),
+      ]);
+      tx.subscription_plans.findUnique.mockResolvedValue(null);
+
+      await service.update(1, {
+        pricings: [
+          { billing_cycle: 'monthly', price: 99000, is_default: true },
+          { billing_cycle: 'annual', price: 990000, is_default: false },
+        ],
+      } as any);
+      expect(tx.subscription_plans.create.mock.calls[0][0].data).toMatchObject({
+        vex_editor_enabled: false,
+        auto_accounting_enabled: true,
+      });
+    });
+  });
+
+  describe('QUI-1093 max_concurrent_sessions (usuarios conectados a la vez)', () => {
+    it('create without the field ⇒ NULL (unlimited)', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(null);
+      prisma.subscription_plans.create.mockResolvedValue(planFixture());
+
+      await service.create({ code: 'pro', name: 'Pro', base_price: 1 } as any);
+
+      const args = prisma.subscription_plans.create.mock.calls[0][0];
+      expect(args.data.max_concurrent_sessions).toBeNull();
+    });
+
+    it('create with the field persists it', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(null);
+      prisma.subscription_plans.create.mockResolvedValue(planFixture());
+
+      await service.create({
+        code: 'impulsa',
+        name: 'Vendix Impulsa',
+        base_price: 1,
+        max_concurrent_sessions: 1,
+      } as any);
+
+      const args = prisma.subscription_plans.create.mock.calls[0][0];
+      expect(args.data.max_concurrent_sessions).toBe(1);
+    });
+
+    it.each([
+      [1, 1],
+      [null, null],
+    ])('update with %p propagates to the whole group', async (sent, stored) => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
+
+      await service.update(1, { max_concurrent_sessions: sent } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.where.plan_group_code).toBe('pro');
+      expect(args.data).toHaveProperty('max_concurrent_sessions', stored);
+    });
+
+    it('update without the field keeps the stored value', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
+
+      await service.update(1, { name: 'Pro 2' } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.data).not.toHaveProperty('max_concurrent_sessions');
+    });
+  });
+
+  describe('QUI-680b electronic_emission_enabled (tri-state)', () => {
+    it('create without the flag ⇒ NULL ("not defined") and invalidates the cache', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(null);
+      prisma.subscription_plans.create.mockResolvedValue(planFixture());
+
+      await service.create({ code: 'pro', name: 'Pro', base_price: 1 } as any);
+
+      const args = prisma.subscription_plans.create.mock.calls[0][0];
+      expect(args.data.electronic_emission_enabled).toBeNull();
+      expect(rulesCache.invalidate).toHaveBeenCalledTimes(1);
+    });
+
+    it('create with the flag persists it (single and multi-cycle)', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(null);
+      prisma.subscription_plans.create.mockResolvedValue(planFixture());
+      await service.create({
+        code: 'pro',
+        name: 'Pro',
+        base_price: 1,
+        electronic_emission_enabled: false,
+      } as any);
+      expect(
+        prisma.subscription_plans.create.mock.calls[0][0].data
+          .electronic_emission_enabled,
+      ).toBe(false);
+
+      tx.subscription_plans.findUnique.mockResolvedValue(null);
+      tx.subscription_plans.create.mockImplementation(({ data }: any) => data);
+      await service.create({
+        code: 'biz',
+        name: 'Biz',
+        electronic_emission_enabled: true,
+        pricings: [
+          { billing_cycle: 'monthly', price: 1, is_default: true },
+          { billing_cycle: 'annual', price: 10, is_default: false },
+        ],
+      } as any);
+      const rows = tx.subscription_plans.create.mock.calls.map(
+        (call: any) => call[0].data.electronic_emission_enabled,
+      );
+      expect(rows).toEqual([true, true]);
+      expect(rulesCache.invalidate).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      [false, false],
+      [true, true],
+      [null, null],
+    ])('update with %p propagates to the whole group', async (sent, stored) => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
+
+      await service.update(1, { electronic_emission_enabled: sent } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.where.plan_group_code).toBe('pro');
+      expect(args.data).toHaveProperty('electronic_emission_enabled', stored);
+      expect(rulesCache.invalidate).toHaveBeenCalledTimes(1);
+    });
+
+    it('update without the flag keeps the stored value', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
+
+      await service.update(1, { name: 'Pro 2' } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.data).not.toHaveProperty('electronic_emission_enabled');
+      expect(rulesCache.invalidate).toHaveBeenCalledTimes(1);
+    });
+
+    it('a new cycle inherits the stored flag, or takes the one sent', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(
+        planFixture({ electronic_emission_enabled: true }),
+      );
+      tx.subscription_plans.findMany.mockResolvedValue([
+        planFixture({ id: 1, code: 'pro', billing_cycle: 'monthly' }),
+      ]);
+      tx.subscription_plans.findUnique.mockResolvedValue(null);
+      const pricings = [
+        { billing_cycle: 'monthly', price: 99000, is_default: true },
+        { billing_cycle: 'annual', price: 990000, is_default: false },
+      ];
+
+      await service.update(1, { pricings } as any);
+      expect(
+        tx.subscription_plans.create.mock.calls[0][0].data
+          .electronic_emission_enabled,
+      ).toBe(true);
+
+      await service.update(1, {
+        pricings,
+        electronic_emission_enabled: null,
+      } as any);
+      expect(
+        tx.subscription_plans.create.mock.calls[1][0].data
+          .electronic_emission_enabled,
+      ).toBeNull();
+    });
+
+    it('archive invalidates the cache (the plan stops being offered)', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
+      prisma.subscription_plans.update.mockResolvedValue(
+        planFixture({ state: 'archived' }),
+      );
+      await service.archive(1);
+      expect(rulesCache.invalidate).toHaveBeenCalledTimes(1);
     });
   });
 

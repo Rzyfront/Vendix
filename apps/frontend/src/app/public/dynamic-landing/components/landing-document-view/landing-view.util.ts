@@ -1,4 +1,4 @@
-import { fontStack, safeColor, safeUrl } from '../../../app-page/app-page-view.util';
+import { blockEnum, blockInt, blockText, cssBgUrl, fontStack, overlayRgba, safeColor, safeUrl } from '../../../app-page/app-page-view.util';
 import type { CrmBlock, CrmLandingDocument, CrmLandingFont } from '../../blocks/landing-blocks.types';
 
 /** Pre-F6 defaults of the landing palette (`StoreLandingComponent`). */
@@ -68,4 +68,43 @@ export function ensureLandingFonts(doc: Document, document: CrmLandingDocument |
     link.href = `https://fonts.googleapis.com/css2?family=${family.replace(/ /g, '+')}:wght@400;600;700&display=swap`;
     doc.head.appendChild(link);
   }
+}
+
+/** Closed catalogs of the shared appearance fields (same values as the app pages). */
+const SPACINGS = ['compact', 'normal', 'spacious'] as const;
+const ALIGNS = ['left', 'center', 'right'] as const;
+
+/** Classes and inline style a section wrapper takes from its appearance props. */
+export interface SectionAppearance {
+  classes: string[];
+  style: Record<string, string>;
+}
+
+/**
+ * QUI-1091 S2/S4 — the shared appearance of a landing section (background
+ * color/image with veil, spacing, align). `null` when the section sets none,
+ * so a legacy section's wrapper gets no new class, style or attribute.
+ */
+export function sectionAppearance(block: CrmBlock): SectionAppearance | null {
+  const props = block.props ?? {};
+  const color = safeColor(blockText(props, 'background_color') || undefined);
+  const image = cssBgUrl(blockText(props, 'background_image_url') || undefined);
+  const spacing = blockEnum(props, 'spacing', SPACINGS);
+  const align = blockEnum(props, 'align', ALIGNS);
+  if (!color && !image && !spacing && !align) return null;
+
+  const classes: string[] = [];
+  const style: Record<string, string> = {};
+  if (color || image) classes.push('crm-landing-section--bg');
+  if (color) style['background-color'] = color;
+  if (image) {
+    classes.push('crm-landing-section--on-image');
+    style['background-image'] = image;
+    style['background-size'] = 'cover';
+    style['background-position'] = 'center';
+    style['--crm-section-overlay'] = overlayRgba(blockInt(props, 'overlay_opacity', 0, 80), 40);
+  }
+  if (spacing) classes.push(`crm-landing-section--spacing-${spacing}`);
+  if (align) classes.push(`crm-landing-section--align-${align}`);
+  return { classes, style };
 }

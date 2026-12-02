@@ -220,7 +220,11 @@
   @if (stage() === 'done') {
     <div class="flex flex-col gap-3">
       @if (applyResult()) {
-        <div class="grid grid-cols-3 gap-2">
+        <div
+          class="grid gap-2"
+          [class.grid-cols-3]="unconfirmedResults().length === 0"
+          [class.grid-cols-4]="unconfirmedResults().length > 0"
+        >
           <div class="rounded-xl border border-border bg-surface px-3 py-2">
             <p class="text-[10px] font-semibold uppercase text-text-secondary">
               Enviados
@@ -243,6 +247,16 @@
               {{ applyResult()!.failed }}
             </p>
           </div>
+          @if (unconfirmedResults().length > 0) {
+            <div class="rounded-xl border border-border bg-amber-50 px-3 py-2">
+              <p class="text-[10px] font-semibold uppercase text-amber-700">
+                Sin confirmar
+              </p>
+              <p class="text-lg font-bold text-amber-700">
+                {{ unconfirmedResults().length }}
+              </p>
+            </div>
+          }
         </div>
 
         @if (applyResult()!.price_tier_changes !== undefined) {
@@ -253,12 +267,36 @@
           </p>
         }
 
-        @if (applyResult()!.failed === 0) {
+        @if (unconfirmedResults().length > 0) {
+          <app-alert-banner variant="warning" icon="alert-triangle">
+            {{ unconfirmedResults().length }}
+            {{ unconfirmedResults().length === 1 ? 'producto quedó' : 'productos quedaron' }}
+            sin confirmar: la conexión se cortó y no se sabe si el ajuste se
+            aplicó. Revisa sus precios antes de reintentar.
+          </app-alert-banner>
+
+          <div class="max-h-[35vh] overflow-y-auto rounded-xl border border-border">
+            <ul class="divide-y divide-border">
+              @for (row of unconfirmedResults(); track row.id) {
+                <li class="px-3 py-2">
+                  <p class="text-xs font-semibold text-text-primary">
+                    {{ row.name }}
+                  </p>
+                  <p class="mt-0.5 text-[11px] leading-tight text-amber-700">
+                    {{ row.message }}
+                  </p>
+                </li>
+              }
+            </ul>
+          </div>
+        }
+
+        @if (applyResult()!.failed === 0 && unconfirmedResults().length === 0) {
           <app-alert-banner variant="success" icon="circle-check">
             Los {{ applyResult()!.successful }} productos quedaron con los cambios
             aplicados.
           </app-alert-banner>
-        } @else {
+        } @else if (applyResult()!.failed > 0) {
           <app-alert-banner variant="warning" icon="alert-triangle">
             {{ applyResult()!.successful }} productos se editaron y
             {{ applyResult()!.failed }} no. Los que fallaron quedaron

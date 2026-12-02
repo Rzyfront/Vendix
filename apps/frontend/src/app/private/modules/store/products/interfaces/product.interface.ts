@@ -67,6 +67,8 @@ export interface Product {
   service_duration_minutes?: number;
   /** Display unit of the duration; minutes stay in `service_duration_minutes` (S2). */
   service_duration_unit?: 'minute' | 'hour' | 'day' | null;
+  /** QUI-1090 — arrival time (HH:mm) told to the customer of a service that lasts days. */
+  service_arrival_time?: string | null;
   /** Rental product price: a fixed pass price or the station's rate by time. */
   rental_pricing_mode?: 'fixed_price' | 'station_rate' | null;
   service_modality?: 'in_person' | 'virtual' | 'hybrid';
@@ -249,6 +251,8 @@ export interface ProductVariant {
   service_duration_minutes?: number;
   /** Display unit of the duration; minutes stay in `service_duration_minutes` (S2). */
   service_duration_unit?: 'minute' | 'hour' | 'day' | null;
+  /** QUI-1090 — arrival time (HH:mm) told to the customer of a service that lasts days. */
+  service_arrival_time?: string | null;
   service_pricing_type?: 'per_session' | 'package' | 'subscription';
   buffer_minutes?: number;
   preparation_time_minutes?: number;
@@ -414,6 +418,8 @@ export interface CreateProductDto {
   service_duration_minutes?: number;
   /** Display unit of the duration; minutes stay in `service_duration_minutes` (S2). */
   service_duration_unit?: 'minute' | 'hour' | 'day' | null;
+  /** QUI-1090 — arrival time (HH:mm) told to the customer of a service that lasts days. */
+  service_arrival_time?: string | null;
   /** Rental product price: a fixed pass price or the station's rate by time. */
   rental_pricing_mode?: 'fixed_price' | 'station_rate' | null;
   service_modality?: 'in_person' | 'virtual' | 'hybrid';
@@ -545,6 +551,8 @@ export interface UpdateProductDto {
   service_duration_minutes?: number;
   /** Display unit of the duration; minutes stay in `service_duration_minutes` (S2). */
   service_duration_unit?: 'minute' | 'hour' | 'day' | null;
+  /** QUI-1090 — arrival time (HH:mm) told to the customer of a service that lasts days. */
+  service_arrival_time?: string | null;
   /** Rental product price: a fixed pass price or the station's rate by time. */
   rental_pricing_mode?: 'fixed_price' | 'station_rate' | null;
   service_modality?: 'in_person' | 'virtual' | 'hybrid';
@@ -636,6 +644,8 @@ export interface CreateProductVariantDto {
   service_duration_minutes?: number | null;
   /** Display unit of the duration; minutes stay in `service_duration_minutes` (S2). */
   service_duration_unit?: 'minute' | 'hour' | 'day' | null;
+  /** QUI-1090 — arrival time (HH:mm) told to the customer of a service that lasts days. */
+  service_arrival_time?: string | null;
   service_pricing_type?: 'per_session' | 'package' | 'subscription';
   buffer_minutes?: number;
   preparation_time_minutes?: number;

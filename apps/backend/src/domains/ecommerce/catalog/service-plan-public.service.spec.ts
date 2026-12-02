@@ -100,6 +100,7 @@ describe('ServicePlanPublicService (QUI-1060 F2)', () => {
       product_id: 10,
       duration_days: 3,
       duration_nights: 2,
+      arrival_time: null,
       departure_mode: 'both',
       min_pax: 2,
       max_pax: 8,

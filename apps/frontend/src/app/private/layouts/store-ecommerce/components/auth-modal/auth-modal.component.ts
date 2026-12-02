@@ -159,7 +159,7 @@ import { LegalPreviewModalComponent } from '../../../../../public/ecommerce/comp
                   ¿Ya tienes cuenta con este correo?
                 </p>
                 <p class="text-sm text-amber-800 mt-1">
-                  Te enviamos un link para activar tu contraseña y
+                  Te enviaremos un link para activar tu contraseña y
                   vincular tu cuenta a esta tienda.
                 </p>
                 <app-button

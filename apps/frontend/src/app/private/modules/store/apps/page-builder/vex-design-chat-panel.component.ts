@@ -3,35 +3,60 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  Injector,
   computed,
   effect,
   inject,
   input,
   output,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Subscription } from 'rxjs';
+import { Subscription, firstValueFrom } from 'rxjs';
 import { switchMap } from 'rxjs/operators';
 
+import { VexiRealtimeService } from '../../../../../core/services/vexi-realtime.service';
+import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
-import { AppPageDocument, clonePage } from '../templates';
+import type { AppPageDocument } from '../templates';
+import { VexApiService } from '../../vex/services/vex-api.service';
+import { AppMediaService } from '../services/app-media.service';
+import {
+  DESIGN_CHAT_DEFAULT_PHOTO_PROMPT,
+  DESIGN_CHAT_MAX_PHOTOS,
+  mergeDesignChatPhotos,
+} from './vex-design-attachments';
 import {
   DesignChatAppKind,
   VexDesignChatService,
+  VexDesignDocument,
+  cloneDesignDocument,
   VexDesignStreamChunk,
 } from '../services/vex-design-chat.service';
+
+/** Prefijo de los turnos de audio de este chat en el pipeline de voz compartido. */
+const DESIGN_TURN_PREFIX = 'vex-design-msg:';
+
+/** QUI-1091: propuesta de logo de la tienda en línea (cambio sensible, se confirma aparte). */
+export interface VexDesignStoreLogoProposal {
+  proposalId: string;
+  mediaId: number;
+  summary: string;
+  previewUrl: string | null;
+  status: 'pending' | 'applying' | 'applied' | 'dismissed';
+}
 
 export type VexDesignProposalStatus = 'pending' | 'applied' | 'discarded';
 
 export interface VexDesignChangeProposal {
   /** Documento validado resultante de los cambios de este mensaje. */
-  document: AppPageDocument;
+  document: VexDesignDocument;
   /** Borrador previo al mensaje para revertir al pulsar «Descartar». */
-  previousDocument: AppPageDocument;
+  previousDocument: VexDesignDocument;
   /** Resumen legible en español (ej. «Portada: fondo oscuro; imagen de la galería»). */
   summary: string;
   /** Último bloque tocado (`hero` o id de bloque) para resaltarlo en la vista previa. */
@@ -46,16 +71,20 @@ export interface VexDesignChatMessage {
   proposal?: VexDesignChangeProposal;
   streaming?: boolean;
   error?: boolean;
+  /** Nombres de las fotos adjuntas a este mensaje del usuario. */
+  attachments?: string[];
+  /** QUI-1091: logo de la tienda en línea que Vex propone; se aplica solo al confirmar. */
+  storeLogo?: VexDesignStoreLogoProposal;
 }
 
-export interface VexDesignApplyEvent {
-  document: AppPageDocument;
+export interface VexDesignApplyEvent<T extends VexDesignDocument = AppPageDocument> {
+  document: T;
   touchedBlockId: string | null;
   summary: string;
 }
 
-export interface VexDesignDiscardEvent {
-  document: AppPageDocument;
+export interface VexDesignDiscardEvent<T extends VexDesignDocument = AppPageDocument> {
+  document: T;
   touchedBlockId: string | null;
 }
 
@@ -74,6 +103,16 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
     'Aplica el estilo Hospitalidad cálida',
     'Pon la portada con estilo oscuro moderno',
     'Agrega una sección de comodidades del hotel',
+  ],
+  store_home: [
+    'Ponla con los colores de mi tienda',
+    'Cambia el título de la portada para invitar a comprar',
+    'Usa esta foto como logo de la tienda',
+  ],
+  landing: [
+    'Pon el formulario antes de las preguntas frecuentes',
+    'Agrega una sección de preguntas frecuentes',
+    'Cambia los colores de la landing a un estilo más cálido',
   ],
 };
 
@@ -198,7 +237,46 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
                 } @else {
                   <p class="whitespace-pre-wrap break-words">{{ msg.content }}</p>
                 }
+                @if (msg.attachments?.length) {
+                  <p
+                    class="mt-1 flex items-center gap-1 text-[10px] opacity-90"
+                    data-testid="vex-design-msg-attachments"
+                  >
+                    <app-icon name="paperclip" [size]="11" />
+                    {{ msg.attachments!.length }}
+                    {{ msg.attachments!.length === 1 ? 'foto' : 'fotos' }}:
+                    {{ msg.attachments!.join(', ') }}
+                  </p>
+                }
               </div>
+
+              @if (msg.role === 'assistant' && !msg.streaming && !msg.error && msg.content.trim()) {
+                <button
+                  type="button"
+                  class="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-text-primary)]"
+                  [attr.aria-pressed]="speakingMessageId() === msg.id"
+                  [attr.aria-label]="
+                    loadingAudioMessageId() === msg.id
+                      ? 'Cancelar generación de audio'
+                      : speakingMessageId() === msg.id
+                        ? 'Detener lectura de este mensaje'
+                        : 'Escuchar este mensaje'
+                  "
+                  (click)="toggleListen(msg)"
+                  data-testid="vex-design-listen"
+                >
+                  @if (loadingAudioMessageId() === msg.id) {
+                    <app-icon name="loader-2" [size]="13" [spin]="true" />
+                    <span>Generando audio…</span>
+                  } @else if (speakingMessageId() === msg.id) {
+                    <app-icon name="square" [size]="11" />
+                    <span>Detener</span>
+                  } @else {
+                    <app-icon name="volume-2" [size]="13" />
+                    <span>Escuchar</span>
+                  }
+                </button>
+              }
 
               @if (msg.proposal; as proposal) {
                 <div
@@ -261,6 +339,57 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
                   </div>
                 </div>
               }
+
+              @if (msg.storeLogo; as logo) {
+                <div
+                  class="w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-2.5 text-xs shadow-sm"
+                  data-testid="vex-design-store-logo"
+                  [attr.data-status]="logo.status"
+                >
+                  <div class="flex items-start gap-2">
+                    @if (logo.previewUrl) {
+                      <img [src]="logo.previewUrl" alt="Logo propuesto" class="h-10 w-10 shrink-0 rounded-md border border-[var(--color-border)] object-contain" />
+                    }
+                    <div class="min-w-0">
+                      <p class="font-medium text-[var(--color-text-primary)]">{{ logo.summary }}</p>
+                      <p class="mt-0.5 text-[11px] text-[var(--color-text-secondary)]">
+                        Es el logo de tu tienda: también se ve en el panel. No cambia hasta que confirmes.
+                      </p>
+                    </div>
+                  </div>
+                  <div class="mt-2 flex flex-wrap items-center gap-2">
+                    @if (logo.status === 'applied') {
+                      <span class="rounded-full bg-[var(--color-background)] px-2 py-0.5 text-[10px] font-semibold text-[var(--color-success,#16a34a)]">
+                        Logo actualizado
+                      </span>
+                    } @else if (logo.status === 'dismissed') {
+                      <span class="rounded-full bg-[var(--color-background)] px-2 py-0.5 text-[10px] font-medium text-[var(--color-text-secondary)]">
+                        Descartado
+                      </span>
+                    } @else {
+                      <button
+                        type="button"
+                        class="inline-flex items-center gap-1 rounded-lg bg-[var(--color-primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--color-text-on-primary,#fff)] hover:opacity-90 disabled:opacity-50"
+                        [disabled]="logo.status === 'applying' || streaming()"
+                        (click)="confirmStoreLogo(msg.id)"
+                        data-testid="vex-design-store-logo-confirm"
+                      >
+                        <app-icon name="check" [size]="12" />
+                        Confirmar
+                      </button>
+                      <button
+                        type="button"
+                        class="inline-flex items-center gap-1 rounded-lg border border-[var(--color-border)] px-2.5 py-1 text-[11px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-background)] disabled:opacity-50"
+                        [disabled]="logo.status === 'applying'"
+                        (click)="dismissStoreLogo(msg.id)"
+                        data-testid="vex-design-store-logo-dismiss"
+                      >
+                        Descartar
+                      </button>
+                    }
+                  </div>
+                </div>
+              }
             </div>
           }
         }
@@ -287,6 +416,27 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
               Reintentar
             </button>
           }
+        </div>
+      }
+
+      @if (uploading()) {
+        <div
+          class="mx-3 mb-2 flex items-center gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] px-2.5 py-1.5 text-xs text-[var(--color-text-secondary)]"
+          role="status"
+          data-testid="vex-design-uploading"
+        >
+          <app-icon name="loader-2" [size]="13" [spin]="true" />
+          Subiendo fotos…
+        </div>
+      }
+
+      @if (voiceNotice(); as notice) {
+        <div
+          class="mx-3 mb-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] px-2.5 py-1.5 text-xs text-[var(--color-text-secondary)]"
+          role="status"
+          data-testid="vex-design-voice-notice"
+        >
+          {{ notice }}
         </div>
       }
 
@@ -317,8 +467,53 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
         class="border-t border-[var(--color-border)] p-2.5"
         (submit)="onSubmit($event)"
       >
+        @if (photos().length) {
+          <ul class="mb-2 flex flex-wrap gap-1.5" aria-label="Fotos adjuntas" data-testid="vex-design-photos">
+            @for (photo of photoPreviews(); track photo.key) {
+              <li
+                class="flex items-center gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] py-0.5 pl-0.5 pr-1 text-[10px] text-[var(--color-text-primary)]"
+                data-testid="vex-design-photo-chip"
+              >
+                <img [src]="photo.url" [alt]="photo.name" class="h-7 w-7 rounded object-cover" />
+                <span class="max-w-[7rem] truncate">{{ photo.name }}</span>
+                <button
+                  type="button"
+                  class="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
+                  [attr.aria-label]="'Quitar foto ' + photo.name"
+                  [disabled]="busy()"
+                  (click)="removePhoto(photo.index)"
+                  data-testid="vex-design-photo-remove"
+                >
+                  <app-icon name="x" [size]="11" />
+                </button>
+              </li>
+            }
+          </ul>
+        }
+        <input
+          #photoInput
+          type="file"
+          accept="image/*"
+          multiple
+          class="sr-only"
+          tabindex="-1"
+          aria-hidden="true"
+          (change)="onPhotosSelected($event)"
+          data-testid="vex-design-photo-input"
+        />
         <label class="sr-only" for="vex-design-input">Describe el cambio de diseño para Vex</label>
         <div class="flex items-end gap-2">
+          <button
+            type="button"
+            class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] disabled:opacity-40"
+            aria-label="Adjuntar fotos"
+            title="Adjuntar fotos (hasta 6, máx. 8 MB cada una)"
+            [disabled]="busy() || photos().length >= maxPhotos"
+            (click)="openPhotoPicker()"
+            data-testid="vex-design-attach"
+          >
+            <app-icon name="paperclip" [size]="16" />
+          </button>
           <textarea
             #promptInput
             id="vex-design-input"
@@ -327,16 +522,47 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
             placeholder="Ej: Pon la portada con la foto de la galería y fondo oscuro…"
             class="min-h-[2.5rem] flex-1 resize-none rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] px-2.5 py-1.5 text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-secondary)] focus:border-[var(--color-primary)] focus:outline-none"
             [value]="promptText()"
-            [disabled]="streaming()"
+            [disabled]="busy()"
             (input)="promptText.set($any($event.target).value)"
             (keydown)="onTextareaKeydown($event)"
             data-testid="vex-design-input"
           ></textarea>
+          @if (voiceEnabled()) {
+            <button
+              type="button"
+              class="inline-flex h-9 w-9 shrink-0 touch-none select-none items-center justify-center rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)] disabled:opacity-40 [-webkit-touch-callout:none]"
+              [class]="
+                pipeline.recording()
+                  ? 'bg-[var(--color-error,#dc2626)] text-white animate-pulse'
+                  : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+              "
+              [disabled]="busy() || pipeline.state() === 'transcribing'"
+              aria-label="Mantén presionado para dictar"
+              title="Mantén presionado para dictar"
+              [attr.aria-pressed]="pipeline.recording()"
+              (contextmenu)="$event.preventDefault()"
+              (selectstart)="$event.preventDefault()"
+              (pointerdown)="voiceDown($event)"
+              (pointerup)="voiceUp($event)"
+              (pointercancel)="voiceCancel()"
+              (keydown.space)="voiceDown($event)"
+              (keyup.space)="voiceUp($event)"
+              (keydown.enter)="voiceDown($event)"
+              (keyup.enter)="voiceUp($event)"
+              data-testid="vex-design-mic"
+            >
+              @if (pipeline.state() === 'transcribing') {
+                <app-icon name="loader-2" [size]="16" [spin]="true" />
+              } @else {
+                <app-icon [name]="pipeline.recording() ? 'square' : 'mic'" [size]="16" />
+              }
+            </button>
+          }
           <app-button
             type="submit"
             variant="ai"
             size="sm"
-            [disabled]="streaming() || !promptText().trim()"
+            [disabled]="busy() || (!promptText().trim() && !photos().length)"
             [loading]="streaming()"
             aria-label="Enviar a Vex"
             data-testid="vex-design-send"
@@ -348,20 +574,25 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
     </aside>
   `,
 })
-export class VexDesignChatPanelComponent {
+export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDocument> {
   private readonly chatService = inject(VexDesignChatService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly appMedia = inject(AppMediaService);
+  private readonly vexApi = inject(VexApiService);
+  private readonly injector = inject(Injector);
+  readonly pipeline = inject(VexiVoicePipelineService);
 
   readonly kind = input.required<DesignChatAppKind>();
-  readonly draft = input.required<AppPageDocument>();
+  readonly draft = input.required<T>();
   readonly open = input<boolean>(false);
 
   readonly close = output<void>();
-  readonly applyDraft = output<VexDesignApplyEvent>();
-  readonly discardDraft = output<VexDesignDiscardEvent>();
+  readonly applyDraft = output<VexDesignApplyEvent<T>>();
+  readonly discardDraft = output<VexDesignDiscardEvent<T>>();
 
   private readonly promptInput = viewChild<ElementRef<HTMLTextAreaElement>>('promptInput');
   private readonly messagesContainer = viewChild<ElementRef<HTMLElement>>('messagesContainer');
+  private readonly photoInput = viewChild<ElementRef<HTMLInputElement>>('photoInput');
 
   readonly messages = signal<VexDesignChatMessage[]>([]);
   readonly promptText = signal('');
@@ -372,8 +603,36 @@ export class VexDesignChatPanelComponent {
   readonly lastPrompt = signal<string | null>(null);
   readonly conversationId = signal<number | null>(null);
 
+  // --- Fotos (S8) ---
+  readonly maxPhotos = DESIGN_CHAT_MAX_PHOTOS;
+  readonly photos = signal<File[]>([]);
+  readonly uploading = signal(false);
+  /** Vistas previas (URL de objeto) de las fotos pendientes; se rehacen en `setPhotos`. */
+  readonly photoPreviews = signal<{ key: string; index: number; name: string; url: string }[]>([]);
+  private previewUrls: string[] = [];
+
+  /** El panel no admite otra acción mientras Vex responde o se suben fotos. */
+  readonly busy = computed(() => this.streaming() || this.uploading());
+
+  // --- Voz (S6) ---
+  /** Mismo consentimiento que el Vex principal: sin capacidad de voz no hay micrófono. */
+  readonly voiceEnabled = signal(false);
+  readonly voiceNotice = signal<string | null>(null);
+  private voiceHeld = false;
+  /** Este chat dictó o está dictando: sus errores de voz sí se muestran. */
+  private voiceInUse = false;
+  readonly loadingAudioMessageId = signal<string | null>(null);
+  private readonly activeAudioMessage = signal<{ turnId: string; messageId: string } | null>(null);
+  readonly speakingMessageId = computed<string | null>(() => {
+    const activeTurn = this.pipeline.activeTurnId();
+    const current = this.activeAudioMessage();
+    if (!activeTurn || !current || current.turnId !== activeTurn) return null;
+    return current.messageId;
+  });
+  private listenRequestId = 0;
+
   /** Documento previo a la primera modificación de esta conversación. */
-  private readonly initialDocument = signal<AppPageDocument | null>(null);
+  private readonly initialDocument = signal<VexDesignDocument | null>(null);
   private activeSub: Subscription | null = null;
   private messageSeq = 0;
 
@@ -412,7 +671,7 @@ export class VexDesignChatPanelComponent {
     const previous = proposal.previousDocument;
     if (!previous) return true;
     return (
-      JSON.stringify(clonePage(previous)) === JSON.stringify(clonePage(this.draft()))
+      JSON.stringify(cloneDesignDocument(previous)) === JSON.stringify(cloneDesignDocument(this.draft()))
     );
   }
 
@@ -424,7 +683,30 @@ export class VexDesignChatPanelComponent {
   }
 
   constructor() {
-    this.destroyRef.onDestroy(() => this.cancelActiveStream());
+    this.destroyRef.onDestroy(() => {
+      this.cancelActiveStream();
+      this.voiceHeld = false;
+      this.pipeline.cancelRecording();
+      this.stopListening();
+      this.revokePreviewUrls();
+    });
+
+    // Mismo consentimiento que el Vex principal. Se resuelve de forma diferida y
+    // tolerante: sin el servicio de voz disponible el micrófono simplemente no aparece.
+    try {
+      void this.injector
+        .get(VexiRealtimeService)
+        .voiceConsentEnabled()
+        .then((enabled) => this.voiceEnabled.set(enabled));
+    } catch {
+      this.voiceEnabled.set(false);
+    }
+
+    effect(() => {
+      const err = this.pipeline.errorMessage();
+      // Errores de otras superficies (Vex principal, Vexi) no se muestran aquí.
+      if (err && untracked(() => this.voiceInUse)) this.voiceNotice.set(err);
+    });
 
     // Al abrir el panel, mueve el foco al campo de entrada sin bloquear el editor.
     effect(() => {
@@ -467,11 +749,51 @@ export class VexDesignChatPanelComponent {
     if (prompt) this.sendPrompt(prompt);
   }
 
-  /** Envía un pedido a Vex reutilizando el handshake + SSE del editor. */
+  /**
+   * Envía un pedido a Vex reutilizando el handshake + SSE del editor. Si hay
+   * fotos adjuntas se suben primero a la galería y sus ids viajan como
+   * `media_ids`; si la subida falla no se envía nada y el borrador se conserva.
+   */
   sendPrompt(rawText: string): void {
-    const content = rawText.trim();
-    if (!content || this.streaming()) return;
+    if (this.busy()) return;
+    const photos = this.photos();
+    const typed = rawText.trim();
+    const content = typed || (photos.length ? DESIGN_CHAT_DEFAULT_PHOTO_PROMPT : '');
+    if (!content) return;
 
+    this.voiceNotice.set(null);
+    this.stopListening();
+
+    if (!photos.length) {
+      this.startTurn(content, [], []);
+      return;
+    }
+
+    this.errorMessage.set(null);
+    this.uploading.set(true);
+    this.liveStatus.set('Subiendo fotos a la galería…');
+    const kind = this.kind();
+    this.activeSub = this.appMedia.upload(photos, kind === 'landing' ? null : kind).subscribe({
+      next: (items) => {
+        const ids = items.map((item) => item.id);
+        this.uploading.set(false);
+        this.activeSub = null;
+        this.setPhotos([]);
+        this.startTurn(content, ids, photos.map((file) => file.name));
+      },
+      error: (err) => {
+        this.uploading.set(false);
+        this.activeSub = null;
+        this.lastPrompt.set(null);
+        this.errorMessage.set(
+          parseApiError(err).userMessage || 'No se pudieron subir las fotos. Intenta de nuevo.',
+        );
+        this.liveStatus.set('No se pudieron subir las fotos.');
+      },
+    });
+  }
+
+  private startTurn(content: string, mediaIds: number[], photoNames: string[]): void {
     this.cancelActiveStream();
     this.errorMessage.set(null);
     this.lastPrompt.set(content);
@@ -480,9 +802,9 @@ export class VexDesignChatPanelComponent {
     this.activeStepLabel.set('Conectando con Vex…');
     this.liveStatus.set('Vex está preparando los cambios en el borrador.');
 
-    const draftBeforeTurn = clonePage(this.draft());
+    const draftBeforeTurn = cloneDesignDocument(this.draft());
     if (!this.initialDocument()) {
-      this.initialDocument.set(clonePage(draftBeforeTurn));
+      this.initialDocument.set(cloneDesignDocument(draftBeforeTurn));
     }
 
     const userMsgId = this.nextId('user');
@@ -490,12 +812,17 @@ export class VexDesignChatPanelComponent {
 
     this.messages.update((list) => [
       ...list,
-      { id: userMsgId, role: 'user', content },
+      {
+        id: userMsgId,
+        role: 'user',
+        content,
+        ...(photoNames.length ? { attachments: photoNames } : {}),
+      },
       { id: assistantMsgId, role: 'assistant', content: '', streaming: true },
     ]);
 
     const summaries: string[] = [];
-    let latestDoc: AppPageDocument | null = null;
+    let latestDoc: VexDesignDocument | null = null;
     let latestTouchedBlock: string | null = null;
 
     this.activeSub = this.chatService
@@ -503,6 +830,7 @@ export class VexDesignChatPanelComponent {
         content,
         draft: draftBeforeTurn,
         conversationId: this.conversationId(),
+        ...(mediaIds.length ? { mediaIds } : {}),
       })
       .pipe(
         switchMap((intent) => {
@@ -523,14 +851,26 @@ export class VexDesignChatPanelComponent {
             if (chunk.summary) summaries.push(chunk.summary);
 
             const proposal: VexDesignChangeProposal = {
-              document: clonePage(latestDoc),
-              previousDocument: clonePage(draftBeforeTurn),
+              document: cloneDesignDocument(latestDoc),
+              previousDocument: cloneDesignDocument(draftBeforeTurn),
               summary: summaries.join('; '),
               touchedBlockId: latestTouchedBlock,
               status: 'pending',
             };
             this.updateMessage(assistantMsgId, (msg) => ({ ...msg, proposal }));
             this.liveStatus.set(`Cambio listo para aplicar: ${proposal.summary}`);
+            return;
+          }
+          if (chunk.type === 'design_store_logo_proposal' && chunk.proposal_id && chunk.media_id) {
+            const storeLogo: VexDesignStoreLogoProposal = {
+              proposalId: chunk.proposal_id,
+              mediaId: chunk.media_id,
+              summary: chunk.summary || 'Cambiar el logo de la tienda en línea',
+              previewUrl: chunk.preview_url ?? null,
+              status: 'pending',
+            };
+            this.updateMessage(assistantMsgId, (msg) => ({ ...msg, storeLogo }));
+            this.liveStatus.set(`Confirma el cambio: ${storeLogo.summary}`);
             return;
           }
           if (chunk.type === 'text' && chunk.content) {
@@ -584,12 +924,39 @@ export class VexDesignChatPanelComponent {
     this.liveStatus.set('Generación detenida.');
   }
 
+  /** QUI-1091: el dueño confirma el logo de la tienda en línea; solo aquí se aplica. */
+  confirmStoreLogo(messageId: string): void {
+    const logo = this.messages().find((m) => m.id === messageId)?.storeLogo;
+    const conversationId = this.conversationId();
+    if (!logo || logo.status !== 'pending' || !conversationId) return;
+    const setStatus = (status: VexDesignStoreLogoProposal['status']) =>
+      this.updateMessage(messageId, (msg) => (msg.storeLogo ? { ...msg, storeLogo: { ...msg.storeLogo, status } } : msg));
+    setStatus('applying');
+    this.chatService.confirmStoreLogo(this.kind(), conversationId, logo.proposalId).subscribe({
+      next: () => {
+        setStatus('applied');
+        this.liveStatus.set('Logo de la tienda en línea actualizado');
+      },
+      error: (err) => {
+        setStatus('pending');
+        this.errorMessage.set(parseApiError(err).userMessage || 'No se pudo cambiar el logo de la tienda.');
+      },
+    });
+  }
+
+  /** Descarta la propuesta de logo sin tocar la tienda. */
+  dismissStoreLogo(messageId: string): void {
+    this.updateMessage(messageId, (msg) =>
+      msg.storeLogo?.status === 'pending' ? { ...msg, storeLogo: { ...msg.storeLogo, status: 'dismissed' } } : msg,
+    );
+  }
+
   /** Aplica la propuesta de un mensaje al borrador del editor y refresca la vista previa. */
   applyProposal(messageId: string): void {
     const msg = this.messages().find((m) => m.id === messageId);
     if (!msg?.proposal) return;
     const proposal = msg.proposal;
-    const previousBeforeApply = clonePage(this.draft());
+    const previousBeforeApply = cloneDesignDocument(this.draft());
 
     this.updateMessage(messageId, (current) => ({
       ...current,
@@ -603,7 +970,7 @@ export class VexDesignChatPanelComponent {
     }));
 
     this.applyDraft.emit({
-      document: clonePage(proposal.document),
+      document: cloneDesignDocument(proposal.document) as T,
       touchedBlockId: proposal.touchedBlockId,
       summary: proposal.summary,
     });
@@ -668,7 +1035,7 @@ export class VexDesignChatPanelComponent {
     }
 
     this.discardDraft.emit({
-      document: clonePage(proposal.previousDocument),
+      document: cloneDesignDocument(proposal.previousDocument) as T,
       touchedBlockId: proposal.touchedBlockId,
     });
     this.liveStatus.set('Cambio descartado. Se restauró el borrador anterior.');
@@ -698,10 +1065,157 @@ export class VexDesignChatPanelComponent {
     }
 
     this.discardDraft.emit({
-      document: clonePage(initial),
+      document: cloneDesignDocument(initial) as T,
       touchedBlockId: null,
     });
     this.liveStatus.set('Se descartaron todos los cambios de la conversación.');
+  }
+
+  // --- Fotos ---
+
+  openPhotoPicker(): void {
+    this.photoInput()?.nativeElement.click();
+  }
+
+  onPhotosSelected(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const files = Array.from(input.files ?? []);
+    input.value = '';
+    if (!files.length) return;
+    const { accepted, error } = mergeDesignChatPhotos(this.photos(), files);
+    this.setPhotos(accepted);
+    this.errorMessage.set(error);
+  }
+
+  removePhoto(index: number): void {
+    this.setPhotos(this.photos().filter((_, i) => i !== index));
+    this.errorMessage.set(null);
+  }
+
+  /** Actualiza las fotos pendientes y sus vistas previas, revocando las anteriores. */
+  private setPhotos(files: File[]): void {
+    this.revokePreviewUrls();
+    this.photos.set(files);
+    this.photoPreviews.set(
+      files.map((file, index) => {
+        const url = URL.createObjectURL(file);
+        this.previewUrls.push(url);
+        return { key: `${index}-${file.name}-${file.size}`, index, name: file.name, url };
+      }),
+    );
+  }
+
+  private revokePreviewUrls(): void {
+    for (const url of this.previewUrls) URL.revokeObjectURL(url);
+    this.previewUrls = [];
+  }
+
+  // --- Voz: dictado ---
+
+  voiceDown(event: Event): void {
+    event.preventDefault();
+    if (
+      (event as KeyboardEvent).repeat ||
+      !this.voiceEnabled() ||
+      this.busy() ||
+      this.pipeline.state() === 'transcribing'
+    )
+      return;
+    this.voiceNotice.set(null);
+    this.voiceHeld = true;
+    const pointer = event as PointerEvent;
+    if (pointer.pointerId !== undefined) {
+      (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(pointer.pointerId);
+    }
+    this.stopListening();
+    this.voiceInUse = true;
+    // Solo dictado: sin contexto de conversación el pipeline transcribe y
+    // devuelve el texto; no enlaza confirmaciones de voz del Vex principal.
+    void this.pipeline.startRecording().then((started) => {
+      if (!this.voiceHeld && started) this.pipeline.cancelRecording();
+      if (!started && !this.pipeline.errorMessage()) {
+        this.voiceNotice.set('Mantén presionado el micrófono para dictar.');
+      }
+    });
+  }
+
+  voiceCancel(): void {
+    this.voiceHeld = false;
+    this.pipeline.cancelRecording();
+  }
+
+  voiceUp(event: Event): void {
+    event.preventDefault();
+    if (!this.voiceHeld) return;
+    this.voiceHeld = false;
+    void this.pipeline.stopRecording().then((text) => {
+      if (text) this.sendPrompt(text);
+    });
+  }
+
+  // --- Voz: leer en voz alta ---
+
+  stopListening(): void {
+    this.listenRequestId++;
+    this.loadingAudioMessageId.set(null);
+    this.activeAudioMessage.set(null);
+    // El pipeline es global: solo se corta el audio que puso este chat.
+    if (this.pipeline.activeTurnId()?.startsWith(DESIGN_TURN_PREFIX)) this.pipeline.interrupt();
+  }
+
+  /** «Escuchar» / «Detener»: solo un mensaje habla a la vez. */
+  toggleListen(msg: VexDesignChatMessage): void {
+    if (msg.role !== 'assistant' || msg.streaming) return;
+    const text = msg.content.trim();
+    if (!text) return;
+
+    this.pipeline.primeAudio();
+
+    if (this.speakingMessageId() === msg.id || this.loadingAudioMessageId() === msg.id) {
+      this.stopListening();
+      return;
+    }
+
+    this.stopListening();
+    const requestId = this.listenRequestId;
+    this.loadingAudioMessageId.set(msg.id);
+    void firstValueFrom(this.vexApi.synthesizeSpeech(text))
+      .then(({ segments, complete }) => {
+        if (requestId !== this.listenRequestId) return;
+        if (!segments.length) {
+          this.voiceNotice.set(
+            complete
+              ? 'Este mensaje no tiene texto para reproducir en voz alta.'
+              : 'No se pudo generar el audio de este mensaje. Intenta de nuevo.',
+          );
+          return;
+        }
+        if (!complete) {
+          this.voiceNotice.set(
+            'Parte del audio no se pudo generar. Vuelve a tocar «Escuchar» para oírlo completo.',
+          );
+        }
+        const turnId = `${DESIGN_TURN_PREFIX}${msg.id}:${Date.now()}`;
+        this.activeAudioMessage.set({ turnId, messageId: msg.id });
+        this.pipeline.startTurn(turnId);
+        [...segments]
+          .sort((a, b) => a.index - b.index)
+          .forEach((segment, idx) => {
+            this.pipeline.enqueue(turnId, {
+              index: idx,
+              audio_base64: segment.audio_base64,
+              content_type: segment.content_type || 'audio/mpeg',
+            });
+          });
+        this.pipeline.finishTurn(turnId);
+      })
+      .catch((error) => {
+        if (requestId !== this.listenRequestId) return;
+        this.voiceNotice.set(parseApiError(error).userMessage || 'No se pudo reproducir el audio.');
+      })
+      .finally(() => {
+        if (requestId === this.listenRequestId) this.loadingAudioMessageId.set(null);
+      });
   }
 
   private finalizeAssistantMessage(messageId: string, summaries: string[]): void {
@@ -763,6 +1277,8 @@ export class VexDesignChatPanelComponent {
         return 'Aplicando cambio en el borrador…';
       case 'vex_design_discard':
         return 'Deshaciendo el último cambio…';
+      case 'vex_design_propose_store_logo':
+        return 'Preparando el cambio de logo de la tienda…';
       default:
         return 'Vex está trabajando…';
     }

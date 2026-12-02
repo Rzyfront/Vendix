@@ -35,6 +35,12 @@ import {
 } from '../../../services/pos-payment.service';
 import type { PosPaymentLeg } from '../../../services/pos-payment.service';
 import { PaymentMethodType } from '../../../../../../../shared/models/payment-method.model';
+import {
+  applyPosWithholding,
+  resolvePosChargeRoute,
+  resolvePosWithholdingToCollect,
+  type PosChargeRoute,
+} from '../../../utils/pos-withholding-collect.util';
 import { FulfillmentType } from '../../pos-fulfillment-selector.component';
 import type { CheckoutIntent } from '../pos-checkout-shell.component';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
@@ -257,10 +263,50 @@ export class PosPaymentStepComponent implements OnInit {
     return resolveStockUnitsConsumed(item) ?? item.quantity;
   }
 
-  private needsImmediateSerialCapture(submit: PaymentSubmit): boolean {
+  private needsImmediateSerialCapture(submit: Pick<PaymentSubmit, 'mode'>): boolean {
     return this.autoExecute() && this.checkoutIntent() === 'pickup' &&
       this.fulfillment() === 'entrega' && this.tableId() == null &&
       this.sessionId() == null && submit.mode === 'contado';
+  }
+
+  /**
+   * QUI-576 — ÚNICO punto que decide a qué endpoint va el cobro. Lo usan el
+   * submit (`onCollectorSubmit`, para elegir la llamada) y el preview
+   * (`withholdingToCollect`, para mostrar neto o bruto), así nunca divergen.
+   * `legs` son los tramos que viajan como `payments[]` (2+); con 1 tramo el
+   * collector envía un escalar.
+   */
+  private resolveChargeRoute(args: {
+    mode: PaymentSubmit['mode'] | null | undefined;
+    multiLegs: ReadonlyArray<{ methodType: string }> | null;
+    tip: number;
+    methodType: string | null | undefined;
+  }): {
+    route: PosChargeRoute;
+    immediateSerials: boolean;
+    walletMultiInExistingOrder: boolean;
+  } {
+    const editingId = this.editingOrderId();
+    const cart = this.cartState();
+    const immediateSerials =
+      !!args.mode &&
+      this.needsImmediateSerialCapture({ mode: args.mode }) &&
+      (cart?.items ?? []).some((item) => item.product.requires_serial_numbers);
+    const walletMultiInExistingOrder = editingId != null &&
+      !!args.multiLegs?.some((leg) => leg.methodType === PaymentMethodType.WALLET);
+    const editingDigitalTip = editingId != null && !immediateSerials &&
+      args.tip > 0 &&
+      (args.methodType === PaymentMethodType.WOMPI ||
+        args.methodType === PaymentMethodType.WALLET);
+    const route = resolvePosChargeRoute({
+      checkoutIntent: this.checkoutIntent(),
+      editingOrderId: editingId,
+      linkedOrderId: cart?.linkedOrderId ?? null,
+      immediateSerials,
+      walletMultiInExistingOrder,
+      editingDigitalTip,
+    });
+    return { route, immediateSerials, walletMultiInExistingOrder };
   }
 
   private collectSerialsBeforeCharge(submit: PaymentSubmit): boolean {
@@ -449,9 +495,43 @@ export class PosPaymentStepComponent implements OnInit {
     const w = this.walletInfo();
     return w ? { balance: w.available } : null;
   });
-  /** Amount charged by the collector: override (delivery total+shipping) ?? cart total. */
-  readonly effectiveAmount = computed<number>(
-    () => this.amountOverride() ?? (this.cartState()?.summary?.total || 0),
+  /**
+   * QUI-576 — retención que el cliente agente retenedor practica sobre ESTE
+   * cobro (preview del backend). Una venta POS de contado cobra el neto; la
+   * regla de cuándo aplica vive en `resolvePosWithholdingToCollect`.
+   */
+  readonly withholdingToCollect = computed<number>(() => {
+    const collector = this.collector();
+    const mode = collector?.mode() ?? null;
+    const multiEnabled = collector?.multiEnabled() ?? false;
+    const legs = multiEnabled ? (collector?.legs() ?? []) : [];
+    const method = collector?.selectedMethod() ?? null;
+    // Misma decisión de ruta que el submit (P1-1): neto sólo si el cobro va
+    // a `POST /store/payments/pos`.
+    const { route } = this.resolveChargeRoute({
+      mode,
+      multiLegs: legs.length >= 2 ? legs : null,
+      tip: collector?.tipAmount() ?? 0,
+      methodType: legs.length === 1 ? legs[0].methodType : method?.type,
+    });
+    return resolvePosWithholdingToCollect({
+      withholding: Number(this.cartState()?.summary?.withholdingAmount ?? 0) || 0,
+      usesPosPaymentsEndpoint: route === 'pos_payments',
+      mode,
+      multiEnabled,
+      multiLegs: legs,
+      method,
+    });
+  });
+  /**
+   * Amount charged by the collector: override (delivery total+shipping) ?? cart
+   * total, menos la retención sufrida del cobro de contado (QUI-576).
+   */
+  readonly effectiveAmount = computed<number>(() =>
+    applyPosWithholding(
+      this.amountOverride() ?? (this.cartState()?.summary?.total || 0),
+      this.withholdingToCollect(),
+    ),
   );
   /** Backend `resolveTip` uses gross products, never discounted total or shipping. */
   readonly tipBase = computed<number>(() => {
@@ -985,17 +1065,17 @@ export class PosPaymentStepComponent implements OnInit {
     // (which would create a SECOND order).
     const editingId = this.editingOrderId();
     const selectedCart = this.cartWithConfirmedSerials();
-    const immediateSerials = this.needsImmediateSerialCapture(submit) &&
-      selectedCart.items.some((item) => item.product.requires_serial_numbers);
-    const walletMultiInExistingOrder = editingId != null &&
-      !!multiLegs?.some((leg) => leg.methodType === PaymentMethodType.WALLET);
-    const editingDigitalTip = editingId != null && !immediateSerials &&
-      (submit.tip ?? 0) > 0 &&
-      (method.type === PaymentMethodType.WOMPI ||
-        method.type === PaymentMethodType.WALLET);
-    const obs: Observable<PosSalePaymentResponse> = editingDigitalTip
+    // QUI-576 (P1-1) — misma decisión que `withholdingToCollect`.
+    const { route, immediateSerials, walletMultiInExistingOrder } =
+      this.resolveChargeRoute({
+        mode: submit.mode,
+        multiLegs,
+        tip: submit.tip ?? 0,
+        methodType: method.type,
+      });
+    const obs: Observable<PosSalePaymentResponse> = route === 'existing_digital_tip' && editingId != null
       ? this.paymentService.processExistingDigitalTip(selectedCart, payment_request, editingId)
-      : editingId && !immediateSerials && !walletMultiInExistingOrder
+      : route === 'flow_pay' && editingId != null
       ? this.ordersService.flowPayOrder(String(editingId), {
           store_payment_method_id: method.id,
           payment_type: 'direct',
@@ -1069,6 +1149,8 @@ export class PosPaymentStepComponent implements OnInit {
                 ? { ...response.order, payments: ticketPayments }
                 : response.order,
               payment: response.payment,
+              // QUI-576 — retención sufrida: explica Total vs lo cobrado.
+              withholding: response.withholding,
               change: response.change,
               message: response.message,
               isAnonymousSale: this.isAnonymous(),

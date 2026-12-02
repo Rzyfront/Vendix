@@ -1,6 +1,14 @@
 import { normalizeEmail } from '@common/utils/email.util';
 import { Transform } from 'class-transformer';
-import { IsEmail, IsNotEmpty, IsString, IsOptional } from 'class-validator';
+import {
+  IsEmail,
+  IsNotEmpty,
+  IsString,
+  IsOptional,
+  IsArray,
+  ArrayMaxSize,
+  IsInt,
+} from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class LoginDto {
@@ -43,4 +51,16 @@ export class LoginDto {
   @IsString()
   @IsOptional()
   store_slug?: string;
+
+  @ApiPropertyOptional({
+    example: [123],
+    description:
+      'QUI-1093: sesiones activas que el owner elige cerrar para entrar a una ' +
+      'tienda cuyo plan alcanzó el tope de sesiones concurrentes.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsInt({ each: true })
+  close_session_ids?: number[];
 }

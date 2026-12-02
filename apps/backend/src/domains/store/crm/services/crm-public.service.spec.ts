@@ -100,6 +100,38 @@ describe('CrmPublicService · F6-A', () => {
     });
   });
 
+  it('QUI-1090 r4 P2-A: un servicio por hora muestra tarifa × horas; uno no por hora, su precio', async () => {
+    prisma.products.findMany = jest
+      .fn()
+      .mockResolvedValueOnce([{ id: 7 }, { id: 8 }])
+      .mockResolvedValueOnce([
+        {
+          id: 7,
+          name: 'Sala',
+          slug: 'sala',
+          base_price: 50000,
+          product_type: 'service',
+          service_pricing_type: 'per_hour',
+          service_duration_minutes: 180,
+          product_images: [],
+        },
+        {
+          id: 8,
+          name: 'Corte',
+          slug: 'corte',
+          base_price: 50000,
+          product_type: 'service',
+          service_pricing_type: 'fixed',
+          service_duration_minutes: 180,
+          product_images: [],
+        },
+      ]);
+
+    const result = await service.getPreviewContext();
+
+    expect(result.products.map((p) => p.price)).toEqual([150000, 50000]);
+  });
+
   it('preview context without a store context is forbidden', async () => {
     jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(undefined);
 

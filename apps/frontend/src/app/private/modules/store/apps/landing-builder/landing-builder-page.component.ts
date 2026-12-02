@@ -7,7 +7,6 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { AiScanJobService } from '../../../../../core/services/ai-scan-job.service';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import {
-  CRM_LANDING_SCHEMA_VERSION,
   CrmBlock,
   CrmLandingDocument,
   CrmLandingSeo,
@@ -36,6 +35,12 @@ import {
   appDomainAliasIds,
 } from '../interfaces/store-app.interface';
 import { StoreAppsService } from '../services/store-apps.service';
+import { supportsVexDesignChat } from '../services/vex-design-chat.service';
+import {
+  VexDesignApplyEvent,
+  VexDesignChatPanelComponent,
+  VexDesignDiscardEvent,
+} from '../page-builder/vex-design-chat-panel.component';
 import { APPS_ROUTE } from '../utils/app-routes.util';
 import {
   cleanBlockLists,
@@ -49,6 +54,14 @@ import {
 import { BuilderInspectorComponent, BuilderPropChange } from '../builder/builder-inspector.component';
 import { BuilderOutlineComponent } from '../builder/builder-outline.component';
 import { BuilderPreviewPaneComponent } from '../builder/builder-preview-pane.component';
+import {
+  BuilderPanelsState,
+  INITIAL_BUILDER_PANELS,
+  contentGridColumns,
+  panelsOnDesignChat,
+  panelsOnInspectorToggle,
+  panelsOnOutlineToggle,
+} from '../builder/builder-layout';
 import type { BuilderBlock, BuilderDevice } from '../builder/builder.types';
 import { LANDING_BUILDER_CATALOG, LANDING_OPERATION_MODE } from './landing-builder.catalog';
 import { LandingGeneralPanelComponent, LandingGenerationState } from './landing-general-panel.component';
@@ -59,6 +72,7 @@ import {
   LandingPreviewPayload,
   resolvePreviewOffer,
 } from './landing-preview';
+import { landingToSections, readLandingDocument, sectionsToLanding } from './landing-sections.adapter';
 import { LandingSeoPanelComponent } from './landing-seo-panel.component';
 import { LandingStylePanelComponent } from './landing-style-panel.component';
 
@@ -88,14 +102,6 @@ function snapshot(value: unknown): string {
   return JSON.stringify(value ?? null);
 }
 
-function readDocument(content: unknown): CrmLandingDocument {
-  const doc = content as Partial<CrmLandingDocument> | null;
-  if (doc && typeof doc === 'object' && Array.isArray(doc.blocks)) {
-    return { ...doc, schema_version: CRM_LANDING_SCHEMA_VERSION, blocks: doc.blocks } as CrmLandingDocument;
-  }
-  return emptyCrmLandingDocument();
-}
-
 /**
  * F6-A — `/admin/apps/landing`: the landing page builder. One sticky header
  * holds the app name, its status, its address, the only Save / Publish /
@@ -119,6 +125,7 @@ function readDocument(content: unknown): CrmLandingDocument {
     LandingStylePanelComponent,
     LandingSeoPanelComponent,
     AiJobProgressComponent,
+    VexDesignChatPanelComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
@@ -160,45 +167,80 @@ function readDocument(content: unknown): CrmLandingDocument {
           </div>
         }
 
-        <!-- Contenido y Vista previa comparten la misma vista previa (un solo iframe) -->
-        @if (tab() === 'content' || tab() === 'preview') {
-          <div class="grid gap-3 p-3 md:px-6"
-               [class]="tab() === 'content'
-                 ? 'lg:h-[calc(100dvh-10.5rem)] lg:grid-cols-[minmax(0,17rem)_minmax(0,22rem)_minmax(0,1fr)]'
-                 : 'h-[calc(100dvh-10.5rem)] grid-cols-1'">
-            @if (tab() === 'content') {
-              <aside class="min-h-0 overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] lg:h-full">
-                <app-builder-outline
-                  [catalog]="catalog"
-                  [mode]="mode"
-                  [blocks]="blocks()"
-                  [selectedId]="selectedId()"
-                  (select)="selectedId.set($event)"
-                  (add)="addBlock($event)"
-                  (move)="move($event.from, $event.to)"
-                  (duplicate)="duplicate($event)"
-                  (toggleHidden)="toggleHidden($event)"
-                  (remove)="remove($event)"
-                />
-              </aside>
-              <section class="min-h-0 overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] lg:h-full" aria-label="Campos de la sección">
-                <app-builder-inspector [catalog]="catalog" [block]="selectedBlock()" (propChange)="setProp($event)" />
-              </section>
-            }
-            <section class="min-h-[32rem] overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] lg:h-full"
-                     [class.hidden]="tab() === 'content'"
-                     [class.lg:block]="tab() === 'content'"
-                     aria-label="Vista previa">
-              <app-builder-preview-pane
-                [frameSrc]="frameSrc"
-                [payload]="previewPayload()"
-                [selectedBlockId]="selectedId()"
-                [(device)]="device"
-                (blockSelect)="onPreviewSelect($event)"
+        <!-- Contenido y Vista previa comparten la misma vista previa (un solo iframe) y el panel de Vex se mantiene montado al cambiar de pestaña -->
+        <div
+          [class]="tab() === 'content' || tab() === 'preview' ? 'grid gap-3 p-3 md:px-6 ' + contentGridClass() : 'hidden'"
+          [attr.aria-hidden]="tab() !== 'content' && tab() !== 'preview' ? 'true' : null"
+        >
+          @if (tab() === 'content') {
+            @if (panels().outlineCollapsed) {
+              <button type="button" [class]="railClass" (click)="toggleOutline()"
+                      aria-label="Mostrar el panel de secciones" aria-expanded="false" data-testid="builder-outline-rail">
+                <app-icon name="panel-left-open" [size]="16" />
+                <span class="text-xs font-semibold lg:[writing-mode:vertical-rl]">Secciones</span>
+              </button>
+            } @else {
+            <aside class="relative min-h-0 overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] lg:h-full">
+              <app-builder-outline
+                [collapsible]="true"
+                (collapse)="toggleOutline()"
+                [catalog]="catalog"
+                [mode]="mode"
+                [blocks]="blocks()"
+                [selectedId]="selectedId()"
+                (select)="selectedId.set($event)"
+                (add)="addBlock($event)"
+                (move)="move($event.from, $event.to)"
+                (duplicate)="duplicate($event)"
+                (toggleHidden)="toggleHidden($event)"
+                (remove)="remove($event)"
               />
+            </aside>
+            }
+            @if (panels().inspectorCollapsed) {
+              <button type="button" [class]="railClass" (click)="toggleInspector()"
+                      aria-label="Mostrar el inspector de la sección" aria-expanded="false" data-testid="builder-inspector-rail">
+                <app-icon name="panel-right-open" [size]="16" />
+                <span class="text-xs font-semibold lg:[writing-mode:vertical-rl]">{{ selectedBlock() ? 'Editar sección' : 'Inspector' }}</span>
+              </button>
+            } @else {
+            <section class="relative min-h-0 overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] lg:h-full" aria-label="Campos de la sección">
+              <button type="button" [class]="collapseClass" (click)="toggleInspector()"
+                      aria-label="Ocultar el inspector" aria-expanded="true" title="Ocultar inspector" data-testid="builder-inspector-collapse">
+                <app-icon name="panel-right-close" [size]="15" />
+              </button>
+              <app-builder-inspector [catalog]="catalog" [block]="selectedBlock()" (propChange)="setProp($event)" />
             </section>
-          </div>
-        }
+            }
+          }
+          <section class="min-h-[32rem] overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] lg:h-full"
+                   [class.hidden]="tab() === 'content'"
+                   [class.lg:block]="tab() === 'content'"
+                   aria-label="Vista previa">
+            <app-builder-preview-pane
+              [frameSrc]="frameSrc"
+              [payload]="previewPayload()"
+              [selectedBlockId]="selectedId()"
+              [(device)]="device"
+              (blockSelect)="onPreviewSelect($event)"
+            />
+          </section>
+          @if (canUseDesignChat() && designChatMounted()) {
+            <div
+              [class]="designChatOpen() ? 'min-h-[28rem] lg:h-full lg:min-h-0' : 'hidden'"
+              [attr.aria-hidden]="!designChatVisible() ? 'true' : null"
+            >
+              <app-vex-design-chat-panel
+                kind="landing"
+                [draft]="draft()"
+                [open]="designChatVisible()"
+                (close)="closeDesignChat()"
+                (applyDraft)="onDesignChatApply($event)"
+                (discardDraft)="onDesignChatDiscard($event)"
+              />
+            </div>
+          }
+        </div>
 
         @if (tab() === 'general') {
           <div class="mx-auto max-w-3xl p-3 md:px-6 md:py-4">
@@ -279,13 +321,42 @@ export class LandingBuilderPageComponent {
   readonly customDomainId = signal<number | null>(null);
 
   readonly selectedId = signal<string | null>(null);
+  readonly designChatOpen = signal(false);
+  /** Set the first time the panel opens; it stays mounted (hidden) to keep the conversation. */
+  readonly designChatMounted = signal(false);
   readonly device = signal<BuilderDevice>('mobile');
+  /** QUI-1091 Phase B: same collapsible sections panel and inspector as the shared page builder. */
+  readonly panels = signal<BuilderPanelsState>(INITIAL_BUILDER_PANELS);
+  readonly railClass =
+    'flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary)] lg:h-full lg:w-auto lg:flex-col lg:justify-start lg:px-0 lg:py-3';
+  readonly collapseClass =
+    'absolute right-2 top-2 z-10 inline-flex rounded-md p-1 text-[var(--color-text-secondary)] hover:bg-[var(--color-background)] hover:text-[var(--color-text-primary)]';
 
   // ── Derived state ──────────────────────────────────────────────────────
-  readonly blocks = computed(() => this.draft().blocks as BuilderBlock[]);
+  /** The landing blocks as builder sections (compatibility adapter, round-trip safe). */
+  readonly blocks = computed(() => landingToSections(this.draft()));
   readonly selectedBlock = computed(() => this.blocks().find((b) => b.id === this.selectedId()) ?? null);
   readonly theme = computed<CrmLandingTheme>(() => this.draft().theme ?? {});
   readonly seo = computed<CrmLandingSeo>(() => this.draft().seo ?? {});
+
+  /** Vex designs the landing draft only with edit permission. */
+  readonly designChatKind = computed(() => (supportsVexDesignChat('landing') ? ('landing' as const) : null));
+  readonly canUseDesignChat = computed(
+    () => this.designChatKind() !== null && this.auth.hasPermission?.('store:apps:manage') === true,
+  );
+  readonly designChatVisible = computed(
+    () => this.canUseDesignChat() && this.designChatOpen() && (this.tab() === 'content' || this.tab() === 'preview'),
+  );
+  readonly contentGridClass = computed(() => {
+    const chat = this.designChatVisible();
+    if (this.tab() === 'content') {
+      const panels = this.panels();
+      return 'lg:h-[calc(100dvh-10.5rem)] ' + contentGridColumns(panels.outlineCollapsed, panels.inspectorCollapsed, chat);
+    }
+    return chat
+      ? 'h-[calc(100dvh-10.5rem)] grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]'
+      : 'h-[calc(100dvh-10.5rem)] grid-cols-1';
+  });
 
   readonly contentDirty = computed(() => snapshot(this.draft()) !== this.savedDraft());
   readonly offerDirty = computed(() => snapshot(this.offer()) !== this.savedOffer());
@@ -357,6 +428,15 @@ export class LandingBuilderPageComponent {
   readonly actions = computed<StickyHeaderActionButton[]>(() => {
     const busy = this.busy();
     const actions: StickyHeaderActionButton[] = [];
+    if (this.canUseDesignChat()) {
+      actions.push({
+        id: 'design-chat',
+        label: this.designChatVisible() ? 'Ocultar Vex' : 'Diseñar con Vex',
+        variant: 'outline',
+        icon: 'sparkles',
+        title: 'Abrir o cerrar el chat de diseño con Vex',
+      });
+    }
     if (this.dirty()) {
       actions.push({ id: 'save', label: 'Guardar', variant: 'outline', icon: 'save', disabled: busy, title: 'Guardar borrador (Ctrl/Cmd + S)' });
     }
@@ -425,7 +505,7 @@ export class LandingBuilderPageComponent {
 
   // ── Draft edits (pure engine operations) ──────────────────────────────
   private setBlocks(blocks: BuilderBlock[]): void {
-    this.draft.update((doc) => ({ ...doc, blocks: blocks as CrmBlock[] }));
+    this.draft.update((doc) => sectionsToLanding(blocks, doc));
   }
 
   addBlock(type: string): void {
@@ -478,9 +558,64 @@ export class LandingBuilderPageComponent {
 
   // ── Header actions ─────────────────────────────────────────────────────
   onAction(id: string): void {
-    if (id === 'save') this.save();
+    if (id === 'design-chat') this.toggleDesignChat();
+    else if (id === 'save') this.save();
     else if (id === 'publish') this.publish();
     else if (id === 'unpublish') this.unpublish();
+  }
+
+  toggleDesignChat(): void {
+    if (!this.canUseDesignChat()) return;
+    if (this.designChatVisible()) {
+      this.designChatOpen.set(false);
+      this.panels.update((p) => panelsOnDesignChat(p, false));
+      return;
+    }
+    this.designChatMounted.set(true);
+    this.designChatOpen.set(true);
+    this.panels.update((p) => panelsOnDesignChat(p, true));
+    if (this.tab() !== 'content' && this.tab() !== 'preview') this.tab.set('content');
+  }
+
+  closeDesignChat(): void {
+    this.designChatOpen.set(false);
+    this.panels.update((p) => panelsOnDesignChat(p, false));
+  }
+
+  toggleOutline(): void {
+    this.panels.update(panelsOnOutlineToggle);
+  }
+
+  toggleInspector(): void {
+    this.panels.update((p) => panelsOnInspectorToggle(p, this.designChatVisible()));
+  }
+
+  /** Replaces the draft with Vex's document. Dirty, never saved nor published here. */
+  onDesignChatApply(event: VexDesignApplyEvent<CrmLandingDocument>): void {
+    if (!this.setDraftFromVex(event.document)) return;
+    if (event.touchedBlockId && this.blocks().some((b) => b.id === event.touchedBlockId)) {
+      this.selectedId.set(event.touchedBlockId);
+    }
+    this.toast.success(`Cambio aplicado al borrador: ${event.summary}`);
+  }
+
+  onDesignChatDiscard(event: VexDesignDiscardEvent<CrmLandingDocument>): void {
+    if (!this.setDraftFromVex(event.document)) return;
+    if (event.touchedBlockId && this.blocks().some((b) => b.id === event.touchedBlockId)) {
+      this.selectedId.set(event.touchedBlockId);
+    }
+    this.toast.info('Cambio descartado en el borrador.');
+  }
+
+  private setDraftFromVex(document: unknown): boolean {
+    const doc = document as Partial<CrmLandingDocument> | null;
+    if (!doc || typeof doc !== 'object' || !Array.isArray(doc.blocks)) {
+      this.toast.error('Vex devolvió un borrador no válido. Se conservó el actual.');
+      return false;
+    }
+    this.draft.set(readLandingDocument(doc));
+    if (!this.blocks().some((b) => b.id === this.selectedId())) this.selectedId.set(this.blocks()[0]?.id ?? null);
+    return true;
   }
 
   /** The draft as it is stored: blank list items dropped. */
@@ -702,7 +837,7 @@ export class LandingBuilderPageComponent {
   }
 
   private resetDraft(crm: CrmLandingState | null): void {
-    const doc = readDocument(crm?.content_json);
+    const doc = readLandingDocument(crm?.content_json);
     this.draft.set(doc);
     this.savedDraft.set(snapshot(doc));
     if (!doc.blocks.some((b) => b.id === this.selectedId())) this.selectedId.set(doc.blocks[0]?.id ?? null);

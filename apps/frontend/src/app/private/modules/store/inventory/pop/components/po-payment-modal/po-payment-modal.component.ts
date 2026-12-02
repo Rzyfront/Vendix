@@ -10,7 +10,7 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { formatDate } from '@angular/common';
+import { DOCUMENT, formatDate } from '@angular/common';
 import { extractApiErrorMessage } from '../../../../../../../core/utils/api-error-handler';
 import { DestroyRef } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
@@ -56,6 +56,10 @@ import { toLocalDateString } from '../../../../../../../shared/utils/date.util';
 // tolera EXACTAMENTE 1 centavo; la traducción fiel es
 // `!differsByAtLeastCents(a, b, 2)`, no el umbral por defecto (1).
 import { differsByAtLeastCents } from '@money-kernel/money-compare';
+import {
+  previewScheduleAllocation,
+  requestedAllocationsFor,
+} from './po-schedule-allocation';
 
 /**
  * Forma de la orden que consume este modal. NO redefinir localmente los DTOs:
@@ -71,6 +75,21 @@ export interface PoPaymentModalOrder {
 }
 
 /**
+ * QUI-714 — cuota del plan de la OC tal como llega en el detalle de la orden
+ * (`payment_schedules`). `paid_amount` es lo ya abonado a la cuota.
+ */
+export interface PoPaymentModalSchedule {
+  id: number;
+  scheduled_date: string;
+  amount: number | string;
+  paid_amount?: number | string | null;
+  status: string;
+}
+
+/** Estados de cuota que aún se deben (QUI-713 materialized, QUI-714 partial). */
+const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
+
+/**
  * Modal DUAL del OC detail (QUI-647 — FASE Track B + Track C).
  *
  * Vista `pay` (default al abrir desde el header button "Pagar"):
@@ -81,6 +100,9 @@ export interface PoPaymentModalOrder {
  *     precarga, exige `aiAck` (verificación obligatoria de los datos de IA).
  *   - Si el modal se abrió desde el ícono "Pagar" de una cuota del plan, los
  *     inputs `presetAmount` / `presetDate` quedan pre-llenados y son editables.
+ *   - QUI-714: con `schedules`, lista las cuotas pendientes para elegir una o
+ *     varias; el monto propuesto es la suma de sus saldos y se ve cómo se
+ *     reparte el pago (abono parcial, sobrante a la siguiente).
  *
  * Vista `plan` (default al abrir desde "Configurar pago"):
  *   - Selector de modo (`immediate|partial|deferred|installments`) + campos
@@ -145,6 +167,49 @@ export interface PoPaymentModalOrder {
         <div class="po-payment-grid">
           <!-- COLUMNA IZQUIERDA: formulario manual -->
           <div class="space-y-4">
+            <!-- QUI-714: cuotas del plan que aún se deben; se eligen una o varias -->
+            @if (pendingSchedules().length > 0) {
+              <fieldset data-testid="po-schedule-picker">
+                <legend class="text-sm font-medium text-text-primary mb-1">Cuotas a pagar</legend>
+                <p class="text-xs text-text-muted mb-2">
+                  Elige una o varias. Si pagas más, lo que sobra pasa a la siguiente cuota; sin elegir, el pago va a las más antiguas.
+                </p>
+                <ul class="space-y-1.5">
+                  @for (s of pendingSchedules(); track s.id) {
+                    <li>
+                      <label
+                        class="flex items-center gap-2 rounded-md border px-3 py-2 text-sm cursor-pointer"
+                        [class.border-primary]="isScheduleSelected(s.id)"
+                        [class.border-border]="!isScheduleSelected(s.id)"
+                      >
+                        <input
+                          type="checkbox"
+                          [checked]="isScheduleSelected(s.id)"
+                          (change)="toggleSchedule(s.id)"
+                          [attr.data-testid]="'po-schedule-check-' + s.id"
+                        />
+                        <span class="flex-1 text-text-primary">
+                          Cuota #{{ s.number }} · {{ formatScheduleDate(s.scheduled_date) }}
+                          <span class="text-text-muted">· Saldo {{ formatCurrency(s.balance) }}</span>
+                          @if (s.paid > 0) {
+                            <span class="text-text-muted"> (abonado {{ formatCurrency(s.paid) }})</span>
+                          }
+                        </span>
+                        @if (schedulePreview().get(s.id); as applied) {
+                          <span
+                            class="text-xs font-medium text-primary whitespace-nowrap"
+                            [attr.data-testid]="'po-schedule-applied-' + s.id"
+                          >
+                            {{ applied >= s.balance ? 'Paga' : 'Abona' }} {{ formatCurrency(applied) }}
+                          </span>
+                        }
+                      </label>
+                    </li>
+                  }
+                </ul>
+              </fieldset>
+            }
+
             <div>
               <label for="payment-amount" class="text-sm font-medium text-text-primary block mb-1.5">Monto</label>
               <input
@@ -400,7 +465,8 @@ export interface PoPaymentModalOrder {
                     class="po-installments-input"
                     [value]="installmentsCount()"
                     min="1"
-                    (input)="onInstallmentsCountChange($event)"
+                    (change)="onInstallmentsCountChange($event)"
+                    (keydown.enter)="onInstallmentsCountChange($event)"
                   />
                   <span class="po-installments-every">cada 30 días</span>
                 </div>
@@ -442,6 +508,11 @@ export interface PoPaymentModalOrder {
                     <span class="po-ok">cuadra</span>
                   } @else {
                     <span class="po-warn">no cuadra</span>
+                  }
+                  @if (hasInstallmentBelowMin()) {
+                    <span class="po-warn" data-testid="po-installment-min-warning">
+                      · hay cuotas menores a 0,01
+                    </span>
                   }
                 </p>
               </section>
@@ -702,15 +773,22 @@ export class PoPaymentModalComponent {
   readonly view = input<'pay' | 'plan'>('plan');
 
   /**
+   * QUI-714 — cuotas del plan de la OC. Con cuotas pendientes, la vista `pay`
+   * deja elegir una o varias: el monto propuesto es la suma de sus saldos y el
+   * pago viaja con `allocations`. Sin cuotas elegidas el pago es general y el
+   * backend lo aplica a las más antiguas.
+   */
+  readonly schedules = input<PoPaymentModalSchedule[]>([]);
+
+  /**
    * Pre-relleno opcional cuando el modal se abre desde el ícono "Pagar" de
    * una cuota del plan (`paymentSchedules[i]`). Si vienen set, el form de la
    * vista `pay` arranca con esos valores; el usuario los puede editar antes
    * de submit.
    *
-   * `presetScheduleId` propaga el id de la cuota al payload del POST /payments
-   * como `payment_schedule_id` para que el backend marque esa fila de
-   * `purchase_order_payment_schedules` como `paid` (QUI-647 — fix de status
-   * que quedaba en `planned` aunque el pago se registrara).
+   * `presetScheduleId` deja esa cuota elegida en la lista de cuotas
+   * (QUI-714) y el pago viaja con `allocations`. Si el padre no pasa
+   * `schedules`, se envía como `payment_schedule_id` (contrato de QUI-647).
    */
   readonly presetAmount = input<number | null>(null);
   readonly presetDate = input<string | null>(null);
@@ -725,6 +803,18 @@ export class PoPaymentModalComponent {
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly storeSettings = inject(StoreSettingsFacade);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly document = inject(DOCUMENT);
+
+  /**
+   * QUI-713 — gesto del usuario (pointerdown o keydown) en curso y gesto en el
+   * que CUOTAS regeneró el plan. Al hacer clic en «Guardar Plan» sin salir antes
+   * de CUOTAS, el blur del `pointerdown` dispara el `change` que regenera y el
+   * `click` de ese mismo gesto guardaría un plan que el usuario no vio. Un
+   * temporizador no sirve: entre `pointerdown` (blur → `change`) y `click`
+   * pasan decenas de ms y varias macrotareas.
+   */
+  private gestureSeq = 0;
+  private regeneratedInGesture = -1;
   private readonly aiScanJobs = inject(AiScanJobService);
   /** Barra de carga del escaneo del comprobante (QUI-1020). */
   readonly aiProgress = injectAiJobProgress({ kind: 'payment_receipt' });
@@ -828,6 +918,59 @@ export class PoPaymentModalComponent {
    */
   readonly amountValue = signal<number>(0);
 
+  /**
+   * QUI-714 — cuotas que aún se deben, en orden del plan (fecha, id; igual que
+   * el backend), con su número en el plan y su saldo.
+   */
+  readonly pendingSchedules = computed(() =>
+    [...this.schedules()]
+      .sort(
+        (a, b) =>
+          String(a.scheduled_date).localeCompare(String(b.scheduled_date)) ||
+          a.id - b.id,
+      )
+      .map((s, idx) => {
+        const amount = round2(Number(s.amount ?? 0));
+        const paid = round2(Number(s.paid_amount ?? 0));
+        return {
+          id: s.id,
+          number: idx + 1,
+          scheduled_date: s.scheduled_date,
+          status: s.status,
+          paid,
+          balance: round2(Math.max(amount - paid, 0)),
+        };
+      })
+      .filter(
+        (s) => PO_SCHEDULE_PENDING_STATUSES.includes(s.status) && s.balance > 0,
+      ),
+  );
+
+  /** QUI-714 — cuotas elegidas en la vista `pay`. */
+  readonly selectedScheduleIds = signal<ReadonlySet<number>>(new Set());
+
+  /**
+   * QUI-714 — lo que viaja como `allocations`: las elegidas en orden del plan,
+   * cada una hasta su saldo. Un monto menor que la suma es un abono parcial a
+   * la última; el sobrante no se envía (el backend lo pasa a la siguiente).
+   */
+  readonly scheduleAllocations = computed(() =>
+    requestedAllocationsFor(
+      this.amountValue(),
+      this.pendingSchedules(),
+      this.selectedScheduleIds(),
+    ),
+  );
+
+  /** QUI-714 — vista previa: cuánto recibe cada cuota con el monto actual. */
+  readonly schedulePreview = computed(() =>
+    previewScheduleAllocation(
+      this.amountValue(),
+      this.pendingSchedules(),
+      this.scheduleAllocations(),
+    ),
+  );
+
   readonly downPayment = computed<number>(() => {
     this.formTick();
     return Number(this.form.controls.downPayment.value ?? 0);
@@ -882,6 +1025,14 @@ export class PoPaymentModalComponent {
       this.installmentsArray.controls.length > 0,
   );
 
+  /** Alguna cuota es menor al mínimo del backend (`@Min(0.01)`): explica por qué «Guardar Plan» se deshabilita. */
+  readonly hasInstallmentBelowMin = computed<boolean>(() => {
+    this.formTick();
+    return this.installmentsArray.controls.some(
+      (g) => Number(g.controls['amount'].value ?? 0) < 0.01,
+    );
+  });
+
   readonly installmentsCount = computed<number>(() => {
     this.formTick();
     return this.installmentsArray.controls.length;
@@ -911,13 +1062,28 @@ export class PoPaymentModalComponent {
       return !!due && due >= this.todayMin() && this.form.controls.dueDate.valid;
     }
     if (m === 'installments') {
-      return this.installmentsArray.controls.length >= 1 && this.installmentsBalanced();
+      // El backend exige `@Min(0.01)` por cuota: un reparto de un total diminuto
+      // en muchas cuotas puede dejar cuotas de 0 o una última negativa que cuadran.
+      return (
+        this.installmentsArray.controls.length >= 1 &&
+        !this.hasInstallmentBelowMin() &&
+        this.installmentsBalanced()
+      );
     }
     return false;
   });
 
   // ── Lifecycle ──────────────────────────────────────────────────────
   constructor() {
+    // Captura: corre antes del blur/foco por defecto y aunque el modal detenga
+    // la propagación (trampa de foco con Tab).
+    const nextGesture = () => this.gestureSeq++;
+    this.document.addEventListener('pointerdown', nextGesture, true);
+    this.document.addEventListener('keydown', nextGesture, true);
+    this.destroyRef.onDestroy(() => {
+      this.document.removeEventListener('pointerdown', nextGesture, true);
+      this.document.removeEventListener('keydown', nextGesture, true);
+    });
     // Reset SOLO en la transición cerrado→abierto, no cada vez que el padre
     // re-renderice con un `order` distinto. Mantiene untracked para no leer
     // `order()` dentro del effect (igual que po-configure-plan-modal).
@@ -993,6 +1159,14 @@ export class PoPaymentModalComponent {
     if (presetDt) {
       this.form.controls.paymentDate.setValue(presetDt);
     }
+    // QUI-714 — la cuota del ícono «Pagar» llega elegida.
+    const presetSched = this.presetScheduleId();
+    this.selectedScheduleIds.set(
+      presetSched !== null &&
+        this.pendingSchedules().some((s) => s.id === presetSched)
+        ? new Set([presetSched])
+        : new Set(),
+    );
 
     // Estado OCR limpio al abrir.
     this.cancelScan();
@@ -1051,6 +1225,39 @@ export class PoPaymentModalComponent {
     this.amountValue.set(v);
   }
 
+  /**
+   * QUI-714 — elegir o soltar una cuota. El monto propuesto pasa a ser la
+   * suma de los saldos elegidos (con tope en el pendiente de la orden); el
+   * usuario lo puede bajar para abonar. Sin cuotas elegidas el monto no
+   * cambia: es un pago general.
+   */
+  toggleSchedule(id: number): void {
+    const next = new Set(this.selectedScheduleIds());
+    if (next.has(id)) {
+      next.delete(id);
+    } else {
+      next.add(id);
+    }
+    this.selectedScheduleIds.set(next);
+    if (next.size === 0) return;
+    const cents = this.pendingSchedules()
+      .filter((s) => next.has(s.id))
+      .reduce((acc, s) => acc + Math.round(s.balance * 100), 0);
+    this.amountValue.set(Math.min(cents / 100, this.remaining()));
+  }
+
+  isScheduleSelected(id: number): boolean {
+    return this.selectedScheduleIds().has(id);
+  }
+
+  /** `2026-09-20T00:00:00.000Z` → `20/09/2026`, sin correr el día por zona horaria. */
+  formatScheduleDate(value: string): string {
+    const d = this.normalizeDateOnly(value);
+    if (!d) return '';
+    const [y, m, day] = d.split('-');
+    return `${day}/${m}/${y}`;
+  }
+
   onPaymentDateChange(event: Event): void {
     const v = (event.target as HTMLInputElement).value;
     this.form.controls.paymentDate.setValue(v);
@@ -1076,9 +1283,26 @@ export class PoPaymentModalComponent {
   }
 
   // ── Installments FormArray ─────────────────────────────────────────
+  /**
+   * QUI-713 — CUOTAS se confirma en `change` (blur, Enter o spinner), no en
+   * cada tecla (Enter llama a este handler sin quitar el foco; el `change`
+   * posterior es un no-op): normalizar en `(input)` reescribía el campo al borrarlo
+   * (Backspace → "1" → teclear 4 → "14"). Vacío o no numérico conserva el
+   * valor anterior, los decimales se truncan, el mínimo es 1 y el input muestra
+   * el valor usado. Si no cambió, se conservan las cuotas editadas a mano.
+   */
   onInstallmentsCountChange(event: Event): void {
-    const n = Math.max(1, Number((event.target as HTMLInputElement).value) || 1);
-    this.resetInstallments(n);
+    const input = event.target as HTMLInputElement;
+    const prev = this.installmentsCount();
+    const raw = input.value.trim();
+    const parsed = Number(raw);
+    const next =
+      raw === '' || !Number.isFinite(parsed) ? prev : Math.max(1, Math.trunc(parsed));
+    input.value = String(next);
+    if (next !== prev) {
+      this.resetInstallments(next);
+      this.regeneratedInGesture = this.gestureSeq;
+    }
   }
 
   onInstallmentDateChange(index: number, event: Event): void {
@@ -1109,7 +1333,9 @@ export class PoPaymentModalComponent {
   }
 
   /**
-   * Regenera la lista de `installments` con `count` cuotas cada 30 días.
+   * Regenera la lista de `installments` con `count` cuotas cada 30 días,
+   * repartiendo el total con el residuo en la última cuota para que la suma
+   * cuadre exacto (igual que el paso Pago del wizard).
    * Público para uso del spec y del reset del form.
    */
   resetInstallments(count: number): void {
@@ -1117,15 +1343,18 @@ export class PoPaymentModalComponent {
     arr.clear();
     const total = this.total();
     const per = round2(total / Math.max(1, count));
+    let assigned = 0;
     const today = this.todayMin();
     for (let i = 0; i < count; i++) {
       const d = new Date(today + 'T00:00:00Z');
       d.setUTCMonth(d.getUTCMonth() + i);
       const dateStr = d.toISOString().slice(0, 10);
+      const amount = i === count - 1 ? round2(total - assigned) : per;
+      assigned += per;
       arr.push(
         new FormGroup({
           scheduled_date: new FormControl<string>(dateStr, { nonNullable: true }),
-          amount: new FormControl<number>(per, { nonNullable: true }),
+          amount: new FormControl<number>(amount, { nonNullable: true }),
         }),
       );
     }
@@ -1300,13 +1529,19 @@ export class PoPaymentModalComponent {
     };
     if (this.reference().trim()) payload['reference'] = this.reference().trim();
     if (this.notes().trim()) payload['notes'] = this.notes().trim();
-    // QUI-647 — si el modal se abrió desde el ícono "Pagar" de una cuota del
-    // plan, propagamos el id de la cuota. El backend lo usa para marcar la fila
-    // de `purchase_order_payment_schedules` como `paid` dentro del mismo
-    // $transaction que crea el payment (no deja el schedule en estado
-    // inconsistente si la creación del pago falla).
+    // QUI-714 — con cuotas elegidas el pago viaja con `allocations` (cada
+    // cuota hasta su saldo; el sobrante lo reparte el backend a la siguiente).
+    // Un padre que no pasa `schedules` conserva el contrato de QUI-647:
+    // `payment_schedule_id` de la cuota del ícono «Pagar».
+    const allocations = this.scheduleAllocations();
     const schedId = this.presetScheduleId();
-    if (schedId !== null && schedId > 0) {
+    if (allocations.length > 0) {
+      payload['allocations'] = allocations;
+    } else if (
+      this.schedules().length === 0 &&
+      schedId !== null &&
+      schedId > 0
+    ) {
       payload['payment_schedule_id'] = schedId;
     }
 
@@ -1351,6 +1586,20 @@ export class PoPaymentModalComponent {
   /** Submit de la vista `plan` → PATCH /payment-plan (`configurePaymentPlan`). */
   private submitPlan(o: PoPaymentModalOrder): void {
     if (!this.isPlanValid()) return;
+    if (
+      this.mode() === 'installments' &&
+      this.regeneratedInGesture === this.gestureSeq
+    ) {
+      // QUI-713 — este mismo clic confirmó CUOTAS y regeneró el plan: se muestra
+      // el plan nuevo y el siguiente clic lo guarda. El bloqueo es de un solo
+      // uso: un clic sintético sin pointerdown/keydown (lector de pantalla,
+      // control por voz) no queda bloqueado en bucle.
+      this.regeneratedInGesture = -1;
+      this.toastService.warning(
+        'Se recalcularon las cuotas. Revisa el plan y vuelve a pulsar «Guardar Plan».',
+      );
+      return;
+    }
 
     const mode = this.mode();
     const dto: ConfigurePaymentPlanDto = { payment_plan: mode };

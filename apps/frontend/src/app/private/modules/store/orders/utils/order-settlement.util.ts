@@ -5,3 +5,145 @@ export const SETTLED_PAYMENT_STATES_FE: ReadonlySet<string> = new Set([
   'partially_refunded',
   'refunded',
 ]);
+
+/**
+ * QUI-576 / M1 — Espejo de `payment-settled-amount.util.ts` (backend).
+ *
+ * Un cobro POS de contado a un cliente agente retenedor recauda el NETO
+ * (`amount`) y la retención que el cliente practicó salda el resto
+ * (`withheld_amount`). Lo que un pago SALDÓ de la orden es
+ * `amount + withheld_amount`; la retención NO es deuda del cliente (es un
+ * anticipo de impuesto a favor de la tienda que se declara ante la DIAN).
+ * Sin retención todo devuelve exactamente lo de antes (`amount`).
+ */
+export interface SettlementPaymentLike {
+  amount?: number | string | null;
+  withheld_amount?: number | string | null;
+  state?: string | null;
+  gateway_response?: unknown;
+}
+
+function toFiniteNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+const round2 = (value: number): number => Math.round(value * 100) / 100;
+
+/** Retención sufrida que saldó este pago (0 si no hay o no es válida). */
+export function paymentWithheldAmount(
+  payment: SettlementPaymentLike | null | undefined,
+): number {
+  const column = toFiniteNumber(payment?.withheld_amount);
+  if (column !== null) return column > 0 ? column : 0;
+  const metadata = (
+    payment?.gateway_response as
+      | { metadata?: { withholding_amount?: unknown } }
+      | null
+      | undefined
+  )?.metadata;
+  const legacy = toFiniteNumber(metadata?.withholding_amount);
+  return legacy !== null && legacy > 0 ? legacy : 0;
+}
+
+/** `amount + withheld_amount`: lo que el pago saldó de la orden. */
+export function paymentSettledAmount(
+  payment: SettlementPaymentLike | null | undefined,
+): number {
+  const amount = toFiniteNumber(payment?.amount) ?? 0;
+  return round2(amount + paymentWithheldAmount(payment));
+}
+
+export interface OrderSettlementSummary {
+  /** Σ `amount`: lo que el cliente efectivamente pagó (neto recibido). */
+  received: number;
+  /** Σ `withheld_amount`: retención practicada por el cliente. */
+  withheld: number;
+  /** Σ (`amount + withheld_amount`): lo que quedó saldado de la orden. */
+  settled: number;
+}
+
+/**
+ * Suma los pagos en `states` (por defecto los liquidados,
+ * `SETTLED_PAYMENT_STATES_FE`).
+ */
+export function summarizeOrderSettlement(
+  payments: ReadonlyArray<SettlementPaymentLike | null | undefined> | null | undefined,
+  states: ReadonlySet<string> = SETTLED_PAYMENT_STATES_FE,
+): OrderSettlementSummary {
+  let received = 0;
+  let withheld = 0;
+  for (const payment of payments ?? []) {
+    if (!payment || !states.has(String(payment.state ?? ''))) continue;
+    received += toFiniteNumber(payment.amount) ?? 0;
+    withheld += paymentWithheldAmount(payment);
+  }
+  received = round2(received);
+  withheld = round2(withheld);
+  return { received, withheld, settled: round2(received + withheld) };
+}
+
+/** Σ (`amount + withheld_amount`) de los pagos en `states`. */
+export function sumSettledPayments(
+  payments: ReadonlyArray<SettlementPaymentLike | null | undefined> | null | undefined,
+  states: ReadonlySet<string> = SETTLED_PAYMENT_STATES_FE,
+): number {
+  return summarizeOrderSettlement(payments, states).settled;
+}
+
+export type SufferedWithholdingType = 'retefuente' | 'reteiva' | 'reteica';
+
+export const WITHHOLDING_TYPE_LABELS: Readonly<
+  Record<SufferedWithholdingType, string>
+> = {
+  retefuente: 'Retención en la fuente',
+  reteiva: 'ReteIVA',
+  reteica: 'ReteICA',
+};
+
+export interface SufferedWithholdingRow {
+  withholding_type?: string | null;
+  withholding_amount?: number | string | null;
+}
+
+export interface WithholdingDisplayLine {
+  label: string;
+  amount: number;
+}
+
+/**
+ * Líneas de la retención practicada por el cliente para mostrar. Si las
+ * filas tipadas (`withholding_calculations` sufridas) cuadran con el total
+ * retenido de los pagos, se muestra una línea por tipo; si no (filas sin
+ * tipo, legacy o descuadradas), una sola línea genérica con el total de los
+ * pagos, que es el valor que saldó la orden.
+ */
+export function buildWithholdingDisplayLines(
+  withheldTotal: number,
+  rows: ReadonlyArray<SufferedWithholdingRow> | null | undefined,
+): WithholdingDisplayLine[] {
+  const total = round2(Number(withheldTotal) || 0);
+  if (!(total > 0)) return [];
+  const generic = [{ label: 'Retención practicada por el cliente', amount: total }];
+  const typed = (rows ?? []).filter(
+    (row): row is SufferedWithholdingRow & { withholding_type: SufferedWithholdingType } =>
+      !!row?.withholding_type &&
+      row.withholding_type in WITHHOLDING_TYPE_LABELS &&
+      (toFiniteNumber(row.withholding_amount) ?? 0) > 0,
+  );
+  if (typed.length === 0 || typed.length !== (rows ?? []).length) return generic;
+  const byType = new Map<SufferedWithholdingType, number>();
+  for (const row of typed) {
+    byType.set(
+      row.withholding_type,
+      (byType.get(row.withholding_type) ?? 0) + (toFiniteNumber(row.withholding_amount) ?? 0),
+    );
+  }
+  const lines = [...byType.entries()].map(([type, amount]) => ({
+    label: WITHHOLDING_TYPE_LABELS[type],
+    amount: round2(amount),
+  }));
+  const linesTotal = round2(lines.reduce((sum, line) => sum + line.amount, 0));
+  return Math.abs(linesTotal - total) <= 0.01 ? lines : generic;
+}

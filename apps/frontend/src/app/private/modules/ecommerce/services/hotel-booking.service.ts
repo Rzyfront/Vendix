@@ -56,7 +56,10 @@ export interface HotelHold {
   reservation_number: string;
   hold_expires_at: string;
   amount_due: string;
-  checkout_url: string;
+  /** QUI-1063 — storefront route of the store's payment page (`/pagar/<token>`). */
+  payment_path: string | null;
+  /** Holds created before QUI-1063 only (their own Wompi link). */
+  checkout_url: string | null;
 }
 
 export interface HotelReservation {
@@ -72,9 +75,16 @@ export interface HotelReservation {
   total_amount: string;
   amount_due: string;
   paid_amount: string;
-  payment_status: 'pending' | 'completed' | 'cancelled' | null;
+  /** `awaiting_confirmation`: the guest sent a transfer receipt and the hotel is checking it (QUI-1063). */
+  payment_status: 'pending' | 'awaiting_confirmation' | 'completed' | 'cancelled' | null;
   hold_expires_at: string | null;
   checkout_url: string | null;
+  /** QUI-1063 — the payment page can be resumed with `resumePayment`; false once paid, expired or under review. */
+  can_resume: boolean;
+  /** QUI-1063 — why the hotel rejected the transfer receipt, when it did (informative). */
+  rejection_reason: string | null;
+  /** QUI-1063c — the hotel's time zone: the deadline is shown in it (absent on older APIs). */
+  timezone?: string;
 }
 
 /** H8.1 — what the online check-in form shows (no personal data of the party). */
@@ -161,11 +171,7 @@ export class HotelBookingService {
     notes?: string;
   }): Observable<HotelHold> {
     return this.http
-      .post<{ data: HotelHold }>(
-        `${this.apiUrl}/holds`,
-        { ...body, return_url: `${window.location.origin}/hotel/reserva` },
-        { headers: this.headers() },
-      )
+      .post<{ data: HotelHold }>(`${this.apiUrl}/holds`, body, { headers: this.headers() })
       .pipe(map((r) => r.data));
   }
 
@@ -216,6 +222,15 @@ export class HotelBookingService {
   getReservation(id: number): Observable<HotelReservation> {
     return this.http
       .get<{ data: HotelReservation }>(`${this.apiUrl}/reservations/${id}`, { headers: this.headers() })
+      .pipe(map((r) => r.data));
+  }
+
+  /** QUI-1063 — "Pagar": a fresh link to the hold's payment page (reading the status never rotates it). */
+  resumePayment(id: number): Observable<{ payment_path: string }> {
+    return this.http
+      .post<{ data: { payment_path: string } }>(`${this.apiUrl}/reservations/${id}/payment`, {}, {
+        headers: this.headers(),
+      })
       .pipe(map((r) => r.data));
   }
 }

@@ -32,6 +32,11 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { CurrencyPipe } from '../../../../../shared/pipes/currency';
 import { toLocalDateString } from '../../../../../shared/utils/date.util';
 import { formatDurationUnit } from '../../../../../shared/utils/duration-unit.util';
+import {
+  bookingTimes,
+  formatArrivalTime,
+  isDateOnlyBookingService,
+} from '../../../store/reservations/utils/service-duration.util';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
 
 import { BookingCalendarComponent } from '../../components/booking/booking-calendar/booking-calendar.component';
@@ -155,6 +160,26 @@ export class BookingComponent implements OnInit {
     return formatDurationUnit(minutes, unit);
   });
 
+  /**
+   * QUI-1090 F8 / P1-1: a service booked by date (one day or more, free booking, no
+   * station) has no slots; the customer picks the start date only. With a provider or
+   * a station the time step stays, as before (single rule: `isDateOnlyBookingService`).
+   */
+  readonly isDaysService = computed(() => {
+    const { minutes, unit } = this.durationSource();
+    const product = this.product();
+    return isDateOnlyBookingService({
+      service_duration_minutes: minutes,
+      service_duration_unit: unit,
+      service_pricing_type: product?.service_pricing_type ?? null,
+      plan_duration_days: product?.plan_duration_days ?? null,
+      booking_mode: product?.booking_mode ?? null,
+      requires_station: product?.requires_station ?? null,
+    });
+  });
+  /** Arrival time told to the customer on day-long services («6:00 a. m.»), when configured. */
+  readonly arrivalTime = computed(() => formatArrivalTime(this.product()));
+
   readonly isStationRate = computed(() => this.product()?.rental_pricing_mode === 'station_rate');
 
   /** Variant chips: "4 horas · $120.000". A station-rate price depends on the schedule, so it is not shown here. */
@@ -241,15 +266,11 @@ export class BookingComponent implements OnInit {
   // Steps config — 4 steps when the service has providers, 3 when free_booking
   // (skip the Profesional step because free_booking has no provider assignment).
   readonly steps = computed(() => {
+    const horario = this.isDaysService() ? [] : [{ label: 'Horario' }];
     if (this.isFreeBooking()) {
-      return [{ label: 'Fecha' }, { label: 'Horario' }, { label: 'Confirmar' }];
+      return [{ label: 'Fecha' }, ...horario, { label: 'Confirmar' }];
     }
-    return [
-      { label: 'Fecha' },
-      { label: 'Profesional' },
-      { label: 'Horario' },
-      { label: 'Confirmar' },
-    ];
+    return [{ label: 'Fecha' }, { label: 'Profesional' }, ...horario, { label: 'Confirmar' }];
   });
 
   // Step 3 — Customer details
@@ -479,7 +500,7 @@ export class BookingComponent implements OnInit {
   }
 
   get confirmStep(): number {
-    return this.isFreeBooking() ? 2 : 3;
+    return (this.isFreeBooking() ? 1 : 2) + (this.isDaysService() ? 0 : 1);
   }
 
   // --- Step 1: Date selection ---
@@ -491,7 +512,8 @@ export class BookingComponent implements OnInit {
     this.freeBookingTime.set(null);
     this.freeBookingEndTime.set(null);
     // Skip Profesional step when free_booking (no provider scheduling).
-    this.currentStep.set(1);
+    // A day-long free service has no time step either: straight to confirm.
+    this.currentStep.set(this.isFreeBooking() && this.isDaysService() ? this.confirmStep : 1);
   }
 
   // --- Step 2: Provider selection ---
@@ -499,7 +521,7 @@ export class BookingComponent implements OnInit {
   onProviderSelected(provider: BookingProvider): void {
     this.selectedProvider.set(provider);
     this.selectedSlot.set(null);
-    this.currentStep.set(2);
+    this.currentStep.set(this.isDaysService() ? this.confirmStep : 2);
   }
 
   // --- Step 3: Slot selection ---
@@ -539,10 +561,16 @@ export class BookingComponent implements OnInit {
     const date = this.selectedDate();
     if (!date) return;
 
-    let startTime: string;
-    let endTime: string;
+    // QUI-1090 F3-1: a day-long service carries no time. The hold and the checkout
+    // accept it without one and the backend books the whole days; the arrival time
+    // is only shown to the customer.
+    let startTime: string | undefined;
+    let endTime: string | undefined;
 
-    if (this.usesSyntheticSlots()) {
+    if (this.isDaysService()) {
+      startTime = undefined;
+      endTime = undefined;
+    } else if (this.usesSyntheticSlots()) {
       startTime = this.freeBookingTime()!;
       endTime = this.freeBookingEndTime()!;
       if (!startTime || !endTime) return;
@@ -575,8 +603,7 @@ export class BookingComponent implements OnInit {
     const bookingSelection: Record<string, any> = {
       product_id: this.productId(),
       date,
-      start_time: startTime,
-      end_time: endTime,
+      ...bookingTimes(startTime, endTime),
     };
     if (variantId) {
       bookingSelection['product_variant_id'] = variantId;
@@ -656,7 +683,7 @@ export class BookingComponent implements OnInit {
   }
 
   /** Holds the slot and opens its payment page; the booking is confirmed by that payment. */
-  private holdAndPay(date: string, startTime: string, endTime: string): void {
+  private holdAndPay(date: string, startTime?: string, endTime?: string): void {
     const slot = this.selectedSlot();
     this.submitting.set(true);
     this.errorMessage.set('');
@@ -667,8 +694,7 @@ export class BookingComponent implements OnInit {
         station_id: slot?.station_id,
         provider_id: this.providerId() ?? undefined,
         date,
-        start_time: startTime,
-        end_time: endTime,
+        ...bookingTimes(startTime, endTime),
         guest: this.guestContact(),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))

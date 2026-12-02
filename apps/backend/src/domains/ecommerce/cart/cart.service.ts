@@ -758,7 +758,15 @@ export class CartService {
             requires_booking: item.product.requires_booking === true,
             service_duration_minutes: item.product.service_duration_minutes ?? null,
             service_duration_unit: item.product.service_duration_unit ?? null,
+            // QUI-1090 (B1): hora de llegada de un servicio de varios días.
+            service_arrival_time: item.product.service_arrival_time ?? null,
             rental_pricing_mode: item.product.rental_pricing_mode ?? null,
+            // QUI-1090 (P1-1): campos de la regla «se reserva por fecha»
+            // (`isDateOnlyBooking`): sin ellos el checkout no sabe si pedir franja.
+            booking_mode: item.product.booking_mode ?? null,
+            requires_station: item.product.requires_station === true,
+            service_pricing_type: item.product.service_pricing_type ?? null,
+            plan_duration_days: item.product.plan_duration_days ?? null,
           },
           variant: item.product_variant
             ? {

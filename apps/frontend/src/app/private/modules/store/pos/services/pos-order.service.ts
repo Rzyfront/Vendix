@@ -33,6 +33,7 @@ import {
 } from '../utils/line-units.util';
 import { PosCustomer } from '../models/customer.model';
 import { PosCashRegisterService } from './pos-cash-register.service';
+import { newBookingBlock } from './pos-station-booking.service';
 
 /**
  * Frontend guard for CP-POS-CREAR-EDITAR-COBRAR-001 / ERR-01.
@@ -1074,7 +1075,14 @@ export class PosOrderService {
   }
 
   private mapCartItemsForPos(cartState: CartState): any[] {
-    return cartState.items.map((item) => this.mapCartItemForPos(item));
+    // QUI-1089 — the schedule of a service line travels with the order
+    // creation (`booking`); an order in progress gets it through `PUT /items`.
+    const carriesBookings = cartState.linkedOrderId == null;
+    return cartState.items.map((item) => {
+      const mapped = this.mapCartItemForPos(item);
+      const booking = carriesBookings ? newBookingBlock(item) : undefined;
+      return booking ? { ...mapped, booking } : mapped;
+    });
   }
 
   private mapCartItemForPos(item: CartItem): any {

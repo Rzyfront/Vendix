@@ -1,11 +1,13 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 
 import { StreamTicketService } from '../../../../../core/services/stream-ticket.service';
 import {
   VexDesignChatService,
   VexDesignStreamChunk,
+  supportsVexDesignChat,
 } from './vex-design-chat.service';
 
 class FakeEventSource {
@@ -233,5 +235,58 @@ describe('VexDesignChatService · ciclo de vida de EventSource (F4)', () => {
 
     expect(createSpy).not.toHaveBeenCalled();
     expect(errors[0]?.message).toContain('Sesión no válida');
+  });
+});
+
+describe('VexDesignChatService · stream-intent con fotos (S8)', () => {
+  let service: VexDesignChatService;
+  let http: HttpTestingController;
+  const draft = { schema_version: 1, hero: { title: 'x' }, blocks: [] } as never;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: StreamTicketService, useValue: { streamUrl: () => Promise.resolve('') } },
+      ],
+    });
+    service = TestBed.inject(VexDesignChatService);
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => http.verify());
+
+  const intentRequest = () => http.expectOne((r) => r.url.endsWith('/product_page/stream-intent'));
+
+  it('envía media_ids solo cuando hay fotos', () => {
+    service.createStreamIntent('product_page', { content: 'hola', draft, mediaIds: [4, 9] }).subscribe();
+    const req = intentRequest();
+    expect(req.request.body.media_ids).toEqual([4, 9]);
+    req.flush({ data: {} });
+  });
+
+  it('no incluye media_ids si no hay fotos o la lista está vacía', () => {
+    service.createStreamIntent('product_page', { content: 'hola', draft }).subscribe();
+    const a = intentRequest();
+    expect('media_ids' in a.request.body).toBeFalse();
+    a.flush({ data: {} });
+
+    service.createStreamIntent('product_page', { content: 'hola', draft, mediaIds: [] }).subscribe();
+    const b = intentRequest();
+    expect('media_ids' in b.request.body).toBeFalse();
+    b.flush({ data: {} });
+  });
+});
+
+describe('supportsVexDesignChat', () => {
+  it('admits landing, the page apps and the store home, never the online store', () => {
+    expect(supportsVexDesignChat('landing')).toBeTrue();
+    expect(supportsVexDesignChat('product_page')).toBeTrue();
+    expect(supportsVexDesignChat('service_page')).toBeTrue();
+    expect(supportsVexDesignChat('booking')).toBeTrue();
+    expect(supportsVexDesignChat('store_home')).toBeTrue();
+    expect(supportsVexDesignChat('ecommerce')).toBeFalse();
   });
 });

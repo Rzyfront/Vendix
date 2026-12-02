@@ -1,0 +1,209 @@
+import { TestBed } from '@angular/core/testing';
+import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
+import { of } from 'rxjs';
+import { BookingComponent } from './booking.component';
+import { EcommerceBookingService } from '../../services/ecommerce-booking.service';
+import { CatalogService } from '../../services/catalog.service';
+import { CartService } from '../../services/cart.service';
+import { StoreUiService } from '../../services/store-ui.service';
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
+
+/**
+ * QUI-1090 C/D/E — public booking page (`/book/:productId`). A free booking of a 2-day
+ * plan asks only the start date, never a time nor a provider, and never consults the
+ * availability; the provider flow (`provider_required`, hourly) stays as it was.
+ */
+describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', () => {
+  let bookingService: jasmine.SpyObj<EcommerceBookingService>;
+  let router: jasmine.SpyObj<Router>;
+
+  const create = (product: Record<string, unknown>) => {
+    sessionStorage.removeItem('pending_bookings');
+    bookingService = jasmine.createSpyObj<EcommerceBookingService>('EcommerceBookingService', {
+      getCustomerAddresses: of([]),
+      getStoreAddress: of(null),
+      getStoreServices: of({ offer_home_service: false, offer_home_service_for_product: false } as any),
+      getAvailability: of([] as any),
+      getRentalQuote: of(null as any),
+      holdBooking: of({} as any),
+    });
+    router = jasmine.createSpyObj<Router>('Router', ['navigate', 'navigateByUrl']);
+    TestBed.configureTestingModule({
+      imports: [BookingComponent],
+      providers: [
+        {
+          provide: ActivatedRoute,
+          useValue: {
+            snapshot: {
+              paramMap: convertToParamMap({ productId: String(product['id']) }),
+              queryParamMap: convertToParamMap({}),
+            },
+          },
+        },
+        { provide: Router, useValue: router },
+        { provide: EcommerceBookingService, useValue: bookingService },
+        {
+          provide: CatalogService,
+          useValue: { getProductBySlug: () => of({ success: true, data: { variants: [], ...product } }) },
+        },
+        // Without the product in the cart the page goes straight to the checkout.
+        { provide: CartService, useValue: { addProduct: () => null } },
+        { provide: AuthFacade, useValue: { isAuthenticated$: of(true), user$: of({ first_name: 'Ana', email: 'ana@test.co' }) } },
+        { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => null } },
+        { provide: StoreUiService, useValue: { openLoginModal: () => undefined } },
+        { provide: ToastService, useValue: { error: () => undefined } },
+      ],
+    }).overrideComponent(BookingComponent, { set: { template: '' } });
+    const fixture = TestBed.createComponent(BookingComponent);
+    fixture.detectChanges();
+    return fixture.componentInstance;
+  };
+
+  const pendingBookings = (): Record<string, any> =>
+    JSON.parse(sessionStorage.getItem('pending_bookings') ?? '{}');
+
+  afterEach(() => sessionStorage.removeItem('pending_bookings'));
+
+  it('plan de 2 días en reserva libre: solo fecha de inicio, sin horario, sin responsable y sin consultar cupos', () => {
+    const c = create({
+      id: 12601,
+      name: 'Plan 2 días',
+      booking_mode: 'free_booking',
+      service_duration_minutes: 2880,
+      service_duration_unit: 'day',
+      plan_duration_days: 2,
+      service_arrival_time: '06:00',
+      final_price: 100000,
+    });
+
+    expect(c.steps().map((s) => s.label)).toEqual(['Fecha', 'Confirmar']);
+    expect(c.arrivalTime()).toBe('6:00 a. m.');
+
+    // Se puede reservar 3 veces el mismo día: nada lo bloquea.
+    for (let i = 0; i < 3; i++) {
+      c.currentStep.set(0);
+      c.onDateSelected('2030-01-15');
+      expect(c.currentStep()).toBe(c.confirmStep);
+      c.onServiceLocationChange('shop');
+      c.confirmBooking();
+      expect(router.navigate).toHaveBeenCalledWith(['/checkout']);
+    }
+    expect(router.navigate).toHaveBeenCalledTimes(3);
+    expect(bookingService.getAvailability).not.toHaveBeenCalled();
+
+    const booking = pendingBookings()['12601:base'];
+    expect(booking.date).toBe('2030-01-15');
+    // Responsable pendiente: la reserva libre no lleva prestador.
+    expect(booking.provider_id).toBeUndefined();
+    // QUI-1090 F3-1: sin hora de respaldo; el backend reserva los días completos.
+    expect('start_time' in booking).toBeFalse();
+    expect('end_time' in booking).toBeFalse();
+    expect(c.selectedSlot()).toBeNull();
+    expect(c.freeBookingTime()).toBeNull();
+  });
+
+  it('con profesional y servicio por horas el flujo sigue igual: fecha, profesional, horario y confirmar', () => {
+    const c = create({
+      id: 7,
+      name: 'Corte',
+      booking_mode: 'provider_required',
+      service_duration_minutes: 60,
+      service_duration_unit: 'hour',
+      final_price: 30000,
+    });
+
+    expect(c.steps().map((s) => s.label)).toEqual(['Fecha', 'Profesional', 'Horario', 'Confirmar']);
+    c.onDateSelected('2030-01-15');
+    expect(c.currentStep()).toBe(1);
+    c.onProviderSelected({ id: 3, display_name: 'Luis' } as any);
+    expect(c.currentStep()).toBe(2);
+    c.onSlotSelected({ date: '2030-01-15', start_time: '09:00', end_time: '10:00', available_providers: [], total_available: 1 });
+    expect(c.currentStep()).toBe(c.confirmStep);
+    c.onServiceLocationChange('shop');
+    c.confirmBooking();
+
+    const booking = pendingBookings()['7:base'];
+    expect(booking.start_time).toBe('09:00');
+    expect(booking.end_time).toBe('10:00');
+    expect(booking.provider_id).toBe(3);
+  });
+
+  it('QUI-1090 F3-1: el hold de un servicio de 2 días va sin start_time/end_time', () => {
+    const c = create({
+      id: 12602,
+      name: 'Plan 2 días',
+      booking_mode: 'free_booking',
+      service_duration_unit: 'day',
+      service_duration_minutes: 2880,
+      plan_duration_days: 2,
+      final_price: 100000,
+    });
+
+    (c as any).holdAndPay('2030-01-15', undefined, undefined);
+
+    const dto = bookingService.holdBooking.calls.mostRecent().args[0];
+    expect(dto.date).toBe('2030-01-15');
+    expect('start_time' in dto).toBeFalse();
+    expect('end_time' in dto).toBeFalse();
+  });
+
+  it('QUI-1090 F3-1 (regresión): el hold de un servicio con hora lleva la franja elegida', () => {
+    const c = create({
+      id: 7,
+      name: 'Corte',
+      booking_mode: 'provider_required',
+      service_duration_minutes: 60,
+      service_duration_unit: 'hour',
+      final_price: 30000,
+    });
+
+    (c as any).holdAndPay('2030-01-15', '09:00', '10:00');
+
+    const dto = bookingService.holdBooking.calls.mostRecent().args[0];
+    expect(dto.start_time).toBe('09:00');
+    expect(dto.end_time).toBe('10:00');
+  });
+
+  it('QUI-1090 P1-1: servicio de 2 días CON profesional conserva profesional y horario, y manda la franja', () => {
+    const c = create({
+      id: 21,
+      name: 'Tour guiado 2 días',
+      booking_mode: 'provider_required',
+      service_duration_minutes: 2880,
+      service_duration_unit: 'day',
+      final_price: 300000,
+    });
+
+    expect(c.isDaysService()).toBeFalse();
+    expect(c.steps().map((s) => s.label)).toEqual(['Fecha', 'Profesional', 'Horario', 'Confirmar']);
+    c.onDateSelected('2030-01-15');
+    c.onProviderSelected({ id: 3, display_name: 'Luis' } as any);
+    expect(c.currentStep()).toBe(2);
+    c.onSlotSelected({ date: '2030-01-15', start_time: '08:00', end_time: '08:00', available_providers: [], total_available: 1 });
+    c.onServiceLocationChange('shop');
+    c.confirmBooking();
+
+    const booking = pendingBookings()['21:base'];
+    expect(booking.start_time).toBe('08:00');
+    expect(booking.provider_id).toBe(3);
+  });
+
+  it('QUI-1090 P1-1: servicio de 2 días CON estación (reserva libre) conserva el horario', () => {
+    const c = create({
+      id: 22,
+      name: 'Cabaña 2 noches',
+      booking_mode: 'free_booking',
+      requires_station: true,
+      service_duration_minutes: 2880,
+      service_duration_unit: 'day',
+      final_price: 300000,
+    });
+
+    expect(c.isDaysService()).toBeFalse();
+    expect(c.steps().map((s) => s.label)).toEqual(['Fecha', 'Horario', 'Confirmar']);
+    c.onDateSelected('2030-01-15');
+    expect(c.currentStep()).toBe(1);
+  });
+});

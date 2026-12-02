@@ -493,7 +493,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
 
               <!-- QUI-1060 F2: ficha del plan; no se compra en línea, se consulta a la tienda. -->
               @if (isPlan()) {
-                <app-plan-public-info [productId]="p.id" [productName]="p.name" />
+                <app-plan-public-info [productId]="p.id" [productName]="p.name" [arrivalTime]="p.service_arrival_time" />
               }
 
               <!-- Purchase Section -->

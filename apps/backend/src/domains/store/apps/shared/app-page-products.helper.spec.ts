@@ -295,6 +295,61 @@ describe('app-page-products.helper', () => {
       expect(card.variants.map((v) => v.final_price)).toEqual([85000, 90000]);
     });
 
+    it('QUI-1090 r5-P2-B: el servicio por hora y sus variantes salen con el factor de horas; la promoción se cotiza sobre el total', async () => {
+      const perHour: PreviewProductRow = {
+        id: 50,
+        slug: 'asesoria',
+        name: 'Asesoría 3 h',
+        base_price: '50000.00',
+        sale_price: null,
+        is_on_sale: false,
+        product_type: 'service',
+        service_pricing_type: 'per_hour',
+        service_duration_minutes: 180,
+        product_categories: [],
+        product_tax_assignments: [],
+        product_variants: [
+          {
+            id: 51,
+            name: 'Senior',
+            price_override: '60000.00',
+            sale_price: null,
+            is_on_sale: false,
+            service_pricing_type: null,
+            service_duration_minutes: null,
+            stock_levels: [],
+          },
+        ],
+      };
+      const fixedService: PreviewProductRow = {
+        ...perHour,
+        id: 60,
+        slug: 'corte',
+        service_pricing_type: 'fixed',
+        product_variants: [],
+      };
+      const promotionEngine = {
+        findActiveAutoPromotionsForProducts: jest.fn().mockResolvedValue(new Map()),
+      };
+
+      const { cardsById } = await resolvePreviewProductCards([perHour, fixedService], {
+        prisma: {},
+        s3,
+        storefrontPrice,
+        promotionEngine: promotionEngine as any,
+      });
+
+      expect(cardsById.get(50)).toMatchObject({ final_price: 150000, regular_final_price: 150000 });
+      expect(cardsById.get(50)!.variants.map((v) => v.final_price)).toEqual([180000]);
+      expect(cardsById.get(60)).toMatchObject({ final_price: 50000, regular_final_price: 50000 });
+      expect(promotionEngine.findActiveAutoPromotionsForProducts).toHaveBeenCalledWith(
+        expect.arrayContaining([
+          expect.objectContaining({ product_id: 50, unit_price: 150000 }),
+          expect.objectContaining({ product_id: 60, unit_price: 50000 }),
+        ]),
+      );
+    });
+
     it('marca is_on_sale con solo el flag, aunque no haya sale_price (misma regla que el público)', async () => {
       const rowOnSale: PreviewProductRow = {
         id: 40,

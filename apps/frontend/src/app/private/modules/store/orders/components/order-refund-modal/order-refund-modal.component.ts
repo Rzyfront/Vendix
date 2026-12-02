@@ -461,12 +461,31 @@ interface RefundItemState {
                   <span class="text-orange-500">{{ preview()!.already_refunded | currency }}</span>
                 </div>
               }
-              <div class="flex justify-between pt-2 border-t border-orange-300">
-                <span class="text-base font-bold text-orange-900">Total Reembolso</span>
-                <span class="text-xl font-black text-orange-600 font-mono tracking-tighter">
-                  {{ preview()!.total_refund | currency }}
-                </span>
-              </div>
+              @if (withholdingReversal() > 0) {
+                <!-- QUI-576 (regla A): de caja sale el neto; la retención del
+                     cliente agente retenedor se reversa en libros. -->
+                <div class="flex justify-between text-sm">
+                  <span class="text-orange-700">Total devuelto</span>
+                  <span class="font-semibold text-orange-900">{{ preview()!.total_refund | currency }}</span>
+                </div>
+                <div class="flex justify-between text-sm">
+                  <span class="text-orange-700">Retención del cliente (se reversa)</span>
+                  <span class="font-semibold text-orange-900">-{{ withholdingReversal() | currency }}</span>
+                </div>
+                <div class="flex justify-between pt-2 border-t border-orange-300">
+                  <span class="text-base font-bold text-orange-900">A devolver al cliente</span>
+                  <span class="text-xl font-black text-orange-600 font-mono tracking-tighter">
+                    {{ cashRefund() | currency }}
+                  </span>
+                </div>
+              } @else {
+                <div class="flex justify-between pt-2 border-t border-orange-300">
+                  <span class="text-base font-bold text-orange-900">Total Reembolso</span>
+                  <span class="text-xl font-black text-orange-600 font-mono tracking-tighter">
+                    {{ preview()!.total_refund | currency }}
+                  </span>
+                </div>
+              }
               @if (preview()!.is_full_refund) {
                 <div class="flex items-center gap-1.5 text-xs text-orange-700 font-medium">
                   <app-icon name="alert-circle" size="14"></app-icon>
@@ -543,6 +562,16 @@ export class OrderRefundModalComponent {
   includeShipping = signal(false);
   refundMethod = signal<RefundMethod>('original_payment');
   preview = signal<RefundCalculationResult | null>(null);
+  /** QUI-576 (regla A) — retención sufrida que la devolución reversa (0 sin retención). */
+  readonly withholdingReversal = computed(() =>
+    Number(this.preview()?.withholding_reversal ?? 0),
+  );
+  /** QUI-576 — dinero que se entrega al cliente: el neto (`cash_refund`). */
+  readonly cashRefund = computed(() => {
+    const preview = this.preview();
+    if (!preview) return 0;
+    return Number(preview.cash_refund ?? preview.total_refund);
+  });
   isLoadingPreview = signal(false);
   // REFUND OVERHAUL — previewError replaces the silent swallow that
   // left step 3 empty when the POST /flow/refund/preview failed. The

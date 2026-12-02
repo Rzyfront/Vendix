@@ -334,7 +334,7 @@ export class LodgingFolioService {
         await this.recalcTotals(tx, folio.order_id);
         const order = await tx.orders.findUnique({
           where: { id: folio.order_id },
-          include: { payments: { select: { amount: true, state: true } } },
+          include: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
         });
         if (order && toCents(getSettledOrderAmount(order)) > toCents(order.grand_total)) {
           throw new VendixHttpException(
@@ -772,7 +772,16 @@ export class LodgingFolioService {
    */
   static async cancelReservationFolioInTx(
     tx: Tx,
-    input: { store_id: number; reservation_id: number; reason: string | null; now: Date },
+    input: {
+      store_id: number;
+      reservation_id: number;
+      /** «H-0025»: the note keeps which reservation the order came from. */
+      reservation_number: string;
+      /** Target status: the note says «cancelada» or «marcada como no-show». */
+      to: 'cancelled' | 'no_show';
+      reason: string | null;
+      now: Date;
+    },
   ): Promise<boolean> {
     const folio = await tx.lodging_folios.findFirst({
       where: { reservation_id: input.reservation_id, store_id: input.store_id, status: 'open' },
@@ -789,7 +798,9 @@ export class LodgingFolioService {
       data: {
         state: 'cancelled',
         remaining_balance: 0,
-        internal_notes: `Reserva cancelada${input.reason ? `: ${input.reason}` : ''}`.slice(0, 500),
+        internal_notes: `Reserva ${input.reservation_number} ${
+          input.to === 'no_show' ? 'marcada como no-show' : 'cancelada'
+        }${input.reason ? `: ${input.reason}` : ''}`.slice(0, 500),
         updated_at: input.now,
       },
     });
@@ -882,6 +893,9 @@ export class LodgingFolioService {
         usage_nature: true,
         state: true,
         product_type: true,
+        // QUI-1090 (r3 P1-A): precio por hora × horas.
+        service_pricing_type: true,
+        service_duration_minutes: true,
         track_inventory: true,
         allow_pos_price_override: true,
         price_unit_quantity: true,
@@ -892,6 +906,8 @@ export class LodgingFolioService {
             price_override: true,
             is_on_sale: true,
             sale_price: true,
+            service_pricing_type: true,
+            service_duration_minutes: true,
             track_inventory_override: true,
           },
         },
@@ -1446,7 +1462,7 @@ export class LodgingFolioService {
     if (!locked.length) throw new VendixHttpException(ErrorCodes.LODGING_FOLIO_FIND_001);
     const order = await tx.orders.findUnique({
       where: { id: folio.order_id },
-      include: { payments: { select: { amount: true, state: true } } },
+      include: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
     });
     if (!order || order.state !== 'draft') {
       throw new VendixHttpException(ErrorCodes.LODGING_FOLIO_CLOSED_001);
@@ -1526,7 +1542,7 @@ export class LodgingFolioService {
   private async recalcTotals(tx: Tx, order_id: number): Promise<void> {
     const order = await tx.orders.findUnique({
       where: { id: order_id },
-      include: { payments: { select: { id: true, amount: true, state: true } } },
+      include: { payments: { select: { id: true, amount: true, withheld_amount: true, state: true } } },
     });
     await this.orderFlow.recalcOrderTotalsFromActiveLinesInTx(tx, order, order_id);
   }

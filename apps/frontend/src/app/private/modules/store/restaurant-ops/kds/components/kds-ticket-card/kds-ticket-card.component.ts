@@ -261,6 +261,8 @@ export class KdsTicketCardComponent {
         return 'info';
       case 'cancelled':
         return 'error';
+      case 'expired':
+        return 'neutral';
     }
   });
 
@@ -374,7 +376,7 @@ export class KdsTicketCardComponent {
   }
 
   isTerminal(status: KitchenTicketStatus): boolean {
-    return status === 'delivered' || status === 'cancelled';
+    return status === 'delivered' || status === 'cancelled' || status === 'expired';
   }
 
   private toDate(value: string | Date | null | undefined): Date | null {

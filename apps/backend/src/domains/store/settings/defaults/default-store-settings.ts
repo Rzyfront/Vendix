@@ -520,6 +520,8 @@ export function getDefaultStoreSettings(): StoreSettings {
       folio_invoice_verification: true,
       // H6.6 - minutes a web booking holds its rooms waiting for the payment.
       booking_hold_minutes: 15,
+      // QUI-1063c - minutes to resend a receipt rejected after the hold expired.
+      payment_resubmit_minutes: 120,
       // H6.2 - minutes between two automatic syncs of an imported iCal calendar.
       ical_import_interval_minutes: 15,
       // H8.2 - automatic guest emails: confirmation, a reminder with the online

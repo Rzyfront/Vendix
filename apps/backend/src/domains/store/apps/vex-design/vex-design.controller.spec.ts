@@ -5,6 +5,7 @@ jest.mock('../../ai-chat/ai-chat.service', () => ({
 import { BadRequestException } from '@nestjs/common';
 import { firstValueFrom, toArray } from 'rxjs';
 import { RequestContextService } from '@common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
   APP_PAGE_SCHEMA_VERSION,
   AppPageDocument,
@@ -67,25 +68,25 @@ describe('VexDesignController (F4 endpoint y SSE)', () => {
     );
   });
 
-  it('rechaza store_home en createStreamIntent, streamDesignChat, discardLast y resetConversation', async () => {
+  it('rechaza apps sin chat de diseño en createStreamIntent, streamDesignChat, discardLast y resetConversation', async () => {
     await RequestContextService.run(ctx, async () => {
       await expect(
-        controller.createStreamIntent('store_home', {
+        controller.createStreamIntent('ecommerce', {
           content: 'Cambia el fondo',
           draft: sampleDraft() as any,
         }),
       ).rejects.toThrow(BadRequestException);
 
       expect(() =>
-        controller.streamDesignChat('store_home', '901', 'stream-xyz'),
+        controller.streamDesignChat('ecommerce', '901', 'stream-xyz'),
       ).toThrow(BadRequestException);
 
       await expect(
-        controller.discardLast('store_home', 901),
+        controller.discardLast('ecommerce', 901),
       ).rejects.toThrow(BadRequestException);
 
       await expect(
-        controller.resetConversation('store_home', 901),
+        controller.resetConversation('ecommerce', 901),
       ).rejects.toThrow(BadRequestException);
     });
   });
@@ -113,12 +114,67 @@ describe('VexDesignController (F4 endpoint y SSE)', () => {
             'vex_design_read',
             'vex_design_patch',
             'vex_design_discard',
+            'vex_design_propose_store_logo',
             'finish_turn',
           ],
         }),
       );
       expect(res.data.conversation_id).toBe(901);
       expect(res.data.stream_id).toBe('stream-xyz');
+    });
+  });
+
+  it('QUI-1091: acepta landing en la ruta :kind (borrador CrmLandingDocument) y sigue rechazando ecommerce', async () => {
+    await RequestContextService.run(ctx, async () => {
+      const res = await controller.createStreamIntent('landing', {
+        content: 'Pon el formulario antes de las preguntas frecuentes',
+        draft: {
+          schema_version: 1,
+          blocks: [
+            { id: 'faq', type: 'faq', props: {} },
+            { id: 'contact', type: 'contact', props: {} },
+          ],
+        },
+      });
+      expect(chatService.createConversation).toHaveBeenCalledWith(
+        expect.objectContaining({ agent_key: 'vex' }),
+        expect.objectContaining({ surface: 'apps_design', app_kind: 'landing' }),
+      );
+      expect(chatService.createDesignStreamIntent).toHaveBeenCalledWith(
+        901,
+        expect.any(String),
+        expect.objectContaining({
+          app_kind: 'landing',
+          prompt_context: expect.stringContaining('Landing page (landing)'),
+        }),
+      );
+      expect(res.data.draft.blocks.map((b: any) => b.id)).toEqual(['faq', 'contact']);
+
+      await expect(
+        controller.createStreamIntent('ecommerce', { content: 'x' }),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  it('media_ids: solo fotos de la tienda llegan al contexto del turno', async () => {
+    const mediaFindMany = (service as any).prisma.store_app_media.findMany as jest.Mock;
+    mediaFindMany.mockImplementation(({ where }: any) =>
+      Promise.resolve(where.id ? [{ id: 31, alt: 'Mi logo' }] : []),
+    );
+    await RequestContextService.run(ctx, async () => {
+      await controller.createStreamIntent('product_page', {
+        content: 'Usa esta foto como logo',
+        draft: sampleDraft() as any,
+        media_ids: [31, 777],
+      });
+      const context = chatService.createDesignStreamIntent.mock.calls[0][2];
+      expect(context.prompt_context).toContain('media_id=31 (Mi logo)');
+      expect(context.prompt_context).not.toContain('media_id=777');
+      expect(mediaFindMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: { in: [31, 777] }, store_id: 22 }),
+        }),
+      );
     });
   });
 
@@ -243,6 +299,64 @@ describe('VexDesignController (F4 endpoint y SSE)', () => {
     expect(designFrame.document.theme.surface_color).toBe('#0F172A');
     expect(designFrame.history_depth).toBe(1);
     expect(designFrame.can_discard).toBe(true);
+  });
+
+  it('QUI-1091: tras proponer el logo emite la tarjeta de confirmación y solo el endpoint de confirmar aplica', async () => {
+    const prisma = (service as any).prisma;
+    prisma.store_app_media.findFirst.mockResolvedValue({
+      id: 31,
+      alt: 'Logo',
+      s3_key: 'stores/22/apps/logo.png',
+      public_token: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+    });
+    prisma.stores = { findFirst: jest.fn().mockResolvedValue({ logo_url: null }) };
+    await service.initOrSyncSession({
+      storeId: ctx.store_id,
+      userId: ctx.user_id,
+      conversationId: 901,
+      appKind: 'store_home',
+      draft: sampleDraft(),
+    });
+    await service.proposeStoreLogo(ctx.store_id, 901, 31);
+
+    chatService.sendMessageStream.mockImplementation(async function* () {
+      yield {
+        type: 'tool_result',
+        tool: { id: 'tc-9', name: 'vex_design_propose_store_logo', summary: 'ok', failed: false },
+      };
+      yield { type: 'done' };
+    });
+    const events = await RequestContextService.run(ctx, () =>
+      firstValueFrom(controller.streamDesignChat('store_home', '901', 'stream-xyz').pipe(toArray())),
+    );
+    const frame = events
+      .filter((e) => e.type === 'ai-chunk')
+      .map((e) => JSON.parse(String(e.data)))
+      .find((p) => p.type === 'design_store_logo_proposal');
+    expect(frame).toEqual(
+      expect.objectContaining({ app_kind: 'store_home', media_id: 31, proposal_id: expect.any(String) }),
+    );
+
+    const confirm = jest
+      .spyOn(service, 'confirmStoreLogo')
+      .mockResolvedValue({ ok: true, media_id: 31, summary: 'Logo de la tienda en línea' });
+    const res = await RequestContextService.run(ctx, () =>
+      controller.confirmStoreLogo('store_home', 901, { proposal_id: frame.proposal_id }),
+    );
+    expect(confirm).toHaveBeenCalledWith({
+      storeId: ctx.store_id,
+      userId: ctx.user_id,
+      conversationId: 901,
+      proposalId: frame.proposal_id,
+    });
+    expect(res).toEqual(expect.objectContaining({ success: true }));
+
+    confirm.mockResolvedValue({ ok: false, error: 'No hay un cambio de logo pendiente de confirmar.' });
+    await expect(
+      RequestContextService.run(ctx, () =>
+        controller.confirmStoreLogo('store_home', 901, { proposal_id: 'x' }),
+      ),
+    ).rejects.toThrow(BadRequestException);
   });
 
   it('no emite design_draft cuando el tool_result viene con failed: true', async () => {
@@ -395,5 +509,51 @@ describe('VexDesignController (F4 endpoint y SSE)', () => {
           'El stream no corresponde a una sesión de diseño válida para esta app.',
       },
     ]);
+  });
+
+  describe('QUI-1092: interruptor vex_editor_enabled del plan', () => {
+    it('plan sin Vex en editores: el handshake responde 403 con el paywall y no crea conversación', async () => {
+      const denied = new VendixHttpException(
+        ErrorCodes.PLAN_MODULE_NOT_INCLUDED,
+        'sin Vex',
+        { reason: 'vex_editor' },
+      );
+      const planFeatures = { assertIncludes: jest.fn().mockRejectedValue(denied) };
+      const gated = new VexDesignController(
+        service,
+        chatService as any,
+        responseService as any,
+        planFeatures as any,
+      );
+      await RequestContextService.run(ctx, async () => {
+        await expect(
+          gated.createStreamIntent('product_page', {
+            content: 'Pon el fondo oscuro',
+            draft: sampleDraft() as any,
+          }),
+        ).rejects.toMatchObject({ errorCode: 'PLAN_MODULE_NOT_INCLUDED' });
+      });
+      expect(planFeatures.assertIncludes).toHaveBeenCalledWith('vex_editor', ctx.store_id);
+      expect(chatService.createConversation).not.toHaveBeenCalled();
+      expect(chatService.createDesignStreamIntent).not.toHaveBeenCalled();
+    });
+
+    it('plan con Vex en editores: el handshake sigue igual', async () => {
+      const planFeatures = { assertIncludes: jest.fn().mockResolvedValue(undefined) };
+      const gated = new VexDesignController(
+        service,
+        chatService as any,
+        responseService as any,
+        planFeatures as any,
+      );
+      await RequestContextService.run(ctx, async () => {
+        await gated.createStreamIntent('product_page', {
+          content: 'Pon el fondo oscuro',
+          draft: sampleDraft() as any,
+        });
+      });
+      expect(planFeatures.assertIncludes).toHaveBeenCalledWith('vex_editor', ctx.store_id);
+      expect(chatService.createDesignStreamIntent).toHaveBeenCalled();
+    });
   });
 });

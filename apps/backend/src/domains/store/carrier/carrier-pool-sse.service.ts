@@ -1,9 +1,37 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Subject } from 'rxjs';
 
-/** Payload broadcast on the carrier pool SSE channel. */
+/**
+ * Payload broadcast on the carrier pool SSE channel.
+ *
+ * `pool_changed` carries only `type` (broadcast to every carrier of the store).
+ * QUI-660 adds targeted `route_assigned` / `route_unassigned` events with the
+ * route and the recipient `driver_user_id`; the stream only forwards those to
+ * that carrier (see `isSseEventForUser`).
+ */
 export interface CarrierPoolSsePayload {
   type: string;
+  route_id?: number;
+  route_number?: string;
+  driver_user_id?: number;
+  /** `route_updated` only: what the store changed (QUI-660 r3). */
+  change?: string;
+}
+
+/**
+ * Whether an SSE payload must be delivered to the connected `user_id`.
+ * Broadcast payloads (no `driver_user_id`) go to everyone; targeted payloads
+ * only to their recipient, so other carriers never learn about foreign
+ * assignments.
+ */
+export function isSseEventForUser(
+  payload: CarrierPoolSsePayload,
+  user_id: number | null | undefined,
+): boolean {
+  if (payload.driver_user_id === undefined || payload.driver_user_id === null) {
+    return true;
+  }
+  return user_id != null && payload.driver_user_id === user_id;
 }
 
 /**

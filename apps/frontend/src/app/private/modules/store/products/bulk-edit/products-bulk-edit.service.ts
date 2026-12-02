@@ -31,7 +31,7 @@
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
 import { Observable, concatMap, from, map, of, toArray } from 'rxjs';
-import { catchError, tap } from 'rxjs/operators';
+import { catchError, defaultIfEmpty, tap } from 'rxjs/operators';
 
 import { environment } from '../../../../../../environments/environment';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
@@ -45,7 +45,6 @@ import {
   type BulkEditPreviewItem,
   type BulkEditPreviewResult,
   type BulkEditResult,
-  type BulkEditResultItem,
   type BulkEditableChanges,
 } from './bulk-edit.interface';
 
@@ -307,7 +306,14 @@ export class ProductsBulkEditService {
           .pipe(
             map((res) => res.data),
             catchError((err: unknown) =>
-              of(this.applyFallback(batch, err, resolveName)),
+              of(buildApplyFallback(batch, err, changes, resolveName)),
+            ),
+            // El interceptor de auth completa SIN emitir cuando la sesión
+            // termina (401 sin renovación, o reintento tras renovar que
+            // falla): sin esto el lote desaparecía del informe. Con ajustes relativos queda «sin confirmar» (defensa:
+            // no se puede descartar que un reintento haya escrito).
+            defaultIfEmpty(
+              buildSessionEndedFallback(batch, changes, resolveName),
             ),
             tap(() => this.advance(batch.length)),
           ),
@@ -474,28 +480,6 @@ export class ProductsBulkEditService {
     };
   }
 
-  /** Lote de aplicación caído → todos sus ids como fallidos, nunca perdidos. */
-  private applyFallback(
-    batch: readonly number[],
-    err: unknown,
-    resolveName?: ProductNameResolver,
-  ): BulkEditResult {
-    const { errorCode, userMessage } = parseApiError(err);
-    const results: BulkEditResultItem[] = batch.map((id) => ({
-      id,
-      name: resolveName?.(id) ?? `Producto #${id}`,
-      status: 'error',
-      code: errorCode ?? undefined,
-      message: userMessage,
-    }));
-    return {
-      total: batch.length,
-      successful: 0,
-      failed: batch.length,
-      results,
-    };
-  }
-
   /**
    * Lote de preview de archivado caído → todos sus ids en `error` con el motivo.
    *
@@ -647,6 +631,145 @@ function sumPriceTierChanges(
   };
 }
 
+/** `unconfirmed` solo aparece en el informe si algún lote lo trae. */
+function sumUnconfirmed(
+  acc: BulkEditResult,
+  part: BulkEditResult | undefined,
+): Pick<BulkEditResult, 'unconfirmed'> {
+  if (acc.unconfirmed === undefined && part?.unconfirmed === undefined) {
+    return {};
+  }
+  return { unconfirmed: (acc.unconfirmed ?? 0) + (part?.unconfirmed ?? 0) };
+}
+
+/**
+ * Estados con los que el servidor rechaza el lote entero antes de tocar un
+ * producto. Otros 4xx (408, 499…) los puede emitir un proxy cuando el backend
+ * ya empezó a escribir, así que no se pueden afirmar.
+ */
+const REJECTED_BEFORE_WRITING_STATUSES: ReadonlySet<number> = new Set([
+  400, 401, 403, 404, 409, 422, 429,
+]);
+
+/**
+ * `true` si el servidor rechazó el lote entero antes de tocar un producto. Sin
+ * estado (red caída, timeout), 5xx u otro 4xx no se puede afirmar.
+ */
+function isRejectedBeforeWriting(err: unknown): boolean {
+  const status =
+    typeof err === 'object' && err !== null
+      ? (err as { status?: unknown }).status
+      : undefined;
+  return (
+    typeof status === 'number' && REJECTED_BEFORE_WRITING_STATUSES.has(status)
+  );
+}
+
+/** Aviso de una fila cuyo lote no se envió porque la sesión terminó. */
+export const BULK_APPLY_SESSION_ENDED_MESSAGE =
+  'La sesión terminó antes de aplicar este lote: no se aplicó. Inicia sesión y vuelve a intentarlo';
+
+/**
+ * Lote que el interceptor de auth cortó sin respuesta (sesión terminada).
+ *
+ * Con valores absolutos el corte se trata como fallo llano: reintentar es
+ * inofensivo. Con ajustes RELATIVOS las filas salen «sin confirmar», igual que
+ * un lote caído: el interceptor también completa en vacío cuando falla el
+ * REINTENTO tras renovar el token (409, 5xx, red caída), y ese reintento pudo
+ * llegar al backend y escribir; decir «no se aplicó» invitaría a sumar el
+ * ajuste dos veces.
+ */
+export function buildSessionEndedFallback(
+  batch: readonly number[],
+  changes: BulkEditableChanges,
+  resolveName?: ProductNameResolver,
+): BulkEditResult {
+  if (hasRelativePriceAdjustments(changes)) {
+    return buildUnconfirmedFallback(batch, resolveName);
+  }
+  return {
+    total: batch.length,
+    successful: 0,
+    failed: batch.length,
+    results: batch.map((id) => ({
+      id,
+      name: resolveName?.(id) ?? `Producto #${id}`,
+      status: 'error',
+      message: BULK_APPLY_SESSION_ENDED_MESSAGE,
+    })),
+  };
+}
+
+/** Aviso de una fila cuyo lote cayó llevando ajustes relativos de precio. */
+export const BULK_APPLY_UNCONFIRMED_MESSAGE =
+  'No se pudo confirmar si se aplicó; revisa los precios antes de reintentar';
+
+/**
+ * Lote de aplicación caído → todos sus ids en el informe, nunca perdidos.
+ *
+ * Con valores absolutos («Fijar», categorías, marca…) reintentar es inofensivo,
+ * así que la fila sale `error` con el motivo. Con ajustes RELATIVOS no: el
+ * backend escribe producto por producto y un timeout o 502 a mitad del lote
+ * puede dejar parte ya ajustada; reintentar sumaría el ajuste otra vez. Por eso
+ * esas filas salen `unknown` con un aviso propio, y no cuentan como fallidas.
+ *
+ * Excepción: un 400/401/403/404/409/422/429 es un rechazo del servidor ANTES
+ * de escribir. El apply del backend envuelve cada producto en su propio
+ * try/catch y devuelve su error en la fila, así que ese 4xx del lote entero
+ * solo sale de la validación previa
+ * (DTO, permisos, categoría archivada, «fijar y ajustar el mismo campo»…).
+ * Ahí se muestra el motivo real como fallo llano.
+ */
+export function buildApplyFallback(
+  batch: readonly number[],
+  err: unknown,
+  changes: BulkEditableChanges,
+  resolveName?: ProductNameResolver,
+): BulkEditResult {
+  const nameOf = (id: number) => resolveName?.(id) ?? `Producto #${id}`;
+
+  if (hasRelativePriceAdjustments(changes) && !isRejectedBeforeWriting(err)) {
+    return buildUnconfirmedFallback(batch, resolveName);
+  }
+
+  const { errorCode, userMessage } = parseApiError(err);
+  return {
+    total: batch.length,
+    successful: 0,
+    failed: batch.length,
+    results: batch.map((id) => ({
+      id,
+      name: nameOf(id),
+      status: 'error',
+      code: errorCode ?? undefined,
+      message: userMessage,
+    })),
+  };
+}
+
+function hasRelativePriceAdjustments(changes: BulkEditableChanges): boolean {
+  return Object.keys(changes.price_adjustments ?? {}).length > 0;
+}
+
+/** Todas las filas del lote como «sin confirmar»: no cuentan como fallidas. */
+function buildUnconfirmedFallback(
+  batch: readonly number[],
+  resolveName?: ProductNameResolver,
+): BulkEditResult {
+  return {
+    total: batch.length,
+    successful: 0,
+    failed: 0,
+    unconfirmed: batch.length,
+    results: batch.map((id) => ({
+      id,
+      name: resolveName?.(id) ?? `Producto #${id}`,
+      status: 'unknown',
+      message: BULK_APPLY_UNCONFIRMED_MESSAGE,
+    })),
+  };
+}
+
 /** Suma los informes de aplicación de todos los lotes en uno solo. */
 export function mergeApplyResults(
   parts: readonly BulkEditResult[],
@@ -656,6 +779,7 @@ export function mergeApplyResults(
       total: acc.total + (part?.total ?? 0),
       successful: acc.successful + (part?.successful ?? 0),
       failed: acc.failed + (part?.failed ?? 0),
+      ...sumUnconfirmed(acc, part),
       ...sumPriceTierChanges(acc, part),
       results: [...acc.results, ...(part?.results ?? [])],
     }),

@@ -1,7 +1,9 @@
 <div class="booking-slot-picker">
   <div class="booking-header">
     <h3>{{ productName() }}</h3>
-    <span class="duration-badge">{{ serviceDuration() }} min</span>
+    @if (!daysService()) {
+      <span class="duration-badge">{{ serviceDuration() }} min</span>
+    }
   </div>
 
   @if (loading()) {
@@ -17,13 +19,13 @@
   } @else {
     <!-- Date pills -->
     <div class="date-selector">
-      <p class="section-label">Selecciona una fecha</p>
+      <p class="section-label">{{ daysService() ? "Selecciona la fecha de inicio" : "Selecciona una fecha" }}</p>
       <div class="date-pills">
         @for (date of availableDates(); track date) {
           <button
             class="date-pill"
             [class.selected]="selectedDate() === date"
-            (click)="selectDate(date)"
+            (click)="daysService() ? pickStartDate(date) : selectDate(date)"
           >
             {{ formatDate(date) }}
           </button>
@@ -32,7 +34,11 @@
     </div>
 
     <!-- Time slots -->
-    @if (selectedDate()) {
+    @if (daysService()) {
+      @if (arrivalTime(); as arrival) {
+        <p class="section-label">Hora de llegada: {{ arrival }}</p>
+      }
+    } @else if (selectedDate()) {
       <div class="time-selector">
         <p class="section-label">Horarios disponibles</p>
         @if (bookingMode() === "free_booking") {
@@ -77,7 +83,7 @@
       </div>
     }
 
-    @if (bookingMode() !== "free_booking" && availableSlots().length === 0) {
+    @if (!daysService() && bookingMode() !== "free_booking" && availableSlots().length === 0) {
       <div class="no-slots">
         <p>No hay horarios disponibles en los proximos 14 dias</p>
       </div>

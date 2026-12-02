@@ -306,17 +306,20 @@ export class OrdersListComponent {
       case 'ready': return 'order-ready';
       case 'delivered': return 'order-delivered';
       case 'cancelled': return 'order-cancelled';
+      case 'expired': return 'muted';
       default: return 'primary';
     }
   }
 
-  private kitchenTooltipColor(order: Order): 'warning' | 'order-pending' | 'order-processing' | 'order-ready' | 'order-delivered' | 'order-cancelled' {
+  private kitchenTooltipColor(order: Order): 'warning' | 'default' | 'order-pending' | 'order-processing' | 'order-ready' | 'order-delivered' | 'order-cancelled' {
     if (this.staleKitchenOrderIds().has(order.id)) return 'warning';
     switch (this.kitchenSummary(order).status) {
       case 'pending': return 'order-pending';
       case 'in_preparation': return 'order-processing';
       case 'ready': return 'order-ready';
       case 'delivered': return 'order-delivered';
+      // QUI-761 — expired is neutral (tooltip's muted tone), like kitchenStatusColor.
+      case 'expired': return 'default';
       default: return 'order-cancelled';
     }
   }

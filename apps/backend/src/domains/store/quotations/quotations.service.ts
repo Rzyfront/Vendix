@@ -22,7 +22,11 @@ import {
   resolveTierSnapshotsForItems,
   type TierSnapshot,
 } from '../products/services/tier-snapshot.util';
-import { PriceResolverService } from '../products/services/price-resolver.service';
+import {
+  applyServicePriceFactor,
+  PriceResolverService,
+  servicePricingFieldsOf,
+} from '../products/services/price-resolver.service';
 import { TaxesService } from '../taxes/taxes.service';
 import { ProfilesService } from '../invoicing/profiles/profiles.service';
 import { normalizeAndAssertProfileConfig } from '../invoicing/profiles/invoice-profile-config.validator';
@@ -1765,6 +1769,10 @@ export class QuotationsService {
               base_price: true,
               is_on_sale: true,
               sale_price: true,
+              // QUI-1090 (r3 P1-A): precio por hora × horas.
+              product_type: true,
+              service_pricing_type: true,
+              service_duration_minutes: true,
             },
           })
         : Promise.resolve([] as any[]),
@@ -1777,6 +1785,8 @@ export class QuotationsService {
               price_override: true,
               is_on_sale: true,
               sale_price: true,
+              service_pricing_type: true,
+              service_duration_minutes: true,
             },
           })
         : Promise.resolve([] as any[]),
@@ -1843,11 +1853,24 @@ export class QuotationsService {
 
       const num = (v: unknown): number | null =>
         v != null && Number.isFinite(Number(v)) ? Number(v) : null;
+      // QUI-1090 (r3 P1-A): un servicio `per_hour` publica tarifa × horas; los
+      // candidatos llevan el mismo factor para que esa línea no quede como bruta.
+      const serviceFields = servicePricingFieldsOf(product);
+      const variantServiceFields = variant
+        ? {
+            service_pricing_type: variant.service_pricing_type ?? null,
+            service_duration_minutes: num(variant.service_duration_minutes),
+          }
+        : null;
+      const withFactor = (v: number | null): number | null =>
+        v == null
+          ? null
+          : applyServicePriceFactor(v, serviceFields, variantServiceFields);
       const candidates: Array<number | null> = [
-        num(product.base_price),
-        product.is_on_sale ? num(product.sale_price) : null,
-        num(variant?.price_override),
-        variant?.is_on_sale ? num(variant?.sale_price) : null,
+        withFactor(num(product.base_price)),
+        product.is_on_sale ? withFactor(num(product.sale_price)) : null,
+        withFactor(num(variant?.price_override)),
+        variant?.is_on_sale ? withFactor(num(variant?.sale_price)) : null,
       ];
       const tierSnap = tierSnapshots[index];
       if (tierSnap) {
@@ -1859,6 +1882,7 @@ export class QuotationsService {
               sale_price: num(product.sale_price),
               track_inventory: true,
               has_multiple_price_tiers: true,
+              ...serviceFields,
             },
             variant: variant
               ? {
@@ -1867,6 +1891,7 @@ export class QuotationsService {
                   is_on_sale: !!variant.is_on_sale,
                   sale_price: num(variant.sale_price),
                   track_inventory_override: null,
+                  ...variantServiceFields,
                 }
               : undefined,
             priceTier: {

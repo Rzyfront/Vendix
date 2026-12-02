@@ -149,6 +149,10 @@ export class BulkChangesPanelComponent {
   readonly taxOptions = input<readonly SelectorOption[]>([]);
   /** Tarifas activas de la tienda (`optionsRef: 'price-tiers'`). */
   readonly priceTierOptions = input<readonly SelectorOption[]>([]);
+  /** Categorías de la tienda (`optionsRef: 'categories'`, QUI-753). */
+  readonly categoryOptions = input<readonly SelectorOption[]>([]);
+  /** Marcas de la tienda (`optionsRef: 'brands'`, QUI-753). */
+  readonly brandOptions = input<readonly SelectorOption[]>([]);
   /** `true` cuando el catálogo de tarifas ya respondió. */
   readonly priceTiersLoaded = input<boolean>(false);
   /** Lista completa de categorías de impuestos para chips y metadatos fiscales. */
@@ -308,6 +312,10 @@ export class BulkChangesPanelComponent {
         return this.taxOptions();
       case 'price-tiers':
         return this.priceTierOptions();
+      case 'categories':
+        return this.categoryOptions();
+      case 'brands':
+        return this.brandOptions();
       case 'kds-stations':
         return this.kdsOptions();
       default:
@@ -348,6 +356,10 @@ export class BulkChangesPanelComponent {
     if (key === TYPE_FIELD_KEY) {
       return;
     }
+    // QUI-754 — un precio desactivado vuelve también a «Fijar».
+    this.form()
+      .get(['price_adjustments', key])
+      ?.reset({ op: 'set', round_to: null });
     const control = this.form().get(key);
     if (!control) {
       return;
@@ -357,9 +369,12 @@ export class BulkChangesPanelComponent {
         control.reset({ length: null, width: null, height: null });
       } else if (
         key === 'tax_category_action' ||
-        key === 'price_tier_action'
+        key === 'price_tier_action' ||
+        key === 'category_action'
       ) {
         control.reset({ mode: 'add', ids: [] });
+      } else if (key === 'brand_action') {
+        control.reset({ mode: 'set', id: null });
       } else {
         control.reset();
       }

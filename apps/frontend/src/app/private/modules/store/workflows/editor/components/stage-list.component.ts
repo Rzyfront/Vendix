@@ -9,11 +9,12 @@ import {
 } from '../../../../../../shared/components/index';
 import {
   WORKFLOW_LIMITS,
-  WORKFLOW_STAGE_TYPES,
   WorkflowStageDef,
   WorkflowStageType,
 } from '../../../../../../shared/workflows/contract/workflow-contract';
 import { WorkflowEditorStore } from '../workflow-editor.store';
+import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
+import { PaletteEntry, STAGE_PALETTE } from './canvas/canvas.utils';
 import { STAGE_TYPE_ICON, STAGE_TYPE_LABEL } from '../workflow-editor.utils';
 
 /** Left panel: ordered stages with drag-and-drop and keyboard/menu alternatives. */
@@ -33,14 +34,15 @@ import { STAGE_TYPE_ICON, STAGE_TYPE_LABEL } from '../workflow-editor.utils';
 
       @if (picking()) {
         <div class="grid grid-cols-2 gap-2 rounded-xl border border-primary/25 bg-primary/5 p-2" role="group" aria-label="Tipo de etapa nueva">
-          @for (type of types; track type) {
+          @for (entry of entries; track entry.id) {
             <button
               type="button"
               class="flex h-10 items-center gap-2 rounded-xl border border-border bg-surface px-2 text-xs font-semibold text-text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
-              (click)="add(type)"
+              [title]="entry.hint"
+              (click)="addEntry(entry)"
             >
-              <app-icon [name]="icon(type)" [size]="14" />
-              {{ label(type) }}
+              <app-icon [name]="entry.icon" [size]="14" />
+              {{ entry.label }}
             </button>
           }
         </div>
@@ -106,8 +108,10 @@ export class StageListComponent {
   protected readonly store = inject(WorkflowEditorStore);
   private readonly dialog = inject(DialogService);
   private readonly toast = inject(ToastService);
+  private readonly planPaywall = inject(PlanPaywallService);
 
-  readonly types = WORKFLOW_STAGE_TYPES;
+  /** QUI-1094: same entries as the canvas palette (AI nodes included). */
+  readonly entries = STAGE_PALETTE;
   readonly picking = signal(false);
   readonly stages = computed(() => this.store.draft()?.stages ?? []);
   readonly selectedKey = this.store.selectedKey;
@@ -126,8 +130,19 @@ export class StageListComponent {
     return this.selectedKey() === stage.key ? 'border-primary/25 ring-2 ring-primary/20' : 'border-border';
   }
 
-  add(type: WorkflowStageType): void {
-    this.store.addStage(type);
+  /**
+   * QUI-1092/1094: AI nodes stay in the list on every plan; adding one needs
+   * the plan switch `ai_workflow_nodes_enabled` (paywall otherwise).
+   */
+  addEntry(entry: PaletteEntry): void {
+    if (
+      (entry.type === 'ai' || entry.aiTask) &&
+      !this.planPaywall.requireFeature('ai_workflow_nodes')
+    ) {
+      this.picking.set(false);
+      return;
+    }
+    this.store.addStage(entry.type, entry.aiTask);
     this.picking.set(false);
   }
 

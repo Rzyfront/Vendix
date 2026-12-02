@@ -182,6 +182,26 @@ describe('ServicePlansService (QUI-1060)', () => {
       await expectCode(service.replacePaxPrices(11, []), 'SERVICE_PLAN_001');
       await expectCode(service.createDeparture(11, { departure_date: '2099-05-01', capacity: 5 }), 'SERVICE_PLAN_001');
     });
+
+    it('QUI-1090 B3: tramos, salidas y actividades devuelven el mensaje accionable sin cambiar código ni status', async () => {
+      const { service } = buildDb();
+      const calls = [
+        service.replacePaxPrices(11, []),
+        service.createDeparture(11, { departure_date: '2099-05-01', capacity: 5 }),
+        service.updateDeparture(11, 1, { capacity: 5 } as any),
+        service.createActivity(11, { day_number: 1, title: 'Caminata' } as any),
+        service.deleteActivity(11, 1),
+      ];
+      for (const call of calls) {
+        const error: any = await call.catch((e) => e);
+        expect(error.errorCode).toBe('SERVICE_PLAN_001');
+        expect(error.getStatus()).toBe(400);
+        expect(error.getResponse()).toMatchObject({
+          error_code: 'SERVICE_PLAN_001',
+          message: 'Guarda el servicio con tipo de cobro «Paquete» antes de cargar eventos o tramos.',
+        });
+      }
+    });
   });
 
   describe('salidas', () => {
@@ -294,6 +314,37 @@ describe('ServicePlansService (QUI-1060)', () => {
       ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_009', message: 'No hay una tarifa del plan para 6 personas.' });
     });
 
+    it('QUI-1090 S5: un plan sin tramos cobra el precio base del servicio', async () => {
+      const { service, tiers } = buildDb();
+      tiers.splice(0, tiers.length);
+      const result = await service.resolveBooking(
+        { ...planProduct, plan_departure_mode: 'on_demand', base_price: '350000.00' },
+        { date: '2099-07-01', pax_adults: 2 },
+      );
+      expect(result).toMatchObject({ totalPax: 2, price: 350_000, priceSource: 'base' });
+    });
+
+    it('QUI-1090 S5: con tramos cobra el tramo aunque el servicio tenga precio base', async () => {
+      const { service } = buildDb();
+      const result = await service.resolveBooking(
+        { ...planProduct, plan_departure_mode: 'on_demand', base_price: '350000.00' },
+        { date: '2099-07-01', pax_adults: 2 },
+      );
+      expect(result).toMatchObject({ price: 1_000_000, priceSource: 'tier' });
+    });
+
+    it('QUI-1090 S5: sin tramos el mínimo/máximo de personas se sigue validando', async () => {
+      const { service, tiers } = buildDb();
+      tiers.splice(0, tiers.length);
+      await expectCode(
+        service.resolveBooking(
+          { ...planProduct, plan_departure_mode: 'on_demand', plan_max_pax: 4, base_price: 350_000 },
+          { date: '2099-07-01', pax_adults: 5 },
+        ),
+        'SERVICE_PLAN_010',
+      );
+    });
+
     it('fuera del mínimo/máximo del plan', async () => {
       const { service } = buildDb();
       await expectCode(
@@ -342,6 +393,19 @@ describe('ServicePlansService (QUI-1060)', () => {
       const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
       expect(rejected.reason).toMatchObject({ errorCode: 'SERVICE_PLAN_008', message: 'No quedan cupos suficientes en este evento: quedan 0 cupos.' });
       expect(departures.find((d) => d.id === 1)!.seats_sold).toBe(10);
+    });
+
+    it('QUI-1090 S1: un evento con cupo 2 acepta 2 reservas y rechaza la 3.ª (también en reserva libre)', async () => {
+      const { service, prisma, departures } = buildDb();
+      departures.push({ id: 5, store_id: 1, product_id: 10, departure_date: new Date('2099-05-10T00:00:00.000Z'), capacity: 2, seats_sold: 0, price_override: null, status: 'open', notes: null });
+      const take = () => service.reserveSeatsInTx(prisma, { storeId: 1, productId: 10, departureId: 5, pax: 1 });
+      await take();
+      await take();
+      await expect(take()).rejects.toMatchObject({
+        errorCode: 'SERVICE_PLAN_008',
+        message: 'No quedan cupos suficientes en este evento: quedan 0 cupos.',
+      });
+      expect(departures.find((d) => d.id === 5)!.seats_sold).toBe(2);
     });
 
     it('una salida cerrada no vende cupos', async () => {

@@ -105,7 +105,19 @@ import {
   cancelCreditNoteConfirm,
   readCancelCreditNoteRequired,
 } from '../../utils/cancel-credit-note.util';
-import { SETTLED_PAYMENT_STATES_FE } from '../../utils/order-settlement.util';
+import {
+  SETTLED_PAYMENT_STATES_FE,
+  type WithholdingDisplayLine,
+  buildWithholdingDisplayLines,
+  summarizeOrderSettlement,
+  sumSettledPayments,
+} from '../../utils/order-settlement.util';
+
+/** Pagos ya asentados (sin reembolsos): base de «¿queda saldo por registrar?». */
+const CONFIRMED_PAYMENT_STATES_FE: ReadonlySet<string> = new Set([
+  'succeeded',
+  'captured',
+]);
 import { ERROR_MESSAGES } from '../../../../../../core/utils/error-messages';
 import { formatStockWarningSummary } from '../../../../../../core/utils/stock-shortage.util';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
@@ -292,6 +304,16 @@ import {
   type FiscalAlertEntry,
 } from '../../utils/fiscal-alert-dictionary';
 import { formatOrderLineQuantity } from '../../utils/order-line-quantity.util';
+import {
+  hasReceivedLodgingDeposit,
+  isLodgingDepositEvent,
+  isLodgingOrderClosed,
+  lodgingDepositDate,
+  lodgingDepositEventLabel,
+  lodgingDepositPaymentLabel,
+  onlyLodgingDepositSteps,
+  singleReceivedDeposit,
+} from './lodging-order-deposit.util';
 
 // Misma política de cobro que SHIPPING_METHOD_EXEMPT_DELIVERY_TYPES en
 // order-flow.service.ts: estas entregas no necesitan método de envío.
@@ -498,13 +520,61 @@ export function isOrderEligibleForSplitCreation(
   )
     return false;
   if (hasRefunds) return false;
-  const settled = (order.payments ?? [])
-    .filter(
-      (payment) =>
-        payment.state === 'succeeded' || payment.state === 'captured',
-    )
-    .reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
+  // QUI-576 / M1 — lo saldado incluye la retención practicada por el cliente.
+  const settled = sumSettledPayments(
+    order.payments,
+    CONFIRMED_PAYMENT_STATES_FE,
+  );
   return Number(order.grand_total || 0) - settled > 0.01;
+}
+
+/**
+ * Sin pago `pending` por confirmar y con saldo abierto (pagos asentados <
+ * total, excepto venta a crédito). QUI-576 / M1: lo asentado es
+ * `amount + withheld_amount`; la retención del cliente salda la orden.
+ */
+export function hasUnregisteredOrderBalance(
+  order: Pick<Order, 'payment_form' | 'payments' | 'grand_total'> | null,
+): boolean {
+  if (!order || order.payment_form === '2') return false;
+  const payments = order.payments ?? [];
+  if (payments.some((payment) => payment?.state === 'pending')) return false;
+  const settled = sumSettledPayments(payments, CONFIRMED_PAYMENT_STATES_FE);
+  return (Number(order.grand_total) || 0) - settled >= 0.01;
+}
+
+export interface OrderWithholdingSettlement {
+  lines: WithholdingDisplayLine[];
+  withheld: number;
+  received: number;
+  pending: number;
+}
+
+/**
+ * QUI-576 / M1 — Liquidación de una venta con retención practicada por el
+ * cliente agente retenedor. `null` sin retención (la vista queda idéntica).
+ * Total (intacto) · Retención (informativa, por tipo si se conoce) · Neto
+ * recibido (Σ amount) · Saldo pendiente = total − Σ(amount + retención).
+ */
+export function buildOrderWithholdingSettlement(
+  order: Pick<
+    Order,
+    'payments' | 'grand_total' | 'withholding_calculations'
+  > | null,
+): OrderWithholdingSettlement | null {
+  if (!order) return null;
+  const summary = summarizeOrderSettlement(order.payments);
+  if (!(summary.withheld > 0)) return null;
+  const total = Number(order.grand_total) || 0;
+  return {
+    lines: buildWithholdingDisplayLines(
+      summary.withheld,
+      order.withholding_calculations,
+    ),
+    withheld: summary.withheld,
+    received: summary.received,
+    pending: Math.max(0, Math.round((total - summary.settled) * 100) / 100),
+  };
 }
 
 /** Mirror the backend's settled-payment gate; UI is advisory, API remains authoritative. */
@@ -637,10 +707,8 @@ export function getUnpaidBalanceForFinish(
     SETTLED_PAYMENT_STATES_FE.has(p.state),
   );
   if (settledPayments.length === 0) return grand;
-  const settled = settledPayments.reduce(
-    (sum, p) => sum + Number(p.amount ?? 0),
-    0,
-  );
+  // QUI-576 / M1 — `amount + withheld_amount` (espejo de settledPaymentDecimal).
+  const settled = sumSettledPayments(settledPayments);
   if (settled >= grand - 0.01) return 0;
   return Math.max(0, Number(order.remaining_balance ?? 0));
 }
@@ -994,10 +1062,16 @@ export function orderEventLabel(
   >,
   formatAmount: (amount: number | string | null | undefined) => string,
 ): string {
+  if (isLodgingDepositEvent(evt)) {
+    return lodgingDepositEventLabel(evt, formatAmount);
+  }
   if (evt.event_type === 'state_changed') {
     return `Estado: ${orderStateLabel(evt.from_state)} → ${orderStateLabel(evt.to_state)}`;
   }
   if (evt.event_type === 'payment_registered') {
+    // QUI-1063 — pago que creó la aplicación del anticipo de la reserva.
+    const depositLabel = lodgingDepositPaymentLabel(evt, formatAmount);
+    if (depositLabel) return depositLabel;
     const amount = evt.amount != null ? formatAmount(evt.amount) : '';
     const rawMethod = evt.payload?.['method'];
     const method = typeof rawMethod === 'string' ? rawMethod : '';
@@ -1098,12 +1172,14 @@ export interface InvoiceCardView {
 }
 
 import { RecordDocumentsComponent } from '../../../../../../shared/components/record-documents/record-documents.component';
+import { OrderWithholdingCertificateComponent } from '../../components/order-withholding-certificate/order-withholding-certificate.component';
 
 @Component({
   selector: 'app-order-details-page',
   standalone: true,
   imports: [ProviderNamePipe, 
     RecordDocumentsComponent,
+    OrderWithholdingCertificateComponent,
     SplitAccountsPanelComponent,
     RouterModule,
     ReactiveFormsModule,
@@ -1372,9 +1448,7 @@ export class OrderDetailsPageComponent {
     ) {
       return false;
     }
-    const settled = (order.payments ?? [])
-      .filter((p) => SETTLED_PAYMENT_STATES_FE.has(p.state))
-      .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    const settled = sumSettledPayments(order.payments);
     const total = Number(order.grand_total) || 0;
     if (settled > 0 && total > 0 && settled >= total - 0.009) return false;
     return (order.order_items ?? []).some((i) => i.cancelled_at == null);
@@ -1894,19 +1968,19 @@ export class OrderDetailsPageComponent {
    * asentar, así que se abre Registrar pago (el backend lo exige con 409
    * `ORD_CONFIRM_PAYMENT_NO_PAYMENT_001`). UI advisory, API authoritative.
    */
-  readonly hasUnregisteredBalance = computed(() => {
-    const order = this.order();
-    if (!order || order.payment_form === '2') return false;
-    const payments = order.payments ?? [];
-    if (payments.some((payment) => payment?.state === 'pending')) return false;
-    const settled = payments
-      .filter(
-        (payment) =>
-          payment && ['succeeded', 'captured'].includes(String(payment.state)),
-      )
-      .reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0);
-    return (Number(order.grand_total) || 0) - settled >= 0.01;
-  });
+  readonly hasUnregisteredBalance = computed(() =>
+    hasUnregisteredOrderBalance(this.order()),
+  );
+
+  /**
+   * QUI-576 / M1 — Liquidación de una venta con retención practicada por el
+   * cliente agente retenedor. `null` sin retención (la vista queda idéntica).
+   * Total (intacto) · Retención (informativa, por tipo si se conoce) · Neto
+   * recibido (Σ amount) · Saldo pendiente = total − Σ(amount + retención).
+   */
+  readonly withholdingSettlement = computed(() =>
+    buildOrderWithholdingSettlement(this.order()),
+  );
   /** Fase 2 (paso 8): cobro manual pendiente → "Registrar pago" por `flow/pay`. */
   readonly isManualPayPending = computed(() =>
     isManualPaymentPending(this.order()),
@@ -2879,14 +2953,30 @@ export class OrderDetailsPageComponent {
         data: evt,
       }));
     }
-    return logs.map((log, i) => ({
+    const timezone = this.settingsFacade.timezone();
+    const steps: TimelineStep[] = logs.map((log, i) => ({
       key: `log-${i}`,
       label: this.getTimelineLabel(log),
       status:
         i === logs.length - 1 ? ('current' as const) : ('completed' as const),
-      date: this.formatDate(log.created_at),
+      // QUI-1063 — pasos del anticipo en la zona horaria de la tienda.
+      date: isLodgingDepositEvent(log)
+        ? lodgingDepositDate(log.created_at, timezone)
+        : this.formatDate(log.created_at),
       data: log,
     }));
+    // QUI-1063 — si la rama legacy solo trae pasos sintéticos del anticipo,
+    // la orden no tiene historial propio: se conserva «Orden Creada».
+    if (onlyLodgingDepositSteps(logs)) {
+      const order = this.order();
+      steps.unshift({
+        key: 'created',
+        label: 'Orden Creada',
+        status: 'completed' as const,
+        date: order ? this.formatDate(order.created_at) : '',
+      });
+    }
+    return steps;
   });
 
   readonly lifecycle_steps_timeline = computed<TimelineStep[]>(() =>
@@ -5916,6 +6006,12 @@ export class OrderDetailsPageComponent {
   }
 
   getTimelineLabel(log: any): string {
+    // QUI-1063 — paso sintético del libro de anticipos (no es audit_log).
+    if (isLodgingDepositEvent(log)) {
+      return lodgingDepositEventLabel(log, (amount) =>
+        this.currencyService.format(amount),
+      );
+    }
     const newState = log.new_values?.state;
     const oldState = log.old_values?.state;
 
@@ -5993,6 +6089,17 @@ export class OrderDetailsPageComponent {
     return orderEventLabel(evt, (amount) =>
       this.currencyService.format(amount),
     );
+  }
+
+  /** QUI-1063 — template access to the pure helpers. */
+  readonly isLodgingDepositEvent = isLodgingDepositEvent;
+  readonly singleReceivedDeposit = singleReceivedDeposit;
+  readonly hasReceivedLodgingDeposit = hasReceivedLodgingDeposit;
+  readonly isLodgingOrderClosed = isLodgingOrderClosed;
+
+  /** QUI-1063 — fecha del anticipo en la zona horaria de la tienda. */
+  lodgingDepositDate(value: string | Date | null | undefined): string {
+    return lodgingDepositDate(value, this.settingsFacade.timezone());
   }
 
   /** Thin delegator to the pure `orderEventActorLabel()`. */
@@ -7259,6 +7366,9 @@ export class OrderDetailsPageComponent {
         return 'Entregado';
       case 'cancelled':
         return 'Cancelado';
+      // QUI-761 — business day closed without delivery.
+      case 'expired':
+        return 'Vencido';
       default:
         return ks.status;
     }
@@ -7267,10 +7377,12 @@ export class OrderDetailsPageComponent {
   /**
    * Variante del badge compartido (`app-badge`) para el estado KDS de la
    * línea: pendiente neutro, en preparación amarillo, listo verde, entregado
-   * azul, cancelado rojo. Contraste AA en claro y oscuro.
+   * azul, cancelado rojo, vencido neutro. Contraste AA en claro y oscuro.
    */
   kitchenBadgeVariant(ks: { status: string }): BadgeVariant {
     switch (ks.status) {
+      case 'expired':
+        return 'neutral';
       case 'in_preparation':
         return 'warning';
       case 'ready':

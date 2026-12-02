@@ -9,6 +9,8 @@ import {
   Optional,
 } from '@nestjs/common';
 import { assertPlanDurationKeepsActivities } from '../reservations/service-plans/service-plan-duration.util';
+import { derivePlanDurationDays } from '../reservations/service-plans/service-plan-pricing.util';
+import { shouldDerivePlanDays } from '@common/utils/service-rules.util';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
 // El ranking de "más vendidos" NO define su propio criterio de venta: reutiliza
@@ -37,6 +39,7 @@ import { assertProductFitsLinkedStations } from '../service-stations/station-dur
 import { resolveLineTotals } from '../taxes/utils/tax-inclusive-math.util';
 import {
   calculateVariantFinalPrice,
+  resolveVariantEffectivePrice,
   extractTypedRates,
 } from '../taxes/utils/final-price.util';
 import { generateSlug, slugLookupCandidates } from '@common/utils/slug.util';
@@ -96,6 +99,7 @@ import {
 } from '@common/helpers/s3-path.helper';
 import { extractS3KeyFromUrl } from '@common/helpers/s3-url.helper';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { assertOptimisticPriceGuard } from './services/optimistic-price-guard';
 import { operationIsGoverned } from '../workflows/gates/approval-gate';
 import { ImageContext } from '@common/config/image-presets';
 import { AIEngineService } from '../../../ai-engine/ai-engine.service';
@@ -993,6 +997,45 @@ export class ProductsService {
   }
 
   /**
+   * QUI-1090 (B2): un paquete con duración guarda los días derivados de esa
+   * duración; el valor que mande el cliente se normaliza. Sin duración (o sin
+   * tipo paquete) se conserva `plan_duration_days` tal cual. Lee el valor
+   * efectivo: lo enviado o, al editar, lo guardado.
+   *
+   * QUI-1090 (P1-3): al editar solo se deriva cuando el DTO CAMBIA la duración
+   * o el tipo de precio. Renombrar o cambiar el precio de un plan de QUI-1060
+   * (p. ej. 2880 min con 3 días/2 noches) no le reescribe los días.
+   */
+  private normalizePlanDurationDays(
+    dto: Record<string, any>,
+    existing?: {
+      service_pricing_type?: string | null;
+      service_duration_minutes?: number | null;
+      service_duration_unit?: string | null;
+    } | null,
+  ): void {
+    // QUI-1090 (r2-P2-1): regla compartida; una unidad NULL guardada cuenta como 'minute'.
+    if (!shouldDerivePlanDays(dto, existing)) return;
+    const derived = derivePlanDurationDays({
+      service_duration_unit:
+        dto.service_duration_unit !== undefined
+          ? dto.service_duration_unit
+          : (existing?.service_duration_unit ?? null),
+      service_pricing_type:
+        dto.service_pricing_type !== undefined
+          ? dto.service_pricing_type
+          : (existing?.service_pricing_type ?? null),
+      service_duration_minutes:
+        dto.service_duration_minutes !== undefined
+          ? dto.service_duration_minutes
+          : (existing?.service_duration_minutes ?? null),
+    });
+    if (derived != null) {
+      dto.plan_duration_days = derived;
+    }
+  }
+
+  /**
    * QUI-1060 modo Plan: noches ≤ días y mínimo de personas ≤ máximo, sobre el valor
    * efectivo (lo enviado o, al editar, lo guardado).
    */
@@ -1330,6 +1373,7 @@ export class ProductsService {
         sanitizedDto.product_type === ProductType.SERVICE &&
           !!sanitizedDto.requires_station,
       );
+      this.normalizePlanDurationDays(sanitizedDto);
       this.assertPlanFields(sanitizedDto);
       // A station-rate service with no booking mode would stay offline-only
       // ("provider_required"): default to free booking. An explicit value wins.
@@ -3568,6 +3612,8 @@ export class ProductsService {
             // QUI-1060: el modal de reservas decide con estos si pide fecha fin o es un plan.
             service_duration_unit: product.service_duration_unit,
             plan_duration_days: product.plan_duration_days,
+            // QUI-1090 (B1): hora de llegada informada en servicios de varios días.
+            service_arrival_time: product.service_arrival_time ?? null,
             image_url: signed_image_url || null,
             brand: product.brands,
             categories:
@@ -3800,6 +3846,8 @@ export class ProductsService {
           // QUI-1060: el modal de reservas decide con estos si pide fecha fin o es un plan.
           service_duration_unit: product.service_duration_unit,
           plan_duration_days: product.plan_duration_days,
+          // QUI-1090 (B1): hora de llegada informada en servicios de varios días.
+          service_arrival_time: product.service_arrival_time ?? null,
           image_url: signed_image_url || null,
           brand: product.brands,
           categories:
@@ -4132,6 +4180,8 @@ export class ProductsService {
       // QUI-1060: el editor recarga la ficha del plan desde este mapeo.
       plan_duration_days: product.plan_duration_days,
       plan_duration_nights: product.plan_duration_nights,
+      // QUI-1090 (B1)
+      service_arrival_time: product.service_arrival_time ?? null,
       plan_departure_mode: product.plan_departure_mode,
       plan_min_pax: product.plan_min_pax,
       plan_max_pax: product.plan_max_pax,
@@ -4354,6 +4404,21 @@ export class ProductsService {
       skip_embedding_event?: boolean;
       /** Hotelería edits its own "Noche – {type}" product (H0.2). */
       from_lodging?: boolean;
+      /**
+       * Optimistic guard (bulk relative price adjustments, QUI-754): the
+       * values the caller based its write on. Checked atomically inside the
+       * write transaction; if any changed, nothing is written and a conflict
+       * is thrown, so a relative adjustment never overwrites a concurrent edit.
+       */
+      expected_values?: Record<string, Prisma.Decimal | number | string | null>;
+      /**
+       * Incremental category change (bulk ADD/REMOVE, QUI-753): inserts the
+       * missing links (`skipDuplicates`) and deletes only the given ones,
+       * inside the write transaction, instead of rewriting the whole set. A
+       * concurrent change to other categories of the product is preserved.
+       * Ignored when the DTO carries `category_ids` (full replace).
+       */
+      category_delta?: { add: number[]; remove: number[] };
     },
   ): Promise<any> {
     // Fase 1: pure-ingredient sanitization. Idempotent.
@@ -4386,6 +4451,7 @@ export class ProductsService {
       const isStationService =
         effectiveProductType === ProductType.SERVICE && !!effectiveRequiresStation;
       this.assertRentalPricingMode(sanitizedDto.rental_pricing_mode, isStationService);
+      this.normalizePlanDurationDays(sanitizedDto, existingProduct);
       this.assertPlanFields(sanitizedDto, existingProduct);
       await this.assertPlanDurationChange(id, sanitizedDto, existingProduct);
       // A product that stops being a station service cannot keep a rental mode.
@@ -4810,6 +4876,21 @@ export class ProductsService {
 
       const result = await this.prisma.$transaction(
         async (prisma) => {
+          // Guardia optimista: UPDATE … WHERE id AND <valores esperados> toma
+          // el bloqueo de la fila y compara en un solo paso. 0 filas ⇒ alguien
+          // cambió el valor desde que se leyó: no se escribe nada.
+          // Probada contra Postgres real en
+          // `optimistic-price-guard.postgres.integration.spec.ts`.
+          const expected = options?.expected_values;
+          if (expected && Object.keys(expected).length > 0) {
+            await assertOptimisticPriceGuard(
+              prisma,
+              id,
+              existingProduct.store_id,
+              expected,
+            );
+          }
+
           // La conversión va PRIMERO y en la misma transacción: si algo no
           // divide exacto, el producto no llega a cambiar de unidad.
           if (pendingUomConversion) {
@@ -4854,6 +4935,42 @@ export class ProductsService {
                   product_id: id,
                   category_id: categoryId,
                 })),
+              });
+            }
+          }
+
+          // QUI-753 — ADD/REMOVE masivo: solo el delta, con scope de tienda.
+          const categoryDelta = options?.category_delta;
+          if (category_ids === undefined && categoryDelta) {
+            if (categoryDelta.remove.length > 0) {
+              await prisma.product_categories.deleteMany({
+                where: {
+                  product_id: id,
+                  category_id: { in: categoryDelta.remove },
+                  products: { store_id: existingProduct.store_id },
+                },
+              });
+            }
+            if (categoryDelta.add.length > 0) {
+              // El `tx` es el cliente base: la tienda va explícita.
+              const owned = await prisma.categories.count({
+                where: {
+                  id: { in: categoryDelta.add },
+                  store_id: existingProduct.store_id,
+                },
+              });
+              if (owned !== new Set(categoryDelta.add).size) {
+                throw new VendixHttpException(
+                  ErrorCodes.PROD_VALIDATE_001,
+                  'Alguna categoría no existe o no pertenece a la tienda',
+                );
+              }
+              await prisma.product_categories.createMany({
+                data: categoryDelta.add.map((categoryId) => ({
+                  product_id: id,
+                  category_id: categoryId,
+                })),
+                skipDuplicates: true,
               });
             }
           }
@@ -7139,10 +7256,8 @@ export class ProductsService {
    * sum tax rates locally.
    */
   calculateFinalPrice(product: any): number {
-    const basePrice =
-      product.is_on_sale && product.sale_price
-        ? Number(product.sale_price)
-        : Number(product.base_price);
+    // QUI-1090 (S4): misma escalera (y factor por hora) que el cobro POS.
+    const basePrice = resolveVariantEffectivePrice(null, product);
 
     // Fuente de la verdad (F-004): tasas tipadas por asignación con
     // precedencia canónica F-012 (ver `extractTypedRates`). Sin
@@ -7159,10 +7274,7 @@ export class ProductsService {
    * Tools call this instead of summing `tax_rates` locally.
    */
   getEffectiveTaxRate(product: any): number {
-    const base =
-      product?.is_on_sale && product?.sale_price
-        ? Number(product.sale_price)
-        : Number(product?.base_price ?? 0);
+    const base = resolveVariantEffectivePrice(null, product);
     if (!Number.isFinite(base) || base <= 0) return 0;
     const final = this.calculateFinalPrice(product);
     if (!Number.isFinite(final) || final <= base) return 0;
@@ -7218,6 +7330,9 @@ export class ProductsService {
         stock_unit: true,
         requires_booking: true,
         has_multiple_price_tiers: true,
+        // QUI-1090 (r3 P2-3): precio por hora × horas en la card de Vex.
+        service_pricing_type: true,
+        service_duration_minutes: true,
         brands: { select: { name: true } },
         // `is_inclusive`: ver findProductPricingForAgent.
         product_tax_assignments: {
@@ -7245,6 +7360,8 @@ export class ProductsService {
             sale_price: true,
             is_on_sale: true,
             track_inventory_override: true,
+            service_pricing_type: true,
+            service_duration_minutes: true,
             attributes: true,
             image_id: true,
           },
@@ -7274,6 +7391,10 @@ export class ProductsService {
         sale_price: true,
         track_inventory: true,
         has_multiple_price_tiers: true,
+        // QUI-1090 (r3 P2-3): precio por hora × horas en Vex.
+        product_type: true,
+        service_pricing_type: true,
+        service_duration_minutes: true,
         // `is_inclusive` en los tres niveles que lee `extractTypedRates`: sin
         // él, el IVA incluido se lee como adicional y el precio sube 19 %.
         product_tax_assignments: {
@@ -7302,6 +7423,8 @@ export class ProductsService {
             is_on_sale: true,
             sale_price: true,
             track_inventory_override: true,
+            service_pricing_type: true,
+            service_duration_minutes: true,
             attributes: true,
           },
         },

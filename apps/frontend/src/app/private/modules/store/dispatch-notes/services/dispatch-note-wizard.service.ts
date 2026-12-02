@@ -133,6 +133,8 @@ export class DispatchNoteWizardService {
 
   readonly routeMode = signal<WizardRouteMode>('none');
   readonly selectedRouteId = signal<number | null>(null);
+  /** Human label of the picked existing route (route_number · route_code) for the review step. */
+  readonly selectedRouteLabel = signal<string | null>(null);
   readonly newRouteDraft = signal<CreateDispatchFromOrderNewRouteDto | null>(null);
 
   // Plan Despacho Economía — FASE 7 paso 20.
@@ -469,6 +471,7 @@ export class DispatchNoteWizardService {
 
     this.routeMode.set('none');
     this.selectedRouteId.set(null);
+    this.selectedRouteLabel.set(null);
     this.newRouteDraft.set(null);
   }
 
@@ -522,16 +525,19 @@ export class DispatchNoteWizardService {
     this.routeMode.set(mode);
     if (mode === 'none') {
       this.selectedRouteId.set(null);
+      this.selectedRouteLabel.set(null);
       this.newRouteDraft.set(null);
     } else if (mode === 'existing') {
       this.newRouteDraft.set(null);
     } else if (mode === 'new') {
       this.selectedRouteId.set(null);
+      this.selectedRouteLabel.set(null);
     }
   }
 
-  setSelectedRouteId(routeId: number | null): void {
+  setSelectedRouteId(routeId: number | null, label: string | null = null): void {
     this.selectedRouteId.set(routeId);
+    this.selectedRouteLabel.set(routeId == null ? null : label);
   }
 
   setNewRouteDraft(draft: CreateDispatchFromOrderNewRouteDto | null): void {
@@ -588,6 +594,7 @@ export class DispatchNoteWizardService {
     this.details.set({ currency: 'COP' });
     this.routeMode.set('none');
     this.selectedRouteId.set(null);
+    this.selectedRouteLabel.set(null);
     this.newRouteDraft.set(null);
     this._resetParty();
   }

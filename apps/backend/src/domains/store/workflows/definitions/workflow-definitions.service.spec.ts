@@ -1,5 +1,6 @@
-import { VendixHttpException } from '@common/errors';
-import { WorkflowDefinitionsService } from './workflow-definitions.service';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { WORKFLOW_SCHEMA_V1 } from '@common/workflows/contract';
+import { WorkflowDefinitionsService, definitionHasAiNodes } from './workflow-definitions.service';
 import {
   buildWorkflowKit,
   seedDefinition,
@@ -448,6 +449,105 @@ describe('WorkflowDefinitionsService', () => {
       expect(await fail(svc.setEnabled(d.id, false))).toBeDefined();
       kit.db.rawHandlers.pop();
       expect((await svc.get(d.id)).is_enabled).toBe(true);
+    });
+  });
+  describe('QUI-1092: nodos de IA según el interruptor del plan', () => {
+    const aiFlow = () => ({
+      schema: WORKFLOW_SCHEMA_V1,
+      key: 'pqr',
+      name: 'PQR',
+      fields: [
+        { key: 'asunto', type: 'text', label: 'Asunto' },
+        {
+          key: 'tipo',
+          type: 'select',
+          label: 'Tipo',
+          options: [
+            { value: 'peticion', label: 'Petición' },
+            { value: 'queja', label: 'Queja' },
+          ],
+        },
+      ],
+      stages: [
+        {
+          key: 'inicio',
+          name: 'Inicio',
+          type: 'form',
+          start: true,
+          assignee: { kind: 'user', user_id: 1 },
+          form: { fields: ['asunto'] },
+          transitions: [{ to: 'ia', on: 'submit' }],
+        },
+        {
+          key: 'ia',
+          name: 'Clasificar con IA',
+          type: 'ai',
+          ai: { task: 'classify', instructions: 'Clasifica.', inputs: ['asunto'], outputs: ['tipo'] },
+          transitions: [{ to: 'fin', on: 'auto' }],
+        },
+        { key: 'fin', name: 'Fin', type: 'end', outcome: 'completed' },
+      ],
+    });
+    const denied = () =>
+      new VendixHttpException(ErrorCodes.PLAN_MODULE_NOT_INCLUDED, 'sin nodos de IA', {
+        reason: 'ai_workflow_nodes',
+      });
+    let planFeatures: { assertIncludes: jest.Mock; isEnabled: jest.Mock };
+    let gated: WorkflowDefinitionsService;
+
+    beforeEach(() => {
+      planFeatures = {
+        assertIncludes: jest.fn(async () => undefined),
+        isEnabled: jest.fn(async () => true),
+      };
+      gated = new WorkflowDefinitionsService(kit.prisma, planFeatures as any);
+    });
+
+    it('detecta los nodos de IA de un borrador crudo', () => {
+      expect(definitionHasAiNodes(aiFlow())).toBe(true);
+      expect(definitionHasAiNodes(purchaseDefinition())).toBe(false);
+      expect(definitionHasAiNodes(null)).toBe(false);
+      expect(definitionHasAiNodes({ stages: 'x' })).toBe(false);
+    });
+
+    it('plan sin nodos de IA: publicar responde 403 y el flujo sigue en borrador, sin versión', async () => {
+      planFeatures.assertIncludes.mockRejectedValue(denied());
+      const d = await gated.create({ name: 'PQR', key: 'pqr', definition: aiFlow() as any });
+      expect(await codeOf(gated.publish(d.id))).toBe('PLAN_MODULE_NOT_INCLUDED');
+      expect(planFeatures.assertIncludes).toHaveBeenCalledWith('ai_workflow_nodes', 1);
+      expect(kit.db.table('workflow_versions')).toHaveLength(0);
+      expect((await gated.get(d.id)).status).toBe('draft');
+      // The draft keeps its AI node: nothing is deleted.
+      expect(definitionHasAiNodes((await gated.getDraft(d.id)).definition)).toBe(true);
+    });
+
+    it('plan con nodos de IA: publica normal', async () => {
+      const d = await gated.create({ name: 'PQR', key: 'pqr', definition: aiFlow() as any });
+      const r = await gated.publish(d.id);
+      expect(r.version).toMatchObject({ version: 1 });
+      expect(planFeatures.assertIncludes).toHaveBeenCalledWith('ai_workflow_nodes', 1);
+    });
+
+    it('un flujo sin nodos de IA nunca consulta el interruptor', async () => {
+      const d = await gated.create({ name: 'Compra', key: 'purchase', definition: purchaseDefinition() as any });
+      await gated.publish(d.id);
+      await gated.setEnabled(d.id, false);
+      await gated.setEnabled(d.id, true);
+      expect(planFeatures.assertIncludes).not.toHaveBeenCalled();
+    });
+
+    it('encender o desarchivar un flujo publicado con IA exige el interruptor; apagarlo no', async () => {
+      const d = await gated.create({ name: 'PQR', key: 'pqr', definition: aiFlow() as any });
+      await gated.publish(d.id);
+      await gated.setEnabled(d.id, false);
+      planFeatures.assertIncludes.mockClear();
+      planFeatures.assertIncludes.mockRejectedValue(denied());
+      expect(await codeOf(gated.setEnabled(d.id, true))).toBe('PLAN_MODULE_NOT_INCLUDED');
+      expect(kit.db.table('workflow_definitions').find((r) => r.id === d.id)?.is_enabled).toBe(false);
+      await gated.setEnabled(d.id, false);
+      await gated.archive(d.id);
+      expect(await codeOf(gated.unarchive(d.id))).toBe('PLAN_MODULE_NOT_INCLUDED');
+      expect((await gated.get(d.id)).status).toBe('archived');
     });
   });
 });

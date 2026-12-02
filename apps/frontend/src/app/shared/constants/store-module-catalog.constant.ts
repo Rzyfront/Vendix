@@ -245,6 +245,20 @@ export const MODULE_ROUTES: Record<string, string> = {
  */
 export const MODULE_ROUTE_ALIASES: Record<string, string[]> = {
   ecommerce: ['/admin/apps/ecommerce'],
+  // QUI-680: the DIAN activation wizard is fiscal onboarding, open on every
+  // plan (since QUI-1092 no plan blocks any module); the plan only stops the emission. Longest
+  // prefix wins over `invoicing: '/admin/invoicing'`, for the URL guard and the
+  // access gate alike.
+  invoicing_dian_config: ['/admin/invoicing/activation'],
+  // QUI-680 (review P2-1): the fiscal wizard and its activation panel are
+  // onboarding (they were `/admin/settings/fiscal`), open on every plan:
+  // `settings` is plan exempt and wins over `fiscal_operations: '/admin/fiscal'`
+  // (longest prefix) in the enforced URL index and in the access gate alike.
+  // Why `settings` (also for panel_ui): the wizard is guarded by
+  // `fiscalManagementGuard`, i.e. the `*:settings:fiscal_status:write`
+  // permission, a Settings permission; whoever may run it administers
+  // Settings, not the fiscal operation tabs (`fiscal_operations`).
+  settings: ['/admin/fiscal/wizard', '/admin/fiscal/activation'],
   // P5.7: the parent key also governs every child route, so switching off
   // "Flujos" or "Documentos" closes the whole group. An instance opens from
   // "Mis tareas", the boards and the dossiers: it answers only to `flows`,
@@ -269,6 +283,24 @@ export const MODULE_ROUTE_ALIASES: Record<string, string[]> = {
     '/admin/documents/expiring',
     '/admin/documents/retention',
     '/admin/documents/templates',
+  ],
+};
+
+/**
+ * Routes governed by alternative module keys: the route opens when ANY of its
+ * keys is open (OR), unlike a route whose keys are parent and child (AND).
+ * Being more specific than the canonical route of its section, it only widens
+ * that exact screen; the rest of the section keeps its own key.
+ *
+ * QUI-1063: the payment requests screen confirms both service bookings and
+ * online hotel reservations, so a hotel-only store (no `orders_reservations`,
+ * service industry only) opens it through `hospitality_reservations`. The
+ * rest of `/admin/reservations/*` stays on `orders_reservations`.
+ */
+export const MODULE_ROUTE_ANY_OF: Record<string, string[]> = {
+  '/admin/reservations/payment-requests': [
+    'orders_reservations',
+    'hospitality_reservations',
   ],
 };
 
@@ -315,6 +347,8 @@ export const MODULE_GATE_ROUTES: Record<string, string[]> = {
   reports_payments: ['/admin/reports/payments'],
   reports_accounting: ['/admin/reports/accounting'],
   reports_payroll: ['/admin/reports/payroll'],
+  // The fiscal wizard routes answer to `settings` through
+  // `MODULE_ROUTE_ALIASES` (QUI-680), which this index also reads.
   settings: ['/admin/settings'],
   settings_ai_agents: ['/admin/settings/ai-agents'],
   help: ['/admin/help'],
@@ -367,10 +401,28 @@ export const ORG_MODULE_ROUTES: Record<string, string[]> = {
   fiscal_operations: ['/admin/fiscal'],
   purchase_orders: ['/admin/purchase-orders'],
   invoicing: ['/admin/invoicing'],
+  // QUI-680: fiscal onboarding (activation wizard, DIAN config, resolutions) is
+  // open on every plan (since QUI-1092 no plan blocks any module); the plan only stops emission.
+  invoicing_dian_config: ['/admin/invoicing/activation', '/admin/invoicing/dian-config'],
+  invoicing_resolutions: ['/admin/invoicing/resolutions'],
+  // QUI-680b: accounting configuration is fiscal onboarding, open on every
+  // plan (since QUI-1092 no plan blocks any module); longest prefix wins over `accounting`.
+  // Journal entries, cartera, taxes and consolidation stay on `accounting`.
+  accounting_chart_of_accounts: ['/admin/accounting/chart-of-accounts'],
+  accounting_fiscal_periods: ['/admin/accounting/fiscal-periods'],
+  accounting_account_mappings: [
+    '/admin/accounting/configuration/mappings',
+    '/admin/accounting/account-mappings',
+  ],
+  // The org payroll settings are a section of the `/admin/payroll` screen (no
+  // own route): they stay on `payroll`; the fiscal wizard configures them.
   payroll: ['/admin/payroll'],
   subscription: ['/admin/subscriptions'],
   settings_operating_scope: ['/admin/settings/operating-scope'],
   settings_fiscal_scope: ['/admin/settings/fiscal-scope'],
+  // QUI-680: fiscal wizard and activation panel, open on every plan (see the
+  // store index).
+  settings: ['/admin/fiscal/wizard', '/admin/fiscal/activation'],
 };
 
 function flatten(

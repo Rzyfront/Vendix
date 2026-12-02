@@ -5,6 +5,7 @@ import { tap, catchError } from 'rxjs/operators';
 import { AuthService } from './auth.service';
 import { Store } from '@ngrx/store';
 import * as AuthActions from '../store/auth/auth.actions';
+import { isBuilderPreviewFrame } from '../utils/builder-preview-frame.util';
 
 /**
  * Service that handles proactive token refresh before expiration.
@@ -22,6 +23,8 @@ export class TokenRefreshTimerService {
   private authService = inject(AuthService);
   private store = inject(Store);
   private destroyRef = inject(DestroyRef);
+  /** Whether this window is a builder preview frame (overridable in tests). */
+  inPreviewFrame: () => boolean = () => isBuilderPreviewFrame();
 
   constructor() {
     this.destroyRef.onDestroy(() => this.stopTimer());
@@ -33,6 +36,12 @@ export class TokenRefreshTimerService {
    */
   startTimer(expiresInMs: number): void {
     this.stopTimer();
+
+    // QUI-1091: a builder preview frame shares the editor's stored session;
+    // only the editor renews it, so both never rotate the same refresh token.
+    if (this.inPreviewFrame()) {
+      return;
+    }
 
     if (!expiresInMs || expiresInMs <= 0) {
       return;

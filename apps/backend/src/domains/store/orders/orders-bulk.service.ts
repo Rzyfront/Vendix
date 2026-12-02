@@ -240,7 +240,7 @@ export class OrdersBulkService {
         shipping_method_id: true,
         delivery_type: true,
         dispatch_fulfillment: true,
-        payments: { select: { state: true, amount: true } },
+        payments: { select: { state: true, amount: true, withheld_amount: true } },
         stores: { select: { industries: true } },
         order_items: {
           where: { cancelled_at: null },

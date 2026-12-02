@@ -27,6 +27,8 @@ import {
 } from '../../../../../../shared/components/index';
 
 import { PlanillasRutasService } from '../../services/planillas-rutas.service';
+import { AssignCarrierModalComponent } from '../assign-carrier-modal/assign-carrier-modal.component';
+import { canAssignCarrier } from '../../utils/carrier-assignment.util';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import {
@@ -66,6 +68,7 @@ const STATUS_COLORS: Record<string, string> = {
     EmptyStateComponent,
     CardComponent,
     SelectorComponent,
+    AssignCarrierModalComponent,
   ],
   template: `
     <div class="md:space-y-4">
@@ -172,6 +175,15 @@ const STATUS_COLORS: Record<string, string> = {
           </div>
         }
       </app-card>
+
+      @if (assignTarget(); as target) {
+        <app-assign-carrier-modal
+          [isOpen]="true"
+          (isOpenChange)="!$event && assignTarget.set(null)"
+          [route]="target"
+          (assigned)="onCarrierAssigned()"
+        />
+      }
     </div>
   `,
 })
@@ -192,6 +204,8 @@ export class PlanillasListComponent implements OnInit {
   readonly search = signal('');
   readonly statusFilter = signal<DispatchRouteStatus | ''>('');
   readonly filterValues = signal<FilterValues>({});
+  /** Route whose carrier is being assigned (QUI-660); null = modal closed. */
+  readonly assignTarget = signal<DispatchRoute | null>(null);
 
   readonly limit = signal(20);
   readonly limitOptions = [10, 20, 50, 100];
@@ -300,6 +314,13 @@ export class PlanillasListComponent implements OnInit {
       action: (route: DispatchRoute) => this.viewDetail.emit(route),
       variant: 'secondary',
     },
+    {
+      label: 'Asignar a repartidor',
+      icon: 'user-check',
+      action: (route: DispatchRoute) => this.assignTarget.set(route),
+      variant: 'ghost',
+      show: (route: DispatchRoute) => canAssignCarrier(route),
+    },
   ];
 
   readonly cardConfig: ItemListCardConfig = {
@@ -347,6 +368,11 @@ export class PlanillasListComponent implements OnInit {
   };
 
   ngOnInit() {
+    this.load();
+  }
+
+  onCarrierAssigned(): void {
+    this.assignTarget.set(null);
     this.load();
   }
 
@@ -436,7 +462,9 @@ export class PlanillasListComponent implements OnInit {
   getDriverName(route: DispatchRoute): string {
     if (route.driver_user) {
       const name = `${route.driver_user.first_name ?? ''} ${route.driver_user.last_name ?? ''}`.trim();
-      return name || '—';
+      if (!name) return '—';
+      // QUI-660: routes the carrier assembled from the pool vs panel routes.
+      return route.is_carrier_route ? `${name} (Repartos)` : name;
     }
     if (route.external_driver_name) {
       return `${route.external_driver_name} (ext.)`;

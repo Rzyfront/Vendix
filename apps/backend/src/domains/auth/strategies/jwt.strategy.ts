@@ -4,6 +4,11 @@ import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ConfigService } from '@nestjs/config';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { buildActiveUserRolesWhere } from '@common/utils/role-scope.util';
+import {
+  checkStoreAdminSession,
+  sessionIdleMinutes,
+  STORE_ADMIN_APP_TYPE,
+} from '../services/concurrent-sessions.service';
 
 // Domain scope claim — alineado con user_settings.app_type (app_type_enum).
 // Mantener este union manualmente sincronizado con prisma/schema.prisma → enum app_type_enum.
@@ -23,6 +28,7 @@ export interface JwtPayload {
   organization_id: number; // ✅ Scope de organización del token
   store_id?: number | null; // ✅ Scope de tienda del token (opcional)
   app_type: JwtAppType; // ✅ Scope de dominio del token (DomainScopeGuard)
+  sid?: string; // QUI-1093: llave de la sesión del dispositivo (refresh_tokens.session_key)
 }
 
 @Injectable()
@@ -83,6 +89,21 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         );
       }
 
+      // QUI-1093 — sesión de la app de administración de la tienda: si el
+      // owner la cerró para entrar (tope de sesiones del plan) cae en esta
+      // misma petición; si quedó inactiva deja de valer hasta renovarse por
+      // `auth/refresh`, donde se vuelve a validar el tope.
+      if (payload.sid && payload.app_type === STORE_ADMIN_APP_TYPE) {
+        const session = await checkStoreAdminSession(
+          this.prismaService,
+          payload.sid,
+          sessionIdleMinutes(process.env.SESSION_IDLE_RELEASE_MINUTES),
+        );
+        if (session !== 'ok') {
+          throw new UnauthorizedException('Sesión cerrada');
+        }
+      }
+
       // Buscar store si hay store_id en el token
       let stores: {
         id: number;
@@ -131,6 +152,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         organization_id: payload.organization_id, // ✅ Del TOKEN - Corregido
         store_id: payload.store_id || null, // ✅ Del TOKEN - Corregido
         app_type: payload.app_type, // ✅ Del TOKEN — DomainScopeGuard
+        session_key: payload.sid ?? null, // QUI-1093: sesión del dispositivo
         stores, // ✅ Objeto store con logo_url para el sidebar
         user_roles: userRoles, // ✅ Mantener para el middleware — ya scopeado a la tienda activa
         roles: userRoles.map((ur) => ur.roles?.name || ''),

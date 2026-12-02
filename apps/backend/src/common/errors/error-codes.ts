@@ -728,6 +728,24 @@ export const ErrorCodes = {
     devMessage:
       'The store is inactive: it cannot be opened nor receive users or customers',
   },
+  // QUI-1093: concurrent store-administration sessions capped by the plan.
+  AUTH_SESSION_LIMIT_001: {
+    code: 'AUTH_SESSION_LIMIT_001',
+    httpStatus: 403,
+    devMessage:
+      'The store reached the concurrent session limit of its plan',
+  },
+  AUTH_SESSION_LIMIT_OWNER_001: {
+    code: 'AUTH_SESSION_LIMIT_OWNER_001',
+    httpStatus: 409,
+    devMessage:
+      'The store reached the concurrent session limit of its plan: the owner must close a session to enter',
+  },
+  AUTH_SESSION_CLOSED_001: {
+    code: 'AUTH_SESSION_CLOSED_001',
+    httpStatus: 401,
+    devMessage: 'The session was closed by the store owner',
+  },
   AUTH_TOKEN_001: {
     code: 'AUTH_TOKEN_001',
     httpStatus: 401,
@@ -1773,6 +1791,45 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage:
       'The booking_id provided does not belong to this order / store.',
+  },
+  // QUI-1089 — the professional of a booking sent with the order was booked
+  // by someone else between scheduling and charging.
+  POS_BOOKING_SLOT_TAKEN: {
+    code: 'POS_BOOKING_SLOT_TAKEN',
+    httpStatus: 409,
+    devMessage:
+      'The provider already has an active booking overlapping the requested slot.',
+  },
+  // QUI-1089 / QUI-966 — a booking can only be created or linked to an order
+  // of the store in context.
+  BOOKING_ORDER_STORE_001: {
+    code: 'BOOKING_ORDER_STORE_001',
+    httpStatus: 422,
+    devMessage: 'The order_id does not belong to the store in context.',
+  },
+  // QUI-1089 r2 — PUT /items would cancel a booking that holds a deposit
+  // (service_deposits): its money is settled from Reservations, never here.
+  ORDER_BOOKING_HAS_DEPOSIT: {
+    code: 'ORDER_BOOKING_HAS_DEPOSIT',
+    httpStatus: 409,
+    devMessage:
+      'Removing this line would cancel a booking with a deposit; cancel it from Reservations.',
+  },
+  // QUI-1089 — booking blocks travel only with a new POS sale; an adopted
+  // order schedules its lines through PUT /store/orders/:id/items.
+  POS_BOOKING_ADOPTED_ORDER: {
+    code: 'POS_BOOKING_ADOPTED_ORDER',
+    httpStatus: 422,
+    devMessage:
+      'Line booking blocks are not accepted when charging an existing order.',
+  },
+  // QUI-1089 — the server cannot create the bookings that travel with the
+  // order (the booking service is not wired in this module).
+  POS_BOOKING_UNAVAILABLE: {
+    code: 'POS_BOOKING_UNAVAILABLE',
+    httpStatus: 503,
+    devMessage:
+      'OrderLineBookingsService is not available: the order cannot create its line bookings.',
   },
   // CP-POS-CREAR-EDITAR-COBRAR-001 — race en editor. Otro operador cambió la
   // orden de `created`/`draft` mientras editábamos. 409 porque la petición está
@@ -5072,6 +5129,12 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'Error calculating withholding tax',
   },
+  WHT_ORDER_WITHOUT_SUFFERED_WITHHOLDING: {
+    code: 'WHT_ORDER_WITHOUT_SUFFERED_WITHHOLDING',
+    httpStatus: 400,
+    devMessage:
+      'Esta venta no tiene retención del cliente; no requiere certificado de retención.',
+  },
 
   // Exogenous Reports
   EXO_REPORT_NOT_FOUND: {
@@ -6581,9 +6644,11 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'Este módulo no está disponible para la industria de tu tienda.',
   },
-  // Plan access matrix (plan_module_rules): the store's plan does not include
-  // the module. `details` = { module, current_plan, required_plans,
-  // upgrade_url }; the panel paints the module paywall from it.
+  // The plan in force has a switch off: emission (QUI-680b, reason
+  // 'emission') or a QUI-1092 feature (reason 'ai_workflow_nodes' |
+  // 'vex_editor' | 'auto_accounting'). No plan blocks a module any more. `details` = { module,
+  // current_plan, required_plans, upgrade_url, reason }; the panel paints the
+  // upgrade paywall from it.
   PLAN_MODULE_NOT_INCLUDED: {
     code: 'PLAN_MODULE_NOT_INCLUDED',
     httpStatus: 403,
@@ -6789,6 +6854,8 @@ export const ErrorCodes = {
   // tiene cerrados (sin horario configurado para ese día de la semana).
   SERVICE_PLAN_028: { code: 'SERVICE_PLAN_028', httpStatus: 400, devMessage: 'La tienda no atiende ese día: elige una fecha de salida en un día laborable.' },
   SERVICE_BOOKING_END_DATE_001: { code: 'SERVICE_BOOKING_END_DATE_001', httpStatus: 400, devMessage: 'La fecha de fin no puede ser anterior a la fecha de inicio.' },
+  // QUI-1090 (P2-6): un servicio que no se reserva por fecha necesita la hora de inicio.
+  SERVICE_BOOKING_START_TIME_001: { code: 'SERVICE_BOOKING_START_TIME_001', httpStatus: 400, devMessage: 'Elige la hora de inicio.' },
   STATION_BOOKING_010: { code: 'STATION_BOOKING_010', httpStatus: 409, devMessage: 'Esta estación cobra anticipo: reserva desde el flujo de reservas, no desde el carrito.' },
   STATION_BOOKING_011: { code: 'STATION_BOOKING_011', httpStatus: 400, devMessage: 'Una serie recurrente no se permite en estaciones con cobro para reservar o anticipo obligatorio.' },
   STATION_BOOKING_012: { code: 'STATION_BOOKING_012', httpStatus: 409, devMessage: 'La reserva tiene un cobro recibido: elige si devolverlo, dejarlo como saldo a favor o retenerlo.' },
@@ -8197,6 +8264,13 @@ export const ErrorCodes = {
     code: 'KITCHEN_TICKET_ALREADY_CANCELLED',
     httpStatus: 409,
     devMessage: 'Este plato ya fue cancelado en cocina',
+  },
+  // QUI-761 — el ticket venció al cerrar el día de negocio sin entregarse
+  // (estado terminal `expired`); ninguna transición de cocina lo reabre.
+  KITCHEN_TICKET_EXPIRED: {
+    code: 'KITCHEN_TICKET_EXPIRED',
+    httpStatus: 409,
+    devMessage: 'Este plato venció al cerrar el día de negocio y ya no admite cambios en cocina',
   },
   KITCHEN_TICKET_ALREADY_IN_PREPARATION: {
     code: 'KITCHEN_TICKET_ALREADY_IN_PREPARATION',

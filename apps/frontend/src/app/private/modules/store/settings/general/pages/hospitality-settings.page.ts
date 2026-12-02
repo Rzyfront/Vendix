@@ -22,6 +22,7 @@ const DEFAULT_HOSPITALITY: HospitalitySettings = {
   room_charge_origin: 'Restaurante',
   folio_invoice_verification: true,
   booking_hold_minutes: 15,
+  payment_resubmit_minutes: 120,
   ical_import_interval_minutes: 15,
   guest_email_confirmation: true,
   guest_email_pre_arrival: true,

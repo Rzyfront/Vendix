@@ -353,6 +353,16 @@ export class PaymentCollectorComponent implements OnInit {
     const delta = this.toCents(tipNow) - this.toCents(this.lastAppliedTipToLegs);
     this.lastAppliedTipToLegs = tipNow;
     if (delta === 0) return;
+    this.suppressLegEdit = true;
+    try {
+      this.applyTipDeltaToLegs(delta);
+    } finally {
+      this.suppressLegEdit = false;
+      this.legOneSyncedCents = this.toCents(this.legsForm.at(0).controls.amount.value);
+    }
+  }
+
+  private applyTipDeltaToLegs(delta: number): void {
     const last = this.legsForm.length - 1;
     if (delta > 0) {
       const cents = this.toCents(this.legsForm.at(last).controls.amount.value);
@@ -646,6 +656,24 @@ export class PaymentCollectorComponent implements OnInit {
   readonly multiEnabled = signal<boolean>(false);
   /** Backend cap mirrored: `payments[]` accepts 2..5 legs (`@ArrayMaxSize(5)`). */
   readonly maxMultiLegs = 5;
+  /**
+   * QUI-576 (P2-1) — true en cuanto el cajero cambia a mano el monto del
+   * tramo 1. Mientras sea false y exista un solo tramo, el tramo 1 sigue a
+   * `effectiveTotal()` (p. ej. el neto con retención que llega un ciclo
+   * después de activar Multimétodo). Mismo patrón que {@link manuallyEditedCash}.
+   */
+  readonly manuallyEditedLegs = signal<boolean>(false);
+  /** Último monto (centavos) que el código escribió en el tramo 1. */
+  private legOneSyncedCents: number | null = null;
+  /** Guarda las escrituras programáticas para que no marquen edición manual. */
+  private suppressLegEdit = false;
+  /**
+   * QUI-576 (P3-5) — al pasar de 1 a 2 tramos el total puede cambiar (un solo
+   * tramo Wallet cobra el bruto; con dos tramos se cobra el neto). Si el
+   * tramo 1 no fue editado a mano, se resincroniza al nuevo
+   * `effectiveTotal()` mientras el tramo 2 siga en 0.
+   */
+  private resyncLegOneAfterAdd = false;
 
   /**
    * Per-leg controls. Created/destroyed ONLY from event-handler methods
@@ -848,6 +876,49 @@ export class PaymentCollectorComponent implements OnInit {
         if ((this.cashReceivedControl.value ?? 0) !== total) {
           this.setCashProgrammatic(total);
         }
+      });
+    });
+
+    // QUI-576 (P2-1) — una edición del monto del tramo 1 que NO hizo el código
+    // (seed, propina, sync) es del cajero: desde ahí el tramo 1 no se re-siembra.
+    this.legsForm.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => {
+        if (this.suppressLegEdit || this.legsForm.length === 0) return;
+        if (this.legOneSyncedCents === null) return;
+        const cents = this.toCents(this.legsForm.at(0).controls.amount.value);
+        if (cents !== this.legOneSyncedCents) this.manuallyEditedLegs.set(true);
+      });
+
+    // QUI-576 (P2-1) — con un solo tramo sin edición manual, el tramo 1 sigue
+    // a effectiveTotal() (el [amount] del padre llega un ciclo después de
+    // activar Multimétodo, o el preview de retención resuelve tarde). Solo
+    // rastrea effectiveTotal(); todo lo demás va en untracked().
+    effect(() => {
+      const total = this.effectiveTotal();
+      untracked(() => {
+        if (!this.multiEnabled()) return;
+        if (this.manuallyEditedLegs()) {
+          this.resyncLegOneAfterAdd = false;
+          return;
+        }
+        if (this.resyncLegOneAfterAdd) {
+          // Un solo intento por cada 1 → 2: la bandera se apaga en el primer
+          // paso del effect, resincronice o no.
+          this.resyncLegOneAfterAdd = false;
+          if (this.legsForm.length === 2) {
+            const second = this.toCents(this.legsForm.at(1).controls.amount.value);
+            if (second === 0) this.writeLegOneProgrammatic(total);
+            return;
+          }
+        }
+        if (this.legsForm.length !== 1) return;
+        const current = this.toCents(this.legsForm.at(0).controls.amount.value);
+        if (current === this.toCents(total)) {
+          this.legOneSyncedCents = current;
+          return;
+        }
+        this.writeLegOneProgrammatic(total);
       });
     });
 
@@ -1079,10 +1150,13 @@ export class PaymentCollectorComponent implements OnInit {
     if (on && !this.config().allowMultiTender) return;
     if (on === this.multiEnabled()) return;
     this.multiEnabled.set(on);
+    this.manuallyEditedLegs.set(false);
+    this.resyncLegOneAfterAdd = false;
     if (on) this.seedFirstLeg();
     else {
       this.legsForm.clear();
       this.lastAppliedTipToLegs = 0;
+      this.legOneSyncedCents = null;
     }
   }
 
@@ -1096,6 +1170,16 @@ export class PaymentCollectorComponent implements OnInit {
     const rowId = this.methodRowId(method);
     if (rowId == null) return;
     const amount = Math.max(0, this.remaining());
+    // QUI-576 (P3-5) — 1 → 2 tramos con el tramo 1 sin editar: el effect lo
+    // resincroniza si el total cambia por el número de tramos. Solo cambia
+    // cuando el tramo 1 era un método no directo (Wallet, Wompi o contra
+    // entrega: un solo tramo así cobra el bruto, dos tramos cobran el neto).
+    // Con un tramo 1 directo el total no cambia y la bandera no se arma, así
+    // un cambio posterior del total (p. ej. la propina) no reescribe el tramo 1.
+    this.resyncLegOneAfterAdd =
+      this.legsForm.length === 1 &&
+      !this.manuallyEditedLegs() &&
+      this.isNonDirectLegMethod(this.legMethod(0));
     this.legsForm.push(
       this.createLegGroup({
         storePaymentMethodId: rowId,
@@ -1110,6 +1194,7 @@ export class PaymentCollectorComponent implements OnInit {
     if (!this.multiEnabled()) return;
     if (this.legsForm.length <= 1) return;
     if (index < 0 || index >= this.legsForm.length) return;
+    this.resyncLegOneAfterAdd = false;
     this.legsForm.removeAt(index);
   }
 
@@ -1123,6 +1208,20 @@ export class PaymentCollectorComponent implements OnInit {
     const group = this.legGroupOrNull(index);
     if (!group) return null;
     return this.legMethodById(group.controls.storePaymentMethodId.value);
+  }
+
+  /**
+   * QUI-576 — método no directo (Wallet, Wompi o contra entrega). Como tramo
+   * único cobra el bruto; misma regla que `resolvePosWithholdingToCollect`.
+   */
+  private isNonDirectLegMethod(method: PaymentMethod | null): boolean {
+    if (!method) return false;
+    return (
+      method.type === PaymentMethodType.WALLET ||
+      method.type === PaymentMethodType.WOMPI ||
+      method.type === PaymentMethodType.CASH_ON_DELIVERY ||
+      method.processingMode === 'ON_DELIVERY'
+    );
   }
 
   /**
@@ -1443,13 +1542,30 @@ export class PaymentCollectorComponent implements OnInit {
     const total = this.effectiveTotal();
     // El total sembrado ya incluye la propina vigente.
     this.lastAppliedTipToLegs = this.tipAmount();
-    this.legsForm.push(
-      this.createLegGroup({
-        storePaymentMethodId: rowId,
-        amount: total,
-        amountReceived: method.type === PaymentMethodType.CASH ? total : null,
-      }),
-    );
+    this.suppressLegEdit = true;
+    try {
+      this.legsForm.push(
+        this.createLegGroup({
+          storePaymentMethodId: rowId,
+          amount: total,
+          amountReceived: method.type === PaymentMethodType.CASH ? total : null,
+        }),
+      );
+    } finally {
+      this.suppressLegEdit = false;
+      this.legOneSyncedCents = this.toCents(total);
+    }
+  }
+
+  /** QUI-576 (P2-1) — escribe el tramo 1 sin marcarlo como edición manual. */
+  private writeLegOneProgrammatic(total: number): void {
+    this.suppressLegEdit = true;
+    try {
+      this.setLegAmount(0, total);
+    } finally {
+      this.suppressLegEdit = false;
+      this.legOneSyncedCents = this.toCents(total);
+    }
   }
 
   /** Map one form row to its `PaymentLeg` (method resolved, change derived). */
@@ -1674,6 +1790,9 @@ export class PaymentCollectorComponent implements OnInit {
     this.multiEnabled.set(false);
     this.legsForm.clear();
     this.lastAppliedTipToLegs = 0;
+    this.manuallyEditedLegs.set(false);
+    this.resyncLegOneAfterAdd = false;
+    this.legOneSyncedCents = null;
     this.suggestedTipAccepted.set(false);
     this.subStep.set(0);
     this.amountCollapsed.set(false);

@@ -21,6 +21,7 @@ export type ServiceCardData = Pick<
   | 'image_url'
   | 'service_duration_minutes'
   | 'service_duration_unit'
+  | 'service_arrival_time'
   | 'service_modality'
   | 'requires_booking'
   | 'is_plan'
@@ -93,6 +94,7 @@ export function mapEcommerceServiceToCard(service: EcommerceProduct): ServiceCar
     image_url: service.image_url,
     service_duration_minutes: service.service_duration_minutes,
     service_duration_unit: service.service_duration_unit,
+    service_arrival_time: service.service_arrival_time ?? null,
     service_modality: service.service_modality,
     requires_booking: service.requires_booking,
     is_plan: service.is_plan,

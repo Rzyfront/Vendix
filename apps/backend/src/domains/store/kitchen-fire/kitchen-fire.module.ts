@@ -13,6 +13,7 @@ import { OrderHistoryModule } from '../orders/order-history/order-history.module
 import { AccountingModule } from '../accounting/accounting.module';
 import { KitchenFireController } from './kitchen-fire.controller';
 import { KitchenFireService } from './kitchen-fire.service';
+import { KitchenTicketExpiryJob } from './jobs/kitchen-ticket-expiry.job';
 
 /**
  * KitchenFireModule — Restaurant Suite Fase D + F
@@ -31,6 +32,8 @@ import { KitchenFireService } from './kitchen-fire.service';
  *     la sesión abierta desde los handlers de gestión de ticket.
  *   - OrderHistoryModule: OrderHistoryService — registra `kitchen_fired` en
  *     `order_events` dentro del tx del fire/resend.
+ *   - PrismaModule:       StoreContextRunner — QUI-761 `KitchenTicketExpiryJob`
+ *     vence los tickets vivos de días de negocio ya cerrados.
  *
  * Exports KitchenFireService for other domains that want to peek at
  * kitchen tickets.
@@ -48,7 +51,7 @@ import { KitchenFireService } from './kitchen-fire.service';
     AccountingModule,
   ],
   controllers: [KitchenFireController],
-  providers: [KitchenFireService],
+  providers: [KitchenFireService, KitchenTicketExpiryJob],
   exports: [KitchenFireService],
 })
 export class KitchenFireModule implements OnModuleInit {

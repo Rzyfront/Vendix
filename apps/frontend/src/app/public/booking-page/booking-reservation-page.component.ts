@@ -22,7 +22,8 @@ const POLL_MS = 5000;
 const MAX_POLLS = 24; // ~2 minutes, same as the reservation status
 
 /**
- * `/hotel/reserva/:id` of the booking domain — the payment return page.
+ * `/hotel/reserva/:id` of the booking domain — where the store's payment
+ * page sends the guest back ("Ver mi reserva", QUI-1063).
  * Above, the PMS reservation status of the ecommerce (unchanged: it polls
  * while the payment confirms). Below, the online check-in of the PMS (H8.1)
  * for the guest who booked: open once the reservation is confirmed and until

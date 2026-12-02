@@ -282,12 +282,31 @@ describe('PosPaymentService.processSaleWithPayment — prior table status', () =
     expect(payload.amount_received).toBe(1100);
   });
 
-  it('defaults cash received to payable total including the tip', async () => {
+  // QUI-576 (P2-2): sin `cashReceived` el POS omite `amount_received` y el
+  // backend usa el total a cobrar (grand_total con propina, menos la retención
+  // sufrida si la hay). Con `cashReceived` se manda tal cual.
+  it('omits amount_received without cashReceived so the backend uses the payable total', async () => {
     post.and.returnValue(of({ data: { success: true, order: { id: 1124 } } }));
     await firstValueFrom(service.processSaleWithPayment(cart, {
       ...request, tip_amount: 100,
     }, 'current_user'));
-    expect(post.calls.mostRecent().args[1].amount_received).toBe(1100);
+    expect('amount_received' in post.calls.mostRecent().args[1]).toBeFalse();
+  });
+
+  // QUI-576 (P1-4): el POS web declara que cobra el neto a un agente
+  // retenedor; sin la bandera el backend cobra el bruto (POS móvil).
+  it('flags the contado sale to collect net of the suffered withholding', async () => {
+    post.and.returnValue(of({ data: { success: true, order: { id: 1124 } } }));
+    await firstValueFrom(service.processSaleWithPayment(cart, request, 'current_user'));
+    expect(post.calls.mostRecent().args[1].collect_net_of_withholding).toBeTrue();
+  });
+
+  it('sends amount_received when the cashier typed the cash received', async () => {
+    post.and.returnValue(of({ data: { success: true, order: { id: 1124 } } }));
+    await firstValueFrom(service.processSaleWithPayment(cart, {
+      ...request, tip_amount: 100, cashReceived: 2000,
+    }, 'current_user'));
+    expect(post.calls.mostRecent().args[1].amount_received).toBe(2000);
   });
 });
 
@@ -370,6 +389,8 @@ describe('PosPaymentService.processShippingSale — B7 nota de envío + B11 cobr
     expect(payload.payments).toBeUndefined();
     expect(payload.store_payment_method_id).toBe(1);
     expect(payload.amount_received).toBe(2000);
+    // QUI-576 (P1-4) — el envío de contado también cobra el neto.
+    expect(payload.collect_net_of_withholding).toBeTrue();
   });
 
   it('adds tip fields to a delivery multi-tender sale without adding tip to shipping', async () => {
@@ -390,11 +411,12 @@ describe('PosPaymentService.processShippingSale — B7 nota de envío + B11 cobr
     expect(payload.payments[1].amount).toBe(600);
   });
 
-  it('defaults delivery cash received to shipping plus tip', async () => {
+  // QUI-576 (P2-2): sin `cashReceived` se omite y el backend usa el total a cobrar.
+  it('omits delivery amount_received without cashReceived', async () => {
     await firstValueFrom(service.processShippingSale(cart(), shipping, {
       paymentMethod: { id: '1', type: 'cash' }, tip_amount: 100,
     } as any, 'current_user'));
-    expect(post.calls.mostRecent().args[1].amount_received).toBe(1600);
+    expect('amount_received' in post.calls.mostRecent().args[1]).toBeFalse();
   });
 });
 
@@ -779,5 +801,158 @@ describe('PosPaymentService.mapCartItemForPos — stock_units_consumed', () => {
   it('presentación sigue enviando paquetes × empaque', () => {
     const line = map({ quantity: 3, units_per_package: 12, is_package_unit: true });
     expect(line.stock_units_consumed).toBe(36);
+  });
+});
+
+// QUI-1089 — the schedule of a service line travels with the sale: the
+// backend creates the reservations in the same transaction as the order.
+describe('PosPaymentService.processSaleWithPayment — agenda con la orden (QUI-1089)', () => {
+  let service: PosPaymentService;
+  let post: jasmine.Spy;
+
+  const serviceLine = (id: string, productId: number, requiresStation: boolean, booking?: any) => ({
+    id,
+    itemType: 'product',
+    product: { id: String(productId), name: `Servicio ${productId}`, requires_station: requiresStation },
+    quantity: 1,
+    unitPrice: 500,
+    finalPrice: 500,
+    totalPrice: 500,
+    taxAmount: 0,
+    ...(booking ? { booking } : {}),
+  });
+  const stationSchedule = {
+    station_id: 3,
+    provider_id: 7,
+    station_name: 'Rampa 1',
+    date: '2026-12-02',
+    start_time: '09:00',
+    end_time: '09:30',
+    notes: 'Cliente nuevo',
+    service_location_type: 'shop',
+  };
+  const plainSchedule = { date: '2026-12-03', start_time: '10:00', end_time: '10:45' };
+  const cart = (items: any[], extra: Record<string, any> = {}) =>
+    ({
+      items,
+      customer: { id: 9, first_name: 'Cliente', last_name: 'POS' },
+      summary: { subtotal: 1000, taxAmount: 0, total: 1000 },
+      appliedDiscounts: [],
+      pendingBookings: [],
+      linkedOrderId: null,
+      ...extra,
+    }) as unknown as CartState;
+  const request = { paymentMethod: { id: '1', type: 'cash' }, isAnonymousSale: false } as any;
+
+  beforeEach(() => {
+    post = jasmine.createSpy('post').and.returnValue(of({
+      data: { success: true, order: { id: 1124 } },
+    }));
+    service = new PosPaymentService(
+      { post } as any,
+      { getUserId: () => 1, getStoreIdOrThrow: () => 1 } as any,
+      { isEnabled: false, getRegisterId: () => null } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+  });
+
+  it('two scheduled lines (one with station) both carry `booking`; booking_ids excludes 0', async () => {
+    await firstValueFrom(service.processSaleWithPayment(
+      cart(
+        [
+          serviceLine('a', 968, true, stationSchedule),
+          serviceLine('b', 970, false, plainSchedule),
+          serviceLine('c', 1, false),
+        ],
+        {
+          pendingBookings: [
+            { id: 0, product_id: 968 },
+            { id: 0, product_id: 970 },
+            { id: 55, product_id: 2 },
+          ],
+        },
+      ),
+      request,
+      'current_user',
+    ));
+    const payload = post.calls.mostRecent().args[1];
+    expect(payload.order_id).toBeUndefined();
+    expect(payload.items[0].booking).toEqual({
+      station_id: 3,
+      provider_id: 7,
+      date: '2026-12-02',
+      start_time: '09:00',
+      end_time: '09:30',
+      notes: 'Cliente nuevo',
+      service_location_type: 'shop',
+    });
+    expect(payload.items[1].booking).toEqual({
+      date: '2026-12-03',
+      start_time: '10:00',
+      end_time: '10:45',
+    });
+    expect(payload.items[2].booking).toBeUndefined();
+    expect(payload.booking_ids).toEqual([55]);
+  });
+
+  it('a line whose booking is already saved sends no new `booking`', async () => {
+    await firstValueFrom(service.processSaleWithPayment(
+      cart([serviceLine('a', 968, true, { ...stationSchedule, booking_id: 41 })]),
+      request,
+      'current_user',
+    ));
+    expect(post.calls.mostRecent().args[1].items[0].booking).toBeUndefined();
+  });
+
+  it('with linkedOrderId (order in progress) a saved booking travels as id, never as `booking`', async () => {
+    await firstValueFrom(service.processSaleWithPayment(
+      cart([serviceLine('a', 968, true, { ...stationSchedule, booking_id: 41 })], {
+        linkedOrderId: 41,
+        pendingBookings: [{ id: 41, product_id: 968, date: '2026-12-02', start_time: '09:00', end_time: '09:30' }],
+      }),
+      request,
+      'current_user',
+      null, null, true, true,
+    ));
+    const payload = post.calls.mostRecent().args[1];
+    expect(payload.order_id).toBe(41);
+    expect(payload.items[0].booking).toBeUndefined();
+  });
+
+  // QUI-1089 r2 P2-3: the unsaved schedule is not dropped silently.
+  it('with linkedOrderId and an unsaved schedule the charge stops with a message (nothing sent)', async () => {
+    await expectAsync(
+      firstValueFrom(service.processSaleWithPayment(
+        cart([serviceLine('a', 968, true, stationSchedule)], { linkedOrderId: 41 }),
+        request,
+        'current_user',
+        null, null, true, true,
+      )),
+    ).toBeRejectedWithError(/aún no está guardada en la orden/);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('schedule first, add add-ons later: the sale and the draft are blocked with the rule message (nothing sent)', async () => {
+    const withOptions = { ...serviceLine('o', 1, false), option_ids: [77] };
+    const blocked = cart([serviceLine('a', 968, true, stationSchedule), withOptions]);
+    await expectAsync(
+      firstValueFrom(service.processSaleWithPayment(blocked, request, 'current_user')),
+    ).toBeRejectedWithError(/adiciones/);
+    await expectAsync(
+      firstValueFrom(service.saveDraft(blocked, 'current_user')),
+    ).toBeRejectedWithError(/adiciones/);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('a new station schedule is ready to charge: the sale is not blocked by the pre-pay guard', async () => {
+    const result = await firstValueFrom(service.processSaleWithPayment(
+      cart([serviceLine('a', 968, true, stationSchedule)]),
+      request,
+      'current_user',
+    ));
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(result.order?.id).toBe(1124);
   });
 });

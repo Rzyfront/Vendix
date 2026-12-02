@@ -88,6 +88,30 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
                 <h2 class="text-sm font-medium text-text-secondary mb-1">Período de gracia</h2>
                 <p class="text-text-primary">{{ plan()!.grace_threshold_days }} días</p>
               </div>
+              <div>
+                <h2 class="text-sm font-medium text-text-secondary mb-1">
+                  Emisión de documentos electrónicos y nómina electrónica
+                </h2>
+                <p class="text-text-primary">{{ emissionLabel() }}</p>
+              </div>
+              <div>
+                <h2 class="text-sm font-medium text-text-secondary mb-1">Vex en los editores de diseño</h2>
+                <p class="text-text-primary" data-testid="plan-switch-vex-editor">
+                  {{ plan()!.vex_editor_enabled ? 'Incluido' : 'No incluido' }}
+                </p>
+              </div>
+              <div>
+                <h2 class="text-sm font-medium text-text-secondary mb-1">Contabilidad automática</h2>
+                <p class="text-text-primary" data-testid="plan-switch-auto-accounting">
+                  {{ plan()!.auto_accounting_enabled ? 'Incluida' : 'No incluida' }}
+                </p>
+              </div>
+              <div>
+                <h2 class="text-sm font-medium text-text-secondary mb-1">
+                  Usuarios conectados a la vez
+                </h2>
+                <p class="text-text-primary">{{ concurrentSessionsLabel() }}</p>
+              </div>
             </div>
 
             <div>
@@ -268,6 +292,21 @@ export class PlanDetailComponent {
 
   readonly plan = signal<SubscriptionPlan | null>(null);
   readonly loading = signal(true);
+
+  /** QUI-680b: tri-state emission flag of the plan. */
+  readonly emissionLabel = computed(() => {
+    const value = this.plan()?.electronic_emission_enabled;
+    return value === true
+      ? 'Incluida'
+      : value === false
+        ? 'No incluida'
+        : 'Sin definir — no restringe';
+  });
+  /** QUI-1093: concurrent store-administration sessions; NULL = unlimited. */
+  readonly concurrentSessionsLabel = computed(() => {
+    const value = this.plan()?.max_concurrent_sessions;
+    return value ? String(value) : 'Ilimitado';
+  });
   /** F6 — catálogo vivo para resolver el linaje plan→app→modelo. */
   readonly engineApps = signal<AIEngineApp[]>([]);
   readonly engineAgents = signal<AIAgent[]>([]);
