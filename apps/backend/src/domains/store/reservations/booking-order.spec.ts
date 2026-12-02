@@ -9,6 +9,7 @@ function build(
   options: {
     orderState?: string;
     payments?: Array<{
+      id?: number;
       amount: number;
       state: string;
       transaction_id?: string | null;
@@ -46,6 +47,7 @@ function build(
       findFirst: jest.fn(async () => order),
       update: jest.fn(async ({ data }: any) => Object.assign(order, data)),
     },
+    payments: { updateMany: jest.fn(async () => ({ count: 1 })) },
   };
   const ordersService = { update: jest.fn(async () => ({})) };
   const eventEmitter = { emit: jest.fn() };
@@ -115,6 +117,38 @@ describe('Service booking order (QUI-1063)', () => {
       await service.cancel(12);
 
       expect(ordersService.update).toHaveBeenCalledWith(300, { state: 'cancelled' });
+    });
+
+    it('cancelling the order also cancels its offline pending payment (cash on delivery), not its other payments', async () => {
+      const offline = { processing_mode: 'ON_DELIVERY' };
+      const { service, prisma } = build({
+        orderState: 'pending_payment',
+        payments: [
+          { id: 77, amount: 119000, state: 'pending', transaction_id: null, gateway_reference: null, receipt_s3_key: null, store_payment_method: { system_payment_method: offline } },
+          { id: 78, amount: 0, state: 'failed', store_payment_method: { system_payment_method: { processing_mode: 'ONLINE' } } },
+        ],
+      });
+
+      await service.cancel(12);
+
+      expect(prisma.payments.updateMany).toHaveBeenCalledTimes(1);
+      expect(prisma.payments.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: [77] }, order_id: 300, state: 'pending' },
+        data: { state: 'cancelled', updated_at: expect.any(Date) },
+      });
+    });
+
+    it('a kept order, or a failed order cancellation, leaves every payment untouched', async () => {
+      const gateway = build({ payments: [{ id: 80, amount: 119000, state: 'pending', gateway_reference: 'wompi-123' }] });
+      await gateway.service.cancel(12);
+      expect(gateway.prisma.payments.updateMany).not.toHaveBeenCalled();
+
+      const refused = build({
+        payments: [{ id: 81, amount: 119000, state: 'pending', store_payment_method: { system_payment_method: { processing_mode: 'ON_DELIVERY' } } }],
+      });
+      refused.ordersService.update.mockRejectedValueOnce(new Error('transition refused'));
+      await refused.service.cancel(12);
+      expect(refused.prisma.payments.updateMany).not.toHaveBeenCalled();
     });
 
     it('an order shared with another live booking, or already closed, stays as it is', async () => {

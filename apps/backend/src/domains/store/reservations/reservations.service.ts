@@ -1640,6 +1640,7 @@ export class ReservationsService {
           order_items: { select: { product_id: true } },
           payments: {
             select: {
+              id: true,
               amount: true,
               withheld_amount: true,
               state: true,
@@ -1660,12 +1661,10 @@ export class ReservationsService {
       // transaction/reference, an uploaded receipt) or its method is paid online
       // (gateway or transfer, the customer may be paying right now). The offline
       // pending row ecommerce checkout writes (cash on delivery / at the store) is not.
-      const pending = order.payments.some(
-        (p) =>
-          p.state === 'pending' &&
-          (Boolean(p.transaction_id || p.gateway_reference || p.receipt_s3_key) ||
-            p.store_payment_method?.system_payment_method?.processing_mode === 'ONLINE'),
-      );
+      const inFlight = (p: (typeof order.payments)[number]) =>
+        Boolean(p.transaction_id || p.gateway_reference || p.receipt_s3_key) ||
+        p.store_payment_method?.system_payment_method?.processing_mode === 'ONLINE';
+      const pending = order.payments.some((p) => p.state === 'pending' && inFlight(p));
       const sharedWith = await this.prisma.bookings.count({
         where: { order_id: order.id, id: { not: bookingId }, status: { notIn: ['cancelled', 'no_show'] } },
       });
@@ -1679,7 +1678,21 @@ export class ReservationsService {
         return;
       }
       await this.ordersService.update(order.id, { state: 'cancelled' } as any);
-      this.logger.log(`Booking ${bookingId}: order ${order.id} cancelled (${reason})`);
+      // The offline pending row (cash on delivery / at the store) dies with its order:
+      // nobody will collect it. Only this order's pending offline rows; captured or
+      // gateway payments never reach this point (the order is kept above).
+      const offlinePendingIds = order.payments
+        .filter((p) => p.state === 'pending' && !inFlight(p))
+        .map((p) => p.id);
+      if (offlinePendingIds.length > 0) {
+        await this.prisma.payments.updateMany({
+          where: { id: { in: offlinePendingIds }, order_id: order.id, state: 'pending' },
+          data: { state: 'cancelled', updated_at: new Date() },
+        });
+      }
+      this.logger.log(
+        `Booking ${bookingId}: order ${order.id} cancelled (${reason}), offline pending payments cancelled: ${offlinePendingIds.length}`,
+      );
     } catch (error: unknown) {
       this.logger.error(
         `Booking ${bookingId}: cancelling its order failed: ${error instanceof Error ? error.message : error}`,
