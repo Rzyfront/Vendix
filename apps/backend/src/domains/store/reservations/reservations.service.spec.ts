@@ -2066,7 +2066,7 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     const servicePlans: any = {
       resolveBooking: jest.fn().mockResolvedValue({
         date: '2099-02-10', endDate: '2099-02-12', departureId: 2, paxAdults: 2, paxChildren: 1,
-        totalPax: 3, price: 1_800_000, priceSource: 'tier',
+        totalPax: 3, price: 1_800_000, unitPrice: 1_800_000, priceMode: 'per_group', priceSource: 'base', departureTime: null,
       }),
       reserveSeatsInTx,
     };
@@ -2136,7 +2136,12 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     );
     expect(bookings[0]).toMatchObject({ end_date: new Date('2099-02-12'), departure_id: 2, pax_adults: 2, pax_children: 1 });
     expect(servicePlans.reserveSeatsInTx).toHaveBeenCalledWith(prisma, { storeId: 1, productId: 200, departureId: 2, pax: 3 });
-    expect(ordersService.create.mock.calls[0][0].items[0]).toMatchObject({ unit_price: 1_800_000, total_price: 1_800_000 });
+    expect(ordersService.create.mock.calls[0][0].items[0]).toMatchObject({
+      product_name: 'Tour Amazonas 3D/2N (paquete para 3 personas)',
+      quantity: 1,
+      unit_price: 1_800_000,
+      total_price: 1_800_000,
+    });
   });
 
   it('sin cupos: no queda reserva y la orden se compensa', async () => {
@@ -2217,20 +2222,55 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     expect(bookings).toHaveLength(1);
   });
 
-  it('F1: un plan no se aparta desde el POS o la tienda online (hold)', async () => {
-    const { service, bookings } = build();
-    await expect(
-      service.hold({ customer_id: 1, product_id: 200, date: '2099-02-10', start_time: '08:00', end_time: '18:00' }),
-    ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_018' });
-    expect(bookings).toHaveLength(0);
+  it('un hold de un plan se permite: valida el grupo, guarda personas y salida y toma los cupos', async () => {
+    const { service, bookings, servicePlans, prisma } = build();
+    await service.hold({
+      customer_id: 1, product_id: 200, date: '2099-02-10', start_time: '08:00', end_time: '18:00',
+      departure_id: 2, pax_adults: 2, pax_children: 1,
+    });
+
+    expect(servicePlans.resolveBooking).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 200 }),
+      expect.objectContaining({ departure_id: 2, pax_adults: 2, pax_children: 1 }),
+    );
+    expect(bookings[0]).toMatchObject({ departure_id: 2, pax_adults: 2, pax_children: 1, end_date: new Date('2099-02-12') });
+    expect(bookings[0].expires_at).toBeInstanceOf(Date);
+    expect(servicePlans.reserveSeatsInTx).toHaveBeenCalledWith(prisma, { storeId: 1, productId: 200, departureId: 2, pax: 3 });
   });
 
-  it('F1: un plan con orden ajena (POS o checkout) se rechaza antes de tomar cupos', async () => {
+  it('un plan con orden existente (POS o checkout) ya no se rechaza: no crea otra orden, guarda personas y toma cupos', async () => {
+    const { service, bookings, servicePlans, ordersService, prisma } = build();
+    prisma.orders = { findFirst: jest.fn().mockResolvedValue({ id: 321 }) };
+    await service.create({ ...planDto, order_id: 321 });
+
+    expect(ordersService.create).not.toHaveBeenCalled();
+    expect(bookings[0]).toMatchObject({ order_id: 321, departure_id: 2, pax_adults: 2, pax_children: 1 });
+    expect(servicePlans.reserveSeatsInTx).toHaveBeenCalledWith(prisma, { storeId: 1, productId: 200, departureId: 2, pax: 3 });
+  });
+
+  it('un plan con skip_order_creation tampoco se rechaza: guarda personas y toma cupos sin orden', async () => {
+    const { service, bookings, servicePlans, ordersService } = build();
+    await service.create({ ...planDto, skip_order_creation: true });
+
+    expect(ordersService.create).not.toHaveBeenCalled();
+    expect(bookings[0]).toMatchObject({ order_id: null, departure_id: 2, pax_adults: 2 });
+    expect(servicePlans.reserveSeatsInTx).toHaveBeenCalledTimes(1);
+  });
+
+  it('un paquete por horas con salida con hora empieza a esa hora, termina al cumplir la duración y no es de varios días', async () => {
     const { service, bookings, servicePlans } = build();
-    await expect(service.create({ ...planDto, order_id: 321 })).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_018' });
-    await expect(service.create({ ...planDto, skip_order_creation: true })).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_018' });
-    expect(servicePlans.resolveBooking).not.toHaveBeenCalled();
-    expect(bookings).toHaveLength(0);
+    // Pasa Día de 8 horas: paquete sin días, duración en horas.
+    (servicePlans.resolveBooking as jest.Mock).mockResolvedValueOnce({
+      date: '2099-02-10', endDate: null, departureId: 2, paxAdults: 4, paxChildren: 0, totalPax: 4,
+      price: 3_400_000, unitPrice: 850_000, priceMode: 'per_person', priceSource: 'base', departureTime: '07:30',
+    });
+    const prisma = (service as any).prisma;
+    const hourlyPackage = { ...plan, id: 300, plan_duration_days: null, service_duration_minutes: 480, service_duration_unit: 'hours' };
+    prisma.products.findFirst.mockImplementationOnce(() => Promise.resolve(hourlyPackage));
+
+    await service.create({ customer_id: 1, product_id: 300, date: '2099-02-10', departure_id: 2, pax_adults: 4 } as any);
+
+    expect(bookings[0]).toMatchObject({ start_time: '07:30', end_time: '15:30', end_date: null, departure_id: 2, pax_adults: 4 });
   });
 
   it('regresión: un servicio por horas sigue apartándose con hold', async () => {

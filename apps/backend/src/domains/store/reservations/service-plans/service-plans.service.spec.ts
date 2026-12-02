@@ -424,6 +424,51 @@ describe('ServicePlansService (QUI-1060)', () => {
     });
   });
 
+  describe('quote (panel y POS)', () => {
+    it('cotiza por persona con la misma función de la reserva y devuelve la forma de la cotización pública', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], { name: 'Expedición Cabo de la Vela', base_price: 850_000, plan_price_mode: 'per_person', plan_departure_mode: 'on_demand', plan_min_pax: 2 });
+
+      const quote = await service.quote(10, { date: '2099-07-01', pax_adults: 3, pax_children: 1 });
+
+      expect(quote).toEqual({
+        price: 3_400_000,
+        unit_price: 850_000,
+        price_mode: 'per_person',
+        total_pax: 4,
+        return_date: '2099-07-03',
+        label: 'Expedición Cabo de la Vela (4 personas × $850.000)',
+      });
+    });
+
+    it('con salida y sin fecha usa la fecha y el precio especial del evento', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], { name: 'Tour', base_price: 600_000, plan_price_mode: 'per_group' });
+
+      const quote = await service.quote(10, { departure_id: 2, pax_adults: 2 });
+
+      expect(quote).toMatchObject({ price: 1_500_000, unit_price: 1_500_000, price_mode: 'per_group', total_pax: 2, return_date: '2099-02-12', label: 'Tour (paquete para 2 personas)' });
+    });
+
+    it('rechaza un grupo fuera del rango del plan con SERVICE_PLAN_010', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], { name: 'Tour', base_price: 600_000, plan_departure_mode: 'on_demand', plan_max_pax: 4 });
+      await expectCode(service.quote(10, { date: '2099-07-01', pax_adults: 5 }), 'SERVICE_PLAN_010');
+    });
+
+    it('rechaza un grupo que no cabe en los cupos del evento con SERVICE_PLAN_008', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], { name: 'Tour', base_price: 600_000 });
+      // La salida 1 tiene 10 cupos y 9 vendidos.
+      await expectCode(service.quote(10, { departure_id: 1, pax_adults: 2 }), 'SERVICE_PLAN_008');
+    });
+
+    it('un servicio que no es paquete no se cotiza', async () => {
+      const { service } = buildDb();
+      await expectCode(service.quote(11, { date: '2099-07-01', pax_adults: 1 }), 'SERVICE_PLAN_001');
+    });
+  });
+
   describe('cupos', () => {
     it('dos reservas simultáneas por el último cupo: solo una pasa', async () => {
       const { service, prisma, departures } = buildDb();

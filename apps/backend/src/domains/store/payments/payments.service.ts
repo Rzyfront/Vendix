@@ -14,6 +14,8 @@ import {
   OrderLineBookingsService,
   matchLineBookingsToOrderItems,
 } from '../reservations/order-line-bookings.service';
+import { isGroupPackage } from '@common/utils/service-rules.util';
+import { planLineName } from '../reservations/service-plans/service-plan-pricing.util';
 import { ScheduledOrdersService } from '../scheduled-orders/scheduled-orders.service';
 import {
   OptionPricingService,
@@ -4592,7 +4594,19 @@ export class PaymentsService {
     // edición de precio y bloquea la venta ("no permite editar el precio en
     // POS"). Reusa el resolver canónico para mantener una sola fuente de verdad
     // con el cálculo del frontend y de orders/quotations.
-    const tierBaseUnitPrice = tierSnap
+    // QUI-1060 modo Plan: a group package scheduled in the cart is priced by the server (group size,
+    // departure, price mode); the client price never counts. Same resolution the booking will use.
+    const planQuote =
+      item.booking && isGroupPackage(product) && this.orderLineBookings
+        ? await this.orderLineBookings.quotePlanLine(tx, {
+            storeId: dtoStoreId,
+            productId: product.id,
+            block: item.booking,
+          })
+        : null;
+    const tierBaseUnitPrice = planQuote
+      ? planQuote.price
+      : tierSnap
       ? this.priceResolverService.resolveWithTier({
           product: {
             base_price: Number(product.base_price || 0),
@@ -4736,7 +4750,7 @@ export class PaymentsService {
     const optionUnitDelta = Number(lineOptions.unit_price_delta);
     const catalogFinalWithOptions = this.roundMoney(catalogFinalPrice + optionUnitDelta);
 
-    const declaredGross = this.resolveDeclaredGrossUnitPrice(item);
+    const declaredGross = planQuote ? null : this.resolveDeclaredGrossUnitPrice(item);
     const finalUnitPrice = declaredGross ?? catalogFinalWithOptions;
     // F-222: en centavos enteros — `Math.abs` en floats decide el mismo centavo
     // según la magnitud (13603.13/13603.12 no disparaba, 2425.00/2424.99 sí).
@@ -4781,7 +4795,9 @@ export class PaymentsService {
 
     const snapshot = await this.buildOrderItemSnapshot({
       item,
-      productName: item.product_name || product.name,
+      productName: planQuote
+        ? planLineName(product.name, planQuote)
+        : item.product_name || product.name,
       sku: item.product_sku || variant?.sku || product.sku,
       description: item.description || item.notes,
       itemType: product.product_type === 'service' ? 'service' : 'physical',

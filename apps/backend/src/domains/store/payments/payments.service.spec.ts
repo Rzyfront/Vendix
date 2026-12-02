@@ -3151,6 +3151,37 @@ describe('PaymentsService', () => {
       jest.restoreAllMocks();
     });
 
+    it('modo Plan: el servidor fija precio y nombre de la línea con la cotización del plan e ignora el precio del cliente', async () => {
+      const planProduct = { ...product, id: 77, name: 'Expedición Cabo de la Vela', product_type: 'service', service_pricing_type: 'package', base_price: 850000, allow_pos_price_override: false };
+      const tx = { products: { findFirst: jest.fn().mockResolvedValue(planProduct) } };
+      const quotePlanLine = jest.fn().mockResolvedValue({
+        price: 3400000, unitPrice: 850000, priceMode: 'per_person', totalPax: 4, productName: planProduct.name,
+      });
+      (service as any).orderLineBookings = { quotePlanLine };
+      calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) => ({
+        total_rate: 0, total_tax_amount: 0, base: price, total: price, taxes: [],
+        unclosed_residual_cents: 0, invalid_inputs: [], resolved_from: 'catalog',
+      }));
+      const item = {
+        product_id: 77, quantity: 1, product_name: 'Nombre del cliente',
+        unit_price: 1, final_unit_price: 1, total_price: 1,
+        booking: { date: '2030-01-10', pax_adults: 4 },
+      };
+
+      const result = await (service as any).buildPosOrderItem(tx, item, dtoStoreId, posUser, undefined);
+
+      expect(quotePlanLine).toHaveBeenCalledWith(tx, {
+        storeId: dtoStoreId, productId: 77, block: item.booking,
+      });
+      expect(calculateProductTaxesMock).toHaveBeenCalledWith(77, 3400000, expect.anything());
+      expect(result.product_name).toBe('Expedición Cabo de la Vela (4 personas × $850.000)');
+      expect(result.unit_price).toBe(3400000);
+      expect(result.final_unit_price).toBe(3400000);
+      expect(result.total_price).toBe(3400000);
+      expect(result.is_price_overridden).toBeFalsy();
+      delete (service as any).orderLineBookings;
+    });
+
     it('propaga tax_rate_id/name/rate/tax_type hasta order_item_taxes; total/rate/is_inclusive recomputan vía el kernel real de resolveLineTotals (F-157/F-166)', async () => {
       const tx = {
         products: { findFirst: jest.fn().mockResolvedValue(product) },

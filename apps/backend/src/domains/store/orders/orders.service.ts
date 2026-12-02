@@ -136,8 +136,10 @@ import { InvoicingService } from '../invoicing/invoicing.service';
 import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-balance.service';
 import { OrderHistoryService } from './order-history/order-history.service';
 import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
+import { planLineName } from '../reservations/service-plans/service-plan-pricing.util';
 import {
   OrderLineBookingsService,
+  type OrderLineBookingBlock,
   matchLineBookingsToOrderItems,
   pairLinesToOrderItems,
 } from '../reservations/order-line-bookings.service';
@@ -3695,6 +3697,38 @@ export class OrdersService {
     );
   }
 
+  /**
+   * Overrides price and name of the lines that schedule a group package with the server
+   * resolution (`unit_price = total_price = package total`, one unit per booking). Other
+   * lines are untouched.
+   */
+  private async applyPlanLinePricing(
+    storeId: number,
+    items: Array<{
+      product_id?: number | null;
+      booking?: OrderLineBookingBlock;
+      product_name?: string;
+      unit_price: unknown;
+      final_unit_price?: unknown;
+      total_price?: unknown;
+    }>,
+  ): Promise<void> {
+    if (!this.orderLineBookings) return;
+    for (const item of items) {
+      if (!item.booking || !item.product_id) continue;
+      const plan = await this.orderLineBookings.quotePlanLine(this.prisma as unknown as Prisma.TransactionClient, {
+        storeId,
+        productId: item.product_id,
+        block: item.booking,
+      });
+      if (!plan) continue;
+      item.unit_price = plan.price;
+      item.total_price = plan.price;
+      item.final_unit_price = undefined;
+      item.product_name = planLineName(plan.productName, plan);
+    }
+  }
+
   async updateOrderItems(id: number, dto: UpdateOrderItemsDto) {
     this.assertNoNewDraftOptions(dto.items);
     // PR #1004: Insumo y Uso interno nunca se venden; mismo guard que el
@@ -3709,6 +3743,10 @@ export class OrdersService {
 
     await this.assertTableOrderEditable(id, order.store_id);
     await this.assertOrderNotInvoiceLocked(id);
+
+    // QUI-1060 modo Plan: a group package scheduled on a new line is priced by the
+    // server (group size, departure, price mode); the client price never counts.
+    await this.applyPlanLinePricing(order.store_id, dto.items);
 
     // Multi-tarifa: revalida permission + recalcula snapshots si las nuevas
     // líneas traen applied_price_tier_id.

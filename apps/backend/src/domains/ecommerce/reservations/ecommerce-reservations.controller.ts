@@ -524,6 +524,9 @@ export class EcommerceReservationsController {
       service_address_id: isGuest ? undefined : dto.service_address_id,
       station_id: dto.station_id,
       provider_id: dto.provider_id,
+      pax_adults: dto.pax_adults,
+      pax_children: dto.pax_children,
+      departure_id: dto.departure_id,
     });
 
     return {
@@ -552,6 +555,9 @@ export class EcommerceReservationsController {
       notes: dto.notes,
       station_id: dto.station_id,
       provider_id: dto.provider_id,
+      pax_adults: dto.pax_adults,
+      pax_children: dto.pax_children,
+      departure_id: dto.departure_id,
     });
 
     return { success: true, data: isGuest ? toGuestBookingView(hold) : hold };

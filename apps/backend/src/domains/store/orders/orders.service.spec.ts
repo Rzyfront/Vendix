@@ -5216,6 +5216,7 @@ describe('OrdersService', () => {
         cancelOrderBookings: jest.Mock;
         relinkKeptBookings: jest.Mock;
         announceCreated: jest.Mock;
+        quotePlanLine: jest.Mock;
       };
       const arrangeBooking = () => {
         arrange();
@@ -5232,6 +5233,7 @@ describe('OrdersService', () => {
           cancelOrderBookings: jest.fn().mockResolvedValue({ cancelled: [], keptWithDeposit: [] }),
           relinkKeptBookings: jest.fn().mockResolvedValue(undefined),
           announceCreated: jest.fn().mockResolvedValue(undefined),
+          quotePlanLine: jest.fn().mockResolvedValue(null),
         };
         (service as any).orderLineBookings = lineBookings;
       };
@@ -5252,6 +5254,26 @@ describe('OrdersService', () => {
           lines: [{ orderItemId: 61, productId: 1, productVariantId: null, booking }],
         });
         expect(mockPrismaService.order_items.create).toHaveBeenCalled();
+      });
+
+      it('modo Plan: el servidor fija precio y nombre de la línea nueva e ignora el precio del cliente', async () => {
+        arrangeBooking();
+        lineBookings.quotePlanLine.mockResolvedValue({
+          price: 3400000, unitPrice: 850000, priceMode: 'per_person', totalPax: 4, productName: 'Expedición Cabo de la Vela',
+        });
+        const planBlock = { date: '2030-01-10', pax_adults: 4 };
+        await service.updateOrderItems(700, {
+          items: [{ ...serviceLine, unit_price: 1, total_price: 1, final_unit_price: 1, booking: planBlock }],
+        } as any);
+
+        expect(lineBookings.quotePlanLine).toHaveBeenCalledWith(mockPrismaService, { storeId: 1, productId: 1, block: planBlock });
+        const created = mockPrismaService.order_items.create.mock.calls[0][0].data;
+        expect(created).toMatchObject({
+          product_name: 'Expedición Cabo de la Vela (4 personas × $850.000)',
+          quantity: 1,
+        });
+        expect(Number(created.unit_price)).toBe(3400000);
+        expect(Number(created.total_price)).toBe(3400000);
       });
 
       it('si la reserva falla (horario tomado), el PUT falla completo', async () => {

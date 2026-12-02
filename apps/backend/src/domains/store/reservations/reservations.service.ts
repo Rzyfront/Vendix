@@ -53,7 +53,9 @@ import { ServicePlansService, type PlanBookingResolution } from './service-plans
 import {
   dayLongServiceMinutes,
   isDateOnlyBooking,
+  isMultiDayPlan,
   isPlanProduct,
+  planLineName,
 } from './service-plans/service-plan-pricing.util';
 import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
 
@@ -243,6 +245,7 @@ export class ReservationsService {
         plan_departure_mode: true,
         plan_min_pax: true,
         plan_max_pax: true,
+        plan_price_mode: true,
         // QUI-1090: precio por hora (B8) y hora de llegada (B6).
         product_type: true,
         service_duration_unit: true,
@@ -256,25 +259,24 @@ export class ReservationsService {
     // Insumo y Uso interno nunca se venden: el cobro los rechazaría (422) y la
     // reserva quedaría trabada. Se valida aquí, antes de crear orden o reserva.
     assertSaleNatureProducts([product]);
-    // QUI-1090 (B6): un servicio de días puede reservarse sin hora; el backend
-    // la completa antes de cualquier validación que la use.
-    this.applyTimelessStart(product, dto, dto.channel === 'ecommerce');
-
     // QUI-1060: a multi-day booking never ends before it starts.
     if (dto.end_date && dto.end_date.slice(0, 10) < dto.date.slice(0, 10)) {
       throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_END_DATE_001);
     }
-    // QUI-1060 modo Plan: package service with days. Return date, departure, group and
-    // price come from the plan; any other service keeps the flow below untouched.
-    // F1 sells plans only from the reservations panel, which prices the order with the
-    // package. An order built elsewhere (POS, online checkout) would charge the catalog
-    // price and skip the seats, so those callers are rejected.
-    if (isPlanProduct(product) && (dto.order_id || dto.skip_order_creation)) {
-      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_018);
+    // QUI-1060 modo Plan: a group package (any duration unit) resolves first: its
+    // departure may fix the time of an hourly package, and its group size and price
+    // come from the plan whatever the channel (panel, POS, online checkout).
+    let planBooking: PlanBookingResolution | null = null;
+    if (isPlanProduct(product)) {
+      await this.assertOrderInStore(dto.order_id, store_id);
+      planBooking = await this.resolvePlanBooking(product, dto);
+      this.applyPlanTimeSlot(product, planBooking, dto);
     }
+    // QUI-1090 (B6): un servicio de días puede reservarse sin hora; el backend
+    // la completa antes de cualquier validación que la use.
+    this.applyTimelessStart(product, dto, dto.channel === 'ecommerce');
     // QUI-1089 / QUI-966: a booking only joins an order of this store.
-    await this.assertOrderInStore(dto.order_id, store_id);
-    const planBooking = isPlanProduct(product) ? await this.resolvePlanBooking(product, dto) : null;
+    if (!planBooking) await this.assertOrderInStore(dto.order_id, store_id);
 
     // S21: bookings can cross midnight (`end_time <= start_time` ends on D+1) and, on
     // station services, have no end at all (D9). Daytime bookings keep `end_date` null.
@@ -283,7 +285,7 @@ export class ReservationsService {
       throw new BadRequestException('Solo los servicios con estación admiten reservas sin hora de fin');
     }
     const endTime = dto.end_time ?? dto.start_time;
-    const endDateValue = planBooking
+    const endDateValue = planBooking && isMultiDayPlan(product)
       ? planBooking.endDate
       : isOpenEnded
       ? null
@@ -353,7 +355,8 @@ export class ReservationsService {
         endDate: endDateValue,
         skipAvailabilityCheck: dto.skip_availability_check,
         isOpenEnded,
-        isPlan: !!planBooking,
+        // Only a multi-day package skips the slot check; an hourly one keeps the normal flow.
+        isPlan: !!planBooking && isMultiDayPlan(product),
       });
     const shouldSkipAvailability = !availabilityChecked;
 
@@ -418,7 +421,9 @@ export class ReservationsService {
             {
               product_id: dto.product_id,
               product_variant_id: dto.product_variant_id,
-              product_name: product.name || 'Servicio',
+              product_name: planBooking
+                ? planLineName(product.name || 'Servicio', planBooking)
+                : product.name || 'Servicio',
               quantity: 1,
               unit_price: price,
               total_price: price,
@@ -778,9 +783,30 @@ export class ReservationsService {
   }
 
   /**
+   * Hourly or minute-long package: it keeps the normal time-slot flow. A booking on a
+   * departure that has a time starts then; the end is the start plus the service
+   * duration (also when the caller sends no end). A multi-day package is date-only and
+   * is handled by `applyTimelessStart`.
+   */
+  private applyPlanTimeSlot(
+    product: { service_duration_minutes?: number | null; service_pricing_type?: string | null; plan_duration_days?: number | null; service_duration_unit?: string | null },
+    plan: PlanBookingResolution,
+    dto: { start_time?: string; end_time?: string },
+  ): void {
+    if (isMultiDayPlan(product)) return;
+    if (plan.departureTime) dto.start_time = plan.departureTime;
+    const minutes = Number(product.service_duration_minutes ?? 0);
+    if (dto.start_time && minutes > 0 && (plan.departureTime || !dto.end_time)) {
+      const endMin = (toMinutes(dto.start_time) + minutes) % 1440;
+      dto.end_time = `${String(Math.floor(endMin / 60)).padStart(2, '0')}:${String(endMin % 60).padStart(2, '0')}`;
+    }
+  }
+
+  /**
    * QUI-1060 modo Plan: validates the plan booking (departure mode, open departure,
    * group size, package price, return date). Seats are taken later, inside the
-   * booking transaction. A plan is never a station, open-ended or deposit booking.
+   * booking transaction. A multi-day plan is never a station, open-ended or deposit
+   * booking; an hourly package keeps the normal flow and only adds group size and price.
    */
   private async resolvePlanBooking(
     product: {
@@ -791,21 +817,25 @@ export class ReservationsService {
       plan_departure_mode: 'fixed' | 'on_demand' | 'both' | null;
       plan_min_pax: number | null;
       plan_max_pax: number | null;
+      plan_price_mode?: 'per_group' | 'per_person' | null;
+      service_duration_minutes?: number | null;
+      service_duration_unit?: string | null;
       base_price?: Prisma.Decimal | number | string | null;
     },
-    dto: CreateBookingDto,
+    dto: { date: string; end_date?: string | null; departure_id?: number | null; pax_adults?: number | null; pax_children?: number | null; is_open_ended?: boolean; deposit?: unknown },
   ): Promise<PlanBookingResolution> {
     if (!this.servicePlans) {
       throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_001, 'No se pudo validar el plan de este servicio.');
     }
-    if (product.requires_station || dto.is_open_ended || dto.deposit) {
+    if (isMultiDayPlan(product) && (product.requires_station || dto.is_open_ended || dto.deposit)) {
       throw new BadRequestException('Un plan por paquete no se reserva con estación, sin hora de fin ni con anticipo de estación.');
     }
     return this.servicePlans.resolveBooking(product, {
       date: dto.date,
       end_date: dto.end_date ?? null,
       departure_id: dto.departure_id ?? null,
-      pax_adults: dto.pax_adults ?? null,
+      // No group sent: the minimum of the plan (or one adult).
+      pax_adults: dto.pax_adults ?? product.plan_min_pax ?? null,
       pax_children: dto.pax_children ?? null,
     });
   }
@@ -962,6 +992,10 @@ export class ReservationsService {
     order_id?: number;
     station_id?: number;
     provider_id?: number;
+    /** Modo Plan: personas del grupo y salida elegida. */
+    pax_adults?: number;
+    pax_children?: number;
+    departure_id?: number;
   }) {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
@@ -983,6 +1017,12 @@ export class ReservationsService {
         service_duration_unit: true,
         service_pricing_type: true,
         plan_duration_days: true,
+        // Modo Plan: el hold valida grupo, salida y precio como una reserva.
+        plan_departure_mode: true,
+        plan_min_pax: true,
+        plan_max_pax: true,
+        plan_price_mode: true,
+        base_price: true,
         // QUI-1090 (T1): un servicio de días se aparta sin hora.
         service_arrival_time: true,
       },
@@ -997,9 +1037,12 @@ export class ReservationsService {
         'Este producto/servicio no requiere reserva',
       );
     }
-    // QUI-1060 F1: a hold (POS/online cart) neither takes plan seats nor prices the package.
+    // QUI-1060 modo Plan: the hold validates the group, departure and package price like a
+    // booking and takes the seats; an hourly package then follows the normal slot flow.
+    let planBooking: PlanBookingResolution | null = null;
     if (isPlanProduct(product)) {
-      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_018);
+      planBooking = await this.resolvePlanBooking(product, dto);
+      this.applyPlanTimeSlot(product, planBooking, dto);
     }
     // QUI-1090 (T1): el hold es del canal online; misma normalización que `create`.
     this.applyTimelessStart(product, dto, true);
@@ -1038,11 +1081,12 @@ export class ReservationsService {
     const isFreeBooking =
       product.booking_mode === booking_mode_enum.free_booking;
 
-    const holdEndDate =
-      (await this.durationMultiDayEndDate(product, dto.product_variant_id, dto.date, dto.start_time, dto.end_time)) ??
+    const holdEndDate = planBooking && isMultiDayPlan(product)
+      ? planBooking.endDate
+      : (await this.durationMultiDayEndDate(product, dto.product_variant_id, dto.date, dto.start_time, dto.end_time)) ??
       bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, dto.end_time);
 
-    if (!isFreeBooking) {
+    if (!isFreeBooking && !(planBooking && isMultiDayPlan(product))) {
       const isAvailable = await this.availabilityService.isSlotAvailable(
         dto.product_id,
         dto.date,
@@ -1087,10 +1131,22 @@ export class ReservationsService {
         notes: dto.notes,
         expires_at: expiresAt,
         created_by_user_id: context?.user_id,
+        departure_id: planBooking?.departureId ?? null,
+        pax_adults: planBooking?.paxAdults ?? null,
+        pax_children: planBooking?.paxChildren ?? null,
         updated_at: new Date(),
         },
         include: this.BOOKING_INCLUDE,
       });
+      // Seats are taken in the same transaction as the hold; a cancel returns them.
+      if (planBooking?.departureId != null) {
+        await this.servicePlans!.reserveSeatsInTx(tx, {
+          storeId: store_id,
+          productId: dto.product_id,
+          departureId: planBooking.departureId,
+          pax: planBooking.totalPax,
+        });
+      }
       if (product.requires_station) {
         const allocated = await this.allocationCoordinator!.allocateBooking(tx, {
           storeId: store_id,
@@ -1187,7 +1243,11 @@ export class ReservationsService {
 
     if (booking.expires_at && new Date(booking.expires_at) < new Date()) {
       if (!product?.requires_station) {
-        await this.prisma.bookings.delete({ where: { id } });
+        // A plan hold returns its seats before the row disappears.
+        await this.prisma.$transaction(async (tx) => {
+          await releasePlanSeatsForBookingInTx(tx, id);
+          await tx.bookings.delete({ where: { id } });
+        });
         throw new BadRequestException(
           'La reserva temporal ha expirado. Por favor selecciona un horario nuevamente.',
         );

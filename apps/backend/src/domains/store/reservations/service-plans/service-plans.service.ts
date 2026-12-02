@@ -20,6 +20,7 @@ import {
   isMultiDayPlan,
   isPlanProduct,
   planDaysOf,
+  planLineName,
   planReturnDate,
   resolvePlanPrice,
   type PlanPaxTier,
@@ -558,6 +559,54 @@ export class ServicePlansService {
       priceMode: priced.priceMode,
       priceSource: priced.source,
       departureTime,
+    };
+  }
+
+  /**
+   * Cotización para el panel y el POS: misma resolución que la reserva (`resolveBooking` →
+   * `resolvePlanPrice`), con la misma forma de respuesta que la cotización pública. Sin fecha
+   * ni evento cotiza para hoy; con evento y sin fecha usa la fecha del evento. Con evento,
+   * además comprueba que al grupo le quepan cupos.
+   */
+  async quote(
+    productId: number,
+    dto: { date?: string | null; departure_id?: number | null; pax_adults: number; pax_children?: number | null },
+  ) {
+    const product = await this.prisma.products.findFirst({
+      where: { id: productId, state: { not: 'archived' } },
+      select: { ...PLAN_PRODUCT_SELECT, name: true, base_price: true },
+    });
+    if (!product) throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
+    if (!isPlanProduct(product)) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_001, SERVICE_PLAN_NOT_PACKAGE_MESSAGE);
+    }
+    const departureId = dto.departure_id ?? null;
+    let date = dto.date ? dto.date.slice(0, 10) : null;
+    let seatsLeft: number | null = null;
+    if (departureId != null) {
+      const departure = await this.findDeparture(product.id, departureId);
+      seatsLeft = Math.max(departure.capacity - departure.seats_sold, 0);
+      date = date ?? this.dateOnly(departure.departure_date);
+    }
+    const resolved = await this.resolveBooking(product, {
+      date: date ?? (await this.storeToday()),
+      departure_id: departureId,
+      pax_adults: dto.pax_adults,
+      pax_children: dto.pax_children ?? 0,
+    });
+    if (seatsLeft != null && resolved.totalPax > seatsLeft) {
+      throw new VendixHttpException(
+        ErrorCodes.SERVICE_PLAN_008,
+        `No quedan cupos suficientes en este evento: ${seatsLeft === 1 ? 'queda 1 cupo' : `quedan ${seatsLeft} cupos`}.`,
+      );
+    }
+    return {
+      price: resolved.price,
+      unit_price: resolved.unitPrice,
+      price_mode: resolved.priceMode,
+      total_pax: resolved.totalPax,
+      return_date: resolved.endDate,
+      label: planLineName(product.name ?? 'Plan', resolved),
     };
   }
 

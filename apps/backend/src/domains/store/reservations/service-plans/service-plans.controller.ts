@@ -3,6 +3,7 @@ import { ResponseService } from '@common/responses/response.service';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { ServicePlansService } from './service-plans.service';
+import { PlanQuoteDto } from '../../../ecommerce/catalog/dto/plan-quote.dto';
 import { ServicePlanTasksService } from './service-plan-tasks.service';
 import {
   CreatePlanActivityDto,
@@ -42,6 +43,17 @@ export class ServicePlansController {
   async getBookingTasks(@Param('bookingId', ParseIntPipe) bookingId: number) {
     const tasks = await this.planTasks.listForBooking(bookingId);
     return this.responseService.success(tasks, 'Tareas del plan obtenidas');
+  }
+
+  /**
+   * Cotización del plan para el panel y el POS (mismo cuerpo y respuesta que la pública
+   * `POST /ecommerce/catalog/plans/:id/quote`): el servidor calcula el precio del grupo.
+   */
+  @Post(':productId/quote')
+  @Permissions('store:reservations:read', 'store:pos:access')
+  async quotePlan(@Param('productId', ParseIntPipe) productId: number, @Body() dto: PlanQuoteDto) {
+    const quote = await this.servicePlans.quote(productId, dto);
+    return this.responseService.success(quote, 'Cotización del plan');
   }
 
   @Get(':productId')

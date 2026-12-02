@@ -4,6 +4,7 @@ import { BusinessHoursService } from './business-hours/business-hours.service';
 import { OrderLineBookingsService } from './order-line-bookings.service';
 import { AvailabilityService } from './availability.service';
 import { ProvidersService } from './providers/providers.service';
+import { ServicePlansService } from './service-plans/service-plans.service';
 
 @Module({
   // QUI-1089: AvailabilityService (and its ProvidersService) back the domain
@@ -15,6 +16,8 @@ import { ProvidersService } from './providers/providers.service';
     OrderLineBookingsService,
     AvailabilityService,
     ProvidersService,
+    // Modo Plan: grupo, salida, cupos y precio de las líneas agendadas con un plan (solo Prisma).
+    ServicePlansService,
   ],
   exports: [ServiceAllocationCoordinator, BusinessHoursService, OrderLineBookingsService],
 })

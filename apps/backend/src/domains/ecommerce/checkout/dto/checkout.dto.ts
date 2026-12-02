@@ -328,4 +328,24 @@ class CheckoutBookingDto {
     message: 'end_time debe tener formato HH:mm',
   })
   end_time: string;
+
+  /** Modo Plan: personas del grupo (adultos / niños) y salida elegida. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(999)
+  pax_adults?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(999)
+  pax_children?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  departure_id?: number;
 }

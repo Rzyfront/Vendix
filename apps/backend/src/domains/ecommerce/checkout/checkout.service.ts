@@ -100,7 +100,8 @@ import { assertCanChargeVat } from '@common/helpers/vat-responsibility.helper';
 import { CheckoutIdempotencyService } from './checkout-idempotency.service';
 import { ShippingTaxService } from '../../store/shipping/services/shipping-tax.service';
 import { ShippingDistanceService } from '../../store/shipping/services/shipping-distance.service';
-import { isPlanProduct } from '../../store/reservations/service-plans/service-plan-pricing.util';
+import { isPlanProduct, planLineName } from '../../store/reservations/service-plans/service-plan-pricing.util';
+import { ServicePlansService, type PlanBookingResolution } from '../../store/reservations/service-plans/service-plans.service';
 import {
   ShippingCalculatorService,
   type AddressScope,
@@ -244,7 +245,53 @@ export class CheckoutService {
     // Cotización de alquiler por estación. `@Optional()` por el mismo motivo.
     @Optional()
     private readonly rentalQuote?: RentalQuoteService,
+    // Modo Plan: grupo, salida y precio del paquete de una línea del carrito. `@Optional()` por el mismo motivo.
+    @Optional()
+    private readonly servicePlans?: ServicePlansService,
   ) {}
+
+  /**
+   * QUI-1060 modo Plan: a plan line is priced by the server, never by the cart. Each unit of the
+   * line needs its own booking in the request (date, group and departure); every booking is resolved
+   * with the same function the reservations panel uses. Units with different totals are rejected:
+   * one cart line has one price.
+   */
+  private async resolveCheckoutPlanLine(
+    product: Parameters<ServicePlansService['resolveBooking']>[0] & { name: string },
+    item: { product_variant_id?: number | null; quantity: unknown },
+    bookings: Array<{ product_id: number; product_variant_id?: number | null; date: string; pax_adults?: number; pax_children?: number; departure_id?: number }> | undefined,
+  ): Promise<PlanBookingResolution> {
+    if (!this.servicePlans) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_001, 'No se pudo validar el plan de este servicio.');
+    }
+    const matching = (bookings ?? []).filter(
+      (b) => b.product_id === product.id && (b.product_variant_id ?? null) === (item.product_variant_id ?? null),
+    );
+    if (matching.length !== Number(item.quantity)) {
+      throw new VendixHttpException(
+        ErrorCodes.SERVICE_BOOKING_001,
+        'Cada plan del carrito requiere su reserva (fecha y personas) antes del pago.',
+      );
+    }
+    const resolutions = await Promise.all(
+      matching.map((b) =>
+        this.servicePlans!.resolveBooking(product, {
+          date: b.date,
+          departure_id: b.departure_id ?? null,
+          // No group sent: the minimum of the plan (or one adult).
+          pax_adults: b.pax_adults ?? product.plan_min_pax ?? null,
+          pax_children: b.pax_children ?? null,
+        }),
+      ),
+    );
+    if (resolutions.some((r) => r.price !== resolutions[0].price)) {
+      throw new VendixHttpException(
+        ErrorCodes.SERVICE_BOOKING_001,
+        'Cada plan con un grupo distinto se compra por separado.',
+      );
+    }
+    return resolutions[0];
+  }
 
   /**
    * Station rental priced by time: when the product is `station_rate`, the
@@ -1912,12 +1959,6 @@ export class CheckoutService {
       throw new VendixHttpException(ErrorCodes.ECOM_CART_001);
     }
 
-    // QUI-1060 F1: multi-day plans are sold only from the reservations panel; online
-    // the cart would charge the catalog price and the booking would skip the seats.
-    if (cart_items.some((item) => isPlanProduct(item.product))) {
-      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_018);
-    }
-
     // A station-required service is a scheduled sale: every cart unit needs
     // exactly one matching booking in this checkout request. Validate the
     // cart/booking relationship before creating an order or payment.
@@ -2348,10 +2389,17 @@ export class CheckoutService {
         // solo desdobla el inventario. Se pide la escala NETA (sin `taxRate`)
         // porque el checkout arma el impuesto aparte con `TaxesService`.
         const saleUnit = saleUnitsByIndex[index] ?? null;
+        // QUI-1060 modo Plan: the line price is the server total of the package for the group of
+        // the matching booking (never the catalog price, never a client price).
+        const planLine = isPlanProduct(productWithTaxes)
+          ? await this.resolveCheckoutPlanLine(productWithTaxes as any, item, dto.bookings)
+          : null;
         const resolvedLine = this.storefrontPrice.resolveLine({
-          product: productWithTaxes as any,
-          variant: item.product_variant ?? null,
-          saleUnit,
+          product: (planLine
+            ? { ...productWithTaxes, base_price: planLine.price, is_on_sale: false, sale_price: null }
+            : productWithTaxes) as any,
+          variant: planLine ? null : (item.product_variant ?? null),
+          saleUnit: planLine ? null : saleUnit,
           quantity: item.quantity,
         });
         const line = await this.applyRentalQuote(
@@ -2471,6 +2519,7 @@ export class CheckoutService {
 
         return {
           ...item,
+          plan_line_name: planLine ? planLineName(productWithTaxes.name, planLine) : null,
           option_snapshots: lineOptions.snapshots,
           net_price: netPrice,
           base_unit_price: unitTotals.base,
@@ -2755,7 +2804,7 @@ export class CheckoutService {
                 ),
                 product_id: item.product_id,
                 product_variant_id: item.product_variant_id,
-                product_name: item.product.name,
+                product_name: item.plan_line_name ?? item.product.name,
                 variant_sku: item.product_variant?.sku,
                 variant_attributes: item.product_variant?.attributes
                   ? JSON.stringify(item.product_variant.attributes)
@@ -3070,6 +3119,10 @@ export class CheckoutService {
           channel: order_channel_enum.ecommerce,
           order_id: order.id,
           skip_availability_check: false,
+          // Modo Plan: group and departure travel with the booking (ignored by any other service).
+          pax_adults: booking.pax_adults,
+          pax_children: booking.pax_children,
+          departure_id: booking.departure_id,
         });
         this.logger.log(
           `Booking created for product ${booking.product_id} linked to order ${order.id}`,
