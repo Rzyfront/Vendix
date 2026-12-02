@@ -17,6 +17,8 @@ import {
   type PlanPriceMode,
 } from '../../store/reservations/service-plans/service-plan-pricing.util';
 import type { PlanQuoteDto } from './dto/plan-quote.dto';
+import { PLAN_TAX_SELECT, planAmountWithTaxes, type PlanTaxAssignment } from '../../store/reservations/service-plans/plan-tax.util';
+import { BusinessHoursService } from '../../store/reservations/business-hours/business-hours.service';
 import {
   buildPublicItinerary,
   type PlanActivitySource,
@@ -33,12 +35,19 @@ export interface PublicPlanDeparture {
   seats_available: number;
   /** Precio especial del paquete en ese evento; null = rige el precio base del plan. */
   price: number | null;
+  /** `price` con los impuestos del producto (lo que se cobra); null sin precio especial. */
+  final_price: number | null;
 }
 
 /** Cotización pública de un plan: el precio lo calcula el servidor. */
 export interface PublicPlanQuote {
-  /** Total del paquete para el grupo. */
+  /** Total del paquete para el grupo, antes de impuestos agregados (base del pedido). */
   price: number;
+  /**
+   * `price` con los impuestos del producto: lo que cobra el checkout (IVA agregado
+   * encima, impuesto incluido sin crecer). Es el total que debe mostrar la tienda.
+   */
+  final_price: number;
   unit_price: number;
   price_mode: PlanPriceMode;
   total_pax: number;
@@ -53,8 +62,13 @@ export interface PublicServicePlan {
   product_id: number;
   /** Cómo se cobra: `per_person` (base × personas) o `per_group` (paquete completo). */
   price_mode: PlanPriceMode;
-  /** Precio base (por persona o del paquete según `price_mode`); null si no tiene. */
+  /**
+   * Precio del plan (por persona o del paquete según `price_mode`) con oferta, el mismo
+   * que usa la cotización (`planUnitPriceOf`); null si no tiene.
+   */
   base_price: number | null;
+  /** `base_price` con los impuestos del producto (lo que se cobra); null sin precio. */
+  final_price: number | null;
   /** true = varios días (regreso, noches); false = paquete por horas o minutos. */
   is_multi_day: boolean;
   duration_minutes: number | null;
@@ -99,6 +113,8 @@ const PUBLIC_PLAN_SELECT = {
   plan_includes: true,
   plan_excludes: true,
   plan_recommendations: true,
+  // Impuestos del producto: el precio que ve el cliente es el que cobra el checkout.
+  product_tax_assignments: PLAN_TAX_SELECT,
 } as const;
 
 /**
@@ -113,6 +129,14 @@ export class ServicePlanPublicService {
     private readonly prisma: EcommercePrismaService,
     private readonly storePrisma: StorePrismaService,
   ) {}
+
+  /**
+   * Precio con impuestos de un monto del plan, con la misma regla del checkout: el
+   * monto es la base de la línea, el impuesto incluido no crece y el agregado se suma.
+   */
+  private withTaxes(product: { product_tax_assignments?: PlanTaxAssignment[] | null }, amount: number): number {
+    return planAmountWithTaxes(product.product_tax_assignments, amount);
+  }
 
   /** Plan publicado de la tienda del dominio; PROD_FIND_001 si no existe o no es plan. */
   private async findPublicPlanProduct(productId: number) {
@@ -135,6 +159,8 @@ export class ServicePlanPublicService {
     const product = await this.findPublicPlanProduct(productId);
 
     const mode = (product.plan_departure_mode ?? 'on_demand') as PublicServicePlan['departure_mode'];
+    // Mismo precio que la cotización (variante no aplica a la ficha: oferta → base).
+    const basePrice = product.base_price != null ? planUnitPriceOf(product) : null;
     const multiDay = isMultiDayPlan(product);
     // Un paquete por horas o minutos tiene un solo día de itinerario.
     const days = multiDay ? (planDaysOf(product) ?? 1) : 1;
@@ -185,7 +211,8 @@ export class ServicePlanPublicService {
     return {
       product_id: product.id,
       price_mode: (product.plan_price_mode ?? 'per_group') as PlanPriceMode,
-      base_price: product.base_price != null ? Number(product.base_price) : null,
+      base_price: basePrice,
+      final_price: basePrice != null ? this.withTaxes(product, basePrice) : null,
       is_multi_day: multiDay,
       duration_minutes: product.service_duration_minutes ?? null,
       duration_unit: product.service_duration_unit ?? null,
@@ -207,6 +234,7 @@ export class ServicePlanPublicService {
           departure_time: d.departure_time ?? null,
           seats_available: Math.max(d.capacity - d.seats_sold, 0),
           price: d.price_override != null ? Number(d.price_override) : null,
+          final_price: d.price_override != null ? this.withTaxes(product, Number(d.price_override)) : null,
         }))
         .filter((d) => d.departure_date >= today && d.seats_available > 0),
       itinerary: buildPublicItinerary(activities as PlanActivitySource[], days),
@@ -263,6 +291,10 @@ export class ServicePlanPublicService {
       override = departure.price_override != null ? Number(departure.price_override) : null;
     } else if (date && date < today) {
       throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_004);
+    } else if (date) {
+      // Same rule as the booking (`ServicePlansService.resolveBooking`): a free date on a
+      // day the store is closed is refused here, not later at checkout (SERVICE_PLAN_028).
+      await this.assertStoreOpenOn(date);
     }
 
     const priced = resolvePlanPrice({
@@ -290,12 +322,23 @@ export class ServicePlanPublicService {
     }
     return {
       price: priced.price,
+      final_price: this.withTaxes(product, priced.price),
       unit_price: priced.unitPrice,
       price_mode: priced.priceMode,
       total_pax: totalPax,
       return_date: returnDate,
       label: planLineName(product.name ?? 'Plan', priced),
     };
+  }
+
+  /** SERVICE_PLAN_028 when the store has hours and none on that weekday (none configured = open). */
+  private async assertStoreOpenOn(date: string): Promise<void> {
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) return;
+    const windows = await new BusinessHoursService(this.storePrisma).loadStoreWindows(storeId);
+    if (windows.size === 0) return;
+    const weekday = new Date(`${date}T00:00:00.000Z`).getUTCDay();
+    if (!windows.get(weekday)?.length) throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_028);
   }
 
   private paxRangeMessage(total: number, min: number | null, max: number | null): string {

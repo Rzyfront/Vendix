@@ -4,6 +4,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '@common/context/request-context.service';
 import { resolveStoreTimezone, localDateString } from '@common/utils/store-timezone.util';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { PLAN_TAX_SELECT, planAmountWithTaxes } from './plan-tax.util';
 import { BusinessHoursService } from '../business-hours/business-hours.service';
 import {
   CreatePlanActivityDto,
@@ -610,7 +611,14 @@ export class ServicePlansService {
   ) {
     const product = await this.prisma.products.findFirst({
       where: { id: productId, state: { not: 'archived' } },
-      select: { ...PLAN_PRODUCT_SELECT, name: true, base_price: true, is_on_sale: true, sale_price: true },
+      select: {
+        ...PLAN_PRODUCT_SELECT,
+        name: true,
+        base_price: true,
+        is_on_sale: true,
+        sale_price: true,
+        product_tax_assignments: PLAN_TAX_SELECT,
+      },
     });
     if (!product) throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
     const variant = dto.product_variant_id
@@ -641,6 +649,8 @@ export class ServicePlansService {
     if (seatsLeft != null) this.assertSeatsLeft(seatsLeft, resolved.totalPax);
     return {
       price: resolved.price,
+      // What the order charges: the plan price with the product taxes (panel and POS show it).
+      final_price: planAmountWithTaxes(product.product_tax_assignments, resolved.price),
       unit_price: resolved.unitPrice,
       price_mode: resolved.priceMode,
       total_pax: resolved.totalPax,

@@ -268,8 +268,10 @@ export interface PublicServicePlan {
   pax_prices: { min_pax: number; max_pax: number; price: number }[];
   /** `per_person` = price × people; `per_group` = one price for the whole group. */
   price_mode: PlanQuotePriceMode;
-  /** Price of the package (per person or per group, by `price_mode`). */
+  /** Price of the package (per person or per group, by `price_mode`), sale price included. */
   base_price: number | null;
+  /** `base_price` with the product taxes: what checkout charges. Older servers omit it. */
+  final_price?: number | null;
   is_multi_day: boolean;
   duration_minutes: number | null;
   duration_unit: 'minute' | 'hour' | 'day' | null;
@@ -279,6 +281,8 @@ export interface PublicServicePlan {
     departure_time?: string | null;
     seats_available: number;
     price: number | null;
+    /** `price` with the product taxes; null without a special price. */
+    final_price?: number | null;
   }[];
   itinerary: {
     day_number: number;

@@ -6,6 +6,8 @@ import { ServicePlanPublicService } from './service-plan-public.service';
  * tienda del dominio; aquí cada delegado solo ve las filas de esa tienda.
  */
 let domainStoreId = 1;
+/** Filas de `store_business_hours` de la tienda; [] = sin horarios configurados. */
+let storeHours: Row[] = [];
 (RequestContextService.getContext as jest.Mock) = jest.fn(() => ({ store_id: domainStoreId }));
 (RequestContextService.getStoreId as jest.Mock) = jest.fn(() => domainStoreId);
 
@@ -49,6 +51,10 @@ function build() {
     { ...PLAN, id: 14, store_id: 1, requires_booking: false, plan_duration_days: 2 },
     { ...PLAN, id: 20, store_id: 2, plan_duration_days: 2 },
     // Paquete por horas (8 h): fecha + hora + personas, sin regreso.
+    // Plan con IVA 19 % agregado y en oferta: la tienda muestra la oferta + IVA (lo que cobra el checkout).
+    { ...PLAN, id: 15, store_id: 1, name: 'Plan con IVA', plan_duration_days: 1, plan_departure_mode: 'on_demand', is_on_sale: true, sale_price: 800_000, product_tax_assignments: [{ is_inclusive: false, tax_categories: { is_inclusive: false, tax_rates: [{ rate: 0.19, is_inclusive: false }] } }] },
+    // Plan con INC 8 % incluido: el total no crece.
+    { ...PLAN, id: 16, store_id: 1, name: 'Plan con INC', plan_duration_days: 1, plan_departure_mode: 'on_demand', product_tax_assignments: [{ is_inclusive: true, tax_categories: { is_inclusive: true, tax_rates: [{ rate: 0.08, is_inclusive: true }] } }] },
     { ...PLAN, id: 13, store_id: 1, name: 'Pasa Día', plan_duration_days: 1, service_duration_minutes: 480, service_duration_unit: 'hour', plan_price_mode: 'per_person', base_price: 100_000, plan_departure_mode: 'on_demand', plan_min_pax: 1 },
   ];
   const tiers: Row[] = [
@@ -96,7 +102,12 @@ function build() {
     service_plan_activities: delegate(activities),
   };
   const storePrisma: any = {
-    store_settings: { findFirst: jest.fn(async () => ({ settings: {}, stores: { timezone: 'America/Bogota' } })) },
+    store_settings: {
+      findFirst: jest.fn(async () => ({ settings: {}, stores: { timezone: 'America/Bogota' } })),
+      findUnique: jest.fn(async () => null),
+    },
+    // Horario legado de la tienda: vacío = sin horarios (todo abierto).
+    store_business_hours: { findMany: jest.fn(async () => storeHours) },
   };
   return new ServicePlanPublicService(prisma, storePrisma);
 }
@@ -112,6 +123,7 @@ describe('ServicePlanPublicService (QUI-1060 F2)', () => {
       product_id: 10,
       price_mode: 'per_group',
       base_price: 850_000,
+      final_price: 850_000,
       is_multi_day: true,
       duration_minutes: null,
       duration_unit: null,
@@ -125,7 +137,7 @@ describe('ServicePlanPublicService (QUI-1060 F2)', () => {
       excludes: 'Vuelos',
       recommendations: 'Bloqueador',
       pax_prices: [],
-      departures: [{ id: 2, departure_date: '2099-02-10', departure_time: '06:30', seats_available: 6, price: 1_500_000 }],
+      departures: [{ id: 2, departure_date: '2099-02-10', departure_time: '06:30', seats_available: 6, price: 1_500_000, final_price: 1_500_000 }],
       itinerary: [
         { day_number: 1, date: null, activities: [{ start_time: '07:00', title: 'Salida', description: 'Desde el hotel' }] },
         { day_number: 2, date: null, activities: [{ start_time: null, title: 'Lancha', description: null }] },
@@ -196,6 +208,7 @@ describe('ServicePlanPublicService.quotePlan (S7)', () => {
     const quote = await build().quotePlan(10, { date: '2099-07-01', pax_adults: 3, pax_children: 1 });
     expect(quote).toEqual({
       price: 850_000,
+      final_price: 850_000,
       unit_price: 850_000,
       price_mode: 'per_group',
       total_pax: 4,
@@ -208,6 +221,7 @@ describe('ServicePlanPublicService.quotePlan (S7)', () => {
     const quote = await build().quotePlan(13, { date: '2099-07-01', pax_adults: 4 });
     expect(quote).toEqual({
       price: 400_000,
+      final_price: 400_000,
       unit_price: 100_000,
       price_mode: 'per_person',
       total_pax: 4,
@@ -241,3 +255,48 @@ describe('ServicePlanPublicService.quotePlan (S7)', () => {
     await expect(build().quotePlan(10, { date: '2099-07-01', pax_adults: 2 })).rejects.toMatchObject({ errorCode: 'PROD_FIND_001' });
   });
 });
+
+describe('ServicePlanPublicService · precio con impuestos (PR #1510 r3)', () => {
+  beforeEach(() => {
+    domainStoreId = 1;
+  });
+
+  it('IVA 19 % agregado: la cotización da la base del pedido y el total que cobra el checkout', async () => {
+    const quote = await build().quotePlan(15, { date: '2099-07-01', pax_adults: 2 });
+    expect(quote).toMatchObject({ price: 800_000, final_price: 952_000 });
+  });
+
+  it('impuesto incluido: el total no crece', async () => {
+    const quote = await build().quotePlan(16, { date: '2099-07-01', pax_adults: 2 });
+    expect(quote).toMatchObject({ price: 850_000, final_price: 850_000 });
+  });
+
+  it('la ficha muestra el precio en oferta (el mismo que cotiza) y su valor con impuestos', async () => {
+    const plan = await build().getPublicPlan(15);
+    expect(plan).toMatchObject({ base_price: 800_000, final_price: 952_000 });
+  });
+});
+
+describe('ServicePlanPublicService · día cerrado (PR #1510 r3 P3-1)', () => {
+  beforeEach(() => {
+    domainStoreId = 1;
+    // Abre solo los lunes.
+    storeHours = [{ day_of_week: 1, start_time: '08:00', end_time: '18:00' }];
+  });
+  afterEach(() => {
+    storeHours = [];
+  });
+
+  it('una fecha libre en un día cerrado de la tienda se rechaza al cotizar, como en la reserva', async () => {
+    // 2099-07-01 es miércoles.
+    await expect(build().quotePlan(10, { date: '2099-07-01', pax_adults: 2 })).rejects.toMatchObject({
+      errorCode: 'SERVICE_PLAN_028',
+    });
+  });
+
+  it('un día abierto cotiza normal', async () => {
+    // 2099-07-06 es lunes.
+    await expect(build().quotePlan(10, { date: '2099-07-06', pax_adults: 2 })).resolves.toMatchObject({ price: 850_000 });
+  });
+});
+

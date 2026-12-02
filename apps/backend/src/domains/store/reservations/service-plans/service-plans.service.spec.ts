@@ -465,6 +465,7 @@ describe('ServicePlansService (QUI-1060)', () => {
 
       expect(quote).toEqual({
         price: 3_400_000,
+        final_price: 3_400_000,
         unit_price: 850_000,
         price_mode: 'per_person',
         total_pax: 4,
@@ -480,6 +481,32 @@ describe('ServicePlansService (QUI-1060)', () => {
       const quote = await service.quote(10, { departure_id: 2, pax_adults: 2 });
 
       expect(quote).toMatchObject({ price: 1_500_000, unit_price: 1_500_000, price_mode: 'per_group', total_pax: 2, return_date: '2099-02-12', label: 'Tour (paquete para 2 personas)' });
+    });
+
+    it('PR #1510 r3: devuelve el total con IVA agregado que cobra el pedido (POS y panel lo muestran)', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], {
+        name: 'Tour',
+        base_price: 850_000,
+        plan_price_mode: 'per_group',
+        plan_departure_mode: 'on_demand',
+        product_tax_assignments: [{ is_inclusive: false, tax_categories: { tax_rates: [{ rate: '0.19' }] } }],
+      });
+      const quote = await service.quote(10, { date: '2099-07-01', pax_adults: 2 });
+      expect(quote).toMatchObject({ price: 850_000, final_price: 1_011_500 });
+    });
+
+    it('PR #1510 r3: con impuesto incluido el total no crece', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], {
+        name: 'Tour',
+        base_price: 850_000,
+        plan_price_mode: 'per_group',
+        plan_departure_mode: 'on_demand',
+        product_tax_assignments: [{ is_inclusive: true, tax_categories: { tax_rates: [{ rate: '0.08' }] } }],
+      });
+      const quote = await service.quote(10, { date: '2099-07-01', pax_adults: 2 });
+      expect(quote).toMatchObject({ price: 850_000, final_price: 850_000 });
     });
 
     it('rechaza un grupo fuera del rango del plan con SERVICE_PLAN_010', async () => {

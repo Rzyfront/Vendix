@@ -77,7 +77,7 @@ import { formatArrivalTime } from '../../../store/reservations/utils/service-dur
                       {{ formatDate(dep.departure_date) }}@if (dep.departure_time) { · {{ dep.departure_time }}}
                     </span>
                     @if (dep.price != null) {
-                      <span class="text-text-secondary">{{ dep.price | currency }}</span>
+                      <span class="text-text-secondary" data-testid="plan-departure-price">{{ dep.final_price ?? dep.price | currency }}@if (plan.price_mode === 'per_person') { por persona}</span>
                     }
                   </li>
                 }
@@ -185,7 +185,8 @@ export class PlanPublicInfoComponent {
   readonly priceText = computed(() => {
     const p = this.plan();
     if (!p || p.base_price == null) return '';
-    const money = this.currencyFormat.format(p.base_price);
+    // What checkout charges: the plan price with its taxes (same as the quote's `final_price`).
+    const money = this.currencyFormat.format(p.final_price ?? p.base_price);
     if (p.price_mode === 'per_person') return `${money} por persona`;
     const range = planPaxRangeText(p.min_pax, p.max_pax);
     return range ? `${money} el paquete, ${range}` : `${money} el paquete`;

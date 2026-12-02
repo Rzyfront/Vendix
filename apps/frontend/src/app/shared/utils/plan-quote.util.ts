@@ -16,7 +16,13 @@ export interface PlanQuoteBody {
 }
 
 export interface PlanQuote {
+  /** Package total for the group before added taxes (the order line base). */
   price: number;
+  /**
+   * `price` with the product taxes, what the online checkout charges. Only the public
+   * quote returns it; the POS applies the taxes itself (`pos-cart.service.ts`).
+   */
+  final_price?: number;
   unit_price: number;
   price_mode: PlanQuotePriceMode;
   total_pax: number;

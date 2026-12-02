@@ -3415,7 +3415,8 @@ export class CheckoutComponent implements OnInit {
                           ...(r.item.product_variant_id ? { product_variant_id: r.item.product_variant_id } : {}),
                         })
                         .pipe(
-                          map((quote): [string, number] | null => [r.key, Number(quote.price)]),
+                          // The line total with its taxes, what checkout charges (cart prices are gross too).
+                          map((quote): [string, number] | null => [r.key, Number(quote.final_price ?? quote.price)]),
                           catchError(() => of(null)),
                         )
                     : this.booking_service
