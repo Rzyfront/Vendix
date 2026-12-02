@@ -12,6 +12,7 @@ import { IconComponent } from '../../../../../shared/components/icon/icon.compon
 import { formatVariantAttributes } from '../../../../../shared/utils/variant-attributes.util';
 import type { CartItem } from '../../services/cart.service';
 import { formatDurationUnit } from '../../../../../shared/utils/duration-unit.util';
+import { isBookedPlan } from '../../../../../shared/utils/plan-quote.util';
 import {
   CurrencyPipe,
   CurrencyFormatService,
@@ -30,6 +31,38 @@ export interface OrderLineItemView {
   badges?: string[];
   /** A booked service is one reservation: the stepper is replaced by the fixed quantity. */
   fixedQuantity?: boolean;
+  /**
+   * Text shown instead of the line total when the cart price is not the final one: a plan
+   * is priced by the server for its people at checkout (r4 P2-2), or its quote failed (P2-3).
+   */
+  priceNote?: string | null;
+  /** `error` paints `priceNote` as a failure (the checkout cannot charge the line yet). */
+  priceNoteTone?: 'muted' | 'error';
+}
+
+/**
+ * People of the plan booking saved by /book (`pending_bookings`, keyed `product:variant`),
+ * or null when there is none. Read from sessionStorage, where the booking page keeps it.
+ */
+export function pendingPlanPax(item: Pick<CartItem, 'product_id' | 'product_variant_id'>): number | null {
+  try {
+    const raw = typeof sessionStorage === 'undefined' ? null : sessionStorage.getItem('pending_bookings');
+    if (!raw) return null;
+    const entry = (JSON.parse(raw) as Record<string, { pax_adults?: unknown; pax_children?: unknown }>)[
+      `${item.product_id}:${item.product_variant_id ?? 'base'}`
+    ];
+    if (!entry || entry.pax_adults == null) return null;
+    const total = (Number(entry.pax_adults) || 0) + (Number(entry.pax_children) || 0);
+    return total > 0 ? total : null;
+  } catch {
+    return null;
+  }
+}
+
+/** «Precio para 4 personas en el checkout»: the cart shows the catalog price of one package. */
+export function planCartPriceNote(pax: number | null): string {
+  if (pax == null) return 'El precio del plan se calcula en el checkout';
+  return `Precio para ${pax} ${pax === 1 ? 'persona' : 'personas'} en el checkout`;
 }
 
 export const ORDER_LINE_NOTE_MAX_LENGTH = 200;
@@ -80,6 +113,10 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
     fixedQuantity:
       item.product.requires_booking === true ||
       (item.product as { is_plan?: boolean }).is_plan === true,
+    // r4 P2-2: the cart price of a plan is one package at catalog price; the server prices
+    // it for the booked people at checkout, so the cart says so instead of a wrong total.
+    priceNote: isBookedPlan(item.product) ? planCartPriceNote(pendingPlanPax(item)) : null,
+    priceNoteTone: 'muted',
   };
 }
 
@@ -281,17 +318,27 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
           }
 
           <div class="ml-auto flex flex-col items-end leading-tight">
-            @if (item().quantity > 1) {
-              <span class="text-[11px] text-slate-500">
-                {{ item().unitPrice | currency }} c/u
-              </span>
+            @if (item().priceNote; as note) {
+              <span
+                class="text-right text-[11px]"
+                [class.text-slate-500]="item().priceNoteTone !== 'error'"
+                [class.text-red-600]="item().priceNoteTone === 'error'"
+                data-test="line-price-note"
+                >{{ note }}</span
+              >
+            } @else {
+              @if (item().quantity > 1) {
+                <span class="text-[11px] text-slate-500">
+                  {{ item().unitPrice | currency }} c/u
+                </span>
+              }
+              <span
+                class="font-bold tabular-nums text-slate-900"
+                [class.text-sm]="!compact()"
+                [class.text-xs]="compact()"
+                >{{ item().lineTotal | currency }}</span
+              >
             }
-            <span
-              class="font-bold tabular-nums text-slate-900"
-              [class.text-sm]="!compact()"
-              [class.text-xs]="compact()"
-              >{{ item().lineTotal | currency }}</span
-            >
           </div>
         </div>
       </div>

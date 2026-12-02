@@ -186,7 +186,7 @@ export class CheckoutComponent implements OnInit {
         item,
         key: this.lineKey(item),
         // A station rental costs the quote of its booked slot, the price checkout charges (S18).
-        view: quote == null ? view : { ...view, unitPrice: quote, lineTotal: quote * item.quantity },
+        view: quote == null ? view : { ...view, unitPrice: quote, lineTotal: quote * item.quantity, priceNote: null },
       };
     });
   });
