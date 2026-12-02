@@ -446,6 +446,11 @@ export class ProductsBulkEditService {
     const scalarChangeKeys = Object.keys(dto.changes).filter(
       (key) => !RELATIONAL_CHANGE_KEYS.has(key),
     );
+    // `track_inventory` PEDIDO en el lote (no el efectivo): apply() solo bloquea
+    // el cambio con variantes cuando la petición lo trae. Pasar a servicio lo
+    // fuerza a false en el efectivo, pero ahí manda PROD_SVC_HAS_VARIANTS_001.
+    const requestedTrackInventory = (dto.changes as Record<string, any>)
+      .track_inventory;
 
     // --- Clasificación ----------------------------------------------------
     const tierChangedIds = new Set<number>();
@@ -646,7 +651,7 @@ export class ProductsBulkEditService {
           this.derivedFactorFailure(product, derivedFactorProductIds) ??
           this.trackInventoryVariantsFailure(
             product,
-            effective.payload,
+            requestedTrackInventory,
             variantProductIds,
           );
         return {
@@ -667,6 +672,7 @@ export class ProductsBulkEditService {
             reservedProductIds,
             variantProductIds,
             derivedFactorProductIds,
+            requestedTrackInventory,
           );
       if (failure) {
         return { ...base, status: 'error', ...failure };
@@ -834,7 +840,7 @@ export class ProductsBulkEditService {
       currentTrackInventory.set(row.id, row.track_inventory);
     }
 
-    // Misma regla que el preview (detectFailure 2b): `update()` no la impone
+    // Misma regla que el preview (detectFailure 0a): `update()` no la impone
     // sin `variants` en el payload, así que el apply la re-verifica.
     const nextTrackInventory = (dto.changes as Record<string, any>)
       .track_inventory;
@@ -1920,6 +1926,7 @@ export class ProductsBulkEditService {
     reservedProductIds: Set<number>,
     variantProductIds: Set<number>,
     derivedFactorProductIds: Set<number>,
+    requestedTrackInventory: unknown,
   ): { code: string; message: string } | null {
     // 0. `purchase_to_stock_factor` sobre una pareja de UoM derivable del
     //    catálogo: el factor es crítico de costeo y `update()` lo recalcula
@@ -1930,6 +1937,21 @@ export class ProductsBulkEditService {
       derivedFactorProductIds,
     );
     if (derivedFailure) return derivedFailure;
+
+    // 0a. Cambiar `track_inventory` en un producto con variantes. El guard de
+    //    `products.service.ts` (~4544-4559, exige `stock_transfer_mode`) solo
+    //    corre cuando llega `variants`, y la edición masiva nunca lo manda:
+    //    sin este bloqueo se cambiaría el control de inventario sin decidir
+    //    qué pasa con el stock. Bloquea el producto completo. Va justo después
+    //    del paso 0 y ANTES de la oferta y las reservas porque apply() lo lanza
+    //    antes de llamar a `update()`: preview y apply dan el mismo texto.
+    //    Igual que apply(), mira el valor PEDIDO, no el efectivo.
+    const trackFailure = this.trackInventoryVariantsFailure(
+      product,
+      requestedTrackInventory,
+      variantProductIds,
+    );
+    if (trackFailure) return trackFailure;
 
     // 0b. Oferta: `update()` corre `assertProductSaleValid` (precio de oferta
     //    > 0 y < precio base cuando hay oferta) antes del bloqueo de reservas.
@@ -1979,18 +2001,6 @@ export class ProductsBulkEditService {
       };
     }
 
-    // 2b. Cambiar `track_inventory` en un producto con variantes. El guard de
-    //    `products.service.ts` (~4544-4559, exige `stock_transfer_mode`) solo
-    //    corre cuando llega `variants`, y la edición masiva nunca lo manda:
-    //    sin este bloqueo se cambiaría el control de inventario sin decidir
-    //    qué pasa con el stock. Bloquea el producto completo, como el 2.
-    const trackFailure = this.trackInventoryVariantsFailure(
-      product,
-      effective,
-      variantProductIds,
-    );
-    if (trackFailure) return trackFailure;
-
     // 3. `products.service.ts:2025-2063` — reglas de consulta sobre el valor
     //    EFECTIVO (payload ?? producto). Solo se evalúan cuando el payload pide
     //    explícitamente `is_consultation === true`, igual que el original.
@@ -2012,15 +2022,15 @@ export class ProductsBulkEditService {
     };
   }
 
-  /** Paso 2b de `detectFailure`; apply() lo lanza antes del plan de ajustes. */
+  /** Paso 0a de `detectFailure`; apply() lo lanza antes de `update()` y del plan de ajustes. */
   private trackInventoryVariantsFailure(
     product: ProductRow,
-    effective: Record<string, any>,
+    requestedTrackInventory: unknown,
     variantProductIds: Set<number>,
   ): { code: string; message: string } | null {
     if (
-      effective.track_inventory === undefined ||
-      effective.track_inventory === product.track_inventory ||
+      requestedTrackInventory === undefined ||
+      requestedTrackInventory === product.track_inventory ||
       !variantProductIds.has(product.id)
     ) {
       return null;

@@ -701,6 +701,34 @@ describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)
       expect(productsService.update).not.toHaveBeenCalled();
     });
 
+    // Review #1482 r7 P3-1: con oferta inválida + `track_inventory` sobre un
+    // producto con variantes, apply() lanza el bloqueo de variantes antes de
+    // llamar a `update()` (que es quien valida la oferta). El preview, igual.
+    it('oferta inválida + track_inventory con variantes: preview y apply dan el texto de variantes', async () => {
+      prisma.products.findMany.mockResolvedValue([
+        product({ is_on_sale: true, base_price: 1000, sale_price: 800 }),
+      ]);
+      prisma.product_variants.findMany.mockResolvedValue([{ product_id: 1 }]);
+      const changes = {
+        track_inventory: false,
+        price_adjustments: { base_price: { op: 'decrease_pct', value: 30 } },
+      };
+      const preview = await service.preview(dto([1], changes));
+      const result = await service.apply(dto([1], changes));
+      expect(preview.items[0]).toMatchObject({
+        status: 'error',
+        code: ErrorCodes.PROD_VALIDATE_001.code,
+      });
+      expect(preview.items[0].message).toMatch(/variantes/i);
+      expect(preview.items[0].message).not.toContain('precio de oferta');
+      expect(result.results[0]).toMatchObject({
+        status: 'error',
+        code: preview.items[0].code,
+        message: preview.items[0].message,
+      });
+      expect(productsService.update).not.toHaveBeenCalled();
+    });
+
     // Review #1482 r6 P3-5: insumo puro (naturaleza `supply`). El preview
     // re-sanitiza el valor ajustado igual que `update()`: el precio de venta
     // queda neutralizado en 0 y el costo sí se ajusta.
