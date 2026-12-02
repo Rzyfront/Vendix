@@ -2889,6 +2889,66 @@ describe('OrdersService', () => {
       }
     });
 
+    describe('planes en el editor (r2 P2-3)', () => {
+      const planProduct = { service_pricing_type: 'package', requires_booking: true, requires_station: false, rental_pricing_mode: null };
+      const planLine = (booking: Record<string, unknown>) => ({
+        customer_id: 99,
+        items: [{ ...minimalDto.items[0], product_id: 7, product_name: 'Pasa Día', booking }],
+      }) as any;
+
+      it('rechaza una reserva nueva de un plan con SERVICE_PLAN_030 antes de tocar la orden', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        try {
+          mockPrismaService.orders.findFirst.mockResolvedValue(editableOrder);
+          mockPrismaService.products.findFirst.mockResolvedValue(planProduct);
+          await expect(
+            service.updateOrderFromEditor(500, planLine({ date: '2099-02-10', start_time: '08:00', end_time: '16:00' })),
+          ).rejects.toMatchObject({
+            errorCode: 'SERVICE_PLAN_030',
+            message: 'Los planes no se agregan editando un pedido: cóbralo en una venta nueva del POS o agéndalo desde Reservas.',
+          });
+          expect(mockPrismaService.orders.updateMany).not.toHaveBeenCalled();
+        } finally {
+          contextSpy.mockRestore();
+        }
+      });
+
+      it('rechaza mover la reserva de un plan que la orden ya tiene (SERVICE_PLAN_016)', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        const bookingsFindFirst = jest.fn().mockResolvedValue({ date: new Date('2099-02-10T00:00:00Z'), start_time: '08:00' });
+        (mockPrismaService.bookings as any).findFirst = bookingsFindFirst;
+        try {
+          mockPrismaService.orders.findFirst.mockResolvedValue(editableOrder);
+          mockPrismaService.products.findFirst.mockResolvedValue(planProduct);
+          await expect(
+            service.updateOrderFromEditor(500, planLine({ booking_id: 31, date: '2099-02-11', start_time: '08:00', end_time: '16:00' })),
+          ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_016' });
+          expect(bookingsFindFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 31, store_id: 1 } }));
+          expect(mockPrismaService.orders.updateMany).not.toHaveBeenCalled();
+        } finally {
+          delete (mockPrismaService.bookings as any).findFirst;
+          contextSpy.mockRestore();
+        }
+      });
+
+      it('un servicio normal con reserva nueva no pasa por la regla del plan', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        try {
+          mockPrismaService.orders.findFirst.mockResolvedValue(editableOrder);
+          mockPrismaService.products.findFirst.mockResolvedValue({ ...planProduct, service_pricing_type: 'per_hour' });
+          mockPrismaService.store_users.findFirst.mockResolvedValue(null);
+          await expect(
+            service.updateOrderFromEditor(500, planLine({ date: '2099-02-10', start_time: '08:00', end_time: '09:00' })),
+          ).rejects.toMatchObject({ errorCode: ErrorCodes.ORD_EDIT_CUSTOMER_STORE_MISMATCH_001.code });
+        } finally {
+          contextSpy.mockRestore();
+        }
+      });
+    });
+
     it('lanza 409 ORD_EDIT_STATE_CHANGED_001 cuando el claim pierde la carrera y el estado sigue siendo editable', async () => {
       setupContext();
       const contextSpy = spyContext();

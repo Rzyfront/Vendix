@@ -6856,6 +6856,9 @@ export const ErrorCodes = {
   // A public hold of a plan has no payment step (no station prepay or deposit) and nothing expires it:
   // it would keep seats forever. The plan is booked from the store cart instead.
   SERVICE_PLAN_029: { code: 'SERVICE_PLAN_029', httpStatus: 400, devMessage: 'Este plan se reserva desde el carrito de la tienda.' },
+  // r2 P2-3 / P3-2: a plan booking always comes with its own server-priced order line (POS sale,
+  // store cart or reservations panel). Paths that would book it without that line are rejected.
+  SERVICE_PLAN_030: { code: 'SERVICE_PLAN_030', httpStatus: 400, devMessage: 'Este plan se agenda con su propia línea cobrada: véndelo desde el POS, el carrito de la tienda o el panel de reservas.' },
   SERVICE_BOOKING_END_DATE_001: { code: 'SERVICE_BOOKING_END_DATE_001', httpStatus: 400, devMessage: 'La fecha de fin no puede ser anterior a la fecha de inicio.' },
   // QUI-1090 (P2-6): un servicio que no se reserva por fecha necesita la hora de inicio.
   SERVICE_BOOKING_START_TIME_001: { code: 'SERVICE_BOOKING_START_TIME_001', httpStatus: 400, devMessage: 'Elige la hora de inicio.' },

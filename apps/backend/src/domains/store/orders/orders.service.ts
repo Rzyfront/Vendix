@@ -136,7 +136,7 @@ import { InvoicingService } from '../invoicing/invoicing.service';
 import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-balance.service';
 import { OrderHistoryService } from './order-history/order-history.service';
 import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
-import { planLineName } from '../reservations/service-plans/service-plan-pricing.util';
+import { isPlanSale, planLineName } from '../reservations/service-plans/service-plan-pricing.util';
 import {
   OrderLineBookingsService,
   type OrderLineBookingBlock,
@@ -3731,6 +3731,49 @@ export class OrdersService {
     }
   }
 
+  /**
+   * r2 P2-3: the order editor writes bookings directly (no group, departure, seats or
+   * server plan price). A plan scheduled there is rejected before any write; plans are
+   * sold from a POS sale, the store cart or the reservations panel. A plan booking the
+   * order already has may be re-sent unchanged, never moved (SERVICE_PLAN_016).
+   */
+  private async assertNoEditorPlanBookings(
+    storeId: number,
+    items: ReadonlyArray<{ product_id?: number | null; product_variant_id?: number | null; booking?: { booking_id?: number | null; date?: string | null; start_time?: string | null } | null }>,
+  ): Promise<void> {
+    for (const item of items ?? []) {
+      if (!item.booking || !item.product_id) continue;
+      const product = await this.prisma.products.findFirst({
+        where: { id: item.product_id, store_id: storeId },
+        select: { service_pricing_type: true, requires_booking: true, requires_station: true, rental_pricing_mode: true },
+      });
+      const variant = item.product_variant_id
+        ? await this.prisma.product_variants.findFirst({
+            where: { id: item.product_variant_id, product_id: item.product_id },
+            select: { service_pricing_type: true },
+          })
+        : null;
+      if (!isPlanSale(product, variant)) continue;
+      const bookingId = item.booking.booking_id;
+      if (!bookingId) {
+        throw new VendixHttpException(
+          ErrorCodes.SERVICE_PLAN_030,
+          'Los planes no se agregan editando un pedido: cóbralo en una venta nueva del POS o agéndalo desde Reservas.',
+          { stage: 'booking_create', product_id: item.product_id },
+        );
+      }
+      const existing = await this.prisma.bookings.findFirst({
+        where: { id: bookingId, store_id: storeId },
+        select: { date: true, start_time: true },
+      });
+      const sameDate = !item.booking.date || existing?.date.toISOString().slice(0, 10) === item.booking.date;
+      const sameStart = !item.booking.start_time || existing?.start_time === item.booking.start_time;
+      if (existing && (!sameDate || !sameStart)) {
+        throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_016);
+      }
+    }
+  }
+
   async updateOrderItems(id: number, dto: UpdateOrderItemsDto) {
     this.assertNoNewDraftOptions(dto.items);
     // PR #1004: Insumo y Uso interno nunca se venden; mismo guard que el
@@ -4369,6 +4412,7 @@ export class OrdersService {
     // ADR-07: protege ambos escritores de ítems con la misma regla.
     await this.assertTableOrderEditable(orderId, storeId);
     await this.assertOrderNotInvoiceLocked(orderId);
+    await this.assertNoEditorPlanBookings(storeId, dto.items);
 
     const isDraft = existingOrder.state === 'draft';
 
