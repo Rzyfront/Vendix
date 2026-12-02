@@ -1,4 +1,5 @@
-import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { Component, ElementRef, computed, inject, input, output, signal } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
 
 import { IconComponent } from '../icon/icon.component';
 import {
@@ -24,6 +25,13 @@ let nextPanelId = 0;
  *   `DISMISSIBLE_BANNER_REST_MAX_HEIGHT_PX` via the `dismissible-banner--rest`
  *   class (explicit `max-height`, not content driven) and the projected
  *   actions stay hidden until the user expands it.
+ * - Critical tones (`warning`/`danger`) may project a short CTA with the
+ *   `bannerPrimary` attribute (icon + one word, >=40px touch area). It stays
+ *   visible at rest on phones so the main action (e.g. "Pagar") is one tap
+ *   away; it is hidden on desktop and when expanded, where the full actions
+ *   show instead.
+ * - Dismissing moves focus to the page `<main>` (made focusable with
+ *   `tabindex="-1"` when needed) instead of letting it fall to `<body>`.
  * - Expanded state (only on user request): full detail, projected actions
  *   and the "No volver a mostrar" option when `allowForever` is true.
  * - X snoozes the banner (7 days by default; critical notices pass a shorter
@@ -44,6 +52,7 @@ let nextPanelId = 0;
         [class]="toneClass()"
         [class.dismissible-banner--rest]="!expanded()"
         [class.dismissible-banner--expanded]="expanded()"
+        [class.dismissible-banner--critical]="critical()"
         [attr.role]="role()"
         [attr.aria-label]="title()"
       >
@@ -62,11 +71,17 @@ let nextPanelId = 0;
           <ng-content />
         </div>
 
+        @if (critical()) {
+          <div class="dismissible-banner__primary">
+            <ng-content select="[bannerPrimary]" />
+          </div>
+        }
+
         <button
           type="button"
           class="dismissible-banner__toggle"
           [attr.aria-expanded]="expanded()"
-          [attr.aria-controls]="panelId"
+          [attr.aria-controls]="expanded() ? panelId : null"
           [attr.aria-label]="expanded() ? 'Ver menos' : 'Ver más'"
           (click)="toggle()"
         >
@@ -193,7 +208,7 @@ let nextPanelId = 0;
       }
 
       .dismissible-banner__actions {
-        order: 6;
+        order: 7;
         display: none;
         flex-wrap: wrap;
         align-items: center;
@@ -208,6 +223,49 @@ let nextPanelId = 0;
 
       .dismissible-banner__actions:empty {
         display: none !important;
+      }
+
+      /*
+       * Phone-only short CTA for critical notices, shown at rest between the
+       * text and "Ver más". Same 40px row height, so the 60px cap holds.
+       */
+      .dismissible-banner__primary {
+        order: 3;
+        display: none;
+        flex: 0 0 auto;
+        align-items: center;
+      }
+
+      .dismissible-banner--critical.dismissible-banner--rest
+        .dismissible-banner__primary {
+        display: flex;
+      }
+
+      .dismissible-banner__primary:empty {
+        display: none !important;
+      }
+
+      .dismissible-banner__primary ::ng-deep [bannerPrimary] {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.25rem;
+        min-width: 2.5rem;
+        height: 2.5rem;
+        padding: 0 0.625rem;
+        border-radius: 0.625rem;
+        background: var(--db-tone);
+        color: var(--color-text-on-primary, #fff);
+        font-size: 0.8125rem;
+        font-weight: 600;
+        line-height: 1;
+        white-space: nowrap;
+        text-decoration: none;
+      }
+
+      .dismissible-banner__primary ::ng-deep [bannerPrimary]:focus-visible {
+        outline: 2px solid var(--db-tone);
+        outline-offset: 2px;
       }
 
       .dismissible-banner__toggle,
@@ -229,10 +287,10 @@ let nextPanelId = 0;
       }
 
       .dismissible-banner__toggle {
-        order: 3;
+        order: 4;
       }
       .dismissible-banner__close {
-        order: 4;
+        order: 5;
       }
 
       .dismissible-banner__toggle:hover,
@@ -258,7 +316,7 @@ let nextPanelId = 0;
       }
 
       .dismissible-banner__more {
-        order: 5;
+        order: 6;
         flex-basis: 100%;
         padding: 0 0.5rem 0.25rem 2.25rem;
         font-size: 0.8125rem;
@@ -309,6 +367,12 @@ let nextPanelId = 0;
           font-size: 0.8125rem;
         }
 
+        /* Desktop shows the full projected actions instead. */
+        .dismissible-banner--critical.dismissible-banner--rest
+          .dismissible-banner__primary {
+          display: none;
+        }
+
         .dismissible-banner__actions {
           order: 3;
           display: flex;
@@ -327,7 +391,7 @@ let nextPanelId = 0;
           order: 5;
         }
         .dismissible-banner__more {
-          order: 6;
+          order: 7;
         }
 
         .dismissible-banner__toggle-label {
@@ -342,6 +406,8 @@ let nextPanelId = 0;
 })
 export class DismissibleBannerComponent {
   private readonly dismissals = inject(BannerDismissService);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly document = inject(DOCUMENT);
 
   /** Stable id used in the storage key (e.g. `fiscal-obligation`). */
   readonly bannerId = input.required<string>();
@@ -368,6 +434,11 @@ export class DismissibleBannerComponent {
     this.dismissals.isDismissed(this.bannerId(), this.version()),
   );
 
+  /** Critical tones may surface a short CTA at rest on phones. */
+  readonly critical = computed(
+    () => this.tone() === 'warning' || this.tone() === 'danger',
+  );
+
   readonly toneClass = computed(
     () => `dismissible-banner dismissible-banner--${this.tone()}`,
   );
@@ -390,6 +461,7 @@ export class DismissibleBannerComponent {
   }
 
   close(): void {
+    this.moveFocusOut();
     this.dismissals.snooze(this.bannerId(), this.version(), this.snooze());
     this.expanded.set(false);
     this.dismissedBy.emit('snoozed');
@@ -397,8 +469,22 @@ export class DismissibleBannerComponent {
 
   dismissForever(): void {
     if (!this.allowForever()) return;
+    this.moveFocusOut();
     this.dismissals.dismissForever(this.bannerId(), this.version());
     this.expanded.set(false);
     this.dismissedBy.emit('forever');
+  }
+
+  /**
+   * The focused button is about to disappear: hand focus to the page's
+   * `<main>` so keyboard and screen-reader users do not land on `<body>`.
+   */
+  private moveFocusOut(): void {
+    const active = this.document.activeElement;
+    if (!active || !this.host.nativeElement.contains(active)) return;
+    const main = this.document.querySelector<HTMLElement>('main');
+    if (!main) return;
+    if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1');
+    main.focus({ preventScroll: true });
   }
 }

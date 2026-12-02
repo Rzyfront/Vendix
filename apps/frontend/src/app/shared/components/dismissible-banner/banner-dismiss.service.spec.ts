@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { computed, provideZonelessChangeDetection, signal } from '@angular/core';
 
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import {
@@ -12,6 +12,7 @@ describe('BannerDismissService', () => {
   const userId = signal<number | null>(7);
   const userStore = signal<{ id: number } | null>({ id: 3 });
   const userOrganization = signal<{ id: number } | null>({ id: 1 });
+  const selectedAppType = signal<string | null>('STORE_ADMIN');
   let service: BannerDismissService;
 
   beforeEach(() => {
@@ -20,10 +21,11 @@ describe('BannerDismissService', () => {
     userId.set(7);
     userStore.set({ id: 3 });
     userOrganization.set({ id: 1 });
+    selectedAppType.set('STORE_ADMIN');
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
-        { provide: AuthFacade, useValue: { userId, userStore, userOrganization } },
+        { provide: AuthFacade, useValue: { userId, userStore, userOrganization, selectedAppType } },
       ],
     });
     service = TestBed.inject(BannerDismissService);
@@ -39,10 +41,39 @@ describe('BannerDismissService', () => {
     expect(service.storageKey('fiscal-obligation')).toBe(
       `${BANNER_DISMISS_KEY_PREFIX}:7:store-3:fiscal-obligation`,
     );
-    userStore.set(null);
+  });
+
+  it('ORG_ADMIN scopes by organization even when the session carries a store', () => {
+    selectedAppType.set('ORG_ADMIN');
+    userStore.set({ id: 3 });
     expect(service.storageKey('fiscal-obligation')).toBe(
       `${BANNER_DISMISS_KEY_PREFIX}:7:org-1:fiscal-obligation`,
     );
+    service.dismissForever('fiscal-obligation', 'invoicing');
+    selectedAppType.set('STORE_ADMIN');
+    expect(service.storageKey('fiscal-obligation')).toBe(
+      `${BANNER_DISMISS_KEY_PREFIX}:7:store-3:fiscal-obligation`,
+    );
+    expect(service.isDismissed('fiscal-obligation', 'invoicing')).toBeFalse();
+  });
+
+  it('STORE_ADMIN ignores a stores array; other panels use global', () => {
+    userStore.set([{ id: 3 }, { id: 4 }] as unknown as { id: number });
+    expect(service.storageKey('promo')).toBe(`${BANNER_DISMISS_KEY_PREFIX}:7:global:promo`);
+    selectedAppType.set('SUPER_ADMIN');
+    userStore.set({ id: 3 });
+    expect(service.storageKey('promo')).toBe(`${BANNER_DISMISS_KEY_PREFIX}:7:global:promo`);
+  });
+
+  it('without a user id the X works in memory only (anon) and nothing is persisted', () => {
+    userId.set(null);
+    expect(service.storageKey('promo')).toBeNull();
+    service.snooze('promo', 'v1', DAY_MS);
+    expect(service.isDismissed('promo', 'v1')).toBeTrue();
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+    userId.set(7);
+    expect(service.isDismissed('promo', 'v1')).toBeFalse();
   });
 
   it('snooze hides the banner until the snooze expires', () => {
@@ -94,5 +125,52 @@ describe('BannerDismissService', () => {
     expect(service.isDismissed('promo')).toBeFalse();
     expect(() => service.dismissForever('promo')).not.toThrow();
     expect(service.isDismissed('promo')).toBeTrue();
+  });
+
+  it('re-reads dismissals written by another tab (storage event)', () => {
+    const key = service.storageKey('promo')!;
+    expect(service.isDismissed('promo')).toBeFalse();
+    localStorage.setItem(key, JSON.stringify({ type: 'forever', at: new Date().toISOString(), version: '' }));
+    window.dispatchEvent(new StorageEvent('storage', { key }));
+    expect(service.isDismissed('promo')).toBeTrue();
+  });
+});
+
+describe('BannerDismissService snooze expiry (fake clock)', () => {
+  beforeEach(() => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate(new Date('2026-12-01T10:00:00Z'));
+    localStorage.clear();
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: AuthFacade,
+          useValue: {
+            userId: signal(7),
+            userStore: signal({ id: 3 }),
+            userOrganization: signal({ id: 1 }),
+            selectedAppType: signal('STORE_ADMIN'),
+          },
+        },
+      ],
+    });
+  });
+
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    jasmine.clock().uninstall();
+    localStorage.clear();
+  });
+
+  it('a snoozed banner shows again when `until` passes, without reloading', () => {
+    const service = TestBed.inject(BannerDismissService);
+    const dismissed = computed(() => service.isDismissed('fiscal-obligation', 'invoicing:critical'));
+    service.snooze('fiscal-obligation', 'invoicing:critical', DAY_MS);
+    expect(dismissed()).toBeTrue();
+    jasmine.clock().tick(DAY_MS - 60_000);
+    expect(dismissed()).toBeTrue();
+    jasmine.clock().tick(2 * 60_000);
+    expect(dismissed()).toBeFalse();
   });
 });
