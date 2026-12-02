@@ -46,7 +46,10 @@ import {
 } from '../../../common/utils/store-timezone.util';
 import { StockLevelManager } from '../../store/inventory/shared/services/stock-level-manager.service';
 import { StockValidatorService } from '../../store/inventory/shared/services/stock-validator.service';
-import { PriceResolverService } from '../../store/products/services/price-resolver.service';
+import {
+  PriceResolverService,
+  servicePricingFieldsOf,
+} from '../../store/products/services/price-resolver.service';
 import { resolveDefaultSaleUnits } from '../../store/products/services/default-sale-unit.util';
 import type { DefaultSaleUnit } from '../../store/products/services/default-sale-unit.util';
 import {
@@ -1548,7 +1551,12 @@ export class CheckoutService {
       // `is_on_sale`, salta los `0` (campo sin llenar) y aplica el factor de
       // un servicio por hora. Antes armaba una escalera propia con la tarifa
       // de una hora y el cupón mostraba un descuento o un mínimo equivocados.
-      const net = resolveVariantEffectivePrice(variant, product as any);
+      const net = resolveVariantEffectivePrice(variant, {
+        base_price: product.base_price?.toString() ?? null,
+        is_on_sale: product.is_on_sale,
+        sale_price: product.sale_price?.toString() ?? null,
+        ...servicePricingFieldsOf(product),
+      });
       lines.push({
         product_id: item.product_id,
         product_variant_id: item.product_variant_id ?? null,
