@@ -59,6 +59,11 @@ export interface WorkflowAiQuota {
   period: string;
   /** Subscription reason when the state is `blocked` or `unavailable`. */
   reason: string | null;
+  /**
+   * Customer-facing pause message of the store's AI pool (`AI_POOL_001`:
+   * which window is full and when it is back). Absent otherwise.
+   */
+  message?: string | null;
 }
 
 export interface WorkflowAiTokens {
@@ -117,7 +122,23 @@ export const EMPTY_TRANSCRIPTION_CODE = 'EMPTY_TRANSCRIPTION';
 export const EMPTY_AUDIO_CODE = 'EMPTY_AUDIO';
 
 /** Errors of configuration or permission: retrying the same call cannot help. */
-const NON_RETRYABLE_CODES = new Set(['SUBSCRIPTION_005', 'AI_APP_001', 'AI_APP_003', 'AI_CONFIG_001', 'AI_PROVIDER_002']);
+const NON_RETRYABLE_CODES = new Set(['SUBSCRIPTION_005', 'AI_APP_001', 'AI_APP_003', 'AI_CONFIG_001', 'AI_PROVIDER_002', 'AI_POOL_001']);
+
+/**
+ * Quota pauses: the call was refused before reaching the provider (nothing is
+ * consumed) and retrying cannot help until the window renews. The step is
+ * settled as skipped for quota, with the pause message, instead of failing
+ * and being retried by the outbox (review r1 P2-2).
+ */
+const QUOTA_PAUSE_CODES = new Set(['SUBSCRIPTION_006', 'AI_POOL_001']);
+
+/** Pause message carried by an `AI_POOL_001` exception, when any. */
+function pauseMessageOf(e: unknown, code: string | null): string | null {
+  if (code !== 'AI_POOL_001' || !(e instanceof VendixHttpException)) return null;
+  const body = e.getResponse() as { message?: unknown } | string;
+  const msg = typeof body === 'string' ? body : body?.message;
+  return typeof msg === 'string' && msg.trim().length > 0 ? msg : null;
+}
 
 /**
  * Single gateway for every AI call made by Flows (flujos-adm P6.3): the AI
@@ -166,8 +187,13 @@ export class WorkflowAiService {
       response = await this.ai.run(input.appKey, input.variables ?? {}, input.messages);
     } catch (e) {
       const code = e instanceof VendixHttpException ? e.errorCode : null;
-      if (code === 'SUBSCRIPTION_006') {
-        return this.skipped(usageRef(input), { ...quota, state: 'blocked', reason: code });
+      if (code && QUOTA_PAUSE_CODES.has(code)) {
+        return this.skipped(usageRef(input), {
+          ...quota,
+          state: 'blocked',
+          reason: code,
+          message: pauseMessageOf(e, code),
+        });
       }
       await this.recordUsage({ ...usageRef(input), status: 'failed' });
       return {
@@ -283,6 +309,14 @@ export class WorkflowAiService {
       out = await call();
     } catch (e) {
       const code = e instanceof VendixHttpException ? e.errorCode : null;
+      if (code && QUOTA_PAUSE_CODES.has(code)) {
+        return (await this.skipped(ref, {
+          ...quota,
+          state: 'blocked',
+          reason: code,
+          message: pauseMessageOf(e, code),
+        })) as WorkflowAiMediaResult<T>;
+      }
       await this.recordUsage({ ...ref, status: 'failed' });
       return {
         status: 'failed',
