@@ -42,7 +42,7 @@ const MAX_POLLS = 24; // ~2 minutes
           @if (r.status === 'tentative') {
             @if (inReview()) {
               <p data-testid="hotel-receipt-in-review">
-                Comprobante en revisión: el hotel confirmará tu reserva.
+                Comprobante en revisión: el hotel confirmará tu reserva. Mientras lo revisa, tu reserva no vence.
               </p>
             } @else {
               @if (r.rejection_reason) {
@@ -51,7 +51,14 @@ const MAX_POLLS = 24; // ~2 minutes
                 </p>
               }
               @if (!expired() && holdTime(); as time) {
-                <p data-testid="hotel-hold-until">Paga antes de {{ time }}</p>
+                @if (r.rejection_reason && r.can_resume) {
+                  <!-- QUI-1063c (decision 7): a late rejection leaves a short window to resend. -->
+                  <p data-testid="hotel-receipt-resend">
+                    Envía un nuevo comprobante con «Pagar» antes de {{ time }}. Si no, la habitación se libera.
+                  </p>
+                } @else {
+                  <p data-testid="hotel-hold-until">Paga antes de {{ time }}</p>
+                }
               }
               @if (polling()) {
                 <p class="text-sm text-text-secondary">Esperando la confirmación del pago…</p>

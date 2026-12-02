@@ -85,6 +85,23 @@ describe('HotelReservationStatusComponent (QUI-1063)', () => {
     fixture.destroy();
   });
 
+  it('QUI-1063c: rechazado con plazo para reenviar, dice hasta cuándo y ofrece «Pagar»', async () => {
+    const { el, buttons, fixture } = await render({ ...base, rejection_reason: 'No se ve el valor' });
+    expect(el.querySelector('[data-testid="hotel-receipt-resend"]')?.textContent?.trim()).toMatch(
+      /^Envía un nuevo comprobante con «Pagar» antes de .+\. Si no, la habitación se libera\.$/,
+    );
+    expect(el.querySelector('[data-testid="hotel-hold-until"]')).toBeNull();
+    expect(buttons().some((b) => (b.textContent ?? '').trim() === 'Pagar')).toBeTrue();
+    fixture.destroy();
+  });
+
+  it('sin rechazo sigue diciendo «Paga antes de»', async () => {
+    const { el, fixture } = await render(base);
+    expect(el.querySelector('[data-testid="hotel-hold-until"]')?.textContent?.trim()).toMatch(/^Paga antes de /);
+    expect(el.querySelector('[data-testid="hotel-receipt-resend"]')).toBeNull();
+    fixture.destroy();
+  });
+
   it('con el comprobante en revisión lo dice, no ofrece pagar ni da la reserva por vencida', async () => {
     const { el, buttons, fixture } = await render({
       ...base,
@@ -97,7 +114,7 @@ describe('HotelReservationStatusComponent (QUI-1063)', () => {
       'Comprobante en revisión',
     );
     expect(el.querySelector('[data-testid="hotel-receipt-in-review"]')?.textContent?.trim()).toBe(
-      'Comprobante en revisión: el hotel confirmará tu reserva.',
+      'Comprobante en revisión: el hotel confirmará tu reserva. Mientras lo revisa, tu reserva no vence.',
     );
     expect(el.querySelector('[data-testid="hotel-hold-until"]')).toBeNull();
     expect(buttons().some((b) => /Pagar|Ir a pagar/.test(b.textContent ?? ''))).toBeFalse();

@@ -170,7 +170,7 @@ describe('Solicitudes de pago para el hotel (QUI-1063)', () => {
       expect(await runGuard(PAYMENT_REQUESTS_URL)).toBeTrue();
     });
 
-    it('sin el permiso (p. ej. recepcionista): no ve la entrada y la URL no abre una pantalla que fallaría', async () => {
+    it('sin el permiso (p. ej. camarera): no ve la entrada y la URL no abre una pantalla que fallaría', async () => {
       permissions.clear();
       const items = await sidebar();
       expect(routesOf(items, 'Hotelería')).not.toContain(PAYMENT_REQUESTS_URL);
