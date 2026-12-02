@@ -269,8 +269,19 @@ export class ReservationFormModalComponent {
    */
   readonly planQuote = signal<PlanQuote | null>(null);
   readonly planQuoteError = signal<string | null>(null);
+  /**
+   * r4 P2-1: the local check only validates the group (minimum/maximum). A plan whose own
+   * base price is 0 is still priced by the server (variant or sale price), so `no_price`
+   * does not block: the quote decides.
+   */
+  readonly planGroupValid = computed(() => {
+    const result = this.planPrice();
+    return result.ok || result.reason === 'no_price';
+  });
+  /** A price can be shown: the server quote, or the local one while it answers. */
+  readonly planHasPrice = computed(() => this.planQuote() != null || this.planPrice().ok);
   private readonly planQuoteRequest = computed<{ key: string; pid: number; body: PlanQuoteBody } | null>(() => {
-    if (!this.isPlan() || !this.planPrice().ok) return null;
+    if (!this.isPlan() || !this.planGroupValid()) return null;
     const pid = Number(this.selectedService()?.id);
     if (!Number.isFinite(pid) || pid <= 0) return null;
     const departureId = this.planUsesDeparture() ? this.planDepartureId() : null;
@@ -335,7 +346,7 @@ export class ReservationFormModalComponent {
   readonly planBlockReason = computed<string | null>(() => {
     if (!this.isPlan()) return null;
     const price = this.planPrice();
-    if (!price.ok) {
+    if (!price.ok && price.reason !== 'no_price') {
       const plan = this.planDetail();
       return planPriceFailureMessage(price.reason, this.planTotalPax(), plan?.plan_min_pax, plan?.plan_max_pax);
     }

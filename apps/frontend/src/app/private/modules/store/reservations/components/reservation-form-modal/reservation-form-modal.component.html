@@ -365,7 +365,7 @@
               }
               @if (planBlockReason(); as reason) {
                 <p class="text-xs text-error">{{ reason }}</p>
-              } @else if (planPrice().ok) {
+              } @else if (planHasPrice()) {
                 <div class="flex justify-between">
                   <span class="text-text-secondary">Precio del plan</span>
                   <span class="font-semibold text-text-primary">{{ planPriceValue() | currency }}</span>
@@ -849,7 +849,7 @@
                   &middot; {{ paxChildren() }} {{ paxChildren() === 1 ? "niño" : "niños" }}
                 }
               </span>
-              @if (planPrice().ok) {
+              @if (planHasPrice()) {
                 <span class="summary-chip">{{ planPriceValue() | currency }}</span>
               }
             </div>

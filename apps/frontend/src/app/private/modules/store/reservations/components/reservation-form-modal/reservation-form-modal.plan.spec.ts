@@ -178,5 +178,43 @@ describe('ReservationFormModalComponent — plan en cualquier unidad (S12)', () 
     expect(c.planPriceValue()).toBe(1_428_000);
     expect(c.planPriceText()).toBe('Tour (paquete para 4 personas)');
   });
-});
 
+  it('PR #1510 r4 P2-1: a plan with base price 0 (priced by its variant or sale) is quoted, not blocked', () => {
+    const quote = jasmine.createSpy('quote').and.returnValue(
+      of({
+        price: 1_200_000,
+        final_price: 1_200_000,
+        unit_price: 1_200_000,
+        price_mode: 'per_group',
+        total_pax: 4,
+        return_date: null,
+        label: 'Tour (paquete para 4 personas)',
+      }),
+    );
+    const c = create({ ...HOURLY, base_price: 0 }, planOf({ plan_price_mode: 'per_group' }), {
+      quote,
+      initialProduct: { id: 9, selected_variant: { id: 71 } },
+    });
+    c.selectedDate.set('2099-07-01');
+    c.setPax('adults', 4);
+    TestBed.flushEffects();
+
+    expect(quote).toHaveBeenCalled();
+    expect(c.planBlockReason()).toBeNull();
+    expect(c.planHasPrice()).toBeTrue();
+    expect(c.planPriceValue()).toBe(1_200_000);
+  });
+
+  it('PR #1510 r4 P2-1: the group limits still block locally, before quoting', () => {
+    const quote = jasmine.createSpy('quote').and.returnValue(of(null));
+    const c = create({ ...HOURLY, base_price: 0 }, planOf(), { quote });
+    c.selectedDate.set('2099-07-01');
+    TestBed.flushEffects();
+    quote.calls.reset();
+    c.setPax('adults', 11);
+    TestBed.flushEffects();
+
+    expect(quote).not.toHaveBeenCalled();
+    expect(c.planBlockReason()).toContain('10');
+  });
+});
