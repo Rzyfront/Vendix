@@ -62,7 +62,9 @@ interface BannerContext {
  * only in memory, so the X still works for this page life but nothing is
  * persisted under a shared anonymous or `global` key. Only SUPER_ADMIN is a
  * truly global panel and persists under `global`. When the user id arrives,
- * in-memory dismissals of the same scope are migrated to the persisted key.
+ * in-memory dismissals of the same scope are migrated to the persisted key;
+ * when the panel's store/organization resolves, `unscoped` dismissals of
+ * this page life move to that scope.
  *
  * Snoozes expire reactively: `nextExpiry` (a pure computed) finds the nearest
  * pending `until` of the active context and an effect arms one timer there
@@ -111,8 +113,7 @@ export class BannerDismissService {
     }
     if (this.context().persist) {
       const storage = this.storage('local');
-      for (const key of this.storageKeys(storage)) {
-        if (!key.startsWith(prefix)) continue;
+      for (const key of this.storageKeys(storage, prefix)) {
         const record = this.read(storage, key);
         if (record) records.push(record);
       }
@@ -161,17 +162,19 @@ export class BannerDismissService {
       onCleanup(() => clearTimeout(timer));
     });
 
-    // anon → real user in the same scope: keep what the user already closed.
+    // Keep what the user already closed in this page life when the context
+    // resolves: anon → real user in the same scope, or `unscoped` → the store
+    // or organization the panel resolves to (same session and same panel).
     let previous: BannerContext | null = null;
     effect(() => {
       const current = this.context();
       if (
         previous &&
         !previous.persist &&
-        current.persist &&
-        previous.scope === current.scope
+        previous.key !== current.key &&
+        (previous.scope === current.scope || previous.scope === 'unscoped')
       ) {
-        this.migrateMemory(previous.key, current.key);
+        this.migrateMemory(previous.key, current.key, current.persist);
       }
       previous = current;
     });
@@ -253,6 +256,20 @@ export class BannerDismissService {
     this.write('local', this.contextStorageKey(bannerId), record);
   }
 
+  /**
+   * Snoozes until an absolute instant (epoch ms). Used to carry over a
+   * deadline stored elsewhere (e.g. a legacy setting) so it expires
+   * reactively like any other snooze.
+   */
+  snoozeUntil(bannerId: string, version: string, until: number): void {
+    this.write('local', this.contextStorageKey(bannerId), {
+      type: 'snoozed',
+      at: new Date().toISOString(),
+      until: new Date(until).toISOString(),
+      version,
+    });
+  }
+
   dismissForever(bannerId: string, version = ''): void {
     this.write('local', this.contextStorageKey(bannerId), {
       type: 'forever',
@@ -261,14 +278,14 @@ export class BannerDismissService {
     });
   }
 
-  /** Copies in-memory records of `fromKey` to the persisted `toKey` context. */
-  private migrateMemory(fromKey: string, toKey: string): void {
+  /** Moves in-memory records of `fromKey` to the `toKey` context. */
+  private migrateMemory(fromKey: string, toKey: string, persist: boolean): void {
     const fromPrefix = `${BANNER_DISMISS_KEY_PREFIX}:${fromKey}:`;
     const toPrefix = `${BANNER_DISMISS_KEY_PREFIX}:${toKey}:`;
     for (const [key, record] of Array.from(this.memory)) {
       if (!key.startsWith(fromPrefix)) continue;
       const kind = record.type === 'snoozed' && !record.until ? 'session' : 'local';
-      this.write(kind, toPrefix + key.slice(fromPrefix.length), record, true);
+      this.write(kind, toPrefix + key.slice(fromPrefix.length), record, persist);
       this.memory.delete(key);
     }
   }
@@ -315,13 +332,14 @@ export class BannerDismissService {
     return this.memory.get(key) ?? null;
   }
 
-  private storageKeys(storage: Storage | null): string[] {
+  /** Storage keys that start with `prefix` (this service's keys only). */
+  private storageKeys(storage: Storage | null, prefix: string): string[] {
     if (!storage) return [];
     try {
       const keys: string[] = [];
       for (let i = 0; i < storage.length; i++) {
         const key = storage.key(i);
-        if (key !== null) keys.push(key);
+        if (key !== null && key.startsWith(prefix)) keys.push(key);
       }
       return keys;
     } catch {

@@ -75,11 +75,45 @@ describe('BannerDismissService', () => {
     expect(service.storageKey('promo')).toBeNull();
     selectedAppType.set(null);
     expect(service.storageKey('promo')).toBeNull();
-    // Once the store resolves, the unscoped dismissal does not leak into it.
-    selectedAppType.set('STORE_ADMIN');
-    userStore.set({ id: 3 });
-    expect(service.isDismissed('promo')).toBeFalse();
     expect(localStorage.length).toBe(0);
+  });
+
+  it('an X pressed while unscoped survives when the store or organization resolves', () => {
+    userStore.set(null);
+    TestBed.tick();
+    expect(service.storageKey('promo')).toBeNull();
+    service.snooze('promo', 'v1', DAY_MS);
+    service.snooze('sub', 'grace', 'session');
+    userStore.set({ id: 3 });
+    TestBed.tick();
+    expect(service.isDismissed('promo', 'v1')).toBeTrue();
+    expect(service.isDismissed('sub', 'grace')).toBeTrue();
+    expect(
+      JSON.parse(localStorage.getItem(`${BANNER_DISMISS_KEY_PREFIX}:7:store-3:promo`)!).type,
+    ).toBe('snoozed');
+    expect(sessionStorage.getItem(`${BANNER_DISMISS_KEY_PREFIX}:7:store-3:sub`)).not.toBeNull();
+
+    // Same for an organization panel, and for an anonymous unscoped X.
+    selectedAppType.set('ORG_ADMIN');
+    userOrganization.set(null);
+    userId.set(null);
+    TestBed.tick();
+    service.dismissForever('org-promo');
+    userId.set(7);
+    userOrganization.set({ id: 1 });
+    TestBed.tick();
+    expect(service.isDismissed('org-promo')).toBeTrue();
+    expect(localStorage.getItem(`${BANNER_DISMISS_KEY_PREFIX}:7:org-1:org-promo`)).not.toBeNull();
+  });
+
+  it('snoozeUntil records an absolute deadline that expires like any snooze', () => {
+    const until = Date.now() + 1000;
+    service.snoozeUntil('fiscal', 'payroll', until);
+    const raw = JSON.parse(localStorage.getItem(service.storageKey('fiscal')!)!);
+    expect(raw.type).toBe('snoozed');
+    expect(new Date(raw.until).getTime()).toBe(until);
+    expect(service.isDismissed('fiscal', 'payroll', until - 1)).toBeTrue();
+    expect(service.isDismissed('fiscal', 'payroll', until + 1)).toBeFalse();
   });
 
   it('without a user id the X works in memory only (anon) and nothing is persisted', () => {
