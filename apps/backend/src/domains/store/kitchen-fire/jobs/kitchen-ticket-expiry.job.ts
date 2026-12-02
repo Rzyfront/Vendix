@@ -76,6 +76,13 @@ export class KitchenTicketExpiryJob {
   private static readonly LOCK_KEY = 'kitchen_ticket_expiry_job';
   /** Upper bound of one run, below the 10-minute cron period. */
   private static readonly RUN_TIMEOUT_MS = 540_000;
+  /**
+   * QUI-761 r4 P3-2 — sweep budget, well below `RUN_TIMEOUT_MS`: once spent,
+   * no new store starts, so the lock transaction is never closed under a
+   * running loop (which released the lock early and logged a false failure).
+   * The remaining stores are picked up by the next run (the sweep is idempotent).
+   */
+  static readonly SWEEP_BUDGET_MS = 420_000;
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -138,8 +145,16 @@ export class KitchenTicketExpiryJob {
       distinct: ['store_id'],
       select: { store_id: true },
     });
+    const startedAt = Date.now();
     let total = 0;
-    for (const { store_id } of stores) {
+    for (const [index, { store_id }] of stores.entries()) {
+      if (Date.now() - startedAt >= KitchenTicketExpiryJob.SWEEP_BUDGET_MS) {
+        this.logger.warn(
+          `KitchenTicketExpiryJob: time budget (${KitchenTicketExpiryJob.SWEEP_BUDGET_MS} ms) spent; ` +
+            `${stores.length - index} store(s) left for the next run`,
+        );
+        break;
+      }
       try {
         total += await this.storeContextRunner.runInStoreContext(store_id, () =>
           this.runStore(store_id, floor, now),

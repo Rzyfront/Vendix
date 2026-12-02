@@ -2193,6 +2193,10 @@ export class KitchenFireService {
             // F-008: `orders` NO tiene `cancelled_at` (solo `order_items`).
             // El guard anti-replay del remake lo deriva de aquí (máximo).
             cancelled_at: true,
+            // QUI-761 r4 P1-1 — hecho de servicio: con la opción B una línea
+            // entregada por el mesero deja su fila KDS `expired`, así que el
+            // veto del paso 4 no puede mirar solo `kitchen_ticket_items`.
+            delivered_at: true,
             products: {
               select: {
                 id: true,
@@ -2257,7 +2261,21 @@ export class KitchenFireService {
     //    Se levanta SOLO en el remake post-cancelación: la orden cancelada ya
     //    entregó (o desechó) esos platos y el remake los cocina de nuevo por
     //    decisión explícita del operador.
+    //
+    //    QUI-761 r4 P1-1 — el veto mira también `order_items.delivered_at`:
+    //    una línea vencida (`expired`) que el mesero entregó conserva su fila
+    //    KDS `expired` (opción B), y sin esto se recocinaría y reconsumiría.
     if (!postCancelRemake) {
+      const servedIds = order.order_items
+        .filter((it) => it.delivered_at != null)
+        .map((it) => it.id);
+      if (servedIds.length > 0) {
+        throw new VendixHttpException(
+          ErrorCodes.KITCHEN_FIRE_NOT_RESENDABLE,
+          `Los items #${servedIds.join(', ')} ya fueron entregados y no se reenvían. ` +
+            `Cree un nuevo pedido si el cliente quiere repetir el plato.`,
+        );
+      }
       const deliveredRows = await this.prisma.kitchen_ticket_items.findMany({
         where: {
           order_item_id: { in: order.order_items.map((it) => it.id) },

@@ -1034,9 +1034,10 @@ export class TableSessionPageComponent implements OnInit {
   }
 
   /**
-   * El seam de orden admite preparados solo en `ready`, sean para llevar o
-   * para mesa. Los items sin cocina se pueden entregar directamente; los ya
-   * entregados o cancelados no ofrecen de nuevo la acción.
+   * El seam de orden admite preparados en `ready` o `expired` (QUI-761 P2-1),
+   * sean para llevar o para mesa; con cocina física también en `pending`/
+   * `in_preparation`. Los items sin cocina se pueden entregar directamente;
+   * los ya entregados o cancelados no ofrecen de nuevo la acción.
    */
   canDeliver(item: TableSessionOrderItem): boolean {
     // QUI-652 — la entrega es un hecho de SERVICIO y ya está registrada.

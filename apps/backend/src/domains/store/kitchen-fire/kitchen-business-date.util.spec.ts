@@ -30,4 +30,14 @@ describe('resolveKitchenBusinessDate', () => {
   it('respeta la zona horaria de la tienda', () => {
     expect(resolveKitchenBusinessDate({ general: { timezone: 'Europe/Madrid' } }, NIGHT)).toBe('2026-11-11');
   });
+
+  it('QUI-761 r4 P3-3: acota la hora de corte a 0-23 y no lanza RangeError con valores extremos', () => {
+    // 1e12 h daba una Date inválida → «Invalid time value». Acotado a 23: la 01:30 es del día anterior.
+    expect(() => resolveKitchenBusinessDate({ operations: { ticket_closing_hour: 1e12 } }, NIGHT)).not.toThrow();
+    expect(resolveKitchenBusinessDate({ operations: { ticket_closing_hour: 1e12 } }, NIGHT)).toBe('2026-11-10');
+    expect(resolveKitchenBusinessDate({ operations: { ticket_closing_hour: 23 } }, NIGHT)).toBe('2026-11-10');
+    // Negativo extremo → 0: la 01:30 ya es del día en curso.
+    expect(resolveKitchenBusinessDate({ operations: { ticket_closing_hour: -1e12 } }, NIGHT)).toBe('2026-11-11');
+    expect(resolveKitchenBusinessDate({ operations: { ticket_closing_hour: 0 } }, NIGHT)).toBe('2026-11-11');
+  });
 });

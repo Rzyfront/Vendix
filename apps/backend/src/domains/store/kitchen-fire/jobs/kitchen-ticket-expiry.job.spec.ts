@@ -403,4 +403,40 @@ describe('KitchenTicketExpiryJob', () => {
     expect(logger.warn.mock.calls[0][0]).toContain('store 5 skipped: invalid time zone "Mars/Olympus"');
     expect(logger.error).not.toHaveBeenCalled();
   });
+
+  it('r4 P3-2: corta el barrido por tiempo y registra cuántas tiendas quedan para la próxima corrida', async () => {
+    const { job, statusOf, logger, runner } = build([
+      { id: 1, store_id: 5, status: 'pending', business_date: day('2026-12-10') },
+      { id: 2, store_id: 6, status: 'pending', business_date: day('2026-12-10') },
+      { id: 3, store_id: 7, status: 'pending', business_date: day('2026-12-10') },
+    ]);
+    // Reloj: inicio 0; la 1.ª tienda entra con 0 ms; al pedir la 2.ª ya se gastó el presupuesto.
+    let clock = 0;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => clock);
+    runner.runInStoreContext.mockImplementation(async (_id: number, fn: () => Promise<number>) => {
+      const result = await fn();
+      clock += KitchenTicketExpiryJob.SWEEP_BUDGET_MS;
+      return result;
+    });
+    try {
+      await expect(job.run(AFTER_CUTOFF)).resolves.toBe(1);
+    } finally {
+      nowSpy.mockRestore();
+    }
+    expect(runner.runInStoreContext).toHaveBeenCalledTimes(1);
+    expect([statusOf(1), statusOf(2), statusOf(3)]).toEqual(['expired', 'pending', 'pending']);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('2 store(s) left for the next run'),
+    );
+    expect(logger.error).not.toHaveBeenCalled();
+    // La siguiente corrida (sin presión de tiempo) termina el trabajo.
+    await expect(job.run(AFTER_CUTOFF)).resolves.toBe(2);
+    expect([statusOf(2), statusOf(3)]).toEqual(['expired', 'expired']);
+  });
+
+  it('r4 P3-2: el presupuesto queda holgadamente por debajo del timeout de la transacción', () => {
+    expect(KitchenTicketExpiryJob.SWEEP_BUDGET_MS).toBeLessThanOrEqual(
+      (KitchenTicketExpiryJob as any).RUN_TIMEOUT_MS * 0.8,
+    );
+  });
 });

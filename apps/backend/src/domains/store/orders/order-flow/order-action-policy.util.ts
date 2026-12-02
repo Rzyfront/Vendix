@@ -854,11 +854,19 @@ export function canReverseDeliveredItem(item: OrderItemActionSnapshot): OrderAct
 export function canResendItem(item: OrderItemActionSnapshot): OrderActionResult {
   if (item.item_type !== 'prepared') return { enabled: false };
   if (!item.latestKitchenStatus) return { enabled: false };
-  // QUI-761 P3-5 — resending a line whose latest row is `expired` is allowed
-  // on purpose: it is the recovery path for a dish whose business day closed
-  // without delivery (the waiter may also deliver it directly, P2-1). The
-  // resend creates a new ticket; the expired row stays as history.
-  // Only `delivered`/`cancelled` veto.
+  // QUI-761 r4 P1-1 — the service fact vetoes, not only the KDS row: with
+  // option B a line delivered by the waiter keeps its KDS row `expired`, so
+  // `delivered_at` is the only proof the customer already has the dish.
+  // Exception: the post-cancel remake (only reachable on a `cancelled`
+  // order, gated by its persisted decision in `resendOrderItems`).
+  if (item.delivered_at != null && item.order_state !== 'cancelled') {
+    return { enabled: false, reason: 'KITCHEN_FIRE_NOT_RESENDABLE' };
+  }
+  // QUI-761 P3-5 — resending a line whose latest row is `expired` and that
+  // was NOT delivered is allowed on purpose: it is the recovery path for a
+  // dish whose business day closed without delivery (the waiter may also
+  // deliver it directly, P2-1). The resend creates a new ticket; the expired
+  // row stays as history. Rows `delivered`/`cancelled` veto too.
   if (['delivered', 'cancelled'].includes(item.latestKitchenStatus)) {
     return { enabled: false, reason: 'KITCHEN_FIRE_NOT_RESENDABLE' };
   }

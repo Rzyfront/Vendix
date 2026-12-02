@@ -538,10 +538,31 @@ describe('order-action-policy — canResendItem', () => {
     }),
   );
 
-  it('QUI-761 P3-5: permite reenviar una línea vencida (es la vía de recuperación)', () => {
-    expect(canResendItem(item({ item_type: 'prepared', latestKitchenStatus: 'expired' }))).toEqual({
-      enabled: true,
-    });
+  it('QUI-761 P3-5: permite reenviar una línea vencida y no entregada (es la vía de recuperación)', () => {
+    expect(
+      canResendItem(item({ item_type: 'prepared', latestKitchenStatus: 'expired', delivered_at: null })),
+    ).toEqual({ enabled: true });
+  });
+
+  it('QUI-761 r4 P1-1: una línea vencida y ya entregada no es reenviable', () => {
+    expect(
+      canResendItem(
+        item({ item_type: 'prepared', latestKitchenStatus: 'expired', delivered_at: new Date('2026-12-01T20:00:00Z') }),
+      ),
+    ).toEqual({ enabled: false, reason: 'KITCHEN_FIRE_NOT_RESENDABLE' });
+  });
+
+  it('QUI-761 r4 P1-1: en orden cancelada el veto por delivered_at se levanta (remake post-cancelación)', () => {
+    expect(
+      canResendItem(
+        item({
+          order_state: 'cancelled',
+          item_type: 'prepared',
+          latestKitchenStatus: 'expired',
+          delivered_at: new Date('2026-12-01T20:00:00Z'),
+        }),
+      ),
+    ).toEqual({ enabled: true });
   });
 
   it('allows resending a prepared item still in flight', () => {
