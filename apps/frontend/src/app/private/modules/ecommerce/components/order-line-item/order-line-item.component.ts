@@ -115,7 +115,7 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
       (item.product as { is_plan?: boolean }).is_plan === true,
     // r4 P2-2: the cart price of a plan is one package at catalog price; the server prices
     // it for the booked people at checkout, so the cart says so instead of a wrong total.
-    priceNote: isBookedPlan(item.product) ? planCartPriceNote(pendingPlanPax(item)) : null,
+    priceNote: isBookedPlan(item.product, item.variant) ? planCartPriceNote(pendingPlanPax(item)) : null,
     priceNoteTone: 'muted',
   };
 }

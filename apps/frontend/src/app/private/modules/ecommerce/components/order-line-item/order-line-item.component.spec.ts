@@ -49,4 +49,18 @@ describe('cartItemToLineView — precio del plan en el carrito (PR #1510 r4 P2-2
   it('un servicio normal muestra su total (sin nota)', () => {
     expect(line({ is_plan: false, requires_booking: true }).priceNote).toBeNull();
   });
+
+  it('PR #1510 r5 P1-3: la variante por horas de un plan cobra su tarifa (sin nota de plan)', () => {
+    const view = cartItemToLineView({
+      id: 1,
+      product_id: 7,
+      product_variant_id: 3,
+      quantity: 1,
+      unit_price: 50000,
+      total_price: 50000,
+      product: { id: 7, name: 'Plan', is_plan: true },
+      variant: { name: 'Por hora', sku: 'H', attributes: null, service_pricing_type: 'per_hour' },
+    } as never);
+    expect(view.priceNote).toBeNull();
+  });
 });
