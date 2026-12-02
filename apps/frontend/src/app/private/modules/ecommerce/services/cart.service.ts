@@ -1406,6 +1406,36 @@ export class CartService {
   }
 
   /**
+   * Puts a booked service (with its `pending_bookings` entry already saved) in the cart.
+   * A booking is one unit: when the line of that product/variant is already in the cart
+   * (re-booking from /book), it is left at quantity 1 instead of adding another unit —
+   * only its `pending_bookings` entry changes (PR #1510 r4 P1-2).
+   */
+  addBookedService(
+    product_id: number,
+    product_variant_id?: number,
+    variantInfo?: { name: string; sku: string; price: number },
+  ): Observable<any> | void {
+    const existing = this.cart()?.items?.find(
+      (item) =>
+        item.product_id === product_id &&
+        (item.product_variant_id ?? null) === (product_variant_id ?? null),
+    );
+    if (!existing) {
+      return this.addProduct(product_id, 1, product_variant_id, variantInfo);
+    }
+    if (existing.quantity === 1) return;
+    return this.updateCartItem(
+      {
+        item_id: existing.id,
+        product_id,
+        product_variant_id,
+      },
+      1,
+    );
+  }
+
+  /**
    * Actualiza la cantidad de un item en el carrito.
    * Para usuarios autenticados, requiere item_id de la DB.
    * Para guests, requiere product_id y product_variant_id.

@@ -49,7 +49,7 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
           useValue: { getProductBySlug: () => of({ success: true, data: { variants: [], ...product } }) },
         },
         // Without the product in the cart the page goes straight to the checkout.
-        { provide: CartService, useValue: { addProduct: () => null } },
+        { provide: CartService, useValue: { addBookedService: () => null } },
         { provide: AuthFacade, useValue: { isAuthenticated$: of(true), user$: of({ first_name: 'Ana', email: 'ana@test.co' }) } },
         { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => null } },
         { provide: StoreUiService, useValue: { openLoginModal: () => undefined } },
@@ -280,7 +280,7 @@ describe('BookingComponent — planes: personas, evento y cotización (S14)', ()
         { provide: Router, useValue: router },
         { provide: EcommerceBookingService, useValue: bookingService },
         { provide: CatalogService, useValue: catalog },
-        { provide: CartService, useValue: { addProduct: () => null } },
+        { provide: CartService, useValue: { addBookedService: () => null } },
         { provide: AuthFacade, useValue: { isAuthenticated$: of(true), user$: of({ first_name: 'Ana', email: 'ana@test.co' }) } },
         { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => null } },
         { provide: StoreUiService, useValue: { openLoginModal: () => undefined } },
@@ -376,6 +376,29 @@ describe('BookingComponent — planes: personas, evento y cotización (S14)', ()
     expect(booking.pax_children).toBe(1);
     expect(booking.departure_id).toBe(9);
     expect(booking.date).toBe('2030-01-20');
+  });
+
+  it('PR #1510 r4 P1-2: re-agendar el plan desde /book reemplaza su reserva pendiente y no suma una unidad', () => {
+    const c = create(plan);
+    const cart = TestBed.inject(CartService) as unknown as { addBookedService: (...args: unknown[]) => unknown };
+    const addBooked = spyOn(cart, 'addBookedService').and.returnValue(undefined);
+    c.onServiceLocationChange('shop');
+    c.onPaxAdultsChange(3);
+    c.onDepartureSelected(planSheet.departures[0]);
+    TestBed.flushEffects();
+    c.confirmBooking();
+
+    // Back on /book: change the people and confirm again.
+    c.onPaxAdultsChange(5);
+    c.onDepartureSelected(planSheet.departures[0]);
+    TestBed.flushEffects();
+    c.confirmBooking();
+
+    expect(addBooked).toHaveBeenCalledTimes(2);
+    expect(addBooked.calls.mostRecent().args.slice(0, 2)).toEqual([55, undefined]);
+    const pending = JSON.parse(sessionStorage.getItem('pending_bookings') ?? '{}');
+    expect(Object.keys(pending)).toEqual(['55:base']);
+    expect(pending['55:base'].pax_adults).toBe(5);
   });
 
   it('la fecha propia no lleva departure_id y el hold manda las personas', () => {

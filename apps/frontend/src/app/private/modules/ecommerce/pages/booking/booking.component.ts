@@ -846,10 +846,10 @@ export class BookingComponent implements OnInit {
     const product = this.product();
     const variant = this.selectedVariant();
     if (product) {
-      // Chokepoint (D3): mesa-vs-cart routing lives in `cartService.addProduct`.
-      const result = this.cartService.addProduct(
+      // One unit per booking: re-booking a line already in the cart keeps it at 1 and only
+      // replaces its `pending_bookings` entry (r4 P1-2). New lines go through `addProduct`.
+      const result = this.cartService.addBookedService(
         product.id,
-        1,
         variant?.id,
         variant
           ? { name: variant.name, sku: variant.sku, price: variant.final_price }
