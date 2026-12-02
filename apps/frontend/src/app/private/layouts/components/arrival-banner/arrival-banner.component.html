@@ -1,4 +1,4 @@
-@if (pendingArrivals().length > 0) {
+@if (showBanner()) {
   <div class="arrival-banner" role="status" aria-live="polite">
     <div class="arrival-banner__inner">
       <div class="arrival-banner__icon">
@@ -56,6 +56,16 @@
             class="arrival-banner__btn arrival-banner__btn--ghost"
             (click)="dismiss(pendingArrivals()[0])"
             aria-label="Descartar llegada"
+          >
+            <app-icon name="x" [size]="14"></app-icon>
+          </button>
+        } @else {
+          <button
+            type="button"
+            class="arrival-banner__btn arrival-banner__btn--ghost"
+            (click)="hideCurrent()"
+            aria-label="Ocultar aviso de llegadas"
+            title="Ocultar hasta que llegue otro cliente"
           >
             <app-icon name="x" [size]="14"></app-icon>
           </button>

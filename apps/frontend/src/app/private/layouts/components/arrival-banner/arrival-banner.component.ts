@@ -30,6 +30,14 @@ import { IconComponent } from '../../../../shared/components/icon/icon.component
  *
  * Zoneless / signals-only — no manual change detection, no `subscribe` without
  * `takeUntilDestroyed`.
+ *
+ * Why it does NOT use the shared `app-dismissible-banner` (snooze / "No volver
+ * a mostrar"): it is a live operational alert about a person waiting right
+ * now, not a notice. Snoozing it for days or silencing it forever would hide
+ * the next customer too. It keeps the same 60px phone cap and 40px controls:
+ * - 1 arrival: the X marks that arrival as read (it is handled).
+ * - 2+ arrivals: the X only hides the banner in memory until a NEW customer
+ *   arrives; nothing is marked read, the list stays in reservations.
  */
 @Component({
   selector: 'app-arrival-banner',
@@ -57,6 +65,16 @@ export class ArrivalBannerComponent {
   private readonly toastedIds = new Set<number>();
 
   readonly count = computed(() => this.pendingArrivals().length);
+
+  /** Arrival ids the user hid with the X while 2+ were waiting. */
+  private readonly hiddenIds = signal<ReadonlySet<number>>(new Set());
+
+  /** Visible unless every pending arrival was hidden by the user. */
+  readonly showBanner = computed(() => {
+    const pending = this.pendingArrivals();
+    const hidden = this.hiddenIds();
+    return pending.length > 0 && pending.some((a) => !hidden.has(a.id));
+  });
 
   constructor() {
     effect(() => {
@@ -103,5 +121,10 @@ export class ArrivalBannerComponent {
 
   dismiss(n: AppNotification): void {
     this.facade.markRead(n.id);
+  }
+
+  /** 2+ arrivals: hide until another customer arrives (marks nothing read). */
+  hideCurrent(): void {
+    this.hiddenIds.set(new Set(this.pendingArrivals().map((a) => a.id)));
   }
 }

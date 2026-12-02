@@ -86,6 +86,12 @@
   &:active {
     transform: translateY(1px);
   }
+
+  &:focus-visible {
+    outline: 2px solid var(--color-text-primary);
+    /* Inside the button: the phone cap uses overflow:hidden. */
+    outline-offset: -2px;
+  }
 }
 
 .arrival-banner__btn--primary {
@@ -111,6 +117,7 @@
 
 /*
  * Phones: hard cap of 60px at rest (padding, border and the X included).
+ * Sizes are in px so a larger root font cannot grow the row past the cap.
  * Title and secondary line stay on one line each, truncated with an ellipsis.
  */
 @media (max-width: 640px) {
