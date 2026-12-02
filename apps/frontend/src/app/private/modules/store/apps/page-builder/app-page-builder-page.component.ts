@@ -25,6 +25,15 @@ import {
 import type { AppPageProductItem } from '../../../../../public/app-page/app-page-products.util';
 import { BuilderInspectorComponent, BuilderPropChange } from '../builder/builder-inspector.component';
 import { BuilderOutlineComponent } from '../builder/builder-outline.component';
+import {
+  BuilderPanelsState,
+  INITIAL_BUILDER_PANELS,
+  contentGridColumns,
+  panelsOnDesignChat,
+  panelsOnInspectorToggle,
+  panelsOnOutlineToggle,
+} from '../builder/builder-layout';
+import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { BuilderPreviewPaneComponent } from '../builder/builder-preview-pane.component';
 import type { BuilderBlock, BuilderDevice } from '../builder/builder.types';
 import type { AppStatus, ProductPageCustomDomain, StoreAppDetail } from '../interfaces/store-app.interface';
@@ -105,6 +114,7 @@ function snapshot(value: unknown): string {
     LandingSeoPanelComponent,
     AppMediaPickerComponent,
     VexDesignChatPanelComponent,
+    IconComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
@@ -152,8 +162,17 @@ function snapshot(value: unknown): string {
           [attr.aria-hidden]="tab() !== 'content' && tab() !== 'preview' ? 'true' : null"
         >
           @if (tab() === 'content') {
-            <aside class="min-h-0 overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] lg:h-full">
+            @if (panels().outlineCollapsed) {
+              <button type="button" [class]="railClass" (click)="toggleOutline()"
+                      aria-label="Mostrar el panel de secciones" aria-expanded="false" data-testid="builder-outline-rail">
+                <app-icon name="panel-left-open" [size]="16" />
+                <span class="text-xs font-semibold lg:[writing-mode:vertical-rl]">Secciones</span>
+              </button>
+            } @else {
+            <aside class="relative min-h-0 overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] lg:h-full">
               <app-builder-outline
+                [collapsible]="true"
+                (collapse)="toggleOutline()"
                 [catalog]="adapter().catalog"
                 [mode]="mode()"
                 [blocks]="blocks()"
@@ -166,7 +185,19 @@ function snapshot(value: unknown): string {
                 (remove)="remove($event)"
               />
             </aside>
-            <section class="min-h-0 overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] lg:h-full" aria-label="Campos de la sección">
+            }
+            @if (panels().inspectorCollapsed) {
+              <button type="button" [class]="railClass" (click)="toggleInspector()"
+                      aria-label="Mostrar el inspector de la sección" aria-expanded="false" data-testid="builder-inspector-rail">
+                <app-icon name="panel-right-open" [size]="16" />
+                <span class="text-xs font-semibold lg:[writing-mode:vertical-rl]">{{ selectedBlock() ? 'Editar sección' : 'Inspector' }}</span>
+              </button>
+            } @else {
+            <section class="relative min-h-0 overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] lg:h-full" aria-label="Campos de la sección">
+              <button type="button" [class]="collapseClass" (click)="toggleInspector()"
+                      aria-label="Ocultar el inspector" aria-expanded="true" title="Ocultar inspector" data-testid="builder-inspector-collapse">
+                <app-icon name="panel-right-close" [size]="15" />
+              </button>
               <app-builder-inspector
                 [catalog]="adapter().catalog"
                 [block]="selectedBlock()"
@@ -175,6 +206,7 @@ function snapshot(value: unknown): string {
                 (productsResolved)="onProductsResolved($event)"
               />
             </section>
+            }
           }
           <section class="min-h-[32rem] overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] lg:h-full"
                    [class.hidden]="tab() === 'content'"
@@ -197,7 +229,7 @@ function snapshot(value: unknown): string {
                 [kind]="chatKind"
                 [draft]="page()"
                 [open]="designChatVisible()"
-                (close)="designChatOpen.set(false)"
+                (close)="closeDesignChat()"
                 (applyDraft)="onDesignChatApply($event)"
                 (discardDraft)="onDesignChatDiscard($event)"
               />
@@ -241,9 +273,9 @@ function snapshot(value: unknown): string {
       }
 
       <app-app-media-picker
-        [open]="mediaField() !== null"
+        [open]="mediaField() !== null || galleryOpen()"
         [appKind]="adapter().kind"
-        (close)="mediaField.set(null)"
+        (close)="closeMediaPicker()"
         (picked)="onMediaPicked($event)"
       />
     </div>
@@ -287,6 +319,14 @@ export class AppPageBuilderPageComponent<S = unknown, C = unknown> implements On
   /** Se activa la primera vez que se abre el panel y se mantiene montado oculto para preservar historial y conversación. */
   readonly designChatMounted = signal(false);
   readonly device = signal<BuilderDevice>('mobile');
+  /** QUI-1091: sections panel and inspector collapse on their own (see `builder-layout.ts`). */
+  readonly panels = signal<BuilderPanelsState>(INITIAL_BUILDER_PANELS);
+  /** QUI-1091: the store gallery opened from the top bar (browse and upload, no field waiting). */
+  readonly galleryOpen = signal(false);
+  readonly railClass =
+    'flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary)] lg:h-full lg:w-auto lg:flex-col lg:justify-start lg:px-0 lg:py-3';
+  readonly collapseClass =
+    'absolute right-2 top-2 z-10 inline-flex rounded-md p-1 text-[var(--color-text-secondary)] hover:bg-[var(--color-background)] hover:text-[var(--color-text-primary)]';
   private highlightTimer: ReturnType<typeof setTimeout> | null = null;
   /** Caché local de productos resueltos por `app-product-selector` para refrescar la vista previa en vivo. */
   readonly resolvedCatalogProducts = signal<ReadonlyMap<number, AppPageProductItem>>(new Map());
@@ -311,9 +351,8 @@ export class AppPageBuilderPageComponent<S = unknown, C = unknown> implements On
   readonly contentGridClass = computed(() => {
     const chatVisible = this.designChatVisible();
     if (this.tab() === 'content') {
-      return chatVisible
-        ? 'lg:h-[calc(100dvh-10.5rem)] lg:grid-cols-[minmax(0,15rem)_minmax(0,19rem)_minmax(0,1fr)_minmax(0,21rem)]'
-        : 'lg:h-[calc(100dvh-10.5rem)] lg:grid-cols-[minmax(0,17rem)_minmax(0,22rem)_minmax(0,1fr)]';
+      const panels = this.panels();
+      return 'lg:h-[calc(100dvh-10.5rem)] ' + contentGridColumns(panels.outlineCollapsed, panels.inspectorCollapsed, chatVisible);
     }
     return chatVisible
       ? 'h-[calc(100dvh-10.5rem)] grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]'
@@ -373,7 +412,9 @@ export class AppPageBuilderPageComponent<S = unknown, C = unknown> implements On
 
   readonly actions = computed<StickyHeaderActionButton[]>(() => {
     const busy = this.busy();
-    const actions: StickyHeaderActionButton[] = [];
+    const actions: StickyHeaderActionButton[] = [
+      { id: 'gallery', label: 'Galería', variant: 'outline', icon: 'images', title: 'Abrir la galería de fotos de la tienda' },
+    ];
     if (this.canUseDesignChat()) {
       actions.push({
         id: 'design-chat',
@@ -521,7 +562,13 @@ export class AppPageBuilderPageComponent<S = unknown, C = unknown> implements On
   onMediaPicked(item: AppMediaItem): void {
     const field = this.mediaField();
     if (field && item.url) this.setBrand(field, item.url);
+    else if (!field) this.toast.info('La foto ya está en la galería: úsala desde cualquier campo de imagen o pídesela a Vex.');
+    this.closeMediaPicker();
+  }
+
+  closeMediaPicker(): void {
     this.mediaField.set(null);
+    this.galleryOpen.set(false);
   }
 
   setBrand(key: AppPageStyleBrandKey, value: string | boolean | undefined): void {
@@ -558,7 +605,8 @@ export class AppPageBuilderPageComponent<S = unknown, C = unknown> implements On
 
   // ── Header actions ─────────────────────────────────────────────────────
   onAction(id: string): void {
-    if (id === 'design-chat') this.toggleDesignChat();
+    if (id === 'gallery') this.galleryOpen.set(true);
+    else if (id === 'design-chat') this.toggleDesignChat();
     else if (id === 'save') this.save();
     else if (id === 'publish') this.publish();
     else if (id === 'unpublish') this.unpublish();
@@ -568,13 +616,29 @@ export class AppPageBuilderPageComponent<S = unknown, C = unknown> implements On
     if (!this.canUseDesignChat()) return;
     if (this.designChatVisible()) {
       this.designChatOpen.set(false);
+      this.panels.update((p) => panelsOnDesignChat(p, false));
       return;
     }
     this.designChatMounted.set(true);
     this.designChatOpen.set(true);
+    this.panels.update((p) => panelsOnDesignChat(p, true));
     if (this.tab() !== 'content' && this.tab() !== 'preview') {
       this.tab.set('content');
     }
+  }
+
+  /** Vex's own «close» behaves as the header toggle (restores the inspector). */
+  closeDesignChat(): void {
+    this.designChatOpen.set(false);
+    this.panels.update((p) => panelsOnDesignChat(p, false));
+  }
+
+  toggleOutline(): void {
+    this.panels.update(panelsOnOutlineToggle);
+  }
+
+  toggleInspector(): void {
+    this.panels.update((p) => panelsOnInspectorToggle(p, this.designChatVisible()));
   }
 
   /** Aplica el borrador generado por Vex sin guardar ni publicar, refresca el preview y resalta el bloque tocado. */
