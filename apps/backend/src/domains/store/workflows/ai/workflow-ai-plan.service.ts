@@ -1,7 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { WorkflowDefinitionV1 } from '@common/workflows/contract';
-import { planLineForCode } from '../../../../common/access/plan-modules';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import {
   CurrentPlan,
@@ -10,10 +9,12 @@ import {
   upgradeUrl,
 } from '../../subscriptions/services/plan-access.service';
 
-/** Plan switches of QUI-1092 (columns of `subscription_plans`). */
-export const AI_WORKFLOW_NODES_FLAG = 'ai_workflow_nodes_enabled';
-export const VEXI_EDITOR_FLAG = 'vexi_editor_enabled';
-type PlanFlag = typeof AI_WORKFLOW_NODES_FLAG | typeof VEXI_EDITOR_FLAG;
+/**
+ * `subscription_plans.feature_matrix` key of the plan switch «Flujos
+ * Automatizados impulsados con IA». One switch governs both the AI nodes of
+ * Flows and Vex inside the flow editor.
+ */
+export const AI_WORKFLOW_NODES_FEATURE_KEY = 'flujos-automatizados-impulsados-con-ia';
 
 /** `details.module` / `details.reason` of the 403 (paywall key). */
 export const AI_WORKFLOW_NODES_MODULE = 'ai_workflow_nodes';
@@ -29,14 +30,14 @@ interface PlanFlagsRow {
   cycle: string;
   sellable: boolean;
   ai_workflow_nodes_enabled: boolean;
-  vexi_editor_enabled: boolean;
 }
 
 export interface WorkflowAiPlanCapabilities {
-  /** The plan in force has «Nodos de IA en flujos». */
-  ai_nodes_enabled: boolean;
-  /** The plan in force has «Vexi integrada en los editores». */
-  vexi_editor_enabled: boolean;
+  /**
+   * The plan in force has «Flujos Automatizados impulsados con IA»: AI nodes
+   * and Vex in the flow editor.
+   */
+  ai_workflow_nodes_enabled: boolean;
   current_plan: CurrentPlan | null;
   /** Sellable plans with the switch on, cheapest first (paywall). */
   required_plans: PlanModuleDenial['required_plans'];
@@ -53,17 +54,21 @@ export function definitionHasAiNodes(
 }
 
 /**
- * Value of a plan switch, read TOLERANTLY: until the column exists (QUI-1092)
- * or while it is unset, only the IA Business line has it, which is the same
- * criterion the column will carry.
+ * Value of the AI workflow switch of a `subscription_plans` row. The only
+ * place that tolerates plans without the key: when `feature_matrix` lists
+ * the key it wins (`enabled !== false`); otherwise the plan has it only when
+ * it is an AI plan (`is_ai_plan`).
  */
-export function resolvePlanFlag(
-  row: Record<string, unknown>,
-  flag: PlanFlag,
-): boolean {
-  const value = row[flag];
-  if (typeof value === 'boolean') return value;
-  return planLineForCode(String(row.code ?? ''))?.id === 'ia_business';
+export function resolveAiWorkflowNodesFlag(row: Record<string, unknown>): boolean {
+  const matrix = Array.isArray(row.feature_matrix) ? row.feature_matrix : [];
+  const entry = matrix.find(
+    (item): item is Record<string, unknown> =>
+      !!item &&
+      typeof item === 'object' &&
+      (item as Record<string, unknown>).key === AI_WORKFLOW_NODES_FEATURE_KEY,
+  );
+  if (entry) return entry.enabled !== false;
+  return row.is_ai_plan === true;
 }
 
 /**
@@ -92,8 +97,6 @@ export class WorkflowAiPlanService {
       this.plans(),
     ]);
     const row = current ? plans.get(current.code) : undefined;
-    const fallback = (flag: PlanFlag) =>
-      current ? resolvePlanFlag({ code: current.code }, flag) : false;
     const required_plans = [...plans.values()]
       .filter((p) => p.sellable && p.ai_workflow_nodes_enabled)
       .sort((a, b) => a.price - b.price)
@@ -101,8 +104,7 @@ export class WorkflowAiPlanService {
     const preferred =
       required_plans.find((p) => p.cycle === current?.cycle) ?? required_plans[0] ?? null;
     return {
-      ai_nodes_enabled: row ? row.ai_workflow_nodes_enabled : fallback(AI_WORKFLOW_NODES_FLAG),
-      vexi_editor_enabled: row ? row.vexi_editor_enabled : fallback(VEXI_EDITOR_FLAG),
+      ai_workflow_nodes_enabled: row?.ai_workflow_nodes_enabled ?? false,
       current_plan: current,
       required_plans,
       upgrade_url: upgradeUrl(AI_WORKFLOW_NODES_MODULE, preferred),
@@ -112,7 +114,7 @@ export class WorkflowAiPlanService {
   /** Whether the store may run AI nodes. Fail-open on errors. */
   async aiNodesAllowed(storeId: number): Promise<boolean> {
     try {
-      return (await this.capabilities(storeId)).ai_nodes_enabled;
+      return (await this.capabilities(storeId)).ai_workflow_nodes_enabled;
     } catch (error) {
       this.logger.warn(
         `AI nodes plan gate fail-open store=${storeId}: ${
@@ -170,11 +172,21 @@ export class WorkflowAiPlanService {
   /** Every plan with its switches; tiny table, cached for one minute. */
   private async plans(now = Date.now()): Promise<Map<string, PlanFlagsRow>> {
     if (this.cache && now - this.cache.at < CACHE_TTL_MS) return this.cache.rows;
-    // No `select`: the QUI-1092 columns may not exist yet in this schema, and
-    // reading every column picks them up as soon as they do.
-    const rows = (await this.globalPrisma.subscription_plans.findMany()) as unknown as Array<
-      Record<string, unknown>
-    >;
+    const rows = (await this.globalPrisma.subscription_plans.findMany({
+      select: {
+        code: true,
+        name: true,
+        base_price: true,
+        currency: true,
+        billing_cycle: true,
+        state: true,
+        archived_at: true,
+        is_promotional: true,
+        resellable: true,
+        is_ai_plan: true,
+        feature_matrix: true,
+      },
+    })) as unknown as Array<Record<string, unknown>>;
     const map = new Map<string, PlanFlagsRow>();
     for (const row of rows) {
       const code = String(row.code);
@@ -189,8 +201,7 @@ export class WorkflowAiPlanService {
           !row.archived_at &&
           !row.is_promotional &&
           row.resellable !== false,
-        ai_workflow_nodes_enabled: resolvePlanFlag(row, AI_WORKFLOW_NODES_FLAG),
-        vexi_editor_enabled: resolvePlanFlag(row, VEXI_EDITOR_FLAG),
+        ai_workflow_nodes_enabled: resolveAiWorkflowNodesFlag(row),
       });
     }
     this.cache = { rows: map, at: now };

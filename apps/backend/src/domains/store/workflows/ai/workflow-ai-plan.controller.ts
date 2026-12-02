@@ -9,8 +9,8 @@ import { IndustryModule } from '../../../../common/decorators/industry-module.de
 import { WorkflowAiPlanService } from './workflow-ai-plan.service';
 
 /**
- * QUI-1094: plan switches the flow editor needs (AI nodes, Vexi in the
- * editor) plus the paywall offer.
+ * QUI-1094: plan switch the flow editor needs (AI nodes and Vex in the
+ * editor share it) plus the paywall offer.
  */
 @Controller('store/workflows/ai-plan')
 @UseGuards(PermissionsGuard, IndustryModuleGuard)

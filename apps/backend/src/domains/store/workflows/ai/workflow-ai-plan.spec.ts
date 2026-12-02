@@ -16,7 +16,7 @@ import { AiStepRow } from '../engine/workflow-ai-step.service';
 import {
   WorkflowAiPlanService,
   definitionHasAiNodes,
-  resolvePlanFlag,
+  resolveAiWorkflowNodesFlag,
 } from './workflow-ai-plan.service';
 
 const failure = async (p: Promise<unknown>) => {
@@ -30,9 +30,10 @@ const failure = async (p: Promise<unknown>) => {
   }
 };
 
+const FEATURE = 'flujos-automatizados-impulsados-con-ia';
 const PLANS = [
-  { code: 'emprendedor-pro-mensual', name: 'Emprendedor', base_price: 99, currency: 'COP', billing_cycle: 'monthly', state: 'active', archived_at: null, is_promotional: false, resellable: true },
-  { code: 'ia-business-mensual', name: 'IA Business', base_price: 499, currency: 'COP', billing_cycle: 'monthly', state: 'active', archived_at: null, is_promotional: false, resellable: true },
+  { code: 'emprendedor-pro-mensual', name: 'Emprendedor', base_price: 99, currency: 'COP', billing_cycle: 'monthly', state: 'active', archived_at: null, is_promotional: false, resellable: true, is_ai_plan: false, feature_matrix: [{ key: 'todo-lo-de-emprendedor', label: 'Todo', enabled: true }] },
+  { code: 'ia-business-mensual', name: 'IA Business', base_price: 499, currency: 'COP', billing_cycle: 'monthly', state: 'active', archived_at: null, is_promotional: false, resellable: true, is_ai_plan: true, feature_matrix: [{ key: FEATURE, label: 'Flujos Automatizados impulsados con IA', enabled: true }] },
 ];
 
 /** Real gate over a mocked plan in force and plan table. */
@@ -97,29 +98,30 @@ describe('QUI-1094 · plan switch «Nodos de IA en flujos»', () => {
       expect(definitionHasAiNodes(null)).toBe(false);
     });
 
-    it('without the column only IA Business has the switch; the column wins when set', () => {
-      expect(resolvePlanFlag({ code: 'ia-business-anual' }, 'ai_workflow_nodes_enabled')).toBe(true);
-      expect(resolvePlanFlag({ code: 'emprendedor-pro-mensual' }, 'ai_workflow_nodes_enabled')).toBe(false);
-      expect(resolvePlanFlag({ code: 'emprendedor-pro-mensual', ai_workflow_nodes_enabled: true }, 'ai_workflow_nodes_enabled')).toBe(true);
-      expect(resolvePlanFlag({ code: 'ia-business-mensual', vexi_editor_enabled: false }, 'vexi_editor_enabled')).toBe(false);
-      expect(resolvePlanFlag({ code: 'ia-business-mensual', vexi_editor_enabled: null }, 'vexi_editor_enabled')).toBe(true);
+    it('the feature_matrix key wins when present (enabled !== false); otherwise is_ai_plan decides', () => {
+      const entry = (enabled?: unknown) => ({ key: FEATURE, label: 'Flujos', ...(enabled === undefined ? {} : { enabled }) });
+      expect(resolveAiWorkflowNodesFlag({ is_ai_plan: false, feature_matrix: [entry(true)] })).toBe(true);
+      expect(resolveAiWorkflowNodesFlag({ is_ai_plan: false, feature_matrix: [entry()] })).toBe(true);
+      expect(resolveAiWorkflowNodesFlag({ is_ai_plan: true, feature_matrix: [entry(false)] })).toBe(false);
+      expect(resolveAiWorkflowNodesFlag({ is_ai_plan: true, feature_matrix: [{ key: 'otra', enabled: true }] })).toBe(true);
+      expect(resolveAiWorkflowNodesFlag({ is_ai_plan: false, feature_matrix: [] })).toBe(false);
+      expect(resolveAiWorkflowNodesFlag({ is_ai_plan: true, feature_matrix: null })).toBe(true);
+      expect(resolveAiWorkflowNodesFlag({})).toBe(false);
     });
   });
 
   describe('capabilities', () => {
-    it('IA Business has both switches; the paywall offers only plans with the switch', async () => {
-      expect(await planService('ia-business-mensual').capabilities(1)).toMatchObject({
-        ai_nodes_enabled: true,
-        vexi_editor_enabled: true,
-      });
+    it('IA Business has the switch; the paywall offers only plans with the switch', async () => {
+      const caps = await planService('ia-business-mensual').capabilities(1);
+      expect(caps).toMatchObject({ ai_workflow_nodes_enabled: true });
       const low = await planService('emprendedor-pro-mensual').capabilities(1);
-      expect(low).toMatchObject({ ai_nodes_enabled: false, vexi_editor_enabled: false });
+      expect(low).toMatchObject({ ai_workflow_nodes_enabled: false });
       expect(low.required_plans.map((p) => p.code)).toEqual(['ia-business-mensual']);
       expect(low.upgrade_url).toContain('plan=ia-business-mensual');
     });
 
     it('a store without a resolvable plan has no switch', async () => {
-      expect((await planService(null).capabilities(1)).ai_nodes_enabled).toBe(false);
+      expect((await planService(null).capabilities(1)).ai_workflow_nodes_enabled).toBe(false);
     });
 
     it('fails open when the plan layer errors', async () => {

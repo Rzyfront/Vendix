@@ -13,8 +13,7 @@ describe('WorkflowAiPlanService (QUI-1094)', () => {
   let toast: jasmine.SpyObj<ToastService>;
 
   const caps = (ai: boolean) => ({
-    ai_nodes_enabled: ai,
-    vexi_editor_enabled: ai,
+    ai_workflow_nodes_enabled: ai,
     current_plan: { code: 'emprendedor-pro-mensual', name: 'Emprendedor', cycle: 'monthly' },
     required_plans: [{ code: 'ia-business-mensual', name: 'IA Business', price: 1, currency: 'COP', cycle: 'monthly' }],
     upgrade_url: '/admin/subscription/plans?plan=ia-business-mensual&cycle=monthly&from=ai_workflow_nodes',
@@ -77,6 +76,6 @@ describe('WorkflowAiPlanService (QUI-1094)', () => {
     load(true);
     svc.ensureLoaded();
     http.expectNone((r) => r.url.endsWith('/store/workflows/ai-plan'));
-    expect(svc.capabilities()?.ai_nodes_enabled).toBeTrue();
+    expect(svc.capabilities()?.ai_workflow_nodes_enabled).toBeTrue();
   });
 });

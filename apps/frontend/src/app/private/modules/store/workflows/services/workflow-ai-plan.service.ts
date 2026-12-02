@@ -7,8 +7,11 @@ import { ToastService } from '../../../../../shared/components/index';
 
 /** `GET /store/workflows/ai-plan` (QUI-1094). */
 export interface WorkflowAiPlanCapabilities {
-  ai_nodes_enabled: boolean;
-  vexi_editor_enabled: boolean;
+  /**
+   * Plan switch «Flujos Automatizados impulsados con IA»: governs the AI
+   * nodes and Vex in the flow editor.
+   */
+  ai_workflow_nodes_enabled: boolean;
   current_plan: CurrentPlan | null;
   required_plans: PlanOffer[];
   upgrade_url: string;
@@ -30,8 +33,9 @@ export class WorkflowAiPlanService {
 
   readonly capabilities = signal<WorkflowAiPlanCapabilities | null>(null);
   /** False only when the backend said the plan lacks the switch. */
-  readonly aiNodesEnabled = computed(() => this.capabilities()?.ai_nodes_enabled !== false);
-  readonly vexiEditorEnabled = computed(() => this.capabilities()?.vexi_editor_enabled === true);
+  readonly aiNodesEnabled = computed(
+    () => this.capabilities()?.ai_workflow_nodes_enabled !== false,
+  );
   private loading = false;
 
   ensureLoaded(): void {
