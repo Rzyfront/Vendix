@@ -7,6 +7,8 @@ import { SubscriptionBannerComponent } from './subscription-banner.component';
 import { SubscriptionFacade } from '../../../core/store/subscription';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { StoreSubscriptionService } from '../../../private/modules/store/subscription/services/store-subscription.service';
+import { phoneLayout } from '../../testing/phone-layout';
+import { DISMISSIBLE_BANNER_REST_MAX_HEIGHT_PX } from '../dismissible-banner/dismissible-banner.component';
 
 const KEY = 'vendix:banner-dismiss:7:store-3:subscription-status';
 
@@ -109,4 +111,52 @@ describe('SubscriptionBannerComponent (banner compacto descartable)', () => {
     expect(primary.getAttribute('href')).toBe('/admin/subscription/payment');
     expect(primary.getAttribute('aria-label')).toBe('Pagar ahora');
   });
+
+  const PHONE_CONTROLS = [
+    '.dismissible-banner__close',
+    '.dismissible-banner__toggle',
+    '[bannerPrimary]',
+  ];
+
+  for (const width of [320, 360]) {
+    it(`gracia crítica con «Pagar» cabe en 60 px a ${width} px`, async () => {
+      uiState.set({ kind: 'grace_hard', daysRemaining: 1, daysOverdue: 6 });
+      const { el } = await mount();
+      const banner = el.querySelector('.dismissible-banner') as HTMLElement;
+      const result = await phoneLayout(banner, {
+        root: '.dismissible-banner',
+        controls: PHONE_CONTROLS,
+        width,
+      });
+      expect(result.viewportWidth).toBe(width);
+      expect(result.height).toBeLessThanOrEqual(DISMISSIBLE_BANNER_REST_MAX_HEIGHT_PX);
+      expect(result.clipped).toEqual([]);
+    });
+
+    it(`cancelación programada con «Gestionar» cabe en 60 px a ${width} px`, async () => {
+      uiState.set({ kind: 'expiring_soon', daysUntilRenewal: 12 });
+      facadeStub.scheduledCancelAt.set('2027-01-15T00:00:00Z');
+      facadeStub.status.set('active');
+      try {
+        const { el } = await mount();
+        const primary = el.querySelector(
+          '.dismissible-banner__primary a[bannerPrimary]',
+        ) as HTMLAnchorElement;
+        expect(primary.textContent?.trim()).toBe('Gestionar');
+        const banner = el.querySelector('.dismissible-banner') as HTMLElement;
+        expect(banner.classList).toContain('dismissible-banner--warning');
+        const result = await phoneLayout(banner, {
+          root: '.dismissible-banner',
+          controls: PHONE_CONTROLS,
+          width,
+        });
+        expect(result.viewportWidth).toBe(width);
+        expect(result.height).toBeLessThanOrEqual(DISMISSIBLE_BANNER_REST_MAX_HEIGHT_PX);
+        expect(result.clipped).toEqual([]);
+      } finally {
+        facadeStub.scheduledCancelAt.set(null);
+        facadeStub.status.set('grace_soft');
+      }
+    });
+  }
 });
