@@ -153,7 +153,11 @@ export class ApDueNotificationsJob {
           supplier_id: ap.supplier_id,
           supplier_name: ap.supplier?.name ?? 'Proveedor',
           document_number: ap.document_number,
-          amount: Number(schedule.amount),
+          // QUI-714 — una cuota con abono avisa solo lo que falta.
+          amount: Math.max(
+            Number(schedule.amount) - Number(schedule.paid_amount ?? 0),
+            0,
+          ),
           scheduled_date: schedule.scheduled_date,
         };
 

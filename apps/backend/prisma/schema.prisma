@@ -4511,8 +4511,29 @@ model purchase_order_payments {
   ap_payment         ap_payments?                 @relation("po_payment_ap_payment", fields: [ap_payment_id], references: [id])
   ap_payment_mirrors ap_payments[]                @relation("ap_payment_po_payment")
   attachments        purchase_order_attachments[] @relation("po_payment_attachments")
+  /// QUI-714 — a qué cuotas del plan se aplicó este pago y cuánto a cada una.
+  schedule_allocations purchase_order_payment_allocations[]
 
   @@index([purchase_order_id])
+}
+
+/// QUI-714 — vínculo pago ↔ cuota del plan de la OC. Un pago puede cubrir
+/// varias cuotas y una cuota puede recibir varios abonos. La suma por cuota es
+/// `purchase_order_payment_schedules.paid_amount`. Las FKs son RESTRICT: son
+/// traza de un movimiento de dinero; el único borrado físico (OC en borrador)
+/// las limpia explícitamente antes de borrar la orden.
+model purchase_order_payment_allocations {
+  id                        Int      @id @default(autoincrement())
+  purchase_order_payment_id Int
+  payment_schedule_id       Int
+  amount                    Decimal  @db.Decimal(12, 2)
+  created_at                DateTime @default(now()) @db.Timestamp(6)
+
+  payment  purchase_order_payments          @relation(fields: [purchase_order_payment_id], references: [id], onDelete: Restrict, map: "po_payment_allocations_payment_id_fkey")
+  schedule purchase_order_payment_schedules @relation(fields: [payment_schedule_id], references: [id], onDelete: Restrict)
+
+  @@unique([purchase_order_payment_id, payment_schedule_id], map: "po_payment_allocations_payment_schedule_key")
+  @@index([payment_schedule_id])
 }
 
 model purchase_order_receptions {
@@ -12158,9 +12179,14 @@ model ap_payment_schedules {
   amount              Decimal   @db.Decimal(12, 2)
   status              String    @default("scheduled") @db.VarChar(20)
   processed_at        DateTime? @db.Timestamp(6)
+  /// QUI-714 — abonado a esta cuota desde el pago de la OC. Con saldo sigue
+  /// `scheduled` (aún se debe); saldada pasa a `processed`.
+  paid_amount         Decimal   @default(0.00) @db.Decimal(12, 2)
   created_at          DateTime  @default(now()) @db.Timestamp(6)
 
   accounts_payable accounts_payable @relation(fields: [accounts_payable_id], references: [id])
+  /// QUI-714 — cuota de la OC de la que nació esta fila (si nació de una).
+  purchase_order_schedule purchase_order_payment_schedules? @relation("po_schedule_ap_schedule")
 
   @@index([scheduled_date, status])
 }
@@ -14493,11 +14519,19 @@ model purchase_order_payment_schedules {
   scheduled_date    DateTime  @db.Date
   amount            Decimal   @db.Decimal(12, 2)
   /// `planned` mientras espera CxP; `materialized` una vez copiada.
+  /// QUI-714: `partial` con un abono (0 < paid_amount < amount) y `paid` saldada.
   status            String    @default("planned") @db.VarChar(20)
   materialized_at   DateTime? @db.Timestamp(6)
+  /// QUI-714 — suma de lo aplicado a esta cuota (`purchase_order_payment_allocations`).
+  /// Solo es saldo vivo en cuotas pendientes; una `paid` anterior a QUI-714 lo deja en 0.
+  paid_amount       Decimal   @default(0.00) @db.Decimal(12, 2)
+  /// QUI-714 — cuota de Cuentas por Pagar en la que se materializó esta cuota.
+  ap_payment_schedule_id Int? @unique
   created_at        DateTime  @default(now()) @db.Timestamp(6)
 
-  purchase_orders purchase_orders @relation(fields: [purchase_order_id], references: [id], onDelete: Cascade)
+  purchase_orders     purchase_orders                      @relation(fields: [purchase_order_id], references: [id], onDelete: Cascade)
+  ap_payment_schedule ap_payment_schedules?                @relation("po_schedule_ap_schedule", fields: [ap_payment_schedule_id], references: [id], onDelete: SetNull)
+  allocations         purchase_order_payment_allocations[]
 
   @@index([purchase_order_id])
 }

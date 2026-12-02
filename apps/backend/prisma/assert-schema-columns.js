@@ -39,6 +39,13 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Pago por cuota en OC (20270116090000, QUI-714) ---
+  // Prisma nombra todas las columnas del modelo en cada SELECT: sin la
+  // migración, abrir el detalle de una OC, pagarla o abrir una CxP da 500.
+  'purchase_order_payment_schedules.paid_amount',
+  'purchase_order_payment_schedules.ap_payment_schedule_id',
+  'ap_payment_schedules.paid_amount',
+  'purchase_order_payment_allocations.amount',
   // --- Emisión electrónica por configuración del plan (20270115120000) ---
   // Prisma nombra todas las columnas de subscription_plans en cada SELECT:
   // sin la migración, resolver la suscripción, el catálogo de planes y el

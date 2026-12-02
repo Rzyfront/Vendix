@@ -1,6 +1,7 @@
 import {
   Injectable,
   BadRequestException,
+  ConflictException,
   NotFoundException,
   Logger,
 } from '@nestjs/common';
@@ -26,6 +27,12 @@ import { matchBulkPurchaseLines } from './purchase-order-bulk-lines.util';
 import { PurchaseOrderQueryDto } from './dto/purchase-order-query.dto';
 import { ReceivePurchaseOrderDto } from './dto/receive-purchase-order.dto';
 import { RegisterPaymentDto } from './dto/register-payment.dto';
+import { lockPurchaseOrderRow } from './purchase-order-row-lock';
+import {
+  allocatePaymentToSchedules,
+  RequestedAllocation,
+  toCents,
+} from './purchase-order-schedule-allocation';
 import { AddAttachmentDto } from './dto/add-attachment.dto';
 import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import { isSafeS3Key } from '@common/helpers/s3-url.helper';
@@ -128,6 +135,23 @@ const PURCHASE_TAX_TYPES: string[] = ['iva', 'inc', 'icui', 'ibua'];
 
 const PO_ADVANCE_SOURCE = 'po_advance';
 const PO_ADVANCE_PAYMENT_METHOD = 'advance';
+
+/**
+ * QUI-714 — estados de una cuota del plan de la OC que aún se deben:
+ * `planned` (sin CxP), `materialized` (copiada a CxP, QUI-713) y `partial`
+ * (con un abono). `paid` está saldada.
+ */
+const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
+
+/** QUI-714 — cuota de la OC tal como quedó tras aplicarle un pago. */
+interface PaidScheduleState {
+  id: number;
+  scheduled_date: Date;
+  amount: number;
+  paid_amount: number;
+  status: 'paid' | 'partial';
+  ap_payment_schedule_id: number | null;
+}
 
 /**
  * Normaliza el `tax_category_ids` que llega del carrito/plantilla: acepta
@@ -3378,9 +3402,10 @@ export class PurchaseOrdersService {
   /**
    * Bug 4 — Helper público de derivación. Recibe un set de PO ids y devuelve un
    * `Map<poId, { date: string | null }>` con la próxima fecha de pago planeada
-   * pendiente (`status IN ('planned','materialized')`, fecha ASC) o `null` si no
-   * hay. QUI-713: tras la recepción de la OC las cuotas pendientes quedan en
-   * 'materialized' (copiadas a CxP) y siguen siendo pendientes; solo las 'paid'
+   * pendiente (`status IN ('planned','materialized','partial')`, fecha ASC) o
+   * `null` si no hay. QUI-713: tras la recepción de la OC las cuotas pendientes
+   * quedan en 'materialized' (copiadas a CxP) y siguen siendo pendientes.
+   * QUI-714: una cuota con abono ('partial') también se debe; solo las 'paid'
    * se excluyen. Exposed para tests y para que
    * `findOne` pueda enriquecer en el futuro sin duplicar lógica.
    *
@@ -3404,7 +3429,7 @@ export class PurchaseOrdersService {
         `SELECT purchase_order_id, scheduled_date
          FROM purchase_order_payment_schedules
          WHERE purchase_order_id IN (${idsList})
-           AND status IN ('planned', 'materialized') -- QUI-713
+           AND status IN ('planned', 'materialized', 'partial') -- QUI-713, QUI-714
          ORDER BY purchase_order_id ASC, scheduled_date ASC`,
       );
     for (const r of rows) {
@@ -7000,9 +7025,13 @@ export class PurchaseOrdersService {
     const { payment, paymentStatus } = await this.prisma.$transaction(
       async (tx) => {
         await consumeApproval(tx, gate);
-        // Overpay guard — must run INSIDE the tx so a concurrent registerPayment
-        // can't slip past the check (without the lock two payments summing to
-        // > total_amount would each see the pre-state and both commit).
+        // QUI-714 — bloqueo de la orden ANTES de la guarda de sobrepago: dos
+        // pagos simultáneos (o un pago y la recepción que materializa el plan)
+        // se esperan uno al otro, y el segundo suma ya el pago del primero.
+        // Sin el bloqueo ambos leían la misma suma y ambos confirmaban.
+        await lockPurchaseOrderRow(tx, purchaseOrderId);
+        // Overpay guard — runs INSIDE the tx and after the row lock, so a
+        // concurrent registerPayment can't slip past the check.
         const totalAmount = Number(po.total_amount);
         const currentAgg = await tx.purchase_order_payments.aggregate({
           where: { purchase_order_id: purchaseOrderId },
@@ -7029,28 +7058,17 @@ export class PurchaseOrdersService {
           },
         });
 
-        // QUI-647 — si el frontend manda `payment_schedule_id` (caso del
-        // ícono "Pagar" en una cuota del plan), marcamos la cuota como
-        // `status='paid'` en la MISMA transacción. Sin esto el schedule
-        // quedaba en `planned` aunque el pago se registrara — el bug
-        // original del usuario. UPDATE acotado al `id` correcto para no
-        // pisar cuotas vecinas si por error llegan schedules de otra OC
-        // (defensa por FK cruzada).
-        if (dto.payment_schedule_id) {
-          await tx.purchase_order_payment_schedules.updateMany({
-            where: {
-              id: dto.payment_schedule_id,
-              purchase_order_id: purchaseOrderId,
-              // QUI-713 — tras la recepción la cuota queda 'materialized'
-              // y también debe poder marcarse como pagada.
-              status: { in: ['planned', 'materialized'] },
-            },
-            data: {
-              status: 'paid',
-              materialized_at: new Date(),
-            },
-          });
-        }
+        // QUI-714 — el pago se reparte entre las cuotas del plan (una o
+        // varias elegidas, abono parcial, sobrante a la siguiente, sin cuota
+        // → las más antiguas) en la MISMA transacción. Reemplaza al marcado
+        // de QUI-647, que daba por pagada la cuota fuera cual fuera el monto.
+        const touchedSchedules = await this.applyPaymentToSchedulesInTx(
+          tx,
+          purchaseOrderId,
+          created.id,
+          Number(dto.amount),
+          this.requestedScheduleAllocations(dto),
+        );
 
         // FASE 3 — PUENTE PO→AP: si la OC ya tiene una CxP, espejar el pago
         // hacia ap_payments (source='po_bridge') y bajar balance/paid_amount.
@@ -7065,6 +7083,10 @@ export class PurchaseOrdersService {
           },
           select: { id: true },
         });
+        if (ap && touchedSchedules.length > 0) {
+          // QUI-714 (D3) — la cuota de CxP dice lo mismo que la de la OC.
+          await this.syncApSchedulesInTx(tx, ap.id, touchedSchedules);
+        }
         if (ap) {
           const mirror = await this.accountsPayableService.mirrorPoPaymentToAp(
             {
@@ -7167,6 +7189,212 @@ export class PurchaseOrdersService {
     return payment;
   }
 
+  /**
+   * QUI-714 — cuotas que el cliente eligió para el pago: `allocations` o, por
+   * compatibilidad con QUI-647, `payment_schedule_id` (todo el pago a esa
+   * cuota). Vacío = pago sin cuota elegida (D1: van las más antiguas).
+   */
+  private requestedScheduleAllocations(
+    dto: RegisterPaymentDto,
+  ): RequestedAllocation[] {
+    if (dto.allocations?.length) {
+      return dto.allocations.map((a) => ({
+        payment_schedule_id: Number(a.payment_schedule_id),
+        amount: Number(a.amount),
+      }));
+    }
+    if (dto.payment_schedule_id) {
+      return [
+        {
+          payment_schedule_id: Number(dto.payment_schedule_id),
+          amount: Number(dto.amount),
+        },
+      ];
+    }
+    return [];
+  }
+
+  /**
+   * QUI-714 — aplica un pago a las cuotas del plan de la OC dentro de la
+   * transacción del pago: guarda el vínculo pago ↔ cuota
+   * (`purchase_order_payment_allocations`) y deja cada cuota `paid` o
+   * `partial` con su `paid_amount`. El reparto (elegidas, sobrante a la
+   * siguiente, sin elegir → más antiguas) vive en
+   * `allocatePaymentToSchedules`.
+   *
+   * Las cuotas de la orden se leen con `FOR UPDATE`, después del bloqueo de
+   * la fila de la orden (`lockPurchaseOrderRow`, mismo orden que la
+   * materialización del plan en CxP): dos pagos simultáneos de la misma orden
+   * no pueden repartir el mismo saldo dos veces.
+   *
+   * Una cuota pedida explícitamente que ya no está pendiente (pagada o
+   * cancelada, p. ej. un reenvío o dos pestañas) se rechaza con 409: su
+   * dinero no se desvía a otra cuota. El pago sin cuota elegida sigue D1/D2.
+   *
+   * @returns las cuotas que cambiaron, con su estado nuevo (para D3).
+   */
+  private async applyPaymentToSchedulesInTx(
+    tx: Prisma.TransactionClient,
+    purchaseOrderId: number,
+    paymentId: number,
+    paymentAmount: number,
+    requested: RequestedAllocation[],
+  ): Promise<PaidScheduleState[]> {
+    const rows = await tx.$queryRaw<
+      Array<{
+        id: number;
+        scheduled_date: Date;
+        amount: unknown;
+        paid_amount: unknown;
+        status: string;
+        ap_payment_schedule_id: number | null;
+      }>
+    >`
+      SELECT id, scheduled_date, amount, paid_amount, status, ap_payment_schedule_id
+      FROM purchase_order_payment_schedules
+      WHERE purchase_order_id = ${purchaseOrderId}
+      ORDER BY scheduled_date ASC, id ASC
+      FOR UPDATE`;
+
+    const byId = new Map(rows.map((r) => [Number(r.id), r]));
+    const seen = new Set<number>();
+    let requestedCents = 0;
+    for (const r of requested) {
+      if (!byId.has(r.payment_schedule_id)) {
+        throw new BadRequestException(
+          `La cuota #${r.payment_schedule_id} no pertenece a esta orden de compra`,
+        );
+      }
+      if (seen.has(r.payment_schedule_id)) {
+        throw new BadRequestException(
+          `La cuota #${r.payment_schedule_id} está repetida en el pago`,
+        );
+      }
+      seen.add(r.payment_schedule_id);
+      requestedCents += toCents(r.amount);
+    }
+    for (const r of requested) {
+      const row = byId.get(r.payment_schedule_id)!;
+      if (PO_SCHEDULE_PENDING_STATUSES.includes(row.status)) continue;
+      const number = rows.indexOf(row) + 1;
+      const [y, m, d] = dateOnlyString(row.scheduled_date).split('-');
+      const due = `${d}/${m}/${y}`;
+      const state = row.status === 'paid' ? 'ya está pagada' : 'ya no está pendiente';
+      throw new ConflictException(
+        `La cuota #${number} (vence ${due}) ${state}. Actualiza la orden para ver su estado y vuelve a registrar el pago.`,
+      );
+    }
+    if (requestedCents > toCents(paymentAmount)) {
+      throw new BadRequestException(
+        'Lo asignado a las cuotas supera el monto del pago',
+      );
+    }
+
+    const pending = rows
+      .filter((r) => PO_SCHEDULE_PENDING_STATUSES.includes(r.status))
+      .map((r) => ({
+        id: Number(r.id),
+        amount: Number(r.amount),
+        paid_amount: Number(r.paid_amount ?? 0),
+      }));
+    const allocations = allocatePaymentToSchedules(
+      paymentAmount,
+      pending,
+      requested,
+    );
+    if (allocations.length === 0) return [];
+
+    await tx.purchase_order_payment_allocations.createMany({
+      data: allocations.map((a) => ({
+        purchase_order_payment_id: paymentId,
+        payment_schedule_id: a.payment_schedule_id,
+        amount: a.amount,
+      })),
+    });
+
+    const touched: PaidScheduleState[] = [];
+    for (const a of allocations) {
+      const row = byId.get(a.payment_schedule_id)!;
+      const amountCents = toCents(Number(row.amount));
+      const paidCents = Math.min(
+        toCents(Number(row.paid_amount ?? 0)) + toCents(a.amount),
+        amountCents,
+      );
+      const status = paidCents >= amountCents ? 'paid' : 'partial';
+      await tx.purchase_order_payment_schedules.update({
+        where: { id: row.id },
+        data: { paid_amount: paidCents / 100, status },
+      });
+      touched.push({
+        id: Number(row.id),
+        scheduled_date: row.scheduled_date,
+        amount: Number(row.amount),
+        paid_amount: paidCents / 100,
+        status,
+        ap_payment_schedule_id: row.ap_payment_schedule_id ?? null,
+      });
+    }
+    return touched;
+  }
+
+  /**
+   * QUI-714 (D3) — refleja en Cuentas por Pagar lo que el pago dejó en las
+   * cuotas de la OC: la cuota de CxP queda con el mismo `paid_amount`; si la
+   * de la OC quedó pagada pasa a `processed` (el «Procesado» del módulo CxP),
+   * si no sigue `scheduled` (aún se debe y sigue avisando su vencimiento).
+   *
+   * El vínculo nace al materializar (`upsertPayableForReception`). Las cuotas
+   * materializadas antes de QUI-714 no lo tienen: se enlazan aquí con la
+   * cuota de CxP de la misma orden con igual fecha y monto que aún no esté
+   * enlazada. Sin coincidencia no se toca CxP (como antes). Una cuota de CxP
+   * cancelada o ya procesada tampoco se toca.
+   */
+  private async syncApSchedulesInTx(
+    tx: Prisma.TransactionClient,
+    accountsPayableId: number,
+    touched: PaidScheduleState[],
+  ): Promise<void> {
+    for (const s of touched) {
+      let apScheduleId = s.ap_payment_schedule_id;
+      if (!apScheduleId) {
+        const match = await tx.ap_payment_schedules.findFirst({
+          where: {
+            accounts_payable_id: accountsPayableId,
+            scheduled_date: s.scheduled_date,
+            amount: s.amount,
+            purchase_order_schedule: { is: null },
+          },
+          orderBy: { id: 'asc' },
+          select: { id: true },
+        });
+        if (!match) continue;
+        apScheduleId = match.id;
+        await tx.purchase_order_payment_schedules.update({
+          where: { id: s.id },
+          data: { ap_payment_schedule_id: apScheduleId },
+        });
+      }
+      const apSchedule = await tx.ap_payment_schedules.findUnique({
+        where: { id: apScheduleId },
+        select: { id: true, amount: true, status: true },
+      });
+      if (!apSchedule || apSchedule.status !== 'scheduled') continue;
+      const settled = s.status === 'paid';
+      await tx.ap_payment_schedules.update({
+        where: { id: apSchedule.id },
+        data: settled
+          ? {
+              paid_amount: apSchedule.amount,
+              status: 'processed',
+              processed_at: new Date(),
+            }
+          : {
+              paid_amount: Math.min(s.paid_amount, Number(apSchedule.amount)),
+            },
+      });
+    }
+  }
+
   async getPayments(purchaseOrderId: number) {
     return this.prisma.purchase_order_payments.findMany({
       where: { purchase_order_id: purchaseOrderId },
@@ -7178,6 +7406,11 @@ export class PurchaseOrdersService {
             first_name: true,
             last_name: true,
           },
+        },
+        // QUI-714 — a qué cuotas del plan se aplicó cada pago.
+        schedule_allocations: {
+          select: { payment_schedule_id: true, amount: true },
+          orderBy: { payment_schedule_id: 'asc' },
         },
       },
       orderBy: { created_at: 'desc' },
@@ -7950,6 +8183,11 @@ export class PurchaseOrdersService {
       // línea cae en cascada con la orden: sin borrarlas antes, el delete falla.
       await tx.purchase_order_item_taxes.deleteMany({
         where: { purchase_order_items: { purchase_order_id: id } },
+      });
+      // QUI-714 — el vínculo pago ↔ cuota es RESTRICT hacia ambos lados y los
+      // dos caen en cascada con la orden: se limpia antes, igual que arriba.
+      await tx.purchase_order_payment_allocations.deleteMany({
+        where: { payment: { purchase_order_id: id } },
       });
       return tx.purchase_orders.delete({
         where: { id },

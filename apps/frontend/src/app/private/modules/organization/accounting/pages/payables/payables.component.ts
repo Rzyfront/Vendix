@@ -291,6 +291,7 @@ import type {
                           <p class="text-xs text-text-secondary">
                             Programado: {{ schedule.scheduled_date | date: 'dd/MM/yyyy':'UTC' }}
                             @if (schedule.processed_at) { · Procesado: {{ schedule.processed_at | date: 'dd/MM/yyyy' }} }
+                            @if (schedulePaid(schedule) > 0 && schedule.status === 'scheduled') { · Abonado: {{ format(schedulePaid(schedule)) }} }
                           </p>
                         </div>
                       </div>
@@ -749,6 +750,11 @@ export class OrgPayablesComponent {
 
   format(value: number): string {
     return this.currencyService.format(Number(value) || 0);
+  }
+
+  /** QUI-714 — lo abonado a una cuota; con abono sigue programada. */
+  schedulePaid(schedule: { paid_amount?: number | string | null }): number {
+    return Number(schedule.paid_amount ?? 0) || 0;
   }
 
   readonly formatted_total_pending = computed(() => this.currencyService.format(this.dashboard()?.total_pending || 0));
