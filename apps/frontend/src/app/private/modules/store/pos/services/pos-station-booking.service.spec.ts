@@ -6,6 +6,7 @@ import {
 } from '@angular/common/http/testing';
 import {
   PosStationBookingService,
+  createdOrderId,
   findUnscheduledStationLine,
 } from './pos-station-booking.service';
 import { environment } from '../../../../../../environments/environment';
@@ -169,6 +170,19 @@ describe('PosStationBookingService (QUI-970)', () => {
     expect(service.posCreatedBookingIds(items)).toEqual([41]);
   });
 
+  it('QUI-649 r4 P2-1: bookingOrderId lee la orden actual de la reserva', () => {
+    const seen: Array<number | null> = [];
+    service.bookingOrderId(41).subscribe((id) => seen.push(id));
+    http
+      .expectOne({ method: 'GET', url: `${api}/store/reservations/41` })
+      .flush({ data: { id: 41, order_id: 500 } });
+    service.bookingOrderId(42).subscribe((id) => seen.push(id));
+    http
+      .expectOne({ method: 'GET', url: `${api}/store/reservations/42` })
+      .flush({ data: { id: 42, order_id: null } });
+    expect(seen).toEqual([500, null]);
+  });
+
   it('cancels an orphan booking via PATCH :id/cancel and forgets it', () => {
     createBooking(41);
     service.cancelOrphanBookings([41]).subscribe();
@@ -190,5 +204,59 @@ describe('PosStationBookingService (QUI-970)', () => {
         { id: 'a', product: stationProduct, booking: { booking_id: 41 } } as any,
       ]),
     ).toEqual([]);
+  });
+
+  // QUI-649 (option B): the booking is born with its order.
+  it('creates the booking without skip_order_creation so the backend creates its order', () => {
+    service.persistScheduledStationBooking(block, 5).subscribe();
+    const req = http.expectOne({ method: 'POST', url: `${api}/store/reservations` });
+    expect(req.request.body.skip_order_creation).toBeUndefined();
+    expect(req.request.body.order_id).toBeUndefined();
+    expect(req.request.body.customer_id).toBe(5);
+    req.flush({ data: { id: 41, order_id: 700 } });
+  });
+
+  it('links the booking to an order when asked (existing line of an adopted cart)', () => {
+    service.persistScheduledStationBooking(block, 5, { orderId: 500 }).subscribe();
+    const req = http.expectOne({ method: 'POST', url: `${api}/store/reservations` });
+    expect(req.request.body.order_id).toBe(500);
+    expect(req.request.body.skip_order_creation).toBeUndefined();
+    req.flush({ data: { id: 41, order_id: 500 } });
+  });
+
+  // P1-1: the PUT /items that adds the line links it; cancelling it after a
+  // failed PUT cannot cancel the cashier's order.
+  it('creates an orderless booking for a new line of an adopted cart', () => {
+    service
+      .persistScheduledStationBooking(block, 5, { orderId: 500, orderless: true })
+      .subscribe();
+    const req = http.expectOne({ method: 'POST', url: `${api}/store/reservations` });
+    expect(req.request.body.skip_order_creation).toBeTrue();
+    expect(req.request.body.order_id).toBeUndefined();
+    req.flush({ data: { id: 41, order_id: null } });
+  });
+
+  // P3-1: the PUT /items without the line already cancelled it server-side.
+  it('forgets bookings without sending another cancel', () => {
+    createBooking(41);
+    service.forget([41]);
+    http.expectNone((req) => req.url.includes('/cancel'));
+    expect(
+      service.posCreatedBookingIds([
+        { id: 'a', product: stationProduct, booking: { booking_id: 41 } } as any,
+      ]),
+    ).toEqual([]);
+  });
+});
+
+describe('createdOrderId (QUI-649)', () => {
+  it('reads order_id or the embedded order', () => {
+    expect(createdOrderId({ id: 1, order_id: 700 })).toBe(700);
+    expect(createdOrderId({ id: 1, order: { id: 701 } })).toBe(701);
+  });
+
+  it('returns null when the booking came back without an order', () => {
+    expect(createdOrderId({ id: 1, order_id: null })).toBeNull();
+    expect(createdOrderId(null)).toBeNull();
   });
 });

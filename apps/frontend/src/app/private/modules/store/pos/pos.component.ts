@@ -62,8 +62,9 @@ import {
   PosCartService,
   CartState,
   CartItem,
+  AddToCartRequest,
+  StationBookingCartError,
 } from './services/pos-cart.service';
-import { PosStationBookingService } from './services/pos-station-booking.service';
 import {
   AddCustomItemRequest,
   CartSummary,
@@ -79,6 +80,11 @@ import { PosServiceStationIntegrationService } from './services/pos-service-stat
 import type { SplitResult, SplitSourceItem } from '../restaurant-ops/tables/interfaces';
 import { PosCustomItemModalComponent } from './components/pos-custom-item-modal/pos-custom-item-modal.component';
 import { resolveSaleQuantity } from './utils/line-units.util';
+import {
+  collectBookingBlocksToFire,
+  rekeyBookingBlocks,
+  warnAdoptionLosses,
+} from './utils/station-booking-blocks.util';
 import { environment } from '../../../../../environments/environment';
 import {
   PosCustomerService,
@@ -971,80 +977,21 @@ export class PosComponent {
     // `allow_bookings_without_payment` flag unless forced (e.g. on direct Cobrar/payment).
     if (!opts?.force && !this.allowBookingsWithoutPayment()) return;
 
-    const map = this.cartBookingsFromChild();
     const customerId = this.cartState()?.customer?.id ?? null;
-    const blocksToFire: any[] = [];
-    const seenKeys = new Set<string>();
-
-    // 1. Check cartBookingsFromChild map
-    if (map && map.size > 0) {
-      for (const [key, block] of map.entries()) {
-        if (block && (block.date || block.start_time)) {
-          blocksToFire.push({ ...block, _cartKey: key });
-          seenKeys.add(String(key));
-          if (block.cart_item_id) seenKeys.add(String(block.cart_item_id));
-        }
-      }
-    }
-
-    // 2. Check cartState().items for attached .booking
-    const items = this.cartState()?.items ?? [];
-    for (const item of items) {
-      if (item.booking && (item.booking.date || item.booking.start_time)) {
-        const itemId = String(item.id);
-        if (!seenKeys.has(itemId) && !seenKeys.has(`cart-${itemId}`)) {
-          blocksToFire.push({
-            ...item.booking,
-            product_id: Number(item.product?.id),
-            product_variant_id: item.variant_id ?? null,
-            cart_item_id: item.id,
-            _cartKey: itemId,
-          });
-          seenKeys.add(itemId);
-          seenKeys.add(`cart-${itemId}`);
-        }
-      }
-    }
-
-    // 3. Check cartState().pendingBookings
-    const pending = this.cartState()?.pendingBookings ?? [];
-    for (const pb of pending) {
-      if (pb && (pb.date || pb.start_time)) {
-        const alreadyIncluded = blocksToFire.some(
-          (b) =>
-            Number(b.product_id) === Number(pb.product_id) &&
-            b.date === pb.date &&
-            b.start_time === pb.start_time,
-        );
-        if (!alreadyIncluded) {
-          blocksToFire.push({
-            ...pb,
-            product_id: Number(pb.product_id),
-            product_variant_id: pb.product_variant_id ?? null,
-            cart_item_id: `cart-${pb.product_id}`,
-          });
-        }
-      }
-    }
+    // QUI-649 (P1-1, P1-2): one block per schedule, never a booking that
+    // already belongs to this order (see collectBookingBlocksToFire).
+    const blocksToFire = collectBookingBlocksToFire(
+      this.cartBookingsFromChild(),
+      this.cartState(),
+      orderId,
+    );
 
     console.log('[POS-DBG] firePendingBookingsAfterDraft orderId=', orderId, 'force=', opts?.force, 'totalBlocks=', blocksToFire.length, blocksToFire);
     if (blocksToFire.length === 0) return;
 
     for (const block of blocksToFire) {
-      let resolvedProductId = block.product_id;
-      let resolvedVariantId = block.product_variant_id ?? null;
-      if (!resolvedProductId) {
-        const cartItem = items.find(
-          (it) =>
-            it.id === block.cart_item_id ||
-            `cart-${it.id}` === block.cart_item_id ||
-            String(it.id) === String(block._cartKey),
-        );
-        if (cartItem) {
-          resolvedProductId = Number(cartItem.product?.id) || null;
-          resolvedVariantId = resolvedVariantId ?? cartItem.variant_id ?? null;
-        }
-      }
+      const resolvedProductId = block['product_id'];
+      const resolvedVariantId = block['product_variant_id'] ?? null;
       if (!resolvedProductId) {
         console.warn('[POS-DBG] Skipping booking with no resolved product_id:', block);
         continue;
@@ -1067,14 +1014,10 @@ export class PosComponent {
         order_id: Number(orderId),
       };
 
-      const existingId = Number(block.booking_id || block.id);
+      const existingId = Number(block['booking_id'] || block['id']);
+      // Station bookings and bookings already in this order were filtered
+      // out above; a non-station reschedule keeps the legacy update.
       const isUpdate = Number.isFinite(existingId) && existingId > 0;
-      // QUI-970: station bookings persist at schedule time (orderless)
-      // and the payments gate links them via booking_ids — re-firing
-      // them here PUTs a route that doesn't exist (404) and toasts
-      // after a successful sale. Non-station updates keep legacy
-      // behavior (pre-existing, out of scope).
-      if (isUpdate && block.station_id != null) continue;
       const request$ = isUpdate
         ? this.http.put(
             `${environment.apiUrl}/store/reservations/${existingId}`,
@@ -1363,7 +1306,6 @@ export class PosComponent {
 
   private destroyRef = inject(DestroyRef);
   private cartService = inject(PosCartService);
-  private stationBookingService = inject(PosStationBookingService);
   private barcodeService = inject(PosBarcodeService);
   private productService = inject(PosProductService);
 
@@ -3469,11 +3411,27 @@ export class PosComponent {
     // QUI-970: station lines persist the booking BEFORE entering the
     // cart — the payments gate needs it. The scheduler modal only
     // closes once the booking (and its allocation) exists.
+    // QUI-649 (option B): a free cart adopts the order the backend creates
+    // with the booking; an adopted cart gets the line by PUT /items, which
+    // links the (orderless) booking. Compensation lives in the service.
     if (prod.requires_station === true) {
+      // QUI-649 (r4 P3-2) — only a new booking turns the cart into an
+      // order; a saved one goes in as a local line (same rule as the cart
+      // and the cart modal).
+      const isNewBooking = !(
+        Number(booking?.booking_id ?? booking?.id ?? 0) > 0
+      );
+      const blocker = isNewBooking
+        ? this.cartService.stationBookingOrderBlocker()
+        : null;
+      if (blocker) {
+        this.toastService.error(blocker);
+        return;
+      }
       this.stationPersistBusy.set(true);
-      this.stationBookingService
-        .persistScheduledStationBooking(
-          {
+      this.cartService
+        .scheduleStationBooking({
+          block: {
             ...booking,
             product_id: Number(prod.id),
             product_variant_id: variant?.id ?? booking.product_variant_id ?? null,
@@ -3483,23 +3441,41 @@ export class PosComponent {
               this.selectedCustomer()?.id ??
               null,
           },
-          this.selectedCustomer()?.id ?? null,
-        )
+          fallbackCustomerId: this.selectedCustomer()?.id ?? null,
+          line: this.scheduledServiceRequest(prod, variant, booking),
+        })
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
-          next: (created) => {
+          next: (scheduled) => {
             this.stationPersistBusy.set(false);
             this.showReservationModal.set(false);
-            this.addScheduledServiceToCart(prod, variant, {
-              ...booking,
-              booking_id: created?.id ?? created?.booking_id ?? 0,
-            });
+            if (scheduled.outcome === 'adopted') {
+              this.pendingBookingProduct.set(null);
+              this.pendingBookingVariant.set(null);
+              this.toastService.success(
+                `Servicio agendado en la orden #${scheduled.state.linkedOrderNumber ?? scheduled.state.linkedOrderId}`,
+              );
+              // QUI-649 (P1-2): the adopted order renumbered the lines.
+              this.cartBookingsFromChild.set(
+                rekeyBookingBlocks(this.cartBookingsFromChild(), scheduled.state.items),
+              );
+              warnAdoptionLosses(this.toastService, scheduled.warnings);
+              return;
+            }
+            this.afterScheduledServiceAdded(
+              prod,
+              variant,
+              { ...booking, booking_id: scheduled.bookingId },
+              scheduled.state,
+            );
           },
           error: (err) => {
             this.stationPersistBusy.set(false);
             this.toastService.error(
-              err?.error?.message ||
-                'No se pudo reservar la estación. Elige otro horario.',
+              err instanceof StationBookingCartError
+                ? err.message
+                : err?.error?.message ||
+                    'No se pudo reservar la estación. Elige otro horario.',
             );
           },
         });
@@ -3510,68 +3486,83 @@ export class PosComponent {
     this.addScheduledServiceToCart(prod, variant, booking);
   }
 
-  private addScheduledServiceToCart(
-    prod: any,
-    variant: any,
-    booking: any,
-  ): void {
+  private scheduledServiceRequest(prod: any, variant: any, booking: any): AddToCartRequest {
+    return {
+      product: prod,
+      quantity: 1,
+      variant: variant || undefined,
+      booking: {
+        booking_id: booking.booking_id,
+        provider_id: booking.provider_id,
+        provider_name: booking.provider_name,
+        station_id: booking.station_id ?? null,
+        station_name: booking.station_name,
+        date: booking.date,
+        start_time: booking.start_time,
+        end_time: booking.end_time,
+        notes: booking.notes,
+        service_location_type: booking.service_location_type,
+      },
+    };
+  }
+
+  private addScheduledServiceToCart(prod: any, variant: any, booking: any): void {
     this.cartService
-      .addToCart({
-        product: prod,
-        quantity: 1,
-        variant: variant || undefined,
-        booking: {
-          booking_id: booking.booking_id,
-          provider_id: booking.provider_id,
-          provider_name: booking.provider_name,
-          station_id: booking.station_id ?? null,
-          station_name: booking.station_name,
-          date: booking.date,
-          start_time: booking.start_time,
-          end_time: booking.end_time,
-          notes: booking.notes,
-          service_location_type: booking.service_location_type,
-        },
-      })
+      .addToCart(this.scheduledServiceRequest(prod, variant, booking))
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (cartState) => {
-          const addedItem = cartState.items[cartState.items.length - 1] ?? cartState.items[0];
-          if (addedItem) {
-            const next = new Map(this.cartBookingsFromChild());
-            next.set(addedItem.id, {
-              ...booking,
-              product_id: Number(prod.id),
-              product_variant_id: variant?.id ?? booking.product_variant_id ?? null,
-              cart_item_id: `cart-${addedItem.id}`,
-            });
-            this.cartBookingsFromChild.set(next);
-          }
-          this.cartService
-            .addPendingBooking({
-              id: booking.booking_id ?? 0,
-              booking_number: '',
-              product_id: booking.product_id ?? Number(prod.id),
-              product_name: prod.name ?? '',
-              product_variant_id: booking.product_variant_id ?? variant?.id ?? null,
-              variant_name: variant?.name ?? undefined,
-              customer_id: booking.customer_id ?? this.selectedCustomer()?.id ?? 0,
-              date: booking.date,
-              start_time: booking.start_time,
-              end_time: booking.end_time,
-              provider_name: booking.provider_name ?? undefined,
-            })
-            .pipe(takeUntilDestroyed(this.destroyRef))
-            .subscribe();
-
-          this.pendingBookingProduct.set(null);
-          this.pendingBookingVariant.set(null);
-          this.toastService.success('Servicio agregado al carrito con su horario');
-        },
+        next: (cartState) =>
+          this.afterScheduledServiceAdded(prod, variant, booking, cartState),
         error: (err) => {
           this.toastService.error(err?.message || 'Error al agregar servicio al carrito');
         },
       });
+  }
+
+  private afterScheduledServiceAdded(
+    prod: any,
+    variant: any,
+    booking: any,
+    cartState: CartState,
+  ): void {
+    // QUI-649 (P3-4): a saved booking is found by its id, not by position.
+    const bookingId = Number(booking?.booking_id ?? 0);
+    const addedItem =
+      (bookingId > 0
+        ? cartState.items.find((item) => Number(item.booking?.booking_id) === bookingId)
+        : undefined) ??
+      cartState.items[cartState.items.length - 1] ??
+      cartState.items[0];
+    if (addedItem) {
+      const next = new Map(this.cartBookingsFromChild());
+      next.set(addedItem.id, {
+        ...booking,
+        product_id: Number(prod.id),
+        product_variant_id: variant?.id ?? booking.product_variant_id ?? null,
+        cart_item_id: `cart-${addedItem.id}`,
+      });
+      this.cartBookingsFromChild.set(next);
+    }
+    this.cartService
+      .addPendingBooking({
+        id: booking.booking_id ?? 0,
+        booking_number: '',
+        product_id: booking.product_id ?? Number(prod.id),
+        product_name: prod.name ?? '',
+        product_variant_id: booking.product_variant_id ?? variant?.id ?? null,
+        variant_name: variant?.name ?? undefined,
+        customer_id: booking.customer_id ?? this.selectedCustomer()?.id ?? 0,
+        date: booking.date,
+        start_time: booking.start_time,
+        end_time: booking.end_time,
+        provider_name: booking.provider_name ?? undefined,
+      })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe();
+
+    this.pendingBookingProduct.set(null);
+    this.pendingBookingVariant.set(null);
+    this.toastService.success('Servicio agregado al carrito con su horario');
   }
 
   onBookingCreated(event?: any): void {

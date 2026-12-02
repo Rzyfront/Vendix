@@ -12,7 +12,6 @@ import {
   CartState,
   CartItem,
   PromotionTierProgress } from '../services/pos-cart.service';
-import { PosStationBookingService } from '../services/pos-station-booking.service';
 import {
   AddCustomItemRequest,
   CartDiscount,
@@ -27,6 +26,7 @@ import { PosSessionStatusBarComponent } from '../components/pos-session-status-b
 import { PosCashRegisterService } from '../services/pos-cash-register.service';
 import { BookingSchedulerModalComponent } from '../../../../../shared/components/booking-scheduler-modal/booking-scheduler-modal.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { scheduleStationLineFromCart } from '../utils/schedule-station-line.util';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { PosCustomerTierButtonComponent } from '../components/pos-customer-tier-button.component';
 import type { CustomerTierRef } from '../utils/customer-tier-prompt.util';
@@ -1610,7 +1610,6 @@ export class PosCartComponent {
   private destroyRef = inject(DestroyRef);
   private static readonly PROMOTIONS_REFRESH_MS = 15 * 60 * 1000;
 private cartService = inject(PosCartService);
-private stationBookingService = inject(PosStationBookingService);
   /** PSVERSION0001 paso 4 — solo lectura de activeSession() para la tira. */
   readonly cashRegisterService = inject(PosCashRegisterService);
   private toastService = inject(ToastService);
@@ -2483,37 +2482,35 @@ private stationBookingService = inject(PosStationBookingService);
     // QUI-970: station lines persist the booking NOW — the payments gate
     // needs a booking with a live allocation before charging. On error
     // the scheduler stays open so the cashier picks another slot.
+    // QUI-649 (option B): on a free cart the backend creates the booking
+    // with its order and the POS adopts it (this line is replaced by the
+    // order's service line, the others are carried over). Compensation
+    // lives in PosCartService.scheduleStationBooking.
     if (target.product?.requires_station === true) {
-      this.stationPersistBusy.set(true);
-      this.stationBookingService
-        .persistScheduledStationBooking(
-          {
+      scheduleStationLineFromCart({
+        cartService: this.cartService,
+        destroyRef: this.destroyRef,
+        toast: this.toastService,
+        busy: this.stationPersistBusy,
+        itemId: target.id,
+        block: {
+          ...enrichedBooking,
+          customer_id:
+            booking.customer_id ??
+            booking.customer?.id ??
+            this.cartState()?.customer?.id ??
+            null,
+        },
+        fallbackCustomerId: this.cartState()?.customer?.id ?? null,
+        blocks: this.cartBookingsByItemId,
+        emit: (next) => this.bookingsChanged.emit(next),
+        onAdopted: () => this.closeScheduler(),
+        onAttached: (bookingId) =>
+          this.attachScheduledBooking(target, booking, {
             ...enrichedBooking,
-            customer_id:
-              booking.customer_id ??
-              booking.customer?.id ??
-              this.cartState()?.customer?.id ??
-              null,
-          },
-          this.cartState()?.customer?.id ?? null,
-        )
-        .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe({
-          next: (created) => {
-            this.stationPersistBusy.set(false);
-            this.attachScheduledBooking(target, booking, {
-              ...enrichedBooking,
-              booking_id: created?.id ?? created?.booking_id ?? 0,
-            });
-          },
-          error: (err) => {
-            this.stationPersistBusy.set(false);
-            this.toastService.error(
-              err?.error?.message ||
-                'No se pudo reservar la estación. Elige otro horario.',
-            );
-          },
-        });
+            booking_id: bookingId,
+          }),
+      });
       return;
     }
     this.attachScheduledBooking(target, booking, enrichedBooking);
