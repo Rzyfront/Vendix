@@ -1,0 +1,107 @@
+import { BookingReviewReminderJob } from './booking-review-reminder.job';
+
+const NOW = new Date('2026-12-05T12:00:00.000Z');
+const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 60 * 60_000);
+
+function build(requests: Array<Record<string, any>>, existing: Array<Record<string, any>> = []) {
+  const db = {
+    payment_requests: { findMany: jest.fn(async () => requests) },
+    notifications: {
+      findFirst: jest.fn(async ({ where }: any) => {
+        const [id, day, submitted] = where.AND.map((c: any) => c.data.equals);
+        return (
+          existing.find(
+            (n) =>
+              n.store_id === where.store_id &&
+              n.data.payment_request_id === id &&
+              n.data.review_reminder_day === day &&
+              n.data.submitted_at === submitted,
+          ) ?? null
+        );
+      }),
+    },
+  };
+  const prisma = { withoutScope: () => db };
+  const events = { emitAsync: jest.fn(async () => []) };
+  const job = new BookingReviewReminderJob(prisma as any, events as any);
+  return { job, db, events };
+}
+
+const request = (submittedHoursAgo: number, extra: Record<string, any> = {}) => ({
+  id: 70,
+  store_id: 10,
+  purpose: 'lodging_hold:40',
+  description: 'Reserva H-0040 · Doble',
+  amount: '225000.00',
+  transfer_submitted_at: hoursAgo(submittedHoursAgo),
+  ...extra,
+});
+
+describe('BookingReviewReminderJob (QUI-1063c, decisión 8)', () => {
+  it('solo mira comprobantes de reservas web en revisión hace 24 h o más', async () => {
+    const { job, db } = build([]);
+    await job.run(NOW);
+    expect(db.payment_requests.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          status: 'awaiting_confirmation',
+          purpose: { startsWith: 'lodging_hold:' },
+          transfer_submitted_at: { lte: hoursAgo(24) },
+        },
+      }),
+    );
+  });
+
+  it('a las 24 h avisa a la tienda con el día 1', async () => {
+    const { job, events } = build([request(24.5)]);
+    expect(await job.run(NOW)).toBe(1);
+    expect(events.emitAsync).toHaveBeenCalledWith('payment_request.review_reminder', {
+      store_id: 10,
+      payment_request_id: 70,
+      purpose: 'lodging_hold:40',
+      description: 'Reserva H-0040 · Doble',
+      amount: 225000,
+      days: 1,
+      submitted_at: hoursAgo(24.5).toISOString(),
+    });
+  });
+
+  it('el aviso de ese día ya enviado no se repite en la siguiente hora', async () => {
+    const submitted_at = hoursAgo(25).toISOString();
+    const { job, events } = build(
+      [request(25)],
+      [{ store_id: 10, data: { payment_request_id: 70, review_reminder_day: 1, submitted_at } }],
+    );
+    expect(await job.run(NOW)).toBe(0);
+    expect(events.emitAsync).not.toHaveBeenCalled();
+  });
+
+  it('cada 24 h vuelve a avisar (día 2 a las 48 h) mientras siga en revisión', async () => {
+    const submitted_at = hoursAgo(49).toISOString();
+    const { job, events } = build(
+      [request(49)],
+      [{ store_id: 10, data: { payment_request_id: 70, review_reminder_day: 1, submitted_at } }],
+    );
+    expect(await job.run(NOW)).toBe(1);
+    expect(events.emitAsync).toHaveBeenCalledWith(
+      'payment_request.review_reminder',
+      expect.objectContaining({ days: 2 }),
+    );
+  });
+
+  it('un comprobante reenviado empieza de nuevo: el aviso del comprobante anterior no cuenta', async () => {
+    const { job, events } = build(
+      [request(26)],
+      [{ store_id: 10, data: { payment_request_id: 70, review_reminder_day: 1, submitted_at: hoursAgo(80).toISOString() } }],
+    );
+    expect(await job.run(NOW)).toBe(1);
+    expect(events.emitAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('si un aviso falla sigue con los demás y lo reintenta en la siguiente corrida', async () => {
+    const { job, events } = build([request(30), request(30, { id: 71, purpose: 'lodging_hold:41' })]);
+    events.emitAsync.mockRejectedValueOnce(new Error('sse down'));
+    expect(await job.run(NOW)).toBe(1);
+    expect(events.emitAsync).toHaveBeenCalledTimes(2);
+  });
+});

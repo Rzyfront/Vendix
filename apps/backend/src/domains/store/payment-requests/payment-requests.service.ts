@@ -12,8 +12,23 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { PaymentLinksService } from '../payment-links/payment-links.service';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { PaymentRequestQueryDto } from './dto/payment-request.dto';
+import {
+  extendLodgingHoldInTx,
+  lodgingResubmitDeadlineInTx,
+} from '../hospitality/reservations/booking-engine/lodging-hold-resubmit';
 
 type Tx = Prisma.TransactionClient;
+
+/**
+ * Payload of `payment_request.cancelled` (QUI-1063c), emitted with
+ * `emitAsync` after the request was cancelled: its consumer releases what the
+ * request held (a hotel web hold frees its room) before the answer returns.
+ */
+export interface PaymentRequestCancelledEvent {
+  store_id: number;
+  payment_request_id: number;
+  purpose: string;
+}
 
 /** How the money arrived. */
 export type PaymentRequestPayMethod = 'wompi' | 'transfer' | 'manual';
@@ -300,7 +315,13 @@ export class PaymentRequestsService {
     return this.response.success(event, 'Transferencia confirmada');
   }
 
-  /** Admin rejects the receipt: back to pending so the customer can resend. */
+  /**
+   * Admin rejects the receipt: back to pending so the customer can resend.
+   * QUI-1063c (decision 7) — a hotel web hold rejected past (or near) its
+   * deadline gets a short window to resend (`lodgingResubmitDeadlineInTx`):
+   * the request and the hold move together, in the claim's transaction, so
+   * the expiry jobs never see the old deadline on a pending request.
+   */
   async reject(id: number, reason: string) {
     const clean = (reason ?? '').trim();
     if (!clean) throw new VendixHttpException(ErrorCodes.PAYMENT_REQUEST_REJECT_REASON);
@@ -312,14 +333,28 @@ export class PaymentRequestsService {
       );
     }
     const now = new Date();
-    const claimed = await this.prisma.payment_requests.updateMany({
-      where: { id, status: 'awaiting_confirmation' },
-      data: { status: 'pending', rejection_reason: clean, updated_at: now },
+    const result = await this.prisma.$transaction(async (tx) => {
+      const deadline = await lodgingResubmitDeadlineInTx(tx, row, now);
+      const claimed = await tx.payment_requests.updateMany({
+        where: { id, status: 'awaiting_confirmation' },
+        data: {
+          status: 'pending',
+          rejection_reason: clean,
+          updated_at: now,
+          ...(deadline ? { expires_at: deadline } : {}),
+        },
+      });
+      if (claimed.count !== 1) return null;
+      if (deadline) await extendLodgingHoldInTx(tx, row.store_id, row.purpose, deadline);
+      return { expires_at: deadline ?? row.expires_at ?? null };
     });
-    if (claimed.count !== 1) {
+    if (!result) {
       throw new VendixHttpException(ErrorCodes.PAYMENT_REQUEST_INVALID_STATE);
     }
-    return this.response.success({ id, status: 'pending' }, 'Comprobante rechazado');
+    return this.response.success(
+      { id, status: 'pending', expires_at: result.expires_at },
+      'Comprobante rechazado',
+    );
   }
 
   async cancel(id: number) {
@@ -345,6 +380,20 @@ export class PaymentRequestsService {
           `Payment link ${row.payment_link_id} not deactivated: ${err instanceof Error ? err.message : err}`,
         );
       }
+    }
+    // QUI-1063c (decision 10) — its consumer releases what it held now (a
+    // hotel web hold frees its room), not when the old deadline passes.
+    const cancelled: PaymentRequestCancelledEvent = {
+      store_id: row.store_id,
+      payment_request_id: id,
+      purpose: row.purpose,
+    };
+    try {
+      await this.eventEmitter.emitAsync('payment_request.cancelled', cancelled);
+    } catch (err: unknown) {
+      this.logger.error(
+        `Releasing what payment request ${id} held failed: ${err instanceof Error ? err.message : err}`,
+      );
     }
     return this.response.success({ id, status: 'cancelled' }, 'Solicitud de pago cancelada');
   }

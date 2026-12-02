@@ -9,6 +9,7 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { EmailService } from '../../../../../email/email.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import {
+  PaymentRequestCancelledEvent,
   PaymentRequestPaidEvent,
   PaymentRequestPayMethod,
   PaymentRequestsService,
@@ -124,6 +125,14 @@ export const NOTHING_TO_COLLECT_ONLINE =
 /** QUI-1063 — "Pagar" on a hold that can no longer be paid (paid, expired or under review meanwhile). */
 export const RESUME_UNAVAILABLE =
   'Esta reserva ya no tiene un pago pendiente. Recarga para ver su estado.';
+
+/** QUI-1063c (decision 9) — a guest whose receipt is under review cannot book again meanwhile. */
+export const RECEIPT_IN_REVIEW_BLOCKS_NEW_HOLD =
+  'Ya tienes una reserva con el comprobante de pago en revisión. Espera a que el hotel la confirme o la rechace antes de hacer otra reserva.';
+
+/** QUI-1063c (decision 10) — history reason of a hold whose payment request the store cancelled. */
+export const WEB_HOLD_REQUEST_CANCELLED_REASON =
+  'Reserva web liberada: el hotel canceló la solicitud de pago';
 
 /** QUI-1063 — traveler status of a hold whose transfer receipt the store is checking. */
 export type WebPaymentStatus = 'pending' | 'awaiting_confirmation' | 'completed' | 'cancelled';
@@ -269,12 +278,36 @@ export class LodgingBookingEngineService {
   /**
    * "Reservar": holds one room as tentative and opens its payment page
    * (QUI-1063). A guest keeps one web hold: a previous unpaid one is
-   * released, unless its transfer receipt is under review.
+   * released; while a previous one's transfer receipt is under review no new
+   * hold is created (QUI-1063c, decision 9).
    */
   async hold(customer_id: number, dto: CreateBookingHoldDto) {
     const store_id = this.requireStoreId();
     stayNights(dto.arrival_date, dto.departure_date);
     await this.assertNotPast(store_id, dto.arrival_date);
+
+    const previous = await this.prisma.lodging_reservations.findMany({
+      where: { customer_id, status: 'tentative', hold_expires_at: { not: null } },
+      select: { id: true },
+    });
+    // QUI-1063c (decision 9) — one web booking under review at a time: the
+    // store is checking that guest's money, a second hold must wait for it.
+    if (previous.length > 0) {
+      const inReview = await this.prisma.payment_requests.findFirst({
+        where: {
+          store_id,
+          purpose: { in: previous.map(({ id }) => lodgingHoldPurpose(id)) },
+          status: 'awaiting_confirmation',
+        },
+        select: { id: true },
+      });
+      if (inReview) {
+        throw new VendixHttpException(
+          ErrorCodes.PAYMENT_REQUEST_AWAITING_CONFIRMATION,
+          RECEIPT_IN_REVIEW_BLOCKS_NEW_HOLD,
+        );
+      }
+    }
     const settings = await this.loadSettings(store_id);
 
     const quote = await this.quoteType(dto.unit_type_id, dto, await this.defaultPlanId());
@@ -290,10 +323,6 @@ export class LodgingBookingEngineService {
     }
     await this.assertPayableOnline(Number(quoted));
 
-    const previous = await this.prisma.lodging_reservations.findMany({
-      where: { customer_id, status: 'tentative', hold_expires_at: { not: null } },
-      select: { id: true },
-    });
     for (const { id } of previous) await this.releaseWebHold(id, WEB_HOLD_REPLACED_REASON);
 
     const expires_at = holdExpiry(new Date(), settings.hold_minutes);
@@ -563,6 +592,26 @@ export class LodgingBookingEngineService {
     });
   }
 
+  /**
+   * QUI-1063c (decision 10) — the store cancelled the hold's payment request:
+   * the room is freed now, not when the old deadline passes. Emitted with
+   * `emitAsync`, so the cancel answers once the hold is released.
+   */
+  @OnEvent('payment_request.cancelled')
+  async onPaymentRequestCancelled(event: PaymentRequestCancelledEvent): Promise<void> {
+    const reservation_id = reservationIdFromLodgingPurpose(event.purpose);
+    if (reservation_id == null) return;
+    try {
+      await this.storeContextRunner.runInStoreContext(event.store_id, () =>
+        this.releaseWebHold(reservation_id, WEB_HOLD_REQUEST_CANCELLED_REASON, 'cancelled'),
+      );
+    } catch (err: unknown) {
+      this.logger.error(
+        `Releasing the hold ${reservation_id} of cancelled payment request ${event.payment_request_id} failed: ${err instanceof Error ? err.message : err}`,
+      );
+    }
+  }
+
   /** The hold's payment page was paid (Wompi, or the transfer confirmed by the store). */
   @OnEvent('payment_request.paid')
   async onPaymentRequestPaid(event: PaymentRequestPaidEvent): Promise<void> {
@@ -758,8 +807,9 @@ export class LodgingBookingEngineService {
   /**
    * Unpaid web holds whose time ran out free their nights. Returns how many.
    * A hold whose transfer receipt is under review never expires (QUI-1063):
-   * the store confirms it (paid) or rejects it, and a rejected one past its
-   * time is released on the next run. A hold whose payment page is already
+   * the store confirms it (paid) or rejects it; a late rejection gives the
+   * guest a short window to resend (QUI-1063c, `lodging-hold-resubmit.ts`)
+   * and the hold is released only after it. A hold whose payment page is already
    * paid is never released either: its settlement is retried here
    * (`releaseWebHold` → `settlePaidRequest`), and a hold whose payment is
    * recorded but not yet confirmed is confirmed first (r2, `finishPaidHold`).

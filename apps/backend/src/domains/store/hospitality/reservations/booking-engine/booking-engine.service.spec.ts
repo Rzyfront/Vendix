@@ -8,8 +8,10 @@ import {
   NOTHING_TO_COLLECT_ONLINE,
   ONLINE_PAYMENT_UNAVAILABLE,
   PAYMENT_PAGE_METHOD,
+  RECEIPT_IN_REVIEW_BLOCKS_NEW_HOLD,
   RESUME_UNAVAILABLE,
   SETTLE_RETRY_GRACE_MS,
+  WEB_HOLD_REQUEST_CANCELLED_REASON,
   WEB_HOLD_EXPIRED_REASON,
   WEB_HOLD_REASON,
 } from './booking-engine.service';
@@ -146,7 +148,7 @@ function build() {
             .reverse()
             .find(
               (r) =>
-                r.purpose === where.purpose &&
+                (typeof where.purpose === 'string' ? r.purpose === where.purpose : where.purpose.in.includes(r.purpose)) &&
                 (where.status === undefined ||
                   (typeof where.status === 'string' ? r.status === where.status : where.status.in.includes(r.status))),
             ) ?? null,
@@ -403,6 +405,36 @@ describe('LodgingBookingEngineService (H6.6)', () => {
       // `expired`: a Wompi payment still in flight on the replaced hold settles late and is flagged for refund.
       expect(reservations.releaseHold).toHaveBeenCalledWith(
         33,
+        'Reserva web reemplazada por una nueva del mismo huésped',
+        { request_status: 'expired' },
+      );
+    });
+
+    it('QUI-1063c (decisión 9): con una reserva en revisión el huésped no puede crear otra y ve por qué', async () => {
+      const { service, prisma, reservations, requests, paymentRequests } = build();
+      await service.hold(272, HOLD);
+      requests[0].status = 'awaiting_confirmation';
+      prisma.lodging_reservations.findMany.mockResolvedValueOnce([{ id: 40 }]);
+      reservations.create.mockClear();
+
+      await expect(service.hold(272, HOLD)).rejects.toMatchObject({
+        errorCode: 'PAYMENT_REQUEST_AWAITING_CONFIRMATION',
+        message: RECEIPT_IN_REVIEW_BLOCKS_NEW_HOLD,
+      });
+      expect(reservations.create).not.toHaveBeenCalled();
+      expect(reservations.releaseHold).not.toHaveBeenCalled();
+      expect(paymentRequests.createInTx).toHaveBeenCalledTimes(1);
+    });
+
+    it('QUI-1063c (decisión 9): un hold anterior sin comprobante en revisión no bloquea', async () => {
+      const { service, prisma, reservations, requests } = build();
+      await service.hold(272, HOLD);
+      requests[0].status = 'pending';
+      prisma.lodging_reservations.findMany.mockResolvedValueOnce([{ id: 40 }]);
+
+      await service.hold(272, HOLD);
+      expect(reservations.releaseHold).toHaveBeenCalledWith(
+        40,
         'Reserva web reemplazada por una nueva del mismo huésped',
         { request_status: 'expired' },
       );
@@ -756,6 +788,36 @@ describe('LodgingBookingEngineService (H6.6)', () => {
       reservations.releaseHold.mockResolvedValueOnce(false);
       expect(await service.expireHolds(NOW)).toBe(0);
       expect(payments[0].status).toBe('pending');
+    });
+  });
+
+  describe('QUI-1063c (decisión 10) — cancelar la solicitud de pago libera la habitación', () => {
+    it('libera el hold de inmediato, en el contexto de su tienda, con su motivo y el pago cancelado', async () => {
+      const { service, reservations, runner, payments } = build();
+      await service.hold(272, HOLD);
+
+      await service.onPaymentRequestCancelled({ store_id: 10, payment_request_id: 70, purpose: 'lodging_hold:40' });
+
+      expect(runner.runInStoreContext).toHaveBeenCalledWith(10, expect.any(Function));
+      expect(reservations.releaseHold).toHaveBeenCalledWith(40, WEB_HOLD_REQUEST_CANCELLED_REASON, {
+        request_status: 'cancelled',
+      });
+      expect(payments[0].status).toBe('cancelled');
+    });
+
+    it('ignora solicitudes que no son de un hold de hotel', async () => {
+      const { service, reservations, runner } = build();
+      await service.onPaymentRequestCancelled({ store_id: 10, payment_request_id: 9, purpose: 'service_deposit' });
+      expect(runner.runInStoreContext).not.toHaveBeenCalled();
+      expect(reservations.releaseHold).not.toHaveBeenCalled();
+    });
+
+    it('no lanza al bus de eventos si la liberación falla', async () => {
+      const { service, reservations } = build();
+      reservations.releaseHold.mockRejectedValueOnce(new Error('db down'));
+      await expect(
+        service.onPaymentRequestCancelled({ store_id: 10, payment_request_id: 70, purpose: 'lodging_hold:40' }),
+      ).resolves.toBeUndefined();
     });
   });
 

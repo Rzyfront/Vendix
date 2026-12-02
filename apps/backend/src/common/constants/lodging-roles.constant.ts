@@ -28,6 +28,10 @@ export const LODGING_ROLE_PERMISSIONS: Readonly<
     'store:lodging:night_audit:close',
     'store:lodging:housekeeping:read',
     'store:lodging:compliance:operate',
+    // QUI-1063c (decision 6) — the desk reviews the transfer receipts of web
+    // bookings: lists them, sees the receipt and confirms or rejects it.
+    'store:payment_requests:read',
+    'store:payment_requests:manage',
     // Guest profiles (the reservation holder is a customer).
     'store:customers:read',
     'store:customers:create',
