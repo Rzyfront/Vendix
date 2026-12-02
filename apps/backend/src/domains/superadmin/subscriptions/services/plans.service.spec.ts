@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { PlansService } from './plans.service';
 import { PlanSwitchesService } from '../../../../common/access/plan-switches.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { API_PLAN_AI_MESSAGE } from '../utils/api-plan-ai.util';
 
 describe('PlansService', () => {
   let service: PlansService;
@@ -862,6 +863,96 @@ describe('PlansService', () => {
       expect(args.data).not.toHaveProperty('terms_text');
       expect(args.data).not.toHaveProperty('terms_version');
       expect(args.data).not.toHaveProperty('is_api_plan');
+    });
+
+    // 3A — an API plan carries no AI.
+    it.each([
+      ['is_ai_plan', { is_ai_plan: true }],
+      [
+        'ai_entitlements',
+        {
+          ai_entitlements: [
+            {
+              agent_key: 'vex',
+              capability_key: 'chat',
+              enabled: true,
+              on_limit: 'block',
+            },
+          ],
+        },
+      ],
+      ['ai_feature_flags', { ai_feature_flags: { text_generation: { enabled: true } } }],
+    ])('create an API plan with %s on ⇒ 400, nothing saved', async (input, ai) => {
+      const err = await service
+        .create({
+          code: 'api',
+          name: 'API',
+          base_price: 1,
+          is_api_plan: true,
+          ...ai,
+        } as any)
+        .catch((e: VendixHttpException) => e);
+
+      expect(err).toBeInstanceOf(VendixHttpException);
+      expect((err as VendixHttpException).message).toBe(API_PLAN_AI_MESSAGE);
+      expect(
+        ((err as VendixHttpException).getResponse() as any).details,
+      ).toEqual({ field: 'is_api_plan', active_ai_inputs: [input] });
+      expect(prisma.subscription_plans.create).not.toHaveBeenCalled();
+    });
+
+    it('create an API plan with only engine config (async_queue) and AI off ⇒ saved', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(null);
+      prisma.subscription_plans.create.mockResolvedValue(planFixture());
+
+      await service.create({
+        code: 'api',
+        name: 'API',
+        base_price: 1,
+        is_api_plan: true,
+        is_ai_plan: false,
+        ai_feature_flags: {
+          async_queue: { enabled: true },
+          text_generation: { enabled: false },
+        },
+      } as any);
+
+      expect(prisma.subscription_plans.create).toHaveBeenCalled();
+    });
+
+    it('update turning a stored AI plan into an API plan ⇒ 400, nothing saved', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(
+        planFixture({ is_ai_plan: true, is_api_plan: false }),
+      );
+
+      await expect(
+        service.update(1, { is_api_plan: true } as any),
+      ).rejects.toMatchObject({ message: API_PLAN_AI_MESSAGE });
+      expect(tx.subscription_plans.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('update of a stored API plan switching AI flags on ⇒ 400', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(
+        planFixture({ is_api_plan: true }),
+      );
+
+      await expect(
+        service.update(1, {
+          ai_feature_flags: { streaming_chat: { enabled: true } },
+        } as any),
+      ).rejects.toMatchObject({ message: API_PLAN_AI_MESSAGE });
+      expect(tx.subscription_plans.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('update turning an API plan on while switching its AI off ⇒ saved', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(
+        planFixture({ is_ai_plan: true, is_api_plan: false }),
+      );
+
+      await service.update(1, { is_api_plan: true, is_ai_plan: false } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.data).toMatchObject({ is_api_plan: true, is_ai_plan: false });
     });
   });
 

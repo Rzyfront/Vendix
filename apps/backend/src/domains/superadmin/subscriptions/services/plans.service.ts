@@ -27,6 +27,11 @@ import {
   resolveTermsCreate,
   resolveTermsUpdate,
 } from '../utils/plan-terms.util';
+import {
+  API_PLAN_AI_MESSAGE,
+  ApiPlanAIInput,
+  activeAIInputs,
+} from '../utils/api-plan-ai.util';
 import { withAIEngineDefaults } from '../../../store/subscriptions/services/ai-engine-plan-defaults';
 import {
   aiEntitlementRowData,
@@ -418,7 +423,24 @@ export class PlansService {
     return null;
   }
 
+  /**
+   * PR A planes (3A) — an API plan carries no AI. 400 with the AI inputs that
+   * are still on, before any write. Callers pass the plan as it will be saved.
+   */
+  private assertApiPlanWithoutAI(isApiPlan: boolean, plan: ApiPlanAIInput) {
+    if (!isApiPlan) return;
+    const active = activeAIInputs(plan);
+    if (active.length > 0) {
+      throw new VendixHttpException(
+        ErrorCodes.SUBSCRIPTION_VALIDATION,
+        API_PLAN_AI_MESSAGE,
+        { field: 'is_api_plan', active_ai_inputs: active },
+      );
+    }
+  }
+
   async create(dto: CreatePlanDto) {
+    this.assertApiPlanWithoutAI(dto.is_api_plan === true, dto);
     // F6 — el plan no se persiste si declara categorías, agentes o tools que
     // no existen en el catálogo vivo (400, antes de cualquier write).
     await this.assertAIFlagsLinked(dto.ai_feature_flags);
@@ -793,6 +815,19 @@ export class PlansService {
     if (!existing) {
       throw new VendixHttpException(ErrorCodes.SYS_NOT_FOUND_001);
     }
+
+    // PR A planes (3A) — the plan as it will be saved: sent values win over
+    // stored ones. Stored AI capability rows are not re-read; only the ones
+    // sent count (the quota resolver caps AI at zero for API plans anyway).
+    this.assertApiPlanWithoutAI(
+      (dto.is_api_plan ?? existing.is_api_plan) === true,
+      {
+        is_ai_plan: dto.is_ai_plan ?? existing.is_ai_plan,
+        ai_entitlements: dto.ai_entitlements,
+        ai_feature_flags: (dto.ai_feature_flags ??
+          existing.ai_feature_flags) as Record<string, unknown> | null,
+      },
+    );
 
     // F6 — solo se valida lo que el caller envía: si no toca flags, las filas
     // legadas con refs viejas siguen editables en el resto de campos.

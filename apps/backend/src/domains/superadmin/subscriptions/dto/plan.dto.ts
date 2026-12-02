@@ -13,6 +13,10 @@ import {
   Max,
   IsIn,
   IsInt,
+  Validate,
+  ValidatorConstraint,
+  ValidatorConstraintInterface,
+  ValidationArguments,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { PlanFeatureItemDto } from './plan-feature-item.dto';
@@ -25,6 +29,24 @@ import {
   AI_POOL_MAX_VALUE,
   AI_POOL_TIERS,
 } from '../../../store/subscriptions/types/ai-pool';
+import {
+  API_PLAN_AI_MESSAGE,
+  ApiPlanAIInput,
+  activeAIInputs,
+} from '../utils/api-plan-ai.util';
+
+/** PR A planes — `is_api_plan: true` with any AI input in the same payload ⇒ 400. */
+@ValidatorConstraint({ name: 'apiPlanWithoutAI', async: false })
+export class ApiPlanWithoutAIConstraint implements ValidatorConstraintInterface {
+  validate(value: unknown, args: ValidationArguments): boolean {
+    if (value !== true) return true;
+    return activeAIInputs(args.object as ApiPlanAIInput).length === 0;
+  }
+
+  defaultMessage(): string {
+    return API_PLAN_AI_MESSAGE;
+  }
+}
 
 /**
  * T12 — one AI capability of the plan (`plan_ai_entitlements` row). The pair
@@ -321,8 +343,13 @@ export class CreatePlanDto {
   @MaxLength(50000)
   terms_text?: string | null;
 
-  /** API plan: the AI quota resolver caps AI at zero. */
+  /**
+   * API plan: the AI quota resolver caps AI at zero, and the plan cannot be
+   * saved with any AI input on (`is_ai_plan`, enabled `ai_entitlements` or
+   * enabled `ai_feature_flags`). PlansService also checks the stored values.
+   */
   @IsOptional()
   @IsBoolean()
+  @Validate(ApiPlanWithoutAIConstraint)
   is_api_plan?: boolean;
 }
