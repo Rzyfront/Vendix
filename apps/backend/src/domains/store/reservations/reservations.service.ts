@@ -60,6 +60,15 @@ import {
   type PlanVariantFields,
 } from './service-plans/service-plan-pricing.util';
 import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
+import { markPlanLine } from '../orders/utils/plan-line-price.util';
+
+/** A plan line is priced at the plan price as its shelf price (inclusive tax inside). */
+function planLineItem<T extends { unit_price: number }>(
+  planBooking: PlanBookingResolution | null | undefined,
+  item: T,
+): T {
+  return planBooking ? markPlanLine(item, item.unit_price) : item;
+}
 
 @Injectable()
 export class ReservationsService {
@@ -432,7 +441,7 @@ export class ReservationsService {
         {
           customer_id: dto.customer_id,
           items: [
-            {
+            planLineItem(planBooking, {
               product_id: dto.product_id,
               product_variant_id: dto.product_variant_id,
               product_name: planBooking
@@ -441,7 +450,7 @@ export class ReservationsService {
               quantity: 1,
               unit_price: price,
               total_price: price,
-            },
+            }),
           ],
           subtotal: price,
           total_amount: price,
@@ -657,7 +666,7 @@ export class ReservationsService {
       try {
         const createdOrder = await this.ordersService.create({
           customer_id: dto.customer_id,
-          items: [{
+          items: [planLineItem(planBooking, {
             product_id: dto.product_id,
             product_variant_id: dto.product_variant_id,
             booking_id: booking.id,
@@ -667,7 +676,7 @@ export class ReservationsService {
             quantity: 1,
             unit_price: lineUnitPrice,
             total_price: lineUnitPrice,
-          }],
+          })],
           subtotal: lineUnitPrice,
           total_amount: lineUnitPrice,
           internal_notes: `Reserva ${booking_number}`,

@@ -10,6 +10,7 @@ import { PaymentLinksService } from '../../payment-links/payment-links.service';
 import { SessionsService } from '../../cash-registers/sessions/sessions.service';
 import { MovementsService } from '../../cash-registers/movements/movements.service';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { planLineShelfPrice } from '../../orders/utils/plan-line-price.util';
 
 (RequestContextService.getStoreId as jest.Mock) = jest.fn().mockReturnValue(1);
 (RequestContextService.getUserId as jest.Mock) = jest.fn().mockReturnValue(9);
@@ -482,6 +483,7 @@ describe('RentalPrepayService', () => {
         }),
         9,
       );
+      expect(planLineShelfPrice(ordersService.create.mock.calls[0][0].items[0])).toBeNull();
       expect(tx.payments.create).toHaveBeenCalledWith({ data: expect.objectContaining({ order_id: 556 }) });
     });
 
@@ -503,6 +505,8 @@ describe('RentalPrepayService', () => {
       const line = ordersService.create.mock.calls[0][0].items[0];
       expect(line).toMatchObject({ booking_id: 77, quantity: 1, unit_price: 3400000, total_price: 3400000 });
       expect(line.product_name).toMatch(/^Pasa Día \(4 personas × \$\s?850\.000\)$/);
+      // r4 P1-1: the plan price is the line's shelf price (an included VAT stays inside it).
+      expect(planLineShelfPrice(line)).toBe(3400000);
     });
 
     it('ignora solicitudes de otros propósitos (el anticipo sigue su camino)', async () => {

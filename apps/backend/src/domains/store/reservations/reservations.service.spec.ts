@@ -4,6 +4,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
 import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import { planLineShelfPrice } from '../orders/utils/plan-line-price.util';
 jest.mock('../workflows/engine/workflow-trigger.outbox', () => ({ recordTriggerEvent: jest.fn().mockResolvedValue(false) }));
 
 /**
@@ -2189,6 +2190,31 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
       unit_price: 1_800_000,
       total_price: 1_800_000,
     });
+  });
+
+  // r4 P1-1: the order prices the plan line with the plan price as its shelf price, so an
+  // included VAT stays inside it (order total = quoted final_price). A normal service is not marked.
+  it('the plan order line carries the plan price mark; a normal service line does not (r4 P1-1)', async () => {
+    const planRun = build();
+    await planRun.service.create(planDto);
+    expect(planLineShelfPrice(planRun.ordersService.create.mock.calls[0][0].items[0])).toBe(1_800_000);
+
+    const hourlyRun = build();
+    await hourlyRun.service.create(hourlyDto);
+    expect(planLineShelfPrice(hourlyRun.ordersService.create.mock.calls[0][0].items[0])).toBeNull();
+  });
+
+  it('a plan on a station also opens its order with the plan price mark (r4 P1-1)', async () => {
+    const { service, ordersService, bookings } = build();
+    // The real orders.create links the station booking to its order.
+    ordersService.create.mockImplementation(async () => {
+      bookings[0].order_id = 555;
+      return { id: 555 };
+    });
+    await service.create({ ...planDto, product_id: 300, start_time: '08:00', end_time: '16:00' });
+    const line = ordersService.create.mock.calls[0][0].items[0];
+    expect(line).toMatchObject({ unit_price: 1_800_000, booking_id: 999 });
+    expect(planLineShelfPrice(line)).toBe(1_800_000);
   });
 
   it('sin cupos: no queda reserva y la orden se compensa', async () => {

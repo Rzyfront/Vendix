@@ -23,6 +23,7 @@ import { Prisma, order_channel_enum, order_delivery_type_enum, order_state_enum 
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderDto } from './dto/update-order.dto';
 import { OrderQueryDto } from './dto/order-query.dto';
+import { markPlanLine } from './utils/plan-line-price.util';
 
 // The durable outbox write has its own spec (workflow-trigger.fanout.spec.ts).
 jest.mock('../workflows/engine/workflow-trigger.outbox', () => ({
@@ -2452,6 +2453,93 @@ describe('OrdersService', () => {
           mockPrismaService.orders.create.mock.calls[0][0] as any
         ).data.order_items.create;
         expect(Number(writtenItems[0].final_unit_price)).toBe(150);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
+
+  /**
+   * r4 P1-1 — a plan line (panel booking, store booking, station hold) is created through
+   * `orders.create` marked with its plan price: that price is the line's shelf price, so an
+   * included VAT stays inside it and the order total equals the quoted `final_price`.
+   * Plan per_person 850.000 × 4 people = 3.400.000.
+   */
+  describe('create — plan line priced like its quote (r4 P1-1)', () => {
+    const arrangePlanCreate = (isInclusive: boolean) => {
+      mockPrismaService.products.findUnique.mockResolvedValue({
+        id: 1, name: 'Expedición', product_type: 'service', product_variants: [], cost_price: null,
+      } as any);
+      mockPrismaService.products.findMany.mockResolvedValue([
+        productTaxRow(
+          1,
+          { id: 11, name: 'IVA 19%', rate: 0.19, is_inclusive: isInclusive },
+          'iva',
+          { price_unit_quantity: 1, base_price: 850000, is_on_sale: false, sale_price: null, product_type: 'service' },
+        ),
+      ] as any);
+      mockPrismaService.orders.create.mockResolvedValue({
+        id: 950, store_id: 1, order_number: 'ORD-PLAN-1', grand_total: 3400000, currency: 'COP',
+        order_items: [{ product_id: 1, product_variant_id: null, quantity: 1, stock_units_consumed: null, products: { track_inventory: false } }],
+      } as any);
+    };
+    const planDto = (marked: boolean) => {
+      const item = {
+        product_id: 1,
+        product_name: 'Expedición (4 personas × $850.000)',
+        quantity: 1,
+        unit_price: 3400000,
+        total_price: 3400000,
+      };
+      return {
+        order_number: 'ORD-PLAN-1',
+        subtotal: 3400000,
+        total_amount: 3400000,
+        skip_schedule_validation: true,
+        items: [marked ? markPlanLine(item, 3400000) : item],
+      } as any;
+    };
+    const written = () => (mockPrismaService.orders.create.mock.calls[0][0] as any).data;
+
+    it('19 % VAT included: the order charges 3.400.000 (VAT inside), not 4.046.000', async () => {
+      const spy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        store_id: 1, organization_id: 1, is_super_admin: false, is_owner: false, user_id: 99, request_id: 'req-plan-1',
+      } as any);
+      try {
+        arrangePlanCreate(true);
+        await service.create(planDto(true), { id: 99 });
+        const data = written();
+        expect(Number(data.grand_total)).toBe(3400000);
+        expect(Number(data.order_items.create[0].final_unit_price)).toBe(3400000);
+        expect(Number(data.order_items.create[0].unit_price)).toBeCloseTo(2857142.86, 2);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('without the plan mark the same line adds the VAT on top (the r4 defect it closes)', async () => {
+      const spy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        store_id: 1, organization_id: 1, is_super_admin: false, is_owner: false, user_id: 99, request_id: 'req-plan-2',
+      } as any);
+      try {
+        arrangePlanCreate(true);
+        await service.create(planDto(false), { id: 99 });
+        expect(Number(written().grand_total)).toBe(4046000);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('19 % VAT additional: the plan price is the base and the VAT goes on top (= quote final_price)', async () => {
+      const spy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        store_id: 1, organization_id: 1, is_super_admin: false, is_owner: false, user_id: 99, request_id: 'req-plan-3',
+      } as any);
+      try {
+        arrangePlanCreate(false);
+        await service.create(planDto(true), { id: 99 });
+        const data = written();
+        expect(Number(data.grand_total)).toBe(4046000);
+        expect(Number(data.order_items.create[0].unit_price)).toBe(3400000);
       } finally {
         spy.mockRestore();
       }
@@ -5332,8 +5420,15 @@ describe('OrdersService', () => {
           product_name: 'Expedición Cabo de la Vela (4 personas × $850.000)',
           quantity: 1,
         });
-        expect(Number(created.unit_price)).toBe(3400000);
-        expect(Number(created.total_price)).toBe(3400000);
+        // r4 P1-1: plan per_person 850.000 × 4 with 19 % VAT included → the line charges the
+        // quoted 3.400.000 (VAT inside), never 4.046.000 (VAT added on top of the plan price).
+        expect(Number(created.final_unit_price)).toBe(3400000);
+        expect(Number(created.unit_price)).toBeCloseTo(2857142.86, 2);
+        expect(Number(created.total_price) + Number(created.tax_amount_item)).toBeCloseTo(3400000, 2);
+        const header = mockPrismaService.orders.update.mock.calls
+          .map((call: any[]) => call[0]?.data)
+          .find((data: any) => data?.grand_total != null);
+        expect(Number(header.grand_total)).toBe(3400000);
       });
 
       it('modo Plan con variante: la cotización del plan lleva la variante de la línea', async () => {

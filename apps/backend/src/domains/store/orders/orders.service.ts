@@ -79,6 +79,7 @@ import {
   resolveServerLineTax,
   type ServerLinePriceSource,
 } from './utils/server-line-tax.util';
+import { markPlanLine, planLineShelfPrice } from './utils/plan-line-price.util';
 import { resolvePackSize } from '../products/services/packaging.util';
 import {
   normalizePriceUnitLines,
@@ -3730,6 +3731,7 @@ export class OrdersService {
       item.total_price = plan.price;
       item.final_unit_price = undefined;
       item.product_name = planLineName(plan.productName, plan);
+      markPlanLine(item, plan.price);
     }
   }
 
@@ -7642,17 +7644,19 @@ export class OrdersService {
       };
     }
 
+    // A plan line's shelf price is its plan price (see `plan-line-price.util`).
+    const planPrice = planLineShelfPrice(item);
     const resolved = resolveServerLineTax(
       {
         unit_price: item.unit_price,
-        final_unit_price: item.final_unit_price,
+        final_unit_price: planPrice != null ? undefined : item.final_unit_price,
         total_price: item.total_price,
         quantity: item.quantity,
         weight: item.weight,
         price_unit_quantity: priceUnitQuantity,
       },
       rates,
-      catalogShelfPrice,
+      planPrice ?? catalogShelfPrice,
     );
 
     if (
