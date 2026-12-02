@@ -7,6 +7,7 @@ import {
 import {
   PosStationBookingService,
   findUnscheduledStationLine,
+  findUnsavedScheduleOnLinkedOrder,
   newBookingBlock,
   stationBookingWithOptionsBlocker,
   STATION_BOOKING_WITH_OPTIONS_MESSAGE,
@@ -187,6 +188,26 @@ describe('PosStationBookingService (QUI-1089)', () => {
     });
     req.flush({ data: { id: 55, date: '2026-12-03' } });
     expect(results).toEqual([{ id: 55, date: '2026-12-03' }]);
+  });
+});
+
+describe('findUnsavedScheduleOnLinkedOrder (QUI-1089 r2 P2-3)', () => {
+  const unsaved = {
+    id: 'a',
+    product: { id: '20', name: 'Corte' },
+    booking: { booking_id: 0, date: '2026-12-02', start_time: '09:00', end_time: '09:30' },
+  } as any;
+  const saved = { ...unsaved, booking: { ...unsaved.booking, booking_id: 41 } } as any;
+
+  it('una orden adoptada con una agenda sin guardar detiene el cobro con un mensaje claro', () => {
+    expect(findUnsavedScheduleOnLinkedOrder({ linkedOrderId: 500, items: [unsaved] } as any)).toBe(
+      'La agenda de Corte aún no está guardada en la orden. Vuelve a agendar el servicio para guardarla y luego cobra.',
+    );
+  });
+
+  it('no bloquea una venta nueva (la agenda viaja con la orden) ni una reserva ya guardada', () => {
+    expect(findUnsavedScheduleOnLinkedOrder({ linkedOrderId: null, items: [unsaved] } as any)).toBeNull();
+    expect(findUnsavedScheduleOnLinkedOrder({ linkedOrderId: 500, items: [saved] } as any)).toBeNull();
   });
 });
 

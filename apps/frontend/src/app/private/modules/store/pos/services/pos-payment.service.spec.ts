@@ -906,9 +906,12 @@ describe('PosPaymentService.processSaleWithPayment — agenda con la orden (QUI-
     expect(post.calls.mostRecent().args[1].items[0].booking).toBeUndefined();
   });
 
-  it('with linkedOrderId (order in progress) no line sends `booking`', async () => {
+  it('with linkedOrderId (order in progress) a saved booking travels as id, never as `booking`', async () => {
     await firstValueFrom(service.processSaleWithPayment(
-      cart([serviceLine('a', 968, true, stationSchedule)], { linkedOrderId: 41 }),
+      cart([serviceLine('a', 968, true, { ...stationSchedule, booking_id: 41 })], {
+        linkedOrderId: 41,
+        pendingBookings: [{ id: 41, product_id: 968, date: '2026-12-02', start_time: '09:00', end_time: '09:30' }],
+      }),
       request,
       'current_user',
       null, null, true, true,
@@ -916,6 +919,19 @@ describe('PosPaymentService.processSaleWithPayment — agenda con la orden (QUI-
     const payload = post.calls.mostRecent().args[1];
     expect(payload.order_id).toBe(41);
     expect(payload.items[0].booking).toBeUndefined();
+  });
+
+  // QUI-1089 r2 P2-3: the unsaved schedule is not dropped silently.
+  it('with linkedOrderId and an unsaved schedule the charge stops with a message (nothing sent)', async () => {
+    await expectAsync(
+      firstValueFrom(service.processSaleWithPayment(
+        cart([serviceLine('a', 968, true, stationSchedule)], { linkedOrderId: 41 }),
+        request,
+        'current_user',
+        null, null, true, true,
+      )),
+    ).toBeRejectedWithError(/aún no está guardada en la orden/);
+    expect(post).not.toHaveBeenCalled();
   });
 
   it('schedule first, add add-ons later: the sale and the draft are blocked with the rule message (nothing sent)', async () => {

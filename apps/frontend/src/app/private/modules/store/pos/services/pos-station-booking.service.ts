@@ -114,6 +114,23 @@ export function stationBookingWithOptionsBlocker(
 }
 
 /**
+ * QUI-1089 r2 (P2-3) — an order already in progress (adopted cart) is charged
+ * with `order_id` and carries no `booking` blocks: its schedules are saved by
+ * `PUT /items`. A line that still holds an unsaved schedule (e.g. a draft
+ * saved with `allow_bookings_without_payment` off) would lose it silently at
+ * charge time, so the charge is stopped with a message instead.
+ */
+export function findUnsavedScheduleOnLinkedOrder(
+  cartState: CartState | null | undefined,
+): string | null {
+  if (cartState?.linkedOrderId == null) return null;
+  const unsaved = (cartState.items ?? []).find((item) => newBookingBlock(item) !== undefined);
+  if (!unsaved) return null;
+  const name = unsaved?.product?.name || 'el servicio';
+  return `La agenda de ${name} aún no está guardada en la orden. Vuelve a agendar el servicio para guardarla y luego cobra.`;
+}
+
+/**
  * Pre-pay guard for station services (QUI-970, criterion 4). Returns
  * an actionable message when a `requires_station` line cannot be
  * charged yet, or null when every station line is ready: it has a saved

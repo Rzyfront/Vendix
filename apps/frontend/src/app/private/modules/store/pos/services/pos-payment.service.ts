@@ -13,6 +13,7 @@ import { PosCashRegisterService } from './pos-cash-register.service';
 import { CartItem, CartState, fulfillmentModeForLine } from '../models/cart.model';
 import {
   findUnscheduledStationLine,
+  findUnsavedScheduleOnLinkedOrder,
   stationBookingWithOptionsBlocker,
   newBookingBlock,
 } from './pos-station-booking.service';
@@ -601,6 +602,8 @@ export class PosPaymentService {
     // before charging — the payments gate rejects them otherwise.
     const unscheduledStation = findUnscheduledStationLine(cartState);
     if (unscheduledStation) return throwError(() => new Error(unscheduledStation));
+    const unsavedSchedule = findUnsavedScheduleOnLinkedOrder(cartState);
+    if (unsavedSchedule) return throwError(() => new Error(unsavedSchedule));
 
     // QUI-649 — bifurcar al processor de orden adoptada: carga el
     // `linkedOrderId` directamente, con table session + restaurant table
@@ -833,6 +836,8 @@ export class PosPaymentService {
     // before charging — the payments gate rejects them otherwise.
     const unscheduledStation = findUnscheduledStationLine(cartState);
     if (unscheduledStation) return throwError(() => new Error(unscheduledStation));
+    const unsavedSchedule = findUnsavedScheduleOnLinkedOrder(cartState);
+    if (unsavedSchedule) return throwError(() => new Error(unsavedSchedule));
 
     const customerAlias = shippingData.customerAlias?.trim() || undefined;
     if (!cartState.customer && !customerAlias) {
@@ -1035,6 +1040,8 @@ export class PosPaymentService {
     // before charging — the payments gate rejects them otherwise.
     const unscheduledStation = findUnscheduledStationLine(cartState);
     if (unscheduledStation) return throwError(() => new Error(unscheduledStation));
+    const unsavedSchedule = findUnsavedScheduleOnLinkedOrder(cartState);
+    if (unsavedSchedule) return throwError(() => new Error(unsavedSchedule));
 
     // Backend recalculates discounts from `promotion_ids` + `coupon_code`.
     // See `processSaleWithPayment` comment for full rationale.
@@ -1123,6 +1130,8 @@ export class PosPaymentService {
     // before charging — the payments gate rejects them otherwise.
     const unscheduledStation = findUnscheduledStationLine(cartState);
     if (unscheduledStation) return throwError(() => new Error(unscheduledStation));
+    const unsavedSchedule = findUnsavedScheduleOnLinkedOrder(cartState);
+    if (unsavedSchedule) return throwError(() => new Error(unsavedSchedule));
 
     // Backend recalculates discounts from `promotion_ids` + `coupon_code`.
     // See `processSaleWithPayment` comment for full rationale.
