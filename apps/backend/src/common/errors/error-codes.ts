@@ -6449,6 +6449,30 @@ export const ErrorCodes = {
     devMessage: 'Credenciales no configuradas',
   },
 
+  // Cuotas de IA T7 — recarga paga de tokens
+  AI_TOPUP_001: {
+    code: 'AI_TOPUP_001',
+    httpStatus: 409,
+    devMessage:
+      'No saved card on the subscription can be charged for an AI top-up',
+  },
+  AI_TOPUP_002: {
+    code: 'AI_TOPUP_002',
+    httpStatus: 404,
+    devMessage: 'AI top-up not found for this store',
+  },
+  AI_TOPUP_003: {
+    code: 'AI_TOPUP_003',
+    httpStatus: 409,
+    devMessage:
+      'The subscription state does not allow AI, so a top-up cannot be bought',
+  },
+  AI_TOPUP_004: {
+    code: 'AI_TOPUP_004',
+    httpStatus: 409,
+    devMessage: 'Only a paid AI top-up can be reversed',
+  },
+
   // Partner / reseller
   PARTNER_001: {
     code: 'PARTNER_001',

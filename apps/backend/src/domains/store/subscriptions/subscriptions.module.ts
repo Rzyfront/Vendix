@@ -13,6 +13,8 @@ import { SubscriptionStateService } from './services/subscription-state.service'
 import { SubscriptionAccessController } from './controllers/subscription-access.controller';
 import { StoreSubscriptionsController } from './controllers/store-subscriptions.controller';
 import { SubscriptionCheckoutController } from './controllers/subscription-checkout.controller';
+import { AiTopupController } from './controllers/ai-topup.controller';
+import { AiTopupService } from './services/ai-topup.service';
 import { AiAccessGuard } from './guards/ai-access.guard';
 import { StoreOperationsGuard } from './guards/store-operations.guard';
 import { PlanAccessService } from './services/plan-access.service';
@@ -42,6 +44,7 @@ import { SubscriptionStateListener } from './listeners/subscription-state.listen
 import { SubscriptionAccountingListener } from './listeners/subscription-accounting.listener';
 import { SubscriptionPaymentBillingWarningListener } from './listeners/subscription-payment-billing-warning.listener';
 import { ReconcileStuckPendingJob } from './jobs/reconcile-stuck-pending.job';
+import { AiTopupReconcileJob } from './jobs/ai-topup-reconcile.job';
 import { SubscriptionGateConfig } from './config/subscription-gate.config';
 import { PaymentsModule } from '../payments/payments.module';
 import { WompiModule } from '../payments/processors/wompi/wompi.module';
@@ -72,6 +75,8 @@ import { NotificationsModule } from '../notifications/notifications.module';
     SubscriptionAccessController,
     StoreSubscriptionsController,
     SubscriptionCheckoutController,
+    // Cuotas de IA T7 — recarga paga de tokens.
+    AiTopupController,
   ],
   providers: [
     SubscriptionResolverService,
@@ -124,8 +129,12 @@ import { NotificationsModule } from '../notifications/notifications.module';
     // ScheduleModule.forRoot() is loaded once from JobsModule; the cron
     // registry is global so registering this provider here is enough.
     ReconcileStuckPendingJob,
+    AiTopupReconcileJob,
+    // Cuotas de IA T7 — recarga paga de tokens (consumida por la bolsa de IA).
+    AiTopupService,
   ],
   exports: [
+    AiTopupService,
     SubscriptionResolverService,
     SubscriptionAccessService,
     AIEntitlementsResolverService,
