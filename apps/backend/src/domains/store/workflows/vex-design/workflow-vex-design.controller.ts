@@ -4,6 +4,7 @@ import {
   Controller,
   Headers,
   MessageEvent,
+  Optional,
   Param,
   ParseIntPipe,
   Post,
@@ -17,7 +18,6 @@ import { ResponseService } from '@common/responses/response.service';
 import {
   ErrorCodes,
   VendixHttpException,
-  VendixHttpExceptionDetails,
 } from '@common/errors';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
@@ -27,6 +27,7 @@ import { AIChatService } from '../../ai-chat/ai-chat.service';
 import { FINISH_TURN_TOOL } from '../../../../ai-engine/tools/domains/turn.tools';
 import { WorkflowAccessPolicy } from '../access/workflow-access.policy';
 import { WorkflowAiPlanService } from '../ai/workflow-ai-plan.service';
+import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
 import { WorkflowAiService } from '../ai/workflow-ai.service';
 import { DesignChatStreamIntentDto } from '../../apps/vex-design/vex-design.dto';
 import { VexFlowDiscardDto } from './workflow-vex-design.dto';
@@ -62,6 +63,7 @@ export class WorkflowVexDesignController {
     private readonly ai: WorkflowAiService,
     private readonly access: WorkflowAccessPolicy,
     private readonly responseService: ResponseService,
+    @Optional() private readonly planFeatures?: PlanFeatureGateService,
   ) {}
 
   /**
@@ -286,27 +288,28 @@ export class WorkflowVexDesignController {
   /** Un turno de Vex en el editor se contabiliza en el uso de IA de flujos. */
   private async recordUsage(
     definitionId: number,
-    chunk: { type: string; model?: string },
+    chunk: { type: string; model?: string; usage?: { totalTokens?: number } },
   ): Promise<void> {
     await this.ai.recordUsage({
       purpose: VEX_FLOW_DESIGN_USAGE_PURPOSE,
       status: chunk.type === 'done' ? 'success' : 'failed',
       appKey: 'vex',
       model: chunk.model ?? null,
+      tokens: { total: chunk.usage?.totalTokens ?? 0 },
       definitionId,
     });
   }
 
   private async planDenial(storeId: number): Promise<VendixHttpException | null> {
-    // Solo `false` bloquea; `null` (sin definir o error) permite (fail-open).
+    // Única fuente: `aiNodesAllowed`. Solo `false` bloquea; `null` o error permiten.
     if ((await this.aiPlan.aiNodesAllowed(storeId)) !== false) return null;
-    const denial = await this.aiPlan.denial(storeId);
-    const body = denial.getResponse() as { details?: VendixHttpExceptionDetails };
-    return new VendixHttpException(
-      ErrorCodes.PLAN_MODULE_NOT_INCLUDED,
-      'Diseñar con Vex en el editor de flujos está incluido en los planes con «Nodos de IA en flujos». Mejora tu plan para usarlo.',
-      body?.details,
-    );
+    try {
+      await this.planFeatures?.assertIncludes('ai_workflow_nodes', storeId);
+    } catch (error) {
+      if (error instanceof VendixHttpException) return error;
+      throw error;
+    }
+    return new VendixHttpException(ErrorCodes.PLAN_MODULE_NOT_INCLUDED);
   }
 
   private async assertPlan(storeId: number): Promise<void> {

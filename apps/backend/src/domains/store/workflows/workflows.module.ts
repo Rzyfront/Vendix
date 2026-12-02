@@ -1,4 +1,4 @@
-import { Module, OnModuleInit } from '@nestjs/common';
+import { Module, OnModuleInit, Optional } from '@nestjs/common';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createWorkflowsTools } from '../../../ai-engine/tools/domains/workflows.tools';
 import { createVexFlowDesignTools } from '../../../ai-engine/tools/domains/vex-flow-design.tools';
@@ -75,6 +75,7 @@ import { WorkflowAnalyticsService } from './metrics/workflow-analytics.service';
 import { WorkflowAiService } from './ai/workflow-ai.service';
 import { WorkflowAiUsageController } from './ai/workflow-ai-usage.controller';
 import { WorkflowAiPlanService } from './ai/workflow-ai-plan.service';
+import { PlanFeatureGateService } from '../subscriptions/services/plan-feature-gate.service';
 import { WorkflowAiUsageService } from './ai/workflow-ai-usage.service';
 import { WorkflowInsightsController } from './ai/workflow-insights.controller';
 import { WorkflowInsightsCron } from './ai/workflow-insights.cron';
@@ -352,6 +353,7 @@ export class WorkflowsModule implements OnModuleInit {
     private readonly globalPrisma: GlobalPrismaService,
     private readonly vexDesign: WorkflowVexDesignService,
     private readonly aiPlan: WorkflowAiPlanService,
+    @Optional() private readonly planFeatures?: PlanFeatureGateService,
   ) {}
 
   /**
@@ -400,7 +402,11 @@ export class WorkflowsModule implements OnModuleInit {
     );
     // QUI-1094: herramientas de «Diseñar con Vex» (solo en el chat del editor).
     this.toolRegistry.registerMany(
-      createVexFlowDesignTools({ design: this.vexDesign, plan: this.aiPlan }),
+      createVexFlowDesignTools({
+        design: this.vexDesign,
+        plan: this.aiPlan,
+        planFeatures: this.planFeatures,
+      }),
     );
   }
 }

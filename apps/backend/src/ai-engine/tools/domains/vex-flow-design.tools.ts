@@ -7,15 +7,19 @@ import {
 import { RequestContextService } from '@common/context/request-context.service';
 import type { WorkflowVexDesignService } from '../../../domains/store/workflows/vex-design/workflow-vex-design.service';
 import type { WorkflowAiPlanService } from '../../../domains/store/workflows/ai/workflow-ai-plan.service';
+import type { PlanFeatureGateService } from '../../../domains/store/subscriptions/services/plan-feature-gate.service';
 import { schemaReference } from './workflows.tools';
 
 export interface VexFlowDesignToolDeps {
   design: Pick<WorkflowVexDesignService, 'read' | 'apply' | 'discardLast'>;
   /**
    * Gate del switch `ai_workflow_nodes_enabled` (el mismo del controlador).
-   * Solo `false` bloquea; `true` o `null` (sin definir o error) permiten.
+   * Única fuente: `WorkflowAiPlanService.aiNodesAllowed` (delega en
+   * `PlanFeatureGateService`). Solo `false` bloquea; `null` o error permiten.
    */
-  plan?: Pick<WorkflowAiPlanService, 'aiNodesAllowed' | 'denial'>;
+  plan?: Pick<WorkflowAiPlanService, 'aiNodesAllowed'>;
+  /** Arma el 403 `PLAN_MODULE_NOT_INCLUDED` con el detalle del paywall. */
+  planFeatures?: Pick<PlanFeatureGateService, 'assertIncludes'>;
 }
 
 const DOMAIN = 'vex_flow_design';
@@ -41,6 +45,7 @@ const CONVERSATION_ARG = {
 export function createVexFlowDesignTools({
   design,
   plan,
+  planFeatures,
 }: VexFlowDesignToolDeps): RegisteredTool[] {
   /** Sobre de error con el detalle del 403 del gate, o null si se permite. */
   const planDenial = async (
@@ -48,16 +53,25 @@ export function createVexFlowDesignTools({
     storeId: number,
   ): Promise<string | null> => {
     if (!plan || (await plan.aiNodesAllowed(storeId)) !== false) return null;
-    const denial = await plan.denial(storeId);
-    const body = denial.getResponse() as {
-      message?: string;
-      error_code?: string;
-      details?: Record<string, unknown>;
-    };
+    let denial: unknown = null;
+    try {
+      await planFeatures?.assertIncludes('ai_workflow_nodes', storeId);
+    } catch (error) {
+      denial = error;
+    }
+    const body = (
+      denial && typeof (denial as { getResponse?: unknown }).getResponse === 'function'
+        ? (denial as { getResponse: () => unknown }).getResponse()
+        : null
+    ) as { message?: string; error_code?: string; details?: Record<string, unknown> } | null;
+    const fallback =
+      denial instanceof Error
+        ? denial.message
+        : 'Tu plan no incluye los nodos de IA en flujos.';
     return JSON.stringify({
       ...buildToolErrorEnvelope(
         toolName,
-        typeof body?.message === 'string' ? body.message : denial.message,
+        typeof body?.message === 'string' ? body.message : fallback,
         'Cuenta a la persona que su plan no incluye «Flujos automatizados impulsados con IA» y que puede mejorarlo desde Suscripción; no reintentes.',
       ),
       error_code: body?.error_code ?? 'PLAN_MODULE_NOT_INCLUDED',

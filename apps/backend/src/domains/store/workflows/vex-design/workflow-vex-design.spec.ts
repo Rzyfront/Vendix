@@ -156,7 +156,9 @@ describe('vex_flow_* tools', () => {
     const service = new WorkflowVexDesignService(definitionsDouble() as any);
     const plan = {
       aiNodesAllowed: jest.fn().mockResolvedValue(allowed),
-      denial: jest.fn().mockResolvedValue(
+    };
+    const planFeatures = {
+      assertIncludes: jest.fn().mockRejectedValue(
         new VendixHttpException(
           { code: 'PLAN_MODULE_NOT_INCLUDED', httpStatus: 403, devMessage: 'x' } as any,
           'Tu plan no incluye nodos de IA.',
@@ -165,13 +167,13 @@ describe('vex_flow_* tools', () => {
       ),
     };
     const byName = Object.fromEntries(
-      createVexFlowDesignTools({ design: service, plan }).map((t) => [t.name, t]),
+      createVexFlowDesignTools({ design: service, plan, planFeatures }).map((t) => [t.name, t]),
     );
-    return { service, byName, plan };
+    return { service, byName, plan, planFeatures };
   };
 
   it('sin el switch ai_workflow_nodes_enabled (false) las tres herramientas fallan con el detalle del gate', async () => {
-    const { service, byName, plan } = tools(false);
+    const { service, byName, plan, planFeatures } = tools(false);
     await service.initOrSyncSession({ storeId: 22, userId: 88, conversationId: 1, definitionId: 7 });
     const context = { store_id: 22, conversation_id: 1 } as any;
 
@@ -189,6 +191,7 @@ describe('vex_flow_* tools', () => {
       );
     }
     expect(plan.aiNodesAllowed).toHaveBeenCalledWith(22);
+    expect(planFeatures.assertIncludes).toHaveBeenCalledWith('ai_workflow_nodes', 22);
     expect((await service.getState(22, 1))?.definition).toEqual(flow());
   });
 
@@ -260,7 +263,9 @@ describe('WorkflowVexDesignController (gate de plan y alcance)', () => {
     };
     const aiPlan = {
       aiNodesAllowed: jest.fn().mockResolvedValue(allowed),
-      denial: jest.fn().mockResolvedValue(
+    };
+    const planFeatures = {
+      assertIncludes: jest.fn().mockRejectedValue(
         new VendixHttpException(
           { code: 'PLAN_MODULE_NOT_INCLUDED', httpStatus: 403, devMessage: 'x' } as any,
           'x',
@@ -278,8 +283,9 @@ describe('WorkflowVexDesignController (gate de plan y alcance)', () => {
       ai as any,
       access as any,
       responseService as any,
+      planFeatures as any,
     );
-    return { controller, chatService, aiPlan, ai, access };
+    return { controller, chatService, aiPlan, ai, access, planFeatures };
   };
 
   it('sin el switch ai_workflow_nodes_enabled responde 403 con el detalle del paywall de IA', async () => {
@@ -366,7 +372,7 @@ describe('WorkflowVexDesignController (gate de plan y alcance)', () => {
     chatService.sendMessageStream.mockImplementation(async function* () {
       await service.apply(22, 901, flow(3), 'Tres etapas');
       yield { type: 'tool_result', tool: { name: 'vex_flow_apply', failed: false } };
-      yield { type: 'done', model: 'm1' };
+      yield { type: 'done', model: 'm1', usage: { totalTokens: 1234 } };
     });
 
     const events = await inContext(async () =>
@@ -385,7 +391,13 @@ describe('WorkflowVexDesignController (gate de plan y alcance)', () => {
     expect(draft).toEqual(expect.objectContaining({ op: 'apply', definition_id: 7, summary: 'Tres etapas' }));
     expect(draft.definition.stages).toHaveLength(3);
     expect(ai.recordUsage).toHaveBeenCalledWith(
-      expect.objectContaining({ purpose: 'vex_design', status: 'success', definitionId: 7, model: 'm1' }),
+      expect.objectContaining({
+        purpose: 'vex_design',
+        status: 'success',
+        definitionId: 7,
+        model: 'm1',
+        tokens: { total: 1234 },
+      }),
     );
   });
 });
