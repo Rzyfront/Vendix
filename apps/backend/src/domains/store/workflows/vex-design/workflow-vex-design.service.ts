@@ -19,6 +19,8 @@ import {
 const SESSION_TTL_SECONDS = 7200;
 /** Tope del respaldo en memoria (solo se usa cuando Redis falla). */
 const MAX_MEMORY_SESSIONS = 200;
+/** TTL de la marca «turno ya contado» por `stream_id` (igual que la sesión). */
+const TURN_USAGE_TTL_SECONDS = SESSION_TTL_SECONDS;
 const MAX_ISSUES = 25;
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -49,6 +51,7 @@ function slim(issues: WorkflowIssue[]): VexFlowDesignIssue[] {
 export class WorkflowVexDesignService {
   private readonly logger = new Logger(WorkflowVexDesignService.name);
   private readonly memorySessions = new Map<string, VexFlowDesignSession>();
+  private readonly memoryCountedTurns = new Set<string>();
 
   constructor(
     private readonly definitions: WorkflowDefinitionsService,
@@ -266,6 +269,30 @@ export class WorkflowVexDesignService {
       throw new Error('El flujo no tiene un borrador para editar.');
     }
     return clone(draft.definition);
+  }
+
+  /**
+   * Marca el turno (`stream_id`) como contado en el uso de IA. Devuelve `true`
+   * solo la primera vez: el SSE original y sus reconexiones lo registran una
+   * única vez, en el primer frame terminal que vea cualquiera de ellos.
+   */
+  async claimTurnUsage(storeId: number, streamId: string): Promise<boolean> {
+    const key = `vex:flow-design-usage:${storeId}:${streamId}`;
+    if (this.redis) {
+      try {
+        const ok = await this.redis.set(key, '1', 'EX', TURN_USAGE_TTL_SECONDS, 'NX');
+        return ok === 'OK';
+      } catch (err) {
+        this.logger.warn(`Redis usage-claim fallback for ${key}: ${(err as Error).message}`);
+      }
+    }
+    if (this.memoryCountedTurns.has(key)) return false;
+    this.memoryCountedTurns.add(key);
+    if (this.memoryCountedTurns.size > MAX_MEMORY_SESSIONS) {
+      const oldest = this.memoryCountedTurns.values().next().value;
+      if (oldest !== undefined) this.memoryCountedTurns.delete(oldest);
+    }
+    return true;
   }
 
   private sessionKey(storeId: number, conversationId: number): string {

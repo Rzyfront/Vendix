@@ -26,7 +26,6 @@ import { IndustryModule } from '../../../../common/decorators/industry-module.de
 import { AIChatService } from '../../ai-chat/ai-chat.service';
 import { FINISH_TURN_TOOL } from '../../../../ai-engine/tools/domains/turn.tools';
 import { WorkflowAccessPolicy } from '../access/workflow-access.policy';
-import { WorkflowAiPlanService } from '../ai/workflow-ai-plan.service';
 import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
 import { WorkflowAiService } from '../ai/workflow-ai.service';
 import { DesignChatStreamIntentDto } from '../../apps/vex-design/vex-design.dto';
@@ -59,7 +58,6 @@ export class WorkflowVexDesignController {
   constructor(
     private readonly design: WorkflowVexDesignService,
     private readonly chatService: AIChatService,
-    private readonly aiPlan: WorkflowAiPlanService,
     private readonly ai: WorkflowAiService,
     private readonly access: WorkflowAccessPolicy,
     private readonly responseService: ResponseService,
@@ -222,10 +220,13 @@ export class WorkflowVexDesignController {
             }
 
             if (chunk.type === 'done' || chunk.type === 'error') {
-              // Una reconexión solo repite frames: el turno ya se contó.
-              if ((afterSequence ?? lastEventId) === undefined) {
-                await this.recordUsage(definitionId, chunk);
-              }
+              // El turno se cuenta en el primer frame terminal que se vea, venga
+              // del SSE original o de una reconexión (`after_sequence`); el
+              // `stream_id` lo marca para no contarlo dos veces.
+              const firstSight = streamId
+                ? await this.design.claimTurnUsage(storeId, streamId)
+                : (afterSequence ?? lastEventId) === undefined;
+              if (firstSight) await this.recordUsage(definitionId, chunk);
               subscriber.complete();
             }
           }
@@ -301,15 +302,15 @@ export class WorkflowVexDesignController {
   }
 
   private async planDenial(storeId: number): Promise<VendixHttpException | null> {
-    // Única fuente: `aiNodesAllowed`. Solo `false` bloquea; `null` o error permiten.
-    if ((await this.aiPlan.aiNodesAllowed(storeId)) !== false) return null;
+    // Una sola consulta: `assertIncludes` solo lanza (con el detalle del
+    // paywall) cuando el switch es `false`; `null` o error al resolver permiten.
     try {
       await this.planFeatures?.assertIncludes('ai_workflow_nodes', storeId);
+      return null;
     } catch (error) {
       if (error instanceof VendixHttpException) return error;
       throw error;
     }
-    return new VendixHttpException(ErrorCodes.PLAN_MODULE_NOT_INCLUDED);
   }
 
   private async assertPlan(storeId: number): Promise<void> {

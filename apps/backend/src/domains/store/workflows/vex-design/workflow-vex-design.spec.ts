@@ -154,26 +154,27 @@ describe('WorkflowVexDesignService (borrador de «Diseñar con Vex»)', () => {
 describe('vex_flow_* tools', () => {
   const tools = (allowed: boolean | null = true) => {
     const service = new WorkflowVexDesignService(definitionsDouble() as any);
-    const plan = {
-      aiNodesAllowed: jest.fn().mockResolvedValue(allowed),
-    };
+    // Como el gate real: solo `false` lanza el 403; `null` permite.
     const planFeatures = {
-      assertIncludes: jest.fn().mockRejectedValue(
-        new VendixHttpException(
-          { code: 'PLAN_MODULE_NOT_INCLUDED', httpStatus: 403, devMessage: 'x' } as any,
-          'Tu plan no incluye nodos de IA.',
-          { module: 'ai_workflow_nodes', reason: 'ai_workflow_nodes', required_plans: [] },
-        ),
-      ),
+      assertIncludes:
+        allowed === false
+          ? jest.fn().mockRejectedValue(
+              new VendixHttpException(
+                { code: 'PLAN_MODULE_NOT_INCLUDED', httpStatus: 403, devMessage: 'x' } as any,
+                'Tu plan no incluye nodos de IA.',
+                { module: 'ai_workflow_nodes', reason: 'ai_workflow_nodes', required_plans: [] },
+              ),
+            )
+          : jest.fn().mockResolvedValue(undefined),
     };
     const byName = Object.fromEntries(
-      createVexFlowDesignTools({ design: service, plan, planFeatures }).map((t) => [t.name, t]),
+      createVexFlowDesignTools({ design: service, planFeatures }).map((t) => [t.name, t]),
     );
-    return { service, byName, plan, planFeatures };
+    return { service, byName, planFeatures };
   };
 
   it('sin el switch ai_workflow_nodes_enabled (false) las tres herramientas fallan con el detalle del gate', async () => {
-    const { service, byName, plan, planFeatures } = tools(false);
+    const { service, byName, planFeatures } = tools(false);
     await service.initOrSyncSession({ storeId: 22, userId: 88, conversationId: 1, definitionId: 7 });
     const context = { store_id: 22, conversation_id: 1 } as any;
 
@@ -190,7 +191,8 @@ describe('vex_flow_* tools', () => {
         expect.objectContaining({ module: 'ai_workflow_nodes', reason: 'ai_workflow_nodes' }),
       );
     }
-    expect(plan.aiNodesAllowed).toHaveBeenCalledWith(22);
+    // Una sola consulta del plan por llamada (sin `aiNodesAllowed` previo).
+    expect(planFeatures.assertIncludes).toHaveBeenCalledTimes(3);
     expect(planFeatures.assertIncludes).toHaveBeenCalledWith('ai_workflow_nodes', 22);
     expect((await service.getState(22, 1))?.definition).toEqual(flow());
   });
@@ -261,17 +263,17 @@ describe('WorkflowVexDesignController (gate de plan y alcance)', () => {
       createDesignStreamIntent: jest.fn().mockResolvedValue('stream-xyz'),
       sendMessageStream: jest.fn(),
     };
-    const aiPlan = {
-      aiNodesAllowed: jest.fn().mockResolvedValue(allowed),
-    };
     const planFeatures = {
-      assertIncludes: jest.fn().mockRejectedValue(
-        new VendixHttpException(
-          { code: 'PLAN_MODULE_NOT_INCLUDED', httpStatus: 403, devMessage: 'x' } as any,
-          'x',
-          { module: 'ai_workflow_nodes', reason: 'ai_workflow_nodes', required_plans: [] },
-        ),
-      ),
+      assertIncludes:
+        allowed === false
+          ? jest.fn().mockRejectedValue(
+              new VendixHttpException(
+                { code: 'PLAN_MODULE_NOT_INCLUDED', httpStatus: 403, devMessage: 'x' } as any,
+                'x',
+                { module: 'ai_workflow_nodes', reason: 'ai_workflow_nodes', required_plans: [] },
+              ),
+            )
+          : jest.fn().mockResolvedValue(undefined),
     };
     const ai = { recordUsage: jest.fn().mockResolvedValue(undefined) };
     const access = { assertCanDesign: jest.fn().mockResolvedValue(undefined) };
@@ -279,17 +281,16 @@ describe('WorkflowVexDesignController (gate de plan y alcance)', () => {
     const controller = new WorkflowVexDesignController(
       service,
       chatService as any,
-      aiPlan as any,
       ai as any,
       access as any,
       responseService as any,
       planFeatures as any,
     );
-    return { controller, chatService, aiPlan, ai, access, planFeatures };
+    return { controller, chatService, ai, access, planFeatures };
   };
 
   it('sin el switch ai_workflow_nodes_enabled responde 403 con el detalle del paywall de IA', async () => {
-    const { controller, chatService } = build(false);
+    const { controller, chatService, planFeatures } = build(false);
 
     const error = await inContext(() =>
       controller.createStreamIntent(7, { content: 'Agrega un paso de IA' } as any),
@@ -304,6 +305,7 @@ describe('WorkflowVexDesignController (gate de plan y alcance)', () => {
       }),
     );
     expect(chatService.createDesignStreamIntent).not.toHaveBeenCalled();
+    expect(planFeatures.assertIncludes).toHaveBeenCalledTimes(1);
   });
 
   it('crea el hilo de Vex ligado al flujo y acota el turno a las herramientas vex_flow_*', async () => {
@@ -399,5 +401,40 @@ describe('WorkflowVexDesignController (gate de plan y alcance)', () => {
         tokens: { total: 1234 },
       }),
     );
+  });
+
+  it('un turno cortado antes de done se contabiliza una sola vez en la reconexión (after_sequence)', async () => {
+    const { controller, chatService, ai } = build(true);
+    await inContext(() =>
+      controller.createStreamIntent(7, { content: 'Agrega una etapa', draft: flow() } as any),
+    );
+
+    // 1) El SSE original se corta antes de `done`: no hay frame terminal.
+    chatService.sendMessageStream.mockImplementationOnce(async function* () {
+      yield { type: 'text', content: 'Pensando…', replay: { sequence: 1 } };
+    });
+    await inContext(async () =>
+      firstValueFrom(controller.streamDesignChat(7, '901', 'stream-xyz').pipe(toArray())),
+    );
+    expect(ai.recordUsage).not.toHaveBeenCalled();
+
+    // 2) La reconexión ve el `done`: el turno se registra con sus tokens.
+    const done = { type: 'done', model: 'm1', usage: { totalTokens: 500 }, replay: { sequence: 2 } };
+    chatService.sendMessageStream.mockImplementation(async function* () {
+      yield done;
+    });
+    await inContext(async () =>
+      firstValueFrom(controller.streamDesignChat(7, '901', 'stream-xyz', '1').pipe(toArray())),
+    );
+    expect(ai.recordUsage).toHaveBeenCalledTimes(1);
+    expect(ai.recordUsage).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'success', tokens: { total: 500 } }),
+    );
+
+    // 3) Otra reconexión que repite el mismo `done` no lo cuenta dos veces.
+    await inContext(async () =>
+      firstValueFrom(controller.streamDesignChat(7, '901', 'stream-xyz', '1').pipe(toArray())),
+    );
+    expect(ai.recordUsage).toHaveBeenCalledTimes(1);
   });
 });

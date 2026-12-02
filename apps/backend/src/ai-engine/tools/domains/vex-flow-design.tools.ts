@@ -6,19 +6,17 @@ import {
 } from '../interfaces/tool.interface';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { WorkflowVexDesignService } from '../../../domains/store/workflows/vex-design/workflow-vex-design.service';
-import type { WorkflowAiPlanService } from '../../../domains/store/workflows/ai/workflow-ai-plan.service';
 import type { PlanFeatureGateService } from '../../../domains/store/subscriptions/services/plan-feature-gate.service';
 import { schemaReference } from './workflows.tools';
 
 export interface VexFlowDesignToolDeps {
   design: Pick<WorkflowVexDesignService, 'read' | 'apply' | 'discardLast'>;
   /**
-   * Gate del switch `ai_workflow_nodes_enabled` (el mismo del controlador).
-   * Única fuente: `WorkflowAiPlanService.aiNodesAllowed` (delega en
-   * `PlanFeatureGateService`). Solo `false` bloquea; `null` o error permiten.
+   * Gate del switch `ai_workflow_nodes_enabled` (el mismo del controlador):
+   * una sola consulta a `assertIncludes`, que solo lanza el 403
+   * `PLAN_MODULE_NOT_INCLUDED` (con el detalle del paywall) cuando el switch
+   * es `false`; `null` o un error al resolver el plan permiten.
    */
-  plan?: Pick<WorkflowAiPlanService, 'aiNodesAllowed'>;
-  /** Arma el 403 `PLAN_MODULE_NOT_INCLUDED` con el detalle del paywall. */
   planFeatures?: Pick<PlanFeatureGateService, 'assertIncludes'>;
 }
 
@@ -44,7 +42,6 @@ const CONVERSATION_ARG = {
  */
 export function createVexFlowDesignTools({
   design,
-  plan,
   planFeatures,
 }: VexFlowDesignToolDeps): RegisteredTool[] {
   /** Sobre de error con el detalle del 403 del gate, o null si se permite. */
@@ -52,10 +49,11 @@ export function createVexFlowDesignTools({
     toolName: string,
     storeId: number,
   ): Promise<string | null> => {
-    if (!plan || (await plan.aiNodesAllowed(storeId)) !== false) return null;
-    let denial: unknown = null;
+    if (!planFeatures) return null;
+    let denial: unknown;
     try {
-      await planFeatures?.assertIncludes('ai_workflow_nodes', storeId);
+      await planFeatures.assertIncludes('ai_workflow_nodes', storeId);
+      return null;
     } catch (error) {
       denial = error;
     }

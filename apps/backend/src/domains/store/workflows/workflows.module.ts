@@ -352,7 +352,6 @@ export class WorkflowsModule implements OnModuleInit {
     private readonly prisma: StorePrismaService,
     private readonly globalPrisma: GlobalPrismaService,
     private readonly vexDesign: WorkflowVexDesignService,
-    private readonly aiPlan: WorkflowAiPlanService,
     @Optional() private readonly planFeatures?: PlanFeatureGateService,
   ) {}
 
@@ -404,7 +403,6 @@ export class WorkflowsModule implements OnModuleInit {
     this.toolRegistry.registerMany(
       createVexFlowDesignTools({
         design: this.vexDesign,
-        plan: this.aiPlan,
         planFeatures: this.planFeatures,
       }),
     );
