@@ -1,4 +1,4 @@
-import { Component, computed, inject } from '@angular/core';
+import { Component, computed, effect, inject, untracked } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
 
@@ -10,9 +10,12 @@ import {
 import { IconComponent } from '../icon/icon.component';
 import { DismissibleBannerComponent } from '../dismissible-banner/dismissible-banner.component';
 import {
+  BannerDismissService,
   DAY_MS,
   DEFAULT_BANNER_SNOOZE_MS,
 } from '../dismissible-banner/banner-dismiss.service';
+
+export const FISCAL_BANNER_ID = 'fiscal-obligation';
 
 /** Snooze for critical notices: they come back the next day, never silenced. */
 export const FISCAL_CRITICAL_SNOOZE_MS = DAY_MS;
@@ -41,7 +44,7 @@ export const FISCAL_CRITICAL_DETAIL =
     @if (visible()) {
       <app-dismissible-banner
         class="fiscal-banner"
-        bannerId="fiscal-obligation"
+        [bannerId]="bannerId"
         icon="receipt"
         closeLabel="Ocultar aviso fiscal"
         [version]="dismissVersion()"
@@ -116,6 +119,9 @@ export const FISCAL_CRITICAL_DETAIL =
 })
 export class FiscalObligationBannerComponent {
   private readonly authFacade = inject(AuthFacade);
+  private readonly dismissals = inject(BannerDismissService);
+
+  readonly bannerId = FISCAL_BANNER_ID;
 
   readonly pendingAreas = this.authFacade.pendingFiscalObligations;
 
@@ -174,14 +180,26 @@ export class FiscalObligationBannerComponent {
       (this.critical() ? ':critical' : ''),
   );
 
-  readonly visible = computed(() => {
-    if (this.pendingAreas().length === 0) return false;
+  readonly visible = computed(() => this.pendingAreas().length > 0);
+
+  constructor() {
     // Legacy 7-day snooze stored in user_settings before the shared banner.
-    const dismissedUntil =
-      this.authFacade.userSettings()?.config?.fiscal_banner_dismissed_until;
-    if (!dismissedUntil || this.critical()) return true;
-    return new Date(dismissedUntil).getTime() <= Date.now();
-  });
+    // It is carried over as a regular snooze of the dismissal service, so it
+    // expires reactively (the service's clock re-shows it without a reload).
+    // Never applies to the critical (legal obligation) notice.
+    effect(() => {
+      const raw =
+        this.authFacade.userSettings()?.config?.fiscal_banner_dismissed_until;
+      if (!raw || this.critical() || this.pendingAreas().length === 0) return;
+      const until = new Date(raw).getTime();
+      const version = this.dismissVersion();
+      untracked(() => {
+        if (!Number.isFinite(until) || until <= Date.now()) return;
+        if (this.dismissals.isDismissed(this.bannerId, version)) return;
+        this.dismissals.snoozeUntil(this.bannerId, version, until);
+      });
+    });
+  }
 
   private areaLabels(): string[] {
     return this.pendingAreas().map((area: FiscalArea) => FISCAL_AREA_LABELS[area]);

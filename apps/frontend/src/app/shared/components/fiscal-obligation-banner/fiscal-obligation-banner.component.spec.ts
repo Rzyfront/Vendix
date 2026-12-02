@@ -9,6 +9,8 @@ import {
 } from './fiscal-obligation-banner.component';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { FiscalArea } from '../../../core/models/fiscal-status.model';
+import { phoneLayout } from '../../testing/phone-layout';
+import { DISMISSIBLE_BANNER_REST_MAX_HEIGHT_PX } from '../dismissible-banner/dismissible-banner.component';
 
 describe('FiscalObligationBannerComponent CTAs', () => {
   const pending = signal<FiscalArea[]>([]);
@@ -217,5 +219,117 @@ describe('FiscalObligationBannerComponent CTAs', () => {
     expect(localStorage.getItem('vendix:banner-dismiss:7:org-1:fiscal-obligation')).not.toBeNull();
     expect(localStorage.getItem('vendix:banner-dismiss:7:store-3:fiscal-obligation')).toBeNull();
     authStub.selectedAppType.set('STORE_ADMIN');
+  });
+
+  for (const width of [320, 360]) {
+    it(`crítico con «Activar» cabe en 60 px a ${width} px con X y «Ver más» enteros`, async () => {
+      authStub.fiscalStatus.set({
+        invoicing: { detector_signals: { revenue_over_uvt: true } },
+      });
+      const { el } = await mount(['invoicing', 'payroll']);
+      const banner = el.querySelector('.dismissible-banner') as HTMLElement;
+      const result = await phoneLayout(banner, {
+        root: '.dismissible-banner',
+        controls: [
+          '.dismissible-banner__close',
+          '.dismissible-banner__toggle',
+          '[bannerPrimary]',
+        ],
+        width,
+      });
+      expect(result.viewportWidth).toBe(width);
+      expect(result.height).toBeLessThanOrEqual(DISMISSIBLE_BANNER_REST_MAX_HEIGHT_PX);
+      expect(result.clipped).toEqual([]);
+    });
+  }
+});
+
+describe('FiscalObligationBannerComponent posposición legacy (reloj falso)', () => {
+  const pending = signal<FiscalArea[]>(['payroll']);
+  const userSettings = signal<any>(null);
+  const fiscalStatus = signal<any>(null);
+  const authStub = {
+    pendingFiscalObligations: pending,
+    selectedAppType: signal<string>('STORE_ADMIN'),
+    fiscalScope: signal<string>('STORE'),
+    userSettings,
+    fiscalStatus,
+    userId: signal<number | null>(7),
+    userStore: signal<any>({ id: 3 }),
+    userOrganization: signal<any>({ id: 1 }),
+  };
+
+  /** Moves the fake clock in steps, flushing effects so timers re-arm. */
+  function advance(ms: number): void {
+    const step = 30 * 60_000;
+    for (let left = ms; left > 0; left -= step) {
+      jasmine.clock().tick(Math.min(step, left));
+      TestBed.tick();
+    }
+  }
+
+  beforeEach(() => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate(new Date('2026-12-01T10:00:00Z'));
+    localStorage.clear();
+    pending.set(['payroll']);
+    fiscalStatus.set(null);
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        { provide: AuthFacade, useValue: authStub },
+      ],
+    });
+  });
+
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    jasmine.clock().uninstall();
+    localStorage.clear();
+    userSettings.set(null);
+  });
+
+  function shown(fixture: { detectChanges(): void; nativeElement: HTMLElement }): boolean {
+    TestBed.tick();
+    fixture.detectChanges();
+    return fixture.nativeElement.querySelector('.dismissible-banner') !== null;
+  }
+
+  it('vuelve a mostrarse al vencer fiscal_banner_dismissed_until, sin recargar', () => {
+    const until = new Date(Date.now() + 3 * 60 * 60_000).toISOString();
+    userSettings.set({ config: { fiscal_banner_dismissed_until: until } });
+    const fixture = TestBed.createComponent(FiscalObligationBannerComponent);
+    expect(shown(fixture)).toBeFalse();
+    const raw = JSON.parse(
+      localStorage.getItem('vendix:banner-dismiss:7:store-3:fiscal-obligation')!,
+    );
+    expect(raw).toEqual(
+      jasmine.objectContaining({ type: 'snoozed', until, version: 'payroll' }),
+    );
+    advance(3 * 60 * 60_000 - 60_000);
+    expect(shown(fixture)).toBeFalse();
+    advance(2 * 60_000);
+    expect(shown(fixture)).toBeTrue();
+  });
+
+  it('una posposición legacy ya vencida o con aviso crítico no oculta nada', () => {
+    userSettings.set({
+      config: { fiscal_banner_dismissed_until: new Date(Date.now() - 1000).toISOString() },
+    });
+    const expired = TestBed.createComponent(FiscalObligationBannerComponent);
+    expect(shown(expired)).toBeTrue();
+    expired.destroy();
+
+    pending.set(['invoicing']);
+    fiscalStatus.set({ invoicing: { detector_signals: { revenue_over_uvt: true } } });
+    userSettings.set({
+      config: {
+        fiscal_banner_dismissed_until: new Date(Date.now() + 60 * 60_000).toISOString(),
+      },
+    });
+    const critical = TestBed.createComponent(FiscalObligationBannerComponent);
+    expect(shown(critical)).toBeTrue();
+    expect(localStorage.length).toBe(0);
   });
 });
