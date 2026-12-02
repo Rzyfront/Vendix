@@ -117,6 +117,7 @@ import {
 } from '../../../ai-engine/tools/domains/followup.tools';
 import { VEX_DESIGN_TOOL_NAMES } from '../../../ai-engine/tools/domains/vex-design.tools';
 import { VEX_DESIGN_CONVERSATION_SURFACE } from '../apps/vex-design/vex-design.types';
+import { VEX_FLOW_DESIGN_TOOL_NAMES } from '../workflows/vex-design/workflow-vex-design.types';
 import { vexLearningBlockKind } from '../../../ai-engine/tools/domains/vex-learning-blocks.kinds';
 import {
   ConversationTitleFrame,
@@ -2668,12 +2669,19 @@ export class AIChatService {
     const tools =
       agent.allowed_tools.length > 0 ? agent.allowed_tools : undefined;
     const max_iterations = agent.max_iterations ?? undefined;
-    // Las herramientas `vex_design_*` solo pertenecen al editor de diseño: en
+    // Las herramientas `vex_design_*` y `vex_flow_*` solo pertenecen a los editores: en
     // cualquier turno normal de `/admin/vex` (sin `intent.design_context`) se
     // excluyen explícitamente vía `agent_denied_tools`.
     const deniedTools =
       agent.key === VEX_AGENT_KEY && !hasDesignContext
-        ? Array.from(new Set([...agent.denied_tools, ...VEX_DESIGN_TOOL_NAMES]))
+        ? Array.from(
+            new Set([
+              ...agent.denied_tools,
+              ...VEX_DESIGN_TOOL_NAMES,
+              // QUI-1094: las de «Diseñar con Vex» del editor de flujos, igual.
+              ...VEX_FLOW_DESIGN_TOOL_NAMES,
+            ]),
+          )
         : agent.denied_tools;
     const scope = {
       // Solo viaja cuando la fila lo define: sin valor el loop usa su default
