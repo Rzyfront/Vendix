@@ -35,6 +35,7 @@ import { TablesService } from '../tables/tables.service';
 import { TableSessionsService } from '../tables/table-sessions.service';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
+import { BookingRequestValidator } from './booking-request-validator';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { assertSaleNatureProducts } from '../products/services/product-usage-nature.util';
 import { ReservationDepositsService, type BookingCancelActor } from './reservation-deposits.service';
@@ -51,6 +52,7 @@ import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-sea
 @Injectable()
 export class ReservationsService {
   private readonly logger = new Logger(ReservationsService.name);
+  private readonly bookingRequestValidator: BookingRequestValidator;
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -74,7 +76,9 @@ export class ReservationsService {
     @Optional() private readonly serviceDeposits?: ServiceDepositsService,
     // QUI-1060 modo Plan: salidas, cupos y precio por grupo. Optional: other services never touch it.
     @Optional() private readonly servicePlans?: ServicePlansService,
-  ) {}
+  ) {
+    this.bookingRequestValidator = new BookingRequestValidator(availabilityService);
+  }
 
   // Estado maquina de transiciones validas
   // Includes the appointment redesign states (arriving, attending) that the
@@ -313,92 +317,24 @@ export class ReservationsService {
       throw new VendixHttpException(ErrorCodes.STATION_BOOKING_002);
     }
 
-    // 2. Resolver provider_id
-    let resolvedProviderId: number | null = dto.provider_id ?? null;
-
-    if (dto.provider_id) {
-      // Validar que el provider existe y ofrece este servicio
-      const providerAssignment = await this.prisma.provider_services.findFirst({
-        where: { provider_id: dto.provider_id, product_id: dto.product_id },
-        include: { provider: { select: { id: true, is_active: true } } },
-      });
-
-      if (!providerAssignment || !providerAssignment.provider.is_active) {
-        throw new BadRequestException(
-          'El proveedor especificado no ofrece este servicio o no esta activo',
-        );
-      }
-    } else if (
-      product.booking_mode === booking_mode_enum.provider_required &&
-      !dto.skip_availability_check &&
-      !isOpenEnded &&
-      // A plan is sold by departures/dates and seats, not by hourly provider slots.
-      !planBooking
-    ) {
-      // Check if there are ANY providers for this service
-      const serviceProviders = await this.prisma.provider_services.findMany({
-        where: { product_id: dto.product_id },
-        include: { provider: { select: { id: true, is_active: true } } },
-      });
-
-      const activeProviders = serviceProviders.filter(
-        (sp) => sp.provider.is_active,
-      );
-
-      if (activeProviders.length > 0) {
-        // Auto-asignar el primer provider disponible
-        const availableProviders =
-          await this.availabilityService.getAvailableProvidersForSlot(
-            dto.product_id,
-            dto.date,
-            dto.start_time,
-            endTime,
-            undefined,
-            // QUI-1060: a multi-day slot is validated on its whole span.
-            endDateValue,
-          );
-
-        if (availableProviders.length > 0) {
-          resolvedProviderId = availableProviders[0].id;
-        }
-        // If no available providers for this slot but providers exist, we'll validate below
-      }
-      // If NO providers configured at all, skip provider validation (fallback)
-    }
-
-    // 3. Validar disponibilidad del slot (a menos que se indique lo contrario)
-    const isFreeBooking =
-      product.booking_mode === booking_mode_enum.free_booking;
-    const noProvidersConfigured = !resolvedProviderId && !dto.provider_id;
-    const shouldSkipAvailability =
-      dto.skip_availability_check || isFreeBooking || noProvidersConfigured || isOpenEnded || !!planBooking;
-
-    if (!shouldSkipAvailability) {
-      const isAvailable = await this.availabilityService.isSlotAvailable(
-        dto.product_id,
-        dto.date,
-        dto.start_time,
+    // 2-4. Professional, slot and customer checks (QUI-1089: shared with the
+    // bookings created with a POS order, see `BookingRequestValidator`).
+    const { providerId: resolvedProviderId, availabilityChecked } =
+      await this.bookingRequestValidator.resolveProviderAndSlot(this.prisma, {
+        storeId: store_id,
+        productId: dto.product_id,
+        bookingMode: product.booking_mode,
+        providerId: dto.provider_id,
+        customerId: dto.customer_id,
+        date: dto.date,
+        startTime: dto.start_time,
         endTime,
-        resolvedProviderId ?? undefined,
-        undefined,
-        // QUI-1060: same span availability offered (multi-day included).
-        endDateValue,
-      );
-
-      if (!isAvailable) {
-        throw new ConflictException('El horario solicitado no esta disponible');
-      }
-    }
-
-    // 4. Validar que el cliente no tenga reservas superpuestas
-    if (dto.customer_id) {
-      await this.availabilityService.validateNoOverlapForCustomer(
-        dto.customer_id,
-        dto.date,
-        dto.start_time,
-        endTime,
-      );
-    }
+        endDate: endDateValue,
+        skipAvailabilityCheck: dto.skip_availability_check,
+        isOpenEnded,
+        isPlan: !!planBooking,
+      });
+    const shouldSkipAvailability = !availabilityChecked;
 
     // 5. Generar numero de reserva
     const booking_number = await this.generateBookingNumber(store_id, dto.date);

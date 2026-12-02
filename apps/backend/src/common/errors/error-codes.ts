@@ -1797,6 +1797,14 @@ export const ErrorCodes = {
     devMessage:
       'Line booking blocks are not accepted when charging an existing order.',
   },
+  // QUI-1089 — the server cannot create the bookings that travel with the
+  // order (the booking service is not wired in this module).
+  POS_BOOKING_UNAVAILABLE: {
+    code: 'POS_BOOKING_UNAVAILABLE',
+    httpStatus: 503,
+    devMessage:
+      'OrderLineBookingsService is not available: the order cannot create its line bookings.',
+  },
   // CP-POS-CREAR-EDITAR-COBRAR-001 — race en editor. Otro operador cambió la
   // orden de `created`/`draft` mientras editábamos. 409 porque la petición está
   // bien formada; lo que cambió es el estado del recurso.

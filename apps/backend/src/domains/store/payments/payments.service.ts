@@ -1302,6 +1302,8 @@ export class PaymentsService {
       // con READ COMMITTED no ven filas sin commitear: emitir dentro del
       // `$transaction` dejaba la CxC en `null` silencioso, sin log.
       let emitCreditSaleAfterCommit: (() => void) | undefined;
+      // QUI-1089: reservas de la venta, anunciadas («Nueva Reserva») tras el commit.
+      let createdLineBookingIds: number[] = [];
       const result = await this.prisma.$transaction(async (tx) => {
         // 1. Create or update order. Backend recalculates promotions/coupon
         // server-side and returns the persistence-ready snapshots so this
@@ -1312,6 +1314,8 @@ export class PaymentsService {
           user,
         ))!;
         const order = orderCreation.order;
+        createdLineBookingIds =
+          ('lineBookingIds' in orderCreation ? orderCreation.lineBookingIds : undefined) ?? [];
         // Flujos P1.3: a POS sale whose discount a flow governs is not saved
         // until its request is approved (409 while pending; the request
         // commits on its own). Once approved, the cashier repeats the same
@@ -2876,6 +2880,10 @@ export class PaymentsService {
       if ((result as any)._idempotentReplay === true) {
         delete (result as any)._idempotentReplay;
         return result as PosPaymentResponseDto;
+      }
+
+      if (result.success && createdLineBookingIds.length > 0) {
+        await this.orderLineBookings?.announceCreated(createdLineBookingIds, this.prisma);
       }
 
       // QUI-540: emitir `credit_sale.created` AFTER the payment $transaction
@@ -6459,6 +6467,21 @@ export class PaymentsService {
   }
 
   /**
+   * QUI-1089 (P2-1) — `settings.reservations.allow_bookings_without_payment`
+   * (Ajustes → Reservas). Missing or malformed value = `true`, the default
+   * the POS used in develop.
+   */
+  private async allowsBookingsWithoutPayment(tx: any, storeId: number): Promise<boolean> {
+    const row = await tx.store_settings.findUnique({
+      where: { store_id: storeId },
+      select: { settings: true },
+    });
+    const raw = (row?.settings as { reservations?: { allow_bookings_without_payment?: unknown } } | null)
+      ?.reservations?.allow_bookings_without_payment;
+    return typeof raw === 'boolean' ? raw : true;
+  }
+
+  /**
    * Valida la propina entrante contra `settings.pos.tips` ANTES de cualquier
    * escritura. Sin propina en el DTO no lee settings ni industria.
    */
@@ -6624,13 +6647,24 @@ export class PaymentsService {
     // QUI-1089 — servicios agendados en el carrito: la reserva viaja con la
     // línea y nace dentro de esta transacción. Una orden adoptada agenda por
     // `PUT /orders/:id/items`, nunca al cobrar.
-    const lineBookingItems = (dto.items ?? []).filter((item) => item.booking);
+    // P2-1 — `reservations.allow_bookings_without_payment` apagada: un
+    // borrador (sin pago) no crea las reservas de servicios SIN estación, igual
+    // que en develop (`firePendingBookingsAfterDraft` solo las creaba al
+    // guardar con la opción encendida, o al cobrar). Las de estación nacían al
+    // agendar sin mirar la opción (QUI-649) y siguen naciendo con la orden.
+    const skipBookingsWithoutStation =
+      dto.is_draft === true &&
+      (dto.items ?? []).some((item) => item.booking && !item.booking.station_id) &&
+      !(await this.allowsBookingsWithoutPayment(tx, dtoStoreId));
+    const lineBookingItems = (dto.items ?? []).filter(
+      (item) => item.booking && !(skipBookingsWithoutStation && !item.booking.station_id),
+    );
     if (lineBookingItems.length > 0) {
       if (existingOrder) {
         throw new VendixHttpException(ErrorCodes.POS_BOOKING_ADOPTED_ORDER);
       }
       if (!this.orderLineBookings) {
-        throw new VendixHttpException(ErrorCodes.STATION_012);
+        throw new VendixHttpException(ErrorCodes.POS_BOOKING_UNAVAILABLE);
       }
       for (const item of lineBookingItems) {
         if (item.quantity !== 1 || !item.product_id) {
@@ -7107,7 +7141,8 @@ export class PaymentsService {
               orderId: order.id,
               customerId: order.customer_id,
               lines: matchLineBookingsToOrderItems(
-                items,
+                // Lines whose booking is skipped (P2-1) still occupy their row.
+                items.map((item) => (lineBookingItems.includes(item) ? item : { ...item, booking: undefined })),
                 (order.order_items ?? []) as Array<{ id: number; product_id: number | null; product_variant_id: number | null }>,
               ),
             })
@@ -7166,6 +7201,9 @@ export class PaymentsService {
           // Internal discriminator for transaction callers; never part of
           // the public POS response. Table close-outs return false above.
           created: !existingOrder,
+          // QUI-1089 — reservas creadas en esta transacción: `booking.created`
+          // sale después del commit (ver `processPosPayment`).
+          lineBookingIds,
           // QUI-431 — se propaga al caller para reutilizar la detección de
           // serializados en el gate de inventario y la máquina de estados.
           hasSerialized: await this.orderHasSerializedItems(

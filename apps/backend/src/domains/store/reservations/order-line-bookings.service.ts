@@ -1,6 +1,19 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import {
+  addDaysToDateString,
+  bookingEndDateFor,
+  bookingMinuteSpan,
+  bookingsOverlappingRangeWhere,
+  spansOverlap,
+} from '@common/utils/schedule-window.util';
+import { assertSaleNatureProducts } from '../products/services/product-usage-nature.util';
+import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
+import { AvailabilityService } from './availability.service';
+import { BookingRequestValidator } from './booking-request-validator';
+import { isPlanProduct } from './service-plans/service-plan-pricing.util';
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
 
 /**
@@ -33,16 +46,49 @@ const PROVIDER_BUSY_STATES = [
   'attending',
 ] as const;
 
+/** States in which a booking of an order still holds its slot and can be cancelled with it. */
+const CANCELLABLE_WITH_ORDER_STATES = ['pending', 'confirmed'] as const;
+
+/** Columns the domain rules read from the scheduled product. */
+const BOOKABLE_PRODUCT_SELECT = {
+  id: true,
+  name: true,
+  requires_booking: true,
+  requires_station: true,
+  booking_mode: true,
+  usage_nature: true,
+  is_ingredient: true,
+  is_sellable: true,
+  service_pricing_type: true,
+  plan_duration_days: true,
+} as const;
+
+/** Stable link between a booking and the order line it was scheduled on (read by the POS). */
+export function orderLineCartItemId(orderItemId: number): string {
+  return `cart-${orderItemId}`;
+}
+
 /**
  * QUI-1089 — creates the bookings of an order's service lines INSIDE the
  * transaction that persists those lines (POS checkout `POST /payments/pos`
  * and `PUT /orders/:id/items`; the editor uses the same rule). Any failure
- * (missing data, station or provider taken) throws, so the caller's
- * transaction rolls back the order, its lines and every booking together.
+ * (missing data, a rule of the reservations domain, station or provider
+ * taken) throws, so the caller's transaction rolls back the order, its lines
+ * and every booking together. The same domain rules as `POST
+ * /store/reservations` apply (`BookingRequestValidator`).
  */
 @Injectable()
 export class OrderLineBookingsService {
-  constructor(private readonly allocationCoordinator: ServiceAllocationCoordinator) {}
+  private readonly logger = new Logger(OrderLineBookingsService.name);
+  private readonly requestValidator: BookingRequestValidator;
+
+  constructor(
+    private readonly allocationCoordinator: ServiceAllocationCoordinator,
+    availability: AvailabilityService,
+    private readonly eventEmitter: EventEmitter2,
+  ) {
+    this.requestValidator = new BookingRequestValidator(availability);
+  }
 
   /** Checks the fields every line booking needs, before any write. */
   assertBlock(booking: OrderLineBookingBlock, productId: number | null | undefined): void {
@@ -77,6 +123,10 @@ export class OrderLineBookingsService {
   ): Promise<number[]> {
     if (input.lines.length === 0) return [];
     this.assertCustomer(input.customerId, true);
+    // P2-2: serialize concurrent sales of the same professional and day
+    // before checking their agenda. All keys first, in a fixed order, so two
+    // sales never wait on each other in opposite order.
+    await this.lockProviderDays(tx, input.storeId, input.lines.map((line) => line.booking));
     const ids: number[] = [];
     for (const line of input.lines) {
       ids.push(await this.createOne(tx, { ...input, customerId: input.customerId!, line }));
@@ -93,14 +143,54 @@ export class OrderLineBookingsService {
     this.assertBlock(b, line.productId);
     const product = await tx.products.findFirst({
       where: { id: line.productId, store_id: storeId },
-      select: { requires_station: true },
+      select: BOOKABLE_PRODUCT_SELECT,
     });
     if (!product) throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
+    // Same rules as `ReservationsService.create`, in the same order.
+    assertSaleNatureProducts([product]);
+    if (isPlanProduct(product)) {
+      // A plan is priced by its package and seats: never with a POS order.
+      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_018);
+    }
+    if (line.productVariantId) {
+      const variant = await tx.product_variants.findFirst({
+        where: { id: line.productVariantId, product_id: line.productId },
+        select: { id: true },
+      });
+      if (!variant) {
+        throw new VendixHttpException(
+          ErrorCodes.POS_BOOKING_INVALID,
+          'La variante no pertenece al servicio agendado.',
+          { stage: 'booking_validation', product_id: line.productId },
+        );
+      }
+    }
+    if (!product.requires_booking) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_BOOKING_INVALID,
+        'Este producto/servicio no requiere reserva.',
+        { stage: 'booking_validation', product_id: line.productId },
+      );
+    }
     if (product.requires_station && !b.station_id) {
       throw new VendixHttpException(ErrorCodes.STATION_012);
     }
-    if (!product.requires_station && b.provider_id) {
-      await this.assertProviderFree(tx, storeId, b);
+    const endDate = bookingEndDateFor(b.date!, b.start_time!, b.end_time!);
+    const { providerId } = await this.requestValidator.resolveProviderAndSlot(tx, {
+      storeId,
+      productId: line.productId,
+      bookingMode: product.booking_mode,
+      providerId: b.provider_id ?? null,
+      customerId,
+      date: b.date!,
+      startTime: b.start_time!,
+      endTime: b.end_time!,
+      endDate,
+    });
+    if (!product.requires_station && providerId) {
+      // A professional auto-assigned above was not in the lock keys: lock now.
+      if (!b.provider_id) await this.lockProviderDays(tx, storeId, [{ ...b, provider_id: providerId }]);
+      await this.assertProviderFree(tx, storeId, { ...b, provider_id: providerId });
     }
 
     const created = await tx.bookings.create({
@@ -110,18 +200,21 @@ export class OrderLineBookingsService {
         product_id: line.productId,
         product_variant_id: line.productVariantId ?? null,
         order_id: orderId,
-        cart_item_id: `oi-${line.orderItemId}`,
-        provider_id: b.provider_id ?? null,
+        // Same anchor the POS reads back (`assignOrderBookingsToLines`).
+        cart_item_id: orderLineCartItemId(line.orderItemId),
+        provider_id: providerId,
         date: new Date(b.date!),
         start_time: b.start_time!,
         end_time: b.end_time!,
+        // S21: a booking that crosses midnight ends on D+1; null = same day.
+        end_date: endDate ? new Date(endDate) : null,
         notes: b.notes ?? null,
         service_location_type: b.service_location_type ?? 'shop',
         channel: 'pos',
         status: 'confirmed',
         booking_number: await this.nextBookingNumber(tx, storeId, b.date!),
       },
-      select: { id: true },
+      select: { id: true, store_id: true, booking_number: true, customer_id: true, date: true, start_time: true },
     });
     if (product.requires_station) {
       // Throws STATION_008 when the station was taken meanwhile.
@@ -131,37 +224,205 @@ export class OrderLineBookingsService {
         productId: line.productId,
         productVariantId: line.productVariantId ?? null,
         stationId: b.station_id!,
-        providerId: b.provider_id ?? null,
+        providerId,
         date: b.date!,
         startTime: b.start_time!,
         endTime: b.end_time!,
+        endDate,
         excludeBookingId: created.id,
       });
     }
+    // Flujos P1.1: same outbox row `ReservationsService.create` writes.
+    await recordTriggerEvent(tx, 'booking.created', {
+      store_id: created.store_id,
+      booking_id: created.id,
+      booking_number: created.booking_number,
+      customer_id: created.customer_id,
+      date: created.date,
+      start_time: created.start_time,
+    });
     return created.id;
   }
 
   /**
+   * QUI-1089 (P1-1) — cancels the bookings of an order that still hold their
+   * slot (`pending`/`confirmed`) and releases their station/professional
+   * allocations, inside the caller's transaction. `keepBookingIds` are the
+   * bookings the order keeps (lines retained by `PUT /items`).
+   * `unclaimedLines`: kept lines that name no booking (a caller that does not
+   * round-trip `booking_id`, e.g. the AI `update_order_items` tool); each one
+   * keeps one booking WITHOUT station of its product/variant. Station lines
+   * always name their booking (SERVICE_BOOKING_001), so they never claim.
+   * `skipWithDeposit` leaves untouched a booking with deposit movements: its
+   * money is settled from the booking (`ReservationsService.cancel`).
+   * Returns the cancelled ids.
+   */
+  async cancelOrderBookings(
+    tx: Prisma.TransactionClient,
+    input: {
+      storeId: number;
+      orderId: number;
+      keepBookingIds?: Iterable<number>;
+      unclaimedLines?: ReadonlyArray<{ product_id?: number | null; product_variant_id?: number | null }>;
+      skipWithDeposit?: boolean;
+    },
+  ): Promise<number[]> {
+    const keep = new Set(input.keepBookingIds ?? []);
+    const active = await tx.bookings.findMany({
+      where: {
+        store_id: input.storeId,
+        order_id: input.orderId,
+        status: { in: [...CANCELLABLE_WITH_ORDER_STATES] },
+      },
+      select: { id: true, product_id: true, product_variant_id: true, product: { select: { requires_station: true } } },
+      orderBy: { id: 'asc' },
+    });
+    const claims = [...(input.unclaimedLines ?? [])];
+    let toCancel = active
+      .filter((booking) => {
+        if (keep.has(booking.id)) return false;
+        if (booking.product?.requires_station) return true;
+        const at = claims.findIndex(
+          (line) =>
+            line.product_id === booking.product_id &&
+            (line.product_variant_id ?? null) === (booking.product_variant_id ?? null),
+        );
+        if (at < 0) return true;
+        claims.splice(at, 1);
+        return false;
+      })
+      .map((booking) => booking.id);
+    if (toCancel.length > 0 && input.skipWithDeposit) {
+      const withDeposit = await tx.service_deposits.findMany({
+        where: { store_id: input.storeId, booking_id: { in: toCancel } },
+        select: { booking_id: true },
+      });
+      const held = new Set(withDeposit.map((d) => d.booking_id));
+      if (held.size > 0) {
+        this.logger.warn(
+          `Order ${input.orderId}: bookings ${[...held].join(',')} kept (deposit to settle from the booking)`,
+        );
+      }
+      toCancel = toCancel.filter((id) => !held.has(id));
+    }
+    for (const bookingId of toCancel) {
+      await this.allocationCoordinator.releaseBooking(tx, input.storeId, bookingId, 'cancelled');
+      await tx.bookings.update({
+        where: { id: bookingId },
+        data: { status: 'cancelled', updated_at: new Date() },
+      });
+    }
+    return toCancel;
+  }
+
+  /**
+   * Re-points the bookings the order keeps to the order lines recreated by
+   * `PUT /items`, so their `cart_item_id` keeps naming a live line.
+   */
+  async relinkKeptBookings(
+    tx: Prisma.TransactionClient,
+    input: { storeId: number; orderId: number; links: Array<{ bookingId: number; orderItemId: number }> },
+  ): Promise<void> {
+    for (const link of input.links) {
+      await tx.bookings.updateMany({
+        where: { id: link.bookingId, store_id: input.storeId, order_id: input.orderId },
+        data: { cart_item_id: orderLineCartItemId(link.orderItemId) },
+      });
+    }
+  }
+
+  /**
+   * `booking.created` (notification "Nueva Reserva") for bookings created in
+   * a transaction that has COMMITTED. Never throws: the sale is already done.
+   */
+  async announceCreated(bookingIds: number[], db: Pick<Prisma.TransactionClient, 'bookings'>): Promise<void> {
+    if (bookingIds.length === 0) return;
+    try {
+      const rows = await db.bookings.findMany({
+        where: { id: { in: bookingIds } },
+        select: {
+          id: true,
+          store_id: true,
+          booking_number: true,
+          date: true,
+          start_time: true,
+          channel: true,
+          customer: { select: { first_name: true, last_name: true } },
+          product: { select: { name: true } },
+        },
+      });
+      for (const booking of rows) {
+        this.eventEmitter.emit('booking.created', {
+          store_id: booking.store_id,
+          booking_id: booking.id,
+          booking_number: booking.booking_number,
+          customer_name: booking.customer
+            ? `${booking.customer.first_name} ${booking.customer.last_name}`
+            : 'Consumidor Final',
+          service_name: booking.product?.name,
+          date: booking.date.toISOString().slice(0, 10),
+          start_time: booking.start_time,
+          channel: booking.channel ?? 'pos',
+        });
+      }
+    } catch (error: unknown) {
+      this.logger.error(
+        `booking.created not announced for ${bookingIds.join(',')}: ${error instanceof Error ? error.message : error}`,
+      );
+    }
+  }
+
+  /**
+   * Transaction-scoped lock per (store, professional, day) for every day the
+   * slots touch (an overnight slot also locks D+1). Released on commit.
+   */
+  private async lockProviderDays(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    blocks: OrderLineBookingBlock[],
+  ): Promise<void> {
+    const keys = new Set<string>();
+    for (const b of blocks) {
+      if (!b.provider_id || !b.date || !b.start_time || !b.end_time) continue;
+      const day = b.date.slice(0, 10);
+      keys.add(`booking_provider:${storeId}:${b.provider_id}:${day}`);
+      const endDay = bookingEndDateFor(day, b.start_time, b.end_time);
+      if (endDay) keys.add(`booking_provider:${storeId}:${b.provider_id}:${endDay}`);
+    }
+    for (const key of [...keys].sort()) {
+      await tx.$executeRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1))', key);
+    }
+  }
+
+  /**
    * The professional may have been booked between scheduling and charging.
-   * Same-day slots only; an overnight slot is left to the scheduler.
+   * Compares real spans: a slot that crosses midnight, and bookings of the
+   * previous day that spill into this one, are seen.
    */
   private async assertProviderFree(
     tx: Prisma.TransactionClient,
     storeId: number,
     b: OrderLineBookingBlock,
   ): Promise<void> {
-    if (!(b.start_time! < b.end_time!)) return;
-    const taken = await tx.bookings.findFirst({
+    const day = b.date!.slice(0, 10);
+    const span = bookingMinuteSpan(
+      { date: day, start_time: b.start_time!, end_time: b.end_time! },
+      day,
+    );
+    if (span.endMin <= span.startMin) return;
+    const scanTo = bookingEndDateFor(day, b.start_time!, b.end_time!) ?? day;
+    const candidates = await tx.bookings.findMany({
       where: {
         store_id: storeId,
         provider_id: b.provider_id!,
-        date: new Date(b.date!),
         status: { in: [...PROVIDER_BUSY_STATES] },
-        start_time: { lt: b.end_time! },
-        end_time: { gt: b.start_time! },
+        // Bookings starting from the day before (they may spill past midnight)
+        // up to the slot's last day, plus multi-day ones still running.
+        ...bookingsOverlappingRangeWhere(addDaysToDateString(day, -1), scanTo),
       },
-      select: { id: true },
+      select: { id: true, date: true, end_date: true, start_time: true, end_time: true },
     });
+    const taken = candidates.find((other) => spansOverlap(span, bookingMinuteSpan(other, day)));
     if (taken) {
       throw new VendixHttpException(
         ErrorCodes.POS_BOOKING_SLOT_TAKEN,
@@ -189,23 +450,23 @@ export class OrderLineBookingsService {
   }
 }
 
+type SubmittedLine = {
+  product_id?: number | null;
+  product_variant_id?: number | null;
+  booking?: OrderLineBookingBlock | null;
+};
+type PersistedLine = { id: number; product_id: number | null; product_variant_id: number | null };
+
 /**
- * Pairs every submitted line that carries a `booking` with the order row
- * created for it. Rows of the same product/variant are paired in creation
- * order (ascending id), so two identical services keep one booking each.
+ * Order row created for each submitted line (index-aligned, null when none).
+ * Rows of the same product/variant are paired in creation order (ascending
+ * id): the order writers create the rows one by one in the order of the
+ * submitted lines, so two identical services keep one row each.
  */
-export function matchLineBookingsToOrderItems(
-  lines: ReadonlyArray<{
-    product_id?: number | null;
-    product_variant_id?: number | null;
-    booking?: OrderLineBookingBlock | null;
-  }>,
-  orderItems: ReadonlyArray<{
-    id: number;
-    product_id: number | null;
-    product_variant_id: number | null;
-  }>,
-): OrderLineBookingInput[] {
+export function pairLinesToOrderItems(
+  lines: ReadonlyArray<SubmittedLine>,
+  orderItems: ReadonlyArray<PersistedLine>,
+): Array<number | null> {
   const keyOf = (productId: number | null | undefined, variantId: number | null | undefined) =>
     `${productId ?? 'null'}:${variantId ?? 'null'}`;
   const rowsByKey = new Map<string, number[]>();
@@ -214,13 +475,27 @@ export function matchLineBookingsToOrderItems(
     rowsByKey.set(key, [...(rowsByKey.get(key) ?? []), row.id]);
   }
   const seenByKey = new Map<string, number>();
-  const result: OrderLineBookingInput[] = [];
-  for (const line of lines) {
+  return lines.map((line) => {
     const key = keyOf(line.product_id, line.product_variant_id);
     const seen = seenByKey.get(key) ?? 0;
     seenByKey.set(key, seen + 1);
-    if (!line.booking) continue;
-    const orderItemId = rowsByKey.get(key)?.[seen];
+    return rowsByKey.get(key)?.[seen] ?? null;
+  });
+}
+
+/**
+ * Pairs every submitted line that carries a `booking` with the order row
+ * created for it (see `pairLinesToOrderItems`).
+ */
+export function matchLineBookingsToOrderItems(
+  lines: ReadonlyArray<SubmittedLine>,
+  orderItems: ReadonlyArray<PersistedLine>,
+): OrderLineBookingInput[] {
+  const orderItemIds = pairLinesToOrderItems(lines, orderItems);
+  const result: OrderLineBookingInput[] = [];
+  lines.forEach((line, index) => {
+    if (!line.booking) return;
+    const orderItemId = orderItemIds[index];
     if (orderItemId == null || !line.product_id) {
       throw new VendixHttpException(
         ErrorCodes.POS_BOOKING_INVALID,
@@ -234,6 +509,6 @@ export function matchLineBookingsToOrderItems(
       productVariantId: line.product_variant_id ?? null,
       booking: line.booking,
     });
-  }
+  });
   return result;
 }

@@ -1,0 +1,130 @@
+import { BadRequestException, ConflictException } from '@nestjs/common';
+import { booking_mode_enum, Prisma } from '@prisma/client';
+import { AvailabilityService } from './availability.service';
+
+/**
+ * Read client the validator queries with: the request's scoped Prisma
+ * service, or the transaction that is about to write the booking.
+ */
+type BookingReadClient = Pick<Prisma.TransactionClient, 'provider_services'>;
+
+export interface BookingRequestCheck {
+  storeId: number;
+  productId: number;
+  bookingMode: booking_mode_enum | null | undefined;
+  providerId?: number | null;
+  customerId?: number | null;
+  date: string;
+  startTime: string;
+  endTime: string;
+  /** Day the slot ends (`YYYY-MM-DD`); null when it ends the same day. */
+  endDate?: string | null;
+  skipAvailabilityCheck?: boolean;
+  isOpenEnded?: boolean;
+  /** QUI-1060: a plan is sold by departures and seats, not by provider slots. */
+  isPlan?: boolean;
+}
+
+/**
+ * QUI-1089 — the professional and slot checks of `ReservationsService.create`
+ * (steps 2-4), extracted so every path that creates a booking applies the
+ * same rules: the reservations panel and the bookings created with a POS
+ * order (`OrderLineBookingsService`, inside the order transaction).
+ *
+ * - The chosen professional offers the service, is active and belongs to the
+ *   store in context (tenant scoping).
+ * - `provider_required` without a professional: the first free one is
+ *   assigned automatically.
+ * - The slot is available (business hours, capacity, the professional's
+ *   agenda) unless the service books freely or has no professionals.
+ * - The customer has no overlapping booking.
+ *
+ * Returns the professional the booking is written with and whether the slot
+ * was checked (the caller re-checks it inside its transaction).
+ */
+export class BookingRequestValidator {
+  constructor(private readonly availability: AvailabilityService) {}
+
+  async resolveProviderAndSlot(
+    db: BookingReadClient,
+    input: BookingRequestCheck,
+  ): Promise<{ providerId: number | null; availabilityChecked: boolean }> {
+    let resolvedProviderId: number | null = input.providerId ?? null;
+
+    if (input.providerId) {
+      const providerAssignment = await db.provider_services.findFirst({
+        where: {
+          provider_id: input.providerId,
+          product_id: input.productId,
+          provider: { store_id: input.storeId },
+        },
+        include: { provider: { select: { id: true, is_active: true } } },
+      });
+      if (!providerAssignment || !providerAssignment.provider.is_active) {
+        throw new BadRequestException(
+          'El proveedor especificado no ofrece este servicio o no esta activo',
+        );
+      }
+    } else if (
+      input.bookingMode === booking_mode_enum.provider_required &&
+      !input.skipAvailabilityCheck &&
+      !input.isOpenEnded &&
+      !input.isPlan
+    ) {
+      const serviceProviders = await db.provider_services.findMany({
+        where: { product_id: input.productId, provider: { store_id: input.storeId } },
+        include: { provider: { select: { id: true, is_active: true } } },
+      });
+      if (serviceProviders.some((sp) => sp.provider.is_active)) {
+        const availableProviders = await this.availability.getAvailableProvidersForSlot(
+          input.productId,
+          input.date,
+          input.startTime,
+          input.endTime,
+          undefined,
+          input.endDate,
+        );
+        if (availableProviders.length > 0) {
+          resolvedProviderId = availableProviders[0].id;
+        }
+        // Providers exist but none is free: the availability check below rejects.
+      }
+      // No providers configured at all: no provider validation (fallback).
+    }
+
+    const isFreeBooking = input.bookingMode === booking_mode_enum.free_booking;
+    const noProvidersConfigured = !resolvedProviderId && !input.providerId;
+    const shouldSkipAvailability =
+      !!input.skipAvailabilityCheck ||
+      isFreeBooking ||
+      noProvidersConfigured ||
+      !!input.isOpenEnded ||
+      !!input.isPlan;
+
+    if (!shouldSkipAvailability) {
+      const isAvailable = await this.availability.isSlotAvailable(
+        input.productId,
+        input.date,
+        input.startTime,
+        input.endTime,
+        resolvedProviderId ?? undefined,
+        undefined,
+        input.endDate,
+      );
+      if (!isAvailable) {
+        throw new ConflictException('El horario solicitado no esta disponible');
+      }
+    }
+
+    if (input.customerId) {
+      await this.availability.validateNoOverlapForCustomer(
+        input.customerId,
+        input.date,
+        input.startTime,
+        input.endTime,
+      );
+    }
+
+    return { providerId: resolvedProviderId, availabilityChecked: !shouldSkipAvailability };
+  }
+}

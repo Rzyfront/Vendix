@@ -139,6 +139,7 @@ import { ServiceAllocationCoordinator } from '../reservations/service-allocation
 import {
   OrderLineBookingsService,
   matchLineBookingsToOrderItems,
+  pairLinesToOrderItems,
 } from '../reservations/order-line-bookings.service';
 import { syncOrderPromotionUsage } from '../promotions/promotion-usage.util';
 import {
@@ -3780,7 +3781,7 @@ export class OrdersService {
     }
     const newLineBookingItems = dto.items.filter((item) => item.booking);
     if (newLineBookingItems.length > 0) {
-      if (!this.orderLineBookings) throw new VendixHttpException(ErrorCodes.STATION_012);
+      if (!this.orderLineBookings) throw new VendixHttpException(ErrorCodes.POS_BOOKING_UNAVAILABLE);
       for (const item of newLineBookingItems) {
         if (item.quantity !== 1 || !item.product_id || item.booking_id) {
           throw new VendixHttpException(
@@ -3835,6 +3836,8 @@ export class OrdersService {
     // a real shortfall. Declared outside the tx so it survives into the
     // final return below.
     const stockWarnings: InsufficientStockItem[] = [];
+    // QUI-1089: bookings created in the transaction, announced after commit.
+    let createdLineBookingIds: number[] = [];
     const finalOrder = await this.prisma.$transaction(async (tx) => {
       // ERR-07 / DB-14 — invariante "prepared + variantes exige variante".
       // Único enforcement centralizado (mismo helper que `create` y
@@ -3855,18 +3858,36 @@ export class OrdersService {
           },
         },
       });
-      const existingStationBookings = await tx.bookings.findMany({
-        where: { store_id: order.store_id, order_id: id, product: { requires_station: true }, status: { in: ['pending', 'confirmed'] } },
-        select: { id: true },
-      });
-      if (existingStationBookings.length > 0 && !this.allocationCoordinator) {
-        throw new VendixHttpException(ErrorCodes.STATION_012);
-      }
-      const retainedBookingIds = new Set(replacementBookingIds);
-      for (const existingBooking of existingStationBookings) {
-        if (!retainedBookingIds.has(existingBooking.id)) {
-          await this.allocationCoordinator!.releaseBooking(tx, order.store_id, existingBooking.id, 'cancelled');
-          await tx.bookings.update({ where: { id: existingBooking.id }, data: { status: 'cancelled', updated_at: new Date() } });
+      // QUI-1089 (P1-1): every active booking of the order (with or without
+      // station) whose line is not kept is cancelled and its allocation
+      // released: a removed line or an emptied cart leaves no booking holding
+      // the station or the professional.
+      const retainedBookingIds = dto.items
+        .map((item) => item.booking_id)
+        .filter((bookingId): bookingId is number => typeof bookingId === 'number');
+      if (this.orderLineBookings) {
+        await this.orderLineBookings.cancelOrderBookings(tx, {
+          storeId: order.store_id,
+          orderId: id,
+          keepBookingIds: retainedBookingIds,
+          unclaimedLines: dto.items.filter(
+            (item) => item.product_id != null && typeof item.booking_id !== 'number' && !item.booking,
+          ),
+        });
+      } else {
+        const existingStationBookings = await tx.bookings.findMany({
+          where: { store_id: order.store_id, order_id: id, product: { requires_station: true }, status: { in: ['pending', 'confirmed'] } },
+          select: { id: true },
+        });
+        if (existingStationBookings.length > 0 && !this.allocationCoordinator) {
+          throw new VendixHttpException(ErrorCodes.STATION_012);
+        }
+        const retained = new Set(retainedBookingIds);
+        for (const existingBooking of existingStationBookings) {
+          if (!retained.has(existingBooking.id)) {
+            await this.allocationCoordinator!.releaseBooking(tx, order.store_id, existingBooking.id, 'cancelled');
+            await tx.bookings.update({ where: { id: existingBooking.id }, data: { status: 'cancelled', updated_at: new Date() } });
+          }
         }
       }
 
@@ -4095,17 +4116,31 @@ export class OrdersService {
       // QUI-1089 — reservas nuevas de las líneas agendadas en el carrito.
       // Si una falla (estación u horario tomado), la transacción revierte
       // también las líneas: la orden queda como estaba.
-      if (newLineBookingItems.length > 0) {
+      // The lines were recreated: the kept bookings point to their new rows
+      // (`cart_item_id`, read by the POS) before the new ones are created.
+      if (this.orderLineBookings && (newLineBookingItems.length > 0 || retainedBookingIds.length > 0)) {
         const recreatedItems = await tx.order_items.findMany({
           where: { order_id: id },
           select: { id: true, product_id: true, product_variant_id: true },
         });
-        await this.orderLineBookings!.createForOrder(tx, {
+        const orderItemIdByLine = pairLinesToOrderItems(dto.items, recreatedItems);
+        await this.orderLineBookings.relinkKeptBookings(tx, {
           storeId: order.store_id,
           orderId: id,
-          customerId: order.customer_id,
-          lines: matchLineBookingsToOrderItems(dto.items, recreatedItems),
+          links: dto.items.flatMap((item, index) =>
+            typeof item.booking_id === 'number' && orderItemIdByLine[index] != null
+              ? [{ bookingId: item.booking_id, orderItemId: orderItemIdByLine[index]! }]
+              : [],
+          ),
         });
+        if (newLineBookingItems.length > 0) {
+          createdLineBookingIds = await this.orderLineBookings.createForOrder(tx, {
+            storeId: order.store_id,
+            orderId: id,
+            customerId: order.customer_id,
+            lines: matchLineBookingsToOrderItems(dto.items, recreatedItems),
+          });
+        }
       }
 
       // Update order totals
@@ -4186,6 +4221,8 @@ export class OrdersService {
       }
       throw error;
     });
+    // QUI-1089: "Nueva Reserva" only once the bookings are committed.
+    await this.orderLineBookings?.announceCreated(createdLineBookingIds, this.prisma);
     // QUI-995: lines added or removed -> re-sync the linked production orders.
     await requestProductionSaleSync(
       this.eventEmitter as any,

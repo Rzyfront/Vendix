@@ -172,6 +172,7 @@ import {
 import { mergeStoreSettingsWithDefaults } from '../../settings/defaults/default-store-settings';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import { releaseOrderPromotionUsage } from '../../promotions/promotion-usage.util';
+import { OrderLineBookingsService } from '../../reservations/order-line-bookings.service';
 
 type OrderState = order_state_enum;
 
@@ -535,6 +536,9 @@ export class OrderFlowService {
     // los specs históricos. Sin resolver, `emitLegPaymentReceivedEvents`
     // degrada a retención vacía (`logger.warn`), nunca falla el cobro.
     @Optional() private readonly withholdingFlow?: WithholdingFlowService,
+    // QUI-1089 (P1-1): cancelar la orden cancela sus reservas activas y
+    // libera estación/profesional en la misma transacción. Posición final.
+    @Optional() private readonly orderLineBookings?: OrderLineBookingsService,
   ) {}
 
   /**
@@ -8168,6 +8172,15 @@ export class OrderFlowService {
       // La venta no ocurrió: devuelve el uso de sus promociones para que no
       // agote el `usage_limit` (el historial en order_promotions se conserva).
       await releaseOrderPromotionUsage(tx, orderId);
+
+      // QUI-1089 (P1-1): la orden cancelada no deja reservas ocupando la
+      // estación o al profesional. Una reserva con anticipo se conserva: su
+      // dinero se liquida desde la reserva (`ReservationsService.cancel`).
+      await this.orderLineBookings?.cancelOrderBookings(tx, {
+        storeId: freshOrder.store_id,
+        orderId,
+        skipWithDeposit: true,
+      });
 
       // Winner (ADR-13): cancel pending attempts plus EVERY received leg
       // (`succeeded`/`captured`) — the cash legs the cash-out just returned

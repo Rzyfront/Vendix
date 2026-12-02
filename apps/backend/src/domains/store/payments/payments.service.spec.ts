@@ -1855,7 +1855,7 @@ describe('PaymentsService', () => {
       const booking = { date: '2030-01-10', start_time: '10:00', end_time: '11:00', station_id: 7 };
       const serviceItem = { ...item, item_type: 'product', product_id: 10 };
       beforeEach(() => {
-        (service as any).orderLineBookings = new OrderLineBookingsService({} as any);
+        (service as any).orderLineBookings = new OrderLineBookingsService({} as any, {} as any, {} as any);
       });
       afterEach(() => {
         delete (service as any).orderLineBookings;
@@ -7224,5 +7224,224 @@ describe('PaymentsService — notas por adición (QUI-994)', () => {
     expect((await validate(long)).length).toBeGreaterThan(0);
     const legacy = plainToInstance(PosOrderItemDto, { ...base, option_ids: [12] });
     expect(await validate(legacy)).toHaveLength(0);
+  });
+});
+
+/**
+ * QUI-1089 (P2-3, P2-1) — camino feliz de la venta POS nueva que trae
+ * `items[].booking`: la reserva nace en la misma transacción que la orden,
+ * pasa la puerta de estación y queda ligada; si la reserva falla, la orden no
+ * se crea. Cliente de transacción en memoria: cualquier modelo no
+ * configurado responde vacío.
+ */
+describe('PaymentsService.createOrUpdateOrderFromPos — servicio agendado en venta nueva (QUI-1089)', () => {
+  const STORE_ID = 1;
+  const user = { id: 1, roles: ['super_admin'] };
+  const stationBooking = { station_id: 7, provider_id: 4, date: '2030-01-10', start_time: '10:00', end_time: '11:00' };
+  const plainBooking = { provider_id: 5, date: '2030-01-10', start_time: '12:00', end_time: '13:00' };
+  const serviceItem = (productId: number, booking: Record<string, unknown>) => ({
+    item_type: 'product', product_id: productId, product_name: 'Servicio', quantity: 1,
+    unit_price: 50000, total_price: 50000, booking,
+  });
+  const dto = (overrides: Record<string, unknown> = {}) => ({
+    store_id: STORE_ID, currency: 'COP', customer_id: 9, requires_payment: true,
+    items: [serviceItem(10, stationBooking)], ...overrides,
+  });
+
+  const inMemoryTx = (settings: unknown = null) => {
+    const createdOrders: any[] = [];
+    const linkedBookings: any[] = [];
+    const fallback = (method: string) =>
+      jest.fn().mockResolvedValue(
+        method === 'findMany' ? [] : method === 'count' ? 0 : method.startsWith('update') || method.startsWith('delete') ? { count: 0 } : null,
+      );
+    const models: Record<string, any> = {
+      orders: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn(async ({ data }: any) => {
+          const order = {
+            id: 900, store_id: STORE_ID, customer_id: data.customer_id ?? 9, state: data.state ?? 'created',
+            grand_total: 50000, stores: { id: STORE_ID },
+            order_items: (data.order_items?.create ?? []).map((line: any, index: number) => ({
+              id: 61 + index, product_id: line.product_id ?? null, product_variant_id: line.product_variant_id ?? null, quantity: line.quantity ?? 1,
+            })),
+          };
+          createdOrders.push(order);
+          return order;
+        }),
+        update: jest.fn(async () => createdOrders[0]),
+        count: jest.fn().mockResolvedValue(0),
+      },
+      products: {
+        findMany: jest.fn(async ({ where }: any) =>
+          where?.requires_station ? [{ id: 10 }].filter((p) => (where.id?.in ?? []).includes(p.id)) : [],
+        ),
+      },
+      bookings: {
+        findMany: jest.fn(async ({ where }: any) =>
+          (where.id?.in ?? []).includes(501) ? [{ id: 501, product_id: 10, product_variant_id: null }] : [],
+        ),
+        updateMany: jest.fn(async (args: any) => {
+          linkedBookings.push(args);
+          return { count: 1 };
+        }),
+      },
+      service_allocations: {
+        findMany: jest.fn().mockResolvedValue([{ booking_id: 501 }]),
+      },
+      store_settings: { findUnique: jest.fn().mockResolvedValue(settings ? { settings } : null) },
+      stores: { findUnique: jest.fn().mockResolvedValue({ industries: ['retail'] }) },
+    };
+    const client: any = new Proxy(models, {
+      get(target, model: string | symbol) {
+        if (typeof model !== 'string' || model === 'then' || model === 'asymmetricMatch') return undefined;
+        if (model === '$queryRaw' || model === '$executeRaw') return jest.fn().mockResolvedValue([]);
+        if (typeof target[model] === 'function') return target[model];
+        if (!(model in target)) target[model] = {};
+        return new Proxy(target[model], {
+          get(delegate, method: string | symbol) {
+            if (typeof method !== 'string' || method === 'then' || method === 'asymmetricMatch') return undefined;
+            if (!(method in delegate)) delegate[method] = fallback(method);
+            return delegate[method];
+          },
+        });
+      },
+    });
+    return { client, createdOrders, linkedBookings };
+  };
+
+  let service: any;
+  let lineBookings: { assertBlock: jest.Mock; assertCustomer: jest.Mock; createForOrder: jest.Mock };
+
+  beforeEach(() => {
+    service = Object.create(PaymentsService.prototype);
+    service.logger = { warn: jest.fn(), log: jest.fn(), error: jest.fn(), debug: jest.fn() };
+    const real = new OrderLineBookingsService({} as any, {} as any, {} as any);
+    lineBookings = {
+      assertBlock: jest.fn((b, p) => real.assertBlock(b, p)),
+      assertCustomer: jest.fn((c, h) => real.assertCustomer(c, h)),
+      createForOrder: jest.fn().mockResolvedValue([501]),
+    };
+    service.orderLineBookings = lineBookings;
+    jest.spyOn(service, 'orderHasSerializedItems').mockResolvedValue(false);
+    jest.spyOn(service, 'generateOrderNumber').mockResolvedValue('POS-900');
+    jest.spyOn(service, 'buildPosOrderItem').mockImplementation(async (_tx: any, item: any) => ({
+      product_id: item.product_id, product_variant_id: null, product_name: 'Servicio',
+      quantity: 1, unit_price: 50000, total_price: 50000, tax_amount_item: 0,
+    }));
+    jest.spyOn(service, 'calculatePosPromotionQuote').mockResolvedValue({
+      total_discount: 0, order_promotions_snapshot: [], applied_promotions: [],
+    });
+    jest.spyOn(service, 'calculatePosCouponDiscount').mockResolvedValue({
+      coupon_id: null, coupon_code: null, discount_amount: 0,
+    });
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('crea la reserva con estación en la misma transacción, pasa la puerta de estación y la liga a la orden', async () => {
+    const { client, createdOrders, linkedBookings } = inMemoryTx();
+
+    const result = await service.createOrUpdateOrderFromPos(client, dto(), user);
+
+    expect(createdOrders).toHaveLength(1);
+    expect(lineBookings.createForOrder.mock.calls[0][0]).toBe(client);
+    expect(lineBookings.createForOrder).toHaveBeenCalledWith(expect.anything(), {
+      storeId: STORE_ID,
+      orderId: 900,
+      customerId: 9,
+      lines: [{ orderItemId: 61, productId: 10, productVariantId: null, booking: stationBooking }],
+    });
+    expect(lineBookings.createForOrder.mock.invocationCallOrder[0]).toBeGreaterThan(
+      client.orders.create.mock.invocationCallOrder[0],
+    );
+    // Station gate: the booking just created covers the station line.
+    expect(client.bookings.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: { in: [501] } }),
+    }));
+    expect(client.service_allocations.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ booking_id: { in: [501] } }),
+    }));
+    // The booking is born linked (createForOrder writes `order_id: 900`): no
+    // later link of client-supplied ids is needed.
+    expect(linkedBookings).toHaveLength(0);
+    expect(result.lineBookingIds).toEqual([501]);
+  });
+
+  it('si la reserva falla (estación tomada), la venta falla y no se crea ninguna reserva', async () => {
+    const { client } = inMemoryTx();
+    lineBookings.createForOrder.mockRejectedValue(new VendixHttpException(ErrorCodes.STATION_008));
+
+    await expect(service.createOrUpdateOrderFromPos(client, dto(), user)).rejects.toMatchObject({
+      errorCode: 'STATION_008',
+    });
+    // The error escapes the transaction callback, so Prisma rolls back the
+    // order created above: nothing reaches the booking link.
+    expect(client.bookings.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('processPosPayment: si createForOrder falla, la transacción revierte y no queda orden', async () => {
+    const committed: any[] = [];
+    const { client, createdOrders } = inMemoryTx();
+    lineBookings.createForOrder.mockRejectedValue(new VendixHttpException(ErrorCodes.POS_BOOKING_SLOT_TAKEN));
+    client.$transaction = jest.fn(async (fn: any) => {
+      const result = await fn(client);
+      committed.push(...createdOrders);
+      return result;
+    });
+    service.prisma = client;
+    service.sessionsService = { assertSessionForSales: jest.fn().mockResolvedValue(undefined) };
+    service.settingsService = { getSettings: jest.fn().mockResolvedValue({}) };
+    client.store_users.findFirst.mockResolvedValue({ user_id: 9 });
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: STORE_ID, organization_id: 1 } as any);
+
+    await expect(
+      service.processPosPayment(dto({ is_draft: true, requires_payment: false }), user),
+    ).rejects.toMatchObject({ errorCode: 'POS_BOOKING_SLOT_TAKEN' });
+    expect(committed).toHaveLength(0);
+  });
+
+  describe('P2-1: reservations.allow_bookings_without_payment', () => {
+    const draft = (items: unknown[]) => dto({ is_draft: true, requires_payment: false, items });
+
+    it('apagada: el borrador no crea la reserva del servicio SIN estación (como en develop)', async () => {
+      const { client } = inMemoryTx({ reservations: { allow_bookings_without_payment: false } });
+      await service.createOrUpdateOrderFromPos(client, draft([serviceItem(20, plainBooking)]), user);
+      expect(lineBookings.createForOrder).not.toHaveBeenCalled();
+    });
+
+    it('apagada: el borrador SÍ crea la del servicio con estación (nacía al agendar, QUI-649)', async () => {
+      const { client } = inMemoryTx({ reservations: { allow_bookings_without_payment: false } });
+      await service.createOrUpdateOrderFromPos(
+        client,
+        draft([serviceItem(20, plainBooking), serviceItem(10, stationBooking)]),
+        user,
+      );
+      expect(lineBookings.createForOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        lines: [{ orderItemId: 62, productId: 10, productVariantId: null, booking: stationBooking }],
+      }));
+    });
+
+    it('encendida (o sin configurar): el borrador crea la reserva sin estación', async () => {
+      const { client } = inMemoryTx();
+      await service.createOrUpdateOrderFromPos(client, draft([serviceItem(20, plainBooking)]), user);
+      expect(lineBookings.createForOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        lines: [{ orderItemId: 61, productId: 20, productVariantId: null, booking: plainBooking }],
+      }));
+    });
+
+    it('apagada: una venta cobrada (no borrador) crea la reserva sin estación', async () => {
+      const { client } = inMemoryTx({ reservations: { allow_bookings_without_payment: false } });
+      await service.createOrUpdateOrderFromPos(client, dto({ items: [serviceItem(20, plainBooking)] }), user);
+      expect(lineBookings.createForOrder).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('sin el servicio de reservas inyectado responde POS_BOOKING_UNAVAILABLE (no STATION_012)', async () => {
+    const { client } = inMemoryTx();
+    delete service.orderLineBookings;
+    await expect(service.createOrUpdateOrderFromPos(client, dto(), user)).rejects.toMatchObject({
+      errorCode: 'POS_BOOKING_UNAVAILABLE',
+    });
   });
 });

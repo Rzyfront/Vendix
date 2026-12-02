@@ -1358,6 +1358,32 @@ describe('OrderFlowService.cancelOrder — kitchenDisposition y reversa de hojas
     expect(order).toEqual(['production.sale_cancelled', 'release']);
   });
 
+  it('QUI-1089 (P1-1): cancelar la orden cancela sus reservas activas en la misma transacción', async () => {
+    const { service, prismaMock } = buildKitchenHarness('pending');
+    const lineBookings = { cancelOrderBookings: jest.fn().mockResolvedValue([31, 32]) };
+    (service as any).orderLineBookings = lineBookings;
+
+    await expect(service.cancelOrder(ORDER_ID, { reason })).resolves.toMatchObject({ state: 'cancelled' });
+
+    expect(lineBookings.cancelOrderBookings).toHaveBeenCalledWith(prismaMock, {
+      storeId: 100,
+      orderId: ORDER_ID,
+      skipWithDeposit: true,
+    });
+    // After the claim, inside the transaction that cancels the order.
+    expect(lineBookings.cancelOrderBookings.mock.invocationCallOrder[0]).toBeGreaterThan(
+      prismaMock.orders.updateMany.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('QUI-1089 (P1-1): si liberar las reservas falla, la cancelación de la orden falla completa', async () => {
+    const { service } = buildKitchenHarness('pending');
+    (service as any).orderLineBookings = {
+      cancelOrderBookings: jest.fn().mockRejectedValue(new Error('db down')),
+    };
+    await expect(service.cancelOrder(ORDER_ID, { reason })).rejects.toThrow('db down');
+  });
+
   it('QUI-995: sin productionDisposition la cancelación no se bloquea (la sugerencia la calcula el listener)', async () => {
     const { service, emitter } = buildKitchenHarness('pending');
     await expect(service.cancelOrder(ORDER_ID, { reason })).resolves.toMatchObject({ state: 'cancelled' });
