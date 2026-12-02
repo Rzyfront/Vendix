@@ -2,6 +2,7 @@ import {
   PRODUCTION_SALE_CANCELLED_EVENT,
   requestProductionSaleSync,
 } from '../../store/production/production-sale-sync';
+import { resolveVariantEffectivePrice } from '../../store/taxes/utils/final-price.util';
 import { isSaleNature } from '../../store/products/services/product-usage-nature.util';
 import { Injectable, Optional } from '@nestjs/common';
 import { EcommercePrismaService } from '../../../prisma/services/ecommerce-prisma.service';
@@ -1542,19 +1543,12 @@ export class CheckoutService {
           throw new VendixHttpException(ErrorCodes.ECOM_CART_002);
         }
       }
-      // `sale_price = 0` significa "sin oferta" (columna NOT NULL con
-      // default 0): `??` no salta el 0 y el preview cotizaba la línea en 0,
-      // lo que hacía fallar la validación con CPN_APPLY_001 ("no aplica a
-      // los productos") aunque el cupón sí aplicaba. Se cae al siguiente
-      // candidato cuando el valor es 0.
-      const priceCandidates = [
-        variant?.price_override,
-        variant?.sale_price,
-        product.sale_price,
-        product.base_price,
-      ];
-      const net =
-        priceCandidates.map((c) => Number(c ?? 0)).find((n) => n > 0) ?? 0;
+      // QUI-1090 r4 (P2-A): la vista previa cotiza con la misma escalera que
+      // el cobro (`resolveVariantEffectivePrice`, igual que el POS): respeta
+      // `is_on_sale`, salta los `0` (campo sin llenar) y aplica el factor de
+      // un servicio por hora. Antes armaba una escalera propia con la tarifa
+      // de una hora y el cupón mostraba un descuento o un mínimo equivocados.
+      const net = resolveVariantEffectivePrice(variant, product as any);
       lines.push({
         product_id: item.product_id,
         product_variant_id: item.product_variant_id ?? null,
