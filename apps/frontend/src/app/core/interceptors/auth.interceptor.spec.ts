@@ -234,6 +234,36 @@ describe('authInterceptorFn', () => {
       expect(sessionServiceSpy.terminateSession).not.toHaveBeenCalled();
     });
 
+    it('reintento con 401 cierra la sesión', () => {
+      authServiceSpy.refreshToken.and.returnValue(
+        of({ data: { access_token: 'new-token' } }) as any,
+      );
+
+      let captured: unknown = null;
+      let completed = false;
+      httpClient.post(`${API}/test`, {}).subscribe({
+        error: (err: unknown) => (captured = err),
+        complete: () => (completed = true),
+      });
+
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+      const retry = httpMock.expectOne(`${API}/test`);
+      expect(retry.request.headers.get('Authorization')).toBe(
+        'Bearer new-token',
+      );
+      retry.flush({}, { status: 401, statusText: 'Unauthorized' });
+
+      // Comportamiento anterior: sesión terminada y EMPTY (sin error al llamante).
+      expect(captured).toBeNull();
+      expect(completed).toBeTrue();
+      expect(sessionServiceSpy.terminateSession).toHaveBeenCalledWith(
+        'token_refresh_failed',
+      );
+      httpMock.expectNone(`${API}/test`);
+    });
+
     it('propaga el error de red del reintento sin cerrar la sesión', () => {
       authServiceSpy.refreshToken.and.returnValue(
         of({ data: { access_token: 'new-token' } }) as any,

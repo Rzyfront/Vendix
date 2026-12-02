@@ -213,7 +213,8 @@ function handle401Error(
   }
 
   // `handleRefreshFailure` envuelve SOLO los errores del refresco. El error
-  // del reintento de la petición original (502, 504, red caída…) se propaga
+  // del reintento de la petición original (502, 504, red caída…, salvo un
+  // 401, que cierra la sesión) se propaga
   // tal cual al llamante: el reintento pudo llegar al backend y escribir, así
   // que cerrar la sesión y completar en vacío haría creer al llamante que la
   // petición nunca salió.
@@ -226,7 +227,21 @@ function handle401Error(
       if (newToken) {
         refreshBlockedUntilMs = 0;
         updateTokensInAuthState(newToken, newRefreshToken);
-        return next(addTokenToRequest(request, newToken));
+        // Un 401 en el reintento, con el token recién emitido, significa que
+        // el backend rechaza la sesión renovada: se cierra como antes. El
+        // resto de errores del reintento (5xx, red caída) se propagan.
+        return next(addTokenToRequest(request, newToken)).pipe(
+          catchError((retryError: unknown) => {
+            if (
+              retryError instanceof HttpErrorResponse &&
+              retryError.status === 401
+            ) {
+              sessionService.terminateSession('token_refresh_failed');
+              return EMPTY;
+            }
+            return throwError(() => retryError);
+          }),
+        );
       }
 
       // Respuesta 2xx pero sin token: la sesión no se puede renovar y no hay
