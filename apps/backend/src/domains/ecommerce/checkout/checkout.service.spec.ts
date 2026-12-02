@@ -1209,7 +1209,7 @@ describe('CheckoutService - promotions and coupons', () => {
 
       expect(servicePlans.resolveBooking).toHaveBeenCalledWith(
         expect.objectContaining({ id: OPEN_SERVICE_ID }),
-        { date: '2026-11-02', departure_id: null, pax_adults: 4, pax_children: 0 },
+        { date: '2026-11-02', departure_id: null, pax_adults: 4, pax_children: 0, variant: null },
       );
       const data = prisma.orders.create.mock.calls[0][0].data;
       const line = data.order_items.create[0];
@@ -1220,6 +1220,82 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(reservations.create).toHaveBeenCalledWith(
         expect.objectContaining({ product_id: OPEN_SERVICE_ID, order_id: 1, pax_adults: 4, pax_children: 0, departure_id: undefined }),
       );
+    });
+
+    it('paquete con variante cobra la variante: el plan se resuelve con el precio de la variante y la línea conserva su variante', async () => {
+      mockPlanProduct({ base_price: 0 });
+      const { reservations } = mockBookingLinking();
+      reservations.create.mockResolvedValue({ id: 71 });
+      mockOrderCreate(1200000);
+      const variant = {
+        id: 71,
+        product_id: OPEN_SERVICE_ID,
+        price_override: 1200000,
+        is_on_sale: false,
+        sale_price: null,
+        service_pricing_type: null,
+        service_duration_minutes: null,
+      };
+      prisma.product_variants.findUnique.mockResolvedValue(variant);
+      servicePlans.resolveBooking.mockResolvedValue({ ...planResolution, paxAdults: 2, totalPax: 2, price: 1200000, unitPrice: 1200000, priceMode: 'per_group' });
+
+      await service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: OPEN_SERVICE_ID, product_variant_id: 71, quantity: 1 }],
+        bookings: [{ product_id: OPEN_SERVICE_ID, product_variant_id: 71, date: '2026-11-02', pax_adults: 2 }],
+      } as any);
+
+      expect(servicePlans.resolveBooking).toHaveBeenCalledWith(
+        expect.objectContaining({ id: OPEN_SERVICE_ID }),
+        expect.objectContaining({ variant: expect.objectContaining({ id: 71, price_override: 1200000 }) }),
+      );
+      const line = prisma.orders.create.mock.calls[0][0].data.order_items.create[0];
+      expect(Number(line.unit_price)).toBe(1200000);
+      expect(line.product_variant_id).toBe(71);
+    });
+
+    it('variante por hora de un producto Paquete no entra al flujo de plan', async () => {
+      mockPlanProduct();
+      const { reservations } = mockBookingLinking();
+      reservations.create.mockResolvedValue({ id: 72 });
+      mockOrderCreate(50000);
+      prisma.product_variants.findUnique.mockResolvedValue({
+        id: 72,
+        product_id: OPEN_SERVICE_ID,
+        price_override: 50000,
+        is_on_sale: false,
+        sale_price: null,
+        service_pricing_type: 'per_hour',
+        service_duration_minutes: 60,
+      });
+
+      await service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: OPEN_SERVICE_ID, product_variant_id: 72, quantity: 1 }],
+        bookings: [{ product_id: OPEN_SERVICE_ID, product_variant_id: 72, date: '2026-11-02', start_time: '10:00', end_time: '11:00' }],
+      } as any);
+
+      expect(servicePlans.resolveBooking).not.toHaveBeenCalled();
+      // The line is priced the ordinary way, with the chosen variant (not the plan total).
+      expect((service as any).storefrontPrice.resolveLine).toHaveBeenCalledWith(
+        expect.objectContaining({ variant: expect.objectContaining({ id: 72 }) }),
+      );
+    });
+
+    it('un paquete sin «Requiere reserva previa» y sin reservas se cobra normal: precio del catálogo y cantidad N', async () => {
+      mockPlanProduct({ requires_booking: false });
+      mockBookingLinking();
+      mockOrderCreate(2550000);
+
+      await service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: OPEN_SERVICE_ID, quantity: 3 }],
+      } as any);
+
+      expect(servicePlans.resolveBooking).not.toHaveBeenCalled();
+      const line = prisma.orders.create.mock.calls[0][0].data.order_items.create[0];
+      expect(Number(line.quantity)).toBe(3);
+      expect(Number(line.unit_price)).toBe(850000);
     });
 
     it('plan in cart: without its booking the checkout is rejected before any order', async () => {

@@ -14,8 +14,7 @@ import {
   OrderLineBookingsService,
   matchLineBookingsToOrderItems,
 } from '../reservations/order-line-bookings.service';
-import { isGroupPackage } from '@common/utils/service-rules.util';
-import { planLineName } from '../reservations/service-plans/service-plan-pricing.util';
+import { isPlanSale, planLineName } from '../reservations/service-plans/service-plan-pricing.util';
 import { ScheduledOrdersService } from '../scheduled-orders/scheduled-orders.service';
 import {
   OptionPricingService,
@@ -4554,6 +4553,8 @@ export class PaymentsService {
         // ecommerce y reservas (`resolveServicePriceFactor`).
         service_pricing_type: true,
         service_duration_minutes: true,
+        // A package is a plan only when it is booked.
+        requires_booking: true,
       },
     });
 
@@ -4597,10 +4598,11 @@ export class PaymentsService {
     // QUI-1060 modo Plan: a group package scheduled in the cart is priced by the server (group size,
     // departure, price mode); the client price never counts. Same resolution the booking will use.
     const planQuote =
-      item.booking && isGroupPackage(product) && this.orderLineBookings
+      item.booking && isPlanSale(product, variant) && this.orderLineBookings
         ? await this.orderLineBookings.quotePlanLine(tx, {
             storeId: dtoStoreId,
             productId: product.id,
+            productVariantId: variant?.id ?? null,
             block: item.booking,
           })
         : null;

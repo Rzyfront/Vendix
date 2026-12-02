@@ -1,4 +1,4 @@
-import { planBookingFields } from '../../../../../shared/utils/plan-quote.util';
+import { isBookedPlan, planBookingFields } from '../../../../../shared/utils/plan-quote.util';
 import {
   Component,
   ChangeDetectionStrategy,
@@ -3386,7 +3386,7 @@ export class CheckoutComponent implements OnInit {
       return (this.cart()?.items ?? []).flatMap((item) => {
         const booking = selections.get(this.getBookingKey(item));
         // A group package (plan) costs the server quote for its people (S14), the price checkout charges.
-        if (item.product?.service_pricing_type === 'package') {
+        if (isBookedPlan(item.product)) {
           if (!booking?.date || booking.pax_adults == null) return [];
           return [{ key: this.getBookingKey(item), item, booking: { ...booking, start_time: booking.start_time ?? '' }, plan: true }];
         }
@@ -3412,6 +3412,7 @@ export class CheckoutComponent implements OnInit {
                           departure_id: r.booking.departure_id ?? undefined,
                           pax_adults: r.booking.pax_adults ?? 1,
                           pax_children: r.booking.pax_children ?? 0,
+                          ...(r.item.product_variant_id ? { product_variant_id: r.item.product_variant_id } : {}),
                         })
                         .pipe(
                           map((quote): [string, number] | null => [r.key, Number(quote.price)]),

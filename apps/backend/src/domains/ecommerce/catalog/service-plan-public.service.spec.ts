@@ -32,6 +32,7 @@ const PLAN = {
   is_sellable: true,
   product_type: 'service',
   service_pricing_type: 'package',
+  requires_booking: true,
   plan_departure_mode: 'both',
   plan_min_pax: 2,
   plan_max_pax: 8,
@@ -45,6 +46,7 @@ function build() {
     { ...PLAN, id: 10, store_id: 1, plan_duration_days: 3, plan_duration_nights: 2 },
     { ...PLAN, id: 11, store_id: 1, service_pricing_type: 'per_hour', plan_duration_days: null },
     { ...PLAN, id: 12, store_id: 1, plan_duration_days: 2, available_for_ecommerce: false },
+    { ...PLAN, id: 14, store_id: 1, requires_booking: false, plan_duration_days: 2 },
     { ...PLAN, id: 20, store_id: 2, plan_duration_days: 2 },
     // Paquete por horas (8 h): fecha + hora + personas, sin regreso.
     { ...PLAN, id: 13, store_id: 1, name: 'Pasa Día', plan_duration_days: 1, service_duration_minutes: 480, service_duration_unit: 'hour', plan_price_mode: 'per_person', base_price: 100_000, plan_departure_mode: 'on_demand', plan_min_pax: 1 },
@@ -82,8 +84,13 @@ function build() {
       scoped(rows).filter((r) => matches(r, where)).map((r) => project(r, select)),
     ),
   });
+  const variants: Row[] = [
+    { id: 71, store_id: 1, product_id: 10, service_pricing_type: null, price_override: 1_200_000, is_on_sale: false, sale_price: null },
+    { id: 72, store_id: 1, product_id: 10, service_pricing_type: 'per_hour', price_override: 50_000, is_on_sale: false, sale_price: null },
+  ];
   const prisma: any = {
     products: delegate(products),
+    product_variants: delegate(variants),
     service_plan_pax_prices: delegate(tiers),
     service_plan_departures: delegate(departures),
     service_plan_activities: delegate(activities),
@@ -164,6 +171,23 @@ describe('ServicePlanPublicService (QUI-1060 F2)', () => {
 
 
 describe('ServicePlanPublicService.quotePlan (S7)', () => {
+  it('cotiza con el precio de la variante elegida', async () => {
+    const quote = await build().quotePlan(10, { date: '2099-07-01', pax_adults: 3, product_variant_id: 71 });
+    expect(quote).toMatchObject({ price: 1_200_000, unit_price: 1_200_000 });
+  });
+
+  it('una variante por hora de un producto Paquete no entra al flujo de plan', async () => {
+    await expect(build().quotePlan(10, { date: '2099-07-01', pax_adults: 2, product_variant_id: 72 })).rejects.toMatchObject({
+      errorCode: 'PROD_FIND_001',
+    });
+  });
+
+  it('un paquete sin «Requiere reserva previa» no es plan: no se cotiza ni tiene ficha', async () => {
+    const svc = build();
+    await expect(svc.quotePlan(14, { date: '2099-07-01', pax_adults: 2 })).rejects.toMatchObject({ errorCode: 'PROD_FIND_001' });
+    await expect(svc.getPublicPlan(14)).rejects.toMatchObject({ errorCode: 'PROD_FIND_001' });
+  });
+
   beforeEach(() => {
     domainStoreId = 1;
   });

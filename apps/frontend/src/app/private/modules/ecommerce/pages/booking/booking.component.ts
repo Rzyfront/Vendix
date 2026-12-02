@@ -36,9 +36,9 @@ import { IconComponent } from '../../../../../shared/components/icon/icon.compon
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { CurrencyPipe } from '../../../../../shared/pipes/currency';
 import { toLocalDateString } from '../../../../../shared/utils/date.util';
-import { isGroupPackage as isGroupPackageService } from '../../../../../shared/utils/service-rules.util';
 import {
   PlanQuote,
+  isBookedPlan,
   planBookingFields,
   planPaxError,
   planPaxLimits,
@@ -149,6 +149,7 @@ export class BookingComponent implements OnInit {
           toPaxCount(this.paxAdults()),
           toPaxCount(this.paxChildren()),
           this.departureId() ?? '',
+          this.selectedVariantId() ?? '',
         ].join('|');
       }),
     )
@@ -161,7 +162,7 @@ export class BookingComponent implements OnInit {
             this.planQuoting.set(false);
             return EMPTY;
           }
-          const [productId, date, adults, children, departure] = key.split('|');
+          const [productId, date, adults, children, departure, variant] = key.split('|');
           this.planQuoting.set(true);
           return this.catalogService
             .quotePlan(Number(productId), {
@@ -169,6 +170,7 @@ export class BookingComponent implements OnInit {
               pax_adults: Number(adults),
               pax_children: Number(children),
               ...(departure ? { departure_id: Number(departure) } : {}),
+              ...(variant ? { product_variant_id: Number(variant) } : {}),
             })
             .pipe(
               catchError((err) => {
@@ -248,7 +250,7 @@ export class BookingComponent implements OnInit {
   // --- Group package (plan): people, event, itinerary and the server quote ---
   readonly plan = signal<PublicServicePlan | null>(null);
   readonly isPlan = computed(
-    () => this.product()?.is_plan === true || isGroupPackageService(this.product()),
+    () => isBookedPlan(this.product()),
   );
   readonly paxAdults = signal(1);
   readonly paxChildren = signal(0);
@@ -569,7 +571,7 @@ export class BookingComponent implements OnInit {
             this.isFreeBooking.set(
               response.data.booking_mode === 'free_booking',
             );
-            if (response.data.is_plan === true || isGroupPackageService(response.data)) {
+            if (isBookedPlan(response.data)) {
               this.loadPlan();
             }
           }

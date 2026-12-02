@@ -5266,7 +5266,7 @@ describe('OrdersService', () => {
           items: [{ ...serviceLine, unit_price: 1, total_price: 1, final_unit_price: 1, booking: planBlock }],
         } as any);
 
-        expect(lineBookings.quotePlanLine).toHaveBeenCalledWith(mockPrismaService, { storeId: 1, productId: 1, block: planBlock });
+        expect(lineBookings.quotePlanLine).toHaveBeenCalledWith(mockPrismaService, { storeId: 1, productId: 1, productVariantId: null, block: planBlock });
         const created = mockPrismaService.order_items.create.mock.calls[0][0].data;
         expect(created).toMatchObject({
           product_name: 'Expedición Cabo de la Vela (4 personas × $850.000)',
@@ -5274,6 +5274,19 @@ describe('OrdersService', () => {
         });
         expect(Number(created.unit_price)).toBe(3400000);
         expect(Number(created.total_price)).toBe(3400000);
+      });
+
+      it('modo Plan con variante: la cotización del plan lleva la variante de la línea', async () => {
+        arrangeBooking();
+        const planBlock = { date: '2030-01-10', pax_adults: 4 };
+        await (service as any).applyPlanLinePricing(1, [
+          { product_id: 1, product_variant_id: 71, booking: planBlock, unit_price: 1 },
+        ]);
+
+        expect(lineBookings.quotePlanLine).toHaveBeenCalledWith(
+          mockPrismaService,
+          expect.objectContaining({ productId: 1, productVariantId: 71 }),
+        );
       });
 
       it('si la reserva falla (horario tomado), el PUT falla completo', async () => {

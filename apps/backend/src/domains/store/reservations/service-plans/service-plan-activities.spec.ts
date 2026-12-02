@@ -33,10 +33,10 @@ function matches(row: Row, where: Row = {}): boolean {
 
 function buildDb() {
   const products: Row[] = [
-    { id: 10, store_id: 1, state: 'active', product_type: 'service', service_pricing_type: 'package', plan_duration_days: 3, plan_duration_nights: 2, plan_departure_mode: 'both', plan_min_pax: 1, plan_max_pax: 8 },
+    { id: 10, store_id: 1, state: 'active', product_type: 'service', service_pricing_type: 'package', requires_booking: true, plan_duration_days: 3, plan_duration_nights: 2, plan_departure_mode: 'both', plan_min_pax: 1, plan_max_pax: 8 },
     { id: 11, store_id: 1, state: 'active', product_type: 'service', service_pricing_type: 'per_hour', plan_duration_days: null },
-    { id: 12, store_id: 1, state: 'active', product_type: 'service', service_pricing_type: 'package', plan_duration_days: null, service_duration_minutes: 480, service_duration_unit: 'hour', plan_price_mode: 'per_person', plan_departure_mode: 'on_demand' },
-    { id: 20, store_id: 2, state: 'active', product_type: 'service', service_pricing_type: 'package', plan_duration_days: 2, plan_departure_mode: 'fixed' },
+    { id: 12, store_id: 1, state: 'active', product_type: 'service', service_pricing_type: 'package', requires_booking: true, plan_duration_days: null, service_duration_minutes: 480, service_duration_unit: 'hour', plan_price_mode: 'per_person', plan_departure_mode: 'on_demand' },
+    { id: 20, store_id: 2, state: 'active', product_type: 'service', service_pricing_type: 'package', requires_booking: true, plan_duration_days: 2, plan_departure_mode: 'fixed' },
   ];
   const providers: Row[] = [
     { id: 5, store_id: 1 },

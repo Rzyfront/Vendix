@@ -57,6 +57,7 @@ type BookingRow = {
     id: number;
     name: string | null;
     service_pricing_type: string | null;
+    requires_booking?: boolean | null;
     plan_duration_days: number | null;
     service_duration_minutes?: number | null;
     service_duration_unit?: string | null;
@@ -218,6 +219,7 @@ export class ServicePlanTasksService {
             id: true,
             name: true,
             service_pricing_type: true,
+            requires_booking: true,
             plan_duration_days: true,
             service_duration_minutes: true,
             service_duration_unit: true,

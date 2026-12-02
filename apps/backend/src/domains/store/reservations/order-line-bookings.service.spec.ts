@@ -391,7 +391,7 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
 
         expect(servicePlans.resolveBooking).toHaveBeenCalledWith(
           expect.objectContaining({ id: 30 }),
-          { date: '2030-01-10', departure_id: 8, pax_adults: 3, pax_children: 1 },
+          { date: '2030-01-10', departure_id: 8, pax_adults: 3, pax_children: 1, variant: null },
         );
         expect(db.state.bookings).toEqual([
           expect.objectContaining({
@@ -431,7 +431,76 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
           departure_id: 8,
           pax_adults: 2,
           pax_children: null,
+          variant: null,
         });
+      });
+
+      it('paquete con variante: la reserva resuelve el plan con el precio de la variante', async () => {
+        const variant = { id: 71, product_id: 30, service_pricing_type: null, price_override: 1200000, is_on_sale: false, sale_price: null };
+        const db = memoryDb({ products: [plan], providerServices, variants: [variant] });
+        const { service, servicePlans } = build({ resolveBooking: jest.fn().mockResolvedValue(resolution) });
+
+        await db.$transaction((tx) =>
+          service.createForOrder(tx, {
+            storeId: STORE,
+            orderId: 1,
+            customerId: 9,
+            lines: [{ ...planLine, productVariantId: 71 }],
+          }),
+        );
+
+        expect(servicePlans.resolveBooking).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 30 }),
+          expect.objectContaining({ variant: expect.objectContaining({ id: 71, price_override: 1200000 }) }),
+        );
+      });
+
+      it('variante por hora de un producto Paquete no entra al flujo de plan', async () => {
+        const variant = { id: 72, product_id: 30, service_pricing_type: 'per_hour', price_override: 50000, is_on_sale: false, sale_price: null };
+        const db = memoryDb({ products: [{ ...plan, booking_mode: 'free_booking' }], providerServices, variants: [variant] });
+        const { service, servicePlans } = build({ resolveBooking: jest.fn() });
+
+        await expect(
+          db.$transaction((tx) =>
+            service.quotePlanLine(tx, {
+              storeId: STORE,
+              productId: 30,
+              productVariantId: 72,
+              block: { date: '2030-01-10', pax_adults: 2 },
+            }),
+          ),
+        ).resolves.toBeNull();
+        expect(servicePlans.resolveBooking).not.toHaveBeenCalled();
+      });
+
+      it('quotePlanLine pasa la variante elegida; un paquete sin reserva previa no es plan', async () => {
+        const variant = { id: 71, product_id: 30, service_pricing_type: null, price_override: 1200000, is_on_sale: false, sale_price: null };
+        const db = memoryDb({
+          products: [plan, { ...plan, id: 31, requires_booking: false }],
+          providerServices,
+          variants: [variant],
+        });
+        const { service, servicePlans } = build({ resolveBooking: jest.fn().mockResolvedValue(resolution) });
+
+        const quoted = await db.$transaction((tx) =>
+          service.quotePlanLine(tx, {
+            storeId: STORE,
+            productId: 30,
+            productVariantId: 71,
+            block: { date: '2030-01-10', pax_adults: 2 },
+          }),
+        );
+        expect(quoted).toMatchObject({ price: 3400000, productName: 'Servicio' });
+        expect(servicePlans.resolveBooking).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ variant: expect.objectContaining({ id: 71 }) }),
+        );
+
+        await expect(
+          db.$transaction((tx) =>
+            service.quotePlanLine(tx, { storeId: STORE, productId: 31, block: { date: '2030-01-10', pax_adults: 2 } }),
+          ),
+        ).resolves.toBeNull();
       });
 
       it('un grupo por encima del máximo se rechaza con SERVICE_PLAN_010 y no queda reserva', async () => {

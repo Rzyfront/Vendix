@@ -1,4 +1,5 @@
 import {
+  isBookedPlan,
   planBookingFields,
   planLineName,
   planPaxError,
@@ -8,6 +9,16 @@ import {
 } from './plan-quote.util';
 
 describe('plan-quote.util', () => {
+  it('isBookedPlan: un paquete es plan solo si se agenda; el flag is_plan del servidor manda', () => {
+    expect(isBookedPlan({ service_pricing_type: 'package', requires_booking: true })).toBe(true);
+    expect(isBookedPlan({ service_pricing_type: 'package', requires_booking: false })).toBe(false);
+    expect(isBookedPlan({ service_pricing_type: 'package' })).toBe(false);
+    expect(isBookedPlan({ service_pricing_type: 'per_hour', requires_booking: true })).toBe(false);
+    expect(isBookedPlan({ is_plan: true, service_pricing_type: null })).toBe(true);
+    expect(isBookedPlan({ is_plan: false, service_pricing_type: 'package', requires_booking: true })).toBe(false);
+    expect(isBookedPlan(null)).toBe(false);
+  });
+
   it('normaliza los límites del plan', () => {
     expect(planPaxLimits(null, null)).toEqual({ min: 1, max: null });
     expect(planPaxLimits(2, 10)).toEqual({ min: 2, max: 10 });

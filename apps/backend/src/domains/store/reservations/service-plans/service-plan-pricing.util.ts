@@ -1,5 +1,6 @@
 import { addDaysToDateString } from '@common/utils/schedule-window.util';
 import { isGroupPackage } from '@common/utils/service-rules.util';
+import { resolveVariantEffectivePrice } from '../../taxes/utils/final-price.util';
 
 /**
  * Modo Plan: reglas puras (sin base de datos) de un paquete de grupo. El servicio
@@ -21,15 +22,77 @@ export type PlanPriceMode = 'per_group' | 'per_person';
 export interface PlanProductFields {
   service_pricing_type?: string | null;
   plan_duration_days?: number | null;
+  /** A package is a plan only when it is booked (`requires_booking`). */
+  requires_booking?: boolean | null;
+}
+
+/** Variant fields that change how a plan is sold: pricing type override and price. */
+export interface PlanVariantFields {
+  service_pricing_type?: string | null;
+  price_override?: number | string | { toString(): string } | null;
+  is_on_sale?: boolean | null;
+  sale_price?: number | string | { toString(): string } | null;
 }
 
 /**
- * Modo Plan = servicio con precio tipo paquete, en cualquier unidad de duración
- * (días, horas o minutos). Para lo exclusivo de varios días (regreso, noches,
- * reserva sin hora) usa `isMultiDayPlan`.
+ * Modo Plan = servicio con precio tipo paquete que se agenda (`requires_booking`),
+ * en cualquier unidad de duración (días, horas o minutos). Un paquete sin reserva
+ * previa se vende como cualquier producto. Para lo exclusivo de varios días
+ * (regreso, noches, reserva sin hora) usa `isMultiDayPlan`.
  */
 export function isPlanProduct(product: PlanProductFields | null | undefined): boolean {
-  return isGroupPackage(product);
+  return isGroupPackage(product) && product?.requires_booking === true;
+}
+
+/**
+ * Plan sale = a plan product sold with this variant. A variant that overrides the
+ * pricing type to anything other than `package` (for example hourly) is not a plan.
+ */
+export function isPlanSale(
+  product: PlanProductFields | null | undefined,
+  variant?: PlanVariantFields | null,
+): boolean {
+  if (!isPlanProduct(product)) return false;
+  const variantType = variant?.service_pricing_type ?? null;
+  return variantType == null || variantType === 'package';
+}
+
+/**
+ * Unit price of a plan: what the product would sell at without plans (the chosen
+ * variant's price, else the product sale price when on sale, else the base price).
+ * Same cascade the shelf, POS and checkout use.
+ */
+export function planUnitPriceOf(
+  product: { base_price?: number | string | { toString(): string } | null; is_on_sale?: boolean | null; sale_price?: number | string | { toString(): string } | null },
+  variant?: PlanVariantFields | null,
+): number {
+  const num = (v: unknown) => (v == null ? null : Number(String(v)));
+  return resolveVariantEffectivePrice(
+    variant
+      ? {
+          is_on_sale: !!variant.is_on_sale,
+          sale_price: num(variant.sale_price),
+          price_override: num(variant.price_override),
+        }
+      : null,
+    {
+      base_price: num(product.base_price),
+      is_on_sale: !!product.is_on_sale,
+      sale_price: num(product.sale_price),
+    },
+  );
+}
+
+/**
+ * End time (`HH:mm`) of an hourly or minute-long plan: start + duration, wrapping
+ * past midnight. `null` when there is no start or duration.
+ */
+export function planEndTime(startTime: string | null | undefined, durationMinutes: number | null | undefined): string | null {
+  const minutes = Number(durationMinutes ?? 0);
+  const match = /^(\d{2}):(\d{2})/.exec(startTime ?? '');
+  if (!match || !(minutes > 0)) return null;
+  const endMin = (Number(match[1]) * 60 + Number(match[2]) + minutes) % 1440;
+  return `${String(Math.floor(endMin / 60)).padStart(2, '0')}:${String(endMin % 60).padStart(2, '0')}`;
 }
 
 /**

@@ -90,7 +90,7 @@ import { ProductsService } from '../products/products.service';
     RentalPrepayService,
     RentalPrepayPaidListener,
     RentalPrepayHoldExpiryJob,
-    ServicePlansService,
+    // ServicePlansService comes from ServiceAllocationModule (single owner).
     ServicePlanTasksService,
     ServicePlanTasksListener,
   ],
@@ -105,7 +105,6 @@ import { ProductsService } from '../products/products.service';
     BusinessHoursService,
     ProvidersService,
     ProviderAvailabilityService,
-    ServicePlansService,
   ],
 })
 export class ReservationsModule implements OnModuleInit {
@@ -119,7 +118,7 @@ export class ReservationsModule implements OnModuleInit {
     private readonly providerScheduleService: ProviderScheduleService,
     private readonly businessHoursService: BusinessHoursService,
     // Configuración de servicios y modo Plan desde Vex: ProductsService llega
-    // por ProductsModule (ya importado) y ServicePlansService es local.
+    // por ProductsModule (ya importado) y ServicePlansService llega por ServiceAllocationModule.
     private readonly productsService: ProductsService,
     private readonly servicePlansService: ServicePlansService,
   ) {}

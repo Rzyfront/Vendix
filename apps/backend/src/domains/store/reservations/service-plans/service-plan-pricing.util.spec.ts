@@ -4,7 +4,10 @@ import {
   findOverlappingTiers,
   isMultiDayPlan,
   isPlanProduct,
+  isPlanSale,
+  planEndTime,
   planLineName,
+  planUnitPriceOf,
   planReturnDate,
   resolvePlanPrice,
 } from './service-plan-pricing.util';
@@ -17,12 +20,69 @@ describe('service-plan-pricing.util (QUI-1060 modo Plan)', () => {
   ];
 
   describe('isPlanProduct', () => {
-    it('todo paquete es plan, en cualquier unidad de duración', () => {
-      expect(isPlanProduct({ service_pricing_type: 'package', plan_duration_days: 3 })).toBe(true);
-      expect(isPlanProduct({ service_pricing_type: 'package', plan_duration_days: null })).toBe(true);
-      expect(isPlanProduct({ service_pricing_type: 'per_hour', plan_duration_days: 3 })).toBe(false);
-      expect(isPlanProduct({ service_pricing_type: null, plan_duration_days: null })).toBe(false);
+    it('todo paquete que se agenda es plan, en cualquier unidad de duración', () => {
+      expect(isPlanProduct({ service_pricing_type: 'package', plan_duration_days: 3, requires_booking: true })).toBe(true);
+      expect(isPlanProduct({ service_pricing_type: 'package', plan_duration_days: null, requires_booking: true })).toBe(true);
+      expect(isPlanProduct({ service_pricing_type: 'per_hour', plan_duration_days: 3, requires_booking: true })).toBe(false);
+      expect(isPlanProduct({ service_pricing_type: null, plan_duration_days: null, requires_booking: true })).toBe(false);
       expect(isPlanProduct(null)).toBe(false);
+    });
+
+    it('un paquete sin «Requiere reserva previa» no es plan', () => {
+      expect(isPlanProduct({ service_pricing_type: 'package', plan_duration_days: 3, requires_booking: false })).toBe(false);
+      expect(isPlanProduct({ service_pricing_type: 'package', plan_duration_days: 3 })).toBe(false);
+    });
+  });
+
+  describe('isPlanSale', () => {
+    const pkg = { service_pricing_type: 'package', requires_booking: true };
+
+    it('un paquete agendado sin variante, o con variante sin tipo propio, es plan', () => {
+      expect(isPlanSale(pkg)).toBe(true);
+      expect(isPlanSale(pkg, { service_pricing_type: null })).toBe(true);
+      expect(isPlanSale(pkg, { service_pricing_type: 'package' })).toBe(true);
+    });
+
+    it('una variante por hora de un producto Paquete no entra al flujo de plan', () => {
+      expect(isPlanSale(pkg, { service_pricing_type: 'per_hour' })).toBe(false);
+    });
+
+    it('un producto que no es plan nunca lo es por su variante', () => {
+      expect(isPlanSale({ service_pricing_type: 'package', requires_booking: false }, { service_pricing_type: 'package' })).toBe(false);
+    });
+  });
+
+  describe('planUnitPriceOf', () => {
+    it('sin variante: precio de oferta del producto si está en oferta, si no el base', () => {
+      expect(planUnitPriceOf({ base_price: '850000' })).toBe(850000);
+      expect(planUnitPriceOf({ base_price: 850000, is_on_sale: true, sale_price: 700000 })).toBe(700000);
+      expect(planUnitPriceOf({ base_price: 850000, is_on_sale: false, sale_price: 700000 })).toBe(850000);
+    });
+
+    it('con variante: manda el precio de la variante', () => {
+      expect(planUnitPriceOf({ base_price: 0 }, { price_override: '1200000' })).toBe(1200000);
+      expect(planUnitPriceOf({ base_price: 850000, is_on_sale: true, sale_price: 700000 }, { price_override: 1200000 })).toBe(1200000);
+    });
+
+    it('base 0 y sin variante con precio: 0 (el plan no se vende gratis)', () => {
+      expect(planUnitPriceOf({ base_price: 0 }, { price_override: null })).toBe(0);
+    });
+  });
+
+  describe('planEndTime', () => {
+    it('suma la duración a la hora de inicio', () => {
+      expect(planEndTime('09:00', 480)).toBe('17:00');
+      expect(planEndTime('08:30', 90)).toBe('10:00');
+    });
+
+    it('pasa de medianoche', () => {
+      expect(planEndTime('23:00', 120)).toBe('01:00');
+    });
+
+    it('sin inicio o sin duración no hay fin', () => {
+      expect(planEndTime(null, 60)).toBeNull();
+      expect(planEndTime('09:00', 0)).toBeNull();
+      expect(planEndTime('09:00', null)).toBeNull();
     });
   });
 

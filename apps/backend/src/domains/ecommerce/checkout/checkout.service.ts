@@ -56,7 +56,7 @@ import {
   resolveLooseUnitFallbacks,
   resolvePublicSaleUnitSelections,
 } from '../../store/products/services/public-sale-unit.util';
-import { StorefrontPriceService } from '../shared/services/storefront-price.service';
+import { StorefrontPriceService, type StorefrontLineProduct } from '../shared/services/storefront-price.service';
 import { Logger, BadRequestException, NotFoundException } from '@nestjs/common';
 import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.factory';
 import { WompiEnvironment } from '../../store/payments/processors/wompi/wompi.types';
@@ -100,7 +100,7 @@ import { assertCanChargeVat } from '@common/helpers/vat-responsibility.helper';
 import { CheckoutIdempotencyService } from './checkout-idempotency.service';
 import { ShippingTaxService } from '../../store/shipping/services/shipping-tax.service';
 import { ShippingDistanceService } from '../../store/shipping/services/shipping-distance.service';
-import { isPlanProduct, planLineName } from '../../store/reservations/service-plans/service-plan-pricing.util';
+import { isPlanSale, planLineName, type PlanVariantFields } from '../../store/reservations/service-plans/service-plan-pricing.util';
 import { ServicePlansService, type PlanBookingResolution } from '../../store/reservations/service-plans/service-plans.service';
 import {
   ShippingCalculatorService,
@@ -258,7 +258,7 @@ export class CheckoutService {
    */
   private async resolveCheckoutPlanLine(
     product: Parameters<ServicePlansService['resolveBooking']>[0] & { name: string },
-    item: { product_variant_id?: number | null; quantity: unknown },
+    item: { product_variant_id?: number | null; product_variant?: PlanVariantFields | null; quantity: unknown },
     bookings: Array<{ product_id: number; product_variant_id?: number | null; date: string; pax_adults?: number; pax_children?: number; departure_id?: number }> | undefined,
   ): Promise<PlanBookingResolution> {
     if (!this.servicePlans) {
@@ -281,6 +281,8 @@ export class CheckoutService {
           // No group sent: the minimum of the plan (or one adult).
           pax_adults: b.pax_adults ?? product.plan_min_pax ?? null,
           pax_children: b.pax_children ?? null,
+          // The plan sells at what the product would without plans: the chosen variant's price.
+          variant: item.product_variant ?? null,
         }),
       ),
     );
@@ -2401,13 +2403,19 @@ export class CheckoutService {
         const saleUnit = saleUnitsByIndex[index] ?? null;
         // QUI-1060 modo Plan: the line price is the server total of the package for the group of
         // the matching booking (never the catalog price, never a client price).
-        const planLine = isPlanProduct(productWithTaxes)
-          ? await this.resolveCheckoutPlanLine(productWithTaxes as any, item, dto.bookings)
+        // A variant that overrides the pricing type (hourly, ...) is not a plan sale. The plan
+        // price already includes the variant's price, so the line is priced as the product alone.
+        const planLine = isPlanSale(productWithTaxes, item.product_variant)
+          ? await this.resolveCheckoutPlanLine(
+              productWithTaxes as Parameters<ServicePlansService['resolveBooking']>[0] & { name: string },
+              item,
+              dto.bookings,
+            )
           : null;
         const resolvedLine = this.storefrontPrice.resolveLine({
           product: (planLine
             ? { ...productWithTaxes, base_price: planLine.price, is_on_sale: false, sale_price: null }
-            : productWithTaxes) as any,
+            : productWithTaxes) as StorefrontLineProduct,
           variant: planLine ? null : (item.product_variant ?? null),
           saleUnit: planLine ? null : saleUnit,
           quantity: item.quantity,

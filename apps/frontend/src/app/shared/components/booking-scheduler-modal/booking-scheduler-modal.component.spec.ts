@@ -195,6 +195,7 @@ describe('BookingSchedulerModalComponent — paquetes de grupo con personas y co
       id: 55,
       name: 'Expedición 2 días',
       service_pricing_type: 'package',
+      requires_booking: true,
       booking_mode: 'free_booking',
       service_duration_minutes: 2880,
       service_duration_unit: 'day',
@@ -216,10 +217,26 @@ describe('BookingSchedulerModalComponent — paquetes de grupo con personas y co
     expect(c.isDateTimeConfigured()).toBeTrue();
   });
 
+  it('un paquete sin «Requiere reserva previa» no es plan: no pide personas ni cotiza', () => {
+    const c = create({
+      id: 55,
+      name: 'Paquete 10 clases',
+      service_pricing_type: 'package',
+      requires_booking: false,
+      booking_mode: 'free_booking',
+    });
+    c.onSelectDate('2030-01-15');
+    TestBed.flushEffects();
+
+    expect(c.isPackage()).toBeFalse();
+    expect(quoteBodies.length).toBe(0);
+  });
+
   it('fuera del máximo no se puede avanzar y no se cotiza', () => {
     const c = create({
       id: 55,
       service_pricing_type: 'package',
+      requires_booking: true,
       booking_mode: 'free_booking',
       service_duration_minutes: 2880,
       service_duration_unit: 'day',
@@ -242,6 +259,7 @@ describe('BookingSchedulerModalComponent — paquetes de grupo con personas y co
       id: 55,
       name: 'Pasa día',
       service_pricing_type: 'package',
+      requires_booking: true,
       booking_mode: 'free_booking',
       service_duration_minutes: 480,
       service_duration_unit: 'hour',

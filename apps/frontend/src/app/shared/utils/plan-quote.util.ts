@@ -11,6 +11,8 @@ export interface PlanQuoteBody {
   departure_id?: number;
   pax_adults: number;
   pax_children?: number;
+  /** Chosen variant: its price is the plan's unit price (same as the shelf). */
+  product_variant_id?: number;
 }
 
 export interface PlanQuote {
@@ -20,6 +22,21 @@ export interface PlanQuote {
   total_pax: number;
   return_date: string | null;
   label: string;
+}
+
+/**
+ * True when the product is sold as a plan: a group package that is booked. Prefers the
+ * server flag `is_plan` (catalog, service page); falls back to the product fields.
+ */
+export function isBookedPlan(
+  product:
+    | { is_plan?: boolean | null; requires_booking?: boolean | null; service_pricing_type?: string | null }
+    | null
+    | undefined,
+): boolean {
+  if (!product) return false;
+  if (typeof product.is_plan === 'boolean') return product.is_plan;
+  return product.service_pricing_type === 'package' && product.requires_booking === true;
 }
 
 /** Normalizes the plan min/max people (`null` max = no upper bound; min is at least 1). */

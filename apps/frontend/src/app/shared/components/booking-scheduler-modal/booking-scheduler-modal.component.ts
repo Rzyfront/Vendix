@@ -29,9 +29,9 @@ import {
   isDateOnlyBookingService,
 } from '../../../private/modules/store/reservations/utils/service-duration.util';
 import { InputsearchComponent } from '../inputsearch/inputsearch.component';
-import { isGroupPackage as isGroupPackageService } from '../../utils/service-rules.util';
 import {
   PlanQuote,
+  isBookedPlan,
   planPaxError,
   planPaxLimits,
   planPaxRangeText,
@@ -1059,7 +1059,7 @@ export class BookingSchedulerModalComponent {
   readonly isDaysService = computed<boolean>(() => isDateOnlyBookingService(this.resolvedProduct()));
 
   /** A group package (plan) in any duration unit: asks for people and shows the server quote. */
-  readonly isPackage = computed<boolean>(() => isGroupPackageService(this.resolvedProduct()));
+  readonly isPackage = computed<boolean>(() => isBookedPlan(this.resolvedProduct()));
 
   readonly paxLimits = computed(() =>
     planPaxLimits(
@@ -1558,7 +1558,8 @@ export class BookingSchedulerModalComponent {
         this.quoteRequestKey = '';
         return;
       }
-      const key = `${pid}|${date}|${adults}|${children}|${departureId ?? ''}`;
+      const variantId = this.productVariantId() ?? this.cartItem()?.variant_id ?? this.existingBooking()?.product_variant_id ?? null;
+      const key = `${pid}|${date}|${adults}|${children}|${departureId ?? ''}|${variantId ?? ''}`;
       if (key === this.quoteRequestKey) return;
       this.quoteRequestKey = key;
       this.quoteLoading.set(true);
@@ -1569,6 +1570,7 @@ export class BookingSchedulerModalComponent {
           departure_id: departureId ?? undefined,
           pax_adults: adults,
           pax_children: children,
+          ...(variantId ? { product_variant_id: Number(variantId) } : {}),
         })
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({

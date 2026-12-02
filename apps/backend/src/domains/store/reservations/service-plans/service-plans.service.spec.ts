@@ -34,9 +34,9 @@ function matches(row: Row, where: Row = {}): boolean {
 
 function buildDb() {
   const products: Row[] = [
-    { id: 10, store_id: 1, state: 'active', product_type: 'service', service_pricing_type: 'package', plan_duration_days: 3, plan_duration_nights: 2, plan_departure_mode: 'both', plan_min_pax: 1, plan_max_pax: 8 },
+    { id: 10, store_id: 1, state: 'active', product_type: 'service', service_pricing_type: 'package', requires_booking: true, plan_duration_days: 3, plan_duration_nights: 2, plan_departure_mode: 'both', plan_min_pax: 1, plan_max_pax: 8 },
     { id: 11, store_id: 1, state: 'active', product_type: 'service', service_pricing_type: 'per_hour', plan_duration_days: null },
-    { id: 20, store_id: 2, state: 'active', product_type: 'service', service_pricing_type: 'package', plan_duration_days: 2, plan_departure_mode: 'fixed' },
+    { id: 20, store_id: 2, state: 'active', product_type: 'service', service_pricing_type: 'package', requires_booking: true, plan_duration_days: 2, plan_departure_mode: 'fixed' },
   ];
   const departures: Row[] = [
     { id: 1, store_id: 1, product_id: 10, departure_date: new Date('2099-01-10T00:00:00.000Z'), capacity: 10, seats_sold: 9, price_override: null, status: 'open', notes: null },
@@ -51,6 +51,10 @@ function buildDb() {
     { id: 9, store_id: 2, product_id: 10, min_pax: 1, max_pax: 99, price: 1 },
   ];
   const bookings: Row[] = [];
+  const variants: Row[] = [
+    { id: 71, store_id: 1, product_id: 10, service_pricing_type: null, price_override: 1_200_000, is_on_sale: false, sale_price: null },
+    { id: 72, store_id: 1, product_id: 10, service_pricing_type: 'per_hour', price_override: 50_000, is_on_sale: false, sale_price: null },
+  ];
 
   const scoped = (rows: Row[]) => rows.filter((r) => r.store_id === ctxStoreId);
   const delegate = (rows: Row[]) => ({
@@ -90,6 +94,7 @@ function buildDb() {
     service_plan_pax_prices: delegate(tiers),
     service_plan_activities: delegate([]),
     bookings: delegate(bookings),
+    product_variants: delegate(variants),
     // QUI-1060 — "fecha libre" consulta el horario de la tienda con
     // BusinessHoursService: primero `store_settings.settings.pos.business_hours`
     // (findUnique), luego la tabla legada. Sin nada configurado no se bloquea.
@@ -246,6 +251,33 @@ describe('ServicePlansService (QUI-1060)', () => {
         { date: '2099-07-01', pax_adults: 2, pax_children: 1 },
       );
       expect(result).toMatchObject({ date: '2099-07-01', endDate: '2099-07-03', departureId: null, totalPax: 3, price: 600_000, unitPrice: 600_000, priceMode: 'per_group', priceSource: 'base' });
+    });
+
+    it('el plan se vende al precio de la variante elegida (paquete con variante cobra la variante)', async () => {
+      const { service } = buildDb();
+      const result = await service.resolveBooking(
+        { ...planProduct, plan_departure_mode: 'on_demand' },
+        { date: '2099-07-01', pax_adults: 2, variant: { price_override: 1_200_000 } },
+      );
+      expect(result).toMatchObject({ price: 1_200_000, unitPrice: 1_200_000 });
+    });
+
+    it('paquete con base_price 0 y variante con precio se vende', async () => {
+      const { service } = buildDb();
+      const result = await service.resolveBooking(
+        { ...planProduct, base_price: 0, plan_departure_mode: 'on_demand' },
+        { date: '2099-07-01', pax_adults: 2, variant: { price_override: 900_000 } },
+      );
+      expect(result).toMatchObject({ price: 900_000, priceSource: 'base' });
+    });
+
+    it('sin variante, el precio de oferta del producto manda sobre el base', async () => {
+      const { service } = buildDb();
+      const result = await service.resolveBooking(
+        { ...planProduct, is_on_sale: true, sale_price: 450_000, plan_departure_mode: 'on_demand' },
+        { date: '2099-07-01', pax_adults: 2 },
+      );
+      expect(result).toMatchObject({ price: 450_000 });
     });
 
     // QUI-1060 — "fecha libre" no revisaba los días no laborales de la tienda.
@@ -461,6 +493,25 @@ describe('ServicePlansService (QUI-1060)', () => {
       Object.assign(products[0], { name: 'Tour', base_price: 600_000 });
       // La salida 1 tiene 10 cupos y 9 vendidos.
       await expectCode(service.quote(10, { departure_id: 1, pax_adults: 2 }), 'SERVICE_PLAN_008');
+    });
+
+    it('cotiza con el precio de la variante elegida', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], { name: 'Tour', base_price: 600_000, plan_departure_mode: 'on_demand' });
+      const quote = await service.quote(10, { date: '2099-07-01', pax_adults: 2, product_variant_id: 71 });
+      expect(quote).toMatchObject({ price: 1_200_000, unit_price: 1_200_000 });
+    });
+
+    it('una variante por hora de un producto Paquete no entra al flujo de plan', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], { name: 'Tour', base_price: 600_000, plan_departure_mode: 'on_demand' });
+      await expectCode(service.quote(10, { date: '2099-07-01', pax_adults: 2, product_variant_id: 72 }), 'SERVICE_PLAN_001');
+    });
+
+    it('un paquete sin «Requiere reserva previa» no se cotiza como plan', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], { requires_booking: false });
+      await expectCode(service.quote(10, { date: '2099-07-01', pax_adults: 2 }), 'SERVICE_PLAN_001');
     });
 
     it('un servicio que no es paquete no se cotiza', async () => {

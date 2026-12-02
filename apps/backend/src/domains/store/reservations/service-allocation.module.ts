@@ -9,7 +9,8 @@ import { ServicePlansService } from './service-plans/service-plans.service';
 @Module({
   // QUI-1089: AvailabilityService (and its ProvidersService) back the domain
   // checks of the bookings created with a POS order. Stateless and only
-  // Prisma-backed, so no cycle; not exported (ReservationsModule keeps its own).
+  // Prisma-backed, so no cycle. ServicePlansService has a single owner (this module) and is
+  // exported to ReservationsModule, checkout and bulk import.
   providers: [
     ServiceAllocationCoordinator,
     BusinessHoursService,
@@ -19,6 +20,6 @@ import { ServicePlansService } from './service-plans/service-plans.service';
     // Modo Plan: grupo, salida, cupos y precio de las líneas agendadas con un plan (solo Prisma).
     ServicePlansService,
   ],
-  exports: [ServiceAllocationCoordinator, BusinessHoursService, OrderLineBookingsService],
+  exports: [ServiceAllocationCoordinator, BusinessHoursService, OrderLineBookingsService, ServicePlansService],
 })
 export class ServiceAllocationModule {}

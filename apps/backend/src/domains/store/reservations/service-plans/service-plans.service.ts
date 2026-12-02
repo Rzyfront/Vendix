@@ -17,13 +17,17 @@ import { supplierContactLine } from './service-plan-tasks.util';
 import { buildPublicItinerary, compareActivities, type PublicItineraryDay } from './service-plan-itinerary.util';
 import {
   findOverlappingTiers,
+  isGroupPackage,
   isMultiDayPlan,
   isPlanProduct,
   planDaysOf,
   planLineName,
   planReturnDate,
   resolvePlanPrice,
+  isPlanSale,
+  planUnitPriceOf,
   type PlanPaxTier,
+  type PlanVariantFields,
   type PlanPriceMode,
 } from './service-plan-pricing.util';
 
@@ -42,6 +46,10 @@ export interface PlanBookingProduct {
   service_duration_unit?: string | null;
   /** Precio base del plan (unitario: del paquete o por persona según `plan_price_mode`). */
   base_price?: Prisma.Decimal | number | string | null;
+  /** Offer fields: the plan unit price is what the product sells at without plans. */
+  is_on_sale?: boolean | null;
+  sale_price?: Prisma.Decimal | number | string | null;
+  requires_booking?: boolean | null;
 }
 
 /** Lo que la reserva de un plan guarda: fechas, salida, grupo y precio del paquete. */
@@ -75,6 +83,7 @@ const PLAN_PRODUCT_SELECT = {
   plan_price_mode: true,
   service_duration_minutes: true,
   service_duration_unit: true,
+  requires_booking: true,
 } as const;
 
 type ActivityRow = {
@@ -488,6 +497,8 @@ export class ServicePlansService {
       departure_id?: number | null;
       pax_adults?: number | null;
       pax_children?: number | null;
+      /** Chosen variant (its price and pricing type); omit for the product itself. */
+      variant?: PlanVariantFields | null;
     },
   ): Promise<PlanBookingResolution> {
     const mode = product.plan_departure_mode ?? 'on_demand';
@@ -526,7 +537,7 @@ export class ServicePlansService {
       minPax: product.plan_min_pax,
       maxPax: product.plan_max_pax,
       departureOverride: override,
-      basePrice: product.base_price != null ? Number(product.base_price) : null,
+      basePrice: planUnitPriceOf(product, input.variant ?? null),
     });
     if (!priced.ok) {
       if (priced.reason === 'no_price') {
@@ -587,14 +598,27 @@ export class ServicePlansService {
    */
   async quote(
     productId: number,
-    dto: { date?: string | null; departure_id?: number | null; pax_adults: number; pax_children?: number | null },
+    dto: {
+      date?: string | null;
+      departure_id?: number | null;
+      pax_adults: number;
+      pax_children?: number | null;
+      product_variant_id?: number | null;
+    },
   ) {
     const product = await this.prisma.products.findFirst({
       where: { id: productId, state: { not: 'archived' } },
-      select: { ...PLAN_PRODUCT_SELECT, name: true, base_price: true },
+      select: { ...PLAN_PRODUCT_SELECT, name: true, base_price: true, is_on_sale: true, sale_price: true },
     });
     if (!product) throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
-    if (!isPlanProduct(product)) {
+    const variant = dto.product_variant_id
+      ? await this.prisma.product_variants.findFirst({
+          where: { id: dto.product_variant_id, product_id: product.id },
+          select: { service_pricing_type: true, price_override: true, is_on_sale: true, sale_price: true },
+        })
+      : null;
+    if (dto.product_variant_id && !variant) throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
+    if (!isPlanSale(product, variant)) {
       throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_001, SERVICE_PLAN_NOT_PACKAGE_MESSAGE);
     }
     const departureId = dto.departure_id ?? null;
@@ -610,6 +634,7 @@ export class ServicePlansService {
       departure_id: departureId,
       pax_adults: dto.pax_adults,
       pax_children: dto.pax_children ?? 0,
+      variant,
     });
     if (seatsLeft != null) this.assertSeatsLeft(seatsLeft, resolved.totalPax);
     return {
@@ -723,7 +748,8 @@ export class ServicePlansService {
     service_duration_unit?: string | null;
   }): number | null {
     if (isMultiDayPlan(product)) return planDaysOf(product);
-    return isPlanProduct(product) ? 1 : (product.plan_duration_days ?? null);
+    // Itinerary setup works on any package, booked or not yet.
+    return isGroupPackage(product) ? 1 : (product.plan_duration_days ?? null);
   }
 
   private requireTitle(title: string | null | undefined): string {

@@ -2009,10 +2009,15 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     ...hourly, id: 200, name: 'Tour Amazonas 3D/2N', base_price: '0.00', service_pricing_type: 'package',
     plan_duration_days: 3, plan_departure_mode: 'both', plan_min_pax: 1, plan_max_pax: 8,
   };
+  // Hourly package on a station: the only plan hold that has a payment step (station prepay).
+  const stationPlan = {
+    ...plan, id: 300, name: 'Pasa Día lancha', requires_station: true, plan_duration_days: null,
+    service_duration_minutes: 480, service_duration_unit: 'hour',
+  };
 
-  function build(options: { reserveSeats?: jest.Mock } = {}) {
+  function build(options: { reserveSeats?: jest.Mock; prepay?: boolean } = {}) {
     const bookings: any[] = [];
-    const products = [hourly, plan];
+    const products = [hourly, plan, stationPlan];
     const executeRaw = jest.fn().mockResolvedValue(1);
     const bookingsDelegate = {
       create: jest.fn(({ data }: any) => {
@@ -2046,6 +2051,16 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
       bookings: bookingsDelegate,
       products: { findFirst: jest.fn(({ where }: any) => Promise.resolve(products.find((p) => p.id === where.id) ?? null)) },
       tables: { updateMany: jest.fn() },
+      product_variants: {
+        findFirst: jest.fn(({ where }: any) =>
+          Promise.resolve(
+            [
+              { id: 71, product_id: 200, service_pricing_type: null, price_override: 1_200_000, is_on_sale: false, sale_price: null },
+              { id: 72, product_id: 200, service_pricing_type: 'per_hour', price_override: 50_000, is_on_sale: false, sale_price: null },
+            ].find((v) => v.id === where.id && v.product_id === where.product_id) ?? null,
+          ),
+        ),
+      },
       $executeRaw: executeRaw,
       $transaction: jest.fn(async (cb: any) => {
         // Rollback double: rows written inside a failing callback disappear.
@@ -2080,10 +2095,15 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
       {} as any,
       {} as any,
       { record: jest.fn() } as any,
+      { allocateBooking: jest.fn().mockResolvedValue({ station_id: 9 }) } as any,
       undefined,
       undefined,
-      undefined,
-      undefined,
+      options.prepay
+        ? ({
+            startHoldInTx: jest.fn().mockResolvedValue({ expiresAt: new Date('2099-02-10T10:00:00Z'), publicToken: 'tok', amount: 50000 }),
+            paymentPath: jest.fn(() => '/pay/tok'),
+          } as any)
+        : undefined,
       undefined,
       servicePlans,
     );
@@ -2222,20 +2242,44 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     expect(bookings).toHaveLength(1);
   });
 
-  it('un hold de un plan se permite: valida el grupo, guarda personas y salida y toma los cupos', async () => {
-    const { service, bookings, servicePlans, prisma } = build();
-    await service.hold({
-      customer_id: 1, product_id: 200, date: '2099-02-10', start_time: '08:00', end_time: '18:00',
+  it('un hold de un plan con cobro para reservar de la estación valida el grupo, guarda personas y salida y toma los cupos', async () => {
+    const { service, bookings, servicePlans, prisma } = build({ prepay: true });
+    const held = await service.hold({
+      customer_id: 1, product_id: 300, date: '2099-02-10', start_time: '08:00', end_time: '16:00',
       departure_id: 2, pax_adults: 2, pax_children: 1,
     });
 
     expect(servicePlans.resolveBooking).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 200 }),
+      expect.objectContaining({ id: 300 }),
       expect.objectContaining({ departure_id: 2, pax_adults: 2, pax_children: 1 }),
     );
-    expect(bookings[0]).toMatchObject({ departure_id: 2, pax_adults: 2, pax_children: 1, end_date: new Date('2099-02-12') });
+    expect(bookings[0]).toMatchObject({ departure_id: 2, pax_adults: 2, pax_children: 1 });
     expect(bookings[0].expires_at).toBeInstanceOf(Date);
-    expect(servicePlans.reserveSeatsInTx).toHaveBeenCalledWith(prisma, { storeId: 1, productId: 200, departureId: 2, pax: 3 });
+    expect(servicePlans.reserveSeatsInTx).toHaveBeenCalledWith(prisma, { storeId: 1, productId: 300, departureId: 2, pax: 3 });
+    expect(held).toMatchObject({ payment_path: '/pay/tok' });
+  });
+
+  it('un hold público de un plan sin paso de pago (sin estación) se rechaza antes de escribir: sin reserva ni cupos', async () => {
+    const { service, bookings, servicePlans } = build();
+    await expect(
+      service.hold({
+        customer_id: 1, product_id: 200, date: '2099-02-10', start_time: '08:00', end_time: '18:00',
+        departure_id: 2, pax_adults: 2, pax_children: 1,
+      }),
+    ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_029', message: 'Este plan se reserva desde el carrito de la tienda.' });
+    expect(bookings).toHaveLength(0);
+    expect(servicePlans.reserveSeatsInTx).not.toHaveBeenCalled();
+  });
+
+  it('un hold de un plan en estación sin cobro para reservar ni anticipo se revierte entero: sin reserva ni cupos', async () => {
+    const { service, bookings } = build();
+    await expect(
+      service.hold({
+        customer_id: 1, product_id: 300, date: '2099-02-10', start_time: '08:00', end_time: '16:00',
+        departure_id: 2, pax_adults: 2, pax_children: 1,
+      }),
+    ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_029' });
+    expect(bookings).toHaveLength(0);
   });
 
   it('un plan con orden existente (POS o checkout) ya no se rechaza: no crea otra orden, guarda personas y toma cupos', async () => {
@@ -2246,6 +2290,25 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     expect(ordersService.create).not.toHaveBeenCalled();
     expect(bookings[0]).toMatchObject({ order_id: 321, departure_id: 2, pax_adults: 2, pax_children: 1 });
     expect(servicePlans.reserveSeatsInTx).toHaveBeenCalledWith(prisma, { storeId: 1, productId: 200, departureId: 2, pax: 3 });
+  });
+
+  it('paquete con variante: el plan se resuelve con el precio de la variante elegida', async () => {
+    const { service, servicePlans } = build();
+    await service.create({ ...planDto, skip_order_creation: true, product_variant_id: 71 });
+
+    expect(servicePlans.resolveBooking).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 200 }),
+      expect.objectContaining({ variant: expect.objectContaining({ id: 71, price_override: 1_200_000 }) }),
+    );
+  });
+
+  it('variante por hora de un producto Paquete no entra al flujo de plan', async () => {
+    const { service, servicePlans, bookings } = build();
+    await service.create({ ...planDto, skip_order_creation: true, product_variant_id: 72 });
+
+    expect(servicePlans.resolveBooking).not.toHaveBeenCalled();
+    expect(servicePlans.reserveSeatsInTx).not.toHaveBeenCalled();
+    expect(bookings[0]).toMatchObject({ departure_id: null, pax_adults: null });
   });
 
   it('un plan con skip_order_creation tampoco se rechaza: guarda personas y toma cupos sin orden', async () => {

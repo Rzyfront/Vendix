@@ -15,7 +15,7 @@ import { assertSaleNatureProducts } from '../products/services/product-usage-nat
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
 import { AvailabilityService } from './availability.service';
 import { BookingRequestValidator } from './booking-request-validator';
-import { isMultiDayPlan, isPlanProduct } from './service-plans/service-plan-pricing.util';
+import { isMultiDayPlan, isPlanSale, planEndTime, type PlanVariantFields } from './service-plans/service-plan-pricing.util';
 import { ServicePlansService, type PlanBookingResolution } from './service-plans/service-plans.service';
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
 
@@ -72,6 +72,14 @@ const PROVIDER_BUSY_STATES = [
 const CANCELLABLE_WITH_ORDER_STATES = ['pending', 'confirmed'] as const;
 
 /** Columns the domain rules read from the scheduled product. */
+const PLAN_VARIANT_SELECT = {
+  id: true,
+  service_pricing_type: true,
+  price_override: true,
+  is_on_sale: true,
+  sale_price: true,
+} as const;
+
 const BOOKABLE_PRODUCT_SELECT = {
   id: true,
   name: true,
@@ -89,6 +97,8 @@ const BOOKABLE_PRODUCT_SELECT = {
   plan_max_pax: true,
   plan_price_mode: true,
   base_price: true,
+  is_on_sale: true,
+  sale_price: true,
   // QUI-1090: a service booked by date derives its times from these.
   service_duration_minutes: true,
   service_duration_unit: true,
@@ -214,24 +224,33 @@ export class OrderLineBookingsService {
   }
 
   /**
-   * Server resolution of a plan line (group, departure, package price). `null` for a product that
-   * is not a group package, so callers price the line the ordinary way.
+   * Server resolution of a plan line (group, departure, package price). `null` for a sale that
+   * is not a booked group package (also a variant that overrides the pricing type), so callers
+   * price the line the ordinary way. The unit price is the chosen variant's, if any.
    */
   async quotePlanLine(
     client: Prisma.TransactionClient,
-    input: { storeId: number; productId: number; block: OrderLineBookingBlock },
+    input: { storeId: number; productId: number; productVariantId?: number | null; block: OrderLineBookingBlock },
   ): Promise<(PlanBookingResolution & { productName: string }) | null> {
     const product = await client.products.findFirst({
       where: { id: input.productId, store_id: input.storeId },
       select: BOOKABLE_PRODUCT_SELECT,
     });
-    if (!product || !isPlanProduct(product)) return null;
-    return { ...(await this.resolvePlan(product, input.block)), productName: product.name };
+    if (!product) return null;
+    const variant = input.productVariantId
+      ? await client.product_variants.findFirst({
+          where: { id: input.productVariantId, product_id: input.productId },
+          select: PLAN_VARIANT_SELECT,
+        })
+      : null;
+    if (!isPlanSale(product, variant)) return null;
+    return { ...(await this.resolvePlan(product, input.block, variant)), productName: product.name };
   }
 
   private async resolvePlan(
     product: Parameters<ServicePlansService['resolveBooking']>[0],
     block: OrderLineBookingBlock,
+    variant?: PlanVariantFields | null,
   ): Promise<PlanBookingResolution> {
     if (!this.servicePlans) {
       throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_001, 'No se pudo validar el plan de este servicio.');
@@ -248,6 +267,7 @@ export class OrderLineBookingsService {
       // No group sent: the minimum of the plan (or one adult), no children.
       pax_adults: block.pax_adults ?? product.plan_min_pax ?? null,
       pax_children: block.pax_children ?? null,
+      variant: variant ?? null,
     });
   }
 
@@ -258,10 +278,9 @@ export class OrderLineBookingsService {
     block: OrderLineBookingBlock,
   ): void {
     if (plan.departureTime) block.start_time = plan.departureTime;
-    const minutes = Number(product.service_duration_minutes ?? 0);
-    if (block.start_time && minutes > 0 && (plan.departureTime || !block.end_time)) {
-      const endMin = (toMinutes(block.start_time) + minutes) % 1440;
-      block.end_time = `${String(Math.floor(endMin / 60)).padStart(2, '0')}:${String(endMin % 60).padStart(2, '0')}`;
+    if (plan.departureTime || !block.end_time) {
+      const end = planEndTime(block.start_time, product.service_duration_minutes);
+      if (end) block.end_time = end;
     }
   }
 
@@ -281,21 +300,21 @@ export class OrderLineBookingsService {
     assertSaleNatureProducts([product]);
     // QUI-1060 modo Plan: the server resolves group, departure and package price (the cart price
     // never counts); the booking stores them and takes the seats below.
-    const plan = isPlanProduct(product) ? await this.resolvePlan(product, b) : null;
-    if (plan && !isMultiDayPlan(product)) this.applyHourlyPlanSlot(product, plan, b);
-    if (line.productVariantId) {
-      const variant = await tx.product_variants.findFirst({
-        where: { id: line.productVariantId, product_id: line.productId },
-        select: { id: true },
-      });
-      if (!variant) {
-        throw new VendixHttpException(
-          ErrorCodes.POS_BOOKING_INVALID,
-          'La variante no pertenece al servicio agendado.',
-          { stage: 'booking_validation', product_id: line.productId },
-        );
-      }
+    const variant = line.productVariantId
+      ? await tx.product_variants.findFirst({
+          where: { id: line.productVariantId, product_id: line.productId },
+          select: PLAN_VARIANT_SELECT,
+        })
+      : null;
+    if (line.productVariantId && !variant) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_BOOKING_INVALID,
+        'La variante no pertenece al servicio agendado.',
+        { stage: 'booking_validation', product_id: line.productId },
+      );
     }
+    const plan = isPlanSale(product, variant) ? await this.resolvePlan(product, b, variant) : null;
+    if (plan && !isMultiDayPlan(product)) this.applyHourlyPlanSlot(product, plan, b);
     if (!product.requires_booking) {
       throw new VendixHttpException(
         ErrorCodes.POS_BOOKING_INVALID,

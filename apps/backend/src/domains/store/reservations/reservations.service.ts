@@ -54,8 +54,10 @@ import {
   dayLongServiceMinutes,
   isDateOnlyBooking,
   isMultiDayPlan,
-  isPlanProduct,
+  isPlanSale,
+  planEndTime,
   planLineName,
+  type PlanVariantFields,
 } from './service-plans/service-plan-pricing.util';
 import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
 
@@ -266,34 +268,6 @@ export class ReservationsService {
     // QUI-1060 modo Plan: a group package (any duration unit) resolves first: its
     // departure may fix the time of an hourly package, and its group size and price
     // come from the plan whatever the channel (panel, POS, online checkout).
-    let planBooking: PlanBookingResolution | null = null;
-    if (isPlanProduct(product)) {
-      await this.assertOrderInStore(dto.order_id, store_id);
-      planBooking = await this.resolvePlanBooking(product, dto);
-      this.applyPlanTimeSlot(product, planBooking, dto);
-    }
-    // QUI-1090 (B6): un servicio de días puede reservarse sin hora; el backend
-    // la completa antes de cualquier validación que la use.
-    this.applyTimelessStart(product, dto, dto.channel === 'ecommerce');
-    // QUI-1089 / QUI-966: a booking only joins an order of this store.
-    if (!planBooking) await this.assertOrderInStore(dto.order_id, store_id);
-
-    // S21: bookings can cross midnight (`end_time <= start_time` ends on D+1) and, on
-    // station services, have no end at all (D9). Daytime bookings keep `end_date` null.
-    const isOpenEnded = !!dto.is_open_ended;
-    if (isOpenEnded && !product.requires_station) {
-      throw new BadRequestException('Solo los servicios con estación admiten reservas sin hora de fin');
-    }
-    const endTime = dto.end_time ?? dto.start_time;
-    const endDateValue = planBooking && isMultiDayPlan(product)
-      ? planBooking.endDate
-      : isOpenEnded
-      ? null
-      : dto.end_date && dto.end_date.slice(0, 10) !== dto.date.slice(0, 10)
-        ? dto.end_date.slice(0, 10)
-        : ((await this.durationMultiDayEndDate(product, dto.product_variant_id, dto.date, dto.start_time, endTime)) ??
-          bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, endTime));
-
     // Validate product_variant_id if provided
     let selectedVariant: {
       id: number;
@@ -321,6 +295,34 @@ export class ReservationsService {
         throw new BadRequestException('Variant does not belong to product');
       }
     }
+
+    let planBooking: PlanBookingResolution | null = null;
+    if (isPlanSale(product, selectedVariant)) {
+      await this.assertOrderInStore(dto.order_id, store_id);
+      planBooking = await this.resolvePlanBooking(product, dto, selectedVariant);
+      this.applyPlanTimeSlot(product, planBooking, dto);
+    }
+    // QUI-1090 (B6): un servicio de días puede reservarse sin hora; el backend
+    // la completa antes de cualquier validación que la use.
+    this.applyTimelessStart(product, dto, dto.channel === 'ecommerce');
+    // QUI-1089 / QUI-966: a booking only joins an order of this store.
+    if (!planBooking) await this.assertOrderInStore(dto.order_id, store_id);
+
+    // S21: bookings can cross midnight (`end_time <= start_time` ends on D+1) and, on
+    // station services, have no end at all (D9). Daytime bookings keep `end_date` null.
+    const isOpenEnded = !!dto.is_open_ended;
+    if (isOpenEnded && !product.requires_station) {
+      throw new BadRequestException('Solo los servicios con estación admiten reservas sin hora de fin');
+    }
+    const endTime = dto.end_time ?? dto.start_time;
+    const endDateValue = planBooking && isMultiDayPlan(product)
+      ? planBooking.endDate
+      : isOpenEnded
+      ? null
+      : dto.end_date && dto.end_date.slice(0, 10) !== dto.date.slice(0, 10)
+        ? dto.end_date.slice(0, 10)
+        : ((await this.durationMultiDayEndDate(product, dto.product_variant_id, dto.date, dto.start_time, endTime)) ??
+          bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, endTime));
 
     if (!product.requires_booking) {
       throw new BadRequestException(
@@ -800,9 +802,9 @@ export class ReservationsService {
     if (isMultiDayPlan(product)) return;
     if (plan.departureTime) dto.start_time = plan.departureTime;
     const minutes = Number(product.service_duration_minutes ?? 0);
-    if (dto.start_time && minutes > 0 && (plan.departureTime || !dto.end_time)) {
-      const endMin = (toMinutes(dto.start_time) + minutes) % 1440;
-      dto.end_time = `${String(Math.floor(endMin / 60)).padStart(2, '0')}:${String(endMin % 60).padStart(2, '0')}`;
+    if (plan.departureTime || !dto.end_time) {
+      const end = planEndTime(dto.start_time, minutes);
+      if (end) dto.end_time = end;
     }
   }
 
@@ -825,8 +827,11 @@ export class ReservationsService {
       service_duration_minutes?: number | null;
       service_duration_unit?: string | null;
       base_price?: Prisma.Decimal | number | string | null;
+      is_on_sale?: boolean | null;
+      sale_price?: Prisma.Decimal | number | string | null;
     },
     dto: { date: string; end_date?: string | null; departure_id?: number | null; pax_adults?: number | null; pax_children?: number | null; is_open_ended?: boolean; deposit?: unknown },
+    variant?: PlanVariantFields | null,
   ): Promise<PlanBookingResolution> {
     if (!this.servicePlans) {
       throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_001, 'No se pudo validar el plan de este servicio.');
@@ -841,6 +846,7 @@ export class ReservationsService {
       // No group sent: the minimum of the plan (or one adult).
       pax_adults: dto.pax_adults ?? product.plan_min_pax ?? null,
       pax_children: dto.pax_children ?? null,
+      variant: variant ?? null,
     });
   }
 
@@ -1027,6 +1033,8 @@ export class ReservationsService {
         plan_max_pax: true,
         plan_price_mode: true,
         base_price: true,
+        is_on_sale: true,
+        sale_price: true,
         // QUI-1090 (T1): un servicio de días se aparta sin hora.
         service_arrival_time: true,
       },
@@ -1044,24 +1052,28 @@ export class ReservationsService {
     // QUI-1060 modo Plan: the hold validates the group, departure and package price like a
     // booking and takes the seats; an hourly package then follows the normal slot flow.
     let planBooking: PlanBookingResolution | null = null;
-    if (isPlanProduct(product)) {
-      planBooking = await this.resolvePlanBooking(product, dto);
+    const holdVariant = dto.product_variant_id
+      ? await this.prisma.product_variants.findFirst({
+          where: { id: dto.product_variant_id, product_id: dto.product_id },
+          select: { id: true, service_pricing_type: true, price_override: true, is_on_sale: true, sale_price: true },
+        })
+      : null;
+    if (dto.product_variant_id && !holdVariant) {
+      throw new BadRequestException('Variant does not belong to product');
+    }
+    if (isPlanSale(product, holdVariant)) {
+      // A plan hold with no payment step (only a station can charge prepay or deposit) would keep
+      // its seats with nothing to expire it: reject it before any write.
+      if (!product.requires_station) {
+        throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_029);
+      }
+      planBooking = await this.resolvePlanBooking(product, dto, holdVariant);
       this.applyPlanTimeSlot(product, planBooking, dto);
     }
     // QUI-1090 (T1): el hold es del canal online; misma normalización que `create`.
     this.applyTimelessStart(product, dto, true);
     if (product.requires_station && !this.allocationCoordinator) {
       throw new VendixHttpException(ErrorCodes.STATION_012, 'No se pudo validar la asignación requerida para este servicio.');
-    }
-
-    if (dto.product_variant_id) {
-      const variantOk = await this.prisma.product_variants.findFirst({
-        where: { id: dto.product_variant_id, product_id: dto.product_id },
-        select: { id: true },
-      });
-      if (!variantOk) {
-        throw new BadRequestException('Variant does not belong to product');
-      }
     }
 
     if (dto.provider_id) {
@@ -1195,6 +1207,10 @@ export class ReservationsService {
             userId: context?.user_id ?? null,
           });
         }
+      }
+      // A plan hold that got no payment step takes no seats: roll the whole hold back.
+      if (planBooking && !holdPrepay && !holdDeposit) {
+        throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_029);
       }
       return created;
     });

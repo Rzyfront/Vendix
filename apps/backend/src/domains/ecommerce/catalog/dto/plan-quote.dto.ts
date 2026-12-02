@@ -14,6 +14,13 @@ export class PlanQuoteDto {
   @Min(1)
   departure_id?: number;
 
+  /** Variante elegida: su precio manda sobre el del producto (como en la ficha). */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'La variante no es válida' })
+  @Min(1)
+  product_variant_id?: number;
+
   @Type(() => Number)
   @IsInt({ message: 'Los adultos deben ser un número entero' })
   @Min(0, { message: 'Los adultos no pueden ser negativos' })

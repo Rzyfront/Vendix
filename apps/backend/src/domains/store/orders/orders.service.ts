@@ -3706,6 +3706,7 @@ export class OrdersService {
     storeId: number,
     items: Array<{
       product_id?: number | null;
+      product_variant_id?: number | null;
       booking?: OrderLineBookingBlock;
       product_name?: string;
       unit_price: unknown;
@@ -3719,6 +3720,7 @@ export class OrdersService {
       const plan = await this.orderLineBookings.quotePlanLine(this.prisma as unknown as Prisma.TransactionClient, {
         storeId,
         productId: item.product_id,
+        productVariantId: item.product_variant_id ?? null,
         block: item.booking,
       });
       if (!plan) continue;

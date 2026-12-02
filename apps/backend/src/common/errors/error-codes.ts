@@ -6853,6 +6853,9 @@ export const ErrorCodes = {
   // QUI-1060 — "Fecha libre" aceptaba cualquier día, también los que la tienda
   // tiene cerrados (sin horario configurado para ese día de la semana).
   SERVICE_PLAN_028: { code: 'SERVICE_PLAN_028', httpStatus: 400, devMessage: 'La tienda no atiende ese día: elige una fecha de salida en un día laborable.' },
+  // A public hold of a plan has no payment step (no station prepay or deposit) and nothing expires it:
+  // it would keep seats forever. The plan is booked from the store cart instead.
+  SERVICE_PLAN_029: { code: 'SERVICE_PLAN_029', httpStatus: 400, devMessage: 'Este plan se reserva desde el carrito de la tienda.' },
   SERVICE_BOOKING_END_DATE_001: { code: 'SERVICE_BOOKING_END_DATE_001', httpStatus: 400, devMessage: 'La fecha de fin no puede ser anterior a la fecha de inicio.' },
   // QUI-1090 (P2-6): un servicio que no se reserva por fecha necesita la hora de inicio.
   SERVICE_BOOKING_START_TIME_001: { code: 'SERVICE_BOOKING_START_TIME_001', httpStatus: 400, devMessage: 'Elige la hora de inicio.' },

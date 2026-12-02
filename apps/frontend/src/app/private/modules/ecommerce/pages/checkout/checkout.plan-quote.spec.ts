@@ -18,7 +18,7 @@ describe('CheckoutComponent — precio del plan en el resumen', () => {
       product_variant_id: null,
       quantity: 1,
       unit_price: 850_000,
-      product: { name: 'Plan', service_pricing_type: 'package' },
+      product: { name: 'Plan', service_pricing_type: 'package', requires_booking: true },
     } as any;
     const selections = new Map([
       ['12601:base', { product_id: 12601, date: '2026-12-15', pax_adults: 3, pax_children: 1 } as any],

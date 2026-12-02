@@ -8,7 +8,9 @@ import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import {
   isMultiDayPlan,
   isPlanProduct,
+  isPlanSale,
   planDaysOf,
+  planUnitPriceOf,
   planLineName,
   planReturnDate,
   resolvePlanPrice,
@@ -69,7 +71,6 @@ export interface PublicServicePlan {
   excludes: string | null;
   recommendations: string | null;
   /** Tramos retirados: siempre `[]` (compatibilidad). */
-  /** Tramos retirados: siempre `[]` (compatibilidad). */
   pax_prices: { min_pax: number; max_pax: number; price: number }[];
   departures: PublicPlanDeparture[];
   itinerary: PublicItineraryDay[];
@@ -80,6 +81,9 @@ const PUBLIC_PLAN_SELECT = {
   id: true,
   name: true,
   base_price: true,
+  is_on_sale: true,
+  sale_price: true,
+  requires_booking: true,
   service_pricing_type: true,
   service_duration_minutes: true,
   service_duration_unit: true,
@@ -214,6 +218,14 @@ export class ServicePlanPublicService {
    */
   async quotePlan(productId: number, dto: PlanQuoteDto): Promise<PublicPlanQuote> {
     const product = await this.findPublicPlanProduct(productId);
+    const variant = dto.product_variant_id
+      ? await this.prisma.product_variants.findFirst({
+          where: { id: dto.product_variant_id, product_id: product.id },
+          select: { service_pricing_type: true, price_override: true, is_on_sale: true, sale_price: true },
+        })
+      : null;
+    if (dto.product_variant_id && !variant) throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
+    if (!isPlanSale(product, variant)) throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
     const mode = product.plan_departure_mode ?? 'on_demand';
     const departureId = dto.departure_id ?? null;
     if (mode === 'fixed' && departureId == null) throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_011);
@@ -257,7 +269,7 @@ export class ServicePlanPublicService {
       minPax: product.plan_min_pax,
       maxPax: product.plan_max_pax,
       departureOverride: override,
-      basePrice: product.base_price != null ? Number(product.base_price) : null,
+      basePrice: planUnitPriceOf(product, variant),
     });
     if (!priced.ok) {
       if (priced.reason === 'no_price') {
