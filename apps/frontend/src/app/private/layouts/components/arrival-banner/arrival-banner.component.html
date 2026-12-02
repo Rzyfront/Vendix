@@ -38,15 +38,21 @@
             (click)="attend(pendingArrivals()[0])"
           >
             <app-icon name="user-check" [size]="16"></app-icon>
-            Atender ahora
+            <span class="arrival-banner__label">Atender ahora</span>
           </button>
         } @else {
           <button
             type="button"
             class="arrival-banner__btn arrival-banner__btn--primary"
             [routerLink]="['/admin/reservations']"
+            [attr.aria-label]="'Ver ' + count() + ' en sala de espera'"
           >
-            Ver {{ count() }} en sala de espera
+            <span class="arrival-banner__label arrival-banner__label--long">
+              Ver {{ count() }} en sala de espera
+            </span>
+            <span class="arrival-banner__label arrival-banner__label--short">
+              Ver {{ count() }}
+            </span>
           </button>
         }
 

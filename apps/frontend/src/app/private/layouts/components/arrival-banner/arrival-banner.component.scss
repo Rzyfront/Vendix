@@ -104,6 +104,11 @@
   }
 }
 
+/* Short "Ver N" label is phone-only. */
+.arrival-banner__label--short {
+  display: none;
+}
+
 .arrival-banner__btn--ghost {
   background: transparent;
   color: var(--color-text-primary);
@@ -161,7 +166,33 @@
     padding: 0 10px;
   }
 
+  /*
+   * Very narrow screens (< 260px): the primary button caps its width and
+   * truncates its label with an ellipsis, so the row always leaves room for
+   * the X and the 60px container's overflow never clips it.
+   * 168px = inner padding 16 + icon 28 + gaps 20 + X 40 + 64 for the text.
+   */
+  .arrival-banner__btn--primary {
+    min-width: 40px;
+    max-width: max(40px, calc(100vw - 168px));
+    overflow: hidden;
+  }
+
+  .arrival-banner__label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .arrival-banner__label--long {
+    display: none;
+  }
+
+  .arrival-banner__label--short {
+    display: inline;
+  }
+
   .arrival-banner__btn--ghost {
+    flex-shrink: 0;
     min-width: 40px;
     justify-content: center;
     padding: 0;

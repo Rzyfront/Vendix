@@ -81,6 +81,30 @@ describe('ArrivalBannerComponent', () => {
     }
   }
 
+  for (const width of [240, 260]) {
+    for (const { label, list } of cases) {
+      it(`${label}: a ${width} px la X queda entera dentro y el aviso mide <= 60 px`, async () => {
+        const { el } = await render(list());
+        const banner = el.querySelector('.arrival-banner') as HTMLElement;
+        const { viewportWidth, height, clipped } = await phoneLayout(banner, {
+          root: '.arrival-banner',
+          controls: ['.arrival-banner__btn--ghost', '.arrival-banner__btn--primary'],
+          width,
+        });
+        expect(viewportWidth).toBe(width);
+        expect(height).toBeLessThanOrEqual(60);
+        expect(clipped).toEqual([]);
+      });
+    }
+  }
+
+  it('con 2+ llegadas el botón principal dice «Ver N» en celular y conserva el texto completo accesible', async () => {
+    const { el } = await render([arrival(1), arrival(2), arrival(3)]);
+    const primary = el.querySelector('.arrival-banner__btn--primary') as HTMLButtonElement;
+    expect(primary.getAttribute('aria-label')).toBe('Ver 3 en sala de espera');
+    expect(primary.querySelector('.arrival-banner__label--short')?.textContent?.trim()).toBe('Ver 3');
+  });
+
   it('con 1 llegada la X la marca como leída', async () => {
     const { el } = await render([arrival(1)]);
     (el.querySelector('.arrival-banner__btn--ghost') as HTMLButtonElement).click();
