@@ -25,6 +25,10 @@ import {
 import { tryResolveTenantFiscalIdentity } from '../../../common/helpers/fiscal-identity.helper';
 import { AppointmentQueueService } from '../reservations/appointment-queue/appointment-queue.service';
 import {
+  LATE_PAYMENT_BOOKING_UNAVAILABLE_EVENT,
+  LATE_PAYMENT_ORDER_NOT_REOPENED_EVENT,
+} from '../reservations/late-payment-bookings.events';
+import {
   formatReminderDate,
   formatReminderMoney,
 } from '../accounts-receivable/listeners/credit-reminder-email.util';
@@ -1158,6 +1162,51 @@ export class NotificationsEventsListener {
       'No Show',
       `${event.customer_name} no asistió a ${event.service_name} - Reserva ${event.booking_number} (${event.date} ${event.start_time})`,
       { booking_id: event.booking_id, booking_number: event.booking_number },
+    );
+  }
+
+  /** «El pago gana siempre»: the payment entered but the slot was taken meanwhile; the admin decides. */
+  @OnEvent(LATE_PAYMENT_BOOKING_UNAVAILABLE_EVENT)
+  async handleLatePaymentBookingUnavailable(event: {
+    store_id: number;
+    order_id: number;
+    order_number: string;
+    booking_id: number;
+    booking_number: string;
+    customer_name: string;
+    service_name: string;
+    date: string;
+    start_time: string;
+  }) {
+    await this.notifications_service.createAndBroadcast(
+      event.store_id,
+      'payment_received',
+      'Pago recibido sin cupo',
+      `Pago recibido de ${event.customer_name} para ${event.service_name} (${event.date} ${event.start_time}), pero el cupo ya se ocupó: re-agéndalo o devuelve el dinero. Pedido ${event.order_number}.`,
+      {
+        order_id: event.order_id,
+        order_number: event.order_number,
+        booking_id: event.booking_id,
+        booking_number: event.booking_number,
+        reason: 'late_payment_booking_unavailable',
+      },
+    );
+  }
+
+  /** The payment entered on a cancelled order that could not be reopened (e.g. stock): the admin decides. */
+  @OnEvent(LATE_PAYMENT_ORDER_NOT_REOPENED_EVENT)
+  async handleLatePaymentOrderNotReopened(event: {
+    store_id: number;
+    order_id: number;
+    order_number: string;
+    customer_name: string;
+  }) {
+    await this.notifications_service.createAndBroadcast(
+      event.store_id,
+      'payment_received',
+      'Pago recibido en pedido cancelado',
+      `Pago recibido de ${event.customer_name} para el pedido ${event.order_number}, que estaba cancelado y no se pudo reabrir: revísalo, re-agenda la cita o devuelve el dinero.`,
+      { order_id: event.order_id, order_number: event.order_number, reason: 'late_payment_order_not_reopened' },
     );
   }
 

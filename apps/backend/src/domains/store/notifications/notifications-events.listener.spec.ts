@@ -871,3 +871,38 @@ describe('NotificationsEventsListener — customer order notifications (QUI-854)
     expect(notificationsService.sendToUser).not.toHaveBeenCalled();
   });
 });
+
+describe('NotificationsEventsListener — pago tardío sin cupo («el pago gana siempre»)', () => {
+  it('tells the admin the payment entered but the slot was taken, so they re-book or refund', async () => {
+    const notificationsService = { createAndBroadcast: jest.fn().mockResolvedValue({}) } as any;
+    const listener = new NotificationsEventsListener(
+      notificationsService,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+    );
+
+    await listener.handleLatePaymentBookingUnavailable({
+      store_id: 3,
+      order_id: 300,
+      order_number: 'ORD-300',
+      booking_id: 12,
+      booking_number: 'RSV-12',
+      customer_name: 'Ana Ruiz',
+      service_name: 'Tour Cocora',
+      date: '2026-12-20',
+      start_time: '08:00',
+    });
+
+    expect(notificationsService.createAndBroadcast).toHaveBeenCalledWith(
+      3,
+      'payment_received',
+      'Pago recibido sin cupo',
+      'Pago recibido de Ana Ruiz para Tour Cocora (2026-12-20 08:00), pero el cupo ya se ocupó: re-agéndalo o devuelve el dinero. Pedido ORD-300.',
+      { order_id: 300, order_number: 'ORD-300', booking_id: 12, booking_number: 'RSV-12', reason: 'late_payment_booking_unavailable' },
+    );
+  });
+});

@@ -39,6 +39,7 @@ import { RentalPrepayService } from './rental-prepay/rental-prepay.service';
 import { RentalPrepayPaidListener } from './rental-prepay/rental-prepay-paid.listener';
 import { RentalPrepayHoldExpiryJob } from './rental-prepay/rental-prepay-hold-expiry.job';
 import { AbandonedPlanBookingJob } from './service-plans/abandoned-plan-booking.job';
+import { LatePaymentBookingsService } from './late-payment-bookings.service';
 import { ServiceDepositPaidListener } from './listeners/service-deposit-paid.listener';
 import { ServiceDepositHoldExpiryJob } from './jobs/service-deposit-hold-expiry.job';
 import { BookingSeriesController } from './recurrence/booking-series.controller';
@@ -92,6 +93,7 @@ import { ProductsService } from '../products/products.service';
     RentalPrepayPaidListener,
     RentalPrepayHoldExpiryJob,
     AbandonedPlanBookingJob,
+    LatePaymentBookingsService,
     // ServicePlansService comes from ServiceAllocationModule (single owner).
     ServicePlanTasksService,
     ServicePlanTasksListener,
