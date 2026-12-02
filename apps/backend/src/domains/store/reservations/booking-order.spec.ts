@@ -90,14 +90,33 @@ describe('Service booking order (QUI-1063)', () => {
       expect(ordersService.update).toHaveBeenCalledWith(300, { state: 'cancelled' });
     });
 
-    it('a no-show (desk or job) cancels its unpaid order too', async () => {
-      const desk = build();
-      await desk.service.noShow(12);
-      expect(desk.ordersService.update).toHaveBeenCalledWith(300, { state: 'cancelled' });
+    it('a no-show (desk or job) never cancels its order, whatever the payment method: only the appointment is marked', async () => {
+      const offline = { system_payment_method: { processing_mode: 'ON_DELIVERY' } };
+      for (const payments of [[], [{ amount: 119000, state: 'pending', store_payment_method: offline }]]) {
+        const desk = build({ orderState: 'pending_payment', payments });
+        const deskResult: any = await desk.service.noShow(12);
+        expect(deskResult.status).toBe('no_show');
+        expect(desk.ordersService.update).not.toHaveBeenCalled();
+        expect(desk.prisma.orders.update).not.toHaveBeenCalled();
+        expect(desk.order.state).toBe('pending_payment');
 
-      const job = build();
-      await job.service.archiveToNoShow(12);
-      expect(job.ordersService.update).toHaveBeenCalledWith(300, { state: 'cancelled' });
+        const job = build({ orderState: 'pending_payment', payments });
+        await expect(job.service.archiveToNoShow(12)).resolves.toBe('archived');
+        expect(job.ordersService.update).not.toHaveBeenCalled();
+        expect(job.prisma.orders.update).not.toHaveBeenCalled();
+        expect(job.order.state).toBe('pending_payment');
+      }
+    });
+
+    it('cancelling a booking whose order also holds a no-show booking keeps the order for the desk', async () => {
+      const { service, ordersService, prisma } = build({ sharedWith: 1 });
+
+      await service.cancel(12);
+
+      expect(prisma.bookings.count).toHaveBeenCalledWith({
+        where: { order_id: 300, id: { not: 12 }, status: { not: 'cancelled' } },
+      });
+      expect(ordersService.update).not.toHaveBeenCalled();
     });
 
     it('an order with money paid, or a payment pending on a gateway, is left for the desk (no double charge, no lost money)', async () => {

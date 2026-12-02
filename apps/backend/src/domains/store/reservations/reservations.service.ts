@@ -1617,12 +1617,14 @@ export class ReservationsService {
   }
 
   /**
-   * QUI-1063 — a cancelled / no-show booking: its order is cancelled (it
-   * stays in Orders as "Cancelada", stock and allocation released by the
-   * order flow) only when nothing was paid on it, nothing is pending on a
-   * gateway and no other live booking shares it. Otherwise money or another
-   * booking is involved and the desk decides from the order. Never fails
-   * the booking change: an error is logged.
+   * QUI-1063 — a cancelled booking: its order is cancelled (it stays in
+   * Orders as "Cancelada", stock and allocation released by the order flow)
+   * only when nothing was paid on it, nothing is pending on a gateway and no
+   * other live booking shares it. Otherwise money or another booking is
+   * involved and the desk decides from the order. A no-show never cancels the
+   * order (desk or job, any payment method or channel): it only marks the
+   * appointment and the desk decides; a no-show sibling also keeps the order.
+   * Never fails the booking change: an error is logged.
    */
   private async releaseBookingOrder(bookingId: number, reason: string): Promise<void> {
     try {
@@ -1630,7 +1632,7 @@ export class ReservationsService {
         where: { id: bookingId },
         select: { order_id: true, status: true, product_id: true },
       });
-      if (!booking?.order_id || !['cancelled', 'no_show'].includes(booking.status)) return;
+      if (!booking?.order_id || booking.status !== 'cancelled') return;
       const order = await this.prisma.orders.findFirst({
         where: { id: booking.order_id },
         select: {
@@ -1665,7 +1667,7 @@ export class ReservationsService {
         p.store_payment_method?.system_payment_method?.processing_mode === 'ONLINE';
       const pending = order.payments.some((p) => p.state === 'pending' && inFlight(p));
       const sharedWith = await this.prisma.bookings.count({
-        where: { order_id: order.id, id: { not: bookingId }, status: { notIn: ['cancelled', 'no_show'] } },
+        where: { order_id: order.id, id: { not: bookingId }, status: { not: 'cancelled' } },
       });
       // A mixed order (the booked service plus other products) is never cancelled
       // with the booking: the other lines are still sold.
@@ -1728,7 +1730,7 @@ export class ReservationsService {
     // With a deposit balance the booking stays confirmed until the administrator decides (S17).
     if (await this.reservationDeposits?.deferNoShowIfDeposit(id)) return this.findOneDetail(id);
     const booking = await this.transition(id, 'no_show');
-    await this.releaseBookingOrder(id, 'Reserva no se presentó');
+    // A no-show never cancels the order: the desk decides from it.
     this.eventEmitter.emit('booking.no_show', {
       store_id: booking.store_id,
       booking_id: booking.id,
@@ -1762,7 +1764,7 @@ export class ReservationsService {
     // A booking with a deposit balance is never archived by a job: it waits for the administrator's decision.
     if (await this.reservationDeposits?.deferNoShowIfDeposit(id)) return 'deferred';
     await this.transition(id, 'no_show');
-    await this.releaseBookingOrder(id, 'Reserva no se presentó');
+    // A no-show never cancels the order: the desk decides from it.
     return 'archived';
   }
 
