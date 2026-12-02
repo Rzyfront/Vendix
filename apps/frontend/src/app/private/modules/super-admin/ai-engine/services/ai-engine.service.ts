@@ -27,6 +27,7 @@ import {
   PaginatedAIAgentResponse,
   AIAppHealthQuery,
   AIAppHealthReport,
+  AICostReport,
 } from '../interfaces';
 import {
   AgentRuntimeSheet,
@@ -221,6 +222,23 @@ export class AIEngineService {
           'apps' in response
             ? response
             : (response.data ?? { date_from: '', date_to: '', apps: [] }),
+        ),
+      );
+  }
+
+  // --- Reporte de costos (T5, R21, R27): solo super admin, solo lectura ---
+
+  getCostReport(query: AIAppHealthQuery = {}): Observable<AICostReport | null> {
+    let params = new HttpParams();
+    if (query.date_from) params = params.set('date_from', query.date_from);
+    if (query.date_to) params = params.set('date_to', query.date_to);
+    return this.http
+      .get<
+        { data?: AICostReport } | AICostReport
+      >(`${this.apiUrl}/superadmin/ai-engine/cost-report`, { params })
+      .pipe(
+        map((response) =>
+          'totals' in response ? response : (response.data ?? null),
         ),
       );
   }

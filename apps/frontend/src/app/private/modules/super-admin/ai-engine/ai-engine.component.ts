@@ -35,6 +35,7 @@ import {
   AIEngineAgentModalComponent,
   AIEngineAgentSheetComponent,
   AIAppHealthPanelComponent,
+  AICostReportPanelComponent,
   AISkillsPanelComponent,
   AiVoicesPanelComponent,
 } from './components/index';
@@ -85,7 +86,8 @@ type ActiveTab =
   | 'agents'
   | 'skills'
   | 'voices'
-  | 'health';
+  | 'health'
+  | 'costs';
 
 @Component({
   selector: 'app-ai-engine',
@@ -99,6 +101,7 @@ type ActiveTab =
     AIEngineAgentModalComponent,
     AIEngineAgentSheetComponent,
     AIAppHealthPanelComponent,
+    AICostReportPanelComponent,
     AISkillsPanelComponent,
     AiVoicesPanelComponent,
     EmptyStateComponent,
