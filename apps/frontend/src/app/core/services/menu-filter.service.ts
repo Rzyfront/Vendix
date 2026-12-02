@@ -129,7 +129,8 @@ export const DEFAULT_ON_PANEL_KEYS: readonly string[] = [
  *
  * QUI-1063: «Solicitudes de pago» (Órdenes and Hotelería) joins the list: its
  * API needs `store:payment_requests:read`, so a role without it (e.g. the
- * hotel receptionist) neither sees the entry nor opens a screen that fails.
+ * housekeeper) neither sees the entry nor opens a screen that fails. The hotel
+ * receptionist carries it (QUI-1063c) and reviews the receipts there.
  */
 export const ADMINISTRATION_PERMISSION_ROUTES: Readonly<Record<string, readonly string[]>> = {
   '/admin/workflows': ['store:workflows:read', 'store:workflows:start'],

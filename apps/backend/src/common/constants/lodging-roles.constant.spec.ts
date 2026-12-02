@@ -36,6 +36,8 @@ describe('Hotel default roles (H0.5)', () => {
           'store:orders:order_flow:read',
           'store:orders:read',
           'store:orders:update',
+          'store:payment_requests:manage',
+          'store:payment_requests:read',
           'store:pos:access',
           'store:products:read',
           'store:products:read:one',
@@ -120,6 +122,21 @@ describe('Hotel default roles (H0.5)', () => {
     it('a housekeeper creating a reservation is rejected (403)', () => {
       expect(() =>
         attempt(HOUSEKEEPER_ROLE, 'store:lodging:reservations:write', 'POST'),
+      ).toThrow(VendixHttpException);
+    });
+
+    it('a receptionist lists, confirms and rejects payment requests (QUI-1063c)', () => {
+      expect(
+        attempt(RECEPTIONIST_ROLE, 'store:payment_requests:read', 'GET'),
+      ).toBe(true);
+      expect(
+        attempt(RECEPTIONIST_ROLE, 'store:payment_requests:manage', 'POST'),
+      ).toBe(true);
+    });
+
+    it('a housekeeper cannot see payment requests (403)', () => {
+      expect(() =>
+        attempt(HOUSEKEEPER_ROLE, 'store:payment_requests:read', 'GET'),
       ).toThrow(VendixHttpException);
     });
 

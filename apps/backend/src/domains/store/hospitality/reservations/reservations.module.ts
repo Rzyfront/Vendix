@@ -57,6 +57,7 @@ import { LodgingInventoryBlocksService } from './blocks/inventory-blocks.service
 
 import { LodgingBookingEngineService } from './booking-engine/booking-engine.service';
 import { BookingHoldExpiryJob } from './booking-engine/booking-hold-expiry.job';
+import { BookingReviewReminderJob } from './booking-engine/booking-review-reminder.job';
 import { EmailModule } from '../../../../email/email.module';
 import { S3Module } from '@common/services/s3.module';
 import { LodgingVatExemptServicesController } from './reports/vat-exempt-services.controller';
@@ -156,6 +157,7 @@ import { LodgingKeyHandoversService } from './key-handovers/key-handovers.servic
     LodgingInventoryBlocksService,
     LodgingBookingEngineService,
     BookingHoldExpiryJob,
+    BookingReviewReminderJob,
     LodgingNightAuditService,
     LodgingPerformanceService,
     LodgingPickupService,

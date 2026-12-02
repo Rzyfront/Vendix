@@ -22,6 +22,28 @@ export function bookingHoldMinutes(value: unknown): number {
   return Math.min(120, Math.max(5, minutes));
 }
 
+/**
+ * QUI-1063c (decision 7) — minutes a guest gets to resend a receipt the hotel
+ * rejected after the web hold's deadline, when the store never set them.
+ */
+export const DEFAULT_PAYMENT_RESUBMIT_MINUTES = 120;
+export const MIN_PAYMENT_RESUBMIT_MINUTES = 15;
+export const MAX_PAYMENT_RESUBMIT_MINUTES = 1440;
+
+/** `hospitality.payment_resubmit_minutes`: a whole number in 15-1440, else the default. */
+export function paymentResubmitMinutes(value: unknown): number {
+  if (value === null || value === undefined || value === '') return DEFAULT_PAYMENT_RESUBMIT_MINUTES;
+  const minutes = Number(value);
+  if (
+    !Number.isInteger(minutes) ||
+    minutes < MIN_PAYMENT_RESUBMIT_MINUTES ||
+    minutes > MAX_PAYMENT_RESUBMIT_MINUTES
+  ) {
+    return DEFAULT_PAYMENT_RESUBMIT_MINUTES;
+  }
+  return minutes;
+}
+
 export function holdExpiry(now: Date, minutes: number): Date {
   return new Date(now.getTime() + minutes * 60_000);
 }
@@ -124,6 +146,73 @@ export function bookingConfirmationEmail(data: BookingConfirmation): {
     `Tu reserva en ${data.store_name} está confirmada. Recibimos tu pago.`,
     ...rows.map(([label, value]) => `${label}: ${value}`),
     ...(rnt ? [`${data.store_name} · ${rnt}`] : []),
+  ].join('\n');
+  return { subject, html, text };
+}
+
+/**
+ * QUI-1063c (P3-6) — a hold deadline as the guest reads it: day and time in
+ * the hotel's time zone ("martes, 1 de diciembre, 02:30 p. m."), never the
+ * server's or the browser's.
+ */
+export function formatHoldDeadline(deadline: Date, timezone: string): string {
+  return new Intl.DateTimeFormat('es-CO', {
+    timeZone: timezone,
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(deadline);
+}
+
+export interface ReceiptRejected {
+  guest_name: string;
+  store_name: string;
+  reservation_number: string;
+  reason: string;
+  /** `formatHoldDeadline`; null when the request has no deadline. */
+  deadline: string | null;
+  /** The reservation's status page, where "Pagar" sends another receipt. */
+  status_url: string | null;
+}
+
+/**
+ * QUI-1063c (P2-1) — the hotel rejected the guest's transfer receipt: why,
+ * until when the room stays held and where to send another one.
+ */
+export function receiptRejectedEmail(data: ReceiptRejected): {
+  subject: string;
+  html: string;
+  text: string;
+} {
+  const subject = `Revisa el pago de tu reserva ${data.reservation_number} · ${data.store_name}`;
+  const deadline = data.deadline
+    ? `Envía un nuevo comprobante antes del ${data.deadline} (hora del hotel). Si no, la habitación se libera.`
+    : 'Envía un nuevo comprobante para que el hotel confirme tu reserva.';
+  const action = data.status_url
+    ? 'Abre tu reserva y usa «Pagar» para enviarlo.'
+    : 'Entra a tu cuenta en la tienda del hotel, abre la reserva y usa «Pagar» para enviarlo.';
+  const html = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; max-width: 560px; margin: 0 auto; padding: 24px;">
+      <p>Hola <strong>${escape(data.guest_name)}</strong>,</p>
+      <p><strong>${escape(data.store_name)}</strong> revisó el comprobante de pago de tu reserva <strong>${escape(data.reservation_number)}</strong> y no pudo aceptarlo.</p>
+      <p style="background:#fff5f5; border-radius:8px; padding:12px;">Motivo: <strong>${escape(data.reason)}</strong></p>
+      <p><strong>${escape(deadline)}</strong></p>
+      ${
+        data.status_url
+          ? `<p><a href="${escape(data.status_url)}" style="display:inline-block; background:#111827; color:#ffffff; padding:10px 18px; border-radius:8px; text-decoration:none;">Ver mi reserva y pagar</a></p>`
+          : `<p>${escape(action)}</p>`
+      }
+      <p style="color:#6a737d; font-size: 12px; margin-top: 32px;">Este es un mensaje automático. Si tienes preguntas, responde a este correo o contacta al hotel.</p>
+    </div>
+  `;
+  const text = [
+    `Hola ${data.guest_name},`,
+    `${data.store_name} revisó el comprobante de pago de tu reserva ${data.reservation_number} y no pudo aceptarlo.`,
+    `Motivo: ${data.reason}`,
+    deadline,
+    data.status_url ? `${action} ${data.status_url}` : action,
   ].join('\n');
   return { subject, html, text };
 }

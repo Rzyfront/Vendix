@@ -6,6 +6,8 @@ import { StorePrismaService } from '../../../../../prisma/services/store-prisma.
 import { LodgingGuestsService } from '../guests/guests.service';
 import { PrecheckinSubmitDto } from './precheckin.dto';
 import {
+  findGuestDomain,
+  guestBaseUrl,
   newPrecheckinToken,
   PRECHECKIN_PATH,
   precheckinLinkOpen,
@@ -67,8 +69,7 @@ export class LodgingPrecheckinService {
     if (!domain) throw new VendixHttpException(ErrorCodes.LODGING_PRECHECKIN_DOMAIN_001);
 
     const token = reservation.precheckin_token ?? (await this.ensureToken(reservation.id));
-    const base = /^https?:\/\//.test(domain.hostname) ? domain.hostname : `https://${domain.hostname}`;
-    return `${base.replace(/\/+$/, '')}/${path}/${token}`;
+    return `${guestBaseUrl(domain.hostname)}/${path}/${token}`;
   }
 
   /** H9.4 — whether guest links can be built: an active storefront or booking domain. */
@@ -76,24 +77,9 @@ export class LodgingPrecheckinService {
     return !!(await this.guestDomain());
   }
 
-  /**
-   * The online store's primary domain or, for a hotel with only a Booking
-   * page, its active booking domain (S10). Only those two apps serve the
-   * guest pages (`/pre-registro`, `/calificar-estadia`).
-   */
-  private async guestDomain() {
-    const store_id = this.requireStoreId();
-    const storefront = await this.prisma.domain_settings.findFirst({
-      where: { store_id, domain_type: 'ecommerce', status: 'active', is_primary: true },
-      orderBy: { updated_at: 'desc' },
-      select: { hostname: true },
-    });
-    if (storefront) return storefront;
-    return this.prisma.domain_settings.findFirst({
-      where: { store_id, app_type: 'STORE_BOOKING', status: 'active' },
-      orderBy: [{ is_primary: 'desc' }, { updated_at: 'desc' }],
-      select: { hostname: true },
-    });
+  /** The store's guest domain (`findGuestDomain`). */
+  private guestDomain() {
+    return findGuestDomain(this.prisma, this.requireStoreId());
   }
 
   /** Guest: what the form needs, with no personal data of the party. */

@@ -10,6 +10,7 @@ import { HotelBookingService, HotelReservation } from '../../services/hotel-book
 import { StoreUiService } from '../../services/store-ui.service';
 import { apiMessage, formatDateOnly } from './hotel-date.util';
 import { paymentPageUrl } from '../../../../../public/payment-request/return-path.util';
+import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
 
 const POLL_MS = 5000;
 const MAX_POLLS = 24; // ~2 minutes
@@ -42,7 +43,7 @@ const MAX_POLLS = 24; // ~2 minutes
           @if (r.status === 'tentative') {
             @if (inReview()) {
               <p data-testid="hotel-receipt-in-review">
-                Comprobante en revisión: el hotel confirmará tu reserva.
+                Comprobante en revisión: el hotel confirmará tu reserva. Mientras lo revisa, tu reserva no vence.
               </p>
             } @else {
               @if (r.rejection_reason) {
@@ -51,7 +52,14 @@ const MAX_POLLS = 24; // ~2 minutes
                 </p>
               }
               @if (!expired() && holdTime(); as time) {
-                <p data-testid="hotel-hold-until">Paga antes de {{ time }}</p>
+                @if (r.rejection_reason && r.can_resume) {
+                  <!-- QUI-1063c (decision 7): a late rejection leaves a short window to resend. -->
+                  <p data-testid="hotel-receipt-resend">
+                    Envía un nuevo comprobante con «Pagar» antes del {{ time }}{{ hotelZoneNote() }}. Si no, la habitación se libera.
+                  </p>
+                } @else {
+                  <p data-testid="hotel-hold-until">Paga antes del {{ time }}{{ hotelZoneNote() }}</p>
+                }
               }
               @if (polling()) {
                 <p class="text-sm text-text-secondary">Esperando la confirmación del pago…</p>
@@ -129,12 +137,28 @@ export class HotelReservationStatusComponent implements OnInit {
     return !!until && Date.parse(until) <= Date.now();
   });
 
+  /**
+   * QUI-1063c (P3-6) — the deadline with its day, in the hotel's time zone
+   * (the guest may be elsewhere, and the window can cross midnight).
+   */
   readonly holdTime = computed(() => {
-    const until = this.reservation()?.hold_expires_at;
-    return until
-      ? new Date(until).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })
-      : null;
+    const r = this.reservation();
+    if (!r?.hold_expires_at) return null;
+    const timezone = r.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return formatStoreDateTime(r.hold_expires_at, timezone, {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
   });
+
+  /**
+   * QUI-1063c (P3-3) — only claim the hotel's time zone when the API sent it;
+   * an older API falls back to the browser's zone and says nothing.
+   */
+  readonly hotelZoneNote = computed(() => (this.reservation()?.timezone ? ' (hora del hotel)' : ''));
 
   readonly statusLabel = computed(() => {
     const r = this.reservation();

@@ -30,6 +30,7 @@ describe('HotelReservationStatusComponent (QUI-1063)', () => {
     checkout_url: null,
     can_resume: true,
     rejection_reason: null,
+    timezone: 'America/Bogota',
   };
 
   async function render(reservation: HotelReservation) {
@@ -85,6 +86,43 @@ describe('HotelReservationStatusComponent (QUI-1063)', () => {
     fixture.destroy();
   });
 
+  it('QUI-1063c: rechazado con plazo para reenviar, dice hasta cuándo y ofrece «Pagar»', async () => {
+    const { el, buttons, fixture } = await render({ ...base, rejection_reason: 'No se ve el valor' });
+    expect(el.querySelector('[data-testid="hotel-receipt-resend"]')?.textContent?.trim()).toMatch(
+      /^Envía un nuevo comprobante con «Pagar» antes del .+ \(hora del hotel\)\. Si no, la habitación se libera\.$/,
+    );
+    expect(el.querySelector('[data-testid="hotel-hold-until"]')).toBeNull();
+    expect(buttons().some((b) => (b.textContent ?? '').trim() === 'Pagar')).toBeTrue();
+    fixture.destroy();
+  });
+
+  it('sin rechazo sigue diciendo «Paga antes de»', async () => {
+    const { el, fixture } = await render(base);
+    expect(el.querySelector('[data-testid="hotel-hold-until"]')?.textContent?.trim()).toMatch(/^Paga antes del .+ \(hora del hotel\)$/);
+    expect(el.querySelector('[data-testid="hotel-receipt-resend"]')).toBeNull();
+    fixture.destroy();
+  });
+
+  it('QUI-1063c (P3-3): sin la zona horaria del API no dice «(hora del hotel)»', async () => {
+    const { el, fixture } = await render({ ...base, timezone: undefined });
+    const text = el.querySelector('[data-testid="hotel-hold-until"]')?.textContent?.trim() ?? '';
+    expect(text).toMatch(/^Paga antes del .+$/);
+    expect(text).not.toContain('hora del hotel');
+    fixture.destroy();
+  });
+
+  it('QUI-1063c (P3-6): la hora límite lleva el día y sale en la zona horaria del hotel, no la del navegador', async () => {
+    // 2099-01-01 00:00 UTC is still 31-dic at 7 p. m. in Bogotá.
+    const { el, fixture } = await render({
+      ...base,
+      rejection_reason: 'No se ve el valor',
+      timezone: 'America/Bogota',
+    });
+    const text = el.querySelector('[data-testid="hotel-receipt-resend"]')?.textContent?.replace(/\s+/g, ' ').trim();
+    expect(text).toMatch(/antes del miércoles, 31 de diciembre, 07:00 p\. m\. \(hora del hotel\)/);
+    fixture.destroy();
+  });
+
   it('con el comprobante en revisión lo dice, no ofrece pagar ni da la reserva por vencida', async () => {
     const { el, buttons, fixture } = await render({
       ...base,
@@ -97,7 +135,7 @@ describe('HotelReservationStatusComponent (QUI-1063)', () => {
       'Comprobante en revisión',
     );
     expect(el.querySelector('[data-testid="hotel-receipt-in-review"]')?.textContent?.trim()).toBe(
-      'Comprobante en revisión: el hotel confirmará tu reserva.',
+      'Comprobante en revisión: el hotel confirmará tu reserva. Mientras lo revisa, tu reserva no vence.',
     );
     expect(el.querySelector('[data-testid="hotel-hold-until"]')).toBeNull();
     expect(buttons().some((b) => /Pagar|Ir a pagar/.test(b.textContent ?? ''))).toBeFalse();

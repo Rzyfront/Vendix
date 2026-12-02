@@ -11,7 +11,7 @@ describe('PaymentRequestsService', () => {
   let tx: any;
   let prisma: any;
   let foreignLookup: jest.Mock;
-  let events: { emit: jest.Mock };
+  let events: { emit: jest.Mock; emitAsync: jest.Mock };
   let runner: { runInStoreContext: jest.Mock };
   let s3: any;
   let paymentLinks: any;
@@ -26,6 +26,12 @@ describe('PaymentRequestsService', () => {
         updateMany: jest.fn(),
         findFirst: jest.fn(),
       },
+      store_settings: {
+        findFirst: jest.fn().mockResolvedValue({
+          settings: { hospitality: { booking_hold_minutes: 30, payment_resubmit_minutes: 45 } },
+        }),
+      },
+      lodging_reservations: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     };
     foreignLookup = jest.fn();
     prisma = {
@@ -38,7 +44,7 @@ describe('PaymentRequestsService', () => {
       withoutScope: () => ({ payment_requests: { findFirst: foreignLookup } }),
       $transaction: jest.fn((fn: any) => fn(tx)),
     };
-    events = { emit: jest.fn() };
+    events = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) } as any;
     runner = { runInStoreContext: jest.fn((_id: number, cb: () => any) => cb()) };
     s3 = { getPresignedUrl: jest.fn().mockResolvedValue('https://signed') };
     paymentLinks = { deactivate: jest.fn() };
@@ -268,13 +274,151 @@ describe('PaymentRequestsService', () => {
       await expect(service.reject(5, '  ')).rejects.toMatchObject({ errorCode: 'PAYMENT_REQUEST_REJECT_REASON' });
 
       prisma.payment_requests.findFirst.mockResolvedValue({ id: 5, status: 'awaiting_confirmation' });
-      prisma.payment_requests.updateMany.mockResolvedValue({ count: 1 });
+      tx.payment_requests.updateMany.mockResolvedValue({ count: 1 });
       await service.reject(5, 'Monto incorrecto');
 
-      expect(prisma.payment_requests.updateMany.mock.calls[0][0]).toMatchObject({
+      expect(tx.payment_requests.updateMany.mock.calls[0][0]).toMatchObject({
         where: { id: 5, status: 'awaiting_confirmation' },
         data: { status: 'pending', rejection_reason: 'Monto incorrecto' },
       });
+      // Not a hotel web hold: its deadline is left alone.
+      expect(tx.payment_requests.updateMany.mock.calls[0][0].data.expires_at).toBeUndefined();
+      expect(tx.lodging_reservations.updateMany).not.toHaveBeenCalled();
+    });
+
+    describe('QUI-1063c decision 7 — late rejection of a hotel web hold', () => {
+      const now = new Date('2026-12-01T20:00:00Z');
+      beforeEach(() => {
+        jest.useFakeTimers().setSystemTime(now);
+        tx.payment_requests.updateMany.mockResolvedValue({ count: 1 });
+      });
+      afterEach(() => jest.useRealTimers());
+
+      it('past the deadline: the guest gets the store resubmit minutes (not the hold minutes) to send a new receipt, the hold follows', async () => {
+        prisma.payment_requests.findFirst.mockResolvedValue({
+          id: 5,
+          store_id: 7,
+          status: 'awaiting_confirmation',
+          purpose: 'lodging_hold:42',
+          expires_at: new Date('2026-12-01T18:00:00Z'),
+        });
+
+        const res: any = await service.reject(5, 'No se ve el valor');
+
+        const deadline = new Date('2026-12-01T20:45:00Z');
+        expect(tx.payment_requests.updateMany.mock.calls[0][0]).toMatchObject({
+          where: { id: 5, status: 'awaiting_confirmation' },
+          data: { status: 'pending', rejection_reason: 'No se ve el valor', expires_at: deadline },
+        });
+        expect(tx.lodging_reservations.updateMany).toHaveBeenCalledWith({
+          where: { id: 42, store_id: 7, status: 'tentative' },
+          data: expect.objectContaining({ hold_expires_at: deadline }),
+        });
+        expect(res.data).toMatchObject({ id: 5, status: 'pending', expires_at: deadline });
+        // P2-1 — after commit, the guest is told the reason and the new deadline.
+        expect(events.emit).toHaveBeenCalledWith('payment_request.rejected', {
+          store_id: 7,
+          payment_request_id: 5,
+          purpose: 'lodging_hold:42',
+          rejection_reason: 'No se ve el valor',
+          expires_at: deadline,
+        });
+        expect(prisma.$transaction.mock.invocationCallOrder[0]).toBeLessThan(
+          events.emit.mock.invocationCallOrder[0],
+        );
+      });
+
+      it('a store without the setting gets the 120-minute base window', async () => {
+        tx.store_settings.findFirst.mockResolvedValue({ settings: { hospitality: { booking_hold_minutes: 30 } } });
+        prisma.payment_requests.findFirst.mockResolvedValue({
+          id: 5,
+          store_id: 7,
+          status: 'awaiting_confirmation',
+          purpose: 'lodging_hold:42',
+          expires_at: new Date('2026-12-01T18:00:00Z'),
+        });
+
+        await service.reject(5, 'No se ve el valor');
+
+        const deadline = new Date('2026-12-01T22:00:00Z');
+        expect(tx.payment_requests.updateMany.mock.calls[0][0].data.expires_at).toEqual(deadline);
+        expect(tx.lodging_reservations.updateMany).toHaveBeenCalledWith({
+          where: { id: 42, store_id: 7, status: 'tentative' },
+          data: expect.objectContaining({ hold_expires_at: deadline }),
+        });
+      });
+
+      it('rejected in time (15-minute hold, 12 minutes left): the original deadline is kept, the hold is not lengthened', async () => {
+        tx.store_settings.findFirst.mockResolvedValue({
+          settings: { hospitality: { booking_hold_minutes: 15, payment_resubmit_minutes: 120 } },
+        });
+        const original = new Date('2026-12-01T20:12:00Z');
+        prisma.payment_requests.findFirst.mockResolvedValue({
+          id: 5,
+          store_id: 7,
+          status: 'awaiting_confirmation',
+          purpose: 'lodging_hold:42',
+          expires_at: original,
+        });
+
+        const res: any = await service.reject(5, 'Otro banco');
+
+        expect(tx.payment_requests.updateMany.mock.calls[0][0].data.expires_at).toBeUndefined();
+        expect(tx.lodging_reservations.updateMany).not.toHaveBeenCalled();
+        expect(res.data).toMatchObject({ id: 5, status: 'pending', expires_at: original });
+        // P2-1 — the guest still hears about it, with the deadline it already had.
+        expect(events.emit).toHaveBeenCalledWith(
+          'payment_request.rejected',
+          expect.objectContaining({ rejection_reason: 'Otro banco', expires_at: original }),
+        );
+      });
+
+      it('a lost claim (confirmed meanwhile) moves no deadline', async () => {
+        prisma.payment_requests.findFirst.mockResolvedValue({
+          id: 5,
+          store_id: 7,
+          status: 'awaiting_confirmation',
+          purpose: 'lodging_hold:42',
+          expires_at: new Date('2026-12-01T18:00:00Z'),
+        });
+        tx.payment_requests.updateMany.mockResolvedValue({ count: 0 });
+
+        await expect(service.reject(5, 'x')).rejects.toMatchObject({
+          errorCode: 'PAYMENT_REQUEST_INVALID_STATE',
+        });
+        expect(tx.lodging_reservations.updateMany).not.toHaveBeenCalled();
+        expect(events.emit).not.toHaveBeenCalledWith('payment_request.rejected', expect.anything());
+      });
+    });
+
+    it('QUI-1063c decision 10 — cancel announces it and waits for the consumers (the hotel frees the room)', async () => {
+      prisma.payment_requests.findFirst.mockResolvedValue({
+        id: 5,
+        store_id: 7,
+        status: 'pending',
+        purpose: 'lodging_hold:42',
+        payment_link_id: null,
+      });
+      prisma.payment_requests.updateMany.mockResolvedValue({ count: 1 });
+
+      await service.cancel(5);
+
+      expect(events.emitAsync).toHaveBeenCalledWith('payment_request.cancelled', {
+        store_id: 7,
+        payment_request_id: 5,
+        purpose: 'lodging_hold:42',
+      });
+      // P2-3 — the request is cancelled BEFORE the event: the hotel's release
+      // would refuse a request still awaiting confirmation.
+      expect(prisma.payment_requests.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
+        events.emitAsync.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('cancel of an already cancelled request announces nothing', async () => {
+      prisma.payment_requests.findFirst.mockResolvedValue({ id: 5, status: 'cancelled', payment_link_id: null });
+      await service.cancel(5);
+      expect(events.emitAsync).not.toHaveBeenCalled();
     });
 
     it('cancel refuses a paid request', async () => {

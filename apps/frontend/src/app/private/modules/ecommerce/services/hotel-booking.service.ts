@@ -83,6 +83,8 @@ export interface HotelReservation {
   can_resume: boolean;
   /** QUI-1063 — why the hotel rejected the transfer receipt, when it did (informative). */
   rejection_reason: string | null;
+  /** QUI-1063c — the hotel's time zone: the deadline is shown in it (absent on older APIs). */
+  timezone?: string;
 }
 
 /** H8.1 — what the online check-in form shows (no personal data of the party). */
