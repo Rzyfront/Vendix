@@ -15,7 +15,7 @@
       <span class="checkout-header__eyebrow">
         @if (isCheckoutComplete()) {
           <app-icon name="check" [size]="11"></app-icon>
-          ¡Todo listo!
+          Revisa y confirma
         } @else {
           <app-icon name="lock" [size]="11"></app-icon>
           Compra segura
@@ -886,7 +886,7 @@
                 <div class="prebooked-summary">
                   <app-icon name="calendar-check" [size]="16"></app-icon>
                   <div class="prebooked-summary__body">
-                    <strong>Reserva confirmada</strong>
+                    <strong>Horario seleccionado</strong>
                     <span>
                       @if (_bookingForItem.provider_name) {
                         <span class="prebooked-summary__provider">

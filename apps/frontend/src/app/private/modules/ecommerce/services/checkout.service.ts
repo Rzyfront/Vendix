@@ -75,6 +75,8 @@ export interface BookingSelection {
   pax_adults?: number;
   pax_children?: number;
   departure_id?: number;
+  /** Customer note typed in the booking flow; sent as the booking's `notes`. */
+  notes?: string;
 }
 
 export interface GuestCheckoutCustomer {

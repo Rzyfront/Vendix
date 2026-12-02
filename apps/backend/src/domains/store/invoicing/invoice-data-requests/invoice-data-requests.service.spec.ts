@@ -406,6 +406,69 @@ describe('InvoiceDataRequestsService (paso 3: summary guest)', () => {
   });
 });
 
+describe('InvoiceDataRequestsService#getOrderSummaryByToken (reservas en la confirmación)', () => {
+  it('devuelve las reservas del pedido con servicio, fecha y horario para «¡Pedido confirmado!»', async () => {
+    const date = new Date('2026-12-17T00:00:00.000Z');
+    const prisma = {
+      invoice_data_requests: {
+        findUnique: jest.fn().mockResolvedValue({
+          token: 'tok-1',
+          status: 'pending',
+          expires_at: null,
+          first_name: 'Ana',
+          last_name: null,
+          store: { id: 2, name: 'Tienda', logo_url: null },
+          order: {
+            id: 30,
+            order_number: 'VNT-1',
+            order_items: [],
+            payments: [],
+            invoices: [],
+            order_promotions: [],
+            coupon_uses: [],
+            bookings: [
+              {
+                id: 9,
+                booking_number: 'BKG-20261217-0001',
+                date,
+                start_time: '08:00',
+                end_time: '12:00',
+                status: 'pending',
+                product_id: 5,
+                product: { name: 'Playa de la Piscina y el Faro' },
+              },
+            ],
+          },
+        }),
+      },
+    };
+    const service = new InvoiceDataRequestsService(
+      prisma as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    const summary: any = await service.getOrderSummaryByToken('tok-1');
+
+    expect(summary.order.bookings).toEqual([
+      {
+        id: 9,
+        booking_number: 'BKG-20261217-0001',
+        date,
+        start_time: '08:00',
+        end_time: '12:00',
+        status: 'pending',
+        product_id: 5,
+        product_name: 'Playa de la Piscina y el Faro',
+      },
+    ]);
+  });
+});
+
 describe('InvoiceDataRequestsService#deriveLineGross (ADR-10, impuesto por unidad)', () => {
   const service = new InvoiceDataRequestsService(
     {} as any,

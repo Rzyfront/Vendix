@@ -8,11 +8,20 @@ import { ReservationsService } from './reservations.service';
 function build(
   options: {
     orderState?: string;
-    payments?: Array<{ amount: number; state: string }>;
+    payments?: Array<{
+      id?: number;
+      amount: number;
+      state: string;
+      transaction_id?: string | null;
+      gateway_reference?: string | null;
+      receipt_s3_key?: string | null;
+      store_payment_method?: { system_payment_method: { processing_mode: string } };
+    }>;
     sharedWith?: number;
     sessionId?: number | null;
     paymentForm?: string | null;
     remaining?: number;
+    otherProductLines?: number;
   } = {},
 ) {
   const order = {
@@ -23,17 +32,22 @@ function build(
     payment_form: options.paymentForm ?? null,
     service_session_id: options.sessionId ?? null,
     payments: options.payments ?? [],
+    order_items: [
+      { product_id: 50 },
+      ...Array.from({ length: options.otherProductLines ?? 0 }, (_, i) => ({ product_id: 900 + i })),
+    ],
   };
   let bookingStatus = 'confirmed';
   const prisma = {
     bookings: {
-      findFirst: jest.fn(async () => ({ order_id: 300, status: bookingStatus })),
+      findFirst: jest.fn(async () => ({ order_id: 300, status: bookingStatus, product_id: 50 })),
       count: jest.fn(async () => options.sharedWith ?? 0),
     },
     orders: {
       findFirst: jest.fn(async () => order),
       update: jest.fn(async ({ data }: any) => Object.assign(order, data)),
     },
+    payments: { updateMany: jest.fn(async () => ({ count: 1 })) },
   };
   const ordersService = { update: jest.fn(async () => ({})) };
   const eventEmitter = { emit: jest.fn() };
@@ -76,26 +90,85 @@ describe('Service booking order (QUI-1063)', () => {
       expect(ordersService.update).toHaveBeenCalledWith(300, { state: 'cancelled' });
     });
 
-    it('a no-show (desk or job) cancels its unpaid order too', async () => {
-      const desk = build();
-      await desk.service.noShow(12);
-      expect(desk.ordersService.update).toHaveBeenCalledWith(300, { state: 'cancelled' });
+    it('a no-show (desk or job) never cancels its order, whatever the payment method: only the appointment is marked', async () => {
+      const offline = { system_payment_method: { processing_mode: 'ON_DELIVERY' } };
+      for (const payments of [[], [{ amount: 119000, state: 'pending', store_payment_method: offline }]]) {
+        const desk = build({ orderState: 'pending_payment', payments });
+        const deskResult: any = await desk.service.noShow(12);
+        expect(deskResult.status).toBe('no_show');
+        expect(desk.ordersService.update).not.toHaveBeenCalled();
+        expect(desk.prisma.orders.update).not.toHaveBeenCalled();
+        expect(desk.order.state).toBe('pending_payment');
 
-      const job = build();
-      await job.service.archiveToNoShow(12);
-      expect(job.ordersService.update).toHaveBeenCalledWith(300, { state: 'cancelled' });
+        const job = build({ orderState: 'pending_payment', payments });
+        await expect(job.service.archiveToNoShow(12)).resolves.toBe('archived');
+        expect(job.ordersService.update).not.toHaveBeenCalled();
+        expect(job.prisma.orders.update).not.toHaveBeenCalled();
+        expect(job.order.state).toBe('pending_payment');
+      }
+    });
+
+    it('cancelling a booking whose order also holds a no-show booking keeps the order for the desk', async () => {
+      const { service, ordersService, prisma } = build({ sharedWith: 1 });
+
+      await service.cancel(12);
+
+      expect(prisma.bookings.count).toHaveBeenCalledWith({
+        where: { order_id: 300, id: { not: 12 }, status: { not: 'cancelled' } },
+      });
+      expect(ordersService.update).not.toHaveBeenCalled();
     });
 
     it('an order with money paid, or a payment pending on a gateway, is left for the desk (no double charge, no lost money)', async () => {
-      for (const payments of [[{ amount: 50000, state: 'succeeded' }], [{ amount: 119000, state: 'pending' }]]) {
+      for (const payments of [[{ amount: 50000, state: 'succeeded' }], [{ amount: 119000, state: 'pending', gateway_reference: 'wompi-123' }], [{ amount: 119000, state: 'pending', receipt_s3_key: 'receipts/1.png' }], [{ amount: 119000, state: 'pending', store_payment_method: { system_payment_method: { processing_mode: 'ONLINE' } } }]]) {
         const { service, ordersService } = build({ payments });
         await service.cancel(12);
         expect(ordersService.update).not.toHaveBeenCalled();
       }
     });
 
+    it('an ecommerce order whose only payment is an offline pending one (cash on delivery) is cancelled with its booking', async () => {
+      const { service, ordersService } = build({
+        orderState: 'pending_payment',
+        payments: [{ amount: 119000, state: 'pending', transaction_id: null, gateway_reference: null, receipt_s3_key: null, store_payment_method: { system_payment_method: { processing_mode: 'ON_DELIVERY' } } }],
+      });
+
+      await service.cancel(12);
+
+      expect(ordersService.update).toHaveBeenCalledWith(300, { state: 'cancelled' });
+    });
+
+    it('an offline pending payment never keeps the order, an online or gateway one always does (cancelOrder cancels the pending rows)', async () => {
+      const offline = { system_payment_method: { processing_mode: 'ON_DELIVERY' } };
+      const atStore = { system_payment_method: { processing_mode: 'DIRECT' } };
+      const online = { system_payment_method: { processing_mode: 'ONLINE' } };
+
+      for (const store_payment_method of [offline, atStore]) {
+        const { service, ordersService, prisma } = build({
+          orderState: 'pending_payment',
+          payments: [
+            { amount: 119000, state: 'pending', store_payment_method },
+            { amount: 0, state: 'failed', store_payment_method: online },
+          ],
+        });
+        await service.cancel(12);
+        expect(ordersService.update).toHaveBeenCalledWith(300, { state: 'cancelled' });
+        // The payment rows are left to cancelOrder (its own transaction).
+        expect(prisma.payments.updateMany).not.toHaveBeenCalled();
+      }
+
+      for (const payment of [
+        { amount: 119000, state: 'pending', store_payment_method: online },
+        { amount: 119000, state: 'pending', transaction_id: 'tx-1', store_payment_method: offline },
+      ]) {
+        const { service, ordersService } = build({ orderState: 'pending_payment', payments: [payment] });
+        await service.cancel(12);
+        expect(ordersService.update).not.toHaveBeenCalled();
+      }
+    });
+
     it('an order shared with another live booking, or already closed, stays as it is', async () => {
-      for (const options of [{ sharedWith: 1 }, { orderState: 'finished' }, { sessionId: 8 }]) {
+      for (const options of [{ sharedWith: 1 }, { orderState: 'finished' }, { sessionId: 8 }, { otherProductLines: 1 }]) {
         const { service, ordersService } = build(options);
         await service.cancel(12);
         expect(ordersService.update).not.toHaveBeenCalled();

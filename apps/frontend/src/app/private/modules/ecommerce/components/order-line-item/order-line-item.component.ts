@@ -38,21 +38,32 @@ export interface OrderLineItemView {
   priceNote?: string | null;
   /** `error` paints `priceNote` as a failure (the checkout cannot charge the line yet). */
   priceNoteTone?: 'muted' | 'error';
+  /** Booked appointment of a scheduled service («jue 17 dic · 8:00 a. m. – 12:00 p. m.»). */
+  schedule?: string | null;
 }
 
 /**
  * People of the plan booking saved by /book (`pending_bookings`, keyed `product:variant`),
  * or null when there is none. Read from sessionStorage, where the booking page keeps it.
  */
-export function pendingPlanPax(item: Pick<CartItem, 'product_id' | 'product_variant_id'>): number | null {
+export function pendingPlanPax(
+  item: Pick<CartItem, 'product_id' | 'product_variant_id'>,
+): number | null {
   try {
-    const raw = typeof sessionStorage === 'undefined' ? null : sessionStorage.getItem('pending_bookings');
+    const raw =
+      typeof sessionStorage === 'undefined'
+        ? null
+        : sessionStorage.getItem('pending_bookings');
     if (!raw) return null;
-    const entry = (JSON.parse(raw) as Record<string, { pax_adults?: unknown; pax_children?: unknown }>)[
-      `${item.product_id}:${item.product_variant_id ?? 'base'}`
-    ];
+    const entry = (
+      JSON.parse(raw) as Record<
+        string,
+        { pax_adults?: unknown; pax_children?: unknown }
+      >
+    )[`${item.product_id}:${item.product_variant_id ?? 'base'}`];
     if (!entry || entry.pax_adults == null) return null;
-    const total = (Number(entry.pax_adults) || 0) + (Number(entry.pax_children) || 0);
+    const total =
+      (Number(entry.pax_adults) || 0) + (Number(entry.pax_children) || 0);
     return total > 0 ? total : null;
   } catch {
     return null;
@@ -78,8 +89,10 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
   const variantLabel =
     (rawName && !nameLooksRaw
       ? rawName
-      : formatVariantAttributes(nameLooksRaw ? rawName : item.variant?.attributes, ' · ')) ||
-    null;
+      : formatVariantAttributes(
+          nameLooksRaw ? rawName : item.variant?.attributes,
+          ' · ',
+        )) || null;
 
   const badges: string[] = [];
   if (item.price_tier?.label) {
@@ -115,7 +128,9 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
       (item.product as { is_plan?: boolean }).is_plan === true,
     // r4 P2-2: the cart price of a plan is one package at catalog price; the server prices
     // it for the booked people at checkout, so the cart says so instead of a wrong total.
-    priceNote: isBookedPlan(item.product, item.variant) ? planCartPriceNote(pendingPlanPax(item)) : null,
+    priceNote: isBookedPlan(item.product, item.variant)
+      ? planCartPriceNote(pendingPlanPax(item))
+      : null,
     priceNoteTone: 'muted',
   };
 }
@@ -211,6 +226,20 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
           </div>
         }
 
+        @if (item().schedule) {
+          <p
+            class="mt-1 flex items-center gap-1 text-xs font-medium text-slate-700"
+            data-testid="line-schedule"
+          >
+            <app-icon
+              name="calendar-check"
+              [size]="12"
+              class="shrink-0"
+            ></app-icon>
+            <span>{{ item().schedule }}</span>
+          </p>
+        }
+
         @if (!compact() && item().sku) {
           <p class="mt-0.5 truncate text-[11px] text-slate-400">
             SKU: {{ item().sku }}
@@ -282,7 +311,9 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
         }
 
         <!-- Pie: stepper / cantidad + precios -->
-        <div class="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <div
+          class="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1"
+        >
           @if (isEditable() && !item().fixedQuantity) {
             <div
               class="inline-flex items-center rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]"
