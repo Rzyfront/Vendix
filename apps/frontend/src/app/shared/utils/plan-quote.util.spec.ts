@@ -89,6 +89,14 @@ describe('plan-quote.util', () => {
     );
   });
 
+  it('r5 P3-1: un paquete por horas común (group_sized false) conserva su nombre', () => {
+    const fmt = (v: number) => String(v);
+    expect(planLineName('Spa', { priceMode: 'per_group', totalPax: 1, unitPrice: 1, groupSized: false }, fmt)).toBe('Spa');
+    expect(planLineName('Spa', { priceMode: 'per_group', totalPax: 2, unitPrice: 1, groupSized: true }, fmt)).toBe(
+      'Spa (paquete para 2 personas)',
+    );
+  });
+
   it('conserva personas y evento de la selección guardada', () => {
     expect(planBookingFields({ pax_adults: 3, pax_children: 1, departure_id: 8, date: 'x' })).toEqual({
       pax_adults: 3,

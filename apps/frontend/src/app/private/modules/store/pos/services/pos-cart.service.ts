@@ -1548,6 +1548,7 @@ export class PosCartService {
         priceMode: booking.plan_price_mode ?? 'per_group',
         totalPax,
         unitPrice: booking.quoted_unit_price ?? quoted,
+        groupSized: booking.plan_group_sized,
       },
       (value) => this.currencyFormat.format(value),
     );
@@ -3859,6 +3860,8 @@ function toLineBooking(
           quoted_total_pax:
             block['quoted_total_pax'] != null ? Number(block['quoted_total_pax']) : undefined,
           return_date: block['return_date'] ?? null,
+          plan_group_sized:
+            typeof block['plan_group_sized'] === 'boolean' ? block['plan_group_sized'] : undefined,
           plan_base_name: block['plan_base_name'] ?? undefined,
         }
       : {}),

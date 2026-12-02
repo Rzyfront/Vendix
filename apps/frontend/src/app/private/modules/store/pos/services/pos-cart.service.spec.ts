@@ -736,6 +736,28 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
           });
       });
 
+      it('PR #1510 r5 P3-1: paquete por horas común (sin mín/máx ni eventos) conserva su nombre', (done) => {
+        freeCart([]);
+        const planBlock = {
+          ...plainBlock,
+          pax_adults: 1,
+          pax_children: 0,
+          plan_price_mode: 'per_group',
+          quoted_price: 120000,
+          quoted_unit_price: 120000,
+          quoted_total_pax: 1,
+          plan_group_sized: false,
+        };
+        service
+          .scheduleServiceLine({ block: planBlock, line: lineRequest(971, false) })
+          .subscribe(({ state }) => {
+            const line = state.items[0];
+            expect(line.product.name).not.toContain('paquete para');
+            expect(line.booking?.plan_group_sized).toBeFalse();
+            done();
+          });
+      });
+
       // PR #1510 r3 P1-1: the quote is the plan price before added taxes. The
       // server adds IVA on top of it (payments.service.ts `planQuote` →
       // `calculateProductTaxes`), so the cart must show that same gross total.

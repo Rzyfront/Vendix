@@ -214,6 +214,7 @@ describe('ServicePlanPublicService.quotePlan (S7)', () => {
       total_pax: 4,
       return_date: '2099-07-03',
       label: 'Expedición Cabo (paquete para 4 personas)',
+      group_sized: true,
     });
   });
 
@@ -227,6 +228,7 @@ describe('ServicePlanPublicService.quotePlan (S7)', () => {
       total_pax: 4,
       return_date: null,
       label: 'Pasa Día (4 personas × $100.000)',
+      group_sized: true,
     });
   });
 

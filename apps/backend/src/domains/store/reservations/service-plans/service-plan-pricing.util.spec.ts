@@ -7,6 +7,7 @@ import {
   isPlanSale,
   planEndTime,
   planLineName,
+  planShowsGroupSize,
   planUnitPriceOf,
   planReturnDate,
   resolvePlanPrice,
@@ -181,6 +182,24 @@ describe('service-plan-pricing.util (QUI-1060 modo Plan)', () => {
     });
     it('acepta un formateador de dinero propio', () => {
       expect(planLineName('P', { priceMode: 'per_person', totalPax: 2, unitPrice: 5 }, (v) => `COP ${v}`)).toBe('P (2 personas × COP 5)');
+    });
+    it('r5 P3-1: un paquete por horas común (sin mín/máx ni eventos) conserva su nombre', () => {
+      expect(planLineName('Spa 2 horas', { priceMode: 'per_group', totalPax: 1, unitPrice: 1, groupSized: false })).toBe('Spa 2 horas');
+      expect(planLineName('Spa 2 horas', { priceMode: 'per_group', totalPax: 4, unitPrice: 1, groupSized: true })).toBe('Spa 2 horas (paquete para 4 personas)');
+      // Per person the people are the price: the suffix stays.
+      expect(planLineName('Tour', { priceMode: 'per_person', totalPax: 2, unitPrice: 5, groupSized: false })).toBe('Tour (2 personas × $5)');
+    });
+  });
+
+  describe('planShowsGroupSize (r5 P3-1)', () => {
+    it('solo con mínimo/máximo de personas o con eventos', () => {
+      expect(planShowsGroupSize({})).toBe(false);
+      expect(planShowsGroupSize({ plan_departure_mode: 'on_demand' })).toBe(false);
+      expect(planShowsGroupSize({ plan_min_pax: 2 })).toBe(true);
+      expect(planShowsGroupSize({ plan_max_pax: 10 })).toBe(true);
+      expect(planShowsGroupSize({ plan_departure_mode: 'fixed' })).toBe(true);
+      expect(planShowsGroupSize({ plan_departure_mode: 'both' })).toBe(true);
+      expect(planShowsGroupSize({}, 9)).toBe(true);
     });
   });
 });

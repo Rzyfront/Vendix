@@ -12,6 +12,7 @@ import {
   planDaysOf,
   planUnitPriceOf,
   planLineName,
+  planShowsGroupSize,
   planReturnDate,
   resolvePlanPrice,
   type PlanPriceMode,
@@ -327,7 +328,8 @@ export class ServicePlanPublicService {
       price_mode: priced.priceMode,
       total_pax: totalPax,
       return_date: returnDate,
-      label: planLineName(product.name ?? 'Plan', priced),
+      label: planLineName(product.name ?? 'Plan', { ...priced, groupSized: planShowsGroupSize(product, departureId) }),
+      group_sized: planShowsGroupSize(product, departureId),
     };
   }
 

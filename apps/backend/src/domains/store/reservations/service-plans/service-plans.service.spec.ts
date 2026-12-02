@@ -460,6 +460,7 @@ describe('ServicePlansService (QUI-1060)', () => {
         total_pax: 4,
         return_date: '2099-07-03',
         label: 'Expedición Cabo de la Vela (4 personas × $850.000)',
+        group_sized: true,
       });
     });
 
@@ -470,6 +471,18 @@ describe('ServicePlansService (QUI-1060)', () => {
       const quote = await service.quote(10, { departure_id: 2, pax_adults: 2 });
 
       expect(quote).toMatchObject({ price: 1_500_000, unit_price: 1_500_000, price_mode: 'per_group', total_pax: 2, return_date: '2099-02-12', label: 'Tour (paquete para 2 personas)' });
+    });
+
+    it('PR #1510 r5 P3-1: un paquete por horas común (sin mín/máx ni eventos) se nombra sin «paquete para N»', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], {
+        name: 'Spa 2 horas', base_price: 120_000, plan_price_mode: 'per_group', plan_departure_mode: 'on_demand',
+        plan_min_pax: null, plan_max_pax: null,
+      });
+
+      const quote = await service.quote(10, { date: '2099-07-01', pax_adults: 1 });
+
+      expect(quote).toMatchObject({ label: 'Spa 2 horas', group_sized: false });
     });
 
     it('PR #1510 r3: devuelve el total con IVA agregado que cobra el pedido (POS y panel lo muestran)', async () => {

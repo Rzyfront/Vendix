@@ -22,6 +22,7 @@ import {
   isPlanProduct,
   planDaysOf,
   planLineName,
+  planShowsGroupSize,
   planReturnDate,
   resolvePlanPrice,
   isPlanSale,
@@ -69,6 +70,8 @@ export interface PlanBookingResolution {
   priceSource: 'departure_override' | 'base';
   /** HH:mm de la salida elegida (paquetes por horas); null sin salida u hora. */
   departureTime: string | null;
+  /** r5 P3-1: the line says «(paquete para N personas)» only when the group matters. */
+  groupSized: boolean;
 }
 
 const PLAN_PRODUCT_SELECT = {
@@ -550,6 +553,7 @@ export class ServicePlansService {
       priceMode: priced.priceMode,
       priceSource: priced.source,
       departureTime,
+      groupSized: planShowsGroupSize(product, departureId),
     };
   }
 
@@ -633,6 +637,7 @@ export class ServicePlansService {
       total_pax: resolved.totalPax,
       return_date: resolved.endDate,
       label: planLineName(product.name ?? 'Plan', resolved),
+      group_sized: resolved.groupSized,
     };
   }
 

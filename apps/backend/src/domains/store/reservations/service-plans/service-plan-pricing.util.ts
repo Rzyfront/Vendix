@@ -172,12 +172,34 @@ export function formatPlanMoney(value: number): string {
  */
 export function planLineName(
   productName: string,
-  resolution: { priceMode: PlanPriceMode; totalPax: number; unitPrice: number },
+  resolution: { priceMode: PlanPriceMode; totalPax: number; unitPrice: number; groupSized?: boolean },
   formatMoney: (value: number) => string = formatPlanMoney,
 ): string {
   const { priceMode, totalPax, unitPrice } = resolution;
   const people = `${totalPax} ${totalPax === 1 ? 'persona' : 'personas'}`;
-  return priceMode === 'per_person'
-    ? `${productName} (${people} × ${formatMoney(unitPrice)})`
-    : `${productName} (paquete para ${people})`;
+  if (priceMode === 'per_person') return `${productName} (${people} × ${formatMoney(unitPrice)})`;
+  // r5 P3-1: a common package by the hour (no group limits, no events) keeps its own name.
+  if (resolution.groupSized === false) return productName;
+  return `${productName} (paquete para ${people})`;
+}
+
+/**
+ * PR #1510 r5 P3-1: a whole-group package is named «(paquete para N personas)» only when
+ * the group matters: it has a minimum or maximum of people, or it sells events.
+ */
+export function planShowsGroupSize(
+  product: {
+    plan_min_pax?: number | null;
+    plan_max_pax?: number | null;
+    plan_departure_mode?: string | null;
+  },
+  departureId?: number | null,
+): boolean {
+  return (
+    product.plan_min_pax != null ||
+    product.plan_max_pax != null ||
+    departureId != null ||
+    product.plan_departure_mode === 'fixed' ||
+    product.plan_departure_mode === 'both'
+  );
 }

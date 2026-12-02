@@ -159,6 +159,8 @@ export interface CartItemBooking {
   quoted_price?: number;
   quoted_unit_price?: number;
   quoted_total_pax?: number;
+  /** r5 P3-1: server says whether the line names the group size. */
+  plan_group_sized?: boolean;
   return_date?: string | null;
   /** Product name before the package label was appended to it. */
   plan_base_name?: string;

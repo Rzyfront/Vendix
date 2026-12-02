@@ -2054,6 +2054,7 @@ export class BookingSchedulerModalComponent {
       quoted_price: q?.price,
       quoted_unit_price: q?.unit_price,
       quoted_total_pax: q?.total_pax,
+      plan_group_sized: q?.group_sized,
       quoted_label: q?.label,
       return_date: q?.return_date ?? undefined,
     };
