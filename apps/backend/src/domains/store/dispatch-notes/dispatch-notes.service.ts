@@ -84,6 +84,10 @@ import {
 } from './types/dispatch-note-direction.type';
 import { DispatchFulfillmentListener } from './listeners/dispatch-fulfillment.listener';
 import { POOL_PUBLISHABLE_ORDER_STATES } from '../carrier/carrier-pool.contract';
+import {
+  emitCarrierRouteUpdated,
+  type CarrierRouteNoticeRow,
+} from '../dispatch-routes/utils/carrier-route-guard';
 
 const DISPATCH_NOTE_INCLUDE = {
   dispatch_note_items: {
@@ -2326,6 +2330,9 @@ export class DispatchNotesService {
     const is_confirmed = target_status === 'confirmed';
 
     // Everything below is one all-or-nothing transaction.
+    // QUI-660 r4: route row updated by `attachToExistingRoute`, kept to notify
+    // its carrier only AFTER the commit (a rolled-back tx emits nothing).
+    let attached_route = null as CarrierRouteNoticeRow | null;
     const dispatch_note = await this.prisma.$transaction(async (tx) => {
       const dispatch_number =
         await this.dispatchNumberGenerator.generateNextNumber(store_id);
@@ -2384,7 +2391,7 @@ export class DispatchNotesService {
 
       // ── Route assignment (optional) ──────────────────────────────────────
       if (assignment_mode === 'existing') {
-        await this.attachToExistingRoute(
+        attached_route = await this.attachToExistingRoute(
           tx,
           store_id,
           dto.route_assignment!.route_id!,
@@ -2402,6 +2409,18 @@ export class DispatchNotesService {
 
       return created_note;
     });
+
+    // QUI-660 r4: a stop added to an existing panel route reaches its carrier
+    // (same notice as DispatchRoutesService.addStops). The helper skips pool
+    // routes, routes without an internal driver and the driver acting himself.
+    if (attached_route) {
+      emitCarrierRouteUpdated(
+        this.eventEmitter,
+        store_id,
+        attached_route,
+        'stops_added',
+      );
+    }
 
     // POST-COMMIT side effects. The confirmed event triggers the stock
     // listener; its double-stock guard keys off `order_id`, so order-linked
@@ -2660,7 +2679,7 @@ export class DispatchNotesService {
     store_id: number,
     route_id: number,
     dispatch_note_id: number,
-  ): Promise<void> {
+  ): Promise<CarrierRouteNoticeRow> {
     // dispatch_routes is NOT auto-scoped by StorePrismaService, so we filter
     // store_id explicitly (mirrors DispatchRoutesService.findOne).
     const route = await tx.dispatch_routes.findFirst({
@@ -2777,9 +2796,16 @@ export class DispatchNotesService {
     await tx.dispatch_route_stops.create({
       data: { ...new_stop_data, route_id },
     });
-    await tx.dispatch_routes.update({
+    const updated_route = await tx.dispatch_routes.update({
       where: { id: route_id },
       data: { total_to_collect, total_prepaid, updated_at: new Date() },
+      select: {
+        id: true,
+        route_number: true,
+        is_carrier_route: true,
+        driver_user_id: true,
+        is_primary_driver_external: true,
+      },
     });
 
     // Al asignar la remisión a una ruta, la orden sale del pool de carriers
@@ -2791,6 +2817,8 @@ export class DispatchNotesService {
         data: { dispatch_pool_at: null, claimed_by_carrier_user_id: null },
       });
     }
+
+    return updated_route;
   }
 
   /**

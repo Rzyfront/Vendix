@@ -42,6 +42,8 @@ describe('DispatchRoutesService — assignCarrier (QUI-660)', () => {
         ),
       },
       $transaction: jest.fn((fn: (tx: any) => unknown) => fn(prisma)),
+      // r3 P2-1: assignCarrier bloquea la fila (SELECT ... FOR UPDATE).
+      $queryRaw: jest.fn(),
       dispatch_route_stops: { count: jest.fn().mockResolvedValue(0) },
       store_users: {
         findFirst: jest.fn().mockResolvedValue({ user_id: CARRIER_ID }),
@@ -67,6 +69,7 @@ describe('DispatchRoutesService — assignCarrier (QUI-660)', () => {
   afterEach(() => jest.restoreAllMocks());
 
   function setRoute(row: Record<string, unknown> | null) {
+    setLockedRow(row);
     prisma.dispatch_routes.findFirst.mockImplementation((args: any) => {
       if (!row) return Promise.resolve(null);
       if (args?.include) {
@@ -76,6 +79,22 @@ describe('DispatchRoutesService — assignCarrier (QUI-660)', () => {
       }
       return Promise.resolve(row);
     });
+  }
+
+  /** Fila que devuelve el `SELECT ... FOR UPDATE` dentro de la transacción. */
+  function setLockedRow(row: Record<string, unknown> | null) {
+    prisma.$queryRaw.mockResolvedValue(
+      row
+        ? [
+            {
+              status: row.status,
+              driver_user_id: row.driver_user_id,
+              is_primary_driver_external: row.is_primary_driver_external,
+              is_carrier_route: row.is_carrier_route,
+            },
+          ]
+        : [],
+    );
   }
 
   it('asigna en draft, valida rol carrier + tienda y emite el evento', async () => {
@@ -177,6 +196,51 @@ describe('DispatchRoutesService — assignCarrier (QUI-660)', () => {
       stops: { none: { status: { notIn: ['pending', 'released'] } } },
     });
     expect(eventEmitter.emit).not.toHaveBeenCalled();
+  });
+
+  it('r3: bloquea la fila con FOR UPDATE dentro de la tx antes de contar y escribir', async () => {
+    setRoute(route({ status: 'dispatched', driver_user_id: OTHER_CARRIER_ID }));
+    await service.assignCarrier(500, { driver_user_id: CARRIER_ID });
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    const sql = prisma.$queryRaw.mock.calls[0][0].join('?');
+    expect(sql).toContain('FROM dispatch_routes');
+    expect(sql).toContain('FOR UPDATE');
+    expect(prisma.$queryRaw.mock.calls[0].slice(1)).toEqual([500, STORE_ID]);
+    const lockOrder = prisma.$queryRaw.mock.invocationCallOrder[0];
+    expect(lockOrder).toBeLessThan(
+      prisma.dispatch_route_stops.count.mock.invocationCallOrder[0],
+    );
+    expect(lockOrder).toBeLessThan(
+      prisma.dispatch_routes.updateMany.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('r3: la fila bloqueada ya tiene otro conductor → 409 sin escribir ni avisar', async () => {
+    setRoute(route({ status: 'dispatched', driver_user_id: OTHER_CARRIER_ID }));
+    setLockedRow(route({ status: 'dispatched', driver_user_id: 99 }));
+
+    const err = await service
+      .assignCarrier(500, { driver_user_id: CARRIER_ID })
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(VendixHttpException);
+    expect(err.errorCode).toBe('DSP_ROUTE_NOT_EDITABLE_001');
+    expect(prisma.dispatch_routes.updateMany).not.toHaveBeenCalled();
+    expect(eventEmitter.emit).not.toHaveBeenCalled();
+  });
+
+  it('r3: la fila bloqueada pasó a in_transit → 409 sin escribir', async () => {
+    setRoute(route({ status: 'dispatched', driver_user_id: OTHER_CARRIER_ID }));
+    setLockedRow(route({ status: 'in_transit', driver_user_id: OTHER_CARRIER_ID }));
+
+    const err = await service
+      .assignCarrier(500, { driver_user_id: CARRIER_ID })
+      .catch((e) => e);
+
+    expect(err.errorCode).toBe('DSP_ROUTE_NOT_EDITABLE_001');
+    expect(prisma.dispatch_routes.updateMany).not.toHaveBeenCalled();
   });
 
   it('usuario sin rol carrier o de otra tienda → 400', async () => {
@@ -326,7 +390,35 @@ describe('DispatchRoutesService — assignCarrier (QUI-660)', () => {
       );
     });
 
-    it('editar sin tocar el conductor no emite aviso', async () => {
+    it('editar sin tocar el conductor no reasigna, pero avisa «planilla actualizada» (edited)', async () => {
+      setRoute(route({ driver_user_id: CARRIER_ID }));
+      prisma.dispatch_routes.update.mockImplementation((args: any) =>
+        Promise.resolve({
+          ...route({ driver_user_id: CARRIER_ID }),
+          ...Object.fromEntries(
+            Object.entries(args.data).filter(([, v]) => v !== undefined),
+          ),
+        }),
+      );
+      await service.update(500, { notes: 'x' } as any);
+      expect(eventEmitter.emit).toHaveBeenCalledTimes(1);
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'dispatch_route.carrier_route_updated',
+        {
+          store_id: STORE_ID,
+          route_id: 500,
+          route_number: 'PLN-500',
+          driver_user_id: CARRIER_ID,
+          change: 'edited',
+        },
+      );
+    });
+
+    it('si el conductor edita su propia planilla no se le avisa', async () => {
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        store_id: STORE_ID,
+        user_id: CARRIER_ID,
+      } as any);
       setRoute(route({ driver_user_id: CARRIER_ID }));
       prisma.dispatch_routes.update.mockImplementation((args: any) =>
         Promise.resolve({
@@ -361,6 +453,57 @@ describe('DispatchRoutesService — assignCarrier (QUI-660)', () => {
           previous_driver_user_id: CARRIER_ID,
         }),
       );
+    });
+  });
+
+  describe('remove() — borrar un borrador asignado (QUI-660 r5 P2)', () => {
+    beforeEach(() => {
+      prisma.dispatch_routes.delete = jest.fn().mockResolvedValue({ id: 500 });
+    });
+
+    it('borrador con conductor interno → avisa «voided» tras el delete', async () => {
+      setRoute(route({ driver_user_id: CARRIER_ID }));
+      const result = await service.remove(500);
+
+      expect(result).toEqual({ id: 500, deleted: true });
+      expect(prisma.dispatch_routes.delete).toHaveBeenCalledWith({
+        where: { id: 500 },
+      });
+      expect(eventEmitter.emit).toHaveBeenCalledTimes(1);
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'dispatch_route.carrier_route_updated',
+        {
+          store_id: STORE_ID,
+          route_id: 500,
+          route_number: 'PLN-500',
+          driver_user_id: CARRIER_ID,
+          change: 'voided',
+        },
+      );
+      expect(prisma.dispatch_routes.delete.mock.invocationCallOrder[0]).toBeLessThan(
+        eventEmitter.emit.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('ruta del pool (is_carrier_route) → no avisa', async () => {
+      setRoute(route({ is_carrier_route: true, driver_user_id: CARRIER_ID }));
+      await service.remove(500);
+      expect(prisma.dispatch_routes.delete).toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('sin conductor → no avisa', async () => {
+      setRoute(route({ driver_user_id: null }));
+      await service.remove(500);
+      expect(prisma.dispatch_routes.delete).toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('si el delete falla → no avisa', async () => {
+      setRoute(route({ driver_user_id: CARRIER_ID }));
+      prisma.dispatch_routes.delete.mockRejectedValue(new Error('db down'));
+      await expect(service.remove(500)).rejects.toThrow('db down');
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
   });
 });

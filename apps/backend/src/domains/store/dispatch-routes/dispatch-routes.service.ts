@@ -26,6 +26,10 @@ import {
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RouteNumberGenerator } from './utils/route-number-generator';
 import { RequestContextService } from '@common/context/request-context.service';
+import {
+  effectiveDriverUserId,
+  emitCarrierRouteUpdated,
+} from './utils/carrier-route-guard';
 import { carrierRoleWhere } from '@common/utils/role-scope.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { GeocodingService } from '../../ecommerce/geocoding/geocoding.service';
@@ -268,18 +272,6 @@ export interface MapStopsResponse {
   delivered: MapStopLocated[];
   /** Active stops (`pending`/`in_progress`) with no resolvable coordinates. */
   unlocated: MapStopUnlocated[];
-}
-
-/**
- * QUI-660 — Conductor interno que ve la planilla en su app Repartos. Con
- * conductor externo no hay usuario interno, aunque quede un `driver_user_id`
- * viejo en la fila.
- */
-function effectiveDriverUserId(route: {
-  driver_user_id: number | null;
-  is_primary_driver_external: boolean | null;
-}): number | null {
-  return route.is_primary_driver_external ? null : (route.driver_user_id ?? null);
 }
 
 @Injectable()
@@ -1047,6 +1039,7 @@ export class DispatchRoutesService {
       },
     );
     this.routeFlow.emitConfirmedNotes(confirmedPayloads);
+    emitCarrierRouteUpdated(this.eventEmitter, store_id, updated, 'stops_added');
     return updated;
   }
 
@@ -1120,6 +1113,11 @@ export class DispatchRoutesService {
         previous_driver: effectiveDriverUserId(route),
       });
     }
+    // QUI-660 (r2 P2-2): mismo conductor → avisarle que la planilla cambió
+    // (si cambió el conductor, ya lo cubren route_assigned/route_unassigned).
+    if (effectiveDriverUserId(updated) === effectiveDriverUserId(route)) {
+      emitCarrierRouteUpdated(this.eventEmitter, store_id, updated, 'edited');
+    }
 
     return updated;
   }
@@ -1168,31 +1166,6 @@ export class DispatchRoutesService {
 
     const next_driver = dto.driver_user_id ?? null;
 
-    if (route.status === 'dispatched') {
-      if (next_driver === null) {
-        throw new BadRequestException(
-          'No se puede quitar el repartidor de una planilla despachada; reasígnala a otro',
-        );
-      }
-      const started = await this.prisma.dispatch_route_stops.count({
-        where: {
-          route_id: route.id,
-          status: { notIn: ['pending', 'released'] },
-        },
-      });
-      if (started > 0) {
-        throw new VendixHttpException(
-          ErrorCodes.DSP_ROUTE_NOT_EDITABLE_001,
-          'No se puede reasignar: la planilla ya tiene paradas iniciadas o liquidadas',
-        );
-      }
-    } else if (route.status !== 'draft') {
-      throw new VendixHttpException(
-        ErrorCodes.DSP_ROUTE_NOT_EDITABLE_001,
-        `No se puede asignar un repartidor a una planilla en estado ${route.status}`,
-      );
-    }
-
     if (next_driver !== null) {
       const membership = await this.prisma.store_users.findFirst({
         where: {
@@ -1240,11 +1213,65 @@ export class DispatchRoutesService {
             updated_at: new Date(),
           };
 
-    // P2-2: escritura condicional. Lo validado arriba (estado, conductor previo
-    // y, si está despachada, que ninguna parada haya iniciado) se exige otra vez
-    // en el WHERE del update: si el repartidor o la tienda movieron la planilla
-    // entre la lectura y la escritura, no se toca nada y se responde 409.
+    // r3 P2-1: estado, paradas iniciadas y escritura en UNA transacción que
+    // primero bloquea la fila de la ruta (`FOR UPDATE`). El motor toma el mismo
+    // lock cuando el repartidor opera (`assertExpectedDriverInTx`), así que
+    // reasignar y operar se serializan: ninguno escribe sobre una lectura vieja.
+    // Si la fila cambió desde la lectura inicial → 409.
     const updated = await this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<
+        {
+          status: string;
+          driver_user_id: number | null;
+          is_primary_driver_external: boolean | null;
+          is_carrier_route: boolean | null;
+        }[]
+      >`
+        SELECT status, driver_user_id, is_primary_driver_external, is_carrier_route
+        FROM dispatch_routes
+        WHERE id = ${route.id} AND store_id = ${store_id}
+        FOR UPDATE
+      `;
+      const row = locked[0];
+      if (!row) throw new NotFoundException(`Ruta #${id} no encontrada`);
+      const changed =
+        row.status !== route.status ||
+        (row.driver_user_id ?? null) !== (route.driver_user_id ?? null) ||
+        !!row.is_primary_driver_external !== !!route.is_primary_driver_external ||
+        !!row.is_carrier_route !== !!route.is_carrier_route;
+      if (changed) {
+        throw new VendixHttpException(
+          ErrorCodes.DSP_ROUTE_NOT_EDITABLE_001,
+          'La planilla cambió mientras la asignabas; recarga e inténtalo de nuevo',
+        );
+      }
+
+      if (route.status === 'dispatched') {
+        if (next_driver === null) {
+          throw new BadRequestException(
+            'No se puede quitar el repartidor de una planilla despachada; reasígnala a otro',
+          );
+        }
+        const started = await tx.dispatch_route_stops.count({
+          where: {
+            route_id: route.id,
+            status: { notIn: ['pending', 'released'] },
+          },
+        });
+        if (started > 0) {
+          throw new VendixHttpException(
+            ErrorCodes.DSP_ROUTE_NOT_EDITABLE_001,
+            'No se puede reasignar: la planilla ya tiene paradas iniciadas o liquidadas',
+          );
+        }
+      } else if (route.status !== 'draft') {
+        throw new VendixHttpException(
+          ErrorCodes.DSP_ROUTE_NOT_EDITABLE_001,
+          `No se puede asignar un repartidor a una planilla en estado ${route.status}`,
+        );
+      }
+
+      // Escritura condicional como defensa adicional (mismo WHERE que r2).
       const { count } = await tx.dispatch_routes.updateMany({
         where: {
           id: route.id,
@@ -1321,6 +1348,8 @@ export class DispatchRoutesService {
     // Free dispatch_notes by deleting the route (cascade deletes stops,
     // and the UNIQUE on dispatch_note_id is removed)
     await this.prisma.dispatch_routes.delete({ where: { id } });
+    // Post-delete only: the assigned carrier drops the deleted sheet.
+    emitCarrierRouteUpdated(this.eventEmitter, store_id, route, 'voided');
     return { id, deleted: true };
   }
 

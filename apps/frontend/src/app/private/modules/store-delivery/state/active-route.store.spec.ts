@@ -1,8 +1,13 @@
 import { TestBed } from '@angular/core/testing';
-import { Observable, of } from 'rxjs';
+import { Observable, Subject, of, throwError } from 'rxjs';
 import { ActiveRouteStore } from './active-route.store';
-import { RepartosService } from '../services/repartos.service';
-import { PoolSseService, parseRouteAssignmentEvent } from '../services/pool-sse.service';
+import { RepartosApiError, RepartosService } from '../services/repartos.service';
+import {
+  PoolSseService,
+  parseRouteAssignmentEvent,
+  parseRouteUpdatedEvent,
+  routeUpdatedMessage,
+} from '../services/pool-sse.service';
 import { StreamTicketService } from '../../../../core/services/stream-ticket.service';
 import type {
   CarrierActiveRouteResponse,
@@ -149,6 +154,134 @@ describe('ActiveRouteStore — assigned routes (QUI-660)', () => {
     expect(getMyActiveRoute.calls.count()).toBe(loads);
   });
 
+  it('switching routes clears the previous route before the new one arrives (r4)', () => {
+    poolRoute = route(1, true);
+    assigned = [route(7, false)];
+    store.resolve();
+    expect(store.activeRoute()?.id).toBe(1);
+
+    const pending = new Subject<CarrierActiveRouteResponse>();
+    getMyActiveRoute.and.callFake(() => pending.asObservable());
+    store.select(7);
+
+    expect(store.selectedRouteId()).toBe(7);
+    expect(store.loading()).toBeTrue();
+    expect(store.activeRoute()).toBeNull();
+    expect(store.stops()).toEqual([]);
+    expect(store.payout()).toBeNull();
+    expect(store.selectedRouteReady()).toBeFalse();
+    expect(store.assignedRoutes().map((r) => r.id)).toEqual([7]);
+
+    pending.next(activeResponse(assigned[0]));
+    expect(store.activeRoute()?.id).toBe(7);
+    expect(store.selectedRouteReady()).toBeTrue();
+  });
+
+  it('selectPoolRoute() from an assigned route clears it before the pool route arrives (r4)', () => {
+    poolRoute = route(1, true);
+    assigned = [route(7, false)];
+    store.resolve();
+    store.select(7);
+    expect(store.activeRoute()?.id).toBe(7);
+
+    const pending = new Subject<CarrierActiveRouteResponse>();
+    getMyActiveRoute.and.callFake(() => pending.asObservable());
+    store.selectPoolRoute();
+
+    expect(store.selectedRouteId()).toBeNull();
+    expect(store.activeRoute()).toBeNull();
+    expect(store.selectedRouteReady()).toBeFalse();
+
+    pending.next(activeResponse(poolRoute));
+    expect(store.activeRoute()?.id).toBe(1);
+    expect(store.selectedRouteReady()).toBeTrue();
+  });
+
+  describe('load failures (r3)', () => {
+    const apiError = (errorCode: string | null, status: number): RepartosApiError =>
+      Object.assign(new Error(errorCode ? 'No encontrada' : 'Sin conexión'), {
+        errorCode,
+        original: { status },
+      });
+
+    it('404 CARRIER_NO_ACTIVE_ROUTE on the assigned route → back to the pool route', () => {
+      poolRoute = route(1, true);
+      assigned = [route(7, false)];
+      store.resolve();
+      store.select(7);
+
+      getMyActiveRoute.and.callFake((id?: number | null) =>
+        id == null
+          ? of(activeResponse(poolRoute))
+          : throwError(() => apiError('CARRIER_NO_ACTIVE_ROUTE', 404)),
+      );
+      store.refresh();
+
+      expect(store.selectedRouteId()).toBeNull();
+      expect(store.activeRoute()?.id).toBe(1);
+      expect(store.loadError()).toBeNull();
+    });
+
+    it('network error on the assigned route → keeps the selection with an empty state, exposes loadError', () => {
+      poolRoute = route(1, true);
+      assigned = [route(7, false)];
+      store.resolve();
+      expect(store.activeRoute()?.id).toBe(1);
+      const callsBefore = getMyActiveRoute.calls.count();
+
+      getMyActiveRoute.and.callFake(() => throwError(() => apiError(null, 0)));
+      store.select(7);
+
+      expect(store.selectedRouteId()).toBe(7);
+      // r4: the pool route is never shown under the chip of route 7.
+      expect(store.activeRoute()).toBeNull();
+      expect(store.stops()).toEqual([]);
+      expect(store.payout()).toBeNull();
+      expect(store.selectedRouteReady()).toBeFalse();
+      expect(store.loadError()).toBe('Sin conexión');
+      expect(store.loading()).toBeFalse();
+      // No silent reload against the pool route.
+      expect(getMyActiveRoute.calls.count()).toBe(callsBefore + 1);
+      expect(getMyActiveRoute.calls.mostRecent().args[0]).toBe(7);
+      expect(store.assignedRoutes().map((r) => r.id)).toEqual([7]);
+
+      // Retry succeeds → route 7 loaded, error cleared.
+      getMyActiveRoute.and.callFake((id?: number | null) =>
+        of(activeResponse(id === 7 ? assigned[0] : poolRoute)),
+      );
+      store.retry();
+      expect(store.loadError()).toBeNull();
+      expect(store.selectedRouteId()).toBe(7);
+      expect(store.activeRoute()?.id).toBe(7);
+      expect(store.selectedRouteReady()).toBeTrue();
+    });
+
+    it('network error while refreshing the same route keeps its data', () => {
+      assigned = [route(7, false)];
+      store.resolve();
+      expect(store.activeRoute()?.id).toBe(7);
+
+      getMyActiveRoute.and.callFake(() => throwError(() => apiError(null, 0)));
+      store.refresh();
+
+      expect(store.selectedRouteId()).toBe(7);
+      expect(store.activeRoute()?.id).toBe(7);
+      expect(store.loadError()).toBe('Sin conexión');
+    });
+
+    it('refreshAssigned failure keeps the previous list and exposes assignedError', () => {
+      poolRoute = route(1, true);
+      assigned = [route(7, false)];
+      store.resolve();
+
+      getRouteHistory.and.callFake(() => throwError(() => apiError(null, 503)));
+      store.refreshAssigned();
+
+      expect(store.assignedRoutes().map((r) => r.id)).toEqual([7]);
+      expect(store.assignedError()).toBe('Sin conexión');
+    });
+  });
+
   describe('canReorderStops (P2-4, same gate as the backend)', () => {
     it('allows reordering the pool route while in transit', () => {
       poolRoute = route(1, true, 'in_transit');
@@ -208,5 +341,45 @@ describe('parseRouteAssignmentEvent (QUI-660)', () => {
   it('treats pool_changed and non-JSON payloads as pool nudges (null)', () => {
     expect(parseRouteAssignmentEvent(JSON.stringify({ type: 'pool_changed' }))).toBeNull();
     expect(parseRouteAssignmentEvent('ping')).toBeNull();
+  });
+});
+
+describe('parseRouteUpdatedEvent (QUI-660 r3)', () => {
+  it('parses the targeted route_updated event', () => {
+    expect(
+      parseRouteUpdatedEvent(
+        JSON.stringify({
+          type: 'route_updated',
+          route_id: 7,
+          route_number: 'PLN-7',
+          driver_user_id: 5,
+          change: 'dispatched',
+        }),
+      ),
+    ).toEqual({ type: 'route_updated', route_id: 7, route_number: 'PLN-7', change: 'dispatched' });
+  });
+
+  it('unknown change → edited; other payloads → null', () => {
+    expect(
+      parseRouteUpdatedEvent(JSON.stringify({ type: 'route_updated', route_id: 7, change: 'x' }))
+        ?.change,
+    ).toBe('edited');
+    expect(parseRouteUpdatedEvent(JSON.stringify({ type: 'pool_changed' }))).toBeNull();
+    expect(
+      parseRouteUpdatedEvent(JSON.stringify({ type: 'route_assigned', route_id: 7 })),
+    ).toBeNull();
+    expect(parseRouteUpdatedEvent('ping')).toBeNull();
+    // The assignment parser ignores route_updated (no double handling).
+    expect(
+      parseRouteAssignmentEvent(JSON.stringify({ type: 'route_updated', route_id: 7 })),
+    ).toBeNull();
+  });
+
+  it('toast copy by change', () => {
+    const ev = (change: 'dispatched' | 'voided' | 'reordered') =>
+      routeUpdatedMessage({ type: 'route_updated', route_id: 7, route_number: 'PLN-7', change });
+    expect(ev('dispatched')).toBe('La tienda despachó la planilla PLN-7');
+    expect(ev('voided')).toBe('La tienda anuló la planilla PLN-7');
+    expect(ev('reordered')).toBe('La tienda actualizó la planilla PLN-7');
   });
 });

@@ -161,6 +161,27 @@ import type { Observable } from 'rxjs';
             }
           </div>
         }
+        @if (loadErrorMessage(); as err) {
+          <!-- QUI-660 r3: fallo de red al cargar; la planilla sigue seleccionada -->
+          <div
+            class="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface p-3"
+            role="alert"
+          >
+            <p class="flex min-w-0 items-center gap-2 text-sm text-text-primary">
+              <app-icon name="alert-triangle" [size]="16"></app-icon>
+              <span>{{ err }}</span>
+            </p>
+            <app-button
+              variant="outline"
+              size="sm"
+              [loading]="loading()"
+              (clicked)="retryLoad()"
+            >
+              <app-icon slot="icon" name="refresh-cw" [size]="14"></app-icon>
+              Reintentar
+            </app-button>
+          </div>
+        }
         @if (loading() && !route()) {
           <div class="py-12 text-center text-sm text-text-secondary">
             Cargando tu ruta…
@@ -384,8 +405,8 @@ import type { Observable } from 'rxjs';
               ></app-responsive-data-view>
             </app-card>
           }
-        } @else {
-          <!-- Sin ruta activa -->
+        } @else if (!loadErrorMessage()) {
+          <!-- Sin ruta activa (QUI-660 r5: no convive con el aviso de fallo de carga) -->
           <app-empty-state
             icon="truck"
             title="No tienes una ruta activa"
@@ -656,6 +677,15 @@ export class RutaActivaPageComponent {
   readonly selectedRouteId = this.store.selectedRouteId;
   readonly hasPoolRoute = this.store.hasPoolRoute;
   readonly showRouteSelector = computed(() => this.assignedRoutes().length > 0);
+  /** QUI-660 r3 — fallo al cargar la ruta o la lista de planillas. */
+  readonly loadErrorMessage = computed(
+    () => this.store.loadError() ?? this.store.assignedError(),
+  );
+
+  /** QUI-660 r3 — «Reintentar» del aviso de fallo de carga. */
+  retryLoad(): void {
+    this.store.retry();
+  }
 
   // ── Estado local de la página ──────────────────────────────────────────────
   readonly actionLoading = signal(false);
@@ -975,8 +1005,20 @@ export class RutaActivaPageComponent {
 
   // ── Acciones de ruta ──────────────────────────────────────────────────────
 
+  /**
+   * QUI-660 r4 — guarda de las acciones de ruta: si la ruta en pantalla no es
+   * la seleccionada (cargando tras cambiar de planilla o falló la carga), no
+   * se llama al API y se avisa de forma neutra.
+   */
+  private ensureSelectedRouteLoaded(): boolean {
+    if (this.store.selectedRouteReady()) return true;
+    this.toast.info('Espera a que cargue la ruta y vuelve a intentar.');
+    return false;
+  }
+
   /** `draft` → inicia el recorrido (dispatch). Gateado por dirección de parada. */
   startRoute(): void {
+    if (!this.ensureSelectedRouteLoaded()) return;
     const missing = this.stopsWithoutAddress();
     if (missing.length > 0) {
       this.toast.error(
@@ -1007,6 +1049,7 @@ export class RutaActivaPageComponent {
   onSettle(dto: SettleStopDto): void {
     const stop = this.settleStopSig();
     if (!stop) return;
+    if (!this.ensureSelectedRouteLoaded()) return;
     this.actionLoading.set(true);
     this.repartosService
       .settleStop(stop.id, dto, this.store.selectedRouteId())
@@ -1028,6 +1071,7 @@ export class RutaActivaPageComponent {
   onRelease(dto: ReleaseStopDto): void {
     const stop = this.releaseStopSig();
     if (!stop) return;
+    if (!this.ensureSelectedRouteLoaded()) return;
     this.actionLoading.set(true);
     this.repartosService
       .releaseStop(stop.id, dto, this.store.selectedRouteId())
@@ -1047,6 +1091,7 @@ export class RutaActivaPageComponent {
   }
 
   onClose(dto: CloseDispatchRouteDto): void {
+    if (!this.ensureSelectedRouteLoaded()) return;
     this.actionLoading.set(true);
     this.repartosService
       .closeRoute(dto, this.store.selectedRouteId())
