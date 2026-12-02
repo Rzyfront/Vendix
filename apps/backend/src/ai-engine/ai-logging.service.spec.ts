@@ -58,6 +58,19 @@ describe('AILoggingService cache tokens (vexR3-C)', () => {
     };
     expect(service.calculateCost(withCache, 1000, 1000, 1000, 1000)).toBe(4.35);
   });
+
+  it('calculateCost prefiere el costo que cobró el proveedor (T5, R21)', () => {
+    const { service } = build();
+    const priced = { pricing: { input_per_1k: 1, output_per_1k: 2 } };
+    // Reported cost wins over the config price, and works without pricing.
+    expect(service.calculateCost(priced, 1000, 1000, 0, 0, 0.000123456789)).toBe(0.00012346);
+    expect(service.calculateCost(undefined, 1000, 1000, 0, 0, 0.5)).toBe(0.5);
+    expect(service.calculateCost(undefined, 1000, 1000, 0, 0, 0)).toBe(0);
+    // Invalid reported cost → fallback to the config price, else 0 (unpriced).
+    for (const bad of [-1, NaN, Infinity, '0.5', null, undefined])
+      expect(service.calculateCost(priced, 1000, 1000, 0, 0, bad)).toBe(3);
+    expect(service.calculateCost(undefined, 1000, 1000)).toBe(0);
+  });
 });
 
 describe('AILoggingService phase A correlation/privacy', () => {

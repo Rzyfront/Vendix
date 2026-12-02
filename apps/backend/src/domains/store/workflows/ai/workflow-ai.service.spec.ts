@@ -114,6 +114,7 @@ describe('WorkflowAiService', () => {
           prompt_tokens: 30,
           completion_tokens: 12,
           total_tokens: 42,
+          cost_usd: 0,
           status: 'success',
         },
       });
@@ -285,6 +286,35 @@ describe('WorkflowAiService', () => {
       ai.runTranscription.mockResolvedValue({ success: false, error: 'timeout' });
       const r = await service.transcribe(ref, { data: 'YWJj', format: 'mp3' });
       expect(r).toMatchObject({ status: 'failed', retryable: true, code: null });
+    });
+  });
+
+  describe('costo interno por llamada (T5, R21)', () => {
+    it('guarda en el ledger el costo que devolvió el motor', async () => {
+      const { service, ai, create } = build();
+      ai.run.mockResolvedValue({
+        success: true,
+        content: '{"ok":true}',
+        model: 'm',
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+        cost_usd: 0.0007,
+      });
+      await service.run(input);
+      expect(create.mock.calls[0][0].data).toMatchObject({ total_tokens: 15, cost_usd: 0.0007, status: 'success' });
+    });
+
+    it('sin costo conocido guarda 0', async () => {
+      const { service, ai, create } = build();
+      ai.run.mockResolvedValue({ success: true, content: 'x', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } });
+      await service.run(input);
+      expect(create.mock.calls[0][0].data.cost_usd).toBe(0);
+    });
+
+    it('la transcripción guarda el costo reportado por el proveedor', async () => {
+      const { service, ai, create } = build();
+      ai.runTranscription.mockResolvedValue({ success: true, text: 'hola', usage: { totalTokens: 9, cost: 0.0003 } });
+      await service.transcribe({ purpose: 'ai_step', appKey: 'stt', definitionId: 7 }, { data: 'x', format: 'mp3' });
+      expect(create.mock.calls[0][0].data).toMatchObject({ total_tokens: 9, cost_usd: 0.0003 });
     });
   });
 });

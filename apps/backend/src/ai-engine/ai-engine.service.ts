@@ -956,6 +956,7 @@ export class AIEngineService implements OnModuleInit {
         logResponse.usage?.completionTokens ?? 0,
         cacheTokens.cache_read_tokens,
         cacheTokens.cache_creation_tokens,
+        logResponse.usage?.cost,
       );
 
       this.aiLoggingService.logRequest({
@@ -1479,6 +1480,7 @@ export class AIEngineService implements OnModuleInit {
           usage?.completionTokens ?? 0,
           cacheTokens.cache_read_tokens,
           cacheTokens.cache_creation_tokens,
+          usage?.cost,
         );
 
         const costUsd = agentic
@@ -1652,6 +1654,7 @@ export class AIEngineService implements OnModuleInit {
         logResponse.usage?.completionTokens ?? 0,
         cacheTokens.cache_read_tokens,
         cacheTokens.cache_creation_tokens,
+        logResponse.usage?.cost,
       );
 
       this.aiLoggingService.logRequest({
@@ -1819,6 +1822,7 @@ export class AIEngineService implements OnModuleInit {
         usage?.completionTokens ?? 0,
         cacheTokens.cache_read_tokens,
         cacheTokens.cache_creation_tokens,
+        usage?.cost,
       );
 
       this.aiLoggingService.logRequest({
@@ -2333,16 +2337,21 @@ export class AIEngineService implements OnModuleInit {
     };
   }
 
-  /** Missing pricing or cache counters are unknown, never a fictitious free call. */
+  /**
+   * The provider-billed cost (OpenRouter `usage.cost`) wins (T5, R21).
+   * Otherwise missing pricing or cache counters are unknown, never a
+   * fictitious free call.
+   */
   private agentStreamCost(
     configId: number | null,
     usage: AIResponse['usage'],
   ): number | null {
     if (!usage) return null;
-    const settings = configId ? this.configSettings.get(configId) : undefined;
-    const pricing = settings?.pricing;
     const valid = (value: unknown): value is number =>
       typeof value === 'number' && Number.isFinite(value) && value >= 0;
+    if (valid(usage.cost)) return Number(usage.cost.toFixed(8));
+    const settings = configId ? this.configSettings.get(configId) : undefined;
+    const pricing = settings?.pricing;
     if (
       !pricing ||
       !valid(usage.promptTokens) ||
@@ -2490,13 +2499,14 @@ export class AIEngineService implements OnModuleInit {
       const settings = configId ? this.configSettings.get(configId) : undefined;
       await meter.usage(
         usage,
-        usage && settings?.pricing
+        usage && (settings?.pricing || usage.cost !== undefined)
           ? this.aiLoggingService.calculateCost(
               settings,
               usage.promptTokens,
               usage.completionTokens,
               usage.cacheReadTokens,
               usage.cacheCreationTokens,
+              usage.cost,
             )
           : null,
       );
@@ -2575,6 +2585,7 @@ export class AIEngineService implements OnModuleInit {
         completionTokens,
         cacheTokens.cache_read_tokens,
         cacheTokens.cache_creation_tokens,
+        record.usage?.cost,
       ),
       latency_ms: record.latencyMs,
       status: 'success',
@@ -2826,6 +2837,7 @@ export class AIEngineService implements OnModuleInit {
       usage?.completionTokens ?? 0,
       cacheTokens.cache_read_tokens,
       cacheTokens.cache_creation_tokens,
+      usage?.cost,
     );
 
     this.aiLoggingService.logRequest({
