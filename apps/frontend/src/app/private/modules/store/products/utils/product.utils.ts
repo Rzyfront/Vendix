@@ -15,6 +15,25 @@ export class ProductUtils {
       .replace(/^-+|-+$/g, '');
   }
 
+  /** Longitud mínima de un slug de producto. El backend exige 2 (`@MinLength(2)`); usamos 3 de margen. */
+  static readonly MIN_SLUG_LENGTH = 3;
+
+  /**
+   * Garantiza que un slug normalizado tenga al menos `MIN_SLUG_LENGTH` caracteres.
+   * Un nombre corto («A», «TV», «#1») daba un slug de 1-2 letras que el backend
+   * rechaza; se completa con `-producto` («a» → «a-producto») y, si quedó vacío,
+   * se usa «producto». Un slug que ya cumple la longitud no se toca.
+   */
+  static ensureMinSlugLength(slug: string): string {
+    if (slug.length >= ProductUtils.MIN_SLUG_LENGTH) return slug;
+    return slug ? `${slug}-producto` : 'producto';
+  }
+
+  /** Slug de producto desde el nombre: normalizado y con la longitud mínima garantizada. */
+  static generateProductSlug(name: string): string {
+    return ProductUtils.ensureMinSlugLength(ProductUtils.generateSlug(name));
+  }
+
   /**
    * Check if a product is low stock
    */
