@@ -1505,6 +1505,12 @@ export interface OrderBooking {
   customer_id: number;
   /** Calendar date (YYYY-MM-DD) of the appointment. */
   date: string;
+  /** Return date of a multi-day plan booking (@db.Date). */
+  end_date?: string | null;
+  /** Plan bookings: group size and chosen departure. */
+  pax_adults?: number | null;
+  pax_children?: number | null;
+  departure_id?: number | null;
   /** "HH:mm" wall-clock time, store-local. */
   start_time: string;
   end_time: string;

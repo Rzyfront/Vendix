@@ -1860,6 +1860,7 @@
                   label="Unidad"
                   [options]="serviceDurationUnitOptions"
                   formControlName="service_duration_unit"
+                  (valueChange)="onServiceDurationUnitPicked()"
                   customWrapperClass="!mt-0 w-28 sm:w-32"
                 ></app-selector>
               </div>
@@ -1911,7 +1912,8 @@
               <app-service-plan-section
                 [form]="productForm"
                 [productId]="productId"
-                [derivedDays]="derivedPackageDays()"
+                [packageDays]="packageDays()"
+                [hourly]="isHourlyPackage()"
                 [basePrice]="basePriceNumber()"
                 [packageUnsaved]="packageUnsaved()"
                 [hasUnsavedChanges]="serviceHasUnsavedChanges()"

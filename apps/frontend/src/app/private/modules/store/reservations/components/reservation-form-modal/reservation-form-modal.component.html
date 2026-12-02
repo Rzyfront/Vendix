@@ -196,7 +196,7 @@
                 <app-icon name="calendar" [size]="14"></app-icon>
               </div>
               <span class="section-title"
-                ><span class="title-text">{{ isPlan() ? "Fecha de salida" : isDaysService() ? "Fecha de inicio" : "Fecha" }}</span
+                ><span class="title-text">{{ isMultiDayPlanBooking() ? "Fecha de salida" : isDaysService() ? "Fecha de inicio" : "Fecha" }}</span
                 ><span class="title-required">*</span></span
               >
             </div>
@@ -208,6 +208,9 @@
               placeholder="Selecciona fecha"
               [required]="true"
             ></app-input>
+            @if (planPastDateMessage(); as pastMessage) {
+              <p class="text-xs text-error mt-1" role="alert">{{ pastMessage }}</p>
+            }
           </div>
           }
           <div class="form-section">
@@ -299,7 +302,7 @@
                 <app-icon name="users" [size]="14"></app-icon>
               </div>
               <span class="section-title"
-                ><span class="title-text">Plan de {{ planDays() }} {{ planDays() === 1 ? "día" : "días" }}</span></span
+                ><span class="title-text">{{ isMultiDayPlanBooking() ? "Plan de " + planDays() + (planDays() === 1 ? " día" : " días") : "Plan por horas" }}</span></span
               >
             </div>
 
@@ -367,6 +370,7 @@
                   <span class="text-text-secondary">Precio del plan</span>
                   <span class="font-semibold text-text-primary">{{ planPriceValue() | currency }}</span>
                 </div>
+                <p class="text-xs text-text-secondary" data-test="plan-price-summary">{{ planPriceText() }}</p>
               }
             </div>
           </div>
@@ -813,10 +817,10 @@
         <div class="confirm-section">
           <div class="confirm-label">
             <app-icon name="calendar" [size]="14"></app-icon>
-            {{ isPlan() ? "Salida y regreso" : isDaysService() ? "Fecha de inicio" : "Fecha y Hora" }}
+            {{ isMultiDayPlanBooking() ? "Salida y regreso" : isDaysService() ? "Fecha de inicio" : "Fecha y Hora" }}
           </div>
           <div class="confirm-value">
-            @if (isPlan()) {
+            @if (isMultiDayPlanBooking()) {
               {{ formatDate(selectedDate()) }} &rarr; {{ formatDate(planReturnDate()) }}
             } @else {
               {{ formatDate(selectedDate()) }}

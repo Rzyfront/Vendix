@@ -148,10 +148,11 @@ import {
 } from '../../components/sale-unit-section/sale-unit-section.component';
 import { ServicePlanSectionComponent } from '../../components/service-plan-section/service-plan-section.component';
 import { ServiceConfigBlockComponent } from '../../components/service-config-block/service-config-block.component';
+import { planDaysOf } from '../../../../../../shared/utils/service-rules.util';
 import {
+  convertDurationAmount,
   isDayLongService,
   isPackageUnsaved,
-  packageDaysToApply,
   perHourPriceFromTotal,
   perHourTotal,
   pricingTypeEffect,
@@ -1402,6 +1403,7 @@ export class ProductCreatePageComponent {
       requiresBooking: !!v.requires_booking,
       bookingMode: (v.booking_mode as string | null) ?? null,
       basePrice: v.base_price as unknown,
+      planDays: v.plan_duration_days as unknown,
       arrival: (v.service_arrival_time as string | null) ?? null,
       dirty: this.productForm.dirty,
     };
@@ -1421,21 +1423,26 @@ export class ProductCreatePageComponent {
   readonly isDayLongServiceForm = computed(() =>
     isDayLongService(this.serviceDurationMinutesValue(), this.serviceCfg().unit),
   );
-  /** Duration of the service as saved (P1-3); null while creating or loading. */
-  private readonly savedServiceDuration = signal<{ minutes: number | null; unit: string } | null>(null);
   /**
-   * Package days derived from the service duration (F3). QUI-1090 (P1-3): only when the
-   * duration is in days and, while editing, only when the duration or the pricing type
-   * changed; opening or renaming a QUI-1060 plan keeps its stored days.
+   * Days of the package (S3 `planDaysOf`): derived from a duration in days; the stored days only
+   * count in the legacy case without any duration. Null for a package shorter than one day.
    */
-  readonly derivedPackageDays = computed(() => {
-    const cfg = this.serviceCfg();
-    const saved = this.savedServiceDuration();
-    return packageDaysToApply(
-      { minutes: this.serviceDurationMinutesValue(), unit: cfg.unit, pricingType: cfg.pricingType },
-      !this.isEditMode() ? undefined : saved && { ...saved, pricingType: this.savedServicePricingType() },
-    );
-  });
+  readonly packageDays = computed(() =>
+    this.isPackagePricing()
+      ? planDaysOf({
+          service_pricing_type: 'package',
+          service_duration_minutes: this.serviceDurationMinutesValue(),
+          service_duration_unit: this.serviceCfg().unit,
+          plan_duration_days: this.serviceCfg().planDays as number | string | null,
+        })
+      : null,
+  );
+  /** Package of one or more days: has nights and a return date. */
+  readonly isMultiDayPackage = computed(() => (this.packageDays() ?? 0) >= 1);
+  /** Package shorter than one day (hours or minutes): booked by time slot. */
+  readonly isHourlyPackage = computed(
+    () => this.isPackagePricing() && !this.isMultiDayPackage() && this.serviceDurationMinutesValue() != null,
+  );
   /** Form says «Paquete» but the saved service is another type (F6). */
   readonly packageUnsaved = computed(
     () => this.isEditMode() && isPackageUnsaved(this.serviceCfg().pricingType, this.savedServicePricingType()),
@@ -1493,15 +1500,27 @@ export class ProductCreatePageComponent {
     return label;
   });
 
-  /** Keeps the package days equal to the service duration (F3; the backend normalizes the same way). */
-  private readonly syncPackageDays = effect(() => {
-    const days = this.derivedPackageDays();
-    if (!this.isPackagePricing() || days == null) return;
-    untracked(() => {
-      const ctrl = this.productForm.get('plan_duration_days');
-      if (ctrl && this.numOrNull(ctrl.value) !== days) ctrl.setValue(days, { emitEvent: false });
-    });
-  });
+  private currentDurationUnit = 'minute';
+  private previousDurationUnit = 'minute';
+
+  /**
+   * S10: the user picked another duration unit — convert the visible number so the duration
+   * stays the same (3 h -> 180 min, 2 days -> 48 h). Falls back to minutes when the new unit
+   * cannot express it exactly. Only user picks reach here (selector output), never form loads.
+   */
+  onServiceDurationUnitPicked(): void {
+    const control = this.productForm.get('service_duration_minutes');
+    const unitControl = this.productForm.get('service_duration_unit');
+    if (!control || !unitControl) return;
+    const converted = convertDurationAmount(
+      control.value,
+      this.previousDurationUnit,
+      unitControl.value,
+    );
+    if (converted.amount == null) return;
+    control.setValue(converted.amount);
+    if (converted.unit !== unitControl.value) unitControl.setValue(converted.unit);
+  }
 
   /** F2: editing the total recalculates the price per hour (total ÷ hours, 2 decimals). */
   onPerHourTotalChange(value: unknown): void {
@@ -1913,6 +1932,7 @@ export class ProductCreatePageComponent {
         service_pricing_type: null,
         plan_duration_days: null,
         plan_duration_nights: null,
+        plan_price_mode: 'per_group',
         plan_departure_mode: null,
         plan_min_pax: null,
         plan_max_pax: null,
@@ -2293,6 +2313,15 @@ export class ProductCreatePageComponent {
   }
 
   constructor() {
+    // S10: the unit selector tracks the unit currently shown; the previous one is what the
+    // typed number is expressed in when the user picks another unit.
+    this.productForm
+      .get('service_duration_unit')
+      ?.valueChanges.pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((unit) => {
+        this.previousDurationUnit = this.currentDurationUnit;
+        this.currentDurationUnit = (unit as string | null) ?? 'minute';
+      });
     // Hidrata la sección "Unidad de venta" en cuanto hay catálogo y producto.
     effect(() => {
       const source = this.saleUnitSource();
@@ -3026,6 +3055,7 @@ export class ProductCreatePageComponent {
         service_pricing_type: [null],
         plan_duration_days: [null, [Validators.min(1)]],
         plan_duration_nights: [null, [Validators.min(0)]],
+        plan_price_mode: ['per_group'],
         plan_departure_mode: [null],
         plan_min_pax: [null, [Validators.min(1)]],
         plan_max_pax: [null, [Validators.min(1)]],
@@ -3295,14 +3325,6 @@ export class ProductCreatePageComponent {
       next: (product: Product) => {
         this.product = product;
         this.savedServicePricingType.set(product?.service_pricing_type ?? null);
-        {
-          // Same amount/unit the form shows (`durationForDisplay`), so an untouched form reads unchanged.
-          const shown = this.durationForDisplay(product?.service_duration_minutes, product?.service_duration_unit);
-          this.savedServiceDuration.set({
-            minutes: serviceDurationMinutes(shown.amount, shown.unit),
-            unit: shown.unit,
-          });
-        }
         this.loadedArrivalTime = product?.service_arrival_time ?? null;
         this.lodgingUnitType.set(product?.lodging_unit_type ?? null);
         this.productMinStockLevel.set(product?.min_stock_level ?? null);
@@ -3411,6 +3433,7 @@ export class ProductCreatePageComponent {
       service_arrival_time: product.service_arrival_time ?? null,
       plan_duration_days: product.plan_duration_days ?? null,
       plan_duration_nights: product.plan_duration_nights ?? null,
+      plan_price_mode: product.plan_price_mode ?? 'per_group',
       plan_departure_mode: product.plan_departure_mode ?? null,
       plan_min_pax: product.plan_min_pax ?? null,
       plan_max_pax: product.plan_max_pax ?? null,
@@ -5119,7 +5142,7 @@ export class ProductCreatePageComponent {
 
     // (a.1) Plan / paquete: coherencia entre días, noches y personas ------------
     if (this.isPackageService()) {
-      const planDays = this.numOrNull(form.get('plan_duration_days')?.value);
+      const planDays = this.packageDays();
       const planNights = this.numOrNull(form.get('plan_duration_nights')?.value);
       const planMin = this.numOrNull(form.get('plan_min_pax')?.value);
       const planMax = this.numOrNull(form.get('plan_max_pax')?.value);
@@ -5406,8 +5429,8 @@ export class ProductCreatePageComponent {
    * servicio que deja de ser plan no conserva datos de plan; los tramos y salidas no se tocan.
    */
   private planPayload(formValue: Record<string, any>): {
-    plan_duration_days: number | null;
     plan_duration_nights: number | null;
+    plan_price_mode: 'per_group' | 'per_person' | null;
     plan_departure_mode: 'fixed' | 'on_demand' | 'both' | null;
     plan_min_pax: number | null;
     plan_max_pax: number | null;
@@ -5417,8 +5440,8 @@ export class ProductCreatePageComponent {
   } {
     if (formValue['service_pricing_type'] !== 'package') {
       return {
-        plan_duration_days: null,
         plan_duration_nights: null,
+        plan_price_mode: null,
         plan_departure_mode: null,
         plan_min_pax: null,
         plan_max_pax: null,
@@ -5429,8 +5452,9 @@ export class ProductCreatePageComponent {
     }
     const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
     return {
-      plan_duration_days: this.numOrNull(formValue['plan_duration_days']),
-      plan_duration_nights: this.numOrNull(formValue['plan_duration_nights']),
+      // Days are never sent: the server derives them from the duration (S3). Nights only exist for multi-day packages.
+      plan_duration_nights: this.isMultiDayPackage() ? this.numOrNull(formValue['plan_duration_nights']) : null,
+      plan_price_mode: formValue['plan_price_mode'] === 'per_person' ? 'per_person' : 'per_group',
       plan_departure_mode: formValue['plan_departure_mode'] || null,
       plan_min_pax: this.numOrNull(formValue['plan_min_pax']),
       plan_max_pax: this.numOrNull(formValue['plan_max_pax']),

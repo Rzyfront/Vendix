@@ -1,14 +1,12 @@
 import {
+  convertDurationAmount,
   groupPricePreview,
   isDayLongService,
   isPackageUnsaved,
-  packageDaysFromMinutes,
-  packageDaysToApply,
   perHourPriceFromTotal,
   perHourTotal,
   serviceDurationMinutes,
   serviceHours,
-  tierPricePerPerson,
 } from './service-config.util';
 
 describe('service-config.util (QUI-1090)', () => {
@@ -40,40 +38,28 @@ describe('service-config.util (QUI-1090)', () => {
     });
   });
 
-  describe('package days (F3)', () => {
-    it('derives ceil(minutes / 1440)', () => {
-      expect(packageDaysFromMinutes(serviceDurationMinutes(2, 'day'), 'day')).toBe(2);
-      expect(packageDaysFromMinutes(serviceDurationMinutes(30, 'hour'), 'hour')).toBe(2);
+  describe('unit conversion (S10)', () => {
+    it('3 hours to minutes is 180', () => {
+      expect(convertDurationAmount(3, 'hour', 'minute')).toEqual({ amount: 180, unit: 'minute' });
     });
 
-    it('P1-3: a 60- or 90-minute package is not a 1-day plan (same rule as the backend)', () => {
-      expect(packageDaysFromMinutes(serviceDurationMinutes(90, 'minute'), 'minute')).toBeNull();
-      expect(packageDaysFromMinutes(serviceDurationMinutes(1, 'hour'), 'hour')).toBeNull();
+    it('2 days to hours is 48 and back', () => {
+      expect(convertDurationAmount(2, 'day', 'hour')).toEqual({ amount: 48, unit: 'hour' });
+      expect(convertDurationAmount(48, 'hour', 'day')).toEqual({ amount: 2, unit: 'day' });
     });
 
-    it('P1-3: editing the name of a 60-min plan with 3 days keeps its days (nothing derived)', () => {
-      const saved = { minutes: 60, unit: 'minute', pricingType: 'package' };
-      expect(packageDaysToApply({ ...saved }, saved)).toBeNull();
+    it('90 minutes to hours is 1.5', () => {
+      expect(convertDurationAmount(90, 'minute', 'hour')).toEqual({ amount: 1.5, unit: 'hour' });
     });
 
-    it('P1-3: editing the name of a 2880-min plan (3 days / 2 nights) keeps its 3 days', () => {
-      const saved = { minutes: 2880, unit: 'day', pricingType: 'package' };
-      expect(packageDaysToApply({ ...saved }, saved)).toBeNull();
+    it('falls back to minutes when the value is not exact in the new unit', () => {
+      expect(convertDurationAmount(20, 'minute', 'hour')).toEqual({ amount: 20, unit: 'minute' });
+      expect(convertDurationAmount(7, 'minute', 'day')).toEqual({ amount: 7, unit: 'minute' });
     });
 
-    it('P1-3: changing the duration to 2 days derives 2; while loading nothing is derived', () => {
-      const saved = { minutes: 4320, unit: 'day', pricingType: 'package' };
-      expect(packageDaysToApply({ ...saved, minutes: 2880 }, saved)).toBe(2);
-      expect(packageDaysToApply({ ...saved, minutes: 2880 }, null)).toBeNull();
-    });
-
-    it('P1-3: while creating the days follow a duration in days only', () => {
-      expect(packageDaysToApply({ minutes: 2880, unit: 'day', pricingType: 'package' }, undefined)).toBe(2);
-      expect(packageDaysToApply({ minutes: 60, unit: 'minute', pricingType: 'package' }, undefined)).toBeNull();
-    });
-
-    it('is null without service duration', () => {
-      expect(packageDaysFromMinutes(serviceDurationMinutes(0, 'day'))).toBeNull();
+    it('keeps an empty amount as is', () => {
+      expect(convertDurationAmount(null, 'hour', 'minute')).toEqual({ amount: null, unit: 'minute' });
+      expect(convertDurationAmount('', 'hour', 'day')).toEqual({ amount: null, unit: 'day' });
     });
   });
 
@@ -85,50 +71,31 @@ describe('service-config.util (QUI-1090)', () => {
     });
   });
 
-  describe('group-size price (F5)', () => {
-    const tiers = [
-      { min_pax: 1, max_pax: 2, price: 400000 },
-      { min_pax: 3, max_pax: 6, price: 900000 },
-    ];
-
-    it('price per person is tier price ÷ tier max', () => {
-      expect(tierPricePerPerson(tiers[0])).toBe(200000);
-      expect(tierPricePerPerson(tiers[1])).toBe(150000);
-      expect(tierPricePerPerson({ min_pax: 1, max_pax: null, price: 10 })).toBeNull();
-    });
-
-    it('previews totals for 1, 2, 4 and the maximum', () => {
-      const rows = groupPricePreview({ tiers, basePrice: 100, minPax: null, maxPax: 6 });
+  describe('group price preview (no tiers)', () => {
+    it('per_person: base x people for 1, 2, 4 and the maximum', () => {
+      const rows = groupPricePreview({ basePrice: 100000, priceMode: 'per_person', minPax: null, maxPax: 6 });
       expect(rows.map((r) => r.pax)).toEqual([1, 2, 4, 6]);
-      expect(rows[0]).toEqual({ pax: 1, status: 'ok', total: 400000, perPerson: 400000, source: 'tier' });
-      expect(rows[2]).toEqual({ pax: 4, status: 'ok', total: 900000, perPerson: 225000, source: 'tier' });
+      expect(rows[2]).toEqual({ pax: 4, status: 'ok', total: 400000, perPerson: 100000 });
     });
 
-    it('uses the base price when there are no tiers', () => {
-      const rows = groupPricePreview({ tiers: [], basePrice: 300000, minPax: null, maxPax: null });
+    it('per_group: the base once whatever the group size', () => {
+      const rows = groupPricePreview({ basePrice: 300000, priceMode: 'per_group', minPax: null, maxPax: null });
       expect(rows.map((r) => r.pax)).toEqual([1, 2, 4]);
-      expect(rows[1]).toEqual({ pax: 2, status: 'ok', total: 300000, perPerson: 150000, source: 'base' });
+      expect(rows[1]).toEqual({ pax: 2, status: 'ok', total: 300000, perPerson: 150000 });
     });
 
-    it('flags groups outside the plan or without tier', () => {
-      const rows = groupPricePreview({
-        tiers: [{ min_pax: 2, max_pax: 3, price: 10 }],
-        basePrice: 1,
-        minPax: 2,
-        maxPax: 3,
-      });
+    it('flags groups outside the plan limits', () => {
+      const rows = groupPricePreview({ basePrice: 10, priceMode: 'per_group', minPax: 2, maxPax: 3 });
       expect(rows.map((r) => [r.pax, r.status])).toEqual([
         [1, 'below_min'],
         [2, 'ok'],
         [3, 'ok'],
       ]);
-      const gap = groupPricePreview({ tiers: [{ min_pax: 1, max_pax: 1, price: 5 }], basePrice: 1, minPax: null, maxPax: 4 });
-      expect(gap.find((r) => r.pax === 2)?.status).toBe('no_tier');
     });
 
-    it('r2-P3-1: without tiers and a base of 0 nothing is sold (no «total 0»)', () => {
-      const rows = groupPricePreview({ tiers: [], basePrice: 0, minPax: null, maxPax: 2 });
-      expect(rows.every((r) => r.status === 'no_tier')).toBeTrue();
+    it('without base price (or 0) nothing is sold', () => {
+      const rows = groupPricePreview({ basePrice: 0, priceMode: 'per_person', minPax: null, maxPax: 2 });
+      expect(rows.every((r) => r.status === 'no_price')).toBeTrue();
     });
   });
 
