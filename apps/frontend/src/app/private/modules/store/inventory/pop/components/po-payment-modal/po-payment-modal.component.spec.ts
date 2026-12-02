@@ -521,6 +521,49 @@ describe('PoPaymentModalComponent — pago por cuota (QUI-714)', () => {
     expect(component.amountValue()).toBe(250);
   });
 
+  it('al elegir una cuota, el campo «Monto» de la pantalla muestra el saldo propuesto', () => {
+    open();
+    const input = (): HTMLInputElement =>
+      (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-testid="po-amount-input"]',
+      ) as HTMLInputElement;
+
+    component.toggleSchedule(12);
+    fixture.detectChanges();
+    expect(input().value).toBe('150');
+
+    component.toggleSchedule(13);
+    fixture.detectChanges();
+    expect(input().value).toBe('400');
+  });
+
+  it('409 «cuota ya pagada»: muestra el mensaje del servidor y el modal sigue abierto', () => {
+    const toast = TestBed.inject(ToastService);
+    const errorSpy = spyOn(toast, 'error');
+    const successSpy = spyOn(toast, 'success');
+    open({ presetScheduleId: 12, presetAmount: 150, presetDate: '2026-10-20' });
+    let closed = false;
+    let saved = false;
+    component.close.subscribe(() => (closed = true));
+    component.saved.subscribe(() => (saved = true));
+    const msg =
+      'La cuota #3 (vence 20/10/2026) ya está pagada. Actualiza la orden para ver su estado y vuelve a registrar el pago.';
+
+    component.submit();
+    http
+      .expectOne((r) => r.method === 'POST' && r.url.endsWith('/purchase-orders/7/payments'))
+      .flush(
+        { success: false, message: msg, statusCode: 409 },
+        { status: 409, statusText: 'Conflict' },
+      );
+
+    expect(errorSpy).toHaveBeenCalledWith(msg);
+    expect(successSpy).not.toHaveBeenCalled();
+    expect(component.saving()).toBeFalse();
+    expect(closed).toBeFalse();
+    expect(saved).toBeFalse();
+  });
+
   it('un padre sin cuotas conserva el contrato anterior: payment_schedule_id', () => {
     open({ schedules: [], presetScheduleId: 12, presetAmount: 150 });
 

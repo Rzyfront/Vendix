@@ -40,6 +40,7 @@ import {
 } from '../../../../inventory/interfaces';
 import { PurchaseOrderPrintService } from '../../services/purchase-order-print.service';
 import { PoPaymentModalComponent, PoPaymentModalOrder } from '../../../../inventory/pop/components/po-payment-modal/po-payment-modal.component';
+import { paymentScheduleLabel } from '../../../../inventory/pop/components/po-payment-modal/po-schedule-allocation';
 import { PoTimelineComponent } from '../../../../inventory/pop/components/po-timeline/po-timeline.component';
 // B.7 — el mismo panel que pinta el wizard POP. La explicación fiscal no puede
 // depender de la pantalla desde la que se sella el costo.
@@ -1437,23 +1438,11 @@ export class StorePurchaseOrderDetailComponent {
 
   /**
    * QUI-714 — a qué cuotas se aplicó un pago, por su número en el plan
-   * («Cuota #1 · Abono a cuota #2»). Vacío si el pago no tiene vínculo.
+   * («Cuota #1 · Abono a cuota #2»). «Cuota #N» cuando este pago dejó la
+   * cuota saldada, aunque antes hubiera abonos. Vacío si no tiene vínculo.
    */
   paymentAllocationsLabel(payment: PurchaseOrderPayment): string {
-    const allocations = payment.schedule_allocations ?? [];
-    if (allocations.length === 0) return '';
-    const plan = this.paymentSchedules();
-    return allocations
-      .map((a) => {
-        const idx = plan.findIndex((s) => s.id === a.payment_schedule_id);
-        if (idx < 0) return null;
-        const schedule = plan[idx];
-        const full =
-          Math.round(Number(a.amount) * 100) >= Math.round(Number(schedule.amount) * 100);
-        return full ? `Cuota #${idx + 1}` : `Abono a cuota #${idx + 1}`;
-      })
-      .filter((label): label is string => !!label)
-      .join(' · ');
+    return paymentScheduleLabel(payment, this.payments(), this.paymentSchedules());
   }
 
   /**

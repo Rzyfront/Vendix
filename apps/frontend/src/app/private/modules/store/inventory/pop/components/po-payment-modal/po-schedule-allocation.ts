@@ -91,3 +91,50 @@ export function previewScheduleAllocation(
   for (const [id, cents] of applied) out.set(id, cents / 100);
   return out;
 }
+
+/** Un pago de la OC con lo que aplicó a cada cuota del plan. */
+export interface PoPaymentWithAllocations {
+  id: number;
+  created_at?: string | null;
+  schedule_allocations?: { payment_schedule_id: number; amount: number | string }[];
+}
+
+/**
+ * QUI-714 — etiqueta de las cuotas que cubrió un pago, por su número en el
+ * plan: «Cuota #1» cuando ESE pago dejó la cuota saldada (aunque antes hubiera
+ * abonos) y «Abono a cuota #2» cuando aún le queda saldo después de él.
+ *
+ * Se decide con lo acumulado en la cuota hasta este pago inclusive (pagos en
+ * el orden en que se registraron), no con lo que aplicó este pago solo.
+ */
+export function paymentScheduleLabel(
+  payment: PoPaymentWithAllocations,
+  allPayments: readonly PoPaymentWithAllocations[],
+  planInOrder: readonly { id: number; amount: number | string }[],
+): string {
+  const own = payment.schedule_allocations ?? [];
+  if (own.length === 0) return '';
+  const chronological = [...allPayments].sort((a, b) => {
+    const byDate = (a.created_at ?? '').localeCompare(b.created_at ?? '');
+    return byDate !== 0 ? byDate : a.id - b.id;
+  });
+  const cut = chronological.findIndex((p) => p.id === payment.id);
+  const upToThis = cut < 0 ? [payment] : chronological.slice(0, cut + 1);
+  return own
+    .map((a) => {
+      const idx = planInOrder.findIndex((s) => s.id === a.payment_schedule_id);
+      if (idx < 0) return null;
+      let paidCents = 0;
+      for (const p of upToThis) {
+        for (const x of p.schedule_allocations ?? []) {
+          if (x.payment_schedule_id === a.payment_schedule_id) {
+            paidCents += toCents(Number(x.amount));
+          }
+        }
+      }
+      const settled = paidCents >= toCents(Number(planInOrder[idx].amount));
+      return settled ? `Cuota #${idx + 1}` : `Abono a cuota #${idx + 1}`;
+    })
+    .filter((label): label is string => !!label)
+    .join(' · ');
+}
