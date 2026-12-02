@@ -153,18 +153,17 @@ export class WorkflowAiPlanService {
     const flow = flowName ? `El flujo «${flowName}» tiene` : 'Este flujo tiene';
     const offers = [...new Set((caps?.required_plans ?? []).map((p) => p.name))];
     const options = offers.length ? `: ${offers.join(' · ')}` : '';
-    const details: PlanModuleDenial & { reason: string } = {
+    const denial: PlanModuleDenial = {
       module: AI_WORKFLOW_NODES_MODULE,
       module_name: PAYWALL_MODULE_NAME,
       current_plan: caps?.current_plan ?? null,
       required_plans: caps?.required_plans ?? [],
       upgrade_url: caps?.upgrade_url ?? upgradeUrl(AI_WORKFLOW_NODES_MODULE, null),
-      reason: AI_WORKFLOW_NODES_MODULE,
     };
     return new VendixHttpException(
       ErrorCodes.PLAN_MODULE_NOT_INCLUDED,
       `${flow} nodos de IA y tu plan ${plan} no los incluye, así que queda inactivo. No se borró nada: mejora tu plan${options} para activarlo.`,
-      details,
+      { ...denial, reason: AI_WORKFLOW_NODES_MODULE },
     );
   }
 
