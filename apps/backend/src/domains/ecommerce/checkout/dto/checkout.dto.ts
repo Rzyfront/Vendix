@@ -328,4 +328,9 @@ class CheckoutBookingDto {
     message: 'end_time debe tener formato HH:mm',
   })
   end_time: string;
+
+  /** Customer note typed in the booking flow; stored as the booking's `notes`. */
+  @IsOptional()
+  @IsString()
+  notes?: string;
 }

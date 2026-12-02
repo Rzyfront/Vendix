@@ -8,7 +8,14 @@ import { ReservationsService } from './reservations.service';
 function build(
   options: {
     orderState?: string;
-    payments?: Array<{ amount: number; state: string }>;
+    payments?: Array<{
+      amount: number;
+      state: string;
+      transaction_id?: string | null;
+      gateway_reference?: string | null;
+      receipt_s3_key?: string | null;
+      store_payment_method?: { system_payment_method: { processing_mode: string } };
+    }>;
     sharedWith?: number;
     sessionId?: number | null;
     paymentForm?: string | null;
@@ -87,11 +94,22 @@ describe('Service booking order (QUI-1063)', () => {
     });
 
     it('an order with money paid, or a payment pending on a gateway, is left for the desk (no double charge, no lost money)', async () => {
-      for (const payments of [[{ amount: 50000, state: 'succeeded' }], [{ amount: 119000, state: 'pending' }]]) {
+      for (const payments of [[{ amount: 50000, state: 'succeeded' }], [{ amount: 119000, state: 'pending', gateway_reference: 'wompi-123' }], [{ amount: 119000, state: 'pending', receipt_s3_key: 'receipts/1.png' }], [{ amount: 119000, state: 'pending', store_payment_method: { system_payment_method: { processing_mode: 'ONLINE' } } }]]) {
         const { service, ordersService } = build({ payments });
         await service.cancel(12);
         expect(ordersService.update).not.toHaveBeenCalled();
       }
+    });
+
+    it('an ecommerce order whose only payment is an offline pending one (cash on delivery) is cancelled with its booking', async () => {
+      const { service, ordersService } = build({
+        orderState: 'pending_payment',
+        payments: [{ amount: 119000, state: 'pending', transaction_id: null, gateway_reference: null, receipt_s3_key: null, store_payment_method: { system_payment_method: { processing_mode: 'ON_DELIVERY' } } }],
+      });
+
+      await service.cancel(12);
+
+      expect(ordersService.update).toHaveBeenCalledWith(300, { state: 'cancelled' });
     });
 
     it('an order shared with another live booking, or already closed, stays as it is', async () => {

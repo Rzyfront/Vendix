@@ -1637,13 +1637,34 @@ export class ReservationsService {
           id: true,
           state: true,
           service_session_id: true,
-          payments: { select: { amount: true, withheld_amount: true, state: true } },
+          payments: {
+            select: {
+              amount: true,
+              withheld_amount: true,
+              state: true,
+              transaction_id: true,
+              gateway_reference: true,
+              receipt_s3_key: true,
+              store_payment_method: {
+                select: { system_payment_method: { select: { processing_mode: true } } },
+              },
+            },
+          },
         },
       });
       if (!order || !['created', 'pending_payment', 'draft'].includes(order.state)) return;
       if (order.service_session_id != null) return;
       const paid = Number(getSettledOrderAmount(order)) > 0;
-      const pending = order.payments.some((p) => p.state === 'pending');
+      // A pending payment is "in flight" when something external backs it (gateway
+      // transaction/reference, an uploaded receipt) or its method is paid online
+      // (gateway or transfer, the customer may be paying right now). The offline
+      // pending row ecommerce checkout writes (cash on delivery / at the store) is not.
+      const pending = order.payments.some(
+        (p) =>
+          p.state === 'pending' &&
+          (Boolean(p.transaction_id || p.gateway_reference || p.receipt_s3_key) ||
+            p.store_payment_method?.system_payment_method?.processing_mode === 'ONLINE'),
+      );
       const sharedWith = await this.prisma.bookings.count({
         where: { order_id: order.id, id: { not: bookingId }, status: { notIn: ['cancelled', 'no_show'] } },
       });

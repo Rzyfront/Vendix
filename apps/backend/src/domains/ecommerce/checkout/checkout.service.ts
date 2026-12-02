@@ -1825,18 +1825,6 @@ export class CheckoutService {
       );
     }
     let resolved_customer_id: number | null = user_id ?? null;
-    if (is_guest && guest_customer && store_id_ctx) {
-      // With bookings the guest is matched by email only (D1): the phone
-      // would attach the booking to (and rewrite) someone else's account.
-      // It is still stored on a newly created customer.
-      const resolved =
-        await this.customersService.resolveGuestCustomerForCheckout(
-          store_id_ctx,
-          guest_customer,
-          dto.bookings?.length ? { match_by_phone: false } : undefined,
-        );
-      resolved_customer_id = resolved?.customer_id ?? null;
-    }
 
     // Guest checkout must never read store-scoped backend carts because there
     // is no customer_id filter without auth. Guests use DTO items from localStorage.
@@ -2582,6 +2570,21 @@ export class CheckoutService {
       cartLineDestinations,
     );
 
+    // The guest customer is created only now: every cart/booking validation
+    // above rejects first, so a refused checkout leaves no orphan customer.
+    if (is_guest && guest_customer && store_id_ctx) {
+      // With bookings the guest is matched by email only (D1): the phone
+      // would attach the booking to (and rewrite) someone else's account.
+      // It is still stored on a newly created customer.
+      const resolved =
+        await this.customersService.resolveGuestCustomerForCheckout(
+          store_id_ctx,
+          guest_customer,
+          dto.bookings?.length ? { match_by_phone: false } : undefined,
+        );
+      resolved_customer_id = resolved?.customer_id ?? null;
+    }
+
     // Recompute promotional + coupon discounts on the backend. Frontend
     // only sends the coupon code (if any); totals here are authoritative.
     const discountResult = await this.resolveCheckoutDiscounts({
@@ -2672,6 +2675,7 @@ export class CheckoutService {
           date: booking.date,
           start_time: booking.start_time,
           end_time: booking.end_time,
+          notes: booking.notes?.trim() || undefined,
           channel: order_channel_enum.ecommerce,
           skip_order_creation: true,
         });
@@ -3067,6 +3071,7 @@ export class CheckoutService {
           date: booking.date,
           start_time: booking.start_time,
           end_time: booking.end_time,
+          notes: booking.notes?.trim() || undefined,
           channel: order_channel_enum.ecommerce,
           order_id: order.id,
           skip_availability_check: false,

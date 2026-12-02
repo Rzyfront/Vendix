@@ -359,6 +359,20 @@ export class InvoiceDataRequestsService {
               orderBy: { created_at: 'desc' },
               take: 1,
             },
+            // Booked appointments: the public confirmation shows date and time.
+            bookings: {
+              select: {
+                id: true,
+                booking_number: true,
+                date: true,
+                start_time: true,
+                end_time: true,
+                status: true,
+                product_id: true,
+                product: { select: { name: true } },
+              },
+              orderBy: { date: 'asc' },
+            },
             // Persisted discount snapshots — read what was actually charged,
             // never recalculate against current promotions/coupons.
             order_promotions: {
@@ -575,6 +589,16 @@ export class InvoiceDataRequestsService {
           used_at: cu.used_at,
         })),
         payments,
+        bookings: (request.order.bookings ?? []).map((booking) => ({
+          id: booking.id,
+          booking_number: booking.booking_number,
+          date: booking.date,
+          start_time: booking.start_time,
+          end_time: booking.end_time,
+          status: booking.status,
+          product_id: booking.product_id,
+          product_name: booking.product?.name ?? null,
+        })),
         invoice: request.order.invoices[0] || null,
       },
     };
