@@ -76,6 +76,7 @@ export class CreateEcommerceBookingDto {
   @IsOptional()
   @Type(() => Number)
   @IsInt()
+  @Min(1)
   departure_id?: number;
 
   /**

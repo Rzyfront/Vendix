@@ -74,6 +74,7 @@ export class HoldBookingDto {
   @IsOptional()
   @Type(() => Number)
   @IsInt()
+  @Min(1)
   departure_id?: number;
 
   /** Contact data when the visitor books without a session (switch `allow_guest_booking`). */

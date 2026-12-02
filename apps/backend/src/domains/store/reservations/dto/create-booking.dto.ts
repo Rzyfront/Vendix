@@ -183,6 +183,7 @@ export class CreateBookingDto {
   @IsOptional()
   @IsInt()
   @Type(() => Number)
+  @Min(1)
   departure_id?: number;
 
   /** QUI-1060 modo Plan: adultos del grupo (por defecto 1 en planes; ignorado en servicios normales). */

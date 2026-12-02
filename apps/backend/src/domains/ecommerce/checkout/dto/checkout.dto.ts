@@ -285,7 +285,7 @@ export class CouponPreviewDto {
   items: CouponPreviewItemDto[];
 }
 
-class CheckoutBookingDto {
+export class CheckoutBookingDto {
   @IsInt()
   @Min(1)
   product_id: number;
@@ -347,5 +347,6 @@ class CheckoutBookingDto {
   @IsOptional()
   @Type(() => Number)
   @IsInt()
+  @Min(1)
   departure_id?: number;
 }
