@@ -8,14 +8,15 @@ import { WorkflowAiRunResult } from '../ai/workflow-ai.service';
 import { coerceOutputFields } from './workflow-http-output';
 
 /** Answer limits of the seeded prompt (RULES 4). */
-const MAX_TEXT = 300;
-const MAX_TEXTAREA = 4000;
+export const MAX_TEXT = 300;
+export const MAX_TEXTAREA = 4000;
 const MAX_REASON = 300;
 
 export type AiStepFailureCode =
   | 'quota'
   | 'not_included'
   | 'plan_locked'
+  | 'no_input'
   | 'invalid_output'
   | 'provider_error';
 
@@ -23,6 +24,7 @@ export const AI_STEP_FAILURE_REASONS: Record<AiStepFailureCode, string> = {
   quota: 'La IA no se ejecutó: el plan no tiene cupo de IA',
   not_included: 'La IA no se ejecutó: el plan no incluye IA',
   plan_locked: 'La IA no se ejecutó: el plan no incluye los nodos de IA en flujos',
+  no_input: 'La IA no se ejecutó: falta el audio o el texto de entrada',
   invalid_output: 'La respuesta de la IA no fue válida',
   provider_error: 'La IA no respondió tras varios intentos',
 };

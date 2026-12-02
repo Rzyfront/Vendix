@@ -82,6 +82,11 @@ export type WorkflowAiRunResult =
   | { status: 'skipped_quota'; quota: WorkflowAiQuota }
   | { status: 'failed'; error: string; code: string | null; retryable: boolean };
 
+/** QUI-1094: result of an audio call (transcription or speech). */
+export type WorkflowAiMediaResult<T> =
+  | { status: 'success'; value: T; model: string | null; tokens: WorkflowAiTokens }
+  | Exclude<WorkflowAiRunResult, { status: 'success' }>;
+
 export interface WorkflowAiUsageInput {
   purpose: WorkflowAiPurpose;
   status: WorkflowAiUsageStatus;
@@ -178,6 +183,72 @@ export class WorkflowAiService {
       model: response.model ?? null,
       tokens,
     };
+  }
+
+  /**
+   * QUI-1094: speech to text through a `transcription` application. Same soft
+   * quota block and ledger as `run`; the engine meters the provider call.
+   */
+  async transcribe(
+    ref: WorkflowAiUsageRef & { appKey: string },
+    audio: { data: string; format: string },
+  ): Promise<WorkflowAiMediaResult<{ text: string }>> {
+    return this.media(ref, async () => {
+      const r = await this.ai.runTranscription(ref.appKey, { inputAudio: audio });
+      return {
+        ok: !!r.success && typeof r.text === 'string' && r.text.trim().length > 0,
+        error: r.error ?? 'Empty transcription',
+        model: r.model ?? null,
+        tokens: r.usage?.totalTokens ?? 0,
+        value: { text: (r.text ?? '').trim() },
+      };
+    });
+  }
+
+  /** QUI-1094: text to speech through a `speech` application (`{{text}}`). */
+  async speak(
+    ref: WorkflowAiUsageRef & { appKey: string },
+    text: string,
+  ): Promise<WorkflowAiMediaResult<{ audioBase64: string; contentType: string }>> {
+    return this.media(ref, async () => {
+      const r = await this.ai.runSpeech(ref.appKey, { text });
+      return {
+        ok: !!r.success && !!r.audioBase64,
+        error: r.error ?? 'Empty audio',
+        model: r.model ?? null,
+        tokens: 0,
+        value: { audioBase64: r.audioBase64 ?? '', contentType: r.contentType || 'audio/mpeg' },
+      };
+    });
+  }
+
+  private async media<T>(
+    ref: WorkflowAiUsageRef,
+    call: () => Promise<{ ok: boolean; error: string; model: string | null; tokens: number; value: T }>,
+  ): Promise<WorkflowAiMediaResult<T>> {
+    const quota = await this.quota();
+    if (quota.state === 'blocked') return (await this.skipped(ref, quota)) as WorkflowAiMediaResult<T>;
+    let out: Awaited<ReturnType<typeof call>>;
+    try {
+      out = await call();
+    } catch (e) {
+      const code = e instanceof VendixHttpException ? e.errorCode : null;
+      await this.recordUsage({ ...ref, status: 'failed' });
+      return {
+        status: 'failed',
+        error: (e as Error)?.message ?? 'AI call failed',
+        code,
+        retryable: code === null || !NON_RETRYABLE_CODES.has(code),
+      };
+    }
+    const tokens = { prompt: out.tokens, completion: 0, total: out.tokens };
+    if (!out.ok) {
+      await this.recordUsage({ ...ref, status: 'failed', model: out.model, tokens });
+      return { status: 'failed', error: out.error, code: null, retryable: true };
+    }
+    await this.recordUsage({ ...ref, status: 'success', model: out.model, tokens });
+    await this.warnAfterSpend(quota, tokens.total);
+    return { status: 'success', value: out.value, model: out.model, tokens };
   }
 
   /**

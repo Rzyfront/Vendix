@@ -458,6 +458,8 @@ export function moveItem<T>(items: readonly T[], from: number, to: number): T[] 
 export function aiNodeName(task: WorkflowAiTask): string {
   if (task === 'draft' || task === 'summarize') return 'LLM';
   if (task === 'classify' || task === 'decide') return 'Decisión IA';
+  if (task === 'transcribe') return 'Transcripción';
+  if (task === 'speak') return 'Voz';
   return STAGE_TYPE_LABEL.ai;
 }
 

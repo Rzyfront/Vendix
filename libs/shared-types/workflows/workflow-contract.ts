@@ -363,7 +363,9 @@ export type WorkflowAiTask =
   | "extract"
   | "summarize"
   | "draft"
-  | "decide";
+  | "decide"
+  | "transcribe"
+  | "speak";
 
 export const WORKFLOW_AI_TASKS: readonly WorkflowAiTask[] = [
   "classify",
@@ -371,7 +373,24 @@ export const WORKFLOW_AI_TASKS: readonly WorkflowAiTask[] = [
   "summarize",
   "draft",
   "decide",
+  "transcribe",
+  "speak",
 ];
+
+/**
+ * QUI-1094: audio tasks. `transcribe` reads exactly one `file` field (audio)
+ * and writes its text; `speak` reads exactly one text field and writes the
+ * generated audio into one `file` field. Their instructions are optional.
+ */
+export const WORKFLOW_AI_MEDIA_TASKS: readonly WorkflowAiTask[] = ["transcribe", "speak"];
+
+/** Field types each audio task reads (its single input). */
+export const WORKFLOW_AI_MEDIA_INPUT_TYPES: Partial<
+  Record<WorkflowAiTask, readonly WorkflowFieldType[]>
+> = {
+  transcribe: ["file"],
+  speak: ["text", "textarea"],
+};
 
 /** Field types each AI task may write (its `outputs`). */
 export const WORKFLOW_AI_OUTPUT_TYPES: Record<
@@ -393,6 +412,8 @@ export const WORKFLOW_AI_OUTPUT_TYPES: Record<
   ],
   summarize: ["text", "textarea"],
   draft: ["text", "textarea"],
+  transcribe: ["text", "textarea"],
+  speak: ["file"],
 };
 
 /** Field types an AI step must not read (it only sees plain values). */

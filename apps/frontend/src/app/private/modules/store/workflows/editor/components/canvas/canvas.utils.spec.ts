@@ -135,6 +135,8 @@ describe('canvas.utils', () => {
     expect(ai.map((e) => [e.id, e.label, e.aiTask])).toEqual([
       ['ai:draft', 'LLM', 'draft'],
       ['ai:classify', 'Decisión IA', 'classify'],
+      ['ai:transcribe', 'Transcripción', 'transcribe'],
+      ['ai:speak', 'Voz', 'speak'],
     ]);
     expect(ai.every((e) => e.hint.length > 0)).toBeTrue();
     expect(STAGE_TONE.ai.chip.length).toBeGreaterThan(0);

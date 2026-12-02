@@ -30,6 +30,7 @@ import { WorkflowEventsService } from './engine/workflow-events.service';
 import { WorkflowLoaderService } from './engine/workflow-loader.service';
 import { WorkflowOutboxDispatcher } from './engine/workflow-outbox.dispatcher';
 import { WorkflowAiStepService } from './engine/workflow-ai-step.service';
+import { WorkflowAiMediaService } from './engine/workflow-ai-media.service';
 import { WorkflowReferenceService } from './engine/workflow-reference.service';
 import { DossierWorkflowRequirementsService } from './engine/workflow-requirements.service';
 import { WorkflowStageService } from './engine/workflow-stage.service';
@@ -251,6 +252,8 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     WorkflowEngineService,
     WorkflowOutboxDispatcher,
     WorkflowAiStepService,
+    // QUI-1094: audio AI nodes (transcription / voice).
+    WorkflowAiMediaService,
     WorkflowTimersCron,
     WorkflowScheduleCron,
     // P3.6: registros personalizados y su disparador por fecha.

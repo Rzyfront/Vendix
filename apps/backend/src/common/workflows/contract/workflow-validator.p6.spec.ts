@@ -218,3 +218,24 @@ describe('P6 validator — ai stage (P6.1)', () => {
     expect(validateFormValues(def, stage, { asunto: 'x' }).ok).toBe(false);
   });
 });
+
+describe('QUI-1094 validator — audio AI nodes (transcribe / speak)', () => {
+  it('transcribe reads exactly one file field and writes one text field; instructions optional', () => {
+    expect(codes(flow({ task: 'transcribe', instructions: '', inputs: ['adjunto'], outputs: ['respuesta'] }))).toEqual([]);
+    expect(codes(flow({ task: 'transcribe', instructions: '', inputs: ['asunto'], outputs: ['respuesta'] }))).toContain('AI_STEP_INVALID');
+    expect(codes(flow({ task: 'transcribe', instructions: '', inputs: ['adjunto', 'asunto'], outputs: ['respuesta'] }))).toContain('AI_STEP_INVALID');
+    expect(codes(flow({ task: 'transcribe', instructions: '', inputs: ['adjunto'], outputs: ['tipo'] }))).toContain('AI_STEP_INVALID');
+  });
+
+  it('speak reads exactly one text field and writes one file field', () => {
+    const d = flow({ task: 'speak', instructions: '', inputs: ['detalle'], outputs: ['adjunto'] });
+    expect(codes(d)).toEqual([]);
+    expect(codes(flow({ task: 'speak', instructions: '', inputs: ['adjunto'], outputs: ['respuesta'] }))).toContain('AI_STEP_INVALID');
+    expect(messages(flow({ task: 'speak', instructions: '', inputs: ['tipo'], outputs: ['adjunto'] })).join(' ')).toContain('solo lee campos de tipo text, textarea');
+  });
+
+  it('text tasks still require instructions and still cannot read files', () => {
+    expect(codes(flow({ instructions: '' }))).toContain('AI_STEP_INVALID');
+    expect(codes(flow({ task: 'draft', inputs: ['adjunto'], outputs: ['respuesta'] }))).toContain('AI_STEP_INVALID');
+  });
+});

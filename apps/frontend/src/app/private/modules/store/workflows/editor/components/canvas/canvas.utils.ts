@@ -91,6 +91,22 @@ export const AI_NODE_PALETTE: readonly PaletteEntry[] = [
     hint: 'Clasifica o decide con IA y enruta según la clase',
     aiTask: 'classify',
   },
+  {
+    id: 'ai:transcribe',
+    type: 'ai',
+    label: 'Transcripción',
+    icon: 'audio-lines',
+    hint: 'Convierte una nota de voz (campo Archivo) en texto',
+    aiTask: 'transcribe',
+  },
+  {
+    id: 'ai:speak',
+    type: 'ai',
+    label: 'Voz',
+    icon: 'volume-2',
+    hint: 'Lee un texto en voz alta y guarda el audio en un campo Archivo',
+    aiTask: 'speak',
+  },
 ];
 
 /** Every stage type of the contract, in contract order; `ai` as its AI nodes. */

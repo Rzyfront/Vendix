@@ -188,5 +188,7 @@ describe('workflow-editor.utils — nodos de IA (QUI-1094)', () => {
     expect(aiNodeName('classify')).toBe('Decisión IA');
     expect(aiNodeName('decide')).toBe('Decisión IA');
     expect(aiNodeName('extract')).toBe('Paso de IA');
+    expect(aiNodeName('transcribe')).toBe('Transcripción');
+    expect(aiNodeName('speak')).toBe('Voz');
   });
 });
