@@ -636,8 +636,10 @@ export class ReservationsService {
       });
       // A station-rate rental is charged at its frozen quote; any other product keeps the catalog price.
       const quoteNow = rentalQuoted as RentalQuote | null;
-      const lineUnitPrice =
-        quoteNow?.pricing_mode === 'station_rate' ? quoteNow.amount : priceResult.unitPrice;
+      // A group package is always charged at the server plan price.
+      const lineUnitPrice = planBooking
+        ? planBooking.price
+        : quoteNow?.pricing_mode === 'station_rate' ? quoteNow.amount : priceResult.unitPrice;
       try {
         const createdOrder = await this.ordersService.create({
           customer_id: dto.customer_id,
@@ -645,7 +647,9 @@ export class ReservationsService {
             product_id: dto.product_id,
             product_variant_id: dto.product_variant_id,
             booking_id: booking.id,
-            product_name: product.name || 'Servicio',
+            product_name: planBooking
+              ? planLineName(product.name || 'Servicio', planBooking)
+              : product.name || 'Servicio',
             quantity: 1,
             unit_price: lineUnitPrice,
             total_price: lineUnitPrice,

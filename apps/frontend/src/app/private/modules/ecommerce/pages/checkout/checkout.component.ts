@@ -3385,24 +3385,39 @@ export class CheckoutComponent implements OnInit {
       const selections = this.bookingSelections();
       return (this.cart()?.items ?? []).flatMap((item) => {
         const booking = selections.get(this.getBookingKey(item));
+        // A group package (plan) costs the server quote for its people (S14), the price checkout charges.
+        if (item.product?.service_pricing_type === 'package') {
+          if (!booking?.date || booking.pax_adults == null) return [];
+          return [{ key: this.getBookingKey(item), item, booking: { ...booking, start_time: booking.start_time ?? '' }, plan: true }];
+        }
         if (item.product?.rental_pricing_mode !== 'station_rate') return [];
         if (!booking?.station_id || !booking.date || !booking.start_time) return [];
-        return [{ key: this.getBookingKey(item), item, booking: { ...booking, start_time: booking.start_time } }];
+        return [{ key: this.getBookingKey(item), item, booking: { ...booking, start_time: booking.start_time }, plan: false }];
       });
     });
     toObservable(requests)
       .pipe(
         distinctUntilChanged(
-          (a, b) =>
-            JSON.stringify(a.map((r) => [r.key, r.booking.station_id, r.booking.date, r.booking.start_time])) ===
-            JSON.stringify(b.map((r) => [r.key, r.booking.station_id, r.booking.date, r.booking.start_time])),
+          (a, b) => JSON.stringify(a.map(quoteRequestSignature)) === JSON.stringify(b.map(quoteRequestSignature)),
         ),
         switchMap((list) =>
           list.length === 0
             ? of([] as Array<[string, number] | null>)
             : forkJoin(
                 list.map((r) =>
-                  this.booking_service
+                  r.plan
+                    ? this.catalogService
+                        .quotePlan(r.item.product_id, {
+                          date: r.booking.date,
+                          departure_id: r.booking.departure_id ?? undefined,
+                          pax_adults: r.booking.pax_adults ?? 1,
+                          pax_children: r.booking.pax_children ?? 0,
+                        })
+                        .pipe(
+                          map((quote): [string, number] | null => [r.key, Number(quote.price)]),
+                          catchError(() => of(null)),
+                        )
+                    : this.booking_service
                     .getRentalQuote(
                       r.item.product_id,
                       r.booking.station_id!,
@@ -4506,4 +4521,10 @@ export class CheckoutComponent implements OnInit {
       .filter((label): label is string => Boolean(label));
     return missing.length > 0 ? `Completa: ${missing.join(', ')}` : '';
   }
+}
+
+/** What a checkout quote depends on; a change re-quotes the cart. */
+function quoteRequestSignature(r: { key: string; booking: BookingSelection }): unknown[] {
+  const b = r.booking;
+  return [r.key, b.station_id, b.date, b.start_time, b.pax_adults, b.pax_children, b.departure_id];
 }
