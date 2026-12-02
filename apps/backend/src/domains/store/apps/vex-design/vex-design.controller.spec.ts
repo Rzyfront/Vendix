@@ -70,22 +70,22 @@ describe('VexDesignController (F4 endpoint y SSE)', () => {
   it('rechaza apps sin chat de diseño en createStreamIntent, streamDesignChat, discardLast y resetConversation', async () => {
     await RequestContextService.run(ctx, async () => {
       await expect(
-        controller.createStreamIntent('landing', {
+        controller.createStreamIntent('ecommerce', {
           content: 'Cambia el fondo',
           draft: sampleDraft() as any,
         }),
       ).rejects.toThrow(BadRequestException);
 
       expect(() =>
-        controller.streamDesignChat('landing', '901', 'stream-xyz'),
+        controller.streamDesignChat('ecommerce', '901', 'stream-xyz'),
       ).toThrow(BadRequestException);
 
       await expect(
-        controller.discardLast('landing', 901),
+        controller.discardLast('ecommerce', 901),
       ).rejects.toThrow(BadRequestException);
 
       await expect(
-        controller.resetConversation('landing', 901),
+        controller.resetConversation('ecommerce', 901),
       ).rejects.toThrow(BadRequestException);
     });
   });
@@ -120,6 +120,38 @@ describe('VexDesignController (F4 endpoint y SSE)', () => {
       );
       expect(res.data.conversation_id).toBe(901);
       expect(res.data.stream_id).toBe('stream-xyz');
+    });
+  });
+
+  it('QUI-1091: acepta landing en la ruta :kind (borrador CrmLandingDocument) y sigue rechazando ecommerce', async () => {
+    await RequestContextService.run(ctx, async () => {
+      const res = await controller.createStreamIntent('landing', {
+        content: 'Pon el formulario antes de las preguntas frecuentes',
+        draft: {
+          schema_version: 1,
+          blocks: [
+            { id: 'faq', type: 'faq', props: {} },
+            { id: 'contact', type: 'contact', props: {} },
+          ],
+        },
+      });
+      expect(chatService.createConversation).toHaveBeenCalledWith(
+        expect.objectContaining({ agent_key: 'vex' }),
+        expect.objectContaining({ surface: 'apps_design', app_kind: 'landing' }),
+      );
+      expect(chatService.createDesignStreamIntent).toHaveBeenCalledWith(
+        901,
+        expect.any(String),
+        expect.objectContaining({
+          app_kind: 'landing',
+          prompt_context: expect.stringContaining('Landing page (landing)'),
+        }),
+      );
+      expect(res.data.draft.blocks.map((b: any) => b.id)).toEqual(['faq', 'contact']);
+
+      await expect(
+        controller.createStreamIntent('ecommerce', { content: 'x' }),
+      ).rejects.toThrow(BadRequestException);
     });
   });
 

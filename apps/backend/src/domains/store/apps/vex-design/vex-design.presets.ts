@@ -1,5 +1,5 @@
 import type { AppPageTheme } from '../shared/app-page.contract';
-import type { DesignChatAppKind } from './vex-design.types';
+import type { DesignChatAppKind, PageDesignKind } from './vex-design.types';
 
 /**
  * Apps F4 — presets cerrados por industria para `apply_preset`.
@@ -13,7 +13,8 @@ export interface VexDesignPreset {
   name: string;
   industry: string;
   description: string;
-  applies_to: readonly DesignChatAppKind[];
+  /** Presets are for page apps only; the landing has none (QUI-1091 Fase B). */
+  applies_to: readonly PageDesignKind[];
   theme: AppPageTheme;
   hero_defaults?: {
     variant?: 'centered' | 'image_right' | 'background';
@@ -236,7 +237,7 @@ export function listPresetsForApp(
   kind: DesignChatAppKind,
 ): readonly VexDesignPreset[] {
   return VEX_DESIGN_PRESETS.filter((preset) =>
-    preset.applies_to.includes(kind),
+    (preset.applies_to as readonly DesignChatAppKind[]).includes(kind),
   );
 }
 
@@ -248,7 +249,8 @@ export function findPresetForApp(
   return (
     VEX_DESIGN_PRESETS.find(
       (preset) =>
-        preset.id === normalized && preset.applies_to.includes(kind),
+        preset.id === normalized &&
+        (preset.applies_to as readonly DesignChatAppKind[]).includes(kind),
     ) ?? null
   );
 }
