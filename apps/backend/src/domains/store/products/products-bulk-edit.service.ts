@@ -971,15 +971,34 @@ export class ProductsBulkEditService {
 
         // QUI-753 — categorías: MISMO resolvedor que el preview; solo viaja si
         // el conjunto cambia (añadir lo ya asignado no reescribe nada).
+        // REPLACE reescribe el conjunto; ADD/REMOVE viajan como delta
+        // (insertar las que faltan / borrar las indicadas) para no pisar un
+        // cambio simultáneo de otras categorías del producto.
+        let categoryDelta: { add: number[]; remove: number[] } | undefined;
         if (bulkCategories && categoryState && row) {
           const currentIds = [...(categoryState.get(id)?.keys() ?? [])];
+          const { mode, ids: actionIds } = bulkCategories.action;
           const targetIds = this.resolveRelationalTarget(
-            bulkCategories.action.mode,
-            bulkCategories.action.ids,
+            mode,
+            actionIds,
             currentIds,
           );
           if (!this.sameIdSet(currentIds, targetIds)) {
-            productPayload.category_ids = targetIds;
+            if (mode === RelationalActionMode.REPLACE) {
+              productPayload.category_ids = targetIds;
+            } else {
+              const current = new Set(currentIds);
+              categoryDelta =
+                mode === RelationalActionMode.ADD
+                  ? {
+                      add: actionIds.filter((cid) => !current.has(cid)),
+                      remove: [],
+                    }
+                  : {
+                      add: [],
+                      remove: actionIds.filter((cid) => current.has(cid)),
+                    };
+            }
           }
         }
 
@@ -1063,7 +1082,8 @@ export class ProductsBulkEditService {
           hasRelationalActions &&
           row &&
           row.state !== ProductState.ARCHIVED &&
-          Object.keys(productPayload).length === 0
+          Object.keys(productPayload).length === 0 &&
+          !categoryDelta
         ) {
           results.push({
             id,
@@ -1079,6 +1099,7 @@ export class ProductsBulkEditService {
           {
             lean: true,
             skip_embedding_event: true,
+            ...(categoryDelta && { category_delta: categoryDelta }),
             ...(expectedValues && {
               expected_values: expectedValues as Record<
                 string,
@@ -2790,7 +2811,19 @@ export class ProductsBulkEditService {
         warnings.push(`El ajuste deja el ${label} en 0.`);
       }
       // Sin cambio efectivo no se escribe el campo (apply no llama a update()).
-      if (next.equals(new Prisma.Decimal(current))) continue;
+      // Con un valor > 0 se avisa: el ajuste pedido se perdió en el redondeo
+      // (p. ej. +0,4 % sobre 1,00 da 1,004 → 1,00). Preview y apply comparten
+      // este plan.
+      if (next.equals(new Prisma.Decimal(current))) {
+        if (new Prisma.Decimal(current).greaterThan(0)) {
+          warnings.push(
+            instruction.round_to
+              ? `El ajuste no cambia el ${label} (redondeo).`
+              : `El ajuste no cambia el ${label} (redondeo a centavos).`,
+          );
+        }
+        continue;
+      }
       values[field] = next.toNumber();
     }
     return { values, warnings, error: null };

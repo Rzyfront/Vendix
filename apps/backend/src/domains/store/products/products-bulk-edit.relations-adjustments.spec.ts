@@ -185,9 +185,12 @@ describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)
       const result = await service.apply(dto([1, 2], changes));
       expect(result.successful).toBe(2);
       expect(productsService.update).toHaveBeenCalledTimes(1);
-      const [id, payload] = productsService.update.mock.calls[0];
+      const [id, payload, options] = productsService.update.mock.calls[0];
       expect(id).toBe(2);
-      expect([...payload.category_ids].sort()).toEqual([1, 3]);
+      // Review #1482 r8 P3-2: ADD no reescribe el conjunto; solo inserta la que
+      // falta, así una categoría que otro usuario añada en medio no se pierde.
+      expect(payload).toEqual({});
+      expect(options.category_delta).toEqual({ add: [1], remove: [] });
     });
 
     it('REMOVE: quita solo las indicadas y no toca las demás; avisa si queda sin categorías', async () => {
@@ -209,8 +212,32 @@ describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)
       expect(preview.items[1].message).toContain('quedará sin categorías');
 
       await service.apply(dto([1, 2], changes));
-      expect(productsService.update.mock.calls[0][1].category_ids).toEqual([2]);
-      expect(productsService.update.mock.calls[1][1].category_ids).toEqual([]);
+      // Review #1482 r8 P3-2: REMOVE borra solo las indicadas que tiene cada
+      // producto; no reescribe el resto del conjunto.
+      expect(productsService.update.mock.calls[0][1]).toEqual({});
+      expect(productsService.update.mock.calls[0][2].category_delta).toEqual({
+        add: [],
+        remove: [1],
+      });
+      expect(productsService.update.mock.calls[1][1]).toEqual({});
+      expect(productsService.update.mock.calls[1][2].category_delta).toEqual({
+        add: [],
+        remove: [3],
+      });
+    });
+
+    it('REPLACE sigue reescribiendo el conjunto y no envía delta', async () => {
+      seed();
+      catalog([5, 'Ofertas']);
+      await service.apply(
+        dto([1], { category_action: { mode: 'replace', ids: [5] } }),
+      );
+      expect(productsService.update.mock.calls[0][1]).toEqual({
+        category_ids: [5],
+      });
+      expect(productsService.update.mock.calls[0][2]).not.toHaveProperty(
+        'category_delta',
+      );
     });
 
     it('categoría de otra tienda o inexistente ⇒ 400 para todo el lote', async () => {
@@ -473,6 +500,40 @@ describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)
       });
       await service.apply(dto([1], changes));
       expect(productsService.update.mock.calls[0][1]).toEqual({ base_price: 0 });
+    });
+
+    // Review #1482 r8 P3-3: un ajuste que, tras los 2 decimales, no cambia el
+    // valor se avisa en la fila y no escribe el campo.
+    it('+0,4 % sobre 1,00 da 1,00: la fila avisa y no se escribe el precio', async () => {
+      prisma.products.findMany.mockResolvedValue([product({ base_price: 1 })]);
+      const changes = {
+        price_adjustments: { base_price: { op: 'increase_pct', value: 0.4 } },
+      };
+      const preview = await service.preview(dto([1], changes));
+      expect(preview.items[0].status).toBe('warning');
+      expect(preview.items[0].message).toContain(
+        'El ajuste no cambia el precio base (redondeo a centavos).',
+      );
+      expect(
+        preview.items[0].changes.find((c) => c.field === 'base_price'),
+      ).toBeUndefined();
+
+      const result = await service.apply(dto([1], changes));
+      expect(result.results[0].status).toBe('ok');
+      expect(productsService.update).not.toHaveBeenCalled();
+    });
+
+    it('un ajuste que el redondeo opcional devuelve al mismo valor avisa «(redondeo)»', async () => {
+      prisma.products.findMany.mockResolvedValue([product({ base_price: 1000 })]);
+      const changes = {
+        price_adjustments: {
+          base_price: { op: 'increase_amount', value: 10, round_to: 100 },
+        },
+      };
+      const preview = await service.preview(dto([1], changes));
+      expect(preview.items[0].message).toContain(
+        'El ajuste no cambia el precio base (redondeo).',
+      );
     });
 
     // Review #1482 r2 P2-2: el redondeo que deja el precio en 0 se avisa.

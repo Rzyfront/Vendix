@@ -1714,6 +1714,50 @@ describe('ProductsService', () => {
         expect(mockPrismaService.products.update).not.toHaveBeenCalled();
       });
 
+      // Review #1482 r8 P3-2: ADD/REMOVE masivo de categorías como delta.
+      it('category_delta: inserta las que faltan con skipDuplicates y borra solo las indicadas, con scope de tienda', async () => {
+        mockPrismaService.categories.count.mockResolvedValue(1);
+
+        await service.update(1, {} as UpdateProductDto, {
+          lean: true,
+          category_delta: { add: [5], remove: [2] },
+        });
+
+        expect(mockPrismaService.product_categories.deleteMany).toHaveBeenCalledWith({
+          where: {
+            product_id: 1,
+            category_id: { in: [2] },
+            products: { store_id: 1 },
+          },
+        });
+        expect(mockPrismaService.categories.count).toHaveBeenCalledWith({
+          where: { id: { in: [5] }, store_id: 1 },
+        });
+        expect(mockPrismaService.product_categories.createMany).toHaveBeenCalledWith({
+          data: [{ product_id: 1, category_id: 5 }],
+          skipDuplicates: true,
+        });
+        // Nunca un borrado del conjunto completo.
+        expect(
+          mockPrismaService.product_categories.deleteMany,
+        ).not.toHaveBeenCalledWith({ where: { product_id: 1 } });
+      });
+
+      it('category_delta con una categoría de otra tienda ⇒ 400 y no inserta', async () => {
+        mockPrismaService.categories.count.mockResolvedValue(0);
+
+        const error = await service
+          .update(1, {} as UpdateProductDto, {
+            lean: true,
+            category_delta: { add: [99], remove: [] },
+          })
+          .catch((e) => e);
+
+        expect(error).toBeInstanceOf(VendixHttpException);
+        expect(error.getStatus()).toBe(400);
+        expect(mockPrismaService.product_categories.createMany).not.toHaveBeenCalled();
+      });
+
       it('sin expected_values no hay guardia (edición normal)', async () => {
         await service.update(1, { cost_price: 660 } as UpdateProductDto, {
           lean: true,
