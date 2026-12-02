@@ -207,14 +207,19 @@ type CartWithTierLadder = Cart & {
 
         <!-- Actions -->
         <div class="ci-actions">
-          <app-quantity-control
-            [value]="item().quantity"
-            [min]="1"
-            [max]="maxQuantity()"
-            size="sm"
-            [disabled]="updating()"
-            (valueChange)="onQuantityChange($event)"
-          ></app-quantity-control>
+          @if (fixedQuantity()) {
+            <!-- A booked service is one reservation: fixed quantity, no +/- -->
+            <span class="ci-fixed-qty" data-testid="cart-fixed-quantity">Cant. {{ item().quantity }}</span>
+          } @else {
+            <app-quantity-control
+              [value]="item().quantity"
+              [min]="1"
+              [max]="maxQuantity()"
+              size="sm"
+              [disabled]="updating()"
+              (valueChange)="onQuantityChange($event)"
+            ></app-quantity-control>
+          }
 
           <span class="ci-total">{{ item().total_price | currency }}</span>
         </div>
@@ -397,6 +402,12 @@ type CartWithTierLadder = Cart & {
         min-width: 0;
       }
 
+      .ci-fixed-qty {
+        font-size: 0.8125rem;
+        font-weight: 600;
+        color: var(--color-text-secondary);
+      }
+
       .ci-total {
         margin-left: auto;
         font-size: var(--fs-base);
@@ -518,6 +529,12 @@ export class CartItemCardComponent {
    * the impure `| currency` pipe from sticking on the fallback format.
    */
   protected readonly currencyCode = this.currencyFormat.currencyCode;
+
+  /** A service that requires a reservation (or a plan) is always one unit: no quantity stepper. */
+  readonly fixedQuantity = computed<boolean>(() => {
+    const product = this.item().product as { requires_booking?: boolean; is_plan?: boolean };
+    return product.requires_booking === true || product.is_plan === true;
+  });
 
   /** True when the line is a service / bookable product. */
   readonly isService = computed<boolean>(() => {

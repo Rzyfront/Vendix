@@ -1,3 +1,4 @@
+import { planBookingFields } from '../../../../../shared/utils/plan-quote.util';
 import {
   Component,
   ChangeDetectionStrategy,
@@ -962,6 +963,8 @@ export class CheckoutComponent implements OnInit {
           service_location_type: booking['service_location_type'],
           service_address_id: booking['service_address_id'],
           service_address_label: booking['service_address_label'],
+          // Group package (plan): people and event travel to `bookings[]`; the server prices them.
+          ...planBookingFields(booking),
         });
         validKeys.add(key);
       }

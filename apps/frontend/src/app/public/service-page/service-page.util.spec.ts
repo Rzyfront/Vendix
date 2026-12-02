@@ -41,10 +41,13 @@ describe('service page util', () => {
     expect(bookingTarget(services[2])).toEqual(['/products', 'hidratacion']);
   });
 
-  it('a multi-day plan opens its detail with «Ver plan» (QUI-1060)', () => {
+  it('a plan books like any other service: /book/:id and «Reservar» (S14)', () => {
     const plan = { id: 14, slug: 'tour-3-dias', categories: [], requires_booking: true, is_plan: true };
-    expect(bookingTarget(plan)).toEqual(['/products', 'tour-3-dias']);
-    expect(bookingLabel(plan, true)).toBe('Ver plan');
+    const hourlyPlan = { id: 15, slug: 'pasa-dia', categories: [], requires_booking: false, is_plan: true };
+    expect(bookingTarget(plan)).toEqual(['/book', 14]);
+    expect(bookingTarget(hourlyPlan)).toEqual(['/book', 15]);
+    expect(bookingLabel(plan, true)).toBe('Reservar');
+    expect(bookingLabel(plan, false)).toBe('Ver servicio');
     expect(bookingLabel(services[0], true)).toBe('Reservar');
     expect(bookingLabel(services[0], false)).toBe('Ver servicio');
     expect(bookingLabel(services[2], true)).toBe('Ver servicio');

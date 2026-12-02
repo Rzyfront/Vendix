@@ -2,6 +2,7 @@ import {
   asIntegerRatio,
   toStockUnitsByFactor,
 } from '@money-kernel/uom-conversion';
+import { isBookedServiceLine } from '../services/pos-station-booking.service';
 import { Component, input, output, inject, DestroyRef, computed, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Observable, of, timer } from 'rxjs';
@@ -682,6 +683,13 @@ import {
                           saleQuantityLabel(item)
                         }}</span>
                       </button>
+                    } @else if (isBookedLine(item)) {
+                      <!-- A booked service is one reservation: fixed quantity, no +/- -->
+                      <span
+                        class="text-xs font-bold text-slate-600 px-2 py-1 rounded-lg bg-slate-100"
+                        data-testid="cart-booked-quantity"
+                        >Cant. {{ item.quantity }}</span
+                      >
                     } @else {
                       <div class="flex flex-col gap-0.5">
                         <!--
@@ -2331,6 +2339,11 @@ private cartService = inject(PosCartService);
       return Number.isFinite(units) && units > 1 ? units : 1;
     }
     return 1;
+  }
+
+  /** A service line with a reservation is always one unit: no quantity stepper. */
+  isBookedLine(item: CartItem): boolean {
+    return isBookedServiceLine(item);
   }
 
   /** True when this line is sold by package (tier pack size > 1). */

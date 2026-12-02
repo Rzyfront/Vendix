@@ -1,0 +1,60 @@
+import {
+  planBookingFields,
+  planLineName,
+  planPaxError,
+  planPaxLimits,
+  planPaxRangeText,
+  toPaxCount,
+} from './plan-quote.util';
+
+describe('plan-quote.util', () => {
+  it('normaliza los límites del plan', () => {
+    expect(planPaxLimits(null, null)).toEqual({ min: 1, max: null });
+    expect(planPaxLimits(2, 10)).toEqual({ min: 2, max: 10 });
+    expect(planPaxLimits(0, 0)).toEqual({ min: 1, max: null });
+  });
+
+  it('cuenta personas como entero no negativo', () => {
+    expect(toPaxCount('4')).toBe(4);
+    expect(toPaxCount(-2)).toBe(0);
+    expect(toPaxCount('')).toBe(0);
+    expect(toPaxCount(2.9)).toBe(2);
+  });
+
+  it('valida adultos, mínimo y máximo', () => {
+    expect(planPaxError(0, 3, 2, 10)).toBe('Debe haber al menos 1 adulto.');
+    expect(planPaxError(1, 0, 2, 10)).toBe('El plan requiere mínimo 2 personas.');
+    expect(planPaxError(8, 3, 2, 10)).toBe('El plan admite máximo 10 personas.');
+    expect(planPaxError(4, 0, 2, 10)).toBeNull();
+    expect(planPaxError(1, 0, null, null)).toBeNull();
+  });
+
+  it('describe el rango de personas', () => {
+    expect(planPaxRangeText(2, 10)).toBe('de 2 a 10 personas');
+    expect(planPaxRangeText(1, 10)).toBe('hasta 10 personas');
+    expect(planPaxRangeText(3, null)).toBe('mínimo 3 personas');
+    expect(planPaxRangeText(4, 4)).toBe('4 personas');
+    expect(planPaxRangeText(null, null)).toBe('');
+  });
+
+  it('nombra la línea como el servidor', () => {
+    const fmt = (v: number) => `$${v}`;
+    expect(planLineName('Plan', { priceMode: 'per_person', totalPax: 4, unitPrice: 850000 }, fmt)).toBe(
+      'Plan (4 personas × $850000)',
+    );
+    expect(planLineName('Plan', { priceMode: 'per_group', totalPax: 1, unitPrice: 850000 }, fmt)).toBe(
+      'Plan (paquete para 1 persona)',
+    );
+  });
+
+  it('conserva personas y evento de la selección guardada', () => {
+    expect(planBookingFields({ pax_adults: 3, pax_children: 1, departure_id: 8, date: 'x' })).toEqual({
+      pax_adults: 3,
+      pax_children: 1,
+      departure_id: 8,
+    });
+    expect(planBookingFields({ date: '2030-01-15' })).toEqual({});
+    expect(planBookingFields(null)).toEqual({});
+    expect(planBookingFields({ pax_adults: 2, departure_id: 0 })).toEqual({ pax_adults: 2 });
+  });
+});

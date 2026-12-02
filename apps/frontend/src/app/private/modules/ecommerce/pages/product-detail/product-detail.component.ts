@@ -399,6 +399,25 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
                   </div>
                 }
               </div>
+              } @else {
+              <!-- Plan: precio y botón «Agendar» (a /book/:id); la ficha del plan va abajo. -->
+              <div class="price-section flex flex-col gap-3 my-2" data-testid="plan-price-section">
+                <span class="current-price text-2xl md:text-3xl font-extrabold text-text-primary" data-testid="plan-price">
+                  {{ currentUnitPrice() | currency }}
+                </span>
+                <div class="buy-now-slot">
+                  <app-button
+                    variant="primary"
+                    size="md"
+                    [fullWidth]="true"
+                    customClasses="btn-buy-now"
+                    data-testid="plan-book-button"
+                    (clicked)="onBookPlan(p)"
+                  >
+                    Agendar
+                  </app-button>
+                </div>
+              </div>
               }
 
               <!-- Presentaciones de venta (multitarifa).
@@ -491,7 +510,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
                 (stateChange)="optionState.set($event)"
               />
 
-              <!-- QUI-1060 F2: ficha del plan; no se compra en línea, se consulta a la tienda. -->
+              <!-- QUI-1060 F2: ficha del plan (precio por persona o paquete, itinerario); se agenda arriba. -->
               @if (isPlan()) {
                 <app-plan-public-info [productId]="p.id" [productName]="p.name" [arrivalTime]="p.service_arrival_time" />
               }
@@ -3026,6 +3045,11 @@ export class ProductDetailComponent implements OnInit {
   }
   onShareClick(): void {
     this.shareModalOpen.set(true);
+  }
+
+  /** A plan is always booked from /book/:id (people, date and the server quote). */
+  onBookPlan(product: EcommerceProduct | ProductDetail): void {
+    this.router.navigate(['/book', product.id]);
   }
 
   onBuyNow(product: ProductDetail): void {

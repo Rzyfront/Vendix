@@ -28,6 +28,8 @@ export interface OrderLineItemView {
   lineTotal: number;
   note?: string | null;
   badges?: string[];
+  /** A booked service is one reservation: the stepper is replaced by the fixed quantity. */
+  fixedQuantity?: boolean;
 }
 
 export const ORDER_LINE_NOTE_MAX_LENGTH = 200;
@@ -75,6 +77,9 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
     lineTotal: Number(item.total_price) || 0,
     note: item.notes ?? null,
     badges,
+    fixedQuantity:
+      item.product.requires_booking === true ||
+      (item.product as { is_plan?: boolean }).is_plan === true,
   };
 }
 
@@ -241,7 +246,7 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
 
         <!-- Pie: stepper / cantidad + precios -->
         <div class="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-          @if (isEditable()) {
+          @if (isEditable() && !item().fixedQuantity) {
             <div
               class="inline-flex items-center rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]"
             >

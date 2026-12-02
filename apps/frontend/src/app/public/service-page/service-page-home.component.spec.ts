@@ -235,7 +235,7 @@ describe('ServicePageHomeComponent (apps-module Fase 3)', () => {
     expect(cards[2].textContent).toContain('$90000');
   });
 
-  it('plan de varios días: pinta «Ver plan» y no cuenta como disponible para visible_when.has_availability', async () => {
+  it('un plan se agenda como cualquier servicio: pinta «Reservar» y cuenta como disponible para visible_when.has_availability', async () => {
     const withConditions = ownPage({
       blocks: [
         { id: 'services', type: 'services', enabled: true, props: {} },
@@ -247,8 +247,8 @@ describe('ServicePageHomeComponent (apps-module Fase 3)', () => {
     );
     await render({ service_ids: [10], featured_service_ids: [], product_ids: [], page: withConditions });
 
-    expect(fixture.nativeElement.querySelector('[data-book="10"]')?.textContent).toContain('Ver plan');
-    expect(text()).not.toContain('Agenda ya');
+    expect(fixture.nativeElement.querySelector('[data-book="10"]')?.textContent).toContain('Reservar');
+    expect(text()).toContain('Agenda ya');
   });
 
   it('sin página publicada dice que no está disponible', async () => {

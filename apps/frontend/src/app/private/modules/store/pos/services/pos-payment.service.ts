@@ -347,6 +347,10 @@ export class PosPaymentService {
         end_time: item.booking.end_time,
         service_location_type: item.booking.service_location_type ?? 'shop',
         notes: item.booking.notes ?? '',
+        ...(item.booking.pax_adults != null
+          ? { pax_adults: item.booking.pax_adults, pax_children: item.booking.pax_children ?? 0 }
+          : {}),
+        ...(item.booking.departure_id ? { departure_id: item.booking.departure_id } : {}),
       };
       const marker = `[BOOKING:${JSON.stringify(bookingData)}]`;
       if (!notes.includes('[BOOKING:')) {

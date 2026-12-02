@@ -207,3 +207,171 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
     expect(c.currentStep()).toBe(1);
   });
 });
+
+/**
+ * S14 — a plan books from `/book/:id`: people (min–max), date or event, itinerary and the
+ * server quote; the saved selection carries `pax_adults/pax_children/departure_id`.
+ */
+describe('BookingComponent — planes: personas, evento y cotización (S14)', () => {
+  let bookingService: jasmine.SpyObj<EcommerceBookingService>;
+  let catalog: { getProductBySlug: jasmine.Spy; getServicePlan: jasmine.Spy; quotePlan: jasmine.Spy };
+  let router: jasmine.SpyObj<Router>;
+
+  const planSheet = {
+    product_id: 55,
+    duration_days: 2,
+    duration_nights: 1,
+    departure_mode: 'both',
+    min_pax: 2,
+    max_pax: 10,
+    includes: null,
+    excludes: null,
+    recommendations: null,
+    pax_prices: [],
+    price_mode: 'per_person',
+    base_price: 850000,
+    is_multi_day: true,
+    duration_minutes: 2880,
+    duration_unit: 'day',
+    departures: [{ id: 9, departure_date: '2030-01-20', departure_time: null, seats_available: 4, price: null }],
+    itinerary: [{ day_number: 1, date: null, activities: [{ start_time: '06:00', title: 'Salida', description: null }] }],
+  };
+
+  const create = (product: Record<string, unknown>, sheet: Record<string, unknown> = planSheet) => {
+    sessionStorage.removeItem('pending_bookings');
+    bookingService = jasmine.createSpyObj<EcommerceBookingService>('EcommerceBookingService', {
+      getCustomerAddresses: of([]),
+      getStoreAddress: of(null),
+      getStoreServices: of({ offer_home_service: false, offer_home_service_for_product: false } as any),
+      getAvailability: of([] as any),
+      getRentalQuote: of(null as any),
+      holdBooking: of({} as any),
+    });
+    router = jasmine.createSpyObj<Router>('Router', ['navigate', 'navigateByUrl']);
+    catalog = {
+      getProductBySlug: jasmine
+        .createSpy('getProductBySlug')
+        .and.returnValue(of({ success: true, data: { variants: [], ...product } })),
+      getServicePlan: jasmine.createSpy('getServicePlan').and.returnValue(of(sheet)),
+      quotePlan: jasmine.createSpy('quotePlan').and.callFake((_id: number, body: any) => {
+        const pax = body.pax_adults + (body.pax_children ?? 0);
+        return of({
+          price: 850000 * pax,
+          unit_price: 850000,
+          price_mode: 'per_person',
+          total_pax: pax,
+          return_date: '2030-01-16',
+          label: `${pax} personas × $850.000`,
+        });
+      }),
+    };
+    TestBed.configureTestingModule({
+      imports: [BookingComponent],
+      providers: [
+        {
+          provide: ActivatedRoute,
+          useValue: {
+            snapshot: {
+              paramMap: convertToParamMap({ productId: String(product['id']) }),
+              queryParamMap: convertToParamMap({}),
+            },
+          },
+        },
+        { provide: Router, useValue: router },
+        { provide: EcommerceBookingService, useValue: bookingService },
+        { provide: CatalogService, useValue: catalog },
+        { provide: CartService, useValue: { addProduct: () => null } },
+        { provide: AuthFacade, useValue: { isAuthenticated$: of(true), user$: of({ first_name: 'Ana', email: 'ana@test.co' }) } },
+        { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => null } },
+        { provide: StoreUiService, useValue: { openLoginModal: () => undefined } },
+        { provide: ToastService, useValue: { error: () => undefined } },
+      ],
+    }).overrideComponent(BookingComponent, { set: { template: '' } });
+    const fixture = TestBed.createComponent(BookingComponent);
+    fixture.detectChanges();
+    TestBed.flushEffects();
+    return fixture.componentInstance;
+  };
+
+  const plan = {
+    id: 55,
+    name: 'Expedición 2 días',
+    is_plan: true,
+    service_pricing_type: 'package',
+    booking_mode: 'free_booking',
+    service_duration_minutes: 2880,
+    service_duration_unit: 'day',
+    final_price: 850000,
+  };
+
+  afterEach(() => sessionStorage.removeItem('pending_bookings'));
+
+  it('arranca con los adultos en el mínimo del plan y valida el máximo', () => {
+    const c = create(plan);
+
+    expect(c.isPlan()).toBeTrue();
+    expect(c.paxAdults()).toBe(2);
+    expect(c.paxError()).toBeNull();
+    c.onPaxAdultsChange(11);
+    expect(c.paxError()).toBe('El plan admite máximo 10 personas.');
+  });
+
+  it('con personas fuera de rango no deja elegir fecha', () => {
+    const c = create(plan);
+    c.onPaxAdultsChange(1);
+
+    c.onDateSelected('2030-01-15');
+
+    expect(c.selectedDate()).toBeNull();
+  });
+
+  it('cotiza en el servidor con personas y fecha, y guarda personas y evento en la selección', () => {
+    const c = create(plan);
+    c.onPaxAdultsChange(3);
+    c.onPaxChildrenChange(1);
+
+    c.onDepartureSelected(planSheet.departures[0]);
+    TestBed.flushEffects();
+
+    expect(catalog.quotePlan).toHaveBeenCalledWith(55, {
+      date: '2030-01-20',
+      pax_adults: 3,
+      pax_children: 1,
+      departure_id: 9,
+    });
+    expect(c.planQuote()?.price).toBe(3400000);
+
+    c.onServiceLocationChange('shop');
+    c.confirmBooking();
+
+    const booking = JSON.parse(sessionStorage.getItem('pending_bookings') ?? '{}')['55:base'];
+    expect(booking.pax_adults).toBe(3);
+    expect(booking.pax_children).toBe(1);
+    expect(booking.departure_id).toBe(9);
+    expect(booking.date).toBe('2030-01-20');
+  });
+
+  it('la fecha propia no lleva departure_id y el hold manda las personas', () => {
+    const c = create(plan);
+    c.onDateSelected('2030-01-15');
+    TestBed.flushEffects();
+
+    expect(c.departureId()).toBeNull();
+    (c as any).holdAndPay('2030-01-15', undefined, undefined);
+
+    const dto = bookingService.holdBooking.calls.mostRecent().args[0] as any;
+    expect(dto.pax_adults).toBe(2);
+    expect(dto.pax_children).toBe(0);
+    expect('departure_id' in dto).toBeFalse();
+  });
+
+  it('un servicio que no es plan no manda personas ni cotiza', () => {
+    const c = create({ id: 7, name: 'Corte', booking_mode: 'free_booking', service_duration_minutes: 60, final_price: 30000 });
+    c.onDateSelected('2030-01-15');
+    TestBed.flushEffects();
+
+    expect(c.isPlan()).toBeFalse();
+    expect(catalog.getServicePlan).not.toHaveBeenCalled();
+    expect(catalog.quotePlan).not.toHaveBeenCalled();
+  });
+});

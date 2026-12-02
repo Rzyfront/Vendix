@@ -710,6 +710,32 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
           });
       });
 
+      it('paquete con personas: la línea cuesta el total cotizado, cantidad 1 y nombre con las personas', (done) => {
+        freeCart([]);
+        const planBlock = {
+          ...plainBlock,
+          pax_adults: 3,
+          pax_children: 1,
+          plan_price_mode: 'per_group',
+          quoted_price: 850000,
+          quoted_unit_price: 850000,
+          quoted_total_pax: 4,
+        };
+        service
+          .scheduleServiceLine({ block: planBlock, line: lineRequest(970, false) })
+          .subscribe(({ state }) => {
+            const line = state.items[0];
+            expect(line.quantity).toBe(1);
+            expect(line.finalPrice).toBe(850000);
+            expect(line.totalPrice).toBe(850000);
+            expect(line.product.name).toContain('(paquete para 4 personas)');
+            expect(line.booking?.pax_adults).toBe(3);
+            expect(line.booking?.pax_children).toBe(1);
+            expectNoBackendCalls();
+            done();
+          });
+      });
+
       it('sin estación + línea nueva: la línea queda con su agenda, sin llamadas', (done) => {
         freeCart([]);
         service

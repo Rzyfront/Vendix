@@ -150,6 +150,18 @@ export interface CartItemBooking {
   end_time: string;
   notes?: string;
   service_location_type?: 'shop' | 'home';
+  /** Group package (plan): people, event and the server quote of the line. */
+  pax_adults?: number;
+  pax_children?: number;
+  departure_id?: number | null;
+  plan_price_mode?: 'per_group' | 'per_person';
+  /** Server total of the package (the line price; quantity is always 1). */
+  quoted_price?: number;
+  quoted_unit_price?: number;
+  quoted_total_pax?: number;
+  return_date?: string | null;
+  /** Product name before the package label was appended to it. */
+  plan_base_name?: string;
 }
 
 export interface CartDiscount {

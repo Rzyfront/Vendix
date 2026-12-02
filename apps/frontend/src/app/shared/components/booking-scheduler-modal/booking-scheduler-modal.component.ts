@@ -1,4 +1,5 @@
 import { SlicePipe } from '@angular/common';
+import { CurrencyPipe } from '../../pipes/currency/currency.pipe';
 import { ProviderNamePipe } from '../../pipes/provider-name/provider-name.pipe';
 import { providerDisplayName } from '../../utils/provider-display-name';
 import {
@@ -28,6 +29,18 @@ import {
   isDateOnlyBookingService,
 } from '../../../private/modules/store/reservations/utils/service-duration.util';
 import { InputsearchComponent } from '../inputsearch/inputsearch.component';
+import { isGroupPackage as isGroupPackageService } from '../../utils/service-rules.util';
+import {
+  PlanQuote,
+  planPaxError,
+  planPaxLimits,
+  planPaxRangeText,
+  toPaxCount,
+} from '../../utils/plan-quote.util';
+import {
+  PlanDeparture,
+  ServicePlansService,
+} from '../../../private/modules/store/products/services/service-plans.service';
 
 export type SchedulerWizardStep = 'date_time' | 'provider' | 'customer' | 'confirm';
 export type CalendarViewMode = 'day' | 'week' | 'month';
@@ -141,7 +154,8 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 @Component({
   selector: 'app-booking-scheduler-modal',
   standalone: true,
-  imports: [ProviderNamePipe, SlicePipe, 
+  imports: [ProviderNamePipe, SlicePipe, CurrencyPipe,
+   
     FormsModule,
     IconComponent,
     ButtonComponent,
@@ -469,6 +483,74 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
               </div>
             </div>
 
+            @if (isPackage()) {
+              <!-- Group package: people + server quote (the price never comes from the client) -->
+              <div class="rounded-xl border border-border bg-surface p-3 shadow-2xs space-y-2" data-testid="scheduler-plan-pax">
+                <div class="flex items-center justify-between">
+                  <label class="text-[11px] font-bold text-text-primary uppercase tracking-wider">Personas</label>
+                  @if (paxRangeText(); as range) {
+                    <span class="text-[10px] text-text-secondary">{{ range }}</span>
+                  }
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                  <label class="text-[11px] font-semibold text-text-secondary">
+                    Adultos
+                    <input
+                      type="number"
+                      min="1"
+                      inputmode="numeric"
+                      data-testid="scheduler-pax-adults"
+                      class="mt-1 w-full px-3 py-1.5 rounded-xl border border-border bg-surface text-xs focus:outline-none focus:ring-2 focus:ring-primary"
+                      [ngModel]="paxAdults()"
+                      (ngModelChange)="setPaxAdults($event)"
+                    />
+                  </label>
+                  <label class="text-[11px] font-semibold text-text-secondary">
+                    Niños
+                    <input
+                      type="number"
+                      min="0"
+                      inputmode="numeric"
+                      data-testid="scheduler-pax-children"
+                      class="mt-1 w-full px-3 py-1.5 rounded-xl border border-border bg-surface text-xs focus:outline-none focus:ring-2 focus:ring-primary"
+                      [ngModel]="paxChildren()"
+                      (ngModelChange)="setPaxChildren($event)"
+                    />
+                  </label>
+                </div>
+                @if (availableDepartures().length > 0) {
+                  <label class="text-[11px] font-semibold text-text-secondary block">
+                    Evento (salida)
+                    <select
+                      data-testid="scheduler-departure"
+                      class="mt-1 w-full px-3 py-1.5 rounded-xl border border-border bg-surface text-xs focus:outline-none focus:ring-2 focus:ring-primary"
+                      [ngModel]="departureIdText()"
+                      (ngModelChange)="setDeparture($event)"
+                    >
+                      <option value="">Sin evento (salida a demanda)</option>
+                      @for (d of availableDepartures(); track d.id) {
+                        <option [value]="d.id">
+                          {{ d.departure_time ? d.departure_time + ' · ' : '' }}{{ d.seats_available }} cupos
+                        </option>
+                      }
+                    </select>
+                  </label>
+                }
+                @if (paxError(); as err) {
+                  <p class="text-[11px] text-red-600" data-testid="scheduler-pax-error">{{ err }}</p>
+                } @else if (quoteLoading()) {
+                  <p class="text-[11px] text-text-secondary">Calculando precio…</p>
+                } @else if (quoteError(); as qerr) {
+                  <p class="text-[11px] text-red-600" data-testid="scheduler-quote-error">{{ qerr }}</p>
+                } @else if (quote(); as q) {
+                  <div class="flex items-center justify-between text-xs" data-testid="scheduler-quote">
+                    <span class="text-text-secondary">{{ q.label }}</span>
+                    <span class="font-extrabold text-text-primary">{{ q.price | currency }}</span>
+                  </div>
+                }
+              </div>
+            }
+
             <!-- Notas de la cita opcional -->
             <div>
               <label class="text-[11px] font-semibold text-text-secondary block mb-1">Notas de la cita (opcional)</label>
@@ -755,6 +837,22 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                   </div>
                 }
 
+                @if (isPackage()) {
+                  <div class="p-2.5 rounded-xl bg-surface/80 border border-border/50 sm:col-span-2" data-testid="scheduler-confirm-plan">
+                    <span class="text-[10px] text-text-muted flex items-center gap-1.5 font-semibold">
+                      <app-icon name="users" [size]="13" class="text-primary"></app-icon>
+                      Personas y precio
+                    </span>
+                    <p class="font-bold text-text-primary mt-0.5">
+                      {{ totalPax() }} {{ totalPax() === 1 ? 'persona' : 'personas' }}
+                      ({{ paxAdults() }} {{ paxAdults() === 1 ? 'adulto' : 'adultos' }}@if (paxChildren() > 0) {, {{ paxChildren() }} {{ paxChildren() === 1 ? 'niño' : 'niños' }}})
+                    </p>
+                    @if (quote(); as q) {
+                      <p class="text-text-secondary mt-0.5">{{ q.label }}</p>
+                    }
+                  </div>
+                }
+
                 <div class="p-2.5 rounded-xl bg-surface/80 border border-border/50">
                   <span class="text-[10px] text-text-muted flex items-center gap-1.5 font-semibold">
                     <app-icon name="users" [size]="13" class="text-primary"></app-icon>
@@ -828,6 +926,7 @@ export class BookingSchedulerModalComponent {
   private destroyRef = inject(DestroyRef);
   private http = inject(HttpClient);
   private toastService = inject(ToastService);
+  private servicePlans = inject(ServicePlansService);
 
   readonly weekDaysHeader = WEEK_DAYS_SHORT;
 
@@ -919,6 +1018,20 @@ export class BookingSchedulerModalComponent {
   readonly topCustomers = signal<SimpleCustomer[]>([]);
   readonly searchResults = signal<SimpleCustomer[]>([]);
 
+  // ── Group package (plan) state ──
+  readonly paxAdults = signal<number>(1);
+  readonly paxChildren = signal<number>(0);
+  readonly departureIdText = signal<string>('');
+  readonly planDepartures = signal<PlanDeparture[]>([]);
+  private readonly planMinPax = signal<number | null>(null);
+  private readonly planMaxPax = signal<number | null>(null);
+  private paxTouched = false;
+  readonly quote = signal<PlanQuote | null>(null);
+  readonly quoteLoading = signal<boolean>(false);
+  readonly quoteError = signal<string | null>(null);
+  private quoteRequestKey = '';
+  private planLoadedFor: number | null = null;
+
   // ── Computed Service Properties ──
   readonly resolvedProduct = computed<any>(() => {
     return this.product() ?? this.cartItem()?.product ?? this.existingBooking()?.product ?? null;
@@ -944,6 +1057,66 @@ export class BookingSchedulerModalComponent {
    * kept; a station service keeps its slots (the station is allocated per time range).
    */
   readonly isDaysService = computed<boolean>(() => isDateOnlyBookingService(this.resolvedProduct()));
+
+  /** A group package (plan) in any duration unit: asks for people and shows the server quote. */
+  readonly isPackage = computed<boolean>(() => isGroupPackageService(this.resolvedProduct()));
+
+  readonly paxLimits = computed(() =>
+    planPaxLimits(
+      this.planMinPax() ?? this.resolvedProduct()?.plan_min_pax,
+      this.planMaxPax() ?? this.resolvedProduct()?.plan_max_pax,
+    ),
+  );
+
+  readonly paxRangeText = computed<string>(() => {
+    const { min, max } = this.paxLimits();
+    return planPaxRangeText(min, max);
+  });
+
+  readonly totalPax = computed<number>(() => toPaxCount(this.paxAdults()) + toPaxCount(this.paxChildren()));
+
+  readonly paxError = computed<string | null>(() => {
+    const { min, max } = this.paxLimits();
+    return planPaxError(this.paxAdults(), this.paxChildren(), min, max);
+  });
+
+  /** Open events of the plan on the selected date that still have seats. */
+  readonly availableDepartures = computed<PlanDeparture[]>(() => {
+    const day = this.date();
+    return this.planDepartures().filter(
+      (d) =>
+        d.status === 'open' &&
+        d.seats_available > 0 &&
+        String(d.departure_date).slice(0, 10) === day,
+    );
+  });
+
+  /** The chosen event only counts while it is open on the selected date. */
+  readonly departureId = computed<number | null>(() => {
+    const n = Number(this.departureIdText());
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return this.availableDepartures().some((d) => d.id === n) ? n : null;
+  });
+
+  /** A package is configured once the group fits the plan and the server returned a price. */
+  readonly isPlanConfigured = computed<boolean>(() => {
+    if (!this.isPackage()) return true;
+    return this.paxError() === null && this.quote() !== null && !this.quoteLoading();
+  });
+
+  setPaxAdults(value: unknown): void {
+    this.paxTouched = true;
+    this.paxAdults.set(toPaxCount(value));
+  }
+
+  setPaxChildren(value: unknown): void {
+    this.paxTouched = true;
+    this.paxChildren.set(toPaxCount(value));
+  }
+
+  setDeparture(value: string): void {
+    this.departureIdText.set(value ?? '');
+  }
 
   /** Arrival time of a day-long service («6:00 a. m.»), when configured. */
   readonly arrivalLabel = computed<string | null>(() => formatArrivalTime(this.resolvedProduct()));
@@ -1295,8 +1468,8 @@ export class BookingSchedulerModalComponent {
   });
 
   readonly isDateTimeConfigured = computed<boolean>(() => {
-    if (this.isDaysService()) return !!this.date();
-    return !!this.date() && this.isTimeSelected();
+    const base = this.isDaysService() ? !!this.date() : !!this.date() && this.isTimeSelected();
+    return base && this.isPlanConfigured();
   });
 
   readonly isStationConfigured = computed<boolean>(() => {
@@ -1336,6 +1509,85 @@ export class BookingSchedulerModalComponent {
   });
 
   constructor() {
+    // Group package: load min/max people and the plan events once per product.
+    effect(() => {
+      if (!this.isPackage()) return;
+      const pid = this.serviceId();
+      if (!pid || this.planLoadedFor === pid) return;
+      this.planLoadedFor = pid;
+      this.servicePlans
+        .get(pid)
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: (plan) => {
+            this.planMinPax.set(plan?.plan_min_pax ?? null);
+            this.planMaxPax.set(plan?.plan_max_pax ?? null);
+            this.planDepartures.set(plan?.departures ?? []);
+            this.applyMinAdults();
+          },
+          error: () => this.applyMinAdults(),
+        });
+    });
+
+    // Adults start at the plan minimum (or at the booking being rescheduled).
+    effect(() => {
+      if (!this.isPackage()) return;
+      const eb = this.existingBooking();
+      if (eb?.pax_adults !== undefined && eb?.pax_adults !== null) {
+        this.paxTouched = true;
+        this.paxAdults.set(toPaxCount(eb.pax_adults));
+        this.paxChildren.set(toPaxCount(eb.pax_children));
+        if (eb.departure_id) this.departureIdText.set(String(eb.departure_id));
+      } else {
+        this.applyMinAdults();
+      }
+    });
+
+    // Server quote: every change of people/date/event asks the server again.
+    effect(() => {
+      if (!this.isPackage()) return;
+      const pid = this.serviceId();
+      const date = this.date();
+      const adults = toPaxCount(this.paxAdults());
+      const children = toPaxCount(this.paxChildren());
+      const departureId = this.departureId();
+      if (!pid || !date || this.paxError() !== null) {
+        this.quote.set(null);
+        this.quoteError.set(null);
+        this.quoteLoading.set(false);
+        this.quoteRequestKey = '';
+        return;
+      }
+      const key = `${pid}|${date}|${adults}|${children}|${departureId ?? ''}`;
+      if (key === this.quoteRequestKey) return;
+      this.quoteRequestKey = key;
+      this.quoteLoading.set(true);
+      this.quoteError.set(null);
+      this.servicePlans
+        .quote(pid, {
+          date,
+          departure_id: departureId ?? undefined,
+          pax_adults: adults,
+          pax_children: children,
+        })
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: (q) => {
+            if (this.quoteRequestKey !== key) return;
+            this.quote.set(q);
+            this.quoteLoading.set(false);
+          },
+          error: (err) => {
+            if (this.quoteRequestKey !== key) return;
+            this.quote.set(null);
+            this.quoteLoading.set(false);
+            this.quoteError.set(
+              err?.error?.message?.message ?? err?.error?.message ?? 'No se pudo calcular el precio del plan.',
+            );
+          },
+        });
+    });
+
     effect(() => {
       const p = this.resolvedProduct();
       const pid = p?.id ?? this.existingBooking()?.product_id;
@@ -1695,6 +1947,29 @@ export class BookingSchedulerModalComponent {
     }
   }
 
+  /** Adults start at the plan minimum until the user types a number. */
+  private applyMinAdults(): void {
+    if (this.paxTouched) return;
+    this.paxAdults.set(this.paxLimits().min);
+  }
+
+  /** Package fields of the scheduled payload (people, event and the server quote). */
+  private planPayload(): Record<string, unknown> {
+    if (!this.isPackage()) return {};
+    const q = this.quote();
+    return {
+      pax_adults: toPaxCount(this.paxAdults()),
+      pax_children: toPaxCount(this.paxChildren()),
+      departure_id: this.departureId() ?? undefined,
+      plan_price_mode: q?.price_mode,
+      quoted_price: q?.price,
+      quoted_unit_price: q?.unit_price,
+      quoted_total_pax: q?.total_pax,
+      quoted_label: q?.label,
+      return_date: q?.return_date ?? undefined,
+    };
+  }
+
   onCancel(): void {
     // QUI-649 (r4 P1-1) — while "Agendando" the booking and its order are
     // being saved: closing now would leave the adoption half done.
@@ -1731,6 +2006,7 @@ export class BookingSchedulerModalComponent {
       notes: this.notes() || undefined,
       customer_id: this.selectedCustomer()?.id ?? undefined,
       customer: this.selectedCustomer() ?? undefined,
+      ...this.planPayload(),
     };
 
     if (this.selectedCustomer()) {
