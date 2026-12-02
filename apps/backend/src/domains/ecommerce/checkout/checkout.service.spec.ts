@@ -1530,6 +1530,18 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(prisma.orders.create).not.toHaveBeenCalled();
     });
 
+    it('S1: a 409 that is not a taken slot/seat (outside opening hours) reaches the customer unchanged', async () => {
+      mockServiceProducts();
+      const { reservations } = mockBookingLinking();
+      reservations.create.mockRejectedValue(new VendixHttpException(ErrorCodes.STATION_016));
+      mockOrderCreate(10000);
+
+      await expect(service.checkout({ ...stationDto } as any)).rejects.toMatchObject({
+        response: expect.objectContaining({ error_code: 'STATION_016' }),
+      });
+      expect(prisma.orders.create).not.toHaveBeenCalled();
+    });
+
     it('S1: when the second booking conflicts, the first one already created is cancelled and no order exists', async () => {
       mockServiceProducts();
       const { reservations } = mockBookingLinking();

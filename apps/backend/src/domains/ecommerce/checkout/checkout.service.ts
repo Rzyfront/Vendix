@@ -387,11 +387,27 @@ export class CheckoutService {
   }
 
   /**
-   * S1: a slot/seat conflict while creating a scheduled booking (any 409 from
-   * the reservations domain: plan seats SERVICE_PLAN_007/008, station hold
-   * STATION_011, provider/slot taken, generic ConflictException) becomes one
-   * customer-facing 409. The original code stays in `details`. Any other
-   * error is returned unchanged.
+   * 409 codes that mean "someone else just took this slot/seat" while creating
+   * a scheduled booking. A plain ConflictException (no code) is the slot
+   * validator's "horario no disponible" and counts too.
+   */
+  private static readonly TAKEN_BOOKING_CODES = new Set<string>([
+    'SERVICE_PLAN_007',
+    'SERVICE_PLAN_008',
+    'STATION_002',
+    'STATION_003',
+    'STATION_008',
+    'STATION_011',
+    'SERVICE_BOOKING_001',
+    'SCHED_SLOT_FULL',
+    'POS_BOOKING_SLOT_TAKEN',
+  ]);
+
+  /**
+   * S1: a slot/seat conflict while creating a scheduled booking becomes one
+   * customer-facing 409 (CHECKOUT_BOOKING_TAKEN_001); the original code stays
+   * in `details`. Any other error (including other 409s such as outside
+   * opening hours) is returned unchanged.
    */
   private static toCheckoutBookingError(error: unknown): unknown {
     if (!(error instanceof HttpException) || error.getStatus() !== 409) {
@@ -402,6 +418,12 @@ export class CheckoutService {
       typeof response === 'object' && response !== null
         ? (response as { error_code?: unknown; message?: unknown })
         : { message: response };
+    if (
+      typeof body.error_code === 'string' &&
+      !CheckoutService.TAKEN_BOOKING_CODES.has(body.error_code)
+    ) {
+      return error;
+    }
     return new VendixHttpException(
       ErrorCodes.CHECKOUT_BOOKING_TAKEN_001,
       undefined,
