@@ -202,6 +202,13 @@ class ScheduledOrderPickerStub {
   readonly cartItems = input<readonly unknown[]>([]);
 }
 
+/** QUI-576 — aviso del certificado de retención; el shell solo le pasa monto y cliente. */
+@Component({ selector: 'app-pos-withholding-certificate-notice', standalone: true, template: `` })
+class WithholdingCertificateNoticeStub {
+  readonly withholdingAmount = input<number>(0);
+  readonly customerId = input<number | null>(null);
+}
+
 /** CP-pos-checkout-enter-focus — stubs para montar el collector real aislado. */
 @Directive({ selector: '[appCurrencyInput]', standalone: true })
 class CurrencyInputStub {
@@ -415,6 +422,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           CustomerSelectorStub,
           AddressStub,
           ScheduledOrderPickerStub,
+          WithholdingCertificateNoticeStub,
           NgTemplateOutlet,
           CurrencyStubPipe,
         ],
@@ -814,14 +822,16 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       fixture.componentRef.setInput('cartState', withWithholding(2500));
       fixture.detectChanges();
       payStub().withholdingToCollect.set(2500);
+      const callOrder: string[] = [];
+      certificateMock.finishSale.and.callFake(() => callOrder.push('finishSale'));
+      certificateMock.clearPending.and.callFake(() => callOrder.push('clearPending'));
 
       component.onCheckoutCompleted({ order: { id: 700 } });
 
       expect(certificateMock.finishSale).toHaveBeenCalledOnceWith(700, true);
       expect(certificateMock.clearPending).toHaveBeenCalled();
-      expect(certificateMock.finishSale.calls.mostRecent().invocationOrder).toBeLessThan(
-        certificateMock.clearPending.calls.mostRecent().invocationOrder,
-      );
+      expect(callOrder.indexOf('finishSale')).toBeGreaterThanOrEqual(0);
+      expect(callOrder.indexOf('finishSale')).toBeLessThan(callOrder.lastIndexOf('clearPending'));
     });
 
     it('venta a crédito (el cobro no se reduce): el aviso y la subida usan la retención de la venta', () => {

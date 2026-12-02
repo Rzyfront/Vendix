@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { UploadedOrderCertificate } from '../../withholding-tax/interfaces/received-certificate.interface';
 import { WithholdingReceivedCertificatesService } from '../../withholding-tax/services/withholding-received-certificates.service';
 import {
   POS_CERTIFICATE_ATTACH_LATER_MESSAGE,
@@ -62,7 +63,15 @@ describe('PosWithholdingCertificateService', () => {
     it('with an order id: uploads the file to that order and clears it', () => {
       const file = pdf();
       service.setPending(file);
-      api.uploadOrderCertificate.and.returnValue(of({} as never));
+      const uploaded: UploadedOrderCertificate = {
+        order_id: 501,
+        stored_file_id: 1,
+        dossier_id: 2,
+        dossier_item_id: 3,
+        original_name: 'certificado.pdf',
+        uploaded_at: '2026-10-03T12:00:00.000Z',
+      };
+      api.uploadOrderCertificate.and.returnValue(of(uploaded));
 
       service.finishSale(501, true);
 
