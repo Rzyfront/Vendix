@@ -16,6 +16,7 @@ import {
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import * as crypto from 'crypto';
 import { StoreContextRunner } from '@common/context/store-context-runner.service';
+import { LATE_PAYMENT_BOOKINGS_EVENT } from '../../reservations/late-payment-bookings.events';
 import { WebhookEvent } from '../interfaces';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
 import { PaymentLinksService } from '../../payment-links/payment-links.service';
@@ -347,17 +348,107 @@ export class WebhookHandlerService {
             await this.isOrderFullyPaid(tx, payment.order_id) };
       }),
     );
+    // «El pago gana siempre»: an approval on a cancelled order that holds
+    // service bookings reopens it (audited) and follows the normal paid flow.
+    const reopened = result.transitioned && approved && result.reconciliationRequired &&
+      result.orderId != null && result.paymentId != null &&
+      await this.reopenCancelledBookingOrder(result.orderId, result.paymentId);
+    const moneyEntersSale = result.transitioned && approved && (!result.reconciliationRequired || reopened);
     // Money is recorded independently from delivery. An approval after a local
     // cancellation needs reconciliation, NOT the regular sale-revenue event.
-    if (result.transitioned && approved && !result.reconciliationRequired && result.paymentId) {
+    if (moneyEntersSale && result.paymentId) {
       await this.emitPaymentReceivedAccounting(result.paymentId);
     }
-    if (result.orderId && result.shouldConfirmOrder) {
+    if (result.orderId && (result.shouldConfirmOrder ||
+        (reopened && await this.isOrderFullyPaid(this.prisma.withoutScope() as unknown as Prisma.TransactionClient, result.orderId)))) {
       await this.confirmOrderPaid(result.orderId);
     } else if (result.transitioned && result.orderId && !result.posReservedPayment && ['failed', 'cancelled'].includes(status)) {
       await this.cancelOrderIfOpen(result.orderId, status, gatewayResponse);
     }
+    // Released bookings of a paid order come back (or the admin is alerted).
+    // Only the approval that won the payment CAS gets here: a repeated
+    // webhook never duplicates bookings, seats or alerts.
+    if (result.transitioned && approved && result.orderId && result.paymentId) {
+      await this.announceLatePaymentBookings(result.orderId, result.paymentId, moneyEntersSale);
+    }
     return result;
+  }
+
+  /**
+   * «El pago gana siempre» (#1512): a gateway approval on a `cancelled` order
+   * with service bookings reopens it through the audited `reactivateOrder`
+   * instead of leaving the money for reconciliation. Only when no other
+   * payment was settled on it (that money is the desk's) and not on refunded
+   * orders. The payment drops its reconciliation flag so a replay resumes the
+   * normal confirmation. Never throws: on failure the payment keeps its
+   * reconciliation flag and the admin is alerted by the bookings listener.
+   */
+  private async reopenCancelledBookingOrder(orderId: number, paymentId: number): Promise<boolean> {
+    const client = this.prisma.withoutScope();
+    try {
+      const order = await client.orders.findUnique({
+        where: { id: orderId },
+        select: { id: true, store_id: true, state: true, payments: { select: { id: true, state: true } } },
+      });
+      if (!order || order.state !== 'cancelled') return false;
+      if (order.payments.some((p) => p.id !== paymentId && ['succeeded', 'captured'].includes(p.state))) return false;
+      const bookings = await client.bookings.count({ where: { order_id: orderId } });
+      if (bookings === 0) return false;
+      await this.storeContextRunner.runInStoreContext(order.store_id, () =>
+        this.orderFlowService.reactivateOrder(orderId, {
+          reason: `Pago en línea aprobado después de cancelar el pedido (pago #${paymentId})`,
+        }),
+      );
+      const payment = await client.payments.findUnique({ where: { id: paymentId }, select: { gateway_response: true } });
+      const prior = payment?.gateway_response && typeof payment.gateway_response === 'object' &&
+        !Array.isArray(payment.gateway_response) ? payment.gateway_response as Record<string, unknown> : {};
+      await client.payments.updateMany({
+        where: { id: paymentId, state: { in: ['succeeded', 'captured'] } },
+        data: {
+          gateway_response: { ...prior, reconciliation_required: false,
+            reconciliation_resolution: 'order_reopened_by_late_payment' } as Prisma.InputJsonValue,
+          updated_at: new Date(),
+        },
+      });
+      this.logger.log(`Late payment ${paymentId}: cancelled order ${orderId} reopened`);
+      return true;
+    } catch (error: unknown) {
+      this.logger.error(
+        `Late payment ${paymentId}: order ${orderId} could not be reopened, kept for reconciliation: ${
+          error instanceof Error ? error.message : error
+        }`,
+      );
+      return false;
+    }
+  }
+
+  /**
+   * Hands an approved order with released bookings to the reservations domain:
+   * a paid order gets its bookings back (or the admin is alerted); a payment
+   * left on an order that is still cancelled alerts the admin.
+   */
+  private async announceLatePaymentBookings(orderId: number, paymentId: number, moneyEntersSale: boolean): Promise<void> {
+    try {
+      const client = this.prisma.withoutScope();
+      const order = await client.orders.findUnique({ where: { id: orderId }, select: { store_id: true, state: true } });
+      if (!order) return;
+      const stillCancelled = order.state === 'cancelled';
+      if (!stillCancelled && !moneyEntersSale) return;
+      const bookings = await client.bookings.count({
+        where: stillCancelled ? { order_id: orderId } : { order_id: orderId, status: 'cancelled' },
+      });
+      if (bookings === 0) return;
+      this.eventEmitter.emit(LATE_PAYMENT_BOOKINGS_EVENT, {
+        store_id: order.store_id,
+        order_id: orderId,
+        payment_id: paymentId,
+        order_reopened: !stillCancelled,
+      });
+    } catch (error: unknown) {
+      this.logger.error(
+        `Late payment ${paymentId}: announcing order ${orderId} bookings failed: ${error instanceof Error ? error.message : error}`,
+      );
+    }
   }
 
   /** Internal settlement of an idempotent wallet ledger debit tied to one reserved payment. */
