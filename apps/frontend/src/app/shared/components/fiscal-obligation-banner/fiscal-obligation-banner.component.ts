@@ -1,4 +1,4 @@
-import { Component, computed, inject } from '@angular/core';
+import { Component, computed, effect, inject, untracked } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
 
@@ -8,21 +8,53 @@ import {
   FiscalArea,
 } from '../../../core/models/fiscal-status.model';
 import { IconComponent } from '../icon/icon.component';
+import { DismissibleBannerComponent } from '../dismissible-banner/dismissible-banner.component';
+import {
+  BannerDismissService,
+  DAY_MS,
+  DEFAULT_BANNER_SNOOZE_MS,
+} from '../dismissible-banner/banner-dismiss.service';
 
+export const FISCAL_BANNER_ID = 'fiscal-obligation';
+
+/** Snooze for critical notices: they come back the next day, never silenced. */
+export const FISCAL_CRITICAL_SNOOZE_MS = DAY_MS;
+
+/** Critical copy: an obligation, not a suggestion. */
+export const FISCAL_CRITICAL_TITLE = 'Debes activar la facturación electrónica';
+export const FISCAL_CRITICAL_DETAIL =
+  'Tus ingresos superan el tope de UVT de la DIAN, así que la facturación electrónica es obligatoria. Actívala para evitar sanciones.';
+
+/**
+ * Fiscal activation notice for the admin layouts.
+ *
+ * Informative suggestions (e.g. "Nómina puede ayudarte a vender mejor") can
+ * be snoozed 7 days or dismissed forever. When electronic invoicing is
+ * pending AND the detector reports revenue over the UVT threshold, invoicing
+ * stops being a suggestion and becomes a legal obligation: the banner is
+ * critical (warning tone, `role="alert"`, its own "Debes activar…" copy),
+ * only allows a 24h snooze and never "don't show again". The dismissal version is the set of pending areas (+ critical
+ * flag), so a new obligation re-shows a previously dismissed banner.
+ */
 @Component({
   selector: 'app-fiscal-obligation-banner',
   standalone: true,
-  imports: [CommonModule, RouterModule, IconComponent],
+  imports: [CommonModule, RouterModule, IconComponent, DismissibleBannerComponent],
   template: `
     @if (visible()) {
-      <div class="fiscal-banner" role="status">
-        <div class="fiscal-banner__icon" aria-hidden="true">
-          <app-icon name="receipt" [size]="18" />
-        </div>
-        <div class="fiscal-banner__content">
-          <strong>{{ title() }}</strong>
-          <span>{{ detail() }}</span>
-        </div>
+      <app-dismissible-banner
+        class="fiscal-banner"
+        [bannerId]="bannerId"
+        icon="receipt"
+        closeLabel="Ocultar aviso fiscal"
+        [version]="dismissVersion()"
+        [title]="title()"
+        [detail]="detail()"
+        [tone]="critical() ? 'warning' : 'primary'"
+        [role]="critical() ? 'alert' : 'status'"
+        [allowForever]="!critical()"
+        [snooze]="snoozeMs()"
+      >
         @if (hasInvoicing()) {
           <a class="fiscal-banner__cta" [routerLink]="invoicingRoute()">
             Activar facturación electrónica
@@ -47,62 +79,25 @@ import { IconComponent } from '../icon/icon.component';
             <app-icon name="chevron-right" [size]="14" />
           </a>
         }
-        <button
-          type="button"
-          class="fiscal-banner__dismiss"
-          aria-label="Ocultar aviso fiscal"
-          (click)="dismiss()"
-        >
-          <app-icon name="close" [size]="16" />
-        </button>
-      </div>
+        @if (critical()) {
+          <a
+            bannerPrimary
+            [routerLink]="invoicingRoute()"
+            aria-label="Activar facturación electrónica"
+          >
+            Activar
+          </a>
+        }
+      </app-dismissible-banner>
     }
   `,
   styles: [
     `
-      .fiscal-banner {
-        display: flex;
-        align-items: center;
-        gap: 0.75rem;
-        min-height: 3.25rem;
-        padding: 0.65rem 1rem;
-        border-bottom: 1px solid color-mix(in srgb, var(--color-primary) 22%, transparent);
-        background: color-mix(in srgb, var(--color-primary) 7%, var(--color-surface));
-        color: var(--color-text-primary);
-      }
-
-      .fiscal-banner__icon {
-        display: grid;
-        place-items: center;
-        width: 2rem;
-        height: 2rem;
-        border-radius: 0.5rem;
-        color: var(--color-primary);
-        background: color-mix(in srgb, var(--color-primary) 12%, transparent);
-        flex: 0 0 auto;
-      }
-
-      .fiscal-banner__content {
-        min-width: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 0.1rem;
-        font-size: 0.86rem;
-        line-height: 1.25rem;
-        flex: 1 1 auto;
-      }
-
-      .fiscal-banner__content span {
-        color: var(--color-text-secondary);
-      }
-
-      .fiscal-banner__cta,
-      .fiscal-banner__dismiss {
+      .fiscal-banner__cta {
         display: inline-flex;
         align-items: center;
         gap: 0.35rem;
-        border: 0;
-        background: transparent;
+        min-height: 2.5rem;
         color: var(--color-primary);
         font-weight: 600;
         font-size: 0.85rem;
@@ -115,33 +110,18 @@ import { IconComponent } from '../icon/icon.component';
         font-weight: 500;
       }
 
-      .fiscal-banner__dismiss {
-        width: 2rem;
-        height: 2rem;
-        justify-content: center;
-        color: var(--color-text-secondary);
-        cursor: pointer;
-      }
-
-      @media (max-width: 640px) {
-        .fiscal-banner {
-          align-items: flex-start;
-          padding: 0.75rem;
-        }
-
-        .fiscal-banner__content {
-          font-size: 0.8rem;
-        }
-
-        .fiscal-banner__cta {
-          align-self: center;
-        }
+      .fiscal-banner__cta:focus-visible {
+        outline: 2px solid var(--color-primary);
+        outline-offset: 2px;
       }
     `,
   ],
 })
 export class FiscalObligationBannerComponent {
   private readonly authFacade = inject(AuthFacade);
+  private readonly dismissals = inject(BannerDismissService);
+
+  readonly bannerId = FISCAL_BANNER_ID;
 
   readonly pendingAreas = this.authFacade.pendingFiscalObligations;
 
@@ -158,6 +138,7 @@ export class FiscalObligationBannerComponent {
   );
 
   readonly title = computed(() => {
+    if (this.critical()) return FISCAL_CRITICAL_TITLE;
     const labels = this.areaLabels();
     if (labels.length === 1) {
       return `${labels[0]} puede ayudarte a vender mejor`;
@@ -166,6 +147,7 @@ export class FiscalObligationBannerComponent {
   });
 
   readonly detail = computed(() => {
+    if (this.critical()) return FISCAL_CRITICAL_DETAIL;
     const labels = this.areaLabels();
     if (labels.length === 1 && this.pendingAreas()[0] === 'payroll') {
       return 'Detectamos empleados activos; puedes centralizar pagos, desprendibles y soportes sin bloquear tu operación.';
@@ -176,23 +158,46 @@ export class FiscalObligationBannerComponent {
     return `Detectamos señales para ${labels.join(', ')}; la activación te ayuda con DIAN, IVA, soportes y cierres contables.`;
   });
 
-  readonly visible = computed(() => {
-    if (this.pendingAreas().length === 0) return false;
-    const dismissedUntil =
-      this.authFacade.userSettings()?.config?.fiscal_banner_dismissed_until;
-    if (!dismissedUntil) return true;
-    return new Date(dismissedUntil).getTime() <= Date.now();
-  });
+  /**
+   * Invoicing is a legal obligation (not a suggestion) once revenue passes
+   * the UVT threshold: the notice cannot be silenced forever.
+   */
+  readonly critical = computed(
+    () =>
+      this.hasInvoicing() &&
+      this.authFacade.fiscalStatus()?.invoicing?.detector_signals
+        ?.revenue_over_uvt === true,
+  );
 
-  dismiss(): void {
-    const until = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-    const current = this.authFacade.userSettings() || {};
-    this.authFacade.updateUserSettings({
-      ...current,
-      config: {
-        ...(current.config || {}),
-        fiscal_banner_dismissed_until: until,
-      },
+  readonly snoozeMs = computed(() =>
+    this.critical() ? FISCAL_CRITICAL_SNOOZE_MS : DEFAULT_BANNER_SNOOZE_MS,
+  );
+
+  /** Per-obligation version: other areas or criticality re-show the banner. */
+  readonly dismissVersion = computed(
+    () =>
+      [...this.pendingAreas()].sort().join(',') +
+      (this.critical() ? ':critical' : ''),
+  );
+
+  readonly visible = computed(() => this.pendingAreas().length > 0);
+
+  constructor() {
+    // Legacy 7-day snooze stored in user_settings before the shared banner.
+    // It is carried over as a regular snooze of the dismissal service, so it
+    // expires reactively (the service's clock re-shows it without a reload).
+    // Never applies to the critical (legal obligation) notice.
+    effect(() => {
+      const raw =
+        this.authFacade.userSettings()?.config?.fiscal_banner_dismissed_until;
+      if (!raw || this.critical() || this.pendingAreas().length === 0) return;
+      const until = new Date(raw).getTime();
+      const version = this.dismissVersion();
+      untracked(() => {
+        if (!Number.isFinite(until) || until <= Date.now()) return;
+        if (this.dismissals.isDismissed(this.bannerId, version)) return;
+        this.dismissals.snoozeUntil(this.bannerId, version, until);
+      });
     });
   }
 

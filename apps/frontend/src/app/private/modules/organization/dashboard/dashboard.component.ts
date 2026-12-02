@@ -20,6 +20,7 @@ import type { IconName } from '../../../../shared/components/icon/icons.registry
 import { CurrencyFormatService } from '../../../../shared/pipes/currency/currency.pipe';
 import { GlobalFacade } from '../../../../core/store/global.facade';
 import { OrganizationDashboardService } from './services/organization-dashboard.service';
+import { FailedStoresNoticeComponent } from './components/failed-stores-notice/failed-stores-notice.component';
 import type {
   OrganizationActivityRecord,
   OrganizationDashboardStats,
@@ -77,7 +78,13 @@ const PERIOD_OPTIONS: PeriodOption[] = [
 @Component({
   selector: 'app-organization-dashboard',
   standalone: true,
-  imports: [ChartComponent, EmptyStateComponent, IconComponent, StatsComponent],
+  imports: [
+    ChartComponent,
+    EmptyStateComponent,
+    FailedStoresNoticeComponent,
+    IconComponent,
+    StatsComponent,
+  ],
   templateUrl: './dashboard.component.html',
   styleUrls: ['./dashboard.component.scss'],
 })
@@ -139,6 +146,10 @@ export class DashboardComponent implements OnInit {
   });
 
   // QUI-987: una tienda que falla queda fuera de la Ganancia; se avisa cuál.
+  readonly failedStoresCount = computed(
+    () => this.dashboardStats()?.failed_stores?.length ?? 0,
+  );
+
   readonly failedStoresText = computed(() => {
     const failed = this.dashboardStats()?.failed_stores ?? [];
     if (failed.length === 0) return '';

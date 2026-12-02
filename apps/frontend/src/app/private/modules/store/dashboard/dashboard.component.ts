@@ -33,6 +33,7 @@ import {
 } from './utils/profit-loss-cards.util';
 import { StoreDashboardService } from './services/store-dashboard.service';
 import { ChannelsLogCardComponent } from './components/channels-log-card/channels-log-card.component';
+import { IncompleteCostNoticeComponent } from './components/incomplete-cost-notice/incomplete-cost-notice.component';
 
 // Channel → CSS variable mapping for the pie chart
 const CHANNEL_COLOR_VAR: Record<string, string> = {
@@ -84,6 +85,7 @@ interface FixedPeriodState {
     OptionsDropdownComponent,
     EmptyStateComponent,
     ChannelsLogCardComponent,
+    IncompleteCostNoticeComponent,
   ],
   template: `
     <div class="w-full space-y-4 pb-6">
@@ -145,18 +147,7 @@ interface FixedPeriodState {
       <!-- Cost coverage: a COGS built on missing snapshots reads as a 100 %
            margin, which looks exactly like a real one. -->
       @if (hasIncompleteCost()) {
-        <div
-          class="flex items-start gap-3 p-3 rounded-lg bg-warning-light border border-warning/30"
-        >
-          <app-icon
-            name="alert-triangle"
-            [size]="16"
-            class="text-warning shrink-0 mt-0.5"
-          ></app-icon>
-          <p class="text-xs text-text-secondary leading-relaxed">
-            {{ incompleteCostText() }}
-          </p>
-        </div>
+        <app-incomplete-cost-notice [text]="incompleteCostText()" />
       }
 
       <!-- Charts: Trend (2/3) + Channels (1/3) -->
