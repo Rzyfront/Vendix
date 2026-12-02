@@ -343,6 +343,15 @@ describe('BookingComponent — planes: personas, evento y cotización (S14)', ()
     expect(c.paxError()).toBe('El plan admite máximo 10 personas.');
   });
 
+  it('PR #1510 r4 P3-3: la ficha del plan que llega tarde no pisa los adultos que el cliente ya escribió', () => {
+    const c = create(plan);
+    c.onPaxAdultsChange(5);
+
+    (c as any).loadPlan();
+
+    expect(c.paxAdults()).toBe(5);
+  });
+
   it('con personas fuera de rango no deja elegir fecha', () => {
     const c = create(plan);
     c.onPaxAdultsChange(1);

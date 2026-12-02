@@ -605,15 +605,21 @@ export class BookingComponent implements OnInit {
       )
       .subscribe((plan) => {
         this.plan.set(plan);
-        this.paxAdults.set(this.paxLimits().min);
+        // r4 P3-3: start at the plan minimum, never overwrite people the visitor already typed.
+        if (!this.paxTouched) this.paxAdults.set(this.paxLimits().min);
       });
   }
 
+  /** True once the visitor changed the people: the plan sheet no longer resets them. */
+  private paxTouched = false;
+
   onPaxAdultsChange(value: unknown): void {
+    this.paxTouched = true;
     this.paxAdults.set(toPaxCount(value));
   }
 
   onPaxChildrenChange(value: unknown): void {
+    this.paxTouched = true;
     this.paxChildren.set(toPaxCount(value));
   }
 

@@ -19,8 +19,10 @@ export interface PlanQuote {
   /** Package total for the group before added taxes (the order line base). */
   price: number;
   /**
-   * `price` with the product taxes, what the online checkout charges. Only the public
-   * quote returns it; the POS applies the taxes itself (`pos-cart.service.ts`).
+   * `price` with the product taxes: what every order charges for the plan. Both quotes
+   * (public and `POST /store/service-plans/:id/quote`) return it. Show it as is; never
+   * add the taxes again on top of it. The POS cart keeps `price` as the line base and
+   * applies the taxes itself (`pos-cart.service.ts`), so it must not use this field.
    */
   final_price?: number;
   unit_price: number;
