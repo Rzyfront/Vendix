@@ -934,4 +934,78 @@ describe('app page contract', () => {
       expect(home.errors).toEqual(['blocks[0].props.visible_when no es un campo permitido.']);
     });
   });
+
+  describe('bloque video y enlace de testimonio (QUI-1091)', () => {
+    it('acepta el bloque video en product_page, service_page y booking, y limpia sus props', () => {
+      for (const kind of ['product_page', 'service_page', 'booking'] as const) {
+        const result = validateAppPage(kind, {
+          schema_version: 1,
+          blocks: [
+            {
+              id: 'v',
+              type: 'video',
+              props: {
+                title: ' Mira cómo trabajamos ',
+                video_url: 'https://youtu.be/abc123',
+              },
+            },
+          ],
+        });
+        expect(result.errors).toEqual([]);
+        expect(result.value?.blocks[0].props).toEqual({
+          title: 'Mira cómo trabajamos',
+          video_url: 'https://youtu.be/abc123',
+        });
+      }
+    });
+
+    it('rechaza video en store_home y un video_url que no es https', () => {
+      const home = validateAppPage('store_home', {
+        schema_version: 1,
+        blocks: [{ id: 'v', type: 'video', props: {} }],
+      });
+      expect(home.valid).toBe(false);
+      const bad = validateAppPage('product_page', {
+        schema_version: 1,
+        blocks: [
+          { id: 'v', type: 'video', props: { video_url: 'javascript:alert(1)' } },
+        ],
+      });
+      expect(bad.valid).toBe(false);
+    });
+
+    it('testimonials admite link_url opcional y un documento viejo sin él sigue válido', () => {
+      const withLink = validateAppPage('product_page', {
+        schema_version: 1,
+        blocks: [
+          {
+            id: 't',
+            type: 'testimonials',
+            props: {
+              items: [
+                { name: 'Ana', quote: 'Excelente', link_url: 'https://instagram.com/p/xyz' },
+                { name: 'Luis', quote: 'Muy bueno' },
+              ],
+            },
+          },
+        ],
+      });
+      expect(withLink.errors).toEqual([]);
+      const items = (withLink.value?.blocks[0].props as any).items;
+      expect(items[0].link_url).toBe('https://instagram.com/p/xyz');
+      expect(items[1].link_url).toBeUndefined();
+
+      const badLink = validateAppPage('product_page', {
+        schema_version: 1,
+        blocks: [
+          {
+            id: 't',
+            type: 'testimonials',
+            props: { items: [{ name: 'Ana', link_url: 'http://insegura.com' }] },
+          },
+        ],
+      });
+      expect(badLink.valid).toBe(false);
+    });
+  });
 });

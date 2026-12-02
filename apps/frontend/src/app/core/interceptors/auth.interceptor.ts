@@ -11,6 +11,11 @@ import { catchError, finalize, shareReplay, switchMap, timeout } from 'rxjs/oper
 import { environment } from '../../../environments/environment';
 import { AuthService } from '../services/auth.service';
 import { SessionService } from '../services/session.service';
+import {
+  IN_BUILDER_PREVIEW_FRAME,
+  mayAttachAuthToken,
+  notifyEditorSessionExpired,
+} from '../utils/builder-preview-frame.util';
 
 /**
  * Shared module-scoped state across all invocations of the functional
@@ -122,6 +127,7 @@ export const authInterceptorFn: HttpInterceptorFn = (
 ): Observable<HttpEvent<unknown>> => {
   const authService = inject(AuthService);
   const sessionService = inject(SessionService);
+  const inPreviewFrame = inject(IN_BUILDER_PREVIEW_FRAME)();
 
   // Si la sesión se está terminando, cancelar requests pendientes
   if (sessionService.isTerminating()) {
@@ -131,7 +137,8 @@ export const authInterceptorFn: HttpInterceptorFn = (
   // Add auth token to request if available and URL starts with API base
   const authToken = authService.getToken();
 
-  if (authToken && req.url.startsWith(environment.apiUrl)) {
+  // QUI-1091: inside a builder preview frame the public API goes anonymous.
+  if (authToken && mayAttachAuthToken(req.url, environment.apiUrl, inPreviewFrame)) {
     req = addTokenToRequest(req, authToken);
   }
 
@@ -147,6 +154,15 @@ export const authInterceptorFn: HttpInterceptorFn = (
         // A 401 on a request WITHOUT a token means the user is simply
         // not authenticated — not that their session expired.
         if (!req.headers.has('Authorization')) {
+          return throwError(() => error);
+        }
+
+        // QUI-1091: a builder preview frame shares the editor's stored
+        // session. It never renews it (both would rotate the same refresh
+        // token) nor ends it (that would also sign the editor out): it hands
+        // the 401 back to the caller and asks the editor to renew.
+        if (inPreviewFrame) {
+          notifyEditorSessionExpired();
           return throwError(() => error);
         }
 

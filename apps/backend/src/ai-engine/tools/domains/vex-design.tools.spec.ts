@@ -51,6 +51,7 @@ describe('vex-design tools contract (F4)', () => {
     alt: string | null;
     app_kind: string | null;
     deleted_at: Date | null;
+    s3_key?: string;
   }>;
   let service: VexDesignService;
   let registry: AIToolRegistry;
@@ -79,6 +80,8 @@ describe('vex-design tools contract (F4)', () => {
 
     const prisma = {
       store_apps: { findFirst: jest.fn().mockResolvedValue(null) },
+      // QUI-1091: la propuesta de logo lee el logo actual de la tienda.
+      stores: { findFirst: jest.fn().mockResolvedValue({ logo_url: null }) },
       store_app_media: {
         findFirst: jest.fn().mockImplementation(async ({ where }: any) => {
           return (
@@ -127,13 +130,34 @@ describe('vex-design tools contract (F4)', () => {
     for (const name of VEX_DESIGN_TOOL_NAMES) {
       const tool = registry.get(name);
       expect(tool).toBeDefined();
-      expect(tool?.requiredPermissions).toEqual(['store:apps:manage']);
+      expect(tool?.requiredPermissions).toEqual(
+        name === 'vex_design_propose_store_logo'
+          ? ['store:apps:manage', 'store:settings:update']
+          : ['store:apps:manage'],
+      );
       expect(isForeignSurfaceTool(name, 'vexi')).toBe(true);
       expect(isForeignSurfaceTool(name, 'vex')).toBe(false);
       expect(TURN_BOUND_CONVERSATION_TOOLS.has(name)).toBe(true);
     }
     expect(registry.get('vex_design_read')?.readOnly).toBe(true);
     expect(registry.get('vex_design_patch')?.readOnly).not.toBe(true);
+    // QUI-1091: la herramienta del logo solo propone; el dueño confirma aparte.
+    expect(registry.get('vex_design_propose_store_logo')?.requiresConfirmation).not.toBe(true);
+  });
+
+  it('QUI-1091: vex_design_propose_store_logo propone una foto propia y rechaza la de otra tienda', async () => {
+    mediaRows[0].s3_key = 'stores/1/apps/espresso.png';
+    mediaRows[1].s3_key = 'stores/2/apps/otra.png';
+    const tool = registry.get('vex_design_propose_store_logo')!;
+
+    const own = JSON.parse(await tool.handler!({ media_id: 101 }, ctx));
+    expect(own.error).toBeUndefined();
+    expect(own.data).toEqual(
+      expect.objectContaining({ media_id: 101, status: 'pending_owner_confirmation' }),
+    );
+
+    const foreign = JSON.parse(await tool.handler!({ media_id: 202 }, ctx));
+    expect(foreign.error).toMatch(/galería de esta tienda/);
   });
 
   it('vex_design_read devuelve borrador resumido e imágenes de esta tienda únicamente', async () => {
@@ -322,11 +346,9 @@ describe('vex-design tools contract (F4)', () => {
     );
   });
 
-  it('rechaza app_kind store_home directamente en las herramientas', async () => {
+  it('rechaza apps sin chat de diseño directamente en las herramientas', async () => {
     const read = registry.get('vex_design_read')!;
-    const res = JSON.parse(
-      await read.handler!({ app_kind: 'store_home' }, ctx),
-    );
+    const res = JSON.parse(await read.handler!({ app_kind: 'landing' }, ctx));
     expect(res.error).toMatch(/no admite el chat de diseño/i);
   });
 

@@ -5,11 +5,18 @@ import { environment } from '../../../../../../environments/environment';
 import { StreamTicketService } from '../../../../../core/services/stream-ticket.service';
 import type { AppPageDocument, PageAppKind } from '../templates';
 
-/** Apps que admiten el chat lateral de diseño con Vex (excluye `store_home`). */
-export type DesignChatAppKind = Exclude<PageAppKind, 'store_home'>;
+/** Apps que admiten el chat lateral de diseño con Vex (QUI-1091: también `store_home`). */
+export type DesignChatAppKind = PageAppKind;
 
 export function supportsVexDesignChat(kind: PageAppKind): kind is DesignChatAppKind {
-  return kind !== 'store_home';
+  return (['product_page', 'service_page', 'booking', 'store_home'] as readonly string[]).includes(kind);
+}
+
+/** QUI-1091: el dueño confirmó el logo de la tienda en línea que propuso Vex. */
+export interface VexDesignStoreLogoConfirmResponse {
+  ok: true;
+  media_id: number;
+  summary: string;
 }
 
 export interface VexDesignStreamIntentResponse {
@@ -49,6 +56,10 @@ export interface VexDesignStreamChunk {
   touched_block_id?: string | null;
   history_depth?: number;
   can_discard?: boolean;
+  /** QUI-1091: frame `design_store_logo_proposal` (logo de la tienda en línea por confirmar). */
+  proposal_id?: string;
+  media_id?: number;
+  preview_url?: string | null;
 }
 
 export interface VexDesignDiscardResponse {
@@ -86,6 +97,8 @@ export class VexDesignChatService {
       content: string;
       draft: AppPageDocument;
       conversationId?: number | null;
+      /** Fotos recién subidas a la galería de la tienda (máx. 6) para este turno. */
+      mediaIds?: number[];
     },
   ): Observable<VexDesignStreamIntentResponse> {
     return this.http
@@ -93,6 +106,7 @@ export class VexDesignChatService {
         content: payload.content,
         draft: payload.draft,
         ...(payload.conversationId ? { conversation_id: payload.conversationId } : {}),
+        ...(payload.mediaIds?.length ? { media_ids: payload.mediaIds } : {}),
       })
       .pipe(map((res) => res.data));
   }
@@ -188,6 +202,20 @@ export class VexDesignChatService {
       .post<{ data: VexDesignResetResponse }>(
         `${this.baseUrl}/${kind}/conversations/${conversationId}/reset`,
         {},
+      )
+      .pipe(map((res) => res.data));
+  }
+
+  /** QUI-1091: confirma el logo de la tienda en línea que Vex propuso en esta conversación. */
+  confirmStoreLogo(
+    kind: DesignChatAppKind,
+    conversationId: number,
+    proposalId: string,
+  ): Observable<VexDesignStoreLogoConfirmResponse> {
+    return this.http
+      .post<{ data: VexDesignStoreLogoConfirmResponse }>(
+        `${this.baseUrl}/${kind}/conversations/${conversationId}/store-logo/confirm`,
+        { proposal_id: proposalId },
       )
       .pipe(map((res) => res.data));
   }

@@ -49,6 +49,7 @@ export const TURN_BOUND_CONVERSATION_TOOLS: ReadonlySet<string> = new Set([
   'vex_design_read',
   'vex_design_patch',
   'vex_design_discard',
+  'vex_design_propose_store_logo',
 ]);
 
 /**

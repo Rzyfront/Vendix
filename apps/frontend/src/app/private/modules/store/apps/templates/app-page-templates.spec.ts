@@ -48,6 +48,33 @@ describe('Apps F2 · app page templates', () => {
     }
   });
 
+  it('the video block is in the product, service and booking catalogs, never in store_home', () => {
+    for (const kind of ['product_page', 'service_page', 'booking'] as const) {
+      const def = APP_PAGE_TEMPLATES[kind].blocks.find((b) => b.type === 'video');
+      expect(def?.label).toBe('Video');
+      expect(def?.fields.map((f) => f.key)).toEqual(['title', 'subtitle', 'video_url']);
+      expect(Object.keys(APP_PAGE_BLOCKS[kind])).toContain('video');
+    }
+    expect(Object.keys(APP_PAGE_BLOCKS['store_home'])).not.toContain('video');
+    expect(APP_PAGE_TEMPLATES['store_home'].blocks.some((b) => b.type === 'video')).toBeFalse();
+    for (const catalog of [PRODUCT_PAGE_BUILDER_CATALOG, SERVICE_PAGE_BUILDER_CATALOG, BOOKING_BUILDER_CATALOG]) {
+      expect(catalog.blocks.some((b) => b.type === 'video')).toBeTrue();
+    }
+  });
+
+  it('testimonials items accept an optional link_url and an old document without it still saves', () => {
+    const items = APP_PAGE_TEMPLATES['product_page'].blocks.find((b) => b.type === 'testimonials')?.fields.find((f) => f.key === 'items');
+    expect(items?.kind === 'list' && items.item.some((f) => f.key === 'link_url' && f.kind === 'url')).toBeTrue();
+    const doc = (extra: object) => ({
+      schema_version: 1 as const,
+      mode: 'sales' as const,
+      hero: { title: 'P' },
+      blocks: [{ id: 'testimonials', type: 'testimonials', enabled: true, props: { items: [{ name: 'Ana', quote: 'Bien', ...extra }] } }],
+    });
+    expect(validateAppPage('product_page', doc({})).errors).toEqual([]);
+    expect(validateAppPage('product_page', doc({ link_url: 'https://instagram.com/p/x' })).errors).toEqual([]);
+  });
+
   it('no app starts as a copy of another one', () => {
     const signatures = PAGE_APP_KINDS.map((kind) =>
       APP_PAGE_TEMPLATES[kind].page.blocks.map((block) => block.type).join(','),

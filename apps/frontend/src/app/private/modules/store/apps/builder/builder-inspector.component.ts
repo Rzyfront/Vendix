@@ -51,11 +51,60 @@ export interface BuilderPropChange {
     AppServiceSelectorComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  styles: [
+    `
+      /* QUI-1091: un solo estilo de campo en todo el inspector (altura, radio, borde, contraste y foco). */
+      :host {
+        display: block;
+      }
+      .bi-label {
+        display: block;
+        margin-bottom: 0.375rem;
+        font-size: 0.75rem;
+        line-height: 1rem;
+        font-weight: 600;
+        color: var(--color-text-primary);
+      }
+      .bi-input {
+        min-height: 2.5rem;
+        border-radius: 0.5rem;
+        border: 1px solid var(--color-border);
+        background: var(--color-background);
+        padding: 0.5rem 0.75rem;
+        font-size: 0.875rem;
+        line-height: 1.25rem;
+        color: var(--color-text-primary);
+        transition: border-color 120ms ease, box-shadow 120ms ease;
+      }
+      .bi-input::placeholder {
+        color: var(--color-text-secondary);
+        opacity: 0.8;
+      }
+      .bi-input:hover {
+        border-color: color-mix(in srgb, var(--color-primary) 40%, var(--color-border));
+      }
+      .bi-input:focus {
+        outline: none;
+        border-color: var(--color-primary);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary) 18%, transparent);
+      }
+      .bi-input--error,
+      .bi-input--error:hover {
+        border-color: var(--color-error, #dc2626);
+      }
+      textarea.bi-input {
+        min-height: 4.5rem;
+      }
+      select.bi-input {
+        padding-right: 2rem;
+      }
+    `,
+  ],
   template: `
     @if (block(); as b) {
       @if (def(); as d) {
-        <div class="space-y-4 p-4" data-testid="builder-inspector">
-          <header class="flex items-start gap-2.5">
+        <div class="space-y-5 p-4 lg:p-5" data-testid="builder-inspector">
+          <header class="flex items-start gap-2.5 pr-8">
             <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--color-background)] text-[var(--color-primary)]">
               <app-icon [name]="d.icon" [size]="18" />
             </span>
@@ -153,7 +202,7 @@ export interface BuilderPropChange {
             <label class="flex items-center justify-between gap-2 text-xs">
               <span class="text-[var(--color-text-primary)]">{{ option.label }}</span>
               <select
-                class="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs"
+                class="bi-input min-w-[8rem]"
                 [attr.data-condition]="option.key"
                 [attr.aria-label]="field.label + ': ' + option.label"
                 [value]="conditionValue(b, field.key, option.key)"
@@ -197,7 +246,7 @@ export interface BuilderPropChange {
               @for (sub of field.item; track sub.key) {
                 @if (sub.kind === 'media') {
                   <div class="block" [attr.data-subfield]="sub.key">
-                    <span class="mb-1 block text-[11px] text-[var(--color-text-secondary)]">{{ sub.label }}</span>
+                    <span class="bi-label">{{ sub.label }}</span>
                     <app-media-field
                       [value]="item[sub.key] ?? ''"
                       [appKind]="appKind()"
@@ -208,8 +257,8 @@ export interface BuilderPropChange {
                   </div>
                 } @else if (sub.kind === 'select') {
                   <label class="block" [attr.data-subfield]="sub.key">
-                    <span class="mb-1 block text-[11px] text-[var(--color-text-secondary)]">{{ sub.label }}</span>
-                    <select class="w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1.5 text-sm"
+                    <span class="bi-label">{{ sub.label }}</span>
+                    <select class="bi-input w-full"
                             (change)="setItem(b, field, i, sub.key, $any($event.target).value)">
                       <option value="" [selected]="!(item[sub.key] ?? '')">{{ sub.emptyLabel ?? 'Por defecto' }}</option>
                       @for (opt of sub.options; track opt.value) {
@@ -219,23 +268,23 @@ export interface BuilderPropChange {
                   </label>
                 } @else {
                   <label class="block" [attr.data-subfield]="sub.key">
-                    <span class="mb-1 flex justify-between text-[11px] text-[var(--color-text-secondary)]">
+                    <span class="bi-label flex justify-between">
                       <span>{{ sub.label }}</span>
                       @if (counter(sub); as max) { <span>{{ (item[sub.key] ?? '').length }}/{{ max }}</span> }
                     </span>
                     @if (sub.kind === 'textarea') {
                       <textarea rows="2" [attr.maxlength]="sub.max" [attr.placeholder]="sub.placeholder ?? null"
-                                class="w-full resize-y rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1.5 text-sm"
+                                class="bi-input w-full resize-y"
                                 [value]="item[sub.key] ?? ''" (input)="setItem(b, field, i, sub.key, $any($event.target).value)"></textarea>
                     } @else if (sub.kind === 'number') {
                       <input type="number" step="1" [attr.min]="sub.min" [attr.max]="sub.max"
-                             class="w-24 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1.5 text-sm"
+                             class="bi-input w-24"
                              [value]="item[sub.key] ?? ''" (input)="setItem(b, field, i, sub.key, $any($event.target).value)" />
                     } @else {
                       <input [type]="sub.kind === 'url' ? 'url' : 'text'" [attr.maxlength]="counter(sub)"
                              [attr.placeholder]="placeholder(sub)"
-                             class="w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1.5 text-sm"
-                             [class.border-[var(--color-error,#dc2626)]]="urlError(item[sub.key], sub)"
+                             class="bi-input w-full"
+                             [class.bi-input--error]="urlError(item[sub.key], sub)"
                              [value]="item[sub.key] ?? ''" (input)="setItem(b, field, i, sub.key, $any($event.target).value)" />
                       @if (urlError(item[sub.key], sub)) {
                         <span class="mt-1 block text-[11px] text-[var(--color-error,#dc2626)]">Usa un enlace que empiece por https://</span>
@@ -278,7 +327,7 @@ export interface BuilderPropChange {
         </label>
       } @else if (field.kind === 'media') {
         <div class="block" [attr.data-field]="field.key">
-          <span class="mb-1 block text-xs font-semibold text-[var(--color-text-primary)]">{{ field.label }}</span>
+          <span class="bi-label">{{ field.label }}</span>
           <app-media-field
             [value]="text(b, field.key)"
             [appKind]="appKind()"
@@ -291,7 +340,7 @@ export interface BuilderPropChange {
         </div>
       } @else if (field.kind === 'chips') {
         <div class="block" [attr.data-field]="field.key">
-          <span class="mb-1.5 block text-xs font-semibold text-[var(--color-text-primary)]">{{ field.label }}</span>
+          <span class="bi-label">{{ field.label }}</span>
           <div class="flex flex-wrap gap-1.5" role="group" [attr.aria-label]="field.label">
             <button
               type="button"
@@ -326,8 +375,8 @@ export interface BuilderPropChange {
         </div>
       } @else if (field.kind === 'select') {
         <label class="block" [attr.data-field]="field.key">
-          <span class="mb-1 block text-xs font-semibold text-[var(--color-text-primary)]">{{ field.label }}</span>
-          <select class="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm"
+          <span class="bi-label">{{ field.label }}</span>
+          <select class="bi-input w-full"
                   (change)="setOptionalText(b, field.key, $any($event.target).value)">
             <option value="" [selected]="!text(b, field.key)">{{ field.emptyLabel ?? 'Por defecto' }}</option>
             @for (opt of field.options; track opt.value) {
@@ -372,11 +421,11 @@ export interface BuilderPropChange {
         </div>
       } @else if (field.kind === 'color') {
         <div class="block" [attr.data-field]="field.key">
-          <span class="mb-1 block text-xs font-semibold text-[var(--color-text-primary)]">{{ field.label }}</span>
+          <span class="bi-label">{{ field.label }}</span>
           <div class="flex items-center gap-2">
             <input
               type="color"
-              class="h-9 w-11 shrink-0 cursor-pointer rounded border border-[var(--color-border)] bg-transparent p-0.5"
+              class="h-10 w-11 shrink-0 cursor-pointer rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] p-1"
               [value]="validHex(b, field.key) || '#ffffff'"
               [attr.aria-label]="field.label"
               (input)="setOptionalText(b, field.key, $any($event.target).value)"
@@ -385,13 +434,13 @@ export interface BuilderPropChange {
               type="text"
               maxlength="7"
               [attr.placeholder]="field.placeholder ?? '#RRGGBB'"
-              class="w-full rounded-lg border bg-[var(--color-surface)] px-3 py-2 text-sm"
-              [class]="colorError(b, field.key) ? 'border-[var(--color-error,#dc2626)]' : 'border-[var(--color-border)]'"
+              class="bi-input w-full"
+              [class.bi-input--error]="colorError(b, field.key)"
               [value]="text(b, field.key)"
               (input)="setOptionalText(b, field.key, $any($event.target).value)"
             />
             @if (text(b, field.key)) {
-              <button type="button" class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-[var(--color-background)]"
+              <button type="button" class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-[var(--color-background)]"
                       aria-label="Quitar color" title="Quitar color" data-testid="builder-color-clear"
                       (click)="setValue(b, field.key, undefined)">
                 <app-icon name="x" [size]="14" />
@@ -406,7 +455,7 @@ export interface BuilderPropChange {
         </div>
       } @else {
         <label class="block" [attr.data-field]="field.key">
-          <span class="mb-1 flex justify-between text-xs font-semibold text-[var(--color-text-primary)]">
+          <span class="bi-label flex justify-between">
             <span>{{ field.label }}</span>
             @if (counter(field); as max) {
               <span class="font-normal text-[var(--color-text-secondary)]">{{ text(b, field.key).length }}/{{ max }}</span>
@@ -414,17 +463,17 @@ export interface BuilderPropChange {
           </span>
           @if (field.kind === 'textarea') {
             <textarea rows="4" [attr.maxlength]="field.max" [attr.placeholder]="field.placeholder ?? null"
-                      class="w-full resize-y rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm"
+                      class="bi-input w-full resize-y"
                       [value]="text(b, field.key)" (input)="setText(b, field.key, $any($event.target).value)"></textarea>
           } @else if (field.kind === 'number') {
             <input type="number" step="1" [attr.min]="field.min" [attr.max]="field.max"
-                   class="w-28 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm"
+                   class="bi-input w-28"
                    [value]="text(b, field.key)" (input)="setNumber(b, field.key, $any($event.target).value)" />
           } @else {
             <input [type]="field.kind === 'url' ? 'url' : 'text'" [attr.maxlength]="counter(field)"
                    [attr.placeholder]="placeholder(field)"
-                   class="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm"
-                   [class.border-[var(--color-error,#dc2626)]]="urlError(text(b, field.key), field)"
+                   class="bi-input w-full"
+                   [class.bi-input--error]="urlError(text(b, field.key), field)"
                    [value]="text(b, field.key)" (input)="setText(b, field.key, $any($event.target).value)" />
           }
           @if (urlError(text(b, field.key), field)) {
