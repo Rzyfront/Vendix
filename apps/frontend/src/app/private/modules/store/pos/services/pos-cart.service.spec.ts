@@ -477,6 +477,131 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
       done();
     });
   });
+
+  // QUI-649 (option B) — the station booking is born with its order and the
+  // POS adopts it, carrying over the lines that only lived in the local cart.
+  describe('adoptStationBookingOrder (QUI-649)', () => {
+    const stationOrder = (withCarryOver: boolean) => ({
+      id: 700,
+      order_number: 'ORD700',
+      users: { id: 99, first_name: 'Juan', last_name: 'Pérez' },
+      order_promotions: [],
+      coupon_uses: [],
+      bookings: [
+        { id: 41, product_id: 968, date: '2026-12-02', start_time: '09:00', end_time: '09:30' },
+      ],
+      order_items: [
+        {
+          id: 1,
+          product_id: 968,
+          booking_id: 41,
+          product_name: 'Cambio de aceite',
+          quantity: 1,
+          unit_price: 50000,
+          final_unit_price: 50000,
+          total_price: 50000,
+          tax_amount_item: 0,
+          products: { ...embeddedProduct(968), requires_station: true },
+        },
+        ...(withCarryOver
+          ? [{
+              id: 2,
+              product_id: 1,
+              product_name: 'Producto 1',
+              quantity: 1,
+              unit_price: 1000,
+              final_unit_price: 1000,
+              total_price: 1000,
+              tax_amount_item: 0,
+              products: embeddedProduct(1),
+            }]
+          : []),
+      ],
+    });
+
+    it('adopta la orden de la reserva con el carrito vacío sin reescribir sus líneas', (done) => {
+      service.cartState.set({ ...service.cartState(), linkedOrderId: null, items: [] });
+      posApi.getOrderById.and.returnValue(of(stationOrder(false)));
+
+      service.adoptStationBookingOrder(700, []).subscribe((state) => {
+        expect(posApi.getOrderById).toHaveBeenCalledOnceWith('700');
+        expect(posApi.updateOrderItems).not.toHaveBeenCalled();
+        expect(state.linkedOrderId).toBe(700);
+        expect(state.linkedOrderNumber).toBe('ORD700');
+        expect(state.items.length).toBe(1);
+        expect(state.items[0].booking?.booking_id).toBe(41);
+        expect(state.pendingBookings.map((b) => b.id)).toEqual([41]);
+        expect(service.cartState().linkedOrderId).toBe(700);
+        done();
+      });
+    });
+
+    it('lleva a la orden adoptada las líneas locales y conserva la reserva de la línea de estación', (done) => {
+      service.cartState.set({
+        ...service.cartState(),
+        linkedOrderId: null,
+        items: [cartLine('a', 1)],
+      });
+      posApi.getOrderById.and.returnValues(of(stationOrder(false)), of(stationOrder(true)));
+      posApi.updateOrderItems.and.returnValue(of({ id: 700, order_items: [] }));
+
+      service.adoptStationBookingOrder(700, [cartLine('a', 1)]).subscribe((state) => {
+        expect(posApi.updateOrderItems).toHaveBeenCalledTimes(1);
+        const [orderId, payload] = posApi.updateOrderItems.calls.mostRecent().args;
+        expect(orderId).toBe(700);
+        expect(payload.map((l: any) => l.product_id)).toEqual([968, 1]);
+        expect(payload[0].booking_id).toBe(41);
+        expect(payload[1].booking_id).toBeUndefined();
+        expect(state.linkedOrderId).toBe(700);
+        expect(state.items.length).toBe(2);
+        done();
+      });
+    });
+
+    it('si no puede llevar las líneas locales, restaura el carrito previo y propaga el error', (done) => {
+      const previous = {
+        ...service.cartState(),
+        linkedOrderId: null,
+        items: [cartLine('a', 1)],
+      };
+      service.cartState.set(previous);
+      posApi.getOrderById.and.returnValue(of(stationOrder(false)));
+      posApi.updateOrderItems.and.returnValue(throwError(() => new Error('409')));
+
+      service.adoptStationBookingOrder(700, [cartLine('a', 1)]).subscribe({
+        next: () => fail('no debía adoptar'),
+        error: (err: Error) => {
+          expect(err.message).toBe('409');
+          expect(service.cartState().linkedOrderId).toBeNull();
+          expect(service.cartState().items.map((i) => i.id)).toEqual(['a']);
+          done();
+        },
+      });
+    });
+  });
+
+  describe('stationBookingOrderBlocker (QUI-649)', () => {
+    it('bloquea agendar en carrito libre con líneas con adiciones (el pedido guardado no las admite)', () => {
+      service.cartState.set({
+        ...service.cartState(),
+        linkedOrderId: null,
+        items: [{ ...cartLine('a', 1), option_ids: [77] }, cartLine('b', 2)],
+      });
+      expect(service.stationBookingOrderBlocker()).toContain('adiciones');
+      expect(service.stationBookingOrderBlocker('a')).toBeNull();
+    });
+
+    it('no bloquea con carrito libre sin adiciones ni con pedido ya adoptado', () => {
+      seedCart(null);
+      expect(service.stationBookingOrderBlocker()).toBeNull();
+      service.cartState.set({
+        ...service.cartState(),
+        linkedOrderId: 500,
+        items: [{ ...cartLine('a', 1), option_ids: [77] }],
+      });
+      expect(service.stationBookingOrderBlocker()).toBeNull();
+    });
+  });
 });
 
 /**

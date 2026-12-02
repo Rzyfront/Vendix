@@ -63,7 +63,10 @@ import {
   CartState,
   CartItem,
 } from './services/pos-cart.service';
-import { PosStationBookingService } from './services/pos-station-booking.service';
+import {
+  PosStationBookingService,
+  createdOrderId,
+} from './services/pos-station-booking.service';
 import {
   AddCustomItemRequest,
   CartSummary,
@@ -3467,7 +3470,16 @@ export class PosComponent {
     // QUI-970: station lines persist the booking BEFORE entering the
     // cart — the payments gate needs it. The scheduler modal only
     // closes once the booking (and its allocation) exists.
+    // QUI-649 (option B): the booking is born with its order. A free cart
+    // adopts the order the backend created with the booking; an adopted
+    // cart links the booking to its order and adds the line to it.
     if (prod.requires_station === true) {
+      const blocker = this.cartService.stationBookingOrderBlocker();
+      if (blocker) {
+        this.toastService.error(blocker);
+        return;
+      }
+      const adoptedOrderId = this.cartService.cartState().linkedOrderId ?? null;
       this.stationPersistBusy.set(true);
       this.stationBookingService
         .persistScheduledStationBooking(
@@ -3482,16 +3494,29 @@ export class PosComponent {
               null,
           },
           this.selectedCustomer()?.id ?? null,
+          adoptedOrderId,
         )
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
           next: (created) => {
-            this.stationPersistBusy.set(false);
-            this.showReservationModal.set(false);
-            this.addScheduledServiceToCart(prod, variant, {
-              ...booking,
-              booking_id: created?.id ?? created?.booking_id ?? 0,
-            });
+            const bookingId = Number(created?.id ?? created?.booking_id ?? 0);
+            if (adoptedOrderId != null) {
+              this.stationPersistBusy.set(false);
+              this.showReservationModal.set(false);
+              this.addScheduledServiceToCart(
+                prod,
+                variant,
+                { ...booking, booking_id: bookingId },
+                // The line never reached the order: the booking must not
+                // stay alive alone on it.
+                () =>
+                  this.stationBookingService
+                    .discardBookingWithOrder(bookingId, null)
+                    .subscribe(),
+              );
+              return;
+            }
+            this.adoptStationBookingOrder(created, bookingId);
           },
           error: (err) => {
             this.stationPersistBusy.set(false);
@@ -3508,10 +3533,55 @@ export class PosComponent {
     this.addScheduledServiceToCart(prod, variant, booking);
   }
 
+  /**
+   * QUI-649 (option B) — adopts the order the backend created together
+   * with a station booking, carrying over the lines already in the local
+   * cart. If the POS cannot adopt it, the booking and its order are
+   * cancelled (neither stays alive without a cart) and the scheduler stays
+   * open so the cashier can retry.
+   */
+  private adoptStationBookingOrder(created: any, bookingId: number): void {
+    const orderId = createdOrderId(created);
+    const fail = (message: string) => {
+      this.stationPersistBusy.set(false);
+      if (bookingId > 0) {
+        this.stationBookingService
+          .discardBookingWithOrder(bookingId, orderId)
+          .subscribe();
+      }
+      this.toastService.error(message);
+    };
+    if (orderId == null) {
+      fail('La reserva no quedó con su orden. Intenta agendar de nuevo.');
+      return;
+    }
+    this.cartService
+      .adoptStationBookingOrder(orderId, this.cartService.cartState().items)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (state) => {
+          this.stationPersistBusy.set(false);
+          this.showReservationModal.set(false);
+          this.pendingBookingProduct.set(null);
+          this.pendingBookingVariant.set(null);
+          this.toastService.success(
+            `Servicio agendado en la orden #${state.linkedOrderNumber ?? orderId}`,
+          );
+        },
+        error: (err) =>
+          fail(
+            err?.error?.message ||
+              err?.message ||
+              'No se pudo agregar la reserva al carrito. Intenta agendar de nuevo.',
+          ),
+      });
+  }
+
   private addScheduledServiceToCart(
     prod: any,
     variant: any,
     booking: any,
+    onFailure?: () => void,
   ): void {
     this.cartService
       .addToCart({
@@ -3567,6 +3637,7 @@ export class PosComponent {
           this.toastService.success('Servicio agregado al carrito con su horario');
         },
         error: (err) => {
+          onFailure?.();
           this.toastService.error(err?.message || 'Error al agregar servicio al carrito');
         },
       });

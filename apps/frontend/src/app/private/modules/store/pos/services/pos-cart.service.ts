@@ -995,11 +995,19 @@ export class PosCartService {
 
     const cartItems: CartItem[] = resolved.map(({ item, product }) => {
       const cartItem = this.mapOrderItemToCartItem(item, product);
-      let matchedBooking = bookingRows.find(
-        (b: any) =>
-          (b.cart_item_id && b.cart_item_id === `cart-${item.id}`) ||
-          (item.product_id && b.product_id === Number(item.product_id)),
-      );
+      // QUI-649 — a line persisted with its booking (station services) is
+      // matched by that id first: two lines of the same service must not
+      // both take the first booking of the product.
+      const lineBookingRef = Number(item.booking_id ?? 0);
+      let matchedBooking =
+        (lineBookingRef > 0
+          ? bookingRows.find((b: any) => Number(b.id) === lineBookingRef)
+          : undefined) ??
+        bookingRows.find(
+          (b: any) =>
+            (b.cart_item_id && b.cart_item_id === `cart-${item.id}`) ||
+            (item.product_id && b.product_id === Number(item.product_id)),
+        );
 
       if (!matchedBooking && (item.notes || item.description)) {
         const text = String(item.notes || item.description || '');
@@ -1398,13 +1406,27 @@ export class PosCartService {
     request: AddToCartRequest,
     orderId: number,
   ): Observable<CartState> {
-    this.loading.set(true);
     // Build the merged item list (existing items + new line) and push it to
-    // the backend. We use a minimal payload here because processAddToCart
-    // already produced the in-memory merged state; we just need its `items`
-    // serialized in the shape the backend expects.
-    const mergedItems = this.processAddToCart(request).items;
-    const payloadItems = this.serializeItemsForAdoptedOrder(mergedItems);
+    // the backend. processAddToCart produces the in-memory merged state; we
+    // just need its `items` serialized in the shape the backend expects.
+    return this.replaceAdoptedOrderItems(
+      orderId,
+      this.processAddToCart(request).items,
+    );
+  }
+
+  /**
+   * QUI-649 — replaces the full line list of an adopted order via
+   * `PUT /store/orders/:id/items` and re-syncs the cart from the server
+   * (the source of truth once an order is adopted). Shared by add, remove
+   * and the station-booking adoption.
+   */
+  private replaceAdoptedOrderItems(
+    orderId: number,
+    items: CartItem[],
+  ): Observable<CartState> {
+    this.loading.set(true);
+    const payloadItems = this.serializeItemsForAdoptedOrder(items);
 
     return this.posApi.updateOrderItems(orderId, payloadItems).pipe(
       switchMap((response: any) => {
@@ -1437,6 +1459,54 @@ export class PosCartService {
         return throwError(() => err);
       }),
     );
+  }
+
+  /**
+   * QUI-649 (option B) — a station booking scheduled on a free cart is born
+   * with its own order (state `created`). The POS adopts that order as the
+   * cart's current order (same `adoptOrder` the reservation flow uses) and
+   * carries over the lines that only lived in the local cart, so the
+   * cashier keeps the whole sale in one order.
+   *
+   * On any failure the previous cart is restored untouched; the caller
+   * then discards the booking and its order.
+   */
+  adoptStationBookingOrder(
+    orderId: number,
+    carryOverItems: ReadonlyArray<CartItem>,
+  ): Observable<CartState> {
+    const previous = this.cartState();
+    return this.adoptOrder(orderId).pipe(
+      switchMap((adopted) =>
+        carryOverItems.length === 0
+          ? of(adopted)
+          : this.replaceAdoptedOrderItems(orderId, [
+              ...adopted.items,
+              ...carryOverItems,
+            ]),
+      ),
+      catchError((err) => {
+        this.cartState.set(previous);
+        return throwError(() => err);
+      }),
+    );
+  }
+
+  /**
+   * QUI-649 — reason why a station booking cannot be scheduled on the
+   * current cart, or null. Scheduling on a free cart turns it into a saved
+   * order, and a saved order cannot take lines with add-ons (N2, PR #1003):
+   * they would be saved without them, at catalog price.
+   */
+  stationBookingOrderBlocker(excludeItemId?: string): string | null {
+    const state = this.cartState();
+    if (state.linkedOrderId != null) return null;
+    const withOptions = state.items.some(
+      (item) => item.id !== excludeItemId && (item.option_ids?.length ?? 0) > 0,
+    );
+    return withOptions
+      ? 'Para agendar un servicio con estación el pedido se guarda, y un pedido guardado no admite productos con adiciones. Cobra primero esos productos o agenda el servicio en un pedido nuevo.'
+      : null;
   }
 
   /**
@@ -1492,6 +1562,10 @@ export class PosCartService {
         variant_sku: it.variant_sku ?? null,
         variant_attributes: it.variant_attributes ?? null,
         description: it.description ?? it.notes ?? null,
+        // QUI-649 — PUT /items replaces the whole list: a station line must
+        // carry its booking or the server rejects it (and a retained line
+        // without it would cancel its booking).
+        booking_id: lineBookingId(it),
         // CP-POS-MODAL-SCOPE-001 / Phase F.4 — `skip_kds` belongs to the
         // flow/pay pipeline (POS-vs-KDS modal on charge), NOT to the items-edit
         // endpoint. Backend's `UpdateOrderItemsDto` does not declare it and
@@ -1517,35 +1591,7 @@ export class PosCartService {
     if (remaining.length === 0) {
       return this.clearCart();
     }
-    this.loading.set(true);
-    const payloadItems = this.serializeItemsForAdoptedOrder(remaining);
-    return this.posApi.updateOrderItems(orderId, payloadItems).pipe(
-      switchMap((response: any) => {
-        const order = response?.data ?? response;
-        if (!order) {
-          return throwError(
-            () => new Error('Respuesta vacía al actualizar la orden adoptada'),
-          );
-        }
-        return this.posApi.getOrderById(String(orderId)).pipe(
-          switchMap((freshResponse: any) => {
-            const freshOrder = freshResponse?.data ?? freshResponse;
-            if (!freshOrder) {
-              return throwError(() => new Error('No se pudo recargar la orden editada'));
-            }
-            return this.loadFromOrder(freshOrder);
-          }),
-        );
-      }),
-      tap((newState) => {
-        this.cartState.set(newState);
-        this.loading.set(false);
-      }),
-      catchError((err) => {
-        this.loading.set(false);
-        return throwError(() => err);
-      }),
-    );
+    return this.replaceAdoptedOrderItems(orderId, remaining);
   }
 
   /**
@@ -3640,4 +3686,10 @@ export class PosCartService {
       Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 14)
     );
   }
+}
+
+/** QUI-649 — persisted booking id of a cart line, or undefined (omitted from the payload). */
+function lineBookingId(item: CartItem): number | undefined {
+  const id = Number(item.booking?.booking_id ?? 0);
+  return Number.isFinite(id) && id > 0 ? id : undefined;
 }

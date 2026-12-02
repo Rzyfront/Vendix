@@ -1,10 +1,10 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Observable, catchError, forkJoin, map, of, tap } from 'rxjs';
+import { Observable, catchError, forkJoin, map, of, switchMap, tap } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import { CartItem, CartState } from '../models/cart.model';
 
-/** localStorage key for the ids of orderless station bookings this POS created. */
+/** localStorage key for the ids of station bookings this POS created for the open cart. */
 const POS_CREATED_STATION_BOOKINGS_KEY = 'vendix_pos_station_bookings';
 
 /**
@@ -12,8 +12,14 @@ const POS_CREATED_STATION_BOOKINGS_KEY = 'vendix_pos_station_bookings';
  * the POS payment runs: the payments gate rejects station orders whose
  * bookings are missing or have no allocation (QUI-970). Regular
  * bookings are still created after payment; only `requires_station`
- * lines are persisted at schedule time, without an order (the gate
- * links them via `booking_ids`).
+ * lines are persisted at schedule time.
+ *
+ * QUI-649 (option B): a station booking is never born orderless. With a
+ * free cart the backend creates the booking and its order together
+ * (state `created`, compensated if the order fails) and the POS adopts
+ * that order; with an adopted cart the booking is created against the
+ * adopted order (`order_id`). A cashier who leaves the POS without
+ * charging leaves an open order, not an orphan booking.
  */
 @Injectable({ providedIn: 'root' })
 export class PosStationBookingService {
@@ -21,7 +27,7 @@ export class PosStationBookingService {
   private readonly apiUrl = environment.apiUrl;
 
   /**
-   * Orderless station bookings created by this POS for the current cart.
+   * Station bookings created by this POS for the current cart.
    * Only these may be cancelled when the cashier drops the line or
    * empties the cart: bookings adopted from an existing order or
    * reservation are real appointments and are never touched. Persisted
@@ -31,9 +37,13 @@ export class PosStationBookingService {
 
   /**
    * Creates (or reschedules, when the block already carries a booking
-   * id) the reservation for a station line scheduled in the POS.
-   * `skip_order_creation` keeps the booking orderless until the gate
-   * links it at pay time. Emits the created/updated booking row.
+   * id) the reservation for a station line scheduled in the POS. Emits
+   * the created/updated booking row.
+   *
+   * QUI-649: `orderId` is the cart's adopted order. With it the booking
+   * is linked to that order; without it the backend creates the
+   * booking's own order in the same request (its id comes back as
+   * `order_id`, see `createdOrderId`) and the caller adopts it.
    *
    * Update path uses PATCH `:id/reschedule` (there is no PUT route;
    * PATCH `:id` is notes-only). It moves date/time/station and the
@@ -43,6 +53,7 @@ export class PosStationBookingService {
   persistScheduledStationBooking(
     block: Record<string, any>,
     fallbackCustomerId?: number | null,
+    orderId?: number | null,
   ): Observable<any> {
     const payload: Record<string, any> = {
       customer_id: block['customer_id'] ?? fallbackCustomerId ?? null,
@@ -57,8 +68,11 @@ export class PosStationBookingService {
       notes: block['notes'] ?? '',
       service_location_type: block['service_location_type'] ?? 'shop',
       cart_item_id: block['cart_item_id'] ?? null,
-      skip_order_creation: true,
     };
+    const adoptedOrderId = Number(orderId ?? 0);
+    if (Number.isFinite(adoptedOrderId) && adoptedOrderId > 0) {
+      payload['order_id'] = adoptedOrderId;
+    }
     const existingId = Number(block['booking_id'] ?? block['id'] ?? 0);
     if (Number.isFinite(existingId) && existingId > 0) {
       const reschedule: Record<string, any> = {
@@ -94,7 +108,41 @@ export class PosStationBookingService {
   }
 
   /**
-   * Ids of the orderless station bookings this POS created for the
+   * QUI-649 — undoes a booking whose order the POS could not adopt, so
+   * neither the booking nor its order stays alive without a cart: cancels
+   * the booking, then the order the backend created with it. Failures are
+   * logged, never thrown (both can still be cancelled from the agenda and
+   * the orders module).
+   */
+  discardBookingWithOrder(
+    bookingId: number,
+    orderId: number | null,
+  ): Observable<void> {
+    const cancelOrder$ =
+      orderId != null && orderId > 0
+        ? this.http
+            .post<any>(`${this.apiUrl}/store/orders/${orderId}/flow/cancel`, {
+              reason: 'La reserva de estación no se pudo agregar al carrito del POS.',
+            })
+            .pipe(
+              catchError((err) => {
+                // eslint-disable-next-line no-console
+                console.warn('[pos-station-booking] order cancel failed', {
+                  orderId,
+                  error: err?.message ?? err,
+                });
+                return of(null);
+              }),
+            )
+        : of(null);
+    return this.cancelOrphanBookings([bookingId]).pipe(
+      switchMap(() => cancelOrder$),
+      map(() => undefined),
+    );
+  }
+
+  /**
+   * Ids of the station bookings this POS created for the
    * given cart lines (the ones that would be orphaned if the lines
    * leave the cart without being charged).
    */
@@ -111,7 +159,7 @@ export class PosStationBookingService {
   }
 
   /**
-   * Cancels orderless station bookings whose line left the cart without
+   * Cancels POS-created station bookings whose line left the cart without
    * payment, so they stop holding the station and the specialist.
    * Failures are logged, never thrown: the cashier is not blocked and
    * the booking can still be cancelled from the agenda. `ids` must come
@@ -168,6 +216,16 @@ export class PosStationBookingService {
       // Storage full or blocked: tracking stays in memory.
     }
   }
+}
+
+/**
+ * QUI-649 — id of the order the backend created together with a station
+ * booking (`order_id`, or the embedded `order`), or null when none came
+ * back.
+ */
+export function createdOrderId(booking: any): number | null {
+  const id = Number(booking?.order_id ?? booking?.order?.id ?? 0);
+  return Number.isFinite(id) && id > 0 ? id : null;
 }
 
 function readStoredIds(): number[] {
