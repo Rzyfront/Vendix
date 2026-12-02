@@ -8,6 +8,7 @@ import { SettingsService } from '../../settings/settings.service';
 import { CustomersService } from '../../customers/customers.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { S3Service } from '@common/services/s3.service';
+import { applyServicePriceFactor } from '@common/utils/service-rules.util';
 import { ProductsAnalyticsService } from '../../analytics/services/products-analytics.service';
 import {
   CrmLandingDocument,
@@ -230,6 +231,10 @@ export class CrmPublicService {
         name: true,
         slug: true,
         base_price: true,
+        // QUI-1090 r4 (P2-A): campos del factor de un servicio por hora.
+        product_type: true,
+        service_pricing_type: true,
+        service_duration_minutes: true,
         product_images: {
           take: 1,
           orderBy: { id: 'asc' as const },
@@ -246,7 +251,12 @@ export class CrmPublicService {
       sorted.map(async (p) => ({
         name: p.name,
         slug: p.slug,
-        price: p.base_price != null ? Number(p.base_price) : null,
+        // Un servicio por hora vale tarifa × horas, como en la ficha y el
+        // cobro. Sin campos de servicio el factor es 1 (regla F).
+        price:
+          p.base_price != null
+            ? applyServicePriceFactor(Number(p.base_price), p)
+            : null,
         image_url: p.product_images?.[0]?.image_url
           ? await this.s3Service.signUrl(p.product_images[0].image_url)
           : null,
