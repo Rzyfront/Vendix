@@ -40,6 +40,11 @@ export interface NormalizedApiPayload {
    * Se propaga para poder mostrar un countdown real en el modal de bloqueo.
    */
   retryAfter?: number;
+  /**
+   * Metadatos públicos del error (`details` de `VendixHttpException`). QUI-1093:
+   * lista de sesiones activas cuando el plan alcanzó su tope.
+   */
+  details?: Record<string, unknown>;
 }
 
 export const NETWORK_ERROR_MESSAGE =
@@ -234,6 +239,10 @@ export function normalizeApiPayload(response: any): NormalizedApiPayload {
   // para alimentar el countdown del modal de bloqueo de login.
   if (typeof response.retryAfter === 'number') {
     payload.retryAfter = response.retryAfter;
+  }
+
+  if (response.details && typeof response.details === 'object') {
+    payload.details = response.details as Record<string, unknown>;
   }
 
   return payload;

@@ -138,6 +138,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
   AUTH_TOKEN_001: 'Token invalido o expirado.',
   AUTH_STORE_INACTIVE_001:
     'La tienda esta inactiva. Elige otra tienda o pide que la reactiven.',
+  AUTH_SESSION_LIMIT_001:
+    'La tienda alcanzó el límite de usuarios conectados a la vez de su plan. Pide al dueño de la tienda que cierre una sesión o intenta más tarde.',
+  AUTH_SESSION_LIMIT_OWNER_001:
+    'Ya hay una sesión activa y alcanzaste el límite de tu plan. Cierra una sesión para entrar.',
+  AUTH_SESSION_CLOSED_001:
+    'El dueño de la tienda cerró tu sesión para entrar. Inicia sesión de nuevo cuando haya un cupo libre.',
   AUTH_CREDENTIALS_001: 'Email o contrasena incorrectos.',
   AUTH_PASSWORD_001: 'La contrasena es incorrecta.',
   AUTH_ROLE_001: 'Rol no encontrado.',

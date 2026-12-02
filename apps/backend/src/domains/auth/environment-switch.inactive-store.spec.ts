@@ -56,6 +56,15 @@ describe('EnvironmentSwitchService — tiendas inactivas', () => {
       { log: jest.fn() } as any,
       { generatePanelUI: jest.fn() } as any,
       { signUrl: jest.fn() } as any,
+      {
+        assertCanOpen: jest.fn().mockResolvedValue({ closed: [] }),
+        assertCanKeep: jest.fn().mockResolvedValue(undefined),
+        newSessionKey: jest.fn(() => 'sid-test'),
+        endReason: jest.fn().mockResolvedValue(null),
+        withStoreLock: jest.fn((_id: number, fn: (tx: unknown) => unknown) =>
+          fn(prisma),
+        ),
+      } as any,
     );
     jest
       .spyOn(service as any, 'createUserSession')

@@ -728,6 +728,24 @@ export const ErrorCodes = {
     devMessage:
       'The store is inactive: it cannot be opened nor receive users or customers',
   },
+  // QUI-1093: concurrent store-administration sessions capped by the plan.
+  AUTH_SESSION_LIMIT_001: {
+    code: 'AUTH_SESSION_LIMIT_001',
+    httpStatus: 403,
+    devMessage:
+      'The store reached the concurrent session limit of its plan',
+  },
+  AUTH_SESSION_LIMIT_OWNER_001: {
+    code: 'AUTH_SESSION_LIMIT_OWNER_001',
+    httpStatus: 409,
+    devMessage:
+      'The store reached the concurrent session limit of its plan: the owner must close a session to enter',
+  },
+  AUTH_SESSION_CLOSED_001: {
+    code: 'AUTH_SESSION_CLOSED_001',
+    httpStatus: 401,
+    devMessage: 'The session was closed by the store owner',
+  },
   AUTH_TOKEN_001: {
     code: 'AUTH_TOKEN_001',
     httpStatus: 401,

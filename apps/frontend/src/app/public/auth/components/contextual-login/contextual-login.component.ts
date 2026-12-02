@@ -21,6 +21,9 @@ import { ConfigFacade } from '../../../../core/store/config';
 
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { extractApiErrorMessage } from '../../../../core/utils/api-error-handler';
+import { readOwnerSessionPrompt } from '../../../../core/utils/session-limit';
+import { SessionLimitPromptService } from '../../../../core/services/session-limit-prompt.service';
+import { consumeSessionNotice } from '../../../../core/services/session.service';
 import { toTitleCase } from '../../../../core/utils/format.utils';
 import {
   InputComponent,
@@ -624,6 +627,9 @@ export class ContextualLoginComponent {
 
   private toast = inject(ToastService);
   private appConfigFacade = inject(ConfigFacade);
+  private sessionLimitPrompt = inject(SessionLimitPromptService);
+  /** QUI-1093: destino del último intento, para reintentar tras cerrar sesiones. */
+  private lastLoginTarget: { store_slug?: string; organization_slug?: string } = {};
 
   constructor(
     private fb: FormBuilder,
@@ -643,6 +649,13 @@ export class ContextualLoginComponent {
       initialValue: this.loginForm.status,
     });
 
+    // QUI-1093: la sesión anterior se cerró por el tope de usuarios
+    // conectados a la vez (el owner la cerró para entrar): se avisa al volver.
+    const sessionNotice = consumeSessionNotice();
+    if (sessionNotice) {
+      this.toast.warning(sessionNotice, 'Sesión cerrada', 8000);
+    }
+
     effect(() => {
       if (this.authFacade.authLoading()) {
         this.loginState.set('loading');
@@ -659,6 +672,13 @@ export class ContextualLoginComponent {
           (error.statusCode === 429 || typeof error.retryAfter === 'number')
         ) {
           this.handleRateLimited(error.retryAfter ?? 900); // fallback = ventana 15 min
+          return;
+        }
+        // QUI-1093 — owner con el tope de sesiones del plan alcanzado: elige
+        // qué sesión cerrar y se reintenta el mismo login.
+        const sessionPrompt = readOwnerSessionPrompt(error);
+        if (sessionPrompt) {
+          void this.handleSessionLimitOwner(sessionPrompt);
           return;
         }
         if (this.isDisambiguationError(error)) {
@@ -834,6 +854,7 @@ export class ContextualLoginComponent {
         store_slug = this.contextSlug();
       }
 
+      this.lastLoginTarget = { store_slug, organization_slug };
       this.authFacade.login(email, password, store_slug, organization_slug);
     } else {
       this.loginForm.markAllAsTouched();
@@ -849,7 +870,25 @@ export class ContextualLoginComponent {
     this.loginState.set('idle');
 
     const { email, password } = this.loginForm.value;
+    this.lastLoginTarget = { organization_slug: slug };
     this.authFacade.login(email, password, undefined, slug);
+  }
+
+  /**
+   * QUI-1093 — la tienda alcanzó el tope de usuarios conectados a la vez y
+   * entra el owner: ve las sesiones activas, elige cuál cerrar y el login se
+   * repite cerrándola. Cancelar lo deja en el formulario sin error.
+   */
+  private async handleSessionLimitOwner(
+    prompt: NonNullable<ReturnType<typeof readOwnerSessionPrompt>>,
+  ): Promise<void> {
+    this.authFacade.setAuthError(null);
+    this.loginState.set('idle');
+    const ids = await this.sessionLimitPrompt.chooseSessionsToClose(prompt);
+    if (!ids?.length) return;
+    const { email, password } = this.loginForm.value;
+    const { store_slug, organization_slug } = this.lastLoginTarget;
+    this.authFacade.login(email, password, store_slug, organization_slug, ids);
   }
 
   closeDisambiguationModal(): void {

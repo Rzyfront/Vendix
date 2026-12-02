@@ -64,6 +64,15 @@ describe('EnvironmentSwitchService — session user with minimal columns', () =>
       { log: jest.fn() } as any,
       { generatePanelUI: jest.fn().mockResolvedValue({ panel_ui: {} }) } as any,
       { signUrl: jest.fn(async (key: string | null) => key) } as any,
+      {
+        assertCanOpen: jest.fn().mockResolvedValue({ closed: [] }),
+        assertCanKeep: jest.fn().mockResolvedValue(undefined),
+        newSessionKey: jest.fn(() => 'sid-test'),
+        endReason: jest.fn().mockResolvedValue(null),
+        withStoreLock: jest.fn((_id: number, fn: (tx: unknown) => unknown) =>
+          fn(prisma),
+        ),
+      } as any,
     );
     jest
       .spyOn(service as any, 'createUserSession')

@@ -106,6 +106,12 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
                   {{ plan()!.auto_accounting_enabled ? 'Incluida' : 'No incluida' }}
                 </p>
               </div>
+              <div>
+                <h2 class="text-sm font-medium text-text-secondary mb-1">
+                  Usuarios conectados a la vez
+                </h2>
+                <p class="text-text-primary">{{ concurrentSessionsLabel() }}</p>
+              </div>
             </div>
 
             <div>
@@ -295,6 +301,11 @@ export class PlanDetailComponent {
       : value === false
         ? 'No incluida'
         : 'Sin definir — no restringe';
+  });
+  /** QUI-1093: concurrent store-administration sessions; NULL = unlimited. */
+  readonly concurrentSessionsLabel = computed(() => {
+    const value = this.plan()?.max_concurrent_sessions;
+    return value ? String(value) : 'Ilimitado';
   });
   /** F6 — catálogo vivo para resolver el linaje plan→app→modelo. */
   readonly engineApps = signal<AIEngineApp[]>([]);

@@ -88,6 +88,8 @@ interface PlanFormControls {
    */
   vex_editor_enabled: FormControl<boolean>;
   auto_accounting_enabled: FormControl<boolean>;
+  /** QUI-1093: empty = unlimited concurrent sessions. */
+  max_concurrent_sessions: FormControl<number | null>;
   sort_order: FormControl<number>;
   is_default: FormControl<boolean>;
 }
@@ -363,6 +365,24 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
                   </span>
                 </div>
               </div>
+            </div>
+          </div>
+
+          <!-- QUI-1093: concurrent store-administration sessions -->
+          <div class="bg-surface rounded-card border border-border p-4 md:p-6 space-y-4">
+            <h2 class="text-sm font-semibold text-text-primary uppercase tracking-wide">
+              Acceso
+            </h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <app-input
+                label="Usuarios conectados a la vez"
+                type="number"
+                [min]="1"
+                placeholder="Ilimitado"
+                formControlName="max_concurrent_sessions"
+                [control]="form.get('max_concurrent_sessions')"
+                helperText="Cuántas sesiones del panel de la tienda pueden estar abiertas al mismo tiempo. Cada equipo cuenta como una sesión. Vacío = ilimitado. No cuentan los clientes del e-commerce ni Súper Admin/soporte. Un navegador cerrado sin cerrar sesión retiene su cupo hasta 90 minutos sin actividad; el dueño de la tienda puede liberarlo al entrar."
+              ></app-input>
             </div>
           </div>
         }
@@ -654,6 +674,11 @@ export class PlanFormComponent {
     // QUI-1092: same defaults as the columns (Vex on, automatic accounting off).
     vex_editor_enabled: this.fb.nonNullable.control(true),
     auto_accounting_enabled: this.fb.nonNullable.control(false),
+    // QUI-1093: a new plan starts unlimited (empty = NULL).
+    max_concurrent_sessions: this.fb.control<number | null>(null, [
+      Validators.min(1),
+      Validators.max(1000),
+    ]),
     sort_order: this.fb.nonNullable.control(0, [Validators.min(0)]),
     is_default: this.fb.nonNullable.control(false),
   });
@@ -824,6 +849,7 @@ export class PlanFormComponent {
             electronic_emission: emissionOptionFor(plan.electronic_emission_enabled),
             vex_editor_enabled: plan.vex_editor_enabled !== false,
             auto_accounting_enabled: plan.auto_accounting_enabled === true,
+            max_concurrent_sessions: plan.max_concurrent_sessions ?? null,
             sort_order: plan.sort_order ?? 0,
             is_default: plan.is_default,
           },

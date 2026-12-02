@@ -358,6 +358,14 @@ const REQUIRED_COLUMNS = [
   // QUI-658 — scope explícito de notificaciones (20270114100000): el feed de
   // superadmin filtra y el emisor de plataforma escribe esta columna.
   'notifications.scope',
+  // QUI-1093 — tope de sesiones concurrentes (20270117090100): login y refresh
+  // escriben estas columnas de refresh_tokens, y todo SELECT de
+  // subscription_plans nombra max_concurrent_sessions. Sin la migración el
+  // login cae con 500 para todos.
+  'refresh_tokens.session_key',
+  'refresh_tokens.store_id',
+  'refresh_tokens.app_type',
+  'subscription_plans.max_concurrent_sessions',
 ];
 
 /** Tablas cuya ausencia completa es igual de fatal. */

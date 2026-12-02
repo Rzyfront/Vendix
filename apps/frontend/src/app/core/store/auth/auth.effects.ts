@@ -47,9 +47,15 @@ export class AuthEffects {
   login$ = createEffect(() =>
     this.actions$.pipe(
       ofType(AuthActions.login),
-      mergeMap(({ email, password, store_slug, organization_slug }) =>
+      mergeMap(({ email, password, store_slug, organization_slug, close_session_ids }) =>
         this.authService
-          .login({ email, password, store_slug, organization_slug })
+          .login({
+            email,
+            password,
+            store_slug,
+            organization_slug,
+            ...(close_session_ids?.length ? { close_session_ids } : {}),
+          })
           .pipe(
             map((response) => {
               if (!response.data) throw new Error('Invalid response data');

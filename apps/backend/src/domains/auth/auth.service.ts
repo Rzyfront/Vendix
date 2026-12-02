@@ -57,6 +57,13 @@ import { recordTriggerEvent } from '../store/workflows/engine/workflow-trigger.o
 import { mergeStoreSettingsWithDefaults } from '../store/settings/defaults/default-store-settings';
 import { signUserAvatar } from './helpers/sign-user-avatar.helper';
 import {
+  ConcurrentSessionsService,
+  SESSION_CLOSED_BY_OWNER_REASON,
+  SESSION_LIMIT_REASON,
+  SessionsDb,
+  STORE_ADMIN_APP_TYPE,
+} from './services/concurrent-sessions.service';
+import {
   PasswordRecoveryAccount,
   sanitizeEmailFailureReason,
 } from './helpers/password-recovery-audit.util';
@@ -124,6 +131,7 @@ export class AuthService {
     private readonly s3Service: S3Service,
     private readonly eventEmitter: EventEmitter2,
     private readonly customersService: CustomersService,
+    private readonly concurrentSessions: ConcurrentSessionsService,
   ) {}
 
   /**
@@ -1700,7 +1708,13 @@ export class AuthService {
     loginDto: LoginDto,
     client_info?: { ip_address?: string; user_agent?: string },
   ) {
-    const { email, password, organization_slug, store_slug } = loginDto;
+    const {
+      email,
+      password,
+      organization_slug,
+      store_slug,
+      close_session_ids,
+    } = loginDto;
 
     // CD1/CD2: los slugs son OPCIONALES. Sin slug, la tienda de arranque se
     // resuelve por main_store_id (más abajo). Solo se rechaza enviar AMBOS a
@@ -2158,142 +2172,212 @@ export class AuthService {
       target_organization_id = user.organization_id;
     }
 
-    // CD4: cada login STORE_ADMIN persiste su tienda de arranque como
-    // main_store_id (driver único de la resolución futura). Así el próximo
-    // login sin slug cae determinista en la misma tienda.
-    if (
-      user_app_type === 'STORE_ADMIN' &&
-      target_store_id &&
-      user.main_store_id !== target_store_id
-    ) {
-      await this.prismaService.users.update({
-        where: { id: user.id },
-        data: { main_store_id: target_store_id },
-      });
-    }
-
-    // Generar tokens (con usuario sin permisos para payload optimizado)
-    // app_type sale de user_settings (fuente única de verdad léxica) si existe;
-    // si no, generateTokens hace fallback por scope (store_id ⇒ STORE_ADMIN).
+    // QUI-1093 — tope de sesiones concurrentes del plan: sólo la app de
+    // administración de la tienda. Con el cupo lleno el no-owner queda
+    // bloqueado y el owner recibe la lista para cerrar una (close_session_ids).
+    // El conteo y el alta de la fila de la sesión van en una transacción con
+    // candado por tienda (`withStoreLock`): dos logins simultáneos con tope 1
+    // no pueden pasar los dos.
+    const session_app_type =
+      userSettings?.app_type || (target_store_id ? 'STORE_ADMIN' : 'ORG_ADMIN');
+    const session_capped =
+      session_app_type === STORE_ADMIN_APP_TYPE && !!target_store_id;
+    const session_key = this.concurrentSessions.newSessionKey();
+    const session_client = {
+      ip_address: client_info?.ip_address || '127.0.0.1',
+      user_agent: client_info?.user_agent || 'Login-Device',
+    };
+    const session_scope = {
+      store_id: target_store_id,
+      app_type: session_app_type,
+      session_key,
+    };
+    // Los tokens sólo firman (sin escrituras): se emiten antes del candado
+    // para guardar la fila de la sesión dentro de él.
     const tokens = await this.generateTokens(user, {
       organization_id: target_organization_id,
       store_id: target_store_id,
       app_type: (userSettings?.app_type as any) || undefined,
+      session_key,
     });
-
     // Validación temprana: user_settings es requerido para construir la respuesta.
+    // Va antes del candado: sin ella no se guarda ninguna sesión.
     if (!userSettings) {
       throw new VendixHttpException(ErrorCodes.AUTH_FIND_001);
     }
 
-    // Store de arranque para firmar el logo (S3) y limpiar el payload.
-    const storeToUse = active_store || user.main_store;
-
-    // Operaciones INDEPENDIENTES del login ejecutadas en paralelo para reducir
-    // la latencia total:
-    //  - persistencia de la sesión (refresh token),
-    //  - registro del intento de login exitoso,
-    //  - auditoría del evento LOGIN,
-    //  - actualización de last_login,
-    //  - firma del logo del store en S3,
-    //  - generación del panel_ui por defecto.
-    // Ninguna depende del resultado de otra ni escribe la misma fila
-    // (last_login es la única escritura sobre `users` en este tramo, tras los
-    // updates secuenciales previos), por lo que es seguro paralelizarlas.
-    const [, , , , signedLogoUrl, defaults] = await Promise.all([
-      this.createUserSession(user.id, tokens.refresh_token, {
-        ip_address: client_info?.ip_address || '127.0.0.1',
-        user_agent: client_info?.user_agent || 'Login-Device',
-      }),
-      this.logLoginAttempt(user.id, true),
-      this.auditService.logAuth(
-        user.id,
-        AuditAction.LOGIN,
-        {
-          login_method: 'password',
-          success: true,
-          login_context: login_context,
-          organization_id: target_organization_id ?? undefined,
-          store_id: target_store_id ?? undefined,
+    if (session_capped) {
+      await this.concurrentSessions.withStoreLock(
+        target_store_id!,
+        async (tx) => {
+          await this.concurrentSessions.assertCanOpen({
+            actor: {
+              userId: user.id,
+              organizationId: user.organization_id,
+              roleNames: roles,
+            },
+            storeId: target_store_id!,
+            closeSessionIds: close_session_ids,
+            db: tx,
+          });
+          await this.createUserSession(
+            user.id,
+            tokens.refresh_token,
+            session_client,
+            session_scope,
+            tx,
+          );
         },
-        client_info?.ip_address || '127.0.0.1',
-        client_info?.user_agent || 'Login-Device',
-      ),
-      this.prismaService.users.update({
-        where: { id: user.id },
-        data: { last_login: new Date() },
-      }),
-      this.s3Service.signUrl(storeToUse?.logo_url),
-      this.defaultPanelUIService.generatePanelUI(''),
-    ]);
+      );
+    }
 
-    // Remover password del response
-    // Nota: domain_settings ya viene incluido en la relación de store.organizations
-    // Limpiar store para evitar duplicación de store_settings (ya se envía a nivel raíz)
-    const cleanStore = storeToUse
-      ? {
-          id: storeToUse.id,
-          name: storeToUse.name,
-          slug: storeToUse.slug,
-          logo_url: signedLogoUrl,
-          store_type: storeToUse.store_type,
-          onboarding: storeToUse.onboarding,
-          default_location_id: storeToUse.default_location_id,
-          organizations: storeToUse.organizations,
-          domain_settings: storeToUse.domain_settings,
-          // store_settings OMITIDO - ya se envía a nivel raíz como store_settings
-        }
-      : null;
+    // QUI-1093 — con tope, la fila de la sesión ya se guardó bajo el candado.
+    // Si un paso posterior falla, el cliente no recibe tokens: se revoca esa
+    // fila para que no retenga un cupo hasta quedar inactiva.
+    try {
+      // CD4: cada login STORE_ADMIN persiste su tienda de arranque como
+      // main_store_id (driver único de la resolución futura). Así el próximo
+      // login sin slug cae determinista en la misma tienda.
+      if (
+        user_app_type === 'STORE_ADMIN' &&
+        target_store_id &&
+        user.main_store_id !== target_store_id
+      ) {
+        await this.prismaService.users.update({
+          where: { id: user.id },
+          data: { main_store_id: target_store_id },
+        });
+      }
 
-    // QUI-72 — A partir de aquí la tienda activa ya está resuelta
-    // (`target_store_id`), así que la sesión se cierra con los roles/permisos
-    // EFECTIVOS en esa tienda: asignaciones org-wide + las de esta tienda. Un
-    // usuario que es Cajero en la tienda A y nada en la B ya no arrastra el rol
-    // de A al iniciar sesión en B.
-    const effective_user_roles = this.filterUserRolesForActiveStore(
-      (user_roles ?? []) as any[],
-      target_store_id,
-    );
-    const effective_roles = effective_user_roles
-      .map((ur: any) => ur.roles?.name)
-      .filter(Boolean);
+      // Store de arranque para firmar el logo (S3) y limpiar el payload.
+      const storeToUse = active_store || user.main_store;
 
-    const userWithRolesAndPassword = omitSensitiveUserFields({
-      ...userWithRolesArray,
-      roles: effective_roles,
-      store: cleanStore,
-    });
+      // Operaciones INDEPENDIENTES del login ejecutadas en paralelo para reducir
+      // la latencia total:
+      //  - persistencia de la sesión (refresh token),
+      //  - registro del intento de login exitoso,
+      //  - auditoría del evento LOGIN,
+      //  - actualización de last_login,
+      //  - firma del logo del store en S3,
+      //  - generación del panel_ui por defecto.
+      // Ninguna depende del resultado de otra ni escribe la misma fila
+      // (last_login es la única escritura sobre `users` en este tramo, tras los
+      // updates secuenciales previos), por lo que es seguro paralelizarlas.
+      const [, , , , signedLogoUrl, defaults] = await Promise.all([
+        // Con tope, la fila ya se guardó bajo el candado de la tienda.
+        session_capped
+          ? Promise.resolve()
+          : this.createUserSession(
+              user.id,
+              tokens.refresh_token,
+              session_client,
+              session_scope,
+            ),
+        this.logLoginAttempt(user.id, true),
+        this.auditService.logAuth(
+          user.id,
+          AuditAction.LOGIN,
+          {
+            login_method: 'password',
+            success: true,
+            login_context: login_context,
+            organization_id: target_organization_id ?? undefined,
+            store_id: target_store_id ?? undefined,
+          },
+          client_info?.ip_address || '127.0.0.1',
+          client_info?.user_agent || 'Login-Device',
+        ),
+        this.prismaService.users.update({
+          where: { id: user.id },
+          data: { last_login: new Date() },
+        }),
+        this.s3Service.signUrl(storeToUse?.logo_url),
+        this.defaultPanelUIService.generatePanelUI(''),
+      ]);
 
-    const userSettingsForResponse = {
-      id: userSettings.id,
-      user_id: userSettings.user_id,
-      app_type: userSettings.app_type,
-      config: mergeUserConfigPanelUi(
-        userSettings.config as any,
-        defaults.panel_ui,
-        effective_roles,
-      ),
-    };
+      // Remover password del response
+      // Nota: domain_settings ya viene incluido en la relación de store.organizations
+      // Limpiar store para evitar duplicación de store_settings (ya se envía a nivel raíz)
+      const cleanStore = storeToUse
+        ? {
+            id: storeToUse.id,
+            name: storeToUse.name,
+            slug: storeToUse.slug,
+            logo_url: signedLogoUrl,
+            store_type: storeToUse.store_type,
+            onboarding: storeToUse.onboarding,
+            default_location_id: storeToUse.default_location_id,
+            organizations: storeToUse.organizations,
+            domain_settings: storeToUse.domain_settings,
+            // store_settings OMITIDO - ya se envía a nivel raíz como store_settings
+          }
+        : null;
 
-    // Hidratar permisos planos para el frontend (gating de UI vía hasPermission()).
-    // findUserAccountsByEmail ya trae roles.role_permissions.permissions, así que
-    // derivamos los permisos del `user` cargado en memoria (sin segundo fetch),
-    // filtrando por la tienda activa.
-    const permissions = this.getPermissionsFromRoles(effective_user_roles);
+      // QUI-72 — A partir de aquí la tienda activa ya está resuelta
+      // (`target_store_id`), así que la sesión se cierra con los roles/permisos
+      // EFECTIVOS en esa tienda: asignaciones org-wide + las de esta tienda. Un
+      // usuario que es Cajero en la tienda A y nada en la B ya no arrastra el rol
+      // de A al iniciar sesión en B.
+      const effective_user_roles = this.filterUserRolesForActiveStore(
+        (user_roles ?? []) as any[],
+        target_store_id,
+      );
+      const effective_roles = effective_user_roles
+        .map((ur: any) => ur.roles?.name)
+        .filter(Boolean);
 
-    return {
-      // Usar usuario con roles array simple y store activo. QUI-982: el avatar
-      // viaja firmado; la key cruda se resolvía contra el host del frontend.
-      user: await signUserAvatar(this.s3Service, userWithRolesAndPassword),
-      user_settings: userSettingsForResponse,
-      store_settings: active_store_settings,
-      default_panel_ui: defaults.panel_ui,
-      permissions,
-      access_token: tokens.access_token,
-      refresh_token: tokens.refresh_token,
-      token_type: tokens.token_type,
-      expires_in: tokens.expires_in,
-    };
+      const userWithRolesAndPassword = omitSensitiveUserFields({
+        ...userWithRolesArray,
+        roles: effective_roles,
+        store: cleanStore,
+      });
+
+      const userSettingsForResponse = {
+        id: userSettings.id,
+        user_id: userSettings.user_id,
+        app_type: userSettings.app_type,
+        config: mergeUserConfigPanelUi(
+          userSettings.config as any,
+          defaults.panel_ui,
+          effective_roles,
+        ),
+      };
+
+      // Hidratar permisos planos para el frontend (gating de UI vía hasPermission()).
+      // findUserAccountsByEmail ya trae roles.role_permissions.permissions, así que
+      // derivamos los permisos del `user` cargado en memoria (sin segundo fetch),
+      // filtrando por la tienda activa.
+      const permissions = this.getPermissionsFromRoles(effective_user_roles);
+
+      return {
+        // Usar usuario con roles array simple y store activo. QUI-982: el avatar
+        // viaja firmado; la key cruda se resolvía contra el host del frontend.
+        user: await signUserAvatar(this.s3Service, userWithRolesAndPassword),
+        user_settings: userSettingsForResponse,
+        store_settings: active_store_settings,
+        default_panel_ui: defaults.panel_ui,
+        permissions,
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token,
+        token_type: tokens.token_type,
+        expires_in: tokens.expires_in,
+      };
+    } catch (error) {
+      if (session_capped) {
+        await this.concurrentSessions
+          .releaseFailedLogin(session_key)
+          .catch((releaseError: unknown) =>
+            this.logger.warn(
+              `QUI-1093: no se pudo liberar la sesión de un login fallido: ${
+                releaseError instanceof Error
+                  ? releaseError.message
+                  : String(releaseError)
+              }`,
+            ),
+          );
+      }
+      throw error;
+    }
   }
 
   async refreshToken(
@@ -2362,6 +2446,19 @@ export class AuthService {
       });
 
       if (!tokenRecord) {
+        // QUI-1093: si el owner cerró esta sesión para entrar, o se cayó
+        // porque la tienda superó el tope, el cliente recibe el motivo para
+        // avisar a la persona en el login.
+        const end_reason = await this.concurrentSessions.endReason(payload.sid);
+        if (end_reason === SESSION_CLOSED_BY_OWNER_REASON) {
+          throw new VendixHttpException(ErrorCodes.AUTH_SESSION_CLOSED_001);
+        }
+        if (end_reason === SESSION_LIMIT_REASON) {
+          throw new VendixHttpException(
+            ErrorCodes.AUTH_SESSION_LIMIT_001,
+            this.concurrentSessions.limitDroppedMessage(),
+          );
+        }
         throw new VendixHttpException(ErrorCodes.AUTH_TOKEN_001);
       }
 
@@ -2402,12 +2499,34 @@ export class AuthService {
         }
       }
 
+      // QUI-1093 — el refresh también valida el tope de sesiones del plan:
+      // una sesión que vuelve de inactividad cuando otra ya ocupó el cupo no
+      // se renueva. Las sesiones previas al cambio (sin llave) se etiquetan
+      // aquí con su tienda, app y llave.
+      const refresh_store_id = payload.store_id ? Number(payload.store_id) : null;
+      if (payload.app_type === STORE_ADMIN_APP_TYPE && refresh_store_id) {
+        await this.concurrentSessions.assertCanKeep({
+          actor: {
+            userId: user.id,
+            organizationId: user.organization_id,
+            roleNames: (user.user_roles ?? [])
+              .map((ur: any) => ur.roles?.name)
+              .filter(Boolean),
+          },
+          storeId: refresh_store_id,
+          sessionId: tokenRecord.id,
+        });
+      }
+      const session_key =
+        tokenRecord.session_key || this.concurrentSessions.newSessionKey();
+
       // Generar nuevos tokens — preservar app_type del refresh token original
       // para no perder el dominio durante el refresh.
       const tokens = await this.generateTokens(user, {
         organization_id: payload.organization_id,
         store_id: payload.store_id,
         app_type: payload.app_type,
+        session_key,
       });
 
       // La relación `users` trae la fila completa: la respuesta va sin
@@ -2435,6 +2554,9 @@ export class AuthService {
           ip_address: client_info?.ip_address || tokenRecord.ip_address,
           user_agent: client_info?.user_agent || tokenRecord.user_agent,
           last_used: new Date(),
+          store_id: refresh_store_id,
+          app_type: payload.app_type ?? null,
+          session_key,
         },
       });
 
@@ -2460,7 +2582,9 @@ export class AuthService {
       // muestre el motivo; cualquier otro fallo sigue siendo token inválido.
       if (
         error instanceof VendixHttpException &&
-        error.errorCode === ErrorCodes.AUTH_STORE_INACTIVE_001.code
+        (error.errorCode === ErrorCodes.AUTH_STORE_INACTIVE_001.code ||
+          error.errorCode === ErrorCodes.AUTH_SESSION_LIMIT_001.code ||
+          error.errorCode === ErrorCodes.AUTH_SESSION_CLOSED_001.code)
       ) {
         throw error;
       }
@@ -3629,6 +3753,8 @@ export class AuthService {
         | 'STORE_ADMIN'
         | 'STORE_ECOMMERCE'
         | 'STORE_DELIVERY';
+      /** QUI-1093: device session key, carried as `sid`. */
+      session_key?: string | null;
     },
   ): Promise<{
     access_token: string;
@@ -3650,6 +3776,7 @@ export class AuthService {
       organization_id: scope.organization_id,
       store_id: scope.store_id,
       app_type: resolvedAppType,
+      ...(scope.session_key ? { sid: scope.session_key } : {}),
     };
 
     const accessTokenExpiry =
@@ -3687,6 +3814,13 @@ export class AuthService {
       ip_address?: string;
       user_agent?: string;
     },
+    session_scope?: {
+      store_id?: number | null;
+      app_type?: string | null;
+      session_key?: string | null;
+    },
+    /** QUI-1093: transacción del candado por tienda; el cliente global si no. */
+    db: SessionsDb = this.prismaService,
   ) {
     // Obtener duración del refresh token del entorno
     const refreshTokenExpiry =
@@ -3703,7 +3837,7 @@ export class AuthService {
       getRefreshTokenHmacSecret(),
     );
 
-    await this.prismaService.refresh_tokens.create({
+    await db.refresh_tokens.create({
       data: {
         user_id: user_id,
         token: hashedRefreshToken, // Guardar hash en lugar del token en claro
@@ -3713,6 +3847,10 @@ export class AuthService {
         device_fingerprint: device_fingerprint,
         last_used: new Date(),
         revoked: false,
+        // QUI-1093: tienda/app de la sesión y su llave (`sid` del JWT).
+        store_id: session_scope?.store_id ?? null,
+        app_type: session_scope?.app_type ?? null,
+        session_key: session_scope?.session_key ?? null,
       },
     });
   }

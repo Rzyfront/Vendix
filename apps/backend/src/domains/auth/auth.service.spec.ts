@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConflictException } from '@nestjs/common';
 import { AuthService } from './auth.service';
+import { ConcurrentSessionsService } from './services/concurrent-sessions.service';
 import { GlobalPrismaService as PrismaService } from '../../prisma/services/global-prisma.service';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -35,6 +36,21 @@ function expectUnauthorized(error: unknown): void {
 describe('AuthService Login Flow', () => {
   let service: AuthService;
   let prismaService: PrismaService;
+
+  // QUI-1093: tope de sesiones concurrentes del plan.
+  const mockConcurrentSessions = {
+    assertCanOpen: jest.fn().mockResolvedValue({ closed: [] }),
+    assertCanKeep: jest.fn().mockResolvedValue(undefined),
+    newSessionKey: jest.fn(() => 'sid-test'),
+    endReason: jest.fn().mockResolvedValue(null),
+    limitDroppedMessage: jest.fn(() => 'caída por el tope'),
+    releaseFailedLogin: jest.fn().mockResolvedValue(undefined),
+    // Candado por tienda: la transacción del mock es el mismo cliente.
+    withStoreLock: jest.fn(
+      (_storeId: number, fn: (tx: unknown) => Promise<unknown>) =>
+        fn(mockPrismaService),
+    ),
+  };
 
   const mockPrismaService = {
     users: {
@@ -179,6 +195,10 @@ describe('AuthService Login Flow', () => {
         { provide: EventEmitter2, useValue: mockEventEmitter },
         // DEPENDENCIA MUERTA: inyectada en AuthService y nunca usada.
         { provide: CustomersService, useValue: {} },
+        {
+          provide: ConcurrentSessionsService,
+          useValue: mockConcurrentSessions,
+        },
       ],
     }).compile();
 
@@ -592,6 +612,234 @@ describe('AuthService Login Flow', () => {
       expect(generate).not.toHaveBeenCalled();
       security.mockRestore();
       generate.mockRestore();
+      mockConfigService.get.mockReset();
+    });
+  });
+
+  describe('tope de sesiones concurrentes del plan (QUI-1093)', () => {
+    function ownerStoreLogin() {
+      return (async () => {
+        const user = accountRow({
+          email: 'owner@test.com',
+          password: await bcrypt.hash('123', 10),
+          user_roles: [{ roles: { name: 'owner', role_permissions: [] } }],
+        });
+        mockPrismaService.users.findMany.mockResolvedValue([user]);
+        mockPrismaService.stores.findFirst.mockResolvedValue({
+          id: 10,
+          slug: 'store-a',
+          organization_id: 1,
+          organizations: { slug: 'org-a' },
+        });
+        mockPrismaService.user_settings.findUnique.mockResolvedValue({
+          config: {},
+        });
+        mockPrismaService.stores.findUnique.mockResolvedValue({
+          id: 10,
+          slug: 'store-a',
+          organization_id: 1,
+          is_active: true,
+        });
+        mockPrismaService.refresh_tokens.create.mockResolvedValue({});
+        mockPrismaService.users.update.mockResolvedValue({});
+        mockPrismaService.store_users.findFirst.mockResolvedValue({
+          store: { organizations: { id: 1 }, id: 10 },
+        });
+        return user;
+      })();
+    }
+
+    afterEach(() => {
+      mockConcurrentSessions.assertCanOpen.mockReset();
+      mockConcurrentSessions.assertCanOpen.mockResolvedValue({ closed: [] });
+      mockConcurrentSessions.assertCanKeep.mockReset();
+      mockConcurrentSessions.assertCanKeep.mockResolvedValue(undefined);
+      mockConcurrentSessions.endReason.mockReset();
+      mockConcurrentSessions.endReason.mockResolvedValue(null);
+      mockConcurrentSessions.withStoreLock.mockClear();
+    });
+
+    it('login a la tienda valida el tope con las sesiones elegidas y guarda la sesión con su tienda y llave', async () => {
+      const user = await ownerStoreLogin();
+      mockPrismaService.refresh_tokens.create.mockClear();
+
+      await service.login({
+        email: 'owner@test.com',
+        password: '123',
+        store_slug: 'store-a',
+        close_session_ids: [77],
+      });
+
+      expect(mockConcurrentSessions.assertCanOpen).toHaveBeenCalledWith({
+        actor: {
+          userId: user.id,
+          organizationId: user.organization_id,
+          roleNames: ['owner'],
+        },
+        storeId: 10,
+        closeSessionIds: [77],
+        db: mockPrismaService,
+      });
+      // r1 P2-1: conteo y alta de la fila bajo el candado de la tienda.
+      expect(mockConcurrentSessions.withStoreLock).toHaveBeenCalledWith(
+        10,
+        expect.any(Function),
+      );
+      expect(mockPrismaService.refresh_tokens.create).toHaveBeenCalledTimes(1);
+      expect(mockPrismaService.refresh_tokens.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          store_id: 10,
+          app_type: 'STORE_ADMIN',
+          session_key: 'sid-test',
+        }),
+      });
+    });
+
+    it('r2 P2-3: si el login falla después de guardar la sesión, la revoca por su llave y relanza el error', async () => {
+      await ownerStoreLogin();
+      mockConcurrentSessions.releaseFailedLogin.mockClear();
+      const failure = new Error('auditoría caída');
+      mockAuditService.logAuth.mockRejectedValueOnce(failure);
+
+      await expect(
+        service.login({
+          email: 'owner@test.com',
+          password: '123',
+          store_slug: 'store-a',
+        }),
+      ).rejects.toBe(failure);
+      expect(mockPrismaService.refresh_tokens.create).toHaveBeenCalled();
+      expect(mockConcurrentSessions.releaseFailedLogin).toHaveBeenCalledWith(
+        'sid-test',
+      );
+    });
+
+    it('r2 P2-3: un login exitoso no revoca su sesión', async () => {
+      await ownerStoreLogin();
+      mockConcurrentSessions.releaseFailedLogin.mockClear();
+
+      await service.login({
+        email: 'owner@test.com',
+        password: '123',
+        store_slug: 'store-a',
+      });
+      expect(mockConcurrentSessions.releaseFailedLogin).not.toHaveBeenCalled();
+    });
+
+    it('adenda: con credenciales incorrectas no se consulta el tope ni se cierra ninguna sesión', async () => {
+      await ownerStoreLogin();
+      mockConcurrentSessions.assertCanOpen.mockClear();
+
+      await expect(
+        service.login({
+          email: 'owner@test.com',
+          password: 'clave-incorrecta',
+          store_slug: 'store-a',
+          close_session_ids: [77],
+        }),
+      ).rejects.toMatchObject({ errorCode: 'AUTH_CREDENTIALS_001' });
+      expect(mockConcurrentSessions.assertCanOpen).not.toHaveBeenCalled();
+    });
+
+    it('login con el cupo lleno no emite sesión y devuelve el código del tope', async () => {
+      await ownerStoreLogin();
+      mockPrismaService.refresh_tokens.create.mockClear();
+      const { VendixHttpException, ErrorCodes } = await import(
+        '../../common/errors'
+      );
+      mockConcurrentSessions.assertCanOpen.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.AUTH_SESSION_LIMIT_OWNER_001),
+      );
+
+      await expect(
+        service.login({
+          email: 'owner@test.com',
+          password: '123',
+          store_slug: 'store-a',
+        }),
+      ).rejects.toMatchObject({ errorCode: 'AUTH_SESSION_LIMIT_OWNER_001' });
+      expect(mockPrismaService.refresh_tokens.create).not.toHaveBeenCalled();
+    });
+
+    it('el refresh de la tienda valida el tope y conserva el código si se superó', async () => {
+      mockConfigService.get.mockReturnValue('secret');
+      mockJwtService.verify.mockReturnValue({
+        sub: 1,
+        organization_id: 1,
+        store_id: 2,
+        app_type: 'STORE_ADMIN',
+      });
+      mockPrismaService.refresh_tokens.findFirst.mockResolvedValue({
+        id: 9,
+        user_id: 1,
+        users: {
+          id: 1,
+          organization_id: 1,
+          user_roles: [{ roles: { name: 'cashier' } }],
+        },
+      });
+      mockPrismaService.stores.findUnique.mockResolvedValue({ is_active: true });
+      const security = jest
+        .spyOn(service as any, 'validateRefreshTokenSecurity')
+        .mockResolvedValue(undefined);
+      const generate = jest.spyOn(service as any, 'generateTokens');
+      const { VendixHttpException, ErrorCodes } = await import(
+        '../../common/errors'
+      );
+      mockConcurrentSessions.assertCanKeep.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.AUTH_SESSION_LIMIT_001),
+      );
+
+      await expect(
+        service.refreshToken({ refresh_token: 'rt' } as any),
+      ).rejects.toMatchObject({ errorCode: 'AUTH_SESSION_LIMIT_001' });
+      expect(mockConcurrentSessions.assertCanKeep).toHaveBeenCalledWith({
+        actor: { userId: 1, organizationId: 1, roleNames: ['cashier'] },
+        storeId: 2,
+        sessionId: 9,
+      });
+      expect(generate).not.toHaveBeenCalled();
+      security.mockRestore();
+      generate.mockRestore();
+      mockConfigService.get.mockReset();
+    });
+
+    it('el refresh de una sesión cerrada por el owner avisa el motivo', async () => {
+      mockConfigService.get.mockReturnValue('secret');
+      mockJwtService.verify.mockReturnValue({
+        sub: 1,
+        organization_id: 1,
+        store_id: 2,
+        app_type: 'STORE_ADMIN',
+        sid: 'sid-cerrada',
+      });
+      mockPrismaService.refresh_tokens.findFirst.mockResolvedValue(null);
+      mockConcurrentSessions.endReason.mockResolvedValue('closed_by_owner');
+
+      await expect(
+        service.refreshToken({ refresh_token: 'rt' } as any),
+      ).rejects.toMatchObject({ errorCode: 'AUTH_SESSION_CLOSED_001' });
+      expect(mockConcurrentSessions.endReason).toHaveBeenCalledWith(
+        'sid-cerrada',
+      );
+      mockConfigService.get.mockReset();
+    });
+
+    it('el refresh de una sesión que perdió su cupo por el tope avisa el motivo', async () => {
+      mockConfigService.get.mockReturnValue('secret');
+      mockJwtService.verify.mockReturnValue({
+        sub: 1,
+        organization_id: 1,
+        store_id: 2,
+        app_type: 'STORE_ADMIN',
+        sid: 'sid-caida',
+      });
+      mockPrismaService.refresh_tokens.findFirst.mockResolvedValue(null);
+      mockConcurrentSessions.endReason.mockResolvedValue('session_limit');
+
+      await expect(
+        service.refreshToken({ refresh_token: 'rt' } as any),
+      ).rejects.toMatchObject({ errorCode: 'AUTH_SESSION_LIMIT_001' });
       mockConfigService.get.mockReset();
     });
   });

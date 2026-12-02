@@ -711,6 +711,55 @@ describe('PlansService', () => {
     });
   });
 
+  describe('QUI-1093 max_concurrent_sessions (usuarios conectados a la vez)', () => {
+    it('create without the field ⇒ NULL (unlimited)', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(null);
+      prisma.subscription_plans.create.mockResolvedValue(planFixture());
+
+      await service.create({ code: 'pro', name: 'Pro', base_price: 1 } as any);
+
+      const args = prisma.subscription_plans.create.mock.calls[0][0];
+      expect(args.data.max_concurrent_sessions).toBeNull();
+    });
+
+    it('create with the field persists it', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(null);
+      prisma.subscription_plans.create.mockResolvedValue(planFixture());
+
+      await service.create({
+        code: 'impulsa',
+        name: 'Vendix Impulsa',
+        base_price: 1,
+        max_concurrent_sessions: 1,
+      } as any);
+
+      const args = prisma.subscription_plans.create.mock.calls[0][0];
+      expect(args.data.max_concurrent_sessions).toBe(1);
+    });
+
+    it.each([
+      [1, 1],
+      [null, null],
+    ])('update with %p propagates to the whole group', async (sent, stored) => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
+
+      await service.update(1, { max_concurrent_sessions: sent } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.where.plan_group_code).toBe('pro');
+      expect(args.data).toHaveProperty('max_concurrent_sessions', stored);
+    });
+
+    it('update without the field keeps the stored value', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
+
+      await service.update(1, { name: 'Pro 2' } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.data).not.toHaveProperty('max_concurrent_sessions');
+    });
+  });
+
   describe('QUI-680b electronic_emission_enabled (tri-state)', () => {
     it('create without the flag ⇒ NULL ("not defined") and invalidates the cache', async () => {
       prisma.subscription_plans.findUnique.mockResolvedValue(null);
