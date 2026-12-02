@@ -1708,9 +1708,11 @@ describe('FinancialAnalyticsService', () => {
      */
     const setupSummary = (opts: {
       current: { amount: number; subtotal: number; tax: number; shipping: number; count: number };
-      previous: { amount: number; count: number };
+      previous: { amount: number; count: number; tax?: number };
       revenue: [number, number];
       inconsistent?: number;
+      /** Freight tax inside the refunded shipping: [current, previous]. */
+      shippingTax?: [number, number];
       series?: Array<{ period: string; amount: number; count: number }>;
     }) => {
       prisma.refunds.aggregate
@@ -1724,7 +1726,10 @@ describe('FinancialAnalyticsService', () => {
           _count: { id: opts.current.count },
         })
         .mockResolvedValueOnce({
-          _sum: { amount: opts.previous.amount },
+          _sum: {
+            amount: opts.previous.amount,
+            tax_refund: opts.previous.tax ?? 0,
+          },
           _count: { id: opts.previous.count },
         });
       prisma.refunds.groupBy = jest.fn().mockResolvedValue([]);
@@ -1740,8 +1745,15 @@ describe('FinancialAnalyticsService', () => {
       prisma.orders.aggregate
         .mockResolvedValueOnce(revenueAgg(opts.revenue[0]))
         .mockResolvedValueOnce(revenueAgg(opts.revenue[1]));
+      const shippingTaxQueue = [...(opts.shippingTax ?? [0, 0])];
       prisma.$queryRaw.mockImplementation((q: any) => {
         const text = sqlText(q);
+        if (text.includes('shipping_tax_refund')) {
+          // Called current first, then previous (Promise.all order).
+          return Promise.resolve([
+            { shipping_tax_refund: shippingTaxQueue.shift() ?? 0 },
+          ]);
+        }
         if (text.includes('ABS(')) {
           return Promise.resolve([{ count: BigInt(opts.inconsistent ?? 0) }]);
         }
@@ -1788,6 +1800,55 @@ describe('FinancialAnalyticsService', () => {
       // avg 150 vs 100 → +50 %
       expect(result.average_refund_growth).toBe(50);
       expect(result.refunds_count_growth).toBe(100);
+    });
+
+    it('QUI-631: a store that sells WITHOUT tax keeps the same return rate (base = total)', async () => {
+      // tax_refund = 0 and untaxed freight: the pre-tax refund IS the total.
+      setupSummary({
+        current: { amount: 450, subtotal: 400, tax: 0, shipping: 50, count: 3 },
+        previous: { amount: 120, count: 1, tax: 0 },
+        revenue: [3000, 2400],
+        shippingTax: [0, 0],
+      });
+
+      const result = await service.getRefundsSummary(QUERY as any);
+
+      expect(result.return_rate).toBe(15); // 450 / 3000, same as before
+      expect(result.previous_return_rate).toBe(5); // 120 / 2400
+      expect(result.total_refunds).toBe(450);
+      expect(result.tax_refunds).toBe(0);
+    });
+
+    it('QUI-631: with VAT the return rate excludes the refunded tax (numerator and denominator pre-tax)', async () => {
+      // Refund: subtotal 1000 + VAT 190 + freight 119 (of which 19 is freight
+      // VAT) = 1309 gross. Pre-tax refund = 1309 - 190 - 19 = 1100.
+      // Revenue (computeOperatingRevenue) is already pre-tax: 11000.
+      setupSummary({
+        current: { amount: 1309, subtotal: 1000, tax: 190, shipping: 119, count: 1 },
+        previous: { amount: 595, count: 1, tax: 95 },
+        revenue: [11000, 5000],
+        shippingTax: [19, 0],
+      });
+
+      const result = await service.getRefundsSummary(QUERY as any);
+
+      // Before QUI-631: 1309 / 11000 = 11.9 % (gross vs net base).
+      expect(result.return_rate).toBe(10); // 1100 / 11000
+      expect(result.return_rate!).toBeLessThan((1309 / 11000) * 100);
+      expect(result.previous_return_rate).toBe(10); // (595 - 95) / 5000
+      // The money cards stay gross: only the rate changes base.
+      expect(result.total_refunds).toBe(1309);
+      expect(result.tax_refunds).toBe(190);
+      expect(result.previous_total_refunds).toBe(595);
+      // Freight-tax query is store-scoped and over the same refund states.
+      const shippingTaxCalls = prisma.$queryRaw.mock.calls.filter((c) =>
+        sqlText(c[0]).includes('shipping_tax_refund'),
+      );
+      expect(shippingTaxCalls).toHaveLength(2);
+      for (const c of shippingTaxCalls) {
+        expect(sqlText(c[0])).toContain("r.state IN ('completed', 'approved')");
+        expect(c.slice(1)).toContain(1);
+      }
     });
 
     it('inconsistent_refunds counts only the rows whose split does not add up, scoped to the store', async () => {
@@ -1984,12 +2045,18 @@ describe('FinancialAnalyticsService', () => {
 
       await service.getRefundsSummary(QUERY as any);
 
-      const calls = prisma.$queryRaw.mock.calls.map((c) => c[0] as Prisma.Sql);
-      const topProducts = calls.find((q) => q.sql.includes('refund_items'));
+      // Prisma.sql queries arrive as one Sql object; the tagged-template ones
+      // (freight tax, QUI-631) as (strings, ...values).
+      const calls = prisma.$queryRaw.mock.calls.map((c) =>
+        Array.isArray(c[0])
+          ? { text: sqlText(c[0]), values: c.slice(1) }
+          : { text: (c[0] as Prisma.Sql).sql, values: (c[0] as Prisma.Sql).values },
+      );
+      const topProducts = calls.find((q) => q.text.includes('refund_items'));
       expect(topProducts).toBeDefined();
-      expect(calls).toHaveLength(3);
+      expect(calls).toHaveLength(5);
       for (const q of calls) {
-        expect(q.sql).toContain('o.store_id = ?');
+        expect(q.text).toContain('o.store_id = ');
         expect(q.values).toContain(42);
       }
     });
