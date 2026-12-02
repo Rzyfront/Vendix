@@ -239,6 +239,37 @@ export interface AiUsageReport {
    * backend lo agrega al mismo endpoint; si falta, la UI oculta el bloque.
    */
   agent_usage?: AgentUsageMap;
+  /**
+   * cuotas-ia-planes (S5) — la bolsa única de IA de la tienda: 5 h, semana y
+   * mes. Opcional: si falta (plan sin IA o lectura fallida) no hay medidor.
+   */
+  ai_pool?: AiPoolStatusView;
+}
+
+/** cuotas-ia-planes — one window of the store's AI pool. */
+export interface AiPoolWindowView {
+  key: 'window' | 'week' | 'month';
+  tokens_used: number;
+  tokens_cap: number;
+  approx_messages_used: number;
+  approx_messages_cap: number;
+  percent: number;
+  level: 'ok' | 'warning' | 'paused';
+  /** ISO date when the window renews; `null` = 5 h window not started. */
+  resets_at: string | null;
+}
+
+/** cuotas-ia-planes — `ai_pool` of `GET /store/subscriptions/usage`. */
+export interface AiPoolStatusView {
+  tier: 'esencial' | 'potenciada' | 'turbo' | null;
+  tier_label: string | null;
+  tier_icon: string | null;
+  windows: AiPoolWindowView[];
+  level: 'ok' | 'warning' | 'paused';
+  paused_by: 'window' | 'week' | 'month' | null;
+  paused_until: string | null;
+  warning: string | null;
+  paused_message?: string;
 }
 
 /** Un medidor de consumo de un agente (cupo del plan vs usado). */
@@ -967,6 +998,7 @@ export class SubscriptionAccessService {
             period_start?: string | null;
             consumption?: AiUsageGroupEntry[] | null;
             agent_usage?: AgentUsageMap;
+            ai_pool?: AiPoolStatusView;
           };
         }>(`${environment.apiUrl}/store/subscriptions/usage`),
       );
@@ -974,6 +1006,7 @@ export class SubscriptionAccessService {
         periodStart: res?.data?.period_start ?? null,
         consumption: res?.data?.consumption ?? null,
         ...(res?.data?.agent_usage ? { agent_usage: res.data.agent_usage } : {}),
+        ...(res?.data?.ai_pool ? { ai_pool: res.data.ai_pool } : {}),
       };
     } catch {
       return empty;

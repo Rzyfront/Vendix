@@ -2,20 +2,23 @@ import { Component, computed, inject, input, signal } from '@angular/core';
 
 import {
   AgentUsageMeter,
+  AiPoolStatusView,
   SubscriptionAccessService,
 } from '../../../../../core/services/subscription-access.service';
+import { AiPoolMeterComponent } from '../../../../../shared/components/ai-tier-badge/ai-pool-meter.component';
 
 /**
- * Read-only consumption bars of ONE agent (N7): messages, model tokens and
- * voice readout, from `agent_usage` of `GET /store/subscriptions/usage`.
- * Hidden when the backend does not send the block.
+ * Read-only consumption of the store's AI (cuotas-ia-planes S5): the single
+ * AI pool shared by every AI use (5 h, week, month; `ai_pool`), plus the
+ * agent's own voice readout bar (`agent_usage`), from
+ * `GET /store/subscriptions/usage`. Hidden when the backend sends neither.
  */
 @Component({
   selector: 'app-agent-usage-meters',
   standalone: true,
-  imports: [],
+  imports: [AiPoolMeterComponent],
   template: `
-    @if (loaded() && meters().length > 0) {
+    @if (loaded() && (meters().length > 0 || pool()?.tier)) {
       <section
         class="bg-surface rounded-lg shadow-sm border border-[var(--color-border)] p-4 sm:p-6 mt-6"
         [attr.aria-labelledby]="'usage-title-' + agent()"
@@ -27,9 +30,11 @@ import {
           Consumo
         </h2>
         <p class="text-sm text-[var(--color-text-secondary)] mb-4">
-          Lo que {{ agent() === 'vex' ? 'Vex' : 'Vexi' }} ha usado frente al
-          cupo de tu plan.
+          Lo que tu tienda ha usado frente al cupo de IA de tu plan.
         </p>
+        @if (pool()?.tier) {
+          <app-ai-pool-meter class="mb-6" [status]="pool()" />
+        }
         <ul class="space-y-4">
           @for (meter of meters(); track meter.capability_key) {
             <li>
@@ -85,6 +90,7 @@ export class AgentUsageMetersComponent {
     Record<'vex' | 'vexi', { meters: AgentUsageMeter[] }> | null
   >(null);
   readonly loaded = signal(false);
+  readonly pool = signal<AiPoolStatusView | null>(null);
 
   readonly meters = computed(() => this.all()?.[this.agent()]?.meters ?? []);
 
@@ -96,6 +102,7 @@ export class AgentUsageMetersComponent {
     try {
       const report = await this.access.getAiUsageReport();
       this.all.set(report.agent_usage ?? null);
+      this.pool.set(report.ai_pool ?? null);
     } finally {
       this.loaded.set(true);
     }

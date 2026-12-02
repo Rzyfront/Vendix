@@ -4,6 +4,8 @@ import { ResponseService } from '../../../../common/responses/response.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { SubscriptionResolverService } from '../services/subscription-resolver.service';
 import { SubscriptionAccessService } from '../services/subscription-access.service';
+import { AiPoolService } from '../services/ai-pool.service';
+import type { AiPoolStatus } from '../types/ai-pool';
 import {
   AgentQuotaService,
   type AgentUsage,
@@ -41,6 +43,9 @@ export class SubscriptionAccessController {
     // T14 (N7) — barras de consumo por agente. Opcional y al final: sin él la
     // respuesta sale como antes, sin `agent_usage`.
     @Optional() private readonly agentQuota?: AgentQuotaService,
+    // cuotas-ia-planes (S5) — the store's AI pool meter. Optional and last
+    // like the one above: without it the response has no `ai_pool`.
+    @Optional() private readonly aiPool?: AiPoolService,
   ) {}
 
   @Get('current/access')
@@ -199,12 +204,34 @@ export class SubscriptionAccessController {
       }
     }
 
+    // cuotas-ia-planes (S5): 5 h, week and month of the store's AI pool,
+    // with %, approximate messages, when each one renews, 80 % notice and
+    // 100 % pause. Read-only; a failure leaves the meter out.
+    let ai_pool: (AiPoolStatus & { warning: string | null }) | null = null;
+    if (this.aiPool) {
+      try {
+        const decision = await this.aiPool.check(storeId);
+        if (decision.status) {
+          ai_pool = {
+            ...decision.status,
+            warning: decision.warning,
+            ...(decision.message && { paused_message: decision.message }),
+          };
+        }
+      } catch (err) {
+        this.logger.warn(
+          `ai_pool unavailable for store=${storeId}: ${(err as Error).message}`,
+        );
+      }
+    }
+
     return this.responseService.success(
       {
         features,
         period_start,
         consumption,
         ...(agent_usage && { agent_usage }),
+        ...(ai_pool && { ai_pool }),
       },
       'Usage retrieved',
     );
