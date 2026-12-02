@@ -40,23 +40,36 @@ function formatClock(value: string | null | undefined): string {
   return `${hours % 12 || 12}:${match[2]} ${hours >= 12 ? 'p. m.' : 'a. m.'}`;
 }
 
-/** Schedule text of the appointment chosen in the booking flow for a cart line, if any. */
+/** Appointments chosen in the booking flow (`pending_bookings`), keyed `${product_id}:${variant_id ?? 'base'}`. */
+export type PendingBookings = Record<
+  string,
+  { date?: string; start_time?: string; end_time?: string } | undefined
+>;
+
+/** Current pending selection saved by the booking flow; empty when missing or unreadable. */
+export function readPendingBookings(): PendingBookings {
+  try {
+    const raw = sessionStorage.getItem('pending_bookings');
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' ? (parsed as PendingBookings) : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Schedule text of the appointment chosen in the booking flow for a cart line, if any.
+ * `dateOnlyService` false drops an entry without a start time (only a service booked
+ * by date travels without one, same rule as the checkout).
+ */
 export function pendingBookingSchedule(
   productId: number,
   variantId: number | null | undefined,
+  bookings: PendingBookings = readPendingBookings(),
+  dateOnlyService = true,
 ): string | null {
-  try {
-    const raw = sessionStorage.getItem('pending_bookings');
-    if (!raw) return null;
-    const map = JSON.parse(raw) as Record<
-      string,
-      { date?: string; start_time?: string; end_time?: string } | undefined
-    >;
-    const booking = map[`${productId}:${variantId ?? 'base'}`];
-    return booking?.date
-      ? formatBookingSchedule(booking.date, booking.start_time, booking.end_time) || null
-      : null;
-  } catch {
-    return null;
-  }
+  const booking = bookings[`${productId}:${variantId ?? 'base'}`];
+  if (!booking?.date) return null;
+  if (!booking.start_time && !dateOnlyService) return null;
+  return formatBookingSchedule(booking.date, booking.start_time, booking.end_time) || null;
 }

@@ -1,4 +1,4 @@
-import { formatBookingSchedule, pendingBookingSchedule } from './booking-schedule.util';
+import { formatBookingSchedule, pendingBookingSchedule, readPendingBookings } from './booking-schedule.util';
 
 describe('booking schedule text', () => {
   afterEach(() => sessionStorage.removeItem('pending_bookings'));
@@ -25,5 +25,17 @@ describe('booking schedule text', () => {
     );
     expect(pendingBookingSchedule(7, null)).toBe('jue 17 dic · 8:00 a. m. – 12:00 p. m.');
     expect(pendingBookingSchedule(8, null)).toBeNull();
+  });
+
+  it('reads the selection passed in (the cart keeps it in a signal) and drops an entry without time for a timed service', () => {
+    const bookings = { '7:base': { date: '2026-12-18', start_time: '09:00', end_time: '10:00' }, '9:base': { date: '2026-12-18' } };
+    expect(pendingBookingSchedule(7, null, bookings)).toBe('vie 18 dic · 9:00 a. m. – 10:00 a. m.');
+    expect(pendingBookingSchedule(9, null, bookings, true)).toBe('vie 18 dic');
+    expect(pendingBookingSchedule(9, null, bookings, false)).toBeNull();
+  });
+
+  it('an unreadable selection is empty', () => {
+    sessionStorage.setItem('pending_bookings', '{not json');
+    expect(readPendingBookings()).toEqual({});
   });
 });
