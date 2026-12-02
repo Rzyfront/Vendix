@@ -107,6 +107,12 @@ export interface ResolvedSubscription {
    * trial). Anchor of the AI pool week and month windows.
    */
   currentPeriodStart?: Date | null;
+  /**
+   * cuotas-ia-planes S9: plan whose capabilities apply. A trial reflects
+   * Vendix Impulsa (R31, R34); any other plan is itself. `null` = no plan.
+   */
+  capabilityPlanId?: number | null;
+  capabilityPlanCode?: string | null;
 }
 
 export interface AccessCheckResult {

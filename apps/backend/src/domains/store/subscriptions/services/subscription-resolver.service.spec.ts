@@ -21,6 +21,7 @@ describe('SubscriptionResolverService', () => {
       degradation: 'warn',
     },
     tool_agents: { enabled: false, tools_allowed: [], degradation: 'block' },
+    realtime_voice: { enabled: false, degradation: 'block' },
     async_queue: {
       enabled: true,
       monthly_jobs_cap: 500,
@@ -101,7 +102,9 @@ describe('SubscriptionResolverService', () => {
     expect(resolved.found).toBe(true);
     expect(resolved.features.text_generation?.enabled).toBe(true);
     expect(resolved.features.text_generation?.monthly_tokens_cap).toBe(200000);
-    expect(resolved.features.tool_agents?.enabled).toBe(false);
+    expect(resolved.features.realtime_voice?.enabled).toBe(false);
+    // cuotas-ia-planes R32: Vexi's tool loop is on in every plan.
+    expect(resolved.features.tool_agents?.enabled).toBe(true);
   });
 
   it('partner override disabling a feature → feature.enabled=false', async () => {
@@ -129,14 +132,14 @@ describe('SubscriptionResolverService', () => {
           organization_id: 42,
           updated_at: new Date(),
           feature_overrides: {
-            tool_agents: { enabled: true, tools_allowed: ['foo'] },
+            realtime_voice: { enabled: true },
           },
           base_plan: {},
         },
       }),
     );
     const resolved = await service.resolveSubscription(10);
-    expect(resolved.features.tool_agents?.enabled).toBe(false);
+    expect(resolved.features.realtime_voice?.enabled).toBe(false);
   });
 
   it('partner override lowering a numeric cap → cap lowered', async () => {
@@ -239,7 +242,7 @@ describe('SubscriptionResolverService', () => {
         promotional_applied_at: appliedAt,
         promotional_plan: {
           ai_feature_flags: {
-            tool_agents: { enabled: true, tools_allowed: ['z'] },
+            realtime_voice: { enabled: true },
           },
           promo_rules: { duration_days: 30 },
           updated_at: new Date('2026-04-20T00:00:00Z'),
@@ -248,7 +251,7 @@ describe('SubscriptionResolverService', () => {
     );
     const resolved = await service.resolveSubscription(10);
     expect(resolved.overlayActive).toBe(false);
-    expect(resolved.features.tool_agents?.enabled).toBe(false);
+    expect(resolved.features.realtime_voice?.enabled).toBe(false);
   });
 
   it('promo cannot subtract a base feature (union-of-max is monotonic)', async () => {
@@ -308,6 +311,7 @@ describe('SubscriptionResolverService', () => {
       gracePeriodHardDays: 10,
       currentPeriodEnd: new Date().toISOString(),
       aiPool: null,
+      capabilityPlanCode: 'core-free',
     };
     redisMock.get.mockResolvedValue(JSON.stringify(payload));
     const resolved = await service.resolveSubscription(10);
@@ -402,5 +406,98 @@ describe('SubscriptionResolverService', () => {
     const resolved = await service.resolveSubscription(10);
     expect(resolved.features.vex_agent?.enabled).toBe(true);
     expect(resolved.features.vex_agent?.monthly_tool_calls_cap).toBe(9000);
+  });
+
+  describe('cuotas-ia-planes T5b', () => {
+    const impulsa = {
+      id: 50,
+      code: 'vendix-impulsa-monthly',
+      billing_cycle: 'monthly',
+      ai_feature_flags: {
+        text_generation: { enabled: true, monthly_tokens_cap: 777 },
+      },
+      ai_tier: 'esencial',
+      ai_monthly_tokens: 50_000_000,
+      grace_period_soft_days: 1,
+      grace_period_hard_days: 2,
+    };
+    const trialPlan = {
+      id: 9,
+      code: 'trial-default',
+      is_default: true,
+      ai_feature_flags: {},
+      ai_tier: 'turbo',
+      ai_monthly_tokens: 1,
+      grace_period_soft_days: 5,
+      grace_period_hard_days: 10,
+      updated_at: new Date('2026-04-01T00:00:00Z'),
+    };
+
+    it('a trial reflects Vendix Impulsa: capabilities from Impulsa, identity from the trial (R31, R34)', async () => {
+      prismaMock.subscription_plans = {
+        findMany: jest.fn().mockResolvedValue([impulsa]),
+      };
+      prismaMock.store_subscriptions.findUnique.mockResolvedValue(
+        makeSubscription({
+          state: 'trial',
+          plan: trialPlan,
+          paid_plan: null,
+          plan_id: 9,
+          current_period_start: new Date('2026-12-01T05:00:00Z'),
+        }),
+      );
+
+      const r = await service.resolveSubscription(10);
+
+      expect(prismaMock.subscription_plans.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { code: { startsWith: 'vendix-impulsa' }, state: 'active' },
+        }),
+      );
+      expect(r.planCode).toBe('trial-default');
+      expect(r.gracePeriodSoftDays).toBe(5);
+      expect(r.capabilityPlanId).toBe(50);
+      expect(r.capabilityPlanCode).toBe('vendix-impulsa-monthly');
+      expect(r.features.text_generation).toEqual(
+        expect.objectContaining({ monthly_tokens_cap: 777 }),
+      );
+      expect(r.aiPool).toEqual(
+        expect.objectContaining({ tier: 'esencial', monthly_tokens: 50_000_000 }),
+      );
+      // Week and month count from the trial start (R29).
+      expect(r.currentPeriodStart).toEqual(new Date('2026-12-01T05:00:00Z'));
+    });
+
+    it('a paid plan is its own capability plan (no mirror read)', async () => {
+      prismaMock.subscription_plans = { findMany: jest.fn() };
+      prismaMock.store_subscriptions.findUnique.mockResolvedValue(makeSubscription());
+      const r = await service.resolveSubscription(10);
+      expect(prismaMock.subscription_plans.findMany).not.toHaveBeenCalled();
+      expect(r.capabilityPlanCode).toBe('core-free');
+    });
+
+    it('Vex and Vexi are on in every plan (R32)', async () => {
+      prismaMock.store_subscriptions.findUnique.mockResolvedValue(
+        makeSubscription({
+          plan: { ...makeSubscription().plan, ai_feature_flags: { vex_agent: { enabled: false } } },
+          paid_plan: { ...makeSubscription().plan, ai_feature_flags: { vex_agent: { enabled: false } } },
+        }),
+      );
+      const r = await service.resolveSubscription(10);
+      expect(r.features.vex_agent?.enabled).toBe(true);
+      expect(r.features.streaming_chat?.enabled).toBe(true);
+      expect(r.features.tool_agents?.enabled).toBe(true);
+    });
+
+    it('API plan (is_api_plan, read tolerantly) has no AI pool (R33)', async () => {
+      const api = { ...makeSubscription().plan, is_api_plan: true, ai_tier: 'turbo' };
+      prismaMock.store_subscriptions.findUnique.mockResolvedValue(
+        makeSubscription({ plan: api, paid_plan: api }),
+      );
+      const r = await service.resolveSubscription(10);
+      expect(r.aiPool).toEqual(
+        expect.objectContaining({ tier: null, monthly_tokens: 0, window_tokens: 0 }),
+      );
+    });
   });
 });

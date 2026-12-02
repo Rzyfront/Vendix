@@ -5,6 +5,13 @@ import {
   aiPoolLimitsFromPlan,
   mergeAiPoolLimits,
 } from '../types/ai-pool';
+import {
+  TRIAL_MIRROR_ORDER_BY,
+  TRIAL_MIRROR_WHERE,
+  isTrialPlan,
+  pickTrialMirror,
+} from '../types/trial-mirror';
+import { withAgentsOn } from '../types/agents-always-on';
 import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import {
@@ -41,6 +48,8 @@ interface CachedPayload {
   /** Absent in payloads cached before the AI pool: treated as a miss. */
   aiPool?: AiPoolLimits | null;
   currentPeriodStart?: string | null;
+  capabilityPlanId?: number | null;
+  capabilityPlanCode?: string | null;
 }
 
 /**
@@ -123,6 +132,8 @@ export class SubscriptionResolverService {
       // Payload cached by a previous release: re-resolve so the AI pool of
       // an x5/x10 plan is never read as the Esencial fallback.
       if (payload.found && payload.aiPool === undefined) return null;
+      // Same for the trial mirror (cuotas-ia-planes S9).
+      if (payload.found && payload.capabilityPlanCode === undefined) return null;
       return {
         found: payload.found,
         storeId: payload.storeId,
@@ -146,6 +157,8 @@ export class SubscriptionResolverService {
         currentPeriodStart: payload.currentPeriodStart
           ? new Date(payload.currentPeriodStart)
           : null,
+        capabilityPlanId: payload.capabilityPlanId ?? null,
+        capabilityPlanCode: payload.capabilityPlanCode ?? null,
       };
     } catch (err) {
       this.logger.warn(
@@ -183,6 +196,8 @@ export class SubscriptionResolverService {
         currentPeriodStart: resolved.currentPeriodStart
           ? resolved.currentPeriodStart.toISOString()
           : null,
+        capabilityPlanId: resolved.capabilityPlanId ?? null,
+        capabilityPlanCode: resolved.capabilityPlanCode ?? null,
       };
       await this.redis.set(
         this.cacheKey(storeId),
@@ -263,7 +278,17 @@ export class SubscriptionResolverService {
       };
     }
 
-    const baseFeatures = this.coerceFeatures(effectivePlan.ai_feature_flags);
+    // cuotas-ia-planes S9 (R31, R34): a trial plan REFLECTS Vendix Impulsa
+    // for every capability (AI flags, AI pool, switches read by code/id);
+    // its identity (code, grace, billing) stays the trial's.
+    const capabilityPlan = isTrialPlan(effectivePlan)
+      ? ((await this.findTrialMirror()) ?? effectivePlan)
+      : effectivePlan;
+
+    // cuotas-ia-planes S10 (R32): Vex and Vexi are on in every plan.
+    const baseFeatures = withAgentsOn(
+      this.coerceFeatures(capabilityPlan.ai_feature_flags),
+    );
     let features: ResolvedFeatures = baseFeatures;
 
     // 2. Partner override: restriction-only. Never enable above base, never
@@ -313,13 +338,33 @@ export class SubscriptionResolverService {
       // AI pool windows (week, month) count from the payment date; in a
       // trial this is the trial start (R16, R29).
       currentPeriodStart: sub.current_period_start,
+      capabilityPlanId: capabilityPlan.id,
+      capabilityPlanCode: capabilityPlan.code,
       aiPool: mergeAiPoolLimits(
-        aiPoolLimitsFromPlan(effectivePlan),
+        aiPoolLimitsFromPlan(capabilityPlan),
         overlayActive && sub.promotional_plan
           ? aiPoolLimitsFromPlan(sub.promotional_plan)
           : null,
       ),
     };
+  }
+
+  /** Active Vendix Impulsa row a trial reflects; `null` when none. */
+  private async findTrialMirror() {
+    try {
+      const rows = await this.prisma.subscription_plans.findMany({
+        where: TRIAL_MIRROR_WHERE,
+        orderBy: TRIAL_MIRROR_ORDER_BY,
+        take: 10,
+      });
+      return pickTrialMirror(rows);
+    } catch (err) {
+      // The trial keeps its own plan: never fail the resolution for this.
+      this.logger.warn(
+        `trial mirror read failed: ${(err as Error).message}`,
+      );
+      return null;
+    }
   }
 
   /**
