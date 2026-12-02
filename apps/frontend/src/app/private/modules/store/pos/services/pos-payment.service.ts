@@ -11,7 +11,10 @@ import {
 import { PaymentMethodsCatalogService } from '../../../../../shared/services/payment-methods-catalog.service';
 import { PosCashRegisterService } from './pos-cash-register.service';
 import { CartItem, CartState, fulfillmentModeForLine } from '../models/cart.model';
-import { findUnscheduledStationLine } from './pos-station-booking.service';
+import {
+  findUnscheduledStationLine,
+  newBookingBlock,
+} from './pos-station-booking.service';
 import {
   resolveLineUnits,
   resolveSaleUnitSnapshot,
@@ -282,10 +285,25 @@ export class PosPaymentService {
   private mapCartItemsForPos(
     cartState: CartState,
     forceTakeaway = false,
+    hasOrderId: boolean = cartState.linkedOrderId != null,
   ): any[] {
-    return cartState.items.map((item) =>
-      this.mapCartItemForPos(item, forceTakeaway),
-    );
+    // QUI-1089 — a sale that creates its order carries the schedule of each
+    // service line (`booking`): the backend creates the reservations in the
+    // same transaction. An order already in progress (the sale sends
+    // `order_id`) gets them through `PUT /items` instead, so it sends none.
+    const carriesBookings = !hasOrderId;
+    return cartState.items.map((item) => {
+      const mapped = this.mapCartItemForPos(item, forceTakeaway);
+      const booking = carriesBookings ? newBookingBlock(item) : undefined;
+      return booking ? { ...mapped, booking } : mapped;
+    });
+  }
+
+  /** Saved booking ids of the cart; schedules not created yet (id 0) are excluded. */
+  private savedBookingIds(cartState: CartState): number[] {
+    return (cartState.pendingBookings ?? [])
+      .map((b) => Number(b.id))
+      .filter((id) => Number.isFinite(id) && id > 0);
   }
 
   private getAppliedPromotionIds(cartState: CartState): number[] {
@@ -703,7 +721,7 @@ export class PosPaymentService {
       update_inventory: true,
       coupon_id: cartState.appliedCoupon?.id,
       coupon_code: cartState.appliedCoupon?.code,
-      booking_ids: cartState.pendingBookings?.map(b => b.id) || [],
+      booking_ids: this.savedBookingIds(cartState),
       // Bug 1 / Obj 4 (Fase K): when the cashier opened/selected a
       // table from the inline picker in `pos-payment-interface`, the
       // backend closes out the table's existing draft order instead
@@ -848,7 +866,11 @@ export class PosPaymentService {
       // QUI-653 — el envío (recoger en tienda o domicilio) siempre se empaca
       // para llevar: estampa `is_takeaway` en todas las líneas para que el
       // ticket KDS lo muestre. Esta función solo sirve al flujo de envío.
-      items: this.mapCartItemsForPos(cartState, true),
+      items: this.mapCartItemsForPos(
+        cartState,
+        true,
+        (editingOrderId ?? cartState.linkedOrderId) != null,
+      ),
       subtotal: Number(
         parseFloat(cartState.summary.subtotal.toString()).toFixed(2),
       ),
@@ -893,7 +915,7 @@ export class PosPaymentService {
       update_inventory: true,
       coupon_id: cartState.appliedCoupon?.id,
       coupon_code: cartState.appliedCoupon?.code,
-      booking_ids: cartState.pendingBookings?.map(b => b.id) || [],
+      booking_ids: this.savedBookingIds(cartState),
     };
 
     if (creditConfig) {
@@ -1043,7 +1065,7 @@ export class PosPaymentService {
       update_inventory: true,
       coupon_id: cartState.appliedCoupon?.id,
       coupon_code: cartState.appliedCoupon?.code,
-      booking_ids: cartState.pendingBookings?.map(b => b.id) || [],
+      booking_ids: this.savedBookingIds(cartState),
     };
 
     return this.http.post<any>(this.apiUrl, credit_data).pipe(
@@ -1134,7 +1156,7 @@ export class PosPaymentService {
       update_inventory: true,
       coupon_id: cartState.appliedCoupon?.id,
       coupon_code: cartState.appliedCoupon?.code,
-      booking_ids: cartState.pendingBookings?.map(b => b.id) || [],
+      booking_ids: this.savedBookingIds(cartState),
       installment_terms: {
         num_installments: creditConfig.num_installments,
         frequency: creditConfig.frequency,

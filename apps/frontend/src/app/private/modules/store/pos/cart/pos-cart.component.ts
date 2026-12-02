@@ -26,7 +26,7 @@ import { PosSessionStatusBarComponent } from '../components/pos-session-status-b
 import { PosCashRegisterService } from '../services/pos-cash-register.service';
 import { BookingSchedulerModalComponent } from '../../../../../shared/components/booking-scheduler-modal/booking-scheduler-modal.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
-import { scheduleStationLineFromCart } from '../utils/schedule-station-line.util';
+import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { PosCustomerTierButtonComponent } from '../components/pos-customer-tier-button.component';
 import type { CustomerTierRef } from '../utils/customer-tier-prompt.util';
@@ -2398,9 +2398,8 @@ private cartService = inject(PosCartService);
       const next = new Map<string, any>();
       this.cartBookingsByItemId.set(next);
       this.bookingsChanged.emit(next);
-      // QUI-970 — "Vaciar" is an abandonment: release station bookings too.
       this.cartService
-        .abandonCart()
+        .clearCart()
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
           next: () => {
@@ -2479,41 +2478,51 @@ private cartService = inject(PosCartService);
       product_variant_id: target.variant_id ?? booking.product_variant_id ?? null,
       cart_item_id: target.id,
     };
-    // QUI-970: station lines persist the booking NOW — the payments gate
-    // needs a booking with a live allocation before charging. On error
-    // the scheduler stays open so the cashier picks another slot.
-    // QUI-649 (option B): on a free cart the backend creates the booking
-    // with its order and the POS adopts it (this line is replaced by the
-    // order's service line, the others are carried over). Compensation
-    // lives in PosCartService.scheduleStationBooking.
-    if (target.product?.requires_station === true) {
-      scheduleStationLineFromCart({
-        cartService: this.cartService,
-        destroyRef: this.destroyRef,
-        toast: this.toastService,
-        busy: this.stationPersistBusy,
-        itemId: target.id,
-        block: {
-          ...enrichedBooking,
-          customer_id:
-            booking.customer_id ??
-            booking.customer?.id ??
-            this.cartState()?.customer?.id ??
-            null,
-        },
-        fallbackCustomerId: this.cartState()?.customer?.id ?? null,
-        blocks: this.cartBookingsByItemId,
-        emit: (next) => this.bookingsChanged.emit(next),
-        onAdopted: () => this.closeScheduler(),
-        onAttached: (bookingId) =>
-          this.attachScheduledBooking(target, booking, {
-            ...enrichedBooking,
-            booking_id: bookingId,
-          }),
-      });
+    // QUI-1089: scheduling only stores the schedule on the cart line; the
+    // reservation is created together with the order. Moving a saved
+    // booking is the only immediate call. On error the scheduler stays open
+    // so the cashier picks another slot, and the cart is untouched.
+    const block = {
+      ...enrichedBooking,
+      customer_id:
+        booking.customer_id ??
+        booking.customer?.id ??
+        this.cartState()?.customer?.id ??
+        null,
+    };
+    const isNewStationBooking =
+      target.product?.requires_station === true &&
+      !(Number(booking.booking_id ?? booking.id ?? 0) > 0);
+    const blocker = isNewStationBooking
+      ? this.cartService.stationBookingOrderBlocker(target.id)
+      : null;
+    if (blocker) {
+      this.toastService.error(blocker);
       return;
     }
-    this.attachScheduledBooking(target, booking, enrichedBooking);
+    this.stationPersistBusy.set(true);
+    this.cartService
+      .scheduleServiceLine({ block, replacesItemId: target.id })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ bookingId }) => {
+          this.stationPersistBusy.set(false);
+          this.attachScheduledBooking(
+            target,
+            booking,
+            bookingId > 0
+              ? { ...enrichedBooking, booking_id: bookingId }
+              : enrichedBooking,
+          );
+        },
+        error: (err) => {
+          this.stationPersistBusy.set(false);
+          this.toastService.error(
+            extractApiErrorMessage(err) ||
+              'No se pudo agendar el servicio. Elige otro horario.',
+          );
+        },
+      });
   }
 
   private attachScheduledBooking(
@@ -2525,7 +2534,6 @@ private cartService = inject(PosCartService);
     const next = new Map(this.cartBookingsByItemId());
     next.set(target.id, enrichedBooking);
     this.cartBookingsByItemId.set(next);
-    target.booking = enrichedBooking;
     // CP-POS-SVC-BOOKING-001 — bubble up so parent POS shell attaches booking block to cart line
     this.bookingsChanged.emit(next);
     this.cartService
