@@ -424,6 +424,12 @@
               placeholder="Selecciona una o varias categorías..."
               size="sm"
             />
+            @if (categoriesRequiredError(); as categoriesError) {
+              <p class="flex items-center gap-1 text-[11px] leading-tight text-red-600" role="alert">
+                <app-icon name="alert-circle" [size]="12" class="shrink-0" />
+                {{ categoriesError }}.
+              </p>
+            }
           </div>
         }
 

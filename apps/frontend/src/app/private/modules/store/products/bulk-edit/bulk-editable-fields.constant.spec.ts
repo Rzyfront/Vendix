@@ -25,6 +25,7 @@ import {
   findInvalidPriceAdjustments,
   findInvalidRoundTo,
   hasMissingBulkBrand,
+  hasMissingBulkCategories,
 } from './products-bulk-edit-page.component';
 import { describeBulkFailure } from './bulk-confirm-modal.component';
 import {
@@ -34,6 +35,7 @@ import {
 import { BulkChangesPanelComponent } from './bulk-changes-panel.component';
 import {
   isMissingBulkBrand,
+  isMissingBulkCategories,
   isValidOptionalRoundTo,
   isValidRelativeAdjustmentValue,
 } from './bulk-editable-fields.constant';
@@ -264,6 +266,66 @@ describe('QUI-753 — «Asignar marca» sin marca elegida', () => {
     fixture.componentRef.setInput('active', false);
     fixture.detectChanges();
     expect(component.brandRequiredError()).toBeNull();
+    fixture.destroy();
+  });
+});
+
+// Review #1482 r7 P3-2: «Categorías» activo sin categorías no se omite en silencio.
+describe('QUI-753 — «Categorías» sin ninguna categoría elegida', () => {
+  it('isMissingBulkCategories: los tres modos exigen al menos una categoría válida', () => {
+    for (const mode of ['add', 'remove', 'replace']) {
+      expect(isMissingBulkCategories({ mode, ids: [] })).toBeTrue();
+      expect(isMissingBulkCategories({ mode, ids: [0, null, ''] })).toBeTrue();
+      expect(isMissingBulkCategories({ mode, ids: [4] })).toBeFalse();
+      expect(isMissingBulkCategories({ mode, ids: ['4'] })).toBeFalse();
+    }
+    expect(isMissingBulkCategories(null)).toBeTrue();
+  });
+
+  it('hasMissingBulkCategories solo bloquea con «Categorías» activa y disponible', () => {
+    const form = { category_action: { mode: 'replace', ids: [] }, is_sellable: false };
+    const all = new Set(['category_action', 'is_sellable']);
+    expect(hasMissingBulkCategories(all, all, form)).toBeTrue();
+    expect(hasMissingBulkCategories(new Set(['is_sellable']), all, form)).toBeFalse();
+    expect(
+      hasMissingBulkCategories(all, new Set(['is_sellable']), form),
+    ).toBeFalse();
+    expect(
+      hasMissingBulkCategories(all, all, {
+        ...form,
+        category_action: { mode: 'replace', ids: [2] },
+      }),
+    ).toBeFalse();
+  });
+
+  it('el control avisa «Elige al menos una categoría» bajo el selector hasta elegir una', () => {
+    const form = buildChangesForm();
+    TestBed.configureTestingModule({ imports: [BulkEditFieldControlComponent] });
+    TestBed.overrideComponent(BulkEditFieldControlComponent, {
+      set: { template: '', imports: [] },
+    });
+    const fixture = TestBed.createComponent(BulkEditFieldControlComponent);
+    fixture.componentRef.setInput(
+      'field',
+      findBulkEditableField('category_action') as BulkEditableField,
+    );
+    fixture.componentRef.setInput('form', form);
+    fixture.componentRef.setInput('active', true);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+
+    expect(component.categoriesRequiredError()).toBe(
+      'Elige al menos una categoría',
+    );
+    form.get(['category_action', 'ids'])!.setValue([3]);
+    expect(component.categoriesRequiredError()).toBeNull();
+    form.get(['category_action', 'ids'])!.setValue([]);
+    expect(component.categoriesRequiredError()).toBe(
+      'Elige al menos una categoría',
+    );
+    fixture.componentRef.setInput('active', false);
+    fixture.detectChanges();
+    expect(component.categoriesRequiredError()).toBeNull();
     fixture.destroy();
   });
 });

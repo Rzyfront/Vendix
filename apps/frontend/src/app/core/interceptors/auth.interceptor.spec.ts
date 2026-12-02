@@ -234,6 +234,34 @@ describe('authInterceptorFn', () => {
       expect(sessionServiceSpy.terminateSession).not.toHaveBeenCalled();
     });
 
+    // Review #1482 r7 P3-3: un 4xx de negocio en el reintento (p. ej. 409 de
+    // conflicto en cualquier pantalla) llega al llamante y no cierra la sesión.
+    it('propaga el error del reintento (4xx de negocio) sin cerrar la sesión', () => {
+      authServiceSpy.refreshToken.and.returnValue(
+        of({ data: { access_token: 'new-token' } }) as any,
+      );
+
+      let captured: unknown = null;
+      httpClient.patch(`${API}/test`, {}).subscribe({
+        error: (err: unknown) => (captured = err),
+      });
+
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush(
+          { message: 'Conflicto' },
+          { status: 409, statusText: 'Conflict' },
+        );
+
+      expect(captured instanceof HttpErrorResponse).toBeTrue();
+      expect((captured as HttpErrorResponse).status).toBe(409);
+      expect(sessionServiceSpy.terminateSession).not.toHaveBeenCalled();
+      httpMock.expectNone(`${API}/test`);
+    });
+
     it('reintento con 401 cierra la sesión', () => {
       authServiceSpy.refreshToken.and.returnValue(
         of({ data: { access_token: 'new-token' } }) as any,

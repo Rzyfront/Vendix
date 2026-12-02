@@ -101,11 +101,13 @@ import {
 } from './bulk-selection-panel.component';
 import {
   BULK_BRAND_REQUIRED_MESSAGE,
+  BULK_CATEGORIES_REQUIRED_MESSAGE,
   BULK_EDITABLE_FIELDS,
   BULK_RELATIVE_VALUE_REQUIRED_MESSAGE,
   BULK_ROUND_TO_INVALID_MESSAGE,
   findBulkEditableField,
   isMissingBulkBrand,
+  isMissingBulkCategories,
   isValidOptionalRoundTo,
   isValidRelativeAdjustmentValue,
   getBulkEditProductTypeOptions,
@@ -492,13 +494,23 @@ export class ProductsBulkEditPageComponent {
     ),
   );
 
+  /** QUI-753 (review r7 P3-2) — «Categorías» activo sin categoría elegida. */
+  readonly categoriesMissing = computed<boolean>(() =>
+    hasMissingBulkCategories(
+      this.activeFields(),
+      this.availableFieldKeys(),
+      this.formValue(),
+    ),
+  );
+
   readonly canApply = computed<boolean>(
     () =>
       this.selectedCount() > 0 &&
       this.changedFieldKeys().length > 0 &&
       this.invalidAdjustmentFields().length === 0 &&
       this.invalidRoundToFields().length === 0 &&
-      !this.brandMissing(),
+      !this.brandMissing() &&
+      !this.categoriesMissing(),
   );
 
   readonly headerActions = computed<StickyHeaderActionButton[]>(() => [
@@ -533,6 +545,11 @@ export class ProductsBulkEditPageComponent {
     if (this.brandMissing()) {
       const label = findBulkEditableField('brand_action')?.label ?? 'Marca';
       return `${BULK_BRAND_REQUIRED_MESSAGE} en ${label}`;
+    }
+    if (this.categoriesMissing()) {
+      const label =
+        findBulkEditableField('category_action')?.label ?? 'Categorías';
+      return `${BULK_CATEGORIES_REQUIRED_MESSAGE} en ${label}`;
     }
     if (this.changedFieldKeys().length === 0) {
       return 'Activa al menos una configuración para aplicar';
@@ -1227,6 +1244,22 @@ export function hasMissingBulkBrand(
     return false;
   }
   return isMissingBulkBrand(formValue['brand_action']);
+}
+
+/**
+ * QUI-753 (review r7 P3-2) — «Categorías» activa y disponible sin ninguna
+ * categoría elegida. `coerceBulkPriceTierAction` la omitiría del payload, así
+ * que la página avisa y bloquea la aplicación, igual que con la marca.
+ */
+export function hasMissingBulkCategories(
+  active: ReadonlySet<string>,
+  available: ReadonlySet<string>,
+  formValue: Record<string, unknown>,
+): boolean {
+  if (!active.has('category_action') || !available.has('category_action')) {
+    return false;
+  }
+  return isMissingBulkCategories(formValue['category_action']);
 }
 
 /**

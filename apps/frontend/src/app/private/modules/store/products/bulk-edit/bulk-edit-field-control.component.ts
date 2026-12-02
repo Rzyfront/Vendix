@@ -61,10 +61,12 @@ import {
 } from '../../../../../shared/components/index';
 import {
   BULK_BRAND_REQUIRED_MESSAGE,
+  BULK_CATEGORIES_REQUIRED_MESSAGE,
   BULK_RELATIVE_VALUE_REQUIRED_MESSAGE,
   BULK_ROUND_TO_INVALID_MESSAGE,
   describeBulkEditIndustryRequirement,
   isMissingBulkBrand,
+  isMissingBulkCategories,
   isValidOptionalRoundTo,
   isValidRelativeAdjustmentValue,
 } from './bulk-editable-fields.constant';
@@ -136,6 +138,8 @@ export class BulkEditFieldControlComponent {
       const defaultMode = field.key === 'brand_action' ? 'set' : 'add';
       const brandIdControl =
         field.key === 'brand_action' ? form.get([field.key, 'id']) : null;
+      const categoryIdsControl =
+        field.key === 'category_action' ? form.get([field.key, 'ids']) : null;
 
       untracked(() => {
         this.priceOp.set(opControl?.value ?? 'set');
@@ -143,6 +147,7 @@ export class BulkEditFieldControlComponent {
         this.adjustValue.set(valueControl?.value ?? null);
         this.roundToValue.set(roundToControl?.value ?? null);
         this.brandId.set(brandIdControl?.value ?? null);
+        this.categoryIds.set(categoryIdsControl?.value ?? null);
       });
 
       const opSub = opControl?.valueChanges.subscribe((next: unknown) => {
@@ -169,12 +174,16 @@ export class BulkEditFieldControlComponent {
       const brandIdSub = brandIdControl?.valueChanges.subscribe(
         (next: unknown) => this.brandId.set(next),
       );
+      const categoryIdsSub = categoryIdsControl?.valueChanges.subscribe(
+        (next: unknown) => this.categoryIds.set(next),
+      );
       onCleanup(() => {
         opSub?.unsubscribe();
         modeSub?.unsubscribe();
         valueSub?.unsubscribe();
         roundToSub?.unsubscribe();
         brandIdSub?.unsubscribe();
+        categoryIdsSub?.unsubscribe();
       });
     });
 
@@ -411,6 +420,21 @@ export class BulkEditFieldControlComponent {
     this.field().key === 'brand_action' &&
     isMissingBulkBrand({ mode: this.actionMode(), id: this.brandId() })
       ? BULK_BRAND_REQUIRED_MESSAGE
+      : null,
+  );
+
+  /** Espejo de las categorías elegidas (alimentado por `valueChanges`). */
+  readonly categoryIds = signal<unknown>(null);
+
+  /**
+   * QUI-753 (review r7 P3-2) — «Categorías» activo sin ninguna categoría
+   * elegida: se avisa bajo el selector y la página bloquea la aplicación.
+   */
+  readonly categoriesRequiredError = computed<string | null>(() =>
+    this.active() &&
+    this.field().key === 'category_action' &&
+    isMissingBulkCategories({ ids: this.categoryIds() })
+      ? BULK_CATEGORIES_REQUIRED_MESSAGE
       : null,
   );
 

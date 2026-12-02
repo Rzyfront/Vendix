@@ -1101,6 +1101,29 @@ export function isMissingBulkBrand(raw: unknown): boolean {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// QUI-753 — «Categorías» activo sin ninguna categoría elegida
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Aviso bajo el selector cuando «Categorías» está activo sin categorías. */
+export const BULK_CATEGORIES_REQUIRED_MESSAGE = 'Elige al menos una categoría';
+
+/**
+ * `true` si el valor `{ mode, ids }` del control de categorías no trae ninguna
+ * categoría válida. Los tres modos (añadir, quitar, reemplazar) la necesitan:
+ * sin ella `coerceBulkPriceTierAction` omitiría el campo y el resto del lote se
+ * aplicaría sin avisar. La página avisa y bloquea la aplicación.
+ */
+export function isMissingBulkCategories(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object') return true;
+  const ids = (raw as { ids?: unknown }).ids;
+  if (!Array.isArray(ids)) return true;
+  return !ids.some((id) => {
+    const n = Number(id);
+    return id !== null && id !== '' && Number.isInteger(n) && n > 0;
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Guardas de compilación — el registro NO puede desviarse del contrato backend
 // ─────────────────────────────────────────────────────────────────────────────
 
