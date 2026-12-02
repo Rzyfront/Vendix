@@ -88,7 +88,7 @@ describe('HotelReservationStatusComponent (QUI-1063)', () => {
   it('QUI-1063c: rechazado con plazo para reenviar, dice hasta cuándo y ofrece «Pagar»', async () => {
     const { el, buttons, fixture } = await render({ ...base, rejection_reason: 'No se ve el valor' });
     expect(el.querySelector('[data-testid="hotel-receipt-resend"]')?.textContent?.trim()).toMatch(
-      /^Envía un nuevo comprobante con «Pagar» antes de .+\. Si no, la habitación se libera\.$/,
+      /^Envía un nuevo comprobante con «Pagar» antes del .+ \(hora del hotel\)\. Si no, la habitación se libera\.$/,
     );
     expect(el.querySelector('[data-testid="hotel-hold-until"]')).toBeNull();
     expect(buttons().some((b) => (b.textContent ?? '').trim() === 'Pagar')).toBeTrue();
@@ -97,8 +97,20 @@ describe('HotelReservationStatusComponent (QUI-1063)', () => {
 
   it('sin rechazo sigue diciendo «Paga antes de»', async () => {
     const { el, fixture } = await render(base);
-    expect(el.querySelector('[data-testid="hotel-hold-until"]')?.textContent?.trim()).toMatch(/^Paga antes de /);
+    expect(el.querySelector('[data-testid="hotel-hold-until"]')?.textContent?.trim()).toMatch(/^Paga antes del .+ \(hora del hotel\)$/);
     expect(el.querySelector('[data-testid="hotel-receipt-resend"]')).toBeNull();
+    fixture.destroy();
+  });
+
+  it('QUI-1063c (P3-6): la hora límite lleva el día y sale en la zona horaria del hotel, no la del navegador', async () => {
+    // 2099-01-01 00:00 UTC is still 31-dic at 7 p. m. in Bogotá.
+    const { el, fixture } = await render({
+      ...base,
+      rejection_reason: 'No se ve el valor',
+      timezone: 'America/Bogota',
+    });
+    const text = el.querySelector('[data-testid="hotel-receipt-resend"]')?.textContent?.replace(/\s+/g, ' ').trim();
+    expect(text).toMatch(/antes del miércoles, 31 de diciembre, 07:00 p\. m\. \(hora del hotel\)/);
     fixture.destroy();
   });
 

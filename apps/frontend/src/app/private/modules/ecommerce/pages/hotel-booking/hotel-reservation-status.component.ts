@@ -10,6 +10,7 @@ import { HotelBookingService, HotelReservation } from '../../services/hotel-book
 import { StoreUiService } from '../../services/store-ui.service';
 import { apiMessage, formatDateOnly } from './hotel-date.util';
 import { paymentPageUrl } from '../../../../../public/payment-request/return-path.util';
+import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
 
 const POLL_MS = 5000;
 const MAX_POLLS = 24; // ~2 minutes
@@ -54,10 +55,10 @@ const MAX_POLLS = 24; // ~2 minutes
                 @if (r.rejection_reason && r.can_resume) {
                   <!-- QUI-1063c (decision 7): a late rejection leaves a short window to resend. -->
                   <p data-testid="hotel-receipt-resend">
-                    Envía un nuevo comprobante con «Pagar» antes de {{ time }}. Si no, la habitación se libera.
+                    Envía un nuevo comprobante con «Pagar» antes del {{ time }} (hora del hotel). Si no, la habitación se libera.
                   </p>
                 } @else {
-                  <p data-testid="hotel-hold-until">Paga antes de {{ time }}</p>
+                  <p data-testid="hotel-hold-until">Paga antes del {{ time }} (hora del hotel)</p>
                 }
               }
               @if (polling()) {
@@ -136,11 +137,21 @@ export class HotelReservationStatusComponent implements OnInit {
     return !!until && Date.parse(until) <= Date.now();
   });
 
+  /**
+   * QUI-1063c (P3-6) — the deadline with its day, in the hotel's time zone
+   * (the guest may be elsewhere, and the window can cross midnight).
+   */
   readonly holdTime = computed(() => {
-    const until = this.reservation()?.hold_expires_at;
-    return until
-      ? new Date(until).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })
-      : null;
+    const r = this.reservation();
+    if (!r?.hold_expires_at) return null;
+    const timezone = r.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return formatStoreDateTime(r.hold_expires_at, timezone, {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
   });
 
   readonly statusLabel = computed(() => {
