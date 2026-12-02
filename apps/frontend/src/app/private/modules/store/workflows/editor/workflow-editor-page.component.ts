@@ -12,6 +12,7 @@ import {
 } from '../../../../../shared/components/index';
 import { ScrollableTab } from '../../../../../shared/components/scrollable-tabs/scrollable-tabs.component';
 import { PublishIssuesModalComponent } from '../components/publish-issues-modal.component';
+import { WorkflowAiPlanService } from '../services/workflow-ai-plan.service';
 import { WorkflowsApiService } from '../services/workflows-api.service';
 import { toWorkflowError } from '../utils/workflow-errors.util';
 import { downloadTextFile } from '../utils/workflow-labels.util';
@@ -167,6 +168,13 @@ function writePanelPref(panel: EditorPanel, collapsed: boolean): void {
           (json)="jsonOpen.set(true)"
         />
 
+        @if (aiLocked()) {
+          <app-alert-banner variant="warning" icon="sparkles" data-testid="ai-plan-locked-banner">
+            Este flujo tiene nodos de IA y tu plan no incluye «Nodos de IA en flujos»: queda inactivo y no se puede publicar ni encender. No se borró nada; mejora tu plan para activarlo.
+            <button type="button" class="ml-2 font-semibold underline" (click)="aiPlan.openPaywall()">Ver planes</button>
+          </app-alert-banner>
+        }
+
         @if (store.conflict()) {
           <app-alert-banner variant="warning" icon="alert-triangle" data-testid="conflict-banner">
             <span>Otro usuario modificó el borrador; recarga para ver sus cambios. Tus cambios sin guardar se descartarán.</span>
@@ -257,6 +265,14 @@ export class WorkflowEditorPageComponent implements OnInit {
   protected readonly store = inject(WorkflowEditorStore);
   private readonly lookups = inject(WorkflowEditorLookups);
   private readonly api = inject(WorkflowsApiService);
+  /** QUI-1094: plan switch «Nodos de IA en flujos». */
+  protected readonly aiPlan = inject(WorkflowAiPlanService);
+  /** The flow has AI nodes and the plan lacks the switch: inactive until upgraded. */
+  readonly aiLocked = computed(
+    () =>
+      !this.aiPlan.aiNodesEnabled() &&
+      (this.store.draft()?.stages ?? []).some((s) => s.type === 'ai'),
+  );
   private readonly route = inject(ActivatedRoute);
   private readonly dialog = inject(DialogService);
   private readonly planPaywall = inject(PlanPaywallService);
@@ -335,6 +351,7 @@ export class WorkflowEditorPageComponent implements OnInit {
       return;
     }
     this.lookups.load();
+    this.aiPlan.ensureLoaded();
     this.store.load(id);
   }
 

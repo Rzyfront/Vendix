@@ -29,6 +29,7 @@ import {
   WorkflowDefinitionRow,
   WorkflowInstanceRow,
 } from '../../interfaces/workflow.interfaces';
+import { WorkflowAiPlanService } from '../../services/workflow-ai-plan.service';
 import { WorkflowsApiService } from '../../services/workflows-api.service';
 import { toWorkflowError } from '../../utils/workflow-errors.util';
 import {
@@ -60,10 +61,14 @@ interface WorkflowStats {
   overdue: number;
 }
 
+/** QUI-1094: a flow with AI nodes on a plan without the switch. */
+const AI_LOCKED_BADGE = 'ai_locked';
+
 const BADGE_LABEL: Record<string, string> = {
   active: DEFINITION_STATUS_LABEL['active'],
   draft: DEFINITION_STATUS_LABEL['draft'],
   inactive: DEFINITION_STATUS_LABEL['archived'],
+  [AI_LOCKED_BADGE]: 'Inactivo · mejora tu plan',
 };
 
 @Component({
@@ -245,11 +250,21 @@ const BADGE_LABEL: Record<string, string> = {
       <div class="flex items-center gap-2" data-testid="enabled-cell">
         <app-toggle
           [checked]="row.enabled"
-          [disabled]="row.status === 'archived'"
+          [disabled]="row.status === 'archived' || !!row.ai_plan_locked"
           [ariaLabel]="'Interruptor de ' + row.name"
           (toggled)="setEnabled(row, $event)"
         />
-        @if (!row.enabled) {
+        @if (row.ai_plan_locked) {
+          <button
+            type="button"
+            class="rounded-full bg-warning/10 px-2 py-0.5 text-[11px] font-semibold text-warning"
+            title="Este flujo tiene nodos de IA y tu plan no incluye «Nodos de IA en flujos». No se borró nada: mejora tu plan para activarlo."
+            data-testid="ai-plan-locked"
+            (click)="aiPlan.openPaywall()"
+          >
+            Mejora tu plan
+          </button>
+        } @else if (!row.enabled) {
           <app-badge variant="warning" size="sm">Apagado</app-badge>
         }
       </div>
@@ -275,6 +290,8 @@ const BADGE_LABEL: Record<string, string> = {
 })
 export class WorkflowsPageComponent implements OnInit {
   private readonly api = inject(WorkflowsApiService);
+  /** QUI-1094: paywall of «Nodos de IA en flujos». */
+  protected readonly aiPlan = inject(WorkflowAiPlanService);
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
   private readonly router = inject(Router);
@@ -330,11 +347,20 @@ export class WorkflowsPageComponent implements OnInit {
   readonly definitionRows = computed<DefinitionView[]>(() =>
     this.definitions().map((row) => ({
       ...row,
-      status_badge:
-        row.status === 'active' ? 'active' : row.status === 'archived' ? 'inactive' : 'draft',
+      status_badge: row.ai_plan_locked
+        ? AI_LOCKED_BADGE
+        : row.status === 'active'
+          ? 'active'
+          : row.status === 'archived'
+            ? 'inactive'
+            : 'draft',
       version_text: this.versionText(row),
-      enabled: row.is_enabled !== false,
-      enabled_text: row.is_enabled !== false ? 'Encendido' : 'Apagado',
+      enabled: !row.ai_plan_locked && row.is_enabled !== false,
+      enabled_text: row.ai_plan_locked
+        ? 'Inactivo: tiene nodos de IA y tu plan no los incluye'
+        : row.is_enabled !== false
+          ? 'Encendido'
+          : 'Apagado',
     })),
   );
 
@@ -491,6 +517,7 @@ export class WorkflowsPageComponent implements OnInit {
         // Only the filter options: the list below reports its own load error.
         error: () => undefined,
       });
+    this.aiPlan.ensureLoaded();
     this.loadStats();
     this.load();
   }
@@ -622,6 +649,10 @@ export class WorkflowsPageComponent implements OnInit {
 
   /** P2.11: optimistic switch; the row goes back if the server refuses. */
   setEnabled(row: DefinitionView | WorkflowDefinitionRow, enabled: boolean): void {
+    if (enabled && row.ai_plan_locked) {
+      this.aiPlan.openPaywall();
+      return;
+    }
     this.patchEnabled(row.id, enabled);
     this.api
       .setDefinitionEnabled(row.id, enabled)

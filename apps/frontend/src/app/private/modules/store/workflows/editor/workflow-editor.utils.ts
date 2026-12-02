@@ -1,5 +1,6 @@
 import {
   OPS_BY_FIELD_TYPE,
+  WorkflowAiTask,
   WORKFLOW_KEY_PATTERN,
   WorkflowEndOutcome,
   WorkflowConditionGroup,
@@ -451,6 +452,13 @@ export function moveItem<T>(items: readonly T[], from: number, to: number): T[] 
   const [moved] = copy.splice(from, 1);
   copy.splice(to, 0, moved);
   return copy;
+}
+
+/** QUI-1094: default name of an AI node of the palette by its preset task. */
+export function aiNodeName(task: WorkflowAiTask): string {
+  if (task === 'draft' || task === 'summarize') return 'LLM';
+  if (task === 'classify' || task === 'decide') return 'Decisión IA';
+  return STAGE_TYPE_LABEL.ai;
 }
 
 // ─── Stage type changes (P2) ──────────────────────────────────────────

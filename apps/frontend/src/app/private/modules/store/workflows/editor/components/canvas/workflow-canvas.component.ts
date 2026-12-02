@@ -17,9 +17,11 @@ import {
 import {
   WORKFLOW_LIMITS,
   WorkflowConditionGroup,
+  WorkflowAiTask,
   WorkflowStageDef,
   WorkflowStageType,
 } from '../../../../../../../shared/workflows/contract/workflow-contract';
+import { WorkflowAiPlanService } from '../../../services/workflow-ai-plan.service';
 import { WorkflowEditorStore } from '../../workflow-editor.store';
 import { STAGE_TYPE_LABEL, outcomeText, removeAt } from '../../workflow-editor.utils';
 import { ConditionBuilderComponent } from '../condition-builder.component';
@@ -31,6 +33,7 @@ import {
   CANVAS_NODE_W,
   CanvasNode,
   CanvasPoint,
+  PaletteEntry,
   STAGE_PALETTE,
   clampPoint,
   computeCanvas,
@@ -104,7 +107,7 @@ interface PendingConnection {
   `],
   template: `
     <div class="flex flex-col gap-3" data-testid="workflow-canvas" (keydown.escape)="cancel()">
-      <app-canvas-palette [disabled]="atLimit()" (add)="addAt($event)" />
+      <app-canvas-palette [disabled]="atLimit()" [aiLocked]="!aiPlan.aiNodesEnabled()" (add)="addEntry($event)" />
 
       @if (armedName(); as name) {
         <div class="flex flex-wrap items-center gap-2 rounded-xl border border-primary/25 bg-primary/10 p-2 text-xs text-text-primary" role="status" data-testid="canvas-armed">
@@ -309,6 +312,8 @@ export class WorkflowCanvasComponent {
   private readonly dialog = inject(DialogService);
   private readonly toast = inject(ToastService);
   private readonly injector = inject(Injector);
+  /** QUI-1094: plan switch «Nodos de IA en flujos». */
+  protected readonly aiPlan = inject(WorkflowAiPlanService);
   private readonly surface = viewChild.required<ElementRef<HTMLElement>>('surface');
 
   readonly nodeW = CANVAS_NODE_W;
@@ -385,7 +390,13 @@ export class WorkflowCanvasComponent {
   // ─── Adding steps ───────────────────────────────────────────────────
 
   /** Adds a step: at `point` when dropped, else at the next free grid slot. */
-  addAt(type: WorkflowStageType, point?: CanvasPoint): void {
+  /** A palette entry: AI nodes go through the plan gate (paywall). */
+  addEntry(entry: PaletteEntry, point?: CanvasPoint): void {
+    if (entry.aiTask && !this.aiPlan.allowAiNode()) return;
+    this.addAt(entry.type, point, entry.aiTask);
+  }
+
+  addAt(type: WorkflowStageType, point?: CanvasPoint, aiTask?: WorkflowAiTask): void {
     if (this.atLimit()) {
       this.toast.error(`Un flujo admite hasta ${WORKFLOW_LIMITS.maxStages} etapas.`);
       return;
@@ -393,7 +404,7 @@ export class WorkflowCanvasComponent {
     const model = this.model();
     const frozen = missingPositions(model);
     const position = clampPoint(point ?? nextFreePosition(model.nodes));
-    const key = this.store.addStage(type);
+    const key = this.store.addStage(type, aiTask);
     if (!key) return;
     this.store.setStagePositions({ ...frozen, [key]: position });
     this.selectedEdge.set(null);
@@ -422,10 +433,10 @@ export class WorkflowCanvasComponent {
 
   onDrop(event: DragEvent): void {
     const raw = event.dataTransfer?.getData(PALETTE_DRAG_TYPE);
-    const entry = STAGE_PALETTE.find((e) => e.type === raw);
+    const entry = STAGE_PALETTE.find((e) => e.id === raw);
     if (!entry) return;
     event.preventDefault();
-    this.addAt(entry.type, dropPosition(this.local(event)));
+    this.addEntry(entry, dropPosition(this.local(event)));
   }
 
   // ─── Moving steps ───────────────────────────────────────────────────

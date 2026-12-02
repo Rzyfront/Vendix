@@ -13,6 +13,7 @@ import {
   WorkflowStageDef,
   WorkflowStageType,
 } from '../../../../../../../shared/workflows/contract/workflow-contract';
+import { WorkflowAiPlanService } from '../../../services/workflow-ai-plan.service';
 import { WorkflowEditorStore } from '../../workflow-editor.store';
 import { END_OUTCOME_LABEL, STAGE_TYPE_LABEL, retypeStage } from '../../workflow-editor.utils';
 
@@ -81,6 +82,7 @@ const END_OPTIONS = WORKFLOW_END_OUTCOMES.map((o) => ({ value: o, label: END_OUT
 })
 export class StageGeneralTabComponent {
   protected readonly store = inject(WorkflowEditorStore);
+  private readonly aiPlan = inject(WorkflowAiPlanService);
   readonly stage = input.required<WorkflowStageDef>();
 
   readonly typeOptions = TYPE_OPTIONS;
@@ -130,6 +132,8 @@ export class StageGeneralTabComponent {
   /** Changing the type drops what the new type cannot hold and sets its default config. */
   changeType(value: string | number | null): void {
     const type = value as WorkflowStageType;
+    // QUI-1094: turning a step into an AI node needs the plan switch.
+    if (type === 'ai' && this.stage().type !== 'ai' && !this.aiPlan.allowAiNode()) return;
     const fields = this.store.draft()?.fields ?? [];
     this.store.updateStage(this.stage().key, (s) => retypeStage(s, type, fields));
   }

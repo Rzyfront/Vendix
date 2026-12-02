@@ -6,6 +6,7 @@ import { Router, provideRouter } from '@angular/router';
 import { provideMockStore } from '@ngrx/store/testing';
 import { NEVER, Observable, of, throwError } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components/index';
+import { WorkflowAiPlanService } from '../../services/workflow-ai-plan.service';
 import { WorkflowsApiService } from '../../services/workflows-api.service';
 import { WorkflowsPageComponent } from './workflows-page.component';
 
@@ -16,6 +17,7 @@ describe('WorkflowsPageComponent', () => {
   let fixture: ComponentFixture<WorkflowsPageComponent>;
   let api: jasmine.SpyObj<WorkflowsApiService>;
   let toast: jasmine.SpyObj<ToastService>;
+  let aiPlan: jasmine.SpyObj<WorkflowAiPlanService>;
 
   const text = () => (fixture.nativeElement as HTMLElement).textContent ?? '';
   const render = async () => {
@@ -36,6 +38,7 @@ describe('WorkflowsPageComponent', () => {
     api.listDefinitions.and.returnValue(of(list([row])) as never);
     api.listInstances.and.returnValue(of(list([])) as never);
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']);
+    aiPlan = jasmine.createSpyObj('WorkflowAiPlanService', ['ensureLoaded', 'openPaywall', 'allowAiNode']);
     TestBed.configureTestingModule({
       imports: [WorkflowsPageComponent],
       providers: [
@@ -44,6 +47,7 @@ describe('WorkflowsPageComponent', () => {
         provideHttpClientTesting(),
         { provide: WorkflowsApiService, useValue: api },
         { provide: ToastService, useValue: toast },
+        { provide: WorkflowAiPlanService, useValue: aiPlan },
         provideRouter([]),
         provideMockStore({ initialState: { tenant: { domainConfig: null } } }),
       ],
@@ -167,6 +171,37 @@ describe('WorkflowsPageComponent', () => {
     api.listDefinitions.and.returnValue(of(list([{ ...row, is_enabled: false }])) as never);
     await render();
     expect(text()).toContain('Apagado');
+  });
+
+  describe('QUI-1094: flujo con nodos de IA y plan sin el interruptor', () => {
+    const locked = { ...row, is_enabled: true, ai_plan_locked: true };
+
+    it('se ve inactivo con el aviso de mejorar plan y el interruptor bloqueado', async () => {
+      api.listDefinitions.and.returnValue(of(list([locked])) as never);
+      await render();
+      const view = fixture.componentInstance.definitionRows()[0];
+      expect(view.status_badge).toBe('ai_locked');
+      expect(view.enabled).toBeFalse();
+      expect(view.enabled_text).toContain('nodos de IA');
+      expect(text()).toContain('Inactivo · mejora tu plan');
+      expect(aiPlan.ensureLoaded).toHaveBeenCalled();
+    });
+
+    it('intentar encenderlo abre el paywall y no llama al servidor', async () => {
+      api.listDefinitions.and.returnValue(of(list([locked])) as never);
+      await render();
+      const c = fixture.componentInstance;
+      c.setEnabled(c.definitionRows()[0], true);
+      expect(api.setDefinitionEnabled).not.toHaveBeenCalled();
+      expect(aiPlan.openPaywall).toHaveBeenCalled();
+    });
+
+    it('un flujo sin nodos de IA no cambia', async () => {
+      await render();
+      const view = fixture.componentInstance.definitionRows()[0];
+      expect(view.status_badge).toBe('active');
+      expect(view.enabled).toBeTrue();
+    });
   });
 
   it('"Nuevo flujo" pide solo el nombre y abre el editor del flujo creado', async () => {
