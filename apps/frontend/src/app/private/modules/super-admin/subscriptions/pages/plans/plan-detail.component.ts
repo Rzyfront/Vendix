@@ -112,6 +112,26 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
                 </h2>
                 <p class="text-text-primary">{{ concurrentSessionsLabel() }}</p>
               </div>
+              <div>
+                <h2 class="text-sm font-medium text-text-secondary mb-1">Impuesto</h2>
+                <p class="text-text-primary" data-testid="plan-tax-rate">
+                  {{ plan()!.tax_rate_pct ? plan()!.tax_rate_pct + ' %' : '0 % (exento)' }}
+                </p>
+              </div>
+              <div>
+                <h2 class="text-sm font-medium text-text-secondary mb-1">Plan de API</h2>
+                <p class="text-text-primary" data-testid="plan-api-plan">
+                  {{ plan()!.is_api_plan ? 'Sí' : 'No' }}
+                </p>
+              </div>
+              <div>
+                <h2 class="text-sm font-medium text-text-secondary mb-1">
+                  Términos y condiciones
+                </h2>
+                <p class="text-text-primary" data-testid="plan-terms">
+                  {{ plan()!.terms_text ? 'Versión ' + plan()!.terms_version : 'Sin términos' }}
+                </p>
+              </div>
             </div>
 
             <div>

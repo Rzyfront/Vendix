@@ -1,4 +1,4 @@
-import { Component, input, output, inject, signal, model, DestroyRef } from '@angular/core';
+import { Component, input, output, inject, signal, model, computed, DestroyRef } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
   ModalComponent,
@@ -15,6 +15,9 @@ interface PlanOption {
   base_price: number;
   billing_cycle: string;
   is_current?: boolean;
+  /** Plan terms; when present the change requires accepting them. */
+  terms_text?: string | null;
+  terms_version?: number;
 }
 
 interface ProrationPreview {
@@ -158,6 +161,27 @@ interface ProrationPreview {
           </div>
         }
 
+        @if (preview() && selectedTerms(); as terms) {
+          <div class="space-y-2" data-testid="change-plan-terms">
+            <p class="text-sm font-semibold text-text-primary">Términos y condiciones del plan</p>
+            <div
+              class="max-h-48 overflow-y-auto rounded-lg border border-border p-3 text-xs text-text-secondary leading-relaxed whitespace-pre-line"
+            >{{ terms.text }}</div>
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                [checked]="termsAccepted()"
+                (change)="toggleTerms($event)"
+                data-testid="change-plan-terms-checkbox"
+                class="w-4 h-4 rounded border-border text-primary focus:ring-primary shrink-0"
+              />
+              <span class="text-xs text-text-secondary leading-tight">
+                Leí y acepto los términos y condiciones del plan.
+              </span>
+            </label>
+          </div>
+        }
+
         @if (error()) {
           <div class="p-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
             {{ error() }}
@@ -173,7 +197,12 @@ interface ProrationPreview {
           </app-button>
         }
         @if (preview()) {
-          <app-button variant="primary" [loading]="submitting()" (clicked)="confirmChange()">
+          <app-button
+            variant="primary"
+            [loading]="submitting()"
+            [disabled]="!!selectedTerms() && !termsAccepted()"
+            (clicked)="confirmChange()"
+          >
             Confirmar Cambio
           </app-button>
         }
@@ -203,6 +232,13 @@ export class ChangePlanModalComponent {
   readonly selectedPlanId = signal<number | null>(null);
   readonly preview = signal<ProrationPreview | null>(null);
   readonly error = signal<string | null>(null);
+  readonly termsAccepted = signal(false);
+  /** Terms of the selected plan, or null when the plan has none. */
+  readonly selectedTerms = computed<{ text: string; version: number } | null>(() => {
+    const plan = this.plans().find((p) => p.id === this.selectedPlanId());
+    const text = plan?.terms_text?.trim() ?? '';
+    return text ? { text, version: plan?.terms_version ?? 0 } : null;
+  });
 
   ngOnInit(): void {
     this.currencyService.loadCurrency();
@@ -212,6 +248,7 @@ export class ChangePlanModalComponent {
     this.preview.set(null);
     this.selectedPlanId.set(null);
     this.error.set(null);
+    this.termsAccepted.set(false);
     this.isOpen.set(true);
     this.loadPlans();
   }
@@ -221,6 +258,7 @@ export class ChangePlanModalComponent {
     this.preview.set(null);
     this.selectedPlanId.set(null);
     this.error.set(null);
+    this.termsAccepted.set(false);
   }
 
   private loadPlans(): void {
@@ -249,6 +287,7 @@ export class ChangePlanModalComponent {
   selectPlan(plan: PlanOption): void {
     if (plan.is_current) return;
     this.selectedPlanId.set(plan.id);
+    this.termsAccepted.set(false);
     this.preview.set(null);
     this.error.set(null);
   }
@@ -278,14 +317,29 @@ export class ChangePlanModalComponent {
       });
   }
 
+  toggleTerms(event: Event): void {
+    const target = event.target as HTMLInputElement | null;
+    this.termsAccepted.set(!!target?.checked);
+  }
+
   confirmChange(): void {
     const planId = this.selectedPlanId();
     if (!planId) return;
+    const terms = this.selectedTerms();
+    if (terms && !this.termsAccepted()) {
+      this.error.set('Debes aceptar los términos y condiciones del plan');
+      return;
+    }
 
     this.submitting.set(true);
     this.error.set(null);
 
-    this.orgSubsService.commitPlanChange(this.storeId(), planId)
+    this.orgSubsService
+      .commitPlanChange(
+        this.storeId(),
+        planId,
+        terms ? { terms_accepted: true, terms_version: terms.version } : undefined,
+      )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {

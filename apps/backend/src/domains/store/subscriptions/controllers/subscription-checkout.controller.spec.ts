@@ -112,6 +112,7 @@ interface Harness {
   issueInvoice: jest.Mock;
   applyCoupon: jest.Mock;
   subUpdate: jest.Mock;
+  terms: { assertAndRecordAcceptance: jest.Mock };
 }
 
 function buildHarness(opts: {

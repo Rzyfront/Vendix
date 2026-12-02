@@ -30,6 +30,12 @@ export interface SubscriptionPlan {
    * = plan without AI (API plan): no badge.
    */
   ai_pool?: AiPoolLimitsView | null;
+  /**
+   * Plan terms and conditions. When present the checkout shows them with a
+   * required checkbox; the commit sends `terms_version` back.
+   */
+  terms_text?: string | null;
+  terms_version?: number;
 }
 
 export interface PlanFeature {
