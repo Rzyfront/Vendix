@@ -10,6 +10,7 @@ import { DossiersService } from '../../documents/dossiers.service';
 import { StoredFilesService } from '../../documents/stored-files.service';
 import { VOICE_STT_APP_KEY, VOICE_TTS_APP_KEY } from '../../vexi/vexi-speech.constants';
 import {
+  EMPTY_AUDIO_CODE,
   EMPTY_TRANSCRIPTION_CODE,
   WorkflowAiService,
   WorkflowAiTokens,
@@ -188,6 +189,10 @@ export class WorkflowAiMediaService {
     // An audio with no speech is a final "no input", never a provider error.
     if (result.status === 'failed' && result.code === EMPTY_TRANSCRIPTION_CODE) {
       return { failure: aiStepFailure('no_input') };
+    }
+    // A speech answer with no audio is a final "invalid output".
+    if (result.status === 'failed' && result.code === EMPTY_AUDIO_CODE) {
+      return { failure: aiStepFailure('invalid_output') };
     }
     return { failure: failureOfRun(result) };
   }

@@ -162,6 +162,18 @@ describe('QUI-1094 · nodos de IA de audio (transcripción y voz)', () => {
     ).toMatchObject({ stage_key: 'ia', added_by_type: 'ai', status: 'received' });
   });
 
+  it('voz vacía: no se reintenta, no se cobra de nuevo y el paso queda fallido como salida inválida', async () => {
+    const { id, row } = await toAiStage(
+      flow({ task: 'speak', inputs: ['texto'], outputs: ['audio'] }, ['texto']),
+      { texto: 'Hola' },
+    );
+    gateway.speak.mockResolvedValue({ status: 'failed', error: 'Empty audio', code: 'EMPTY_AUDIO', retryable: false });
+    await expect(kit.aiStep.execute(row)).resolves.toBeUndefined();
+    expect(gateway.speak).toHaveBeenCalledTimes(1);
+    expect(files.upload).not.toHaveBeenCalled();
+    expect(events(id).find((e) => e.type === 'ai_step_failed')?.payload).toMatchObject({ reason_code: 'invalid_output' });
+  });
+
   it('un fallo reintentable del proveedor lanza para que el outbox reintente', async () => {
     const { row } = await toAiStage(
       flow({ task: 'speak', inputs: ['texto'], outputs: ['audio'] }, ['texto']),

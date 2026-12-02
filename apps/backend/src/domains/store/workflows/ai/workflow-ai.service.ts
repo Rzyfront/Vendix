@@ -101,10 +101,13 @@ export interface WorkflowAiUsageInput {
 /** What a ledger row is attributed to, before its status is known. */
 export type WorkflowAiUsageRef = Omit<WorkflowAiUsageInput, 'status'>;
 
-/** Errors of configuration or permission: retrying the same call cannot help. */
 /** The provider answered successfully with an empty transcription (final, not retried). */
 export const EMPTY_TRANSCRIPTION_CODE = 'EMPTY_TRANSCRIPTION';
 
+/** The provider answered successfully with no audio (final, not retried). */
+export const EMPTY_AUDIO_CODE = 'EMPTY_AUDIO';
+
+/** Errors of configuration or permission: retrying the same call cannot help. */
 const NON_RETRYABLE_CODES = new Set(['SUBSCRIPTION_005', 'AI_APP_001', 'AI_APP_003', 'AI_CONFIG_001', 'AI_PROVIDER_002']);
 
 /**
@@ -220,9 +223,14 @@ export class WorkflowAiService {
   ): Promise<WorkflowAiMediaResult<{ audioBase64: string; contentType: string }>> {
     return this.media(ref, async () => {
       const r = await this.ai.runSpeech(ref.appKey, { text });
+      const ok = !!r.success && !!r.audioBase64;
+      // The provider answered but returned no audio: retrying would pay again
+      // for the same empty answer, so it is a final failure (not retried).
+      const empty = !ok && !!r.success;
       return {
-        ok: !!r.success && !!r.audioBase64,
+        ok,
         error: r.error ?? 'Empty audio',
+        ...(empty ? { code: EMPTY_AUDIO_CODE, retryable: false } : {}),
         model: r.model ?? null,
         tokens: 0,
         value: { audioBase64: r.audioBase64 ?? '', contentType: r.contentType || 'audio/mpeg' },

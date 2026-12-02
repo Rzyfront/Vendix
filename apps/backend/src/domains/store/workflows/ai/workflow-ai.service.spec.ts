@@ -270,6 +270,16 @@ describe('WorkflowAiService', () => {
       expect(create.mock.calls[0][0].data.status).toBe('failed');
     });
 
+    it('an empty speech answer (provider answered ok) is a final, non-retryable failure with one call', async () => {
+      const { service, ai, create } = build();
+      ai.runSpeech.mockResolvedValue({ success: true, audioBase64: '' });
+      const r = await service.speak({ ...ref, appKey: 'vexi_voice_tts' }, 'Hola');
+      expect(r).toMatchObject({ status: 'failed', retryable: false, code: 'EMPTY_AUDIO' });
+      expect(ai.runSpeech).toHaveBeenCalledTimes(1);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(create.mock.calls[0][0].data.status).toBe('failed');
+    });
+
     it('a transcription the provider reports as failed stays retryable', async () => {
       const { service, ai } = build();
       ai.runTranscription.mockResolvedValue({ success: false, error: 'timeout' });
