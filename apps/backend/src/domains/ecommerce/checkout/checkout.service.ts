@@ -4,7 +4,7 @@ import {
 } from '../../store/production/production-sale-sync';
 import { resolveVariantEffectivePrice } from '../../store/taxes/utils/final-price.util';
 import { isSaleNature } from '../../store/products/services/product-usage-nature.util';
-import { Injectable, Optional } from '@nestjs/common';
+import { HttpException, Injectable, Optional } from '@nestjs/common';
 import { EcommercePrismaService } from '../../../prisma/services/ecommerce-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { bankAccountAvailableInStoreWhere } from '@common/helpers/bank-account-availability.helper';
@@ -384,6 +384,34 @@ export class CheckoutService {
     return this.shippingTaxService.snapshotForRate(null, rate_id, shipping_cost, {
       store_id,
     });
+  }
+
+  /**
+   * S1: a slot/seat conflict while creating a scheduled booking (any 409 from
+   * the reservations domain: plan seats SERVICE_PLAN_007/008, station hold
+   * STATION_011, provider/slot taken, generic ConflictException) becomes one
+   * customer-facing 409. The original code stays in `details`. Any other
+   * error is returned unchanged.
+   */
+  private static toCheckoutBookingError(error: unknown): unknown {
+    if (!(error instanceof HttpException) || error.getStatus() !== 409) {
+      return error;
+    }
+    const response = error.getResponse();
+    const body =
+      typeof response === 'object' && response !== null
+        ? (response as { error_code?: unknown; message?: unknown })
+        : { message: response };
+    return new VendixHttpException(
+      ErrorCodes.CHECKOUT_BOOKING_TAKEN_001,
+      undefined,
+      {
+        original_error_code:
+          typeof body.error_code === 'string' ? body.error_code : null,
+        original_message:
+          typeof body.message === 'string' ? body.message : null,
+      },
+    );
   }
 
   private async cancelCheckoutBookings(bookingIds: number[]): Promise<void> {
@@ -2709,11 +2737,9 @@ export class CheckoutService {
       guest_customer,
       resolved_customer_id,
     );
-    // Only station-required services reserve before order/payment creation:
-    // a scheduled sale cannot exist without its slot, so any allocation
-    // error aborts checkout without leaving a payable order. Services
-    // without station keep the historical behavior below (order first, booking
-    // failures only logged).
+    // Every scheduled booking (station or not) reserves before order/payment
+    // creation: a scheduled sale cannot exist without its slot, so any
+    // allocation error aborts checkout without leaving a payable order.
     const stationBookings = (dto.bookings ?? []).filter((booking) =>
       stationRequiredKeys.has(
         `${booking.product_id}:${booking.product_variant_id ?? ''}`,
@@ -2758,9 +2784,30 @@ export class CheckoutService {
         }, { checkoutPlanLine: true });
         createdBookingIds.push(created.id);
       }
+      // Services without station are reserved here too: a scheduled line can
+      // never end up as an order without its booking. They are linked to the
+      // order together with the station ones below.
+      for (const booking of openBookings) {
+        const created = await this.reservationsService.create({
+          customer_id: resolved_customer_id ?? undefined,
+          product_id: booking.product_id,
+          product_variant_id: booking.product_variant_id,
+          date: booking.date,
+          start_time: booking.start_time,
+          end_time: booking.end_time,
+          channel: order_channel_enum.ecommerce,
+          skip_order_creation: true,
+          skip_availability_check: false,
+          // Modo Plan: group and departure travel with the booking (ignored by any other service).
+          pax_adults: booking.pax_adults,
+          pax_children: booking.pax_children,
+          departure_id: booking.departure_id,
+        }, { checkoutPlanLine: true });
+        createdBookingIds.push(created.id);
+      }
     } catch (error) {
       await this.cancelCheckoutBookings(createdBookingIds);
-      throw error;
+      throw CheckoutService.toCheckoutBookingError(error);
     }
 
     // store_id y customer_id (user_id) se inyectan automáticamente
@@ -2913,7 +2960,7 @@ export class CheckoutService {
       throw error;
     });
 
-    // Only station bookings pre-exist here; checkouts without them skip the
+    // All scheduled bookings pre-exist here; checkouts without them skip the
     // link transaction entirely (an empty $transaction is a wasted roundtrip).
     if (createdBookingIds.length > 0) {
       try {
@@ -3131,37 +3178,6 @@ export class CheckoutService {
 
         this.logger.warn(
           `Stock reservation failed for product ${item.product_id}: ${error.message}`,
-        );
-      }
-    }
-
-    // Station bookings were allocated before order creation and linked
-    // atomically above. Services without station keep the historical
-    // behavior: the order is already created, so a booking failure is logged
-    // and never aborts checkout (the booking can be retried manually).
-    for (const booking of openBookings) {
-      try {
-        await this.reservationsService.create({
-          customer_id: resolved_customer_id ?? undefined,
-          product_id: booking.product_id,
-          product_variant_id: booking.product_variant_id,
-          date: booking.date,
-          start_time: booking.start_time,
-          end_time: booking.end_time,
-          channel: order_channel_enum.ecommerce,
-          order_id: order.id,
-          skip_availability_check: false,
-          // Modo Plan: group and departure travel with the booking (ignored by any other service).
-          pax_adults: booking.pax_adults,
-          pax_children: booking.pax_children,
-          departure_id: booking.departure_id,
-        }, { checkoutPlanLine: true });
-        this.logger.log(
-          `Booking created for product ${booking.product_id} linked to order ${order.id}`,
-        );
-      } catch (error) {
-        this.logger.warn(
-          `Failed to create booking for product ${booking.product_id}: ${(error as Error).message}`,
         );
       }
     }

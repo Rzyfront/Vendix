@@ -31,7 +31,8 @@ import { CouponsService } from '../../store/coupons/coupons.service';
 import { FiscalInvoiceThresholdService } from '@common/services/fiscal-invoice-threshold.service';
 import { MenuAvailabilityCheckerService } from '../../store/menus/menu-availability-checker.service';
 import { RequestContextService } from '@common/context/request-context.service';
-import { VendixHttpException } from 'src/common/errors';
+import { ErrorCodes, VendixHttpException } from 'src/common/errors';
+import { ConflictException } from '@nestjs/common';
 
 // The durable outbox write has its own spec (workflow-trigger.fanout.spec.ts).
 jest.mock('../../store/workflows/engine/workflow-trigger.outbox', () => ({
@@ -1218,7 +1219,7 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(Number(line.unit_price)).toBe(3400000);
       expect(Number(line.total_price)).toBe(3400000);
       expect(reservations.create).toHaveBeenCalledWith(
-        expect.objectContaining({ product_id: OPEN_SERVICE_ID, order_id: 1, pax_adults: 4, pax_children: 0, departure_id: undefined }),
+        expect.objectContaining({ product_id: OPEN_SERVICE_ID, skip_order_creation: true, pax_adults: 4, pax_children: 0, departure_id: undefined }),
         { checkoutPlanLine: true },
       );
     });
@@ -1492,34 +1493,110 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(prisma.orders.create).not.toHaveBeenCalled();
     });
 
-    it('crea la orden aunque falle la reserva SIN estación (solo queda en el log)', async () => {
+    it('S1: a seat conflict on a booking WITHOUT station aborts the checkout with CHECKOUT_BOOKING_TAKEN_001 and no order', async () => {
+      mockServiceProducts();
+      const { reservations } = mockBookingLinking();
+      reservations.create.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.SERVICE_PLAN_008),
+      );
+      mockOrderCreate(10000);
+
+      await expect(
+        service.checkout({
+          payment_method_id: 7,
+          items: [{ product_id: OPEN_SERVICE_ID, quantity: 1 }],
+          bookings: [{ product_id: OPEN_SERVICE_ID, date: '2026-11-02', start_time: '09:00', end_time: '10:00' }],
+        } as any),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: expect.objectContaining({
+          error_code: 'CHECKOUT_BOOKING_TAKEN_001',
+          message: 'Ese horario/cupo se acaba de ocupar. Elige otro horario o fecha para continuar.',
+          details: expect.objectContaining({ original_error_code: 'SERVICE_PLAN_008' }),
+        }),
+      });
+      expect(prisma.orders.create).not.toHaveBeenCalled();
+    });
+
+    it('S1: a generic 409 conflict (slot taken) on a station booking maps to the new code too', async () => {
+      mockServiceProducts();
+      const { reservations } = mockBookingLinking();
+      reservations.create.mockRejectedValue(new ConflictException('El horario solicitado no esta disponible'));
+      mockOrderCreate(10000);
+
+      await expect(service.checkout({ ...stationDto } as any)).rejects.toMatchObject({
+        response: expect.objectContaining({ error_code: 'CHECKOUT_BOOKING_TAKEN_001' }),
+      });
+      expect(prisma.orders.create).not.toHaveBeenCalled();
+    });
+
+    it('S1: when the second booking conflicts, the first one already created is cancelled and no order exists', async () => {
+      mockServiceProducts();
+      const { reservations } = mockBookingLinking();
+      reservations.create
+        .mockResolvedValueOnce({ id: 90 })
+        .mockRejectedValueOnce(new VendixHttpException(ErrorCodes.SERVICE_PLAN_008));
+      mockOrderCreate(10000);
+      const openBooking = { product_id: OPEN_SERVICE_ID, date: '2026-11-02', start_time: '09:00', end_time: '10:00' };
+
+      await expect(
+        service.checkout({
+          payment_method_id: 7,
+          items: [{ product_id: OPEN_SERVICE_ID, quantity: 1 }],
+          bookings: [openBooking, { ...openBooking, start_time: '11:00', end_time: '12:00' }],
+        } as any),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({ error_code: 'CHECKOUT_BOOKING_TAKEN_001' }),
+      });
+      expect(reservations.cancel).toHaveBeenCalledWith(90);
+      expect(prisma.orders.create).not.toHaveBeenCalled();
+    });
+
+    it('S1: a non-conflict error from a booking without station is rethrown unchanged and creates no order', async () => {
       mockServiceProducts();
       const { reservations } = mockBookingLinking();
       reservations.create.mockRejectedValue(new Error('sin agenda'));
       mockOrderCreate(10000);
-      const warn = jest
-        .spyOn((service as any).logger, 'warn')
-        .mockImplementation(() => {});
+
+      await expect(
+        service.checkout({
+          payment_method_id: 7,
+          items: [{ product_id: OPEN_SERVICE_ID, quantity: 1 }],
+          bookings: [{ product_id: OPEN_SERVICE_ID, date: '2026-11-02', start_time: '09:00', end_time: '10:00' }],
+        } as any),
+      ).rejects.toThrow('sin agenda');
+      expect(prisma.orders.create).not.toHaveBeenCalled();
+    });
+
+    it('S1: a booking without station is created before the order and linked to it afterwards', async () => {
+      mockServiceProducts();
+      const { reservations, linkBookings } = mockBookingLinking();
+      reservations.create.mockResolvedValue({ id: 91 });
+      mockOrderCreate(10000);
 
       const result: any = await service.checkout({
         payment_method_id: 7,
         items: [{ product_id: OPEN_SERVICE_ID, quantity: 1 }],
-        bookings: [
-          {
-            product_id: OPEN_SERVICE_ID,
-            date: '2026-11-02',
-            start_time: '09:00',
-            end_time: '10:00',
-          },
-        ],
+        bookings: [{ product_id: OPEN_SERVICE_ID, date: '2026-11-02', start_time: '09:00', end_time: '10:00' }],
       } as any);
 
       expect(result.order_id).toBe(1);
-      expect(prisma.orders.create).toHaveBeenCalledTimes(1);
-      expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to create booking'),
+      expect(reservations.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          product_id: OPEN_SERVICE_ID,
+          date: '2026-11-02',
+          start_time: '09:00',
+          end_time: '10:00',
+          channel: 'ecommerce',
+          skip_order_creation: true,
+          skip_availability_check: false,
+        }),
+        { checkoutPlanLine: true },
       );
-      warn.mockRestore();
+      expect(linkBookings).toHaveBeenCalledWith({
+        where: { id: 91, store_id: 1, order_id: null },
+        data: { order_id: 1, updated_at: expect.any(Date) },
+      });
     });
 
     it('reserva la estación antes de crear la orden y la vincula después', async () => {
@@ -1620,7 +1697,7 @@ describe('CheckoutService - promotions and coupons', () => {
       });
     });
 
-    it('booking extra SIN estación no aborta: mantiene log-and-continue', async () => {
+    it('two bookings without station are both created and linked to the order', async () => {
       mockServiceProducts();
       const { reservations } = mockBookingLinking();
       reservations.create.mockResolvedValue({ id: 56 });

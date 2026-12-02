@@ -863,6 +863,14 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Checkout already in progress for this Idempotency-Key, retry shortly',
   },
+  // S1: a scheduled booking of the checkout lost its slot/seat (last seat taken
+  // by another customer). The checkout is aborted before any order exists.
+  CHECKOUT_BOOKING_TAKEN_001: {
+    code: 'CHECKOUT_BOOKING_TAKEN_001',
+    httpStatus: 409,
+    devMessage:
+      'Ese horario/cupo se acaba de ocupar. Elige otro horario o fecha para continuar.',
+  },
   // Checkout WhatsApp con envío por asignar (pending_shipping_assignment):
   // exige channel='whatsapp', sin shipping_method_id/shipping_rate_id, y la
   // tienda con ecommerce.checkout.whatsapp_checkout=true + whatsapp_number
