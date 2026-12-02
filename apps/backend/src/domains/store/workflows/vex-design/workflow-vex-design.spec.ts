@@ -118,16 +118,91 @@ describe('WorkflowVexDesignService (borrador de «Diseñar con Vex»)', () => {
     expect(synced.history).toHaveLength(0);
     expect((synced.current_definition.stages as unknown[]).length).toBe(6);
   });
+
+  it('Deshacer con el borrador del editor igual al de Vex revierte el último cambio', async () => {
+    const service = new WorkflowVexDesignService(definitionsDouble() as any);
+    await service.initOrSyncSession({ storeId: 22, userId: 88, conversationId: 1, definitionId: 7 });
+    await service.apply(22, 1, flow(3), 'Tres');
+
+    const undone = await service.discardLast(22, 1, flow(3));
+
+    expect(undone).toEqual(expect.objectContaining({ ok: true, definition: flow(), can_discard: false }));
+    expect((undone as any).kept_editor_draft).toBeUndefined();
+  });
+
+  it('Deshacer tras una edición manual no pisa el borrador del editor: limpia la pila', async () => {
+    const service = new WorkflowVexDesignService(definitionsDouble() as any);
+    await service.initOrSyncSession({ storeId: 22, userId: 88, conversationId: 1, definitionId: 7 });
+    await service.apply(22, 1, flow(3), 'Tres');
+
+    const result = await service.discardLast(22, 1, flow(5));
+
+    expect(result).toEqual(
+      expect.objectContaining({
+        ok: true,
+        kept_editor_draft: true,
+        definition: flow(5),
+        history_depth: 0,
+        can_discard: false,
+      }),
+    );
+    expect((await service.getState(22, 1))?.definition).toEqual(flow(5));
+    expect(await service.discardLast(22, 1)).toEqual(expect.objectContaining({ ok: false }));
+  });
 });
 
 describe('vex_flow_* tools', () => {
-  const tools = () => {
+  const tools = (allowed: boolean | null = true) => {
     const service = new WorkflowVexDesignService(definitionsDouble() as any);
+    const plan = {
+      aiNodesAllowed: jest.fn().mockResolvedValue(allowed),
+      denial: jest.fn().mockResolvedValue(
+        new VendixHttpException(
+          { code: 'PLAN_MODULE_NOT_INCLUDED', httpStatus: 403, devMessage: 'x' } as any,
+          'Tu plan no incluye nodos de IA.',
+          { module: 'ai_workflow_nodes', reason: 'ai_workflow_nodes', required_plans: [] },
+        ),
+      ),
+    };
     const byName = Object.fromEntries(
-      createVexFlowDesignTools({ design: service }).map((t) => [t.name, t]),
+      createVexFlowDesignTools({ design: service, plan }).map((t) => [t.name, t]),
     );
-    return { service, byName };
+    return { service, byName, plan };
   };
+
+  it('sin el switch ai_workflow_nodes_enabled (false) las tres herramientas fallan con el detalle del gate', async () => {
+    const { service, byName, plan } = tools(false);
+    await service.initOrSyncSession({ storeId: 22, userId: 88, conversationId: 1, definitionId: 7 });
+    const context = { store_id: 22, conversation_id: 1 } as any;
+
+    for (const [name, args] of [
+      ['vex_flow_read', {}],
+      ['vex_flow_apply', { definition: flow(3), summary: 'x' }],
+      ['vex_flow_discard', {}],
+    ] as const) {
+      const out = JSON.parse((await byName[name].handler!(args as any, context)) as string);
+      expect(out.tool).toBe(name);
+      expect(out.error).toBe('Tu plan no incluye nodos de IA.');
+      expect(out.error_code).toBe('PLAN_MODULE_NOT_INCLUDED');
+      expect(out.details).toEqual(
+        expect.objectContaining({ module: 'ai_workflow_nodes', reason: 'ai_workflow_nodes' }),
+      );
+    }
+    expect(plan.aiNodesAllowed).toHaveBeenCalledWith(22);
+    expect((await service.getState(22, 1))?.definition).toEqual(flow());
+  });
+
+  it('con el switch sin definir (null) las herramientas siguen permitidas (fail-open)', async () => {
+    const { service, byName } = tools(null);
+    await service.initOrSyncSession({ storeId: 22, userId: 88, conversationId: 1, definitionId: 7 });
+
+    const out = JSON.parse(
+      (await byName.vex_flow_read.handler!({}, { store_id: 22, conversation_id: 1 } as any)) as string,
+    );
+
+    expect(out.error).toBeUndefined();
+    expect(out.data.definition).toEqual(flow());
+  });
 
   it('exigen el permiso de diseño de flujos y la conversación del turno', async () => {
     const { byName } = tools();
@@ -172,7 +247,7 @@ describe('vex_flow_* tools', () => {
 });
 
 describe('WorkflowVexDesignController (gate de plan y alcance)', () => {
-  const build = (allowed: boolean) => {
+  const build = (allowed: boolean | null) => {
     const service = new WorkflowVexDesignService(definitionsDouble() as any);
     const chatService = {
       createConversation: jest.fn().mockResolvedValue({ id: 901 }),
@@ -246,6 +321,33 @@ describe('WorkflowVexDesignController (gate de plan y alcance)', () => {
       }),
     );
     expect(res.data).toEqual(expect.objectContaining({ conversation_id: 901, stream_id: 'stream-xyz' }));
+  });
+
+  it('con el switch sin definir (null) permite Diseñar con Vex (fail-open)', async () => {
+    const { controller, chatService } = build(null);
+
+    await inContext(() =>
+      controller.createStreamIntent(7, { content: 'Agrega una etapa', draft: flow() } as any),
+    );
+
+    expect(chatService.createDesignStreamIntent).toHaveBeenCalled();
+  });
+
+  it('el botón Deshacer envía el borrador del editor y no pisa una edición manual', async () => {
+    const { controller } = build(true);
+    await inContext(() =>
+      controller.createStreamIntent(7, { content: 'Agrega una etapa', draft: flow() } as any),
+    );
+    const service = (controller as any).design as WorkflowVexDesignService;
+    await service.apply(22, 901, flow(3), 'Tres etapas');
+
+    const res: any = await inContext(() =>
+      controller.discardLast(7, 901, { draft: flow(4) } as any),
+    );
+
+    expect(res.data).toEqual(
+      expect.objectContaining({ kept_editor_draft: true, definition: flow(4), can_discard: false }),
+    );
   });
 
   it('rechaza un hilo de otro flujo', async () => {

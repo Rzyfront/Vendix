@@ -6,10 +6,16 @@ import {
 } from '../interfaces/tool.interface';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { WorkflowVexDesignService } from '../../../domains/store/workflows/vex-design/workflow-vex-design.service';
+import type { WorkflowAiPlanService } from '../../../domains/store/workflows/ai/workflow-ai-plan.service';
 import { schemaReference } from './workflows.tools';
 
 export interface VexFlowDesignToolDeps {
   design: Pick<WorkflowVexDesignService, 'read' | 'apply' | 'discardLast'>;
+  /**
+   * Gate del switch `ai_workflow_nodes_enabled` (el mismo del controlador).
+   * Solo `false` bloquea; `true` o `null` (sin definir o error) permiten.
+   */
+  plan?: Pick<WorkflowAiPlanService, 'aiNodesAllowed' | 'denial'>;
 }
 
 const DOMAIN = 'vex_flow_design';
@@ -29,10 +35,36 @@ const CONVERSATION_ARG = {
  * - Permiso `store:workflows:design` y scoping por tienda (`store_id` del
  *   contexto) + conversación del turno (`TURN_BOUND_CONVERSATION_TOOLS`).
  * - Solo existen dentro del editor: en `/admin/vex` se niegan siempre.
+ * - Vuelven a validar el switch de plan `ai_workflow_nodes_enabled` en cada
+ *   llamada: un plan que lo apaga a mitad de conversación corta a Vex.
  */
 export function createVexFlowDesignTools({
   design,
+  plan,
 }: VexFlowDesignToolDeps): RegisteredTool[] {
+  /** Sobre de error con el detalle del 403 del gate, o null si se permite. */
+  const planDenial = async (
+    toolName: string,
+    storeId: number,
+  ): Promise<string | null> => {
+    if (!plan || (await plan.aiNodesAllowed(storeId)) !== false) return null;
+    const denial = await plan.denial(storeId);
+    const body = denial.getResponse() as {
+      message?: string;
+      error_code?: string;
+      details?: Record<string, unknown>;
+    };
+    return JSON.stringify({
+      ...buildToolErrorEnvelope(
+        toolName,
+        typeof body?.message === 'string' ? body.message : denial.message,
+        'Cuenta a la persona que su plan no incluye «Flujos automatizados impulsados con IA» y que puede mejorarlo desde Suscripción; no reintentes.',
+      ),
+      error_code: body?.error_code ?? 'PLAN_MODULE_NOT_INCLUDED',
+      details: body?.details ?? null,
+    });
+  };
+
   const resolveScope = (
     toolName: string,
     context: ToolExecutionContext,
@@ -89,6 +121,8 @@ export function createVexFlowDesignTools({
       handler: async (_args, context) => {
         const scope = resolveScope('vex_flow_read', context);
         if (!scope.ok) return scope.response;
+        const denied = await planDenial('vex_flow_read', scope.storeId);
+        if (denied) return denied;
         const read = await design.read(scope.storeId, scope.conversationId);
         if (!read.ok) {
           return JSON.stringify(
@@ -138,6 +172,8 @@ export function createVexFlowDesignTools({
       handler: async (args, context) => {
         const scope = resolveScope('vex_flow_apply', context);
         if (!scope.ok) return scope.response;
+        const denied = await planDenial('vex_flow_apply', scope.storeId);
+        if (denied) return denied;
         const result = await design.apply(
           scope.storeId,
           scope.conversationId,
@@ -179,6 +215,8 @@ export function createVexFlowDesignTools({
       handler: async (_args, context) => {
         const scope = resolveScope('vex_flow_discard', context);
         if (!scope.ok) return scope.response;
+        const denied = await planDenial('vex_flow_discard', scope.storeId);
+        if (denied) return denied;
         const result = await design.discardLast(scope.storeId, scope.conversationId);
         if (!result.ok) {
           return JSON.stringify(

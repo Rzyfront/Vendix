@@ -75,5 +75,13 @@ export interface VexFlowDesignState {
 }
 
 export type VexFlowDesignResult =
-  | ({ ok: true; warnings: VexFlowDesignIssue[] } & VexFlowDesignState)
+  | ({
+      ok: true;
+      warnings: VexFlowDesignIssue[];
+      /**
+       * Deshacer encontró ediciones manuales posteriores al último cambio de
+       * Vex: se conservó el borrador del editor y se vació la pila.
+       */
+      kept_editor_draft?: true;
+    } & VexFlowDesignState)
   | { ok: false; error: string; issues?: VexFlowDesignIssue[] };

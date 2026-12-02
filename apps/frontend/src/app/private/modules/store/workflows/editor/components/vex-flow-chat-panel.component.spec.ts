@@ -113,8 +113,35 @@ describe('VexFlowChatPanelComponent (QUI-1094 Diseñar con Vex)', () => {
 
     fixture.componentInstance.undo();
 
-    expect(service.discardLast).toHaveBeenCalledWith(7, 77);
+    expect(service.discardLast).toHaveBeenCalledWith(7, 77, flow(2));
     expect(drafts[drafts.length - 1].stages.length).toBe(2);
+    expect(fixture.componentInstance.canDiscard()).toBeFalse();
+  });
+
+  it('«Deshacer» tras una edición manual conserva el borrador del editor', async () => {
+    await setup(true);
+    fixture.componentInstance.sendPrompt('Cambia algo');
+    stream$.next({ type: 'flow_draft', definition_id: 7, definition: flow(3), summary: 'x', can_discard: true });
+    stream$.next({ type: 'done' });
+    fixture.componentRef.setInput('draft', flow(4));
+    fixture.detectChanges();
+    service.discardLast.and.returnValue(
+      of({
+        ok: true,
+        kept_editor_draft: true,
+        definition_id: 7,
+        definition: flow(4),
+        summary: 'Editaste el flujo después del último cambio de Vex.',
+        history_depth: 0,
+        can_discard: false,
+      }),
+    );
+    const before = drafts.length;
+
+    fixture.componentInstance.undo();
+
+    expect(service.discardLast).toHaveBeenCalledWith(7, 77, flow(4));
+    expect(drafts.length).toBe(before);
     expect(fixture.componentInstance.canDiscard()).toBeFalse();
   });
 

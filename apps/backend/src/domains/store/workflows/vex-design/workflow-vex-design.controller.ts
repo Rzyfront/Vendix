@@ -29,6 +29,7 @@ import { WorkflowAccessPolicy } from '../access/workflow-access.policy';
 import { WorkflowAiPlanService } from '../ai/workflow-ai-plan.service';
 import { WorkflowAiService } from '../ai/workflow-ai.service';
 import { DesignChatStreamIntentDto } from '../../apps/vex-design/vex-design.dto';
+import { VexFlowDiscardDto } from './workflow-vex-design.dto';
 import { WorkflowVexDesignService } from './workflow-vex-design.service';
 import {
   VEX_FLOW_DESIGN_CONVERSATION_SURFACE,
@@ -255,6 +256,7 @@ export class WorkflowVexDesignController {
   async discardLast(
     @Param('definitionId', ParseIntPipe) definitionId: number,
     @Param('conversationId', ParseIntPipe) conversationId: number,
+    @Body() dto?: VexFlowDiscardDto,
   ) {
     const { storeId } = this.requireActor();
     await this.assertPlan(storeId);
@@ -264,7 +266,7 @@ export class WorkflowVexDesignController {
     if (!state || state.definition_id !== definitionId) {
       throw new BadRequestException('No hay un borrador de Vex abierto para este flujo.');
     }
-    const result = await this.design.discardLast(storeId, conversationId);
+    const result = await this.design.discardLast(storeId, conversationId, dto?.draft);
     if (!result.ok) throw new BadRequestException(result.error);
     return this.responseService.success(result, 'Cambio deshecho');
   }
@@ -296,7 +298,8 @@ export class WorkflowVexDesignController {
   }
 
   private async planDenial(storeId: number): Promise<VendixHttpException | null> {
-    if (await this.aiPlan.aiNodesAllowed(storeId)) return null;
+    // Solo `false` bloquea; `null` (sin definir o error) permite (fail-open).
+    if ((await this.aiPlan.aiNodesAllowed(storeId)) !== false) return null;
     const denial = await this.aiPlan.denial(storeId);
     const body = denial.getResponse() as { details?: VendixHttpExceptionDetails };
     return new VendixHttpException(

@@ -321,12 +321,13 @@ export class VexFlowChatPanelComponent {
     const conversationId = this.conversationId();
     if (conversationId === null || this.streaming()) return;
     this.service
-      .discardLast(this.definitionId(), conversationId)
+      .discardLast(this.definitionId(), conversationId, this.draft())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
           this.canDiscard.set(result.can_discard);
-          this.draftChanged.emit(result.definition);
+          // Manual edits after Vex's last change are kept as they are on screen.
+          if (!result.kept_editor_draft) this.draftChanged.emit(result.definition);
           this.liveStatus.set(result.summary ?? 'Cambio deshecho.');
         },
         error: (err) => this.errorMessage.set(parseApiError(err).userMessage || 'No se pudo deshacer.'),

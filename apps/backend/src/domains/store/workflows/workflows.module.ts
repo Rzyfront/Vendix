@@ -351,6 +351,7 @@ export class WorkflowsModule implements OnModuleInit {
     private readonly prisma: StorePrismaService,
     private readonly globalPrisma: GlobalPrismaService,
     private readonly vexDesign: WorkflowVexDesignService,
+    private readonly aiPlan: WorkflowAiPlanService,
   ) {}
 
   /**
@@ -399,7 +400,7 @@ export class WorkflowsModule implements OnModuleInit {
     );
     // QUI-1094: herramientas de «Diseñar con Vex» (solo en el chat del editor).
     this.toolRegistry.registerMany(
-      createVexFlowDesignTools({ design: this.vexDesign }),
+      createVexFlowDesignTools({ design: this.vexDesign, plan: this.aiPlan }),
     );
   }
 }

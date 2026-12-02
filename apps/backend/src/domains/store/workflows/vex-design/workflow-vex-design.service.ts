@@ -186,10 +186,34 @@ export class WorkflowVexDesignService {
     return { ok: true, warnings: slim(result.warnings), ...this.state(saved) };
   }
 
-  /** Deshace el último cambio que aplicó Vex en esta conversación. */
-  async discardLast(storeId: number, conversationId: number): Promise<VexFlowDesignResult> {
+  /**
+   * Deshace el último cambio que aplicó Vex en esta conversación. `draft` es
+   * el borrador que el editor tiene en pantalla: si difiere del último estado
+   * de Vex, la persona editó a mano después, así que no se pisa su trabajo:
+   * se conserva su borrador y se vacía la pila (igual que `initOrSyncSession`).
+   */
+  async discardLast(
+    storeId: number,
+    conversationId: number,
+    draft?: unknown,
+  ): Promise<VexFlowDesignResult> {
     const session = await this.loadSession(storeId, conversationId);
     if (!session) return { ok: false, error: 'No hay un borrador abierto para esta conversación.' };
+    if (
+      isObj(draft) &&
+      JSON.stringify(draft) !== JSON.stringify(session.current_definition)
+    ) {
+      const kept: VexFlowDesignSession = {
+        ...session,
+        current_definition: clone(draft),
+        history: [],
+        last_summary:
+          'Editaste el flujo después del último cambio de Vex: se conservó tu versión y no hay cambios de Vex por deshacer.',
+        updated_at: new Date().toISOString(),
+      };
+      await this.saveSession(kept);
+      return { ok: true, warnings: [], kept_editor_draft: true, ...this.state(kept) };
+    }
     const last = session.history[session.history.length - 1];
     if (!last) return { ok: false, error: 'No hay cambios de Vex para deshacer.' };
     const saved: VexFlowDesignSession = {

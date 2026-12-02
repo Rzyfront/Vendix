@@ -41,6 +41,8 @@ export interface VexFlowStreamChunk {
 
 export interface VexFlowDiscardResponse {
   ok: true;
+  /** The editor had manual edits after Vex's last change: they were kept. */
+  kept_editor_draft?: true;
   definition_id: number;
   definition: WorkflowDefinitionV1;
   summary: string | null;
@@ -135,11 +137,16 @@ export class VexFlowDesignService {
     });
   }
 
-  discardLast(definitionId: number, conversationId: number): Observable<VexFlowDiscardResponse> {
+  /** `draft` is the editor's current draft: manual edits are never overwritten. */
+  discardLast(
+    definitionId: number,
+    conversationId: number,
+    draft: WorkflowDefinitionV1 | null,
+  ): Observable<VexFlowDiscardResponse> {
     return this.http
       .post<{ data: VexFlowDiscardResponse }>(
         `${this.baseUrl}/${definitionId}/conversations/${conversationId}/discard`,
-        {},
+        draft ? { draft } : {},
       )
       .pipe(map((res) => res.data));
   }
