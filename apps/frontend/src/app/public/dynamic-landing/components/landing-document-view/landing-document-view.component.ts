@@ -21,7 +21,7 @@ import {
   LandingLeadFormComponent,
   LandingLeadState,
 } from './landing-lead-form.component';
-import { ensureLandingFonts, landingStyleVars, visibleBlocks, whatsappLink } from './landing-view.util';
+import { ensureLandingFonts, landingStyleVars, sectionAppearance, visibleBlocks, whatsappLink, type SectionAppearance } from './landing-view.util';
 
 /**
  * F6-A — the body of a published landing, from its block document. The SAME
@@ -54,6 +54,8 @@ import { ensureLandingFonts, landingStyleVars, visibleBlocks, whatsappLink } fro
         <div class="crm-landing-section" [attr.data-block-id]="block.id"
              [class.crm-landing-section--selectable]="preview()"
              [class.crm-landing-section--selected]="preview() && selectedBlockId() === block.id"
+             [class]="appearances().get(block.id)?.classes ?? null"
+             [style]="appearances().get(block.id)?.style ?? null"
              (click)="preview() && blockSelect.emit(block.id)">
           @if (block.type === 'contact') {
             <app-contact-block [props]="block.props" (ctaClick)="scrollToForm()" />
@@ -113,6 +115,22 @@ import { ensureLandingFonts, landingStyleVars, visibleBlocks, whatsappLink } fro
         pointer-events: none;
       }
       .crm-floating-dock > a { pointer-events: auto; }
+      /* QUI-1091: optional section appearance; legacy sections carry none of these classes. */
+      .crm-landing-section--bg { position: relative; overflow: hidden; }
+      .crm-landing-section--on-image::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background-color: var(--crm-section-overlay);
+        pointer-events: none;
+      }
+      .crm-landing-section--on-image > * { position: relative; display: block; }
+      .crm-landing-section--spacing-compact { padding-top: 1.25rem; padding-bottom: 1.25rem; }
+      .crm-landing-section--spacing-normal { padding-top: 2.5rem; padding-bottom: 2.5rem; }
+      .crm-landing-section--spacing-spacious { padding-top: 4rem; padding-bottom: 4rem; }
+      .crm-landing-section--align-left { text-align: left; }
+      .crm-landing-section--align-center { text-align: center; }
+      .crm-landing-section--align-right { text-align: right; }
       .crm-landing-section--selectable { position: relative; cursor: pointer; }
       .crm-landing-section--selectable:hover { outline: 2px dashed rgba(37, 99, 235, 0.45); outline-offset: -2px; }
       .crm-landing-section--selected,
@@ -138,6 +156,15 @@ export class LandingDocumentViewComponent {
   readonly blockSelect = output<string>();
 
   readonly blocks = computed(() => visibleBlocks(this.document()));
+  /** Appearance of the sections that set one; the others are absent from the map. */
+  readonly appearances = computed(() => {
+    const map = new Map<string, SectionAppearance>();
+    for (const block of this.blocks()) {
+      const appearance = sectionAppearance(block);
+      if (appearance) map.set(block.id, appearance);
+    }
+    return map;
+  });
   readonly hasContactBlock = computed(() => this.blocks().some((b) => b.type === 'contact'));
   readonly styleVars = computed(() => landingStyleVars(this.document()));
   readonly hasHeadingFont = computed(() => '--crm-font-heading' in this.styleVars());

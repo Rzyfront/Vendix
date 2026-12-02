@@ -175,6 +175,21 @@ describe('AppDetailComponent (apps-vistas-f1 S3/S4/S6)', () => {
     expect(el.querySelector('app-app-page-editor')).toBeNull();
   });
 
+  it('QUI-1091: el editor sale del registro de secciones (landing, página, ninguno para la tienda en línea)', async () => {
+    const cases = [
+      ['landing', 'landing', 'landing'],
+      ['booking', 'booking', 'page'],
+      ['store-home', 'store_home', 'page'],
+      ['ecommerce', 'ecommerce', null],
+    ] as const;
+    for (const [slug, key, editor] of cases) {
+      TestBed.resetTestingModule();
+      configure();
+      await render(slug, detail({ key, name: key, status: 'published' }));
+      expect(component.editor()).withContext(slug).toBe(editor);
+    }
+  });
+
   it('una app que no aplica a la industria no ofrece acciones', async () => {
     await render('ecommerce', detail({ key: 'ecommerce', name: 'Tienda en línea', applies_to_store_industries: false }));
 

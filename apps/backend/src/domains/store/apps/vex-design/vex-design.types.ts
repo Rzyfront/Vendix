@@ -1,24 +1,38 @@
 import type { AppPageDocument, AppPageTheme } from '../shared/app-page.contract';
+import { appSections } from '../shared/app-sections.registry';
 
 /**
  * Apps F4 — tipos del chat de diseño con Vex en el constructor de apps.
  *
- * Alcance: todas las apps con editor de página. QUI-1091: incluye la Tienda en
- * línea (`store_home`), que valida contra su propio contrato (portada base).
+ * Alcance: todas las apps con editor de página, incluido el inicio de
+ * tienda (`store_home`, QUI-1091, valida contra su propio contrato). La
+ * Tienda en línea (`ecommerce`) queda fuera: está apagada en el registro de
+ * secciones. QUI-1091 Fase B suma `landing`, cuyo borrador es un
+ * `CrmLandingDocument` (no un `AppPageDocument`).
+ *
+ * Nota de tipos: `current_document` y los resultados se tipan como
+ * `AppPageDocument` por compatibilidad con los consumidores de las páginas;
+ * cuando `app_kind === 'landing'` el valor real es un `CrmLandingDocument`
+ * y solo se reenvía como JSON (ver `vex-design.landing.ts`).
  */
 export const DESIGN_CHAT_APP_KINDS = [
   'product_page',
   'service_page',
   'booking',
   'store_home',
+  'landing',
 ] as const;
 
 export type DesignChatAppKind = (typeof DESIGN_CHAT_APP_KINDS)[number];
 
+/** Apps del chat de diseño cuyo documento es un `AppPageDocument`. */
+export type PageDesignKind = Exclude<DesignChatAppKind, 'landing'>;
+
 export function isDesignChatAppKind(kind: unknown): kind is DesignChatAppKind {
   return (
     typeof kind === 'string' &&
-    (DESIGN_CHAT_APP_KINDS as readonly string[]).includes(kind)
+    (DESIGN_CHAT_APP_KINDS as readonly string[]).includes(kind) &&
+    appSections(kind).enabled
   );
 }
 
@@ -194,6 +208,7 @@ export interface VexDesignReadResult {
   blocks: Array<{
     id: string;
     type: string;
+    /** En la landing es `!hidden`. */
     enabled: boolean;
     props: Record<string, unknown>;
   }>;

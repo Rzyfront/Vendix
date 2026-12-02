@@ -8,6 +8,14 @@ import {
   MAX_APP_PAGE_BLOCKS,
   SINGLE_APP_PAGE_BLOCKS,
 } from '../shared/app-page.contract';
+import { appSections } from '../shared/app-sections.registry';
+import type { CrmLandingDocument } from '../../crm/crm-blocks.contract';
+import {
+  LANDING_BLOCK_FIELDS,
+  LANDING_LINK_PROPS,
+  LANDING_STEP_PROPS,
+  LANDING_THEME_FIELDS,
+} from './vex-design.landing';
 import { listPresetsForApp } from './vex-design.presets';
 import type {
   DesignChatAppKind,
@@ -41,7 +49,17 @@ export const BLOCK_TYPE_LABELS: Readonly<Record<string, string>> = {
   checkin_info: 'Check-in en línea',
   video: 'Video',
   apps: 'Apps publicadas',
+  // `contact` is the store contact card in store_home; the landing names it
+  // «Formulario de contacto» through `LANDING_BLOCK_LABELS`.
   contact: 'Contacto',
+  // Landing (QUI-1091 Fase B): `hero`, `testimonials` y `faq` ya existen arriba.
+  about: 'Sobre el negocio',
+  features: 'Beneficios del negocio',
+  store_gallery: 'Galería del local',
+  products_grid: 'Productos destacados',
+  promo_banner: 'Banner promocional',
+  location_hours: 'Ubicación y horarios',
+  footer_cta: 'Llamado final',
 };
 
 export const APP_KIND_LABELS: Readonly<Record<DesignChatAppKind, string>> = {
@@ -49,6 +67,7 @@ export const APP_KIND_LABELS: Readonly<Record<DesignChatAppKind, string>> = {
   service_page: 'Service page',
   booking: 'Booking (Reservas)',
   store_home: 'Store home (Tienda en línea)',
+  landing: 'Landing page',
 };
 
 export const THEME_TOKEN_LABELS: Readonly<Record<string, string>> = {
@@ -85,10 +104,16 @@ function describeField(name: string, spec: FieldSpec): string {
     case 'bool':
       return `${name}(bool)`;
     case 'int':
-      return `${name}(${spec.min}..${spec.max})`;
+      return LANDING_STEP_PROPS[name]
+        ? `${name}(${spec.min}..${spec.max} de ${LANDING_STEP_PROPS[name]} en ${LANDING_STEP_PROPS[name]})`
+        : `${name}(${spec.min}..${spec.max})`;
     case 'url':
       // Enlaces (no imágenes): se escriben con set_block_prop.
-      if (name === 'video_url' || name === 'link_url') {
+      if (
+        name === 'video_url' ||
+        name === 'link_url' ||
+        LANDING_LINK_PROPS.has(name)
+      ) {
         return `${name}(enlace https)`;
       }
       return `${name}(media_via_set_block_media)`;
@@ -126,6 +151,15 @@ export function buildDesignChatPromptContext(params: {
   uploadedMedia?: VexDesignUploadedMedia[];
 }): string {
   const { appKind, draft, galleryImages, storeContext, uploadedMedia } = params;
+  if (appKind === 'landing') {
+    return buildLandingPromptContext({
+      // La landing viaja tipada como `AppPageDocument` (ver `vex-design.types.ts`).
+      draft: draft as unknown as CrmLandingDocument,
+      galleryImages,
+      storeContext,
+      uploadedMedia,
+    });
+  }
   const catalog = APP_PAGE_BLOCKS[appKind];
   const singleBlocks = SINGLE_APP_PAGE_BLOCKS[appKind];
   const presets = listPresetsForApp(appKind);
@@ -203,6 +237,78 @@ export function buildDesignChatPromptContext(params: {
   ].join('\n');
 }
 
+/**
+ * Contexto del turno de diseño de la LANDING: secciones (con etiqueta y props
+ * editables, incluida la apariencia compartida), tema, fotos de la galería y
+ * borrador. Los límites salen del registro de secciones y del catálogo cerrado
+ * de `vex-design.landing.ts`, que refleja los campos del editor de la landing.
+ */
+function buildLandingPromptContext(params: {
+  draft: CrmLandingDocument;
+  galleryImages: VexDesignGalleryMediaSummary[];
+  storeContext?: VexDesignStoreContext | null;
+  uploadedMedia?: VexDesignUploadedMedia[];
+}): string {
+  const { draft, galleryImages, storeContext, uploadedMedia } = params;
+  const registry = appSections('landing');
+
+  const blockLines = registry.sections.map((type) => {
+    const label = landingBlockLabel(type);
+    const single = registry.singleSections.includes(type) ? ' [único]' : '';
+    return `- ${type} (${label}${single}): ${summarizeFieldsSpec(LANDING_BLOCK_FIELDS[type] ?? {})}`;
+  });
+  const galleryLines =
+    galleryImages.length > 0
+      ? galleryImages.map(
+          (img) =>
+            `- media_id=${img.id}${img.alt ? ` ("${img.alt}")` : ''}${img.app_kind ? ` [${img.app_kind}]` : ''}`,
+        )
+      : ['- (sin fotos en la galería todavía)'];
+  const draftSummary = {
+    theme: draft.theme ?? {},
+    blocks: draft.blocks.map((b) => ({
+      id: b.id,
+      type: b.type,
+      hidden: b.hidden === true,
+      props: b.props,
+    })),
+  };
+
+  return [
+    `[CONTEXTO DEL EDITOR DE APPS — ${APP_KIND_LABELS.landing} (landing)]`,
+    'REGLAS ESTRICTAS:',
+    '1. NUNCA generes HTML ni CSS libre. Solo puedes modificar el borrador usando las herramientas acotadas `vex_design_read`, `vex_design_patch` y `vex_design_discard`.',
+    '2. Aplica UNA operación por llamada a `vex_design_patch`. Si la persona pide varios cambios, haz llamadas sucesivas de una operación cada una.',
+    '3. Nunca inventes props ni tipos de sección que no estén en el catálogo de abajo. Los `block_id` son los ids reales del borrador (no existe un bloque virtual "hero": la portada es la sección `hero` del borrador).',
+    '4. Para poner imágenes usa SIEMPRE `set_block_media` con un `media_id` real de la galería de la tienda (hero: `image_url`, `background_image_url` o una foto más de `images`; galería del local: `images`; cualquier sección: `background_image_url`; el logo: block_id="theme", prop="logo_url"). NUNCA inventes ni pegues URLs externas. `maps_url` es un enlace https y sí se escribe con `set_block_prop`.',
+    '4b. Mostrar u ocultar una sección: `set_block_prop` con prop="hidden" (true oculta, false la muestra); sigue en el borrador pero la página pública no la pinta. Mover una sección: `reorder_blocks` con la lista COMPLETA de ids en el nuevo orden.',
+    '4c. Apariencia de cualquier sección: `background_color`, `background_image_url`, `overlay_opacity` (velo sobre la imagen de fondo), `spacing` (compact|normal|spacious) y `align` (left|center|right). La portada admite además `variant` (centered|image_right|background) y varias fotos en `images` (carrusel); la galería del local admite `variant` (grid|carousel|mosaic).',
+    '4d. La landing NO tiene presets de estilo ni `set_brand`: los colores, las tipografías, el borde y WhatsApp se cambian con `set_theme`. La sección `contact` es el formulario de contacto: solo cambia su texto y su diseño; los datos que captura y su envío al CRM no se modifican.',
+    '5. Tus cambios modifican SOLO el borrador de esta conversación (nunca guardan ni publican la landing). Al terminar, responde en español conciso resumiendo los cambios aplicados para que el dueño los revise en la vista previa y pulse «Aplicar» o «Guardar».',
+    `6. Máximo ${registry.maxSections} secciones en la landing.`,
+    '',
+    ...formatStoreContext(storeContext),
+    '',
+    ...(uploadedMedia && uploadedMedia.length > 0
+      ? [
+          `Fotos que el usuario acaba de subir a la galería en este mensaje: ${uploadedMedia.map((m) => `media_id=${m.id}${m.alt ? ` (${clip(m.alt, 80)})` : ''}`).join(', ')}. Úsalas con set_block_media en la sección que pidió.`,
+          '',
+        ]
+      : []),
+    'TOKENS DE TEMA (op="set_theme") — catálogo cerrado (logo_url solo con set_block_media):',
+    summarizeFieldsSpec(LANDING_THEME_FIELDS),
+    '',
+    'SECCIONES PERMITIDAS EN LA LANDING (todas admiten además los campos de apariencia):',
+    ...blockLines,
+    '',
+    'IMÁGENES DISPONIBLES EN LA GALERÍA DE LA TIENDA (para op="set_block_media"):',
+    ...galleryLines,
+    '',
+    'BORRADOR ACTUAL:',
+    JSON.stringify(draftSummary),
+  ].join('\n');
+}
+
 const MAX_CONTEXT_NAME = 60;
 
 function clip(text: string, max: number): string {
@@ -255,4 +361,13 @@ export function formatStoreContext(
 
 export function blockLabel(typeOrId: string): string {
   return BLOCK_TYPE_LABELS[typeOrId] ?? typeOrId;
+}
+
+/** Landing names that differ from the page apps (same block type, other meaning). */
+export const LANDING_BLOCK_LABELS: Readonly<Record<string, string>> = {
+  contact: 'Formulario de contacto',
+};
+
+export function landingBlockLabel(typeOrId: string): string {
+  return LANDING_BLOCK_LABELS[typeOrId] ?? blockLabel(typeOrId);
 }

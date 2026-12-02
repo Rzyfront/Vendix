@@ -158,7 +158,7 @@ describe('VexDesignChatPanelComponent (F4)', () => {
       ],
     }).compileComponents();
 
-    fixture = TestBed.createComponent(VexDesignChatPanelComponent);
+    fixture = TestBed.createComponent(VexDesignChatPanelComponent) as ComponentFixture<VexDesignChatPanelComponent>;
     fixture.componentRef.setInput('kind', 'product_page');
     fixture.componentRef.setInput('draft', baseDraft());
     fixture.componentRef.setInput('open', true);
@@ -633,6 +633,24 @@ describe('VexDesignChatPanelComponent (F4)', () => {
       const payload = chatService.createStreamIntent.calls.mostRecent().args[1];
       expect(payload.mediaIds).toBeUndefined();
     });
+  });
+
+  it('QUI-1091: con kind landing sugiere pedidos de landing y envía el borrador de la landing', () => {
+    fixture.componentRef.setInput('kind', 'landing');
+    fixture.componentRef.setInput('draft', { schema_version: 1, blocks: [{ id: 'faq_1', type: 'faq', props: {} }] });
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.suggestions().some((t: string) => t.includes('formulario'))).toBeTrue();
+
+    fixture.componentInstance.sendPrompt('Pon el formulario antes de las preguntas frecuentes');
+    fixture.detectChanges();
+
+    expect(chatService.createStreamIntent).toHaveBeenCalledWith(
+      'landing',
+      jasmine.objectContaining({
+        draft: { schema_version: 1, blocks: [{ id: 'faq_1', type: 'faq', props: {} }] },
+      }),
+    );
   });
 });
 

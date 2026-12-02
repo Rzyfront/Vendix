@@ -204,7 +204,7 @@ export function createVexDesignTools({
             buildToolErrorEnvelope(
               'vex_design_read',
               'No encontré un borrador abierto para esta conversación y app.',
-              'Verifica que estás editando una app admitida (product_page, service_page o booking) y vuelve a intentarlo.',
+              `Verifica que estás editando una app admitida (${DESIGN_CHAT_APP_KINDS.join(', ')}) y vuelve a intentarlo.`,
             ),
           );
         }
@@ -220,7 +220,7 @@ export function createVexDesignTools({
       version: '1',
       requiredPermissions: ['store:apps:manage'],
       description:
-        'Aplica UNA sola operación validada al borrador de la app abierta (nunca guarda ni publica) y devuelve el documento resultante + un resumen legible. Operaciones: set_theme (tokens cerrados de tema), set_block_prop (solo props del catálogo del bloque o "hero"), set_block_media (imagen de la galería por media_id entero, nunca URL externa), add_block, remove_block, reorder_blocks, apply_preset (presets por industria) y set_brand (logo de la página pública con un media_id de la galería y/o colores #RRGGBB de la marca de la página; no cambia el logo del panel ni los Ajustes de la tienda). Los enlaces de video (video_url) y de publicación (link_url de testimonios) sí se escriben con set_block_prop como URL https.',
+        'Aplica UNA sola operación validada al borrador de la app abierta (nunca guarda ni publica) y devuelve el documento resultante + un resumen legible. Operaciones: set_theme (tokens cerrados de tema), set_block_prop (solo props del catálogo del bloque o "hero"), set_block_media (imagen de la galería por media_id entero, nunca URL externa), add_block, remove_block, reorder_blocks, apply_preset (presets por industria) y set_brand (logo de la página pública con un media_id de la galería y/o colores #RRGGBB de la marca de la página; no cambia el logo del panel ni los Ajustes de la tienda). Los enlaces de video (video_url) y de publicación (link_url de testimonios) sí se escriben con set_block_prop como URL https. En la landing (app_kind=landing) el borrador son secciones con id real (sin portada virtual): se muestran u ocultan con set_block_prop prop="hidden", el logo se asigna con set_block_media block_id="theme" prop="logo_url", set_theme usa las claves de la landing, y apply_preset y set_brand no existen.',
       parameters: {
         type: 'object',
         properties: {
@@ -248,7 +248,7 @@ export function createVexDesignTools({
           prop: {
             type: 'string',
             description:
-              'Para set_block_prop o set_block_media: nombre exacto de la propiedad del catálogo (o "enabled").',
+              'Para set_block_prop o set_block_media: nombre exacto de la propiedad del catálogo (o "enabled"; en la landing, "hidden" para ocultar/mostrar la sección).',
           },
           value: {
             description:

@@ -7,6 +7,7 @@ import { StreamTicketService } from '../../../../../core/services/stream-ticket.
 import {
   VexDesignChatService,
   VexDesignStreamChunk,
+  supportsVexDesignChat,
 } from './vex-design-chat.service';
 
 class FakeEventSource {
@@ -276,5 +277,16 @@ describe('VexDesignChatService · stream-intent con fotos (S8)', () => {
     const b = intentRequest();
     expect('media_ids' in b.request.body).toBeFalse();
     b.flush({ data: {} });
+  });
+});
+
+describe('supportsVexDesignChat', () => {
+  it('admits landing, the page apps and the store home, never the online store', () => {
+    expect(supportsVexDesignChat('landing')).toBeTrue();
+    expect(supportsVexDesignChat('product_page')).toBeTrue();
+    expect(supportsVexDesignChat('service_page')).toBeTrue();
+    expect(supportsVexDesignChat('booking')).toBeTrue();
+    expect(supportsVexDesignChat('store_home')).toBeTrue();
+    expect(supportsVexDesignChat('ecommerce')).toBeFalse();
   });
 });

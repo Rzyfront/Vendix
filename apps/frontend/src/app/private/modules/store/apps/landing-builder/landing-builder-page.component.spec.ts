@@ -15,6 +15,7 @@ import type { StoreAppDetail } from '../interfaces/store-app.interface';
 import { StoreAppsService } from '../services/store-apps.service';
 import { BuilderPreviewPaneComponent } from '../builder/builder-preview-pane.component';
 import type { BuilderDevice } from '../builder/builder.types';
+import { VexDesignChatPanelComponent } from '../page-builder/vex-design-chat-panel.component';
 import { LandingBuilderPageComponent } from './landing-builder-page.component';
 
 /** The real pane loads the frame route in an iframe; the spec only checks what it receives. */
@@ -25,6 +26,17 @@ class StubPreviewPane {
   readonly selectedBlockId = input<string | null>(null);
   readonly device = model<BuilderDevice>('mobile');
   readonly blockSelect = output<string>();
+}
+
+/** The real panel talks to the backend; the spec only checks how the page mounts it. */
+@Component({ selector: 'app-vex-design-chat-panel', standalone: true, template: '<div data-testid="vex-stub"></div>' })
+class StubVexPanel {
+  readonly kind = input<string>('');
+  readonly draft = input<unknown>(null);
+  readonly open = input<boolean>(false);
+  readonly close = output<void>();
+  readonly applyDraft = output<unknown>();
+  readonly discardDraft = output<unknown>();
 }
 
 const DOC: CrmLandingDocument = {
@@ -72,9 +84,11 @@ describe('LandingBuilderPageComponent (F6-A)', () => {
   let apps: jasmine.SpyObj<StoreAppsService>;
   let calls: string[];
   let aiJobs: jasmine.SpyObj<AiScanJobService>;
+  let toast: jasmine.SpyObj<ToastService>;
 
-  async function render(state = crmState(), detail = appDetail()): Promise<void> {
+  async function render(state = crmState(), detail = appDetail(), canManage = false): Promise<void> {
     calls = [];
+    toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'info']);
     aiJobs = jasmine.createSpyObj('AiScanJobService', ['enqueueAndWait', 'resume']);
     aiJobs.resume.and.returnValue(null);
     aiJobs.enqueueAndWait.and.returnValue(of({ ready: true }) as never);
@@ -123,13 +137,20 @@ describe('LandingBuilderPageComponent (F6-A)', () => {
         { provide: AiScanJobService, useValue: aiJobs },
         { provide: StoreAppsService, useValue: apps },
         { provide: ProductsService, useValue: jasmine.createSpyObj('ProductsService', ['getProducts', 'getProductById']) },
-        { provide: AuthFacade, useValue: { userStoreName: signal('Mi Tienda'), userStore: signal({ logo_url: null }) } },
-        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'info']) },
+        {
+          provide: AuthFacade,
+          useValue: {
+            userStoreName: signal('Mi Tienda'),
+            userStore: signal({ logo_url: null }),
+            hasPermission: (p: string) => canManage && p === 'store:apps:manage',
+          },
+        },
+        { provide: ToastService, useValue: toast },
       ],
     });
     TestBed.overrideComponent(LandingBuilderPageComponent, {
-      remove: { imports: [BuilderPreviewPaneComponent] },
-      add: { imports: [StubPreviewPane] },
+      remove: { imports: [BuilderPreviewPaneComponent, VexDesignChatPanelComponent] },
+      add: { imports: [StubPreviewPane, StubVexPanel] },
     });
     fixture = TestBed.createComponent(LandingBuilderPageComponent);
     page = fixture.componentInstance;
@@ -318,5 +339,94 @@ describe('LandingBuilderPageComponent (F6-A)', () => {
     expect(aiJobs.resume).toHaveBeenCalledWith('crm_landing:generation', jasmine.objectContaining({
       progress: page.generationProgress,
     }));
+  });
+
+  it('QUI-1091 Fase B: el panel de secciones y el inspector se colapsan y se reabren como en el configurador compartido', async () => {
+    await render();
+
+    (el().querySelector('[data-testid="builder-inspector-collapse"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(el().querySelector('[data-testid="builder-inspector"]')).toBeNull();
+    const rail = el().querySelector('[data-testid="builder-inspector-rail"]') as HTMLButtonElement;
+    expect(rail).not.toBeNull();
+
+    rail.click();
+    fixture.detectChanges();
+    expect(el().querySelector('[data-testid="builder-inspector"]')).not.toBeNull();
+
+    page.toggleOutline();
+    fixture.detectChanges();
+    expect(el().querySelector('[data-testid="builder-outline"]')).toBeNull();
+    expect(el().querySelector('[data-testid="builder-outline-rail"]')).not.toBeNull();
+  });
+
+  describe('QUI-1091 · Diseñar con Vex en la landing', () => {
+    const NEXT: CrmLandingDocument = {
+      schema_version: 1,
+      blocks: [
+        { id: 'contact_1', type: 'contact', props: {} },
+        { id: 'faq_1', type: 'faq', props: { items: [] } },
+      ],
+    };
+
+    it('con permiso ofrece «Diseñar con Vex» y monta el panel de landing con el borrador', async () => {
+      await render(crmState(), appDetail(), true);
+
+      expect(page.canUseDesignChat()).toBeTrue();
+      expect(actionIds()).toContain('design-chat');
+      page.onAction('design-chat');
+      fixture.detectChanges();
+
+      expect(page.designChatVisible()).toBeTrue();
+      const panel = el().querySelector('app-vex-design-chat-panel');
+      expect(panel).not.toBeNull();
+      expect(page.designChatKind()).toBe('landing');
+    });
+
+    it('sin permiso de editar no hay chat de diseño', async () => {
+      await render(crmState(), appDetail(), false);
+
+      expect(page.canUseDesignChat()).toBeFalse();
+      expect(actionIds()).not.toContain('design-chat');
+    });
+
+    it('Aplicar reemplaza el borrador, deja cambios sin guardar y no guarda ni publica', async () => {
+      await render(crmState(), appDetail(), true);
+
+      page.onDesignChatApply({ document: NEXT, touchedBlockId: 'contact_1', summary: 'Formulario antes de preguntas' });
+
+      expect(page.draft().blocks.map((b) => b.id)).toEqual(['contact_1', 'faq_1']);
+      expect(page.contentDirty()).toBeTrue();
+      expect(page.selectedId()).toBe('contact_1');
+      expect(calls).toEqual([]);
+      expect(crm.saveDraft).not.toHaveBeenCalled();
+      expect(crm.publish).not.toHaveBeenCalled();
+      expect(toast.success).toHaveBeenCalled();
+    });
+
+    it('un borrador inválido se rechaza y se conserva el actual', async () => {
+      await render(crmState(), appDetail(), true);
+      const before = page.draft();
+
+      page.onDesignChatApply({
+        document: { schema_version: 1 } as unknown as CrmLandingDocument,
+        touchedBlockId: null,
+        summary: 'x',
+      });
+
+      expect(page.draft()).toBe(before);
+      expect(page.contentDirty()).toBeFalse();
+      expect(toast.error).toHaveBeenCalled();
+    });
+
+    it('Descartar restaura el documento previo en el borrador', async () => {
+      await render(crmState(), appDetail(), true);
+      page.onDesignChatApply({ document: NEXT, touchedBlockId: 'contact_1', summary: 'x' });
+
+      page.onDesignChatDiscard({ document: DOC, touchedBlockId: 'contact_1' });
+
+      expect(page.draft().blocks.map((b) => b.id)).toEqual(['hero_1', 'faq_1', 'contact_1']);
+      expect(page.contentDirty()).toBeFalse();
+    });
   });
 });
