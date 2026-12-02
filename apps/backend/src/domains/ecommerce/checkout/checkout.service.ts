@@ -2821,6 +2821,7 @@ export class CheckoutService {
           date: booking.date,
           start_time: booking.start_time,
           end_time: booking.end_time,
+          notes: booking.notes?.trim() || undefined,
           channel: order_channel_enum.ecommerce,
           skip_order_creation: true,
           skip_availability_check: false,

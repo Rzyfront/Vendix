@@ -86,14 +86,6 @@ describe('cartItemToLineView — precio del plan en el carrito (PR #1510 r4 P2-2
   });
 });
 
-import { TestBed } from '@angular/core/testing';
-import { provideZonelessChangeDetection, signal } from '@angular/core';
-import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
-import {
-  OrderLineItemComponent,
-  type OrderLineItemView,
-} from './order-line-item.component';
-
 describe('OrderLineItemComponent — cita de un servicio agendado (S6)', () => {
   const render = async (view: Partial<OrderLineItemView>) => {
     TestBed.configureTestingModule({

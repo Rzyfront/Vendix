@@ -77,6 +77,9 @@ const PRODUCT_BASE = {
   // casos de plan; en un producto físico queda null y el factor de precio es 1.
   service_pricing_type: null as string | null,
   service_duration_minutes: null as number | null,
+  // QUI-1090: el caso de plan por WhatsApp marca `requires_booking`; sin el
+  // campo en el fixture el override no compila (el objeto es el tipo del base).
+  requires_booking: false as boolean,
 };
 
 const PRODUCT_CATEGORY = {
@@ -1709,6 +1712,7 @@ describe('CheckoutService - promotions and coupons', () => {
 
         expect(reservations.create).toHaveBeenCalledWith(
           expect.objectContaining({ notes: 'Vamos dos personas.' }),
+          { checkoutPlanLine: true },
         );
       });
 
