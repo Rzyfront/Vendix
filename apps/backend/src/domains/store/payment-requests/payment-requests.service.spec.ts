@@ -348,23 +348,28 @@ describe('PaymentRequestsService', () => {
         });
       });
 
-      it('with time left beyond the window: the deadline is kept', async () => {
+      it('rejected in time (15-minute hold, 12 minutes left): the original deadline is kept, the hold is not lengthened', async () => {
+        tx.store_settings.findFirst.mockResolvedValue({
+          settings: { hospitality: { booking_hold_minutes: 15, payment_resubmit_minutes: 120 } },
+        });
+        const original = new Date('2026-12-01T20:12:00Z');
         prisma.payment_requests.findFirst.mockResolvedValue({
           id: 5,
           store_id: 7,
           status: 'awaiting_confirmation',
           purpose: 'lodging_hold:42',
-          expires_at: new Date('2026-12-01T23:00:00Z'),
+          expires_at: original,
         });
 
-        await service.reject(5, 'Otro banco');
+        const res: any = await service.reject(5, 'Otro banco');
 
         expect(tx.payment_requests.updateMany.mock.calls[0][0].data.expires_at).toBeUndefined();
         expect(tx.lodging_reservations.updateMany).not.toHaveBeenCalled();
+        expect(res.data).toMatchObject({ id: 5, status: 'pending', expires_at: original });
         // P2-1 — the guest still hears about it, with the deadline it already had.
         expect(events.emit).toHaveBeenCalledWith(
           'payment_request.rejected',
-          expect.objectContaining({ rejection_reason: 'Otro banco', expires_at: new Date('2026-12-01T23:00:00Z') }),
+          expect.objectContaining({ rejection_reason: 'Otro banco', expires_at: original }),
         );
       });
 

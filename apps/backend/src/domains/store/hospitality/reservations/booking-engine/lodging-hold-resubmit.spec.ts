@@ -30,10 +30,17 @@ describe('lodgingResubmitDeadlineInTx (QUI-1063c, decision 7)', () => {
     expect(deadline?.toISOString()).toBe('2026-12-01T22:00:00.000Z');
   });
 
-  it('si al hold le queda al menos el plazo, no lo mueve', async () => {
-    const { tx } = txWith({ payment_resubmit_minutes: 60 });
-    const later = { ...expired, expires_at: new Date('2026-12-01T21:30:00.000Z') };
-    expect(await lodgingResubmitDeadlineInTx(tx, later, now)).toBeNull();
+  it('rechazo a tiempo (hold de 15 min, quedan 12): conserva el vencimiento original aunque el plazo sea mayor', async () => {
+    const { tx, findFirst } = txWith({ payment_resubmit_minutes: 120 });
+    const onTime = { ...expired, expires_at: new Date('2026-12-01T20:12:00.000Z') };
+    expect(await lodgingResubmitDeadlineInTx(tx, onTime, now)).toBeNull();
+    expect(findFirst).not.toHaveBeenCalled();
+  });
+
+  it('rechazo justo en la hora límite: ya pasó, aplica ahora + plazo', async () => {
+    const atDeadline = { ...expired, expires_at: now };
+    const deadline = await lodgingResubmitDeadlineInTx(txWith({ payment_resubmit_minutes: 60 }).tx, atDeadline, now);
+    expect(deadline?.toISOString()).toBe('2026-12-01T21:00:00.000Z');
   });
 
   it('una solicitud que no es de un hold web no tiene plazo de reenvío', async () => {

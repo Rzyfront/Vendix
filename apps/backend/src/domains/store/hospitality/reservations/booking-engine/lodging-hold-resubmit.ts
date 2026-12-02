@@ -6,11 +6,13 @@ type Tx = Prisma.TransactionClient;
 
 /**
  * QUI-1063c (decision 7, option B) — a hotel rejecting a web hold's transfer
- * receipt after (or right before) its deadline gives the guest a short window
- * to send another one: the store setting `hospitality.payment_resubmit_minutes`
- * (default 120, 15-1440), independent of `booking_hold_minutes`. Returns the
- * new deadline, or null when the request is not a web hold or still has at
- * least that window left. Read-only: `extendLodgingHoldInTx` applies it.
+ * receipt once its original deadline has already passed (it did not expire
+ * while under review) gives the guest a short window to send another one:
+ * now + the store setting `hospitality.payment_resubmit_minutes` (default
+ * 120, 15-1440), independent of `booking_hold_minutes`. A rejection made in
+ * time keeps the original deadline: the hold is never lengthened. Returns the
+ * new deadline, or null when the request is not a web hold or its deadline
+ * has not passed yet. Read-only: `extendLodgingHoldInTx` applies it.
  */
 export async function lodgingResubmitDeadlineInTx(
   tx: Tx,
@@ -18,6 +20,7 @@ export async function lodgingResubmitDeadlineInTx(
   now: Date,
 ): Promise<Date | null> {
   if (reservationIdFromLodgingPurpose(request.purpose) == null) return null;
+  if (request.expires_at && request.expires_at > now) return null;
   const row = await tx.store_settings.findFirst({
     where: { store_id: request.store_id },
     select: { settings: true },
@@ -25,9 +28,7 @@ export async function lodgingResubmitDeadlineInTx(
   const hospitality = ((row?.settings as Record<string, unknown> | null)?.hospitality ?? {}) as {
     payment_resubmit_minutes?: unknown;
   };
-  const deadline = holdExpiry(now, paymentResubmitMinutes(hospitality.payment_resubmit_minutes));
-  if (request.expires_at && request.expires_at >= deadline) return null;
-  return deadline;
+  return holdExpiry(now, paymentResubmitMinutes(hospitality.payment_resubmit_minutes));
 }
 
 /**

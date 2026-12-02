@@ -310,8 +310,9 @@ export class PaymentRequestsService {
 
   /**
    * Admin rejects the receipt: back to pending so the customer can resend.
-   * QUI-1063c (decision 7) — a hotel web hold rejected past (or near) its
-   * deadline gets a short window to resend (`lodgingResubmitDeadlineInTx`):
+   * QUI-1063c (decision 7) — a hotel web hold rejected once its original
+   * deadline has passed gets a short window to resend; one rejected in time
+   * keeps its deadline (`lodgingResubmitDeadlineInTx`):
    * the request and the hold move together, in the claim's transaction, so
    * the expiry jobs never see the old deadline on a pending request.
    */
