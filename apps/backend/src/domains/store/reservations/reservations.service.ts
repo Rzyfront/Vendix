@@ -886,13 +886,34 @@ export class ReservationsService {
   }
 
   /**
-   * QUI-1060: a plan booking (it carries a group size or a departure) is not moved to
-   * another date: its seats and package price belong to its departure/date.
+   * QUI-1060: a plan booking with an event (its seats belong to that event) or a
+   * multi-day plan (return date, nights, itinerary) is not moved to another date.
+   * PR #1510 r5 P1-1: a package by hours or minutes at a free date has neither, so it
+   * is rescheduled as in develop: it keeps its people and price (the reschedule only
+   * moves date and times) and the new date must be a business day, as when booking.
    */
-  private assertNotPlanBooking(booking: { departure_id?: number | null; pax_adults?: number | null }): void {
-    if (booking.departure_id != null || booking.pax_adults != null) {
-      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_016);
-    }
+  private async assertReschedulableBooking(
+    booking: { product_id: number; departure_id?: number | null; pax_adults?: number | null },
+    newDate: string,
+  ): Promise<void> {
+    if (booking.departure_id != null) throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_016);
+    if (booking.pax_adults == null) return;
+    const product = await this.prisma.products.findFirst({
+      where: { id: booking.product_id },
+      select: {
+        product_type: true,
+        service_pricing_type: true,
+        service_duration_minutes: true,
+        service_duration_unit: true,
+        plan_duration_days: true,
+        booking_mode: true,
+        requires_station: true,
+        requires_booking: true,
+        rental_pricing_mode: true,
+      },
+    });
+    if (isMultiDayPlan(product)) throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_016);
+    await this.servicePlans?.assertStoreOpenOn(booking.product_id, newDate.slice(0, 10));
   }
 
   /**
@@ -1937,7 +1958,7 @@ export class ReservationsService {
 
   async reschedule(id: number, dto: RescheduleBookingDto) {
     const booking = await this.findOne(id);
-    this.assertNotPlanBooking(booking);
+    await this.assertReschedulableBooking(booking, dto.date);
 
     // Solo se pueden reprogramar reservas pendientes o confirmadas
     if (
@@ -2151,7 +2172,7 @@ export class ReservationsService {
       requestedByCustomerId?: number;
     },
   ) {
-    this.assertNotPlanBooking(booking);
+    await this.assertReschedulableBooking(booking, dto.date);
     // Si ya existe una solicitud PENDING para esta reserva, no dejamos
     // crear otra — el cliente debe cancelar la anterior primero.
     const existing = await this.prisma.booking_reschedule_requests.findFirst({

@@ -451,7 +451,7 @@ export class ServicePlansService {
    * tiene horarios y el día pedido no tiene ningún bloque, la salida no se
    * ofrece. Sin horarios configurados no se bloquea nada.
    */
-  private async assertStoreOpenOn(product_id: number, date: string): Promise<void> {
+  async assertStoreOpenOn(product_id: number, date: string): Promise<void> {
     const product = await this.prisma.products.findFirst({
       where: { id: product_id },
       select: { store_id: true },

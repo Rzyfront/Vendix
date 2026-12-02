@@ -2042,10 +2042,15 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
   };
   // r2 P2-1: a station rented at its own rate windows keeps that price: never a plan.
   const stationRatePackage = { ...stationPlan, id: 301, name: 'Lancha por horas', rental_pricing_mode: 'station_rate' };
+  // r5 P1-1: a 2-hour package at a free date (no event, one day): reschedulable as in develop.
+  const freeHourlyPackage = {
+    ...plan, id: 400, name: 'Spa 2 horas', plan_duration_days: null, plan_departure_mode: 'on_demand',
+    service_duration_minutes: 120, service_duration_unit: 'hour',
+  };
 
   function build(options: { reserveSeats?: jest.Mock; prepay?: boolean } = {}) {
     const bookings: any[] = [];
-    const products = [hourly, plan, stationPlan, stationRatePackage];
+    const products = [hourly, plan, stationPlan, stationRatePackage, freeHourlyPackage];
     const executeRaw = jest.fn().mockResolvedValue(1);
     const bookingsDelegate = {
       create: jest.fn(({ data }: any) => {
@@ -2079,6 +2084,11 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
       bookings: bookingsDelegate,
       products: { findFirst: jest.fn(({ where }: any) => Promise.resolve(products.find((p) => p.id === where.id) ?? null)) },
       tables: { updateMany: jest.fn() },
+      store_settings: { findUnique: jest.fn().mockResolvedValue(null) },
+      booking_reschedule_requests: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn(({ data }: any) => Promise.resolve({ id: 1, ...data })),
+      },
       product_variants: {
         findFirst: jest.fn(({ where }: any) =>
           Promise.resolve(
@@ -2112,6 +2122,7 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
         totalPax: 3, price: 1_800_000, unitPrice: 1_800_000, priceMode: 'per_group', priceSource: 'base', departureTime: null,
       }),
       reserveSeatsInTx,
+      assertStoreOpenOn: jest.fn().mockResolvedValue(undefined),
     };
     const service = new ReservationsService(
       prisma,
@@ -2433,12 +2444,63 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     expect(bookings).toHaveLength(1);
   });
 
-  it('una reserva de plan no se reagenda', async () => {
+  it('una reserva de plan de varios días no se reagenda', async () => {
     const { service, bookings } = build();
     bookings.push({ id: 10, store_id: 1, product_id: 200, status: 'confirmed', departure_id: null, pax_adults: 2, pax_children: 0, product: {} });
     await expect(
       service.reschedule(10, { date: '2099-03-01', start_time: '08:00', end_time: '18:00' } as any),
     ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_016' });
+  });
+
+  describe('r5 P1-1: paquete por horas a fecha libre se reagenda como en develop', () => {
+    const freeBooking = () => ({
+      id: 11, store_id: 1, product_id: 400, customer_id: 1, status: 'confirmed', departure_id: null,
+      pax_adults: 4, pax_children: 1, quoted_amount: 400_000, date: new Date('2099-03-01T00:00:00Z'),
+      start_time: '10:00', end_time: '12:00', product: {},
+    });
+
+    it('panel: mueve fecha y hora y conserva personas y precio', async () => {
+      const { service, bookings, servicePlans } = build();
+      bookings.push(freeBooking());
+      await service.reschedule(11, { date: '2099-03-05', start_time: '14:00', end_time: '16:00' } as any);
+      expect(bookings[0]).toMatchObject({
+        start_time: '14:00', end_time: '16:00', pax_adults: 4, pax_children: 1, quoted_amount: 400_000,
+      });
+      expect(bookings[0].date.toISOString().slice(0, 10)).toBe('2099-03-05');
+      expect(servicePlans.assertStoreOpenOn).toHaveBeenCalledWith(400, '2099-03-05');
+    });
+
+    it('revalida el día laborable: día cerrado → SERVICE_PLAN_028 y la reserva no cambia', async () => {
+      const { service, bookings, servicePlans } = build();
+      bookings.push(freeBooking());
+      servicePlans.assertStoreOpenOn.mockRejectedValueOnce(
+        Object.assign(new Error('closed'), { errorCode: 'SERVICE_PLAN_028' }),
+      );
+      await expect(
+        service.reschedule(11, { date: '2099-03-06', start_time: '14:00', end_time: '16:00' } as any),
+      ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_028' });
+      expect(bookings[0]).toMatchObject({ start_time: '10:00', end_time: '12:00' });
+    });
+
+    it('tienda: la solicitud de reagenda se crea para el paquete por horas', async () => {
+      const { service, bookings, prisma } = build();
+      bookings.push(freeBooking());
+      const booking = await service.findOne(11);
+      await service.requestReschedule(booking, { date: '2099-03-05', start_time: '14:00', end_time: '16:00' }, { requestedByCustomerId: 1 });
+      expect(prisma.booking_reschedule_requests.create).toHaveBeenCalled();
+    });
+
+    it('un plan con evento sigue rechazado (panel y tienda)', async () => {
+      const { service, bookings } = build();
+      bookings.push({ ...freeBooking(), departure_id: 2 });
+      await expect(
+        service.reschedule(11, { date: '2099-03-05', start_time: '14:00', end_time: '16:00' } as any),
+      ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_016' });
+      const booking = await service.findOne(11);
+      await expect(
+        service.requestReschedule(booking, { date: '2099-03-05', start_time: '14:00', end_time: '16:00' }, {}),
+      ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_016' });
+    });
   });
 });
 
