@@ -2333,9 +2333,29 @@ export class PaymentsService {
             // branch (mutually exclusive with credit_sale.created). Safe to
             // call unconditionally: persistWithholdingLines filters empty/
             // concept-less lines and writes nothing when wh.lines is empty.
-            // QUI-576: en el cobro directo se persiste la retención que redujo
-            // el cobro (`withholding_applied_lines`, la misma que va al asiento);
-            // contra entrega conserva el histórico (`wh.lines`).
+            // QUI-576: con `collect_net_of_withholding` sólo se persiste la
+            // retención que de verdad se practicó en ESTE cobro, la misma que
+            // va al asiento (DR 1355):
+            // - Directo de contado (escalar o multimétodo): sus
+            //   `withholding_applied_lines` (`[]` si no redujo el cobro).
+            // - Contra entrega: `[]`, explícito. El POS deja el pago `pending`
+            //   por el BRUTO y no emite `payment.received`; el cierre de ruta
+            //   (`applyDispatchCodPayment`) cobra el efectivo sin retención y,
+            //   si el cliente la practica, la parada la declara y la persiste
+            //   `CashSettlementService.emitWithholding`. Persistirla aquí la
+            //   registraba sin cobro ni asiento (y la duplicaba con la parada).
+            // - Pasarela (Wallet/Wompi escalar) no llega aquí: corre después
+            //   del commit con `payment = null` dentro de la transacción, y
+            //   cobra el bruto. Si llegara, `?? []` la deja vacía.
+            // Sin la bandera (POS móvil y demás clientes): `wh.lines`, histórico.
+            const persistedSufferedLines: WithholdingLine[] =
+              createPosPaymentDto.collect_net_of_withholding !== true
+                ? wh.lines
+                : isOnDelivery
+                  ? []
+                  : ((payment.withholding_applied_lines as
+                      | WithholdingLine[]
+                      | undefined) ?? []);
             await this.withholdingFlow.persistWithholdingLines({
               organization_id: order.stores?.organization_id,
               store_id: createPosPaymentDto.store_id,
@@ -2349,13 +2369,7 @@ export class PaymentsService {
               role: 'suffered',
               counterparty_type: wh.counterparty_type,
               uvt_value_used: wh.uvt_value_used,
-              // Sin la bandera, `wh.lines` (histórico).
-              lines:
-                createPosPaymentDto.collect_net_of_withholding === true
-                  ? ((payment.withholding_applied_lines as
-                      | WithholdingLine[]
-                      | undefined) ?? wh.lines)
-                  : wh.lines,
+              lines: persistedSufferedLines,
               // `client: tx` es lo que ata estas filas a la venta. Sin él se
               // confirmaban por su cuenta y un rollback posterior (p.ej. el
               // `coupon_uses.create` de más abajo violando su unique) revertía la

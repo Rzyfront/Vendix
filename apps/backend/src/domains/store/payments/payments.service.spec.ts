@@ -6919,6 +6919,123 @@ describe('PaymentsService', () => {
         expect(payment.withheld_amount).toBeUndefined();
         expect(tx.payments.create).not.toHaveBeenCalled();
       });
+
+      // ---- QUI-576 r5 (P2-1): lo persistido = lo practicado en el cobro ----
+      it('r5 Wallet escalar con la bandera (venta completa): no persiste retención ni emite 1355 en la venta', async () => {
+        // Cobra el BRUTO por la pasarela: la retención no se practicó, así
+        // que no puede quedar en `withholding_calculations` (certificados).
+        const { tx } = arrangeMultiLegSale();
+        (service as any).withholdingFlow.resolveSufferedByOperation.mockResolvedValueOnce(
+          { lines: WH_LINES, uvt_value_used: 47065, counterparty_type: 'legal' },
+        );
+        jest
+          .spyOn(paymentGateway, 'processPayment')
+          .mockResolvedValue({ nextAction: null } as any);
+        (prisma as any).store_payment_methods = {
+          findFirst: jest.fn().mockResolvedValue(methodsById[WALLET_METHOD_ID]),
+        };
+        (prisma as any).payments = {
+          findFirst: jest.fn().mockResolvedValue(null),
+        };
+
+        await service
+          .processPosPayment(
+            buildMultiDto({
+              collect_net_of_withholding: true,
+              payments: undefined,
+              store_payment_method_id: WALLET_METHOD_ID,
+              wallet_id: 91,
+            }),
+            posUser,
+          )
+          .catch(() => undefined);
+
+        // Dentro de la venta no se crea cobro ni asiento para la pasarela.
+        expect(tx.payments.create).not.toHaveBeenCalled();
+        expect(receivedPayloads()).toHaveLength(0);
+        const persistCalls = (service as any).withholdingFlow
+          .persistWithholdingLines.mock.calls;
+        for (const [ctx] of persistCalls) {
+          expect(ctx.lines ?? []).toEqual([]);
+        }
+      });
+
+      it('r5 contra entrega escalar con la bandera: pago pending por el BRUTO, sin payment.received y persiste []', async () => {
+        const COD_METHOD_ID = 12;
+        methodsById[COD_METHOD_ID] = {
+          id: COD_METHOD_ID,
+          display_name: 'Contra entrega',
+          custom_config: {},
+          system_payment_method: {
+            type: 'cash_on_delivery',
+            processing_mode: payment_processing_mode_enum.ON_DELIVERY,
+            display_name: 'Contra entrega',
+            is_active: true,
+          },
+        };
+        try {
+          const { tx } = arrangeMultiLegSale();
+          (service as any).withholdingFlow.resolveSufferedByOperation.mockResolvedValueOnce(
+            { lines: WH_LINES, uvt_value_used: 47065, counterparty_type: 'legal' },
+          );
+
+          await service.processPosPayment(
+            buildMultiDto({
+              collect_net_of_withholding: true,
+              payments: undefined,
+              store_payment_method_id: COD_METHOD_ID,
+            }),
+            posUser,
+          );
+
+          const row = tx.payments.create.mock.calls[0][0].data;
+          expect(row.state).toBe('pending');
+          expect(row.amount).toBe(100000);
+          expect(row.withheld_amount).toBeUndefined();
+          // Sin asiento en el POS: lo emite el cierre de la ruta.
+          expect(receivedPayloads()).toHaveLength(0);
+          // La retención no se practicó en este cobro: se persiste vacía (la
+          // declara y persiste la parada de la ruta si el cliente la aplica).
+          expect(
+            (service as any).withholdingFlow.persistWithholdingLines,
+          ).toHaveBeenCalledWith(expect.objectContaining({ lines: [] }));
+        } finally {
+          delete methodsById[COD_METHOD_ID];
+        }
+      });
+
+      it('r5 venta a crédito con la bandera: credit_sale.created y la persistencia llevan wh.lines (sin cambios)', async () => {
+        const { tx } = arrangeMultiLegSale();
+        (service as any).withholdingFlow.resolveSufferedByOperation.mockResolvedValueOnce(
+          { lines: WH_LINES, uvt_value_used: 47065, counterparty_type: 'legal' },
+        );
+        jest
+          .spyOn(service as any, 'createOrderInstallments')
+          .mockResolvedValue(undefined);
+
+        await service.processPosPayment(
+          buildMultiDto({
+            collect_net_of_withholding: true,
+            requires_payment: false,
+            payments: undefined,
+            store_payment_method_id: undefined,
+            credit_type: 'free',
+          }),
+          posUser,
+        );
+
+        expect(tx.payments.create).not.toHaveBeenCalled();
+        expect(receivedPayloads()).toHaveLength(0);
+        const creditEvents = emitMock.mock.calls
+          .filter((call) => call[0] === 'credit_sale.created')
+          .map((call) => call[1]);
+        expect(creditEvents).toHaveLength(1);
+        expect(creditEvents[0].withholding_breakdown).toEqual(WH_LINES);
+        expect(creditEvents[0].total_amount).toBe(100000);
+        expect(
+          (service as any).withholdingFlow.persistWithholdingLines,
+        ).toHaveBeenCalledWith(expect.objectContaining({ lines: WH_LINES }));
+      });
     });
   });
 });
