@@ -5,6 +5,7 @@ import {
   TERMS_OUTDATED_MESSAGE,
   hashTermsText,
 } from './subscription-terms.service';
+import { DEFAULT_TERMS_TEXT } from '../../../superadmin/subscriptions/utils/plan-terms.util';
 
 describe('SubscriptionTermsService.assertAndRecordAcceptance', () => {
   let prisma: any;
@@ -28,7 +29,7 @@ describe('SubscriptionTermsService.assertAndRecordAcceptance', () => {
   });
 
   it.each([null, '', '   '])(
-    'plan without terms (%p) asks for nothing and records nothing',
+    'plan without own terms (%p) still requires accepting the default terms',
     async (text) => {
       prisma.subscription_plans.findUnique.mockResolvedValue({
         id: 7,
@@ -36,16 +37,57 @@ describe('SubscriptionTermsService.assertAndRecordAcceptance', () => {
         terms_version: 0,
       });
 
-      const result = await service.assertAndRecordAcceptance({
-        ...base,
-        accepted: undefined,
-        version: undefined,
-      });
-
-      expect(result).toBeNull();
+      await expect(
+        service.assertAndRecordAcceptance({
+          ...base,
+          accepted: undefined,
+          version: undefined,
+        }),
+      ).rejects.toMatchObject({ message: TERMS_NOT_ACCEPTED_MESSAGE });
       expect(prisma.subscription_terms_acceptances.create).not.toHaveBeenCalled();
     },
   );
+
+  it('accepting the default terms records the hash of the default text', async () => {
+    prisma.subscription_plans.findUnique.mockResolvedValue({
+      id: 7,
+      terms_text: null,
+      terms_version: 0,
+    });
+    prisma.subscription_terms_acceptances.create.mockResolvedValue({
+      id: 100,
+      terms_version: 0,
+    });
+
+    const result = await service.assertAndRecordAcceptance({
+      ...base,
+      accepted: true,
+      version: 0,
+    });
+
+    expect(result).toEqual({ id: 100, terms_version: 0 });
+    expect(prisma.subscription_terms_acceptances.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          terms_version: 0,
+          terms_hash: hashTermsText(DEFAULT_TERMS_TEXT),
+        }),
+      }),
+    );
+  });
+
+  it('unknown plan ⇒ null, nothing recorded (the caller 404s)', async () => {
+    prisma.subscription_plans.findUnique.mockResolvedValue(null);
+
+    const result = await service.assertAndRecordAcceptance({
+      ...base,
+      accepted: true,
+      version: 0,
+    });
+
+    expect(result).toBeNull();
+    expect(prisma.subscription_terms_acceptances.create).not.toHaveBeenCalled();
+  });
 
   it('plan with terms and the box unticked ⇒ 400 with the user message', async () => {
     prisma.subscription_plans.findUnique.mockResolvedValue({

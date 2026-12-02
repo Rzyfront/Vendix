@@ -30,6 +30,7 @@ import { PromotionalApplyService } from '../../../store/subscriptions/services/p
 import { SubscriptionBillingProfileService } from '../../../store/subscriptions/services/subscription-billing-profile.service';
 import { SubscriptionTermsService } from '../../../store/subscriptions/services/subscription-terms.service';
 import { PlatformGatewayService } from '../../../superadmin/subscriptions/gateway/platform-gateway.service';
+import { resolveEffectiveTerms } from '../../../superadmin/subscriptions/utils/plan-terms.util';
 import { SkipSubscriptionGate } from '../../../store/subscriptions/decorators/skip-subscription-gate.decorator';
 
 import { OrgSubscriptionsService } from '../services/org-subscriptions.service';
@@ -345,6 +346,11 @@ export class OrgSubscriptionsController {
         );
       }
 
+      // PR A planes — terms of the TARGET plan (own text or the default), so
+      // the checkout shows the box even for plans missing from the listing
+      // (promotional or redeemed ones).
+      const planTerms = resolveEffectiveTerms(targetPlan);
+
       const sub = await this.prisma.store_subscriptions.findUnique({
         where: { store_id: storeId },
         select: { id: true, partner_override_id: true },
@@ -363,6 +369,7 @@ export class OrgSubscriptionsController {
 
       if (targetPricing.effective_price.lessThanOrEqualTo(DECIMAL_ZERO)) {
         const result: CheckoutPreviewResult = {
+          terms: planTerms,
           proration: null,
           invoice: null,
           free_plan: {
@@ -425,6 +432,7 @@ export class OrgSubscriptionsController {
         };
 
         const result: CheckoutPreviewResult = {
+          terms: planTerms,
           proration: {
             kind: 'upgrade',
             days_remaining: Math.ceil(cycleMs / DAY_MS),
@@ -498,6 +506,7 @@ export class OrgSubscriptionsController {
       }
 
       const result: CheckoutPreviewResult = {
+        terms: planTerms,
         proration: prorationPreview,
         invoice: invoicePreview,
         free_plan: null,

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { VendixHttpException, ErrorCodes } from '@common/errors';
+import { resolveEffectiveTerms } from '../../../superadmin/subscriptions/utils/plan-terms.util';
 
 /** SHA-256 hex of the exact terms text the buyer accepted. */
 export function hashTermsText(text: string): string {
@@ -27,10 +28,11 @@ export const TERMS_OUTDATED_MESSAGE =
 /**
  * Plan terms acceptance at checkout (PR A planes).
  *
- * A plan without terms (NULL/blank text) asks for nothing. A plan with terms
- * requires the buyer to accept its CURRENT version; the acceptance (who, when,
- * version and hash of the text) is appended to subscription_terms_acceptances
- * before any charge or plan change happens.
+ * Every plan requires the buyer to accept its CURRENT terms: the plan's own
+ * text, or DEFAULT_TERMS_TEXT when it has none (decision 3B). The acceptance
+ * (who, when, version and hash of the exact text) is appended to
+ * subscription_terms_acceptances before any charge or plan change happens.
+ * Returns null only when the plan does not exist (the caller 404s on its own).
  */
 @Injectable()
 export class SubscriptionTermsService {
@@ -43,8 +45,8 @@ export class SubscriptionTermsService {
       where: { id: input.planId },
       select: { id: true, terms_text: true, terms_version: true },
     });
-    const text = plan?.terms_text?.trim() ?? '';
-    if (!plan || text.length === 0) return null;
+    if (!plan) return null;
+    const terms = resolveEffectiveTerms(plan);
 
     if (input.accepted !== true) {
       throw new VendixHttpException(
@@ -52,7 +54,7 @@ export class SubscriptionTermsService {
         TERMS_NOT_ACCEPTED_MESSAGE,
       );
     }
-    if (input.version !== plan.terms_version) {
+    if (input.version !== terms.version) {
       throw new VendixHttpException(
         ErrorCodes.SUBSCRIPTION_VALIDATION,
         TERMS_OUTDATED_MESSAGE,
@@ -65,8 +67,8 @@ export class SubscriptionTermsService {
         store_id: input.storeId,
         organization_id: input.organizationId,
         user_id: input.userId,
-        terms_version: plan.terms_version,
-        terms_hash: hashTermsText(plan.terms_text as string),
+        terms_version: terms.version,
+        terms_hash: hashTermsText(terms.text),
       },
       select: { id: true, terms_version: true },
     });

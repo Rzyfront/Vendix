@@ -42,6 +42,7 @@ import {
   buildSubscriptionLineDescription,
   dianUnitCodeForBillingCycle,
 } from '../types/subscription-invoice-fiscal.contract';
+import { resolveEffectiveTerms } from '../../../superadmin/subscriptions/utils/plan-terms.util';
 import { SkipSubscriptionGate } from '../decorators/skip-subscription-gate.decorator';
 
 const DECIMAL_ZERO = new Prisma.Decimal(0);
@@ -111,6 +112,11 @@ export class SubscriptionCheckoutController {
       );
     }
 
+    // PR A planes — terms of the TARGET plan (own text or the default), so
+    // the checkout shows the box even for plans missing from the listing
+    // (promotional or redeemed ones).
+    const planTerms = resolveEffectiveTerms(targetPlan);
+
     const sub = await this.prisma.store_subscriptions.findUnique({
       where: { store_id: storeId },
       select: { id: true, partner_override_id: true },
@@ -135,6 +141,7 @@ export class SubscriptionCheckoutController {
     // partner surcharges still make the plan paid.
     if (targetPricing.effective_price.lessThanOrEqualTo(DECIMAL_ZERO)) {
       const result: CheckoutPreviewResult = {
+        terms: planTerms,
         proration: null,
         invoice: null,
         free_plan: {
@@ -198,6 +205,7 @@ export class SubscriptionCheckoutController {
       };
 
       const result: CheckoutPreviewResult = {
+        terms: planTerms,
         proration: {
           kind: 'upgrade',
           days_remaining: Math.ceil(cycleMs / DAY_MS),
@@ -271,6 +279,7 @@ export class SubscriptionCheckoutController {
     }
 
     const result: CheckoutPreviewResult = {
+      terms: planTerms,
       proration: prorationPreview,
       invoice: invoicePreview,
       free_plan: null,
