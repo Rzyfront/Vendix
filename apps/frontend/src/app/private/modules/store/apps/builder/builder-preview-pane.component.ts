@@ -14,6 +14,7 @@ import {
 } from '@angular/core';
 import { DomSanitizer } from '@angular/platform-browser';
 
+import { AuthService } from '../../../../../core/services/auth.service';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import {
   BUILDER_DEVICE_WIDTH,
@@ -23,6 +24,9 @@ import {
   readHostMessage,
 } from './builder-preview';
 import type { BuilderDevice } from './builder.types';
+
+/** At most one editor-side session renewal per window of frame 401s. */
+const SESSION_RENEW_WINDOW_MS = 30_000;
 
 /**
  * F6-A — the live preview pane of the page builder (engine, app-agnostic).
@@ -65,7 +69,9 @@ import type { BuilderDevice } from './builder.types';
              [style.height.px]="frameHeight()"
              [style.transform]="'translateX(-50%) scale(' + scale() + ')'"
              [style.border-radius.px]="device() === 'mobile' ? 28 : 10">
-          <!-- QUI-1091: visitante anónimo. Sin formularios, ventanas nuevas ni navegación del panel. -->
+          <!-- QUI-1091: sin formularios, ventanas nuevas ni navegación superior. No es una barrera de
+               seguridad: con allow-scripts + allow-same-origin el marco del mismo origen puede quitarse el
+               sandbox. Al visitante anónimo lo garantizan el interceptor y los bloqueos de eventos del marco. -->
           <iframe #frame [src]="safeSrc()" title="Vista previa de la página" class="block h-full w-full border-0"
                   sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer"></iframe>
         </div>
@@ -97,6 +103,9 @@ export class BuilderPreviewPaneComponent<TPayload = unknown> {
   private readonly viewport = viewChild.required<ElementRef<HTMLElement>>('viewport');
   private readonly frame = viewChild.required<ElementRef<HTMLIFrameElement>>('frame');
 
+  private readonly auth = inject(AuthService);
+  private lastRenewAt = -Infinity;
+
   readonly ready = signal(false);
   private readonly paneSize = signal({ width: 0, height: 0 });
 
@@ -118,6 +127,8 @@ export class BuilderPreviewPaneComponent<TPayload = unknown> {
       if (message.type === 'ready') {
         this.ready.set(true);
         this.post();
+      } else if (message.type === 'session-expired') {
+        this.renewSession();
       } else {
         this.blockSelect.emit(message.blockId);
       }
@@ -140,6 +151,19 @@ export class BuilderPreviewPaneComponent<TPayload = unknown> {
       this.selectedBlockId();
       if (this.ready()) this.post();
     });
+  }
+
+  /**
+   * QUI-1091: the frame never renews the shared session; the editor does.
+   * An authenticated call from the editor lets its own interceptor run the
+   * single, de-duplicated refresh (or end the session, here, if it is gone).
+   * Bursts of 401s in the frame collapse into one call per window.
+   */
+  private renewSession(): void {
+    const now = Date.now();
+    if (now - this.lastRenewAt < SESSION_RENEW_WINDOW_MS) return;
+    this.lastRenewAt = now;
+    this.auth.getProfile().subscribe({ error: () => undefined });
   }
 
   private post(): void {

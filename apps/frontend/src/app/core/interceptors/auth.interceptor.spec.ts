@@ -18,6 +18,7 @@ import { AuthService } from '../services/auth.service';
 import { SessionService } from '../services/session.service';
 import { environment } from '../../../environments/environment';
 import { PLATFORM_ID, signal } from '@angular/core';
+import { IN_BUILDER_PREVIEW_FRAME } from '../utils/builder-preview-frame.util';
 
 /**
  * Base URL the interceptor's URL guard checks against. All API specs
@@ -31,6 +32,8 @@ describe('authInterceptorFn', () => {
   let httpMock: HttpTestingController;
   let httpClient: HttpClient;
   let authServiceSpy: jasmine.SpyObj<AuthService>;
+  /** QUI-1091: whether the interceptor runs inside a builder preview frame. */
+  let inPreviewFrame = false;
   let sessionServiceSpy: jasmine.SpyObj<SessionService> & {
     isTerminating: ReturnType<typeof signal<boolean>>;
   };
@@ -54,6 +57,7 @@ describe('authInterceptorFn', () => {
         { provide: AuthService, useValue: authSpy },
         { provide: SessionService, useValue: sessionSpy },
         { provide: PLATFORM_ID, useValue: 'browser' },
+        { provide: IN_BUILDER_PREVIEW_FRAME, useValue: () => inPreviewFrame },
       ],
     });
 
@@ -72,6 +76,7 @@ describe('authInterceptorFn', () => {
     // module-scoped refresh state so the next test starts fresh.
     localStorage.removeItem('vendix_auth_state');
     __resetAuthInterceptorForTests();
+    inPreviewFrame = false;
     httpMock.verify();
   });
 
@@ -534,6 +539,61 @@ describe('authInterceptorFn', () => {
         'Bearer new-access-token',
       );
       retryReq.flush({ data: 'success' });
+    });
+  });
+  describe('dentro del marco de vista previa del constructor (QUI-1091)', () => {
+    beforeEach(() => {
+      inPreviewFrame = true;
+      authServiceSpy.getToken.and.returnValue('test-token');
+      localStorage.setItem(
+        'vendix_auth_state',
+        JSON.stringify({ tokens: { access_token: 'test-token', refresh_token: 'test-refresh' } }),
+      );
+    });
+
+    it('un 401 no renueva ni cierra la sesión: devuelve el error y avisa al editor', () => {
+      const posted: unknown[] = [];
+      spyOn(window.parent, 'postMessage').and.callFake((message: unknown, targetOrigin?: unknown) => {
+        posted.push({ message, targetOrigin });
+      });
+
+      let captured: HttpErrorResponse | null = null;
+      httpClient.get(`${API}/store/settings`).subscribe({
+        error: (err: HttpErrorResponse) => (captured = err),
+      });
+
+      const req = httpMock.expectOne(`${API}/store/settings`);
+      expect(req.request.headers.get('Authorization')).toBe('Bearer test-token');
+      req.flush({}, { status: 401, statusText: 'Unauthorized' });
+
+      expect(captured!.status).toBe(401);
+      expect(authServiceSpy.refreshToken).not.toHaveBeenCalled();
+      expect(sessionServiceSpy.terminateSession).not.toHaveBeenCalled();
+      expect(posted).toEqual([
+        {
+          message: { channel: 'vendix-page-builder-preview', type: 'session-expired' },
+          targetOrigin: window.location.origin,
+        },
+      ]);
+      expect(JSON.parse(localStorage.getItem('vendix_auth_state')!).tokens.refresh_token).toBe('test-refresh');
+    });
+
+    it('sin refresh token tampoco cierra la sesión del editor', () => {
+      spyOn(window.parent, 'postMessage');
+      localStorage.removeItem('vendix_auth_state');
+
+      httpClient.get(`${API}/test`).subscribe({ error: () => undefined });
+      httpMock.expectOne(`${API}/test`).flush({}, { status: 401, statusText: 'Unauthorized' });
+
+      expect(sessionServiceSpy.terminateSession).not.toHaveBeenCalled();
+      expect(authServiceSpy.refreshToken).not.toHaveBeenCalled();
+    });
+
+    it('la API pública de la tienda va sin token', () => {
+      httpClient.get(`${API}/ecommerce/catalog`).subscribe();
+      const req = httpMock.expectOne(`${API}/ecommerce/catalog`);
+      expect(req.request.headers.get('Authorization')).toBeNull();
+      req.flush({});
     });
   });
 });

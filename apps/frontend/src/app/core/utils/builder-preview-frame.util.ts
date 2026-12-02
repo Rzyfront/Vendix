@@ -1,3 +1,4 @@
+import { InjectionToken } from '@angular/core';
 import type { CanDeactivateFn } from '@angular/router';
 
 /**
@@ -35,3 +36,38 @@ export function mayAttachAuthToken(url: string, apiUrl: string, inPreviewFrame: 
 
 /** The preview frame never navigates away from its route (links are a picture there). */
 export const stayInBuilderPreviewFrame: CanDeactivateFn<unknown> = () => !isBuilderPreviewFrame();
+
+/**
+ * Whether this window is a builder preview frame, injectable so the HTTP
+ * layer can be tested inside and outside a frame.
+ */
+export const IN_BUILDER_PREVIEW_FRAME = new InjectionToken<() => boolean>('IN_BUILDER_PREVIEW_FRAME', {
+  providedIn: 'root',
+  factory: () => () => isBuilderPreviewFrame(),
+});
+
+/**
+ * Channel and type of the message a preview frame sends to its editor when
+ * the shared session answered 401: only the editor renews the session.
+ */
+export const BUILDER_PREVIEW_SESSION_CHANNEL = 'vendix-page-builder-preview';
+export const BUILDER_PREVIEW_SESSION_EXPIRED = 'session-expired';
+
+export interface BuilderPreviewSessionExpired {
+  channel: typeof BUILDER_PREVIEW_SESSION_CHANNEL;
+  type: typeof BUILDER_PREVIEW_SESSION_EXPIRED;
+}
+
+/** Tells the editor (same origin only) that the frame's session answered 401. */
+export function notifyEditorSessionExpired(win: Window | null | undefined = typeof window === 'undefined' ? null : window): void {
+  if (!win) return;
+  try {
+    const message: BuilderPreviewSessionExpired = {
+      channel: BUILDER_PREVIEW_SESSION_CHANNEL,
+      type: BUILDER_PREVIEW_SESSION_EXPIRED,
+    };
+    win.parent?.postMessage(message, win.location.origin);
+  } catch {
+    // A detached or cross-origin parent: nothing to tell.
+  }
+}

@@ -122,6 +122,16 @@ describe('Motor de bloques (F6-A)', () => {
       expect(readHostMessage(msg({ channel: 'otro', type: 'ready' }), origin)).toBeNull();
     });
 
+    it('el editor acepta el aviso de sesión vencida del marco solo de su origen (QUI-1091)', () => {
+      expect(readHostMessage(msg({ channel: BUILDER_PREVIEW_CHANNEL, type: 'session-expired' }), origin)).toEqual({
+        channel: BUILDER_PREVIEW_CHANNEL,
+        type: 'session-expired',
+      });
+      expect(
+        readHostMessage(msg({ channel: BUILDER_PREVIEW_CHANNEL, type: 'session-expired' }, 'https://evil.com'), origin),
+      ).toBeNull();
+    });
+
     it('el marco solo acepta render de su ventana padre', () => {
       const parent = {} as Window;
       const render = { channel: BUILDER_PREVIEW_CHANNEL, type: 'render', payload: { a: 1 }, selectedBlockId: null };

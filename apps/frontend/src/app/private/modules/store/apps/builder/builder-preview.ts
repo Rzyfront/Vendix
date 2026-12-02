@@ -10,7 +10,13 @@
  * Every message carries `channel` and is only accepted from the same origin
  * (and, in the frame, only from its parent window).
  */
-export const BUILDER_PREVIEW_CHANNEL = 'vendix-page-builder-preview';
+import {
+  BUILDER_PREVIEW_SESSION_CHANNEL,
+  BUILDER_PREVIEW_SESSION_EXPIRED,
+  type BuilderPreviewSessionExpired,
+} from '../../../../../core/utils/builder-preview-frame.util';
+
+export const BUILDER_PREVIEW_CHANNEL = BUILDER_PREVIEW_SESSION_CHANNEL;
 
 /** Real viewport widths of each preview device. */
 export const BUILDER_DEVICE_WIDTH = { mobile: 390, desktop: 1280 } as const;
@@ -33,7 +39,8 @@ export interface BuilderPreviewSelect {
   blockId: string;
 }
 
-export type BuilderPreviewToHost = BuilderPreviewReady | BuilderPreviewSelect;
+/** QUI-1091: the frame's shared session answered 401; the editor renews it. */
+export type BuilderPreviewToHost = BuilderPreviewReady | BuilderPreviewSelect | BuilderPreviewSessionExpired;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -44,6 +51,9 @@ export function readHostMessage(event: MessageEvent, origin: string): BuilderPre
   const data = event.data;
   if (event.origin !== origin || !isObject(data) || data['channel'] !== BUILDER_PREVIEW_CHANNEL) return null;
   if (data['type'] === 'ready') return { channel: BUILDER_PREVIEW_CHANNEL, type: 'ready' };
+  if (data['type'] === BUILDER_PREVIEW_SESSION_EXPIRED) {
+    return { channel: BUILDER_PREVIEW_CHANNEL, type: BUILDER_PREVIEW_SESSION_EXPIRED };
+  }
   if (data['type'] === 'select' && typeof data['blockId'] === 'string') {
     return { channel: BUILDER_PREVIEW_CHANNEL, type: 'select', blockId: data['blockId'] };
   }
