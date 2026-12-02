@@ -1382,6 +1382,39 @@ describe('OrderFlowService.cancelOrder — kitchenDisposition y reversa de hojas
     );
   });
 
+  describe('#1512 r1 P1-1: reservas liberadas por una cancelación automática', () => {
+    function harness() {
+      const h = buildKitchenHarness('pending');
+      (h.service as any).orderLineBookings = {
+        cancelOrderBookings: jest.fn().mockResolvedValue({ cancelled: [31, 32], keptWithDeposit: [] }),
+      };
+      const history = { record: jest.fn().mockResolvedValue({ id: 1 }) };
+      (h.service as any).orderHistoryService = history;
+      return { ...h, history };
+    }
+
+    it('la cancelación automática (pago rechazado) anota las reservas liberadas en el historial, en la misma transacción', async () => {
+      const { service, prismaMock, history } = harness();
+
+      await service.cancelOrder(ORDER_ID, { reason }, false, { autoReleaseReason: 'payment_failed' });
+
+      expect(history.record).toHaveBeenCalledWith(prismaMock, expect.objectContaining({
+        orderId: ORDER_ID,
+        storeId: 100,
+        type: 'bookings_auto_released',
+        payload: { booking_ids: [31, 32], reason: 'payment_failed' },
+      }));
+    });
+
+    it('una cancelación pedida por una persona no anota reservas liberadas (no vuelven con un pago tardío)', async () => {
+      const { service, history } = harness();
+
+      await service.cancelOrder(ORDER_ID, { reason });
+
+      expect(history.record).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ type: 'bookings_auto_released' }));
+    });
+  });
+
   it('QUI-1089 r2 (P2-4): la reserva con anticipo conservada vuelve en la respuesta con su aviso', async () => {
     const { service } = buildKitchenHarness('pending');
     (service as any).orderLineBookings = {

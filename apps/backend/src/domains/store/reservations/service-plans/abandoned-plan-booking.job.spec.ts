@@ -27,8 +27,9 @@ describe('AbandonedPlanBookingJob', () => {
     const coordinator: any = { releaseBooking: jest.fn().mockResolvedValue(undefined) };
     const emitter: any = { emit: jest.fn() };
     const runner: any = { runInStoreContext: jest.fn(async (_id: number, fn: () => Promise<unknown>) => fn()) };
-    const job = new AbandonedPlanBookingJob(prisma, coordinator, emitter, runner);
-    return { job, prisma, tx, coordinator, emitter, runner };
+    const orderHistory: any = { record: jest.fn().mockResolvedValue({ id: 1 }) };
+    const job = new AbandonedPlanBookingJob(prisma, coordinator, emitter, runner, orderHistory);
+    return { job, prisma, tx, coordinator, emitter, runner, orderHistory };
   }
 
   it('cancels an abandoned plan booking and releases its seats once', async () => {
@@ -101,13 +102,32 @@ describe('AbandonedPlanBookingJob', () => {
     expect(tx.bookings.updateMany).not.toHaveBeenCalled();
   });
 
+  it('writes the release of an order booking to the order history, in the same transaction (1512-r1 P1-1)', async () => {
+    const { job, tx, orderHistory } = build([{ id: 77, order_id: 300, product: PLAN, product_variants: null }]);
+    await expect(job.releaseStore(NOW)).resolves.toBe(1);
+    expect(orderHistory.record).toHaveBeenCalledWith(tx, {
+      orderId: 300,
+      storeId: 1,
+      type: 'bookings_auto_released',
+      source: 'job',
+      payload: { booking_ids: [77], reason: 'abandoned_plan_booking' },
+    });
+  });
+
+  it('a released booking without order writes no order history', async () => {
+    const { job, orderHistory } = build([{ id: 77, order_id: null, product: PLAN, product_variants: null }]);
+    await expect(job.releaseStore(NOW)).resolves.toBe(1);
+    expect(orderHistory.record).not.toHaveBeenCalled();
+  });
+
   it('is idempotent: a booking already claimed releases nothing', async () => {
-    const { job, tx, coordinator, emitter } = build();
+    const { job, tx, coordinator, emitter, orderHistory } = build();
     tx.bookings.updateMany.mockResolvedValue({ count: 0 });
     await expect(job.releaseStore(NOW)).resolves.toBe(0);
     expect(coordinator.releaseBooking).not.toHaveBeenCalled();
     expect(tx.$executeRaw).not.toHaveBeenCalled();
     expect(emitter.emit).not.toHaveBeenCalled();
+    expect(orderHistory.record).not.toHaveBeenCalled();
   });
 
   it('a failing store does not stop the others', async () => {

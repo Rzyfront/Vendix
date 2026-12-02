@@ -6,6 +6,7 @@ import { StoreContextRunner } from '@common/context/store-context-runner.service
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { ServiceAllocationCoordinator } from '../service-allocation-coordinator.service';
+import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { releasePlanSeatsForBookingInTx } from './service-plan-seats.util';
 import { isPlanSale } from './service-plan-pricing.util';
 
@@ -21,7 +22,8 @@ const OPEN_ORDER_STATES = ['created', 'pending_payment', 'draft'] as const;
  * still `pending` after 30 minutes, with no settled payment. Excluded on purpose:
  * bookings with an open payment request (the prepay hold job owns them) and orders
  * with an offline payment pending (cash on delivery is a valid commitment).
- * Orders and payments are never touched here.
+ * Orders and payments are never touched here; the release is written to the
+ * order history (`bookings_auto_released`) so a late payment can recover it.
  */
 @Injectable()
 export class AbandonedPlanBookingJob {
@@ -33,6 +35,7 @@ export class AbandonedPlanBookingJob {
     private readonly allocationCoordinator: ServiceAllocationCoordinator,
     private readonly eventEmitter: EventEmitter2,
     private readonly storeContextRunner: StoreContextRunner,
+    private readonly orderHistory: OrderHistoryService,
   ) {}
 
   @Cron(CronExpression.EVERY_5_MINUTES)
@@ -128,6 +131,17 @@ export class AbandonedPlanBookingJob {
           if (claim.count === 1) {
             await this.allocationCoordinator.releaseBooking(tx, storeId, row.id, 'expired');
             await releasePlanSeatsForBookingInTx(tx, row.id);
+            // Only bookings released here (or by an automatic order cancel)
+            // come back with a late payment («El pago gana siempre»).
+            if (row.order_id != null) {
+              await this.orderHistory.record(tx, {
+                orderId: row.order_id,
+                storeId,
+                type: 'bookings_auto_released',
+                source: 'job',
+                payload: { booking_ids: [row.id], reason: 'abandoned_plan_booking' },
+              });
+            }
           }
           return claim.count === 1;
         });

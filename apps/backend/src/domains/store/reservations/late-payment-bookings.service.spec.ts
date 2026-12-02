@@ -19,15 +19,25 @@ function build(options: {
   seats?: 'free' | 'full';
   slotFree?: boolean;
   previousStation?: number | null;
+  /** Cancelled bookings of the order (default: only 12). */
+  cancelledIds?: number[];
+  /** Bookings the order history says an automatic path released (default: [12]). */
+  released?: number[];
+  providerId?: number | null;
+  /** Other live bookings of the provider in the same slot, counted inside the transaction. */
+  providerBooked?: number;
+  timezone?: string;
 } = {}) {
   let bookingStatus = options.bookingStatus ?? 'cancelled';
+  const cancelledIds = options.cancelledIds ?? [12];
+  const released = options.released ?? [12];
   let gatewayResponse: Record<string, unknown> = { status: 'APPROVED' };
   const bookingRow = () => ({
     id: 12,
     booking_number: 'RSV-12',
     product_id: 50,
     product_variant_id: null,
-    provider_id: null,
+    provider_id: options.providerId ?? null,
     date: new Date('2026-12-20T00:00:00Z'),
     start_time: '08:00',
     end_time: '17:00',
@@ -44,6 +54,7 @@ function build(options: {
         bookingStatus = data.status;
         return { count: 1 };
       }),
+      count: jest.fn(async () => options.providerBooked ?? 0),
     },
     service_allocations: {
       findFirst: jest.fn(async () =>
@@ -58,8 +69,15 @@ function build(options: {
         order_number: 'ORD-300',
         state: options.orderState ?? 'processing',
         users: { first_name: 'Ana', last_name: 'Ruiz' },
-        bookings: bookingStatus === 'cancelled' ? [{ id: 12 }] : [],
+        bookings: bookingStatus === 'cancelled' ? cancelledIds.map((id) => ({ id })) : [],
       })),
+    },
+    order_events: {
+      // One `bookings_auto_released` row (job B2 or automatic order cancel).
+      findMany: jest.fn(async () => (released.length ? [{ payload: { booking_ids: released, reason: 'abandoned_plan_booking' } }] : [])),
+    },
+    store_settings: {
+      findFirst: jest.fn(async () => ({ settings: {}, stores: { timezone: options.timezone ?? 'America/Bogota' } })),
     },
     bookings: {
       findFirst: jest.fn(async ({ where }: any) => (bookingStatus === where.status ? bookingRow() : null)),
@@ -243,5 +261,51 @@ describe('LatePaymentBookingsService («el pago gana siempre»)', () => {
     expect(ctx.availability.isSlotAvailable).not.toHaveBeenCalled();
     expect(ctx.tx.bookings.updateMany).not.toHaveBeenCalled();
     expect(ctx.eventEmitter.emit).toHaveBeenCalledWith(LATE_PAYMENT_BOOKING_UNAVAILABLE_EVENT, expect.objectContaining({ date: '2020-01-10' }));
+  });
+  describe('only bookings released by an automatic path come back (1512-r1 P1-1)', () => {
+    it('a booking released by the 30-minute job comes back with the late payment', async () => {
+      const ctx = build({ seats: 'free', released: [12] });
+
+      await expect(ctx.service.recover(ctx.event)).resolves.toEqual({ 12: 'reactivated' });
+
+      expect(ctx.prisma.order_events.findMany).toHaveBeenCalledWith({
+        where: { order_id: 300, event_type: 'bookings_auto_released' },
+        select: { payload: true },
+      });
+      expect(ctx.status()).toBe('confirmed');
+    });
+
+    it('a booking removed from the order with PUT /items stays cancelled when the payment is approved', async () => {
+      // 12 released by the job; 13 removed by the cashier in the order editor (no history row).
+      const ctx = build({ seats: 'free', cancelledIds: [12, 13], released: [12] });
+
+      await expect(ctx.service.recover(ctx.event)).resolves.toEqual({ 12: 'reactivated' });
+
+      expect(ctx.prisma.bookings.findFirst).toHaveBeenCalledTimes(1);
+      expect(ctx.prisma.bookings.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: 12 }) }));
+      expect(ctx.tx.bookings.updateMany).toHaveBeenCalledTimes(1);
+      expect(ctx.eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('a booking cancelled on purpose stays cancelled on a normal approval: nothing claimed, alerted or written', async () => {
+      const ctx = build({ seats: 'free', released: [] });
+
+      await expect(ctx.service.recover(ctx.event)).resolves.toEqual({});
+
+      expect(ctx.status()).toBe('cancelled');
+      expect(ctx.prisma.bookings.findFirst).not.toHaveBeenCalled();
+      expect(ctx.tx.bookings.updateMany).not.toHaveBeenCalled();
+      expect(ctx.eventEmitter.emit).not.toHaveBeenCalled();
+      expect(ctx.prisma.payments.update).not.toHaveBeenCalled();
+    });
+
+    it('an order that stayed cancelled only marks the automatically released bookings for the customer', async () => {
+      const ctx = build({ orderState: 'cancelled', cancelledIds: [12, 13], released: [12] });
+
+      await ctx.service.recover({ ...ctx.event, order_reopened: false });
+
+      expect(ctx.payment()[LATE_PAYMENT_UNAVAILABLE_KEY]).toEqual([12]);
+      expect(ctx.eventEmitter.emit).toHaveBeenCalledWith(LATE_PAYMENT_ORDER_NOT_REOPENED_EVENT, expect.objectContaining({ order_id: 300 }));
+    });
   });
 });

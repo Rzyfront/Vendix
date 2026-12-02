@@ -551,7 +551,9 @@ export class WebhookHandlerService {
       await this.storeContextRunner.runInStoreContext(
         order.store_id,
         async () => {
-          await this.orderFlowService.cancelOrder(orderId, { reason });
+          await this.orderFlowService.cancelOrder(orderId, { reason }, false, {
+            autoReleaseReason: `payment_${paymentStatus}`,
+          });
         },
       );
       this.logger.log(

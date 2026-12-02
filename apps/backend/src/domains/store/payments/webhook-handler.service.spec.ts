@@ -265,6 +265,21 @@ describe('WebhookHandlerService', () => {
     });
   });
 
+  describe('#1512 r1 P1-1: cancelación automática del pedido por pago rechazado', () => {
+    it('cancela el pedido abierto marcando la liberación como automática (sus reservas pueden volver con un pago tardío)', async () => {
+      jest.spyOn(prisma.payments, 'findFirst').mockResolvedValue({ id: 1, order_id: 1, state: 'pending' });
+      jest.spyOn(prisma.orders, 'findUnique').mockResolvedValue({
+        id: 1, store_id: 7, state: 'pending_payment', active_financial_split_id: null, grand_total: 100, payments: [],
+      });
+
+      await service['updatePaymentStatus']('pi_1234567890', 'failed', { transaction: { status_message: 'Fondos insuficientes' } });
+
+      expect(orderFlow.cancelOrder).toHaveBeenCalledWith(1, { reason: 'Fondos insuficientes' }, false, {
+        autoReleaseReason: 'payment_failed',
+      });
+    });
+  });
+
   describe('table payment projection (B.2)', () => {
     it('delegates projection to order confirmation without a second webhook write', async () => {
       (prisma.orders.findUnique as jest.Mock).mockResolvedValue({

@@ -6,6 +6,7 @@ import { StoreContextRunner } from '@common/context/store-context-runner.service
 import { AvailabilityService } from './availability.service';
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
 import { ServicePlansService } from './service-plans/service-plans.service';
+import type { OrderEventType } from '../orders/order-history/order-history.types';
 import {
   LATE_PAYMENT_BOOKINGS_EVENT,
   LATE_PAYMENT_BOOKING_UNAVAILABLE_EVENT,
@@ -17,12 +18,15 @@ import {
 
 export * from './late-payment-bookings.events';
 
+const AUTO_RELEASED_EVENT_TYPE: OrderEventType = 'bookings_auto_released';
+
 export type LateBookingOutcome = 'reactivated' | 'unavailable' | 'skipped';
 
 /**
  * «El pago gana siempre»: a gateway payment approved after its bookings were
- * released (abandoned-plan job, booking or order cancellation, any release)
- * gets each booking back when its slot / station / plan seats are still free,
+ * released by an AUTOMATIC path (abandoned-plan job, automatic order cancel on
+ * a failed payment), as written to the order history (`bookings_auto_released`),
+ * gets each of those bookings back when its slot / station / plan seats are still free,
  * with the same server checks and conditional seat claim a new booking uses.
  * Otherwise the booking stays cancelled, the order stays paid and the admin
  * gets a panel alert. Runs once per payment approval: the webhook only emits
@@ -71,6 +75,10 @@ export class LatePaymentBookingsService {
       },
     });
     if (!order) return {};
+    // A booking removed in the order editor or cancelled on purpose by the
+    // customer/admin is never brought back: only the automatic releases.
+    const released = await this.autoReleasedBookingIds(order.id);
+    order.bookings = order.bookings.filter((b) => released.has(b.id));
     const customerName =
       `${order.users?.first_name ?? ''} ${order.users?.last_name ?? ''}`.trim() || 'Cliente';
 
@@ -231,6 +239,21 @@ export class LatePaymentBookingsService {
         booking: summary,
       };
     }
+  }
+
+  /** Bookings of the order released by an automatic path (order history `bookings_auto_released`). */
+  private async autoReleasedBookingIds(orderId: number): Promise<Set<number>> {
+    const events = await this.prisma.order_events.findMany({
+      where: { order_id: orderId, event_type: AUTO_RELEASED_EVENT_TYPE },
+      select: { payload: true },
+    });
+    const ids = new Set<number>();
+    for (const { payload } of events) {
+      const list = payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? (payload as Record<string, unknown>).booking_ids : null;
+      if (Array.isArray(list)) for (const id of list) if (typeof id === 'number') ids.add(id);
+    }
+    return ids;
   }
 
   /** Records on the payment the bookings it could not get back (customer message). */

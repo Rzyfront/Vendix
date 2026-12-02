@@ -464,6 +464,13 @@ describe('order-truth-and-invoice-tz plan (Paso 7) — orderStateLabel / orderEv
     expect(orderEventLabel(evt, formatAmount)).toBe('Pago registrado');
   });
 
+  it('#1512: orderEventLabel nombra las reservas liberadas sin pago o al cancelar el pedido', () => {
+    expect(orderEventLabel(baseEvent({ event_type: 'bookings_auto_released', payload: { booking_ids: [12], reason: 'abandoned_plan_booking' } }), formatAmount))
+      .toBe('Reserva liberada por falta de pago');
+    expect(orderEventLabel(baseEvent({ event_type: 'bookings_auto_released', payload: { booking_ids: [12, 13], reason: 'payment_failed' } }), formatAmount))
+      .toBe('2 reservas liberadas al cancelar el pedido');
+  });
+
   it('orderEventLabel arma invoice_issued con el número de factura cuando el payload lo trae', () => {
     expect(orderEventLabel(baseEvent({ event_type: 'invoice_issued', payload: { invoice_number: 'FE-001' } }), formatAmount))
       .toBe('Factura emitida — FE-001');
