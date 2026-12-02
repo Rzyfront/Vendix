@@ -47,7 +47,10 @@ import { PosOrderCreateResult } from '../../models/order.model';
 // POR-UNIDAD para líneas sin `product_id`. Mismo `resolveLineUnits` +
 // división que `pos-payment.service.ts`/`pos-order.service.ts` ya usan.
 import { resolveLineUnits } from '../../utils/line-units.util';
-import { applyPosWithholding } from '../../utils/pos-withholding-collect.util';
+import {
+  applyPosWithholding,
+  resolvePosSaleWithholding,
+} from '../../utils/pos-withholding-collect.util';
 import { preferredEstablishment } from '../../../../../../shared/utils/customer-establishment-rows.util';
 import { customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
@@ -56,6 +59,8 @@ import { formatStockWarningSummary } from '../../../../../../core/utils/stock-sh
 import { focusFirstInvalid } from '../../../../../../core/utils/focus-first-invalid';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { PosHolderWarningComponent } from '../pos-holder-warning.component';
+import { PosWithholdingCertificateNoticeComponent } from '../pos-withholding-certificate-notice.component';
+import { PosWithholdingCertificateService } from '../../services/pos-withholding-certificate.service';
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
@@ -101,6 +106,7 @@ import { PosScheduledOrderService } from '../../services/pos-scheduled-order.ser
     NgTemplateOutlet,
     RoomChargeModalComponent,
     PosHolderWarningComponent,
+    PosWithholdingCertificateNoticeComponent,
     PosScheduledOrderPickerComponent,
   ],
   templateUrl: './pos-checkout-shell.component.html',
@@ -180,6 +186,8 @@ export class PosCheckoutShellComponent {
   // (mode='edit') and for any future order-level operations.
   private readonly ordersService = inject(StoreOrdersService);
   private readonly toastService = inject(ToastService);
+  // QUI-576 — certificado del cliente agente retenedor, subido tras la venta.
+  private readonly withholdingCertificate = inject(PosWithholdingCertificateService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly host = inject(ElementRef<HTMLElement>);
 
@@ -554,6 +562,19 @@ export class PosCheckoutShellComponent {
    */
   readonly withholdingToCollect = computed<number>(
     () => this.paymentStep()?.withholdingToCollect() ?? 0,
+  );
+
+  /**
+   * QUI-576 — retención sufrida que la VENTA lleva (preview del carrito), la
+   * cobre neta o no: a crédito, contra entrega o con un método no directo el
+   * backend también la persiste. Decide el aviso del certificado y si el
+   * archivo se sube; {@link withholdingToCollect} sólo decide el neto.
+   */
+  readonly saleWithholding = computed<number>(() =>
+    resolvePosSaleWithholding({
+      withholding: this.cartState()?.summary?.withholdingAmount,
+      isDraft: this.effectiveMode() === 'create-draft',
+    }),
   );
 
   /** QUI-576 — lo que se cobra de verdad: total − retención sufrida. */
@@ -1156,6 +1177,7 @@ export class PosCheckoutShellComponent {
 
   /** Resets child/shell state after success or when a genuinely new checkout replaces the current one. */
   private resetState(): void {
+    this.withholdingCertificate.clearPending();
     this.currentStep.set(0);
     this.clienteSubStep.set(0);
     this.seededEntrega = 'llevar';
@@ -1819,6 +1841,10 @@ export class PosCheckoutShellComponent {
 
   /** Re-emit the Envío step result to the parent (POS). */
   onShippingCompleted(shippingData: any): void {
+    this.withholdingCertificate.finishSale(
+      shippingData?.order?.id,
+      this.saleWithholding() > 0,
+    );
     this.shippingCompleted.emit(shippingData);
     // Successful finalization → leave the shell pristine for the next open.
     this.resetState();
@@ -2155,6 +2181,10 @@ export class PosCheckoutShellComponent {
 
   // ── Step passthrough outputs ─────────────────────────────────────────────
   onCheckoutCompleted(paymentData: any): void {
+    this.withholdingCertificate.finishSale(
+      paymentData?.order?.id,
+      this.saleWithholding() > 0,
+    );
     this.checkoutCompleted.emit(paymentData);
     // Successful finalization → leave the shell pristine for the next open.
     this.resetState();

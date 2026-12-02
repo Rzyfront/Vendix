@@ -1114,12 +1114,14 @@ export interface InvoiceCardView {
 }
 
 import { RecordDocumentsComponent } from '../../../../../../shared/components/record-documents/record-documents.component';
+import { OrderWithholdingCertificateComponent } from '../../components/order-withholding-certificate/order-withholding-certificate.component';
 
 @Component({
   selector: 'app-order-details-page',
   standalone: true,
   imports: [ProviderNamePipe, 
     RecordDocumentsComponent,
+    OrderWithholdingCertificateComponent,
     SplitAccountsPanelComponent,
     RouterModule,
     ReactiveFormsModule,

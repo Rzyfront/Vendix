@@ -124,3 +124,26 @@ export function applyPosWithholding(gross: number, withholding: number): number 
     ? Math.round((gross - withholding) * 100) / 100
     : gross;
 }
+
+export interface PosSaleWithholdingInput {
+  /** Retención del preview del backend (`summary.withholdingAmount`). */
+  withholding: number | null | undefined;
+  /** «Guardar borrador» (`is_draft`): el backend no persiste retención. */
+  isDraft: boolean;
+}
+
+/**
+ * QUI-576 — Retención sufrida que la VENTA va a llevar (la que el backend
+ * persiste como `role='suffered'`), sin importar si reduce el cobro.
+ *
+ * Distinta de {@link resolvePosWithholdingToCollect}: un cliente agente
+ * retenedor retiene igual a crédito, contra entrega o con un método no
+ * directo, aunque ahí se cobre el bruto. Esta cifra decide el aviso del
+ * certificado y si el archivo pendiente se sube al terminar la venta; la otra,
+ * sólo si se cobra el neto.
+ */
+export function resolvePosSaleWithholding(input: PosSaleWithholdingInput): number {
+  if (input.isDraft) return 0;
+  const withholding = Number(input.withholding ?? 0) || 0;
+  return withholding > 0 ? withholding : 0;
+}

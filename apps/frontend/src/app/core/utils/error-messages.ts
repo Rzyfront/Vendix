@@ -557,6 +557,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   WHT_UVT_NOT_FOUND: 'No se encontro el valor UVT para el año especificado.',
   WHT_CONCEPT_DUPLICATE: 'Ya existe un concepto con ese codigo.',
   WHT_CALCULATION_ERROR: 'Error al calcular la retencion.',
+  WHT_ORDER_WITHOUT_SUFFERED_WITHHOLDING:
+    'Esta venta no tiene retención del cliente; no requiere certificado de retención.',
 
   // Exogenous Reports (Informacion Exogena)
   EXO_REPORT_NOT_FOUND: 'No se encontro el reporte exogeno.',

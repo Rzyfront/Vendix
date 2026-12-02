@@ -42,6 +42,7 @@ import { DocumentsModule } from './documents/documents.module';
 import { DocumentChecksModule } from './documents/checks/document-checks.module';
 import { WorkflowsModule } from './workflows/workflows.module';
 import { WithholdingTaxModule } from './withholding-tax/withholding-tax.module';
+import { WithholdingReceivedCertificatesModule } from './withholding-tax/withholding-received-certificates.module';
 import { ExogenousModule } from './exogenous/exogenous.module';
 import { ReservationsModule } from './reservations/reservations.module';
 import { ScheduledOrdersModule } from './scheduled-orders/scheduled-orders.module';
@@ -148,6 +149,8 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     DocumentsModule,
     DocumentChecksModule,
     WithholdingTaxModule,
+    // QUI-576: certificados de retención recibidos de clientes agentes retenedores.
+    WithholdingReceivedCertificatesModule,
     ExogenousModule,
     ReservationsModule,
     ScheduledOrdersModule,
