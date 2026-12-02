@@ -29,6 +29,7 @@ import { CartService, Cart, CartItem } from '../../services/cart.service';
 import {
   OrderLineItemComponent,
   cartItemToLineView,
+  type OrderLineItemView,
 } from '../../components/order-line-item/order-line-item.component';
 import { cartLineKey } from '../../utils/cart-line-key.util';
 import {
@@ -108,6 +109,9 @@ import { GeocodingService, GeocodePrecision } from '../../services/geocoding.ser
 const UNLOCATED_ADDRESS_WARNING =
   'No pudimos ubicar tu dirección automáticamente. Marca tu ubicación en el mapa para calcular la tarifa de envío.';
 
+
+/** Result of one line quote: its price, a plan quote error, or nothing to show. */
+type QuoteOutcome = [string, number] | { key: string; error: string } | null;
 @Component({
   selector: 'app-checkout',
   standalone: true,
@@ -186,10 +190,27 @@ export class CheckoutComponent implements OnInit {
         item,
         key: this.lineKey(item),
         // A station rental costs the quote of its booked slot, the price checkout charges (S18).
-        view: quote == null ? view : { ...view, unitPrice: quote, lineTotal: quote * item.quantity, priceNote: null },
+        view: this.summaryLineView(view, quote, this.plan_quote_errors()[this.getBookingKey(item)], item.quantity),
       };
     });
   });
+
+  /**
+   * r4 P2-3: why the server could not price a plan line (closed day, event full...), keyed
+   * by booking key. The line shows it and «Pagar» stays disabled until the quote answers.
+   */
+  readonly plan_quote_errors = signal<Record<string, string>>({});
+
+  private summaryLineView(
+    view: OrderLineItemView,
+    quote: number | undefined,
+    planError: string | undefined,
+    quantity: number,
+  ): OrderLineItemView {
+    if (planError) return { ...view, priceNote: planError, priceNoteTone: 'error' };
+    if (quote == null) return view;
+    return { ...view, unitPrice: quote, lineTotal: quote * quantity, priceNote: null };
+  }
 
   /** Quote of each station rental in the cart, keyed by booking key (S18). */
   readonly rental_quotes = signal<Record<string, number>>({});
@@ -519,6 +540,8 @@ export class CheckoutComponent implements OnInit {
    */
   readonly canConfirmOrder = computed(() => {
     if (this.is_submitting() || this.wompiWidgetLoading()) return false;
+    // A plan line the server could not price cannot be charged (r4 P2-3).
+    if (Object.keys(this.plan_quote_errors()).length > 0) return false;
     if (!this.cartHasOnlyServices) {
       // Carrito tiene ítems físicos: necesita método de envío seleccionado
       // y al menos una opción de la zona correspondiente.
@@ -3402,7 +3425,7 @@ export class CheckoutComponent implements OnInit {
         ),
         switchMap((list) =>
           list.length === 0
-            ? of([] as Array<[string, number] | null>)
+            ? of([] as QuoteOutcome[])
             : forkJoin(
                 list.map((r) =>
                   r.plan
@@ -3416,8 +3439,14 @@ export class CheckoutComponent implements OnInit {
                         })
                         .pipe(
                           // The line total with its taxes, what checkout charges (cart prices are gross too).
-                          map((quote): [string, number] | null => [r.key, Number(quote.final_price ?? quote.price)]),
-                          catchError(() => of(null)),
+                          map((quote): QuoteOutcome => [r.key, Number(quote.final_price ?? quote.price)]),
+                          // r4 P2-3: a failed plan quote is shown on its line and blocks «Pagar».
+                          catchError((err) =>
+                            of<QuoteOutcome>({
+                              key: r.key,
+                              error: extractApiErrorMessage(err) || 'No se pudo calcular el precio del plan.',
+                            }),
+                          ),
                         )
                     : this.booking_service
                     .getRentalQuote(
@@ -3428,19 +3457,26 @@ export class CheckoutComponent implements OnInit {
                       r.item.product_variant_id ?? undefined,
                     )
                     .pipe(
-                      map((quote): [string, number] | null =>
+                      map((quote): QuoteOutcome =>
                         quote.pricing_mode === 'station_rate' ? [r.key, quote.amount] : null,
                       ),
-                      catchError(() => of(null)),
+                      catchError(() => of<QuoteOutcome>(null)),
                     ),
                 ),
               ),
         ),
         takeUntilDestroyed(this.destroyRef),
       )
-      .subscribe((pairs) => {
+      .subscribe((outcomes) => {
         this.rental_quotes.set(
-          Object.fromEntries(pairs.filter((pair): pair is [string, number] => pair !== null)),
+          Object.fromEntries(outcomes.filter((o): o is [string, number] => Array.isArray(o))),
+        );
+        this.plan_quote_errors.set(
+          Object.fromEntries(
+            outcomes
+              .filter((o): o is { key: string; error: string } => o != null && !Array.isArray(o))
+              .map((o) => [o.key, o.error]),
+          ),
         );
       });
   }
@@ -3639,6 +3675,11 @@ export class CheckoutComponent implements OnInit {
   }
 
   placeOrder(): void {
+    const planQuoteError = Object.values(this.plan_quote_errors())[0];
+    if (planQuoteError) {
+      this.error_message.set(planQuoteError);
+      return;
+    }
     if (!this.selected_payment_method_id()) {
       this.error_message.set('Por favor selecciona un método de pago');
       return;

@@ -1,6 +1,7 @@
 import { DestroyRef, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
+import { HttpErrorResponse } from '@angular/common/http';
 import { CheckoutComponent } from './checkout.component';
 
 /**
@@ -27,6 +28,7 @@ describe('CheckoutComponent — precio del plan en el resumen', () => {
       cart: signal({ items: [item] }),
       bookingSelections: signal(selections),
       rental_quotes: signal<Record<string, number>>({}),
+      plan_quote_errors: signal<Record<string, string>>({}),
       catalogService: { quotePlan },
       booking_service: { getRentalQuote: jasmine.createSpy('getRentalQuote') },
       getBookingKey: (i: any) => `${i.product_id}:${i.product_variant_id ?? 'base'}`,
@@ -63,6 +65,7 @@ describe('CheckoutComponent — precio del plan en el resumen', () => {
       cart: signal({ items: [item] }),
       bookingSelections: signal(new Map([['12601:base', { product_id: 12601, date: '2026-12-15', pax_adults: 4 } as any]])),
       rental_quotes: signal<Record<string, number>>({}),
+      plan_quote_errors: signal<Record<string, string>>({}),
       catalogService: { quotePlan },
       booking_service: { getRentalQuote: jasmine.createSpy('getRentalQuote') },
       getBookingKey: (i: any) => `${i.product_id}:${i.product_variant_id ?? 'base'}`,
@@ -75,5 +78,47 @@ describe('CheckoutComponent — precio del plan en el resumen', () => {
     await Promise.resolve();
 
     expect(host.rental_quotes()).toEqual({ '12601:base': 1_011_500 });
+  });
+
+  it('PR #1510 r4 P2-3: si la cotización del plan falla, la línea muestra el error y «Pagar» queda deshabilitado', async () => {
+    const quotePlan = jasmine.createSpy('quotePlan').and.returnValue(
+      throwError(() => new HttpErrorResponse({ status: 422, error: { message: 'Ese día el servicio no atiende.' } })),
+    );
+    const item = {
+      id: 1,
+      product_id: 12601,
+      product_variant_id: null,
+      quantity: 1,
+      unit_price: 850_000,
+      total_price: 850_000,
+      product: { name: 'Plan', service_pricing_type: 'package', requires_booking: true },
+    } as any;
+    const host: any = {
+      cart: signal({ items: [item] }),
+      bookingSelections: signal(new Map([['12601:base', { product_id: 12601, date: '2026-12-15', pax_adults: 4 } as any]])),
+      rental_quotes: signal<Record<string, number>>({}),
+      plan_quote_errors: signal<Record<string, string>>({}),
+      catalogService: { quotePlan },
+      booking_service: { getRentalQuote: jasmine.createSpy('getRentalQuote') },
+      getBookingKey: (i: any) => `${i.product_id}:${i.product_variant_id ?? 'base'}`,
+    };
+    TestBed.runInInjectionContext(() => {
+      host.destroyRef = TestBed.inject(DestroyRef);
+      (CheckoutComponent.prototype as any).watchRentalQuotes.call(host);
+    });
+    TestBed.flushEffects();
+    await Promise.resolve();
+
+    expect(host.rental_quotes()).toEqual({});
+    const error = host.plan_quote_errors()['12601:base'];
+    expect(error).toBeTruthy();
+
+    const view = (CheckoutComponent.prototype as any).summaryLineView.call(host, { title: 'Plan', unitPrice: 850_000, quantity: 1, lineTotal: 850_000 }, undefined, error, 1);
+    expect(view.priceNote).toBe(error);
+    expect(view.priceNoteTone).toBe('error');
+
+    const placeHost: any = { plan_quote_errors: host.plan_quote_errors, error_message: signal(''), selected_payment_method_id: () => 1 };
+    (CheckoutComponent.prototype as any).placeOrder.call(placeHost);
+    expect(placeHost.error_message()).toBe(error);
   });
 });
