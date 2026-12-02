@@ -1543,5 +1543,45 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
       expect(updatedEvents()).toHaveLength(1);
       expect(updatedEvents()[0][1].change).toBe('stop_updated');
     });
+
+    // QUI-660 r5 (P3): iniciar una parada desde el panel también avisa.
+    const arrangeStart = () => {
+      prismaMock.dispatch_routes.findFirst.mockResolvedValue(
+        buildRoute({
+          status: 'dispatched',
+          is_carrier_route: false,
+          is_primary_driver_external: false,
+          driver_user_id: 9,
+        }),
+      );
+      prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(
+        buildStop({ status: 'pending' }),
+      );
+    };
+
+    it('iniciar una parada desde el panel → stop_updated', async () => {
+      context.user_id = 42;
+      arrangeStart();
+      await service.startStop(ROUTE_ID, STOP_ID);
+      expect(updatedEvents()).toEqual([
+        [
+          'dispatch_route.carrier_route_updated',
+          {
+            store_id: STORE_ID,
+            route_id: ROUTE_ID,
+            route_number: 'PLN2606190001',
+            driver_user_id: 9,
+            change: 'stop_updated',
+          },
+        ],
+      ]);
+    });
+
+    it('el propio conductor inicia la parada → sin aviso', async () => {
+      context.user_id = 9;
+      arrangeStart();
+      await service.startStop(ROUTE_ID, STOP_ID);
+      expect(updatedEvents()).toHaveLength(0);
+    });
   });
 });

@@ -1348,6 +1348,8 @@ export class DispatchRoutesService {
     // Free dispatch_notes by deleting the route (cascade deletes stops,
     // and the UNIQUE on dispatch_note_id is removed)
     await this.prisma.dispatch_routes.delete({ where: { id } });
+    // Post-delete only: the assigned carrier drops the deleted sheet.
+    emitCarrierRouteUpdated(this.eventEmitter, store_id, route, 'voided');
     return { id, deleted: true };
   }
 

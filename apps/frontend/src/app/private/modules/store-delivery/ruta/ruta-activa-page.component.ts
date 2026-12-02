@@ -405,8 +405,8 @@ import type { Observable } from 'rxjs';
               ></app-responsive-data-view>
             </app-card>
           }
-        } @else {
-          <!-- Sin ruta activa -->
+        } @else if (!loadErrorMessage()) {
+          <!-- Sin ruta activa (QUI-660 r5: no convive con el aviso de fallo de carga) -->
           <app-empty-state
             icon="truck"
             title="No tienes una ruta activa"

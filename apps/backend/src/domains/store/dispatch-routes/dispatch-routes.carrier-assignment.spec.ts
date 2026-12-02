@@ -455,4 +455,55 @@ describe('DispatchRoutesService — assignCarrier (QUI-660)', () => {
       );
     });
   });
+
+  describe('remove() — borrar un borrador asignado (QUI-660 r5 P2)', () => {
+    beforeEach(() => {
+      prisma.dispatch_routes.delete = jest.fn().mockResolvedValue({ id: 500 });
+    });
+
+    it('borrador con conductor interno → avisa «voided» tras el delete', async () => {
+      setRoute(route({ driver_user_id: CARRIER_ID }));
+      const result = await service.remove(500);
+
+      expect(result).toEqual({ id: 500, deleted: true });
+      expect(prisma.dispatch_routes.delete).toHaveBeenCalledWith({
+        where: { id: 500 },
+      });
+      expect(eventEmitter.emit).toHaveBeenCalledTimes(1);
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'dispatch_route.carrier_route_updated',
+        {
+          store_id: STORE_ID,
+          route_id: 500,
+          route_number: 'PLN-500',
+          driver_user_id: CARRIER_ID,
+          change: 'voided',
+        },
+      );
+      expect(prisma.dispatch_routes.delete.mock.invocationCallOrder[0]).toBeLessThan(
+        eventEmitter.emit.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('ruta del pool (is_carrier_route) → no avisa', async () => {
+      setRoute(route({ is_carrier_route: true, driver_user_id: CARRIER_ID }));
+      await service.remove(500);
+      expect(prisma.dispatch_routes.delete).toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('sin conductor → no avisa', async () => {
+      setRoute(route({ driver_user_id: null }));
+      await service.remove(500);
+      expect(prisma.dispatch_routes.delete).toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('si el delete falla → no avisa', async () => {
+      setRoute(route({ driver_user_id: CARRIER_ID }));
+      prisma.dispatch_routes.delete.mockRejectedValue(new Error('db down'));
+      await expect(service.remove(500)).rejects.toThrow('db down');
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+  });
 });

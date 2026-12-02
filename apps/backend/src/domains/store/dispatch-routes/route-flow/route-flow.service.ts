@@ -726,7 +726,7 @@ export class RouteFlowService {
         ? { status: 'in_transit' as const, updated_at: new Date() }
         : { updated_at: new Date() };
 
-    return this.prisma.$transaction(async (tx) => {
+    const started = await this.prisma.$transaction(async (tx) => {
       await assertExpectedDriverInTx(tx, id, store_id, opts);
       const updated_stop = await tx.dispatch_route_stops.update({
         where: { id: stopId },
@@ -746,6 +746,9 @@ export class RouteFlowService {
       });
       return updated_stop;
     });
+    // Post-commit, like settle/release: notify the assigned carrier.
+    emitCarrierRouteUpdated(this.eventEmitter, store_id, route, 'stop_updated');
+    return started;
   }
 
   /**
