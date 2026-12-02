@@ -6,6 +6,7 @@ import {
 import { EcommercePrismaService } from '../../../prisma/services/ecommerce-prisma.service';
 import { AddToWishlistDto } from './dto/wishlist.dto';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { applyServicePriceFactor } from '@common/utils/service-rules.util';
 
 @Injectable()
 export class WishlistService {
@@ -166,6 +167,9 @@ export class WishlistService {
   }
 
   private mapWishlistToResponse(wishlist: any) {
+    // QUI-1090 r4 (P2-A): un servicio por hora vale tarifa × horas, igual que
+    // en la ficha y en el cobro. Sin campos de servicio el factor es 1 y el
+    // precio queda exactamente igual (regla F).
     const items = wishlist.wishlist_items.map((item: any) => ({
       id: item.id,
       product_id: item.product_id,
@@ -176,6 +180,11 @@ export class WishlistService {
         name: item.product.name,
         slug: item.product.slug,
         base_price: item.product.base_price,
+        final_price: applyServicePriceFactor(
+          Number(item.product.base_price ?? 0),
+          item.product,
+          item.product_variant ?? null,
+        ),
         sku: item.product.sku,
         stock_quantity: item.product.stock_quantity,
         image_url: item.product.product_images?.[0]?.image_url || null,
@@ -185,6 +194,14 @@ export class WishlistService {
             name: item.product_variant.name,
             sku: item.product_variant.sku,
             price_override: item.product_variant.price_override,
+            final_price:
+              item.product_variant.price_override != null
+                ? applyServicePriceFactor(
+                    Number(item.product_variant.price_override),
+                    item.product,
+                    item.product_variant,
+                  )
+                : null,
             attributes: item.product_variant.attributes,
           }
         : null,
