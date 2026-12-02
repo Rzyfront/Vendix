@@ -12,7 +12,9 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { catchError, of } from 'rxjs';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
-import { CurrencyPipe } from '../../../../../shared/pipes/currency';
+import { CurrencyFormatService, CurrencyPipe } from '../../../../../shared/pipes/currency';
+import { planPaxRangeText } from '../../../../../shared/utils/plan-quote.util';
+import { formatDurationUnitShort } from '../../../../../shared/utils/duration-unit.util';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
 import {
   formatItineraryDate,
@@ -24,9 +26,9 @@ import { formatArrivalTime } from '../../../store/reservations/utils/service-dur
 /**
  * Ficha pública de un plan de varios días (QUI-1060 F2) dentro del detalle del
  * servicio: duración, hora de llegada, próximas fechas de inicio (sin conteo de cupos,
- * QUI-1090 P4), precio por tamaño de grupo,
- * incluye / no incluye / recomendaciones e itinerario por día. Los planes no se
- * compran en línea (F1): el llamado a la acción es contactar a la tienda.
+ * QUI-1090 P4), cómo se cobra (por persona o por paquete),
+ * incluye / no incluye / recomendaciones e itinerario por día. El plan se agenda con
+ * el botón «Agendar» del detalle; aquí el contacto es solo secundario («¿Dudas?»).
  */
 @Component({
   selector: 'app-plan-public-info',
@@ -55,18 +57,10 @@ import { formatArrivalTime } from '../../../store/reservations/utils/service-dur
           }
         </div>
 
-        @if (plan.pax_prices.length > 0) {
+        @if (priceText(); as price) {
           <div class="info-section">
-            <h4 class="info-label">Precio por tamaño de grupo</h4>
-            <ul class="flex flex-col gap-1 text-sm">
-              @for (tier of plan.pax_prices; track tier.min_pax) {
-                <li class="flex justify-between gap-3 border-b border-border py-1 last:border-b-0">
-                  <span class="text-text-secondary">{{ paxRange(tier.min_pax, tier.max_pax) }}</span>
-                  <span class="font-semibold text-text-primary">{{ tier.price | currency }}</span>
-                </li>
-              }
-            </ul>
-            <p class="mt-1 text-xs text-text-secondary">Precio total del paquete para el grupo.</p>
+            <h4 class="info-label">Precio</h4>
+            <p class="text-sm font-semibold text-text-primary" data-testid="plan-price-mode">{{ price }}</p>
           </div>
         }
 
@@ -79,9 +73,11 @@ import { formatArrivalTime } from '../../../store/reservations/utils/service-dur
               <ul class="flex flex-col gap-1 text-sm">
                 @for (dep of plan.departures; track dep.departure_date) {
                   <li class="flex flex-wrap justify-between gap-x-3 border-b border-border py-1 last:border-b-0">
-                    <span class="text-text-primary">{{ formatDate(dep.departure_date) }}</span>
+                    <span class="text-text-primary" data-testid="plan-departure">
+                      {{ formatDate(dep.departure_date) }}@if (dep.departure_time) { · {{ dep.departure_time }}}
+                    </span>
                     @if (dep.price != null) {
-                      <span class="text-text-secondary">{{ dep.price | currency }}</span>
+                      <span class="text-text-secondary" data-testid="plan-departure-price">{{ dep.final_price ?? dep.price | currency }}@if (plan.price_mode === 'per_person') { por persona}</span>
                     }
                   </li>
                 }
@@ -138,30 +134,23 @@ import { formatArrivalTime } from '../../../store/reservations/utils/service-dur
           </div>
         }
 
-        <div class="rounded-lg border border-border bg-surface p-3 flex flex-col gap-2" data-testid="plan-contact">
-          <p class="text-sm text-text-primary">
-            Este plan se reserva directamente con {{ storeName() || 'la tienda' }}. Escríbenos para separar tu lugar.
+        @if (whatsappUrl() || supportEmail()) {
+          <p class="text-sm text-text-secondary" data-testid="plan-contact">
+            ¿Dudas?
+            @if (whatsappUrl(); as url) {
+              <a [href]="url" target="_blank" rel="noopener" class="font-semibold text-primary underline">
+                Escríbenos por WhatsApp
+              </a>
+            } @else if (supportEmail(); as email) {
+              <a
+                [href]="'mailto:' + email + '?subject=' + mailSubject()"
+                class="font-semibold text-primary underline"
+              >
+                Escríbenos a {{ email }}
+              </a>
+            }
           </p>
-          @if (whatsappUrl(); as url) {
-            <a
-              [href]="url"
-              target="_blank"
-              rel="noopener"
-              class="inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-white"
-            >
-              <app-icon name="message-circle" [size]="16" />
-              Consultar por WhatsApp
-            </a>
-          } @else if (supportEmail(); as email) {
-            <a
-              [href]="'mailto:' + email + '?subject=' + mailSubject()"
-              class="inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-white"
-            >
-              <app-icon name="mail" [size]="16" />
-              Escribir a {{ email }}
-            </a>
-          }
-        </div>
+        }
       </section>
     }
   `,
@@ -170,6 +159,7 @@ export class PlanPublicInfoComponent {
   private readonly catalog = inject(CatalogService);
   private readonly tenant = inject(TenantFacade);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly currencyFormat = inject(CurrencyFormatService);
 
   readonly productId = input.required<number>();
   readonly productName = input('');
@@ -183,7 +173,23 @@ export class PlanPublicInfoComponent {
   readonly storeName = computed(() => this.tenant.domainConfig()?.store_name ?? '');
   readonly duration = computed(() => {
     const p = this.plan();
-    return p ? formatPlanDuration(p.duration_days, p.duration_nights) : '';
+    if (!p) return '';
+    if (!p.is_multi_day && p.duration_minutes && p.duration_unit && p.duration_unit !== 'day') {
+      return p.duration_unit === 'hour'
+        ? formatDurationUnitShort(p.duration_minutes, 'hour')
+        : `${p.duration_minutes} min`;
+    }
+    return formatPlanDuration(p.duration_days, p.duration_nights);
+  });
+  /** «$850.000 por persona» / «$850.000 el paquete, de 2 a 10 personas». */
+  readonly priceText = computed(() => {
+    const p = this.plan();
+    if (!p || p.base_price == null) return '';
+    // What checkout charges: the plan price with its taxes (same as the quote's `final_price`).
+    const money = this.currencyFormat.format(p.final_price ?? p.base_price);
+    if (p.price_mode === 'per_person') return `${money} por persona`;
+    const range = planPaxRangeText(p.min_pax, p.max_pax);
+    return range ? `${money} el paquete, ${range}` : `${money} el paquete`;
   });
   readonly groupLabel = computed(() => {
     const p = this.plan();
@@ -208,12 +214,6 @@ export class PlanPublicInfoComponent {
       const id = this.productId();
       untracked(() => this.load(id));
     });
-  }
-
-  paxRange(min: number, max: number): string {
-    return min === max
-      ? `${min} ${min === 1 ? 'persona' : 'personas'}`
-      : `${min} a ${max} personas`;
   }
 
   formatDate(date: string): string {

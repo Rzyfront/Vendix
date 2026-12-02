@@ -11,7 +11,7 @@ import {
   ProductSortBy,
 } from './dto/catalog-query.dto';
 import { RequestContextService } from '@common/context/request-context.service';
-import { isPlanProduct } from '../../store/reservations/service-plans/service-plan-pricing.util';
+import { isMultiDayPlan, isPlanProduct, planDaysOf } from '../../store/reservations/service-plans/service-plan-pricing.util';
 import { S3Service } from '@common/services/s3.service';
 import {
   PriceResolverService,
@@ -1486,6 +1486,8 @@ export class CatalogService {
       requires_booking: product.requires_booking,
       // QUI-1060 F2: la tarjeta de un plan abre su ficha (no se reserva en línea).
       is_plan: isPlanProduct(product),
+      // r5 P1-2: an event-only plan (`fixed`) needs its event before checkout.
+      plan_departure_mode: product.plan_departure_mode ?? null,
       service_duration_minutes: product.service_duration_minutes,
       service_duration_unit: product.service_duration_unit ?? null,
       // QUI-1090 (B1): hora de llegada de un servicio de varios días.
@@ -1497,7 +1499,10 @@ export class CatalogService {
       // QUI-1090 (P1-1): campos de la regla «se reserva por fecha» para el carrito invitado.
       requires_station: product.requires_station === true,
       service_pricing_type: product.service_pricing_type ?? null,
-      plan_duration_days: isPlanProduct(product) ? product.plan_duration_days : null,
+      // Un paquete por horas o minutos no tiene días: solo el de varios días los expone.
+      plan_duration_days: isMultiDayPlan(product) ? (planDaysOf(product) ?? product.plan_duration_days) : null,
+      is_multi_day: isMultiDayPlan(product),
+      plan_price_mode: isPlanProduct(product) ? (product.plan_price_mode ?? 'per_group') : null,
     };
   }
 
@@ -1658,10 +1663,14 @@ export class CatalogService {
       preparation_time_minutes: product.preparation_time_minutes ?? null,
       // QUI-1060 F2: la ficha pide la ficha del plan (`plans/:id`) solo cuando esto es true.
       is_plan: isPlanProduct(product),
+      // r5 P1-2: an event-only plan (`fixed`) needs its event before checkout.
+      plan_departure_mode: product.plan_departure_mode ?? null,
       // QUI-1090 (P2-2): el frontend decide «se reserva por fecha» con la misma regla del backend.
       service_pricing_type: product.service_pricing_type ?? null,
-      plan_duration_days: isPlanProduct(product) ? product.plan_duration_days : null,
-      plan_duration_nights: isPlanProduct(product) ? (product.plan_duration_nights ?? null) : null,
+      plan_duration_days: isMultiDayPlan(product) ? (planDaysOf(product) ?? product.plan_duration_days) : null,
+      plan_duration_nights: isMultiDayPlan(product) ? (product.plan_duration_nights ?? null) : null,
+      is_multi_day: isMultiDayPlan(product),
+      plan_price_mode: isPlanProduct(product) ? (product.plan_price_mode ?? 'per_group') : null,
     };
   }
 

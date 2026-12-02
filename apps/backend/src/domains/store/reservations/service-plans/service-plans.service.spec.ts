@@ -34,9 +34,9 @@ function matches(row: Row, where: Row = {}): boolean {
 
 function buildDb() {
   const products: Row[] = [
-    { id: 10, store_id: 1, state: 'active', product_type: 'service', service_pricing_type: 'package', plan_duration_days: 3, plan_duration_nights: 2, plan_departure_mode: 'both', plan_min_pax: 1, plan_max_pax: 8 },
+    { id: 10, store_id: 1, state: 'active', product_type: 'service', service_pricing_type: 'package', requires_booking: true, plan_duration_days: 3, plan_duration_nights: 2, plan_departure_mode: 'both', plan_min_pax: 1, plan_max_pax: 8 },
     { id: 11, store_id: 1, state: 'active', product_type: 'service', service_pricing_type: 'per_hour', plan_duration_days: null },
-    { id: 20, store_id: 2, state: 'active', product_type: 'service', service_pricing_type: 'package', plan_duration_days: 2, plan_departure_mode: 'fixed' },
+    { id: 20, store_id: 2, state: 'active', product_type: 'service', service_pricing_type: 'package', requires_booking: true, plan_duration_days: 2, plan_departure_mode: 'fixed' },
   ];
   const departures: Row[] = [
     { id: 1, store_id: 1, product_id: 10, departure_date: new Date('2099-01-10T00:00:00.000Z'), capacity: 10, seats_sold: 9, price_override: null, status: 'open', notes: null },
@@ -51,6 +51,10 @@ function buildDb() {
     { id: 9, store_id: 2, product_id: 10, min_pax: 1, max_pax: 99, price: 1 },
   ];
   const bookings: Row[] = [];
+  const variants: Row[] = [
+    { id: 71, store_id: 1, product_id: 10, service_pricing_type: null, price_override: 1_200_000, is_on_sale: false, sale_price: null },
+    { id: 72, store_id: 1, product_id: 10, service_pricing_type: 'per_hour', price_override: 50_000, is_on_sale: false, sale_price: null },
+  ];
 
   const scoped = (rows: Row[]) => rows.filter((r) => r.store_id === ctxStoreId);
   const delegate = (rows: Row[]) => ({
@@ -90,6 +94,7 @@ function buildDb() {
     service_plan_pax_prices: delegate(tiers),
     service_plan_activities: delegate([]),
     bookings: delegate(bookings),
+    product_variants: delegate(variants),
     // QUI-1060 — "fecha libre" consulta el horario de la tienda con
     // BusinessHoursService: primero `store_settings.settings.pos.business_hours`
     // (findUnique), luego la tabla legada. Sin nada configurado no se bloquea.
@@ -135,6 +140,8 @@ const planProduct: PlanBookingProduct = {
   plan_departure_mode: 'both',
   plan_min_pax: 1,
   plan_max_pax: 8,
+  plan_price_mode: 'per_group',
+  base_price: 600_000,
 };
 
 async function expectCode(promise: Promise<unknown>, code: string) {
@@ -147,33 +154,22 @@ describe('ServicePlansService (QUI-1060)', () => {
   });
 
   describe('tramos de precio', () => {
-    it('rechaza tramos solapados sin escribir nada', async () => {
+    // r4 P3-5: tiers were retired; the endpoint only deletes old ones (empty list).
+    it('rechaza tramos nuevos (SERVICE_PLAN_031) sin escribir nada', async () => {
       const { service, tiers } = buildDb();
+      const before = tiers.length;
       await expectCode(
-        service.replacePaxPrices(10, [
-          { min_pax: 1, max_pax: 4, price: 1 },
-          { min_pax: 4, max_pax: 6, price: 2 },
-        ]),
-        'SERVICE_PLAN_002',
+        service.replacePaxPrices(10, [{ min_pax: 1, max_pax: 2, price: 900_000 }]),
+        'SERVICE_PLAN_031',
       );
-      expect(tiers.filter((t) => t.store_id === 1)).toHaveLength(2);
+      expect(tiers).toHaveLength(before);
     });
 
-    it('rechaza un tramo con mínimo mayor que máximo', async () => {
-      const { service } = buildDb();
-      await expectCode(service.replacePaxPrices(10, [{ min_pax: 5, max_pax: 2, price: 1 }]), 'SERVICE_PLAN_003');
-    });
-
-    it('reemplaza los tramos del plan y no toca los de otra tienda', async () => {
+    it('una lista vacía borra los tramos viejos del plan y no toca los de otra tienda', async () => {
       const { service, tiers } = buildDb();
-      const saved = await service.replacePaxPrices(10, [
-        { min_pax: 1, max_pax: 2, price: 900_000 },
-        { min_pax: 3, max_pax: 6, price: 1_700_000 },
-      ]);
-      expect(saved.map((t) => [t.min_pax, t.max_pax, t.price])).toEqual([
-        [1, 2, 900_000],
-        [3, 6, 1_700_000],
-      ]);
+      const saved = await service.replacePaxPrices(10, []);
+      expect(saved).toEqual([]);
+      expect(tiers.filter((t) => t.store_id === 1 && t.product_id === 10)).toHaveLength(0);
       expect(tiers.find((t) => t.store_id === 2)).toMatchObject({ min_pax: 1, max_pax: 99 });
     });
 
@@ -213,7 +209,15 @@ describe('ServicePlansService (QUI-1060)', () => {
     it('crea una salida futura abierta con cupo y vendidos en cero', async () => {
       const { service } = buildDb();
       const created = await service.createDeparture(10, { departure_date: '2099-06-01', capacity: 12, price_override: 2_000_000 });
-      expect(created).toMatchObject({ departure_date: '2099-06-01', capacity: 12, seats_sold: 0, seats_available: 12, price_override: 2_000_000, status: 'open' });
+      expect(created).toMatchObject({ departure_date: '2099-06-01', capacity: 12, seats_sold: 0, seats_available: 12, price_override: 2_000_000, status: 'open', departure_time: null });
+    });
+
+    it('S8: crea y edita una salida con hora de salida', async () => {
+      const { service } = buildDb();
+      const created = await service.createDeparture(10, { departure_date: '2099-06-02', capacity: 5, departure_time: '07:15' });
+      expect(created.departure_time).toBe('07:15');
+      const updated = await service.updateDeparture(10, created.id, { departure_time: '09:00' });
+      expect(updated.departure_time).toBe('09:00');
     });
 
     it('el cupo no puede quedar por debajo de lo vendido', async () => {
@@ -229,13 +233,40 @@ describe('ServicePlansService (QUI-1060)', () => {
   });
 
   describe('resolveBooking', () => {
-    it('plan a fecha libre: precio por tramo y regreso = salida + días - 1', async () => {
+    it('plan a fecha libre: precio del paquete y regreso = salida + días - 1', async () => {
       const { service } = buildDb();
       const result = await service.resolveBooking(
         { ...planProduct, plan_departure_mode: 'on_demand' },
         { date: '2099-07-01', pax_adults: 2, pax_children: 1 },
       );
-      expect(result).toMatchObject({ date: '2099-07-01', endDate: '2099-07-03', departureId: null, totalPax: 3, price: 1_800_000, priceSource: 'tier' });
+      expect(result).toMatchObject({ date: '2099-07-01', endDate: '2099-07-03', departureId: null, totalPax: 3, price: 600_000, unitPrice: 600_000, priceMode: 'per_group', priceSource: 'base' });
+    });
+
+    it('el plan se vende al precio de la variante elegida (paquete con variante cobra la variante)', async () => {
+      const { service } = buildDb();
+      const result = await service.resolveBooking(
+        { ...planProduct, plan_departure_mode: 'on_demand' },
+        { date: '2099-07-01', pax_adults: 2, variant: { price_override: 1_200_000 } },
+      );
+      expect(result).toMatchObject({ price: 1_200_000, unitPrice: 1_200_000 });
+    });
+
+    it('paquete con base_price 0 y variante con precio se vende', async () => {
+      const { service } = buildDb();
+      const result = await service.resolveBooking(
+        { ...planProduct, base_price: 0, plan_departure_mode: 'on_demand' },
+        { date: '2099-07-01', pax_adults: 2, variant: { price_override: 900_000 } },
+      );
+      expect(result).toMatchObject({ price: 900_000, priceSource: 'base' });
+    });
+
+    it('sin variante, el precio de oferta del producto manda sobre el base', async () => {
+      const { service } = buildDb();
+      const result = await service.resolveBooking(
+        { ...planProduct, is_on_sale: true, sale_price: 450_000, plan_departure_mode: 'on_demand' },
+        { date: '2099-07-01', pax_adults: 2 },
+      );
+      expect(result).toMatchObject({ price: 450_000 });
     });
 
     // QUI-1060 — "fecha libre" no revisaba los días no laborales de la tienda.
@@ -301,48 +332,78 @@ describe('ServicePlansService (QUI-1060)', () => {
       });
     });
 
-    it('el override de la salida reemplaza al tramo', async () => {
+    it('el override de la salida reemplaza al precio base', async () => {
       const { service } = buildDb();
       const result = await service.resolveBooking(planProduct, { date: '2099-02-10', departure_id: 2, pax_adults: 2 });
       expect(result).toMatchObject({ departureId: 2, price: 1_500_000, priceSource: 'departure_override', endDate: '2099-02-12' });
     });
 
-    it('sin tramo para el grupo responde un error claro', async () => {
+    it('per_person: total = precio por persona × personas (adultos + niños)', async () => {
+      const { service } = buildDb();
+      const result = await service.resolveBooking(
+        { ...planProduct, plan_departure_mode: 'on_demand', plan_price_mode: 'per_person', base_price: '850000.00' },
+        { date: '2099-07-01', pax_adults: 3, pax_children: 1 },
+      );
+      expect(result).toMatchObject({ totalPax: 4, price: 3_400_000, unitPrice: 850_000, priceMode: 'per_person', priceSource: 'base' });
+    });
+
+    it('per_person con override de la salida: override × personas', async () => {
+      const { service } = buildDb();
+      const result = await service.resolveBooking(
+        { ...planProduct, plan_price_mode: 'per_person' },
+        { date: '2099-02-10', departure_id: 2, pax_adults: 2 },
+      );
+      expect(result).toMatchObject({ price: 3_000_000, unitPrice: 1_500_000 });
+    });
+
+    it('ignora los tramos guardados: nunca responde «No hay tarifa para N personas»', async () => {
+      const { service } = buildDb();
+      const result = await service.resolveBooking(
+        { ...planProduct, plan_departure_mode: 'on_demand' },
+        { date: '2099-07-01', pax_adults: 6 },
+      );
+      expect(result).toMatchObject({ totalPax: 6, price: 600_000 });
+    });
+
+    it('sin precio base responde SERVICE_PLAN_009 con un mensaje de precio', async () => {
       const { service } = buildDb();
       await expect(
-        service.resolveBooking({ ...planProduct, plan_departure_mode: 'on_demand' }, { date: '2099-07-01', pax_adults: 6 }),
-      ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_009', message: 'No hay una tarifa del plan para 6 personas.' });
+        service.resolveBooking({ ...planProduct, plan_departure_mode: 'on_demand', base_price: 0 }, { date: '2099-07-01', pax_adults: 2 }),
+      ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_009' });
     });
 
-    it('QUI-1090 S5: un plan sin tramos cobra el precio base del servicio', async () => {
-      const { service, tiers } = buildDb();
-      tiers.splice(0, tiers.length);
-      const result = await service.resolveBooking(
-        { ...planProduct, plan_departure_mode: 'on_demand', base_price: '350000.00' },
-        { date: '2099-07-01', pax_adults: 2 },
-      );
-      expect(result).toMatchObject({ totalPax: 2, price: 350_000, priceSource: 'base' });
-    });
-
-    it('QUI-1090 S5: con tramos cobra el tramo aunque el servicio tenga precio base', async () => {
+    it('el mínimo/máximo de personas se valida con el modo por paquete', async () => {
       const { service } = buildDb();
-      const result = await service.resolveBooking(
-        { ...planProduct, plan_departure_mode: 'on_demand', base_price: '350000.00' },
-        { date: '2099-07-01', pax_adults: 2 },
-      );
-      expect(result).toMatchObject({ price: 1_000_000, priceSource: 'tier' });
-    });
-
-    it('QUI-1090 S5: sin tramos el mínimo/máximo de personas se sigue validando', async () => {
-      const { service, tiers } = buildDb();
-      tiers.splice(0, tiers.length);
       await expectCode(
-        service.resolveBooking(
-          { ...planProduct, plan_departure_mode: 'on_demand', plan_max_pax: 4, base_price: 350_000 },
-          { date: '2099-07-01', pax_adults: 5 },
-        ),
+        service.resolveBooking({ ...planProduct, plan_departure_mode: 'on_demand', plan_max_pax: 4 }, { date: '2099-07-01', pax_adults: 5 }),
         'SERVICE_PLAN_010',
       );
+    });
+
+    it('paquete por horas: sin regreso (fecha fin = fecha), mantiene personas y precio', async () => {
+      const { service } = buildDb();
+      const hourly = {
+        ...planProduct,
+        plan_duration_days: null,
+        service_duration_minutes: 480,
+        service_duration_unit: 'hour',
+        plan_departure_mode: 'on_demand' as const,
+        plan_price_mode: 'per_person' as const,
+        base_price: 100_000,
+      };
+      const result = await service.resolveBooking(hourly, { date: '2099-07-01', pax_adults: 2 });
+      expect(result).toMatchObject({ date: '2099-07-01', endDate: null, price: 200_000, totalPax: 2 });
+      await expectCode(service.resolveBooking(hourly, { date: '2099-07-01', end_date: '2099-07-03', pax_adults: 2 }), 'SERVICE_PLAN_015');
+    });
+
+    it('salida con hora: devuelve departure_time para el inicio de la reserva', async () => {
+      const { service, departures } = buildDb();
+      departures.find((d) => d.id === 2)!.departure_time = '08:30';
+      const result = await service.resolveBooking(
+        { ...planProduct, plan_duration_days: null, service_duration_minutes: 180, service_duration_unit: 'hour' },
+        { date: '2099-02-10', departure_id: 2, pax_adults: 2 },
+      );
+      expect(result).toMatchObject({ departureId: 2, departureTime: '08:30', endDate: null });
     });
 
     it('fuera del mínimo/máximo del plan', async () => {
@@ -381,6 +442,110 @@ describe('ServicePlansService (QUI-1060)', () => {
         service.resolveBooking({ ...planProduct, plan_departure_mode: 'on_demand' }, { date: '2099-07-01', end_date: '2099-07-05' }),
         'SERVICE_PLAN_015',
       );
+    });
+  });
+
+  describe('quote (panel y POS)', () => {
+    it('cotiza por persona con la misma función de la reserva y devuelve la forma de la cotización pública', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], { name: 'Expedición Cabo de la Vela', base_price: 850_000, plan_price_mode: 'per_person', plan_departure_mode: 'on_demand', plan_min_pax: 2 });
+
+      const quote = await service.quote(10, { date: '2099-07-01', pax_adults: 3, pax_children: 1 });
+
+      expect(quote).toEqual({
+        price: 3_400_000,
+        final_price: 3_400_000,
+        unit_price: 850_000,
+        price_mode: 'per_person',
+        total_pax: 4,
+        return_date: '2099-07-03',
+        label: 'Expedición Cabo de la Vela (4 personas × $850.000)',
+        group_sized: true,
+      });
+    });
+
+    it('con salida y sin fecha usa la fecha y el precio especial del evento', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], { name: 'Tour', base_price: 600_000, plan_price_mode: 'per_group' });
+
+      const quote = await service.quote(10, { departure_id: 2, pax_adults: 2 });
+
+      expect(quote).toMatchObject({ price: 1_500_000, unit_price: 1_500_000, price_mode: 'per_group', total_pax: 2, return_date: '2099-02-12', label: 'Tour (paquete para 2 personas)' });
+    });
+
+    it('PR #1510 r5 P3-1: un paquete por horas común (sin mín/máx ni eventos) se nombra sin «paquete para N»', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], {
+        name: 'Spa 2 horas', base_price: 120_000, plan_price_mode: 'per_group', plan_departure_mode: 'on_demand',
+        plan_min_pax: null, plan_max_pax: null,
+      });
+
+      const quote = await service.quote(10, { date: '2099-07-01', pax_adults: 1 });
+
+      expect(quote).toMatchObject({ label: 'Spa 2 horas', group_sized: false });
+    });
+
+    it('PR #1510 r3: devuelve el total con IVA agregado que cobra el pedido (POS y panel lo muestran)', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], {
+        name: 'Tour',
+        base_price: 850_000,
+        plan_price_mode: 'per_group',
+        plan_departure_mode: 'on_demand',
+        product_tax_assignments: [{ is_inclusive: false, tax_categories: { tax_rates: [{ rate: '0.19' }] } }],
+      });
+      const quote = await service.quote(10, { date: '2099-07-01', pax_adults: 2 });
+      expect(quote).toMatchObject({ price: 850_000, final_price: 1_011_500 });
+    });
+
+    it('PR #1510 r3: con impuesto incluido el total no crece', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], {
+        name: 'Tour',
+        base_price: 850_000,
+        plan_price_mode: 'per_group',
+        plan_departure_mode: 'on_demand',
+        product_tax_assignments: [{ is_inclusive: true, tax_categories: { tax_rates: [{ rate: '0.08' }] } }],
+      });
+      const quote = await service.quote(10, { date: '2099-07-01', pax_adults: 2 });
+      expect(quote).toMatchObject({ price: 850_000, final_price: 850_000 });
+    });
+
+    it('rechaza un grupo fuera del rango del plan con SERVICE_PLAN_010', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], { name: 'Tour', base_price: 600_000, plan_departure_mode: 'on_demand', plan_max_pax: 4 });
+      await expectCode(service.quote(10, { date: '2099-07-01', pax_adults: 5 }), 'SERVICE_PLAN_010');
+    });
+
+    it('rechaza un grupo que no cabe en los cupos del evento con SERVICE_PLAN_008', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], { name: 'Tour', base_price: 600_000 });
+      // La salida 1 tiene 10 cupos y 9 vendidos.
+      await expectCode(service.quote(10, { departure_id: 1, pax_adults: 2 }), 'SERVICE_PLAN_008');
+    });
+
+    it('cotiza con el precio de la variante elegida', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], { name: 'Tour', base_price: 600_000, plan_departure_mode: 'on_demand' });
+      const quote = await service.quote(10, { date: '2099-07-01', pax_adults: 2, product_variant_id: 71 });
+      expect(quote).toMatchObject({ price: 1_200_000, unit_price: 1_200_000 });
+    });
+
+    it('una variante por hora de un producto Paquete no entra al flujo de plan', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], { name: 'Tour', base_price: 600_000, plan_departure_mode: 'on_demand' });
+      await expectCode(service.quote(10, { date: '2099-07-01', pax_adults: 2, product_variant_id: 72 }), 'SERVICE_PLAN_001');
+    });
+
+    it('un paquete sin «Requiere reserva previa» no se cotiza como plan', async () => {
+      const { service, products } = buildDb();
+      Object.assign(products[0], { requires_booking: false });
+      await expectCode(service.quote(10, { date: '2099-07-01', pax_adults: 2 }), 'SERVICE_PLAN_001');
+    });
+
+    it('un servicio que no es paquete no se cotiza', async () => {
+      const { service } = buildDb();
+      await expectCode(service.quote(11, { date: '2099-07-01', pax_adults: 1 }), 'SERVICE_PLAN_001');
     });
   });
 

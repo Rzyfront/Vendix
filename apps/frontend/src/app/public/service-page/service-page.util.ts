@@ -70,13 +70,12 @@ export function formatDuration(
 }
 
 /**
- * Where "Reservar" goes: a bookable service opens the ecommerce booking
- * (`/book/:id`, the same route its product card uses); any other service
- * opens its detail, where it is added to the cart. A multi-day plan (QUI-1060)
- * is not booked online: it opens its detail, where the visitor contacts the store.
+ * Where "Reservar" goes: a bookable service or a plan (QUI-1060, any duration unit)
+ * opens the ecommerce booking (`/book/:id`, the same route its product card uses);
+ * any other service opens its detail, where it is added to the cart.
  */
 export function bookingTarget(service: ServiceLike): (string | number)[] {
-  return service.requires_booking && !service.is_plan ? ['/book', service.id] : ['/products', service.slug];
+  return service.requires_booking || service.is_plan ? ['/book', service.id] : ['/products', service.slug];
 }
 
 /**
@@ -102,8 +101,7 @@ export function mapEcommerceServiceToCard(service: EcommerceProduct): ServiceCar
   };
 }
 
-/** Label of the card button: «Ver plan» for a plan, «Reservar» when it books, else «Ver servicio». */
+/** Label of the card button: «Reservar» when the service or plan books, else «Ver servicio». */
 export function bookingLabel(service: Pick<ServiceLike, 'requires_booking' | 'is_plan'>, books: boolean): string {
-  if (service.is_plan) return 'Ver plan';
-  return service.requires_booking && books ? 'Reservar' : 'Ver servicio';
+  return (service.requires_booking || service.is_plan) && books ? 'Reservar' : 'Ver servicio';
 }

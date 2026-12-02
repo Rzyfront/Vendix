@@ -41,7 +41,7 @@ export function servicePageFacts(
 ): AppPageFacts {
   return {
     has_photos: services.some((s) => !!s.image_url),
-    has_availability: services.some((s) => !!s.requires_booking && !s.is_plan),
+    has_availability: services.some((s) => !!s.requires_booking || !!s.is_plan),
     sells,
   };
 }

@@ -19,7 +19,12 @@ import {
   AvailabilitySlot,
   RentalQuote,
 } from '../../services/ecommerce-booking.service';
-import { CatalogService, ProductDetail, ProductVariantDetail } from '../../services/catalog.service';
+import {
+  CatalogService,
+  ProductDetail,
+  ProductVariantDetail,
+  PublicServicePlan,
+} from '../../services/catalog.service';
 import { CartService } from '../../services/cart.service';
 import { StoreUiService } from '../../services/store-ui.service';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
@@ -31,6 +36,16 @@ import { IconComponent } from '../../../../../shared/components/icon/icon.compon
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { CurrencyPipe } from '../../../../../shared/pipes/currency';
 import { toLocalDateString } from '../../../../../shared/utils/date.util';
+import {
+  PlanQuote,
+  isBookedPlan,
+  planBookingFields,
+  planPaxError,
+  planPaxLimits,
+  planPaxRangeText,
+  toPaxCount,
+} from '../../../../../shared/utils/plan-quote.util';
+import { formatItineraryDate } from '../../../../../shared/utils/plan-itinerary.util';
 import { formatDurationUnit } from '../../../../../shared/utils/duration-unit.util';
 import {
   bookingTimes,
@@ -122,6 +137,56 @@ export class BookingComponent implements OnInit {
         this.rentalQuote.set(quote);
         this.rentalQuoting.set(false);
       });
+
+    // Plan quote: the server prices people + date (+ event); switchMap drops stale calls.
+    toObservable(
+      computed(() => {
+        const date = this.selectedDate();
+        if (!this.isPlan() || !date || this.paxError() !== null) return null;
+        return [
+          this.productId(),
+          date.split('T')[0],
+          toPaxCount(this.paxAdults()),
+          toPaxCount(this.paxChildren()),
+          this.departureId() ?? '',
+          this.selectedVariantId() ?? '',
+        ].join('|');
+      }),
+    )
+      .pipe(
+        distinctUntilChanged(),
+        switchMap((key) => {
+          this.planQuote.set(null);
+          this.planQuoteError.set(null);
+          if (!key) {
+            this.planQuoting.set(false);
+            return EMPTY;
+          }
+          const [productId, date, adults, children, departure, variant] = key.split('|');
+          this.planQuoting.set(true);
+          return this.catalogService
+            .quotePlan(Number(productId), {
+              date,
+              pax_adults: Number(adults),
+              pax_children: Number(children),
+              ...(departure ? { departure_id: Number(departure) } : {}),
+              ...(variant ? { product_variant_id: Number(variant) } : {}),
+            })
+            .pipe(
+              catchError((err) => {
+                this.planQuoteError.set(
+                  extractApiErrorMessage(err) || 'No se pudo calcular el precio del plan.',
+                );
+                return of(null);
+              }),
+            );
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((quote) => {
+        this.planQuote.set(quote);
+        this.planQuoting.set(false);
+      });
   }
 
   // State
@@ -171,7 +236,7 @@ export class BookingComponent implements OnInit {
     return isDateOnlyBookingService({
       service_duration_minutes: minutes,
       service_duration_unit: unit,
-      service_pricing_type: product?.service_pricing_type ?? null,
+      service_pricing_type: this.selectedVariant()?.service_pricing_type ?? product?.service_pricing_type ?? null,
       plan_duration_days: product?.plan_duration_days ?? null,
       booking_mode: product?.booking_mode ?? null,
       requires_station: product?.requires_station ?? null,
@@ -181,6 +246,62 @@ export class BookingComponent implements OnInit {
   readonly arrivalTime = computed(() => formatArrivalTime(this.product()));
 
   readonly isStationRate = computed(() => this.product()?.rental_pricing_mode === 'station_rate');
+
+  // --- Group package (plan): people, event, itinerary and the server quote ---
+  readonly plan = signal<PublicServicePlan | null>(null);
+  /** Plan with the chosen variant: a variant priced per hour is a normal service (same as the server). */
+  readonly isPlan = computed(
+    () => isBookedPlan(this.product(), this.selectedVariant()),
+  );
+  readonly paxAdults = signal(1);
+  readonly paxChildren = signal(0);
+  readonly selectedDepartureId = signal<number | null>(null);
+  readonly planQuote = signal<PlanQuote | null>(null);
+  readonly planQuoting = signal(false);
+  readonly planQuoteError = signal<string | null>(null);
+  readonly paxLimits = computed(() =>
+    planPaxLimits(this.plan()?.min_pax ?? null, this.plan()?.max_pax ?? null),
+  );
+  readonly paxRangeText = computed(() => {
+    const { min, max } = this.paxLimits();
+    return planPaxRangeText(min, max);
+  });
+  readonly paxError = computed(() => {
+    if (!this.isPlan()) return null;
+    const { min, max } = this.paxLimits();
+    return planPaxError(this.paxAdults(), this.paxChildren(), min, max);
+  });
+  readonly totalPax = computed(() => toPaxCount(this.paxAdults()) + toPaxCount(this.paxChildren()));
+  /** Fixed events with seats left (the plan may also be booked on demand). */
+  readonly planDepartures = computed(() => {
+    const plan = this.plan();
+    if (!plan || plan.departure_mode === 'on_demand') return [];
+    return plan.departures.filter((d) => d.seats_available > 0);
+  });
+  /** The plan can be booked on any date unless it only runs on fixed events. */
+  readonly planAllowsOwnDate = computed(() => this.plan()?.departure_mode !== 'fixed');
+  /** The chosen event only counts while the selected date is its date. */
+  readonly departureId = computed(() => {
+    const id = this.selectedDepartureId();
+    const date = this.selectedDate()?.split('T')[0];
+    if (!id || !date) return null;
+    return this.planDepartures().some(
+      (d) => d.id === id && d.departure_date.slice(0, 10) === date,
+    )
+      ? id
+      : null;
+  });
+
+  /**
+   * Departure time (HH:mm) of the chosen event, when it has one: the booking starts then
+   * (the server stores that time), so a station/provider slot must start at that time too.
+   */
+  readonly eventDepartureTime = computed<string | null>(() => {
+    const id = this.departureId();
+    if (id == null) return null;
+    const time = this.planDepartures().find((d) => d.id === id)?.departure_time;
+    return time ? String(time).slice(0, 5) : null;
+  });
 
   /** Variant chips: "4 horas · $120.000". A station-rate price depends on the schedule, so it is not shown here. */
   readonly variantChips = computed(() =>
@@ -462,6 +583,9 @@ export class BookingComponent implements OnInit {
             this.isFreeBooking.set(
               response.data.booking_mode === 'free_booking',
             );
+            if (isBookedPlan(response.data)) {
+              this.loadPlan();
+            }
           }
           this.loading.set(false);
         },
@@ -470,6 +594,60 @@ export class BookingComponent implements OnInit {
           this.toast.error('No se pudo cargar el servicio', 'Error');
         },
       });
+  }
+
+  /** Public plan sheet: min/max people, events with seats and itinerary. */
+  private loadPlan(): void {
+    this.catalogService
+      .getServicePlan(this.productId())
+      .pipe(
+        catchError(() => of(null)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((plan) => {
+        this.plan.set(plan);
+        // r4 P3-3: start at the plan minimum, never overwrite people the visitor already typed.
+        if (!this.paxTouched) this.paxAdults.set(this.paxLimits().min);
+      });
+  }
+
+  /** True once the visitor changed the people: the plan sheet no longer resets them. */
+  private paxTouched = false;
+
+  onPaxAdultsChange(value: unknown): void {
+    this.paxTouched = true;
+    this.paxAdults.set(toPaxCount(value));
+  }
+
+  onPaxChildrenChange(value: unknown): void {
+    this.paxTouched = true;
+    this.paxChildren.set(toPaxCount(value));
+  }
+
+  formatPlanDate(date: string): string {
+    return formatItineraryDate(date);
+  }
+
+  /** Picking an event fixes its date (and its start time when it has one). */
+  onDepartureSelected(departure: { id?: number; departure_date: string; departure_time?: string | null }): void {
+    if (this.paxError() !== null) {
+      this.toast.error(this.paxError()!);
+      return;
+    }
+    const date = departure.departure_date.slice(0, 10);
+    this.onDateSelected(date, true);
+    this.selectedDepartureId.set(departure.id ?? null);
+    const time = departure.departure_time;
+    if (time && !this.isDaysService() && this.usesSyntheticSlots()) {
+      const duration = this.durationSource().minutes || 60;
+      const [h, m] = time.split(':').map(Number);
+      const end = h * 60 + m + duration;
+      this.freeBookingTime.set(time);
+      this.freeBookingEndTime.set(
+        `${String(Math.floor(end / 60) % 24).padStart(2, '0')}:${String(end % 60).padStart(2, '0')}`,
+      );
+      this.currentStep.set(this.confirmStep);
+    }
   }
 
   // --- Variant selection ---
@@ -505,8 +683,13 @@ export class BookingComponent implements OnInit {
 
   // --- Step 1: Date selection ---
 
-  onDateSelected(date: string): void {
+  onDateSelected(date: string, keepDeparture = false): void {
     if (this.isPastDate(date)) return;
+    if (this.isPlan() && this.paxError() !== null) {
+      this.toast.error(this.paxError()!);
+      return;
+    }
+    if (!keepDeparture) this.selectedDepartureId.set(null);
     this.selectedDate.set(date);
     this.selectedSlot.set(null);
     this.freeBookingTime.set(null);
@@ -527,11 +710,21 @@ export class BookingComponent implements OnInit {
   // --- Step 3: Slot selection ---
 
   onSlotSelected(slot: BookingSlot): void {
+    const eventTime = this.eventDepartureTime();
+    if (eventTime && String(slot.start_time).slice(0, 5) !== eventTime) {
+      this.toast.error(`Este evento sale a las ${this.formatTime(eventTime)}: elige ese horario.`);
+      return;
+    }
     this.selectedSlot.set(slot);
     this.currentStep.set(this.confirmStep);
   }
 
   selectFreeBookingTime(slot: { time: string; endTime: string }): void {
+    const eventTime = this.eventDepartureTime();
+    if (eventTime && slot.time.slice(0, 5) !== eventTime) {
+      this.toast.error(`Este evento sale a las ${this.formatTime(eventTime)}: elige ese horario.`);
+      return;
+    }
     this.freeBookingTime.set(slot.time);
     this.freeBookingEndTime.set(slot.endTime);
     this.currentStep.set(2);
@@ -560,6 +753,11 @@ export class BookingComponent implements OnInit {
 
     const date = this.selectedDate();
     if (!date) return;
+
+    if (this.isPlan() && (this.paxError() !== null || !this.planQuote())) {
+      this.toast.error(this.paxError() ?? 'Espera el precio del plan para continuar.');
+      return;
+    }
 
     // QUI-1090 F3-1: a day-long service carries no time. The hold and the checkout
     // accept it without one and the backend books the whole days; the arrival time
@@ -623,6 +821,10 @@ export class BookingComponent implements OnInit {
     if (provider?.display_name) {
       bookingSelection['provider_name'] = provider.display_name;
     }
+    // Group package: people and event travel with the selection; the server prices them.
+    if (this.isPlan()) {
+      Object.assign(bookingSelection, this.planSelectionFields());
+    }
     // Persist the service-location choice so the checkout (which calls
     // /ecommerce/reservations/ POST) can forward it.
     const svcLocation = this.serviceLocation();
@@ -653,10 +855,10 @@ export class BookingComponent implements OnInit {
     const product = this.product();
     const variant = this.selectedVariant();
     if (product) {
-      // Chokepoint (D3): mesa-vs-cart routing lives in `cartService.addProduct`.
-      const result = this.cartService.addProduct(
+      // One unit per booking: re-booking a line already in the cart keeps it at 1 and only
+      // replaces its `pending_bookings` entry (r4 P1-2). New lines go through `addProduct`.
+      const result = this.cartService.addBookedService(
         product.id,
-        1,
         variant?.id,
         variant
           ? { name: variant.name, sku: variant.sku, price: variant.final_price }
@@ -672,6 +874,17 @@ export class BookingComponent implements OnInit {
     } else {
       this.router.navigate(['/checkout']);
     }
+  }
+
+  /** `pax_adults`, `pax_children` and `departure_id` of the plan being booked. */
+  private planSelectionFields(): { pax_adults: number; pax_children: number; departure_id?: number } {
+    return {
+      ...planBookingFields({
+        pax_adults: toPaxCount(this.paxAdults()),
+        pax_children: toPaxCount(this.paxChildren()),
+        departure_id: this.departureId(),
+      }),
+    } as { pax_adults: number; pax_children: number; departure_id?: number };
   }
 
   /** Contact data to send when the visitor has no session; undefined for a customer. */
@@ -697,6 +910,7 @@ export class BookingComponent implements OnInit {
         provider_id: this.providerId() ?? undefined,
         date,
         ...bookingTimes(startTime, endTime),
+        ...(this.isPlan() ? this.planSelectionFields() : {}),
         notes: this.bookingNotes().trim() || undefined,
         guest: this.guestContact(),
       })

@@ -3151,6 +3151,90 @@ describe('PaymentsService', () => {
       jest.restoreAllMocks();
     });
 
+    it('modo Plan: el servidor fija precio y nombre de la línea con la cotización del plan e ignora el precio del cliente', async () => {
+      const planProduct = { ...product, id: 77, name: 'Expedición Cabo de la Vela', product_type: 'service', service_pricing_type: 'package', requires_booking: true, base_price: 850000, allow_pos_price_override: false };
+      const tx = { products: { findFirst: jest.fn().mockResolvedValue(planProduct) } };
+      const quotePlanLine = jest.fn().mockResolvedValue({
+        price: 3400000, unitPrice: 850000, priceMode: 'per_person', totalPax: 4, productName: planProduct.name,
+      });
+      (service as any).orderLineBookings = { quotePlanLine };
+      calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) => ({
+        total_rate: 0, total_tax_amount: 0, base: price, total: price, taxes: [],
+        unclosed_residual_cents: 0, invalid_inputs: [], resolved_from: 'catalog',
+      }));
+      const item = {
+        product_id: 77, quantity: 1, product_name: 'Nombre del cliente',
+        unit_price: 1, final_unit_price: 1, total_price: 1,
+        booking: { date: '2030-01-10', pax_adults: 4 },
+      };
+
+      const result = await (service as any).buildPosOrderItem(tx, item, dtoStoreId, posUser, undefined);
+
+      expect(quotePlanLine).toHaveBeenCalledWith(tx, {
+        storeId: dtoStoreId, productId: 77, productVariantId: null, block: item.booking, quantity: item.quantity,
+      });
+      expect(calculateProductTaxesMock).toHaveBeenCalledWith(77, 3400000, expect.anything());
+      expect(result.product_name).toBe('Expedición Cabo de la Vela (4 personas × $850.000)');
+      expect(result.unit_price).toBe(3400000);
+      expect(result.final_unit_price).toBe(3400000);
+      expect(result.total_price).toBe(3400000);
+      expect(result.is_price_overridden).toBeFalsy();
+      delete (service as any).orderLineBookings;
+    });
+
+    describe('modo Plan con variante y sin reserva previa', () => {
+      const planProduct = { ...product, id: 77, name: 'Paquete 10 clases', product_type: 'service', service_pricing_type: 'package', requires_booking: true, base_price: 0, allow_pos_price_override: false };
+      const taxesAt = (price: number) => ({
+        total_rate: 0, total_tax_amount: 0, base: price, total: price, taxes: [],
+        unclosed_residual_cents: 0, invalid_inputs: [], resolved_from: 'catalog',
+      });
+      const planItem = { product_id: 77, product_variant_id: 71, quantity: 1, unit_price: 0, booking: { date: '2030-01-10', pax_adults: 2 } };
+
+      it('paquete con variante cobra la variante: la cotización del plan lleva la variante elegida y su total es el de la línea', async () => {
+        const variant = { id: 71, sku: 'V71', price_override: 1200000, is_on_sale: false, sale_price: null, cost_price: null, service_pricing_type: null, service_duration_minutes: null };
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue(planProduct) }, product_variants: { findFirst: jest.fn().mockResolvedValue(variant) } };
+        const quotePlanLine = jest.fn().mockResolvedValue({
+          price: 1200000, unitPrice: 1200000, priceMode: 'per_group', totalPax: 2, productName: planProduct.name,
+        });
+        (service as any).orderLineBookings = { quotePlanLine };
+        calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) => taxesAt(price));
+
+        const result = await (service as any).buildPosOrderItem(tx, planItem, 1, posUser, undefined);
+
+        expect(quotePlanLine).toHaveBeenCalledWith(tx, expect.objectContaining({ productId: 77, productVariantId: 71 }));
+        expect(result.unit_price).toBe(1200000);
+        expect(result.product_name).toBe('Paquete 10 clases (paquete para 2 personas)');
+        delete (service as any).orderLineBookings;
+      });
+
+      it('variante por hora de un producto Paquete no entra al flujo de plan: se cobra la variante como siempre', async () => {
+        const variant = { id: 71, sku: 'V71', price_override: 50000, is_on_sale: false, sale_price: null, cost_price: null, service_pricing_type: 'per_hour', service_duration_minutes: 60 };
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue(planProduct) }, product_variants: { findFirst: jest.fn().mockResolvedValue(variant) } };
+        const quotePlanLine = jest.fn();
+        (service as any).orderLineBookings = { quotePlanLine };
+        calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) => taxesAt(price));
+
+        const result = await (service as any).buildPosOrderItem(tx, planItem, 1, posUser, undefined);
+
+        expect(quotePlanLine).not.toHaveBeenCalled();
+        expect(result.unit_price).toBe(50000);
+        delete (service as any).orderLineBookings;
+      });
+
+      it('un paquete sin «Requiere reserva previa» no es plan: se cobra al precio del catálogo', async () => {
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue({ ...planProduct, requires_booking: false, base_price: 850000 }) } };
+        const quotePlanLine = jest.fn();
+        (service as any).orderLineBookings = { quotePlanLine };
+        calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) => taxesAt(price));
+
+        const result = await (service as any).buildPosOrderItem(tx, { ...planItem, product_variant_id: undefined }, 1, posUser, undefined);
+
+        expect(quotePlanLine).not.toHaveBeenCalled();
+        expect(result.unit_price).toBe(850000);
+        delete (service as any).orderLineBookings;
+      });
+    });
+
     it('propaga tax_rate_id/name/rate/tax_type hasta order_item_taxes; total/rate/is_inclusive recomputan vía el kernel real de resolveLineTotals (F-157/F-166)', async () => {
       const tx = {
         products: { findFirst: jest.fn().mockResolvedValue(product) },

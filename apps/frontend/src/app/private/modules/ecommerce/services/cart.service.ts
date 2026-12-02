@@ -76,6 +76,9 @@ export interface CartItem {
     requires_station?: boolean;
     service_pricing_type?: string | null;
     plan_duration_days?: number | null;
+    /** Server plan flag and departure mode (`fixed` = only events), read by the checkout. */
+    is_plan?: boolean;
+    plan_departure_mode?: 'on_demand' | 'fixed' | 'both' | null;
     /** `station_rate` is priced by the booked slot's quote (S18), not by the cart price. */
     rental_pricing_mode?: 'fixed_price' | 'station_rate' | null;
   };
@@ -83,6 +86,8 @@ export interface CartItem {
     name: string;
     sku: string;
     attributes: any;
+    /** Variant override of the pricing type; decides plan / not plan with the product (`isBookedPlan`). */
+    service_pricing_type?: string | null;
   } | null;
 }
 
@@ -494,6 +499,8 @@ export class CartService {
                       requires_station: product.requires_station === true,
                       service_pricing_type: product.service_pricing_type ?? null,
                       plan_duration_days: product.plan_duration_days ?? null,
+                      is_plan: product.is_plan,
+                      plan_departure_mode: product.plan_departure_mode ?? null,
                     },
                     variant: localItem.product_variant_id
                       ? {
@@ -1403,6 +1410,36 @@ export class CartService {
 
     // (3) Standard ecommerce path — auth-aware (API vs localStorage).
     return this.addToCart(product_id, quantity, options);
+  }
+
+  /**
+   * Puts a booked service (with its `pending_bookings` entry already saved) in the cart.
+   * A booking is one unit: when the line of that product/variant is already in the cart
+   * (re-booking from /book), it is left at quantity 1 instead of adding another unit —
+   * only its `pending_bookings` entry changes (PR #1510 r4 P1-2).
+   */
+  addBookedService(
+    product_id: number,
+    product_variant_id?: number,
+    variantInfo?: { name: string; sku: string; price: number },
+  ): Observable<any> | void {
+    const existing = this.cart()?.items?.find(
+      (item) =>
+        item.product_id === product_id &&
+        (item.product_variant_id ?? null) === (product_variant_id ?? null),
+    );
+    if (!existing) {
+      return this.addProduct(product_id, 1, product_variant_id, variantInfo);
+    }
+    if (existing.quantity === 1) return;
+    return this.updateCartItem(
+      {
+        item_id: existing.id,
+        product_id,
+        product_variant_id,
+      },
+      1,
+    );
   }
 
   /**

@@ -71,6 +71,10 @@ export interface BookingSelection {
   service_location_type?: 'shop' | 'home';
   service_address_id?: number;
   service_address_label?: string;
+  /** Group package (plan): people and chosen event; the server resolves the price. */
+  pax_adults?: number;
+  pax_children?: number;
+  departure_id?: number;
   /** Customer note typed in the booking flow; sent as the booking's `notes`. */
   notes?: string;
 }

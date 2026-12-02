@@ -18,7 +18,24 @@ export async function releasePlanSeatsForBookingInTx(
     where: { id: bookingId },
     select: { store_id: true, departure_id: true, pax_adults: true, pax_children: true },
   });
-  if (!booking || booking.departure_id == null) return;
+  if (!booking) return;
+  await releasePlanSeatsInTx(tx, booking);
+}
+
+/**
+ * Returns the seats of a plan booking already read (or already deleted): used when the
+ * caller claims the row first (r5 P3-4) and must release only if its claim won.
+ */
+export async function releasePlanSeatsInTx(
+  tx: Prisma.TransactionClient,
+  booking: {
+    store_id: number;
+    departure_id: number | null;
+    pax_adults: number | null;
+    pax_children: number | null;
+  },
+): Promise<void> {
+  if (booking.departure_id == null) return;
   const pax = (booking.pax_adults ?? 0) + (booking.pax_children ?? 0);
   if (pax <= 0) return;
   await tx.$executeRaw`

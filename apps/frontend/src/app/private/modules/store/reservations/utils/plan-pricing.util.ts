@@ -1,25 +1,32 @@
 /**
  * Pure helpers for "Plan / paquete" services (QUI-1060). The backend is the
  * authority for price and seats; these only drive what the reservation modal shows.
+ * Mirror of the backend `service-plan-pricing.util.ts` (no group-size tiers).
  */
 
-export interface PlanPaxTier {
-  min_pax: number;
-  max_pax: number;
+export type PlanPriceMode = 'per_group' | 'per_person';
+
+export type PlanPriceFailure = 'no_price' | 'below_min' | 'above_max' | 'no_pax';
+
+export type PlanPriceSuccess = {
+  ok: true;
+  /** Total charged for the booking. */
   price: number;
-}
+  /** Price of one unit: per person (`per_person`) or per package (`per_group`). */
+  unitPrice: number;
+  source: 'departure_override' | 'base';
+  priceMode: PlanPriceMode;
+  totalPax: number;
+};
 
-export type PlanPriceFailure = 'no_tier' | 'below_min' | 'above_max' | 'no_pax';
-
-export type PlanPriceResult =
-  | { ok: true; price: number; source: 'tier' | 'departure_override' }
-  | { ok: false; reason: PlanPriceFailure };
+export type PlanPriceResult = PlanPriceSuccess | { ok: false; reason: PlanPriceFailure };
 
 export interface PlanPriceInput {
-  tiers: readonly PlanPaxTier[];
   adults: number;
   children: number;
   departureOverride?: number | null;
+  basePrice?: number | string | null;
+  priceMode?: PlanPriceMode | null;
   minPax?: number | null;
   maxPax?: number | null;
 }
@@ -42,23 +49,52 @@ export function computePlanReturnDate(startDate: string, days: number): string {
 }
 
 /**
- * Package price for a group: the departure override wins when set; otherwise the
- * tier that contains the total pax (adults + children).
+ * Package price: the unit price is the departure override when set, else the service
+ * base price (no group-size tiers). `per_person` charges unit x total pax, `per_group`
+ * charges the unit once.
  */
 export function resolvePlanPackagePrice(input: PlanPriceInput): PlanPriceResult {
   const adults = Number(input.adults) || 0;
   const children = Number(input.children) || 0;
-  const total = adults + children;
-  if (adults < 1 || total < 1) return { ok: false, reason: 'no_pax' };
-  if (input.minPax != null && total < input.minPax) return { ok: false, reason: 'below_min' };
-  if (input.maxPax != null && total > input.maxPax) return { ok: false, reason: 'above_max' };
+  const totalPax = adults + children;
+  if (adults < 1 || totalPax < 1) return { ok: false, reason: 'no_pax' };
+  if (input.minPax != null && totalPax < input.minPax) return { ok: false, reason: 'below_min' };
+  if (input.maxPax != null && totalPax > input.maxPax) return { ok: false, reason: 'above_max' };
 
-  if (input.departureOverride != null) {
-    return { ok: true, price: Number(input.departureOverride), source: 'departure_override' };
+  const priceMode: PlanPriceMode = input.priceMode === 'per_person' ? 'per_person' : 'per_group';
+  const hasOverride = input.departureOverride != null && Number.isFinite(Number(input.departureOverride));
+  const unitPrice = hasOverride ? Number(input.departureOverride) : Number(input.basePrice);
+  if (!Number.isFinite(unitPrice) || unitPrice <= 0) return { ok: false, reason: 'no_price' };
+
+  return {
+    ok: true,
+    price: priceMode === 'per_person' ? unitPrice * totalPax : unitPrice,
+    unitPrice,
+    source: hasOverride ? 'departure_override' : 'base',
+    priceMode,
+    totalPax,
+  };
+}
+
+/** Default money text for the summary: «$850.000» (es-CO, no decimals). */
+export function defaultPlanMoney(value: number): string {
+  return `$${Math.round(value).toLocaleString('es-CO', { maximumFractionDigits: 0 })}`;
+}
+
+const peopleLabel = (n: number): string => `${n} ${n === 1 ? 'persona' : 'personas'}`;
+
+/**
+ * One-line price explanation: «4 personas × $850.000 = $3.400.000» (per person) or
+ * «Paquete para 4 personas: $850.000» (whole package).
+ */
+export function planPriceSummary(
+  result: PlanPriceSuccess,
+  formatMoney: (value: number) => string = defaultPlanMoney,
+): string {
+  if (result.priceMode === 'per_person') {
+    return `${peopleLabel(result.totalPax)} × ${formatMoney(result.unitPrice)} = ${formatMoney(result.price)}`;
   }
-  const tier = input.tiers.find((t) => total >= t.min_pax && total <= t.max_pax);
-  if (!tier) return { ok: false, reason: 'no_tier' };
-  return { ok: true, price: Number(tier.price), source: 'tier' };
+  return `Paquete para ${peopleLabel(result.totalPax)}: ${formatMoney(result.price)}`;
 }
 
 /** User-facing message for a failed price resolution. */
@@ -76,6 +112,6 @@ export function planPriceFailureMessage(
     case 'above_max':
       return `El plan admite máximo ${maxPax} personas.`;
     default:
-      return `No hay tarifa para ${total} ${total === 1 ? 'persona' : 'personas'}.`;
+      return 'Este plan no tiene precio configurado.';
   }
 }

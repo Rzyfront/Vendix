@@ -10,6 +10,8 @@ import { IconComponent } from '../../../../../../shared/components';
   selector: 'app-service-config-block',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
+  // Custom elements are inline by default: without a block host the parent `space-y-*` margins collapse (S11).
+  host: { class: 'block' },
   imports: [IconComponent],
   template: `
     <section

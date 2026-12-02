@@ -4,10 +4,17 @@ import {
   derivePlanDurationDays,
   isDateOnlyBooking,
   isDayLongService,
+  isGroupPackage,
+  isMultiDayPlan,
+  isMultiDayPlanSale,
+  isPlanProduct,
+  isPlanSale,
+  packageDurationUnit,
+  planDaysOf,
   resolveServicePriceFactor,
   shouldDerivePlanDays,
 } from './service-rules.util';
-import { PLAN_DAYS_CHANGE_CASES, PRICE_FACTOR_BASE, PRICE_FACTOR_CASES, SERVICE_RULE_CASES } from './service-rules.cases';
+import { PACKAGE_UNIT_CASES, PLAN_DAYS_CHANGE_CASES, PLAN_SALE_CASES, PRICE_FACTOR_BASE, PRICE_FACTOR_CASES, SERVICE_RULE_CASES } from './service-rules.cases';
 
 /** Same case table as the backend spec (QUI-1090 parity); the backend checks the copies are identical. */
 describe('service-rules (QUI-1090)', () => {
@@ -17,6 +24,17 @@ describe('service-rules (QUI-1090)', () => {
       expect(isDayLongService(c.service)).toBe(c.dayLongMinutes != null);
       expect(isDateOnlyBooking(c.service)).toBe(c.dateOnly);
       expect(derivePlanDurationDays(c.service)).toBe(c.derivedPlanDays);
+      expect(isGroupPackage(c.service)).toBe(c.groupPackage);
+      expect(planDaysOf(c.service)).toBe(c.planDays);
+      expect(isMultiDayPlan(c.service)).toBe(c.multiDay);
+    });
+  }
+
+  for (const c of PLAN_SALE_CASES) {
+    it(`plan sale: ${c.name}`, () => {
+      expect(isPlanProduct(c.product)).toBe(c.planProduct);
+      expect(isPlanSale(c.product, c.variant)).toBe(c.planSale);
+      expect(isMultiDayPlanSale(c.product, c.variant)).toBe(c.multiDayWithVariant);
     });
   }
 
@@ -29,6 +47,11 @@ describe('service-rules (QUI-1090)', () => {
   for (const c of PLAN_DAYS_CHANGE_CASES) {
     it(`plan days change: ${c.name}`, () => {
       expect(shouldDerivePlanDays(c.edit, c.current)).toBe(c.derive);
+    });
+  }
+  for (const c of PACKAGE_UNIT_CASES) {
+    it(`package unit: ${c.name}`, () => {
+      expect(packageDurationUnit(c.service)).toBe(c.unit);
     });
   }
 });

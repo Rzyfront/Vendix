@@ -318,6 +318,10 @@ export class EcommerceBookingService {
     start_time?: string;
     end_time?: string;
     notes?: string;
+    /** Group package (plan): people and chosen event; the server resolves the price. */
+    pax_adults?: number;
+    pax_children?: number;
+    departure_id?: number;
     guest?: GuestBookingContact;
   }): Observable<{ success: boolean; data: HoldResult }> {
     return this.http.post<{ success: boolean; data: HoldResult }>(

@@ -1,4 +1,7 @@
+import { validate } from 'class-validator';
+import { plainToInstance } from 'class-transformer';
 import { ProductsService } from './products.service';
+import { CreateProductDto, UpdateProductDto } from './dto';
 
 /**
  * QUI-1060 modo Plan: coherencia de la ficha del plan al crear/editar el servicio.
@@ -74,6 +77,16 @@ describe('ProductsService.normalizePlanDurationDays (QUI-1090 B2)', () => {
     return dto;
   };
 
+  it('un servicio normal que manda plan_price_mode null no lo envía a la base (columna NOT NULL)', () => {
+    const dto = normalize({ service_pricing_type: 'per_session', plan_price_mode: null, name: 'Corte' });
+    expect('plan_price_mode' in dto).toBe(false);
+    expect(dto.name).toBe('Corte');
+  });
+
+  it('un plan conserva plan_price_mode = per_person', () => {
+    expect(normalize({ service_pricing_type: 'package', plan_price_mode: 'per_person' }).plan_price_mode).toBe('per_person');
+  });
+
   it('paquete de 2 días guarda plan_duration_days = 2 aunque el cliente mande 1', () => {
     expect(
       normalize({ service_pricing_type: 'package', service_duration_minutes: 2880, plan_duration_days: 1 }),
@@ -104,10 +117,22 @@ describe('ProductsService.normalizePlanDurationDays (QUI-1090 B2)', () => {
     ).toMatchObject({ plan_duration_days: 3 });
   });
 
-  it('P1-3: editar el nombre de un plan de 60 min con 3 días conserva los 3 días', () => {
+  it('S3: un paquete de 60 min (por horas) no guarda días ni noches aunque el cliente los mande', () => {
     const existing = { service_pricing_type: 'package', service_duration_minutes: 60, service_duration_unit: 'minute' };
-    expect(normalize({ name: 'Tour', plan_duration_days: 3 }, existing)).toMatchObject({ plan_duration_days: 3 });
+    expect(normalize({ name: 'Tour', plan_duration_days: 3, plan_duration_nights: 2 }, existing)).toMatchObject({
+      plan_duration_days: null,
+      plan_duration_nights: null,
+    });
+    // Renombrar sin enviar días no escribe nada.
     expect(normalize({ name: 'Tour' }, existing)).not.toHaveProperty('plan_duration_days');
+  });
+
+  it('S3: al pasar de 2 días a 3 horas los días y noches quedan en null', () => {
+    const existing = { service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'day' };
+    expect(normalize({ service_duration_minutes: 180, service_duration_unit: 'hour' }, existing)).toMatchObject({
+      plan_duration_days: null,
+      plan_duration_nights: null,
+    });
   });
 
   it('P1-3: editar el nombre de un plan de 2880 min con 3 días/2 noches conserva los 3 días', () => {
@@ -139,9 +164,9 @@ describe('ProductsService.normalizePlanDurationDays (QUI-1090 B2)', () => {
     ).toMatchObject({ plan_duration_days: 2 });
   });
 
-  it('S8: un paquete de 90 minutos no cambia de modo (conserva plan_duration_days)', () => {
+  it('S3: un paquete de 90 minutos no tiene días', () => {
     const dto = normalize({ service_pricing_type: 'package', service_duration_minutes: 90, service_duration_unit: 'minute' });
-    expect(dto).not.toHaveProperty('plan_duration_days');
+    expect(dto).toMatchObject({ plan_duration_days: null, plan_duration_nights: null });
     expect(
       normalize({ name: 'Masaje' }, { service_pricing_type: 'package', service_duration_minutes: 90, plan_duration_days: null }),
     ).not.toHaveProperty('plan_duration_days');
@@ -151,6 +176,34 @@ describe('ProductsService.normalizePlanDurationDays (QUI-1090 B2)', () => {
     expect(
       normalize({ service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'day' }),
     ).toMatchObject({ plan_duration_days: 2 });
+  });
+
+  it('#1510 P3-2: un paquete creado con 48 h se guarda en días (2 días)', () => {
+    expect(
+      normalize({ service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'hour' }),
+    ).toMatchObject({ service_duration_unit: 'day', service_duration_minutes: 2880, plan_duration_days: 2 });
+  });
+
+  it('#1510 P3-2: un paquete de 36 h no cambia de unidad', () => {
+    const dto = normalize({ service_pricing_type: 'package', service_duration_minutes: 2160, service_duration_unit: 'hour' });
+    expect(dto.service_duration_unit).toBe('hour');
+  });
+
+  it('#1510 P3-2: renombrar un paquete viejo de 2880 min (unidad NULL, sin días) lo pasa a días y toma 2 días', () => {
+    const existing = { service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: null, plan_duration_days: null };
+    expect(normalize({ name: 'Tour' }, existing)).toMatchObject({ service_duration_unit: 'day', plan_duration_days: 2 });
+  });
+
+  it('#1510 P3-2: renombrar un paquete de 2880 min en minutos con 3 días guardados conserva los 3 días', () => {
+    const existing = { service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'minute', plan_duration_days: 3 };
+    const dto = normalize({ name: 'Tour' }, existing);
+    expect(dto.service_duration_unit).toBe('day');
+    expect(dto).not.toHaveProperty('plan_duration_days');
+  });
+
+  it('#1510 P3-2: un servicio por sesión de 1440 min conserva minutos', () => {
+    const dto = normalize({ service_pricing_type: 'per_session', service_duration_minutes: 1440, service_duration_unit: 'minute' });
+    expect(dto.service_duration_unit).toBe('minute');
   });
 
   it('la regla de noches ≤ días se valida sobre el valor derivado', () => {
@@ -218,12 +271,26 @@ describe('ProductsService.update — derivación de días desde edición masiva 
     expect(dto).toMatchObject({ service_duration_minutes: 2880, plan_duration_days: 2 });
   });
 
-  it('un paquete editado en lote a 90 min no cambia de modo (no recibe plan_duration_days)', async () => {
+  it('un paquete editado en lote a 90 min queda sin días (plan_duration_days = null)', async () => {
     const dto = await run(
       { service_duration_minutes: 90 },
       { service_pricing_type: 'package', service_duration_minutes: 60, service_duration_unit: 'minute', plan_duration_days: null },
     );
-    expect(dto).toBeDefined();
-    expect(dto).not.toHaveProperty('plan_duration_days');
+    expect(dto).toMatchObject({ plan_duration_days: null, plan_duration_nights: null });
+  });
+});
+
+describe('plan_price_mode en el DTO de producto (S2)', () => {
+  const errorsFor = async (cls: any, value: unknown) => {
+    const dto = plainToInstance(cls, { name: 'Plan', base_price: 10, plan_price_mode: value });
+    const errors = await validate(dto as object, { skipMissingProperties: true });
+    return errors.filter((e) => e.property === 'plan_price_mode');
+  };
+
+  it.each([CreateProductDto, UpdateProductDto])('%p acepta per_group y per_person y rechaza otro valor', async (cls) => {
+    expect(await errorsFor(cls, 'per_group')).toHaveLength(0);
+    expect(await errorsFor(cls, 'per_person')).toHaveLength(0);
+    expect(await errorsFor(cls, undefined)).toHaveLength(0);
+    expect(await errorsFor(cls, 'tiers')).toHaveLength(1);
   });
 });

@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
@@ -15,8 +15,10 @@ import { assertSaleNatureProducts } from '../products/services/product-usage-nat
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
 import { AvailabilityService } from './availability.service';
 import { BookingRequestValidator } from './booking-request-validator';
-import { isPlanProduct } from './service-plans/service-plan-pricing.util';
+import { isMultiDayPlan, isPlanSale, planEndTime, type PlanVariantFields } from './service-plans/service-plan-pricing.util';
+import { ServicePlansService, type PlanBookingResolution } from './service-plans/service-plans.service';
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
+import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
 
 /**
  * QUI-1089 — schedule of a service line, configured in the POS cart and sent
@@ -30,6 +32,10 @@ export interface OrderLineBookingBlock {
   end_time?: string;
   notes?: string | null;
   service_location_type?: 'shop' | 'home';
+  /** Modo Plan: personas del grupo y salida elegida (por defecto: mínimo del plan, 0 niños). */
+  pax_adults?: number | null;
+  pax_children?: number | null;
+  departure_id?: number | null;
 }
 
 export interface OrderLineBookingInput {
@@ -67,17 +73,34 @@ const PROVIDER_BUSY_STATES = [
 const CANCELLABLE_WITH_ORDER_STATES = ['pending', 'confirmed'] as const;
 
 /** Columns the domain rules read from the scheduled product. */
+const PLAN_VARIANT_SELECT = {
+  id: true,
+  service_pricing_type: true,
+  price_override: true,
+  is_on_sale: true,
+  sale_price: true,
+} as const;
+
 const BOOKABLE_PRODUCT_SELECT = {
   id: true,
   name: true,
   requires_booking: true,
   requires_station: true,
+  rental_pricing_mode: true,
   booking_mode: true,
   usage_nature: true,
   is_ingredient: true,
   is_sellable: true,
   service_pricing_type: true,
   plan_duration_days: true,
+  // Modo Plan: grupo, salida y precio del paquete.
+  plan_departure_mode: true,
+  plan_min_pax: true,
+  plan_max_pax: true,
+  plan_price_mode: true,
+  base_price: true,
+  is_on_sale: true,
+  sale_price: true,
   // QUI-1090: a service booked by date derives its times from these.
   service_duration_minutes: true,
   service_duration_unit: true,
@@ -107,16 +130,21 @@ export class OrderLineBookingsService {
     private readonly allocationCoordinator: ServiceAllocationCoordinator,
     availability: AvailabilityService,
     private readonly eventEmitter: EventEmitter2,
+    // Modo Plan: grupo, salida, cupos y precio del paquete. Opcional para instanciar sin DI (specs).
+    @Optional() private readonly servicePlans?: ServicePlansService,
   ) {
     this.requestValidator = new BookingRequestValidator(availability);
   }
 
   /** Checks the fields every line booking needs, before any write. */
   assertBlock(booking: OrderLineBookingBlock, productId: number | null | undefined): void {
-    if (!booking.date || !booking.start_time || !booking.end_time) {
+    // A plan block (it carries a group or a departure) may omit the time: a multi-day plan is
+    // date-only and a departure fixes the time of an hourly package.
+    const isPlanBlock = booking.pax_adults != null || booking.pax_children != null || booking.departure_id != null;
+    if (!booking.date || (!isPlanBlock && (!booking.start_time || !booking.end_time))) {
       throw new VendixHttpException(
         ErrorCodes.POS_BOOKING_INVALID,
-        'El servicio requiere fecha, hora de inicio y hora de fin.',
+        isPlanBlock ? 'El plan requiere la fecha de salida.' : 'El servicio requiere fecha, hora de inicio y hora de fin.',
         { stage: 'booking_validation', product_id: productId ?? null },
       );
     }
@@ -197,6 +225,81 @@ export class OrderLineBookingsService {
     return blocks;
   }
 
+  /**
+   * Server resolution of a plan line (group, departure, package price). `null` for a sale that
+   * is not a booked group package (also a variant that overrides the pricing type), so callers
+   * price the line the ordinary way. The unit price is the chosen variant's, if any.
+   */
+  async quotePlanLine(
+    client: Prisma.TransactionClient,
+    input: {
+      storeId: number;
+      productId: number;
+      productVariantId?: number | null;
+      block: OrderLineBookingBlock;
+      /** Units of the line: a plan line is one booking, so exactly 1 (r2 P3-1). */
+      quantity?: unknown;
+    },
+  ): Promise<(PlanBookingResolution & { productName: string }) | null> {
+    const product = await client.products.findFirst({
+      where: { id: input.productId, store_id: input.storeId },
+      select: BOOKABLE_PRODUCT_SELECT,
+    });
+    if (!product) return null;
+    const variant = input.productVariantId
+      ? await client.product_variants.findFirst({
+          where: { id: input.productVariantId, product_id: input.productId },
+          select: PLAN_VARIANT_SELECT,
+        })
+      : null;
+    if (!isPlanSale(product, variant)) return null;
+    if (input.quantity !== undefined && Number(input.quantity) !== 1) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_BOOKING_INVALID,
+        'Cada plan agendado es una sola unidad: para otro grupo agrega otra línea con su reserva.',
+        { stage: 'booking_validation', product_id: product.id },
+      );
+    }
+    return { ...(await this.resolvePlan(product, input.block, variant)), productName: product.name };
+  }
+
+  private async resolvePlan(
+    product: Parameters<ServicePlansService['resolveBooking']>[0],
+    block: OrderLineBookingBlock,
+    variant?: PlanVariantFields | null,
+  ): Promise<PlanBookingResolution> {
+    if (!this.servicePlans) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_001, 'No se pudo validar el plan de este servicio.');
+    }
+    if (!block.date) {
+      throw new VendixHttpException(ErrorCodes.POS_BOOKING_INVALID, 'El plan requiere la fecha de salida.', {
+        stage: 'booking_validation',
+        product_id: product.id,
+      });
+    }
+    return this.servicePlans.resolveBooking(product, {
+      date: block.date,
+      departure_id: block.departure_id ?? null,
+      // No group sent: the minimum of the plan (or one adult), no children.
+      pax_adults: block.pax_adults ?? product.plan_min_pax ?? null,
+      pax_children: block.pax_children ?? null,
+      variant: variant ?? null,
+    });
+  }
+
+  /** Hourly or minute-long package: a departure with a time starts then; the end is start + duration. */
+  private applyHourlyPlanSlot(
+    product: { service_duration_minutes: number | null },
+    plan: PlanBookingResolution,
+    block: OrderLineBookingBlock,
+  ): void {
+    if (plan.departureTime) block.start_time = plan.departureTime;
+    if (plan.departureTime || !block.end_time) {
+      const end = planEndTime(block.start_time, product.service_duration_minutes);
+      if (end) block.end_time = end;
+    }
+  }
+
   async createOne(
     tx: Prisma.TransactionClient,
     input: { storeId: number; orderId: number; customerId: number; line: OrderLineBookingInput },
@@ -211,23 +314,23 @@ export class OrderLineBookingsService {
     if (!product) throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
     // Same rules as `ReservationsService.create`, in the same order.
     assertSaleNatureProducts([product]);
-    if (isPlanProduct(product)) {
-      // A plan is priced by its package and seats: never with a POS order.
-      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_018);
+    // QUI-1060 modo Plan: the server resolves group, departure and package price (the cart price
+    // never counts); the booking stores them and takes the seats below.
+    const variant = line.productVariantId
+      ? await tx.product_variants.findFirst({
+          where: { id: line.productVariantId, product_id: line.productId },
+          select: PLAN_VARIANT_SELECT,
+        })
+      : null;
+    if (line.productVariantId && !variant) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_BOOKING_INVALID,
+        'La variante no pertenece al servicio agendado.',
+        { stage: 'booking_validation', product_id: line.productId },
+      );
     }
-    if (line.productVariantId) {
-      const variant = await tx.product_variants.findFirst({
-        where: { id: line.productVariantId, product_id: line.productId },
-        select: { id: true },
-      });
-      if (!variant) {
-        throw new VendixHttpException(
-          ErrorCodes.POS_BOOKING_INVALID,
-          'La variante no pertenece al servicio agendado.',
-          { stage: 'booking_validation', product_id: line.productId },
-        );
-      }
-    }
+    const plan = isPlanSale(product, variant) ? await this.resolvePlan(product, b, variant) : null;
+    if (plan && !isMultiDayPlan(product)) this.applyHourlyPlanSlot(product, plan, b);
     if (!product.requires_booking) {
       throw new VendixHttpException(
         ErrorCodes.POS_BOOKING_INVALID,
@@ -242,8 +345,16 @@ export class OrderLineBookingsService {
     // booking, no station) ignores the time the cart sends: it starts at the
     // service's arrival time (or 00:00) and lasts its duration, possibly several
     // days. Same rule as `ReservationsService.applyTimelessStart`.
-    let endDate = bookingEndDateFor(b.date!, b.start_time!, b.end_time!);
-    if (isDateOnlyBooking(product)) {
+    if (plan && isMultiDayPlan(product)) {
+      // A multi-day package is date-only: it starts at the arrival time (or 00:00) and returns on its last day.
+      const start = product.service_arrival_time ?? '00:00';
+      b.start_time = start;
+      b.end_time = start;
+      b.date = plan.date;
+    }
+    if (!b.start_time || !b.end_time) this.assertBlock({ ...b, pax_adults: null, pax_children: null, departure_id: null }, line.productId);
+    let endDate = plan && isMultiDayPlan(product) ? plan.endDate : bookingEndDateFor(b.date!, b.start_time!, b.end_time!);
+    if (!plan && isDateOnlyBooking(product)) {
       const start = product.service_arrival_time ?? '00:00';
       const endMin = toMinutes(start) + (dayLongServiceMinutes(product) as number);
       const endOfDay = endMin % 1440;
@@ -262,6 +373,8 @@ export class OrderLineBookingsService {
       startTime: b.start_time!,
       endTime: b.end_time!,
       endDate,
+      // Only a multi-day package skips the slot check; an hourly one keeps the normal flow.
+      isPlan: !!plan && isMultiDayPlan(product),
       // r2 P2-2: the auto-assigned professional must also be free of the
       // bookings this same sale already created (read with the transaction).
       isProviderFree: product.requires_station
@@ -290,12 +403,24 @@ export class OrderLineBookingsService {
         end_date: endDate ? new Date(endDate) : null,
         notes: b.notes ?? null,
         service_location_type: b.service_location_type ?? 'shop',
+        departure_id: plan?.departureId ?? null,
+        pax_adults: plan?.paxAdults ?? null,
+        pax_children: plan?.paxChildren ?? null,
         channel: 'pos',
         status: 'confirmed',
         booking_number: await this.nextBookingNumber(tx, storeId, b.date!),
       },
       select: { id: true, store_id: true, booking_number: true, customer_id: true, date: true, start_time: true },
     });
+    // Seats of the departure: same transaction, so a full departure rolls back the sale.
+    if (plan?.departureId != null) {
+      await this.servicePlans!.reserveSeatsInTx(tx, {
+        storeId,
+        productId: line.productId,
+        departureId: plan.departureId,
+        pax: plan.totalPax,
+      });
+    }
     if (product.requires_station) {
       // Throws STATION_008 when the station was taken meanwhile.
       await this.allocationCoordinator.allocateBooking(tx, {
@@ -407,14 +532,21 @@ export class OrderLineBookingsService {
       }
       toCancel = toCancel.filter((id) => !held.has(id));
     }
+    const cancelled: number[] = [];
     for (const bookingId of toCancel) {
-      await this.allocationCoordinator.releaseBooking(tx, input.storeId, bookingId, 'cancelled');
-      await tx.bookings.update({
-        where: { id: bookingId },
+      // Claim the transition on the state read above: a concurrent cancel (panel,
+      // confirmation link, expiry job) makes this a no-op, so plan seats go back
+      // to their departure exactly once (releasePlanSeatsForBookingInTx contract).
+      const claim = await tx.bookings.updateMany({
+        where: { id: bookingId, store_id: input.storeId, status: { in: [...CANCELLABLE_WITH_ORDER_STATES] } },
         data: { status: 'cancelled', updated_at: new Date() },
       });
+      if (claim.count !== 1) continue;
+      await this.allocationCoordinator.releaseBooking(tx, input.storeId, bookingId, 'cancelled');
+      await releasePlanSeatsForBookingInTx(tx, bookingId);
+      cancelled.push(bookingId);
     }
-    return { cancelled: toCancel, keptWithDeposit };
+    return { cancelled, keptWithDeposit };
   }
 
   /**

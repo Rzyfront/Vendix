@@ -1,46 +1,95 @@
 import { addDaysToDateString } from '@common/utils/schedule-window.util';
+import { resolveVariantEffectivePrice } from '../../taxes/utils/final-price.util';
 
 /**
- * QUI-1060 modo Plan: reglas puras (sin base de datos) de un plan de varios días.
- * El servicio y la reserva las usan para que precio, regreso y tramos salgan de
- * una sola definición.
+ * Modo Plan: reglas puras (sin base de datos) de un paquete de grupo. El servicio
+ * y la reserva las usan para que precio, regreso y nombre de línea salgan de una
+ * sola definición.
  */
 
-/** Tramo de precio del paquete según tamaño del grupo (pax totales). */
+/** Tramo de precio del paquete según tamaño del grupo (legado: ya no se usa para cobrar). */
 export interface PlanPaxTier {
   min_pax: number;
   max_pax: number;
   price: number;
 }
 
-/** Campos del producto que deciden si es un plan de varios días. */
+/** Cómo se cobra el paquete: precio único del paquete o precio por persona. */
+export type PlanPriceMode = 'per_group' | 'per_person';
+
+/** Campos del producto que deciden si es un paquete de grupo. */
 export interface PlanProductFields {
   service_pricing_type?: string | null;
   plan_duration_days?: number | null;
+  /** A package is a plan only when it is booked (`requires_booking`). */
+  requires_booking?: boolean | null;
+  /** A station priced by its own rate windows keeps that price: it is not a plan. */
+  requires_station?: boolean | null;
+  rental_pricing_mode?: string | null;
+}
+
+/** Variant fields that change how a plan is sold: pricing type override and price. */
+export interface PlanVariantFields {
+  service_pricing_type?: string | null;
+  price_override?: number | string | { toString(): string } | null;
+  is_on_sale?: boolean | null;
+  sale_price?: number | string | { toString(): string } | null;
 }
 
 /**
- * Modo Plan = servicio con precio tipo paquete y duración en días. Cualquier otro
- * servicio (por horas, por sesión, paquete sin días) sigue el flujo actual.
+ * Unit price of a plan: what the product would sell at without plans (the chosen
+ * variant's price, else the product sale price when on sale, else the base price).
+ * Same cascade the shelf, POS and checkout use.
  */
-export function isPlanProduct(product: PlanProductFields | null | undefined): boolean {
-  return (
-    product?.service_pricing_type === 'package' &&
-    typeof product.plan_duration_days === 'number' &&
-    product.plan_duration_days >= 1
+export function planUnitPriceOf(
+  product: { base_price?: number | string | { toString(): string } | null; is_on_sale?: boolean | null; sale_price?: number | string | { toString(): string } | null },
+  variant?: PlanVariantFields | null,
+): number {
+  const num = (v: unknown) => (v == null ? null : Number(String(v)));
+  return resolveVariantEffectivePrice(
+    variant
+      ? {
+          is_on_sale: !!variant.is_on_sale,
+          sale_price: num(variant.sale_price),
+          price_override: num(variant.price_override),
+        }
+      : null,
+    {
+      base_price: num(product.base_price),
+      is_on_sale: !!product.is_on_sale,
+      sale_price: num(product.sale_price),
+    },
   );
 }
 
 /**
- * QUI-1090 (B2/S8, P2-2): días del paquete derivados de la duración y duración
- * de un servicio "por días". Viven en `@common/utils/service-rules.util`, espejo
- * byte a byte del frontend; aquí solo se re-exportan para los consumidores de
- * siempre.
+ * End time (`HH:mm`) of an hourly or minute-long plan: start + duration, wrapping
+ * past midnight. `null` when there is no start or duration.
+ */
+export function planEndTime(startTime: string | null | undefined, durationMinutes: number | null | undefined): string | null {
+  const minutes = Number(durationMinutes ?? 0);
+  const match = /^(\d{2}):(\d{2})/.exec(startTime ?? '');
+  if (!match || !(minutes > 0)) return null;
+  const endMin = (Number(match[1]) * 60 + Number(match[2]) + minutes) % 1440;
+  return `${String(Math.floor(endMin / 60)).padStart(2, '0')}:${String(endMin % 60).padStart(2, '0')}`;
+}
+
+/**
+ * Reglas de duración (QUI-1090): viven en `@common/utils/service-rules.util`,
+ * espejo byte a byte del frontend; aquí solo se re-exportan.
  */
 export {
+  isPlanProduct,
+  isPlanSale,
+  isStationRatePackage,
+  withVariantService,
+  isMultiDayPlanSale,
   derivePlanDurationDays,
   dayLongServiceMinutes,
   isDateOnlyBooking,
+  isGroupPackage,
+  isMultiDayPlan,
+  planDaysOf,
 } from '@common/utils/service-rules.util';
 
 /** Fecha de regreso (`YYYY-MM-DD`): salida + días − 1. Un plan de 1 día regresa el mismo día. */
@@ -62,38 +111,98 @@ export function findOverlappingTiers(tiers: readonly PlanPaxTier[]): [number, nu
 }
 
 export type PlanPriceResolution =
-  | { ok: true; price: number; source: 'tier' | 'departure_override' | 'base'; tier: PlanPaxTier | null }
-  | { ok: false; reason: 'no_pax' | 'below_min' | 'above_max' | 'no_tier' };
+  | {
+      ok: true;
+      /** Total del paquete para el grupo. */
+      price: number;
+      /** Precio unitario: el del evento si lo tiene, si no el base del plan. */
+      unitPrice: number;
+      source: 'departure_override' | 'base';
+      priceMode: PlanPriceMode;
+      totalPax: number;
+    }
+  | { ok: false; reason: 'no_pax' | 'below_min' | 'above_max' | 'no_price' };
 
 /**
- * Precio del paquete para un grupo. Cuentan adultos + niños (la regla de niños no
- * está definida: todos ocupan cupo y tramo). El override de la salida, si existe,
- * reemplaza al tramo; el grupo igual debe caber en el mínimo/máximo del plan.
- *
- * QUI-1090 (S5): un plan sin tramos cobra su precio base (`basePrice`). Con
- * tramos manda el tramo del grupo; un grupo que no cae en ninguno sigue siendo
- * `no_tier` (la tienda definió precios por grupo y ese tamaño no lo cubre).
+ * Precio del paquete para un grupo. Cuentan adultos + niños. Valida mínimo y
+ * máximo; el precio unitario es el del evento (si lo tiene) o el base del plan, y
+ * el total es unitario × personas (`per_person`) o el unitario tal cual
+ * (`per_group`, mismo valor de N a M personas). Sin tramos. Un base de 0 o vacío
+ * no vende el plan gratis: `no_price`.
  */
 export function resolvePlanPrice(args: {
-  tiers: readonly PlanPaxTier[];
   totalPax: number;
   minPax?: number | null;
   maxPax?: number | null;
   departureOverride?: number | null;
   basePrice?: number | null;
+  priceMode?: PlanPriceMode | null;
 }): PlanPriceResolution {
-  const { tiers, totalPax, minPax, maxPax, departureOverride, basePrice } = args;
+  const { totalPax, minPax, maxPax, departureOverride, basePrice } = args;
+  const priceMode: PlanPriceMode = args.priceMode === 'per_person' ? 'per_person' : 'per_group';
   if (!Number.isInteger(totalPax) || totalPax < 1) return { ok: false, reason: 'no_pax' };
   if (minPax != null && totalPax < minPax) return { ok: false, reason: 'below_min' };
   if (maxPax != null && totalPax > maxPax) return { ok: false, reason: 'above_max' };
-  if (departureOverride != null) {
-    return { ok: true, price: Number(departureOverride), source: 'departure_override', tier: null };
+  let unitPrice: number;
+  let source: 'departure_override' | 'base';
+  if (departureOverride != null && Number.isFinite(Number(departureOverride))) {
+    // r5 P3-3: an event priced at 0 (or less) has no price, like a base price of 0; the
+    // panel mirror (`plan-pricing.util.ts`) already answers no_price.
+    if (Number(departureOverride) <= 0) return { ok: false, reason: 'no_price' };
+    unitPrice = Number(departureOverride);
+    source = 'departure_override';
+  } else if (basePrice != null && Number.isFinite(Number(basePrice)) && Number(basePrice) > 0) {
+    unitPrice = Number(basePrice);
+    source = 'base';
+  } else {
+    return { ok: false, reason: 'no_price' };
   }
-  // P2-1: un base de 0 (o vacío) no vende el plan gratis: sin tramos y sin base es `no_tier`.
-  if (tiers.length === 0 && basePrice != null && Number.isFinite(Number(basePrice)) && Number(basePrice) > 0) {
-    return { ok: true, price: Number(basePrice), source: 'base', tier: null };
-  }
-  const tier = tiers.find((t) => totalPax >= t.min_pax && totalPax <= t.max_pax);
-  if (!tier) return { ok: false, reason: 'no_tier' };
-  return { ok: true, price: Number(tier.price), source: 'tier', tier };
+  const price = Math.round((unitPrice * (priceMode === 'per_person' ? totalPax : 1) + Number.EPSILON) * 100) / 100;
+  return { ok: true, price, unitPrice, source, priceMode, totalPax };
+}
+
+/** `$850.000` (miles con punto, decimales con coma solo si los hay). */
+export function formatPlanMoney(value: number): string {
+  const rounded = Math.round((value + Number.EPSILON) * 100) / 100;
+  const [int, dec] = Math.abs(rounded).toFixed(2).split('.');
+  const grouped = int.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${rounded < 0 ? '-' : ''}$${grouped}${dec === '00' ? '' : `,${dec}`}`;
+}
+
+/**
+ * Nombre de la línea del pedido de un plan: «Plan (4 personas × $850.000)» por
+ * persona, «Plan (paquete para 4 personas)» por paquete completo.
+ */
+export function planLineName(
+  productName: string,
+  resolution: { priceMode: PlanPriceMode; totalPax: number; unitPrice: number; groupSized?: boolean },
+  formatMoney: (value: number) => string = formatPlanMoney,
+): string {
+  const { priceMode, totalPax, unitPrice } = resolution;
+  const people = `${totalPax} ${totalPax === 1 ? 'persona' : 'personas'}`;
+  if (priceMode === 'per_person') return `${productName} (${people} × ${formatMoney(unitPrice)})`;
+  // r5 P3-1: a common package by the hour (no group limits, no events) keeps its own name.
+  if (resolution.groupSized === false) return productName;
+  return `${productName} (paquete para ${people})`;
+}
+
+/**
+ * PR #1510 r5 P3-1: a whole-group package is named «(paquete para N personas)» only when
+ * the group matters: it has a minimum or maximum of people, or it sells events.
+ */
+export function planShowsGroupSize(
+  product: {
+    plan_min_pax?: number | null;
+    plan_max_pax?: number | null;
+    plan_departure_mode?: string | null;
+  },
+  departureId?: number | null,
+): boolean {
+  return (
+    product.plan_min_pax != null ||
+    product.plan_max_pax != null ||
+    departureId != null ||
+    product.plan_departure_mode === 'fixed' ||
+    product.plan_departure_mode === 'both'
+  );
 }

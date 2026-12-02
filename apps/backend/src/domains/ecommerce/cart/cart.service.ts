@@ -767,12 +767,17 @@ export class CartService {
             requires_station: item.product.requires_station === true,
             service_pricing_type: item.product.service_pricing_type ?? null,
             plan_duration_days: item.product.plan_duration_days ?? null,
+            // r5 P1-2: checkout blocks an event-only plan without its event.
+            plan_departure_mode: item.product.plan_departure_mode ?? null,
           },
           variant: item.product_variant
             ? {
                 name: item.product_variant.name,
                 sku: item.product_variant.sku,
                 attributes: item.product_variant.attributes,
+                // S3: a variant can override the pricing type (hourly vs
+                // package), so the checkout decides plan per variant like the server.
+                service_pricing_type: item.product_variant.service_pricing_type ?? null,
               }
             : null,
           final_price: item.unit_price,

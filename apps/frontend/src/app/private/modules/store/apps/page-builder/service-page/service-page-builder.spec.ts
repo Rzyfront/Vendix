@@ -71,9 +71,9 @@ describe('servicePagePreview', () => {
       [3, 119000, null, true],
     ]);
     expect(bookingLabel(preview.services[0], true)).toBe('Reservar');
-    expect(bookingLabel(preview.services[1], true)).toBe('Ver plan');
-    // Un catálogo con solo un plan tiene has_availability = false igual que el público.
-    expect(servicePageFacts([preview.services[1]], true).has_availability).toBeFalse();
+    expect(bookingLabel(preview.services[1], true)).toBe('Reservar');
+    // Un plan se agenda en línea: cuenta como disponible igual que en el público.
+    expect(servicePageFacts([preview.services[1]], true).has_availability).toBeTrue();
   });
 
   it('el bloque services define defaultProps explícitos coherentes con la vista previa', () => {

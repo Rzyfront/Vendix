@@ -20,12 +20,20 @@ export interface ServiceRuleFields {
   plan_duration_days?: number | string | null;
   booking_mode?: string | null;
   requires_station?: boolean | null;
+  /** A package is a plan only when it is booked (`requires_booking`). */
+  requires_booking?: boolean | null;
+  rental_pricing_mode?: string | null;
 }
 
 /** Per-variant override: a non-null value wins over the product's. */
 export interface ServiceRuleOverrideFields {
   service_pricing_type?: string | null;
   service_duration_minutes?: number | string | null;
+}
+
+/** Every variant column that overrides the product's service fields (null = inherit). */
+export interface ServiceRuleVariantFields extends ServiceRuleOverrideFields {
+  service_duration_unit?: string | null;
 }
 
 function finiteNumber(value: unknown): number {
@@ -57,6 +65,20 @@ export interface PlanDurationFields {
   service_pricing_type?: string | null;
   service_duration_minutes?: number | string | null;
   service_duration_unit?: string | null;
+}
+
+/**
+ * Unit a package duration is saved with (#1510, P3-2). A package that lasts an exact
+ * number of days (1440, 2880, 4320… minutes) is saved in «day», whatever unit it was
+ * typed in (48 h → 2 days). Any other duration (36 h, 90 min) or non-package keeps
+ * the given unit.
+ */
+export function packageDurationUnit(service: PlanDurationFields | null | undefined): string | null {
+  const unit = service?.service_duration_unit ?? null;
+  if (service?.service_pricing_type !== 'package') return unit;
+  const minutes = finiteNumber(service.service_duration_minutes);
+  if (minutes >= MINUTES_PER_DAY && minutes % MINUTES_PER_DAY === 0) return 'day';
+  return unit;
 }
 
 function normalizedUnit(value: unknown): string {
@@ -99,15 +121,95 @@ export function shouldDerivePlanDays(
   );
 }
 
+/** True when the service is a group package (any duration unit). */
+export function isGroupPackage(service: ServiceRuleFields | null | undefined): boolean {
+  return service?.service_pricing_type === 'package';
+}
+
+/**
+ * Days of a package: derived from the duration when it is in days; the stored
+ * `plan_duration_days` only counts in the legacy case with NO duration at all.
+ * A package shorter than one day (hours, minutes) has no days: null.
+ */
+export function planDaysOf(service: ServiceRuleFields | null | undefined): number | null {
+  if (!service) return null;
+  const derived = derivePlanDurationDays(service);
+  if (derived != null) return derived;
+  if (finiteNumber(service.service_duration_minutes) > 0) return null;
+  const days = finiteNumber(service.plan_duration_days);
+  return Number.isInteger(days) && days >= 1 ? days : null;
+}
+
+/** True for a group package that lasts one day or more (return date, nights, no time). */
+export function isMultiDayPlan(service: ServiceRuleFields | null | undefined): boolean {
+  return isGroupPackage(service) && (planDaysOf(service) ?? 0) >= 1;
+}
+
+/** Booked with a station that charges its own rate windows (`station_rate`). */
+export function isStationRatePackage(service: ServiceRuleFields | null | undefined): boolean {
+  return service?.requires_station === true && service?.rental_pricing_mode === 'station_rate';
+}
+
+/**
+ * Plan product = a group package that is booked (`requires_booking`), in any duration
+ * unit. A station rented at its own rate (`station_rate`) is charged by the station
+ * windows in every channel, never as a plan.
+ */
+export function isPlanProduct(service: ServiceRuleFields | null | undefined): boolean {
+  if (!isGroupPackage(service) || service?.requires_booking !== true) return false;
+  return !isStationRatePackage(service);
+}
+
+/**
+ * Plan sale = a plan product sold with this variant. A variant that overrides the
+ * pricing type to anything other than `package` (for example hourly) is not a plan.
+ */
+export function isPlanSale(
+  service: ServiceRuleFields | null | undefined,
+  variant?: ServiceRuleVariantFields | null,
+): boolean {
+  if (!isPlanProduct(service)) return false;
+  const variantType = variant?.service_pricing_type ?? null;
+  return variantType == null || variantType === 'package';
+}
+
+/**
+ * The product's service fields with the variant overrides applied (a null variant
+ * value inherits the product's). Pricing type, duration and unit only.
+ */
+export function withVariantService<T extends ServiceRuleFields>(
+  service: T,
+  variant?: ServiceRuleVariantFields | null,
+): T {
+  if (!variant) return service;
+  return {
+    ...service,
+    service_pricing_type: variant.service_pricing_type ?? service.service_pricing_type,
+    service_duration_minutes: variant.service_duration_minutes ?? service.service_duration_minutes,
+    service_duration_unit: variant.service_duration_unit ?? service.service_duration_unit,
+  };
+}
+
+/** Multi-day plan sale: `isPlanSale` and the days computed with the variant's duration. */
+export function isMultiDayPlanSale(
+  service: ServiceRuleFields | null | undefined,
+  variant?: ServiceRuleVariantFields | null,
+): boolean {
+  if (!service || !isPlanSale(service, variant)) return false;
+  return isMultiDayPlan(withVariantService(service, variant));
+}
+
 /**
  * Minutes of a service that lasts one day or more, or null when it lasts less.
- * Uses the duration when it is in days; otherwise the days of a package.
+ * Uses the duration when it is in days; the stored package days only count in the
+ * legacy case without a duration (a 3-hour package is not a full day).
  */
 export function dayLongServiceMinutes(service: ServiceRuleFields | null | undefined): number | null {
   if (!service) return null;
   if (isDayLongDuration(service)) {
     return Math.max(finiteNumber(service.service_duration_minutes), MINUTES_PER_DAY);
   }
+  if (finiteNumber(service.service_duration_minutes) > 0) return null;
   const days = finiteNumber(service.plan_duration_days);
   if (service.service_pricing_type === 'package' && Number.isInteger(days) && days >= 1) {
     return days * MINUTES_PER_DAY;

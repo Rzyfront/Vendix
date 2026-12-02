@@ -132,3 +132,28 @@ describe('PosProductService — búsqueda por código de balanza', () => {
     });
   });
 });
+
+/**
+ * PR #1510 r3 P2-7: a station rental charged at the station rate with type «Paquete» is not
+ * a plan. The POS needs `rental_pricing_mode` on the product to tell it apart (`isBookedPlan`).
+ */
+describe('PosProductService — modo de cobro del alquiler', () => {
+  it('conserva rental_pricing_mode del backend en los productos del POS', () => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: StoreContextService, useValue: {} },
+        { provide: StoreSettingsFacade, useValue: { settings: () => null } },
+      ],
+    });
+    const service = TestBed.inject(PosProductService);
+    const [rental, plain] = (service as any).transformProducts([
+      { id: 1, name: 'Cancha', product_type: 'service', service_pricing_type: 'package', requires_booking: true, requires_station: true, rental_pricing_mode: 'station_rate' },
+      { id: 2, name: 'Corte', product_type: 'service', requires_booking: true },
+    ]);
+    expect(rental.rental_pricing_mode).toBe('station_rate');
+    expect(plain.rental_pricing_mode).toBeNull();
+  });
+});
+

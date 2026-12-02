@@ -761,12 +761,21 @@
                     <div class="flex items-center flex-wrap gap-x-4 gap-y-1 text-xs text-gray-600">
                       <span class="flex items-center gap-1">
                         <app-icon name="calendar" [size]="12"></app-icon>
-                        {{ booking.date }}
+                        {{ formatBookingDate(booking.date) }}
+                        @if (booking.end_date && booking.end_date.slice(0, 10) !== booking.date.slice(0, 10)) {
+                          &rarr; {{ formatBookingDate(booking.end_date) }}
+                        }
                       </span>
                       <span class="flex items-center gap-1">
                         <app-icon name="clock" [size]="12"></app-icon>
                         {{ booking.start_time }} – {{ booking.end_time }}
                       </span>
+                      @if (bookingPaxLabel(booking); as pax) {
+                        <span class="flex items-center gap-1" data-test="booking-pax">
+                          <app-icon name="users" [size]="12"></app-icon>
+                          {{ pax }}
+                        </span>
+                      }
                       @if (booking.provider | providerName) {
                         <span class="flex items-center gap-1">
                           <app-icon name="user" [size]="12"></app-icon>

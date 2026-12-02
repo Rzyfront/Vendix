@@ -4,7 +4,7 @@ import {
 } from '../../store/production/production-sale-sync';
 import { resolveVariantEffectivePrice } from '../../store/taxes/utils/final-price.util';
 import { isSaleNature } from '../../store/products/services/product-usage-nature.util';
-import { Injectable, Optional } from '@nestjs/common';
+import { HttpException, Injectable, Optional } from '@nestjs/common';
 import { EcommercePrismaService } from '../../../prisma/services/ecommerce-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { bankAccountAvailableInStoreWhere } from '@common/helpers/bank-account-availability.helper';
@@ -56,7 +56,7 @@ import {
   resolveLooseUnitFallbacks,
   resolvePublicSaleUnitSelections,
 } from '../../store/products/services/public-sale-unit.util';
-import { StorefrontPriceService } from '../shared/services/storefront-price.service';
+import { StorefrontPriceService, type StorefrontLineProduct } from '../shared/services/storefront-price.service';
 import { Logger, BadRequestException, NotFoundException } from '@nestjs/common';
 import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.factory';
 import { WompiEnvironment } from '../../store/payments/processors/wompi/wompi.types';
@@ -100,7 +100,8 @@ import { assertCanChargeVat } from '@common/helpers/vat-responsibility.helper';
 import { CheckoutIdempotencyService } from './checkout-idempotency.service';
 import { ShippingTaxService } from '../../store/shipping/services/shipping-tax.service';
 import { ShippingDistanceService } from '../../store/shipping/services/shipping-distance.service';
-import { isPlanProduct } from '../../store/reservations/service-plans/service-plan-pricing.util';
+import { isPlanSale, planLineName, type PlanVariantFields } from '../../store/reservations/service-plans/service-plan-pricing.util';
+import { ServicePlansService, type PlanBookingResolution } from '../../store/reservations/service-plans/service-plans.service';
 import {
   ShippingCalculatorService,
   type AddressScope,
@@ -244,7 +245,72 @@ export class CheckoutService {
     // Cotización de alquiler por estación. `@Optional()` por el mismo motivo.
     @Optional()
     private readonly rentalQuote?: RentalQuoteService,
+    // Modo Plan: grupo, salida y precio del paquete de una línea del carrito. `@Optional()` por el mismo motivo.
+    @Optional()
+    private readonly servicePlans?: ServicePlansService,
   ) {}
+
+  /**
+   * QUI-1060 modo Plan: a plan line is priced by the server, never by the cart. Each unit of the
+   * line needs its own booking in the request (date, group and departure); every booking is resolved
+   * with the same function the reservations panel uses. Units with different totals are rejected:
+   * one cart line has one price.
+   */
+  private async resolveCheckoutPlanLine(
+    product: Parameters<ServicePlansService['resolveBooking']>[0] & { name: string },
+    item: { product_variant_id?: number | null; product_variant?: PlanVariantFields | null; quantity: unknown },
+    bookings: Array<{ product_id: number; product_variant_id?: number | null; date: string; pax_adults?: number; pax_children?: number; departure_id?: number }> | undefined,
+    seatsByDeparture: Map<number, { productId: number; pax: number }>,
+  ): Promise<PlanBookingResolution> {
+    if (!this.servicePlans) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_001, 'No se pudo validar el plan de este servicio.');
+    }
+    const matching = (bookings ?? []).filter(
+      (b) => b.product_id === product.id && (b.product_variant_id ?? null) === (item.product_variant_id ?? null),
+    );
+    if (matching.length !== Number(item.quantity)) {
+      throw new VendixHttpException(
+        ErrorCodes.SERVICE_BOOKING_001,
+        'Cada plan del carrito requiere su reserva (fecha y personas) antes del pago.',
+      );
+    }
+    const resolutions = await Promise.all(
+      matching.map((b) =>
+        this.servicePlans!.resolveBooking(product, {
+          date: b.date,
+          departure_id: b.departure_id ?? null,
+          // No group sent: the minimum of the plan (or one adult).
+          pax_adults: b.pax_adults ?? product.plan_min_pax ?? null,
+          pax_children: b.pax_children ?? null,
+          // The plan sells at what the product would without plans: the chosen variant's price.
+          variant: item.product_variant ?? null,
+        }),
+      ),
+    );
+    if (resolutions.some((r) => r.price !== resolutions[0].price)) {
+      throw new VendixHttpException(
+        ErrorCodes.SERVICE_BOOKING_001,
+        'Cada plan con un grupo distinto se compra por separado.',
+      );
+    }
+    // The order is charged before the bookings take their seats: every group that goes on the
+    // same event is added up over ALL the cart lines (r2 P3-3) and checked once by
+    // `assertCheckoutPlanSeats` before the order exists.
+    for (const r of resolutions) {
+      if (r.departureId == null) continue;
+      const acc = seatsByDeparture.get(r.departureId) ?? { productId: product.id, pax: 0 };
+      acc.pax += r.totalPax;
+      seatsByDeparture.set(r.departureId, acc);
+    }
+    return resolutions[0];
+  }
+
+  /** Seats of every plan event in the cart, summed over all its lines (r2 P3-3). */
+  private async assertCheckoutPlanSeats(seatsByDeparture: Map<number, { productId: number; pax: number }>): Promise<void> {
+    for (const [departureId, { productId, pax }] of seatsByDeparture) {
+      await this.servicePlans!.assertDepartureSeats(productId, departureId, pax);
+    }
+  }
 
   /**
    * Station rental priced by time: when the product is `station_rate`, the
@@ -318,6 +384,56 @@ export class CheckoutService {
     return this.shippingTaxService.snapshotForRate(null, rate_id, shipping_cost, {
       store_id,
     });
+  }
+
+  /**
+   * 409 codes that mean "someone else just took this slot/seat" while creating
+   * a scheduled booking. A plain ConflictException (no code) is the slot
+   * validator's "horario no disponible" and counts too.
+   */
+  private static readonly TAKEN_BOOKING_CODES = new Set<string>([
+    'SERVICE_PLAN_007',
+    'SERVICE_PLAN_008',
+    'STATION_002',
+    'STATION_003',
+    'STATION_008',
+    'STATION_011',
+    'SERVICE_BOOKING_001',
+    'SCHED_SLOT_FULL',
+    'POS_BOOKING_SLOT_TAKEN',
+  ]);
+
+  /**
+   * S1: a slot/seat conflict while creating a scheduled booking becomes one
+   * customer-facing 409 (CHECKOUT_BOOKING_TAKEN_001); the original code stays
+   * in `details`. Any other error (including other 409s such as outside
+   * opening hours) is returned unchanged.
+   */
+  private static toCheckoutBookingError(error: unknown): unknown {
+    if (!(error instanceof HttpException) || error.getStatus() !== 409) {
+      return error;
+    }
+    const response = error.getResponse();
+    const body =
+      typeof response === 'object' && response !== null
+        ? (response as { error_code?: unknown; message?: unknown })
+        : { message: response };
+    if (
+      typeof body.error_code === 'string' &&
+      !CheckoutService.TAKEN_BOOKING_CODES.has(body.error_code)
+    ) {
+      return error;
+    }
+    return new VendixHttpException(
+      ErrorCodes.CHECKOUT_BOOKING_TAKEN_001,
+      undefined,
+      {
+        original_error_code:
+          typeof body.error_code === 'string' ? body.error_code : null,
+        original_message:
+          typeof body.message === 'string' ? body.message : null,
+      },
+    );
   }
 
   private async cancelCheckoutBookings(bookingIds: number[]): Promise<void> {
@@ -1900,12 +2016,6 @@ export class CheckoutService {
       throw new VendixHttpException(ErrorCodes.ECOM_CART_001);
     }
 
-    // QUI-1060 F1: multi-day plans are sold only from the reservations panel; online
-    // the cart would charge the catalog price and the booking would skip the seats.
-    if (cart_items.some((item) => isPlanProduct(item.product))) {
-      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_018);
-    }
-
     // A station-required service is a scheduled sale: every cart unit needs
     // exactly one matching booking in this checkout request. Validate the
     // cart/booking relationship before creating an order or payment.
@@ -2311,6 +2421,7 @@ export class CheckoutService {
     // dos líneas del mismo producto en presentaciones distintas y reservaría
     // solo una de las dos.
     const stockUnitsByIndex: Array<number | null> = cart_items.map(() => null);
+    const planSeatsByDeparture = new Map<number, { productId: number; pax: number }>();
 
     const itemsWithTaxes = await Promise.all(
       cart_items.map(async (item, index) => {
@@ -2336,10 +2447,24 @@ export class CheckoutService {
         // solo desdobla el inventario. Se pide la escala NETA (sin `taxRate`)
         // porque el checkout arma el impuesto aparte con `TaxesService`.
         const saleUnit = saleUnitsByIndex[index] ?? null;
+        // QUI-1060 modo Plan: the line price is the server total of the package for the group of
+        // the matching booking (never the catalog price, never a client price).
+        // A variant that overrides the pricing type (hourly, ...) is not a plan sale. The plan
+        // price already includes the variant's price, so the line is priced as the product alone.
+        const planLine = isPlanSale(productWithTaxes, item.product_variant)
+          ? await this.resolveCheckoutPlanLine(
+              productWithTaxes as Parameters<ServicePlansService['resolveBooking']>[0] & { name: string },
+              item,
+              dto.bookings,
+              planSeatsByDeparture,
+            )
+          : null;
         const resolvedLine = this.storefrontPrice.resolveLine({
-          product: productWithTaxes as any,
-          variant: item.product_variant ?? null,
-          saleUnit,
+          product: (planLine
+            ? { ...productWithTaxes, base_price: planLine.price, is_on_sale: false, sale_price: null }
+            : productWithTaxes) as StorefrontLineProduct,
+          variant: planLine ? null : (item.product_variant ?? null),
+          saleUnit: planLine ? null : saleUnit,
           quantity: item.quantity,
         });
         const line = await this.applyRentalQuote(
@@ -2459,6 +2584,7 @@ export class CheckoutService {
 
         return {
           ...item,
+          plan_line_name: planLine ? planLineName(productWithTaxes.name, planLine) : null,
           option_snapshots: lineOptions.snapshots,
           net_price: netPrice,
           base_unit_price: unitTotals.base,
@@ -2499,6 +2625,7 @@ export class CheckoutService {
         };
       }),
     );
+    await this.assertCheckoutPlanSeats(planSeatsByDeparture);
 
     const subtotal = this.roundMoney(
       itemsWithTaxes.reduce((sum, item) => sum + item.total_net, 0),
@@ -2635,11 +2762,9 @@ export class CheckoutService {
       guest_customer,
       resolved_customer_id,
     );
-    // Only station-required services reserve before order/payment creation:
-    // a scheduled sale cannot exist without its slot, so any allocation
-    // error aborts checkout without leaving a payable order. Services
-    // without station keep the historical behavior below (order first, booking
-    // failures only logged).
+    // Every scheduled booking (station or not) reserves before order/payment
+    // creation: a scheduled sale cannot exist without its slot, so any
+    // allocation error aborts checkout without leaving a payable order.
     const stationBookings = (dto.bookings ?? []).filter((booking) =>
       stationRequiredKeys.has(
         `${booking.product_id}:${booking.product_variant_id ?? ''}`,
@@ -2678,12 +2803,38 @@ export class CheckoutService {
           notes: booking.notes?.trim() || undefined,
           channel: order_channel_enum.ecommerce,
           skip_order_creation: true,
-        });
+          // Modo Plan: a plan with station keeps the group and departure it was priced with.
+          pax_adults: booking.pax_adults,
+          pax_children: booking.pax_children,
+          departure_id: booking.departure_id,
+        }, { checkoutPlanLine: true });
+        createdBookingIds.push(created.id);
+      }
+      // Services without station are reserved here too: a scheduled line can
+      // never end up as an order without its booking. They are linked to the
+      // order together with the station ones below.
+      for (const booking of openBookings) {
+        const created = await this.reservationsService.create({
+          customer_id: resolved_customer_id ?? undefined,
+          product_id: booking.product_id,
+          product_variant_id: booking.product_variant_id,
+          date: booking.date,
+          start_time: booking.start_time,
+          end_time: booking.end_time,
+          notes: booking.notes?.trim() || undefined,
+          channel: order_channel_enum.ecommerce,
+          skip_order_creation: true,
+          skip_availability_check: false,
+          // Modo Plan: group and departure travel with the booking (ignored by any other service).
+          pax_adults: booking.pax_adults,
+          pax_children: booking.pax_children,
+          departure_id: booking.departure_id,
+        }, { checkoutPlanLine: true });
         createdBookingIds.push(created.id);
       }
     } catch (error) {
       await this.cancelCheckoutBookings(createdBookingIds);
-      throw error;
+      throw CheckoutService.toCheckoutBookingError(error);
     }
 
     // store_id y customer_id (user_id) se inyectan automáticamente
@@ -2759,7 +2910,7 @@ export class CheckoutService {
                 ),
                 product_id: item.product_id,
                 product_variant_id: item.product_variant_id,
-                product_name: item.product.name,
+                product_name: item.plan_line_name ?? item.product.name,
                 variant_sku: item.product_variant?.sku,
                 variant_attributes: item.product_variant?.attributes
                   ? JSON.stringify(item.product_variant.attributes)
@@ -2836,7 +2987,7 @@ export class CheckoutService {
       throw error;
     });
 
-    // Only station bookings pre-exist here; checkouts without them skip the
+    // All scheduled bookings pre-exist here; checkouts without them skip the
     // link transaction entirely (an empty $transaction is a wasted roundtrip).
     if (createdBookingIds.length > 0) {
       try {
@@ -3058,33 +3209,6 @@ export class CheckoutService {
       }
     }
 
-    // Station bookings were allocated before order creation and linked
-    // atomically above. Services without station keep the historical
-    // behavior: the order is already created, so a booking failure is logged
-    // and never aborts checkout (the booking can be retried manually).
-    for (const booking of openBookings) {
-      try {
-        await this.reservationsService.create({
-          customer_id: resolved_customer_id ?? undefined,
-          product_id: booking.product_id,
-          product_variant_id: booking.product_variant_id,
-          date: booking.date,
-          start_time: booking.start_time,
-          end_time: booking.end_time,
-          notes: booking.notes?.trim() || undefined,
-          channel: order_channel_enum.ecommerce,
-          order_id: order.id,
-          skip_availability_check: false,
-        });
-        this.logger.log(
-          `Booking created for product ${booking.product_id} linked to order ${order.id}`,
-        );
-      } catch (error) {
-        this.logger.warn(
-          `Failed to create booking for product ${booking.product_id}: ${(error as Error).message}`,
-        );
-      }
-    }
 
     // pending_shipping_assignment: nunca facturar DIAN automáticamente — el
     // envío ($0 en este punto) todavía no está acordado con el comprador, y
@@ -3397,6 +3521,12 @@ export class CheckoutService {
       } else {
         throw new VendixHttpException(ErrorCodes.ECOM_CART_001);
       }
+    }
+
+    // r5 P3-6: this legacy endpoint has no people, event or booking: it would charge a
+    // plan at its catalog price. A plan is paid in the store checkout (server quote).
+    if (cart_items.some((item) => isPlanSale(item.product, item.product_variant))) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_032);
     }
 
     // Strict carta schedule gate (same OR window semantics as the public menu).

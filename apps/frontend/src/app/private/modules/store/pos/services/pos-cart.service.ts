@@ -70,6 +70,7 @@ import { buildWithholdingPreviewItems } from '../utils/pos-withholding-preview.u
 import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
 import { WithholdingPreviewResult } from '../../withholding-tax/interfaces/withholding.interface';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
+import { planLineName } from '../../../../../shared/utils/plan-quote.util';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import {
   catalogInclusiveDefault,
@@ -1515,6 +1516,55 @@ export class PosCartService {
     );
   }
 
+  /**
+   * Group package (plan): the line price is the server quote total of the whole
+   * group, quantity 1, and the name carries the people/price label. The server
+   * recomputes both when the order is created, so this is only the preview.
+   */
+  private applyPlanQuote(item: CartItem): CartItem {
+    const booking = item.booking;
+    const quoted = Number(booking?.quoted_price);
+    if (!booking || !Number.isFinite(quoted) || quoted < 0 || booking.pax_adults == null) {
+      return item;
+    }
+    // The quote is the plan price BEFORE added taxes, exactly what the server
+    // feeds to `calculateProductTaxes` (payments.service.ts, `planQuote`): an
+    // inclusive tax is already inside it and an additional one goes on top.
+    // Same net/gross split as the price-tier path, so cart total = order total.
+    const { inclusiveRate, additionalRate } = this.calculateInclusiveRateSplit(item.product);
+    const unitPrice = this.roundMoney(estimateNetBase(quoted, inclusiveRate));
+    const finalPrice = this.roundMoney(
+      estimatePriceWithTax(quoted, [
+        { rateFraction: inclusiveRate, inclusive: true },
+        { rateFraction: additionalRate, inclusive: false },
+      ]),
+    );
+    const baseName = booking.plan_base_name ?? item.product.name;
+    const totalPax =
+      booking.quoted_total_pax ?? (booking.pax_adults ?? 0) + (booking.pax_children ?? 0);
+    const label = planLineName(
+      baseName,
+      {
+        priceMode: booking.plan_price_mode ?? 'per_group',
+        totalPax,
+        unitPrice: booking.quoted_unit_price ?? quoted,
+        groupSized: booking.plan_group_sized,
+      },
+      (value) => this.currencyFormat.format(value),
+    );
+    return {
+      ...item,
+      quantity: 1,
+      unitPrice,
+      finalPrice,
+      originalFinalPrice: finalPrice,
+      totalPrice: finalPrice,
+      taxAmount: this.roundMoney(finalPrice - unitPrice),
+      product: { ...item.product, name: label },
+      booking: { ...booking, plan_base_name: baseName },
+    };
+  }
+
   /** Immutable update of the schedule stored on one cart line. */
   private setLineBooking(
     itemId: string | undefined,
@@ -1530,7 +1580,7 @@ export class PosCartService {
       const next: CartState = {
         ...current,
         items: current.items.map((item) =>
-          item.id === itemId ? { ...item, booking } : item,
+          item.id === itemId ? this.applyPlanQuote({ ...item, booking }) : item,
         ),
         updatedAt: new Date(),
       };
@@ -3032,7 +3082,7 @@ export class PosCartService {
         option_delta: optionDelta > 0 ? optionDelta : undefined,
         option_delta_parts: request.option_ids?.length ? optionParts : undefined,
       };
-      updatedItems = [newItem, ...currentState.items];
+      updatedItems = [this.applyPlanQuote(newItem), ...currentState.items];
     }
 
     return {
@@ -3798,6 +3848,23 @@ function toLineBooking(
     end_time: block['end_time'],
     notes: block['notes'] ?? undefined,
     service_location_type: block['service_location_type'] ?? undefined,
+    ...(block['pax_adults'] != null
+      ? {
+          pax_adults: Number(block['pax_adults']),
+          pax_children: Number(block['pax_children'] ?? 0),
+          departure_id: nullableId(block['departure_id']),
+          plan_price_mode: block['plan_price_mode'] ?? undefined,
+          quoted_price: block['quoted_price'] != null ? Number(block['quoted_price']) : undefined,
+          quoted_unit_price:
+            block['quoted_unit_price'] != null ? Number(block['quoted_unit_price']) : undefined,
+          quoted_total_pax:
+            block['quoted_total_pax'] != null ? Number(block['quoted_total_pax']) : undefined,
+          return_date: block['return_date'] ?? null,
+          plan_group_sized:
+            typeof block['plan_group_sized'] === 'boolean' ? block['plan_group_sized'] : undefined,
+          plan_base_name: block['plan_base_name'] ?? undefined,
+        }
+      : {}),
   };
 }
 

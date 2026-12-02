@@ -31,11 +31,11 @@ const NOW = new Date('2099-03-01T15:00:00.000Z');
 
 function buildDb(opts: { status?: string; bookingDate?: string } = {}) {
   const products: Row[] = [
-    { id: 10, store_id: 1, name: 'Eje Cafetero 3D/2N', service_pricing_type: 'package', plan_duration_days: 3 },
+    { id: 10, store_id: 1, name: 'Eje Cafetero 3D/2N', service_pricing_type: 'package', requires_booking: true, plan_duration_days: 3 },
     { id: 11, store_id: 1, name: 'Corte de pelo', service_pricing_type: 'per_hour', plan_duration_days: null },
-    { id: 20, store_id: 2, name: 'Plan ajeno', service_pricing_type: 'package', plan_duration_days: 2 },
+    { id: 20, store_id: 2, name: 'Plan ajeno', service_pricing_type: 'package', requires_booking: true, plan_duration_days: 2 },
     // QUI-1090 B4: paquete guardado sin días pero con duración de 2 días.
-    { id: 12, store_id: 1, name: 'Tayrona 2D', service_pricing_type: 'package', plan_duration_days: null, service_duration_minutes: 2880 },
+    { id: 12, store_id: 1, name: 'Tayrona 2D', service_pricing_type: 'package', requires_booking: true, plan_duration_days: null, service_duration_minutes: 2880 },
     // QUI-1090 B4: itinerario cargado en un servicio que no es paquete.
     { id: 13, store_id: 1, name: 'Tour sin paquete', service_pricing_type: 'per_session', plan_duration_days: null, service_duration_minutes: 2880 },
   ];

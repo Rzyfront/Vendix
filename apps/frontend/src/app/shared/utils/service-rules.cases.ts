@@ -2,7 +2,7 @@
  * QUI-1090 — parity cases for `service-rules.util.ts`. Copied BYTE FOR BYTE to the
  * frontend next to its mirror; the backend and frontend specs both run this table.
  */
-import type { PlanDurationFields, ServiceRuleFields, ServiceRuleOverrideFields } from './service-rules.util';
+import type { PlanDurationFields, ServiceRuleFields, ServiceRuleOverrideFields, ServiceRuleVariantFields } from './service-rules.util';
 
 export interface ServiceRuleCase {
   name: string;
@@ -10,6 +10,9 @@ export interface ServiceRuleCase {
   dayLongMinutes: number | null;
   dateOnly: boolean;
   derivedPlanDays: number | null;
+  groupPackage: boolean;
+  planDays: number | null;
+  multiDay: boolean;
 }
 
 const free = { booking_mode: 'free_booking', requires_station: false };
@@ -17,16 +20,18 @@ const provider = { booking_mode: 'provider_required', requires_station: false };
 const station = { booking_mode: 'free_booking', requires_station: true };
 
 export const SERVICE_RULE_CASES: ServiceRuleCase[] = [
-  { name: 'free booking × 2 days', service: { ...free, service_duration_minutes: 2880, service_duration_unit: 'day' }, dayLongMinutes: 2880, dateOnly: true, derivedPlanDays: null },
-  { name: 'provider × 2 days', service: { ...provider, service_duration_minutes: 2880, service_duration_unit: 'day' }, dayLongMinutes: 2880, dateOnly: false, derivedPlanDays: null },
-  { name: 'station × 2 days', service: { ...station, service_duration_minutes: 2880, service_duration_unit: 'day' }, dayLongMinutes: 2880, dateOnly: false, derivedPlanDays: null },
-  { name: 'free booking × 1440 min in hours', service: { ...free, service_duration_minutes: 1440, service_duration_unit: 'hour' }, dayLongMinutes: 1440, dateOnly: true, derivedPlanDays: null },
-  { name: 'free booking × 90 min', service: { ...free, service_duration_minutes: 90, service_duration_unit: 'minute' }, dayLongMinutes: null, dateOnly: false, derivedPlanDays: null },
-  { name: 'free package 480 min × 1 day', service: { ...free, service_pricing_type: 'package', service_duration_minutes: 480, plan_duration_days: 1 }, dayLongMinutes: 1440, dateOnly: true, derivedPlanDays: null },
-  { name: 'package 60 min × 3 days keeps its days', service: { ...free, service_pricing_type: 'package', service_duration_minutes: 60, plan_duration_days: 3 }, dayLongMinutes: 4320, dateOnly: true, derivedPlanDays: null },
-  { name: 'package 2880 min × 3 days derives 2', service: { ...free, service_pricing_type: 'package', service_duration_minutes: 2880, plan_duration_days: 3 }, dayLongMinutes: 2880, dateOnly: true, derivedPlanDays: 2 },
-  { name: 'former package keeps plan days but is per session', service: { ...free, service_pricing_type: 'per_session', service_duration_minutes: 60, plan_duration_days: 3 }, dayLongMinutes: null, dateOnly: false, derivedPlanDays: null },
-  { name: 'empty service', service: {}, dayLongMinutes: null, dateOnly: false, derivedPlanDays: null },
+  { name: 'free booking × 2 days', service: { ...free, service_duration_minutes: 2880, service_duration_unit: 'day' }, dayLongMinutes: 2880, dateOnly: true, derivedPlanDays: null, groupPackage: false, planDays: null, multiDay: false },
+  { name: 'provider × 2 days', service: { ...provider, service_duration_minutes: 2880, service_duration_unit: 'day' }, dayLongMinutes: 2880, dateOnly: false, derivedPlanDays: null, groupPackage: false, planDays: null, multiDay: false },
+  { name: 'station × 2 days', service: { ...station, service_duration_minutes: 2880, service_duration_unit: 'day' }, dayLongMinutes: 2880, dateOnly: false, derivedPlanDays: null, groupPackage: false, planDays: null, multiDay: false },
+  { name: 'free booking × 1440 min in hours', service: { ...free, service_duration_minutes: 1440, service_duration_unit: 'hour' }, dayLongMinutes: 1440, dateOnly: true, derivedPlanDays: null, groupPackage: false, planDays: null, multiDay: false },
+  { name: 'free booking × 90 min', service: { ...free, service_duration_minutes: 90, service_duration_unit: 'minute' }, dayLongMinutes: null, dateOnly: false, derivedPlanDays: null, groupPackage: false, planDays: null, multiDay: false },
+  { name: 'free package 480 min ignores stored days', service: { ...free, service_pricing_type: 'package', service_duration_minutes: 480, plan_duration_days: 1 }, dayLongMinutes: null, dateOnly: false, derivedPlanDays: null, groupPackage: true, planDays: null, multiDay: false },
+  { name: 'package 60 min ignores stored 3 days', service: { ...free, service_pricing_type: 'package', service_duration_minutes: 60, plan_duration_days: 3 }, dayLongMinutes: null, dateOnly: false, derivedPlanDays: null, groupPackage: true, planDays: null, multiDay: false },
+  { name: 'package 2880 min × 3 days derives 2', service: { ...free, service_pricing_type: 'package', service_duration_minutes: 2880, plan_duration_days: 3 }, dayLongMinutes: 2880, dateOnly: true, derivedPlanDays: 2, groupPackage: true, planDays: 2, multiDay: true },
+  { name: 'former package keeps plan days but is per session', service: { ...free, service_pricing_type: 'per_session', service_duration_minutes: 60, plan_duration_days: 3 }, dayLongMinutes: null, dateOnly: false, derivedPlanDays: null, groupPackage: false, planDays: null, multiDay: false },
+  { name: 'legacy package without duration keeps its days', service: { ...free, service_pricing_type: 'package', service_duration_minutes: null, plan_duration_days: 3 }, dayLongMinutes: 4320, dateOnly: true, derivedPlanDays: null, groupPackage: true, planDays: 3, multiDay: true },
+  { name: 'package 3 hours is not a day', service: { ...free, service_pricing_type: 'package', service_duration_minutes: 180, service_duration_unit: 'hour' }, dayLongMinutes: null, dateOnly: false, derivedPlanDays: null, groupPackage: true, planDays: null, multiDay: false },
+  { name: 'empty service', service: {}, dayLongMinutes: null, dateOnly: false, derivedPlanDays: null, groupPackage: false, planDays: null, multiDay: false },
 ];
 
 export interface PlanDaysChangeCase {
@@ -48,6 +53,24 @@ export const PLAN_DAYS_CHANGE_CASES: PlanDaysChangeCase[] = [
   { name: 'new pricing type derives', edit: { service_pricing_type: 'per_session' }, current: plan3Days, derive: true },
 ];
 
+export interface PackageUnitCase {
+  name: string;
+  service: PlanDurationFields;
+  unit: string | null;
+}
+
+/** #1510 P3-2: a package of an exact number of days is saved in «day». */
+export const PACKAGE_UNIT_CASES: PackageUnitCase[] = [
+  { name: '48 h package → day', service: { service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'hour' }, unit: 'day' },
+  { name: '1440 min package → day', service: { service_pricing_type: 'package', service_duration_minutes: 1440, service_duration_unit: 'minute' }, unit: 'day' },
+  { name: 'NULL unit 4320 min package → day', service: { service_pricing_type: 'package', service_duration_minutes: '4320', service_duration_unit: null }, unit: 'day' },
+  { name: 'day package stays day', service: { service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'day' }, unit: 'day' },
+  { name: '36 h package keeps hour', service: { service_pricing_type: 'package', service_duration_minutes: 2160, service_duration_unit: 'hour' }, unit: 'hour' },
+  { name: '3 h package keeps hour', service: { service_pricing_type: 'package', service_duration_minutes: 180, service_duration_unit: 'hour' }, unit: 'hour' },
+  { name: 'per-session 1440 min keeps minute', service: { service_pricing_type: 'per_session', service_duration_minutes: 1440, service_duration_unit: 'minute' }, unit: 'minute' },
+  { name: 'package without duration keeps NULL', service: { service_pricing_type: 'package', service_duration_minutes: null, service_duration_unit: null }, unit: null },
+];
+
 export interface PriceFactorCase {
   name: string;
   product: ServiceRuleFields;
@@ -67,3 +90,30 @@ export const PRICE_FACTOR_CASES: PriceFactorCase[] = [
 
 /** Net price used by `PRICE_FACTOR_CASES.applied`. */
 export const PRICE_FACTOR_BASE = 50000;
+
+export interface PlanSaleCase {
+  name: string;
+  product: ServiceRuleFields;
+  variant?: ServiceRuleVariantFields | null;
+  /** Plan product, regardless of the variant. */
+  planProduct: boolean;
+  /** Plan sale with the variant (same decision as the server). */
+  planSale: boolean;
+  /** Multi-day plan using the variant's duration override. */
+  multiDayWithVariant: boolean;
+}
+
+const bookedPackage = { service_pricing_type: 'package', requires_booking: true, requires_station: false };
+const twoDays = { service_duration_minutes: 2880, service_duration_unit: 'day' };
+
+export const PLAN_SALE_CASES: PlanSaleCase[] = [
+  { name: 'package product without variant', product: { ...bookedPackage, ...twoDays }, planProduct: true, planSale: true, multiDayWithVariant: true },
+  { name: 'package product + per_hour variant is not a plan', product: { ...bookedPackage, ...twoDays }, variant: { service_pricing_type: 'per_hour' }, planProduct: true, planSale: false, multiDayWithVariant: false },
+  { name: 'package product + package variant is a plan', product: { ...bookedPackage, ...twoDays }, variant: { service_pricing_type: 'package' }, planProduct: true, planSale: true, multiDayWithVariant: true },
+  { name: 'package product + variant without override is a plan', product: { ...bookedPackage, ...twoDays }, variant: { service_pricing_type: null }, planProduct: true, planSale: true, multiDayWithVariant: true },
+  { name: 'non-package product + package variant is not a plan', product: { service_pricing_type: 'per_hour', requires_booking: true }, variant: { service_pricing_type: 'package' }, planProduct: false, planSale: false, multiDayWithVariant: false },
+  { name: 'package without booking is not a plan', product: { service_pricing_type: 'package', requires_booking: false }, planProduct: false, planSale: false, multiDayWithVariant: false },
+  { name: 'station_rate package is not a plan', product: { ...bookedPackage, requires_station: true, rental_pricing_mode: 'station_rate', ...twoDays }, planProduct: false, planSale: false, multiDayWithVariant: false },
+  { name: 'variant duration in hours on a multi-day package is not multi-day', product: { ...bookedPackage, ...twoDays }, variant: { service_duration_minutes: 180, service_duration_unit: 'hour' }, planProduct: true, planSale: true, multiDayWithVariant: false },
+  { name: 'variant duration in days on an hourly package is multi-day', product: { ...bookedPackage, service_duration_minutes: 180, service_duration_unit: 'hour' }, variant: { service_duration_minutes: 2880, service_duration_unit: 'day' }, planProduct: true, planSale: true, multiDayWithVariant: true },
+];

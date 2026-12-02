@@ -11,7 +11,7 @@ import {
   crmTaskData,
   crmTaskReminderRecipients,
 } from '../../customers/crm/tasks/crm-task-notifications';
-import { derivePlanDurationDays, isPlanProduct } from './service-plan-pricing.util';
+import { derivePlanDurationDays, isMultiDayPlan, isPlanProduct, planDaysOf } from './service-plan-pricing.util';
 import {
   activityDate,
   activityStartsAt,
@@ -57,6 +57,9 @@ type BookingRow = {
     id: number;
     name: string | null;
     service_pricing_type: string | null;
+    requires_booking?: boolean | null;
+    requires_station?: boolean | null;
+    rental_pricing_mode?: string | null;
     plan_duration_days: number | null;
     service_duration_minutes?: number | null;
     service_duration_unit?: string | null;
@@ -126,7 +129,8 @@ export class ServicePlanTasksService {
 
     const tz = await resolveStoreTimezone(this.prisma, booking.store_id);
     const startDate = this.dateOnly(booking.date);
-    const days = booking.product.plan_duration_days as number;
+    // Un paquete por horas o minutos tiene un solo día de itinerario (día 1).
+    const days = isMultiDayPlan(booking.product) ? (planDaysOf(booking.product) ?? 1) : 1;
     const activities = (await this.prisma.service_plan_activities.findMany({
       where: { store_id: booking.store_id, product_id: booking.product.id },
       select: {
@@ -217,6 +221,9 @@ export class ServicePlanTasksService {
             id: true,
             name: true,
             service_pricing_type: true,
+            requires_booking: true,
+            requires_station: true,
+            rental_pricing_mode: true,
             plan_duration_days: true,
             service_duration_minutes: true,
             service_duration_unit: true,

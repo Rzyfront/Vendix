@@ -1,3 +1,4 @@
+import type { PlanQuote, PlanQuoteBody, PlanQuotePriceMode } from '../../../../shared/utils/plan-quote.util';
 import { Injectable } from '@angular/core';
 import { HttpClient, HttpHeaders, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
@@ -164,6 +165,8 @@ export interface EcommerceProduct {
   requires_booking?: boolean;
   /** QUI-1060 F2: plan de varios días; se consulta desde su ficha. */
   is_plan?: boolean;
+  /** Plan departures: `fixed` = only events, `on_demand` = free date, `both`. */
+  plan_departure_mode?: 'on_demand' | 'fixed' | 'both' | null;
   requires_station?: boolean;
   booking_mode?: 'provider_required' | 'free_booking';
   /** QUI-1090 (P1-1): fields of the «booked by date» rule. */
@@ -250,6 +253,8 @@ export interface ProductVariantDetail {
   sale_price: number | null;
   service_duration_minutes?: number | null;
   service_duration_unit?: 'minute' | 'hour' | 'day' | null;
+  /** Variant override of the pricing type (null = inherits the product's): decides plan / not plan. */
+  service_pricing_type?: string | null;
 }
 
 /** QUI-1060 F2: ficha pública de un plan de varios días (sin datos internos). */
@@ -263,8 +268,26 @@ export interface PublicServicePlan {
   includes: string | null;
   excludes: string | null;
   recommendations: string | null;
+  /** Legacy: the server returns `[]` (tiers no longer exist). */
   pax_prices: { min_pax: number; max_pax: number; price: number }[];
-  departures: { departure_date: string; seats_available: number; price: number | null }[];
+  /** `per_person` = price × people; `per_group` = one price for the whole group. */
+  price_mode: PlanQuotePriceMode;
+  /** Price of the package (per person or per group, by `price_mode`), sale price included. */
+  base_price: number | null;
+  /** `base_price` with the product taxes: what checkout charges. Older servers omit it. */
+  final_price?: number | null;
+  is_multi_day: boolean;
+  duration_minutes: number | null;
+  duration_unit: 'minute' | 'hour' | 'day' | null;
+  departures: {
+    id?: number;
+    departure_date: string;
+    departure_time?: string | null;
+    seats_available: number;
+    price: number | null;
+    /** `price` with the product taxes; null without a special price. */
+    final_price?: number | null;
+  }[];
   itinerary: {
     day_number: number;
     date: string | null;
@@ -533,6 +556,15 @@ export class CatalogService {
         headers: this.getHeaders(),
       })
       .pipe(map((res) => res?.data ?? null));
+  }
+
+  /** Server quote of a plan for a group (and date/event); the only source of the price. */
+  quotePlan(productId: number, body: PlanQuoteBody): Observable<PlanQuote> {
+    return this.http
+      .post<{ success: boolean; data: PlanQuote }>(`${this.api_url}/plans/${productId}/quote`, body, {
+        headers: this.getHeaders(),
+      })
+      .pipe(map((res) => res?.data ?? (res as unknown as PlanQuote)));
   }
 
   getCategories(): Observable<{ success: boolean; data: Category[] }> {

@@ -49,7 +49,7 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
           useValue: { getProductBySlug: () => of({ success: true, data: { variants: [], ...product } }) },
         },
         // Without the product in the cart the page goes straight to the checkout.
-        { provide: CartService, useValue: { addProduct: () => null } },
+        { provide: CartService, useValue: { addBookedService: () => null } },
         { provide: AuthFacade, useValue: { isAuthenticated$: of(true), user$: of({ first_name: 'Ana', email: 'ana@test.co' }) } },
         { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => null } },
         { provide: StoreUiService, useValue: { openLoginModal: () => undefined } },
@@ -245,5 +245,247 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
     expect(c.steps().map((s) => s.label)).toEqual(['Fecha', 'Horario', 'Confirmar']);
     c.onDateSelected('2030-01-15');
     expect(c.currentStep()).toBe(1);
+  });
+});
+
+/**
+ * S14 — a plan books from `/book/:id`: people (min–max), date or event, itinerary and the
+ * server quote; the saved selection carries `pax_adults/pax_children/departure_id`.
+ */
+describe('BookingComponent — planes: personas, evento y cotización (S14)', () => {
+  let bookingService: jasmine.SpyObj<EcommerceBookingService>;
+  let catalog: { getProductBySlug: jasmine.Spy; getServicePlan: jasmine.Spy; quotePlan: jasmine.Spy };
+  let router: jasmine.SpyObj<Router>;
+
+  const planSheet = {
+    product_id: 55,
+    duration_days: 2,
+    duration_nights: 1,
+    departure_mode: 'both',
+    min_pax: 2,
+    max_pax: 10,
+    includes: null,
+    excludes: null,
+    recommendations: null,
+    pax_prices: [],
+    price_mode: 'per_person',
+    base_price: 850000,
+    is_multi_day: true,
+    duration_minutes: 2880,
+    duration_unit: 'day',
+    departures: [{ id: 9, departure_date: '2030-01-20', departure_time: null, seats_available: 4, price: null }],
+    itinerary: [{ day_number: 1, date: null, activities: [{ start_time: '06:00', title: 'Salida', description: null }] }],
+  };
+
+  const create = (product: Record<string, unknown>, sheet: Record<string, unknown> = planSheet) => {
+    sessionStorage.removeItem('pending_bookings');
+    bookingService = jasmine.createSpyObj<EcommerceBookingService>('EcommerceBookingService', {
+      getCustomerAddresses: of([]),
+      getStoreAddress: of(null),
+      getStoreServices: of({ offer_home_service: false, offer_home_service_for_product: false } as any),
+      getAvailability: of([] as any),
+      getRentalQuote: of(null as any),
+      holdBooking: of({} as any),
+    });
+    router = jasmine.createSpyObj<Router>('Router', ['navigate', 'navigateByUrl']);
+    catalog = {
+      getProductBySlug: jasmine
+        .createSpy('getProductBySlug')
+        .and.returnValue(of({ success: true, data: { variants: [], ...product } })),
+      getServicePlan: jasmine.createSpy('getServicePlan').and.returnValue(of(sheet)),
+      quotePlan: jasmine.createSpy('quotePlan').and.callFake((_id: number, body: any) => {
+        const pax = body.pax_adults + (body.pax_children ?? 0);
+        return of({
+          price: 850000 * pax,
+          unit_price: 850000,
+          price_mode: 'per_person',
+          total_pax: pax,
+          return_date: '2030-01-16',
+          label: `${pax} personas × $850.000`,
+        });
+      }),
+    };
+    TestBed.configureTestingModule({
+      imports: [BookingComponent],
+      providers: [
+        {
+          provide: ActivatedRoute,
+          useValue: {
+            snapshot: {
+              paramMap: convertToParamMap({ productId: String(product['id']) }),
+              queryParamMap: convertToParamMap({}),
+            },
+          },
+        },
+        { provide: Router, useValue: router },
+        { provide: EcommerceBookingService, useValue: bookingService },
+        { provide: CatalogService, useValue: catalog },
+        { provide: CartService, useValue: { addBookedService: () => null } },
+        { provide: AuthFacade, useValue: { isAuthenticated$: of(true), user$: of({ first_name: 'Ana', email: 'ana@test.co' }) } },
+        { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => null } },
+        { provide: StoreUiService, useValue: { openLoginModal: () => undefined } },
+        { provide: ToastService, useValue: { error: () => undefined } },
+      ],
+    }).overrideComponent(BookingComponent, { set: { template: '' } });
+    const fixture = TestBed.createComponent(BookingComponent);
+    fixture.detectChanges();
+    TestBed.flushEffects();
+    return fixture.componentInstance;
+  };
+
+  const plan = {
+    id: 55,
+    name: 'Expedición 2 días',
+    is_plan: true,
+    service_pricing_type: 'package',
+    booking_mode: 'free_booking',
+    service_duration_minutes: 2880,
+    service_duration_unit: 'day',
+    final_price: 850000,
+  };
+
+  afterEach(() => sessionStorage.removeItem('pending_bookings'));
+
+  it('PR #1510 r3 P2-3: un evento con hora solo acepta la franja de esa hora (con profesional o estación)', () => {
+    const hourly = {
+      ...plan,
+      booking_mode: 'provider_required',
+      service_duration_minutes: 240,
+      service_duration_unit: 'hour',
+    };
+    const sheet = {
+      ...planSheet,
+      is_multi_day: false,
+      duration_days: 1,
+      duration_nights: null,
+      duration_minutes: 240,
+      duration_unit: 'hour',
+      departures: [{ id: 9, departure_date: '2030-01-20', departure_time: '06:30', seats_available: 4, price: null }],
+    };
+    const c = create(hourly, sheet);
+    c.onDepartureSelected(sheet.departures[0]);
+    expect(c.eventDepartureTime()).toBe('06:30');
+
+    c.onSlotSelected({ start_time: '10:00', end_time: '14:00' } as any);
+    expect(c.selectedSlot()).toBeNull();
+
+    c.onSlotSelected({ start_time: '06:30', end_time: '10:30' } as any);
+    expect(c.selectedSlot()?.start_time).toBe('06:30');
+  });
+
+  it('arranca con los adultos en el mínimo del plan y valida el máximo', () => {
+    const c = create(plan);
+
+    expect(c.isPlan()).toBeTrue();
+    expect(c.paxAdults()).toBe(2);
+    expect(c.paxError()).toBeNull();
+    c.onPaxAdultsChange(11);
+    expect(c.paxError()).toBe('El plan admite máximo 10 personas.');
+  });
+
+  it('PR #1510 r4 P3-3: la ficha del plan que llega tarde no pisa los adultos que el cliente ya escribió', () => {
+    const c = create(plan);
+    c.onPaxAdultsChange(5);
+
+    (c as any).loadPlan();
+
+    expect(c.paxAdults()).toBe(5);
+  });
+
+  it('con personas fuera de rango no deja elegir fecha', () => {
+    const c = create(plan);
+    c.onPaxAdultsChange(1);
+
+    c.onDateSelected('2030-01-15');
+
+    expect(c.selectedDate()).toBeNull();
+  });
+
+  it('cotiza en el servidor con personas y fecha, y guarda personas y evento en la selección', () => {
+    const c = create(plan);
+    c.onPaxAdultsChange(3);
+    c.onPaxChildrenChange(1);
+
+    c.onDepartureSelected(planSheet.departures[0]);
+    TestBed.flushEffects();
+
+    expect(catalog.quotePlan).toHaveBeenCalledWith(55, {
+      date: '2030-01-20',
+      pax_adults: 3,
+      pax_children: 1,
+      departure_id: 9,
+    });
+    expect(c.planQuote()?.price).toBe(3400000);
+
+    c.onServiceLocationChange('shop');
+    c.confirmBooking();
+
+    const booking = JSON.parse(sessionStorage.getItem('pending_bookings') ?? '{}')['55:base'];
+    expect(booking.pax_adults).toBe(3);
+    expect(booking.pax_children).toBe(1);
+    expect(booking.departure_id).toBe(9);
+    expect(booking.date).toBe('2030-01-20');
+  });
+
+  it('PR #1510 r4 P1-2: re-agendar el plan desde /book reemplaza su reserva pendiente y no suma una unidad', () => {
+    const c = create(plan);
+    const cart = TestBed.inject(CartService) as unknown as { addBookedService: (...args: unknown[]) => unknown };
+    const addBooked = spyOn(cart, 'addBookedService').and.returnValue(undefined);
+    c.onServiceLocationChange('shop');
+    c.onPaxAdultsChange(3);
+    c.onDepartureSelected(planSheet.departures[0]);
+    TestBed.flushEffects();
+    c.confirmBooking();
+
+    // Back on /book: change the people and confirm again.
+    c.onPaxAdultsChange(5);
+    c.onDepartureSelected(planSheet.departures[0]);
+    TestBed.flushEffects();
+    c.confirmBooking();
+
+    expect(addBooked).toHaveBeenCalledTimes(2);
+    expect(addBooked.calls.mostRecent().args.slice(0, 2)).toEqual([55, undefined]);
+    const pending = JSON.parse(sessionStorage.getItem('pending_bookings') ?? '{}');
+    expect(Object.keys(pending)).toEqual(['55:base']);
+    expect(pending['55:base'].pax_adults).toBe(5);
+  });
+
+  it('la fecha propia no lleva departure_id y el hold manda las personas', () => {
+    const c = create(plan);
+    c.onDateSelected('2030-01-15');
+    TestBed.flushEffects();
+
+    expect(c.departureId()).toBeNull();
+    (c as any).holdAndPay('2030-01-15', undefined, undefined);
+
+    const dto = bookingService.holdBooking.calls.mostRecent().args[0] as any;
+    expect(dto.pax_adults).toBe(2);
+    expect(dto.pax_children).toBe(0);
+    expect('departure_id' in dto).toBeFalse();
+  });
+
+  it('la variante por horas de un paquete no es plan; la variante paquete sí', () => {
+    const c = create({
+      ...plan,
+      requires_booking: true,
+      variants: [
+        { id: 1, name: 'Por horas', sku: 'H', service_pricing_type: 'per_hour', service_duration_minutes: 180, service_duration_unit: 'hour' },
+        { id: 2, name: 'Paquete', sku: 'P', service_pricing_type: 'package' },
+      ],
+    });
+    c.selectedVariantId.set(1);
+    expect(c.isPlan()).toBeFalse();
+    c.selectedVariantId.set(2);
+    expect(c.isPlan()).toBeTrue();
+  });
+
+  it('un servicio que no es plan no manda personas ni cotiza', () => {
+    const c = create({ id: 7, name: 'Corte', booking_mode: 'free_booking', service_duration_minutes: 60, final_price: 30000 });
+    c.onDateSelected('2030-01-15');
+    TestBed.flushEffects();
+
+    expect(c.isPlan()).toBeFalse();
+    expect(catalog.getServicePlan).not.toHaveBeenCalled();
+    expect(catalog.quotePlan).not.toHaveBeenCalled();
   });
 });

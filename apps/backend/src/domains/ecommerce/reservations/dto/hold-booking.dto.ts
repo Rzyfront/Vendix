@@ -7,6 +7,8 @@ import {
   MaxLength,
   ValidateNested,
   ValidateIf,
+  Min,
+  Max,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -58,6 +60,27 @@ export class HoldBookingDto {
   @IsString()
   @MaxLength(BOOKING_CUSTOMER_NOTES_MAX)
   notes?: string;
+
+  /** Modo Plan: personas del grupo (adultos / niños) y salida elegida. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(999)
+  pax_adults?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(999)
+  pax_children?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  departure_id?: number;
 
   /** Contact data when the visitor books without a session (switch `allow_guest_booking`). */
   @IsOptional()
