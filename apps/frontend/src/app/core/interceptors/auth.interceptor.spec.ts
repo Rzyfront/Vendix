@@ -206,6 +206,152 @@ describe('authInterceptorFn', () => {
       );
     });
 
+    it('propaga el error del reintento (5xx) sin cerrar la sesión', () => {
+      authServiceSpy.refreshToken.and.returnValue(
+        of({ data: { access_token: 'new-token' } }) as any,
+      );
+
+      let captured: unknown = null;
+      let completed = false;
+      httpClient.post(`${API}/test`, {}).subscribe({
+        error: (err: unknown) => (captured = err),
+        complete: () => (completed = true),
+      });
+
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+
+      const retry = httpMock.expectOne(`${API}/test`);
+      expect(retry.request.headers.get('Authorization')).toBe(
+        'Bearer new-token',
+      );
+      retry.flush({}, { status: 504, statusText: 'Gateway Timeout' });
+
+      expect(completed).toBeFalse();
+      expect(captured instanceof HttpErrorResponse).toBeTrue();
+      expect((captured as HttpErrorResponse).status).toBe(504);
+      expect(sessionServiceSpy.terminateSession).not.toHaveBeenCalled();
+    });
+
+    // Review #1482 r7 P3-3: un 4xx de negocio en el reintento (p. ej. 409 de
+    // conflicto en cualquier pantalla) llega al llamante y no cierra la sesión.
+    it('propaga el error del reintento (4xx de negocio) sin cerrar la sesión', () => {
+      authServiceSpy.refreshToken.and.returnValue(
+        of({ data: { access_token: 'new-token' } }) as any,
+      );
+
+      let captured: unknown = null;
+      httpClient.patch(`${API}/test`, {}).subscribe({
+        error: (err: unknown) => (captured = err),
+      });
+
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush(
+          { message: 'Conflicto' },
+          { status: 409, statusText: 'Conflict' },
+        );
+
+      expect(captured instanceof HttpErrorResponse).toBeTrue();
+      expect((captured as HttpErrorResponse).status).toBe(409);
+      expect(sessionServiceSpy.terminateSession).not.toHaveBeenCalled();
+      httpMock.expectNone(`${API}/test`);
+    });
+
+    it('reintento con 401 cierra la sesión', () => {
+      authServiceSpy.refreshToken.and.returnValue(
+        of({ data: { access_token: 'new-token' } }) as any,
+      );
+
+      let captured: unknown = null;
+      let completed = false;
+      httpClient.post(`${API}/test`, {}).subscribe({
+        error: (err: unknown) => (captured = err),
+        complete: () => (completed = true),
+      });
+
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+      const retry = httpMock.expectOne(`${API}/test`);
+      expect(retry.request.headers.get('Authorization')).toBe(
+        'Bearer new-token',
+      );
+      retry.flush({}, { status: 401, statusText: 'Unauthorized' });
+
+      // Comportamiento anterior: sesión terminada y EMPTY (sin error al llamante).
+      expect(captured).toBeNull();
+      expect(completed).toBeTrue();
+      expect(sessionServiceSpy.terminateSession).toHaveBeenCalledWith(
+        'token_refresh_failed',
+      );
+      httpMock.expectNone(`${API}/test`);
+    });
+
+    it('propaga el error de red del reintento sin cerrar la sesión', () => {
+      authServiceSpy.refreshToken.and.returnValue(
+        of({ data: { access_token: 'new-token' } }) as any,
+      );
+
+      let captured: unknown = null;
+      httpClient.get(`${API}/test`).subscribe({
+        error: (err: unknown) => (captured = err),
+      });
+
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+      httpMock
+        .expectOne(`${API}/test`)
+        .error(new ProgressEvent('error'), { status: 0 });
+
+      expect(captured instanceof HttpErrorResponse).toBeTrue();
+      expect((captured as HttpErrorResponse).status).toBe(0);
+      expect(sessionServiceSpy.terminateSession).not.toHaveBeenCalled();
+    });
+
+    // Un 429 en el reintento (no en `auth/refresh`) es un límite de la ruta
+    // pedida: se propaga, no cierra la sesión y no activa el enfriamiento del
+    // refresco, así que el siguiente 401 vuelve a renovar.
+    it('propaga un 429 del reintento sin cerrar la sesión ni bloquear el refresco', async () => {
+      authServiceSpy.refreshToken.and.returnValue(
+        of({ data: { access_token: 'new-token' } }) as any,
+      );
+
+      let captured: unknown = null;
+      httpClient.get(`${API}/test`).subscribe({
+        error: (err: unknown) => (captured = err),
+      });
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush(
+          { retryAfter: 300 },
+          { status: 429, statusText: 'Too Many Requests' },
+        );
+
+      expect(captured instanceof HttpErrorResponse).toBeTrue();
+      expect((captured as HttpErrorResponse).status).toBe(429);
+      expect(sessionServiceSpy.terminateSession).not.toHaveBeenCalled();
+
+      await Promise.resolve();
+
+      httpClient.get(`${API}/next`).subscribe({ error: () => undefined });
+      httpMock
+        .expectOne(`${API}/next`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+      const retry = httpMock.expectOne(`${API}/next`);
+      retry.flush({ data: 'ok' });
+
+      expect(authServiceSpy.refreshToken).toHaveBeenCalledTimes(2);
+    });
+
     it('does NOT terminate the session when the refresh is rate limited', () => {
       // La cadena que este caso protege: sin `trust proxy` el backend
       // compartía una sola cubeta de rate limit entre todos los usuarios, así
