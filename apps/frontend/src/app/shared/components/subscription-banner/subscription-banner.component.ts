@@ -13,6 +13,10 @@ import { distinctUntilChanged, map } from 'rxjs/operators';
 import { SubscriptionFacade } from '../../../core/store/subscription';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { IconComponent } from '../icon/icon.component';
+import {
+  DismissibleBannerComponent,
+  DismissibleBannerTone,
+} from '../dismissible-banner/dismissible-banner.component';
 import { StoreSubscriptionService } from '../../../private/modules/store/subscription/services/store-subscription.service';
 import { PaymentMethod } from '../../../private/modules/store/subscription/interfaces/store-subscription.interface';
 
@@ -56,42 +60,32 @@ function graceDetail(
 @Component({
   selector: 'app-subscription-banner',
   standalone: true,
-  imports: [CommonModule, IconComponent],
+  imports: [CommonModule, IconComponent, DismissibleBannerComponent],
   template: `
     @if (visible()) {
-      <div class="sub-banner" [class]="'sub-banner--' + level()" role="status">
-        <div class="sub-banner__inner">
-          <span class="sub-banner__icon" aria-hidden="true">
-            <app-icon [name]="copy().iconName" [size]="18" />
-          </span>
-          <div class="sub-banner__text">
-            <span class="sub-banner__title">{{ copy().title }}</span>
-            @if (copy().detail) {
-              <span class="sub-banner__detail">{{ copy().detail }}</span>
-            }
-            @if (autoRenewSecondaryNotice(); as notice) {
-              <span class="sub-banner__detail">{{ notice }}</span>
-            }
-          </div>
-          <a
-            [attr.href]="ctaLink()"
-            class="sub-banner__cta"
-            [attr.aria-label]="copy().ctaText"
-            (click)="onCtaClick($event)"
-          >
-            {{ copy().ctaText }}
-            <app-icon name="chevron-right" [size]="14" />
-          </a>
-          <button
-            type="button"
-            class="sub-banner__dismiss"
-            (click)="onDismiss()"
-            aria-label="Cerrar aviso"
-          >
-            <app-icon name="close" [size]="16" />
-          </button>
-        </div>
-      </div>
+      <app-dismissible-banner
+        class="sub-banner"
+        bannerId="subscription-status"
+        closeLabel="Cerrar aviso"
+        snooze="session"
+        [allowForever]="false"
+        [version]="dismissVersion()"
+        [icon]="copy().iconName"
+        [title]="copy().title"
+        [detail]="detailText()"
+        [tone]="tone()"
+        [role]="level() === 'danger' ? 'alert' : 'status'"
+      >
+        <a
+          [attr.href]="ctaLink()"
+          class="sub-banner__cta"
+          [attr.aria-label]="copy().ctaText"
+          (click)="onCtaClick($event)"
+        >
+          {{ copy().ctaText }}
+          <app-icon name="chevron-right" [size]="14" />
+        </a>
+      </app-dismissible-banner>
     }
   `,
   styleUrl: './subscription-banner.component.css',
@@ -103,8 +97,6 @@ export class SubscriptionBannerComponent implements OnInit {
   private readonly subscriptionService = inject(StoreSubscriptionService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly document = inject(DOCUMENT);
-
-  private readonly dismissed = signal(false);
 
   // S1.2 — Track the active store. Banner is store-scoped only; if there's
   // no store context we render nothing. On every store change we also reset
@@ -130,7 +122,6 @@ export class SubscriptionBannerComponent implements OnInit {
       )
       .subscribe((storeId) => {
         this.currentStoreId.set(storeId);
-        this.dismissed.set(false);
         this.paymentMethods.set([]);
         this.facade.contextChanged(storeId);
         if (storeId !== null) {
@@ -230,13 +221,36 @@ export class SubscriptionBannerComponent implements OnInit {
     );
   });
 
+  /**
+   * Grace / scheduled-cancellation notices are about money: the X hides them
+   * only for this browser session (per store and user) and they can never be
+   * dismissed forever. The version changes with the state and the deadline,
+   * so a new grace stage or cancellation date shows the banner again.
+   */
+  readonly dismissVersion = computed(() => {
+    const ui = this.facade.subscriptionUiState();
+    return `${ui.kind}:${this.facade.scheduledCancelAt() ?? ''}`;
+  });
+
+  readonly tone = computed<DismissibleBannerTone>(() => {
+    const level = this.level();
+    if (level === 'danger' || level === 'terminal') return 'danger';
+    if (level === 'warning') return 'warning';
+    return 'info';
+  });
+
+  readonly detailText = computed(() =>
+    [this.copy().detail, this.autoRenewSecondaryNotice()]
+      .filter(Boolean)
+      .join(' '),
+  );
+
   readonly visible = computed(() => {
     // S1.2 — Banner is STORE-only. Hide it for ORG_ADMIN / SUPER_ADMIN
     // / logout (currentStoreId === null) regardless of any cached state.
     if (this.currentStoreId() === null) return false;
     // Role gate — hide entirely for non-owner store users.
     if (!this.canManageSubscription()) return false;
-    if (this.dismissed()) return false;
     // RNC-PaidPlan — Top alert is driven by the unified subscription UI state
     // (ADR-4). Owner decision 2026-10-05: only grace (`grace_*`) and a
     // scheduled cancellation surface here. Payment due, renewal soon and the
@@ -464,10 +478,6 @@ export class SubscriptionBannerComponent implements OnInit {
     // autopago y de tarjeta), nunca la entrada por defecto.
     return '/admin/subscription';
   });
-
-  onDismiss(): void {
-    this.dismissed.set(true);
-  }
 
   onCtaClick(event: MouseEvent): void {
     const target = this.ctaLink();
