@@ -180,6 +180,24 @@ jobs:
           sudo grep -q '^REDIS_HOST=' /opt/vendix/.env || echo 'REDIS_HOST=vendix-redis' | sudo tee -a /opt/vendix/.env > /dev/null
           sudo grep -q '^REDIS_PORT=' /opt/vendix/.env || echo 'REDIS_PORT=6379' | sudo tee -a /opt/vendix/.env > /dev/null
 
+          # QUI-761 — Piso del vencimiento de tickets de cocina. Sin una fecha valida
+          # el job del KDS (worker) no vence nada y registra un error cada 10 min.
+          # Se fija UNA sola vez, al dia (hora Colombia) del primer deploy que la
+          # necesita; una fecha valida ya presente NUNCA se sobrescribe, para que
+          # deploys posteriores no muevan el piso. Una linea vacia o invalida (p. ej.
+          # copiada de .env.example) se reemplaza por la fecha de hoy: una fecha
+          # posterior solo es mas conservadora y nunca vence tickets historicos.
+          echo "🔧 Ensuring KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE in /opt/vendix/.env..."
+          KDS_EXPIRY_CURRENT=\$(sudo grep -E '^KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE=' /opt/vendix/.env | tail -n1 | cut -d= -f2- | tr -d '[:space:]')
+          if [ -n "\$KDS_EXPIRY_CURRENT" ] && [ "\$(date -u -d "\$KDS_EXPIRY_CURRENT" +%F 2>/dev/null)" = "\$KDS_EXPIRY_CURRENT" ]; then
+            echo "✅ Kept existing KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE=\$KDS_EXPIRY_CURRENT"
+          else
+            KDS_EXPIRY_FLOOR=\$(TZ=America/Bogota date +%F)
+            sudo sed -i '/^KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE=/d' /opt/vendix/.env
+            echo "KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE=\$KDS_EXPIRY_FLOOR" | sudo tee -a /opt/vendix/.env > /dev/null
+            echo "✅ Set KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE=\$KDS_EXPIRY_FLOOR (was: '\$KDS_EXPIRY_CURRENT')"
+          fi
+
           echo "🌐 Ensuring vendix-net network exists..."
           sudo docker network inspect vendix-net >/dev/null 2>&1 || sudo docker network create vendix-net
 
