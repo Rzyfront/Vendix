@@ -4,35 +4,41 @@ describe('PlanAccessService', () => {
   type Sw = {
     electronic_emission_enabled: boolean | null;
     ai_workflow_nodes_enabled: boolean | null;
-    vexi_editor_enabled: boolean | null;
+    vex_editor_enabled: boolean | null;
+    auto_accounting_enabled: boolean | null;
   };
-  // QUI-680b + QUI-1092: plan switches (columns of subscription_plans).
+  // QUI-680b + QUI-1092: plan switches (PlanSwitchesService output).
   const SWITCHES: Record<string, Sw> = {
     'vendix-impulsa': {
       electronic_emission_enabled: false,
       ai_workflow_nodes_enabled: false,
-      vexi_editor_enabled: true,
+      vex_editor_enabled: true,
+      auto_accounting_enabled: true,
     },
     'empresarial-pro-monthly': {
       electronic_emission_enabled: true,
       ai_workflow_nodes_enabled: false,
-      vexi_editor_enabled: false,
+      vex_editor_enabled: false,
+      auto_accounting_enabled: false,
     },
     'ia-business': {
       electronic_emission_enabled: true,
       ai_workflow_nodes_enabled: true,
-      vexi_editor_enabled: true,
+      vex_editor_enabled: true,
+      auto_accounting_enabled: true,
     },
     starter: {
       electronic_emission_enabled: null,
       ai_workflow_nodes_enabled: null,
-      vexi_editor_enabled: null,
+      vex_editor_enabled: null,
+      auto_accounting_enabled: null,
     },
   };
   const NONE: Sw = {
     electronic_emission_enabled: null,
     ai_workflow_nodes_enabled: null,
-    vexi_editor_enabled: null,
+    vex_editor_enabled: null,
+    auto_accounting_enabled: null,
   };
   const EMISSION_OFFERS = [
     { code: 'empresarial-pro-monthly', name: 'Empresarial Pro', price: 89900, currency: 'COP', cycle: 'monthly' },
@@ -45,7 +51,8 @@ describe('PlanAccessService', () => {
   const OFFERS: Record<string, any[]> = {
     electronic_emission_enabled: EMISSION_OFFERS,
     ai_workflow_nodes_enabled: AI_OFFERS,
-    vexi_editor_enabled: [],
+    vex_editor_enabled: [],
+    auto_accounting_enabled: [],
   };
 
   const build = (opts: {
@@ -132,7 +139,8 @@ describe('PlanAccessService', () => {
     await expect(svc.switchesForOrganization(9)).resolves.toEqual({
       electronic_emission_enabled: true,
       ai_workflow_nodes_enabled: false,
-      vexi_editor_enabled: true,
+      vex_editor_enabled: true,
+      auto_accounting_enabled: true,
     });
     const withUndefined = build({
       planByStore: { 1: 'vendix-impulsa', 2: 'starter' },
@@ -141,7 +149,8 @@ describe('PlanAccessService', () => {
     await expect(withUndefined.svc.switchesForOrganization(9)).resolves.toEqual({
       electronic_emission_enabled: null,
       ai_workflow_nodes_enabled: null,
-      vexi_editor_enabled: true,
+      vex_editor_enabled: true,
+      auto_accounting_enabled: true,
     });
     await expect(build({ orgStores: [] }).svc.organizationState(9)).resolves.toMatchObject({
       blocked: [],
@@ -154,16 +163,20 @@ describe('PlanAccessService', () => {
     const current = { code: 'vendix-impulsa', name: 'Vendix Impulsa', cycle: 'monthly' };
     await expect(svc.featureDenial('ai_workflow_nodes', current)).resolves.toEqual({
       module: 'ai_workflow_nodes',
-      module_name: 'Nodos de IA en flujos',
+      module_name: 'Flujos automatizados impulsados con IA',
       current_plan: current,
       required_plans: AI_OFFERS,
       upgrade_url: '/admin/subscription/plans?plan=ia-business&cycle=monthly&from=ai_workflow_nodes',
     });
-    await expect(svc.featureDenial('vexi_editor', current)).resolves.toMatchObject({
-      module: 'vexi_editor',
-      module_name: 'Vexi en los editores de diseño',
+    await expect(svc.featureDenial('vex_editor', current)).resolves.toMatchObject({
+      module: 'vex_editor',
+      module_name: 'Vex en los editores de diseño',
       required_plans: [],
-      upgrade_url: '/admin/subscription/plans?from=vexi_editor',
+      upgrade_url: '/admin/subscription/plans?from=vex_editor',
+    });
+    await expect(svc.featureDenial('auto_accounting', current)).resolves.toMatchObject({
+      module: 'auto_accounting',
+      module_name: 'Contabilidad automática',
     });
   });
 

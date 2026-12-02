@@ -572,9 +572,9 @@ export class AppPageBuilderPageComponent<S = unknown, C = unknown> implements On
       this.designChatOpen.set(false);
       return;
     }
-    // QUI-1092: the button is visible on every plan; designing with Vexi needs
-    // the plan switch `vexi_editor_enabled` (the backend checks it too).
-    if (!this.planPaywall.requireFeature('vexi_editor')) return;
+    // QUI-1092: the button is visible on every plan; designing with Vex needs
+    // the plan switch `vex_editor_enabled` (the backend checks it too).
+    if (!this.planPaywall.requireFeature('vex_editor')) return;
     this.designChatMounted.set(true);
     this.designChatOpen.set(true);
     if (this.tab() !== 'content' && this.tab() !== 'preview') {

@@ -171,10 +171,14 @@ export interface SubscriptionPlan {
    * defined (never restricts).
    */
   electronic_emission_enabled: boolean | null;
-  /** QUI-1092: AI nodes in workflows (LLM, transcription, voice, decision). */
-  ai_workflow_nodes_enabled: boolean;
-  /** QUI-1092: Vexi integrated in the design editors. */
-  vexi_editor_enabled: boolean;
+  /**
+   * QUI-1092: Vex integrated in the design editors (apps and pages). The AI
+   * workflow switch is the `feature_matrix` item
+   * `flujos-automatizados-impulsados-con-ia`, not a field.
+   */
+  vex_editor_enabled: boolean;
+  /** QUI-1092: automatic journal entries of the business flows. */
+  auto_accounting_enabled: boolean;
 
   // Hierarchy / metadata (read-only)
   parent_plan_id: number | null;
@@ -452,8 +456,8 @@ export interface CreatePlanDto {
   /** QUI-680b: tri-state; `null` = not defined (never restricts). */
   electronic_emission_enabled?: boolean | null;
   /** QUI-1092: plan switches; omitted = untouched. */
-  ai_workflow_nodes_enabled?: boolean;
-  vexi_editor_enabled?: boolean;
+  vex_editor_enabled?: boolean;
+  auto_accounting_enabled?: boolean;
   // Feature matrices
   ai_feature_flags?: AIFeatureFlags;
   /** T9 — full set of AI capability rows; omitted = untouched. */

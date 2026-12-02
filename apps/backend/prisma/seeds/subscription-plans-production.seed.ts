@@ -310,6 +310,9 @@ export async function seedSubscriptionPlansProduction(
         data: {
           code: plan.code,
           ...writeData,
+          // QUI-1092: legacy canonical plans keep automatic accounting (the
+          // column default is false for new plans). Create only.
+          auto_accounting_enabled: true,
         },
       });
       await syncSeedPlanAIEntitlements(client, saved.id, plan.ai_feature_flags);

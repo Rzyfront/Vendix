@@ -9,7 +9,8 @@ describe('PlanFeatureGateService (QUI-1092)', () => {
   const switchesOf = (value: boolean | null) => ({
     electronic_emission_enabled: null,
     ai_workflow_nodes_enabled: value,
-    vexi_editor_enabled: value,
+    vex_editor_enabled: value,
+    auto_accounting_enabled: value,
   });
 
   const build = (opts: { value?: boolean | null; error?: Error; offersError?: Error } = {}) => {
@@ -22,7 +23,7 @@ describe('PlanFeatureGateService (QUI-1092)', () => {
         if (opts.offersError) throw opts.offersError;
         return {
           module: feature,
-          module_name: 'Nodos de IA en flujos',
+          module_name: 'Flujos automatizados impulsados con IA',
           current_plan: current,
           required_plans: offers,
           upgrade_url: `/admin/subscription/plans?plan=ia-business&cycle=monthly&from=${feature}`,
@@ -50,11 +51,11 @@ describe('PlanFeatureGateService (QUI-1092)', () => {
     expect(error).toBeInstanceOf(VendixHttpException);
     expect(error!.getStatus()).toBe(403);
     expect(error!.errorCode).toBe('PLAN_MODULE_NOT_INCLUDED');
-    expect((error!.getResponse() as any).message).toContain('Tu plan Vendix Impulsa no incluye los nodos de IA en flujos');
+    expect((error!.getResponse() as any).message).toContain('Tu plan Vendix Impulsa no incluye los flujos automatizados impulsados con IA');
     expect((error!.getResponse() as any).message).toContain(': IA Business.');
     expect((error!.getResponse() as any).details).toEqual({
       module: 'ai_workflow_nodes',
-      module_name: 'Nodos de IA en flujos',
+      module_name: 'Flujos automatizados impulsados con IA',
       current_plan: impulsa,
       required_plans: offers,
       upgrade_url: '/admin/subscription/plans?plan=ia-business&cycle=monthly&from=ai_workflow_nodes',
@@ -64,17 +65,40 @@ describe('PlanFeatureGateService (QUI-1092)', () => {
     await expect(gate.isEnabled('ai_workflow_nodes', 10)).resolves.toBe(false);
   });
 
-  it('vexi_editor off ⇒ 403 with its own message', async () => {
+  it('vex_editor off ⇒ 403 with its own message (Vex, apps and pages only)', async () => {
     const { gate } = build({ value: false });
-    const error = await caught(gate.assertIncludes('vexi_editor', 10));
-    expect((error!.getResponse() as any).message).toContain('no incluye Vexi en los editores de diseño');
-    expect((error!.getResponse() as any).details.reason).toBe('vexi_editor');
+    const error = await caught(gate.assertIncludes('vex_editor', 10));
+    const message = (error!.getResponse() as any).message as string;
+    expect(message).toContain('no incluye Vex en los editores de diseño de apps y páginas');
+    expect(message).not.toMatch(/vexi|flujo/i);
+    expect((error!.getResponse() as any).details.reason).toBe('vex_editor');
+  });
+
+  it('auto_accounting off ⇒ isEnabled false; manual accounting stays in the message', async () => {
+    const { gate } = build({ value: false });
+    await expect(gate.isEnabled('auto_accounting', 10)).resolves.toBe(false);
+    const error = await caught(gate.assertIncludes('auto_accounting', 10));
+    expect((error!.getResponse() as any).message).toContain('Puedes seguir registrando tus asientos a mano');
+  });
+
+  it('organization events: union rule; restricts only when the organization answers false', async () => {
+    const { gate, planAccess } = build();
+    planAccess.switchesForOrganization = jest
+      .fn()
+      .mockResolvedValueOnce(switchesOf(false))
+      .mockResolvedValueOnce(switchesOf(null))
+      .mockRejectedValueOnce(new Error('db'));
+    await expect(gate.isEnabledForOrganization('auto_accounting', 7)).resolves.toBe(false);
+    await expect(gate.isEnabledForOrganization('auto_accounting', 7)).resolves.toBe(true);
+    await expect(gate.isEnabledForOrganization('auto_accounting', 7)).resolves.toBe(true);
+    await expect(gate.isEnabledForOrganization('auto_accounting', null)).resolves.toBe(true);
+    expect(planAccess.switchesForOrganization).toHaveBeenCalledWith(7);
   });
 
   it.each([[true], [null]])('switch %p ⇒ allowed', async (value) => {
     const { gate } = build({ value });
     await expect(gate.assertIncludes('ai_workflow_nodes', 10)).resolves.toBeUndefined();
-    await expect(gate.isEnabled('vexi_editor', 10)).resolves.toBe(true);
+    await expect(gate.isEnabled('vex_editor', 10)).resolves.toBe(true);
   });
 
   it('no store or plan resolution failure ⇒ fail-open', async () => {
@@ -89,7 +113,7 @@ describe('PlanFeatureGateService (QUI-1092)', () => {
     const error = await caught(gate.assertIncludes('ai_workflow_nodes', 10));
     expect((error!.getResponse() as any).details).toMatchObject({
       module: 'ai_workflow_nodes',
-      module_name: 'Nodos de IA en flujos',
+      module_name: 'Flujos automatizados impulsados con IA',
       required_plans: [],
       upgrade_url: '/admin/subscription/plans?from=ai_workflow_nodes',
       reason: 'ai_workflow_nodes',

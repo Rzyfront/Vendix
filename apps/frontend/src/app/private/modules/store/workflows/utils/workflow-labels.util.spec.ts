@@ -71,10 +71,10 @@ describe('workflow-labels.util — paso de IA (P6)', () => {
     expect(
       eventDescription('ai_step_paused', {
         reason_code: 'plan_not_included',
-        reason: 'El paso de IA está en pausa: tu plan no incluye nodos de IA en flujos. Mejora tu plan para reanudarlo.',
+        reason: 'El paso de IA está en pausa: tu plan no incluye los flujos automatizados impulsados con IA. Mejora tu plan para reanudarlo.',
       }),
     ).toBe(
-      'Paso de IA en pausa: El paso de IA está en pausa: tu plan no incluye nodos de IA en flujos. Mejora tu plan para reanudarlo.',
+      'Paso de IA en pausa: El paso de IA está en pausa: tu plan no incluye los flujos automatizados impulsados con IA. Mejora tu plan para reanudarlo.',
     );
   });
 });

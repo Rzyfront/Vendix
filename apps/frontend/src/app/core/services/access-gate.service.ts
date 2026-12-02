@@ -99,8 +99,10 @@ export class AccessGateService {
   readonly orgPanelUi = signal<Record<string, boolean> | null>(null);
   /**
    * QUI-1092: switches of the plan in force (`electronic_emission_enabled`,
-   * `ai_workflow_nodes_enabled`, `vexi_editor_enabled`). `null` = not defined
-   * or not loaded yet: never restricts. Read them with `planSwitch(key)`.
+   * `ai_workflow_nodes_enabled` (from the plan's `feature_matrix` key
+   * `flujos-automatizados-impulsados-con-ia`), `vex_editor_enabled`,
+   * `auto_accounting_enabled`). `null` = not defined or not loaded yet: never
+   * restricts. Read them with `planSwitch(key)`.
    */
   readonly planSwitches = signal<Readonly<PlanSwitches>>(emptySwitches());
   /** Sellable plans with each switch on, cheapest first (paywall offers). */

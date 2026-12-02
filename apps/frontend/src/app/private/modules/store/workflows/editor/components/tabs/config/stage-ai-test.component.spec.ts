@@ -138,7 +138,8 @@ describe('StageAiTestComponent', () => {
     gate.planSwitches.set({
       electronic_emission_enabled: null,
       ai_workflow_nodes_enabled: false,
-      vexi_editor_enabled: true,
+      vex_editor_enabled: true,
+      auto_accounting_enabled: true,
     });
     gate.planSwitchOffers.set({
       ai_workflow_nodes_enabled: [
@@ -150,7 +151,7 @@ describe('StageAiTestComponent', () => {
     expect(api.testAiStep).not.toHaveBeenCalled();
     const lock = TestBed.inject(PlanPaywallService).lock();
     expect(lock?.key).toBe('ai_workflow_nodes');
-    expect(lock?.family?.name).toBe('Nodos de IA en flujos');
+    expect(lock?.family?.name).toBe('Flujos automatizados impulsados con IA');
     expect(lock?.offers.map((offer) => offer.name)).toEqual(['IA Business']);
     expect(lock?.upgradeUrl).toBe('/admin/subscription/plans?plan=ia-business&cycle=monthly&from=ai_workflow_nodes');
   });

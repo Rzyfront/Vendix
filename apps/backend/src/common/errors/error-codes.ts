@@ -6589,7 +6589,7 @@ export const ErrorCodes = {
   },
   // The plan in force has a switch off: emission (QUI-680b, reason
   // 'emission') or a QUI-1092 feature (reason 'ai_workflow_nodes' |
-  // 'vexi_editor'). No plan blocks a module any more. `details` = { module,
+  // 'vex_editor' | 'auto_accounting'). No plan blocks a module any more. `details` = { module,
   // current_plan, required_plans, upgrade_url, reason }; the panel paints the
   // upgrade paywall from it.
   PLAN_MODULE_NOT_INCLUDED: {

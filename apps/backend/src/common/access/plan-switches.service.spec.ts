@@ -1,6 +1,11 @@
 import { PLAN_SWITCHES_CACHE_TTL_MS, PlanSwitchesService } from './plan-switches.service';
 
 describe('PlanSwitchesService (QUI-1092)', () => {
+  const AI_FLOWS = {
+    key: 'flujos-automatizados-impulsados-con-ia',
+    label: 'Flujos Automatizados impulsados con IA',
+    enabled: true,
+  };
   const row = (over: Record<string, unknown>) => ({
     code: 'x',
     name: 'X',
@@ -13,17 +18,25 @@ describe('PlanSwitchesService (QUI-1092)', () => {
     resellable: true,
     sort_order: 0,
     electronic_emission_enabled: null,
-    ai_workflow_nodes_enabled: false,
-    vexi_editor_enabled: true,
+    feature_matrix: [],
+    vex_editor_enabled: true,
+    auto_accounting_enabled: false,
     ...over,
   });
   const ROWS = [
     row({ code: 'vendix-impulsa', name: 'Vendix Impulsa', base_price: 49900, electronic_emission_enabled: false }),
-    row({ code: 'ia-business', name: 'IA Business', base_price: 190000, electronic_emission_enabled: true, ai_workflow_nodes_enabled: true }),
-    row({ code: 'ia-business-annual', name: 'IA Business', base_price: 1900000, billing_cycle: 'annual', ai_workflow_nodes_enabled: true, archived_at: new Date() }),
-    row({ code: 'ia-promo', name: 'Promo', base_price: 1, ai_workflow_nodes_enabled: true, is_promotional: true }),
-    row({ code: 'ia-private', name: 'Privado', base_price: 2, ai_workflow_nodes_enabled: true, resellable: false }),
-    row({ code: 'sin-vexi', name: 'Sin Vexi', base_price: 3, vexi_editor_enabled: false }),
+    row({ code: 'ia-business', name: 'IA Business', base_price: 190000, electronic_emission_enabled: true, feature_matrix: [AI_FLOWS], auto_accounting_enabled: true }),
+    row({ code: 'ia-business-annual', name: 'IA Business', base_price: 1900000, billing_cycle: 'annual', feature_matrix: [AI_FLOWS], archived_at: new Date() }),
+    row({ code: 'ia-promo', name: 'Promo', base_price: 1, feature_matrix: [AI_FLOWS], is_promotional: true }),
+    row({ code: 'ia-private', name: 'Privado', base_price: 2, feature_matrix: [AI_FLOWS], resellable: false }),
+    row({ code: 'ia-business-quarterly', name: 'IA Business', base_price: 500000, billing_cycle: 'quarterly', resellable: false }),
+    row({ code: 'sin-vex', name: 'Sin Vex', base_price: 3, vex_editor_enabled: false }),
+    // Key declared off on a commercial line, and on an outside plan.
+    row({ code: 'emprendedor-pro', name: 'Emprendedor', base_price: 89900, feature_matrix: [{ ...AI_FLOWS, enabled: false }] }),
+    row({ code: 'acceso-exclusivo-off', name: 'Exclusivo apagado', feature_matrix: [{ ...AI_FLOWS, enabled: false }], resellable: false }),
+    // Plans outside the commercial lines without the key (legacy object shape).
+    row({ code: 'trial-default', name: 'Trial Inicial', base_price: 0, feature_matrix: { pos: true, accounting: true }, resellable: false }),
+    row({ code: 'legacy-obj', name: 'Legacy', feature_matrix: { 'flujos-automatizados-impulsados-con-ia': { enabled: true } }, resellable: false }),
   ];
 
   const build = (rows: unknown[] | Error = ROWS) => {
@@ -45,16 +58,36 @@ describe('PlanSwitchesService (QUI-1092)', () => {
     await expect(svc.switchesFor('ia-business')).resolves.toEqual({
       electronic_emission_enabled: true,
       ai_workflow_nodes_enabled: true,
-      vexi_editor_enabled: true,
+      vex_editor_enabled: true,
+      auto_accounting_enabled: true,
     });
-    await expect(svc.switchValue('sin-vexi', 'vexi_editor_enabled')).resolves.toBe(false);
-    await expect(svc.switchValue('vendix-impulsa', 'ai_workflow_nodes_enabled')).resolves.toBe(false);
+    await expect(svc.switchValue('sin-vex', 'vex_editor_enabled')).resolves.toBe(false);
+    await expect(svc.switchValue('vendix-impulsa', 'auto_accounting_enabled')).resolves.toBe(false);
     await expect(svc.switchesFor('nope')).resolves.toEqual({
       electronic_emission_enabled: null,
       ai_workflow_nodes_enabled: null,
-      vexi_editor_enabled: null,
+      vex_editor_enabled: null,
+      auto_accounting_enabled: null,
     });
     await expect(svc.emissionEnabled(null)).resolves.toBeNull();
+  });
+
+  it('ai_workflow_nodes_enabled comes from the feature_matrix key, never from a column', async () => {
+    const { svc, prisma } = build();
+    // Key on (canonical array and legacy object shape).
+    await expect(svc.switchValue('ia-business', 'ai_workflow_nodes_enabled')).resolves.toBe(true);
+    await expect(svc.switchValue('legacy-obj', 'ai_workflow_nodes_enabled')).resolves.toBe(true);
+    // Key declared off.
+    await expect(svc.switchValue('emprendedor-pro', 'ai_workflow_nodes_enabled')).resolves.toBe(false);
+    await expect(svc.switchValue('acceso-exclusivo-off', 'ai_workflow_nodes_enabled')).resolves.toBe(false);
+    // Key absent: commercial line → its ticket default (on only in IA
+    // Business); any other plan (trial…) → never restricts.
+    await expect(svc.switchValue('vendix-impulsa', 'ai_workflow_nodes_enabled')).resolves.toBe(false);
+    await expect(svc.switchValue('ia-business-quarterly', 'ai_workflow_nodes_enabled')).resolves.toBe(true);
+    await expect(svc.switchValue('trial-default', 'ai_workflow_nodes_enabled')).resolves.toBeNull();
+    const select = prisma.subscription_plans.findMany.mock.calls[0][0].select;
+    expect(select).toEqual(expect.objectContaining({ feature_matrix: true }));
+    expect(select).not.toHaveProperty('ai_workflow_nodes_enabled');
   });
 
   it('offers: only buyable plans (active, not archived/promotional, resellable) with the switch on, cheapest first', async () => {
@@ -62,8 +95,10 @@ describe('PlanSwitchesService (QUI-1092)', () => {
     await expect(svc.offersWith('ai_workflow_nodes_enabled')).resolves.toEqual([
       { code: 'ia-business', name: 'IA Business', price: 190000, currency: 'COP', cycle: 'monthly' },
     ]);
-    const vexi = await svc.offersWith('vexi_editor_enabled');
-    expect(vexi.map((offer) => offer.code)).toEqual(['vendix-impulsa', 'ia-business']);
+    const vex = await svc.offersWith('vex_editor_enabled');
+    expect(vex.map((offer) => offer.code)).toEqual(['vendix-impulsa', 'emprendedor-pro', 'ia-business']);
+    const accounting = await svc.offersWith('auto_accounting_enabled');
+    expect(accounting.map((offer) => offer.code)).toEqual(['ia-business']);
     await expect(svc.emissionOffers()).resolves.toEqual([
       expect.objectContaining({ code: 'ia-business' }),
     ]);

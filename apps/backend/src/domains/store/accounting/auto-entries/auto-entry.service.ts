@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { resolvePaymentInvoiceBranch } from './payment-invoice-branch.util';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -12,12 +12,26 @@ import { projectOrderDiscountedTaxes } from '../../payments/utils/order-sale-tax
 import { allocateFinancialAccountShippingTax } from '../../shipping/utils/financial-account-shipping-tax.util';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
+import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
 import {
   allocateMatrix,
   proportional,
   getCents,
   formatCents,
 } from '../../tables/utils/split-allocation.util';
+
+/**
+ * QUI-1092: entries posted in the Vendix platform organization's own books
+ * (SaaS revenue side). They never follow a customer plan's
+ * `auto_accounting_enabled`. The customer side of a SaaS charge
+ * (`saas_subscription_expense`) does follow it.
+ */
+const PLATFORM_BOOK_SOURCE_TYPES: ReadonlySet<string> = new Set([
+  'saas_revenue',
+  'saas_refund',
+  'saas_bad_debt',
+  'saas_partner_payout',
+]);
 
 export interface AutoEntryEventData {
   /** Replanned under a per-account lock, including retry-queue replay. */
@@ -136,7 +150,38 @@ export class AutoEntryService {
     private readonly fiscal_scope_service: FiscalScopeService,
     private readonly fiscal_gate: FiscalGateService,
     private readonly entry_failure_service: AccountingEntryFailureService,
+    // QUI-1092: plan switch `auto_accounting_enabled`. Optional (AccessModule
+    // and SubscriptionsModule are @Global): absent = fail-open, as today.
+    @Optional() private readonly plan_features?: PlanFeatureGateService,
   ) {}
+
+  /**
+   * QUI-1092: `false` when the plan in force has automatic accounting off
+   * (`auto_accounting_enabled`). Store events read the store's plan; events
+   * without store (organization scope) use the organization union rule (off
+   * only when EVERY active store has it off). Vendix's own platform books
+   * (`PLATFORM_BOOK_SOURCE_TYPES`, `platform_*`) never depend on a customer
+   * plan. Never throws: the gate fails open.
+   */
+  private async autoAccountingAllowed(
+    event_data: AutoEntryEventData,
+  ): Promise<boolean> {
+    if (!this.plan_features) return true;
+    const source_type = event_data.source_type ?? '';
+    if (
+      source_type.startsWith('platform_') ||
+      PLATFORM_BOOK_SOURCE_TYPES.has(source_type)
+    ) {
+      return true;
+    }
+    if (event_data.store_id) {
+      return this.plan_features.isEnabled('auto_accounting', event_data.store_id);
+    }
+    return this.plan_features.isEnabledForOrganization(
+      'auto_accounting',
+      event_data.organization_id,
+    );
+  }
 
   /**
    * Resolve a single account line using AccountMappingService.
@@ -1020,6 +1065,19 @@ export class AutoEntryService {
     transaction?: Prisma.TransactionClient,
     financialPrepared = false,
   ) {
+    // QUI-1092: plan without automatic accounting → the business operation
+    // completes without its automatic entry. Manual entries never pass here,
+    // and the accounting module stays visible. No failure row on purpose: it
+    // is a plan decision, not a defect to retry (and it would flood the
+    // failures screen with one row per sale).
+    if (!(await this.autoAccountingAllowed(event_data))) {
+      this.logger.log(
+        `Auto-entry SKIPPED (plan auto_accounting off) for ${event_data.source_type}#${
+          event_data.source_id ?? '?'
+        } org=${event_data.organization_id} store=${event_data.store_id ?? 'n/a'}`,
+      );
+      return null;
+    }
     if (event_data.financial_account_id && !financialPrepared) {
       // Retry jobs re-enter here with the ORIGINAL event, not stale journal
       // lines calculated before a concurrent invoice/payment was posted.

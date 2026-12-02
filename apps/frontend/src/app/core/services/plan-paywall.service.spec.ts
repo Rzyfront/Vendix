@@ -90,12 +90,18 @@ describe('PlanPaywallService.requireFeature (QUI-1092)', () => {
   const switches = signal<Record<string, boolean | null>>({
     electronic_emission_enabled: null,
     ai_workflow_nodes_enabled: null,
-    vexi_editor_enabled: null,
+    vex_editor_enabled: null,
+    auto_accounting_enabled: null,
   });
   const offers = signal<Record<string, unknown[]>>({});
 
   beforeEach(() => {
-    switches.set({ electronic_emission_enabled: null, ai_workflow_nodes_enabled: null, vexi_editor_enabled: null });
+    switches.set({
+      electronic_emission_enabled: null,
+      ai_workflow_nodes_enabled: null,
+      vex_editor_enabled: null,
+      auto_accounting_enabled: null,
+    });
     offers.set({});
     const gate = {
       planSwitch: (key: string) => switches()[key],
@@ -113,26 +119,26 @@ describe('PlanPaywallService.requireFeature (QUI-1092)', () => {
 
   it('interruptor encendido o sin definir: deja usar la función y no abre nada', () => {
     expect(service.requireFeature('ai_workflow_nodes')).toBeTrue();
-    switches.set({ ...switches(), vexi_editor_enabled: true });
-    expect(service.requireFeature('vexi_editor')).toBeTrue();
+    switches.set({ ...switches(), vex_editor_enabled: true });
+    expect(service.requireFeature('vex_editor')).toBeTrue();
     expect(service.isOpen()).toBeFalse();
   });
 
   it('interruptor apagado: abre el paywall con los planes que la incluyen, cada vez que se usa', () => {
-    switches.set({ ...switches(), vexi_editor_enabled: false });
-    offers.set({ vexi_editor_enabled: [IA] });
-    expect(service.requireFeature('vexi_editor')).toBeFalse();
+    switches.set({ ...switches(), vex_editor_enabled: false });
+    offers.set({ vex_editor_enabled: [IA] });
+    expect(service.requireFeature('vex_editor')).toBeFalse();
     expect(service.lock()).toEqual(
       jasmine.objectContaining({
-        key: 'vexi_editor',
+        key: 'vex_editor',
         offers: [IA],
         recommended: IA,
-        upgradeUrl: '/admin/subscription/plans?plan=ia-business&cycle=monthly&from=vexi_editor',
+        upgradeUrl: '/admin/subscription/plans?plan=ia-business&cycle=monthly&from=vex_editor',
       }),
     );
-    expect(service.lock()?.family?.name).toBe('Vexi en los editores de diseño');
+    expect(service.lock()?.family?.name).toBe('Vex en los editores de diseño');
     service.close();
-    expect(service.requireFeature('vexi_editor')).toBeFalse();
+    expect(service.requireFeature('vex_editor')).toBeFalse();
     expect(service.isOpen()).toBeTrue();
   });
 });

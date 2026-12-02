@@ -398,12 +398,12 @@ describe('VexDesignController (F4 endpoint y SSE)', () => {
     ]);
   });
 
-  describe('QUI-1092: interruptor vexi_editor_enabled del plan', () => {
-    it('plan sin Vexi en editores: el handshake responde 403 con el paywall y no crea conversación', async () => {
+  describe('QUI-1092: interruptor vex_editor_enabled del plan', () => {
+    it('plan sin Vex en editores: el handshake responde 403 con el paywall y no crea conversación', async () => {
       const denied = new VendixHttpException(
         ErrorCodes.PLAN_MODULE_NOT_INCLUDED,
-        'sin Vexi',
-        { reason: 'vexi_editor' },
+        'sin Vex',
+        { reason: 'vex_editor' },
       );
       const planFeatures = { assertIncludes: jest.fn().mockRejectedValue(denied) };
       const gated = new VexDesignController(
@@ -420,12 +420,12 @@ describe('VexDesignController (F4 endpoint y SSE)', () => {
           }),
         ).rejects.toMatchObject({ errorCode: 'PLAN_MODULE_NOT_INCLUDED' });
       });
-      expect(planFeatures.assertIncludes).toHaveBeenCalledWith('vexi_editor', ctx.store_id);
+      expect(planFeatures.assertIncludes).toHaveBeenCalledWith('vex_editor', ctx.store_id);
       expect(chatService.createConversation).not.toHaveBeenCalled();
       expect(chatService.createDesignStreamIntent).not.toHaveBeenCalled();
     });
 
-    it('plan con Vexi en editores: el handshake sigue igual', async () => {
+    it('plan con Vex en editores: el handshake sigue igual', async () => {
       const planFeatures = { assertIncludes: jest.fn().mockResolvedValue(undefined) };
       const gated = new VexDesignController(
         service,
@@ -439,7 +439,7 @@ describe('VexDesignController (F4 endpoint y SSE)', () => {
           draft: sampleDraft() as any,
         });
       });
-      expect(planFeatures.assertIncludes).toHaveBeenCalledWith('vexi_editor', ctx.store_id);
+      expect(planFeatures.assertIncludes).toHaveBeenCalledWith('vex_editor', ctx.store_id);
       expect(chatService.createDesignStreamIntent).toHaveBeenCalled();
     });
   });

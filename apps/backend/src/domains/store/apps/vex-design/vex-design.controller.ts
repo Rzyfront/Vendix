@@ -55,7 +55,7 @@ export class VexDesignController {
     private readonly design: VexDesignService,
     private readonly chatService: AIChatService,
     private readonly responseService: ResponseService,
-    // QUI-1092: plan switch `vexi_editor_enabled`; absent = fail-open.
+    // QUI-1092: plan switch `vex_editor_enabled`; absent = fail-open.
     @Optional() private readonly planFeatures?: PlanFeatureGateService,
   ) {}
 
@@ -73,10 +73,10 @@ export class VexDesignController {
   ) {
     const kind = this.requireDesignKind(rawKind);
     const { storeId, userId } = this.requireActor();
-    // QUI-1092: the button stays visible on every plan; designing with Vexi
+    // QUI-1092: the button stays visible on every plan; designing with Vex
     // needs the plan switch (403 PLAN_MODULE_NOT_INCLUDED, reason
-    // 'vexi_editor', with the plans that include it).
-    await this.planFeatures?.assertIncludes('vexi_editor', storeId);
+    // 'vex_editor', with the plans that include it).
+    await this.planFeatures?.assertIncludes('vex_editor', storeId);
 
     // `conversation_id` es opcional en el DTO: o llega una conversación de Vex
     // perteneciente a esta tienda o se crea una nueva marcada como superficie

@@ -15,7 +15,13 @@ import {
   failureOfRun,
   validateAiStepAnswer,
 } from './workflow-ai-step.logic';
-import { AI_STEP_PAUSED_REASON, AiStepRow } from './workflow-ai-step.service';
+import {
+  AI_STEP_PAUSE_MAX_RECHECK_MS,
+  AI_STEP_PAUSE_RECHECK_MS,
+  AI_STEP_PAUSED_REASON,
+  AiStepRow,
+  aiStepPauseDelayMs,
+} from './workflow-ai-step.service';
 
 const user = (user_id: number) => ({ kind: 'user' as const, user_id });
 const manager = { kind: 'role' as const, role_key: 'manager' };
@@ -398,14 +404,26 @@ describe('Paso de IA — motor (P6.1)', () => {
       expect(alert?.payload.message).toContain('Paso de IA en pausa');
       const requeued = outbox('ai_step').filter((r) => r.id !== first.id);
       expect(requeued).toHaveLength(1);
-      expect(requeued[0].payload).toEqual(first.payload);
+      expect(requeued[0].payload).toEqual({ ...first.payload, pause_attempt: 1 });
       expect(requeued[0].available_at.getTime()).toBeGreaterThan(Date.now() + 50 * 60_000);
+      expect(requeued[0].available_at.getTime()).toBeLessThanOrEqual(Date.now() + 60 * 60_000);
 
-      // Checked again while still paused: no second notice.
-      await runStep({ ...first, id: requeued[0].id });
+      // Checked again while still paused: no second notice, longer wait.
+      await runStep({ ...first, id: requeued[0].id, payload: requeued[0].payload });
       expect(pausedEvents(id)).toHaveLength(1);
       expect(outbox('notify').filter((r) => r.instance_id === id)).toHaveLength(1);
       expect(kit.aiGateway.run).not.toHaveBeenCalled();
+      const second = outbox('ai_step').filter((r) => r.id !== first.id && r.id !== requeued[0].id);
+      expect(second).toHaveLength(1);
+      expect(second[0].payload.pause_attempt).toBe(2);
+      expect(second[0].available_at.getTime()).toBeGreaterThan(Date.now() + 110 * 60_000);
+    });
+
+    it('la espera entre chequeos crece hasta 24 h y no pasa de ahí', () => {
+      const hours = [0, 1, 2, 3, 4, 5, 6, 30].map((n) => aiStepPauseDelayMs(n) / 3_600_000);
+      expect(hours).toEqual([1, 2, 4, 8, 16, 24, 24, 24]);
+      expect(AI_STEP_PAUSE_MAX_RECHECK_MS).toBe(24 * 3_600_000);
+      expect(aiStepPauseDelayMs(-1)).toBe(AI_STEP_PAUSE_RECHECK_MS);
     });
 
     it('al mejorar el plan el paso reanuda solo y escribe la respuesta de la IA', async () => {

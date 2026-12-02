@@ -81,9 +81,13 @@ interface PlanFormControls {
   is_ai_plan: FormControl<boolean>;
   /** QUI-680b: tri-state selector, mapped to `electronic_emission_enabled`. */
   electronic_emission: FormControl<ElectronicEmissionOption>;
-  /** QUI-1092: plan switches, same pattern as the emission. */
-  ai_workflow_nodes_enabled: FormControl<boolean>;
-  vexi_editor_enabled: FormControl<boolean>;
+  /**
+   * QUI-1092: plan switches, same pattern as the emission. The AI workflow
+   * switch is NOT here: it is the existing «Incluye» item
+   * `flujos-automatizados-impulsados-con-ia` of `feature_matrix`.
+   */
+  vex_editor_enabled: FormControl<boolean>;
+  auto_accounting_enabled: FormControl<boolean>;
   sort_order: FormControl<number>;
   is_default: FormControl<boolean>;
 }
@@ -329,31 +333,33 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
             </h2>
             <p class="text-xs text-text-secondary">
               Todos los planes ven todos los módulos. Con un interruptor apagado la función se ve,
-              y al usarla aparece el aviso de mejorar el plan.
+              y al usarla aparece el aviso de mejorar el plan. Los flujos automatizados con IA
+              (nodos de IA y Vex en el editor de flujos) se encienden con el ítem «Flujos
+              Automatizados impulsados con IA» de la pestaña «Incluye».
             </p>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div class="flex items-start gap-2">
                 <app-toggle
-                  formControlName="ai_workflow_nodes_enabled"
-                  data-testid="plan-switch-ai-workflow-nodes"
+                  formControlName="vex_editor_enabled"
+                  data-testid="plan-switch-vex-editor"
                 ></app-toggle>
                 <div class="flex flex-col">
-                  <span class="text-sm text-text-primary">Nodos de IA en flujos</span>
+                  <span class="text-sm text-text-primary">Vex en los editores de diseño</span>
                   <span class="text-xs text-text-secondary">
-                    LLM, transcripción de audio, voz y modelos de decisión. Apagado: los flujos se
-                    conservan y sus pasos de IA quedan en pausa.
+                    Diseñar apps y páginas conversando con Vex.
                   </span>
                 </div>
               </div>
               <div class="flex items-start gap-2">
                 <app-toggle
-                  formControlName="vexi_editor_enabled"
-                  data-testid="plan-switch-vexi-editor"
+                  formControlName="auto_accounting_enabled"
+                  data-testid="plan-switch-auto-accounting"
                 ></app-toggle>
                 <div class="flex flex-col">
-                  <span class="text-sm text-text-primary">Vexi en los editores de diseño</span>
+                  <span class="text-sm text-text-primary">Contabilidad automática</span>
                   <span class="text-xs text-text-secondary">
-                    Diseñar apps (y flujos) conversando con Vexi.
+                    Ventas, compras, pagos y producción generan su asiento solos. Apagado: no se
+                    crean asientos automáticos; la contabilidad manual sigue disponible.
                   </span>
                 </div>
               </div>
@@ -645,9 +651,9 @@ export class PlanFormComponent {
     is_ai_plan: this.fb.nonNullable.control(false),
     // QUI-680b: a new plan starts «Sin definir» (NULL never restricts).
     electronic_emission: this.fb.nonNullable.control<ElectronicEmissionOption>('undefined'),
-    // QUI-1092: same defaults as the columns (AI nodes off, Vexi on).
-    ai_workflow_nodes_enabled: this.fb.nonNullable.control(false),
-    vexi_editor_enabled: this.fb.nonNullable.control(true),
+    // QUI-1092: same defaults as the columns (Vex on, automatic accounting off).
+    vex_editor_enabled: this.fb.nonNullable.control(true),
+    auto_accounting_enabled: this.fb.nonNullable.control(false),
     sort_order: this.fb.nonNullable.control(0, [Validators.min(0)]),
     is_default: this.fb.nonNullable.control(false),
   });
@@ -816,8 +822,8 @@ export class PlanFormComponent {
             is_popular: plan.is_popular,
             is_ai_plan: plan.is_ai_plan ?? false,
             electronic_emission: emissionOptionFor(plan.electronic_emission_enabled),
-            ai_workflow_nodes_enabled: plan.ai_workflow_nodes_enabled === true,
-            vexi_editor_enabled: plan.vexi_editor_enabled !== false,
+            vex_editor_enabled: plan.vex_editor_enabled !== false,
+            auto_accounting_enabled: plan.auto_accounting_enabled === true,
             sort_order: plan.sort_order ?? 0,
             is_default: plan.is_default,
           },

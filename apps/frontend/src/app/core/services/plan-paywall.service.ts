@@ -21,7 +21,7 @@ export interface PlanModuleDenialDetails {
  *
  * QUI-1092: no plan hides or blocks a module; the paywall opens only when the
  * user USES a feature whose plan switch is off (emission, AI workflow nodes,
- * Vexi in the editors). Two entry points feed the same `PlanLock` shape, built
+ * Vex in the design editors). Two entry points feed the same `PlanLock` shape, built
  * from backend data so the copy never comes from a local list:
  *   - `requireFeature(feature)`: before the action, from the access-gate
  *     switches (`plan.switches`, `plan.switch_offers`). Always opens.

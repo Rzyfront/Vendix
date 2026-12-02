@@ -18,9 +18,11 @@ const DENIAL_MESSAGES: Record<
   (planName: string, options: string) => string
 > = {
   ai_workflow_nodes: (planName, options) =>
-    `Tu plan ${planName} no incluye los nodos de IA en flujos (LLM, transcripción de audio, voz y modelos de decisión). Tus flujos se conservan y sus pasos de IA quedan en pausa; para publicarlos o ejecutarlos, cambia a un plan que los incluya${options}.`,
-  vexi_editor: (planName, options) =>
-    `Tu plan ${planName} no incluye Vexi en los editores de diseño. Para diseñar con Vexi, cambia a un plan que la incluya${options}.`,
+    `Tu plan ${planName} no incluye los flujos automatizados impulsados con IA (nodos de IA y Vex en el editor de flujos). Tus flujos se conservan y sus pasos de IA quedan en pausa; para publicarlos o ejecutarlos, cambia a un plan que los incluya${options}.`,
+  vex_editor: (planName, options) =>
+    `Tu plan ${planName} no incluye Vex en los editores de diseño de apps y páginas. Para diseñar con Vex, cambia a un plan que lo incluya${options}.`,
+  auto_accounting: (planName, options) =>
+    `Tu plan ${planName} no incluye la contabilidad automática. Puedes seguir registrando tus asientos a mano; para que se generen solos, cambia a un plan que la incluya${options}.`,
 };
 
 /**
@@ -49,6 +51,31 @@ export class PlanFeatureGateService {
     storeId: number | null | undefined,
   ): Promise<boolean> {
     return (await this.resolve(feature, storeId)).enabled;
+  }
+
+  /**
+   * Organization-level events (no store): union rule of
+   * `PlanAccessService.switchesForOrganization`, the switch restricts only
+   * when EVERY active store of the organization has it off. Never throws.
+   */
+  async isEnabledForOrganization(
+    feature: PlanFeature,
+    organizationId: number | null | undefined,
+  ): Promise<boolean> {
+    if (!organizationId) return true;
+    try {
+      const switches = await this.planAccess.switchesForOrganization(
+        Number(organizationId),
+      );
+      return switches[PLAN_FEATURE_SWITCH[feature]] !== false;
+    } catch (error) {
+      this.logger.warn(
+        `plan feature gate fail-open feature=${feature} organization=${organizationId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return true;
+    }
   }
 
   /** Throws `PLAN_MODULE_NOT_INCLUDED` (403) when the switch is off. */

@@ -14,9 +14,11 @@ import {
  *
  * QUI-1092: no plan hides or blocks a module, so this seed no longer writes
  * `plan_module_rules`. Plans differ only by their switches
- * (`electronic_emission_enabled`, `ai_workflow_nodes_enabled`,
- * `vexi_editor_enabled`). Production already has these plans (created from
- * the super-admin UI) and gets its switches from migrations
+ * (`electronic_emission_enabled`, `vex_editor_enabled`,
+ * `auto_accounting_enabled` columns, and `ai_workflow_nodes_enabled`, derived
+ * from the `feature_matrix` key `flujos-automatizados-impulsados-con-ia`,
+ * present only in IA Business). Production already has these plans (created
+ * from the super-admin UI) and gets its switches from migrations
  * 20270115120000 and 20270117090000. This file is registered only in
  * `prisma/seed.ts`, never in `seed-production.ts`: it must not touch
  * production rows.
@@ -136,8 +138,13 @@ interface CommercialPlan {
    * line (Empresarial Pro and IA Business emit), never a runtime constant.
    */
   electronic_emission_enabled: boolean;
-  /** QUI-1092: AI nodes in workflows; on only in IA Business. */
-  ai_workflow_nodes_enabled: boolean;
+  /**
+   * QUI-1092: automatic journal entries (addendum table): off in Impulsa and
+   * Emprendedor, on in Empresarial Pro and IA Business. The AI workflow
+   * switch is NOT a field: it comes from the `feature_matrix` key
+   * `flujos-automatizados-impulsados-con-ia`.
+   */
+  auto_accounting_enabled: boolean;
   feature_matrix: Prisma.InputJsonValue;
 }
 
@@ -153,7 +160,7 @@ const COMMERCIAL_PLANS: CommercialPlan[] = [
     is_ai_plan: false,
     is_popular: false,
     electronic_emission_enabled: false,
-    ai_workflow_nodes_enabled: false,
+    auto_accounting_enabled: false,
     feature_matrix: [
       { key: 'usuarios-limitados-a-1-por-sesion', label: 'Usuarios limitados a 1 por sesión', enabled: true },
       { key: 'industrias-limitadas-a-2-por-tienda', label: 'Industrias limitadas a 2 por tienda', enabled: true },
@@ -172,7 +179,7 @@ const COMMERCIAL_PLANS: CommercialPlan[] = [
     is_ai_plan: false,
     is_popular: false,
     electronic_emission_enabled: false,
-    ai_workflow_nodes_enabled: false,
+    auto_accounting_enabled: false,
     feature_matrix: [
       { key: 'usuarios-ilimitados', label: 'Usuarios ilimitados', enabled: true },
       { key: 'industrias-ilimitadas', label: 'Industrias ilimitadas', enabled: true },
@@ -192,7 +199,7 @@ const COMMERCIAL_PLANS: CommercialPlan[] = [
     is_ai_plan: false,
     is_popular: true,
     electronic_emission_enabled: true,
-    ai_workflow_nodes_enabled: false,
+    auto_accounting_enabled: true,
     feature_matrix: [
       { key: 'todo-lo-de-emprendedor', label: 'Todo lo de Emprendedor', enabled: true },
       { key: 'facturacion-electronica-ilimitada', label: 'Facturación electrónica ilimitada', enabled: true },
@@ -211,7 +218,7 @@ const COMMERCIAL_PLANS: CommercialPlan[] = [
     is_ai_plan: true,
     is_popular: false,
     electronic_emission_enabled: true,
-    ai_workflow_nodes_enabled: true,
+    auto_accounting_enabled: true,
     feature_matrix: [
       { key: 'todo-lo-de-empresarial-pro', label: 'Todo lo de Empresarial Pro', enabled: true },
       { key: 'herramientas-y-agentes-de-ia-x100', label: 'Herramientas y Agentes de IA x100', enabled: true },
@@ -259,22 +266,39 @@ export async function seedPlanCommercialLines(
         code: plan.code,
         ...data,
         electronic_emission_enabled: plan.electronic_emission_enabled,
-        ai_workflow_nodes_enabled: plan.ai_workflow_nodes_enabled,
+        auto_accounting_enabled: plan.auto_accounting_enabled,
       },
     });
     // T11 — the entitlement rows follow the JSON this seed rewrites.
     await syncSeedPlanAIEntitlements(client, saved.id, data.ai_feature_flags);
   }
 
-  // Quarterly/annual copies of a line take the emission flag of their line
-  // only while it is still NULL, so a re-seed never overwrites a value changed
-  // from the super-admin panel.
+  // Quarterly/annual copies of a line take the switches of their line:
+  //   - emission only while it is still NULL (QUI-680b);
+  //   - QUI-1092 `auto_accounting_enabled` / `vex_editor_enabled`: the value
+  //     stored on the line's monthly plan (what Super Admin left there), so a
+  //     re-seed never overwrites a group decision taken from the panel and a
+  //     copy never stays on the column default. The AI workflow switch needs
+  //     nothing here: a line plan without the feature_matrix key follows its
+  //     line (`aiWorkflowNodesFromFeatureMatrix`).
+  const lineMains = new Map(
+    (
+      await client.subscription_plans.findMany({
+        where: { code: { in: COMMERCIAL_PLANS.map((plan) => plan.code) } },
+        select: {
+          code: true,
+          auto_accounting_enabled: true,
+          vex_editor_enabled: true,
+        },
+      })
+    ).map((row) => [row.code, row]),
+  );
   const plans = await client.subscription_plans.findMany({
     where: {
       archived_at: null,
       is_promotional: false,
       plan_type: { not: 'promotional' },
-      electronic_emission_enabled: null,
+      code: { notIn: COMMERCIAL_PLANS.map((plan) => plan.code) },
     },
     select: { id: true, code: true },
   });
@@ -287,6 +311,15 @@ export async function seedPlanCommercialLines(
     await client.subscription_plans.updateMany({
       where: { id: plan.id, electronic_emission_enabled: null },
       data: { electronic_emission_enabled: lineSeed.electronic_emission_enabled },
+    });
+    const main = lineMains.get(lineSeed.code);
+    await client.subscription_plans.update({
+      where: { id: plan.id },
+      data: {
+        auto_accounting_enabled:
+          main?.auto_accounting_enabled ?? lineSeed.auto_accounting_enabled,
+        vex_editor_enabled: main?.vex_editor_enabled ?? true,
+      },
     });
   }
 

@@ -59,8 +59,8 @@ const REQUIRED_COLUMNS = [
   'subscription_plans.electronic_emission_enabled',
   // --- Interruptores por plan (20270117090000, QUI-1092) ---
   // Mismo motivo: todo SELECT de subscription_plans los nombra.
-  'subscription_plans.ai_workflow_nodes_enabled',
-  'subscription_plans.vexi_editor_enabled',
+  'subscription_plans.vex_editor_enabled',
+  'subscription_plans.auto_accounting_enabled',
   // --- Sesión de producción del día y planta por defecto (20270112120000) ---
   // Todo movimiento de inventario, toda orden de producción y las plantas
   // nombran estas columnas en su SELECT/RETURNING: sin la migración, mover

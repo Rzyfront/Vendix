@@ -117,7 +117,7 @@ export const subscriptionPaywallInterceptor: HttpInterceptorFn = (req, next) => 
         }
 
         // Plan switch off (QUI-680b emission, QUI-1092 AI workflow nodes and
-        // Vexi in the editors): no plan blocks a module, but using a feature
+        // Vex in the design editors): no plan blocks a module, but using a feature
         // the plan turns off answers this code. Upgrade paywall (feature,
         // plans that include it, «Ver planes y mejorar»), once per feature
         // per session. Re-thrown like the rest.

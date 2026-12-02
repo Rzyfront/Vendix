@@ -13052,16 +13052,18 @@ model subscription_plans {
   /// Configuring the fiscal onboarding is never blocked by the plan.
   /// Decides emission only. Since QUI-1092 no plan blocks a module screen.
   electronic_emission_enabled Boolean?
-  /// QUI-1092: AI nodes in workflows (LLM, audio transcription, voice,
-  /// decision/classification models). false = visible but publishing/running
-  /// them answers 403 PLAN_MODULE_NOT_INCLUDED (reason 'ai_workflow_nodes');
-  /// existing flows are never deleted, their AI nodes stay paused.
-  /// Default false; true on IA Business (migration 20270117090000).
-  ai_workflow_nodes_enabled Boolean                        @default(false)
-  /// QUI-1092: Vexi integrated in the design editors (app editor, workflow
-  /// editor design). false = visible but answers 403 (reason 'vexi_editor').
-  /// Default true on every plan.
-  vexi_editor_enabled     Boolean                         @default(true)
+  /// QUI-1092: Vex integrated in the design editors (apps and pages only;
+  /// workflows follow the feature_matrix key
+  /// 'flujos-automatizados-impulsados-con-ia', exposed as
+  /// ai_workflow_nodes_enabled, never a column). false = visible but answers
+  /// 403 (reason 'vex_editor'). Default true on every plan.
+  vex_editor_enabled      Boolean                         @default(true)
+  /// QUI-1092: automatic journal entries of the business flows (sales,
+  /// purchases, payments, production...). false = no automatic entry is
+  /// created; manual accounting stays available, the module is never hidden.
+  /// Default false for new plans; migration 20270117090000 backfills true on
+  /// every existing plan except the Vendix Impulsa and Emprendedor lines.
+  auto_accounting_enabled Boolean                         @default(false)
   sort_order              Int                             @default(0)
   is_default              Boolean                         @default(false)
   plan_group_code         String?                         @db.VarChar(64)

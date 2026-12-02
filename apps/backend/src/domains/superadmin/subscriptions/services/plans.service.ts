@@ -319,12 +319,13 @@ export class PlansService {
       is_ai_plan: dto.is_ai_plan ?? false,
       // QUI-680b: omitted = NULL ("not defined", never restricts the emission).
       electronic_emission_enabled: dto.electronic_emission_enabled ?? null,
-      // QUI-1092: omitted = the column default (AI nodes off, Vexi on).
-      ...(typeof dto.ai_workflow_nodes_enabled === 'boolean' && {
-        ai_workflow_nodes_enabled: dto.ai_workflow_nodes_enabled,
+      // QUI-1092: omitted = the column default (Vex on, automatic
+      // accounting off). The AI workflow switch lives in `feature_matrix`.
+      ...(typeof dto.vex_editor_enabled === 'boolean' && {
+        vex_editor_enabled: dto.vex_editor_enabled,
       }),
-      ...(typeof dto.vexi_editor_enabled === 'boolean' && {
-        vexi_editor_enabled: dto.vexi_editor_enabled,
+      ...(typeof dto.auto_accounting_enabled === 'boolean' && {
+        auto_accounting_enabled: dto.auto_accounting_enabled,
       }),
       sort_order: dto.sort_order ?? 0,
       parent_plan_id: dto.parent_plan_id || null,
@@ -854,11 +855,11 @@ export class PlansService {
         electronic_emission_enabled: dto.electronic_emission_enabled,
       }),
       // QUI-1092: `undefined` keeps the stored value.
-      ...(typeof dto.ai_workflow_nodes_enabled === 'boolean' && {
-        ai_workflow_nodes_enabled: dto.ai_workflow_nodes_enabled,
+      ...(typeof dto.vex_editor_enabled === 'boolean' && {
+        vex_editor_enabled: dto.vex_editor_enabled,
       }),
-      ...(typeof dto.vexi_editor_enabled === 'boolean' && {
-        vexi_editor_enabled: dto.vexi_editor_enabled,
+      ...(typeof dto.auto_accounting_enabled === 'boolean' && {
+        auto_accounting_enabled: dto.auto_accounting_enabled,
       }),
       ...(dto.sort_order !== undefined && { sort_order: dto.sort_order }),
       ...(dto.parent_plan_id !== undefined && {
@@ -1003,11 +1004,11 @@ export class PlansService {
                     dto.electronic_emission_enabled !== undefined
                       ? dto.electronic_emission_enabled
                       : existing.electronic_emission_enabled,
-                  ai_workflow_nodes_enabled:
-                    dto.ai_workflow_nodes_enabled ??
-                    existing.ai_workflow_nodes_enabled,
-                  vexi_editor_enabled:
-                    dto.vexi_editor_enabled ?? existing.vexi_editor_enabled,
+                  vex_editor_enabled:
+                    dto.vex_editor_enabled ?? existing.vex_editor_enabled,
+                  auto_accounting_enabled:
+                    dto.auto_accounting_enabled ??
+                    existing.auto_accounting_enabled,
                   sort_order: dto.sort_order ?? existing.sort_order,
                   parent_plan_id: dto.parent_plan_id ?? existing.parent_plan_id,
                   details_md:

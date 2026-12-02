@@ -1,6 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
-import { PLAN_SWITCH_KEYS, PlanSwitchKey, PlanSwitches } from './plan-modules';
+import {
+  PLAN_SWITCH_KEYS,
+  PlanSwitchKey,
+  PlanSwitches,
+  aiWorkflowNodesFromFeatureMatrix,
+} from './plan-modules';
 
 /** Public catalog data of a plan offered in the paywall. */
 export interface PlanOffer {
@@ -35,9 +40,13 @@ export function undefinedSwitches(): PlanSwitches {
 }
 
 /**
- * QUI-1092: the switches of every plan (`PLAN_SWITCH_KEYS`, columns of
- * `subscription_plans` edited from Super Admin → Planes) and the plans the
- * customer can buy with a switch on (paywall offers).
+ * QUI-1092: the switches of every plan (`PLAN_SWITCH_KEYS`, edited from
+ * Super Admin → Planes) and the plans the customer can buy with a switch on
+ * (paywall offers). `electronic_emission_enabled`, `vex_editor_enabled` and
+ * `auto_accounting_enabled` are columns of `subscription_plans`;
+ * `ai_workflow_nodes_enabled` is derived from the existing `feature_matrix`
+ * key `flujos-automatizados-impulsados-con-ia`
+ * (`aiWorkflowNodesFromFeatureMatrix`), never from a column.
  *
  * Replaces `PlanModuleRulesService`: the `plan_module_rules` matrix is no
  * longer read (no plan hides or blocks a module). In-memory snapshot per
@@ -162,8 +171,9 @@ export class PlanSwitchesService {
         resellable: true,
         sort_order: true,
         electronic_emission_enabled: true,
-        ai_workflow_nodes_enabled: true,
-        vexi_editor_enabled: true,
+        feature_matrix: true,
+        vex_editor_enabled: true,
+        auto_accounting_enabled: true,
       },
     });
     const plans = new Map<string, PlanRow>();
@@ -180,8 +190,12 @@ export class PlanSwitchesService {
         sort_order: plan.sort_order,
         switches: {
           electronic_emission_enabled: plan.electronic_emission_enabled ?? null,
-          ai_workflow_nodes_enabled: plan.ai_workflow_nodes_enabled ?? null,
-          vexi_editor_enabled: plan.vexi_editor_enabled ?? null,
+          ai_workflow_nodes_enabled: aiWorkflowNodesFromFeatureMatrix(
+            plan.feature_matrix,
+            plan.code,
+          ),
+          vex_editor_enabled: plan.vex_editor_enabled ?? null,
+          auto_accounting_enabled: plan.auto_accounting_enabled ?? null,
         },
       });
     }

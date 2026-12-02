@@ -2,9 +2,11 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import * as planModules from './plan-modules';
 import {
+  AI_WORKFLOWS_FEATURE_KEY,
   PLAN_FEATURE_SWITCH,
   PLAN_MODULE_FAMILIES,
   PLAN_SWITCH_KEYS,
+  aiWorkflowNodesFromFeatureMatrix,
   planLineForCode,
   planModuleFamily,
 } from './plan-modules';
@@ -58,17 +60,41 @@ describe('plan-modules — QUI-1092: no module matrix, only switches', () => {
     expect(PLAN_SWITCH_KEYS).toEqual([
       'electronic_emission_enabled',
       'ai_workflow_nodes_enabled',
-      'vexi_editor_enabled',
+      'vex_editor_enabled',
+      'auto_accounting_enabled',
     ]);
     expect(PLAN_FEATURE_SWITCH).toEqual({
       ai_workflow_nodes: 'ai_workflow_nodes_enabled',
-      vexi_editor: 'vexi_editor_enabled',
+      vex_editor: 'vex_editor_enabled',
+      auto_accounting: 'auto_accounting_enabled',
     });
+    expect(AI_WORKFLOWS_FEATURE_KEY).toBe('flujos-automatizados-impulsados-con-ia');
+  });
+
+  it('ai_workflow_nodes_enabled comes from the existing feature_matrix key', () => {
+    const on = [{ key: AI_WORKFLOWS_FEATURE_KEY, label: 'Flujos Automatizados impulsados con IA', enabled: true }];
+    const off = [{ ...on[0], enabled: false }];
+    // Declared key wins, any plan, array or legacy object shape.
+    expect(aiWorkflowNodesFromFeatureMatrix(on, 'emprendedor-pro-monthly')).toBe(true);
+    expect(aiWorkflowNodesFromFeatureMatrix(off, 'ia-business')).toBe(false);
+    expect(aiWorkflowNodesFromFeatureMatrix(off, 'trial-default')).toBe(false);
+    expect(aiWorkflowNodesFromFeatureMatrix({ [AI_WORKFLOWS_FEATURE_KEY]: true }, 'x')).toBe(true);
+    expect(aiWorkflowNodesFromFeatureMatrix({ [AI_WORKFLOWS_FEATURE_KEY]: { enabled: false } }, 'x')).toBe(false);
+    // Absent key: commercial line → ticket default (on only in IA Business).
+    expect(aiWorkflowNodesFromFeatureMatrix([], 'vendix-impulsa')).toBe(false);
+    expect(aiWorkflowNodesFromFeatureMatrix([], 'empresarial-pro-annual')).toBe(false);
+    expect(aiWorkflowNodesFromFeatureMatrix([], 'ia-business-quarterly')).toBe(true);
+    // Absent key outside the lines (trial, exclusive, promo, legacy): never restricts.
+    expect(aiWorkflowNodesFromFeatureMatrix({ pos: true }, 'trial-default')).toBeNull();
+    expect(aiWorkflowNodesFromFeatureMatrix(null, 'acceso-exclusivo-annual')).toBeNull();
+    expect(aiWorkflowNodesFromFeatureMatrix([], null)).toBeNull();
   });
 
   it('every feature has paywall copy', () => {
-    expect(planModuleFamily('ai_workflow_nodes')?.name).toBe('Nodos de IA en flujos');
-    expect(planModuleFamily('vexi_editor')?.name).toBe('Vexi en los editores de diseño');
+    expect(planModuleFamily('ai_workflow_nodes')?.name).toBe('Flujos automatizados impulsados con IA');
+    expect(planModuleFamily('vex_editor')?.name).toBe('Vex en los editores de diseño');
+    expect(planModuleFamily('vex_editor')?.value).not.toMatch(/vexi|flujo/i);
+    expect(planModuleFamily('auto_accounting')?.name).toBe('Contabilidad automática');
     expect(planModuleFamily('invoicing')?.name).toBe('Facturación electrónica');
     expect(planModuleFamily('payroll')?.name).toBe('Nómina');
     const ids = PLAN_MODULE_FAMILIES.map((family) => family.id);
@@ -79,14 +105,20 @@ describe('plan-modules — QUI-1092: no module matrix, only switches', () => {
     const sql = readFileSync(SWITCH_MIGRATION, 'utf8');
     expect(sql).toMatch(/-- DATA IMPACT:/);
     expect(sql).toMatch(
-      /ADD COLUMN "ai_workflow_nodes_enabled" BOOLEAN NOT NULL DEFAULT FALSE/,
+      /ADD COLUMN IF NOT EXISTS "vex_editor_enabled" BOOLEAN NOT NULL DEFAULT TRUE/,
     );
     expect(sql).toMatch(
-      /ADD COLUMN IF NOT EXISTS "vexi_editor_enabled" BOOLEAN NOT NULL DEFAULT TRUE/,
+      /ADD COLUMN "auto_accounting_enabled" BOOLEAN NOT NULL DEFAULT FALSE/,
     );
     // The backfill runs only when the column is new (never overwrites an admin edit).
     expect(sql).toMatch(/IF NOT EXISTS \(\s*SELECT 1\s+FROM information_schema\.columns/);
-    expect(sql).toMatch(/SET "ai_workflow_nodes_enabled" = TRUE\s+WHERE "plan_group_code" = 'ia-business'\s+OR "code" LIKE 'ia-business%'/);
+    // Off only in Impulsa and Emprendedor; every other existing plan keeps it.
+    expect(sql).toMatch(
+      /SET "auto_accounting_enabled" = TRUE\s+WHERE NOT \(\s*"name" IN \('Vendix Impulsa', 'Emprendedor'\)/,
+    );
+    // No column for the AI workflow switch, nothing named Vexi.
+    expect(sql).not.toMatch(/ADD COLUMN[^;]*ai_workflow_nodes_enabled/);
+    expect(sql).not.toMatch(/vexi/i);
     const statements = sql
       .split('\n')
       .filter((line) => !line.trim().startsWith('--'))

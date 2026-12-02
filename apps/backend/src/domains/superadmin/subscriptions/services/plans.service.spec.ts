@@ -622,16 +622,18 @@ describe('PlansService', () => {
     });
   });
 
-  describe('QUI-1092 interruptores ai_workflow_nodes_enabled y vexi_editor_enabled', () => {
-    it('create sin interruptores ⇒ no los envía (default de columna: IA apagada, Vexi encendida)', async () => {
+  describe('QUI-1092 interruptores vex_editor_enabled y auto_accounting_enabled (flujos con IA = clave del feature_matrix)', () => {
+    it('create sin interruptores ⇒ no los envía (default de columna: Vex encendido, contabilidad automática apagada)', async () => {
       prisma.subscription_plans.findUnique.mockResolvedValue(null);
       prisma.subscription_plans.create.mockResolvedValue(planFixture());
 
       await service.create({ code: 'pro', name: 'Pro', base_price: 1 } as any);
 
       const args = prisma.subscription_plans.create.mock.calls[0][0];
+      expect(args.data).not.toHaveProperty('vex_editor_enabled');
+      expect(args.data).not.toHaveProperty('auto_accounting_enabled');
+      // No column for the AI workflow switch.
       expect(args.data).not.toHaveProperty('ai_workflow_nodes_enabled');
-      expect(args.data).not.toHaveProperty('vexi_editor_enabled');
     });
 
     it('create con interruptores los persiste en todos los ciclos', async () => {
@@ -640,20 +642,20 @@ describe('PlansService', () => {
       await service.create({
         code: 'biz',
         name: 'Biz',
-        ai_workflow_nodes_enabled: true,
-        vexi_editor_enabled: false,
+        vex_editor_enabled: false,
+        auto_accounting_enabled: true,
         pricings: [
           { billing_cycle: 'monthly', price: 1, is_default: true },
           { billing_cycle: 'annual', price: 10, is_default: false },
         ],
       } as any);
       const rows = tx.subscription_plans.create.mock.calls.map((call: any) => [
-        call[0].data.ai_workflow_nodes_enabled,
-        call[0].data.vexi_editor_enabled,
+        call[0].data.vex_editor_enabled,
+        call[0].data.auto_accounting_enabled,
       ]);
       expect(rows).toEqual([
-        [true, false],
-        [true, false],
+        [false, true],
+        [false, true],
       ]);
       expect(rulesCache.invalidate).toHaveBeenCalledTimes(1);
     });
@@ -662,15 +664,15 @@ describe('PlansService', () => {
       prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
 
       await service.update(1, {
-        ai_workflow_nodes_enabled: true,
-        vexi_editor_enabled: false,
+        vex_editor_enabled: false,
+        auto_accounting_enabled: true,
       } as any);
 
       const args = tx.subscription_plans.updateMany.mock.calls[0][0];
       expect(args.where.plan_group_code).toBe('pro');
       expect(args.data).toMatchObject({
-        ai_workflow_nodes_enabled: true,
-        vexi_editor_enabled: false,
+        vex_editor_enabled: false,
+        auto_accounting_enabled: true,
       });
       expect(rulesCache.invalidate).toHaveBeenCalledTimes(1);
     });
@@ -681,13 +683,15 @@ describe('PlansService', () => {
       await service.update(1, { name: 'Pro 2' } as any);
 
       const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.data).not.toHaveProperty('vex_editor_enabled');
+      expect(args.data).not.toHaveProperty('auto_accounting_enabled');
+      // No column for the AI workflow switch.
       expect(args.data).not.toHaveProperty('ai_workflow_nodes_enabled');
-      expect(args.data).not.toHaveProperty('vexi_editor_enabled');
     });
 
     it('un ciclo nuevo hereda los interruptores guardados', async () => {
       prisma.subscription_plans.findUnique.mockResolvedValue(
-        planFixture({ ai_workflow_nodes_enabled: true, vexi_editor_enabled: false }),
+        planFixture({ vex_editor_enabled: false, auto_accounting_enabled: true }),
       );
       tx.subscription_plans.findMany.mockResolvedValue([
         planFixture({ id: 1, code: 'pro', billing_cycle: 'monthly' }),
@@ -701,8 +705,8 @@ describe('PlansService', () => {
         ],
       } as any);
       expect(tx.subscription_plans.create.mock.calls[0][0].data).toMatchObject({
-        ai_workflow_nodes_enabled: true,
-        vexi_editor_enabled: false,
+        vex_editor_enabled: false,
+        auto_accounting_enabled: true,
       });
     });
   });

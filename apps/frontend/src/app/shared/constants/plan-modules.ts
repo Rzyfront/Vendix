@@ -28,19 +28,28 @@
 // ── Plan switches (QUI-680b, QUI-1092) ────────────────────────────────────
 
 /**
- * Columns of `subscription_plans` that tell plans apart. The names are a
- * contract (frontend access gate, QUI-1094): never rename them.
- *   - `electronic_emission_enabled`: emission of electronic documents and
- *     electronic payroll (QUI-680b). Tri-state: `null` never restricts.
- *   - `ai_workflow_nodes_enabled`: AI nodes in workflows (LLM, audio
- *     transcription, voice, decision/classification models).
- *   - `vexi_editor_enabled`: Vexi integrated in the design editors (app
- *     editor, workflow editor design).
+ * Switches that tell plans apart, as the access gate exposes them
+ * (`plan.switches`). The names are a contract (frontend access gate,
+ * QUI-1094): never rename them.
+ *   - `electronic_emission_enabled`: column; emission of electronic documents
+ *     and electronic payroll (QUI-680b). Tri-state: `null` never restricts.
+ *   - `ai_workflow_nodes_enabled`: NOT a column. Derived from the existing
+ *     `subscription_plans.feature_matrix` key
+ *     `flujos-automatizados-impulsados-con-ia` (`AI_WORKFLOWS_FEATURE_KEY`,
+ *     see `aiWorkflowNodesFromFeatureMatrix`). Governs the AI nodes in
+ *     workflows (LLM, audio transcription, voice, decision/classification
+ *     models) AND Vex in the workflow editor.
+ *   - `vex_editor_enabled`: column; Vex in the design editors (apps and
+ *     pages) only, never workflows.
+ *   - `auto_accounting_enabled`: column; automatic journal entries of the
+ *     business flows (sales, production, payments...). Manual accounting is
+ *     never affected.
  */
 export const PLAN_SWITCH_KEYS = [
   'electronic_emission_enabled',
   'ai_workflow_nodes_enabled',
-  'vexi_editor_enabled',
+  'vex_editor_enabled',
+  'auto_accounting_enabled',
 ] as const;
 
 export type PlanSwitchKey = (typeof PLAN_SWITCH_KEYS)[number];
@@ -49,12 +58,64 @@ export type PlanSwitchKey = (typeof PLAN_SWITCH_KEYS)[number];
 export type PlanSwitches = Record<PlanSwitchKey, boolean | null>;
 
 /** Features gated by a QUI-1092 switch (emission keeps its own gate). */
-export type PlanFeature = 'ai_workflow_nodes' | 'vexi_editor';
+export type PlanFeature = 'ai_workflow_nodes' | 'vex_editor' | 'auto_accounting';
 
 export const PLAN_FEATURE_SWITCH: Readonly<Record<PlanFeature, PlanSwitchKey>> = {
   ai_workflow_nodes: 'ai_workflow_nodes_enabled',
-  vexi_editor: 'vexi_editor_enabled',
+  vex_editor: 'vex_editor_enabled',
+  auto_accounting: 'auto_accounting_enabled',
 };
+
+/**
+ * Existing `feature_matrix` key «Flujos Automatizados impulsados con IA»: the
+ * single source of truth of `ai_workflow_nodes_enabled` (no column).
+ */
+export const AI_WORKFLOWS_FEATURE_KEY = 'flujos-automatizados-impulsados-con-ia';
+
+/**
+ * `ai_workflow_nodes_enabled` of a plan, read from its `feature_matrix`.
+ *
+ *   - The key is present (canonical array `[{ key, enabled }]` or the legacy
+ *     object shape `{ [key]: boolean | { enabled } }`): `enabled === true`.
+ *   - The key is absent and the plan belongs to a commercial line
+ *     (`planLineForCode`): the ticket default of the line, «on only in IA
+ *     Business» (`true` for the IA Business line, `false` for the others).
+ *     IA Business carries the key; this only keeps a copy without it from
+ *     losing what it has today.
+ *   - The key is absent on any other plan (trial `trial-default`,
+ *     `acceso-exclusivo*`, promotional, legacy): `null`, never restricts.
+ *     The old module matrix never restricted those plans, so no new block is
+ *     added to what already works. Super Admin can still restrict one by
+ *     adding the key with `enabled: false`.
+ */
+export function aiWorkflowNodesFromFeatureMatrix(
+  featureMatrix: unknown,
+  planCode: string | null | undefined,
+): boolean | null {
+  const declared = featureMatrixValue(featureMatrix, AI_WORKFLOWS_FEATURE_KEY);
+  if (declared !== undefined) return declared;
+  const line = planLineForCode(planCode);
+  return line ? line.id === 'ia_business' : null;
+}
+
+/** `true`/`false` when `key` is declared in the matrix, else `undefined`. */
+function featureMatrixValue(matrix: unknown, key: string): boolean | undefined {
+  if (Array.isArray(matrix)) {
+    const item = matrix.find(
+      (entry) =>
+        !!entry && typeof entry === 'object' && (entry as { key?: unknown }).key === key,
+    ) as { enabled?: unknown } | undefined;
+    return item ? item.enabled === true : undefined;
+  }
+  if (matrix && typeof matrix === 'object' && key in matrix) {
+    const value = (matrix as Record<string, unknown>)[key];
+    if (value && typeof value === 'object') {
+      return (value as { enabled?: unknown }).enabled === true;
+    }
+    return value === true;
+  }
+  return undefined;
+}
 
 // ── Module families (paywall copy only) ───────────────────────────────────
 
@@ -298,15 +359,21 @@ export const PLAN_MODULE_FAMILIES: readonly PlanModuleFamily[] = [
   },
   {
     id: 'ai_workflow_nodes',
-    name: 'Nodos de IA en flujos',
-    value: 'Pasos de IA en tus flujos: LLM, transcripción de audio, voz y modelos de decisión.',
+    name: 'Flujos automatizados impulsados con IA',
+    value: 'Pasos de IA en tus flujos (LLM, transcripción de audio, voz y modelos de decisión) y Vex en el editor de flujos.',
     keys: ['ai_workflow_nodes'],
   },
   {
-    id: 'vexi_editor',
-    name: 'Vexi en los editores de diseño',
-    value: 'Diseña tus apps y tus flujos conversando con Vexi.',
-    keys: ['vexi_editor'],
+    id: 'vex_editor',
+    name: 'Vex en los editores de diseño',
+    value: 'Diseña tus apps y tus páginas conversando con Vex.',
+    keys: ['vex_editor'],
+  },
+  {
+    id: 'auto_accounting',
+    name: 'Contabilidad automática',
+    value: 'Cada venta, compra, pago y producción genera su asiento contable sin que lo registres a mano.',
+    keys: ['auto_accounting'],
   },
 ];
 
