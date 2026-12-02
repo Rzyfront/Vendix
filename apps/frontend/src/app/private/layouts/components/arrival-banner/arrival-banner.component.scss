@@ -111,7 +111,7 @@
 
 /*
  * Phones: hard cap of 60px at rest (padding, border and the X included).
- * Secondary line hidden; names stay truncated on one line.
+ * Title and secondary line stay on one line each, truncated with an ellipsis.
  */
 @media (max-width: 640px) {
   .arrival-banner {
