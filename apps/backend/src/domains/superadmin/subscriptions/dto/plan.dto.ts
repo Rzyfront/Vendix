@@ -298,4 +298,31 @@ export class CreatePlanDto {
   @IsOptional()
   @IsString()
   details_md?: string;
+
+  // --- Tax, terms and API plan (PR A planes) ---
+
+  /**
+   * Tax percentage on the plan price, 0-100 with up to 2 decimals. Omitted on
+   * create = 0 (exempt); omitted on update keeps the stored value.
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(100)
+  tax_rate_pct?: number;
+
+  /**
+   * Terms and conditions the buyer accepts at checkout. `null` or blank = no
+   * terms. Every change of the text bumps `terms_version` server-side.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(50000)
+  terms_text?: string | null;
+
+  /** API plan: the AI quota resolver caps AI at zero. */
+  @IsOptional()
+  @IsBoolean()
+  is_api_plan?: boolean;
 }

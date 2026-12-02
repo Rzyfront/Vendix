@@ -17,6 +17,7 @@ import { SubscriptionResolverService } from '../services/subscription-resolver.s
 import { SubscriptionStateService } from '../services/subscription-state.service';
 import { PromotionalApplyService } from '../services/promotional-apply.service';
 import { SubscriptionBillingProfileService } from '../services/subscription-billing-profile.service';
+import { SubscriptionTermsService } from '../services/subscription-terms.service';
 import { PlatformGatewayService } from '../../../superadmin/subscriptions/gateway/platform-gateway.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
@@ -62,6 +63,7 @@ export class SubscriptionCheckoutController {
     private readonly platformGw: PlatformGatewayService,
     private readonly prisma: GlobalPrismaService,
     private readonly responseService: ResponseService,
+    private readonly terms: SubscriptionTermsService,
   ) {}
 
   /**
@@ -526,11 +528,26 @@ export class SubscriptionCheckoutController {
       );
     }
 
+    // PR A planes — plan terms. Applies to every plan with terms (free ones
+    // too); records who accepted which version before any change happens.
+    const termsAcceptance = await this.terms.assertAndRecordAcceptance({
+      planId: dto.planId,
+      storeId,
+      organizationId: context?.organization_id ?? null,
+      userId: context?.user_id ?? null,
+      accepted: dto.terms_accepted,
+      version: dto.terms_version,
+    });
+
     const acknowledgmentMetadata: Record<string, unknown> = {
       no_refund_acknowledged: dto.no_refund_acknowledged === true,
       no_refund_acknowledged_at:
         dto.no_refund_acknowledged_at ?? new Date().toISOString(),
       acknowledged_user_id: context?.user_id ?? null,
+      ...(termsAcceptance && {
+        terms_acceptance_id: termsAcceptance.id,
+        terms_version: termsAcceptance.terms_version,
+      }),
     };
 
     // S2.1 — Coupon pre-validation. Re-check server-side; reject the commit

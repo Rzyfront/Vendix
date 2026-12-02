@@ -760,6 +760,86 @@ describe('PlansService', () => {
     });
   });
 
+  describe('PR A planes — tax_rate_pct, terms and is_api_plan', () => {
+    it('create without the fields ⇒ 0 % tax, no terms (version 0), not an API plan', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(null);
+      prisma.subscription_plans.create.mockResolvedValue(planFixture());
+
+      await service.create({ code: 'pro', name: 'Pro', base_price: 1 } as any);
+
+      const args = prisma.subscription_plans.create.mock.calls[0][0];
+      expect(args.data.tax_rate_pct).toBe(0);
+      expect(args.data.terms_text).toBeNull();
+      expect(args.data.terms_version).toBe(0);
+      expect(args.data.is_api_plan).toBe(false);
+    });
+
+    it('create with the fields persists them; terms start at version 1', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(null);
+      prisma.subscription_plans.create.mockResolvedValue(planFixture());
+
+      await service.create({
+        code: 'api',
+        name: 'API',
+        base_price: 1,
+        tax_rate_pct: 19,
+        terms_text: '  Términos del plan API  ',
+        is_api_plan: true,
+      } as any);
+
+      const args = prisma.subscription_plans.create.mock.calls[0][0];
+      expect(args.data.tax_rate_pct).toBe(19);
+      expect(args.data.terms_text).toBe('Términos del plan API');
+      expect(args.data.terms_version).toBe(1);
+      expect(args.data.is_api_plan).toBe(true);
+    });
+
+    it('update with new terms text bumps the version for the whole group', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(
+        planFixture({ terms_text: 'v1', terms_version: 1 }),
+      );
+
+      await service.update(1, {
+        terms_text: 'v2',
+        tax_rate_pct: 5,
+        is_api_plan: true,
+      } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.where.plan_group_code).toBe('pro');
+      expect(args.data).toMatchObject({
+        terms_text: 'v2',
+        terms_version: 2,
+        tax_rate_pct: 5,
+        is_api_plan: true,
+      });
+    });
+
+    it('update with the same terms text keeps the version', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(
+        planFixture({ terms_text: 'v1', terms_version: 1 }),
+      );
+
+      await service.update(1, { terms_text: ' v1 ' } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.data).not.toHaveProperty('terms_text');
+      expect(args.data).not.toHaveProperty('terms_version');
+    });
+
+    it('update without the fields keeps the stored values', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
+
+      await service.update(1, { name: 'Pro 2' } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.data).not.toHaveProperty('tax_rate_pct');
+      expect(args.data).not.toHaveProperty('terms_text');
+      expect(args.data).not.toHaveProperty('terms_version');
+      expect(args.data).not.toHaveProperty('is_api_plan');
+    });
+  });
+
   describe('QUI-680b electronic_emission_enabled (tri-state)', () => {
     it('create without the flag ⇒ NULL ("not defined") and invalidates the cache', async () => {
       prisma.subscription_plans.findUnique.mockResolvedValue(null);

@@ -24,6 +24,7 @@ describe('SubscriptionCheckoutController', () => {
       {} as any,
       prismaMock,
       {} as any,
+      {} as any, // terms
     );
   });
 
@@ -199,6 +200,11 @@ function buildHarness(opts: {
     ensureCaptured: jest.fn().mockResolvedValue(undefined),
   };
 
+  // PR A planes — plans without terms: the gate asks for nothing.
+  const terms: any = {
+    assertAndRecordAcceptance: jest.fn().mockResolvedValue(null),
+  };
+
   const controller = new SubscriptionCheckoutController(
     proration,
     billing,
@@ -210,10 +216,12 @@ function buildHarness(opts: {
     platformGw,
     prisma,
     responseService,
+    terms,
   );
 
   return {
     controller,
+    terms,
     ensureOperational,
     transition,
     applyResubscribe,
@@ -283,6 +291,43 @@ describe('SubscriptionCheckoutController.commit — reactivation seam', () => {
       await expect(
         h.controller.commit({ planId: PLAN_ID } as any),
       ).rejects.toThrow(/did not leave store 1 operational/);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // PR A planes — plan terms gate.
+  // -------------------------------------------------------------------------
+  describe('plan terms', () => {
+    it('passes who and which version to the terms gate', async () => {
+      const h = buildHarness({ subState: 'cancelled', invoice: null });
+
+      await h.controller.commit({
+        planId: PLAN_ID,
+        terms_accepted: true,
+        terms_version: 3,
+      } as any);
+
+      expect(h.terms.assertAndRecordAcceptance).toHaveBeenCalledWith({
+        planId: PLAN_ID,
+        storeId: STORE_ID,
+        organizationId: null,
+        userId: 9,
+        accepted: true,
+        version: 3,
+      });
+    });
+
+    it('a refused terms gate stops the commit before any change', async () => {
+      const h = buildHarness({ subState: 'cancelled', invoice: null });
+      h.terms.assertAndRecordAcceptance.mockRejectedValueOnce(
+        new Error('Debes aceptar los términos y condiciones del plan'),
+      );
+
+      await expect(
+        h.controller.commit({ planId: PLAN_ID } as any),
+      ).rejects.toThrow(/términos y condiciones/);
+      expect(h.transition).not.toHaveBeenCalled();
+      expect(h.ensureOperational).not.toHaveBeenCalled();
     });
   });
 

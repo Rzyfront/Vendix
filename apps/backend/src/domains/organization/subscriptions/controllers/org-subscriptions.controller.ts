@@ -28,6 +28,7 @@ import { SubscriptionProrationService } from '../../../store/subscriptions/servi
 import { SubscriptionInvoicePdfService } from '../../../store/subscriptions/services/subscription-invoice-pdf.service';
 import { PromotionalApplyService } from '../../../store/subscriptions/services/promotional-apply.service';
 import { SubscriptionBillingProfileService } from '../../../store/subscriptions/services/subscription-billing-profile.service';
+import { SubscriptionTermsService } from '../../../store/subscriptions/services/subscription-terms.service';
 import { PlatformGatewayService } from '../../../superadmin/subscriptions/gateway/platform-gateway.service';
 import { SkipSubscriptionGate } from '../../../store/subscriptions/decorators/skip-subscription-gate.decorator';
 
@@ -85,6 +86,7 @@ export class OrgSubscriptionsController {
     private readonly platformGw: PlatformGatewayService,
     private readonly prisma: GlobalPrismaService,
     private readonly responseService: ResponseService,
+    private readonly terms: SubscriptionTermsService,
   ) {}
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -583,6 +585,16 @@ export class OrgSubscriptionsController {
         );
       }
 
+      // PR A planes — same plan terms gate as the store-level checkout.
+      const termsAcceptance = await this.terms.assertAndRecordAcceptance({
+        planId: dto.planId,
+        storeId,
+        organizationId: context?.organization_id ?? null,
+        userId: context?.user_id ?? null,
+        accepted: dto.terms_accepted,
+        version: dto.terms_version,
+      });
+
       // Coupon pre-validation.
       let couponCode: string | null = null;
       if (dto.coupon_code && dto.coupon_code.trim()) {
@@ -756,6 +768,10 @@ export class OrgSubscriptionsController {
         no_refund_acknowledged_at:
           dto.no_refund_acknowledged_at ?? new Date().toISOString(),
         acknowledged_user_id: context?.user_id ?? null,
+        ...(termsAcceptance && {
+          terms_acceptance_id: termsAcceptance.id,
+          terms_version: termsAcceptance.terms_version,
+        }),
         initiated_from: 'organization',
       });
 

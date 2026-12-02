@@ -27,6 +27,7 @@ import { SubscriptionWebhookService } from './services/subscription-webhook.serv
 import { SubscriptionProrationService } from './services/subscription-proration.service';
 import { PromotionalApplyService } from './services/promotional-apply.service';
 import { SubscriptionBillingProfileService } from './services/subscription-billing-profile.service';
+import { SubscriptionTermsService } from './services/subscription-terms.service';
 // Prevalidador de identidad del adquiriente, reutilizado TAL CUAL desde el
 // carril de tiendas. Es `@Injectable()` puro —sin Prisma, sin contexto de
 // tienda— así que se declara como provider local en vez de importar
@@ -102,6 +103,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
     PromotionalApplyService,
     CustomerFiscalIdentityValidator,
     SubscriptionBillingProfileService,
+    SubscriptionTermsService,
     PromotionalRulesEvaluator,
     PartnerCommissionsService,
     SubscriptionTrialService,
@@ -156,6 +158,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
     SubscriptionProrationService,
     PromotionalApplyService,
     SubscriptionBillingProfileService,
+    SubscriptionTermsService,
     PartnerCommissionsService,
     SubscriptionTrialService,
     SubscriptionPaymentMethodsService,

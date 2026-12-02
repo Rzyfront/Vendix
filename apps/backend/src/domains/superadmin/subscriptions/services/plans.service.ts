@@ -40,6 +40,10 @@ interface PlanAIWrite {
   overwrite?: Set<string>;
 }
 
+import {
+  resolveTermsCreate,
+  resolveTermsUpdate,
+} from '../utils/plan-terms.util';
 @Injectable()
 export class PlansService {
   private readonly logger = new Logger(PlansService.name);
@@ -351,6 +355,10 @@ export class PlansService {
       sort_order: dto.sort_order ?? 0,
       parent_plan_id: dto.parent_plan_id || null,
       details_md: dto.details_md ?? null,
+      // PR A planes: omitted = 0 % (exempt), no terms, not an API plan.
+      tax_rate_pct: dto.tax_rate_pct ?? 0,
+      ...resolveTermsCreate(dto.terms_text),
+      is_api_plan: dto.is_api_plan ?? false,
     };
   }
 
@@ -822,6 +830,7 @@ export class PlansService {
       (existing.is_promotional || existing.plan_type === 'promotional') &&
       !nextIsPromotional;
     const redemptionCode = this.normalizeRedemptionCode(dto.redemption_code);
+    const termsUpdate = resolveTermsUpdate(existing, dto.terms_text);
 
     // Fields shared by every row of a multi-cycle group. Excludes per-cycle
     // fields (code, billing_cycle, base_price, currency), the global is_default
@@ -893,6 +902,11 @@ export class PlansService {
         parent_plan_id: dto.parent_plan_id,
       }),
       ...(dto.details_md !== undefined && { details_md: dto.details_md }),
+      // PR A planes: `undefined` keeps the stored value; a changed terms text
+      // bumps terms_version once for the whole group.
+      ...(dto.tax_rate_pct !== undefined && { tax_rate_pct: dto.tax_rate_pct }),
+      ...termsUpdate,
+      ...(dto.is_api_plan !== undefined && { is_api_plan: dto.is_api_plan }),
       updated_at: new Date(),
     };
 
@@ -1049,6 +1063,14 @@ export class PlansService {
                     dto.details_md !== undefined
                       ? dto.details_md
                       : existing.details_md,
+                  tax_rate_pct: dto.tax_rate_pct ?? existing.tax_rate_pct,
+                  terms_text:
+                    termsUpdate.terms_text !== undefined
+                      ? termsUpdate.terms_text
+                      : existing.terms_text,
+                  terms_version:
+                    termsUpdate.terms_version ?? existing.terms_version,
+                  is_api_plan: dto.is_api_plan ?? existing.is_api_plan,
                   plan_group_code: groupCode,
                   is_default: false,
                   redemption_code: null,
