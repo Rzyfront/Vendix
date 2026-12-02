@@ -40,6 +40,7 @@ import {
 import { heldRoleNames, seesFlow } from '../access/workflow-access.policy';
 import { readWorkflowAccess } from '../access/workflow-access.types';
 import { WorkflowLimitsService } from '../limits/workflow-limits.service';
+import { WorkflowAiPlanService } from '../ai/workflow-ai-plan.service';
 import { WorkflowReferenceService } from './workflow-reference.service';
 import { WorkflowStageService } from './workflow-stage.service';
 
@@ -100,7 +101,25 @@ export class WorkflowStartService {
     // Optional so the engine specs that wire the starter by hand keep working;
     // Nest always provides it (WorkflowsModule).
     @Optional() private readonly limits?: WorkflowLimitsService,
+    // QUI-1094: same reason (Nest always provides it).
+    @Optional() private readonly aiPlan?: WorkflowAiPlanService,
   ) {}
+
+  /**
+   * QUI-1094: a flow with AI nodes stays inactive while the plan lacks «Nodos
+   * de IA en flujos»; no trigger starts it.
+   */
+  private async aiLocked(ctx: WorkflowCallContext, definition: WorkflowDefinitionV1): Promise<boolean> {
+    return this.aiPlan ? this.aiPlan.isLocked(ctx.store_id, definition) : false;
+  }
+
+  private async assertAiPlan(
+    ctx: WorkflowCallContext,
+    definition: WorkflowDefinitionV1,
+    flowName?: string | null,
+  ): Promise<void> {
+    if (this.aiPlan) await this.aiPlan.assertDefinitionAllowed(ctx.store_id, definition, flowName);
+  }
 
   /**
    * P7.1: counts this request in the month, inside the start transaction and
@@ -152,6 +171,7 @@ export class WorkflowStartService {
     }
     // P2.11: a switched-off flow starts nothing new.
     if (def.is_enabled === false) throw new VendixHttpException(ErrorCodes.WORKFLOW_DISABLED);
+    await this.assertAiPlan(ctx, definition, def.name);
     await this.assertMayStart(tx, ctx, definition);
     const stage = startStage(definition);
     if (!stage) throw new VendixHttpException(ErrorCodes.WORKFLOW_STAGE_NOT_FOUND);
@@ -271,6 +291,9 @@ export class WorkflowStartService {
       throw new VendixHttpException(ErrorCodes.WORKFLOW_PUBLIC_NOT_FOUND);
     }
     const definition = await this.loader.loadDefinition(tx, def.published_version_id);
+    if (await this.aiLocked(ctx, definition)) {
+      throw new VendixHttpException(ErrorCodes.WORKFLOW_PUBLIC_NOT_FOUND);
+    }
     const stage = startStage(definition);
     const trigger = (definition.triggers ?? []).some((t) => t.kind === 'public_form');
     if (!stage || !trigger || stage.type !== 'form') {
@@ -433,6 +456,7 @@ export class WorkflowStartService {
     }
     if (def.is_enabled === false) throw new VendixHttpException(ErrorCodes.WORKFLOW_DISABLED);
     const definition = await this.loader.loadDefinition(tx, def.published_version_id);
+    await this.assertAiPlan(ctx, definition, def.name);
     const trigger = (definition.triggers ?? []).find(
       (t) => t.kind === 'event' && t.event === input.event,
     );
@@ -505,6 +529,7 @@ export class WorkflowStartService {
     }
     if (def.is_enabled === false) throw new VendixHttpException(ErrorCodes.WORKFLOW_DISABLED);
     const definition = await this.loader.loadDefinition(tx, def.published_version_id);
+    await this.assertAiPlan(ctx, definition, def.name);
     const trigger = (definition.triggers ?? []).find(
       (t) =>
         t.kind === input.kind &&
@@ -602,6 +627,7 @@ export class WorkflowStartService {
       return null;
     }
     const definition = await this.loader.loadDefinition(tx, def.published_version_id);
+    if (await this.aiLocked(ctx, definition)) return null;
     const governs = definition.governs;
     const stage = startStage(definition);
     if (
@@ -663,6 +689,7 @@ export class WorkflowStartService {
       return null;
     }
     const definition = await this.loader.loadDefinition(tx, def.published_version_id);
+    if (await this.aiLocked(ctx, definition)) return null;
     const stage = startStage(definition);
     const declared = (definition.triggers ?? []).some(
       (t) => t.kind === 'schedule' && t.cron === input.cron,
@@ -748,6 +775,9 @@ export class WorkflowStartService {
     }
     if (def.is_enabled === false) return fail(`El flujo "${child.flow_key}" está apagado.`);
     const definition = await this.loader.loadDefinition(tx, def.published_version_id);
+    if (await this.aiLocked(ctx, definition)) {
+      return fail(`El flujo "${child.flow_key}" tiene nodos de IA y el plan de la tienda no los incluye.`);
+    }
     const stage = startStage(definition);
     if (!stage) return fail(`El flujo "${child.flow_key}" no tiene etapa inicial.`);
     if (stage.assignee?.kind === 'initiator' && parent.started_by_type !== 'user') {

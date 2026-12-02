@@ -12,11 +12,17 @@ const MAX_TEXT = 300;
 const MAX_TEXTAREA = 4000;
 const MAX_REASON = 300;
 
-export type AiStepFailureCode = 'quota' | 'not_included' | 'invalid_output' | 'provider_error';
+export type AiStepFailureCode =
+  | 'quota'
+  | 'not_included'
+  | 'plan_locked'
+  | 'invalid_output'
+  | 'provider_error';
 
 export const AI_STEP_FAILURE_REASONS: Record<AiStepFailureCode, string> = {
   quota: 'La IA no se ejecutó: el plan no tiene cupo de IA',
   not_included: 'La IA no se ejecutó: el plan no incluye IA',
+  plan_locked: 'La IA no se ejecutó: el plan no incluye los nodos de IA en flujos',
   invalid_output: 'La respuesta de la IA no fue válida',
   provider_error: 'La IA no respondió tras varios intentos',
 };
