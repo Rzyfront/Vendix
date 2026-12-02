@@ -696,6 +696,9 @@ export class ReservationsService {
               }
             }
             await this.allocationCoordinator!.releaseBooking(tx, store_id, booking!.id, 'cancelled');
+            // A plan booking took its event seats in the booking transaction; they go back
+            // before the booking is cancelled, or the event loses them for good.
+            await releasePlanSeatsForBookingInTx(tx, booking!.id);
             await tx.bookings.update({ where: { id: booking!.id }, data: { status: booking_status_enum.cancelled, updated_at: new Date() } });
           });
         } catch (compensationError) {

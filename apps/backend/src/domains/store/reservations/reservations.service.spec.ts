@@ -1711,6 +1711,31 @@ describe('ReservationsService — station deposits', () => {
       );
     });
 
+    it('PR #1510 r3 P2-1: a plan booking gives its event seats back before it is cancelled', async () => {
+      const { service, ordersService, prisma } = build({
+        booking: { departure_id: 9, pax_adults: 3, pax_children: 1 },
+      });
+      const order: string[] = [];
+      prisma.$executeRaw = jest.fn((...args: any[]) => {
+        order.push('release');
+        return Promise.resolve(1);
+      });
+      const update = prisma.bookings.update;
+      prisma.bookings.update = jest.fn((args: any) => {
+        order.push(`status:${args.data.status}`);
+        return update(args);
+      });
+      ordersService.create.mockRejectedValue(new Error('orden fallida'));
+
+      await expect(service.create(createDto)).rejects.toThrow('orden fallida');
+
+      expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+      const [sql, ...values] = prisma.$executeRaw.mock.calls[0];
+      expect(sql.join('?')).toContain('"seats_sold" = GREATEST("seats_sold" -');
+      expect(values).toEqual([4, 9, 1]);
+      expect(order.slice(-2)).toEqual(['release', 'status:cancelled']);
+    });
+
     it('a booking without a received deposit is cancelled with no ledger write', async () => {
       const serviceDeposits = {
         balanceOfInTx: jest.fn().mockResolvedValue({ balance: 0 }),
