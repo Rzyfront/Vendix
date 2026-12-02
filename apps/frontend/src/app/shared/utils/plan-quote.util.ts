@@ -153,3 +153,18 @@ export function planBookingFields(source: Record<string, unknown> | null | undef
   if (Number.isFinite(departure) && departure > 0) out.departure_id = departure;
   return out;
 }
+
+/**
+ * PR #1510 r5 P1-2: a plan line of the checkout can be paid only with the people (and the
+ * event, when the plan only sells events) chosen in `/book`. Without them the generic slot
+ * picker would book it with the plan minimum at a price the customer never saw.
+ */
+export function planNeedsBookingStep(
+  product: (BookedPlanProductFields & { plan_departure_mode?: string | null }) | null | undefined,
+  variant: ServiceRuleVariantFields | null | undefined,
+  booking: { pax_adults?: number | null; departure_id?: number | null } | null | undefined,
+): boolean {
+  if (!isBookedPlan(product, variant)) return false;
+  if (booking?.pax_adults == null) return true;
+  return product?.plan_departure_mode === 'fixed' && booking.departure_id == null;
+}

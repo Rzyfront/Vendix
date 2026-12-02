@@ -767,6 +767,8 @@ export class CartService {
             requires_station: item.product.requires_station === true,
             service_pricing_type: item.product.service_pricing_type ?? null,
             plan_duration_days: item.product.plan_duration_days ?? null,
+            // r5 P1-2: checkout blocks an event-only plan without its event.
+            plan_departure_mode: item.product.plan_departure_mode ?? null,
           },
           variant: item.product_variant
             ? {

@@ -76,6 +76,9 @@ export interface CartItem {
     requires_station?: boolean;
     service_pricing_type?: string | null;
     plan_duration_days?: number | null;
+    /** Server plan flag and departure mode (`fixed` = only events), read by the checkout. */
+    is_plan?: boolean;
+    plan_departure_mode?: 'on_demand' | 'fixed' | 'both' | null;
     /** `station_rate` is priced by the booked slot's quote (S18), not by the cart price. */
     rental_pricing_mode?: 'fixed_price' | 'station_rate' | null;
   };
@@ -496,6 +499,8 @@ export class CartService {
                       requires_station: product.requires_station === true,
                       service_pricing_type: product.service_pricing_type ?? null,
                       plan_duration_days: product.plan_duration_days ?? null,
+                      is_plan: product.is_plan,
+                      plan_departure_mode: product.plan_departure_mode ?? null,
                     },
                     variant: localItem.product_variant_id
                       ? {

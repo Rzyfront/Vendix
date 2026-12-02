@@ -1,4 +1,4 @@
-import { isBookedPlan, planBookingFields } from '../../../../../shared/utils/plan-quote.util';
+import { isBookedPlan, planBookingFields, planNeedsBookingStep } from '../../../../../shared/utils/plan-quote.util';
 import {
   Component,
   ChangeDetectionStrategy,
@@ -14,7 +14,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { firstValueFrom, debounceTime, distinctUntilChanged, filter, finalize, merge, forkJoin, of } from 'rxjs';
-import { catchError, map, switchMap } from 'rxjs/operators';
+import { catchError, map, switchMap, tap } from 'rxjs/operators';
 import { CommonModule } from '@angular/common';
 import { RouterModule, Router, ActivatedRoute } from '@angular/router';
 import {
@@ -106,6 +106,9 @@ import { AddressMapPickerComponent } from '../../components/address-map-picker/a
 import { GeolocationError, GeolocationService } from '../../services/geolocation.service';
 import { GeocodingService, GeocodePrecision } from '../../services/geocoding.service';
 
+/** r5 P1-2: a plan in the cart without the people (or event) chosen in /book. */
+const PLAN_NEEDS_BOOKING_MESSAGE = 'Elige personas y fecha del plan antes de pagar.';
+
 const UNLOCATED_ADDRESS_WARNING =
   'No pudimos ubicar tu dirección automáticamente. Marca tu ubicación en el mapa para calcular la tarifa de envío.';
 
@@ -190,10 +193,35 @@ export class CheckoutComponent implements OnInit {
         item,
         key: this.lineKey(item),
         // A station rental costs the quote of its booked slot, the price checkout charges (S18).
-        view: this.summaryLineView(view, quote, this.plan_quote_errors()[this.getBookingKey(item)], item.quantity),
+        view: this.summaryLineView(view, quote, this.plan_quote_errors()[this.getBookingKey(item)], item.quantity, this.planLineState(item)),
       };
     });
   });
+
+  /**
+   * r5 P2-1: true while a plan quote is on its way. «Pagar» waits for it: until then the
+   * total is the catalog price of one package, not what the server charges.
+   */
+  readonly plan_quote_loading = signal(false);
+
+  /** r5 P1-2: plan lines still without the people (or event) chosen in `/book`. */
+  readonly plan_items_needing_booking = computed(() => {
+    const selections = this.bookingSelections();
+    return (this.cart()?.items ?? []).filter((item) =>
+      planNeedsBookingStep(item.product, item.variant, selections.get(this.getBookingKey(item))),
+    );
+  });
+
+  /** r5 P1-2: the plan line has no people yet; the template links it to `/book`. */
+  isPlanNeedingBooking(item: CartItem): boolean {
+    return planNeedsBookingStep(item.product, item.variant, this.bookingSelections().get(this.getBookingKey(item)));
+  }
+
+  /** Plan line state for the summary note: not a plan, waiting for /book, or quoting. */
+  private planLineState(item: CartItem): 'none' | 'needs_booking' | 'quoting' {
+    if (!isBookedPlan(item.product, item.variant)) return 'none';
+    return this.isPlanNeedingBooking(item) ? 'needs_booking' : 'quoting';
+  }
 
   /**
    * r4 P2-3: why the server could not price a plan line (closed day, event full...), keyed
@@ -206,8 +234,16 @@ export class CheckoutComponent implements OnInit {
     quote: number | undefined,
     planError: string | undefined,
     quantity: number,
+    planState: 'none' | 'needs_booking' | 'quoting' = 'none',
   ): OrderLineItemView {
     if (planError) return { ...view, priceNote: planError, priceNoteTone: 'error' };
+    // r5 P3-2: inside the checkout the plan price is being calculated, not «at checkout».
+    if (quote == null && planState === 'needs_booking') {
+      return { ...view, priceNote: 'Elige personas y fecha para ver el precio', priceNoteTone: 'error' };
+    }
+    if (quote == null && planState === 'quoting') {
+      return { ...view, priceNote: 'Calculando precio…', priceNoteTone: 'muted' };
+    }
     if (quote == null) return view;
     return { ...view, unitPrice: quote, lineTotal: quote * quantity, priceNote: null };
   }
@@ -542,6 +578,8 @@ export class CheckoutComponent implements OnInit {
     if (this.is_submitting() || this.wompiWidgetLoading()) return false;
     // A plan line the server could not price cannot be charged (r4 P2-3).
     if (Object.keys(this.plan_quote_errors()).length > 0) return false;
+    // r5 P1-2 / P2-1: a plan without its people, or still being quoted, cannot be charged.
+    if (this.plan_items_needing_booking().length > 0 || this.plan_quote_loading()) return false;
     if (!this.cartHasOnlyServices) {
       // Carrito tiene ítems físicos: necesita método de envío seleccionado
       // y al menos una opción de la zona correspondiente.
@@ -615,8 +653,9 @@ export class CheckoutComponent implements OnInit {
   get allBookingSlotsSelected(): boolean {
     if (!this.cartHasBookableServices) return true;
     const bookableItems = this.bookableItems;
-    return bookableItems.every((item) =>
-      this.bookingSelections().has(this.getBookingKey(item)),
+    return (
+      bookableItems.every((item) => this.bookingSelections().has(this.getBookingKey(item))) &&
+      this.plan_items_needing_booking().length === 0
     );
   }
 
@@ -3271,7 +3310,9 @@ export class CheckoutComponent implements OnInit {
     if (this.bookingStep !== null && this.step() === this.bookingStep) {
       if (!this.allBookingSlotsSelected) {
         this.error_message.set(
-          'Por favor selecciona un horario para todos los servicios',
+          this.plan_items_needing_booking().length > 0
+            ? PLAN_NEEDS_BOOKING_MESSAGE
+            : 'Por favor selecciona un horario para todos los servicios',
         );
         return;
       }
@@ -3423,6 +3464,8 @@ export class CheckoutComponent implements OnInit {
         distinctUntilChanged(
           (a, b) => JSON.stringify(a.map(quoteRequestSignature)) === JSON.stringify(b.map(quoteRequestSignature)),
         ),
+        // r5 P2-1: «Pagar» waits while a plan quote is pending.
+        tap((list) => this.plan_quote_loading.set(list.some((r) => r.plan))),
         switchMap((list) =>
           list.length === 0
             ? of([] as QuoteOutcome[])
@@ -3468,6 +3511,7 @@ export class CheckoutComponent implements OnInit {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe((outcomes) => {
+        this.plan_quote_loading.set(false);
         this.rental_quotes.set(
           Object.fromEntries(outcomes.filter((o): o is [string, number] => Array.isArray(o))),
         );
@@ -3675,6 +3719,16 @@ export class CheckoutComponent implements OnInit {
   }
 
   placeOrder(): void {
+    // r5 P1-2: a plan is paid only with the people (and event) chosen in /book.
+    if (this.plan_items_needing_booking().length > 0) {
+      this.error_message.set(PLAN_NEEDS_BOOKING_MESSAGE);
+      return;
+    }
+    // r5 P2-1: the total is not final until the plan quote answers.
+    if (this.plan_quote_loading()) {
+      this.error_message.set('Espera un momento: estamos calculando el precio del plan.');
+      return;
+    }
     const planQuoteError = Object.values(this.plan_quote_errors())[0];
     if (planQuoteError) {
       this.error_message.set(planQuoteError);

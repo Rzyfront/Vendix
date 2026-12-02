@@ -165,6 +165,8 @@ export interface EcommerceProduct {
   requires_booking?: boolean;
   /** QUI-1060 F2: plan de varios días; se consulta desde su ficha. */
   is_plan?: boolean;
+  /** Plan departures: `fixed` = only events, `on_demand` = free date, `both`. */
+  plan_departure_mode?: 'on_demand' | 'fixed' | 'both' | null;
   requires_station?: boolean;
   booking_mode?: 'provider_required' | 'free_booking';
   /** QUI-1090 (P1-1): fields of the «booked by date» rule. */

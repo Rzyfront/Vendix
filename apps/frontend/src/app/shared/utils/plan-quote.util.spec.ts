@@ -3,6 +3,7 @@ import {
   isMultiDayBookedPlan,
   planBookingFields,
   planLineName,
+  planNeedsBookingStep,
   planPaxError,
   planPaxLimits,
   planPaxRangeText,
@@ -97,5 +98,25 @@ describe('plan-quote.util', () => {
     expect(planBookingFields({ date: '2030-01-15' })).toEqual({});
     expect(planBookingFields(null)).toEqual({});
     expect(planBookingFields({ pax_adults: 2, departure_id: 0 })).toEqual({ pax_adults: 2 });
+  });
+});
+
+describe('planNeedsBookingStep (PR #1510 r5 P1-2)', () => {
+  const plan = { service_pricing_type: 'package', requires_booking: true };
+  it('un plan sin personas necesita /book', () => {
+    expect(planNeedsBookingStep(plan, null, undefined)).toBeTrue();
+    expect(planNeedsBookingStep(plan, null, { departure_id: 3 })).toBeTrue();
+  });
+  it('un plan solo de eventos sin evento necesita /book; con evento y personas no', () => {
+    const fixed = { ...plan, plan_departure_mode: 'fixed' };
+    expect(planNeedsBookingStep(fixed, null, { pax_adults: 4 })).toBeTrue();
+    expect(planNeedsBookingStep(fixed, null, { pax_adults: 4, departure_id: 3 })).toBeFalse();
+  });
+  it('un plan a fecha libre con personas está listo', () => {
+    expect(planNeedsBookingStep(plan, null, { pax_adults: 4 })).toBeFalse();
+  });
+  it('un servicio normal o la variante por horas de un paquete no pasan por /book', () => {
+    expect(planNeedsBookingStep({ service_pricing_type: 'per_hour', requires_booking: true }, null, undefined)).toBeFalse();
+    expect(planNeedsBookingStep(plan, { service_pricing_type: 'per_hour' }, undefined)).toBeFalse();
   });
 });
