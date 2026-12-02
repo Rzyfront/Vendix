@@ -56,3 +56,15 @@ export enum ProductUsageNature {
   SUPPLY = 'supply',
   INTERNAL_USE = 'internal_use',
 }
+
+/**
+ * Operación de un ajuste RELATIVO de precio en la edición masiva (QUI-754).
+ * Vive aquí (módulo hoja) para que el DTO no importe de `services/`; el util
+ * `bulk-price-adjustment.util.ts` la re-exporta.
+ */
+export enum PriceAdjustmentOp {
+  INCREASE_PCT = 'increase_pct',
+  DECREASE_PCT = 'decrease_pct',
+  INCREASE_AMOUNT = 'increase_amount',
+  DECREASE_AMOUNT = 'decrease_amount',
+}

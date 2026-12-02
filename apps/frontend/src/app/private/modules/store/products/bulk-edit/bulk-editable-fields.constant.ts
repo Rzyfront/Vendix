@@ -217,6 +217,13 @@ export const BULK_EDIT_FIELD_GROUPS: readonly BulkEditFieldGroup[] = [
     hint: 'El tipo elegido decide qué configuraciones se pueden editar en lote.',
   },
   {
+    // QUI-753 — categorías y marca, con modo explícito por campo.
+    key: 'classification',
+    label: 'Categorías y Marca',
+    icon: 'folder',
+    hint: 'Elige si añades, quitas o reemplazas: el preview muestra cómo queda cada producto.',
+  },
+  {
     // html:182-195 — sección "Precios y Rentabilidad", icono `dollar-sign`.
     key: 'pricing',
     label: 'Precios y Rentabilidad',
@@ -332,6 +339,7 @@ export const BULK_EDITABLE_FIELDS = [
     control: 'currency',
     productTypes: ALL_TYPES,
     min: 0,
+    adjustable: true,
   },
   {
     // html:215-224.
@@ -344,6 +352,7 @@ export const BULK_EDITABLE_FIELDS = [
     productTypes: ALL_TYPES,
     suffix: '%',
     min: 0,
+    adjustable: true,
   },
   {
     // html:226-243. La etiqueta alterna a "Precio por kg (PVP)" con
@@ -356,6 +365,7 @@ export const BULK_EDITABLE_FIELDS = [
     control: 'currency',
     productTypes: ALL_TYPES,
     min: 0,
+    adjustable: true,
   },
   {
     // html:246-253. El formulario individual NO gatea este campo por tipo, así
@@ -387,6 +397,26 @@ export const BULK_EDITABLE_FIELDS = [
     productTypes: ALL_TYPES,
     min: 0,
     dependsOn: 'is_on_sale',
+    adjustable: true,
+  },
+  {
+    key: 'category_action',
+    label: 'Categorías',
+    description:
+      'Añade, quita o reemplaza categorías en los productos seleccionados.',
+    group: 'classification',
+    control: 'category-action',
+    productTypes: ALL_TYPES,
+    optionsRef: 'categories',
+  },
+  {
+    key: 'brand_action',
+    label: 'Marca',
+    description: 'Asigna una marca a los productos seleccionados o quítasela.',
+    group: 'classification',
+    control: 'brand-action',
+    productTypes: ALL_TYPES,
+    optionsRef: 'brands',
   },
   {
     key: 'tax_category_action',
@@ -1010,6 +1040,87 @@ export function describeBulkEditIndustryRequirement(
     INDUSTRY_METADATA[field.requiresIndustry as StoreIndustry]?.label ??
     field.requiresIndustry
   );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// QUI-754 — valor de un ajuste relativo
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Texto del aviso cuando un ajuste relativo activo no tiene un valor válido. */
+export const BULK_RELATIVE_VALUE_REQUIRED_MESSAGE =
+  'Escribe un valor mayor que 0';
+
+/**
+ * `true` si el número de un ajuste relativo (% , monto o puntos) es válido para
+ * el backend: finito y ≥ 0,01 tras redondear a 2 decimales (el DTO exige
+ * `@Min(0.01)`). Vacío, negativo o 0 ⇒ `false`.
+ */
+export function isValidRelativeAdjustmentValue(raw: unknown): boolean {
+  if (raw === null || raw === undefined || raw === '') return false;
+  const value = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(value)) return false;
+  return Math.round(value * 100) / 100 >= 0.01;
+}
+
+/** Aviso bajo «Redondear al múltiplo de» cuando el número no es válido. */
+export const BULK_ROUND_TO_INVALID_MESSAGE =
+  'El redondeo debe ser mayor que 0 o quedar vacío';
+
+/**
+ * `true` si el redondeo opcional de un ajuste relativo es válido: vacío (sin
+ * redondeo) o un número ≥ 0,01 tras redondear a 2 decimales (`@Min(0.01)` del
+ * DTO). 0, negativo o no numérico ⇒ `false`: la página avisa y bloquea en vez
+ * de omitirlo en silencio.
+ */
+export function isValidOptionalRoundTo(raw: unknown): boolean {
+  if (raw === null || raw === undefined || raw === '') return true;
+  return isValidRelativeAdjustmentValue(raw);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// QUI-753 — «Asignar marca» sin marca elegida
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Aviso bajo el selector cuando «Asignar» está activo sin marca elegida. */
+export const BULK_BRAND_REQUIRED_MESSAGE = 'Elige una marca';
+
+/**
+ * `true` si el valor `{ mode, id }` del control de marca pide «Asignar» sin
+ * una marca válida. «Quitar» nunca necesita marca. La página avisa y bloquea
+ * la aplicación en vez de omitir el campo en silencio.
+ */
+export function isMissingBulkBrand(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object') return true;
+  const action = raw as { mode?: unknown; id?: unknown };
+  if (action.mode === 'clear') return false;
+  if (action.id === null || action.id === undefined || action.id === '') {
+    return true;
+  }
+  const id = Number(action.id);
+  return !Number.isInteger(id) || id <= 0;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// QUI-753 — «Categorías» activo sin ninguna categoría elegida
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Aviso bajo el selector cuando «Categorías» está activo sin categorías. */
+export const BULK_CATEGORIES_REQUIRED_MESSAGE = 'Elige al menos una categoría';
+
+/**
+ * `true` si el valor `{ mode, ids }` del control de categorías no trae ninguna
+ * categoría válida. Los tres modos (añadir, quitar, reemplazar) la necesitan:
+ * sin ella `coerceBulkPriceTierAction` omitiría el campo y el resto del lote se
+ * aplicaría sin avisar. La página avisa y bloquea la aplicación.
+ */
+export function isMissingBulkCategories(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object') return true;
+  const ids = (raw as { ids?: unknown }).ids;
+  if (!Array.isArray(ids)) return true;
+  return !ids.some((id) => {
+    const n = Number(id);
+    return id !== null && id !== '' && Number.isInteger(n) && n > 0;
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

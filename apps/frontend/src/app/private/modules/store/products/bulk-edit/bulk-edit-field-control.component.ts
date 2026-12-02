@@ -59,7 +59,17 @@ import {
   type MultiSelectorOption,
   type SelectorOption,
 } from '../../../../../shared/components/index';
-import { describeBulkEditIndustryRequirement } from './bulk-editable-fields.constant';
+import {
+  BULK_BRAND_REQUIRED_MESSAGE,
+  BULK_CATEGORIES_REQUIRED_MESSAGE,
+  BULK_RELATIVE_VALUE_REQUIRED_MESSAGE,
+  BULK_ROUND_TO_INVALID_MESSAGE,
+  describeBulkEditIndustryRequirement,
+  isMissingBulkBrand,
+  isMissingBulkCategories,
+  isValidOptionalRoundTo,
+  isValidRelativeAdjustmentValue,
+} from './bulk-editable-fields.constant';
 import type { BulkEditableField } from './bulk-edit.interface';
 import type { TaxCategory } from '../interfaces';
 import { AccountCodeSelectComponent } from '../components/account-code-select.component';
@@ -112,6 +122,71 @@ export class BulkEditFieldControlComponent {
   readonly taxInclusiveMap = signal<TaxInclusiveMap>({});
 
   constructor() {
+    // P2-5 — `priceOp` y `actionMode` siguen al FormControl vía `valueChanges`.
+    effect((onCleanup) => {
+      const field = this.field();
+      const form = this.form();
+      this.active();
+      const opControl = field.adjustable
+        ? form.get(['price_adjustments', field.key, 'op'])
+        : null;
+      const modeControl = form.get([field.key, 'mode']);
+      const valueControl = field.adjustable ? form.get(field.key) : null;
+      const roundToControl = field.adjustable
+        ? form.get(['price_adjustments', field.key, 'round_to'])
+        : null;
+      const defaultMode = field.key === 'brand_action' ? 'set' : 'add';
+      const brandIdControl =
+        field.key === 'brand_action' ? form.get([field.key, 'id']) : null;
+      const categoryIdsControl =
+        field.key === 'category_action' ? form.get([field.key, 'ids']) : null;
+
+      untracked(() => {
+        this.priceOp.set(opControl?.value ?? 'set');
+        this.actionMode.set(modeControl?.value ?? defaultMode);
+        this.adjustValue.set(valueControl?.value ?? null);
+        this.roundToValue.set(roundToControl?.value ?? null);
+        this.brandId.set(brandIdControl?.value ?? null);
+        this.categoryIds.set(categoryIdsControl?.value ?? null);
+      });
+
+      const opSub = opControl?.valueChanges.subscribe((next: unknown) => {
+        const previous = this.priceOp();
+        const op = typeof next === 'string' && next ? next : 'set';
+        this.priceOp.set(op);
+        // P2-4 — cambiar de familia de unidad (fijar ↔ % ↔ monto) limpia el
+        // número: 15000 en «Fijar» no puede volverse 15000 %.
+        if (priceOpFamily(previous) !== priceOpFamily(op)) {
+          form.get(field.key)?.setValue(null);
+        }
+      });
+      const modeSub = modeControl?.valueChanges.subscribe((next: unknown) => {
+        this.actionMode.set(
+          typeof next === 'string' && next ? next : defaultMode,
+        );
+      });
+      const valueSub = valueControl?.valueChanges.subscribe((next: unknown) =>
+        this.adjustValue.set(next),
+      );
+      const roundToSub = roundToControl?.valueChanges.subscribe(
+        (next: unknown) => this.roundToValue.set(next),
+      );
+      const brandIdSub = brandIdControl?.valueChanges.subscribe(
+        (next: unknown) => this.brandId.set(next),
+      );
+      const categoryIdsSub = categoryIdsControl?.valueChanges.subscribe(
+        (next: unknown) => this.categoryIds.set(next),
+      );
+      onCleanup(() => {
+        opSub?.unsubscribe();
+        modeSub?.unsubscribe();
+        valueSub?.unsubscribe();
+        roundToSub?.unsubscribe();
+        brandIdSub?.unsubscribe();
+        categoryIdsSub?.unsubscribe();
+      });
+    });
+
     effect(() => {
       if (this.active() && this.field().key === 'tax_category_action') {
         const group = this.form().get(this.field().key) as FormGroup | null;
@@ -263,11 +338,111 @@ export class BulkEditFieldControlComponent {
     this.writeInclusiveMap(withoutTaxFromMap(this.taxInclusiveMap(), id));
   }
 
-  /** Modo actual de la acción de impuestos para renderizado condicional del aviso. */
-  get taxActionMode(): string {
-    const group = this.form().get(this.field().key) as FormGroup | null;
-    return group?.get('mode')?.value ?? 'add';
-  }
+  /** Modos de la marca (QUI-753). */
+  readonly brandModeOptions: InputButtonOption[] = [
+    { value: 'set', label: 'Asignar marca' },
+    { value: 'clear', label: 'Quitar marca' },
+  ];
+
+  /**
+   * Operaciones de un precio ajustable (QUI-754). «Fijar» es el comportamiento
+   * de siempre. En el margen, que ya es un porcentaje, el monto son puntos.
+   */
+  readonly priceOpOptions = computed<InputButtonOption[]>(() => {
+    const unit = this.field().key === 'profit_margin' ? 'puntos' : 'monto';
+    return [
+      { value: 'set', label: 'Fijar' },
+      { value: 'increase_pct', label: 'Subir %' },
+      { value: 'decrease_pct', label: 'Bajar %' },
+      { value: 'increase_amount', label: `Subir ${unit}` },
+      { value: 'decrease_amount', label: `Bajar ${unit}` },
+    ];
+  });
+
+  /** Grupo `{ op, round_to }` del precio ajustable dentro del formulario. */
+  readonly adjustmentGroup = computed<FormGroup | null>(() =>
+    this.field().adjustable
+      ? ((this.form().get(['price_adjustments', this.field().key]) as FormGroup | null) ??
+        null)
+      : null,
+  );
+
+  /**
+   * Operación actual del precio ajustable (`set` = «Fijar»). Señal (zoneless +
+   * OnPush): se alimenta de `valueChanges`, así que también refleja cambios
+   * programáticos (`reset`, `setValue`).
+   */
+  readonly priceOp = signal<string>('set');
+
+  readonly priceOpIsPercent = computed(
+    () => priceOpFamily(this.priceOp()) === 'percent',
+  );
+
+  /** Espejo del número del precio ajustable (alimentado por `valueChanges`). */
+  readonly adjustValue = signal<unknown>(null);
+
+  /**
+   * QUI-754 — con operación relativa, un valor vacío, 0 o negativo no viaja:
+   * se avisa aquí y la página bloquea la aplicación.
+   */
+  readonly relativeValueError = computed<string | null>(() =>
+    this.active() &&
+    this.priceOp() !== 'set' &&
+    !isValidRelativeAdjustmentValue(this.adjustValue())
+      ? BULK_RELATIVE_VALUE_REQUIRED_MESSAGE
+      : null,
+  );
+
+  /** Espejo del redondeo opcional del ajuste (alimentado por `valueChanges`). */
+  readonly roundToValue = signal<unknown>(null);
+
+  /**
+   * QUI-754 (review r5 P3-1) — un redondeo escrito pero inválido (0, negativo
+   * o < 0,01) se avisa bajo el campo; la página bloquea la aplicación.
+   */
+  readonly roundToError = computed<string | null>(() =>
+    this.active() &&
+    this.priceOp() !== 'set' &&
+    !isValidOptionalRoundTo(this.roundToValue())
+      ? BULK_ROUND_TO_INVALID_MESSAGE
+      : null,
+  );
+
+  /** Espejo de la marca elegida (alimentado por `valueChanges`). */
+  readonly brandId = signal<unknown>(null);
+
+  /**
+   * QUI-753 (review r6 P3-4) — «Asignar» activo sin marca elegida: se avisa
+   * bajo el selector y la página bloquea la aplicación.
+   */
+  readonly brandRequiredError = computed<string | null>(() =>
+    this.active() &&
+    this.field().key === 'brand_action' &&
+    isMissingBulkBrand({ mode: this.actionMode(), id: this.brandId() })
+      ? BULK_BRAND_REQUIRED_MESSAGE
+      : null,
+  );
+
+  /** Espejo de las categorías elegidas (alimentado por `valueChanges`). */
+  readonly categoryIds = signal<unknown>(null);
+
+  /**
+   * QUI-753 (review r7 P3-2) — «Categorías» activo sin ninguna categoría
+   * elegida: se avisa bajo el selector y la página bloquea la aplicación.
+   */
+  readonly categoriesRequiredError = computed<string | null>(() =>
+    this.active() &&
+    this.field().key === 'category_action' &&
+    isMissingBulkCategories({ ids: this.categoryIds() })
+      ? BULK_CATEGORIES_REQUIRED_MESSAGE
+      : null,
+  );
+
+  /**
+   * Modo actual de la acción relacional del campo (impuestos, tarifas,
+   * categorías: add/remove/replace; marca: set/clear).
+   */
+  readonly actionMode = signal<string>('add');
 
   /** Etiqueta de la industria/capacidad que exige el campo (badge de motivo). */
   readonly industryRequirement = computed<string | null>(() =>
@@ -281,4 +456,11 @@ export class BulkEditFieldControlComponent {
     const target = event.target as HTMLInputElement | null;
     this.activeChange.emit(Boolean(target?.checked));
   }
+}
+
+/** Familia de unidad de la operación de precio: valor fijo, % o monto. */
+export function priceOpFamily(op: string): 'set' | 'percent' | 'amount' {
+  if (op === 'increase_pct' || op === 'decrease_pct') return 'percent';
+  if (op === 'increase_amount' || op === 'decrease_amount') return 'amount';
+  return 'set';
 }

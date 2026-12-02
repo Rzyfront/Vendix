@@ -85,6 +85,8 @@ import {
   type TaxCategory,
 } from '../interfaces';
 import { TaxesService } from '../services/taxes.service';
+import { CategoriesService } from '../services/categories.service';
+import { BrandsService } from '../services/brands.service';
 import { BulkArchiveConfirmModalComponent } from './bulk-archive-confirm-modal.component';
 import { BulkChangesPanelComponent } from './bulk-changes-panel.component';
 import { BulkConfirmModalComponent } from './bulk-confirm-modal.component';
@@ -98,8 +100,16 @@ import {
   type BulkSelectionFilters,
 } from './bulk-selection-panel.component';
 import {
+  BULK_BRAND_REQUIRED_MESSAGE,
+  BULK_CATEGORIES_REQUIRED_MESSAGE,
   BULK_EDITABLE_FIELDS,
+  BULK_RELATIVE_VALUE_REQUIRED_MESSAGE,
+  BULK_ROUND_TO_INVALID_MESSAGE,
   findBulkEditableField,
+  isMissingBulkBrand,
+  isMissingBulkCategories,
+  isValidOptionalRoundTo,
+  isValidRelativeAdjustmentValue,
   getBulkEditProductTypeOptions,
   getVisibleBulkEditFields,
   getVisibleBulkEditGroups,
@@ -117,6 +127,12 @@ import {
   BulkEditableFieldKey,
   BulkRelationalPriceTierAction,
   RelationalActionMode,
+  BULK_ADJUSTABLE_PRICE_FIELDS,
+  type BulkAdjustablePriceField,
+  type BulkBrandAction,
+  type BulkPriceAdjustment,
+  type BulkPriceAdjustmentOp,
+  type BulkRelationalCategoryAction,
 } from './bulk-edit.interface';
 import {
   ProductsBulkEditService,
@@ -154,6 +170,8 @@ export class ProductsBulkEditPageComponent {
   private readonly authFacade = inject(AuthFacade);
   private readonly uomService = inject(UomService);
   private readonly taxesService = inject(TaxesService);
+  private readonly categoriesService = inject(CategoriesService);
+  private readonly brandsService = inject(BrandsService);
   private readonly priceTierCache = inject(PriceTierCacheService);
   private readonly kdsStationsService = inject(KdsStationsService);
   private readonly toastService = inject(ToastService);
@@ -351,11 +369,24 @@ export class ProductsBulkEditPageComponent {
       payload[key] = coerced;
     }
 
+    // QUI-754 — los precios con operación relativa viajan como instrucción
+    // en `price_adjustments`, nunca como valor calculado en el navegador.
+    extractPriceAdjustments(payload, value['price_adjustments']);
+
     return payload as BulkEditableChanges;
   });
 
   readonly changedFieldKeys = computed<string[]>(() =>
     Object.keys(this.changes()),
+  );
+
+  /**
+   * Configuraciones activas para el encabezado: cada precio ajustado cuenta
+   * por separado (`price_adjustments` es solo el contenedor), igual que el
+   * panel de cambios.
+   */
+  readonly changedConfigCount = computed<number>(() =>
+    countChangedConfigurations(this.changes() as Record<string, unknown>),
   );
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -388,6 +419,11 @@ export class ProductsBulkEditPageComponent {
   readonly priceTiers = signal<PriceTier[]>([]);
   /** `true` cuando el catálogo de tarifas ya respondió (vacío o no). */
   readonly priceTiersLoaded = signal<boolean>(false);
+
+  /** Categorías de la tienda (`optionsRef: 'categories'`). */
+  readonly categoryOptions = signal<SelectorOption[]>([]);
+  /** Marcas de la tienda (`optionsRef: 'brands'`). */
+  readonly brandOptions = signal<SelectorOption[]>([]);
 
   readonly priceTierOptions = computed<SelectorOption[]>(() =>
     this.priceTiers().map((tier) => {
@@ -431,8 +467,50 @@ export class ProductsBulkEditPageComponent {
     return (id: number) => cache.get(id)?.name;
   });
 
+  /** QUI-754 — precios con ajuste relativo activo y sin un valor válido. */
+  readonly invalidAdjustmentFields = computed<BulkAdjustablePriceField[]>(() =>
+    findInvalidPriceAdjustments(
+      this.activeFields(),
+      this.availableFieldKeys(),
+      this.formValue(),
+    ),
+  );
+
+  /** QUI-754 (review r5 P3-1) — precios con un redondeo escrito e inválido. */
+  readonly invalidRoundToFields = computed<BulkAdjustablePriceField[]>(() =>
+    findInvalidRoundTo(
+      this.activeFields(),
+      this.availableFieldKeys(),
+      this.formValue(),
+    ),
+  );
+
+  /** QUI-753 (review r6 P3-4) — «Asignar marca» activo sin marca elegida. */
+  readonly brandMissing = computed<boolean>(() =>
+    hasMissingBulkBrand(
+      this.activeFields(),
+      this.availableFieldKeys(),
+      this.formValue(),
+    ),
+  );
+
+  /** QUI-753 (review r7 P3-2) — «Categorías» activo sin categoría elegida. */
+  readonly categoriesMissing = computed<boolean>(() =>
+    hasMissingBulkCategories(
+      this.activeFields(),
+      this.availableFieldKeys(),
+      this.formValue(),
+    ),
+  );
+
   readonly canApply = computed<boolean>(
-    () => this.selectedCount() > 0 && this.changedFieldKeys().length > 0,
+    () =>
+      this.selectedCount() > 0 &&
+      this.changedFieldKeys().length > 0 &&
+      this.invalidAdjustmentFields().length === 0 &&
+      this.invalidRoundToFields().length === 0 &&
+      !this.brandMissing() &&
+      !this.categoriesMissing(),
   );
 
   readonly headerActions = computed<StickyHeaderActionButton[]>(() => [
@@ -450,6 +528,29 @@ export class ProductsBulkEditPageComponent {
     if (this.selectedCount() === 0) {
       return 'Selecciona al menos un producto';
     }
+    const invalid = this.invalidAdjustmentFields();
+    if (invalid.length > 0) {
+      const labels = invalid
+        .map((key) => findBulkEditableField(key)?.label ?? key)
+        .join(', ');
+      return `${BULK_RELATIVE_VALUE_REQUIRED_MESSAGE} en ${labels}`;
+    }
+    const invalidRoundTo = this.invalidRoundToFields();
+    if (invalidRoundTo.length > 0) {
+      const labels = invalidRoundTo
+        .map((key) => findBulkEditableField(key)?.label ?? key)
+        .join(', ');
+      return `${BULK_ROUND_TO_INVALID_MESSAGE} en ${labels}`;
+    }
+    if (this.brandMissing()) {
+      const label = findBulkEditableField('brand_action')?.label ?? 'Marca';
+      return `${BULK_BRAND_REQUIRED_MESSAGE} en ${label}`;
+    }
+    if (this.categoriesMissing()) {
+      const label =
+        findBulkEditableField('category_action')?.label ?? 'Categorías';
+      return `${BULK_CATEGORIES_REQUIRED_MESSAGE} en ${label}`;
+    }
     if (this.changedFieldKeys().length === 0) {
       return 'Activa al menos una configuración para aplicar';
     }
@@ -458,7 +559,7 @@ export class ProductsBulkEditPageComponent {
 
   readonly headerMetadata = computed<string>(() => {
     const selected = this.selectedCount();
-    const changed = this.changedFieldKeys().length;
+    const changed = this.changedConfigCount();
     return [
       `${selected} ${selected === 1 ? 'seleccionado' : 'seleccionados'}`,
       `${changed} ${changed === 1 ? 'configuración' : 'configuraciones'}`,
@@ -479,6 +580,7 @@ export class ProductsBulkEditPageComponent {
     this.loadTemplateCatalog();
     this.loadTaxCategories();
     this.loadPriceTiers();
+    this.loadClassificationCatalogs();
 
     // Las estaciones KDS solo existen para tiendas con industria restaurante:
     // se piden una única vez, cuando la señal de industrias lo confirma.
@@ -585,6 +687,30 @@ export class ProductsBulkEditPageComponent {
       .subscribe({
         next: (taxes) => this.taxCategories.set(taxes),
         error: () => this.taxCategories.set([]),
+      });
+  }
+
+  /** Categorías y marcas de la tienda (mismo origen que el form individual). */
+  private loadClassificationCatalogs(): void {
+    this.categoriesService
+      .getAllCategories()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (categories) =>
+          this.categoryOptions.set(
+            (categories ?? []).map((cat) => ({ value: cat.id, label: cat.name })),
+          ),
+        error: () => this.categoryOptions.set([]),
+      });
+    this.brandsService
+      .getAllBrands()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (brands) =>
+          this.brandOptions.set(
+            (brands ?? []).map((brand) => ({ value: brand.id, label: brand.name })),
+          ),
+        error: () => this.brandOptions.set([]),
       });
   }
 
@@ -743,8 +869,10 @@ export class ProductsBulkEditPageComponent {
    * fichas cambiaron y seguir mostrando las viejas sería mentir.
    */
   onApplied(result: BulkEditResult): void {
+    // `unknown` también: pudo escribirse, así que su ficha en caché ya no es
+    // confiable.
     const touched = result.results
-      .filter((row) => row.status === 'ok')
+      .filter((row) => row.status === 'ok' || row.status === 'unknown')
       .map((row) => row.id);
 
     if (touched.length > 0) {
@@ -758,13 +886,28 @@ export class ProductsBulkEditPageComponent {
       });
     }
 
-    if (result.failed === 0) {
+    // P3-3 — un ajuste relativo NO es idempotente: tras escribir, su número se
+    // borra para que reconfirmar no sume el ajuste otra vez (+10 % ⇒ +21 %).
+    const clearedAdjustments =
+      touched.length > 0 && clearRelativeAdjustmentValues(this.changesForm);
+    const clearedNote = clearedAdjustments
+      ? '. El valor del ajuste se limpió para no aplicarlo dos veces'
+      : '';
+
+    const unconfirmed = result.unconfirmed ?? 0;
+    if (unconfirmed > 0) {
+      const failedNote =
+        result.failed > 0 ? `, ${result.failed} con error` : '';
+      this.toastService.warning(
+        `${result.successful} editados${failedNote} y ${unconfirmed} sin confirmar: revisa sus precios antes de reintentar${clearedNote}`,
+      );
+    } else if (result.failed === 0) {
       this.toastService.success(
-        `${result.successful} productos editados correctamente`,
+        `${result.successful} productos editados correctamente${clearedNote}`,
       );
     } else {
       this.toastService.warning(
-        `${result.successful} editados y ${result.failed} con error`,
+        `${result.successful} editados y ${result.failed} con error${clearedNote}`,
       );
     }
 
@@ -851,9 +994,12 @@ function buildChangesFormDefaults(): Record<string, unknown> {
       defaults[field.key] = { length: null, width: null, height: null };
     } else if (
       field.control === 'tax-action' ||
-      field.control === 'price-tier-action'
+      field.control === 'price-tier-action' ||
+      field.control === 'category-action'
     ) {
       defaults[field.key] = { mode: 'add', ids: [] };
+    } else if (field.control === 'brand-action') {
+      defaults[field.key] = { mode: 'set', id: null };
     } else if (field.control === 'toggle') {
       defaults[field.key] = false;
     } else if (field.key === 'product_type') {
@@ -864,6 +1010,7 @@ function buildChangesFormDefaults(): Record<string, unknown> {
       defaults[field.key] = null;
     }
   }
+  defaults['price_adjustments'] = buildPriceAdjustmentDefaults();
   return defaults;
 }
 
@@ -872,7 +1019,7 @@ function buildChangesFormDefaults(): Record<string, unknown> {
  *
  * Sin validadores, a propósito: ver la cabecera del componente.
  */
-function buildChangesForm(): FormGroup<{ [key: string]: AbstractControl }> {
+export function buildChangesForm(): FormGroup<{ [key: string]: AbstractControl }> {
   const controls: { [key: string]: AbstractControl } = {};
 
   for (const field of BULK_EDITABLE_FIELDS) {
@@ -886,11 +1033,19 @@ function buildChangesForm(): FormGroup<{ [key: string]: AbstractControl }> {
     }
     if (
       field.control === 'tax-action' ||
-      field.control === 'price-tier-action'
+      field.control === 'price-tier-action' ||
+      field.control === 'category-action'
     ) {
       controls[field.key] = new FormGroup({
         mode: new FormControl<string>('add', { nonNullable: true }),
         ids: new FormControl<number[]>([], { nonNullable: true }),
+      });
+      continue;
+    }
+    if (field.control === 'brand-action') {
+      controls[field.key] = new FormGroup({
+        mode: new FormControl<string>('set', { nonNullable: true }),
+        id: new FormControl<number | null>(null),
       });
       continue;
     }
@@ -909,7 +1064,226 @@ function buildChangesForm(): FormGroup<{ [key: string]: AbstractControl }> {
     controls[field.key] = new FormControl<string | number | null>(null);
   }
 
+  // QUI-754 — operación y redondeo de cada precio ajustable. No es un campo
+  // del registro: acompaña al control del precio (que guarda el valor).
+  const adjustments: { [key: string]: AbstractControl } = {};
+  for (const key of BULK_ADJUSTABLE_PRICE_FIELDS) {
+    adjustments[key] = new FormGroup({
+      op: new FormControl<string>('set', { nonNullable: true }),
+      round_to: new FormControl<number | null>(null),
+    });
+  }
+  controls['price_adjustments'] = new FormGroup(adjustments);
+
   return new FormGroup<{ [key: string]: AbstractControl }>(controls);
+}
+
+/** Estado inicial de las operaciones de precio: todas en «Fijar». */
+export function buildPriceAdjustmentDefaults(): Record<
+  BulkAdjustablePriceField,
+  { op: string; round_to: number | null }
+> {
+  const defaults = {} as Record<
+    BulkAdjustablePriceField,
+    { op: string; round_to: number | null }
+  >;
+  for (const key of BULK_ADJUSTABLE_PRICE_FIELDS) {
+    defaults[key] = { op: 'set', round_to: null };
+  }
+  return defaults;
+}
+
+const PRICE_ADJUSTMENT_OPS: readonly BulkPriceAdjustmentOp[] = [
+  'increase_pct',
+  'decrease_pct',
+  'increase_amount',
+  'decrease_amount',
+];
+
+/** Redondea a 2 decimales: el DTO rechaza más precisión con un 400. */
+function toTwoDecimals(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/**
+ * Cuenta las configuraciones activas del payload: `price_adjustments` aporta
+ * una por cada precio ajustado, no una sola.
+ */
+export function countChangedConfigurations(
+  changes: Record<string, unknown>,
+): number {
+  let count = 0;
+  for (const [key, value] of Object.entries(changes)) {
+    if (key === 'price_adjustments' && value && typeof value === 'object') {
+      count += Object.keys(value).length;
+    } else {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * QUI-754 — mueve a `price_adjustments` los precios cuya operación no es
+ * «Fijar». MUTA `payload`: el campo fijo y su ajuste nunca viajan juntos.
+ *
+ * El navegador NO calcula el resultado: manda `{ op, value, round_to? }` y el
+ * backend devuelve en el preview el valor final por producto. Un valor vacío o
+ * ≤ 0 con operación relativa no se envía (el backend lo rechazaría).
+ */
+export function extractPriceAdjustments(
+  payload: Record<string, unknown>,
+  rawAdjustments: unknown,
+): void {
+  if (!rawAdjustments || typeof rawAdjustments !== 'object') return;
+  const raw = rawAdjustments as Record<string, { op?: unknown; round_to?: unknown } | undefined>;
+  const collected: Partial<Record<BulkAdjustablePriceField, BulkPriceAdjustment>> = {};
+
+  for (const key of BULK_ADJUSTABLE_PRICE_FIELDS) {
+    if (!(key in payload)) continue;
+    const op = raw[key]?.op;
+    if (
+      typeof op !== 'string' ||
+      !PRICE_ADJUSTMENT_OPS.includes(op as BulkPriceAdjustmentOp)
+    ) {
+      continue; // «Fijar»: el valor absoluto viaja como siempre.
+    }
+    const value = payload[key];
+    delete payload[key];
+    if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+    // Se redondea ANTES de validar: 0,004 redondea a 0 y el DTO exige ≥ 0,01.
+    const roundedValue = toTwoDecimals(value);
+    if (roundedValue < 0.01) continue;
+    const adjustment: BulkPriceAdjustment = {
+      op: op as BulkPriceAdjustmentOp,
+      value: roundedValue,
+    };
+    const roundTo = Number(raw[key]?.round_to);
+    if (
+      raw[key]?.round_to !== null &&
+      raw[key]?.round_to !== '' &&
+      Number.isFinite(roundTo)
+    ) {
+      const roundedStep = toTwoDecimals(roundTo);
+      if (roundedStep >= 0.01) adjustment.round_to = roundedStep;
+    }
+    collected[key] = adjustment;
+  }
+
+  if (Object.keys(collected).length > 0) {
+    payload['price_adjustments'] = collected;
+  }
+}
+
+/**
+ * QUI-754 — precios activos con operación relativa cuyo número no es válido
+ * (vacío, 0 o negativo). `extractPriceAdjustments` los descarta del payload,
+ * así que la página bloquea la aplicación en vez de omitirlos en silencio.
+ */
+export function findInvalidPriceAdjustments(
+  active: ReadonlySet<string>,
+  available: ReadonlySet<string>,
+  formValue: Record<string, unknown>,
+): BulkAdjustablePriceField[] {
+  const raw = (formValue['price_adjustments'] ?? {}) as Record<
+    string,
+    { op?: unknown } | undefined
+  >;
+  return BULK_ADJUSTABLE_PRICE_FIELDS.filter((key) => {
+    if (!active.has(key) || !available.has(key)) return false;
+    const op = raw[key]?.op;
+    if (
+      typeof op !== 'string' ||
+      !PRICE_ADJUSTMENT_OPS.includes(op as BulkPriceAdjustmentOp)
+    ) {
+      return false; // «Fijar» sigue su validación de siempre.
+    }
+    return !isValidRelativeAdjustmentValue(formValue[key]);
+  });
+}
+
+/**
+ * QUI-754 (review r5 P3-1) — precios activos con operación relativa cuyo
+ * redondeo está escrito pero no es válido (0, negativo o < 0,01).
+ * `extractPriceAdjustments` lo omitiría del payload, así que la página avisa y
+ * bloquea la aplicación en vez de aplicar el ajuste sin redondear en silencio.
+ */
+export function findInvalidRoundTo(
+  active: ReadonlySet<string>,
+  available: ReadonlySet<string>,
+  formValue: Record<string, unknown>,
+): BulkAdjustablePriceField[] {
+  const raw = (formValue['price_adjustments'] ?? {}) as Record<
+    string,
+    { op?: unknown; round_to?: unknown } | undefined
+  >;
+  return BULK_ADJUSTABLE_PRICE_FIELDS.filter((key) => {
+    if (!active.has(key) || !available.has(key)) return false;
+    const op = raw[key]?.op;
+    if (
+      typeof op !== 'string' ||
+      !PRICE_ADJUSTMENT_OPS.includes(op as BulkPriceAdjustmentOp)
+    ) {
+      return false; // «Fijar» no usa redondeo.
+    }
+    return !isValidOptionalRoundTo(raw[key]?.round_to);
+  });
+}
+
+/**
+ * QUI-753 (review r6 P3-4) — «Marca» activa y disponible con «Asignar» sin
+ * marca elegida. `coerceBulkBrandAction` la omitiría del payload, así que la
+ * página avisa y bloquea la aplicación en vez de aplicar el resto en silencio.
+ */
+export function hasMissingBulkBrand(
+  active: ReadonlySet<string>,
+  available: ReadonlySet<string>,
+  formValue: Record<string, unknown>,
+): boolean {
+  if (!active.has('brand_action') || !available.has('brand_action')) {
+    return false;
+  }
+  return isMissingBulkBrand(formValue['brand_action']);
+}
+
+/**
+ * QUI-753 (review r7 P3-2) — «Categorías» activa y disponible sin ninguna
+ * categoría elegida. `coerceBulkPriceTierAction` la omitiría del payload, así
+ * que la página avisa y bloquea la aplicación, igual que con la marca.
+ */
+export function hasMissingBulkCategories(
+  active: ReadonlySet<string>,
+  available: ReadonlySet<string>,
+  formValue: Record<string, unknown>,
+): boolean {
+  if (!active.has('category_action') || !available.has('category_action')) {
+    return false;
+  }
+  return isMissingBulkCategories(formValue['category_action']);
+}
+
+/**
+ * QUI-754 (review r3 P3-3) — borra el número de cada precio con operación
+ * relativa, dejando la operación elegida. Devuelve `true` si borró alguno.
+ * Sin número, la página bloquea «Aplicar» hasta escribir uno nuevo.
+ */
+export function clearRelativeAdjustmentValues(form: FormGroup): boolean {
+  let cleared = false;
+  for (const key of BULK_ADJUSTABLE_PRICE_FIELDS) {
+    const op = form.get(['price_adjustments', key, 'op'])?.value;
+    if (
+      typeof op !== 'string' ||
+      !PRICE_ADJUSTMENT_OPS.includes(op as BulkPriceAdjustmentOp)
+    ) {
+      continue;
+    }
+    const control = form.get(key);
+    if (control && control.value !== null) {
+      control.setValue(null);
+      cleared = true;
+    }
+  }
+  return cleared;
 }
 
 const RELATIONAL_MODES: readonly RelationalActionMode[] = [
@@ -940,6 +1314,20 @@ export function coerceBulkPriceTierAction(
   ];
   if (ids.length === 0) return undefined;
   return { mode, ids };
+}
+
+/**
+ * `{ mode, id }` del control de marca → cuerpo de `brand_action` (QUI-753).
+ * `set` sin marca elegida no se envía; `clear` viaja sin `id`.
+ */
+export function coerceBulkBrandAction(raw: unknown): BulkBrandAction | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const action = raw as { mode?: unknown; id?: unknown };
+  if (action.mode === 'clear') return { mode: 'clear' };
+  if (action.mode !== 'set') return undefined;
+  const id = Number(action.id);
+  if (!Number.isInteger(id) || id <= 0) return undefined;
+  return { mode: 'set', id };
 }
 
 /** Numéricos cuyo vacío significa `null` (limpiar), no "no elegí". */
@@ -975,6 +1363,14 @@ export function coerceBulkEditValue(
 
     case 'price-tier-action':
       return coerceBulkPriceTierAction(raw);
+
+    case 'category-action':
+      return coerceBulkPriceTierAction(raw) as
+        | BulkRelationalCategoryAction
+        | undefined;
+
+    case 'brand-action':
+      return coerceBulkBrandAction(raw);
 
     case 'number':
     case 'currency': {

@@ -108,9 +108,61 @@ export interface BulkRelationalPriceTierAction {
   ids: number[];
 }
 
+/**
+ * Espejo de `BulkRelationalCategoryActionDto` (QUI-753): añadir / quitar /
+ * reemplazar categorías. El modo es SIEMPRE explícito; el backend no asume uno.
+ */
+export interface BulkRelationalCategoryAction {
+  mode: RelationalActionMode;
+  ids: number[];
+}
+
+/** Espejo de `BulkBrandActionDto` (QUI-753). `clear` no lleva `id`. */
+export type BulkBrandAction = { mode: 'set'; id: number } | { mode: 'clear' };
+
+/** Espejo de `PriceAdjustmentOp` (QUI-754). */
+export type BulkPriceAdjustmentOp =
+  | 'increase_pct'
+  | 'decrease_pct'
+  | 'increase_amount'
+  | 'decrease_amount';
+
+/** Operación elegida en la UI: `set` = «Fijar» (el valor absoluto de siempre). */
+export type BulkPriceOperation = 'set' | BulkPriceAdjustmentOp;
+
+/** Espejo de `BulkPriceAdjustmentDto`: la instrucción, nunca el resultado. */
+export interface BulkPriceAdjustment {
+  op: BulkPriceAdjustmentOp;
+  value: number;
+  /** Redondeo opcional al múltiplo más cercano (1 = unidad, 100 = centena). */
+  round_to?: number;
+}
+
+/** Campos que admiten ajuste relativo (espejo de `BULK_ADJUSTABLE_PRICE_FIELDS`). */
+export type BulkAdjustablePriceField =
+  | 'base_price'
+  | 'cost_price'
+  | 'sale_price'
+  | 'profit_margin';
+
+export const BULK_ADJUSTABLE_PRICE_FIELDS: readonly BulkAdjustablePriceField[] = [
+  'base_price',
+  'cost_price',
+  'sale_price',
+  'profit_margin',
+];
+
 export interface BulkEditableChanges {
   // ===== Impuestos =====
   tax_category_action?: BulkRelationalTaxAction;
+
+  // ===== Categorías y marca (QUI-753) =====
+  category_action?: BulkRelationalCategoryAction;
+  brand_action?: BulkBrandAction;
+
+  // ===== Ajustes relativos de precio (QUI-754) =====
+  /** Solo los campos cuya operación NO es «Fijar». */
+  price_adjustments?: Partial<Record<BulkAdjustablePriceField, BulkPriceAdjustment>>;
 
   // ===== Tarifas (multi-tarifa) =====
   price_tier_action?: BulkRelationalPriceTierAction;
@@ -233,11 +285,22 @@ export interface BulkEditPreviewResult {
   items: BulkEditPreviewItem[];
 }
 
-/** Espejo de `BulkEditResultItemDto` — tras aplicar no hay `warning`. */
+/**
+ * Estado de una fila tras aplicar. `ok` y `error` vienen del backend
+ * (`BulkEditResultItemDto`, sin `warning`). `unknown` es solo del cliente: el
+ * lote cayó sin respuesta y llevaba ajustes relativos, así que no se puede
+ * afirmar si el servidor llegó a escribirlo (reintentar sumaría el ajuste otra
+ * vez).
+ */
+export type BulkEditResultStatus =
+  | Exclude<BulkEditItemStatus, 'warning'>
+  | 'unknown';
+
+/** Espejo de `BulkEditResultItemDto`, más el estado `unknown` del cliente. */
 export interface BulkEditResultItem {
   id: number;
   name: string;
-  status: Exclude<BulkEditItemStatus, 'warning'>;
+  status: BulkEditResultStatus;
   code?: string;
   message?: string;
 }
@@ -247,6 +310,11 @@ export interface BulkEditResult {
   total: number;
   successful: number;
   failed: number;
+  /**
+   * Solo cliente: filas de lotes caídos con ajustes relativos cuyo resultado no
+   * se pudo confirmar. No cuentan como `failed` porque pudieron aplicarse.
+   */
+  unconfirmed?: number;
   /** Productos actualizados cuyo conjunto de tarifas o flag cambió. */
   price_tier_changes?: number;
   results: BulkEditResultItem[];
@@ -371,8 +439,15 @@ export interface BulkArchiveResult {
 // Registro declarativo de campos editables
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Clave de un campo editable. Derivada del contrato: no puede desviarse. */
-export type BulkEditableFieldKey = keyof BulkEditableChanges;
+/**
+ * Clave de un campo editable. Derivada del contrato: no puede desviarse.
+ * `price_adjustments` (QUI-754) no es un campo propio: acompaña a los precios
+ * ajustables y lo arma `extractPriceAdjustments` al construir el payload.
+ */
+export type BulkEditableFieldKey = Exclude<
+  keyof BulkEditableChanges,
+  'price_adjustments'
+>;
 
 /**
  * Tipo de control con el que se pinta el campo. Cada valor mapea a un
@@ -404,6 +479,8 @@ export type BulkEditControlType =
   | 'dimensions'
   | 'tax-action'
   | 'price-tier-action'
+  | 'category-action'
+  | 'brand-action'
   | 'account-code';
 
 /**
@@ -413,6 +490,7 @@ export type BulkEditControlType =
  */
 export type BulkEditGroupKey =
   | 'type'
+  | 'classification'
   | 'pricing'
   | 'price_tiers'
   | 'availability'
@@ -451,6 +529,8 @@ export type BulkEditOptionsRef =
   | 'document-templates'
   | 'tax-categories'
   | 'price-tiers'
+  | 'categories'
+  | 'brands'
   | 'kds-stations';
 
 /**
@@ -513,6 +593,11 @@ export interface BulkEditableField {
    * progresiva: el backend no la valida, así que NO es una restricción dura.
    */
   dependsOn?: BulkEditableFieldKey;
+  /**
+   * QUI-754 — el campo admite operación relativa (± porcentaje, ± monto,
+   * redondeo opcional) además de «Fijar». El cálculo lo hace el backend.
+   */
+  adjustable?: boolean;
 }
 
 /** Cabecera de un bloque de UI. */

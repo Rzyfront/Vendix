@@ -96,6 +96,7 @@ import {
 } from '@common/helpers/s3-path.helper';
 import { extractS3KeyFromUrl } from '@common/helpers/s3-url.helper';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { assertOptimisticPriceGuard } from './services/optimistic-price-guard';
 import { operationIsGoverned } from '../workflows/gates/approval-gate';
 import { ImageContext } from '@common/config/image-presets';
 import { AIEngineService } from '../../../ai-engine/ai-engine.service';
@@ -4354,6 +4355,21 @@ export class ProductsService {
       skip_embedding_event?: boolean;
       /** Hotelería edits its own "Noche – {type}" product (H0.2). */
       from_lodging?: boolean;
+      /**
+       * Optimistic guard (bulk relative price adjustments, QUI-754): the
+       * values the caller based its write on. Checked atomically inside the
+       * write transaction; if any changed, nothing is written and a conflict
+       * is thrown, so a relative adjustment never overwrites a concurrent edit.
+       */
+      expected_values?: Record<string, Prisma.Decimal | number | string | null>;
+      /**
+       * Incremental category change (bulk ADD/REMOVE, QUI-753): inserts the
+       * missing links (`skipDuplicates`) and deletes only the given ones,
+       * inside the write transaction, instead of rewriting the whole set. A
+       * concurrent change to other categories of the product is preserved.
+       * Ignored when the DTO carries `category_ids` (full replace).
+       */
+      category_delta?: { add: number[]; remove: number[] };
     },
   ): Promise<any> {
     // Fase 1: pure-ingredient sanitization. Idempotent.
@@ -4810,6 +4826,21 @@ export class ProductsService {
 
       const result = await this.prisma.$transaction(
         async (prisma) => {
+          // Guardia optimista: UPDATE … WHERE id AND <valores esperados> toma
+          // el bloqueo de la fila y compara en un solo paso. 0 filas ⇒ alguien
+          // cambió el valor desde que se leyó: no se escribe nada.
+          // Probada contra Postgres real en
+          // `optimistic-price-guard.postgres.integration.spec.ts`.
+          const expected = options?.expected_values;
+          if (expected && Object.keys(expected).length > 0) {
+            await assertOptimisticPriceGuard(
+              prisma,
+              id,
+              existingProduct.store_id,
+              expected,
+            );
+          }
+
           // La conversión va PRIMERO y en la misma transacción: si algo no
           // divide exacto, el producto no llega a cambiar de unidad.
           if (pendingUomConversion) {
@@ -4854,6 +4885,42 @@ export class ProductsService {
                   product_id: id,
                   category_id: categoryId,
                 })),
+              });
+            }
+          }
+
+          // QUI-753 — ADD/REMOVE masivo: solo el delta, con scope de tienda.
+          const categoryDelta = options?.category_delta;
+          if (category_ids === undefined && categoryDelta) {
+            if (categoryDelta.remove.length > 0) {
+              await prisma.product_categories.deleteMany({
+                where: {
+                  product_id: id,
+                  category_id: { in: categoryDelta.remove },
+                  products: { store_id: existingProduct.store_id },
+                },
+              });
+            }
+            if (categoryDelta.add.length > 0) {
+              // El `tx` es el cliente base: la tienda va explícita.
+              const owned = await prisma.categories.count({
+                where: {
+                  id: { in: categoryDelta.add },
+                  store_id: existingProduct.store_id,
+                },
+              });
+              if (owned !== new Set(categoryDelta.add).size) {
+                throw new VendixHttpException(
+                  ErrorCodes.PROD_VALIDATE_001,
+                  'Alguna categoría no existe o no pertenece a la tienda',
+                );
+              }
+              await prisma.product_categories.createMany({
+                data: categoryDelta.add.map((categoryId) => ({
+                  product_id: id,
+                  category_id: categoryId,
+                })),
+                skipDuplicates: true,
               });
             }
           }
