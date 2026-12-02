@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { ConflictException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PurchaseOrdersService } from './purchase-orders.service';
 import { PurchaseVatContributionService } from './purchase-vat-contribution.service';
@@ -5026,10 +5027,24 @@ describe('QUI-714: pago por cuota en OC con crédito a cuotas', () => {
   it('lee las cuotas de la orden con FOR UPDATE dentro de la transacción del pago', async () => {
     await pay({ amount: 1000 });
 
-    const sql: string = tx.$queryRaw.mock.calls[0][0].join('?');
+    const sql: string = tx.$queryRaw.mock.calls[1][0].join('?');
     expect(sql).toContain('purchase_order_payment_schedules');
     expect(sql).toContain('FOR UPDATE');
+    expect(tx.$queryRaw.mock.calls[1][1]).toBe(503);
+  });
+
+  it('bloquea la fila de la orden ANTES de la guarda de sobrepago y antes de las cuotas', async () => {
+    await pay({ amount: 1000 });
+
+    const lockSql: string = tx.$queryRaw.mock.calls[0][0].join('?');
+    expect(lockSql).toContain('FROM purchase_orders');
+    expect(lockSql).toContain('FOR NO KEY UPDATE');
     expect(tx.$queryRaw.mock.calls[0][1]).toBe(503);
+    const lockOrder = tx.$queryRaw.mock.invocationCallOrder[0];
+    expect(lockOrder).toBeLessThan(
+      tx.purchase_order_payments.aggregate.mock.invocationCallOrder[0],
+    );
+    expect(lockOrder).toBeLessThan(tx.$queryRaw.mock.invocationCallOrder[1]);
   });
 
   it('una OC sin cuotas registra el pago sin vínculos (comportamiento de siempre)', async () => {
@@ -5049,7 +5064,9 @@ describe('QUI-714: pago por cuota en OC con crédito a cuotas', () => {
       'El pago excedería el monto total de la orden',
     );
     expect(tx.purchase_order_payments.create).not.toHaveBeenCalled();
-    expect(tx.$queryRaw).not.toHaveBeenCalled();
+    // Solo corrió el bloqueo de la orden: las cuotas ni se leyeron.
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.$queryRaw.mock.calls[0][0].join('?')).toContain('FROM purchase_orders');
   });
 
   it('dinero que sobra tras saldar todas las cuotas queda sin asignar (no se rechaza)', async () => {
@@ -5091,6 +5108,39 @@ describe('QUI-714: pago por cuota en OC con crédito a cuotas', () => {
         ],
       }),
     ).rejects.toThrow('Lo asignado a las cuotas supera el monto del pago');
+  });
+
+  it('409: pedir una cuota ya pagada se rechaza y el dinero no va a otra cuota', async () => {
+    tx.$queryRaw.mockResolvedValue([
+      cuota(1, '2026-09-20', 250000, { paid_amount: 250000, status: 'paid' }),
+      cuota(2, '2026-10-20', 250000),
+    ]);
+
+    const err = await pay({
+      amount: 250000,
+      allocations: [{ payment_schedule_id: 1, amount: 250000 }],
+    }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(ConflictException);
+    expect(err.message).toBe(
+      'La cuota #1 (vence 20/09/2026) ya está pagada. Actualiza la orden para ver su estado y vuelve a registrar el pago.',
+    );
+    expect(tx.purchase_order_payment_allocations.createMany).not.toHaveBeenCalled();
+    expect(tx.purchase_order_payment_schedules.update).not.toHaveBeenCalled();
+  });
+
+  it('409: también con el contrato anterior (payment_schedule_id) y con una cuota cancelada', async () => {
+    tx.$queryRaw.mockResolvedValue([
+      cuota(1, '2026-09-20', 250000),
+      cuota(2, '2026-10-20', 250000, { status: 'cancelled' }),
+    ]);
+
+    await expect(
+      pay({ amount: 250000, payment_schedule_id: 2 }),
+    ).rejects.toThrow(
+      'La cuota #2 (vence 20/10/2026) ya no está pendiente. Actualiza la orden para ver su estado y vuelve a registrar el pago.',
+    );
+    expect(tx.purchase_order_payment_schedules.update).not.toHaveBeenCalled();
   });
 
   it('rechaza una cuota repetida en el mismo pago', async () => {

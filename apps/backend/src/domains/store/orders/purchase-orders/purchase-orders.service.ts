@@ -1,6 +1,7 @@
 import {
   Injectable,
   BadRequestException,
+  ConflictException,
   NotFoundException,
   Logger,
 } from '@nestjs/common';
@@ -26,6 +27,7 @@ import { matchBulkPurchaseLines } from './purchase-order-bulk-lines.util';
 import { PurchaseOrderQueryDto } from './dto/purchase-order-query.dto';
 import { ReceivePurchaseOrderDto } from './dto/receive-purchase-order.dto';
 import { RegisterPaymentDto } from './dto/register-payment.dto';
+import { lockPurchaseOrderRow } from './purchase-order-row-lock';
 import {
   allocatePaymentToSchedules,
   RequestedAllocation,
@@ -7023,9 +7025,13 @@ export class PurchaseOrdersService {
     const { payment, paymentStatus } = await this.prisma.$transaction(
       async (tx) => {
         await consumeApproval(tx, gate);
-        // Overpay guard — must run INSIDE the tx so a concurrent registerPayment
-        // can't slip past the check (without the lock two payments summing to
-        // > total_amount would each see the pre-state and both commit).
+        // QUI-714 — bloqueo de la orden ANTES de la guarda de sobrepago: dos
+        // pagos simultáneos (o un pago y la recepción que materializa el plan)
+        // se esperan uno al otro, y el segundo suma ya el pago del primero.
+        // Sin el bloqueo ambos leían la misma suma y ambos confirmaban.
+        await lockPurchaseOrderRow(tx, purchaseOrderId);
+        // Overpay guard — runs INSIDE the tx and after the row lock, so a
+        // concurrent registerPayment can't slip past the check.
         const totalAmount = Number(po.total_amount);
         const currentAgg = await tx.purchase_order_payments.aggregate({
           where: { purchase_order_id: purchaseOrderId },
@@ -7216,28 +7222,34 @@ export class PurchaseOrdersService {
    * siguiente, sin elegir → más antiguas) vive en
    * `allocatePaymentToSchedules`.
    *
-   * Las cuotas de la orden se leen con `FOR UPDATE`: dos pagos simultáneos de
-   * la misma orden no pueden repartir el mismo saldo dos veces. Solo bloquea
-   * filas de esta tabla, que el pago desde CxP no toca (sin riesgo de abrazo
-   * mortal con ese flujo).
+   * Las cuotas de la orden se leen con `FOR UPDATE`, después del bloqueo de
+   * la fila de la orden (`lockPurchaseOrderRow`, mismo orden que la
+   * materialización del plan en CxP): dos pagos simultáneos de la misma orden
+   * no pueden repartir el mismo saldo dos veces.
+   *
+   * Una cuota pedida explícitamente que ya no está pendiente (pagada o
+   * cancelada, p. ej. un reenvío o dos pestañas) se rechaza con 409: su
+   * dinero no se desvía a otra cuota. El pago sin cuota elegida sigue D1/D2.
    *
    * @returns las cuotas que cambiaron, con su estado nuevo (para D3).
    */
   private async applyPaymentToSchedulesInTx(
-    tx: any,
+    tx: Prisma.TransactionClient,
     purchaseOrderId: number,
     paymentId: number,
     paymentAmount: number,
     requested: RequestedAllocation[],
   ): Promise<PaidScheduleState[]> {
-    const rows: Array<{
-      id: number;
-      scheduled_date: Date;
-      amount: unknown;
-      paid_amount: unknown;
-      status: string;
-      ap_payment_schedule_id: number | null;
-    }> = await tx.$queryRaw`
+    const rows = await tx.$queryRaw<
+      Array<{
+        id: number;
+        scheduled_date: Date;
+        amount: unknown;
+        paid_amount: unknown;
+        status: string;
+        ap_payment_schedule_id: number | null;
+      }>
+    >`
       SELECT id, scheduled_date, amount, paid_amount, status, ap_payment_schedule_id
       FROM purchase_order_payment_schedules
       WHERE purchase_order_id = ${purchaseOrderId}
@@ -7260,6 +7272,17 @@ export class PurchaseOrdersService {
       }
       seen.add(r.payment_schedule_id);
       requestedCents += toCents(r.amount);
+    }
+    for (const r of requested) {
+      const row = byId.get(r.payment_schedule_id)!;
+      if (PO_SCHEDULE_PENDING_STATUSES.includes(row.status)) continue;
+      const number = rows.indexOf(row) + 1;
+      const [y, m, d] = dateOnlyString(row.scheduled_date).split('-');
+      const due = `${d}/${m}/${y}`;
+      const state = row.status === 'paid' ? 'ya está pagada' : 'ya no está pendiente';
+      throw new ConflictException(
+        `La cuota #${number} (vence ${due}) ${state}. Actualiza la orden para ver su estado y vuelve a registrar el pago.`,
+      );
     }
     if (requestedCents > toCents(paymentAmount)) {
       throw new BadRequestException(
@@ -7327,7 +7350,7 @@ export class PurchaseOrdersService {
    * cancelada o ya procesada tampoco se toca.
    */
   private async syncApSchedulesInTx(
-    tx: any,
+    tx: Prisma.TransactionClient,
     accountsPayableId: number,
     touched: PaidScheduleState[],
   ): Promise<void> {

@@ -1,4 +1,17 @@
 import { AccountsPayableService } from './accounts-payable.service';
+import {
+  noGoverningFlow,
+  runAsStoreAdmin,
+  transactionOf,
+} from '../workflows/engine/producers/producers.test-util';
+
+jest.mock('../workflows/engine/workflow-trigger.outbox', () => ({
+  recordTriggerEvent: jest.fn().mockResolvedValue(true),
+}));
+
+/** El SQL de una llamada a `$queryRaw` (tagged template), en una línea. */
+const rawSql = (call: any[]): string =>
+  (call[0] as string[]).join('?').replace(/\s+/g, ' ');
 
 /**
  * QUI-714 — las cuotas del plan de una OC pasan a Cuentas por Pagar con lo
@@ -16,6 +29,7 @@ describe('AccountsPayableService — cuotas de la OC con abonos (QUI-714)', () =
     beforeEach(() => {
       created = 900;
       tx = {
+        $queryRaw: jest.fn().mockResolvedValue([]),
         ap_reception_links: {
           findUnique: jest.fn().mockResolvedValue(null),
           create: jest.fn().mockResolvedValue({}),
@@ -81,6 +95,23 @@ describe('AccountsPayableService — cuotas de la OC con abonos (QUI-714)', () =
       });
     });
 
+    it('bloquea la orden antes de leer nada (mismo orden que el pago de la OC)', async () => {
+      await run();
+
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(rawSql(tx.$queryRaw.mock.calls[0])).toContain(
+        'FROM purchase_orders WHERE id = ? FOR NO KEY UPDATE',
+      );
+      expect(tx.$queryRaw.mock.calls[0][1]).toBe(503);
+      const lockOrder = tx.$queryRaw.mock.invocationCallOrder[0];
+      expect(lockOrder).toBeLessThan(
+        tx.ap_reception_links.findUnique.mock.invocationCallOrder[0],
+      );
+      expect(lockOrder).toBeLessThan(
+        tx.purchase_order_payment_schedules.findMany.mock.invocationCallOrder[0],
+      );
+    });
+
     it('la cuota de CxP nace con lo ya abonado y sigue programada', async () => {
       await run();
 
@@ -109,6 +140,74 @@ describe('AccountsPayableService — cuotas de la OC con abonos (QUI-714)', () =
       expect(updates[1].where).toEqual({ id: 2 });
       expect(updates[1].data.ap_payment_schedule_id).toBe(901);
       expect(updates[1].data.status).toBe('materialized');
+    });
+  });
+
+  describe('registerPayment desde CxP: orden de bloqueo', () => {
+    const build2 = (source: { source_type: string; source_id: number | null }) => {
+      const ap = {
+        id: 60,
+        store_id: 11,
+        organization_id: 3,
+        supplier_id: 8,
+        balance: 500000,
+        paid_amount: 0,
+        original_amount: 500000,
+        status: 'open',
+        document_number: 'F-1',
+        ...source,
+      };
+      const tx = {
+        $queryRaw: jest.fn().mockResolvedValue([]),
+        ap_payments: {
+          create: jest
+            .fn()
+            .mockResolvedValue({ id: 31, amount: 100000, payment_date: new Date() }),
+        },
+        accounts_payable: {
+          update: jest.fn().mockResolvedValue({ ...ap, status: 'partial' }),
+        },
+        purchase_order_payments: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockResolvedValue({ id: 77 }),
+          aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 100000 } }),
+        },
+        purchase_orders: {
+          findUnique: jest.fn().mockResolvedValue({ total_amount: 500000 }),
+          update: jest.fn().mockResolvedValue({}),
+        },
+      };
+      const prisma = {
+        ...noGoverningFlow(),
+        $transaction: transactionOf(tx),
+        accounts_payable: { findFirst: jest.fn().mockResolvedValue(ap) },
+      };
+      return { tx, service: build(prisma) };
+    };
+    const dto = { amount: 100000, payment_method: 'transfer' };
+
+    it('una CxP de una OC bloquea primero la orden y luego toca la CxP', async () => {
+      const { tx, service } = build2({ source_type: 'purchase_order', source_id: 503 });
+
+      await runAsStoreAdmin(() => service.registerPayment(60, dto as never, 7));
+
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(rawSql(tx.$queryRaw.mock.calls[0])).toContain(
+        'FROM purchase_orders WHERE id = ? FOR NO KEY UPDATE',
+      );
+      expect(tx.$queryRaw.mock.calls[0][1]).toBe(503);
+      expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.accounts_payable.update.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('una CxP manual no bloquea ninguna orden', async () => {
+      const { tx, service } = build2({ source_type: 'manual', source_id: null });
+
+      await runAsStoreAdmin(() => service.registerPayment(60, dto as never, 7));
+
+      expect(tx.$queryRaw).not.toHaveBeenCalled();
+      expect(tx.accounts_payable.update).toHaveBeenCalled();
     });
   });
 

@@ -45,6 +45,8 @@ const fromCents = (cents: number): number => cents / 100;
  *   Una cuota pagada no entra (saldo 0).
  * @param requested cuotas elegidas y cuánto pide cada una. Una cuota elegida
  *   que ya no está pendiente no recibe nada: su monto pasa como sobrante.
+ *   (`registerPayment` rechaza antes con 409 una cuota pedida que ya no está
+ *   pendiente; este caso solo queda como defensa del helper puro.)
  * @returns lo aplicado por cuota (solo cuotas con monto > 0), en orden del plan.
  */
 export function allocatePaymentToSchedules(
