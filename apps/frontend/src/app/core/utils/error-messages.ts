@@ -640,6 +640,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'No se pudo agendar el servicio con la orden en este momento. Intenta de nuevo o agenda desde Reservas.',
   POS_BOOKING_ADOPTED_ORDER:
     'Esta orden ya existe: agrega el servicio a la orden antes de cobrarla.',
+  ORDER_BOOKING_HAS_DEPOSIT:
+    'Esta reserva tiene anticipo; cancélala desde Reservas antes de quitar el servicio de la orden.',
   BOOKING_ORDER_STORE_001: 'La orden indicada no pertenece a esta tienda.',
   STATION_003: 'El profesional ya tiene ocupado ese horario. Elige otro horario.',
   STATION_011: 'El apartado de tu reserva venció. Vuelve a elegir el horario.',

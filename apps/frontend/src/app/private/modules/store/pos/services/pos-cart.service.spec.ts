@@ -1,3 +1,4 @@
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { Subject, of, throwError } from 'rxjs';
@@ -366,6 +367,42 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
     });
   });
 
+  // QUI-1089 r2 P2-4
+  it('Vaciar: avisa al cajero de la reserva con anticipo que la cancelación conservó', (done) => {
+    const toast = TestBed.inject(ToastService);
+    spyOn(toast, 'warning');
+    posApi.cancelOrder.and.returnValue(
+      of({
+        success: true,
+        data: {
+          id: 500,
+          kept_booking_ids: [31],
+          warnings: ['La reserva BKG-20261202-0001 tiene anticipo; cancélala desde Reservas.'],
+        },
+      }),
+    );
+    seedCart(500);
+    service.clearCart().subscribe((state) => {
+      expect(toast.warning).toHaveBeenCalledOnceWith(
+        'La reserva BKG-20261202-0001 tiene anticipo; cancélala desde Reservas.',
+        undefined,
+        6000,
+      );
+      expect(state.linkedOrderId).toBeNull();
+      done();
+    });
+  });
+
+  it('Vaciar sin reservas retenidas no muestra avisos', (done) => {
+    const toast = TestBed.inject(ToastService);
+    spyOn(toast, 'warning');
+    seedCart(500);
+    service.clearCart().subscribe(() => {
+      expect(toast.warning).not.toHaveBeenCalled();
+      done();
+    });
+  });
+
   it('en modo adoptado envía la lista restante por PUT y resincroniza', (done) => {
     seedCart(500);
     posApi.updateOrderItems.and.returnValue(
@@ -607,6 +644,24 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
               expect(payload.filter((l: any) => l.product_id === 968).map((l: any) => l.booking_id)).toEqual([41, 42]);
               done();
             });
+        });
+    });
+
+    // QUI-1089 r2 P3-2
+    it('un horario legado [BOOKING:{…}] sin id no se hidrata como agenda nueva; con id sí', (done) => {
+      const legacyBlock = '{"date":"2026-12-02","start_time":"09:00","end_time":"09:30"}';
+      service
+        .loadFromOrder(
+          order(700, [
+            { ...stationLine(1), notes: `[BOOKING:${legacyBlock}]` },
+            { ...stationLine(2), notes: '[BOOKING:{"id":77,"date":"2026-12-02","start_time":"10:00","end_time":"10:30"}]' },
+          ], []),
+        )
+        .subscribe((state) => {
+          expect(state.items[0].booking).toBeUndefined();
+          expect(state.items[1].booking?.booking_id).toBe(77);
+          expect(state.pendingBookings.map((b) => b.id)).toEqual([77]);
+          done();
         });
     });
 

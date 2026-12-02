@@ -70,6 +70,7 @@ import { buildWithholdingPreviewItems } from '../utils/pos-withholding-preview.u
 import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
 import { WithholdingPreviewResult } from '../../withholding-tax/interfaces/withholding.interface';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import {
   catalogInclusiveDefault,
   estimateNetBase,
@@ -123,6 +124,7 @@ export class PosCartService {
   private authFacade = inject(AuthFacade);
   private storeSettingsFacade = inject(StoreSettingsFacade);
   private stationBookings = inject(PosStationBookingService);
+  private toast = inject(ToastService);
 
   /** Only an explicit store opt-in permits negative sellable stock. */
   readonly allowNegativeStock = computed(
@@ -999,11 +1001,18 @@ export class PosCartService {
         if (match && match[1]) {
           try {
             const parsed = JSON.parse(match[1]);
-            matchedBooking = {
-              ...parsed,
-              product_id: Number(item.product_id ?? parsed.product_id),
-              product_variant_id: item.product_variant_id ?? parsed.product_variant_id ?? null,
-            };
+            // QUI-1089 r2 (P3-2): a legacy schedule without the id of its
+            // booking is not hydrated: as `booking_id: 0` it would read as a
+            // new schedule and the next PUT /items would create a booking.
+            const legacyId = Number(parsed?.id ?? parsed?.booking_id ?? 0);
+            if (Number.isFinite(legacyId) && legacyId > 0) {
+              matchedBooking = {
+                ...parsed,
+                id: legacyId,
+                product_id: Number(item.product_id ?? parsed.product_id),
+                product_variant_id: item.product_variant_id ?? parsed.product_variant_id ?? null,
+              };
+            }
           } catch (e) {
             // ignore malformed JSON
           }
@@ -1668,6 +1677,16 @@ export class PosCartService {
       return of(undefined);
     }
     return this.posApi.cancelOrder(String(orderId), reason).pipe(
+      tap((response) => {
+        // QUI-1089 r2 (P2-4): a booking with a deposit survives the
+        // cancellation; the cashier is told to cancel it from Reservas.
+        const warnings: unknown = response?.data?.warnings;
+        if (Array.isArray(warnings)) {
+          for (const warning of warnings) {
+            if (typeof warning === 'string' && warning) this.toast.warning(warning, undefined, 6000);
+          }
+        }
+      }),
       map(() => undefined),
       catchError((err) => {
         // Log only — never block the cashier on a backend release failure.
