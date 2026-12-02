@@ -109,6 +109,13 @@
               />
             }
 
+            @if (relativeValueError(); as relativeError) {
+              <p class="flex items-center gap-1 text-[11px] leading-tight text-red-600" role="alert">
+                <app-icon name="alert-circle" [size]="12" class="shrink-0" />
+                {{ relativeError }}.
+              </p>
+            }
+
             <div [formGroup]="adjustmentGroup()!">
               <app-input
                 formControlName="round_to"

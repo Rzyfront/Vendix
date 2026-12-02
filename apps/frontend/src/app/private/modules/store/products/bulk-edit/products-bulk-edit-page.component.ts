@@ -101,7 +101,9 @@ import {
 } from './bulk-selection-panel.component';
 import {
   BULK_EDITABLE_FIELDS,
+  BULK_RELATIVE_VALUE_REQUIRED_MESSAGE,
   findBulkEditableField,
+  isValidRelativeAdjustmentValue,
   getBulkEditProductTypeOptions,
   getVisibleBulkEditFields,
   getVisibleBulkEditGroups,
@@ -459,8 +461,20 @@ export class ProductsBulkEditPageComponent {
     return (id: number) => cache.get(id)?.name;
   });
 
+  /** QUI-754 — precios con ajuste relativo activo y sin un valor válido. */
+  readonly invalidAdjustmentFields = computed<BulkAdjustablePriceField[]>(() =>
+    findInvalidPriceAdjustments(
+      this.activeFields(),
+      this.availableFieldKeys(),
+      this.formValue(),
+    ),
+  );
+
   readonly canApply = computed<boolean>(
-    () => this.selectedCount() > 0 && this.changedFieldKeys().length > 0,
+    () =>
+      this.selectedCount() > 0 &&
+      this.changedFieldKeys().length > 0 &&
+      this.invalidAdjustmentFields().length === 0,
   );
 
   readonly headerActions = computed<StickyHeaderActionButton[]>(() => [
@@ -477,6 +491,13 @@ export class ProductsBulkEditPageComponent {
   readonly applyBlockedReason = computed<string>(() => {
     if (this.selectedCount() === 0) {
       return 'Selecciona al menos un producto';
+    }
+    const invalid = this.invalidAdjustmentFields();
+    if (invalid.length > 0) {
+      const labels = invalid
+        .map((key) => findBulkEditableField(key)?.label ?? key)
+        .join(', ');
+      return `${BULK_RELATIVE_VALUE_REQUIRED_MESSAGE} en ${labels}`;
     }
     if (this.changedFieldKeys().length === 0) {
       return 'Activa al menos una configuración para aplicar';
@@ -813,20 +834,28 @@ export class ProductsBulkEditPageComponent {
       });
     }
 
+    // P3-3 — un ajuste relativo NO es idempotente: tras escribir, su número se
+    // borra para que reconfirmar no sume el ajuste otra vez (+10 % ⇒ +21 %).
+    const clearedAdjustments =
+      touched.length > 0 && clearRelativeAdjustmentValues(this.changesForm);
+    const clearedNote = clearedAdjustments
+      ? '. El valor del ajuste se limpió para no aplicarlo dos veces'
+      : '';
+
     const unconfirmed = result.unconfirmed ?? 0;
     if (unconfirmed > 0) {
       const failedNote =
         result.failed > 0 ? `, ${result.failed} con error` : '';
       this.toastService.warning(
-        `${result.successful} editados${failedNote} y ${unconfirmed} sin confirmar: revisa sus precios antes de reintentar`,
+        `${result.successful} editados${failedNote} y ${unconfirmed} sin confirmar: revisa sus precios antes de reintentar${clearedNote}`,
       );
     } else if (result.failed === 0) {
       this.toastService.success(
-        `${result.successful} productos editados correctamente`,
+        `${result.successful} productos editados correctamente${clearedNote}`,
       );
     } else {
       this.toastService.warning(
-        `${result.successful} editados y ${result.failed} con error`,
+        `${result.successful} editados y ${result.failed} con error${clearedNote}`,
       );
     }
 
@@ -938,7 +967,7 @@ function buildChangesFormDefaults(): Record<string, unknown> {
  *
  * Sin validadores, a propósito: ver la cabecera del componente.
  */
-function buildChangesForm(): FormGroup<{ [key: string]: AbstractControl }> {
+export function buildChangesForm(): FormGroup<{ [key: string]: AbstractControl }> {
   const controls: { [key: string]: AbstractControl } = {};
 
   for (const field of BULK_EDITABLE_FIELDS) {
@@ -1092,6 +1121,57 @@ export function extractPriceAdjustments(
   if (Object.keys(collected).length > 0) {
     payload['price_adjustments'] = collected;
   }
+}
+
+/**
+ * QUI-754 — precios activos con operación relativa cuyo número no es válido
+ * (vacío, 0 o negativo). `extractPriceAdjustments` los descarta del payload,
+ * así que la página bloquea la aplicación en vez de omitirlos en silencio.
+ */
+export function findInvalidPriceAdjustments(
+  active: ReadonlySet<string>,
+  available: ReadonlySet<string>,
+  formValue: Record<string, unknown>,
+): BulkAdjustablePriceField[] {
+  const raw = (formValue['price_adjustments'] ?? {}) as Record<
+    string,
+    { op?: unknown } | undefined
+  >;
+  return BULK_ADJUSTABLE_PRICE_FIELDS.filter((key) => {
+    if (!active.has(key) || !available.has(key)) return false;
+    const op = raw[key]?.op;
+    if (
+      typeof op !== 'string' ||
+      !PRICE_ADJUSTMENT_OPS.includes(op as BulkPriceAdjustmentOp)
+    ) {
+      return false; // «Fijar» sigue su validación de siempre.
+    }
+    return !isValidRelativeAdjustmentValue(formValue[key]);
+  });
+}
+
+/**
+ * QUI-754 (review r3 P3-3) — borra el número de cada precio con operación
+ * relativa, dejando la operación elegida. Devuelve `true` si borró alguno.
+ * Sin número, la página bloquea «Aplicar» hasta escribir uno nuevo.
+ */
+export function clearRelativeAdjustmentValues(form: FormGroup): boolean {
+  let cleared = false;
+  for (const key of BULK_ADJUSTABLE_PRICE_FIELDS) {
+    const op = form.get(['price_adjustments', key, 'op'])?.value;
+    if (
+      typeof op !== 'string' ||
+      !PRICE_ADJUSTMENT_OPS.includes(op as BulkPriceAdjustmentOp)
+    ) {
+      continue;
+    }
+    const control = form.get(key);
+    if (control && control.value !== null) {
+      control.setValue(null);
+      cleared = true;
+    }
+  }
+  return cleared;
 }
 
 const RELATIONAL_MODES: readonly RelationalActionMode[] = [

@@ -1043,6 +1043,26 @@ export function describeBulkEditIndustryRequirement(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// QUI-754 — valor de un ajuste relativo
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Texto del aviso cuando un ajuste relativo activo no tiene un valor válido. */
+export const BULK_RELATIVE_VALUE_REQUIRED_MESSAGE =
+  'Escribe un valor mayor que 0';
+
+/**
+ * `true` si el número de un ajuste relativo (% , monto o puntos) es válido para
+ * el backend: finito y ≥ 0,01 tras redondear a 2 decimales (el DTO exige
+ * `@Min(0.01)`). Vacío, negativo o 0 ⇒ `false`.
+ */
+export function isValidRelativeAdjustmentValue(raw: unknown): boolean {
+  if (raw === null || raw === undefined || raw === '') return false;
+  const value = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(value)) return false;
+  return Math.round(value * 100) / 100 >= 0.01;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Guardas de compilación — el registro NO puede desviarse del contrato backend
 // ─────────────────────────────────────────────────────────────────────────────
 

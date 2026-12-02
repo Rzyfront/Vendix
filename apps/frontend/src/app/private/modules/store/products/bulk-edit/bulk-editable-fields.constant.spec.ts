@@ -1,10 +1,12 @@
-import { provideHttpClient } from '@angular/common/http';
+import { HttpClient, provideHttpClient } from '@angular/common/http';
+import { EMPTY } from 'rxjs';
 import {
   HttpTestingController,
   provideHttpClientTesting,
 } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import {
+  BULK_APPLY_SESSION_ENDED_MESSAGE,
   BULK_APPLY_UNCONFIRMED_MESSAGE,
   ProductsBulkEditService,
   buildApplyFallback,
@@ -15,12 +17,21 @@ import {
   getVisibleBulkEditGroups,
 } from './bulk-editable-fields.constant';
 import {
+  buildChangesForm,
+  clearRelativeAdjustmentValues,
   coerceBulkEditValue,
   countChangedConfigurations,
   extractPriceAdjustments,
+  findInvalidPriceAdjustments,
 } from './products-bulk-edit-page.component';
 import { describeBulkFailure } from './bulk-confirm-modal.component';
-import { priceOpFamily } from './bulk-edit-field-control.component';
+import {
+  BulkEditFieldControlComponent,
+  priceOpFamily,
+} from './bulk-edit-field-control.component';
+import { BulkChangesPanelComponent } from './bulk-changes-panel.component';
+import { isValidRelativeAdjustmentValue } from './bulk-editable-fields.constant';
+import type { BulkEditableField } from './bulk-edit.interface';
 import {
   KDS_DEFAULT_OPTION_VALUE,
   type BulkEditFieldContext,
@@ -297,6 +308,146 @@ describe('QUI-754 — familia de la operación de precio', () => {
   });
 });
 
+// Review #1482 r3 P3-4 — comportamiento real del componente (sin plantilla:
+// solo el efecto que sigue a los FormControl).
+describe('QUI-754 — control de precio ajustable', () => {
+  function mount(form = buildChangesForm()) {
+    TestBed.configureTestingModule({ imports: [BulkEditFieldControlComponent] });
+    TestBed.overrideComponent(BulkEditFieldControlComponent, {
+      set: { template: '', imports: [] },
+    });
+    const fixture = TestBed.createComponent(BulkEditFieldControlComponent);
+    fixture.componentRef.setInput(
+      'field',
+      findBulkEditableField('base_price') as BulkEditableField,
+    );
+    fixture.componentRef.setInput('form', form);
+    fixture.componentRef.setInput('active', true);
+    fixture.detectChanges();
+    return { fixture, form };
+  }
+
+  it('al cambiar entre fijar, % y monto el número escrito se borra', () => {
+    const { fixture, form } = mount();
+    const value = form.get('base_price')!;
+    const op = form.get(['price_adjustments', 'base_price', 'op'])!;
+
+    value.setValue(15000);
+    op.setValue('increase_pct');
+    expect(value.value).toBeNull();
+
+    value.setValue(10);
+    op.setValue('decrease_pct'); // misma familia: se conserva
+    expect(value.value).toBe(10);
+
+    op.setValue('increase_amount');
+    expect(value.value).toBeNull();
+
+    value.setValue(500);
+    op.setValue('set');
+    expect(value.value).toBeNull();
+    fixture.destroy();
+  });
+
+  it('avisa «Escribe un valor mayor que 0» con operación relativa sin valor válido', () => {
+    const { fixture, form } = mount();
+    const component = fixture.componentInstance;
+    form.get(['price_adjustments', 'base_price', 'op'])!.setValue('increase_pct');
+    expect(component.relativeValueError()).toBe('Escribe un valor mayor que 0');
+    form.get('base_price')!.setValue(-5);
+    expect(component.relativeValueError()).toBe('Escribe un valor mayor que 0');
+    form.get('base_price')!.setValue(8);
+    expect(component.relativeValueError()).toBeNull();
+    form.get(['price_adjustments', 'base_price', 'op'])!.setValue('set');
+    expect(component.relativeValueError()).toBeNull();
+    fixture.destroy();
+  });
+
+  it('desactivar el precio en el panel lo devuelve a «Fijar» y borra el número', () => {
+    const form = buildChangesForm();
+    TestBed.configureTestingModule({ imports: [BulkChangesPanelComponent] });
+    TestBed.overrideComponent(BulkChangesPanelComponent, {
+      set: { template: '', imports: [] },
+    });
+    const fixture = TestBed.createComponent(BulkChangesPanelComponent);
+    fixture.componentRef.setInput('form', form);
+    fixture.componentRef.setInput('activeFields', new Set(['base_price']));
+    fixture.detectChanges();
+
+    form.get(['price_adjustments', 'base_price'])!.setValue({
+      op: 'increase_pct',
+      round_to: 100,
+    });
+    form.get('base_price')!.setValue(10);
+
+    fixture.componentInstance.onFieldActiveChange('base_price', false);
+
+    expect(form.get(['price_adjustments', 'base_price'])!.value).toEqual({
+      op: 'set',
+      round_to: null,
+    });
+    expect(form.get('base_price')!.value).toBeNull();
+    expect(fixture.componentInstance.activeFields().has('base_price')).toBeFalse();
+    fixture.destroy();
+  });
+});
+
+// Review #1482 r3 P3-2 y P3-3.
+describe('QUI-754 — valor relativo inválido y reconfirmación', () => {
+  it('isValidRelativeAdjustmentValue exige un número ≥ 0,01', () => {
+    expect(isValidRelativeAdjustmentValue(8)).toBeTrue();
+    expect(isValidRelativeAdjustmentValue('0.01')).toBeTrue();
+    expect(isValidRelativeAdjustmentValue(null)).toBeFalse();
+    expect(isValidRelativeAdjustmentValue('')).toBeFalse();
+    expect(isValidRelativeAdjustmentValue(0)).toBeFalse();
+    expect(isValidRelativeAdjustmentValue(-3)).toBeFalse();
+    expect(isValidRelativeAdjustmentValue(0.004)).toBeFalse();
+  });
+
+  it('findInvalidPriceAdjustments solo marca precios activos con operación relativa y sin valor válido', () => {
+    const form = {
+      base_price: null,
+      cost_price: 0,
+      sale_price: null,
+      profit_margin: 5,
+      price_adjustments: {
+        base_price: { op: 'increase_pct', round_to: null },
+        cost_price: { op: 'decrease_amount', round_to: null },
+        sale_price: { op: 'set', round_to: null },
+        profit_margin: { op: 'increase_amount', round_to: null },
+      },
+    };
+    const all = new Set(['base_price', 'cost_price', 'sale_price', 'profit_margin']);
+    expect(findInvalidPriceAdjustments(all, all, form)).toEqual([
+      'base_price',
+      'cost_price',
+    ]);
+    // Inactivo o no disponible para el tipo: no bloquea.
+    expect(
+      findInvalidPriceAdjustments(new Set(['profit_margin']), all, form),
+    ).toEqual([]);
+    expect(
+      findInvalidPriceAdjustments(all, new Set(['sale_price']), form),
+    ).toEqual([]);
+  });
+
+  it('tras aplicar se borra el número de los ajustes relativos y «Fijar» queda intacto', () => {
+    const form = buildChangesForm();
+    form.get(['price_adjustments', 'base_price', 'op'])!.setValue('increase_pct');
+    form.get('base_price')!.setValue(10);
+    form.get('cost_price')!.setValue(900);
+
+    expect(clearRelativeAdjustmentValues(form)).toBeTrue();
+    expect(form.get('base_price')!.value).toBeNull();
+    expect(form.get(['price_adjustments', 'base_price', 'op'])!.value).toBe(
+      'increase_pct',
+    );
+    expect(form.get('cost_price')!.value).toBe(900);
+    // Nada que borrar la segunda vez.
+    expect(clearRelativeAdjustmentValues(form)).toBeFalse();
+  });
+});
+
 describe('Edición masiva — motivo de un fallo', () => {
   it('PROD_VALIDATE_001 muestra el mensaje real del backend, no el de variantes', () => {
     const message =
@@ -446,5 +597,30 @@ describe('QUI-754 — lote de aplicación caído', () => {
       ]);
       expect(received?.results[0].message).toBe(BULK_APPLY_UNCONFIRMED_MESSAGE);
     });
+  });
+
+  // Review #1482 r3, pregunta abierta 3: sesión terminada a mitad del apply.
+  it('un lote que el interceptor corta sin respuesta sale como fallido, no desaparece', () => {
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [{ provide: HttpClient, useValue: { post: () => EMPTY } }],
+    });
+    const service = TestBed.inject(ProductsBulkEditService);
+    let received: ReturnType<typeof mergeApplyResults> | undefined;
+    service
+      .applyInBatches(
+        [1, 2],
+        { price_adjustments: { base_price: { op: 'increase_pct', value: 10 } } },
+        (id) => `P${id}`,
+      )
+      .subscribe((result) => (received = result));
+
+    expect(received?.total).toBe(2);
+    expect(received?.failed).toBe(2);
+    expect(received?.unconfirmed ?? 0).toBe(0);
+    expect(received?.results.map((row) => row.status)).toEqual(['error', 'error']);
+    expect(received?.results[0]).toEqual(
+      jasmine.objectContaining({ name: 'P1', message: BULK_APPLY_SESSION_ENDED_MESSAGE }),
+    );
   });
 });

@@ -59,7 +59,11 @@ import {
   type MultiSelectorOption,
   type SelectorOption,
 } from '../../../../../shared/components/index';
-import { describeBulkEditIndustryRequirement } from './bulk-editable-fields.constant';
+import {
+  BULK_RELATIVE_VALUE_REQUIRED_MESSAGE,
+  describeBulkEditIndustryRequirement,
+  isValidRelativeAdjustmentValue,
+} from './bulk-editable-fields.constant';
 import type { BulkEditableField } from './bulk-edit.interface';
 import type { TaxCategory } from '../interfaces';
 import { AccountCodeSelectComponent } from '../components/account-code-select.component';
@@ -121,11 +125,13 @@ export class BulkEditFieldControlComponent {
         ? form.get(['price_adjustments', field.key, 'op'])
         : null;
       const modeControl = form.get([field.key, 'mode']);
+      const valueControl = field.adjustable ? form.get(field.key) : null;
       const defaultMode = field.key === 'brand_action' ? 'set' : 'add';
 
       untracked(() => {
         this.priceOp.set(opControl?.value ?? 'set');
         this.actionMode.set(modeControl?.value ?? defaultMode);
+        this.adjustValue.set(valueControl?.value ?? null);
       });
 
       const opSub = opControl?.valueChanges.subscribe((next: unknown) => {
@@ -143,9 +149,13 @@ export class BulkEditFieldControlComponent {
           typeof next === 'string' && next ? next : defaultMode,
         );
       });
+      const valueSub = valueControl?.valueChanges.subscribe((next: unknown) =>
+        this.adjustValue.set(next),
+      );
       onCleanup(() => {
         opSub?.unsubscribe();
         modeSub?.unsubscribe();
+        valueSub?.unsubscribe();
       });
     });
 
@@ -338,6 +348,21 @@ export class BulkEditFieldControlComponent {
 
   readonly priceOpIsPercent = computed(
     () => priceOpFamily(this.priceOp()) === 'percent',
+  );
+
+  /** Espejo del número del precio ajustable (alimentado por `valueChanges`). */
+  readonly adjustValue = signal<unknown>(null);
+
+  /**
+   * QUI-754 — con operación relativa, un valor vacío, 0 o negativo no viaja:
+   * se avisa aquí y la página bloquea la aplicación.
+   */
+  readonly relativeValueError = computed<string | null>(() =>
+    this.active() &&
+    this.priceOp() !== 'set' &&
+    !isValidRelativeAdjustmentValue(this.adjustValue())
+      ? BULK_RELATIVE_VALUE_REQUIRED_MESSAGE
+      : null,
   );
 
   /**

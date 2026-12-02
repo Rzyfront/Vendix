@@ -31,7 +31,7 @@
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
 import { Observable, concatMap, from, map, of, toArray } from 'rxjs';
-import { catchError, tap } from 'rxjs/operators';
+import { catchError, defaultIfEmpty, tap } from 'rxjs/operators';
 
 import { environment } from '../../../../../../environments/environment';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
@@ -308,6 +308,10 @@ export class ProductsBulkEditService {
             catchError((err: unknown) =>
               of(buildApplyFallback(batch, err, changes, resolveName)),
             ),
+            // El interceptor de auth completa SIN emitir cuando la sesión
+            // termina (401 sin renovación): sin esto el lote desaparecía del
+            // informe. Ese corte es previo a escribir, así que es fallo llano.
+            defaultIfEmpty(buildSessionEndedFallback(batch, resolveName)),
             tap(() => this.advance(batch.length)),
           ),
       ),
@@ -532,10 +536,9 @@ export class ProductsBulkEditService {
       successful: 0,
       failed: batch.length,
       results,
-      // Un lote caído no trae cifras del castigo: 0 aquí es «no hay respuesta
-      // que sumar», no la afirmación de que el servidor no archivó nada. Un
-      // timeout a mitad del lote pudo dejar parte archivada; reintentar el
-      // archivado es seguro porque archivar lo ya archivado no hace nada.
+      // Un lote que no llegó no destruyó nada. Aquí el 0 SÍ es una afirmación
+      // verificable, a diferencia del preview: el `catchError` está dentro del
+      // `concatMap`, así que la petición terminó y nada de este lote se aplicó.
       written_off_units: 0,
       written_off_value: 0,
     };
@@ -646,6 +649,32 @@ function isRejectedBeforeWriting(err: unknown): boolean {
       ? (err as { status?: unknown }).status
       : undefined;
   return typeof status === 'number' && status >= 400 && status < 500;
+}
+
+/** Aviso de una fila cuyo lote no se envió porque la sesión terminó. */
+export const BULK_APPLY_SESSION_ENDED_MESSAGE =
+  'La sesión terminó antes de aplicar este lote: no se aplicó. Inicia sesión y vuelve a intentarlo';
+
+/**
+ * Lote que el interceptor de auth cortó sin respuesta (sesión terminada). El
+ * corte ocurre antes de que el servidor escriba, así que las filas son fallos
+ * llanos (reintentar es seguro), nunca «sin confirmar».
+ */
+export function buildSessionEndedFallback(
+  batch: readonly number[],
+  resolveName?: ProductNameResolver,
+): BulkEditResult {
+  return {
+    total: batch.length,
+    successful: 0,
+    failed: batch.length,
+    results: batch.map((id) => ({
+      id,
+      name: resolveName?.(id) ?? `Producto #${id}`,
+      status: 'error',
+      message: BULK_APPLY_SESSION_ENDED_MESSAGE,
+    })),
+  };
 }
 
 /** Aviso de una fila cuyo lote cayó llevando ajustes relativos de precio. */
