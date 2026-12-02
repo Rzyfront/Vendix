@@ -459,9 +459,21 @@ export interface GuestOrderSummary {
                 <h2>{{ data.order.bookings!.length === 1 ? 'Tu cita' : 'Tus citas' }}</h2>
               </div>
               @for (booking of data.order.bookings; track booking.id) {
-                <div class="item-row">
+                <div
+                  class="item-row"
+                  [class.item-row--cancelled]="isBookingCancelled(booking)"
+                  data-testid="order-booking"
+                >
                   <div class="item-info">
-                    <span class="item-name">{{ booking.product_name }}</span>
+                    <div class="item-name-row">
+                      <span class="item-name">{{ booking.product_name }}</span>
+                      @if (isBookingCancelled(booking)) {
+                        <app-badge variant="warning" size="sm">
+                          <app-icon name="x-circle" [size]="11" />
+                          Cancelada
+                        </app-badge>
+                      }
+                    </div>
                     <span class="item-variant">{{ bookingSchedule(booking) }}</span>
                   </div>
                 </div>
@@ -2784,15 +2796,20 @@ export class GuestOrderSummaryComponent implements OnInit {
 
   // === E2 — helpers de cancelación de línea =================================
 
+  bookingSchedule(booking: GuestOrderBooking): string {
+    return formatBookingSchedule(booking.date, booking.start_time, booking.end_time);
+  }
+
+  /** A cancelled or no-show booking is no longer an appointment: shown struck through as "Cancelada". */
+  isBookingCancelled(booking: GuestOrderBooking): boolean {
+    return booking.status === 'cancelled' || booking.status === 'no_show';
+  }
+
   /**
    * True si el item fue cancelado (soft cancel vía D2). El backend persiste
    * `cancelled_at` en order_items; el cliente ve el item en su posición
    * original, tachado, con distintivo 'Cancelado'.
    */
-  bookingSchedule(booking: GuestOrderBooking): string {
-    return formatBookingSchedule(booking.date, booking.start_time, booking.end_time);
-  }
-
   isItemCancelled(item: GuestOrderItem): boolean {
     return !!item.cancelled_at;
   }

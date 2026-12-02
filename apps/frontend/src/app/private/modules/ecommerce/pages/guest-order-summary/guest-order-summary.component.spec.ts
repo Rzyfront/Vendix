@@ -87,6 +87,15 @@ describe('GuestOrderSummaryComponent embedded physical/purchase/receipt gates', 
     expect(component.bookingSchedule({ ...booking, start_time: null, end_time: null })).toBe('jue 17 dic');
   });
 
+  it('una reserva cancelada o no-show ya no es una cita: se marca «Cancelada»', () => {
+    create();
+    const booking = { id: 9, booking_number: 'BKG-1', date: '2026-12-17T00:00:00.000Z', start_time: '08:00', end_time: '12:00', status: 'confirmed', product_id: 5, product_name: 'Playa de la Piscina y el Faro' };
+    expect(component.isBookingCancelled(booking)).toBeFalse();
+    expect(component.isBookingCancelled({ ...booking, status: 'pending' })).toBeFalse();
+    expect(component.isBookingCancelled({ ...booking, status: 'cancelled' })).toBeTrue();
+    expect(component.isBookingCancelled({ ...booking, status: 'no_show' })).toBeTrue();
+  });
+
   it('hides tracking/ETA and print preparation for service-only opt-out', () => {
     create(); fixture.componentRef.setInput('physicalProgressAllowed', false); fixture.detectChanges();
     expect(component.trackingShown()).toBeFalse(); expect(component.etaVisible()).toBeFalse();
