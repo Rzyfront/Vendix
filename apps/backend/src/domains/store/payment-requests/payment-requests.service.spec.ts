@@ -311,6 +311,17 @@ describe('PaymentRequestsService', () => {
           data: expect.objectContaining({ hold_expires_at: deadline }),
         });
         expect(res.data).toMatchObject({ id: 5, status: 'pending', expires_at: deadline });
+        // P2-1 — after commit, the guest is told the reason and the new deadline.
+        expect(events.emit).toHaveBeenCalledWith('payment_request.rejected', {
+          store_id: 7,
+          payment_request_id: 5,
+          purpose: 'lodging_hold:42',
+          rejection_reason: 'No se ve el valor',
+          expires_at: deadline,
+        });
+        expect(prisma.$transaction.mock.invocationCallOrder[0]).toBeLessThan(
+          events.emit.mock.invocationCallOrder[0],
+        );
       });
 
       it('with time left beyond the window: the deadline is kept', async () => {
@@ -326,6 +337,11 @@ describe('PaymentRequestsService', () => {
 
         expect(tx.payment_requests.updateMany.mock.calls[0][0].data.expires_at).toBeUndefined();
         expect(tx.lodging_reservations.updateMany).not.toHaveBeenCalled();
+        // P2-1 — the guest still hears about it, with the deadline it already had.
+        expect(events.emit).toHaveBeenCalledWith(
+          'payment_request.rejected',
+          expect.objectContaining({ rejection_reason: 'Otro banco', expires_at: new Date('2026-12-01T23:00:00Z') }),
+        );
       });
 
       it('a lost claim (confirmed meanwhile) moves no deadline', async () => {
@@ -342,6 +358,7 @@ describe('PaymentRequestsService', () => {
           errorCode: 'PAYMENT_REQUEST_INVALID_STATE',
         });
         expect(tx.lodging_reservations.updateMany).not.toHaveBeenCalled();
+        expect(events.emit).not.toHaveBeenCalledWith('payment_request.rejected', expect.anything());
       });
     });
 
@@ -362,6 +379,11 @@ describe('PaymentRequestsService', () => {
         payment_request_id: 5,
         purpose: 'lodging_hold:42',
       });
+      // P2-3 — the request is cancelled BEFORE the event: the hotel's release
+      // would refuse a request still awaiting confirmation.
+      expect(prisma.payment_requests.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
+        events.emitAsync.mock.invocationCallOrder[0],
+      );
     });
 
     it('cancel of an already cancelled request announces nothing', async () => {

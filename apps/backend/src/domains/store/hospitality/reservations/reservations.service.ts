@@ -202,7 +202,11 @@ export const HOLD_RECEIPT_IN_REVIEW_MESSAGE =
 export const HOLD_ALREADY_PAID_MESSAGE =
   'El huésped ya pagó esta reserva en línea y el pago se está registrando. Espera un momento y recarga la reserva.';
 
-/** Rolls back a web hold release that found a receipt under review (the hold stays). */
+/**
+ * Rolls back a web hold release that must not happen (the hold stays): it
+ * found a receipt under review, or (QUI-1063c, P3-1) its deadline moved past
+ * the job's cutoff meanwhile.
+ */
 class HoldReceiptInReviewAbort extends Error {}
 
 /** What a web hold release does with its open payment page (QUI-1063). */
@@ -214,6 +218,12 @@ export interface ReleaseHoldOptions {
    * payment page failed to open).
    */
   request_status?: 'cancelled' | 'expired';
+  /**
+   * QUI-1063c (P3-1) — expiry job only: release only while the hold's
+   * deadline is still before this cutoff, checked again inside the
+   * transaction (a late rejection may have just extended it).
+   */
+  expired_before?: Date;
 }
 
 /** H2.4 — the status a penalty is computed for. */
@@ -449,6 +459,7 @@ export class LodgingReservationsService {
       penalty: false,
       receipt_in_review: 'keep',
       hold_request_status: options.request_status ?? 'expired',
+      ...(options.expired_before ? { expired_before: options.expired_before } : {}),
     });
   }
 
@@ -491,6 +502,8 @@ export class LodgingReservationsService {
       /** QUI-1063 — a web hold with a receipt under review: the desk is told (409), the hold job keeps it. */
       receipt_in_review?: 'throw' | 'keep';
       hold_request_status?: 'cancelled' | 'expired';
+      /** QUI-1063c (P3-1) — only while `hold_expires_at` is still before it (`releaseHold`). */
+      expired_before?: Date;
     } = {},
   ): Promise<boolean> {
     const from = options.from ?? statusesThatCanReach(to);
@@ -503,8 +516,11 @@ export class LodgingReservationsService {
     let cancelledLinks: number[] = [];
     let holdRequestLinks: number[] = [];
     const changed = await this.prisma.$transaction(async (tx) => {
+      const stillDue = options.expired_before
+        ? { hold_expires_at: { lt: options.expired_before } }
+        : {};
       const current = await tx.lodging_reservations.findFirst({
-        where: { id, status: { in: from } },
+        where: { id, status: { in: from }, ...stillDue },
         select: { id: true, store_id: true, status: true, reservation_number: true, customer_id: true },
       });
       if (!current) return false;
@@ -519,11 +535,16 @@ export class LodgingReservationsService {
         );
       }
       const updated = await tx.lodging_reservations.updateMany({
-        where: { id, status: current.status },
+        where: { id, status: current.status, ...stillDue },
         // H6.6 — leaving `tentative` ends the web hold.
         data: { status: to, updated_at: now, hold_expires_at: null },
       });
-      if (updated.count !== 1) return false;
+      if (updated.count !== 1) {
+        // QUI-1063c (P3-1) — the deadline moved after the read: undo the
+        // payment request the release already closed above.
+        if (options.expired_before) throw new HoldReceiptInReviewAbort();
+        return false;
+      }
       let penaltyLeft = new Prisma.Decimal(0);
       if (event && timing) {
         // H2.4 — computed on the nights still sold, before they are freed.

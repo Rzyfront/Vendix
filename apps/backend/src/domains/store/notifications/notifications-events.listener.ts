@@ -478,7 +478,11 @@ export class NotificationsEventsListener {
       event.store_id,
       'payment_received',
       'Comprobante sin revisar',
-      `El comprobante de transferencia ${subject} lleva ${event.days * 24} h en revisión. La reserva no vence mientras tanto: confírmalo o recházalo.`,
+      `El comprobante de transferencia ${subject} lleva ${event.days * 24} h en revisión. ${
+        event.hold_open
+          ? 'La reserva no vence mientras tanto: confírmalo o recházalo.'
+          : 'La reserva ya no está pendiente de pago: confírmalo o recházalo para cerrar la solicitud.'
+      }`,
       {
         payment_request_id: event.payment_request_id,
         amount: event.amount,

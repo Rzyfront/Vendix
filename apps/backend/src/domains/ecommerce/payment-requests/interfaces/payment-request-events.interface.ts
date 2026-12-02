@@ -22,4 +22,35 @@ export interface PaymentRequestReviewReminderEvent {
   days: number;
   /** When the receipt under review was sent (ISO): a resent receipt starts over. */
   submitted_at: string;
+  /**
+   * QUI-1063c (P3-7) — the reservation is still a `tentative` hold waiting for
+   * this payment; false once the desk confirmed (or closed) it by hand.
+   */
+  hold_open: boolean;
+}
+
+/**
+ * Payload of `payment_request.cancelled` (QUI-1063c, decision 10), emitted
+ * with `emitAsync` after the request was cancelled: its consumer releases
+ * what the request held (a hotel web hold frees its room) before the answer
+ * returns.
+ */
+export interface PaymentRequestCancelledEvent {
+  store_id: number;
+  payment_request_id: number;
+  purpose: string;
+}
+
+/**
+ * Payload of `payment_request.rejected` (QUI-1063c, decision 7), emitted
+ * after the store rejected a transfer receipt and committed: the request is
+ * `pending` again until `expires_at`, so the customer can send another one.
+ */
+export interface PaymentRequestRejectedEvent {
+  store_id: number;
+  payment_request_id: number;
+  purpose: string;
+  rejection_reason: string;
+  /** Deadline to send another receipt; null when the request never expires. */
+  expires_at: Date | null;
 }

@@ -158,6 +158,9 @@ function build() {
       ),
     },
     payment_links: { updateMany: jest.fn(async () => ({ count: 1 })) },
+    domain_settings: {
+      findFirst: jest.fn(async (): Promise<{ hostname: string } | null> => ({ hostname: 'hotel.example.com' })),
+    },
   };
   // One transaction: the callback runs against the same fake tables.
   prisma.$transaction = jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma));
@@ -440,6 +443,38 @@ describe('LodgingBookingEngineService (H6.6)', () => {
       );
     });
 
+    it('QUI-1063c (P3-2): si el huésped envía el comprobante del hold anterior durante la nueva reserva, no se crea otra', async () => {
+      const { service, prisma, reservations, requests, paymentRequests } = build();
+      await service.hold(272, HOLD);
+      requests[0].status = 'pending';
+      prisma.lodging_reservations.findMany.mockResolvedValueOnce([{ id: 40 }]);
+      // The receipt lands between the check and the release: the release keeps the hold.
+      reservations.releaseHold.mockImplementationOnce(async () => {
+        requests[0].status = 'awaiting_confirmation';
+        return false;
+      });
+      reservations.create.mockClear();
+
+      await expect(service.hold(272, HOLD)).rejects.toMatchObject({
+        errorCode: 'PAYMENT_REQUEST_AWAITING_CONFIRMATION',
+        message: RECEIPT_IN_REVIEW_BLOCKS_NEW_HOLD,
+      });
+      expect(reservations.create).not.toHaveBeenCalled();
+      expect(paymentRequests.createInTx).toHaveBeenCalledTimes(1);
+    });
+
+    it('QUI-1063c (P3-2): un hold anterior que otro proceso ya cerró (sin revisión) no bloquea', async () => {
+      const { service, prisma, reservations, requests } = build();
+      await service.hold(272, HOLD);
+      requests[0].status = 'expired';
+      prisma.lodging_reservations.findMany.mockResolvedValueOnce([{ id: 40 }]);
+      reservations.releaseHold.mockResolvedValueOnce(false);
+      reservations.create.mockClear();
+
+      await service.hold(272, HOLD);
+      expect(reservations.create).toHaveBeenCalledTimes(1);
+    });
+
     it('si el precio cambió entre la cotización y la reserva, valida el monto que se cobra', async () => {
       const { service, prisma, reservations, paymentRequests } = build();
       // The created reservation costs more than quoted, above the methods' maximum.
@@ -508,8 +543,17 @@ describe('LodgingBookingEngineService (H6.6)', () => {
           { status: 'pending', amount: new Prisma.Decimal(225000), method: PAYMENT_PAGE_METHOD, payment_link: null },
         ],
       });
+      // QUI-1063c (P3-6) — the page shows the deadline in the hotel's time zone.
+      prisma.store_settings.findFirst.mockResolvedValue({
+        settings: { hospitality: { booking_hold_minutes: 20 } },
+        stores: { timezone: 'America/Mexico_City' },
+      });
       const view = await service.findForCustomer(40, 272);
-      expect(view).toMatchObject({ payment_status: 'pending', rejection_reason: 'La referencia no coincide' });
+      expect(view).toMatchObject({
+        payment_status: 'pending',
+        rejection_reason: 'La referencia no coincide',
+        timezone: 'America/Mexico_City',
+      });
     });
 
     it('«Pagar» (POST) rota el token de su propia reserva y devuelve la página de pago', async () => {
@@ -758,8 +802,10 @@ describe('LodgingBookingEngineService (H6.6)', () => {
         select: { id: true },
       });
       // `expired`, not `cancelled`: a Wompi payment made before the deadline still settles.
+      // QUI-1063c (P3-1): the same cutoff is checked again inside the release's transaction.
       expect(reservations.releaseHold).toHaveBeenCalledWith(40, WEB_HOLD_EXPIRED_REASON, {
         request_status: 'expired',
+        expired_before: new Date(NOW.getTime() - HOLD_PAYMENT_GRACE_MS),
       });
       expect(payments[0].status).toBe('cancelled');
     });
@@ -818,6 +864,78 @@ describe('LodgingBookingEngineService (H6.6)', () => {
       await expect(
         service.onPaymentRequestCancelled({ store_id: 10, payment_request_id: 70, purpose: 'lodging_hold:40' }),
       ).resolves.toBeUndefined();
+    });
+  });
+
+  describe('QUI-1063c (P2-1) — el huésped recibe un correo cuando rechazan su comprobante', () => {
+    const rejected = (extra: Record<string, unknown> = {}) => ({
+      store_id: 10,
+      payment_request_id: 70,
+      purpose: 'lodging_hold:40',
+      rejection_reason: 'El monto no coincide',
+      // 19:30 UTC = 14:30 in Bogotá.
+      expires_at: new Date('2026-11-01T19:30:00.000Z'),
+      ...extra,
+    });
+    const tentative = {
+      id: 40,
+      reservation_number: 'H-0040',
+      customer: { email: 'ana@example.com', first_name: 'Ana' },
+      store: { name: 'Hotel Sol' },
+    };
+
+    it('le escribe con el motivo, el día y la hora límite del hotel y el enlace para pagar', async () => {
+      const { service, prisma, email, runner } = build();
+      prisma.lodging_reservations.findFirst.mockResolvedValueOnce(tentative);
+      prisma.store_settings.findFirst.mockResolvedValueOnce({
+        settings: {},
+        stores: { timezone: 'America/Bogota' },
+      });
+
+      await service.onPaymentRequestRejected(rejected());
+
+      expect(runner.runInStoreContext).toHaveBeenCalledWith(10, expect.any(Function));
+      expect(prisma.lodging_reservations.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 40, status: 'tentative' } }),
+      );
+      expect(email.sendEmail).toHaveBeenCalledTimes(1);
+      const [to, subject, html, text] = (email.sendEmail as jest.Mock).mock.calls[0];
+      expect(to).toBe('ana@example.com');
+      expect(subject).toBe('Revisa el pago de tu reserva H-0040 · Hotel Sol');
+      expect(text).toContain('Motivo: El monto no coincide');
+      expect(text).toContain(
+        'Envía un nuevo comprobante antes del domingo, 1 de noviembre, 02:30 p. m. (hora del hotel). Si no, la habitación se libera.',
+      );
+      expect(text).toContain('https://hotel.example.com/hotel/reserva/40');
+      expect(html).toContain('href="https://hotel.example.com/hotel/reserva/40"');
+    });
+
+    it('sin dominio en línea le dice cómo llegar a su reserva, sin enlace roto', async () => {
+      const { service, prisma, email } = build();
+      prisma.lodging_reservations.findFirst.mockResolvedValueOnce(tentative);
+      prisma.domain_settings.findFirst.mockResolvedValue(null);
+
+      await service.onPaymentRequestRejected(rejected());
+
+      const [, , html, text] = (email.sendEmail as jest.Mock).mock.calls[0];
+      expect(text).toContain('Entra a tu cuenta en la tienda del hotel, abre la reserva y usa «Pagar» para enviarlo.');
+      expect(html).not.toContain('href=');
+    });
+
+    it('no escribe si la reserva ya no espera el pago, ni por solicitudes que no son de un hold', async () => {
+      const { service, prisma, email, runner } = build();
+      prisma.lodging_reservations.findFirst.mockResolvedValueOnce(null);
+      await service.onPaymentRequestRejected(rejected());
+      await service.onPaymentRequestRejected(rejected({ purpose: 'service_deposit' }));
+      expect(runner.runInStoreContext).toHaveBeenCalledTimes(1);
+      expect(email.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('no lanza al bus de eventos si el correo falla', async () => {
+      const { service, prisma, email } = build();
+      prisma.lodging_reservations.findFirst.mockResolvedValueOnce(tentative);
+      (email.sendEmail as jest.Mock).mockRejectedValueOnce(new Error('smtp down'));
+      await expect(service.onPaymentRequestRejected(rejected())).resolves.toBeUndefined();
     });
   });
 

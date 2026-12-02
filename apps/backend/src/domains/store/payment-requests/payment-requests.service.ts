@@ -13,22 +13,15 @@ import { PaymentLinksService } from '../payment-links/payment-links.service';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { PaymentRequestQueryDto } from './dto/payment-request.dto';
 import {
+  PaymentRequestCancelledEvent,
+  PaymentRequestRejectedEvent,
+} from '../../ecommerce/payment-requests/interfaces/payment-request-events.interface';
+import {
   extendLodgingHoldInTx,
   lodgingResubmitDeadlineInTx,
 } from '../hospitality/reservations/booking-engine/lodging-hold-resubmit';
 
 type Tx = Prisma.TransactionClient;
-
-/**
- * Payload of `payment_request.cancelled` (QUI-1063c), emitted with
- * `emitAsync` after the request was cancelled: its consumer releases what the
- * request held (a hotel web hold frees its room) before the answer returns.
- */
-export interface PaymentRequestCancelledEvent {
-  store_id: number;
-  payment_request_id: number;
-  purpose: string;
-}
 
 /** How the money arrived. */
 export type PaymentRequestPayMethod = 'wompi' | 'transfer' | 'manual';
@@ -351,6 +344,16 @@ export class PaymentRequestsService {
     if (!result) {
       throw new VendixHttpException(ErrorCodes.PAYMENT_REQUEST_INVALID_STATE);
     }
+    // QUI-1063c (P2-1) — its consumer tells the customer (a hotel guest gets
+    // the reason, the deadline and the link). After commit; never undoes it.
+    const rejected: PaymentRequestRejectedEvent = {
+      store_id: row.store_id,
+      payment_request_id: id,
+      purpose: row.purpose,
+      rejection_reason: clean,
+      expires_at: result.expires_at,
+    };
+    this.eventEmitter.emit('payment_request.rejected', rejected);
     return this.response.success(
       { id, status: 'pending', expires_at: result.expires_at },
       'Comprobante rechazado',

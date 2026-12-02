@@ -3,7 +3,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import type { PaymentRequestReviewReminderEvent } from '../../../../ecommerce/payment-requests/interfaces/payment-request-events.interface';
-import { LODGING_HOLD_PURPOSE_PREFIX } from './lodging-hold-purpose';
+import { LODGING_HOLD_PURPOSE_PREFIX, reservationIdFromLodgingPurpose } from './lodging-hold-purpose';
 
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -65,6 +65,16 @@ export class BookingReviewReminderJob {
             select: { id: true },
           });
           if (already) continue;
+          // QUI-1063c (P3-7) — a hold the desk confirmed by hand is no longer
+          // "waiting": the reminder must not say it never expires.
+          const reservation_id = reservationIdFromLodgingPurpose(request.purpose);
+          const reservation =
+            reservation_id == null
+              ? null
+              : await db.lodging_reservations.findFirst({
+                  where: { id: reservation_id, store_id: request.store_id },
+                  select: { status: true },
+                });
           const event: PaymentRequestReviewReminderEvent = {
             store_id: request.store_id,
             payment_request_id: request.id,
@@ -73,6 +83,7 @@ export class BookingReviewReminderJob {
             amount: Number(request.amount),
             days,
             submitted_at,
+            hold_open: reservation?.status === 'tentative',
           };
           await this.eventEmitter.emitAsync('payment_request.review_reminder', event);
           sent += 1;

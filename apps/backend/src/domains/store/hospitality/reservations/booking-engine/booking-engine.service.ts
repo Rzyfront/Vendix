@@ -9,11 +9,14 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { EmailService } from '../../../../../email/email.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import {
-  PaymentRequestCancelledEvent,
   PaymentRequestPaidEvent,
   PaymentRequestPayMethod,
   PaymentRequestsService,
 } from '../../../payment-requests/payment-requests.service';
+import type {
+  PaymentRequestCancelledEvent,
+  PaymentRequestRejectedEvent,
+} from '../../../../ecommerce/payment-requests/interfaces/payment-request-events.interface';
 import {
   canCollectOnPage,
   listOnlinePageMethods,
@@ -29,9 +32,12 @@ import {
   amountDueNow,
   bookingConfirmationEmail,
   bookingHoldMinutes,
+  formatHoldDeadline,
   holdExpiry,
   policyText,
+  receiptRejectedEmail,
 } from './booking-engine-text';
+import { findGuestDomain, guestBaseUrl } from '../precheckin/precheckin-link';
 import {
   LODGING_HOLD_PURPOSE_PREFIX,
   lodgingHoldPurpose,
@@ -323,7 +329,17 @@ export class LodgingBookingEngineService {
     }
     await this.assertPayableOnline(Number(quoted));
 
-    for (const { id } of previous) await this.releaseWebHold(id, WEB_HOLD_REPLACED_REASON);
+    for (const { id } of previous) {
+      if (await this.releaseWebHold(id, WEB_HOLD_REPLACED_REASON)) continue;
+      // QUI-1063c (P3-2) — the guest sent that hold's receipt between the
+      // check above and its release: it is kept, so no second hold is made.
+      if (await this.requestInReview(store_id, id)) {
+        throw new VendixHttpException(
+          ErrorCodes.PAYMENT_REQUEST_AWAITING_CONFIRMATION,
+          RECEIPT_IN_REVIEW_BLOCKS_NEW_HOLD,
+        );
+      }
+    }
 
     const expires_at = holdExpiry(new Date(), settings.hold_minutes);
     // Availability, capacity and restrictions are checked again under the
@@ -454,6 +470,8 @@ export class LodgingBookingEngineService {
       can_resume: open && (page?.can_resume ?? false),
       /** Why the store rejected the transfer receipt, when it did (informative). */
       rejection_reason: page?.rejection_reason ?? null,
+      /** QUI-1063c (P3-6) — the hotel's time zone: the deadline is shown in it, with its day. */
+      timezone: await resolveStoreTimezone(this.prisma, this.requireStoreId()),
     };
   }
 
@@ -530,6 +548,15 @@ export class LodgingBookingEngineService {
    * while its request is pending and in time, `awaiting` while a receipt is
    * under review, and the store's rejection reason when it gave one.
    */
+  /** QUI-1063c — the hold's transfer receipt is under the store's review. */
+  private async requestInReview(store_id: number, reservation_id: number): Promise<boolean> {
+    const row = await this.prisma.payment_requests.findFirst({
+      where: { store_id, purpose: lodgingHoldPurpose(reservation_id), status: 'awaiting_confirmation' },
+      select: { id: true },
+    });
+    return !!row;
+  }
+
   private async pageState(reservation_id: number): Promise<{
     request_id: number | null;
     awaiting: boolean;
@@ -608,6 +635,27 @@ export class LodgingBookingEngineService {
     } catch (err: unknown) {
       this.logger.error(
         `Releasing the hold ${reservation_id} of cancelled payment request ${event.payment_request_id} failed: ${err instanceof Error ? err.message : err}`,
+      );
+    }
+  }
+
+  /**
+   * QUI-1063c (P2-1) — the store rejected the hold's transfer receipt: the
+   * guest is emailed the reason, until when (day and time in the hotel's
+   * time zone) the room stays held and the link to send another receipt.
+   * Never throws: the rejection is already committed.
+   */
+  @OnEvent('payment_request.rejected')
+  async onPaymentRequestRejected(event: PaymentRequestRejectedEvent): Promise<void> {
+    const reservation_id = reservationIdFromLodgingPurpose(event.purpose);
+    if (reservation_id == null) return;
+    try {
+      await this.storeContextRunner.runInStoreContext(event.store_id, () =>
+        this.sendReceiptRejected(reservation_id, event),
+      );
+    } catch (err: unknown) {
+      this.logger.error(
+        `Rejected-receipt email of reservation ${reservation_id} (payment request ${event.payment_request_id}) failed: ${err instanceof Error ? err.message : err}`,
       );
     }
   }
@@ -846,10 +894,11 @@ export class LodgingBookingEngineService {
     const kept = inReview
       .map((r) => reservationIdFromLodgingPurpose(r.purpose))
       .filter((id): id is number => id != null);
+    const cutoff = new Date(now.getTime() - HOLD_PAYMENT_GRACE_MS);
     const expired = await this.prisma.lodging_reservations.findMany({
       where: {
         status: 'tentative',
-        hold_expires_at: { lt: new Date(now.getTime() - HOLD_PAYMENT_GRACE_MS) },
+        hold_expires_at: { lt: cutoff },
         // A payment already confirmed wins over the clock.
         online_payments: { none: { status: 'completed' } },
         ...(kept.length > 0 ? { id: { notIn: kept } } : {}),
@@ -858,7 +907,9 @@ export class LodgingBookingEngineService {
     });
     let released = 0;
     for (const { id } of expired) {
-      if (await this.releaseWebHold(id, WEB_HOLD_EXPIRED_REASON, 'expired')) released += 1;
+      // QUI-1063c (P3-1) — the deadline is checked again in the release's
+      // transaction: a late rejection may have just extended it.
+      if (await this.releaseWebHold(id, WEB_HOLD_EXPIRED_REASON, 'expired', cutoff)) released += 1;
     }
     return released;
   }
@@ -876,9 +927,13 @@ export class LodgingBookingEngineService {
     reservation_id: number,
     reason: string,
     request_status: 'cancelled' | 'expired' = 'expired',
+    expired_before?: Date,
   ): Promise<boolean> {
     if (await this.settlePaidRequest(reservation_id)) return false;
-    const released = await this.reservations.releaseHold(reservation_id, reason, { request_status });
+    const released = await this.reservations.releaseHold(reservation_id, reason, {
+      request_status,
+      ...(expired_before ? { expired_before } : {}),
+    });
     if (!released) return false;
     const pending = await this.prisma.lodging_reservation_payments.findMany({
       where: { reservation_id, status: 'pending' },
@@ -1042,6 +1097,42 @@ export class LodgingBookingEngineService {
     };
   }
 
+  /** QUI-1063c (P2-1) — only a hold still waiting for its payment is told to resend. */
+  private async sendReceiptRejected(
+    reservation_id: number,
+    event: PaymentRequestRejectedEvent,
+  ): Promise<void> {
+    const reservation = await this.prisma.lodging_reservations.findFirst({
+      where: { id: reservation_id, status: 'tentative' },
+      select: {
+        id: true,
+        reservation_number: true,
+        customer: { select: { email: true, first_name: true } },
+        store: { select: { name: true } },
+      },
+    });
+    const to = reservation?.customer?.email;
+    if (!reservation || !to) return;
+    const [timezone, domain] = await Promise.all([
+      resolveStoreTimezone(this.prisma, event.store_id),
+      findGuestDomain(this.prisma, event.store_id),
+    ]);
+    const message = receiptRejectedEmail({
+      guest_name: reservation.customer?.first_name?.trim() || 'Hola',
+      store_name: reservation.store?.name ?? 'el hotel',
+      reservation_number: reservation.reservation_number,
+      reason: event.rejection_reason,
+      deadline: event.expires_at ? formatHoldDeadline(new Date(event.expires_at), timezone) : null,
+      status_url: domain
+        ? `${guestBaseUrl(domain.hostname)}/${RESERVATION_STATUS_PATH}/${reservation.id}`
+        : null,
+    });
+    const result = await this.email.sendEmail(to, message.subject, message.html, message.text);
+    if (!result.success) {
+      this.logger.error(`Rejected-receipt email of reservation ${reservation_id} not sent: ${result.error}`);
+    }
+  }
+
   /** Never throws: a failed email must not undo a confirmed payment. */
   private async sendConfirmation(
     reservation_id: number,
@@ -1121,6 +1212,9 @@ const PAYMENT_SELECT = {
 } satisfies Prisma.lodging_reservation_paymentsSelect;
 
 type PendingWebPayment = Prisma.lodging_reservation_paymentsGetPayload<{ select: typeof PAYMENT_SELECT }>;
+
+/** Storefront route of the traveler's reservation status (storefront and Booking page). */
+export const RESERVATION_STATUS_PATH = 'hotel/reserva';
 
 /** Storefront route of the payment page, same as the service bookings. */
 function paymentPath(publicToken: string): string {

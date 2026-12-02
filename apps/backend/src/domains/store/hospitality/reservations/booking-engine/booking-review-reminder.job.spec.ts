@@ -3,9 +3,16 @@ import { BookingReviewReminderJob } from './booking-review-reminder.job';
 const NOW = new Date('2026-12-05T12:00:00.000Z');
 const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 60 * 60_000);
 
-function build(requests: Array<Record<string, any>>, existing: Array<Record<string, any>> = []) {
+function build(
+  requests: Array<Record<string, any>>,
+  existing: Array<Record<string, any>> = [],
+  reservationStatus = 'tentative',
+) {
   const db = {
     payment_requests: { findMany: jest.fn(async () => requests) },
+    lodging_reservations: {
+      findFirst: jest.fn(async (): Promise<{ status: string } | null> => ({ status: reservationStatus })),
+    },
     notifications: {
       findFirst: jest.fn(async ({ where }: any) => {
         const [id, day, submitted] = where.AND.map((c: any) => c.data.equals);
@@ -63,7 +70,21 @@ describe('BookingReviewReminderJob (QUI-1063c, decisión 8)', () => {
       amount: 225000,
       days: 1,
       submitted_at: hoursAgo(24.5).toISOString(),
+      hold_open: true,
     });
+  });
+
+  it('QUI-1063c (P3-7): si recepción ya confirmó la reserva a mano, el aviso lo sabe (no dirá que no vence)', async () => {
+    const { job, db, events } = build([request(24.5)], [], 'confirmed');
+    expect(await job.run(NOW)).toBe(1);
+    expect(db.lodging_reservations.findFirst).toHaveBeenCalledWith({
+      where: { id: 40, store_id: 10 },
+      select: { status: true },
+    });
+    expect(events.emitAsync).toHaveBeenCalledWith(
+      'payment_request.review_reminder',
+      expect.objectContaining({ payment_request_id: 70, hold_open: false }),
+    );
   });
 
   it('el aviso de ese día ya enviado no se repite en la siguiente hora', async () => {
