@@ -307,11 +307,21 @@ describe('SubscriptionResolverService', () => {
       gracePeriodSoftDays: 5,
       gracePeriodHardDays: 10,
       currentPeriodEnd: new Date().toISOString(),
+      aiPool: null,
     };
     redisMock.get.mockResolvedValue(JSON.stringify(payload));
     const resolved = await service.resolveSubscription(10);
     expect(resolved.planCode).toBe('core-free');
     expect(prismaMock.store_subscriptions.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('cuotas-ia-planes: a payload cached before the AI pool is re-resolved', async () => {
+    redisMock.get.mockResolvedValue(
+      JSON.stringify({ found: true, storeId: 10, planCode: 'core-free', features: {} }),
+    );
+    prismaMock.store_subscriptions.findUnique.mockResolvedValue(null);
+    await service.resolveSubscription(10);
+    expect(prismaMock.store_subscriptions.findUnique).toHaveBeenCalled();
   });
 
   it('vex_agent resolves with its caps verbatim from the base plan', async () => {

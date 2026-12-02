@@ -6310,6 +6310,16 @@ export const ErrorCodes = {
     httpStatus: 429,
     devMessage: 'AI quota exceeded for this billing period',
   },
+  /**
+   * cuotas-ia-planes: the store reached 100 % of a window of its AI token
+   * pool (5 h, week or month). The message says which one and when it is
+   * back; `details.resets_at` carries the time.
+   */
+  AI_POOL_001: {
+    code: 'AI_POOL_001',
+    httpStatus: 429,
+    devMessage: 'AI token pool window exhausted for this store',
+  },
   SUBSCRIPTION_007: {
     code: 'SUBSCRIPTION_007',
     httpStatus: 200,

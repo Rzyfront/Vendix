@@ -625,46 +625,52 @@ describe('AIEngineService.consumeSubscriptionQuota wiring', () => {
     );
   });
 
-  it('T14: los tokens de Vexi (chat_assistant) van a su contador por agente, por llamada', async () => {
-    const { service, prisma, subscriptionAccess } = buildService();
-    const agentQuota = { consumeAgentTokens: jest.fn().mockResolvedValue(undefined) };
-    (service as any).agentQuota = agentQuota;
-    prisma.ai_engine_applications.findUnique.mockResolvedValue(
-      textApp('chat_assistant', 'conversations'),
-    );
+  it('cuotas-ia-planes: every provider call adds its real tokens to the store AI pool, once', async () => {
+    const { service, prisma } = buildService();
+    const aiPool = { consume: jest.fn().mockResolvedValue(undefined) };
+    (service as any).aiPool = aiPool;
+    prisma.ai_engine_applications.findUnique
+      .mockResolvedValueOnce(textApp('chat_assistant', 'conversations'))
+      .mockResolvedValueOnce(textApp('vex_assistant', 'conversations'))
+      .mockResolvedValueOnce(textApp('product_desc', 'text_generation'));
     withTextProvider(service);
 
     await inRequest(async () => {
       await service.run('chat_assistant');
-      await service.run('chat_assistant');
+      await service.run('vex_assistant');
+      await service.run('product_desc');
     });
 
-    const calls = agentQuota.consumeAgentTokens.mock.calls;
-    expect(calls).toHaveLength(2);
-    expect(calls[0].slice(0, 3)).toEqual([STORE_ID, 'vexi', 15]);
-    expect(calls[0][3]).toMatch(new RegExp(`^${BASE}:.+:vexi-tokens$`));
-    expect(calls[0][3]).not.toEqual(calls[1][3]);
-    // El cobro previo de streaming_chat no cambia: 1 unidad por request.
-    expect(subscriptionAccess.consumeAIQuota).toHaveBeenCalledWith(
-      STORE_ID,
-      'streaming_chat',
-      1,
-      BASE,
-    );
+    const calls = aiPool.consume.mock.calls;
+    expect(calls).toHaveLength(3);
+    calls.forEach((c) => {
+      expect(c.slice(0, 2)).toEqual([STORE_ID, 15]);
+      expect(c[2]).toMatch(new RegExp(`^${BASE}:.+:pool$`));
+    });
+    expect(new Set(calls.map((c) => c[2])).size).toBe(3);
   });
 
-  it('T14: Vex (vex_assistant) no toca el contador de tokens de Vexi', async () => {
+  it('cuotas-ia-planes: a full pool window stops the call before the provider (AI_POOL_001)', async () => {
     const { service, prisma } = buildService();
-    const agentQuota = { consumeAgentTokens: jest.fn() };
-    (service as any).agentQuota = agentQuota;
+    (service as any).runSubscriptionGate.mockRestore();
+    const paused = Object.assign(new Error('Tu tienda alcanzó el tope de IA de 5 horas'), {
+      code: 'AI_POOL_001',
+    });
+    const aiPool = {
+      assertAvailable: jest.fn().mockRejectedValue(paused),
+      consume: jest.fn(),
+    };
+    (service as any).aiPool = aiPool;
     prisma.ai_engine_applications.findUnique.mockResolvedValue(
-      textApp('vex_assistant', 'conversations'),
+      textApp('chat_assistant', 'conversations'),
     );
     withTextProvider(service);
+    const chat = (service as any).providers.get(5).chat;
 
-    await inRequest(() => service.run('vex_assistant'));
-
-    expect(agentQuota.consumeAgentTokens).not.toHaveBeenCalled();
+    await expect(inRequest(() => service.run('chat_assistant'))).rejects.toBe(paused);
+    expect(aiPool.assertAvailable).toHaveBeenCalledWith(STORE_ID);
+    expect(chat).not.toHaveBeenCalled();
+    expect(aiPool.consume).not.toHaveBeenCalled();
   });
 
   it('does not consume quota for vex_assistant (own counters)', async () => {

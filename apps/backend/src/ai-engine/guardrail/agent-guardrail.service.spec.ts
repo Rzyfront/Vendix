@@ -375,13 +375,8 @@ describe('AgentGuardrailService', () => {
       ];
       expect(appKey).toBe(AGENT_GUARDRAIL_RESPONDER_APP_KEY);
       expect(JSON.stringify(messages)).not.toContain(SECRET_TEXT);
-      // Charged to the agent's monthly counter, like the rest of the turn.
-      expect(quota.consumeAgentTokens).toHaveBeenCalledWith(
-        5,
-        'vex',
-        100,
-        expect.any(String),
-      );
+      // cuotas-ia-planes: no per-agent counter; the engine feeds the pool.
+      expect(quota.consumeAgentTokens).not.toHaveBeenCalled();
     });
 
     it('abuse without responder uses the agent template', async () => {

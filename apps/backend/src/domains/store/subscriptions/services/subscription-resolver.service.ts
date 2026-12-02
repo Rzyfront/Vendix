@@ -1,5 +1,10 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import Redis from 'ioredis';
+import {
+  AiPoolLimits,
+  aiPoolLimitsFromPlan,
+  mergeAiPoolLimits,
+} from '../types/ai-pool';
 import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import {
@@ -33,6 +38,9 @@ interface CachedPayload {
   gracePeriodSoftDays: number;
   gracePeriodHardDays: number;
   currentPeriodEnd: string | null;
+  /** Absent in payloads cached before the AI pool: treated as a miss. */
+  aiPool?: AiPoolLimits | null;
+  currentPeriodStart?: string | null;
 }
 
 /**
@@ -112,6 +120,9 @@ export class SubscriptionResolverService {
       const raw = await this.redis.get(this.cacheKey(storeId));
       if (!raw) return null;
       const payload = JSON.parse(raw) as CachedPayload;
+      // Payload cached by a previous release: re-resolve so the AI pool of
+      // an x5/x10 plan is never read as the Esencial fallback.
+      if (payload.found && payload.aiPool === undefined) return null;
       return {
         found: payload.found,
         storeId: payload.storeId,
@@ -130,6 +141,10 @@ export class SubscriptionResolverService {
         gracePeriodHardDays: payload.gracePeriodHardDays,
         currentPeriodEnd: payload.currentPeriodEnd
           ? new Date(payload.currentPeriodEnd)
+          : null,
+        aiPool: payload.aiPool ?? null,
+        currentPeriodStart: payload.currentPeriodStart
+          ? new Date(payload.currentPeriodStart)
           : null,
       };
     } catch (err) {
@@ -163,6 +178,10 @@ export class SubscriptionResolverService {
         gracePeriodHardDays: resolved.gracePeriodHardDays,
         currentPeriodEnd: resolved.currentPeriodEnd
           ? resolved.currentPeriodEnd.toISOString()
+          : null,
+        aiPool: resolved.aiPool,
+        currentPeriodStart: resolved.currentPeriodStart
+          ? resolved.currentPeriodStart.toISOString()
           : null,
       };
       await this.redis.set(
@@ -214,6 +233,7 @@ export class SubscriptionResolverService {
         gracePeriodSoftDays: 0,
         gracePeriodHardDays: 0,
         currentPeriodEnd: null,
+        aiPool: null,
       };
     }
 
@@ -238,6 +258,8 @@ export class SubscriptionResolverService {
         gracePeriodSoftDays: 0,
         gracePeriodHardDays: 0,
         currentPeriodEnd: sub.current_period_end,
+        currentPeriodStart: sub.current_period_start,
+        aiPool: null,
       };
     }
 
@@ -288,6 +310,15 @@ export class SubscriptionResolverService {
       gracePeriodSoftDays: effectivePlan.grace_period_soft_days,
       gracePeriodHardDays: effectivePlan.grace_period_hard_days,
       currentPeriodEnd: sub.current_period_end,
+      // AI pool windows (week, month) count from the payment date; in a
+      // trial this is the trial start (R16, R29).
+      currentPeriodStart: sub.current_period_start,
+      aiPool: mergeAiPoolLimits(
+        aiPoolLimitsFromPlan(effectivePlan),
+        overlayActive && sub.promotional_plan
+          ? aiPoolLimitsFromPlan(sub.promotional_plan)
+          : null,
+      ),
     };
   }
 

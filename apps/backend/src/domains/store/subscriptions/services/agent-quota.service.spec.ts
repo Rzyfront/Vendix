@@ -233,17 +233,6 @@ describe('AgentQuotaService (T14)', () => {
     });
   });
 
-  describe('consumeAgentTokens', () => {
-    it('cuenta los tokens de Vexi en su propio contador mensual', async () => {
-      await service.consumeAgentTokens(STORE, 'vexi', 1234, 'req-9:vexi-tokens');
-
-      const [, , key, , requestId, units] = redis.eval.mock.calls[0];
-      expect(key).toBe(`ai:quota:${STORE}:agent:vexi:tokens:${month()}`);
-      expect(requestId).toBe('req-9:vexi-tokens');
-      expect(units).toBe(1234);
-    });
-  });
-
   describe('resolveEffectiveEntitlements (T19)', () => {
     const agentRow = (rows: AIEntitlement[], agent: string) =>
       rows.find((r) => r.agent_key === agent && r.capability_key === 'agent');
@@ -352,27 +341,9 @@ describe('AgentQuotaService (T14)', () => {
       const usage = await service.getAgentUsage(STORE);
 
       expect(usage?.vex.enabled).toBe(true);
+      // cuotas-ia-planes (R22): messages and tokens left the per-agent
+      // meters (the store's AI pool measures them); only voice stays.
       expect(usage?.vex.meters).toEqual([
-        {
-          capability_key: 'vex.agent',
-          kind: 'messages',
-          label: 'Mensajes',
-          unit: 'messages',
-          period: 'daily',
-          used: 12,
-          cap: 200,
-          enabled: true,
-        },
-        {
-          capability_key: 'vex.model_tokens',
-          kind: 'tokens',
-          label: 'Tokens del modelo',
-          unit: 'tokens',
-          period: 'monthly',
-          used: 40000,
-          cap: 5_000_000,
-          enabled: true,
-        },
         {
           capability_key: 'vex.voice_readout',
           kind: 'voice_seconds',
@@ -386,8 +357,6 @@ describe('AgentQuotaService (T14)', () => {
       ]);
       expect(usage?.vexi.meters.map((m) => [m.kind, m.used, m.cap, m.enabled]))
         .toEqual([
-          ['messages', 7, 300, true],
-          ['tokens', 900, 1_000_000, true],
           ['voice_seconds', 0, 3600, false],
         ]);
     });

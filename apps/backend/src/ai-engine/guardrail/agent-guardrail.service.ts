@@ -1,5 +1,4 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { randomUUID } from 'crypto';
 import type Redis from 'ioredis';
 import { REDIS_CLIENT } from '../../common/redis/redis.module';
 import { RequestContextService } from '../../common/context/request-context.service';
@@ -443,6 +442,8 @@ export class AgentGuardrailService {
     private readonly aiEngine: AIEngineService,
     @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
     @Optional() private readonly trace?: AgentTraceService,
+    // cuotas-ia-planes: unused since the guardrail's tokens reach the store's
+    // AI pool through `aiEngine.run`; kept for positional construction.
     @Optional() private readonly quota?: AgentQuotaService,
     @Optional() @Inject(AGENT_GUARDRAIL_HTTP) http?: ClassifierHttpClient,
   ) {
@@ -631,7 +632,6 @@ export class AgentGuardrailService {
     if (decision.action !== 'pass') {
       decision = { ...decision, tokens, cost_usd: cost };
     }
-    await this.charge(input, tokens);
     this.observe(input, decision, {
       root,
       span,
@@ -1189,14 +1189,6 @@ export class AgentGuardrailService {
   // ---------------------------------------------------------------------------
   // Billing and observability (never affect the turn)
   // ---------------------------------------------------------------------------
-
-  private async charge(input: GuardrailInput, tokens: number): Promise<void> {
-    const storeId = RequestContextService.getStoreId();
-    if (!this.quota || !input.quotaAgent || !storeId || tokens <= 0) return;
-    await this.quota
-      .consumeAgentTokens(storeId, input.quotaAgent, tokens, randomUUID())
-      .catch(() => undefined);
-  }
 
   private startTrace(input: GuardrailInput): AgentTraceHandle | undefined {
     const context = RequestContextService.asyncLocalStorage.getStore();
