@@ -302,11 +302,43 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
       expect(component.isPlanValid()).toBeTrue();
     });
 
+    it('«+ Agregar cuota» con monto 0: el plan cuadra, «Guardar Plan» se deshabilita y se dice por qué', () => {
+      openInstallments();
+      const warning = () =>
+        fixture.nativeElement.querySelector('[data-testid="po-installment-min-warning"]') as HTMLElement | null;
+      const saveBtn = () =>
+        fixture.nativeElement.querySelector('[data-testid="po-submit-plan"] button') as HTMLButtonElement;
+      expect(warning()).toBeNull();
+      expect(saveBtn().disabled).toBeFalse();
+
+      (fixture.nativeElement.querySelector('button.po-add') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(component.installmentsArray.length).toBe(3);
+      expect(component.installmentsBalanced()).toBeTrue();
+      expect(saveBtn().disabled).toBeTrue();
+      expect(warning()?.textContent).toContain('hay cuotas menores a 0,01');
+
+      component.removeInstallment(2);
+      fixture.detectChanges();
+      expect(warning()).toBeNull();
+      expect(saveBtn().disabled).toBeFalse();
+    });
+
     describe('Guardar Plan en el mismo clic que confirma CUOTAS', () => {
       const pointerDown = () =>
         document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
       const planRequests = () =>
         http.match((r) => r.url.endsWith('/purchase-orders/1/payment-plan'));
+      /** Botón real «Guardar Plan»: ejercita su `[disabled]` y el `(clicked)` del template. */
+      const clickSave = () => {
+        const btn = fixture.nativeElement.querySelector(
+          '[data-testid="po-submit-plan"] button',
+        ) as HTMLButtonElement;
+        expect(btn).withContext('botón Guardar Plan').not.toBeNull();
+        expect(btn.disabled).withContext('Guardar Plan habilitado').toBeFalse();
+        btn.click();
+        fixture.detectChanges();
+      };
 
       it('no envía el plan recién regenerado; el siguiente clic lo guarda', () => {
         const toast = TestBed.inject(ToastService);
@@ -319,7 +351,7 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
         // Clic en «Guardar Plan» sin salir de CUOTAS: pointerdown → blur → change → click.
         pointerDown();
         fire(el, '3', 'change');
-        component.submit();
+        clickSave();
 
         expect(planRequests().length).toBe(0);
         expect(warning).toHaveBeenCalledTimes(1);
@@ -328,7 +360,7 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
 
         // Segundo clic, ya viendo el plan nuevo: se guarda tal cual se muestra.
         pointerDown();
-        component.submit();
+        clickSave();
         const reqs = planRequests();
         expect(reqs.length).toBe(1);
         const body = reqs[0].request.body as any;
@@ -340,7 +372,63 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
         expect(warning).toHaveBeenCalledTimes(1);
       });
 
-      it('confirmar con Enter o Tab y luego hacer clic guarda sin aviso', () => {
+      it('el bloqueo es de un solo uso: un segundo clic sin pointerdown/keydown guarda', () => {
+        const toast = TestBed.inject(ToastService);
+        const warning = spyOn(toast, 'warning');
+        const el = openInstallments();
+
+        // Activación sintética (lector de pantalla / control por voz): ningún
+        // pointerdown ni keydown llega al documento entre los dos clics.
+        pointerDown();
+        fire(el, '3', 'change');
+        clickSave();
+        expect(planRequests().length).toBe(0);
+        expect(warning).toHaveBeenCalledTimes(1);
+
+        clickSave();
+        const reqs = planRequests();
+        expect(reqs.length).toBe(1);
+        expect((reqs[0].request.body as any).payment_installments.length).toBe(3);
+        reqs[0].flush({ data: { id: 1, payment_plan: 'installments' } });
+        expect(warning).toHaveBeenCalledTimes(1);
+      });
+
+      it('regenerar otra vez rearma el bloqueo para ese nuevo plan', () => {
+        const toast = TestBed.inject(ToastService);
+        const warning = spyOn(toast, 'warning');
+        const el = openInstallments();
+        pointerDown();
+        fire(el, '3', 'change');
+        clickSave();
+        fire(el, '5', 'change');
+        clickSave();
+        expect(planRequests().length).toBe(0);
+        expect(warning).toHaveBeenCalledTimes(2);
+        expect(component.installmentsArray.length).toBe(5);
+      });
+
+      it('confirmar con Tab y luego hacer clic guarda sin aviso', () => {
+        const toast = TestBed.inject(ToastService);
+        const warning = spyOn(toast, 'warning');
+        const el = openInstallments();
+        el.focus();
+        el.value = '4';
+        // Tab: keydown (nuevo gesto) → blur → change.
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+        el.blur();
+        fire(el, '4', 'change');
+        expect(component.installmentsArray.length).toBe(4);
+
+        pointerDown();
+        clickSave();
+        const reqs = planRequests();
+        expect(reqs.length).toBe(1);
+        expect((reqs[0].request.body as any).payment_installments.length).toBe(4);
+        reqs[0].flush({ data: { id: 1, payment_plan: 'installments' } });
+        expect(warning).not.toHaveBeenCalled();
+      });
+
+      it('confirmar con Enter y luego hacer clic guarda sin aviso', () => {
         const toast = TestBed.inject(ToastService);
         const warning = spyOn(toast, 'warning');
         const el = openInstallments();
@@ -351,7 +439,7 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
         expect(component.installmentsArray.length).toBe(4);
 
         pointerDown();
-        component.submit();
+        clickSave();
         const reqs = planRequests();
         expect(reqs.length).toBe(1);
         expect((reqs[0].request.body as any).payment_installments.length).toBe(4);

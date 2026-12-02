@@ -444,6 +444,11 @@ export interface PoPaymentModalOrder {
                   } @else {
                     <span class="po-warn">no cuadra</span>
                   }
+                  @if (hasInstallmentBelowMin()) {
+                    <span class="po-warn" data-testid="po-installment-min-warning">
+                      · hay cuotas menores a 0,01
+                    </span>
+                  }
                 </p>
               </section>
             }
@@ -895,6 +900,14 @@ export class PoPaymentModalComponent {
       this.installmentsArray.controls.length > 0,
   );
 
+  /** Alguna cuota es menor al mínimo del backend (`@Min(0.01)`): explica por qué «Guardar Plan» se deshabilita. */
+  readonly hasInstallmentBelowMin = computed<boolean>(() => {
+    this.formTick();
+    return this.installmentsArray.controls.some(
+      (g) => Number(g.controls['amount'].value ?? 0) < 0.01,
+    );
+  });
+
   readonly installmentsCount = computed<number>(() => {
     this.formTick();
     return this.installmentsArray.controls.length;
@@ -928,9 +941,7 @@ export class PoPaymentModalComponent {
       // en muchas cuotas puede dejar cuotas de 0 o una última negativa que cuadran.
       return (
         this.installmentsArray.controls.length >= 1 &&
-        this.installmentsArray.controls.every(
-          (g) => Number(g.controls['amount'].value ?? 0) >= 0.01,
-        ) &&
+        !this.hasInstallmentBelowMin() &&
         this.installmentsBalanced()
       );
     }
@@ -1408,7 +1419,10 @@ export class PoPaymentModalComponent {
       this.regeneratedInGesture === this.gestureSeq
     ) {
       // QUI-713 — este mismo clic confirmó CUOTAS y regeneró el plan: se muestra
-      // el plan nuevo y el siguiente clic lo guarda.
+      // el plan nuevo y el siguiente clic lo guarda. El bloqueo es de un solo
+      // uso: un clic sintético sin pointerdown/keydown (lector de pantalla,
+      // control por voz) no queda bloqueado en bucle.
+      this.regeneratedInGesture = -1;
       this.toastService.warning(
         'Se recalcularon las cuotas. Revisa el plan y vuelve a pulsar «Guardar Plan».',
       );

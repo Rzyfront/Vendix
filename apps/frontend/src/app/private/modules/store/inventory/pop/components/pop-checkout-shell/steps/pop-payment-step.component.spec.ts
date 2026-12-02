@@ -459,17 +459,22 @@ describe('PopPaymentStepComponent — payment plan reactive bridge', () => {
     expect(component.isValid()).toBeTrue();
   });
 
-  it('(n) QUI-713: el botón «Generar» usa un wrapper void y regenera la plantilla', () => {
+  it('(n) QUI-713: el botón «Generar» llama al wrapper void y regenera la plantilla', () => {
     const [countInput] = openInstallmentsSection();
     commit(countInput, '3');
     component.removeInstallment(0);
     fixture.detectChanges();
+    expect(component.form.controls.installments.length).toBe(2);
+    // El template debe invocar el wrapper `void`, no `generateInstallments()`
+    // (que devuelve boolean): si el binding volviera al método booleano, este
+    // spy no se llamaría.
+    const wrapper = spyOn(component, 'onGenerateClick').and.callThrough();
+    const gen = spyOn(component, 'generateInstallments').and.callThrough();
     const btn = fixture.nativeElement.querySelector('button.gen-btn') as HTMLButtonElement;
-    const event = new MouseEvent('click', { cancelable: true });
-    btn.dispatchEvent(event);
+    btn.click();
     fixture.detectChanges();
-    expect(event.defaultPrevented).toBeFalse();
-    expect(component.onGenerateClick()).toBeUndefined();
+    expect(wrapper).toHaveBeenCalledTimes(1);
+    expect(gen).toHaveBeenCalledTimes(1);
     expect(component.form.controls.installments.length).toBe(3);
   });
 
