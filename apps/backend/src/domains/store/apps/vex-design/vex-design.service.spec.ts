@@ -1,3 +1,7 @@
+jest.mock('../../settings/settings.service', () => ({
+  SettingsService: class SettingsService {},
+}));
+
 import { VexDesignService } from './vex-design.service';
 import { VEX_DESIGN_PRESETS } from './vex-design.presets';
 import {
@@ -6,6 +10,8 @@ import {
   validateAppPage,
 } from '../shared/app-page.contract';
 import { VEX_DESIGN_MAX_HISTORY } from './vex-design.types';
+import { RequestContextService } from '@common/context/request-context.service';
+import { SettingsService } from '../../settings/settings.service';
 
 function makeDraft(overrides: Partial<AppPageDocument> = {}): AppPageDocument {
   return {
@@ -59,13 +65,21 @@ describe('VexDesignService (F4 historial y contrato)', () => {
     service = new VexDesignService(prisma as any);
   });
 
-  it('rechaza store_home al inicializar la sesión', async () => {
+  it('QUI-1091: admite store_home con su portada base y rechaza apps sin chat', async () => {
+    const session = await service.initOrSyncSession({
+      storeId,
+      userId,
+      conversationId,
+      appKind: 'store_home',
+      draft: makeDraft({ hero: { title: 'Bienvenidos' }, blocks: [] }),
+    });
+    expect(session.app_kind).toBe('store_home');
     await expect(
       service.initOrSyncSession({
         storeId,
         userId,
-        conversationId,
-        appKind: 'store_home',
+        conversationId: conversationId + 1,
+        appKind: 'landing',
         draft: makeDraft(),
       }),
     ).rejects.toThrow(/no admite el chat de diseño/i);
@@ -637,11 +651,11 @@ describe('VexDesignService (F4 historial y contrato)', () => {
       });
       const products = {
         count: jest.fn().mockImplementation(({ where }: any) =>
-          Promise.resolve(where.product_type === 'service' ? 1 : 2),
+          Promise.resolve(where.product_type.in.includes('service') ? 1 : 2),
         ),
         findMany: jest.fn().mockImplementation(({ where }: any) =>
           Promise.resolve(
-            where.product_type === 'service'
+            where.product_type.in.includes('service')
               ? [{ name: 'Corte', base_price: '30000', product_images: [] }]
               : [
                   { name: 'Camisa', base_price: '50000', product_images: [{ id: 1 }] },
@@ -685,6 +699,44 @@ describe('VexDesignService (F4 historial y contrato)', () => {
       (prisma as any).store_settings.findFirst.mockResolvedValue({ settings: {} });
       const context = await service.buildPromptContext(storeId, conversationId);
       expect(context).toContain('SIN colores de marca configurados');
+    });
+
+    it('los colores de fábrica cuentan como no configurados (QUI-1091 r1)', async () => {
+      await open();
+      mockStoreContext();
+      (prisma as any).store_settings.findFirst.mockResolvedValue({
+        settings: {
+          branding: { primary_color: '#7ED7A5', secondary_color: '#2f6f4e', accent_color: '#FFFFFF' },
+        },
+      });
+      const context = await service.buildPromptContext(storeId, conversationId);
+      expect(context).toContain('SIN colores de marca configurados');
+      expect(context).not.toContain('#7ED7A5');
+    });
+
+    it('un color propio se conserva aunque los demás sean de fábrica', async () => {
+      await open();
+      mockStoreContext();
+      (prisma as any).store_settings.findFirst.mockResolvedValue({
+        settings: { branding: { primary_color: '#AA0000', secondary_color: '#2F6F4E' } },
+      });
+      const context = await service.buildPromptContext(storeId, conversationId);
+      expect(context).toContain('principal #AA0000');
+      expect(context).not.toContain('#2F6F4E');
+    });
+
+    it('los productos del contexto incluyen los platos preparados (restaurantes)', async () => {
+      await open();
+      const products = mockStoreContext();
+      await service.buildPromptContext(storeId, conversationId);
+      expect(products.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ product_type: { in: ['physical', 'prepared'] } }),
+        }),
+      );
+      expect(products.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ product_type: { in: ['service'] } }) }),
+      );
     });
 
     it('si la tienda no se puede leer, el prompt sigue construyéndose y lo dice', async () => {
@@ -794,6 +846,28 @@ describe('VexDesignService (F4 historial y contrato)', () => {
       expect(image.ok).toBe(false);
     });
 
+    it('la galería ignora ids de fotos de otra tienda aunque el usuario los anuncie', async () => {
+      await open();
+      const rows = [
+        { id: 90, store_id: storeId, alt: 'Propia', app_kind: null, kind: 'image', deleted_at: null },
+        { id: 777, store_id: storeId + 1, alt: 'Ajena', app_kind: null, kind: 'image', deleted_at: null },
+      ];
+      prisma.store_app_media.findMany.mockImplementation(({ where }: any) =>
+        Promise.resolve(
+          rows
+            .filter((r) => r.store_id === where.store_id && r.kind === where.kind && r.deleted_at === null)
+            .filter((r) => (where.id ? where.id.in.includes(r.id) : true))
+            .map(({ id, alt, app_kind }) => ({ id, alt, app_kind })),
+        ),
+      );
+      const context = await service.buildPromptContext(storeId, conversationId, {
+        uploadedMediaIds: [777],
+      });
+      expect(context).toContain('media_id=90');
+      expect(context).not.toContain('media_id=777');
+      expect(context).not.toContain('Ajena');
+    });
+
     it('las fotos recién subidas se anuncian, se filtran a la tienda y siempre aparecen en la galería', async () => {
       await open();
       prisma.store_app_media.findMany.mockImplementation(({ where }: any) =>
@@ -820,6 +894,113 @@ describe('VexDesignService (F4 historial y contrato)', () => {
           }),
         }),
       );
+    });
+  });
+  describe('QUI-1091: logo de la tienda en línea (propone → confirma)', () => {
+    const OWN_MEDIA = { id: 31, store_id: storeId, alt: 'Logo nuevo', s3_key: 'stores/10/apps/logo.png', public_token: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' };
+    const FOREIGN_MEDIA = { id: 77, store_id: storeId + 1, alt: 'Ajeno', s3_key: 'stores/11/apps/x.png', public_token: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' };
+    let updateSettings: jest.Mock;
+    let moduleRef: { get: jest.Mock };
+    let logoService: VexDesignService;
+
+    const inStore = <T>(fn: () => Promise<T>) =>
+      RequestContextService.run({ store_id: storeId, user_id: userId } as any, fn);
+
+    beforeEach(async () => {
+      prisma.store_app_media.findFirst.mockImplementation(async ({ where }: any) => {
+        const row = [OWN_MEDIA, FOREIGN_MEDIA].find(
+          (r) => r.id === where.id && r.store_id === where.store_id,
+        );
+        if (!row) return null;
+        if (where.kind !== undefined && where.kind !== 'image') return null;
+        return row;
+      });
+      (prisma as any).stores = { findFirst: jest.fn().mockResolvedValue({ logo_url: 'old/logo.png' }) };
+      updateSettings = jest.fn().mockResolvedValue({});
+      moduleRef = {
+        get: jest.fn((token: unknown) => (token === SettingsService ? { updateSettings } : null)),
+      };
+      logoService = new VexDesignService(prisma as any, undefined, moduleRef as any);
+      await logoService.initOrSyncSession({
+        storeId,
+        userId,
+        conversationId,
+        appKind: 'store_home',
+        draft: makeDraft({ hero: { title: 'Bienvenidos' }, blocks: [] }),
+        mediaBaseUrl: 'https://api.vendix.online/api',
+      });
+    });
+
+    it('propone una imagen de la galería de la tienda sin escribir nada', async () => {
+      const res = await logoService.proposeStoreLogo(storeId, conversationId, OWN_MEDIA.id);
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.proposal.media_id).toBe(OWN_MEDIA.id);
+      expect(res.proposal.preview_url).toContain(OWN_MEDIA.public_token);
+      expect(await logoService.getPendingStoreLogo(storeId, conversationId)).toEqual(res.proposal);
+      expect(updateSettings).not.toHaveBeenCalled();
+      expect(moduleRef.get).not.toHaveBeenCalled();
+    });
+
+    it('al confirmar, cambia el logo de la tienda con la clave S3 de la imagen (un solo uso)', async () => {
+      const res = await logoService.proposeStoreLogo(storeId, conversationId, OWN_MEDIA.id);
+      if (!res.ok) throw new Error(res.error);
+      const confirmed = await inStore(() =>
+        logoService.confirmStoreLogo({ storeId, userId, conversationId, proposalId: res.proposal.proposal_id }),
+      );
+      expect(confirmed).toEqual(expect.objectContaining({ ok: true, media_id: OWN_MEDIA.id }));
+      expect(updateSettings).toHaveBeenCalledTimes(1);
+      expect(updateSettings).toHaveBeenCalledWith({ app: { logo_url: OWN_MEDIA.s3_key } });
+      expect(await logoService.getPendingStoreLogo(storeId, conversationId)).toBeNull();
+
+      const again = await inStore(() =>
+        logoService.confirmStoreLogo({ storeId, userId, conversationId, proposalId: res.proposal.proposal_id }),
+      );
+      expect(again.ok).toBe(false);
+      expect(updateSettings).toHaveBeenCalledTimes(1);
+    });
+
+    it('rechaza una imagen de otra tienda o inexistente y no deja propuesta', async () => {
+      const foreign = await logoService.proposeStoreLogo(storeId, conversationId, FOREIGN_MEDIA.id);
+      expect(foreign).toEqual({ ok: false, error: expect.stringMatching(/galería de esta tienda/) });
+      const external = await logoService.proposeStoreLogo(storeId, conversationId, 'https://x.com/logo.png');
+      expect(external.ok).toBe(false);
+      expect(await logoService.getPendingStoreLogo(storeId, conversationId)).toBeNull();
+      expect(updateSettings).not.toHaveBeenCalled();
+    });
+
+    it('sin confirmar no aplica: sin propuesta, con otro id o de otro usuario no escribe', async () => {
+      const none = await inStore(() =>
+        logoService.confirmStoreLogo({ storeId, userId, conversationId, proposalId: 'x' }),
+      );
+      expect(none.ok).toBe(false);
+
+      const res = await logoService.proposeStoreLogo(storeId, conversationId, OWN_MEDIA.id);
+      if (!res.ok) throw new Error(res.error);
+      const wrongId = await inStore(() =>
+        logoService.confirmStoreLogo({ storeId, userId, conversationId, proposalId: 'otra' }),
+      );
+      expect(wrongId.ok).toBe(false);
+      const otherUser = await inStore(() =>
+        logoService.confirmStoreLogo({ storeId, userId: userId + 1, conversationId, proposalId: res.proposal.proposal_id }),
+      );
+      expect(otherUser.ok).toBe(false);
+      const otherStore = await inStore(() =>
+        logoService.confirmStoreLogo({ storeId: storeId + 1, userId, conversationId, proposalId: res.proposal.proposal_id }),
+      );
+      expect(otherStore.ok).toBe(false);
+      expect(updateSettings).not.toHaveBeenCalled();
+    });
+
+    it('revalida la imagen al confirmar: si ya no está en la galería, no escribe', async () => {
+      const res = await logoService.proposeStoreLogo(storeId, conversationId, OWN_MEDIA.id);
+      if (!res.ok) throw new Error(res.error);
+      prisma.store_app_media.findFirst.mockResolvedValue(null);
+      const confirmed = await inStore(() =>
+        logoService.confirmStoreLogo({ storeId, userId, conversationId, proposalId: res.proposal.proposal_id }),
+      );
+      expect(confirmed.ok).toBe(false);
+      expect(updateSettings).not.toHaveBeenCalled();
     });
   });
 });

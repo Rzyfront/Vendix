@@ -1,5 +1,5 @@
 import {
-  APP_HERO_FIELDS,
+  appHeroFieldsFor,
   APP_PAGE_BLOCKS,
   APP_THEME_FIELDS,
   AppPageDocument,
@@ -40,12 +40,15 @@ export const BLOCK_TYPE_LABELS: Readonly<Record<string, string>> = {
   location: 'Ubicación',
   checkin_info: 'Check-in en línea',
   video: 'Video',
+  apps: 'Apps publicadas',
+  contact: 'Contacto',
 };
 
 export const APP_KIND_LABELS: Readonly<Record<DesignChatAppKind, string>> = {
   product_page: 'Product page',
   service_page: 'Service page',
   booking: 'Booking (Reservas)',
+  store_home: 'Store home (Tienda en línea)',
 };
 
 export const THEME_TOKEN_LABELS: Readonly<Record<string, string>> = {
@@ -134,7 +137,7 @@ export function buildDesignChatPromptContext(params: {
   });
 
   const themeLine = summarizeFieldsSpec(APP_THEME_FIELDS);
-  const heroLine = summarizeFieldsSpec(APP_HERO_FIELDS);
+  const heroLine = summarizeFieldsSpec(appHeroFieldsFor(appKind));
 
   const presetLines = presets.map(
     (p) => `- ${p.id}: ${p.name} (${p.industry}) — ${p.description}`,
@@ -168,6 +171,7 @@ export function buildDesignChatPromptContext(params: {
     '4. Para poner imágenes usa SIEMPRE `set_block_media` con un `media_id` real de la galería de la tienda. NUNCA inventes ni pegues URLs externas.',
     '4b. Video: bloque `video` con `video_url` = enlace https de YouTube o Vimeo (se escribe con set_block_prop; no es una imagen). Carrusel: bloque `gallery` con `variant: "carousel"`. Referencias con enlace a una publicación: items de `testimonials` con `link_url` (enlace https, "Ver publicación"; se escribe con set_block_prop sobre `items`). Disponibilidad de `video` solo en las apps cuyo catálogo lo lista abajo.',
     '4c. Logo/marca de la PÁGINA pública: op="set_brand" con `logo_media_id` (media_id de la galería), `primary_color` y/o `secondary_color` (#RRGGBB). Cambia el logo de la página pública, NO el del panel ni los Ajustes de la tienda.',
+    '4d. Logo de la TIENDA EN LÍNEA (el que ven los visitantes en el inicio de la tienda): herramienta `vex_design_propose_store_logo` con `media_id` de la galería. Es un cambio sensible: solo PROPONE y el dueño lo confirma con el botón «Confirmar» del chat; dile que lo confirme y no lo des por hecho. Úsala solo si la persona pide cambiar el logo de su tienda (no el de una página).',
     '5. Tus cambios modifican SOLO el borrador de esta conversación (nunca guardan ni publican la app). Al terminar, responde en español conciso resumiendo los cambios aplicados para que el dueño los revise en la vista previa y pulse «Aplicar» o «Guardar».',
     `6. Máximo ${MAX_APP_PAGE_BLOCKS} bloques en la página. Para editar la portada usa block_id="hero".`,
     '',

@@ -3,13 +3,14 @@ import type { AppPageDocument, AppPageTheme } from '../shared/app-page.contract'
 /**
  * Apps F4 — tipos del chat de diseño con Vex en el constructor de apps.
  *
- * Alcance: todas las apps con editor de página EXCEPTO Tienda en línea
- * (`store_home`), que queda intocada.
+ * Alcance: todas las apps con editor de página. QUI-1091: incluye la Tienda en
+ * línea (`store_home`), que valida contra su propio contrato (portada base).
  */
 export const DESIGN_CHAT_APP_KINDS = [
   'product_page',
   'service_page',
   'booking',
+  'store_home',
 ] as const;
 
 export type DesignChatAppKind = (typeof DESIGN_CHAT_APP_KINDS)[number];
@@ -138,7 +139,19 @@ export interface VexDesignSession {
   /** Última entrada descartada para propagar su `touched_block_id` en el stream SSE. */
   last_discarded?: VexDesignDiscardedInfo | null;
   media_base_url?: string;
+  /** QUI-1091: logo de la tienda en línea propuesto por Vex, pendiente de confirmar. */
+  pending_store_logo?: VexDesignStoreLogoProposal | null;
   updated_at: string;
+}
+
+/** QUI-1091: propuesta de logo de la tienda en línea (se aplica solo al confirmar). */
+export interface VexDesignStoreLogoProposal {
+  proposal_id: string;
+  media_id: number;
+  summary: string;
+  /** URL estable de la imagen para mostrarla en la tarjeta de confirmación. */
+  preview_url: string | null;
+  created_at: string;
 }
 
 export interface VexDesignGalleryMediaSummary {
@@ -199,6 +212,30 @@ export interface VexDesignPatchSuccess {
   history_depth: number;
   can_discard: boolean;
 }
+
+/**
+ * QUI-1091 — imagen de la galería de ESTA tienda que Vex propone como logo de
+ * la tienda en línea (`stores.logo_url` + `store_settings.branding.logo_url`).
+ */
+export interface VexDesignStoreLogoCandidate {
+  media_id: number;
+  alt: string | null;
+  s3_key: string;
+  /** Hay un logo configurado hoy (se reemplaza al confirmar). */
+  has_current_logo: boolean;
+}
+
+export type VexDesignStoreLogoCheck =
+  | { ok: true; candidate: VexDesignStoreLogoCandidate }
+  | VexDesignErrorResult;
+
+export type VexDesignStoreLogoProposeResult =
+  | { ok: true; proposal: VexDesignStoreLogoProposal }
+  | VexDesignErrorResult;
+
+export type VexDesignStoreLogoResult =
+  | { ok: true; media_id: number; summary: string }
+  | VexDesignErrorResult;
 
 export interface VexDesignErrorResult {
   ok: false;

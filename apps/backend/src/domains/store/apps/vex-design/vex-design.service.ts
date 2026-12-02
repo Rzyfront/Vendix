@@ -1,10 +1,13 @@
+import { randomUUID } from 'crypto';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
+import { RequestContextService } from '@common/context/request-context.service';
 import type Redis from 'ioredis';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
 import { DomainConfigService } from '@common/config/domain.config';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
-  APP_HERO_FIELDS,
+  appHeroFieldsFor,
   APP_PAGE_BLOCKS,
   APP_PAGE_SCHEMA_VERSION,
   APP_THEME_FIELDS,
@@ -22,6 +25,7 @@ import {
   buildDesignChatPromptContext,
 } from './vex-design.catalog';
 import { findPresetForApp, listPresetsForApp } from './vex-design.presets';
+import { getDefaultStoreSettings } from '../../settings/defaults/default-store-settings';
 import {
   DesignChatAppKind,
   VEX_DESIGN_MAX_HISTORY,
@@ -32,6 +36,9 @@ import {
   VexDesignDiscardResult,
   VexDesignGalleryMediaSummary,
   VexDesignOperation,
+  VexDesignStoreLogoCheck,
+  VexDesignStoreLogoProposeResult,
+  VexDesignStoreLogoResult,
   VexDesignPatchResult,
   VexDesignReadResult,
   VexDesignRemoveBlockOp,
@@ -98,11 +105,153 @@ export class VexDesignService {
   constructor(
     private readonly prisma: StorePrismaService,
     @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
 
   /**
+   * QUI-1091 — valida que `mediaId` sea una imagen activa de la galería de
+   * ESTA tienda para usarla como logo de la tienda en línea. No escribe nada:
+   * alimenta la propuesta que el dueño confirma.
+   */
+  async checkStoreLogoCandidate(
+    storeId: number,
+    mediaId: unknown,
+  ): Promise<VexDesignStoreLogoCheck> {
+    if (typeof mediaId !== 'number' || !Number.isInteger(mediaId) || mediaId < 1) {
+      return {
+        ok: false,
+        error:
+          'Debes indicar un "media_id" entero positivo de la galería de la tienda (nunca una URL externa).',
+      };
+    }
+    // Validación estricta de tenant: solo imágenes activas de ESTA tienda.
+    const media = await this.prisma.store_app_media.findFirst({
+      where: { id: mediaId, store_id: storeId, kind: 'image', deleted_at: null },
+      select: { id: true, alt: true, s3_key: true },
+    });
+    if (!media?.s3_key) {
+      return {
+        ok: false,
+        error: `No encontré la imagen #${mediaId} en la galería de esta tienda.`,
+      };
+    }
+    const store = await this.prisma.stores.findFirst({
+      where: { id: storeId },
+      select: { logo_url: true },
+    });
+    return {
+      ok: true,
+      candidate: {
+        media_id: media.id,
+        alt: media.alt ?? null,
+        s3_key: media.s3_key,
+        has_current_logo: Boolean(store?.logo_url),
+      },
+    };
+  }
+
+  /**
+   * QUI-1091 — Vex PROPONE el logo de la tienda en línea: valida la imagen
+   * (galería de esta tienda) y guarda la propuesta en la sesión de diseño. No
+   * escribe en la tienda; reemplaza cualquier propuesta anterior.
+   */
+  async proposeStoreLogo(
+    storeId: number,
+    conversationId: number,
+    mediaId: unknown,
+  ): Promise<VexDesignStoreLogoProposeResult> {
+    const session = await this.loadSession(storeId, conversationId);
+    if (!session) {
+      return { ok: false, error: 'No hay una sesión de diseño activa para esta conversación.' };
+    }
+    const check = await this.checkStoreLogoCandidate(storeId, mediaId);
+    if (!check.ok) return check;
+    const media = await this.prisma.store_app_media.findFirst({
+      where: { id: check.candidate.media_id, store_id: storeId },
+      select: { public_token: true },
+    });
+    const label = check.candidate.alt ? ` («${check.candidate.alt}»)` : '';
+    const proposal = {
+      proposal_id: randomUUID(),
+      media_id: check.candidate.media_id,
+      summary: `Cambiar el logo de la tienda en línea por la imagen #${check.candidate.media_id}${label} de la galería`,
+      preview_url: media?.public_token
+        ? this.buildStableMediaUrl(media.public_token, session.media_base_url)
+        : null,
+      created_at: new Date().toISOString(),
+    };
+    await this.saveSession({ ...session, pending_store_logo: proposal, updated_at: proposal.created_at });
+    return { ok: true, proposal };
+  }
+
+  /** La propuesta de logo pendiente de la conversación (para la tarjeta del chat). */
+  async getPendingStoreLogo(storeId: number, conversationId: number) {
+    const session = await this.loadSession(storeId, conversationId);
+    return session?.pending_store_logo ?? null;
+  }
+
+  /**
+   * QUI-1091 — el dueño confirma la propuesta: solo la de ESTA conversación,
+   * de quien abrió la sesión y con el mismo `proposal_id` (un solo uso). Se
+   * revalida la imagen antes de escribir.
+   */
+  async confirmStoreLogo(params: {
+    storeId: number;
+    userId: number;
+    conversationId: number;
+    proposalId: unknown;
+  }): Promise<VexDesignStoreLogoResult> {
+    const session = await this.loadSession(params.storeId, params.conversationId);
+    const pending = session?.pending_store_logo;
+    if (!session || !pending || session.user_id !== params.userId) {
+      return { ok: false, error: 'No hay un cambio de logo pendiente de confirmar.' };
+    }
+    if (typeof params.proposalId !== 'string' || params.proposalId !== pending.proposal_id) {
+      return { ok: false, error: 'La propuesta de logo ya no está vigente. Pídele a Vex que la vuelva a proponer.' };
+    }
+    // Un solo uso: se consume antes de escribir para que un doble clic no la repita.
+    await this.saveSession({ ...session, pending_store_logo: null, updated_at: new Date().toISOString() });
+    return this.setStoreLogo(params.storeId, pending.media_id);
+  }
+
+  /**
+   * QUI-1091 — cambia el logo de la tienda en línea (lo que el inicio de la
+   * tienda lee como `store_logo_url`). Solo corre tras la confirmación del
+   * dueño (la herramienta exige `requiresConfirmation`). Reutiliza
+   * `SettingsService.updateSettings({ app: { logo_url } })`, la misma escritura
+   * que Ajustes: actualiza `stores.logo_url` y `store_settings.branding.logo_url`
+   * e invalida la caché de la PWA. Ese campo es también el logo del panel: no
+   * existe un logo propio de la tienda en línea separado del de la tienda.
+   */
+  private async setStoreLogo(
+    storeId: number,
+    mediaId: unknown,
+  ): Promise<VexDesignStoreLogoResult> {
+    // `updateSettings` escribe en la tienda del request: debe ser la misma.
+    const requestStoreId = RequestContextService.getStoreId();
+    if (requestStoreId !== storeId) {
+      return { ok: false, error: 'La tienda activa no coincide con la del cambio.' };
+    }
+    const check = await this.checkStoreLogoCandidate(storeId, mediaId);
+    if (!check.ok) return check;
+    // Carga diferida: evita arrastrar el grafo de Ajustes (y ciclos) al módulo de apps.
+    const { SettingsService } = await import('../../settings/settings.service');
+    const settings = this.moduleRef?.get(SettingsService, { strict: false });
+    if (!settings) {
+      return { ok: false, error: 'No pude acceder a los ajustes de la tienda.' };
+    }
+    await settings.updateSettings({ app: { logo_url: check.candidate.s3_key } });
+    const label = check.candidate.alt ? ` («${check.candidate.alt}»)` : '';
+    return {
+      ok: true,
+      media_id: check.candidate.media_id,
+      summary: `Logo de la tienda en línea: imagen #${check.candidate.media_id}${label} de la galería`,
+    };
+  }
+
+  /**
    * Inicializa o sincroniza la sesión del borrador para `(storeId, conversationId)`.
-   * Valida que la app admita chat (excluye `store_home`) y que el borrador
+   * Valida que la app admita chat y que el borrador
    * entrante cumpla `app-page.contract.ts`.
    *
    * Si el borrador entrante difiere del `current_document` almacenado (por una
@@ -295,21 +444,31 @@ export class VexDesignService {
       const branding = isPlainObject(settings['branding'])
         ? settings['branding']
         : {};
-      const color = (value: unknown): string | null =>
-        typeof value === 'string' && HEX_COLOR_RE.test(value.trim())
-          ? value.trim()
-          : null;
+      // QUI-1091: los colores de fábrica (`default-store-settings.ts`) no son
+      // la marca de la tienda: una tienda que nunca la configuró cuenta como
+      // «sin colores configurados».
+      const factoryBranding = getDefaultStoreSettings().branding as unknown as Record<string, unknown>;
+      const color = (key: string): string | null => {
+        const value = branding[key];
+        if (typeof value !== 'string' || !HEX_COLOR_RE.test(value.trim())) return null;
+        const factory = factoryBranding[key];
+        if (typeof factory === 'string' && factory.trim().toLowerCase() === value.trim().toLowerCase()) {
+          return null;
+        }
+        return value.trim();
+      };
 
       const catalogSelect = {
         name: true,
         base_price: true,
         product_images: { take: 1, select: { id: true } },
       } as const;
-      const readGroup = async (type: 'physical' | 'service') => {
+      // QUI-1091: los platos de restaurante (`prepared`) también son productos.
+      const readGroup = async (types: Array<'physical' | 'prepared' | 'service'>) => {
         const where = {
           store_id: storeId,
           state: 'active' as const,
-          product_type: type,
+          product_type: { in: types },
         };
         const [total, rows] = await Promise.all([
           this.prisma.products.count({ where }),
@@ -333,8 +492,8 @@ export class VexDesignService {
         };
       };
       const [products, services] = await Promise.all([
-        readGroup('physical'),
-        readGroup('service'),
+        readGroup(['physical', 'prepared']),
+        readGroup(['service']),
       ]);
 
       return {
@@ -344,9 +503,9 @@ export class VexDesignService {
           ? store.industries.map(String)
           : [],
         branding: {
-          primary_color: color(branding['primary_color']),
-          secondary_color: color(branding['secondary_color']),
-          accent_color: color(branding['accent_color']),
+          primary_color: color('primary_color'),
+          secondary_color: color('secondary_color'),
+          accent_color: color('accent_color'),
           has_logo: Boolean(
             (typeof branding['logo_url'] === 'string' &&
               branding['logo_url']) ||
@@ -734,7 +893,7 @@ export class VexDesignService {
 
     // Caso 1: portada virtual (`hero`).
     if (blockId === 'hero') {
-      const fieldSpec = APP_HERO_FIELDS[prop];
+      const fieldSpec = appHeroFieldsFor(appKind)[prop];
       if (!fieldSpec) {
         return {
           ok: false,

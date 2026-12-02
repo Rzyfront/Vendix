@@ -10,6 +10,14 @@ import {
   MinLength,
 } from 'class-validator';
 
+/** QUI-1091 — el dueño confirma el logo de la tienda en línea que propuso Vex. */
+export class ConfirmStoreLogoDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(64)
+  proposal_id!: string;
+}
+
 /**
  * Apps F4 — DTO del handshake de chat de diseño en el constructor de apps.
  * El prompt y el borrador actual viajan en POST (nunca en la URL del SSE).

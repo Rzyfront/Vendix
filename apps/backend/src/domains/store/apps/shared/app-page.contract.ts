@@ -466,6 +466,11 @@ const HERO_BASE: FieldsSpec = {
   button_label: text(40),
 };
 
+/** Campos de portada que admite cada app (la Tienda en línea usa la portada base). */
+export function appHeroFieldsFor(kind: PageAppKind): FieldsSpec {
+  return kind === 'store_home' ? HERO_BASE : APP_HERO_FIELDS;
+}
+
 /** Portada extendida con variantes y apariencia (Product Page, Service Page y Booking). */
 export const APP_HERO_FIELDS: FieldsSpec = {
   ...HERO_BASE,

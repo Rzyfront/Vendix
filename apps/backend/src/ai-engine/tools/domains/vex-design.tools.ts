@@ -23,6 +23,7 @@ export const VEX_DESIGN_TOOL_NAMES = [
   'vex_design_read',
   'vex_design_patch',
   'vex_design_discard',
+  'vex_design_propose_store_logo',
 ] as const;
 
 /**
@@ -34,7 +35,12 @@ export const VEX_DESIGN_TOOL_NAMES = [
  * - permiso de edición de apps (`store:apps:manage`),
  * - scoping estricto por tienda (`store_id` del request/contexto) y conversación
  *   del turno (`TURN_BOUND_CONVERSATION_TOOLS`),
- * - scoping por app abierta (rechaza `store_home` y cualquier cruce de app).
+ * - scoping por app abierta (rechaza cualquier cruce de app).
+ *
+ * QUI-1091: `vex_design_propose_store_logo` toca algo fuera del borrador (el
+ * logo de la tienda en línea), así que solo PROPONE: guarda la propuesta en la
+ * sesión de diseño y el cambio se aplica únicamente cuando el dueño pulsa
+ * «Confirmar» (`POST …/store-logo/confirm`), que revalida la imagen y la tienda.
  */
 export function createVexDesignTools({
   design,
@@ -109,6 +115,56 @@ export function createVexDesignTools({
   };
 
   return [
+    {
+      name: 'vex_design_propose_store_logo',
+      domain: 'vex_design',
+      version: '1',
+      requiredPermissions: ['store:apps:manage', 'store:settings:update'],
+      description:
+        'PROPONE cambiar el logo de la TIENDA EN LÍNEA (el que ven los visitantes en el inicio de la tienda) por una imagen de la galería de ESTA tienda. No aplica nada: el dueño lo confirma con un botón en el chat. Úsala solo si piden el logo de la tienda; para el logo de una página usa set_brand.',
+      parameters: {
+        type: 'object',
+        properties: {
+          media_id: {
+            type: 'number',
+            description: 'media_id de una imagen de la galería de la tienda.',
+          },
+          conversation_id: {
+            type: 'number',
+            description:
+              'Conversación del editor. El servidor la fija automáticamente al turno actual.',
+          },
+        },
+        required: ['media_id'],
+      },
+      handler: async (args, context) => {
+        const scope = resolveScope('vex_design_propose_store_logo', args, context);
+        if (!scope.ok) return scope.response;
+        const result = await design.proposeStoreLogo(
+          scope.storeId,
+          scope.conversationId,
+          args.media_id,
+        );
+        if (!result.ok) {
+          return JSON.stringify(
+            buildToolErrorEnvelope(
+              'vex_design_propose_store_logo',
+              result.error,
+              'Usa un media_id de la galería de esta tienda.',
+            ),
+          );
+        }
+        return JSON.stringify(
+          buildToolSuccessEnvelope('vex_design_propose_store_logo', {
+            proposal_id: result.proposal.proposal_id,
+            media_id: result.proposal.media_id,
+            summary: result.proposal.summary,
+            status: 'pending_owner_confirmation',
+            note: 'Aún NO está aplicado: el dueño debe pulsar «Confirmar» en el chat.',
+          }),
+        );
+      },
+    },
     {
       name: 'vex_design_read',
       domain: 'vex_design',

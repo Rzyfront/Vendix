@@ -67,25 +67,25 @@ describe('VexDesignController (F4 endpoint y SSE)', () => {
     );
   });
 
-  it('rechaza store_home en createStreamIntent, streamDesignChat, discardLast y resetConversation', async () => {
+  it('rechaza apps sin chat de diseño en createStreamIntent, streamDesignChat, discardLast y resetConversation', async () => {
     await RequestContextService.run(ctx, async () => {
       await expect(
-        controller.createStreamIntent('store_home', {
+        controller.createStreamIntent('landing', {
           content: 'Cambia el fondo',
           draft: sampleDraft() as any,
         }),
       ).rejects.toThrow(BadRequestException);
 
       expect(() =>
-        controller.streamDesignChat('store_home', '901', 'stream-xyz'),
+        controller.streamDesignChat('landing', '901', 'stream-xyz'),
       ).toThrow(BadRequestException);
 
       await expect(
-        controller.discardLast('store_home', 901),
+        controller.discardLast('landing', 901),
       ).rejects.toThrow(BadRequestException);
 
       await expect(
-        controller.resetConversation('store_home', 901),
+        controller.resetConversation('landing', 901),
       ).rejects.toThrow(BadRequestException);
     });
   });
@@ -113,6 +113,7 @@ describe('VexDesignController (F4 endpoint y SSE)', () => {
             'vex_design_read',
             'vex_design_patch',
             'vex_design_discard',
+            'vex_design_propose_store_logo',
             'finish_turn',
           ],
         }),
@@ -265,6 +266,64 @@ describe('VexDesignController (F4 endpoint y SSE)', () => {
     expect(designFrame.document.theme.surface_color).toBe('#0F172A');
     expect(designFrame.history_depth).toBe(1);
     expect(designFrame.can_discard).toBe(true);
+  });
+
+  it('QUI-1091: tras proponer el logo emite la tarjeta de confirmación y solo el endpoint de confirmar aplica', async () => {
+    const prisma = (service as any).prisma;
+    prisma.store_app_media.findFirst.mockResolvedValue({
+      id: 31,
+      alt: 'Logo',
+      s3_key: 'stores/22/apps/logo.png',
+      public_token: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+    });
+    prisma.stores = { findFirst: jest.fn().mockResolvedValue({ logo_url: null }) };
+    await service.initOrSyncSession({
+      storeId: ctx.store_id,
+      userId: ctx.user_id,
+      conversationId: 901,
+      appKind: 'store_home',
+      draft: sampleDraft(),
+    });
+    await service.proposeStoreLogo(ctx.store_id, 901, 31);
+
+    chatService.sendMessageStream.mockImplementation(async function* () {
+      yield {
+        type: 'tool_result',
+        tool: { id: 'tc-9', name: 'vex_design_propose_store_logo', summary: 'ok', failed: false },
+      };
+      yield { type: 'done' };
+    });
+    const events = await RequestContextService.run(ctx, () =>
+      firstValueFrom(controller.streamDesignChat('store_home', '901', 'stream-xyz').pipe(toArray())),
+    );
+    const frame = events
+      .filter((e) => e.type === 'ai-chunk')
+      .map((e) => JSON.parse(String(e.data)))
+      .find((p) => p.type === 'design_store_logo_proposal');
+    expect(frame).toEqual(
+      expect.objectContaining({ app_kind: 'store_home', media_id: 31, proposal_id: expect.any(String) }),
+    );
+
+    const confirm = jest
+      .spyOn(service, 'confirmStoreLogo')
+      .mockResolvedValue({ ok: true, media_id: 31, summary: 'Logo de la tienda en línea' });
+    const res = await RequestContextService.run(ctx, () =>
+      controller.confirmStoreLogo('store_home', 901, { proposal_id: frame.proposal_id }),
+    );
+    expect(confirm).toHaveBeenCalledWith({
+      storeId: ctx.store_id,
+      userId: ctx.user_id,
+      conversationId: 901,
+      proposalId: frame.proposal_id,
+    });
+    expect(res).toEqual(expect.objectContaining({ success: true }));
+
+    confirm.mockResolvedValue({ ok: false, error: 'No hay un cambio de logo pendiente de confirmar.' });
+    await expect(
+      RequestContextService.run(ctx, () =>
+        controller.confirmStoreLogo('store_home', 901, { proposal_id: 'x' }),
+      ),
+    ).rejects.toThrow(BadRequestException);
   });
 
   it('no emite design_draft cuando el tool_result viene con failed: true', async () => {
