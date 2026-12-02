@@ -1737,6 +1737,8 @@ export class FinancialAnalyticsService {
       previousPeriodRevenue,
       inconsistentRows,
       seriesRows,
+      currentShippingTaxRefund,
+      previousShippingTaxRefund,
     ] = await Promise.all([
       this.prisma.refunds.aggregate({
         where: {
@@ -1850,6 +1852,14 @@ export class FinancialAnalyticsService {
         GROUP BY 1
         ORDER BY 1 ASC
       `),
+      // QUI-631: freight TAX inside the refunded shipping (shipping_refund is
+      // GROSS), so the return-rate numerator can leave it out like revenue does.
+      this.aggregateRefundShippingTax(storeId, startDate, endDate),
+      this.aggregateRefundShippingTax(
+        storeId,
+        previousStartDate,
+        previousEndDate,
+      ),
     ]);
 
     const currentRevenue = computeOperatingRevenue({
@@ -1870,7 +1880,6 @@ export class FinancialAnalyticsService {
     const totalRefunds = Number(currentPeriod._sum.amount || 0);
     const previousRefunds = Number(previousPeriod._sum.amount || 0);
     const subtotalRefunds = Number(currentPeriod._sum.subtotal_refund || 0);
-    const taxRefunds = Number(currentPeriod._sum.tax_refund || 0);
     const shippingRefunds = Number(currentPeriod._sum.shipping_refund || 0);
     const inconsistentCount = Number(inconsistentRows?.[0]?.count ?? 0);
 
@@ -1916,12 +1925,33 @@ export class FinancialAnalyticsService {
     const refundsCount = Number(currentPeriod._count.id || 0);
     const previousRefundsCount = Number(previousPeriod._count.id || 0);
 
+    // QUI-631 (Rafael, 1-dic): the return rate compares refunds and revenue
+    // on the SAME pre-tax base. The denominator (`computeOperatingRevenue`)
+    // already excludes product tax and freight tax, so the numerator is the
+    // refunded amount minus its product tax (`tax_refund`) and minus the
+    // freight tax inside the GROSS `shipping_refund`. It is derived from
+    // `amount` (what was actually returned) rather than rebuilt from
+    // `subtotal_refund + shipping_refund`, so a store that sells without tax
+    // (tax 0) keeps exactly the previous rate even on rows whose split does
+    // not add up (those are surfaced by `inconsistent_refunds`).
+    // NOTE: the output is rounded to 2 decimals, so a rate below 0.005 % is
+    // emitted as 0 (contract unchanged).
+    const taxRefunds = Number(currentPeriod._sum.tax_refund || 0);
+    const previousTaxRefunds = Number(previousPeriod._sum.tax_refund || 0);
+    const preTaxRefunds =
+      totalRefunds - taxRefunds - Number(currentShippingTaxRefund || 0);
+    const previousPreTaxRefunds =
+      previousRefunds -
+      previousTaxRefunds -
+      Number(previousShippingTaxRefund || 0);
     // `null` (not 0) without operating revenue: a rate over no base is not
     // "0 % returns", it is "no base" (metrics contract, growth rule).
     const returnRate =
-      currentRevenue > 0 ? (totalRefunds / currentRevenue) * 100 : null;
+      currentRevenue > 0 ? (preTaxRefunds / currentRevenue) * 100 : null;
     const previousReturnRate =
-      previousRevenue > 0 ? (previousRefunds / previousRevenue) * 100 : null;
+      previousRevenue > 0
+        ? (previousPreTaxRefunds / previousRevenue) * 100
+        : null;
     const averageRefund = refundsCount > 0 ? totalRefunds / refundsCount : 0;
     const previousAverageRefund =
       previousRefundsCount > 0 ? previousRefunds / previousRefundsCount : 0;
