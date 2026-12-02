@@ -8,11 +8,14 @@ import {
   isDayLongService,
   isGroupPackage,
   isMultiDayPlan,
+  isMultiDayPlanSale,
+  isPlanProduct,
+  isPlanSale,
   planDaysOf,
   resolveServicePriceFactor,
   shouldDerivePlanDays,
 } from './service-rules.util';
-import { PLAN_DAYS_CHANGE_CASES, PRICE_FACTOR_BASE, PRICE_FACTOR_CASES, SERVICE_RULE_CASES } from './service-rules.cases';
+import { PLAN_DAYS_CHANGE_CASES, PLAN_SALE_CASES, PRICE_FACTOR_BASE, PRICE_FACTOR_CASES, SERVICE_RULE_CASES } from './service-rules.cases';
 
 describe('service-rules (QUI-1090)', () => {
   describe.each(SERVICE_RULE_CASES)('$name', (c) => {
@@ -31,6 +34,13 @@ describe('service-rules (QUI-1090)', () => {
     it('multiplies the net price', () => {
       expect(resolveServicePriceFactor(c.product, c.variant)).toBe(c.factor);
       expect(applyServicePriceFactor(PRICE_FACTOR_BASE, c.product, c.variant)).toBe(c.applied);
+    });
+  });
+  describe.each(PLAN_SALE_CASES)('plan sale: $name', (c) => {
+    it('decides plan / not plan per variant like the server', () => {
+      expect(isPlanProduct(c.product)).toBe(c.planProduct);
+      expect(isPlanSale(c.product, c.variant)).toBe(c.planSale);
+      expect(isMultiDayPlanSale(c.product, c.variant)).toBe(c.multiDayWithVariant);
     });
   });
   describe.each(PLAN_DAYS_CHANGE_CASES)('plan days change: $name', (c) => {

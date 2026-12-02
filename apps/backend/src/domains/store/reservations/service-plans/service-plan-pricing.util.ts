@@ -1,5 +1,4 @@
 import { addDaysToDateString } from '@common/utils/schedule-window.util';
-import { isGroupPackage } from '@common/utils/service-rules.util';
 import { resolveVariantEffectivePrice } from '../../taxes/utils/final-price.util';
 
 /**
@@ -35,37 +34,6 @@ export interface PlanVariantFields {
   price_override?: number | string | { toString(): string } | null;
   is_on_sale?: boolean | null;
   sale_price?: number | string | { toString(): string } | null;
-}
-
-/**
- * Modo Plan = servicio con precio tipo paquete que se agenda (`requires_booking`),
- * en cualquier unidad de duración (días, horas o minutos). Un paquete sin reserva
- * previa se vende como cualquier producto. Para lo exclusivo de varios días
- * (regreso, noches, reserva sin hora) usa `isMultiDayPlan`.
- */
-export function isPlanProduct(product: PlanProductFields | null | undefined): boolean {
-  if (!isGroupPackage(product) || product?.requires_booking !== true) return false;
-  // r2 P2-1: a station rented at its own rate (`station_rate`) is charged by the
-  // station windows in every channel (panel, hold, POS, checkout), never as a plan.
-  return !isStationRatePackage(product);
-}
-
-/** Booked with a station that charges its own rate windows (`station_rate`). */
-export function isStationRatePackage(product: PlanProductFields | null | undefined): boolean {
-  return product?.requires_station === true && product?.rental_pricing_mode === 'station_rate';
-}
-
-/**
- * Plan sale = a plan product sold with this variant. A variant that overrides the
- * pricing type to anything other than `package` (for example hourly) is not a plan.
- */
-export function isPlanSale(
-  product: PlanProductFields | null | undefined,
-  variant?: PlanVariantFields | null,
-): boolean {
-  if (!isPlanProduct(product)) return false;
-  const variantType = variant?.service_pricing_type ?? null;
-  return variantType == null || variantType === 'package';
 }
 
 /**
@@ -111,6 +79,11 @@ export function planEndTime(startTime: string | null | undefined, durationMinute
  * espejo byte a byte del frontend; aquí solo se re-exportan.
  */
 export {
+  isPlanProduct,
+  isPlanSale,
+  isStationRatePackage,
+  withVariantService,
+  isMultiDayPlanSale,
   derivePlanDurationDays,
   dayLongServiceMinutes,
   isDateOnlyBooking,

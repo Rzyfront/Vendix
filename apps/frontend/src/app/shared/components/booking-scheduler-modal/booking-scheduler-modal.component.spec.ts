@@ -191,6 +191,26 @@ describe('BookingSchedulerModalComponent — paquetes de grupo con personas y co
     plan = { product_id: 55, plan_min_pax: 2, plan_max_pax: 10, departures: [] };
   });
 
+  const variantProduct = {
+    id: 55,
+    name: 'Expedición 2 días',
+    service_pricing_type: 'package',
+    requires_booking: true,
+    booking_mode: 'free_booking',
+    service_duration_minutes: 2880,
+    service_duration_unit: 'day',
+  };
+
+  it('la variante por horas de un paquete no es plan (igual que el servidor)', () => {
+    const c = create({ ...variantProduct, selected_variant: { id: 1, service_pricing_type: 'per_hour' } });
+    expect(c.isPackage()).toBeFalse();
+  });
+
+  it('la variante paquete de un paquete sí es plan', () => {
+    const c = create({ ...variantProduct, selected_variant: { id: 2, service_pricing_type: 'package' } });
+    expect(c.isPackage()).toBeTrue();
+  });
+
   const hourlyPlan = {
     id: 55,
     name: 'Pasa día',

@@ -6,11 +6,14 @@ import {
   isDayLongService,
   isGroupPackage,
   isMultiDayPlan,
+  isMultiDayPlanSale,
+  isPlanProduct,
+  isPlanSale,
   planDaysOf,
   resolveServicePriceFactor,
   shouldDerivePlanDays,
 } from './service-rules.util';
-import { PLAN_DAYS_CHANGE_CASES, PRICE_FACTOR_BASE, PRICE_FACTOR_CASES, SERVICE_RULE_CASES } from './service-rules.cases';
+import { PLAN_DAYS_CHANGE_CASES, PLAN_SALE_CASES, PRICE_FACTOR_BASE, PRICE_FACTOR_CASES, SERVICE_RULE_CASES } from './service-rules.cases';
 
 /** Same case table as the backend spec (QUI-1090 parity); the backend checks the copies are identical. */
 describe('service-rules (QUI-1090)', () => {
@@ -23,6 +26,14 @@ describe('service-rules (QUI-1090)', () => {
       expect(isGroupPackage(c.service)).toBe(c.groupPackage);
       expect(planDaysOf(c.service)).toBe(c.planDays);
       expect(isMultiDayPlan(c.service)).toBe(c.multiDay);
+    });
+  }
+
+  for (const c of PLAN_SALE_CASES) {
+    it(`plan sale: ${c.name}`, () => {
+      expect(isPlanProduct(c.product)).toBe(c.planProduct);
+      expect(isPlanSale(c.product, c.variant)).toBe(c.planSale);
+      expect(isMultiDayPlanSale(c.product, c.variant)).toBe(c.multiDayWithVariant);
     });
   }
 

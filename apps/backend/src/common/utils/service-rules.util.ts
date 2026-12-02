@@ -20,12 +20,20 @@ export interface ServiceRuleFields {
   plan_duration_days?: number | string | null;
   booking_mode?: string | null;
   requires_station?: boolean | null;
+  /** A package is a plan only when it is booked (`requires_booking`). */
+  requires_booking?: boolean | null;
+  rental_pricing_mode?: string | null;
 }
 
 /** Per-variant override: a non-null value wins over the product's. */
 export interface ServiceRuleOverrideFields {
   service_pricing_type?: string | null;
   service_duration_minutes?: number | string | null;
+}
+
+/** Every variant column that overrides the product's service fields (null = inherit). */
+export interface ServiceRuleVariantFields extends ServiceRuleOverrideFields {
+  service_duration_unit?: string | null;
 }
 
 function finiteNumber(value: unknown): number {
@@ -121,6 +129,60 @@ export function planDaysOf(service: ServiceRuleFields | null | undefined): numbe
 /** True for a group package that lasts one day or more (return date, nights, no time). */
 export function isMultiDayPlan(service: ServiceRuleFields | null | undefined): boolean {
   return isGroupPackage(service) && (planDaysOf(service) ?? 0) >= 1;
+}
+
+/** Booked with a station that charges its own rate windows (`station_rate`). */
+export function isStationRatePackage(service: ServiceRuleFields | null | undefined): boolean {
+  return service?.requires_station === true && service?.rental_pricing_mode === 'station_rate';
+}
+
+/**
+ * Plan product = a group package that is booked (`requires_booking`), in any duration
+ * unit. A station rented at its own rate (`station_rate`) is charged by the station
+ * windows in every channel, never as a plan.
+ */
+export function isPlanProduct(service: ServiceRuleFields | null | undefined): boolean {
+  if (!isGroupPackage(service) || service?.requires_booking !== true) return false;
+  return !isStationRatePackage(service);
+}
+
+/**
+ * Plan sale = a plan product sold with this variant. A variant that overrides the
+ * pricing type to anything other than `package` (for example hourly) is not a plan.
+ */
+export function isPlanSale(
+  service: ServiceRuleFields | null | undefined,
+  variant?: ServiceRuleVariantFields | null,
+): boolean {
+  if (!isPlanProduct(service)) return false;
+  const variantType = variant?.service_pricing_type ?? null;
+  return variantType == null || variantType === 'package';
+}
+
+/**
+ * The product's service fields with the variant overrides applied (a null variant
+ * value inherits the product's). Pricing type, duration and unit only.
+ */
+export function withVariantService<T extends ServiceRuleFields>(
+  service: T,
+  variant?: ServiceRuleVariantFields | null,
+): T {
+  if (!variant) return service;
+  return {
+    ...service,
+    service_pricing_type: variant.service_pricing_type ?? service.service_pricing_type,
+    service_duration_minutes: variant.service_duration_minutes ?? service.service_duration_minutes,
+    service_duration_unit: variant.service_duration_unit ?? service.service_duration_unit,
+  };
+}
+
+/** Multi-day plan sale: `isPlanSale` and the days computed with the variant's duration. */
+export function isMultiDayPlanSale(
+  service: ServiceRuleFields | null | undefined,
+  variant?: ServiceRuleVariantFields | null,
+): boolean {
+  if (!service || !isPlanSale(service, variant)) return false;
+  return isMultiDayPlan(withVariantService(service, variant));
 }
 
 /**

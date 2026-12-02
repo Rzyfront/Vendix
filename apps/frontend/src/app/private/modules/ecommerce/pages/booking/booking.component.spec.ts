@@ -424,6 +424,21 @@ describe('BookingComponent — planes: personas, evento y cotización (S14)', ()
     expect('departure_id' in dto).toBeFalse();
   });
 
+  it('la variante por horas de un paquete no es plan; la variante paquete sí', () => {
+    const c = create({
+      ...plan,
+      requires_booking: true,
+      variants: [
+        { id: 1, name: 'Por horas', sku: 'H', service_pricing_type: 'per_hour', service_duration_minutes: 180, service_duration_unit: 'hour' },
+        { id: 2, name: 'Paquete', sku: 'P', service_pricing_type: 'package' },
+      ],
+    });
+    c.selectedVariantId.set(1);
+    expect(c.isPlan()).toBeFalse();
+    c.selectedVariantId.set(2);
+    expect(c.isPlan()).toBeTrue();
+  });
+
   it('un servicio que no es plan no manda personas ni cotiza', () => {
     const c = create({ id: 7, name: 'Corte', booking_mode: 'free_booking', service_duration_minutes: 60, final_price: 30000 });
     c.onDateSelected('2030-01-15');

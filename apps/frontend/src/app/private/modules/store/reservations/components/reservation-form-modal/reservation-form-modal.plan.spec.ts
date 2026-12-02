@@ -81,6 +81,12 @@ describe('ReservationFormModalComponent — plan en cualquier unidad (S12)', () 
     expect(c.paxAdults()).toBe(2); // starts at the plan minimum
   });
 
+  it('a per-hour variant of a package is not a plan; a package variant is (same as the server)', () => {
+    expect(create(HOURLY, planOf()).isPlan()).toBeTrue();
+    expect(create(HOURLY, planOf(), { initialProduct: { selected_variant: { id: 3, service_pricing_type: 'per_hour' } } }).isPlan()).toBeFalse();
+    expect(create(HOURLY, planOf(), { initialProduct: { selected_variant: { id: 4, service_pricing_type: 'package' } } }).isPlan()).toBeTrue();
+  });
+
   it('a 2-day package keeps departure and return dates and has no time step', () => {
     const c = create(
       { service_duration_minutes: 2880, service_duration_unit: 'day' },

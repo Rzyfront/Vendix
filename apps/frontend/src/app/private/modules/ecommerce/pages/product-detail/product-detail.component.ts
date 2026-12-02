@@ -69,6 +69,7 @@ import {
 // `differsByAtLeastCents(a, b, 2)`, no el umbral por defecto (1).
 import { differsByAtLeastCents } from '@money-kernel/money-compare';
 import { formatDurationUnit } from '../../../../../shared/utils/duration-unit.util';
+import { isBookedPlan } from '../../../../../shared/utils/plan-quote.util';
 import { StoreSeoService, productPageSeo } from '../../services/store-seo';
 import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-public-info.component';
 
@@ -2532,8 +2533,8 @@ export class ProductDetailComponent implements OnInit {
     return p?.product_type === 'service';
   });
 
-  /** QUI-1060 F2: plan de varios días (se consulta a la tienda, no se compra en línea). */
-  readonly isPlan = computed((): boolean => this.product()?.is_plan === true);
+  /** QUI-1060 F2: plan (se consulta a la tienda, no se compra en línea). Per selected variant, like the server (`isPlanSale`). */
+  readonly isPlan = computed((): boolean => isBookedPlan(this.product(), this.selectedVariant()));
 
   readonly selectedVariantUnavailable = computed((): boolean => {
     const variant = this.selectedVariant();

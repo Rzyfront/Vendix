@@ -1083,8 +1083,22 @@ export class BookingSchedulerModalComponent {
    */
   readonly isDaysService = computed<boolean>(() => isDateOnlyBookingService(this.resolvedProduct()));
 
-  /** A group package (plan) in any duration unit: asks for people and shows the server quote. */
-  readonly isPackage = computed<boolean>(() => isBookedPlan(this.resolvedProduct()));
+  /**
+   * Variant the sale carries (POS selection, cart line or booking being edited), with its
+   * service overrides; null when the product has no variant.
+   */
+  readonly selectedVariant = computed<{ service_pricing_type?: string | null } | null>(() => {
+    const product = this.resolvedProduct();
+    if (product?.selected_variant) return product.selected_variant;
+    const id = this.productVariantId() ?? this.cartItem()?.variant_id ?? this.existingBooking()?.product_variant_id ?? null;
+    if (!id) return null;
+    const list: Array<{ id?: number | string; service_pricing_type?: string | null }> =
+      product?.product_variants ?? product?.variants ?? [];
+    return list.find((v) => Number(v.id) === Number(id)) ?? this.existingBooking()?.product_variant ?? null;
+  });
+
+  /** A group package (plan) in any duration unit and variant: asks for people and shows the server quote. */
+  readonly isPackage = computed<boolean>(() => isBookedPlan(this.resolvedProduct(), this.selectedVariant()));
 
   readonly paxLimits = computed(() =>
     planPaxLimits(

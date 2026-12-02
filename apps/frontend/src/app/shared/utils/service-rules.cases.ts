@@ -2,7 +2,7 @@
  * QUI-1090 — parity cases for `service-rules.util.ts`. Copied BYTE FOR BYTE to the
  * frontend next to its mirror; the backend and frontend specs both run this table.
  */
-import type { PlanDurationFields, ServiceRuleFields, ServiceRuleOverrideFields } from './service-rules.util';
+import type { PlanDurationFields, ServiceRuleFields, ServiceRuleOverrideFields, ServiceRuleVariantFields } from './service-rules.util';
 
 export interface ServiceRuleCase {
   name: string;
@@ -72,3 +72,30 @@ export const PRICE_FACTOR_CASES: PriceFactorCase[] = [
 
 /** Net price used by `PRICE_FACTOR_CASES.applied`. */
 export const PRICE_FACTOR_BASE = 50000;
+
+export interface PlanSaleCase {
+  name: string;
+  product: ServiceRuleFields;
+  variant?: ServiceRuleVariantFields | null;
+  /** Plan product, regardless of the variant. */
+  planProduct: boolean;
+  /** Plan sale with the variant (same decision as the server). */
+  planSale: boolean;
+  /** Multi-day plan using the variant's duration override. */
+  multiDayWithVariant: boolean;
+}
+
+const bookedPackage = { service_pricing_type: 'package', requires_booking: true, requires_station: false };
+const twoDays = { service_duration_minutes: 2880, service_duration_unit: 'day' };
+
+export const PLAN_SALE_CASES: PlanSaleCase[] = [
+  { name: 'package product without variant', product: { ...bookedPackage, ...twoDays }, planProduct: true, planSale: true, multiDayWithVariant: true },
+  { name: 'package product + per_hour variant is not a plan', product: { ...bookedPackage, ...twoDays }, variant: { service_pricing_type: 'per_hour' }, planProduct: true, planSale: false, multiDayWithVariant: false },
+  { name: 'package product + package variant is a plan', product: { ...bookedPackage, ...twoDays }, variant: { service_pricing_type: 'package' }, planProduct: true, planSale: true, multiDayWithVariant: true },
+  { name: 'package product + variant without override is a plan', product: { ...bookedPackage, ...twoDays }, variant: { service_pricing_type: null }, planProduct: true, planSale: true, multiDayWithVariant: true },
+  { name: 'non-package product + package variant is not a plan', product: { service_pricing_type: 'per_hour', requires_booking: true }, variant: { service_pricing_type: 'package' }, planProduct: false, planSale: false, multiDayWithVariant: false },
+  { name: 'package without booking is not a plan', product: { service_pricing_type: 'package', requires_booking: false }, planProduct: false, planSale: false, multiDayWithVariant: false },
+  { name: 'station_rate package is not a plan', product: { ...bookedPackage, requires_station: true, rental_pricing_mode: 'station_rate', ...twoDays }, planProduct: false, planSale: false, multiDayWithVariant: false },
+  { name: 'variant duration in hours on a multi-day package is not multi-day', product: { ...bookedPackage, ...twoDays }, variant: { service_duration_minutes: 180, service_duration_unit: 'hour' }, planProduct: true, planSale: true, multiDayWithVariant: false },
+  { name: 'variant duration in days on an hourly package is multi-day', product: { ...bookedPackage, service_duration_minutes: 180, service_duration_unit: 'hour' }, variant: { service_duration_minutes: 2880, service_duration_unit: 'day' }, planProduct: true, planSale: true, multiDayWithVariant: true },
+];

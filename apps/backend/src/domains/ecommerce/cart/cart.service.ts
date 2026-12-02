@@ -773,6 +773,9 @@ export class CartService {
                 name: item.product_variant.name,
                 sku: item.product_variant.sku,
                 attributes: item.product_variant.attributes,
+                // S3: a variant can override the pricing type (hourly vs
+                // package), so the checkout decides plan per variant like the server.
+                service_pricing_type: item.product_variant.service_pricing_type ?? null,
               }
             : null,
           final_price: item.unit_price,

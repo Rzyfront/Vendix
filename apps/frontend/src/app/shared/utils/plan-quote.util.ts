@@ -4,6 +4,8 @@
  * and renders what comes back. `POST /store/service-plans/:productId/quote` (admin) and
  * `POST /ecommerce/catalog/plans/:id/quote` (public) share this body and response.
  */
+import { isMultiDayPlan, isPlanProduct, type ServiceRuleFields, type ServiceRuleVariantFields } from './service-rules.util';
+
 export type PlanQuotePriceMode = 'per_group' | 'per_person';
 
 export interface PlanQuoteBody {
@@ -32,27 +34,39 @@ export interface PlanQuote {
   label: string;
 }
 
+/** Product fields the plan decision reads (catalog, cart, service page or admin shapes). */
+export interface BookedPlanProductFields extends ServiceRuleFields {
+  /** Server flag: `isPlanProduct` evaluated on the product. */
+  is_plan?: boolean | null;
+}
+
 /**
- * True when the product is sold as a plan: a group package that is booked. Prefers the
- * server flag `is_plan` (catalog, service page); falls back to the product fields.
+ * True when the product, sold with the chosen variant, is a plan: the same decision the
+ * server takes (`isPlanSale`). Prefers the server flag `is_plan` (catalog, service page)
+ * for the product part; falls back to the shared `isPlanProduct`. A variant that overrides
+ * the pricing type to anything other than `package` (e.g. per hour) is not a plan.
  */
 export function isBookedPlan(
-  product:
-    | {
-        is_plan?: boolean | null;
-        requires_booking?: boolean | null;
-        service_pricing_type?: string | null;
-        requires_station?: boolean | null;
-        rental_pricing_mode?: string | null;
-      }
-    | null
-    | undefined,
+  product: BookedPlanProductFields | null | undefined,
+  variant?: ServiceRuleVariantFields | null,
 ): boolean {
   if (!product) return false;
-  if (typeof product.is_plan === 'boolean') return product.is_plan;
-  // Same rule as the server (`isPlanProduct`): a station priced by its own rate is not a plan.
-  if (product.requires_station === true && product.rental_pricing_mode === 'station_rate') return false;
-  return product.service_pricing_type === 'package' && product.requires_booking === true;
+  const planProduct = typeof product.is_plan === 'boolean' ? product.is_plan : isPlanProduct(product);
+  if (!planProduct) return false;
+  const variantType = variant?.service_pricing_type ?? null;
+  return variantType == null || variantType === 'package';
+}
+
+/**
+ * Multi-day plan (return date, nights, no time) for this product and variant. The server
+ * decides the days with the PRODUCT duration (`isMultiDayPlan(product)`) and only needs
+ * the sale to be a plan with the variant, so the client does the same.
+ */
+export function isMultiDayBookedPlan(
+  product: BookedPlanProductFields | null | undefined,
+  variant?: ServiceRuleVariantFields | null,
+): boolean {
+  return !!product && isBookedPlan(product, variant) && isMultiDayPlan(product);
 }
 
 /** Normalizes the plan min/max people (`null` max = no upper bound; min is at least 1). */

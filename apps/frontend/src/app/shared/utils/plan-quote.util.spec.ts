@@ -1,5 +1,6 @@
 import {
   isBookedPlan,
+  isMultiDayBookedPlan,
   planBookingFields,
   planLineName,
   planPaxError,
@@ -24,6 +25,28 @@ describe('plan-quote.util', () => {
     expect(
       isBookedPlan({ service_pricing_type: 'package', requires_booking: true, requires_station: true, rental_pricing_mode: 'fixed_price' }),
     ).toBe(true);
+  });
+
+  it('isBookedPlan: la variante elegida decide igual que el servidor (isPlanSale)', () => {
+    const plan = { is_plan: true, service_pricing_type: 'package', requires_booking: true };
+    expect(isBookedPlan(plan, { service_pricing_type: 'per_hour' })).toBe(false);
+    expect(isBookedPlan(plan, { service_pricing_type: 'package' })).toBe(true);
+    expect(isBookedPlan(plan, { service_pricing_type: null })).toBe(true);
+    expect(isBookedPlan(plan, null)).toBe(true);
+    // The server says «not a plan» (e.g. station_rate): a package variant never turns it into one.
+    expect(isBookedPlan({ ...plan, is_plan: false }, { service_pricing_type: 'package' })).toBe(false);
+    // Without the server flag, the shared rule decides with the variant too.
+    expect(isBookedPlan({ service_pricing_type: 'package', requires_booking: true }, { service_pricing_type: 'per_session' })).toBe(false);
+    expect(isBookedPlan({ service_pricing_type: 'per_hour', requires_booking: true }, { service_pricing_type: 'package' })).toBe(false);
+  });
+
+  it('isMultiDayBookedPlan: la regla multi-día del servidor (duración del producto) solo si es plan con esa variante', () => {
+    const plan = { is_plan: true, service_pricing_type: 'package', requires_booking: true, service_duration_minutes: 2880, service_duration_unit: 'day' };
+    expect(isMultiDayBookedPlan(plan)).toBe(true);
+    expect(isMultiDayBookedPlan(plan, { service_pricing_type: 'per_hour' })).toBe(false);
+    expect(isMultiDayBookedPlan(plan, { service_pricing_type: 'package' })).toBe(true);
+    expect(isMultiDayBookedPlan({ ...plan, is_plan: false })).toBe(false);
+    expect(isMultiDayBookedPlan({ ...plan, service_duration_minutes: 180, service_duration_unit: 'hour' })).toBe(false);
   });
 
   it('normaliza los límites del plan', () => {

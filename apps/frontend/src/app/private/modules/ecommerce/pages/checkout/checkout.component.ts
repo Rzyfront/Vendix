@@ -3409,7 +3409,7 @@ export class CheckoutComponent implements OnInit {
       return (this.cart()?.items ?? []).flatMap((item) => {
         const booking = selections.get(this.getBookingKey(item));
         // A group package (plan) costs the server quote for its people (S14), the price checkout charges.
-        if (isBookedPlan(item.product)) {
+        if (isBookedPlan(item.product, item.variant)) {
           if (!booking?.date || booking.pax_adults == null) return [];
           return [{ key: this.getBookingKey(item), item, booking: { ...booking, start_time: booking.start_time ?? '' }, plan: true }];
         }

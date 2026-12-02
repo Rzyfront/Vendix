@@ -251,6 +251,8 @@ export interface ProductVariantDetail {
   sale_price: number | null;
   service_duration_minutes?: number | null;
   service_duration_unit?: 'minute' | 'hour' | 'day' | null;
+  /** Variant override of the pricing type (null = inherits the product's): decides plan / not plan. */
+  service_pricing_type?: string | null;
 }
 
 /** QUI-1060 F2: ficha pública de un plan de varios días (sin datos internos). */

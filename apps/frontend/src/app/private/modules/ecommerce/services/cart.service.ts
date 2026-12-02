@@ -83,6 +83,8 @@ export interface CartItem {
     name: string;
     sku: string;
     attributes: any;
+    /** Variant override of the pricing type; decides plan / not plan with the product (`isBookedPlan`). */
+    service_pricing_type?: string | null;
   } | null;
 }
 

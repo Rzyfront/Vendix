@@ -17,6 +17,7 @@ import {
 import { ToastService } from '../../../../../../shared/components';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { isGroupPackage, isMultiDayPlan, planDaysOf } from '../../../../../../shared/utils/service-rules.util';
+import { isBookedPlan } from '../../../../../../shared/utils/plan-quote.util';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { ReservationsService } from '../../services/reservations.service';
 import { SeriesBase, SeriesFormComponent, seriesSummary } from './series-form/series-form.component';
@@ -214,7 +215,11 @@ export class ReservationFormModalComponent {
     };
   });
   /** Package in any duration unit (days, hours or minutes): booked as a plan with people and a group price. */
-  readonly isPlan = computed(() => isGroupPackage(this.selectedService()) && !!this.planDetail()?.is_plan);
+  readonly isPlan = computed(
+    () =>
+      isGroupPackage(this.selectedService()) &&
+      isBookedPlan({ is_plan: !!this.planDetail()?.is_plan }, this.selectedVariant()),
+  );
   /** Package of one or more days: departure date, return date, no time slot. */
   readonly isMultiDayPlanBooking = computed(() => this.isPlan() && isMultiDayPlan(this.planRuleFields()));
   readonly planDays = computed(() => planDaysOf(this.planRuleFields()) ?? 0);

@@ -236,7 +236,7 @@ export class BookingComponent implements OnInit {
     return isDateOnlyBookingService({
       service_duration_minutes: minutes,
       service_duration_unit: unit,
-      service_pricing_type: product?.service_pricing_type ?? null,
+      service_pricing_type: this.selectedVariant()?.service_pricing_type ?? product?.service_pricing_type ?? null,
       plan_duration_days: product?.plan_duration_days ?? null,
       booking_mode: product?.booking_mode ?? null,
       requires_station: product?.requires_station ?? null,
@@ -249,8 +249,9 @@ export class BookingComponent implements OnInit {
 
   // --- Group package (plan): people, event, itinerary and the server quote ---
   readonly plan = signal<PublicServicePlan | null>(null);
+  /** Plan with the chosen variant: a variant priced per hour is a normal service (same as the server). */
   readonly isPlan = computed(
-    () => isBookedPlan(this.product()),
+    () => isBookedPlan(this.product(), this.selectedVariant()),
   );
   readonly paxAdults = signal(1);
   readonly paxChildren = signal(0);
