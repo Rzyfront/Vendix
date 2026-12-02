@@ -230,4 +230,18 @@ describe('LatePaymentBookingsService («el pago gana siempre»)', () => {
       ]),
     ]).toEqual([12, 13]);
   });
+
+  it('an appointment whose day already passed is not brought back: the admin is alerted', async () => {
+    const ctx = build({ departureId: null });
+    ctx.prisma.bookings.findFirst.mockImplementationOnce(async () => ({
+      ...(await ctx.prisma.bookings.findFirst.getMockImplementation()!({ where: { status: 'cancelled' } })),
+      date: new Date('2020-01-10T00:00:00Z'),
+    }));
+
+    await expect(ctx.service.recover(ctx.event)).resolves.toEqual({ 12: 'unavailable' });
+
+    expect(ctx.availability.isSlotAvailable).not.toHaveBeenCalled();
+    expect(ctx.tx.bookings.updateMany).not.toHaveBeenCalled();
+    expect(ctx.eventEmitter.emit).toHaveBeenCalledWith(LATE_PAYMENT_BOOKING_UNAVAILABLE_EVENT, expect.objectContaining({ date: '2020-01-10' }));
+  });
 });

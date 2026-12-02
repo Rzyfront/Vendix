@@ -16,6 +16,9 @@ export const LATE_PAYMENT_UNAVAILABLE_KEY = 'late_payment_unavailable_booking_id
 /** Key on the payment's `gateway_response`: the admin was already told the order could not be reopened. */
 export const LATE_PAYMENT_ORDER_ALERTED_KEY = 'late_payment_order_not_reopened_alerted';
 
+/** Key on the payment's `gateway_response`: this approval claimed (under the order lock) the reopen of its cancelled order. */
+export const LATE_REOPEN_CLAIMED_KEY = 'late_payment_reopen_claimed';
+
 export interface LatePaymentBookingsEvent {
   store_id: number;
   order_id: number;

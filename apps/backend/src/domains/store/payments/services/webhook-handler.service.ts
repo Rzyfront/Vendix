@@ -16,7 +16,7 @@ import {
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import * as crypto from 'crypto';
 import { StoreContextRunner } from '@common/context/store-context-runner.service';
-import { LATE_PAYMENT_BOOKINGS_EVENT } from '../../reservations/late-payment-bookings.events';
+import { LATE_PAYMENT_BOOKINGS_EVENT, LATE_REOPEN_CLAIMED_KEY } from '../../reservations/late-payment-bookings.events';
 import { WebhookEvent } from '../interfaces';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
 import { PaymentLinksService } from '../../payment-links/payment-links.service';
@@ -38,6 +38,8 @@ interface WebhookPaymentTransition {
   shouldConfirmOrder: boolean;
   reconciliationRequired: boolean;
   posReservedPayment?: boolean;
+  /** «El pago gana siempre»: this approval won the right to reopen the cancelled order. */
+  reopenClaimed?: boolean;
 }
 
 // States considered terminal for compare-and-swap and idempotency checks.
@@ -288,6 +290,14 @@ export class WebhookHandlerService {
         const lateApproval = approved && (payment.state === 'cancelled' ||
           ['cancelled', 'refunded'].includes(locked.state) ||
           (posReservedPayment && payment.state === 'failed'));
+        const priorMarker = prior && typeof prior === 'object' && !Array.isArray(prior)
+          ? prior as Record<string, unknown> : {};
+        // A second approval of a payment whose late reopen was already claimed
+        // (concurrent webhook + checkout return) does nothing: the first one owns it.
+        if (lateApproval && ['succeeded', 'captured'].includes(payment.state) &&
+            priorMarker[LATE_REOPEN_CLAIMED_KEY] === true) {
+          return base;
+        }
         if ((PAYMENT_TERMINAL_STATES as readonly string[]).includes(payment.state) &&
             !lateApproval) {
           // Resume a failed post-commit stock step on replay, without emitting
@@ -306,6 +316,10 @@ export class WebhookHandlerService {
           });
           if (debit) return base;
         }
+        // Claimed under the order lock: only one approval may reopen the order.
+        const reopenClaimed = lateApproval && locked.state === 'cancelled' && !posReservedPayment &&
+          payment.state !== 'refunded' &&
+          await this.isReopenableBookingOrder(tx, order.id, payment.id);
         const response = lateApproval ? {
           ...(prior && typeof prior === 'object' && !Array.isArray(prior) ? prior : {}),
           gateway_event: gatewayResponse,
@@ -313,6 +327,7 @@ export class WebhookHandlerService {
           reconciliation_reason: 'approved_after_local_cancellation',
           previous_payment_state: payment.state,
           order_state: locked.state,
+          ...(reopenClaimed ? { [LATE_REOPEN_CLAIMED_KEY]: true } : {}),
         } : posReservedPayment ? {
           ...(gatewayResponse && typeof gatewayResponse === 'object' ? gatewayResponse : { gateway_event: gatewayResponse }),
           pos_reserved_payment: true,
@@ -342,7 +357,7 @@ export class WebhookHandlerService {
           });
         }
         return { ...base, transitioned: true, reconciliationRequired: lateApproval,
-          posReservedPayment,
+          posReservedPayment, reopenClaimed,
           shouldConfirmOrder: approved && !lateApproval &&
             ['pending_payment', 'processing'].includes(locked.state) &&
             await this.isOrderFullyPaid(tx, payment.order_id) };
@@ -350,7 +365,7 @@ export class WebhookHandlerService {
     );
     // «El pago gana siempre»: an approval on a cancelled order that holds
     // service bookings reopens it (audited) and follows the normal paid flow.
-    const reopened = result.transitioned && approved && result.reconciliationRequired &&
+    const reopened = result.transitioned && approved && result.reopenClaimed === true &&
       result.orderId != null && result.paymentId != null &&
       await this.reopenCancelledBookingOrder(result.orderId, result.paymentId);
     const moneyEntersSale = result.transitioned && approved && (!result.reconciliationRequired || reopened);
@@ -374,6 +389,19 @@ export class WebhookHandlerService {
     return result;
   }
 
+  /** A cancelled order with service bookings and no other settled payment (that money is the desk's). */
+  private async isReopenableBookingOrder(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    paymentId: number,
+  ): Promise<boolean> {
+    const otherSettled = await tx.payments.count({
+      where: { order_id: orderId, id: { not: paymentId }, state: { in: ['succeeded', 'captured'] } },
+    });
+    if (otherSettled > 0) return false;
+    return (await tx.bookings.count({ where: { order_id: orderId } })) > 0;
+  }
+
   /**
    * «El pago gana siempre» (#1512): a gateway approval on a `cancelled` order
    * with service bookings reopens it through the audited `reactivateOrder`
@@ -386,14 +414,8 @@ export class WebhookHandlerService {
   private async reopenCancelledBookingOrder(orderId: number, paymentId: number): Promise<boolean> {
     const client = this.prisma.withoutScope();
     try {
-      const order = await client.orders.findUnique({
-        where: { id: orderId },
-        select: { id: true, store_id: true, state: true, payments: { select: { id: true, state: true } } },
-      });
+      const order = await client.orders.findUnique({ where: { id: orderId }, select: { store_id: true, state: true } });
       if (!order || order.state !== 'cancelled') return false;
-      if (order.payments.some((p) => p.id !== paymentId && ['succeeded', 'captured'].includes(p.state))) return false;
-      const bookings = await client.bookings.count({ where: { order_id: orderId } });
-      if (bookings === 0) return false;
       await this.storeContextRunner.runInStoreContext(order.store_id, () =>
         this.orderFlowService.reactivateOrder(orderId, {
           reason: `Pago en línea aprobado después de cancelar el pedido (pago #${paymentId})`,

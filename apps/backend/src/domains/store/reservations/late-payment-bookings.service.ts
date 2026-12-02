@@ -167,6 +167,9 @@ export class LatePaymentBookingsService {
       date,
       start_time: booking.start_time,
     };
+    // An appointment whose day already passed is not brought back (the slot is gone):
+    // the admin re-books or refunds. Date-only, so the same day is still recovered.
+    if (date < toDateOnly(new Date())) return { result: 'unavailable', reason: 'date passed', booking: summary };
     try {
       // A plan with an event: its capacity is the event seats. Anything else keeps the
       // provider/slot check the reschedule uses (excluding this same booking).

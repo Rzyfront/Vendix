@@ -47,6 +47,8 @@ describe('WebhookHandlerService', () => {
         findUnique: jest.fn(),
         update: jest.fn(),
         updateMany: jest.fn(),
+        // Other settled payments on the order (late reopen guard).
+        count: jest.fn().mockResolvedValue(0),
       },
       orders: {
         findUnique: jest.fn().mockResolvedValue({id: 1, store_id: 7, state: 'pending_payment', grand_total: 100, payments: []}),
@@ -695,6 +697,7 @@ describe('WebhookHandlerService', () => {
         ((prisma as any).$queryRaw as jest.Mock).mockResolvedValue([{ id: 1, state: 'cancelled' }]);
         ((prisma as any).bookings.count as jest.Mock).mockImplementation(async ({ where }: any) =>
           where.status === 'cancelled' ? opts.cancelledBookings : opts.bookings);
+        (prisma.payments.count as jest.Mock).mockResolvedValue(opts.otherSettled ? 1 : 0);
         orderFlow.reactivateOrder = jest.fn(async () => { orderState = 'pending_payment'; return { state: 'pending_payment' }; });
         orderFlow.confirmPayment.mockImplementation(async () => { orderState = 'processing'; return { state: 'processing', payment_confirmation_applied: true }; });
       };
@@ -703,7 +706,11 @@ describe('WebhookHandlerService', () => {
         arrange({ bookings: 1, cancelledBookings: 1 });
         const result = await service['updatePaymentStatus']('txn', 'succeeded', { status: 'APPROVED' });
 
-        expect(result).toMatchObject({ transitioned: true, reconciliationRequired: true });
+        expect(result).toMatchObject({ transitioned: true, reconciliationRequired: true, reopenClaimed: true });
+        // The reopen is claimed on the payment inside the locked transaction.
+        expect(prisma.payments.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+          data: expect.objectContaining({ gateway_response: expect.objectContaining({ late_payment_reopen_claimed: true }) }),
+        }));
         expect(orderFlow.reactivateOrder).toHaveBeenCalledWith(1, { reason: expect.stringContaining('pago #8') });
         // The payment loses its reconciliation flag so a replay resumes the normal flow.
         expect(prisma.payments.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -746,6 +753,33 @@ describe('WebhookHandlerService', () => {
         expect((service as any).eventEmitter.emit).toHaveBeenCalledWith(LATE_EVENT, {
           store_id: 7, order_id: 1, payment_id: 8, order_reopened: true,
         });
+      });
+
+      it('aprobación concurrente (webhook + retorno del checkout): la segunda no reabre, no transiciona ni anuncia', async () => {
+        arrange({ bookings: 1, cancelledBookings: 1 });
+        // The first approval committed its claim; the order is still cancelled while it reopens.
+        (prisma.payments.findFirst as jest.Mock).mockResolvedValue({
+          id: 8, order_id: 1, state: 'succeeded',
+          gateway_response: { reconciliation_required: true, late_payment_reopen_claimed: true },
+        });
+
+        const result = await service['updatePaymentStatus']('txn', 'succeeded', { status: 'APPROVED' });
+
+        expect(result.transitioned).toBe(false);
+        expect(prisma.payments.updateMany).not.toHaveBeenCalled();
+        expect(orderFlow.reactivateOrder).not.toHaveBeenCalled();
+        expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+        expect((service as any).eventEmitter.emit).not.toHaveBeenCalled();
+      });
+
+      it('un pago reembolsado que vuelve a aprobarse no reabre el pedido', async () => {
+        arrange({ bookings: 1, cancelledBookings: 1 });
+        (prisma.payments.findFirst as jest.Mock).mockResolvedValue({ id: 8, order_id: 1, state: 'refunded', gateway_response: {} });
+
+        const result = await service['updatePaymentStatus']('txn', 'succeeded', { status: 'APPROVED' });
+
+        expect(result.reopenClaimed).toBe(false);
+        expect(orderFlow.reactivateOrder).not.toHaveBeenCalled();
       });
 
       it('webhook repetido: el pago ya aprobado no vuelve a reabrir ni a anunciar reservas', async () => {
