@@ -61,7 +61,9 @@ import {
 } from '../../../../../shared/components/index';
 import {
   BULK_RELATIVE_VALUE_REQUIRED_MESSAGE,
+  BULK_ROUND_TO_INVALID_MESSAGE,
   describeBulkEditIndustryRequirement,
+  isValidOptionalRoundTo,
   isValidRelativeAdjustmentValue,
 } from './bulk-editable-fields.constant';
 import type { BulkEditableField } from './bulk-edit.interface';
@@ -126,12 +128,16 @@ export class BulkEditFieldControlComponent {
         : null;
       const modeControl = form.get([field.key, 'mode']);
       const valueControl = field.adjustable ? form.get(field.key) : null;
+      const roundToControl = field.adjustable
+        ? form.get(['price_adjustments', field.key, 'round_to'])
+        : null;
       const defaultMode = field.key === 'brand_action' ? 'set' : 'add';
 
       untracked(() => {
         this.priceOp.set(opControl?.value ?? 'set');
         this.actionMode.set(modeControl?.value ?? defaultMode);
         this.adjustValue.set(valueControl?.value ?? null);
+        this.roundToValue.set(roundToControl?.value ?? null);
       });
 
       const opSub = opControl?.valueChanges.subscribe((next: unknown) => {
@@ -152,10 +158,14 @@ export class BulkEditFieldControlComponent {
       const valueSub = valueControl?.valueChanges.subscribe((next: unknown) =>
         this.adjustValue.set(next),
       );
+      const roundToSub = roundToControl?.valueChanges.subscribe(
+        (next: unknown) => this.roundToValue.set(next),
+      );
       onCleanup(() => {
         opSub?.unsubscribe();
         modeSub?.unsubscribe();
         valueSub?.unsubscribe();
+        roundToSub?.unsubscribe();
       });
     });
 
@@ -362,6 +372,21 @@ export class BulkEditFieldControlComponent {
     this.priceOp() !== 'set' &&
     !isValidRelativeAdjustmentValue(this.adjustValue())
       ? BULK_RELATIVE_VALUE_REQUIRED_MESSAGE
+      : null,
+  );
+
+  /** Espejo del redondeo opcional del ajuste (alimentado por `valueChanges`). */
+  readonly roundToValue = signal<unknown>(null);
+
+  /**
+   * QUI-754 (review r5 P3-1) — un redondeo escrito pero inválido (0, negativo
+   * o < 0,01) se avisa bajo el campo; la página bloquea la aplicación.
+   */
+  readonly roundToError = computed<string | null>(() =>
+    this.active() &&
+    this.priceOp() !== 'set' &&
+    !isValidOptionalRoundTo(this.roundToValue())
+      ? BULK_ROUND_TO_INVALID_MESSAGE
       : null,
   );
 

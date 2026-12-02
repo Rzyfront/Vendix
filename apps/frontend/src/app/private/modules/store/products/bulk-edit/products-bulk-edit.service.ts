@@ -310,8 +310,11 @@ export class ProductsBulkEditService {
             ),
             // El interceptor de auth completa SIN emitir cuando la sesión
             // termina (401 sin renovación): sin esto el lote desaparecía del
-            // informe. Ese corte es previo a escribir, así que es fallo llano.
-            defaultIfEmpty(buildSessionEndedFallback(batch, resolveName)),
+            // informe. Con ajustes relativos queda «sin confirmar» (defensa:
+            // no se puede descartar que un reintento haya escrito).
+            defaultIfEmpty(
+              buildSessionEndedFallback(batch, changes, resolveName),
+            ),
             tap(() => this.advance(batch.length)),
           ),
       ),
@@ -667,14 +670,23 @@ export const BULK_APPLY_SESSION_ENDED_MESSAGE =
   'La sesión terminó antes de aplicar este lote: no se aplicó. Inicia sesión y vuelve a intentarlo';
 
 /**
- * Lote que el interceptor de auth cortó sin respuesta (sesión terminada). El
- * corte ocurre antes de que el servidor escriba, así que las filas son fallos
- * llanos (reintentar es seguro), nunca «sin confirmar».
+ * Lote que el interceptor de auth cortó sin respuesta (sesión terminada).
+ *
+ * Con valores absolutos el corte se trata como fallo llano: reintentar es
+ * inofensivo. Con ajustes RELATIVOS las filas salen «sin confirmar», igual que
+ * un lote caído: el interceptor ya propaga el error del reintento tras renovar
+ * el token, pero si algún camino futuro completara en vacío después de que la
+ * petición llegó al backend, decir «no se aplicó» invitaría a sumar el ajuste
+ * dos veces.
  */
 export function buildSessionEndedFallback(
   batch: readonly number[],
+  changes: BulkEditableChanges,
   resolveName?: ProductNameResolver,
 ): BulkEditResult {
+  if (hasRelativePriceAdjustments(changes)) {
+    return buildUnconfirmedFallback(batch, resolveName);
+  }
   return {
     total: batch.length,
     successful: 0,
@@ -715,22 +727,9 @@ export function buildApplyFallback(
   resolveName?: ProductNameResolver,
 ): BulkEditResult {
   const nameOf = (id: number) => resolveName?.(id) ?? `Producto #${id}`;
-  const hasRelativeAdjustments =
-    Object.keys(changes.price_adjustments ?? {}).length > 0;
 
-  if (hasRelativeAdjustments && !isRejectedBeforeWriting(err)) {
-    return {
-      total: batch.length,
-      successful: 0,
-      failed: 0,
-      unconfirmed: batch.length,
-      results: batch.map((id) => ({
-        id,
-        name: nameOf(id),
-        status: 'unknown',
-        message: BULK_APPLY_UNCONFIRMED_MESSAGE,
-      })),
-    };
+  if (hasRelativePriceAdjustments(changes) && !isRejectedBeforeWriting(err)) {
+    return buildUnconfirmedFallback(batch, resolveName);
   }
 
   const { errorCode, userMessage } = parseApiError(err);
@@ -744,6 +743,29 @@ export function buildApplyFallback(
       status: 'error',
       code: errorCode ?? undefined,
       message: userMessage,
+    })),
+  };
+}
+
+function hasRelativePriceAdjustments(changes: BulkEditableChanges): boolean {
+  return Object.keys(changes.price_adjustments ?? {}).length > 0;
+}
+
+/** Todas las filas del lote como «sin confirmar»: no cuentan como fallidas. */
+function buildUnconfirmedFallback(
+  batch: readonly number[],
+  resolveName?: ProductNameResolver,
+): BulkEditResult {
+  return {
+    total: batch.length,
+    successful: 0,
+    failed: 0,
+    unconfirmed: batch.length,
+    results: batch.map((id) => ({
+      id,
+      name: resolveName?.(id) ?? `Producto #${id}`,
+      status: 'unknown',
+      message: BULK_APPLY_UNCONFIRMED_MESSAGE,
     })),
   };
 }

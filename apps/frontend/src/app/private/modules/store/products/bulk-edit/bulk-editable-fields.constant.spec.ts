@@ -23,6 +23,7 @@ import {
   countChangedConfigurations,
   extractPriceAdjustments,
   findInvalidPriceAdjustments,
+  findInvalidRoundTo,
 } from './products-bulk-edit-page.component';
 import { describeBulkFailure } from './bulk-confirm-modal.component';
 import {
@@ -30,7 +31,10 @@ import {
   priceOpFamily,
 } from './bulk-edit-field-control.component';
 import { BulkChangesPanelComponent } from './bulk-changes-panel.component';
-import { isValidRelativeAdjustmentValue } from './bulk-editable-fields.constant';
+import {
+  isValidOptionalRoundTo,
+  isValidRelativeAdjustmentValue,
+} from './bulk-editable-fields.constant';
 import type { BulkEditableField } from './bulk-edit.interface';
 import {
   KDS_DEFAULT_OPTION_VALUE,
@@ -363,6 +367,34 @@ describe('QUI-754 — control de precio ajustable', () => {
     fixture.destroy();
   });
 
+  // Review #1482 r5 P3-1: un redondeo inválido no se descarta en silencio.
+  it('avisa bajo el redondeo cuando es 0 o negativo, y no con vacío o válido', () => {
+    const { fixture, form } = mount();
+    const component = fixture.componentInstance;
+    const roundTo = form.get(['price_adjustments', 'base_price', 'round_to'])!;
+    form.get(['price_adjustments', 'base_price', 'op'])!.setValue('increase_pct');
+    form.get('base_price')!.setValue(10);
+    expect(component.roundToError()).toBeNull();
+
+    roundTo.setValue(-100);
+    expect(component.roundToError()).toBe(
+      'El redondeo debe ser mayor que 0 o quedar vacío',
+    );
+    roundTo.setValue(0);
+    expect(component.roundToError()).toBe(
+      'El redondeo debe ser mayor que 0 o quedar vacío',
+    );
+    roundTo.setValue(100);
+    expect(component.roundToError()).toBeNull();
+    roundTo.setValue(null);
+    expect(component.roundToError()).toBeNull();
+
+    roundTo.setValue(-1);
+    form.get(['price_adjustments', 'base_price', 'op'])!.setValue('set');
+    expect(component.roundToError()).toBeNull();
+    fixture.destroy();
+  });
+
   it('desactivar el precio en el panel lo devuelve a «Fijar» y borra el número', () => {
     const form = buildChangesForm();
     TestBed.configureTestingModule({ imports: [BulkChangesPanelComponent] });
@@ -429,6 +461,38 @@ describe('QUI-754 — valor relativo inválido y reconfirmación', () => {
     expect(
       findInvalidPriceAdjustments(all, new Set(['sale_price']), form),
     ).toEqual([]);
+  });
+
+  it('isValidOptionalRoundTo acepta vacío o ≥ 0,01 y rechaza 0, negativos y < 0,01', () => {
+    expect(isValidOptionalRoundTo(null)).toBeTrue();
+    expect(isValidOptionalRoundTo('')).toBeTrue();
+    expect(isValidOptionalRoundTo(100)).toBeTrue();
+    expect(isValidOptionalRoundTo(0.01)).toBeTrue();
+    expect(isValidOptionalRoundTo(0)).toBeFalse();
+    expect(isValidOptionalRoundTo(-100)).toBeFalse();
+    expect(isValidOptionalRoundTo(0.004)).toBeFalse();
+  });
+
+  it('findInvalidRoundTo solo marca precios activos con operación relativa y redondeo inválido', () => {
+    const form = {
+      base_price: 10,
+      cost_price: 5,
+      sale_price: 100,
+      profit_margin: 5,
+      price_adjustments: {
+        base_price: { op: 'increase_pct', round_to: -100 },
+        cost_price: { op: 'decrease_amount', round_to: null },
+        sale_price: { op: 'set', round_to: 0 },
+        profit_margin: { op: 'increase_amount', round_to: 0 },
+      },
+    };
+    const all = new Set(['base_price', 'cost_price', 'sale_price', 'profit_margin']);
+    expect(findInvalidRoundTo(all, all, form)).toEqual([
+      'base_price',
+      'profit_margin',
+    ]);
+    expect(findInvalidRoundTo(new Set(['cost_price']), all, form)).toEqual([]);
+    expect(findInvalidRoundTo(all, new Set(['sale_price']), form)).toEqual([]);
   });
 
   it('tras aplicar se borra el número de los ajustes relativos y «Fijar» queda intacto', () => {
@@ -634,8 +698,9 @@ describe('QUI-754 — lote de aplicación caído', () => {
     });
   });
 
-  // Review #1482 r3, pregunta abierta 3: sesión terminada a mitad del apply.
-  it('un lote que el interceptor corta sin respuesta sale como fallido, no desaparece', () => {
+  function applyWithEmptyResponse(
+    changes: Parameters<ProductsBulkEditService['applyInBatches']>[1],
+  ): ReturnType<typeof mergeApplyResults> | undefined {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       providers: [{ provide: HttpClient, useValue: { post: () => EMPTY } }],
@@ -643,12 +708,14 @@ describe('QUI-754 — lote de aplicación caído', () => {
     const service = TestBed.inject(ProductsBulkEditService);
     let received: ReturnType<typeof mergeApplyResults> | undefined;
     service
-      .applyInBatches(
-        [1, 2],
-        { price_adjustments: { base_price: { op: 'increase_pct', value: 10 } } },
-        (id) => `P${id}`,
-      )
+      .applyInBatches([1, 2], changes, (id) => `P${id}`)
       .subscribe((result) => (received = result));
+    return received;
+  }
+
+  // Review #1482 r3, pregunta abierta 3: sesión terminada a mitad del apply.
+  it('un lote con valores absolutos que el interceptor corta sin respuesta sale como fallido, no desaparece', () => {
+    const received = applyWithEmptyResponse({ is_sellable: false });
 
     expect(received?.total).toBe(2);
     expect(received?.failed).toBe(2);
@@ -656,6 +723,21 @@ describe('QUI-754 — lote de aplicación caído', () => {
     expect(received?.results.map((row) => row.status)).toEqual(['error', 'error']);
     expect(received?.results[0]).toEqual(
       jasmine.objectContaining({ name: 'P1', message: BULK_APPLY_SESSION_ENDED_MESSAGE }),
+    );
+  });
+
+  // Review #1482 r5, P2-1: «no se aplicó» no puede afirmarse con ajuste relativo.
+  it('un lote con +10 % que el interceptor corta sin respuesta queda sin confirmar', () => {
+    const received = applyWithEmptyResponse({
+      price_adjustments: { base_price: { op: 'increase_pct', value: 10 } },
+    });
+
+    expect(received?.total).toBe(2);
+    expect(received?.failed).toBe(0);
+    expect(received?.unconfirmed).toBe(2);
+    expect(received?.results.map((row) => row.status)).toEqual(['unknown', 'unknown']);
+    expect(received?.results[0]).toEqual(
+      jasmine.objectContaining({ name: 'P1', message: BULK_APPLY_UNCONFIRMED_MESSAGE }),
     );
   });
 });

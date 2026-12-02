@@ -102,7 +102,9 @@ import {
 import {
   BULK_EDITABLE_FIELDS,
   BULK_RELATIVE_VALUE_REQUIRED_MESSAGE,
+  BULK_ROUND_TO_INVALID_MESSAGE,
   findBulkEditableField,
+  isValidOptionalRoundTo,
   isValidRelativeAdjustmentValue,
   getBulkEditProductTypeOptions,
   getVisibleBulkEditFields,
@@ -470,11 +472,21 @@ export class ProductsBulkEditPageComponent {
     ),
   );
 
+  /** QUI-754 (review r5 P3-1) — precios con un redondeo escrito e inválido. */
+  readonly invalidRoundToFields = computed<BulkAdjustablePriceField[]>(() =>
+    findInvalidRoundTo(
+      this.activeFields(),
+      this.availableFieldKeys(),
+      this.formValue(),
+    ),
+  );
+
   readonly canApply = computed<boolean>(
     () =>
       this.selectedCount() > 0 &&
       this.changedFieldKeys().length > 0 &&
-      this.invalidAdjustmentFields().length === 0,
+      this.invalidAdjustmentFields().length === 0 &&
+      this.invalidRoundToFields().length === 0,
   );
 
   readonly headerActions = computed<StickyHeaderActionButton[]>(() => [
@@ -498,6 +510,13 @@ export class ProductsBulkEditPageComponent {
         .map((key) => findBulkEditableField(key)?.label ?? key)
         .join(', ');
       return `${BULK_RELATIVE_VALUE_REQUIRED_MESSAGE} en ${labels}`;
+    }
+    const invalidRoundTo = this.invalidRoundToFields();
+    if (invalidRoundTo.length > 0) {
+      const labels = invalidRoundTo
+        .map((key) => findBulkEditableField(key)?.label ?? key)
+        .join(', ');
+      return `${BULK_ROUND_TO_INVALID_MESSAGE} en ${labels}`;
     }
     if (this.changedFieldKeys().length === 0) {
       return 'Activa al menos una configuración para aplicar';
@@ -1147,6 +1166,34 @@ export function findInvalidPriceAdjustments(
       return false; // «Fijar» sigue su validación de siempre.
     }
     return !isValidRelativeAdjustmentValue(formValue[key]);
+  });
+}
+
+/**
+ * QUI-754 (review r5 P3-1) — precios activos con operación relativa cuyo
+ * redondeo está escrito pero no es válido (0, negativo o < 0,01).
+ * `extractPriceAdjustments` lo omitiría del payload, así que la página avisa y
+ * bloquea la aplicación en vez de aplicar el ajuste sin redondear en silencio.
+ */
+export function findInvalidRoundTo(
+  active: ReadonlySet<string>,
+  available: ReadonlySet<string>,
+  formValue: Record<string, unknown>,
+): BulkAdjustablePriceField[] {
+  const raw = (formValue['price_adjustments'] ?? {}) as Record<
+    string,
+    { op?: unknown; round_to?: unknown } | undefined
+  >;
+  return BULK_ADJUSTABLE_PRICE_FIELDS.filter((key) => {
+    if (!active.has(key) || !available.has(key)) return false;
+    const op = raw[key]?.op;
+    if (
+      typeof op !== 'string' ||
+      !PRICE_ADJUSTMENT_OPS.includes(op as BulkPriceAdjustmentOp)
+    ) {
+      return false; // «Fijar» no usa redondeo.
+    }
+    return !isValidOptionalRoundTo(raw[key]?.round_to);
   });
 }
 

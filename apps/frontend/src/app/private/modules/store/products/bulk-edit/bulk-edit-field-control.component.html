@@ -125,6 +125,12 @@
                 label="Redondear al múltiplo de (opcional)"
                 placeholder="1 = a la unidad, 100 = a la centena"
               />
+              @if (roundToError(); as roundError) {
+                <p class="mt-1 flex items-center gap-1 text-[11px] leading-tight text-red-600" role="alert">
+                  <app-icon name="alert-circle" [size]="12" class="shrink-0" />
+                  {{ roundError }}.
+                </p>
+              }
             </div>
 
             <div class="rounded-lg border border-blue-200 bg-blue-50/80 p-2.5 text-[11px] leading-relaxed text-blue-700">

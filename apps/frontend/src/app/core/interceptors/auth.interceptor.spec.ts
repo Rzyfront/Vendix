@@ -206,6 +206,56 @@ describe('authInterceptorFn', () => {
       );
     });
 
+    it('propaga el error del reintento (5xx) sin cerrar la sesión', () => {
+      authServiceSpy.refreshToken.and.returnValue(
+        of({ data: { access_token: 'new-token' } }) as any,
+      );
+
+      let captured: unknown = null;
+      let completed = false;
+      httpClient.post(`${API}/test`, {}).subscribe({
+        error: (err: unknown) => (captured = err),
+        complete: () => (completed = true),
+      });
+
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+
+      const retry = httpMock.expectOne(`${API}/test`);
+      expect(retry.request.headers.get('Authorization')).toBe(
+        'Bearer new-token',
+      );
+      retry.flush({}, { status: 504, statusText: 'Gateway Timeout' });
+
+      expect(completed).toBeFalse();
+      expect(captured instanceof HttpErrorResponse).toBeTrue();
+      expect((captured as HttpErrorResponse).status).toBe(504);
+      expect(sessionServiceSpy.terminateSession).not.toHaveBeenCalled();
+    });
+
+    it('propaga el error de red del reintento sin cerrar la sesión', () => {
+      authServiceSpy.refreshToken.and.returnValue(
+        of({ data: { access_token: 'new-token' } }) as any,
+      );
+
+      let captured: unknown = null;
+      httpClient.get(`${API}/test`).subscribe({
+        error: (err: unknown) => (captured = err),
+      });
+
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+      httpMock
+        .expectOne(`${API}/test`)
+        .error(new ProgressEvent('error'), { status: 0 });
+
+      expect(captured instanceof HttpErrorResponse).toBeTrue();
+      expect((captured as HttpErrorResponse).status).toBe(0);
+      expect(sessionServiceSpy.terminateSession).not.toHaveBeenCalled();
+    });
+
     it('does NOT terminate the session when the refresh is rate limited', () => {
       // La cadena que este caso protege: sin `trust proxy` el backend
       // compartía una sola cubeta de rate limit entre todos los usuarios, así

@@ -1062,6 +1062,21 @@ export function isValidRelativeAdjustmentValue(raw: unknown): boolean {
   return Math.round(value * 100) / 100 >= 0.01;
 }
 
+/** Aviso bajo «Redondear al múltiplo de» cuando el número no es válido. */
+export const BULK_ROUND_TO_INVALID_MESSAGE =
+  'El redondeo debe ser mayor que 0 o quedar vacío';
+
+/**
+ * `true` si el redondeo opcional de un ajuste relativo es válido: vacío (sin
+ * redondeo) o un número ≥ 0,01 tras redondear a 2 decimales (`@Min(0.01)` del
+ * DTO). 0, negativo o no numérico ⇒ `false`: la página avisa y bloquea en vez
+ * de omitirlo en silencio.
+ */
+export function isValidOptionalRoundTo(raw: unknown): boolean {
+  if (raw === null || raw === undefined || raw === '') return true;
+  return isValidRelativeAdjustmentValue(raw);
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Guardas de compilación — el registro NO puede desviarse del contrato backend
 // ─────────────────────────────────────────────────────────────────────────────
