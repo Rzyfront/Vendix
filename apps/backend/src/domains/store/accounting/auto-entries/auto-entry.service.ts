@@ -12,7 +12,10 @@ import { projectOrderDiscountedTaxes } from '../../payments/utils/order-sale-tax
 import { allocateFinancialAccountShippingTax } from '../../shipping/utils/financial-account-shipping-tax.util';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
-import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
+import {
+  PlanFeatureGateService,
+  warnIfPlanFeatureGateMissing,
+} from '../../subscriptions/services/plan-feature-gate.service';
 import {
   allocateMatrix,
   proportional,
@@ -153,7 +156,9 @@ export class AutoEntryService {
     // QUI-1092: plan switch `auto_accounting_enabled`. Optional (AccessModule
     // and SubscriptionsModule are @Global): absent = fail-open, as today.
     @Optional() private readonly plan_features?: PlanFeatureGateService,
-  ) {}
+  ) {
+    warnIfPlanFeatureGateMissing(plan_features, AutoEntryService.name);
+  }
 
   /**
    * QUI-1092: `false` when the plan in force has automatic accounting off

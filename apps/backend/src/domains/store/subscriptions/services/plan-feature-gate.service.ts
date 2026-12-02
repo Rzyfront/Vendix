@@ -26,6 +26,21 @@ const DENIAL_MESSAGES: Record<
 };
 
 /**
+ * QUI-1092: consumers inject `PlanFeatureGateService` with `@Optional()`, so a
+ * wiring mistake would silently turn the gate into fail-open. Each consumer
+ * calls this from its constructor to leave a visible warning at boot.
+ */
+export function warnIfPlanFeatureGateMissing(
+  gate: PlanFeatureGateService | undefined | null,
+  owner: string,
+): void {
+  if (gate) return;
+  new Logger(owner).warn(
+    `PlanFeatureGateService is not injected in ${owner}: plan switches are not enforced here (fail-open).`,
+  );
+}
+
+/**
  * QUI-1092: backend gate of the plan switches (`PLAN_FEATURE_SWITCH`). Same
  * pattern as `PlanEmissionGateService`:
  *   - switch `true`  → allowed.

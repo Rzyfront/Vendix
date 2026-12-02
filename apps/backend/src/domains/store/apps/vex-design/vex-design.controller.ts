@@ -25,7 +25,10 @@ import {
   RequireAIFeature,
 } from '../../subscriptions/guards/ai-access.guard';
 import { AIChatService } from '../../ai-chat/ai-chat.service';
-import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
+import {
+  PlanFeatureGateService,
+  warnIfPlanFeatureGateMissing,
+} from '../../subscriptions/services/plan-feature-gate.service';
 import { VEX_DESIGN_TOOL_NAMES } from '../../../../ai-engine/tools/domains/vex-design.tools';
 import { FINISH_TURN_TOOL } from '../../../../ai-engine/tools/domains/turn.tools';
 import { DesignChatStreamIntentDto } from './vex-design.dto';
@@ -57,7 +60,9 @@ export class VexDesignController {
     private readonly responseService: ResponseService,
     // QUI-1092: plan switch `vex_editor_enabled`; absent = fail-open.
     @Optional() private readonly planFeatures?: PlanFeatureGateService,
-  ) {}
+  ) {
+    warnIfPlanFeatureGateMissing(planFeatures, VexDesignController.name);
+  }
 
   /**
    * Handshake previo al SSE: valida la app y el borrador, crea o reutiliza una

@@ -13,7 +13,10 @@ import {
 } from '../engine/workflow-ai-step.logic';
 import { WorkflowAiStepTestDto } from '../dto/workflow-ai-step-test.dto';
 import { WorkflowDefinitionsService } from './workflow-definitions.service';
-import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
+import {
+  PlanFeatureGateService,
+  warnIfPlanFeatureGateMissing,
+} from '../../subscriptions/services/plan-feature-gate.service';
 
 const MAX_TEST_DATA_CHARS = 20_000;
 
@@ -42,7 +45,9 @@ export class WorkflowAiStepTestService {
     private readonly definitions: WorkflowDefinitionsService,
     private readonly ai: WorkflowAiService,
     @Optional() private readonly planFeatures?: PlanFeatureGateService,
-  ) {}
+  ) {
+    warnIfPlanFeatureGateMissing(planFeatures, WorkflowAiStepTestService.name);
+  }
 
   async test(id: number, dto: WorkflowAiStepTestDto): Promise<AiStepTestResult> {
     // QUI-1092: testing an AI node runs it: same plan switch as running it.

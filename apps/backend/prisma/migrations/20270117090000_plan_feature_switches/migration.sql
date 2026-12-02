@@ -72,7 +72,7 @@ BEGIN
        SET "auto_accounting_enabled" = TRUE
      WHERE NOT (
              "name" IN ('Vendix Impulsa', 'Emprendedor')
-          OR COALESCE("plan_group_code", '') IN ('vendix-impulsa', 'emprendedor-pro')
+          OR COALESCE("plan_group_code", '') IN ('vendix-impulsa', 'emprendedor-pro', 'impulsa', 'emprendedor')
           OR "code" LIKE 'vendix-impulsa%'
           OR "code" LIKE 'emprendedor-pro%'
            );

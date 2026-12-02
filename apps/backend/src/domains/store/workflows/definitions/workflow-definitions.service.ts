@@ -16,7 +16,10 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { WorkflowAccessPolicy } from '../access/workflow-access.policy';
 import { WorkflowAuditService } from '../audit/workflow-audit.service';
 import { WorkflowTx } from '../engine/workflow-engine.types';
-import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
+import {
+  PlanFeatureGateService,
+  warnIfPlanFeatureGateMissing,
+} from '../../subscriptions/services/plan-feature-gate.service';
 
 export const MAX_DRAFT_BYTES = 256 * 1024;
 /**
@@ -117,6 +120,7 @@ export class WorkflowDefinitionsService {
   ) {
     this.access = new WorkflowAccessPolicy(prisma);
     this.audit = new WorkflowAuditService(prisma);
+    warnIfPlanFeatureGateMissing(planFeatures, WorkflowDefinitionsService.name);
   }
 
   private ctx() {

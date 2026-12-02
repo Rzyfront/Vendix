@@ -26,7 +26,10 @@ import { WorkflowEventsService } from './workflow-events.service';
 import { systemIdempotencyKey } from './workflow-idempotency';
 import { WorkflowLoaderService } from './workflow-loader.service';
 import { AI_STEP_OUTBOX_KIND, WorkflowStageService } from './workflow-stage.service';
-import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
+import {
+  PlanFeatureGateService,
+  warnIfPlanFeatureGateMissing,
+} from '../../subscriptions/services/plan-feature-gate.service';
 import { WorkflowTickService } from './workflow-tick.service';
 
 /** What the dispatcher hands over: the claimed `ai_step` outbox row. */
@@ -93,7 +96,9 @@ export class WorkflowAiStepService {
     private readonly ai: WorkflowAiService,
     // QUI-1092: plan switch `ai_workflow_nodes_enabled`; absent = fail-open.
     @Optional() private readonly planFeatures?: PlanFeatureGateService,
-  ) {}
+  ) {
+    warnIfPlanFeatureGateMissing(planFeatures, WorkflowAiStepService.name);
+  }
 
   /** A retryable provider failure throws so the outbox retries with backoff. */
   async execute(row: AiStepRow): Promise<void> {

@@ -1,5 +1,9 @@
 import { VendixHttpException } from '../../../../common/errors';
-import { PlanFeatureGateService } from './plan-feature-gate.service';
+import { Logger } from '@nestjs/common';
+import {
+  PlanFeatureGateService,
+  warnIfPlanFeatureGateMissing,
+} from './plan-feature-gate.service';
 
 describe('PlanFeatureGateService (QUI-1092)', () => {
   const impulsa = { code: 'vendix-impulsa', name: 'Vendix Impulsa', cycle: 'monthly' };
@@ -118,5 +122,22 @@ describe('PlanFeatureGateService (QUI-1092)', () => {
       upgrade_url: '/admin/subscription/plans?from=ai_workflow_nodes',
       reason: 'ai_workflow_nodes',
     });
+  });
+});
+
+describe('warnIfPlanFeatureGateMissing (QUI-1092 r2)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('warns at construction when the gate is not injected', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    warnIfPlanFeatureGateMissing(undefined, 'AutoEntryService');
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain('PlanFeatureGateService is not injected in AutoEntryService');
+  });
+
+  it('stays silent when the gate is injected', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    warnIfPlanFeatureGateMissing({} as PlanFeatureGateService, 'AutoEntryService');
+    expect(warn).not.toHaveBeenCalled();
   });
 });
