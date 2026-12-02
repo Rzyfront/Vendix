@@ -35,6 +35,7 @@ import { StoreHomeBuilderPageComponent } from '../../page-builder/store-home/sto
 import type { AppSettingsPanel } from '../../components/app-settings-panel';
 import type { AppKind, AppStatus, StoreAppDetail } from '../../interfaces/store-app.interface';
 import { StoreAppsService } from '../../services/store-apps.service';
+import { editorFor } from '../../builder/app-sections.registry';
 import { isPageAppKind } from '../../templates/app-page.types';
 import { APPS_ROUTE, appKindFromSlug } from '../../utils/app-routes.util';
 
@@ -59,9 +60,6 @@ const STATUS_BADGE: Record<AppStatus, { label: string; color: StickyHeaderBadgeC
 };
 
 /** Per-app header icon and name of the settings tab. */
-/** F6-B — apps whose whole view is a page builder of their own (`page-builder/<app>/`). */
-const OWN_BUILDER_KINDS: ReadonlySet<string> = new Set<AppKind>(['store_home', 'product_page', 'service_page', 'booking']);
-
 const APP_VIEW: Partial<Record<AppKind, { icon: string; settingsLabel: string }>> = {
   store_home: { icon: 'home', settingsLabel: 'Configuración' },
   product_page: { icon: 'package', settingsLabel: 'Producto y dominio' },
@@ -102,9 +100,9 @@ const APP_VIEW: Partial<Record<AppKind, { icon: string; settingsLabel: string }>
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (kind() === 'landing') {
+    @if (editor() === 'landing') {
       <app-landing-builder-page />
-    } @else if (ownBuilder()) {
+    } @else if (editor() === 'page') {
       @switch (kind()) {
         @case ('store_home') { <app-store-home-builder-page /> }
         @case ('product_page') { <app-product-page-builder-page /> }
@@ -255,8 +253,12 @@ export class AppDetailComponent {
     { initialValue: appKindFromSlug(this.route.snapshot.paramMap.get('kind')) },
   );
 
-  /** The app has a page builder view of its own (F6-B). */
-  readonly ownBuilder = computed(() => OWN_BUILDER_KINDS.has(this.kind() ?? ''));
+  /**
+   * QUI-1091 S1 — the section editor of the app, from the section registry:
+   * `landing` (F6-A), `page` (the page builders of F6-B) or `null` (the online
+   * store keeps its classic screen).
+   */
+  readonly editor = computed(() => editorFor(this.kind()));
   readonly detail = signal<StoreAppDetail | null>(null);
   readonly loading = signal(false);
   readonly switching = signal(false);
@@ -360,8 +362,8 @@ export class AppDetailComponent {
       untracked(() => {
         this.detail.set(null);
         this.tab.set(kind === 'ecommerce' ? 'ecommerce' : 'settings');
-        // The page builders (landing, F6-B apps) load their own data.
-        if (kind && kind !== 'landing' && !OWN_BUILDER_KINDS.has(kind)) this.loadDetail();
+        // The section editors (landing, F6-B apps) load their own data.
+        if (kind && !editorFor(kind)) this.loadDetail();
       });
     });
   }

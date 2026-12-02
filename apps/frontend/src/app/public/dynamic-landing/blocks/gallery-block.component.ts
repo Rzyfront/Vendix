@@ -6,6 +6,15 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { IconComponent } from '../../../shared/components/icon/icon.component';
+import { blockEnum } from '../../app-page/app-page-view.util';
+
+const GALLERY_VARIANTS = ['grid', 'carousel', 'mosaic'] as const;
+type GalleryVariant = (typeof GALLERY_VARIANTS)[number];
+
+/** Classes of the photo grid and its cards; `grid` is the markup published landings always had. */
+const GRID_CLASS = 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5';
+const CARD_BASE = 'gallery-card group relative bg-slate-100 rounded-2xl overflow-hidden';
+const GRID_CARD = `${CARD_BASE} aspect-[4/3] sm:aspect-square shadow-sm hover:shadow-xl transition-all duration-300`;
 
 interface GalleryItem {
   title?: string;
@@ -33,7 +42,8 @@ const DEFAULT_GALLERY_FALLBACKS: GalleryItem[] = [
 
 /**
  * Galería de fotos del local físico y vitrina.
- * Props: title?, subtitle?, images (array de URLs o texto multilínea "Título | URL").
+ * Props: title?, subtitle?, images (array de URLs o texto multilínea "Título | URL"),
+ * variant? (QUI-1091: grid por defecto, carousel o mosaic).
  */
 @Component({
   selector: 'app-gallery-block',
@@ -57,9 +67,14 @@ const DEFAULT_GALLERY_FALLBACKS: GalleryItem[] = [
         }
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+      <div [class]="containerClass()"
+           [attr.data-testid]="variant() === 'grid' ? null : 'gallery-' + variant()"
+           [attr.role]="variant() === 'carousel' ? 'region' : null"
+           [attr.aria-roledescription]="variant() === 'carousel' ? 'carousel' : null"
+           [attr.aria-label]="variant() === 'carousel' ? 'Galería de fotos' : null"
+           [attr.tabindex]="variant() === 'carousel' ? 0 : null">
         @for (item of items(); track item.url + $index) {
-          <div class="gallery-card group relative bg-slate-100 rounded-2xl overflow-hidden aspect-[4/3] sm:aspect-square shadow-sm hover:shadow-xl transition-all duration-300">
+          <div [class]="cardClass($index)">
             <img
               [src]="item.url"
               [alt]="item.title || 'Foto de la tienda'"
@@ -95,6 +110,31 @@ const DEFAULT_GALLERY_FALLBACKS: GalleryItem[] = [
 })
 export class GalleryBlockComponent {
   readonly props = input.required<Record<string, unknown>>();
+
+  /** Layout of the photos; anything but `carousel`/`mosaic` is the classic grid. */
+  readonly variant = computed<GalleryVariant>(() => blockEnum(this.props(), 'variant', GALLERY_VARIANTS) ?? 'grid');
+
+  readonly containerClass = computed(() => {
+    switch (this.variant()) {
+      case 'carousel':
+        return 'gallery-carousel flex gap-4 overflow-x-auto snap-x snap-mandatory pb-2';
+      case 'mosaic':
+        return 'grid grid-cols-2 lg:grid-cols-4 auto-rows-[9rem] sm:auto-rows-[11rem] grid-flow-dense gap-3';
+      default:
+        return GRID_CLASS;
+    }
+  });
+
+  cardClass(index: number): string {
+    switch (this.variant()) {
+      case 'carousel':
+        return `${CARD_BASE} shrink-0 snap-start w-72 aspect-[4/3] shadow-sm`;
+      case 'mosaic':
+        return `${CARD_BASE} shadow-sm ${index === 0 ? 'col-span-2 row-span-2' : ''}`.trim();
+      default:
+        return GRID_CARD;
+    }
+  }
 
   readonly items = computed<GalleryItem[]>(() => {
     const raw = this.props()['images'];

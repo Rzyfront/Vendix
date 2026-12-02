@@ -22,9 +22,9 @@ import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voic
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import type { AppPageDocument } from '../templates';
 import { VexApiService } from '../../vex/services/vex-api.service';
 import { AppMediaService } from '../services/app-media.service';
-import { AppPageDocument, clonePage } from '../templates';
 import {
   DESIGN_CHAT_DEFAULT_PHOTO_PROMPT,
   DESIGN_CHAT_MAX_PHOTOS,
@@ -33,6 +33,8 @@ import {
 import {
   DesignChatAppKind,
   VexDesignChatService,
+  VexDesignDocument,
+  cloneDesignDocument,
   VexDesignStreamChunk,
 } from '../services/vex-design-chat.service';
 
@@ -52,9 +54,9 @@ export type VexDesignProposalStatus = 'pending' | 'applied' | 'discarded';
 
 export interface VexDesignChangeProposal {
   /** Documento validado resultante de los cambios de este mensaje. */
-  document: AppPageDocument;
+  document: VexDesignDocument;
   /** Borrador previo al mensaje para revertir al pulsar «Descartar». */
-  previousDocument: AppPageDocument;
+  previousDocument: VexDesignDocument;
   /** Resumen legible en español (ej. «Portada: fondo oscuro; imagen de la galería»). */
   summary: string;
   /** Último bloque tocado (`hero` o id de bloque) para resaltarlo en la vista previa. */
@@ -75,14 +77,14 @@ export interface VexDesignChatMessage {
   storeLogo?: VexDesignStoreLogoProposal;
 }
 
-export interface VexDesignApplyEvent {
-  document: AppPageDocument;
+export interface VexDesignApplyEvent<T extends VexDesignDocument = AppPageDocument> {
+  document: T;
   touchedBlockId: string | null;
   summary: string;
 }
 
-export interface VexDesignDiscardEvent {
-  document: AppPageDocument;
+export interface VexDesignDiscardEvent<T extends VexDesignDocument = AppPageDocument> {
+  document: T;
   touchedBlockId: string | null;
 }
 
@@ -106,6 +108,11 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
     'Ponla con los colores de mi tienda',
     'Cambia el título de la portada para invitar a comprar',
     'Usa esta foto como logo de la tienda',
+  ],
+  landing: [
+    'Pon el formulario antes de las preguntas frecuentes',
+    'Agrega una sección de preguntas frecuentes',
+    'Cambia los colores de la landing a un estilo más cálido',
   ],
 };
 
@@ -567,7 +574,7 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
     </aside>
   `,
 })
-export class VexDesignChatPanelComponent {
+export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDocument> {
   private readonly chatService = inject(VexDesignChatService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly appMedia = inject(AppMediaService);
@@ -576,12 +583,12 @@ export class VexDesignChatPanelComponent {
   readonly pipeline = inject(VexiVoicePipelineService);
 
   readonly kind = input.required<DesignChatAppKind>();
-  readonly draft = input.required<AppPageDocument>();
+  readonly draft = input.required<T>();
   readonly open = input<boolean>(false);
 
   readonly close = output<void>();
-  readonly applyDraft = output<VexDesignApplyEvent>();
-  readonly discardDraft = output<VexDesignDiscardEvent>();
+  readonly applyDraft = output<VexDesignApplyEvent<T>>();
+  readonly discardDraft = output<VexDesignDiscardEvent<T>>();
 
   private readonly promptInput = viewChild<ElementRef<HTMLTextAreaElement>>('promptInput');
   private readonly messagesContainer = viewChild<ElementRef<HTMLElement>>('messagesContainer');
@@ -625,7 +632,7 @@ export class VexDesignChatPanelComponent {
   private listenRequestId = 0;
 
   /** Documento previo a la primera modificación de esta conversación. */
-  private readonly initialDocument = signal<AppPageDocument | null>(null);
+  private readonly initialDocument = signal<VexDesignDocument | null>(null);
   private activeSub: Subscription | null = null;
   private messageSeq = 0;
 
@@ -664,7 +671,7 @@ export class VexDesignChatPanelComponent {
     const previous = proposal.previousDocument;
     if (!previous) return true;
     return (
-      JSON.stringify(clonePage(previous)) === JSON.stringify(clonePage(this.draft()))
+      JSON.stringify(cloneDesignDocument(previous)) === JSON.stringify(cloneDesignDocument(this.draft()))
     );
   }
 
@@ -765,7 +772,8 @@ export class VexDesignChatPanelComponent {
     this.errorMessage.set(null);
     this.uploading.set(true);
     this.liveStatus.set('Subiendo fotos a la galería…');
-    this.activeSub = this.appMedia.upload(photos, this.kind()).subscribe({
+    const kind = this.kind();
+    this.activeSub = this.appMedia.upload(photos, kind === 'landing' ? null : kind).subscribe({
       next: (items) => {
         const ids = items.map((item) => item.id);
         this.uploading.set(false);
@@ -794,9 +802,9 @@ export class VexDesignChatPanelComponent {
     this.activeStepLabel.set('Conectando con Vex…');
     this.liveStatus.set('Vex está preparando los cambios en el borrador.');
 
-    const draftBeforeTurn = clonePage(this.draft());
+    const draftBeforeTurn = cloneDesignDocument(this.draft());
     if (!this.initialDocument()) {
-      this.initialDocument.set(clonePage(draftBeforeTurn));
+      this.initialDocument.set(cloneDesignDocument(draftBeforeTurn));
     }
 
     const userMsgId = this.nextId('user');
@@ -814,7 +822,7 @@ export class VexDesignChatPanelComponent {
     ]);
 
     const summaries: string[] = [];
-    let latestDoc: AppPageDocument | null = null;
+    let latestDoc: VexDesignDocument | null = null;
     let latestTouchedBlock: string | null = null;
 
     this.activeSub = this.chatService
@@ -843,8 +851,8 @@ export class VexDesignChatPanelComponent {
             if (chunk.summary) summaries.push(chunk.summary);
 
             const proposal: VexDesignChangeProposal = {
-              document: clonePage(latestDoc),
-              previousDocument: clonePage(draftBeforeTurn),
+              document: cloneDesignDocument(latestDoc),
+              previousDocument: cloneDesignDocument(draftBeforeTurn),
               summary: summaries.join('; '),
               touchedBlockId: latestTouchedBlock,
               status: 'pending',
@@ -948,7 +956,7 @@ export class VexDesignChatPanelComponent {
     const msg = this.messages().find((m) => m.id === messageId);
     if (!msg?.proposal) return;
     const proposal = msg.proposal;
-    const previousBeforeApply = clonePage(this.draft());
+    const previousBeforeApply = cloneDesignDocument(this.draft());
 
     this.updateMessage(messageId, (current) => ({
       ...current,
@@ -962,7 +970,7 @@ export class VexDesignChatPanelComponent {
     }));
 
     this.applyDraft.emit({
-      document: clonePage(proposal.document),
+      document: cloneDesignDocument(proposal.document) as T,
       touchedBlockId: proposal.touchedBlockId,
       summary: proposal.summary,
     });
@@ -1027,7 +1035,7 @@ export class VexDesignChatPanelComponent {
     }
 
     this.discardDraft.emit({
-      document: clonePage(proposal.previousDocument),
+      document: cloneDesignDocument(proposal.previousDocument) as T,
       touchedBlockId: proposal.touchedBlockId,
     });
     this.liveStatus.set('Cambio descartado. Se restauró el borrador anterior.');
@@ -1057,7 +1065,7 @@ export class VexDesignChatPanelComponent {
     }
 
     this.discardDraft.emit({
-      document: clonePage(initial),
+      document: cloneDesignDocument(initial) as T,
       touchedBlockId: null,
     });
     this.liveStatus.set('Se descartaron todos los cambios de la conversación.');
