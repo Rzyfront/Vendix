@@ -56,10 +56,16 @@ export class CreateBookingHoldDto extends BookingSearchDto {
   @MaxLength(1000)
   notes?: string;
 
+  /**
+   * QUI-1063 — no longer used: the guest pays on the store's payment page,
+   * which sets Wompi's return itself. Still accepted from older storefronts.
+   */
   @ApiProperty({
-    description: 'Página de la tienda a la que Wompi vuelve; se le agrega /{id} de la reserva.',
+    required: false,
+    description: 'Obsoleto: el pago se hace en la página de pago de la tienda.',
   })
+  @IsOptional()
   @IsUrl({ protocols: ['https', 'http'], require_protocol: true, require_tld: false })
   @MaxLength(500)
-  return_url!: string;
+  return_url?: string;
 }

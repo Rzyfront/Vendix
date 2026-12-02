@@ -955,6 +955,7 @@ jobs:
           --include='**/reports/guards/report-industry.guard.spec.ts'
           --include='**/reports/components/reports-catalog/reports-catalog.component.spec.ts'
           --include='**/reports/hotel-night-audit-access.spec.ts'
+          --include='**/payment-requests/payment-requests-access.spec.ts'
           --include='**/analytics/components/analytics-shell/analytics-shell.component.spec.ts'
           --include='**/reservations/utils/plan-pricing.util.spec.ts'
           --include='**/reservations/utils/plan-receipt.util.spec.ts'
@@ -963,6 +964,10 @@ jobs:
           --include='**/public/service-page/service-page.util.spec.ts'
           --include='**/store/accounting/components/bank-reconciliation/bank-accounts.component.spec.ts'
           --include='**/private/modules/organization/dashboard/dashboard.component.spec.ts'
+          --include='**/ecommerce/pages/hotel-booking/hotel-reservation-status.component.spec.ts'
+          --include='**/store/payment-requests/interfaces/payment-request.interface.spec.ts'
+          --include='**/public/payment-request/return-path.util.spec.ts'
+          --include='**/public/payment-request/payment-request-page.component.spec.ts'
           --include='**/store-delivery/state/active-route.store.spec.ts'
 
   mobile:

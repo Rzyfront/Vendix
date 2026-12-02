@@ -94,6 +94,14 @@ describe('splitDepositsForOrderDetail (QUI-1063)', () => {
       'Retenido por penalidad',
     ]);
   });
+
+  it('the store payment page of a web hold reads «Página de pago» (r2, never `payment_request` raw)', () => {
+    const { received } = splitDepositsForOrderDetail([
+      { id: 6, kind: 'received', status: 'pending', method: 'payment_request', amount: 225000 },
+    ]);
+
+    expect(received.map((row) => row.method_label)).toEqual(['Página de pago']);
+  });
 });
 
 describe('QUI-1063 — deposit summary of a lodging order', () => {

@@ -108,6 +108,22 @@ describe('PaymentRequestsService', () => {
       expect(event!.paid_at).toBeInstanceOf(Date);
     });
 
+    it('Wompi: the event carries the page link and Wompi transaction id; a transfer does not', async () => {
+      tx.payment_requests.updateMany.mockResolvedValue({ count: 1 });
+      tx.payment_requests.findFirst.mockResolvedValue({
+        ...row,
+        payment_link_id: 900,
+        payment_link: { transaction_id: 'wompi-tx-1' },
+      });
+
+      const wompi = await service.markPaidInTx(tx, 5, { method: 'wompi', allow_late: true });
+      expect(wompi).toMatchObject({ payment_link_id: 900, transaction_id: 'wompi-tx-1' });
+
+      const transfer: any = await service.markPaidInTx(tx, 5, { method: 'transfer' });
+      expect(transfer.payment_link_id).toBeUndefined();
+      expect(transfer.transaction_id).toBeUndefined();
+    });
+
     it('is a no-op the second time (claim lost) and emits nothing', async () => {
       tx.payment_requests.updateMany
         .mockResolvedValueOnce({ count: 1 })

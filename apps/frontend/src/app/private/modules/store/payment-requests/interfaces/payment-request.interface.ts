@@ -43,11 +43,17 @@ export const PAYMENT_REQUEST_PURPOSE_LABELS: Record<string, string> = {
 };
 
 const RENTAL_PURPOSE = /^service_rental:(\d+)$/;
+/** QUI-1063 — online hotel booking (booking engine); its description names the H- number and room type. */
+const LODGING_HOLD_PURPOSE = /^lodging_hold:\d+$/;
 
-/** Human label of a request purpose; `service_rental:<booking_id>` is the "Cobro para reservar" of that booking. */
+/**
+ * Human label of a request purpose; `service_rental:<booking_id>` is the "Cobro para reservar" of that
+ * booking and `lodging_hold:<reservation_id>` the payment of an online hotel booking.
+ */
 export function paymentRequestPurposeLabel(purpose: string | null | undefined): string {
   const value = purpose ?? '';
   const rental = RENTAL_PURPOSE.exec(value);
   if (rental) return `Cobro para reservar · Reserva #${rental[1]}`;
+  if (LODGING_HOLD_PURPOSE.test(value)) return 'Reserva de hotel en línea';
   return PAYMENT_REQUEST_PURPOSE_LABELS[value] ?? value;
 }

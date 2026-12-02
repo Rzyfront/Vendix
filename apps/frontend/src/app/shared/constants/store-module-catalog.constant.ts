@@ -287,6 +287,24 @@ export const MODULE_ROUTE_ALIASES: Record<string, string[]> = {
 };
 
 /**
+ * Routes governed by alternative module keys: the route opens when ANY of its
+ * keys is open (OR), unlike a route whose keys are parent and child (AND).
+ * Being more specific than the canonical route of its section, it only widens
+ * that exact screen; the rest of the section keeps its own key.
+ *
+ * QUI-1063: the payment requests screen confirms both service bookings and
+ * online hotel reservations, so a hotel-only store (no `orders_reservations`,
+ * service industry only) opens it through `hospitality_reservations`. The
+ * rest of `/admin/reservations/*` stays on `orders_reservations`.
+ */
+export const MODULE_ROUTE_ANY_OF: Record<string, string[]> = {
+  '/admin/reservations/payment-requests': [
+    'orders_reservations',
+    'hospitality_reservations',
+  ],
+};
+
+/**
  * Routes apps-f4 (S3) adds to the access-gate index so that no STORE_ADMIN
  * route is left without a key. Longest prefix wins, so a section root
  * (`/admin/orders`) governs every detail page under it.

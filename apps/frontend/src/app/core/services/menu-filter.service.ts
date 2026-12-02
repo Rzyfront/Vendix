@@ -20,6 +20,7 @@ import {
   MODULE_GATE_ROUTES,
   MODULE_ROUTES,
   MODULE_ROUTE_ALIASES,
+  MODULE_ROUTE_ANY_OF,
   ORG_MODULE_ROUTES,
   STORE_MODULE_BY_KEY,
   STORE_MODULE_CATALOG,
@@ -125,6 +126,10 @@ export const DEFAULT_ON_PANEL_KEYS: readonly string[] = [
  * detail pages under them (an instance opened from "Mis tareas", a record, a
  * retention run) keep their own API check, so a task-only user still opens
  * the instance of a task. The owner always passes.
+ *
+ * QUI-1063: «Solicitudes de pago» (Órdenes and Hotelería) joins the list: its
+ * API needs `store:payment_requests:read`, so a role without it (e.g. the
+ * hotel receptionist) neither sees the entry nor opens a screen that fails.
  */
 export const ADMINISTRATION_PERMISSION_ROUTES: Readonly<Record<string, readonly string[]>> = {
   '/admin/workflows': ['store:workflows:read', 'store:workflows:start'],
@@ -145,6 +150,7 @@ export const ADMINISTRATION_PERMISSION_ROUTES: Readonly<Record<string, readonly 
   '/admin/documents/expiring': ['store:documents:read'],
   '/admin/documents/retention': ['store:workflows:design'],
   '/admin/documents/templates': ['store:documents:read'],
+  '/admin/reservations/payment-requests': ['store:payment_requests:read'],
 };
 
 /** Route of the Apps catalog page (apps-module T6). */
@@ -1610,6 +1616,26 @@ export class MenuFilterService {
   }
 
   /**
+   * True when the route that governs `path` (longest prefix, same index as
+   * `resolveKeysForRoute`) is shared by alternative modules
+   * (`MODULE_ROUTE_ANY_OF`): any one open key opens it (QUI-1063).
+   */
+  routeAcceptsAnyKey(path: string): boolean {
+    const clean = (path.split('?')[0] || '/').replace(/\/+$/, '') || '/';
+    let best = '';
+    for (const route of Object.keys(this.routeKeysIndexCache ??= this.buildRouteKeysIndex())) {
+      const normalized = route.replace(/\/+$/, '');
+      if (
+        (clean === normalized || clean.startsWith(`${normalized}/`)) &&
+        normalized.length > best.length
+      ) {
+        best = normalized;
+      }
+    }
+    return best in MODULE_ROUTE_ANY_OF;
+  }
+
+  /**
    * Keys that govern a route for the access gate (apps-f4 S3): the enforced
    * pre-F4 index plus `MODULE_GATE_ROUTES` for STORE_ADMIN, or
    * `ORG_MODULE_ROUTES` for ORG_ADMIN. Longest prefix wins, as in
@@ -1935,6 +1961,9 @@ export class MenuFilterService {
     }
     for (const [key, routes] of Object.entries(MODULE_ROUTE_ALIASES)) {
       for (const route of routes) (index[route] ??= []).push(key);
+    }
+    for (const [route, keys] of Object.entries(MODULE_ROUTE_ANY_OF)) {
+      index[route] = [...keys];
     }
     return index;
   }
