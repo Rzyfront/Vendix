@@ -4,10 +4,14 @@ import {
   IsString,
   IsOptional,
   Matches,
+  MaxLength,
   ValidateNested,
   ValidateIf,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+
+/** Max length of the customer note of an online booking (hold and checkout). */
+export const BOOKING_CUSTOMER_NOTES_MAX = 500;
 import { GuestBookingDto } from './guest-booking.dto';
 
 export class HoldBookingDto {
@@ -52,6 +56,7 @@ export class HoldBookingDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(BOOKING_CUSTOMER_NOTES_MAX)
   notes?: string;
 
   /** Contact data when the visitor books without a session (switch `allow_guest_booking`). */
