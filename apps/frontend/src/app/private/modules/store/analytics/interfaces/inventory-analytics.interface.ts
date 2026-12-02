@@ -15,7 +15,7 @@ export interface InventorySummary {
   low_stock_percentage: number;
   out_of_stock_percentage: number;
   total_quantity_on_hand: number;
-  /** Products with stock that entered the value at $0 (no cost recorded). */
+  /** SKUs (same universe as `total_sku_count`) with stock that entered the value at $0 (no cost recorded). */
   skus_without_cost_layer: number;
   coverage: InventoryStockValueCoverage;
   /** ISO instant the snapshot was taken. */

@@ -130,8 +130,11 @@ export class InventoryOverviewComponent implements OnInit, OnDestroy {
     const subject =
       skus === 1
         ? '1 SKU con existencias no tiene costo registrado'
-        : `${skus} SKU con existencias no tienen costo registrado`;
-    return `${subject} (${units_without_cost} de ${units_total} unidades) y entra${skus === 1 ? '' : 'n'} al valor en $0. El valor en stock está subestimado hasta que se registre ese costo.`;
+        : `${skus.toLocaleString('es-CO')} SKU con existencias no tienen costo registrado`;
+    const units = (n: number) => Number(n ?? 0).toLocaleString('es-CO');
+    // Zero formatted with the store currency (symbol, position, decimals).
+    const zero = this.currencyService.format(0, 0);
+    return `${subject} (${units(units_without_cost)} de ${units(units_total)} unidades) y entra${skus === 1 ? '' : 'n'} al valor en ${zero}. El valor en stock está subestimado hasta que se registre ese costo.`;
   });
 
   // Chart options
