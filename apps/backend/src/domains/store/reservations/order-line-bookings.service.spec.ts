@@ -23,9 +23,11 @@ function memoryDb(opts: {
   variants?: Row[];
   allocations?: Row[];
   deposits?: Row[];
+  departures?: Row[];
 }) {
   const state = {
     orders: [] as Row[],
+    departures: (opts.departures ?? []).map((d) => ({ ...d })),
     bookings: [...(opts.bookings ?? [])],
     allocations: [...(opts.allocations ?? [])],
     locks: [] as string[],
@@ -77,8 +79,15 @@ function memoryDb(opts: {
       s.locks.push(key);
       return 1;
     }),
+    // releasePlanSeatsForBookingInTx: UPDATE service_plan_departures SET seats_sold -= pax
+    $executeRaw: jest.fn(async (_strings: TemplateStringsArray, pax: number, departureId: number, storeId: number) => {
+      const dep = s.departures.find((d) => d.id === departureId && d.store_id === storeId);
+      if (dep) dep.seats_sold = Math.max(dep.seats_sold - pax, 0);
+      return dep ? 1 : 0;
+    }),
     bookings: {
       findFirst: jest.fn(async ({ where }: any) => {
+        if (where.id != null) return s.bookings.find((b) => b.id === where.id) ?? null;
         const rows = s.bookings
           .filter((b) => b.store_id === where.store_id && String(b.booking_number).startsWith(where.booking_number.startsWith))
           .sort((a, b) => String(b.booking_number).localeCompare(String(a.booking_number)));
@@ -112,7 +121,11 @@ function memoryDb(opts: {
       }),
       updateMany: jest.fn(async ({ where, data }: any) => {
         const rows = s.bookings.filter(
-          (b) => b.id === where.id && b.store_id === where.store_id && b.order_id === where.order_id,
+          (b) =>
+            b.id === where.id &&
+            b.store_id === where.store_id &&
+            (where.order_id == null || b.order_id === where.order_id) &&
+            (!where.status?.in || where.status.in.includes(b.status)),
         );
         rows.forEach((row) => Object.assign(row, data));
         return { count: rows.length };
@@ -125,6 +138,7 @@ function memoryDb(opts: {
       const draft = {
         orders: [...state.orders],
         bookings: state.bookings.map((b) => ({ ...b })),
+        departures: state.departures.map((d) => ({ ...d })),
         allocations: state.allocations.map((a) => ({ ...a })),
         locks: [] as string[],
       };
@@ -840,6 +854,54 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
         service.cancelOrderBookings(tx, { storeId: STORE, orderId: 50, keepBookingIds: [1], rejectWithDeposit: true }),
       );
       expect(result).toEqual({ cancelled: [2, 3], keptWithDeposit: [] });
+    });
+
+    it('anular la orden devuelve los cupos del evento de un plan (r2 P1-2)', async () => {
+      const planBooking = { id: 7, store_id: STORE, order_id: 50, product_id: 20, product_variant_id: null, product: plain, status: 'confirmed', departure_id: 900, pax_adults: 3, pax_children: 1 };
+      const db = memoryDb({ products, bookings: [planBooking], departures: [{ id: 900, store_id: STORE, seats_sold: 4 }] });
+      const { service } = build();
+      const result = await db.$transaction((tx) =>
+        service.cancelOrderBookings(tx, { storeId: STORE, orderId: 50, skipWithDeposit: true }),
+      );
+      expect(result.cancelled).toEqual([7]);
+      expect(db.state.bookings[0].status).toBe('cancelled');
+      expect(db.state.departures[0].seats_sold).toBe(0);
+    });
+
+    it('PUT /items sin la línea del plan devuelve sus cupos; la reserva conservada no (r2 P1-2)', async () => {
+      const bookings = [
+        { id: 7, store_id: STORE, order_id: 50, product_id: 20, product_variant_id: null, product: plain, status: 'confirmed', departure_id: 900, pax_adults: 2, pax_children: 0 },
+        { id: 8, store_id: STORE, order_id: 50, product_id: 20, product_variant_id: null, product: plain, status: 'confirmed', departure_id: 900, pax_adults: 3, pax_children: 0 },
+      ];
+      const db = memoryDb({ products, bookings, departures: [{ id: 900, store_id: STORE, seats_sold: 5 }] });
+      const { service } = build();
+      const result = await db.$transaction((tx) =>
+        service.cancelOrderBookings(tx, { storeId: STORE, orderId: 50, keepBookingIds: [8], rejectWithDeposit: true }),
+      );
+      expect(result.cancelled).toEqual([7]);
+      expect(db.state.departures[0].seats_sold).toBe(3);
+    });
+
+    it('una reserva que ya cambió de estado no se cancela ni devuelve cupos dos veces (r2 P1-2)', async () => {
+      const db = memoryDb({
+        products,
+        bookings: [{ id: 7, store_id: STORE, order_id: 50, product_id: 20, product_variant_id: null, product: plain, status: 'confirmed', departure_id: 900, pax_adults: 2, pax_children: 0 }],
+        departures: [{ id: 900, store_id: STORE, seats_sold: 2 }],
+      });
+      const { service, coordinator } = build();
+      const result = await db.$transaction(async (tx) => {
+        // A concurrent cancel lands between the read and the claim.
+        const realFindMany = tx.bookings.findMany;
+        tx.bookings.findMany = jest.fn(async (args: any) => {
+          const rows = await realFindMany(args);
+          await tx.bookings.update({ where: { id: 7 }, data: { status: 'cancelled' } });
+          return rows;
+        });
+        return service.cancelOrderBookings(tx, { storeId: STORE, orderId: 50 });
+      });
+      expect(result.cancelled).toEqual([]);
+      expect(coordinator.releaseBooking).not.toHaveBeenCalled();
+      expect(db.state.departures[0].seats_sold).toBe(2);
     });
 
     it('relinkKeptBookings apunta la reserva conservada a la línea recreada', async () => {

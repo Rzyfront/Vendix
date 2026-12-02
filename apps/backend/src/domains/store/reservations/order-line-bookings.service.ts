@@ -18,6 +18,7 @@ import { BookingRequestValidator } from './booking-request-validator';
 import { isMultiDayPlan, isPlanSale, planEndTime, type PlanVariantFields } from './service-plans/service-plan-pricing.util';
 import { ServicePlansService, type PlanBookingResolution } from './service-plans/service-plans.service';
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
+import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
 
 /**
  * QUI-1089 — schedule of a service line, configured in the POS cart and sent
@@ -516,14 +517,21 @@ export class OrderLineBookingsService {
       }
       toCancel = toCancel.filter((id) => !held.has(id));
     }
+    const cancelled: number[] = [];
     for (const bookingId of toCancel) {
-      await this.allocationCoordinator.releaseBooking(tx, input.storeId, bookingId, 'cancelled');
-      await tx.bookings.update({
-        where: { id: bookingId },
+      // Claim the transition on the state read above: a concurrent cancel (panel,
+      // confirmation link, expiry job) makes this a no-op, so plan seats go back
+      // to their departure exactly once (releasePlanSeatsForBookingInTx contract).
+      const claim = await tx.bookings.updateMany({
+        where: { id: bookingId, store_id: input.storeId, status: { in: [...CANCELLABLE_WITH_ORDER_STATES] } },
         data: { status: 'cancelled', updated_at: new Date() },
       });
+      if (claim.count !== 1) continue;
+      await this.allocationCoordinator.releaseBooking(tx, input.storeId, bookingId, 'cancelled');
+      await releasePlanSeatsForBookingInTx(tx, bookingId);
+      cancelled.push(bookingId);
     }
-    return { cancelled: toCancel, keptWithDeposit };
+    return { cancelled, keptWithDeposit };
   }
 
   /**
