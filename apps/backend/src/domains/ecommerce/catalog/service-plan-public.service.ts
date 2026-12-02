@@ -129,6 +129,8 @@ export class ServicePlanPublicService {
   constructor(
     private readonly prisma: EcommercePrismaService,
     private readonly storePrisma: StorePrismaService,
+    // r5 P3-5: the store hours come from DI, not a hand-made instance.
+    private readonly businessHours: BusinessHoursService,
   ) {}
 
   /**
@@ -337,7 +339,7 @@ export class ServicePlanPublicService {
   private async assertStoreOpenOn(date: string): Promise<void> {
     const storeId = RequestContextService.getStoreId();
     if (!storeId) return;
-    const windows = await new BusinessHoursService(this.storePrisma).loadStoreWindows(storeId);
+    const windows = await this.businessHours.loadStoreWindows(storeId);
     if (windows.size === 0) return;
     const weekday = new Date(`${date}T00:00:00.000Z`).getUTCDay();
     if (!windows.get(weekday)?.length) throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_028);

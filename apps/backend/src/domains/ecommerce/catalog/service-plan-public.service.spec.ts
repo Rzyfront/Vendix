@@ -1,5 +1,6 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { ServicePlanPublicService } from './service-plan-public.service';
+import { BusinessHoursService } from '../../store/reservations/business-hours/business-hours.service';
 
 /**
  * QUI-1060 F2 · Ficha pública del plan. El cliente de ecommerce filtra por la
@@ -109,7 +110,7 @@ function build() {
     // Horario legado de la tienda: vacío = sin horarios (todo abierto).
     store_business_hours: { findMany: jest.fn(async () => storeHours) },
   };
-  return new ServicePlanPublicService(prisma, storePrisma);
+  return new ServicePlanPublicService(prisma, storePrisma, new BusinessHoursService(storePrisma));
 }
 
 describe('ServicePlanPublicService (QUI-1060 F2)', () => {
