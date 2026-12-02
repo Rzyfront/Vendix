@@ -232,7 +232,14 @@ export class OrderLineBookingsService {
    */
   async quotePlanLine(
     client: Prisma.TransactionClient,
-    input: { storeId: number; productId: number; productVariantId?: number | null; block: OrderLineBookingBlock },
+    input: {
+      storeId: number;
+      productId: number;
+      productVariantId?: number | null;
+      block: OrderLineBookingBlock;
+      /** Units of the line: a plan line is one booking, so exactly 1 (r2 P3-1). */
+      quantity?: unknown;
+    },
   ): Promise<(PlanBookingResolution & { productName: string }) | null> {
     const product = await client.products.findFirst({
       where: { id: input.productId, store_id: input.storeId },
@@ -246,6 +253,13 @@ export class OrderLineBookingsService {
         })
       : null;
     if (!isPlanSale(product, variant)) return null;
+    if (input.quantity !== undefined && Number(input.quantity) !== 1) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_BOOKING_INVALID,
+        'Cada plan agendado es una sola unidad: para otro grupo agrega otra línea con su reserva.',
+        { stage: 'booking_validation', product_id: product.id },
+      );
+    }
     return { ...(await this.resolvePlan(product, input.block, variant)), productName: product.name };
   }
 

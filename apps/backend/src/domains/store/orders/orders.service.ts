@@ -3712,6 +3712,7 @@ export class OrdersService {
       unit_price: unknown;
       final_unit_price?: unknown;
       total_price?: unknown;
+      quantity?: unknown;
     }>,
   ): Promise<void> {
     if (!this.orderLineBookings) return;
@@ -3722,6 +3723,7 @@ export class OrdersService {
         productId: item.product_id,
         productVariantId: item.product_variant_id ?? null,
         block: item.booking,
+        quantity: item.quantity,
       });
       if (!plan) continue;
       item.unit_price = plan.price;

@@ -517,6 +517,22 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
         ).resolves.toBeNull();
       });
 
+      it('una línea de plan con reserva es una sola unidad: quantity distinto de 1 se rechaza (r2 P3-1)', async () => {
+        const db = memoryDb({ products: [plan], providerServices });
+        const { service, servicePlans } = build({ resolveBooking: jest.fn().mockResolvedValue(resolution) });
+        const quote = (quantity: unknown) =>
+          db.$transaction((tx) =>
+            service.quotePlanLine(tx, { storeId: STORE, productId: 30, block: { date: '2030-01-10', pax_adults: 2 }, quantity }),
+          );
+
+        await expect(quote(2)).rejects.toMatchObject({
+          errorCode: 'POS_BOOKING_INVALID',
+          message: 'Cada plan agendado es una sola unidad: para otro grupo agrega otra línea con su reserva.',
+        });
+        expect(servicePlans.resolveBooking).not.toHaveBeenCalled();
+        await expect(quote('1')).resolves.toMatchObject({ price: 3400000 });
+      });
+
       it('un grupo por encima del máximo se rechaza con SERVICE_PLAN_010 y no queda reserva', async () => {
         const db = memoryDb({ products: [plan], providerServices });
         const { service, servicePlans } = build({

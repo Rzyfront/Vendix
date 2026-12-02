@@ -4605,6 +4605,7 @@ export class PaymentsService {
             productId: product.id,
             productVariantId: variant?.id ?? null,
             block: item.booking,
+            quantity: item.quantity,
           })
         : null;
     const tierBaseUnitPrice = planQuote

@@ -3171,7 +3171,7 @@ describe('PaymentsService', () => {
       const result = await (service as any).buildPosOrderItem(tx, item, dtoStoreId, posUser, undefined);
 
       expect(quotePlanLine).toHaveBeenCalledWith(tx, {
-        storeId: dtoStoreId, productId: 77, productVariantId: null, block: item.booking,
+        storeId: dtoStoreId, productId: 77, productVariantId: null, block: item.booking, quantity: item.quantity,
       });
       expect(calculateProductTaxesMock).toHaveBeenCalledWith(77, 3400000, expect.anything());
       expect(result.product_name).toBe('Expedición Cabo de la Vela (4 personas × $850.000)');

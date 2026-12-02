@@ -5326,7 +5326,7 @@ describe('OrdersService', () => {
           items: [{ ...serviceLine, unit_price: 1, total_price: 1, final_unit_price: 1, booking: planBlock }],
         } as any);
 
-        expect(lineBookings.quotePlanLine).toHaveBeenCalledWith(mockPrismaService, { storeId: 1, productId: 1, productVariantId: null, block: planBlock });
+        expect(lineBookings.quotePlanLine).toHaveBeenCalledWith(mockPrismaService, { storeId: 1, productId: 1, productVariantId: null, block: planBlock, quantity: 1 });
         const created = mockPrismaService.order_items.create.mock.calls[0][0].data;
         expect(created).toMatchObject({
           product_name: 'Expedición Cabo de la Vela (4 personas × $850.000)',
