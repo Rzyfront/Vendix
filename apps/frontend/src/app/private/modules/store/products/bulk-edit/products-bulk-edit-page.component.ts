@@ -100,10 +100,12 @@ import {
   type BulkSelectionFilters,
 } from './bulk-selection-panel.component';
 import {
+  BULK_BRAND_REQUIRED_MESSAGE,
   BULK_EDITABLE_FIELDS,
   BULK_RELATIVE_VALUE_REQUIRED_MESSAGE,
   BULK_ROUND_TO_INVALID_MESSAGE,
   findBulkEditableField,
+  isMissingBulkBrand,
   isValidOptionalRoundTo,
   isValidRelativeAdjustmentValue,
   getBulkEditProductTypeOptions,
@@ -481,12 +483,22 @@ export class ProductsBulkEditPageComponent {
     ),
   );
 
+  /** QUI-753 (review r6 P3-4) — «Asignar marca» activo sin marca elegida. */
+  readonly brandMissing = computed<boolean>(() =>
+    hasMissingBulkBrand(
+      this.activeFields(),
+      this.availableFieldKeys(),
+      this.formValue(),
+    ),
+  );
+
   readonly canApply = computed<boolean>(
     () =>
       this.selectedCount() > 0 &&
       this.changedFieldKeys().length > 0 &&
       this.invalidAdjustmentFields().length === 0 &&
-      this.invalidRoundToFields().length === 0,
+      this.invalidRoundToFields().length === 0 &&
+      !this.brandMissing(),
   );
 
   readonly headerActions = computed<StickyHeaderActionButton[]>(() => [
@@ -517,6 +529,10 @@ export class ProductsBulkEditPageComponent {
         .map((key) => findBulkEditableField(key)?.label ?? key)
         .join(', ');
       return `${BULK_ROUND_TO_INVALID_MESSAGE} en ${labels}`;
+    }
+    if (this.brandMissing()) {
+      const label = findBulkEditableField('brand_action')?.label ?? 'Marca';
+      return `${BULK_BRAND_REQUIRED_MESSAGE} en ${label}`;
     }
     if (this.changedFieldKeys().length === 0) {
       return 'Activa al menos una configuración para aplicar';
@@ -1195,6 +1211,22 @@ export function findInvalidRoundTo(
     }
     return !isValidOptionalRoundTo(raw[key]?.round_to);
   });
+}
+
+/**
+ * QUI-753 (review r6 P3-4) — «Marca» activa y disponible con «Asignar» sin
+ * marca elegida. `coerceBulkBrandAction` la omitiría del payload, así que la
+ * página avisa y bloquea la aplicación en vez de aplicar el resto en silencio.
+ */
+export function hasMissingBulkBrand(
+  active: ReadonlySet<string>,
+  available: ReadonlySet<string>,
+  formValue: Record<string, unknown>,
+): boolean {
+  if (!active.has('brand_action') || !available.has('brand_action')) {
+    return false;
+  }
+  return isMissingBulkBrand(formValue['brand_action']);
 }
 
 /**

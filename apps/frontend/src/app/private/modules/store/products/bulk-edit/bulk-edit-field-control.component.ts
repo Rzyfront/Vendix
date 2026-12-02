@@ -60,9 +60,11 @@ import {
   type SelectorOption,
 } from '../../../../../shared/components/index';
 import {
+  BULK_BRAND_REQUIRED_MESSAGE,
   BULK_RELATIVE_VALUE_REQUIRED_MESSAGE,
   BULK_ROUND_TO_INVALID_MESSAGE,
   describeBulkEditIndustryRequirement,
+  isMissingBulkBrand,
   isValidOptionalRoundTo,
   isValidRelativeAdjustmentValue,
 } from './bulk-editable-fields.constant';
@@ -132,12 +134,15 @@ export class BulkEditFieldControlComponent {
         ? form.get(['price_adjustments', field.key, 'round_to'])
         : null;
       const defaultMode = field.key === 'brand_action' ? 'set' : 'add';
+      const brandIdControl =
+        field.key === 'brand_action' ? form.get([field.key, 'id']) : null;
 
       untracked(() => {
         this.priceOp.set(opControl?.value ?? 'set');
         this.actionMode.set(modeControl?.value ?? defaultMode);
         this.adjustValue.set(valueControl?.value ?? null);
         this.roundToValue.set(roundToControl?.value ?? null);
+        this.brandId.set(brandIdControl?.value ?? null);
       });
 
       const opSub = opControl?.valueChanges.subscribe((next: unknown) => {
@@ -161,11 +166,15 @@ export class BulkEditFieldControlComponent {
       const roundToSub = roundToControl?.valueChanges.subscribe(
         (next: unknown) => this.roundToValue.set(next),
       );
+      const brandIdSub = brandIdControl?.valueChanges.subscribe(
+        (next: unknown) => this.brandId.set(next),
+      );
       onCleanup(() => {
         opSub?.unsubscribe();
         modeSub?.unsubscribe();
         valueSub?.unsubscribe();
         roundToSub?.unsubscribe();
+        brandIdSub?.unsubscribe();
       });
     });
 
@@ -387,6 +396,21 @@ export class BulkEditFieldControlComponent {
     this.priceOp() !== 'set' &&
     !isValidOptionalRoundTo(this.roundToValue())
       ? BULK_ROUND_TO_INVALID_MESSAGE
+      : null,
+  );
+
+  /** Espejo de la marca elegida (alimentado por `valueChanges`). */
+  readonly brandId = signal<unknown>(null);
+
+  /**
+   * QUI-753 (review r6 P3-4) — «Asignar» activo sin marca elegida: se avisa
+   * bajo el selector y la página bloquea la aplicación.
+   */
+  readonly brandRequiredError = computed<string | null>(() =>
+    this.active() &&
+    this.field().key === 'brand_action' &&
+    isMissingBulkBrand({ mode: this.actionMode(), id: this.brandId() })
+      ? BULK_BRAND_REQUIRED_MESSAGE
       : null,
   );
 

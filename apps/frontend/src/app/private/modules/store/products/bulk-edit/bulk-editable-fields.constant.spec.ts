@@ -24,6 +24,7 @@ import {
   extractPriceAdjustments,
   findInvalidPriceAdjustments,
   findInvalidRoundTo,
+  hasMissingBulkBrand,
 } from './products-bulk-edit-page.component';
 import { describeBulkFailure } from './bulk-confirm-modal.component';
 import {
@@ -32,6 +33,7 @@ import {
 } from './bulk-edit-field-control.component';
 import { BulkChangesPanelComponent } from './bulk-changes-panel.component';
 import {
+  isMissingBulkBrand,
   isValidOptionalRoundTo,
   isValidRelativeAdjustmentValue,
 } from './bulk-editable-fields.constant';
@@ -206,6 +208,63 @@ describe('QUI-753 — categorías y marca', () => {
     expect(
       coerceBulkEditValue(field('brand_action'), { mode: 'clear', id: 8 }),
     ).toEqual({ mode: 'clear' });
+  });
+});
+
+// Review #1482 r6 P3-4: «Asignar marca» sin marca no se omite en silencio.
+describe('QUI-753 — «Asignar marca» sin marca elegida', () => {
+  it('isMissingBulkBrand: «Asignar» exige una marca válida; «Quitar» no', () => {
+    expect(isMissingBulkBrand({ mode: 'set', id: null })).toBeTrue();
+    expect(isMissingBulkBrand({ mode: 'set', id: '' })).toBeTrue();
+    expect(isMissingBulkBrand({ mode: 'set', id: 0 })).toBeTrue();
+    expect(isMissingBulkBrand({ mode: 'set', id: 7 })).toBeFalse();
+    expect(isMissingBulkBrand({ mode: 'set', id: '7' })).toBeFalse();
+    expect(isMissingBulkBrand({ mode: 'clear', id: null })).toBeFalse();
+  });
+
+  it('hasMissingBulkBrand solo bloquea con «Marca» activa y disponible', () => {
+    const form = { brand_action: { mode: 'set', id: null }, is_sellable: false };
+    const all = new Set(['brand_action', 'is_sellable']);
+    expect(hasMissingBulkBrand(all, all, form)).toBeTrue();
+    expect(hasMissingBulkBrand(new Set(['is_sellable']), all, form)).toBeFalse();
+    expect(
+      hasMissingBulkBrand(all, new Set(['is_sellable']), form),
+    ).toBeFalse();
+    expect(
+      hasMissingBulkBrand(all, all, {
+        ...form,
+        brand_action: { mode: 'set', id: 3 },
+      }),
+    ).toBeFalse();
+  });
+
+  it('el control avisa «Elige una marca» bajo el selector hasta elegir una', () => {
+    const form = buildChangesForm();
+    TestBed.configureTestingModule({ imports: [BulkEditFieldControlComponent] });
+    TestBed.overrideComponent(BulkEditFieldControlComponent, {
+      set: { template: '', imports: [] },
+    });
+    const fixture = TestBed.createComponent(BulkEditFieldControlComponent);
+    fixture.componentRef.setInput(
+      'field',
+      findBulkEditableField('brand_action') as BulkEditableField,
+    );
+    fixture.componentRef.setInput('form', form);
+    fixture.componentRef.setInput('active', true);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+
+    expect(component.brandRequiredError()).toBe('Elige una marca');
+    form.get(['brand_action', 'id'])!.setValue(5);
+    expect(component.brandRequiredError()).toBeNull();
+    form.get(['brand_action', 'id'])!.setValue(null);
+    form.get(['brand_action', 'mode'])!.setValue('clear');
+    expect(component.brandRequiredError()).toBeNull();
+    form.get(['brand_action', 'mode'])!.setValue('set');
+    fixture.componentRef.setInput('active', false);
+    fixture.detectChanges();
+    expect(component.brandRequiredError()).toBeNull();
+    fixture.destroy();
   });
 });
 

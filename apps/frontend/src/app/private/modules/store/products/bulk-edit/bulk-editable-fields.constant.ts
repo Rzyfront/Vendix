@@ -1078,6 +1078,29 @@ export function isValidOptionalRoundTo(raw: unknown): boolean {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// QUI-753 — «Asignar marca» sin marca elegida
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Aviso bajo el selector cuando «Asignar» está activo sin marca elegida. */
+export const BULK_BRAND_REQUIRED_MESSAGE = 'Elige una marca';
+
+/**
+ * `true` si el valor `{ mode, id }` del control de marca pide «Asignar» sin
+ * una marca válida. «Quitar» nunca necesita marca. La página avisa y bloquea
+ * la aplicación en vez de omitir el campo en silencio.
+ */
+export function isMissingBulkBrand(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object') return true;
+  const action = raw as { mode?: unknown; id?: unknown };
+  if (action.mode === 'clear') return false;
+  if (action.id === null || action.id === undefined || action.id === '') {
+    return true;
+  }
+  const id = Number(action.id);
+  return !Number.isInteger(id) || id <= 0;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Guardas de compilación — el registro NO puede desviarse del contrato backend
 // ─────────────────────────────────────────────────────────────────────────────
 

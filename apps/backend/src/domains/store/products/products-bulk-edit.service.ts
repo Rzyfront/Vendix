@@ -639,13 +639,23 @@ export class ProductsBulkEditService {
       // QUI-754 — un ajuste cuyo resultado no cabe en la columna no se aplica.
       // Va ANTES de detectFailure: apply() lanza el desborde antes de llamar a
       // `update()`, así que una fila con dos problemas da el mismo código y
-      // texto en preview y apply.
+      // texto en preview y apply. Mismo orden que apply(): el factor de compra
+      // derivado y `track_inventory` con variantes se lanzan ANTES del plan.
       if (adjustPlan?.error) {
+        const earlierFailure =
+          this.derivedFactorFailure(product, derivedFactorProductIds) ??
+          this.trackInventoryVariantsFailure(
+            product,
+            effective.payload,
+            variantProductIds,
+          );
         return {
           ...base,
           status: 'error',
-          code: ErrorCodes.PROD_VALIDATE_001.code,
-          message: adjustPlan.error,
+          ...(earlierFailure ?? {
+            code: ErrorCodes.PROD_VALIDATE_001.code,
+            message: adjustPlan.error,
+          }),
         };
       }
 
@@ -1915,12 +1925,11 @@ export class ProductsBulkEditService {
     //    catálogo: el factor es crítico de costeo y `update()` lo recalcula
     //    solo si se tocan las unidades; si no, lo persistiría tal cual y
     //    desalinearía el costeo del catálogo.
-    if (derivedFactorProductIds.has(product.id)) {
-      return {
-        code: ErrorCodes.PROD_VALIDATE_001.code,
-        message: PURCHASE_FACTOR_DERIVED_MESSAGE,
-      };
-    }
+    const derivedFailure = this.derivedFactorFailure(
+      product,
+      derivedFactorProductIds,
+    );
+    if (derivedFailure) return derivedFailure;
 
     // 0b. Oferta: `update()` corre `assertProductSaleValid` (precio de oferta
     //    > 0 y < precio base cuando hay oferta) antes del bloqueo de reservas.
@@ -1975,16 +1984,12 @@ export class ProductsBulkEditService {
     //    corre cuando llega `variants`, y la edición masiva nunca lo manda:
     //    sin este bloqueo se cambiaría el control de inventario sin decidir
     //    qué pasa con el stock. Bloquea el producto completo, como el 2.
-    if (
-      effective.track_inventory !== undefined &&
-      effective.track_inventory !== product.track_inventory &&
-      variantProductIds.has(product.id)
-    ) {
-      return {
-        code: ErrorCodes.PROD_VALIDATE_001.code,
-        message: TRACK_INVENTORY_WITH_VARIANTS_MESSAGE,
-      };
-    }
+    const trackFailure = this.trackInventoryVariantsFailure(
+      product,
+      effective,
+      variantProductIds,
+    );
+    if (trackFailure) return trackFailure;
 
     // 3. `products.service.ts:2025-2063` — reglas de consulta sobre el valor
     //    EFECTIVO (payload ?? producto). Solo se evalúan cuando el payload pide
@@ -1993,6 +1998,37 @@ export class ProductsBulkEditService {
     if (consultationError) return consultationError;
 
     return null;
+  }
+
+  /** Paso 0 de `detectFailure`; apply() lo lanza antes de todo. */
+  private derivedFactorFailure(
+    product: ProductRow,
+    derivedFactorProductIds: Set<number>,
+  ): { code: string; message: string } | null {
+    if (!derivedFactorProductIds.has(product.id)) return null;
+    return {
+      code: ErrorCodes.PROD_VALIDATE_001.code,
+      message: PURCHASE_FACTOR_DERIVED_MESSAGE,
+    };
+  }
+
+  /** Paso 2b de `detectFailure`; apply() lo lanza antes del plan de ajustes. */
+  private trackInventoryVariantsFailure(
+    product: ProductRow,
+    effective: Record<string, any>,
+    variantProductIds: Set<number>,
+  ): { code: string; message: string } | null {
+    if (
+      effective.track_inventory === undefined ||
+      effective.track_inventory === product.track_inventory ||
+      !variantProductIds.has(product.id)
+    ) {
+      return null;
+    }
+    return {
+      code: ErrorCodes.PROD_VALIDATE_001.code,
+      message: TRACK_INVENTORY_WITH_VARIANTS_MESSAGE,
+    };
   }
 
   private detectConsultationFailure(

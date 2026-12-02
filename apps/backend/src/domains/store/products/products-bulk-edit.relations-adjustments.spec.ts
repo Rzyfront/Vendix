@@ -676,6 +676,71 @@ describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)
       expect(productsService.update).not.toHaveBeenCalled();
     });
 
+    // Review #1482 r6 P3-1: apply() lanza `track_inventory` con variantes (y el
+    // factor de compra derivado) ANTES del plan de ajustes; el preview, igual.
+    it('desborde + track_inventory con variantes: preview y apply dan el texto de variantes', async () => {
+      prisma.products.findMany.mockResolvedValue([product({ profit_margin: 990 })]);
+      prisma.product_variants.findMany.mockResolvedValue([{ product_id: 1 }]);
+      const changes = {
+        track_inventory: false,
+        price_adjustments: { profit_margin: { op: 'increase_amount', value: 50 } },
+      };
+      const preview = await service.preview(dto([1], changes));
+      const result = await service.apply(dto([1], changes));
+      expect(preview.items[0]).toMatchObject({
+        status: 'error',
+        code: ErrorCodes.PROD_VALIDATE_001.code,
+      });
+      expect(preview.items[0].message).not.toContain('supera el máximo permitido');
+      expect(preview.items[0].message).toMatch(/variantes/i);
+      expect(result.results[0]).toMatchObject({
+        status: 'error',
+        code: preview.items[0].code,
+        message: preview.items[0].message,
+      });
+      expect(productsService.update).not.toHaveBeenCalled();
+    });
+
+    // Review #1482 r6 P3-5: insumo puro (naturaleza `supply`). El preview
+    // re-sanitiza el valor ajustado igual que `update()`: el precio de venta
+    // queda neutralizado en 0 y el costo sí se ajusta.
+    it('insumo (supply): el preview anuncia lo que update() persiste tras neutralizar', async () => {
+      prisma.products.findMany.mockResolvedValue([
+        product({
+          usage_nature: 'supply',
+          is_sellable: false,
+          is_ingredient: true,
+          base_price: 1000,
+          cost_price: 600,
+        }),
+      ]);
+      const changes = {
+        price_adjustments: {
+          base_price: { op: 'increase_pct', value: 10 },
+          cost_price: { op: 'increase_pct', value: 10 },
+        },
+      };
+
+      const preview = await service.preview(dto([1], changes));
+      expect(preview.items[0].status).not.toBe('error');
+      expect(preview.items[0].changes).toContainEqual({
+        field: 'cost_price',
+        current: 600,
+        next: 660,
+      });
+      expect(preview.items[0].changes).toContainEqual({
+        field: 'base_price',
+        current: 1000,
+        next: 0,
+      });
+
+      await service.apply(dto([1], changes));
+      const payload = productsService.update.mock.calls[0][1];
+      expect(payload).toMatchObject({ cost_price: 660, base_price: 1100 });
+      // `update()` aplica la misma naturaleza: el base que persiste es 0, que
+      // es lo que anunció el preview.
+    });
+
     it('campo vacío (sin precio de oferta): no se ajusta, avisa y no llama a update()', async () => {
       prisma.products.findMany.mockResolvedValue([product({ sale_price: null })]);
       const changes = {
