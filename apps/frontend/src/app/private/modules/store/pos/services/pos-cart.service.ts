@@ -1,6 +1,6 @@
 import { providerDisplayName } from '../../../../../shared/utils/provider-display-name';
 import { Injectable, signal, computed, inject, DestroyRef, effect, untracked } from '@angular/core';
-import { Observable, of, throwError, forkJoin } from 'rxjs';
+import { Observable, defer, of, throwError, forkJoin } from 'rxjs';
 import {
   catchError,
   delay,
@@ -41,7 +41,10 @@ export type {
 } from '../models/cart.model';
 import { PosCustomer } from '../models/customer.model';
 import { PosProductService, Product, PosProductVariant } from './pos-product.service';
-import { PosStationBookingService } from './pos-station-booking.service';
+import {
+  PosStationBookingService,
+  createdOrderId,
+} from './pos-station-booking.service';
 import { PriceResolverService } from '../../../../../shared/services/pricing';
 import {
   OptionDeltaParts,
@@ -617,8 +620,17 @@ export class PosCartService {
     );
     const adoptedId = this.cartState().linkedOrderId;
     if (adoptedId != null) {
+      // QUI-649 (P3-1) — the PUT /items without the line already cancels its
+      // booking server-side; a second cancel only fails (cancelled →
+      // cancelled), so just stop tracking it. The last line goes through
+      // clearCart (no PUT): there the booking is still cancelled here.
+      const viaPut = this.cartState().items.some((item) => item.id !== itemId);
       return this.removeItemFromAdoptedOrder(itemId, adoptedId).pipe(
-        tap(() => this.releaseStationBookings(orphanIds)),
+        tap(() =>
+          viaPut
+            ? this.stationBookings.forget(orphanIds)
+            : this.releaseStationBookings(orphanIds),
+        ),
       );
     }
     return of(itemId).pipe(
@@ -812,6 +824,15 @@ export class PosCartService {
    *    {@link buildShippingContextFromOrder}.
    */
   loadFromOrder(order: any): Observable<CartState> {
+    return this.hydrateOrderState(order, true);
+  }
+
+  /**
+   * Body of `loadFromOrder`. `commit: false` builds the state without
+   * touching `cartState` (QUI-649: the station-booking adoption keeps the
+   * local cart live until the order holds every line).
+   */
+  private hydrateOrderState(order: any, commit: boolean): Observable<CartState> {
     if (!order?.order_items || order.order_items.length === 0) {
       // Even on an empty order, persist the linked order metadata so the editor
       // can navigate back / stay in edit mode without losing context.
@@ -838,7 +859,7 @@ export class PosCartService {
         shippingContext: this.buildShippingContextFromOrder(order),
         updatedAt: new Date(),
       };
-      this.cartState.set(built);
+      if (commit) this.cartState.set(built);
       return of(built);
     }
 
@@ -866,7 +887,7 @@ export class PosCartService {
       // editor's cart empty. Mirror the fallback-path tap so the signal picks
       // up the value before the observable completes.
       const built = this.buildLoadedCartState(order, initialItems);
-      this.cartState.set(built);
+      if (commit) this.cartState.set(built);
       return of(built);
     }
 
@@ -905,7 +926,9 @@ export class PosCartService {
 
         return this.buildLoadedCartState(order, resolved);
       }),
-      tap((newState) => this.cartState.set(newState)),
+      tap((newState) => {
+        if (commit) this.cartState.set(newState);
+      }),
       catchError((err) => {
         if (err && (err as any).errorCode) {
           return throwError(() => err);
@@ -993,21 +1016,16 @@ export class PosCartService {
       cart_item_id: b.cart_item_id || undefined,
     }));
 
-    const cartItems: CartItem[] = resolved.map(({ item, product }) => {
+    // QUI-649 (P1-2) — `order_items` carries no booking id; the order's
+    // `bookings` are assigned to its lines, each booking at most once, so
+    // two lines of the same station service keep two different bookings.
+    const lineBookings = assignOrderBookingsToLines(
+      resolved.map(({ item }) => item),
+      bookingRows,
+    );
+    const cartItems: CartItem[] = resolved.map(({ item, product }, index) => {
       const cartItem = this.mapOrderItemToCartItem(item, product);
-      // QUI-649 — a line persisted with its booking (station services) is
-      // matched by that id first: two lines of the same service must not
-      // both take the first booking of the product.
-      const lineBookingRef = Number(item.booking_id ?? 0);
-      let matchedBooking =
-        (lineBookingRef > 0
-          ? bookingRows.find((b: any) => Number(b.id) === lineBookingRef)
-          : undefined) ??
-        bookingRows.find(
-          (b: any) =>
-            (b.cart_item_id && b.cart_item_id === `cart-${item.id}`) ||
-            (item.product_id && b.product_id === Number(item.product_id)),
-        );
+      let matchedBooking = lineBookings[index];
 
       if (!matchedBooking && (item.notes || item.description)) {
         const text = String(item.notes || item.description || '');
@@ -1427,6 +1445,7 @@ export class PosCartService {
   ): Observable<CartState> {
     this.loading.set(true);
     const payloadItems = this.serializeItemsForAdoptedOrder(items);
+    const pendingBefore = this.cartState().pendingBookings;
 
     return this.posApi.updateOrderItems(orderId, payloadItems).pipe(
       switchMap((response: any) => {
@@ -1450,6 +1469,9 @@ export class PosCartService {
           }),
         );
       }),
+      // QUI-649 (P1-3) — the order does not store the schedule of services
+      // without station (they are booked after payment): keep it.
+      map((fresh) => keepLocalOnlyBookings(fresh, items, pendingBefore)),
       tap((newState) => {
         this.cartState.set(newState);
         this.loading.set(false);
@@ -1462,34 +1484,209 @@ export class PosCartService {
   }
 
   /**
+   * QUI-649 (P2-2) — persists the booking of a station line and puts it in
+   * the cart, compensating on failure. Single entry point for the POS grid
+   * and the cart modal:
+   *  - Free cart, new booking: the backend creates the booking with its own
+   *    order and the POS adopts it, carrying the local cart over
+   *    (`adopted`). If the adoption fails the booking is cancelled, and the
+   *    backend cancels the order born with it; the local cart stays as is.
+   *  - Adopted cart, new line (`line`): the booking is created without an
+   *    order and the line goes in by `PUT /items`, which links it
+   *    (`added`). If the PUT fails only the booking is cancelled: the
+   *    cashier's order is never touched.
+   *  - Anything else (rescheduling, or an existing line of an adopted cart):
+   *    the booking is saved and the caller attaches it to its line
+   *    (`attached`).
+   */
+  scheduleStationBooking(request: {
+    block: Record<string, any>;
+    fallbackCustomerId?: number | null;
+    /** New line to add when the cart already has an adopted order. */
+    line?: AddToCartRequest;
+    /** Local line being scheduled: the order's service line replaces it. */
+    replacesItemId?: string;
+  }): Observable<StationBookingScheduled> {
+    const adoptedOrderId = this.cartState().linkedOrderId ?? null;
+    const isNew = !(
+      Number(request.block['booking_id'] ?? request.block['id'] ?? 0) > 0
+    );
+    const addsLine = adoptedOrderId != null && isNew && request.line != null;
+    const link =
+      adoptedOrderId == null
+        ? {}
+        : addsLine
+          ? { orderless: true }
+          : { orderId: adoptedOrderId };
+
+    return this.stationBookings
+      .persistScheduledStationBooking(
+        request.block,
+        request.fallbackCustomerId ?? null,
+        link,
+      )
+      .pipe(
+        switchMap((booking: any) => {
+          const bookingId = Number(booking?.id ?? booking?.booking_id ?? 0);
+          const result = (
+            outcome: StationBookingScheduled['outcome'],
+            state: CartState,
+            warnings: string[] = [],
+          ): StationBookingScheduled => ({
+            outcome,
+            booking,
+            bookingId,
+            state,
+            warnings,
+          });
+
+          if (addsLine) {
+            const line = request.line!;
+            // defer: addToCart can throw before returning its Observable,
+            // and that error must reach the compensation too.
+            return defer(() =>
+              this.addToCart({
+                ...line,
+                booking: { ...(line.booking ?? {}), booking_id: bookingId },
+              } as AddToCartRequest),
+            ).pipe(
+              map((state) => result('added', state)),
+              catchError((err) => this.discardScheduledBooking(bookingId, err)),
+            );
+          }
+          if (adoptedOrderId != null || !isNew) {
+            return of(result('attached', this.cartState()));
+          }
+          const orderId = createdOrderId(booking);
+          if (orderId == null) {
+            return this.discardScheduledBooking(
+              bookingId,
+              new Error('La reserva no quedó con su orden. Intenta agendar de nuevo.'),
+            );
+          }
+          return this.adoptStationBookingOrder(orderId, {
+            bookingId,
+            replacesItemId: request.replacesItemId,
+          }).pipe(
+            map(({ state, warnings }) => result('adopted', state, warnings)),
+            catchError((err) => this.discardScheduledBooking(bookingId, err)),
+          );
+        }),
+      );
+  }
+
+  /**
+   * Cancels a booking that could not reach the cart and rethrows. With an
+   * own order, the backend cancels that order with the booking
+   * (`releaseBookingOrder`); an orderless booking touches no order.
+   */
+  private discardScheduledBooking(bookingId: number, err: any): Observable<never> {
+    const cancel$ =
+      bookingId > 0
+        ? this.stationBookings.cancelOrphanBookings([bookingId])
+        : of(undefined);
+    const message =
+      err?.error?.message ||
+      err?.message ||
+      'No se pudo agregar la reserva al carrito. Intenta agendar de nuevo.';
+    return cancel$.pipe(
+      switchMap(() => throwError(() => new StationBookingCartError(message, err))),
+    );
+  }
+
+  /**
    * QUI-649 (option B) — a station booking scheduled on a free cart is born
-   * with its own order (state `created`). The POS adopts that order as the
-   * cart's current order (same `adoptOrder` the reservation flow uses) and
-   * carries over the lines that only lived in the local cart, so the
-   * cashier keeps the whole sale in one order.
-   *
-   * On any failure the previous cart is restored untouched; the caller
-   * then discards the booking and its order.
+   * with its own order (state `created`, holding the service line). The POS
+   * adopts that order and carries over the local cart:
+   *  - the lines are read right before the `PUT /items` and, if the cart
+   *    changed while it ran, the PUT is repeated with the latest lines
+   *    (P2-3);
+   *  - the replaced line's price goes to the order's service line;
+   *  - schedules of services without station stay on their lines (P1-3).
+   * What the order cannot keep (discounts, coupon, cart note, a price the
+   * server did not accept) comes back as `warnings` for the cashier.
+   * `cartState` is only replaced once everything succeeded: on failure the
+   * local cart is untouched and the caller discards the booking.
    */
   adoptStationBookingOrder(
     orderId: number,
-    carryOverItems: ReadonlyArray<CartItem>,
-  ): Observable<CartState> {
-    const previous = this.cartState();
-    return this.adoptOrder(orderId).pipe(
-      switchMap((adopted) =>
-        carryOverItems.length === 0
-          ? of(adopted)
-          : this.replaceAdoptedOrderItems(orderId, [
-              ...adopted.items,
-              ...carryOverItems,
-            ]),
-      ),
+    options: { bookingId?: number; replacesItemId?: string } = {},
+  ): Observable<{ state: CartState; warnings: string[] }> {
+    this.loading.set(true);
+    return this.fetchOrderState(orderId).pipe(
+      switchMap((base) => this.carryLocalCartInto(orderId, base, options, 0)),
+      map(({ fresh, local }) => {
+        const carried = local.items.filter((item) => item.id !== options.replacesItemId);
+        const merged = keepLocalOnlyBookings(fresh, carried, local.pendingBookings);
+        const state: CartState = {
+          ...merged,
+          customer: merged.customer ?? local.customer,
+          linkedOrderId: fresh.linkedOrderId ?? orderId,
+          linkedOrderNumber: fresh.linkedOrderNumber ?? null,
+          updatedAt: new Date(),
+        };
+        return { state, warnings: adoptionWarnings(local, state, options) };
+      }),
+      tap(({ state }) => {
+        this.cartState.set(state);
+        this.loading.set(false);
+      }),
       catchError((err) => {
-        this.cartState.set(previous);
+        this.loading.set(false);
         return throwError(() => err);
       }),
     );
+  }
+
+  private fetchOrderState(orderId: number): Observable<CartState> {
+    return this.posApi.getOrderById(String(orderId)).pipe(
+      switchMap((response: any) => {
+        const order = response?.data ?? response;
+        if (!order) {
+          return throwError(() => new Error(`Orden ${orderId} no encontrada`));
+        }
+        return this.hydrateOrderState(order, false);
+      }),
+    );
+  }
+
+  /**
+   * PUTs the order's own lines plus the local cart (read now, not before
+   * the GET) and reloads the order. Retries up to twice if the local cart
+   * changed during the round trip, so a line added meanwhile is not lost.
+   */
+  private carryLocalCartInto(
+    orderId: number,
+    base: CartState,
+    options: { bookingId?: number; replacesItemId?: string },
+    attempt: number,
+  ): Observable<{ fresh: CartState; local: CartState }> {
+    const local = this.cartState();
+    const carry = local.items.filter((item) => item.id !== options.replacesItemId);
+    const replaced = options.replacesItemId
+      ? local.items.find((item) => item.id === options.replacesItemId)
+      : undefined;
+    const orderLines = base.items.map((line) =>
+      replaced && options.bookingId && lineBookingId(line) === options.bookingId
+        ? withPriceOf(line, replaced)
+        : line,
+    );
+    const priceMoved = orderLines.some((line, i) => line !== base.items[i]);
+    if (carry.length === 0 && !priceMoved) return of({ fresh: base, local });
+
+    return this.posApi
+      .updateOrderItems(
+        orderId,
+        this.serializeItemsForAdoptedOrder([...orderLines, ...carry]),
+      )
+      .pipe(
+        switchMap(() => this.fetchOrderState(orderId)),
+        switchMap((fresh) =>
+          this.cartState() !== local && attempt < 2
+            ? this.carryLocalCartInto(orderId, base, options, attempt + 1)
+            : of({ fresh, local }),
+        ),
+      );
   }
 
   /**
@@ -3692,4 +3889,187 @@ export class PosCartService {
 function lineBookingId(item: CartItem): number | undefined {
   const id = Number(item.booking?.booking_id ?? 0);
   return Number.isFinite(id) && id > 0 ? id : undefined;
+}
+
+/**
+ * QUI-649 — the booking was saved but could not reach the cart; it was
+ * already cancelled. Errors of the booking itself (no slot, no station)
+ * come through untouched.
+ */
+export class StationBookingCartError extends Error {
+  constructor(
+    message: string,
+    readonly original?: unknown,
+  ) {
+    super(message);
+    this.name = 'StationBookingCartError';
+  }
+}
+
+/** QUI-649 (P2-2) — how `scheduleStationBooking` put the booking in the cart. */
+export interface StationBookingScheduled {
+  outcome: 'adopted' | 'added' | 'attached';
+  booking: any;
+  bookingId: number;
+  state: CartState;
+  /** Cart data the adopted order could not keep, to show the cashier. */
+  warnings: string[];
+}
+
+const nullableId = (value: unknown): number | null =>
+  value == null || value === '' ? null : Number(value);
+
+/**
+ * QUI-649 (P1-2) — assigns the order's bookings to its lines, each booking
+ * at most once: first by `cart_item_id`, then by product + variant, then by
+ * product. Returns one entry per line (undefined = no booking).
+ */
+export function assignOrderBookingsToLines(
+  orderItems: ReadonlyArray<any>,
+  bookingRows: ReadonlyArray<any>,
+): Array<any | undefined> {
+  const unused = [...bookingRows];
+  const assigned: Array<any | undefined> = orderItems.map(() => undefined);
+  const take = (index: number, matches: (booking: any) => boolean) => {
+    if (assigned[index]) return;
+    const at = unused.findIndex(matches);
+    if (at >= 0) assigned[index] = unused.splice(at, 1)[0];
+  };
+  orderItems.forEach((item, i) =>
+    take(i, (b) => !!b?.cart_item_id && b.cart_item_id === `cart-${item?.id}`),
+  );
+  orderItems.forEach((item, i) => {
+    const productId = Number(item?.product_id ?? 0);
+    if (!(productId > 0)) return;
+    const variantId = nullableId(item?.product_variant_id);
+    take(
+      i,
+      (b) =>
+        Number(b?.product_id) === productId &&
+        nullableId(b?.product_variant_id) === variantId,
+    );
+  });
+  orderItems.forEach((item, i) => {
+    const productId = Number(item?.product_id ?? 0);
+    if (productId > 0) take(i, (b) => Number(b?.product_id) === productId);
+  });
+  return assigned;
+}
+
+const sameProductLine = (a: CartItem, b: CartItem): boolean =>
+  String(a.product?.id ?? '') === String(b.product?.id ?? '') &&
+  (a.variant_id ?? null) === (b.variant_id ?? null);
+
+/** A schedule that only lives in the cart (service without station). */
+const hasLocalOnlyBooking = (item: CartItem): boolean =>
+  !!item.booking &&
+  !!(item.booking.date || item.booking.start_time) &&
+  lineBookingId(item) === undefined;
+
+const pendingKey = (b: PendingBooking): string =>
+  `${b.product_id}|${b.date}|${b.start_time}`;
+
+/**
+ * QUI-649 (P1-3) — the order stores no schedule for services without
+ * station (they are booked after payment from the cart). After the cart
+ * is rebuilt from the server, puts each local-only schedule back on its
+ * line (same product/variant, each used once) and keeps the matching
+ * unsaved `pendingBookings` entries.
+ */
+export function keepLocalOnlyBookings(
+  fresh: CartState,
+  sentItems: ReadonlyArray<CartItem>,
+  pendingBefore: ReadonlyArray<PendingBooking>,
+): CartState {
+  const sources = sentItems.filter(hasLocalOnlyBooking);
+  if (sources.length === 0 && !pendingBefore.some((b) => !(b.id > 0))) {
+    return fresh;
+  }
+  const items = fresh.items.map((line) => {
+    if (line.booking) return line;
+    const at = sources.findIndex((source) => sameProductLine(source, line));
+    if (at < 0) return line;
+    const [source] = sources.splice(at, 1);
+    return { ...line, booking: source.booking };
+  });
+  const sentProducts = new Set(sentItems.map((item) => Number(item.product?.id)));
+  const known = new Set(fresh.pendingBookings.map(pendingKey));
+  const localOnly = pendingBefore.filter(
+    (b) => !(b.id > 0) && sentProducts.has(Number(b.product_id)) && !known.has(pendingKey(b)),
+  );
+  return {
+    ...fresh,
+    items,
+    pendingBookings: [...fresh.pendingBookings, ...localOnly],
+  };
+}
+
+/** Moves the price of `source` onto `line` (QUI-649: replaced station line). */
+function withPriceOf(line: CartItem, source: CartItem): CartItem {
+  if (
+    line.unitPrice === source.unitPrice &&
+    line.finalPrice === source.finalPrice
+  ) {
+    return line;
+  }
+  return {
+    ...line,
+    unitPrice: source.unitPrice,
+    finalPrice: source.finalPrice,
+    totalPrice: source.totalPrice,
+  };
+}
+
+/**
+ * QUI-649 (P1-3) — what the adopted order could not keep from the local
+ * cart. Charging an adopted order uses the order as saved: cart discounts,
+ * coupon and note are not applied, and the server may reject a manual
+ * price. The cashier must see it before charging.
+ */
+function adoptionWarnings(
+  local: CartState,
+  adopted: CartState,
+  options: { bookingId?: number; replacesItemId?: string },
+): string[] {
+  const warnings: string[] = [];
+  const orderLabel = `la orden #${adopted.linkedOrderNumber ?? adopted.linkedOrderId}`;
+  const hadDiscounts = local.appliedDiscounts.length > 0 || !!local.appliedCoupon;
+  const keptDiscounts = adopted.appliedDiscounts.length > 0 || !!adopted.appliedCoupon;
+  if (hadDiscounts && !keptDiscounts) {
+    warnings.push(
+      `Los descuentos y el cupón del carrito no pasaron a ${orderLabel}: el cobro no los aplicará.`,
+    );
+  }
+  const note = (local.notes ?? '').trim();
+  if (note && note !== (adopted.notes ?? '').trim()) {
+    warnings.push(`La nota del carrito no pasó a ${orderLabel}.`);
+  }
+  const repriced: string[] = [];
+  const unmatched = [...adopted.items];
+  const takeLine = (matches: (line: CartItem) => boolean) => {
+    const at = unmatched.findIndex(matches);
+    return at >= 0 ? unmatched.splice(at, 1)[0] : undefined;
+  };
+  const replaced = options.replacesItemId
+    ? local.items.find((item) => item.id === options.replacesItemId)
+    : undefined;
+  const pairs: Array<[CartItem, CartItem | undefined]> = [];
+  if (replaced && options.bookingId) {
+    pairs.push([replaced, takeLine((line) => lineBookingId(line) === options.bookingId)]);
+  }
+  for (const item of local.items) {
+    if (item === replaced) continue;
+    pairs.push([item, takeLine((line) => sameProductLine(item, line))]);
+  }
+  for (const [before, after] of pairs) {
+    if (after && differsByAtLeastCents(after.finalPrice, before.finalPrice)) {
+      repriced.push(`«${before.product?.name ?? 'Producto'}»`);
+    }
+  }
+  if (repriced.length > 0) {
+    warnings.push(
+      `${repriced.join(', ')} quedó con el precio guardado en ${orderLabel}, no con el del carrito. Revísalo antes de cobrar.`,
+    );
+  }
+  return warnings;
 }

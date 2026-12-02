@@ -203,53 +203,36 @@ describe('PosStationBookingService (QUI-970)', () => {
     req.flush({ data: { id: 41, order_id: 700 } });
   });
 
-  it('links the booking to the adopted order when the cart has one', () => {
-    service.persistScheduledStationBooking(block, 5, 500).subscribe();
+  it('links the booking to an order when asked (existing line of an adopted cart)', () => {
+    service.persistScheduledStationBooking(block, 5, { orderId: 500 }).subscribe();
     const req = http.expectOne({ method: 'POST', url: `${api}/store/reservations` });
     expect(req.request.body.order_id).toBe(500);
     expect(req.request.body.skip_order_creation).toBeUndefined();
     req.flush({ data: { id: 41, order_id: 500 } });
   });
 
-  it('discards a booking and the order born with it when the POS cannot adopt it', () => {
+  // P1-1: the PUT /items that adds the line links it; cancelling it after a
+  // failed PUT cannot cancel the cashier's order.
+  it('creates an orderless booking for a new line of an adopted cart', () => {
+    service
+      .persistScheduledStationBooking(block, 5, { orderId: 500, orderless: true })
+      .subscribe();
+    const req = http.expectOne({ method: 'POST', url: `${api}/store/reservations` });
+    expect(req.request.body.skip_order_creation).toBeTrue();
+    expect(req.request.body.order_id).toBeUndefined();
+    req.flush({ data: { id: 41, order_id: null } });
+  });
+
+  // P3-1: the PUT /items without the line already cancelled it server-side.
+  it('forgets bookings without sending another cancel', () => {
     createBooking(41);
-    let done = false;
-    service.discardBookingWithOrder(41, 700).subscribe(() => (done = true));
-    http
-      .expectOne({ method: 'PATCH', url: `${api}/store/reservations/41/cancel` })
-      .flush({ data: { id: 41, status: 'cancelled' } });
-    const cancel = http.expectOne({
-      method: 'POST',
-      url: `${api}/store/orders/700/flow/cancel`,
-    });
-    expect(cancel.request.body.reason).toContain('reserva de estación');
-    cancel.flush({ success: true });
-    expect(done).toBeTrue();
+    service.forget([41]);
+    http.expectNone((req) => req.url.includes('/cancel'));
     expect(
       service.posCreatedBookingIds([
         { id: 'a', product: stationProduct, booking: { booking_id: 41 } } as any,
       ]),
     ).toEqual([]);
-  });
-
-  it('discards only the booking when it has no own order (adopted cart)', () => {
-    service.discardBookingWithOrder(41, null).subscribe();
-    http
-      .expectOne({ method: 'PATCH', url: `${api}/store/reservations/41/cancel` })
-      .flush({ data: { id: 41 } });
-    expect(http.match((req) => req.url.includes('/flow/cancel')).length).toBe(0);
-  });
-
-  it('does not throw when cancelling the order fails', () => {
-    let done = false;
-    service.discardBookingWithOrder(41, 700).subscribe(() => (done = true));
-    http
-      .expectOne({ method: 'PATCH', url: `${api}/store/reservations/41/cancel` })
-      .flush({}, { status: 409, statusText: 'Conflict' });
-    http
-      .expectOne({ method: 'POST', url: `${api}/store/orders/700/flow/cancel` })
-      .flush({}, { status: 500, statusText: 'Server Error' });
-    expect(done).toBeTrue();
   });
 });
 

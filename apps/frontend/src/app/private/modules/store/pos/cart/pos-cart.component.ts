@@ -9,10 +9,10 @@ import { map, distinctUntilChanged, skip, switchMap, catchError } from 'rxjs/ope
 import { toSignal, toObservable, takeUntilDestroyed} from '@angular/core/rxjs-interop';
 import {
   PosCartService,
+  StationBookingCartError,
   CartState,
   CartItem,
   PromotionTierProgress } from '../services/pos-cart.service';
-import { PosStationBookingService } from '../services/pos-station-booking.service';
 import {
   AddCustomItemRequest,
   CartDiscount,
@@ -1610,7 +1610,6 @@ export class PosCartComponent {
   private destroyRef = inject(DestroyRef);
   private static readonly PROMOTIONS_REFRESH_MS = 15 * 60 * 1000;
 private cartService = inject(PosCartService);
-private stationBookingService = inject(PosStationBookingService);
   /** PSVERSION0001 paso 4 — solo lectura de activeSession() para la tira. */
   readonly cashRegisterService = inject(PosCashRegisterService);
   private toastService = inject(ToastService);
@@ -2483,11 +2482,25 @@ private stationBookingService = inject(PosStationBookingService);
     // QUI-970: station lines persist the booking NOW — the payments gate
     // needs a booking with a live allocation before charging. On error
     // the scheduler stays open so the cashier picks another slot.
+    // QUI-649 (option B): on a free cart the backend creates the booking
+    // with its order and the POS adopts it (this line is replaced by the
+    // order's service line, the others are carried over). Compensation
+    // lives in PosCartService.scheduleStationBooking.
     if (target.product?.requires_station === true) {
+      const isNewBooking = !(
+        Number(enrichedBooking.booking_id ?? enrichedBooking.id ?? 0) > 0
+      );
+      const blocker = isNewBooking
+        ? this.cartService.stationBookingOrderBlocker(target.id)
+        : null;
+      if (blocker) {
+        this.toastService.error(blocker);
+        return;
+      }
       this.stationPersistBusy.set(true);
-      this.stationBookingService
-        .persistScheduledStationBooking(
-          {
+      this.cartService
+        .scheduleStationBooking({
+          block: {
             ...enrichedBooking,
             customer_id:
               booking.customer_id ??
@@ -2495,22 +2508,40 @@ private stationBookingService = inject(PosStationBookingService);
               this.cartState()?.customer?.id ??
               null,
           },
-          this.cartState()?.customer?.id ?? null,
-        )
+          fallbackCustomerId: this.cartState()?.customer?.id ?? null,
+          replacesItemId: target.id,
+        })
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
-          next: (created) => {
+          next: (scheduled) => {
             this.stationPersistBusy.set(false);
+            if (scheduled.outcome === 'adopted') {
+              const next = new Map(this.cartBookingsByItemId());
+              next.delete(target.id);
+              this.cartBookingsByItemId.set(next);
+              this.bookingsChanged.emit(next);
+              if (scheduled.warnings.length > 0) {
+                this.toastService.warning(
+                  scheduled.warnings.join(' '),
+                  'Revisa antes de cobrar',
+                  12000,
+                );
+              }
+              this.closeScheduler();
+              return;
+            }
             this.attachScheduledBooking(target, booking, {
               ...enrichedBooking,
-              booking_id: created?.id ?? created?.booking_id ?? 0,
+              booking_id: scheduled.bookingId,
             });
           },
           error: (err) => {
             this.stationPersistBusy.set(false);
             this.toastService.error(
-              err?.error?.message ||
-                'No se pudo reservar la estación. Elige otro horario.',
+              err instanceof StationBookingCartError
+                ? err.message
+                : err?.error?.message ||
+                    'No se pudo reservar la estación. Elige otro horario.',
             );
           },
         });

@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Observable, catchError, forkJoin, map, of, switchMap, tap } from 'rxjs';
+import { Observable, catchError, forkJoin, map, of, tap } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import { CartItem, CartState } from '../models/cart.model';
 
@@ -14,12 +14,14 @@ const POS_CREATED_STATION_BOOKINGS_KEY = 'vendix_pos_station_bookings';
  * bookings are still created after payment; only `requires_station`
  * lines are persisted at schedule time.
  *
- * QUI-649 (option B): a station booking is never born orderless. With a
- * free cart the backend creates the booking and its order together
- * (state `created`, compensated if the order fails) and the POS adopts
- * that order; with an adopted cart the booking is created against the
- * adopted order (`order_id`). A cashier who leaves the POS without
- * charging leaves an open order, not an orphan booking.
+ * QUI-649 (option B): with a free cart the backend creates the booking
+ * and its order together (state `created`, compensated if the order
+ * fails) and the POS adopts that order. With an adopted cart the booking
+ * is created without an order and the `PUT /store/orders/:id/items` that
+ * adds its line links it, so cancelling it after a failed PUT never
+ * touches the cashier's order. "Vaciar" cancels the booking and the
+ * order; only closing the tab without charging leaves the order open
+ * (visible in Orders), never an orphan booking.
  */
 @Injectable({ providedIn: 'root' })
 export class PosStationBookingService {
@@ -40,10 +42,15 @@ export class PosStationBookingService {
    * id) the reservation for a station line scheduled in the POS. Emits
    * the created/updated booking row.
    *
-   * QUI-649: `orderId` is the cart's adopted order. With it the booking
-   * is linked to that order; without it the backend creates the
-   * booking's own order in the same request (its id comes back as
-   * `order_id`, see `createdOrderId`) and the caller adopts it.
+   * QUI-649 — `link` decides the order of a NEW booking:
+   *  - nothing: the backend creates the booking's own order in the same
+   *    request (its id comes back as `order_id`, see `createdOrderId`) and
+   *    the caller adopts it (free cart).
+   *  - `{ orderless: true }`: no order (`skip_order_creation`); the
+   *    `PUT /items` that adds its line links it (adopted cart). If that PUT
+   *    fails, cancelling the booking cannot cancel the adopted order.
+   *  - `{ orderId }`: linked to that order now (an existing line of an
+   *    adopted cart, no PUT follows).
    *
    * Update path uses PATCH `:id/reschedule` (there is no PUT route;
    * PATCH `:id` is notes-only). It moves date/time/station and the
@@ -53,7 +60,7 @@ export class PosStationBookingService {
   persistScheduledStationBooking(
     block: Record<string, any>,
     fallbackCustomerId?: number | null,
-    orderId?: number | null,
+    link: { orderId?: number | null; orderless?: boolean } = {},
   ): Observable<any> {
     const payload: Record<string, any> = {
       customer_id: block['customer_id'] ?? fallbackCustomerId ?? null,
@@ -69,8 +76,10 @@ export class PosStationBookingService {
       service_location_type: block['service_location_type'] ?? 'shop',
       cart_item_id: block['cart_item_id'] ?? null,
     };
-    const adoptedOrderId = Number(orderId ?? 0);
-    if (Number.isFinite(adoptedOrderId) && adoptedOrderId > 0) {
+    const adoptedOrderId = Number(link.orderId ?? 0);
+    if (link.orderless === true) {
+      payload['skip_order_creation'] = true;
+    } else if (Number.isFinite(adoptedOrderId) && adoptedOrderId > 0) {
       payload['order_id'] = adoptedOrderId;
     }
     const existingId = Number(block['booking_id'] ?? block['id'] ?? 0);
@@ -105,40 +114,6 @@ export class PosStationBookingService {
           }
         }),
       );
-  }
-
-  /**
-   * QUI-649 — undoes a booking whose order the POS could not adopt, so
-   * neither the booking nor its order stays alive without a cart: cancels
-   * the booking, then the order the backend created with it. Failures are
-   * logged, never thrown (both can still be cancelled from the agenda and
-   * the orders module).
-   */
-  discardBookingWithOrder(
-    bookingId: number,
-    orderId: number | null,
-  ): Observable<void> {
-    const cancelOrder$ =
-      orderId != null && orderId > 0
-        ? this.http
-            .post<any>(`${this.apiUrl}/store/orders/${orderId}/flow/cancel`, {
-              reason: 'La reserva de estación no se pudo agregar al carrito del POS.',
-            })
-            .pipe(
-              catchError((err) => {
-                // eslint-disable-next-line no-console
-                console.warn('[pos-station-booking] order cancel failed', {
-                  orderId,
-                  error: err?.message ?? err,
-                });
-                return of(null);
-              }),
-            )
-        : of(null);
-    return this.cancelOrphanBookings([bookingId]).pipe(
-      switchMap(() => cancelOrder$),
-      map(() => undefined),
-    );
   }
 
   /**
@@ -187,6 +162,17 @@ export class PosStationBookingService {
           ),
       ),
     ).pipe(map(() => undefined));
+  }
+
+  /**
+   * QUI-649 (P3-1) — stops tracking bookings the server already cancelled
+   * (the `PUT /items` without their line cancels them inside its
+   * transaction), without a second, failing cancel request.
+   */
+  forget(ids: ReadonlyArray<number>): void {
+    let changed = false;
+    for (const id of ids) changed = this.posCreatedIds.delete(id) || changed;
+    if (changed) this.persistIds();
   }
 
   /**

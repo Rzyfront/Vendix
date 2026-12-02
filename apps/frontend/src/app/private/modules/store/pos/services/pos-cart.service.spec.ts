@@ -13,6 +13,7 @@ import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { PosStationBookingService } from './pos-station-booking.service';
+import { StationBookingCartError } from './pos-cart.service';
 
 /**
  * QUI-970 — PosCartService injects PosStationBookingService (HttpClient-backed)
@@ -27,6 +28,10 @@ const stationBookingsStub = (posCreatedIds: number[] = []) => ({
     .createSpy('cancelOrphanBookings')
     .and.returnValue(of(undefined)),
   forgetAll: jasmine.createSpy('forgetAll'),
+  forget: jasmine.createSpy('forget'),
+  persistScheduledStationBooking: jasmine
+    .createSpy('persistScheduledStationBooking')
+    .and.returnValue(of({ id: 41, order_id: 700 })),
 });
 
 /**
@@ -270,6 +275,7 @@ describe('PosCartService — loadFromOrder (editor hydration)', () => {
  */
 describe('PosCartService — removeFromCart (modo adoptado)', () => {
   let service: PosCartService;
+  let stationBookings: ReturnType<typeof stationBookingsStub>;
   let posApi: { updateOrderItems: jasmine.Spy; getOrderById: jasmine.Spy; cancelOrder: jasmine.Spy };
 
   const embeddedProduct = (id: number) => ({
@@ -303,6 +309,7 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
   };
 
   beforeEach(() => {
+    stationBookings = stationBookingsStub();
     posApi = {
       updateOrderItems: jasmine.createSpy('updateOrderItems'),
       getOrderById: jasmine.createSpy('getOrderById'),
@@ -314,8 +321,18 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
         PosCartService,
         { provide: PosProductService, useValue: { getProductById: () => of(null) } },
         { provide: PosApiService, useValue: posApi },
-        { provide: PosSaleUnitService, useValue: {} },
-        { provide: PriceResolverService, useValue: {} },
+        {
+          provide: PosSaleUnitService,
+          useValue: {
+            configFor: () => ({ priceUnitQuantity: 1, unitsPerCapture: 1, captureUnit: null }),
+          },
+        },
+        {
+          provide: PriceResolverService,
+          useValue: {
+            resolve: (product: any) => ({ unitPrice: Number(product?.base_price ?? 0) }),
+          },
+        },
         { provide: PriceTierCacheService, useValue: {} },
         {
           provide: WithholdingTaxService,
@@ -330,7 +347,7 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
         // aserción. Mismo doble que ya usan los demás describes del archivo.
         { provide: AuthFacade, useValue: { userStore: () => ({ id: 1 }) } },
         { provide: StoreSettingsFacade, useValue: { settings: () => ({ inventory: { allow_negative_stock: false } }) } },
-        { provide: PosStationBookingService, useValue: stationBookingsStub() },
+        { provide: PosStationBookingService, useValue: stationBookings },
       ],
     });
 
@@ -480,103 +497,295 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
 
   // QUI-649 (option B) — the station booking is born with its order and the
   // POS adopts it, carrying over the lines that only lived in the local cart.
-  describe('adoptStationBookingOrder (QUI-649)', () => {
-    const stationOrder = (withCarryOver: boolean) => ({
-      id: 700,
-      order_number: 'ORD700',
+  describe('agendar servicio con estación (QUI-649)', () => {
+    const stationProduct = { ...embeddedProduct(968), requires_station: true };
+    // Real contract: GET /store/orders/:id carries no booking id per line.
+    const stationLine = (id: number) => ({
+      id,
+      product_id: 968,
+      product_name: 'Cambio de aceite',
+      quantity: 1,
+      unit_price: 50000,
+      final_unit_price: 50000,
+      total_price: 50000,
+      tax_amount_item: 0,
+      products: stationProduct,
+    });
+    const productLine = (id: number, productId: number, price = 1000) => ({
+      id,
+      product_id: productId,
+      product_name: `Producto ${productId}`,
+      quantity: 1,
+      unit_price: price,
+      final_unit_price: price,
+      total_price: price,
+      tax_amount_item: 0,
+      products: embeddedProduct(productId),
+    });
+    const booking = (id: number) => ({
+      id,
+      product_id: 968,
+      product_variant_id: null,
+      date: '2026-12-02',
+      start_time: '09:00',
+      end_time: '09:30',
+    });
+    const order = (id: number, items: any[], bookings: any[]) => ({
+      id,
+      order_number: `ORD${id}`,
       users: { id: 99, first_name: 'Juan', last_name: 'Pérez' },
       order_promotions: [],
       coupon_uses: [],
-      bookings: [
-        { id: 41, product_id: 968, date: '2026-12-02', start_time: '09:00', end_time: '09:30' },
-      ],
-      order_items: [
-        {
-          id: 1,
-          product_id: 968,
-          booking_id: 41,
-          product_name: 'Cambio de aceite',
-          quantity: 1,
-          unit_price: 50000,
-          final_unit_price: 50000,
-          total_price: 50000,
-          tax_amount_item: 0,
-          products: { ...embeddedProduct(968), requires_station: true },
-        },
-        ...(withCarryOver
-          ? [{
-              id: 2,
-              product_id: 1,
-              product_name: 'Producto 1',
-              quantity: 1,
-              unit_price: 1000,
-              final_unit_price: 1000,
-              total_price: 1000,
-              tax_amount_item: 0,
-              products: embeddedProduct(1),
-            }]
-          : []),
-      ],
+      bookings,
+      order_items: items,
     });
-
-    it('adopta la orden de la reserva con el carrito vacío sin reescribir sus líneas', (done) => {
-      service.cartState.set({ ...service.cartState(), linkedOrderId: null, items: [] });
-      posApi.getOrderById.and.returnValue(of(stationOrder(false)));
-
-      service.adoptStationBookingOrder(700, []).subscribe((state) => {
-        expect(posApi.getOrderById).toHaveBeenCalledOnceWith('700');
-        expect(posApi.updateOrderItems).not.toHaveBeenCalled();
-        expect(state.linkedOrderId).toBe(700);
-        expect(state.linkedOrderNumber).toBe('ORD700');
-        expect(state.items.length).toBe(1);
-        expect(state.items[0].booking?.booking_id).toBe(41);
-        expect(state.pendingBookings.map((b) => b.id)).toEqual([41]);
-        expect(service.cartState().linkedOrderId).toBe(700);
-        done();
-      });
-    });
-
-    it('lleva a la orden adoptada las líneas locales y conserva la reserva de la línea de estación', (done) => {
+    const block = {
+      product_id: 968,
+      station_id: 3,
+      date: '2026-12-02',
+      start_time: '09:00',
+      end_time: '09:30',
+    };
+    const stationRequest = () =>
+      ({
+        product: { id: '968', name: 'Cambio de aceite', requires_station: true, product_type: 'service', track_inventory: false },
+        quantity: 1,
+        booking: { ...block, booking_id: 0 },
+      }) as any;
+    const freeCart = (items: any[], extra: Record<string, any> = {}) =>
       service.cartState.set({
         ...service.cartState(),
         linkedOrderId: null,
-        items: [cartLine('a', 1)],
+        linkedOrderNumber: null,
+        items,
+        ...extra,
       });
-      posApi.getOrderById.and.returnValues(of(stationOrder(false)), of(stationOrder(true)));
-      posApi.updateOrderItems.and.returnValue(of({ id: 700, order_items: [] }));
 
-      service.adoptStationBookingOrder(700, [cartLine('a', 1)]).subscribe((state) => {
-        expect(posApi.updateOrderItems).toHaveBeenCalledTimes(1);
-        const [orderId, payload] = posApi.updateOrderItems.calls.mostRecent().args;
-        expect(orderId).toBe(700);
+    // P1-2
+    it('asigna cada reserva de la orden a una sola línea: dos servicios iguales con estación', (done) => {
+      service
+        .loadFromOrder(
+          order(700, [stationLine(1), stationLine(2)], [booking(41), booking(42)]),
+        )
+        .subscribe((state) => {
+          expect(state.items.map((i) => i.booking?.booking_id)).toEqual([41, 42]);
+          posApi.updateOrderItems.and.returnValue(of({ id: 700 }));
+          posApi.getOrderById.and.returnValue(
+            of(order(700, [stationLine(1), stationLine(2), productLine(3, 1)], [booking(41), booking(42)])),
+          );
+          service
+            .addToCart({ product: { id: '1', name: 'Producto 1', track_inventory: false } as any, quantity: 1 })
+            .subscribe(() => {
+              const payload = posApi.updateOrderItems.calls.mostRecent().args[1];
+              expect(payload.filter((l: any) => l.product_id === 968).map((l: any) => l.booking_id)).toEqual([41, 42]);
+              done();
+            });
+        });
+    });
+
+    // Salida 1: carrito libre → adopta la orden de la reserva.
+    it('carrito libre: crea la reserva con su orden, la adopta y lleva las líneas locales', (done) => {
+      freeCart([cartLine('a', 1)]);
+      posApi.getOrderById.and.returnValues(
+        of(order(700, [stationLine(1)], [booking(41)])),
+        of(order(700, [stationLine(1), productLine(2, 1)], [booking(41)])),
+      );
+      posApi.updateOrderItems.and.returnValue(of({ id: 700 }));
+
+      service.scheduleStationBooking({ block, fallbackCustomerId: 5 }).subscribe((r) => {
+        expect(stationBookings.persistScheduledStationBooking).toHaveBeenCalledWith(block, 5, {});
+        const payload = posApi.updateOrderItems.calls.mostRecent().args[1];
         expect(payload.map((l: any) => l.product_id)).toEqual([968, 1]);
         expect(payload[0].booking_id).toBe(41);
-        expect(payload[1].booking_id).toBeUndefined();
-        expect(state.linkedOrderId).toBe(700);
-        expect(state.items.length).toBe(2);
+        expect(r.outcome).toBe('adopted');
+        expect(r.warnings).toEqual([]);
+        expect(service.cartState().linkedOrderId).toBe(700);
+        expect(service.cartState().items.length).toBe(2);
+        expect(stationBookings.cancelOrphanBookings).not.toHaveBeenCalled();
         done();
       });
     });
 
-    it('si no puede llevar las líneas locales, restaura el carrito previo y propaga el error', (done) => {
-      const previous = {
+    // Salida 2: carrito adoptado → reserva sin orden + PUT /items la liga.
+    it('orden en curso: crea la reserva sin orden y agrega la línea con su booking_id', (done) => {
+      service.cartState.set({
         ...service.cartState(),
-        linkedOrderId: null,
-        items: [cartLine('a', 1)],
-      };
-      service.cartState.set(previous);
-      posApi.getOrderById.and.returnValue(of(stationOrder(false)));
-      posApi.updateOrderItems.and.returnValue(throwError(() => new Error('409')));
+        linkedOrderId: 500,
+        linkedOrderNumber: 'ORD500',
+        items: [],
+      });
+      stationBookings.persistScheduledStationBooking.and.returnValue(of({ id: 41, order_id: null }));
+      posApi.updateOrderItems.and.returnValue(of({ id: 500 }));
+      posApi.getOrderById.and.returnValue(of(order(500, [stationLine(1)], [booking(41)])));
 
-      service.adoptStationBookingOrder(700, [cartLine('a', 1)]).subscribe({
-        next: () => fail('no debía adoptar'),
-        error: (err: Error) => {
-          expect(err.message).toBe('409');
-          expect(service.cartState().linkedOrderId).toBeNull();
+      service.scheduleStationBooking({ block, line: stationRequest() }).subscribe((r) => {
+        expect(stationBookings.persistScheduledStationBooking).toHaveBeenCalledWith(
+          block,
+          null,
+          { orderless: true },
+        );
+        const [orderId, payload] = posApi.updateOrderItems.calls.mostRecent().args;
+        expect(orderId).toBe(500);
+        expect(payload[0].booking_id).toBe(41);
+        expect(r.outcome).toBe('added');
+        expect(service.cartState().items[0].booking?.booking_id).toBe(41);
+        done();
+      });
+    });
+
+    // Salida 3 (P1-1): falla el PUT en la orden en curso → solo se cancela la
+    // reserva (sin orden); la orden del cajero sigue adoptada.
+    it('orden en curso: si falla agregar la línea cancela solo la reserva, nunca la orden', (done) => {
+      service.cartState.set({
+        ...service.cartState(),
+        linkedOrderId: 500,
+        linkedOrderNumber: 'ORD500',
+        items: [cartLine('a', 1)],
+      });
+      stationBookings.persistScheduledStationBooking.and.returnValue(of({ id: 41, order_id: null }));
+      posApi.updateOrderItems.and.returnValue(throwError(() => ({ error: { message: 'Sin stock' } })));
+
+      service.scheduleStationBooking({ block, line: stationRequest() }).subscribe({
+        next: () => fail('no debía agregar'),
+        error: (err) => {
+          expect(err instanceof StationBookingCartError).toBeTrue();
+          expect(err.message).toBe('Sin stock');
+          expect(stationBookings.cancelOrphanBookings).toHaveBeenCalledOnceWith([41]);
+          expect(posApi.cancelOrder).not.toHaveBeenCalled();
+          expect(service.cartState().linkedOrderId).toBe(500);
           expect(service.cartState().items.map((i) => i.id)).toEqual(['a']);
           done();
         },
       });
+    });
+
+    it('carrito libre: si falla la adopción cancela la reserva (el backend cancela su orden) y deja el carrito igual', (done) => {
+      freeCart([cartLine('a', 1)]);
+      posApi.getOrderById.and.returnValue(of(order(700, [stationLine(1)], [booking(41)])));
+      posApi.updateOrderItems.and.returnValue(throwError(() => new Error('409')));
+
+      service.scheduleStationBooking({ block }).subscribe({
+        next: () => fail('no debía adoptar'),
+        error: (err) => {
+          expect(err instanceof StationBookingCartError).toBeTrue();
+          expect(stationBookings.cancelOrphanBookings).toHaveBeenCalledOnceWith([41]);
+          // P3-2: no second cancel of the order (the backend already does it).
+          expect(posApi.cancelOrder).not.toHaveBeenCalled();
+          expect(service.cartState().linkedOrderId).toBeNull();
+          expect(service.cartState().items.map((i) => i.id)).toEqual(['a']);
+          expect(service.loading()).toBeFalse();
+          done();
+        },
+      });
+    });
+
+    it('carrito libre: sin orden en la respuesta cancela la reserva y avisa', (done) => {
+      freeCart([]);
+      stationBookings.persistScheduledStationBooking.and.returnValue(of({ id: 41, order_id: null }));
+      service.scheduleStationBooking({ block }).subscribe({
+        error: (err) => {
+          expect(err.message).toContain('no quedó con su orden');
+          expect(stationBookings.cancelOrphanBookings).toHaveBeenCalledOnceWith([41]);
+          expect(posApi.getOrderById).not.toHaveBeenCalled();
+          done();
+        },
+      });
+    });
+
+    // P2-3
+    it('si el cajero agrega una línea durante la adopción, repite el PUT con ella', (done) => {
+      freeCart([cartLine('a', 1)]);
+      posApi.getOrderById.and.returnValue(of(order(700, [stationLine(1)], [booking(41)])));
+      let puts = 0;
+      posApi.updateOrderItems.and.callFake(() => {
+        puts += 1;
+        if (puts === 1) {
+          // Arrives while the first PUT is in flight.
+          freeCart([cartLine('a', 1), cartLine('b', 2)]);
+        }
+        return of({ id: 700 });
+      });
+
+      service.scheduleStationBooking({ block }).subscribe(() => {
+        expect(posApi.updateOrderItems).toHaveBeenCalledTimes(2);
+        const last = posApi.updateOrderItems.calls.mostRecent().args[1];
+        expect(last.map((l: any) => l.product_id)).toEqual([968, 1, 2]);
+        done();
+      });
+    });
+
+    // P1-3
+    it('conserva la agenda de servicios sin estación y avisa lo que la orden no guarda', (done) => {
+      const scheduled = {
+        ...cartLine('svc', 5),
+        product: { id: '5', name: 'Masaje' },
+        booking: { date: '2026-12-03', start_time: '10:00', end_time: '11:00', provider_id: 8 },
+      };
+      freeCart([scheduled, cartLine('a', 1)], {
+        notes: 'Cliente frecuente',
+        appliedDiscounts: [{ id: 'd1', name: '10%', type: 'percentage', value: 10, amount: 100 } as any],
+        pendingBookings: [
+          { id: 0, booking_number: '', product_id: 5, product_name: 'Masaje', customer_id: 0, date: '2026-12-03', start_time: '10:00', end_time: '11:00' },
+        ],
+      });
+      posApi.getOrderById.and.returnValues(
+        of(order(700, [stationLine(1)], [booking(41)])),
+        of(order(700, [stationLine(1), productLine(2, 5), productLine(3, 1, 900)], [booking(41)])),
+      );
+      posApi.updateOrderItems.and.returnValue(of({ id: 700 }));
+
+      service.scheduleStationBooking({ block }).subscribe((r) => {
+        const state = service.cartState();
+        const masaje = state.items.find((i) => String(i.product.id) === '5');
+        expect(masaje?.booking?.date).toBe('2026-12-03');
+        expect(masaje?.booking?.start_time).toBe('10:00');
+        expect(state.pendingBookings.map((b) => [b.id, b.product_id])).toEqual([[41, 968], [0, 5]]);
+        expect(r.warnings.length).toBe(3);
+        expect(r.warnings[0]).toContain('descuentos');
+        expect(r.warnings[1]).toContain('nota');
+        expect(r.warnings[2]).toContain('«Producto 1»');
+        done();
+      });
+    });
+
+    it('modal: el precio de la línea agendada pasa a la línea de servicio de la orden', (done) => {
+      const target = {
+        ...cartLine('svc', 968),
+        product: { id: '968', name: 'Cambio de aceite', requires_station: true },
+        unitPrice: 42000,
+        finalPrice: 42000,
+        totalPrice: 42000,
+      };
+      freeCart([target]);
+      posApi.getOrderById.and.returnValues(
+        of(order(700, [stationLine(1)], [booking(41)])),
+        of(order(700, [{ ...stationLine(1), unit_price: 42000, final_unit_price: 42000, total_price: 42000 }], [booking(41)])),
+      );
+      posApi.updateOrderItems.and.returnValue(of({ id: 700 }));
+
+      service.scheduleStationBooking({ block, replacesItemId: 'svc' }).subscribe((r) => {
+        const payload = posApi.updateOrderItems.calls.mostRecent().args[1];
+        expect(payload.length).toBe(1);
+        expect(payload[0].unit_price).toBe(42000);
+        expect(payload[0].booking_id).toBe(41);
+        expect(r.warnings).toEqual([]);
+        done();
+      });
+    });
+  });
+
+  // P3-1
+  it('al quitar un servicio con estación de la orden en curso no pide otra cancelación', (done) => {
+    seedCart(500);
+    stationBookings.posCreatedBookingIds.and.returnValue([41]);
+    posApi.updateOrderItems.and.returnValue(of({ id: 500 }));
+    posApi.getOrderById.and.returnValue(
+      of({ id: 500, order_number: 'ORD1', order_items: [{ id: 2, product_id: 2, product_name: 'P2', quantity: 1, unit_price: 1000, final_unit_price: 1000, total_price: 1000, tax_amount_item: 0, products: embeddedProduct(2) }] }),
+    );
+    service.removeFromCart('a').subscribe(() => {
+      expect(stationBookings.forget).toHaveBeenCalledWith([41]);
+      expect(stationBookings.cancelOrphanBookings).not.toHaveBeenCalled();
+      done();
     });
   });
 

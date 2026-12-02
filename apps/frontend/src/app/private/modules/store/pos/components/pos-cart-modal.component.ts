@@ -39,11 +39,10 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
 import { PosScaleService } from '../services/pos-scale.service';
 import { BookingSchedulerModalComponent } from '../../../../../shared/components/booking-scheduler-modal/booking-scheduler-modal.component';
-import { PosCartService } from '../services/pos-cart.service';
 import {
-  PosStationBookingService,
-  createdOrderId,
-} from '../services/pos-station-booking.service';
+  PosCartService,
+  StationBookingCartError,
+} from '../services/pos-cart.service';
 import { PosPreCuentaPrintService } from '../services/pos-pre-cuenta-print.service';
 import { PosApiService } from '../services/pos-api.service';
 import {
@@ -1928,7 +1927,6 @@ export class PosCartModalComponent {
   private readonly authFacade = inject(AuthFacade);
   private readonly priceTierCache = inject(PriceTierCacheService);
   private readonly cartService = inject(PosCartService);
-  private readonly stationBookingService = inject(PosStationBookingService);
   private readonly toastService = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly saleUnitService = inject(PosSaleUnitService);
@@ -2613,13 +2611,11 @@ export class PosCartModalComponent {
     // QUI-970: station lines persist the booking NOW — the payments gate
     // needs a booking with a live allocation before charging. On error
     // the scheduler stays open so the cashier picks another slot.
-    // QUI-649 (option B): a new booking is born with its order. On a free
-    // cart the backend creates that order with the line and the POS adopts
-    // it (the other local lines are carried over); on an adopted cart the
-    // booking is linked to the adopted order.
+    // QUI-649 (option B): on a free cart the backend creates the booking
+    // with its order and the POS adopts it (this line is replaced by the
+    // order's service line, the others are carried over). Compensation
+    // lives in PosCartService.scheduleStationBooking.
     if (target.product?.requires_station === true) {
-      const cart = this.cartService.cartState();
-      const adoptedOrderId = cart.linkedOrderId ?? null;
       const isNewBooking = !(
         Number(enrichedBooking.booking_id ?? enrichedBooking.id ?? 0) > 0
       );
@@ -2631,9 +2627,9 @@ export class PosCartModalComponent {
         return;
       }
       this.stationPersistBusy.set(true);
-      this.stationBookingService
-        .persistScheduledStationBooking(
-          {
+      this.cartService
+        .scheduleStationBooking({
+          block: {
             ...enrichedBooking,
             customer_id:
               booking.customer_id ??
@@ -2641,85 +2637,48 @@ export class PosCartModalComponent {
               this.cartState()?.customer?.id ??
               null,
           },
-          this.cartState()?.customer?.id ?? null,
-          adoptedOrderId,
-        )
+          fallbackCustomerId: this.cartState()?.customer?.id ?? null,
+          replacesItemId: target.id,
+        })
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
-          next: (created) => {
-            const bookingId = Number(created?.id ?? created?.booking_id ?? 0);
-            if (isNewBooking && adoptedOrderId == null) {
-              this.adoptStationBookingOrder(target, created, bookingId);
+          next: (scheduled) => {
+            this.stationPersistBusy.set(false);
+            if (scheduled.outcome === 'adopted') {
+              // The adopted order rebuilt the cart lines (new ids, bookings
+              // hydrated from the order): the local block of the old line goes.
+              const next = new Map(this.cartBookingsByItemId());
+              next.delete(target.id);
+              this.cartBookingsByItemId.set(next);
+              this.bookingsChanged.emit(next);
+              if (scheduled.warnings.length > 0) {
+                this.toastService.warning(
+                  scheduled.warnings.join(' '),
+                  'Revisa antes de cobrar',
+                  12000,
+                );
+              }
+              this.closeScheduler();
               return;
             }
-            this.stationPersistBusy.set(false);
             this.attachScheduledBooking(target, booking, {
               ...enrichedBooking,
-              booking_id: bookingId,
+              booking_id: scheduled.bookingId,
             });
           },
           error: (err) => {
             this.stationPersistBusy.set(false);
             this.toastService.error(
-              err?.error?.message ||
-                'No se pudo reservar la estación. Elige otro horario.',
+              err instanceof StationBookingCartError
+                ? err.message
+                : err?.error?.message ||
+                    'No se pudo reservar la estación. Elige otro horario.',
             );
           },
         });
       return;
     }
     this.attachScheduledBooking(target, booking, enrichedBooking);
-  }
-
-  /**
-   * QUI-649 (option B) — the booking of a free-cart line was born with its
-   * order (which already holds the service line): adopt it and carry over
-   * the other local lines. If the POS cannot adopt it, the booking and its
-   * order are cancelled and the scheduler stays open to retry.
-   */
-  private adoptStationBookingOrder(
-    target: any,
-    created: any,
-    bookingId: number,
-  ): void {
-    const orderId = createdOrderId(created);
-    const fail = (message: string) => {
-      this.stationPersistBusy.set(false);
-      if (bookingId > 0) {
-        this.stationBookingService
-          .discardBookingWithOrder(bookingId, orderId)
-          .subscribe();
-      }
-      this.toastService.error(message);
-    };
-    if (orderId == null) {
-      fail('La reserva no quedó con su orden. Intenta agendar de nuevo.');
-      return;
-    }
-    const carryOver = this.cartService
-      .cartState()
-      .items.filter((item) => item.id !== target.id);
-    this.cartService
-      .adoptStationBookingOrder(orderId, carryOver)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: () => {
-          this.stationPersistBusy.set(false);
-          // The adopted order rebuilt the cart lines (new ids, bookings
-          // hydrated from the order): the local block of the old line goes.
-          const next = new Map(this.cartBookingsByItemId());
-          next.delete(target.id);
-          this.cartBookingsByItemId.set(next);
-          this.bookingsChanged.emit(next);
-          this.closeScheduler();
-        },
-        error: (err) =>
-          fail(
-            err?.error?.message ||
-              err?.message ||
-              'No se pudo agregar la reserva al carrito. Intenta agendar de nuevo.',
-          ),
-      });
   }
 
   private attachScheduledBooking(
