@@ -172,6 +172,7 @@ import {
 import { mergeStoreSettingsWithDefaults } from '../../settings/defaults/default-store-settings';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import { releaseOrderPromotionUsage } from '../../promotions/promotion-usage.util';
+import { OrderLineBookingsService } from '../../reservations/order-line-bookings.service';
 
 type OrderState = order_state_enum;
 
@@ -535,6 +536,9 @@ export class OrderFlowService {
     // los specs históricos. Sin resolver, `emitLegPaymentReceivedEvents`
     // degrada a retención vacía (`logger.warn`), nunca falla el cobro.
     @Optional() private readonly withholdingFlow?: WithholdingFlowService,
+    // QUI-1089 (P1-1): cancelar la orden cancela sus reservas activas y
+    // libera estación/profesional en la misma transacción. Posición final.
+    @Optional() private readonly orderLineBookings?: OrderLineBookingsService,
   ) {}
 
   /**
@@ -8052,6 +8056,9 @@ export class OrderFlowService {
     // CLAIM + payment-cancel + KDS/item branch + metadata write share ONE
     // transaction so they commit atomically (pattern of reactivateOrder).
     const cancelledTicketIds: number[] = [];
+    // QUI-1089 r2 P2-4: bookings kept because they hold a deposit; the
+    // response tells the operator to cancel them from Reservations.
+    let keptBookingsWithDeposit: Array<{ id: number; booking_number: string }> = [];
     const updatedTicketIds: number[] = [];
     const preparedStockAfterCommit: Array<() => void> = [];
     const preparedDispositions: Array<{
@@ -8168,6 +8175,16 @@ export class OrderFlowService {
       // La venta no ocurrió: devuelve el uso de sus promociones para que no
       // agote el `usage_limit` (el historial en order_promotions se conserva).
       await releaseOrderPromotionUsage(tx, orderId);
+
+      // QUI-1089 (P1-1): la orden cancelada no deja reservas ocupando la
+      // estación o al profesional. Una reserva con anticipo se conserva: su
+      // dinero se liquida desde la reserva (`ReservationsService.cancel`).
+      const bookingOutcome = await this.orderLineBookings?.cancelOrderBookings(tx, {
+        storeId: freshOrder.store_id,
+        orderId,
+        skipWithDeposit: true,
+      });
+      keptBookingsWithDeposit = bookingOutcome?.keptWithDeposit ?? [];
 
       // Winner (ADR-13): cancel pending attempts plus EVERY received leg
       // (`succeeded`/`captured`) — the cash legs the cash-out just returned
@@ -8483,18 +8500,29 @@ export class OrderFlowService {
       `Order #${orderId} cancelled: ${dto.reason} ` +
         `(kitchenDisposition=${dto.kitchenDisposition ?? 'n/a'} ticketsCancelled=${cancelledTicketIds.length})`,
     );
+    const warnings: string[] = [];
     if (unadjusted.length > 0) {
       const numbers = unadjusted
         .map((entry) => entry.order_number ?? `#${entry.production_order_id}`)
         .join(', ');
+      warnings.push(
+        `La venta se canceló, pero lo producido no se pudo ajustar. Ajústalo desde ${
+          unadjusted.length === 1 ? 'la orden' : 'las órdenes'
+        } de producción ${numbers}.`,
+      );
+    }
+    for (const booking of keptBookingsWithDeposit) {
+      warnings.push(`La reserva ${booking.booking_number} tiene anticipo; cancélala desde Reservas.`);
+    }
+    if (keptBookingsWithDeposit.length > 0) {
       return {
         ...updatedOrder,
-        warnings: [
-          `La venta se canceló, pero lo producido no se pudo ajustar. Ajústalo desde ${
-            unadjusted.length === 1 ? 'la orden' : 'las órdenes'
-          } de producción ${numbers}.`,
-        ],
+        warnings,
+        kept_booking_ids: keptBookingsWithDeposit.map((booking) => booking.id),
       };
+    }
+    if (warnings.length > 0) {
+      return { ...updatedOrder, warnings };
     }
     return updatedOrder;
   }

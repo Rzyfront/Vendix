@@ -1774,6 +1774,45 @@ export const ErrorCodes = {
     devMessage:
       'The booking_id provided does not belong to this order / store.',
   },
+  // QUI-1089 — the professional of a booking sent with the order was booked
+  // by someone else between scheduling and charging.
+  POS_BOOKING_SLOT_TAKEN: {
+    code: 'POS_BOOKING_SLOT_TAKEN',
+    httpStatus: 409,
+    devMessage:
+      'The provider already has an active booking overlapping the requested slot.',
+  },
+  // QUI-1089 / QUI-966 — a booking can only be created or linked to an order
+  // of the store in context.
+  BOOKING_ORDER_STORE_001: {
+    code: 'BOOKING_ORDER_STORE_001',
+    httpStatus: 422,
+    devMessage: 'The order_id does not belong to the store in context.',
+  },
+  // QUI-1089 r2 — PUT /items would cancel a booking that holds a deposit
+  // (service_deposits): its money is settled from Reservations, never here.
+  ORDER_BOOKING_HAS_DEPOSIT: {
+    code: 'ORDER_BOOKING_HAS_DEPOSIT',
+    httpStatus: 409,
+    devMessage:
+      'Removing this line would cancel a booking with a deposit; cancel it from Reservations.',
+  },
+  // QUI-1089 — booking blocks travel only with a new POS sale; an adopted
+  // order schedules its lines through PUT /store/orders/:id/items.
+  POS_BOOKING_ADOPTED_ORDER: {
+    code: 'POS_BOOKING_ADOPTED_ORDER',
+    httpStatus: 422,
+    devMessage:
+      'Line booking blocks are not accepted when charging an existing order.',
+  },
+  // QUI-1089 — the server cannot create the bookings that travel with the
+  // order (the booking service is not wired in this module).
+  POS_BOOKING_UNAVAILABLE: {
+    code: 'POS_BOOKING_UNAVAILABLE',
+    httpStatus: 503,
+    devMessage:
+      'OrderLineBookingsService is not available: the order cannot create its line bookings.',
+  },
   // CP-POS-CREAR-EDITAR-COBRAR-001 — race en editor. Otro operador cambió la
   // orden de `created`/`draft` mientras editábamos. 409 porque la petición está
   // bien formada; lo que cambió es el estado del recurso.

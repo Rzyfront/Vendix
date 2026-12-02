@@ -136,6 +136,11 @@ import { InvoicingService } from '../invoicing/invoicing.service';
 import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-balance.service';
 import { OrderHistoryService } from './order-history/order-history.service';
 import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
+import {
+  OrderLineBookingsService,
+  matchLineBookingsToOrderItems,
+  pairLinesToOrderItems,
+} from '../reservations/order-line-bookings.service';
 import { syncOrderPromotionUsage } from '../promotions/promotion-usage.util';
 import {
   type DepositRow,
@@ -430,6 +435,9 @@ export class OrdersService {
     @Optional()
     @Inject(forwardRef(() => CreditNoteBalanceService))
     private readonly creditNoteBalance?: CreditNoteBalanceService,
+    // QUI-1089 — reservas de las líneas agendadas en el POS, creadas en la
+    // transacción que persiste las líneas (`PUT /:id/items`).
+    @Optional() private readonly orderLineBookings?: OrderLineBookingsService,
   ) {}
 
   /**
@@ -3765,8 +3773,26 @@ export class OrdersService {
     const stationProductIdsForReplacement = new Set(stationProductsForReplacement.filter((product) => product.requires_station).map((product) => product.id));
     const stationReplacementLines = dto.items.filter((item) => item.product_id != null && stationProductIdsForReplacement.has(item.product_id));
     const replacementBookingIds = stationReplacementLines.map((item) => item.booking_id).filter((bookingId): bookingId is number => typeof bookingId === 'number');
-    if (stationReplacementLines.some((item) => item.quantity !== 1 || !item.booking_id) || new Set(replacementBookingIds).size !== replacementBookingIds.length) {
+    // QUI-1089: a new station line brings its schedule (`booking`) and the
+    // booking is created below, in the same transaction; a kept line keeps
+    // its `booking_id`. Never both.
+    if (stationReplacementLines.some((item) => item.quantity !== 1 || (!item.booking_id === !item.booking)) || new Set(replacementBookingIds).size !== replacementBookingIds.length) {
       throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_001, 'Cada línea de servicio con estación debe conservar o indicar una reserva asignada, una unidad por reserva.');
+    }
+    const newLineBookingItems = dto.items.filter((item) => item.booking);
+    if (newLineBookingItems.length > 0) {
+      if (!this.orderLineBookings) throw new VendixHttpException(ErrorCodes.POS_BOOKING_UNAVAILABLE);
+      for (const item of newLineBookingItems) {
+        if (item.quantity !== 1 || !item.product_id || item.booking_id) {
+          throw new VendixHttpException(
+            ErrorCodes.POS_BOOKING_INVALID,
+            'Cada servicio agendado va en su propia línea, una unidad por reserva.',
+            { stage: 'booking_validation', product_id: item.product_id ?? null },
+          );
+        }
+        this.orderLineBookings.assertBlock(item.booking!, item.product_id);
+      }
+      this.orderLineBookings.assertCustomer(order.customer_id, true);
     }
     if (stationProductIdsForReplacement.size && !this.allocationCoordinator) throw new VendixHttpException(ErrorCodes.STATION_012);
     if (replacementBookingIds.length) {
@@ -3810,6 +3836,8 @@ export class OrdersService {
     // a real shortfall. Declared outside the tx so it survives into the
     // final return below.
     const stockWarnings: InsufficientStockItem[] = [];
+    // QUI-1089: bookings created in the transaction, announced after commit.
+    let createdLineBookingIds: number[] = [];
     const finalOrder = await this.prisma.$transaction(async (tx) => {
       // ERR-07 / DB-14 — invariante "prepared + variantes exige variante".
       // Único enforcement centralizado (mismo helper que `create` y
@@ -3830,18 +3858,39 @@ export class OrdersService {
           },
         },
       });
-      const existingStationBookings = await tx.bookings.findMany({
-        where: { store_id: order.store_id, order_id: id, product: { requires_station: true }, status: { in: ['pending', 'confirmed'] } },
-        select: { id: true },
-      });
-      if (existingStationBookings.length > 0 && !this.allocationCoordinator) {
-        throw new VendixHttpException(ErrorCodes.STATION_012);
-      }
-      const retainedBookingIds = new Set(replacementBookingIds);
-      for (const existingBooking of existingStationBookings) {
-        if (!retainedBookingIds.has(existingBooking.id)) {
-          await this.allocationCoordinator!.releaseBooking(tx, order.store_id, existingBooking.id, 'cancelled');
-          await tx.bookings.update({ where: { id: existingBooking.id }, data: { status: 'cancelled', updated_at: new Date() } });
+      // QUI-1089 (P1-1): every active booking of the order (with or without
+      // station) whose line is not kept is cancelled and its allocation
+      // released: a removed line or an emptied cart leaves no booking holding
+      // the station or the professional. r2 P1: a booking with a deposit is
+      // never cancelled here (its money would stay held): the whole PUT is
+      // rejected with ORDER_BOOKING_HAS_DEPOSIT (POS and AI tool alike).
+      const retainedBookingIds = dto.items
+        .map((item) => item.booking_id)
+        .filter((bookingId): bookingId is number => typeof bookingId === 'number');
+      if (this.orderLineBookings) {
+        await this.orderLineBookings.cancelOrderBookings(tx, {
+          storeId: order.store_id,
+          orderId: id,
+          keepBookingIds: retainedBookingIds,
+          unclaimedLines: dto.items.filter(
+            (item) => item.product_id != null && typeof item.booking_id !== 'number' && !item.booking,
+          ),
+          rejectWithDeposit: true,
+        });
+      } else {
+        const existingStationBookings = await tx.bookings.findMany({
+          where: { store_id: order.store_id, order_id: id, product: { requires_station: true }, status: { in: ['pending', 'confirmed'] } },
+          select: { id: true },
+        });
+        if (existingStationBookings.length > 0 && !this.allocationCoordinator) {
+          throw new VendixHttpException(ErrorCodes.STATION_012);
+        }
+        const retained = new Set(retainedBookingIds);
+        for (const existingBooking of existingStationBookings) {
+          if (!retained.has(existingBooking.id)) {
+            await this.allocationCoordinator!.releaseBooking(tx, order.store_id, existingBooking.id, 'cancelled');
+            await tx.bookings.update({ where: { id: existingBooking.id }, data: { status: 'cancelled', updated_at: new Date() } });
+          }
         }
       }
 
@@ -4067,6 +4116,36 @@ export class OrdersService {
         if (linked.count !== 1) throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_001);
       }
 
+      // QUI-1089 — reservas nuevas de las líneas agendadas en el carrito.
+      // Si una falla (estación u horario tomado), la transacción revierte
+      // también las líneas: la orden queda como estaba.
+      // The lines were recreated: the kept bookings point to their new rows
+      // (`cart_item_id`, read by the POS) before the new ones are created.
+      if (this.orderLineBookings && (newLineBookingItems.length > 0 || retainedBookingIds.length > 0)) {
+        const recreatedItems = await tx.order_items.findMany({
+          where: { order_id: id },
+          select: { id: true, product_id: true, product_variant_id: true },
+        });
+        const orderItemIdByLine = pairLinesToOrderItems(dto.items, recreatedItems);
+        await this.orderLineBookings.relinkKeptBookings(tx, {
+          storeId: order.store_id,
+          orderId: id,
+          links: dto.items.flatMap((item, index) =>
+            typeof item.booking_id === 'number' && orderItemIdByLine[index] != null
+              ? [{ bookingId: item.booking_id, orderItemId: orderItemIdByLine[index]! }]
+              : [],
+          ),
+        });
+        if (newLineBookingItems.length > 0) {
+          createdLineBookingIds = await this.orderLineBookings.createForOrder(tx, {
+            storeId: order.store_id,
+            orderId: id,
+            customerId: order.customer_id,
+            lines: matchLineBookingsToOrderItems(dto.items, recreatedItems),
+          });
+        }
+      }
+
       // Update order totals
       await tx.orders.update({
         where: { id },
@@ -4145,6 +4224,8 @@ export class OrdersService {
       }
       throw error;
     });
+    // QUI-1089: "Nueva Reserva" only once the bookings are committed.
+    await this.orderLineBookings?.announceCreated(createdLineBookingIds, this.prisma);
     // QUI-995: lines added or removed -> re-sync the linked production orders.
     await requestProductionSaleSync(
       this.eventEmitter as any,

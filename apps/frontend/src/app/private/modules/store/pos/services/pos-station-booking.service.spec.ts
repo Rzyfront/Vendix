@@ -6,8 +6,11 @@ import {
 } from '@angular/common/http/testing';
 import {
   PosStationBookingService,
-  createdOrderId,
   findUnscheduledStationLine,
+  findUnsavedScheduleOnLinkedOrder,
+  newBookingBlock,
+  stationBookingWithOptionsBlocker,
+  STATION_BOOKING_WITH_OPTIONS_MESSAGE,
 } from './pos-station-booking.service';
 import { environment } from '../../../../../../environments/environment';
 
@@ -45,24 +48,39 @@ describe('findUnscheduledStationLine (QUI-970)', () => {
     expect(msg).toContain('sin estación');
   });
 
-  it('asks to re-confirm when the block has no persisted booking', () => {
+  it('QUI-1089: a full schedule with its station is ready to charge without a booking id', () => {
+    expect(
+      findUnscheduledStationLine({
+        items: [
+          {
+            product: stationProduct,
+            quantity: 1,
+            booking: {
+              date: '2026-11-02',
+              start_time: '09:00',
+              end_time: '09:30',
+              station_id: 1,
+              booking_id: 0,
+            },
+          },
+        ],
+        pendingBookings: [],
+      } as any),
+    ).toBeNull();
+  });
+
+  it('QUI-1089: an incomplete schedule (no end time) still asks to schedule', () => {
     const msg = findUnscheduledStationLine({
       items: [
         {
           product: stationProduct,
           quantity: 1,
-          booking: {
-            date: '2026-11-02',
-            start_time: '09:00',
-            end_time: '09:30',
-            station_id: 1,
-            booking_id: 0,
-          },
+          booking: { date: '2026-11-02', start_time: '09:00', station_id: 1 },
         },
       ],
       pendingBookings: [],
     } as any);
-    expect(msg).toContain('aún no tiene reserva creada');
+    expect(msg).toContain('Agenda "Cambio de aceite"');
   });
 
   it('accepts a station line with a persisted booking block', () => {
@@ -104,12 +122,10 @@ describe('findUnscheduledStationLine (QUI-970)', () => {
   });
 });
 
-// QUI-970 review #1046: persisted station bookings — specialist changes
-// reach the booking, and POS-created orderless bookings are cancelled
-// when their line leaves the cart unpaid.
-describe('PosStationBookingService (QUI-970)', () => {
+// QUI-1089: the POS never creates bookings while scheduling; the only call
+// is moving a booking that already exists, with or without station.
+describe('PosStationBookingService (QUI-1089)', () => {
   const api = environment.apiUrl;
-  const stationProduct: any = { id: 968, name: 'Cambio de aceite', requires_station: true };
   let service: PosStationBookingService;
   let http: HttpTestingController;
 
@@ -123,7 +139,6 @@ describe('PosStationBookingService (QUI-970)', () => {
   };
 
   beforeEach(() => {
-    localStorage.removeItem('vendix_pos_station_bookings');
     TestBed.configureTestingModule({
       providers: [provideHttpClient(), provideHttpClientTesting()],
     });
@@ -131,22 +146,10 @@ describe('PosStationBookingService (QUI-970)', () => {
     http = TestBed.inject(HttpTestingController);
   });
 
-  afterEach(() => {
-    http.verify();
-    localStorage.removeItem('vendix_pos_station_bookings');
-  });
+  afterEach(() => http.verify());
 
-  function createBooking(id: number): void {
-    service.persistScheduledStationBooking(block, 5).subscribe();
-    http
-      .expectOne({ method: 'POST', url: `${api}/store/reservations` })
-      .flush({ data: { id } });
-  }
-
-  it('sends the new specialist when rescheduling an existing booking', () => {
-    service
-      .persistScheduledStationBooking({ ...block, booking_id: 41, provider_id: 9 })
-      .subscribe();
+  it('sends the new specialist and station when rescheduling an existing booking', () => {
+    service.rescheduleBooking({ ...block, booking_id: 41, provider_id: 9 }).subscribe();
     const req = http.expectOne({
       method: 'PATCH',
       url: `${api}/store/reservations/41/reschedule`,
@@ -161,102 +164,128 @@ describe('PosStationBookingService (QUI-970)', () => {
     req.flush({ data: { id: 41 } });
   });
 
-  it('tracks only the bookings it created', () => {
-    createBooking(41);
-    const items: any[] = [
-      { id: 'a', product: stationProduct, booking: { booking_id: 41 } },
-      { id: 'b', product: stationProduct, booking: { booking_id: 99 } },
-    ];
-    expect(service.posCreatedBookingIds(items)).toEqual([41]);
-  });
-
-  it('QUI-649 r4 P2-1: bookingOrderId lee la orden actual de la reserva', () => {
-    const seen: Array<number | null> = [];
-    service.bookingOrderId(41).subscribe((id) => seen.push(id));
-    http
-      .expectOne({ method: 'GET', url: `${api}/store/reservations/41` })
-      .flush({ data: { id: 41, order_id: 500 } });
-    service.bookingOrderId(42).subscribe((id) => seen.push(id));
-    http
-      .expectOne({ method: 'GET', url: `${api}/store/reservations/42` })
-      .flush({ data: { id: 42, order_id: null } });
-    expect(seen).toEqual([500, null]);
-  });
-
-  it('cancels an orphan booking via PATCH :id/cancel and forgets it', () => {
-    createBooking(41);
-    service.cancelOrphanBookings([41]).subscribe();
-    http
-      .expectOne({ method: 'PATCH', url: `${api}/store/reservations/41/cancel` })
-      .flush({ data: { id: 41, status: 'cancelled' } });
-    expect(
-      service.posCreatedBookingIds([
-        { id: 'a', product: stationProduct, booking: { booking_id: 41 } } as any,
-      ]),
-    ).toEqual([]);
-  });
-
-  it('never cancels after the cart reset (charged bookings)', () => {
-    createBooking(41);
-    service.forgetAll();
-    expect(
-      service.posCreatedBookingIds([
-        { id: 'a', product: stationProduct, booking: { booking_id: 41 } } as any,
-      ]),
-    ).toEqual([]);
-  });
-
-  // QUI-649 (option B): the booking is born with its order.
-  it('creates the booking without skip_order_creation so the backend creates its order', () => {
-    service.persistScheduledStationBooking(block, 5).subscribe();
-    const req = http.expectOne({ method: 'POST', url: `${api}/store/reservations` });
-    expect(req.request.body.skip_order_creation).toBeUndefined();
-    expect(req.request.body.order_id).toBeUndefined();
-    expect(req.request.body.customer_id).toBe(5);
-    req.flush({ data: { id: 41, order_id: 700 } });
-  });
-
-  it('links the booking to an order when asked (existing line of an adopted cart)', () => {
-    service.persistScheduledStationBooking(block, 5, { orderId: 500 }).subscribe();
-    const req = http.expectOne({ method: 'POST', url: `${api}/store/reservations` });
-    expect(req.request.body.order_id).toBe(500);
-    expect(req.request.body.skip_order_creation).toBeUndefined();
-    req.flush({ data: { id: 41, order_id: 500 } });
-  });
-
-  // P1-1: the PUT /items that adds the line links it; cancelling it after a
-  // failed PUT cannot cancel the cashier's order.
-  it('creates an orderless booking for a new line of an adopted cart', () => {
+  it('S2: reschedules a service WITHOUT station with PATCH :id/reschedule, never PUT :id', () => {
+    const results: any[] = [];
     service
-      .persistScheduledStationBooking(block, 5, { orderId: 500, orderless: true })
-      .subscribe();
-    const req = http.expectOne({ method: 'POST', url: `${api}/store/reservations` });
-    expect(req.request.body.skip_order_creation).toBeTrue();
-    expect(req.request.body.order_id).toBeUndefined();
-    req.flush({ data: { id: 41, order_id: null } });
-  });
-
-  // P3-1: the PUT /items without the line already cancelled it server-side.
-  it('forgets bookings without sending another cancel', () => {
-    createBooking(41);
-    service.forget([41]);
-    http.expectNone((req) => req.url.includes('/cancel'));
-    expect(
-      service.posCreatedBookingIds([
-        { id: 'a', product: stationProduct, booking: { booking_id: 41 } } as any,
-      ]),
-    ).toEqual([]);
+      .rescheduleBooking({
+        product_id: 970,
+        booking_id: 55,
+        station_id: null,
+        date: '2026-12-03',
+        start_time: '10:00',
+        end_time: '10:45',
+      })
+      .subscribe((row) => results.push(row));
+    http.expectNone({ method: 'PUT', url: `${api}/store/reservations/55` });
+    const req = http.expectOne({
+      method: 'PATCH',
+      url: `${api}/store/reservations/55/reschedule`,
+    });
+    expect(req.request.body).toEqual({
+      date: '2026-12-03',
+      start_time: '10:00',
+      end_time: '10:45',
+    });
+    req.flush({ data: { id: 55, date: '2026-12-03' } });
+    expect(results).toEqual([{ id: 55, date: '2026-12-03' }]);
   });
 });
 
-describe('createdOrderId (QUI-649)', () => {
-  it('reads order_id or the embedded order', () => {
-    expect(createdOrderId({ id: 1, order_id: 700 })).toBe(700);
-    expect(createdOrderId({ id: 1, order: { id: 701 } })).toBe(701);
+describe('findUnsavedScheduleOnLinkedOrder (QUI-1089 r2 P2-3)', () => {
+  const unsaved = {
+    id: 'a',
+    product: { id: '20', name: 'Corte' },
+    booking: { booking_id: 0, date: '2026-12-02', start_time: '09:00', end_time: '09:30' },
+  } as any;
+  const saved = { ...unsaved, booking: { ...unsaved.booking, booking_id: 41 } } as any;
+
+  it('una orden adoptada con una agenda sin guardar detiene el cobro con un mensaje claro', () => {
+    expect(findUnsavedScheduleOnLinkedOrder({ linkedOrderId: 500, items: [unsaved] } as any)).toBe(
+      'La agenda de Corte aún no está guardada en la orden. Vuelve a agendar el servicio para guardarla y luego cobra.',
+    );
   });
 
-  it('returns null when the booking came back without an order', () => {
-    expect(createdOrderId({ id: 1, order_id: null })).toBeNull();
-    expect(createdOrderId(null)).toBeNull();
+  it('no bloquea una venta nueva (la agenda viaja con la orden) ni una reserva ya guardada', () => {
+    expect(findUnsavedScheduleOnLinkedOrder({ linkedOrderId: null, items: [unsaved] } as any)).toBeNull();
+    expect(findUnsavedScheduleOnLinkedOrder({ linkedOrderId: 500, items: [saved] } as any)).toBeNull();
+  });
+});
+
+describe('newBookingBlock (QUI-1089)', () => {
+  const line = (booking: any) => ({ id: 'a', booking }) as any;
+
+  it('builds the block of a new schedule, with only the fields that carry data', () => {
+    expect(
+      newBookingBlock(
+        line({
+          station_id: 3,
+          provider_id: null,
+          station_name: 'Rampa 1',
+          date: '2026-12-02',
+          start_time: '09:00',
+          end_time: '09:30',
+          notes: '',
+          service_location_type: 'shop',
+        }),
+      ),
+    ).toEqual({
+      station_id: 3,
+      date: '2026-12-02',
+      start_time: '09:00',
+      end_time: '09:30',
+      service_location_type: 'shop',
+    });
+  });
+
+  it('returns undefined without a full schedule or when the booking is already saved', () => {
+    expect(newBookingBlock(line(undefined))).toBeUndefined();
+    expect(newBookingBlock(line({ date: '2026-12-02', start_time: '09:00' }))).toBeUndefined();
+    expect(
+      newBookingBlock(
+        line({ booking_id: 41, date: '2026-12-02', start_time: '09:00', end_time: '09:30' }),
+      ),
+    ).toBeUndefined();
+  });
+});
+
+// QUI-649 / QUI-1089 — rule kept by Rafael: no station schedule in the same
+// sale as products with add-ons, checked when scheduling AND when charging.
+describe('stationBookingWithOptionsBlocker (QUI-1089)', () => {
+  const stationProduct: any = { id: 968, name: 'Lavado', requires_station: true };
+  const plainProduct: any = { id: 10, name: 'Hamburguesa', requires_station: false };
+  const scheduled = {
+    id: 's',
+    product: stationProduct,
+    quantity: 1,
+    booking: { station_id: 7, date: '2030-01-10', start_time: '10:00', end_time: '11:00' },
+  };
+  const withOptions = { id: 'a', product: plainProduct, quantity: 1, option_ids: [77] };
+  const plain = { id: 'b', product: plainProduct, quantity: 1 };
+
+  it('agendar primero y agregar adiciones después: el cobro se bloquea con el mismo mensaje', () => {
+    const cart: any = { linkedOrderId: null, items: [scheduled, withOptions] };
+    expect(stationBookingWithOptionsBlocker(cart)).toBe(STATION_BOOKING_WITH_OPTIONS_MESSAGE);
+    expect(findUnscheduledStationLine(cart)).toBe(STATION_BOOKING_WITH_OPTIONS_MESSAGE);
+  });
+
+  it('el mensaje ya no habla de guardar un pedido al agendar', () => {
+    expect(STATION_BOOKING_WITH_OPTIONS_MESSAGE).toContain('adiciones');
+    expect(STATION_BOOKING_WITH_OPTIONS_MESSAGE).not.toContain('pedido guardado');
+  });
+
+  it('al agendar: bloquea si otra línea tiene adiciones, no la línea que se agenda', () => {
+    const cart: any = { linkedOrderId: null, items: [withOptions, plain] };
+    expect(stationBookingWithOptionsBlocker(cart, { scheduling: true })).toBe(
+      STATION_BOOKING_WITH_OPTIONS_MESSAGE,
+    );
+    expect(stationBookingWithOptionsBlocker(cart, { scheduling: true, excludeItemId: 'a' })).toBeNull();
+  });
+
+  it('no bloquea sin adiciones, sin servicio de estación agendado, con reserva ya guardada ni en orden adoptada', () => {
+    expect(stationBookingWithOptionsBlocker({ linkedOrderId: null, items: [scheduled, plain] } as any)).toBeNull();
+    expect(stationBookingWithOptionsBlocker({ linkedOrderId: null, items: [withOptions, plain] } as any)).toBeNull();
+    const saved = { ...scheduled, booking: { ...scheduled.booking, booking_id: 55 } };
+    expect(stationBookingWithOptionsBlocker({ linkedOrderId: null, items: [saved, withOptions] } as any)).toBeNull();
+    expect(stationBookingWithOptionsBlocker({ linkedOrderId: 500, items: [scheduled, withOptions] } as any)).toBeNull();
   });
 });

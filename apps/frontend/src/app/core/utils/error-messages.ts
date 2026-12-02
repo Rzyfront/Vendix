@@ -630,6 +630,19 @@ export const ERROR_MESSAGES: Record<string, string> = {
   STATION_006: 'La atención cambió mientras la editabas o no admite esa acción. Recarga e intenta de nuevo.',
   STATION_007: 'Faltan datos obligatorios del cliente o de la ficha del servicio.',
   STATION_008: 'Ese horario se cruza con otra asignación. Elige otro horario.',
+  // QUI-1089 — reservas que viajan con la orden del POS.
+  POS_BOOKING_SLOT_TAKEN:
+    'El profesional ya tiene una cita en ese horario. Reagenda el servicio en el carrito y vuelve a cobrar.',
+  POS_BOOKING_REQUIRES_CUSTOMER: 'Para agendar un servicio la orden requiere un cliente asignado.',
+  POS_BOOKING_INVALID:
+    'No se pudo agendar el servicio: revisa el servicio, la fecha y el horario (una unidad por cita).',
+  POS_BOOKING_UNAVAILABLE:
+    'No se pudo agendar el servicio con la orden en este momento. Intenta de nuevo o agenda desde Reservas.',
+  POS_BOOKING_ADOPTED_ORDER:
+    'Esta orden ya existe: agrega el servicio a la orden antes de cobrarla.',
+  ORDER_BOOKING_HAS_DEPOSIT:
+    'Esta reserva tiene anticipo; cancélala desde Reservas antes de quitar el servicio de la orden.',
+  BOOKING_ORDER_STORE_001: 'La orden indicada no pertenece a esta tienda.',
   STATION_003: 'El profesional ya tiene ocupado ese horario. Elige otro horario.',
   STATION_011: 'El apartado de tu reserva venció. Vuelve a elegir el horario.',
   STATION_012: 'Este servicio se reserva con una estación: elige un horario con estación disponible.',

@@ -63,6 +63,7 @@ import { OrderHistoryModule } from '../orders/order-history/order-history.module
 
 import { ScheduledOrdersModule } from '../scheduled-orders/scheduled-orders.module';
 import { ProductOptionsModule } from '../product-options/product-options.module';
+import { ServiceAllocationModule } from '../reservations/service-allocation.module';
 @Module({
   imports: [
     ResponseModule,
@@ -73,6 +74,9 @@ import { ProductOptionsModule } from '../product-options/product-options.module'
     ScheduledOrdersModule,
     // Adiciones: precio y snapshot por línea. Sin ciclo.
     ProductOptionsModule,
+    // QUI-1089: reservas por línea creadas dentro de la venta POS. Sin ciclo:
+    // ServiceAllocationModule solo depende de Prisma.
+    ServiceAllocationModule,
     CashPaymentModule,
     CashOnDeliveryPaymentModule,
     StripeModule,

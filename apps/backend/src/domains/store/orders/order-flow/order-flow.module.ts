@@ -32,6 +32,7 @@ import { AccountingModule } from '../../accounting/accounting.module';
 import { OrderHistoryModule } from '../order-history/order-history.module'; // Plan order-truth-and-invoice-tz — único escritor de order_events (sin ciclo: OrderHistoryModule solo importa PrismaModule)
 import { WithholdingTaxModule } from '../../withholding-tax/withholding-tax.module'; // PLAN-pago-multimetodo-pendientes paso 2 — `payment.received` resuelve retención sufrida (sin ciclo: WithholdingTaxModule solo importa Prisma/Response)
 
+import { ServiceAllocationModule } from '../../reservations/service-allocation.module';
 @Module({
   imports: [
     PrismaModule,
@@ -46,6 +47,9 @@ import { WithholdingTaxModule } from '../../withholding-tax/withholding-tax.modu
     WalletModule,
     OrderHistoryModule,
     WithholdingTaxModule,
+    // QUI-1089: OrderLineBookingsService (cancelar la orden cancela sus
+    // reservas). Sin ciclo: ServiceAllocationModule solo depende de Prisma.
+    ServiceAllocationModule,
     // QUI-777: OrderSseService vive en OrdersModule y OrdersModule ya importa
     // OrderFlowModule (línea 54) — ciclo. `forwardRef` rompe el ciclo en DI.
     forwardRef(() => OrdersModule),

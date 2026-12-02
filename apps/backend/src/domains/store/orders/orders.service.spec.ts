@@ -5179,6 +5179,143 @@ describe('OrdersService', () => {
       expect(mockPrismaService.order_items.deleteMany).not.toHaveBeenCalled();
     });
 
+    describe('QUI-1089: servicio agendado en el carrito (PUT items)', () => {
+      const booking = { date: '2030-01-10', start_time: '10:00', end_time: '11:00', provider_id: 5 };
+      const serviceLine = { product_id: 1, product_name: 'Test product', quantity: 1, unit_price: 11900, total_price: 11900 };
+      let lineBookings: {
+        assertBlock: jest.Mock;
+        assertCustomer: jest.Mock;
+        createForOrder: jest.Mock;
+        cancelOrderBookings: jest.Mock;
+        relinkKeptBookings: jest.Mock;
+        announceCreated: jest.Mock;
+      };
+      const arrangeBooking = () => {
+        arrange();
+        mockPrismaService.orders.findFirst.mockResolvedValue({
+          id: 700, store_id: 1, state: 'draft', shipping_cost: '0.00', customer_id: 9,
+        } as any);
+        mockPrismaService.order_items.findMany.mockResolvedValue([
+          { id: 61, product_id: 1, product_variant_id: null },
+        ] as any);
+        lineBookings = {
+          assertBlock: jest.fn(),
+          assertCustomer: jest.fn(),
+          createForOrder: jest.fn().mockResolvedValue([501]),
+          cancelOrderBookings: jest.fn().mockResolvedValue({ cancelled: [], keptWithDeposit: [] }),
+          relinkKeptBookings: jest.fn().mockResolvedValue(undefined),
+          announceCreated: jest.fn().mockResolvedValue(undefined),
+        };
+        (service as any).orderLineBookings = lineBookings;
+      };
+      afterEach(() => {
+        delete (service as any).orderLineBookings;
+        mockPrismaService.order_items.findMany.mockReset();
+      });
+
+      it('crea la reserva de la línea nueva dentro de la transacción que guarda las líneas', async () => {
+        arrangeBooking();
+        await service.updateOrderItems(700, { items: [{ ...serviceLine, booking }] } as any);
+
+        expect(lineBookings.assertCustomer).toHaveBeenCalledWith(9, true);
+        expect(lineBookings.createForOrder).toHaveBeenCalledWith(mockPrismaService, {
+          storeId: 1,
+          orderId: 700,
+          customerId: 9,
+          lines: [{ orderItemId: 61, productId: 1, productVariantId: null, booking }],
+        });
+        expect(mockPrismaService.order_items.create).toHaveBeenCalled();
+      });
+
+      it('si la reserva falla (horario tomado), el PUT falla completo', async () => {
+        arrangeBooking();
+        lineBookings.createForOrder.mockRejectedValue(new VendixHttpException(ErrorCodes.POS_BOOKING_SLOT_TAKEN));
+        await expect(
+          service.updateOrderItems(700, { items: [{ ...serviceLine, booking }] } as any),
+        ).rejects.toMatchObject({ errorCode: 'POS_BOOKING_SLOT_TAKEN' });
+      });
+
+      it('una línea con reserva y booking a la vez se rechaza antes de escribir', async () => {
+        arrangeBooking();
+        await expect(
+          service.updateOrderItems(700, { items: [{ ...serviceLine, booking_id: 3, booking }] } as any),
+        ).rejects.toMatchObject({ errorCode: 'POS_BOOKING_INVALID' });
+        expect(mockPrismaService.order_items.deleteMany).not.toHaveBeenCalled();
+      });
+
+      it('booking.created se anuncia después del commit con las reservas creadas', async () => {
+        arrangeBooking();
+        await service.updateOrderItems(700, { items: [{ ...serviceLine, booking }] } as any);
+        expect(lineBookings.announceCreated).toHaveBeenCalledWith([501], mockPrismaService);
+        expect(lineBookings.announceCreated.mock.invocationCallOrder[0]).toBeGreaterThan(
+          lineBookings.createForOrder.mock.invocationCallOrder[0],
+        );
+      });
+
+      it('P1-1: sin booking_id conservado, cancela las reservas de la orden; las líneas sin reserva se pasan para emparejar', async () => {
+        arrangeBooking();
+        await service.updateOrderItems(700, { items: [{ ...serviceLine, quantity: 2 }] } as any);
+        expect(lineBookings.cancelOrderBookings).toHaveBeenCalledWith(mockPrismaService, {
+          storeId: 1,
+          orderId: 700,
+          keepBookingIds: [],
+          unclaimedLines: [expect.objectContaining({ product_id: 1, quantity: 2 })],
+          rejectWithDeposit: true,
+        });
+        // Cancelled inside the same transaction, before the lines are recreated.
+        expect(lineBookings.cancelOrderBookings.mock.invocationCallOrder[0]).toBeLessThan(
+          mockPrismaService.order_items.create.mock.invocationCallOrder[0],
+        );
+      });
+
+      it('P1-1: la línea que conserva su reserva (sin estación) no se cancela y su reserva apunta a la línea recreada', async () => {
+        arrangeBooking();
+        await service.updateOrderItems(700, { items: [{ ...serviceLine, booking_id: 3 }] } as any);
+        expect(lineBookings.cancelOrderBookings).toHaveBeenCalledWith(mockPrismaService, {
+          storeId: 1,
+          orderId: 700,
+          keepBookingIds: [3],
+          unclaimedLines: [],
+          rejectWithDeposit: true,
+        });
+        expect(lineBookings.relinkKeptBookings).toHaveBeenCalledWith(mockPrismaService, {
+          storeId: 1,
+          orderId: 700,
+          links: [{ bookingId: 3, orderItemId: 61 }],
+        });
+        expect(lineBookings.createForOrder).not.toHaveBeenCalled();
+      });
+
+      it('r2 P1: quitar la línea de una reserva con anticipo rechaza el PUT completo y no recrea líneas', async () => {
+        arrangeBooking();
+        lineBookings.cancelOrderBookings.mockRejectedValue(
+          new VendixHttpException(
+            ErrorCodes.ORDER_BOOKING_HAS_DEPOSIT,
+            'La reserva BKG-1 tiene anticipo; cancélala desde Reservas.',
+          ),
+        );
+        await expect(
+          service.updateOrderItems(700, { items: [{ ...serviceLine, quantity: 2 }] } as any),
+        ).rejects.toMatchObject({ errorCode: 'ORDER_BOOKING_HAS_DEPOSIT' });
+        expect(mockPrismaService.order_items.create).not.toHaveBeenCalled();
+        expect(lineBookings.createForOrder).not.toHaveBeenCalled();
+      });
+
+      it('sin el servicio de reservas inyectado responde POS_BOOKING_UNAVAILABLE (no STATION_012)', async () => {
+        arrangeBooking();
+        delete (service as any).orderLineBookings;
+        await expect(
+          service.updateOrderItems(700, { items: [{ ...serviceLine, booking }] } as any),
+        ).rejects.toMatchObject({ errorCode: 'POS_BOOKING_UNAVAILABLE' });
+      });
+
+      it('sin servicio agendado no se crea ninguna reserva (comportamiento previo)', async () => {
+        arrangeBooking();
+        await service.updateOrderItems(700, { items: [{ ...serviceLine, quantity: 2 }] } as any);
+        expect(lineBookings.createForOrder).not.toHaveBeenCalled();
+      });
+    });
+
     describe('QUI-940: sesión cerrada en PUT items', () => {
       const withClosedSession = async (fn: () => Promise<void>) => {
         const contextSpy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
