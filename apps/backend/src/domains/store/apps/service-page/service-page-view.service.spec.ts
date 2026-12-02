@@ -265,6 +265,76 @@ describe('ServicePageViewService — precio igual al público (apps-booking-deta
     });
   });
 
+  it('QUI-1090 r5-P2-B: la tarjeta del servicio por hora cobra las horas de su duración; el servicio fijo y el producto normal no cambian', async () => {
+    const iva19 = [
+      {
+        is_inclusive: false,
+        tax_categories: { is_inclusive: false, tax_rates: [{ rate: '0.19', is_inclusive: false }] },
+      },
+    ];
+    const findMany = jest
+      .fn()
+      .mockResolvedValueOnce([
+        service(1, 'Asesoría 3 h', {
+          product_type: 'service',
+          service_pricing_type: 'per_hour',
+          service_duration_minutes: 180,
+          base_price: '50000.00',
+          track_inventory: false,
+          product_tax_assignments: [],
+          product_variants: [],
+        }),
+        service(2, 'Asesoría 3 h con IVA', {
+          product_type: 'service',
+          service_pricing_type: 'per_hour',
+          service_duration_minutes: 180,
+          base_price: '50000.00',
+          track_inventory: false,
+          product_tax_assignments: iva19,
+          product_variants: [],
+        }),
+        service(3, 'Corte', {
+          product_type: 'service',
+          service_pricing_type: 'fixed',
+          service_duration_minutes: 180,
+          base_price: '50000.00',
+          track_inventory: false,
+          product_tax_assignments: [],
+          product_variants: [],
+        }),
+      ])
+      .mockResolvedValueOnce([
+        product(9, { product_type: 'physical', base_price: '50000.00' }),
+      ]);
+    const prisma = {
+      products: { findMany },
+      product_price_tier_assignments: { findMany: jest.fn().mockResolvedValue([]) },
+      product_price_tier_overrides: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const promotionEngine = {
+      findActiveAutoPromotionsForProducts: jest.fn().mockResolvedValue(new Map()),
+    };
+    const s3 = { signUrl: jest.fn(async () => undefined) };
+    const view = new ServicePageViewService(prisma as any, s3 as any, storefrontPrice, promotionEngine as any);
+
+    const data = await view.read(7, { featured_service_ids: [], product_ids: [9] });
+
+    const byId = new Map(data.services.map((s) => [s.id, s]));
+    expect(byId.get(1)?.final_price).toBe(150000);
+    expect(byId.get(2)?.final_price).toBe(178500);
+    expect(byId.get(3)?.final_price).toBe(50000);
+    expect(data.products[0]).toMatchObject({ id: 9, final_price: 50000 });
+    // Las tarjetas se leen con los campos del factor, en producto y variante.
+    expect(findMany.mock.calls[0][0].select).toMatchObject({
+      product_type: true,
+      service_pricing_type: true,
+      service_duration_minutes: true,
+      product_variants: {
+        select: expect.objectContaining({ service_pricing_type: true, service_duration_minutes: true }),
+      },
+    });
+  });
+
   it('devuelve todos los servicios en línea sin recortar a 60 para el selector y la selección manual', async () => {
     const many = Array.from({ length: 65 }, (_, i) =>
       service(i + 1, `Servicio ${String(i + 1).padStart(2, '0')}`, {
