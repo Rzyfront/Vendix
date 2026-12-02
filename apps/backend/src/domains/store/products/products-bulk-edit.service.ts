@@ -34,7 +34,11 @@ import {
 // Los enums SIEMPRE desde el módulo hoja: importarlos desde `./dto` (barrel con
 // `export *`) los recibiría `undefined` por el ciclo que swc iza al inicio del
 // módulo compilado. Ver la cabecera de `dto/product-enums.ts`.
-import { ProductState, ProductType } from './dto/product-enums';
+import {
+  PriceAdjustmentOp,
+  ProductState,
+  ProductType,
+} from './dto/product-enums';
 import { BrandActionMode } from './dto/bulk-edit-products.dto';
 import {
   applyUsageNatureRules,
@@ -804,6 +808,8 @@ export class ProductsBulkEditService {
         cost_price: true,
         sale_price: true,
         profit_margin: true,
+        // Guardia de la oferta al ajustar precio base u oferta (r4 P3-3).
+        is_on_sale: true,
       },
     });
     // Factor de compra derivable del catálogo ⇒ la fila falla igual que en el
@@ -990,10 +996,26 @@ export class ProductsBulkEditService {
           Object.assign(productPayload, plan.values);
           const adjustedFields = Object.keys(plan.values);
           if (adjustedFields.length > 0) {
+            // `update()` valida la oferta con el estado que lee ANTES de su
+            // transacción: si el ajuste toca el precio base o el de oferta,
+            // la oferta también viaja en la guardia, para que un cambio
+            // simultáneo de la oferta haga fallar la fila en vez de validarla
+            // con valores viejos.
+            const guardedFields = new Set<string>(adjustedFields);
+            if (
+              guardedFields.has('base_price') ||
+              guardedFields.has('sale_price')
+            ) {
+              guardedFields.add('is_on_sale');
+              if (row.is_on_sale === true) {
+                guardedFields.add('base_price');
+                guardedFields.add('sale_price');
+              }
+            }
             expectedValues = Object.fromEntries(
-              adjustedFields.map((field) => [
+              [...guardedFields].map((field) => [
                 field,
-                (row as Record<string, unknown>)[field],
+                (row as Record<string, unknown>)[field] ?? null,
               ]),
             );
           }
@@ -2692,6 +2714,17 @@ export class ProductsBulkEditService {
         current,
         instruction,
       );
+      // Un porcentaje sobre 0 da 0: la fila avisa que el ajuste pedido no
+      // cambia nada (preview y apply comparten este plan).
+      if (
+        new Prisma.Decimal(current).isZero() &&
+        (instruction.op === PriceAdjustmentOp.INCREASE_PCT ||
+          instruction.op === PriceAdjustmentOp.DECREASE_PCT)
+      ) {
+        warnings.push(
+          `El ${label} está en 0: el ajuste porcentual no lo cambia.`,
+        );
+      }
       const max = new Prisma.Decimal(BULK_ADJUSTABLE_FIELD_MAX[field]);
       if (next.greaterThan(max)) {
         return {

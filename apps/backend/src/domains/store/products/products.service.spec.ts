@@ -1690,7 +1690,7 @@ describe('ProductsService', () => {
         });
 
         expect(mockPrismaService.products.updateMany).toHaveBeenCalledWith({
-          where: { id: 1, cost_price: 600 },
+          where: { id: 1, store_id: 1, cost_price: 600 },
           data: { updated_at: expect.any(Date) },
         });
         expect(mockPrismaService.products.update).toHaveBeenCalled();

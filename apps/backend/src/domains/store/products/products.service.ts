@@ -4823,7 +4823,13 @@ export class ProductsService {
           const expected = options?.expected_values;
           if (expected && Object.keys(expected).length > 0) {
             const guard = await prisma.products.updateMany({
-              where: { id, ...expected } as Prisma.productsWhereInput,
+              // El `tx` es el cliente base (sin scope de tienda): la tienda
+              // va explícita aunque el id ya se validó arriba con scope.
+              where: {
+                ...expected,
+                id,
+                store_id: existingProduct.store_id,
+              } as Prisma.productsWhereInput,
               data: { updated_at: new Date() },
             });
             if (guard.count === 0) {

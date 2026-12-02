@@ -574,6 +574,82 @@ describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)
       );
     });
 
+    // Review #1482 r4 P3-3: ajustar el precio base o el de oferta guarda
+    // también la oferta, que update() valida con lo que leyó antes.
+    it('apply: con oferta activa, ajustar el precio base guarda también la oferta', async () => {
+      prisma.products.findMany.mockResolvedValue([
+        product({ is_on_sale: true, base_price: 1000, sale_price: 800 }),
+      ]);
+      const changes = {
+        price_adjustments: { base_price: { op: 'increase_pct', value: 10 } },
+      };
+      await service.apply(dto([1], changes));
+      expect(productsService.update.mock.calls[0][1]).toEqual({ base_price: 1100 });
+      expect(productsService.update.mock.calls[0][2].expected_values).toEqual({
+        base_price: 1000,
+        is_on_sale: true,
+        sale_price: 800,
+      });
+    });
+
+    it('apply: sin oferta, ajustar el precio base solo guarda el precio y el estado de la oferta', async () => {
+      prisma.products.findMany.mockResolvedValue([
+        product({ is_on_sale: false, base_price: 1000, sale_price: 800 }),
+      ]);
+      const changes = {
+        price_adjustments: { base_price: { op: 'increase_pct', value: 10 } },
+      };
+      await service.apply(dto([1], changes));
+      expect(productsService.update.mock.calls[0][2].expected_values).toEqual({
+        base_price: 1000,
+        is_on_sale: false,
+      });
+    });
+
+    it('apply: ajustar solo el costo no guarda la oferta', async () => {
+      prisma.products.findMany.mockResolvedValue([
+        product({ is_on_sale: true, base_price: 1000, sale_price: 800 }),
+      ]);
+      const changes = {
+        price_adjustments: { cost_price: { op: 'increase_pct', value: 10 } },
+      };
+      await service.apply(dto([1], changes));
+      expect(productsService.update.mock.calls[0][2].expected_values).toEqual({
+        cost_price: 600,
+      });
+    });
+
+    // Review #1482 r4 P3-2: un porcentaje sobre un valor en 0 no cambia nada;
+    // la fila lo avisa, y el apply (mismo plan) no escribe el campo.
+    it.each([
+      ['Subir %', { op: 'increase_pct', value: 10 }],
+      ['Bajar %', { op: 'decrease_pct', value: 10 }],
+    ])('%s sobre un valor en 0 avisa que no cambia', async (_label, instruction) => {
+      prisma.products.findMany.mockResolvedValue([
+        product({ is_on_sale: true, sale_price: 0 }),
+      ]);
+      const changes = { price_adjustments: { sale_price: instruction } };
+      const preview = await service.preview(dto([1], changes));
+      expect(preview.items[0].status).toBe('warning');
+      expect(preview.items[0].message).toContain(
+        'El precio de oferta está en 0: el ajuste porcentual no lo cambia.',
+      );
+      const result = await service.apply(dto([1], changes));
+      expect(productsService.update).not.toHaveBeenCalled();
+      expect(result.results[0]).toMatchObject({ status: 'ok' });
+    });
+
+    it('subir un monto sobre un valor en 0 no lleva el aviso porcentual', async () => {
+      prisma.products.findMany.mockResolvedValue([product({ cost_price: 0 })]);
+      const changes = {
+        price_adjustments: { cost_price: { op: 'increase_amount', value: 50 } },
+      };
+      const preview = await service.preview(dto([1], changes));
+      expect(preview.items[0].message ?? '').not.toContain('ajuste porcentual');
+      await service.apply(dto([1], changes));
+      expect(productsService.update.mock.calls[0][1]).toEqual({ cost_price: 50 });
+    });
+
     // Review #1482 r2 P3-1: con desborde Y otro problema, preview y apply dan
     // el mismo código y texto (el del desborde).
     it('desborde + reservas activas: preview y apply reportan el desborde', async () => {
