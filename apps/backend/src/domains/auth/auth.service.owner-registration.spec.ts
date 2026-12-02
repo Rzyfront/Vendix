@@ -9,6 +9,7 @@ import { AuditService } from '../../common/audit/audit.service';
 import { OnboardingService } from '../organization/onboarding/onboarding.service';
 import { CustomersService } from '../store/customers/customers.service';
 import { DefaultPanelUIService } from '../../common/services/default-panel-ui.service';
+import { ConcurrentSessionsService } from './services/concurrent-sessions.service';
 import { S3Service } from '../../common/services/s3.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
@@ -137,6 +138,8 @@ describe('AuthService - Owner Registration Flow', () => {
         // auth sin motivo. El stub vacío deja pasar la resolución; el ctor
         // debería perder el parámetro.
         { provide: CustomersService, useValue: {} },
+        // Pre-existing gap: AuthService also injects ConcurrentSessionsService.
+        { provide: ConcurrentSessionsService, useValue: {} },
       ],
     }).compile();
 
@@ -281,6 +284,65 @@ describe('AuthService - Owner Registration Flow', () => {
         'test-organization',
       );
       expect(mockAuditService.logCreate).toHaveBeenCalledTimes(2);
+    });
+
+    it('persists intended_plan in user_settings.config next to the panel config', async () => {
+      const mockUser = {
+        id: 1,
+        email: validOwnerData.email,
+        first_name: 'John',
+        last_name: 'Doe',
+        email_verified: false,
+        organization_id: 1,
+        username: 'owner@test.com',
+        user_roles: [{ roles: { name: 'owner', role_permissions: [] } }],
+      };
+      mockPrismaService.organizations.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ slug: 'test-organization' });
+      mockPrismaService.users.findFirst.mockResolvedValue(null);
+      mockPrismaService.roles.findFirst.mockResolvedValue({ id: 1 });
+      mockPrismaService.organizations.create.mockResolvedValue({
+        id: 1,
+        name: 'Test Organization',
+        slug: 'test-organization',
+        email: validOwnerData.email,
+        state: 'draft',
+      });
+      mockPrismaService.users.create.mockResolvedValue(mockUser);
+      mockPrismaService.user_settings.create.mockResolvedValue({});
+      mockPrismaService.user_roles.findFirst.mockResolvedValue(null);
+      mockPrismaService.user_roles.create.mockResolvedValue({});
+      mockPrismaService.users.findUnique.mockResolvedValue(mockUser);
+      mockPrismaService.email_verification_tokens.create.mockResolvedValue({});
+      mockPrismaService.refresh_tokens.create.mockResolvedValue({});
+      mockPrismaService.login_attempts.create.mockResolvedValue({});
+      mockPrismaService.user_settings.findUnique.mockResolvedValue({
+        config: {},
+      });
+
+      await service.registerOwner(
+        {
+          ...validOwnerData,
+          intended_plan: {
+            plan: 'emprendedor',
+            billing_cycle: 'annual',
+            source: 'pricing',
+          },
+        } as any,
+        clientInfo,
+      );
+
+      const created =
+        mockPrismaService.user_settings.create.mock.calls[0][0].data;
+      expect(created.config.panel_ui).toBeDefined();
+      expect(created.config.intended_plan).toMatchObject({
+        plan: 'emprendedor',
+        billing_cycle: 'annual',
+        source: 'pricing',
+        reminder_sent_at: null,
+      });
+      expect(typeof created.config.intended_plan.chosen_at).toBe('string');
     });
 
     it('should throw ConflictException if organization already exists', async () => {

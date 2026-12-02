@@ -5,10 +5,40 @@ import {
   IsString,
   Matches,
   IsIn,
+  MaxLength,
+  ValidateNested,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { IsStrongPassword } from '../../../common/validators/password-policy';
+
+export const INTENDED_PLAN_CYCLES = [
+  'monthly',
+  'quarterly',
+  'semiannual',
+  'annual',
+  'lifetime',
+] as const;
+export const INTENDED_PLAN_SOURCES = ['pricing', 'trial'] as const;
+
+/** Plan the visitor picked on the landing/pricing page (plan code or id). */
+export class IntendedPlanDto {
+  @ApiProperty({ example: 'emprendedor', description: 'Plan code or id' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  plan: string;
+
+  @ApiPropertyOptional({ enum: INTENDED_PLAN_CYCLES })
+  @IsOptional()
+  @IsIn(INTENDED_PLAN_CYCLES as unknown as string[])
+  billing_cycle?: (typeof INTENDED_PLAN_CYCLES)[number];
+
+  @ApiPropertyOptional({ enum: INTENDED_PLAN_SOURCES })
+  @IsOptional()
+  @IsIn(INTENDED_PLAN_SOURCES as unknown as string[])
+  source?: (typeof INTENDED_PLAN_SOURCES)[number];
+}
 
 export class RegisterOwnerDto {
   @ApiProperty({
@@ -77,4 +107,10 @@ export class RegisterOwnerDto {
     message: 'fiscal_scope must be STORE or ORGANIZATION',
   })
   fiscal_scope?: 'STORE' | 'ORGANIZATION';
+
+  @ApiPropertyOptional({ type: IntendedPlanDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => IntendedPlanDto)
+  intended_plan?: IntendedPlanDto;
 }

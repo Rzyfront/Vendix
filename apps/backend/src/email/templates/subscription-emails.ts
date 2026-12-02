@@ -92,6 +92,22 @@ export interface TrialEndingData {
   trialEndsAt?: string; // formatted date
 }
 
+export interface PlanIntentReminderData {
+  firstName?: string;
+  planName: string;
+  billingCycle?: string | null;
+  expiresAt?: string; // formatted date
+  ctaUrl: string;
+}
+
+const CYCLE_LABELS: Record<string, string> = {
+  monthly: 'mensual',
+  quarterly: 'trimestral',
+  semiannual: 'semestral',
+  annual: 'anual',
+  lifetime: 'de por vida',
+};
+
 export interface PaymentConfirmedData {
   invoiceNumber: string;
   amount: string;
@@ -326,6 +342,45 @@ export const SubscriptionEmailTemplates = {
       `\n${NO_REFUND_NOTICE_TEXT}\n\n` +
       `Soporte: ${SUPPORT_EMAIL}`;
     return { subject, html: wrapHtml('Pago confirmado', body), text };
+  },
+
+  /**
+   * plan.intent.reminder.email — the visitor chose a plan, never completed the
+   * purchase and the choice is about to be forgotten (7-day TTL). Gentle tone:
+   * reminds the choice, says until when it is kept and that the free trial
+   * keeps working meanwhile.
+   */
+  planIntentReminder(data: PlanIntentReminderData) {
+    const cycle = data.billingCycle
+      ? (CYCLE_LABELS[data.billingCycle] ?? data.billingCycle)
+      : null;
+    const planLabel = cycle ? `${data.planName} (${cycle})` : data.planName;
+    const subject = `Tu plan ${data.planName} sigue esperándote`;
+    const title = 'Tu plan sigue esperándote';
+    const keepUntil = data.expiresAt
+      ? `Guardamos tu elección hasta el <strong>${data.expiresAt}</strong>.`
+      : 'Guardamos tu elección unos días más.';
+    const keepUntilText = data.expiresAt
+      ? `Guardamos tu elección hasta el ${data.expiresAt}.`
+      : 'Guardamos tu elección unos días más.';
+    const body = `
+      <p style="font-size:18px;font-weight:600;margin-top:0;">Hola${data.firstName ? ' ' + data.firstName : ''},</p>
+      <p>Hace unos días elegiste el plan <strong>${planLabel}</strong> en ${COMPANY_NAME}, pero no alcanzaste a completarlo.</p>
+      <p>${keepUntil} Después de esa fecha tendrás que elegirlo de nuevo.</p>
+      <p style="margin:24px 0;text-align:center;">
+        <a href="${data.ctaUrl}" style="display:inline-block;background:#2F6F4E;color:#FFFFFF;padding:14px 32px;border-radius:8px;text-decoration:none;font-weight:600;font-size:16px;">Completar mi plan</a>
+      </p>
+      <p style="color:#6B7280;font-size:13px;">Mientras tanto puedes seguir usando tu prueba gratis sin ningún compromiso.</p>
+    `;
+    const text =
+      `${subject}\n\n` +
+      `Hola${data.firstName ? ' ' + data.firstName : ''},\n\n` +
+      `Hace unos días elegiste el plan ${planLabel} en ${COMPANY_NAME}, pero no alcanzaste a completarlo.\n` +
+      `${keepUntilText} Después de esa fecha tendrás que elegirlo de nuevo.\n\n` +
+      `Completar mi plan: ${data.ctaUrl}\n\n` +
+      `Mientras tanto puedes seguir usando tu prueba gratis sin ningún compromiso.\n` +
+      `\nSoporte: ${SUPPORT_EMAIL}`;
+    return { subject, html: wrapHtml(title, body), text };
   },
 
   /** trial.ending.email — bucket-aware: 3d/1d/today */

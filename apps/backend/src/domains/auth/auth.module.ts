@@ -1,4 +1,5 @@
 import { Module, MiddlewareConsumer, RequestMethod } from '@nestjs/common';
+import { IntendedPlanService } from './services/intended-plan.service';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { ConfigModule, ConfigService } from '@nestjs/config';
@@ -71,6 +72,7 @@ import { TOKEN_DEFAULTS } from './constants/token.constants';
     EnvironmentSwitchService,
     StreamTicketService,
     ConcurrentSessionsService,
+    IntendedPlanService,
     JwtStrategy,
   ],
   exports: [AuthService, StreamTicketService, JwtStrategy, PassportModule],

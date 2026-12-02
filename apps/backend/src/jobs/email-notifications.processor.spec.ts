@@ -73,6 +73,37 @@ describe('EmailNotificationsProcessor', () => {
     } as unknown as Job<T>;
   }
 
+  describe('plan.intent.reminder.email', () => {
+    it('sends the reminder to the user email with plan, date and CTA', async () => {
+      const job = makeJob('plan.intent.reminder.email', {
+        email: 'ana@example.com',
+        first_name: 'Ana',
+        plan_name: 'Emprendedor',
+        billing_cycle: 'annual',
+        expires_at: '2026-12-09T10:00:00.000Z',
+        cta_url:
+          'https://vendix.com/auth/login?plan=emprendedor&cycle=annual',
+      });
+
+      const result = await processor.process(job);
+
+      expect(result).toEqual({ success: true, sentTo: 'ana@example.com' });
+      const [to, subject, html, text] = sendEmail.mock.calls[0];
+      expect(to).toBe('ana@example.com');
+      expect(subject).toBe('Tu plan Emprendedor sigue esperándote');
+      expect(html).toContain('Completar mi plan');
+      expect(html).toContain('plan=emprendedor&cycle=annual');
+      expect(html).toContain('prueba gratis');
+      expect(text).toContain('Emprendedor');
+    });
+
+    it('skips when the payload is incomplete', async () => {
+      const job = makeJob('plan.intent.reminder.email', { plan_name: 'X' });
+      await expect(processor.process(job)).resolves.toEqual({ success: false });
+      expect(sendEmail).not.toHaveBeenCalled();
+    });
+  });
+
   describe('subscription.welcome.email', () => {
     it('sends a welcome email to the organization email', async () => {
       const job = makeJob('subscription.welcome.email', {
