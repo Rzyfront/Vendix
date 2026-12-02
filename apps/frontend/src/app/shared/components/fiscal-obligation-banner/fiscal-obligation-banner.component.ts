@@ -70,6 +70,15 @@ export const FISCAL_CRITICAL_SNOOZE_MS = DAY_MS;
             <app-icon name="chevron-right" [size]="14" />
           </a>
         }
+        @if (critical()) {
+          <a
+            bannerPrimary
+            [routerLink]="invoicingRoute()"
+            aria-label="Activar facturación electrónica"
+          >
+            Activar
+          </a>
+        }
       </app-dismissible-banner>
     }
   `,

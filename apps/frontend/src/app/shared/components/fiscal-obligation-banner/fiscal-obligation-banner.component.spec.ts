@@ -143,4 +143,53 @@ describe('FiscalObligationBannerComponent CTAs', () => {
     const renewed = await mount(['invoicing', 'payroll']);
     expect(renewed.el.querySelector('.dismissible-banner')).not.toBeNull();
   });
+
+  it('descartado para siempre como sugerencia, vuelve a salir al volverse crítico', async () => {
+    localStorage.setItem(
+      'vendix:banner-dismiss:7:store-3:fiscal-obligation',
+      JSON.stringify({ type: 'forever', at: new Date().toISOString(), version: 'invoicing' }),
+    );
+    const { fixture, el } = await mount(['invoicing']);
+    expect(el.querySelector('.dismissible-banner')).toBeNull();
+    authStub.fiscalStatus.set({
+      invoicing: { detector_signals: { revenue_over_uvt: true } },
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(el.querySelector('.dismissible-banner--warning')).not.toBeNull();
+  });
+
+  it('crítico: el CTA corto «Activar» queda en reposo; informativo: no hay CTA corto', async () => {
+    const info = await mount(['invoicing']);
+    expect(info.el.querySelector('[bannerPrimary]')).toBeNull();
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        { provide: AuthFacade, useValue: authStub },
+      ],
+    });
+    authStub.fiscalStatus.set({
+      invoicing: { detector_signals: { revenue_over_uvt: true } },
+    });
+    const critical = await mount(['invoicing']);
+    const primary = critical.el.querySelector(
+      '.dismissible-banner__primary a[bannerPrimary]',
+    ) as HTMLAnchorElement;
+    expect(primary.textContent?.trim()).toBe('Activar');
+    expect(primary.getAttribute('href')).toBe('/admin/invoicing/activation');
+  });
+
+  it('en el panel de organización el descarte usa org-<id> aunque la sesión traiga tienda', async () => {
+    authStub.selectedAppType.set('ORG_ADMIN');
+    const { fixture, el, expand } = await mount(['payroll']);
+    await expand();
+    (el.querySelector('.dismissible-banner__forever') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(localStorage.getItem('vendix:banner-dismiss:7:org-1:fiscal-obligation')).not.toBeNull();
+    expect(localStorage.getItem('vendix:banner-dismiss:7:store-3:fiscal-obligation')).toBeNull();
+    authStub.selectedAppType.set('STORE_ADMIN');
+  });
 });

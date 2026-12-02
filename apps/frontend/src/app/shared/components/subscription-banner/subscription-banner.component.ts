@@ -85,6 +85,14 @@ function graceDetail(
           {{ copy().ctaText }}
           <app-icon name="chevron-right" [size]="14" />
         </a>
+        <a
+          bannerPrimary
+          [attr.href]="ctaLink()"
+          [attr.aria-label]="copy().ctaText"
+          (click)="onCtaClick($event)"
+        >
+          {{ shortCtaText() }}
+        </a>
       </app-dismissible-banner>
     }
   `,
@@ -238,6 +246,11 @@ export class SubscriptionBannerComponent implements OnInit {
     if (level === 'warning') return 'warning';
     return 'info';
   });
+
+  /** One-word CTA shown at rest on phones (the banner tone is critical). */
+  readonly shortCtaText = computed(() =>
+    this.copy().ctaText.startsWith('Pagar') ? 'Pagar' : this.copy().ctaText,
+  );
 
   readonly detailText = computed(() =>
     [this.copy().detail, this.autoRenewSecondaryNotice()]
