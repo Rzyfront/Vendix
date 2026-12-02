@@ -15,7 +15,8 @@ export interface AiTopupOffer {
   validity_days: number;
 }
 
-export type AiTopupState = 'pending' | 'paid' | 'failed';
+/** `reversed`: paid, then voided/refunded/charged back (tokens no longer count). */
+export type AiTopupState = 'pending' | 'paid' | 'failed' | 'reversed';
 
 export interface AiTopup {
   id: number;
@@ -44,6 +45,8 @@ export interface AiTopupSummary {
 
 /** Backend error when the subscription has no chargeable saved card. */
 export const AI_TOPUP_NO_CARD_ERROR = 'AI_TOPUP_001';
+/** `failure_reason` when Wompi says the saved card is gone or revoked. */
+export const AI_TOPUP_CARD_REVOKED_REASON = 'payment_source_revoked';
 
 /** Approximate tokens per message shown to the customer (R26: 50 M ≈ 250). */
 export const AI_TOKENS_PER_MESSAGE = 200_000;

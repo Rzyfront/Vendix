@@ -22,6 +22,7 @@ import {
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import {
+  AI_TOPUP_CARD_REVOKED_REASON,
   AI_TOPUP_NO_CARD_ERROR,
   AiTopup,
   AiTopupOffer,
@@ -108,11 +109,19 @@ type Step = 'offer' | 'processing' | 'paid' | 'pending' | 'failed' | 'no_card';
               <div class="p-4 bg-amber-100 rounded-full">
                 <app-icon name="credit-card" [size]="32" class="text-amber-600"></app-icon>
               </div>
-              <h3 class="text-lg font-bold text-text-primary">Falta una tarjeta guardada</h3>
-              <p class="text-sm text-text-secondary max-w-xs">
-                La recarga se cobra con la misma tarjeta de tu suscripción.
-                Agrega o actualiza tu tarjeta y vuelve a intentarlo.
-              </p>
+              @if (cardRevoked()) {
+                <h3 class="text-lg font-bold text-text-primary">Tu tarjeta guardada ya no es válida</h3>
+                <p class="text-sm text-text-secondary max-w-xs">
+                  Tu banco la rechazó o la dio de baja. No se cobró nada.
+                  Actualiza tu tarjeta y vuelve a intentarlo.
+                </p>
+              } @else {
+                <h3 class="text-lg font-bold text-text-primary">Falta una tarjeta guardada</h3>
+                <p class="text-sm text-text-secondary max-w-xs">
+                  La recarga se cobra con la misma tarjeta de tu suscripción.
+                  Agrega o actualiza tu tarjeta y vuelve a intentarlo.
+                </p>
+              }
             </div>
           }
           @default {
@@ -191,6 +200,8 @@ export class AiTopupModalComponent {
   readonly busy = signal(false);
   readonly result = signal<AiTopup | null>(null);
   readonly errorMessage = signal<string | null>(null);
+  /** The no_card step was reached because Wompi revoked the saved card. */
+  readonly cardRevoked = signal(false);
 
   readonly tokensLabel = computed(() => formatAiTokens(this.offer().tokens));
   readonly messagesLabel = computed(() => approxAiMessages(this.offer().tokens));
@@ -250,7 +261,15 @@ export class AiTopupModalComponent {
       this.stopPolling();
       this.step.set('paid');
       this.purchased.emit(topup);
-    } else if (topup.state === 'failed') {
+    } else if (
+      topup.state === 'failed' &&
+      topup.failure_reason === AI_TOPUP_CARD_REVOKED_REASON
+    ) {
+      // The saved card is gone: nothing was charged, ask for a new card.
+      this.stopPolling();
+      this.cardRevoked.set(true);
+      this.step.set('no_card');
+    } else if (topup.state === 'failed' || topup.state === 'reversed') {
       this.stopPolling();
       this.errorMessage.set(null);
       this.step.set('failed');
@@ -295,6 +314,7 @@ export class AiTopupModalComponent {
     this.busy.set(false);
     this.result.set(null);
     this.errorMessage.set(null);
+    this.cardRevoked.set(false);
     this.topups
       .getSummary()
       .pipe(takeUntilDestroyed(this.destroyRef))

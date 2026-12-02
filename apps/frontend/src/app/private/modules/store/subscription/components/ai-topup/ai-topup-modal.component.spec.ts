@@ -110,6 +110,24 @@ describe('AiTopupModalComponent', () => {
     expect(fixture.componentInstance.step()).toBe('no_card');
   });
 
+  it('a revoked card closes at once and asks to update the card (not «Pago en confirmación»)', () => {
+    service.purchase.and.returnValue(
+      of({
+        success: true,
+        data: { ...topup('failed'), failure_reason: 'payment_source_revoked' },
+      }),
+    );
+    const fixture = create();
+
+    fixture.componentInstance.buy();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.step()).toBe('no_card');
+    expect(fixture.componentInstance.cardRevoked()).toBeTrue();
+    expect(service.confirm).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain('Tu tarjeta guardada ya no es válida');
+  });
+
   it('reopening the modal starts a new purchase intent (new idempotency key)', () => {
     service.purchase.and.returnValue(of({ success: true, data: topup('failed') }));
     const fixture = create();
