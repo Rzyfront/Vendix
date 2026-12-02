@@ -1,7 +1,7 @@
 import { Component, input, output } from '@angular/core';
 import { IconComponent } from '../../../../../../../shared/components/index';
 import { WorkflowStageType } from '../../../../../../../shared/workflows/contract/workflow-contract';
-import { STAGE_PALETTE, STAGE_TONE } from './canvas.utils';
+import { PaletteEntry, STAGE_PALETTE, STAGE_TONE } from './canvas.utils';
 
 /** MIME type of a palette item being dragged onto the canvas. */
 export const PALETTE_DRAG_TYPE = 'application/x-vendix-stage-type';
@@ -18,7 +18,7 @@ export const PALETTE_DRAG_TYPE = 'application/x-vendix-stage-type';
     <div class="flex flex-col gap-1.5" data-testid="canvas-palette">
       <p class="text-xs text-text-secondary">Arrastra un paso al lienzo, o tócalo para agregarlo.</p>
       <ul class="flex flex-wrap gap-2" aria-label="Tipos de paso">
-        @for (entry of entries; track entry.type) {
+        @for (entry of entries; track entry.id) {
           <li>
             <button
               type="button"
@@ -27,13 +27,17 @@ export const PALETTE_DRAG_TYPE = 'application/x-vendix-stage-type';
               [title]="entry.hint"
               [disabled]="disabled()"
               [attr.aria-label]="'Agregar paso: ' + entry.label + '. ' + entry.hint"
-              (click)="add.emit(entry.type)"
-              (dragstart)="onDragStart($event, entry.type)"
+              [attr.data-testid]="'palette-' + entry.id"
+              (click)="add.emit(entry)"
+              (dragstart)="onDragStart($event, entry.id)"
             >
               <span class="flex h-6 w-6 items-center justify-center rounded-lg" [class]="tone(entry.type)">
                 <app-icon [name]="entry.icon" [size]="14" />
               </span>
               {{ entry.label }}
+              @if (entry.aiTask && aiLocked()) {
+                <span class="rounded-full bg-warning/10 px-1.5 text-[10px] font-semibold text-warning">IA Business</span>
+              }
             </button>
           </li>
         }
@@ -43,15 +47,17 @@ export const PALETTE_DRAG_TYPE = 'application/x-vendix-stage-type';
 })
 export class CanvasPaletteComponent {
   readonly disabled = input(false);
-  readonly add = output<WorkflowStageType>();
+  /** QUI-1094: the plan lacks «Nodos de IA en flujos» (nodes stay visible). */
+  readonly aiLocked = input(false);
+  readonly add = output<PaletteEntry>();
   readonly entries = STAGE_PALETTE;
 
   tone(type: WorkflowStageType): string {
     return STAGE_TONE[type].chip;
   }
 
-  onDragStart(event: DragEvent, type: WorkflowStageType): void {
-    event.dataTransfer?.setData(PALETTE_DRAG_TYPE, type);
+  onDragStart(event: DragEvent, id: string): void {
+    event.dataTransfer?.setData(PALETTE_DRAG_TYPE, id);
     if (event.dataTransfer) event.dataTransfer.effectAllowed = 'copy';
   }
 }

@@ -1,5 +1,7 @@
 import {
   WORKFLOW_AI_FORBIDDEN_INPUT_TYPES,
+  WORKFLOW_AI_MEDIA_INPUT_TYPES,
+  WORKFLOW_AI_MEDIA_TASKS,
   WORKFLOW_AI_OUTPUT_TYPES,
   WORKFLOW_LIMITS,
   WorkflowAiDef,
@@ -18,7 +20,14 @@ export const AI_TASK_OPTIONS: readonly { value: WorkflowAiTask; label: string; h
   { value: 'summarize', label: 'Resumir', hint: 'Resume lo que lee en un texto corto.' },
   { value: 'draft', label: 'Redactar', hint: 'Escribe un borrador, como la respuesta a un cliente.' },
   { value: 'decide', label: 'Decidir rama', hint: 'Elige una opción para que el flujo siga por una rama u otra.' },
+  { value: 'transcribe', label: 'Transcribir audio', hint: 'Convierte la nota de voz de un campo Archivo en texto.' },
+  { value: 'speak', label: 'Voz (texto a audio)', hint: 'Lee en voz alta un texto y guarda el audio en un campo Archivo.' },
 ];
+
+/** QUI-1094: audio tasks read exactly one field and need no instructions. */
+export function isMediaTask(task: WorkflowAiTask): boolean {
+  return WORKFLOW_AI_MEDIA_TASKS.includes(task);
+}
 
 export const AI_ERROR_THEN_OPTIONS = [
   { value: 'continue', label: 'Continuar' },
@@ -31,15 +40,23 @@ export function isSingleOutputTask(task: WorkflowAiTask): boolean {
   return task !== 'extract';
 }
 
+/** Audio tasks read exactly one field; the rest up to maxAiInputs. */
+export function maxInputsFor(task: WorkflowAiTask): number {
+  return isMediaTask(task) ? 1 : WORKFLOW_LIMITS.maxAiInputs;
+}
+
 export function maxOutputsFor(task: WorkflowAiTask): number {
   return isSingleOutputTask(task) ? 1 : WORKFLOW_LIMITS.maxAiOutputs;
 }
 
 /** Fields the AI may read: never file/user, and not the ones it writes or scores. */
 export function allowedInputFields(fields: readonly WorkflowFieldDef[], ai: WorkflowAiDef): WorkflowFieldDef[] {
+  const media = WORKFLOW_AI_MEDIA_INPUT_TYPES[ai.task] as readonly string[] | undefined;
   return fields.filter(
     (f) =>
-      !(WORKFLOW_AI_FORBIDDEN_INPUT_TYPES as readonly string[]).includes(f.type) &&
+      (media
+        ? media.includes(f.type)
+        : !(WORKFLOW_AI_FORBIDDEN_INPUT_TYPES as readonly string[]).includes(f.type)) &&
       !ai.outputs.includes(f.key) &&
       f.key !== ai.confidence_field,
   );
@@ -67,7 +84,10 @@ export function allowedConfidenceFields(fields: readonly WorkflowFieldDef[], ai:
 export function withTask(ai: WorkflowAiDef, task: WorkflowAiTask, fields: readonly WorkflowFieldDef[]): WorkflowAiDef {
   const next: WorkflowAiDef = { ...ai, task };
   const valid = allowedOutputFields(fields, next).map((f) => f.key);
-  return { ...next, outputs: ai.outputs.filter((k) => valid.includes(k)).slice(0, maxOutputsFor(task)) };
+  const outputs = ai.outputs.filter((k) => valid.includes(k)).slice(0, maxOutputsFor(task));
+  const readable = allowedInputFields(fields, { ...next, outputs }).map((f) => f.key);
+  const inputs = ai.inputs.filter((k) => readable.includes(k)).slice(0, maxInputsFor(task));
+  return { ...next, inputs, outputs };
 }
 
 /**
@@ -101,7 +121,7 @@ export function withAiReview(stage: WorkflowStageDef, review: boolean): Workflow
 /** What is still missing for the step to be valid, in plain Spanish (mirrors `AI_STEP_INVALID`). */
 export function aiConfigHints(ai: WorkflowAiDef): string[] {
   const hints: string[] = [];
-  if (ai.instructions.trim().length === 0) hints.push('Escribe las instrucciones del paso.');
+  if (!isMediaTask(ai.task) && ai.instructions.trim().length === 0) hints.push('Escribe las instrucciones del paso.');
   if (ai.inputs.length === 0) hints.push('Elige al menos un campo que la IA lea.');
   if (ai.outputs.length === 0) {
     hints.push(isSingleOutputTask(ai.task) ? 'Elige el campo que escribe la IA.' : 'Elige al menos un campo que escriba la IA.');

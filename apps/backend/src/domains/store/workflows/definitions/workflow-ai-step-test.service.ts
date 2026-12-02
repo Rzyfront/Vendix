@@ -1,7 +1,12 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
-import { WorkflowDefinitionV1, findStage, normalizeDefinition } from '@common/workflows/contract';
+import {
+  WORKFLOW_AI_MEDIA_TASKS,
+  WorkflowDefinitionV1,
+  findStage,
+  normalizeDefinition,
+} from '@common/workflows/contract';
 import {
   WORKFLOW_AI_STEP_APP_KEY,
   WorkflowAiService,
@@ -62,6 +67,13 @@ export class WorkflowAiStepTestService {
     const stage = definition ? findStage(definition, dto.stage_key) : undefined;
     if (!definition || !stage || stage.type !== 'ai' || !stage.ai) {
       throw new VendixHttpException(ErrorCodes.WORKFLOW_AI_STAGE_INVALID);
+    }
+    // QUI-1094: the audio nodes read and write files; there is no sample run.
+    if (WORKFLOW_AI_MEDIA_TASKS.includes(stage.ai.task)) {
+      throw new VendixHttpException(
+        ErrorCodes.WORKFLOW_AI_STAGE_INVALID,
+        'La prueba con datos de ejemplo no está disponible para los nodos de transcripción y voz.',
+      );
     }
     const data = this.checkData(dto.data, stage.ai.inputs);
 

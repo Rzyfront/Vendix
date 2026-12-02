@@ -130,12 +130,19 @@ describe('canvas.utils', () => {
     expect(outcomesOf({ key: 'i', name: 'I', type: 'ai', ai: { ...ai, review: true } })).toEqual(['approve', 'reject']);
   });
 
-  it('el paso de IA está en la paleta con su etiqueta, icono y tono', () => {
-    const entry = STAGE_PALETTE.find((e) => e.type === 'ai');
-    expect(entry?.label).toBe('Paso de IA');
-    expect(entry?.icon).toBe('sparkles');
-    expect(entry?.hint.length).toBeGreaterThan(0);
+  it('QUI-1094: la paleta ofrece los nodos de IA LLM y Decisión IA como pasos de IA con su tarea', () => {
+    const ai = STAGE_PALETTE.filter((e) => e.type === 'ai');
+    expect(ai.map((e) => [e.id, e.label, e.aiTask])).toEqual([
+      ['ai:draft', 'LLM', 'draft'],
+      ['ai:classify', 'Decisión IA', 'classify'],
+      ['ai:transcribe', 'Transcripción', 'transcribe'],
+      ['ai:speak', 'Voz', 'speak'],
+    ]);
+    expect(ai.every((e) => e.hint.length > 0)).toBeTrue();
     expect(STAGE_TONE.ai.chip.length).toBeGreaterThan(0);
+    // Every other type keeps exactly one entry, with a unique id.
+    expect(new Set(STAGE_PALETTE.map((e) => e.id)).size).toBe(STAGE_PALETTE.length);
+    expect(STAGE_PALETTE.find((e) => e.type === 'form')?.id).toBe('form');
   });
 
   describe('connectStages', () => {

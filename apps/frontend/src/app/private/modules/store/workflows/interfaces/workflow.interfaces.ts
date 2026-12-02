@@ -34,6 +34,11 @@ export interface WorkflowDefinitionRow {
   has_unpublished_changes: boolean;
   /** P2.11: a disabled flow starts no new requests; live ones keep going. */
   is_enabled: boolean;
+  /**
+   * QUI-1094: the published version has AI nodes and the plan lacks «Nodos de
+   * IA en flujos». The flow reads as inactive and cannot be switched on.
+   */
+  ai_plan_locked?: boolean;
   updated_at: string;
 }
 

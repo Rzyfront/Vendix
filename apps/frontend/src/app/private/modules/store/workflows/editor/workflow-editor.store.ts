@@ -2,6 +2,7 @@ import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core'
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom, forkJoin } from 'rxjs';
 import {
+  WorkflowAiTask,
   WorkflowDefinitionV1,
   WorkflowFieldDef,
   WorkflowStageDef,
@@ -17,6 +18,7 @@ import { toWorkflowError } from '../utils/workflow-errors.util';
 import {
   EditorTab,
   STAGE_TYPE_LABEL,
+  aiNodeName,
   defaultTypeConfig,
   issueStageKey,
   moveItem,
@@ -292,23 +294,27 @@ export class WorkflowEditorStore {
     }));
   }
 
-  addStage(type: WorkflowStageType): string {
+  /** `aiTask` (QUI-1094): an AI node of the palette, an `ai` stage preset with that task. */
+  addStage(type: WorkflowStageType, aiTask?: WorkflowAiTask): string {
     const draft = this.draft();
     if (!draft) return '';
+    const name = type === 'ai' && aiTask ? aiNodeName(aiTask) : STAGE_TYPE_LABEL[type];
     const key = uniqueKey(
-      STAGE_TYPE_LABEL[type],
+      name,
       draft.stages.map((s) => s.key),
       'etapa',
     );
+    const config = defaultTypeConfig(type, draft.fields);
+    if (type === 'ai' && aiTask && config.ai) config.ai = { ...config.ai, task: aiTask };
     const stage: WorkflowStageDef = {
       key,
-      name: STAGE_TYPE_LABEL[type],
+      name,
       type,
       ...(type === 'end' ? { outcome: 'completed' as const } : {}),
       ...(type === 'form' || type === 'approval' || type === 'review'
         ? { assignee: { kind: 'initiator' as const } }
         : {}),
-      ...defaultTypeConfig(type, draft.fields),
+      ...config,
     };
     this.commit((d) => ({ ...d, stages: [...d.stages, stage] }));
     this.selectStage(key, 'general');

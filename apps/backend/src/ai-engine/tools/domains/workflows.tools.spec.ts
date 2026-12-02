@@ -290,7 +290,10 @@ describe('workflows_schema_reference', () => {
     const out = await call(tool('workflows_schema_reference'));
     expect(out.stage_types).toContain('ai');
     expect(out.stage).toMatch(/ai\?/);
-    expect(out.ai_step.tasks).toEqual(['classify', 'extract', 'summarize', 'draft', 'decide']);
+    expect(out.ai_step.tasks).toEqual(['classify', 'extract', 'summarize', 'draft', 'decide', 'transcribe', 'speak']);
+    // QUI-1094: audio nodes.
+    expect(out.ai_step.media_input_types).toEqual({ transcribe: ['file'], speak: ['text', 'textarea'] });
+    expect(out.ai_step.output_types.speak).toEqual(['file']);
     expect(out.ai_step.output_types.classify).toEqual(['select']);
     expect(out.ai_step.output_types.draft).toEqual(['text', 'textarea']);
     expect(out.ai_step.forbidden_input_types).toEqual(['file', 'user']);

@@ -23,6 +23,8 @@ import {
   aiConfigHints,
   allowedConfidenceFields,
   allowedInputFields,
+  isMediaTask,
+  maxInputsFor,
   allowedOutputFields,
   isSingleOutputTask,
   maxOutputsFor,
@@ -57,7 +59,7 @@ const EMPTY_AI: WorkflowAiDef = { task: 'classify', instructions: '', inputs: []
       <div class="flex flex-col gap-1">
         <app-textarea
           label="Instrucciones"
-          [required]="true"
+          [required]="!media()"
           [rows]="5"
           placeholder="Explica qué debe hacer la IA con los campos que lee."
           [error]="instructionsError()"
@@ -74,7 +76,7 @@ const EMPTY_AI: WorkflowAiDef = { task: 'classify', instructions: '', inputs: []
         [required]="true"
         placeholder="Elige los campos que la IA lee"
         [options]="inputOptions()"
-        [helpText]="'De 1 a ' + maxInputs + ' campos. No se pueden leer los de tipo Archivo ni Persona del equipo.'"
+        [helpText]="inputHint()"
         [ngModel]="ai().inputs"
         (ngModelChange)="setInputs($event)"
       />
@@ -162,7 +164,9 @@ const EMPTY_AI: WorkflowAiDef = { task: 'classify', instructions: '', inputs: []
         </ul>
       }
 
-      <app-stage-ai-test [stage]="stage()" />
+      @if (!media()) {
+        <app-stage-ai-test [stage]="stage()" />
+      }
     </div>
   `,
 })
@@ -180,6 +184,18 @@ export class StageAiConfigComponent {
   readonly ai = computed<WorkflowAiDef>(() => this.stage().ai ?? EMPTY_AI);
   readonly fields = computed(() => this.store.draft()?.fields ?? []);
   readonly single = computed(() => isSingleOutputTask(this.ai().task));
+  /** QUI-1094: transcription / voice node. */
+  readonly media = computed(() => isMediaTask(this.ai().task));
+  readonly inputHint = computed(() => {
+    switch (this.ai().task) {
+      case 'transcribe':
+        return 'Exactamente un campo de tipo Archivo con la nota de voz.';
+      case 'speak':
+        return 'Exactamente un campo de texto que se lee en voz alta.';
+      default:
+        return `De 1 a ${this.maxInputs} campos. No se pueden leer los de tipo Archivo ni Persona del equipo.`;
+    }
+  });
   /** The one output of a single-output task, or null while none is chosen. */
   readonly singleOutput = computed<string | null>(() => this.ai().outputs.at(0) ?? null);
   readonly overLimit = computed(() => this.ai().instructions.length > this.maxInstructions);
@@ -217,7 +233,7 @@ export class StageAiConfigComponent {
   }
 
   setInputs(values: (string | number)[] | null): void {
-    this.patch({ inputs: (values ?? []).map(String).slice(0, this.maxInputs) });
+    this.patch({ inputs: (values ?? []).map(String).slice(0, maxInputsFor(this.ai().task)) });
   }
 
   setSingleOutput(value: string | number | null): void {
