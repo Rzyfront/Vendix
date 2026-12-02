@@ -12,7 +12,10 @@ import {
   input,
   DestroyRef,
 } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
+import { of } from 'rxjs';
+import { catchError, distinctUntilChanged, map, switchMap, tap } from 'rxjs/operators';
+import { extractApiErrorMessage } from '../../../core/utils/api-error-handler';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
 import { IconComponent } from '../icon/icon.component';
@@ -36,6 +39,7 @@ import {
   planPaxLimits,
   planPaxRangeText,
   toPaxCount,
+  type PlanQuoteBody,
 } from '../../utils/plan-quote.util';
 import {
   PlanDeparture,
@@ -383,6 +387,15 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                     <p class="text-text-secondary">Este servicio dura días: solo se elige la fecha de inicio, sin horario.</p>
                   </div>
                 </div>
+              } @else if (eventTime(); as evt) {
+                <!-- An event with a departure time fixes the start; the end follows the duration. -->
+                <div class="md:col-span-5 space-y-1.5" data-testid="scheduler-event-time">
+                  <label class="text-[11px] font-bold text-text-primary uppercase tracking-wider">Hora del evento</label>
+                  <div class="rounded-xl border border-border bg-surface shadow-2xs p-3 space-y-1.5 text-xs">
+                    <p class="font-bold text-text-primary font-mono">{{ evt.start }} – {{ evt.end }}</p>
+                    <p class="text-text-secondary">El evento sale a esta hora; no se elige franja.</p>
+                  </div>
+                </div>
               } @else {
               <!-- Columna Derecha: Timeline del Día (Particionado en 30 minutos) -->
               <div class="md:col-span-5 space-y-1.5">
@@ -500,7 +513,8 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                       min="1"
                       inputmode="numeric"
                       data-testid="scheduler-pax-adults"
-                      class="mt-1 w-full px-3 py-1.5 rounded-xl border border-border bg-surface text-xs focus:outline-none focus:ring-2 focus:ring-primary"
+                      class="mt-1 w-full px-3 py-1.5 rounded-xl border border-border bg-surface text-xs focus:outline-none focus:ring-2 focus:ring-primary disabled:opacity-60"
+                      [disabled]="isPlanReschedule()"
                       [ngModel]="paxAdults()"
                       (ngModelChange)="setPaxAdults($event)"
                     />
@@ -512,7 +526,8 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                       min="0"
                       inputmode="numeric"
                       data-testid="scheduler-pax-children"
-                      class="mt-1 w-full px-3 py-1.5 rounded-xl border border-border bg-surface text-xs focus:outline-none focus:ring-2 focus:ring-primary"
+                      class="mt-1 w-full px-3 py-1.5 rounded-xl border border-border bg-surface text-xs focus:outline-none focus:ring-2 focus:ring-primary disabled:opacity-60"
+                      [disabled]="isPlanReschedule()"
                       [ngModel]="paxChildren()"
                       (ngModelChange)="setPaxChildren($event)"
                     />
@@ -523,11 +538,16 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                     Evento (salida)
                     <select
                       data-testid="scheduler-departure"
-                      class="mt-1 w-full px-3 py-1.5 rounded-xl border border-border bg-surface text-xs focus:outline-none focus:ring-2 focus:ring-primary"
+                      class="mt-1 w-full px-3 py-1.5 rounded-xl border border-border bg-surface text-xs focus:outline-none focus:ring-2 focus:ring-primary disabled:opacity-60"
+                      [disabled]="isPlanReschedule()"
                       [ngModel]="departureIdText()"
                       (ngModelChange)="setDeparture($event)"
                     >
-                      <option value="">Sin evento (salida a demanda)</option>
+                      @if (planDepartureMode() !== 'fixed') {
+                        <option value="">Sin evento (salida a demanda)</option>
+                      } @else {
+                        <option value="" disabled>Elige un evento</option>
+                      }
                       @for (d of availableDepartures(); track d.id) {
                         <option [value]="d.id">
                           {{ d.departure_time ? d.departure_time + ' · ' : '' }}{{ d.seats_available }} cupos
@@ -536,7 +556,12 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                     </select>
                   </label>
                 }
-                @if (paxError(); as err) {
+                @if (isPlanReschedule()) {
+                  <!-- Rescheduling keeps the group, event and price of the saved booking. -->
+                  <p class="text-[11px] text-text-secondary" data-testid="scheduler-reschedule-note">
+                    Al re-agendar se conservan las personas, el evento y el precio. Para cambiarlos, cancela la reserva y agenda de nuevo.
+                  </p>
+                } @else if (paxError(); as err) {
                   <p class="text-[11px] text-red-600" data-testid="scheduler-pax-error">{{ err }}</p>
                 } @else if (quoteLoading()) {
                   <p class="text-[11px] text-text-secondary">Calculando precio…</p>
@@ -545,7 +570,7 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                 } @else if (quote(); as q) {
                   <div class="flex items-center justify-between text-xs" data-testid="scheduler-quote">
                     <span class="text-text-secondary">{{ q.label }}</span>
-                    <span class="font-extrabold text-text-primary">{{ q.price | currency }}</span>
+                    <span class="font-extrabold text-text-primary">{{ q.final_price ?? q.price | currency }}</span>
                   </div>
                 }
               </div>
@@ -1029,8 +1054,8 @@ export class BookingSchedulerModalComponent {
   readonly quote = signal<PlanQuote | null>(null);
   readonly quoteLoading = signal<boolean>(false);
   readonly quoteError = signal<string | null>(null);
-  private quoteRequestKey = '';
   private planLoadedFor: number | null = null;
+  readonly planDepartureMode = signal<string | null>(null);
 
   // ── Computed Service Properties ──
   readonly resolvedProduct = computed<any>(() => {
@@ -1080,13 +1105,30 @@ export class BookingSchedulerModalComponent {
     return planPaxError(this.paxAdults(), this.paxChildren(), min, max);
   });
 
-  /** Open events of the plan on the selected date that still have seats. */
+  /**
+   * Rescheduling a saved plan booking: only date/time/provider/notes change. People and
+   * event stay as saved (the reschedule body never carries them), so they are read-only
+   * and no new quote is required.
+   */
+  readonly isPlanReschedule = computed<boolean>(() => {
+    const eb = this.existingBooking();
+    return this.isPackage() && !!(eb?.booking_id ?? eb?.id);
+  });
+
+  /** Event of the booking being rescheduled: always offered, even when it is full. */
+  private readonly ownDepartureId = computed<number | null>(() => {
+    if (!this.isPlanReschedule()) return null;
+    const n = Number(this.existingBooking()?.departure_id);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  });
+
+  /** Open events of the plan on the selected date that still have seats (or the booking's own). */
   readonly availableDepartures = computed<PlanDeparture[]>(() => {
     const day = this.date();
+    const own = this.ownDepartureId();
     return this.planDepartures().filter(
       (d) =>
-        d.status === 'open' &&
-        d.seats_available > 0 &&
+        (d.id === own || (d.status === 'open' && d.seats_available > 0)) &&
         String(d.departure_date).slice(0, 10) === day,
     );
   });
@@ -1098,9 +1140,24 @@ export class BookingSchedulerModalComponent {
     return this.availableDepartures().some((d) => d.id === n) ? n : null;
   });
 
+  /**
+   * Chosen event with a departure time: the booking starts then and lasts the service
+   * duration (the server stores that time anyway), so no slot is picked.
+   */
+  readonly eventTime = computed<{ start: string; end: string } | null>(() => {
+    const id = this.departureId();
+    if (id == null) return null;
+    const start = this.planDepartures().find((d) => d.id === id)?.departure_time;
+    if (!start) return null;
+    const hhmm = String(start).slice(0, 5);
+    return { start: hhmm, end: addMinutes(hhmm, this.durationMinutes()) };
+  });
+
   /** A package is configured once the group fits the plan and the server returned a price. */
   readonly isPlanConfigured = computed<boolean>(() => {
     if (!this.isPackage()) return true;
+    // Rescheduling keeps the saved group and price: nothing to quote again.
+    if (this.isPlanReschedule()) return true;
     return this.paxError() === null && this.quote() !== null && !this.quoteLoading();
   });
 
@@ -1523,6 +1580,7 @@ export class BookingSchedulerModalComponent {
             this.planMinPax.set(plan?.plan_min_pax ?? null);
             this.planMaxPax.set(plan?.plan_max_pax ?? null);
             this.planDepartures.set(plan?.departures ?? []);
+            this.planDepartureMode.set(plan?.plan_departure_mode ?? null);
             this.applyMinAdults();
           },
           error: () => this.applyMinAdults(),
@@ -1543,51 +1601,66 @@ export class BookingSchedulerModalComponent {
       }
     });
 
-    // Server quote: every change of people/date/event asks the server again.
-    effect(() => {
-      if (!this.isPackage()) return;
+    // Server quote: every change of people/date/event asks the server again; a newer
+    // request cancels the previous one (switchMap), so a late answer never wins.
+    const quoteRequest = computed<{ key: string; pid: number; body: PlanQuoteBody } | null>(() => {
+      if (!this.isPackage() || this.isPlanReschedule()) return null;
       const pid = this.serviceId();
       const date = this.date();
+      if (!pid || !date || this.paxError() !== null) return null;
       const adults = toPaxCount(this.paxAdults());
       const children = toPaxCount(this.paxChildren());
       const departureId = this.departureId();
-      if (!pid || !date || this.paxError() !== null) {
-        this.quote.set(null);
-        this.quoteError.set(null);
-        this.quoteLoading.set(false);
-        this.quoteRequestKey = '';
-        return;
-      }
       const variantId = this.productVariantId() ?? this.cartItem()?.variant_id ?? this.existingBooking()?.product_variant_id ?? null;
-      const key = `${pid}|${date}|${adults}|${children}|${departureId ?? ''}|${variantId ?? ''}`;
-      if (key === this.quoteRequestKey) return;
-      this.quoteRequestKey = key;
-      this.quoteLoading.set(true);
-      this.quoteError.set(null);
-      this.servicePlans
-        .quote(pid, {
+      return {
+        key: `${pid}|${date}|${adults}|${children}|${departureId ?? ''}|${variantId ?? ''}`,
+        pid,
+        body: {
           date,
           departure_id: departureId ?? undefined,
           pax_adults: adults,
           pax_children: children,
           ...(variantId ? { product_variant_id: Number(variantId) } : {}),
-        })
-        .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe({
-          next: (q) => {
-            if (this.quoteRequestKey !== key) return;
-            this.quote.set(q);
-            this.quoteLoading.set(false);
-          },
-          error: (err) => {
-            if (this.quoteRequestKey !== key) return;
-            this.quote.set(null);
-            this.quoteLoading.set(false);
-            this.quoteError.set(
-              err?.error?.message?.message ?? err?.error?.message ?? 'No se pudo calcular el precio del plan.',
-            );
-          },
-        });
+        },
+      };
+    });
+    toObservable(quoteRequest)
+      .pipe(
+        distinctUntilChanged((a, b) => (a?.key ?? '') === (b?.key ?? '')),
+        tap((req) => {
+          this.quoteError.set(null);
+          this.quoteLoading.set(req !== null);
+          if (req === null) this.quote.set(null);
+        }),
+        switchMap((req) =>
+          req === null
+            ? of(null)
+            : this.servicePlans.quote(req.pid, req.body).pipe(
+                map((quote) => ({ quote, error: null as string | null })),
+                catchError((err) =>
+                  of({
+                    quote: null,
+                    error: extractApiErrorMessage(err) || 'No se pudo calcular el precio del plan.',
+                  }),
+                ),
+              ),
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((result) => {
+        if (result === null) return;
+        this.quote.set(result.quote);
+        this.quoteError.set(result.error);
+        this.quoteLoading.set(false);
+      });
+
+    // An event with a departure time fixes the slot: start = event time, end = start + duration.
+    effect(() => {
+      this.date();
+      const evt = this.eventTime();
+      if (!evt) return;
+      this.startTime.set(evt.start);
+      this.endTime.set(evt.end);
     });
 
     effect(() => {

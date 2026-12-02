@@ -306,6 +306,33 @@ describe('BookingComponent — planes: personas, evento y cotización (S14)', ()
 
   afterEach(() => sessionStorage.removeItem('pending_bookings'));
 
+  it('PR #1510 r3 P2-3: un evento con hora solo acepta la franja de esa hora (con profesional o estación)', () => {
+    const hourly = {
+      ...plan,
+      booking_mode: 'provider_required',
+      service_duration_minutes: 240,
+      service_duration_unit: 'hour',
+    };
+    const sheet = {
+      ...planSheet,
+      is_multi_day: false,
+      duration_days: 1,
+      duration_nights: null,
+      duration_minutes: 240,
+      duration_unit: 'hour',
+      departures: [{ id: 9, departure_date: '2030-01-20', departure_time: '06:30', seats_available: 4, price: null }],
+    };
+    const c = create(hourly, sheet);
+    c.onDepartureSelected(sheet.departures[0]);
+    expect(c.eventDepartureTime()).toBe('06:30');
+
+    c.onSlotSelected({ start_time: '10:00', end_time: '14:00' } as any);
+    expect(c.selectedSlot()).toBeNull();
+
+    c.onSlotSelected({ start_time: '06:30', end_time: '10:30' } as any);
+    expect(c.selectedSlot()?.start_time).toBe('06:30');
+  });
+
   it('arranca con los adultos en el mínimo del plan y valida el máximo', () => {
     const c = create(plan);
 

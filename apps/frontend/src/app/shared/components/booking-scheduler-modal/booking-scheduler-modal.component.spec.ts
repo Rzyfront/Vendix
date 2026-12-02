@@ -150,7 +150,7 @@ describe('BookingSchedulerModalComponent — paquetes de grupo con personas y co
   let quoteBodies: any[];
   let plan: Record<string, unknown>;
 
-  const create = (product: Record<string, unknown>) => {
+  const create = (product: Record<string, unknown>, existingBooking: Record<string, unknown> | null = null) => {
     quoteBodies = [];
     TestBed.configureTestingModule({
       imports: [BookingSchedulerModalComponent],
@@ -181,6 +181,7 @@ describe('BookingSchedulerModalComponent — paquetes de grupo con personas y co
     }).overrideComponent(BookingSchedulerModalComponent, { set: { template: '' } });
     const fixture = TestBed.createComponent(BookingSchedulerModalComponent);
     fixture.componentRef.setInput('product', product);
+    if (existingBooking) fixture.componentRef.setInput('existingBooking', existingBooking);
     fixture.detectChanges();
     TestBed.flushEffects();
     return fixture.componentInstance;
@@ -188,6 +189,84 @@ describe('BookingSchedulerModalComponent — paquetes de grupo con personas y co
 
   beforeEach(() => {
     plan = { product_id: 55, plan_min_pax: 2, plan_max_pax: 10, departures: [] };
+  });
+
+  const hourlyPlan = {
+    id: 55,
+    name: 'Pasa día',
+    service_pricing_type: 'package',
+    requires_booking: true,
+    booking_mode: 'free_booking',
+    service_duration_minutes: 240,
+    service_duration_unit: 'hour',
+  };
+  const event = (extra: Record<string, unknown> = {}) => ({
+    id: 9,
+    product_id: 55,
+    departure_date: '2030-01-15',
+    departure_time: '06:30',
+    status: 'open',
+    seats_available: 6,
+    ...extra,
+  });
+
+  it('PR #1510 r3 P2-3: un evento con hora fija el inicio y el fin (sin franja)', () => {
+    plan = { ...plan, plan_departure_mode: 'fixed', departures: [event()] };
+    const c = create(hourlyPlan);
+    let emitted: any = null;
+    c.scheduled.subscribe((payload) => (emitted = payload));
+    c.onSelectDate('2030-01-15');
+    c.onSelectTimeSlot('10:00');
+    c.setDeparture('9');
+    TestBed.flushEffects();
+
+    expect(c.eventTime()).toEqual({ start: '06:30', end: '10:30' });
+    expect(c.startTime()).toBe('06:30');
+    expect(c.endTime()).toBe('10:30');
+    expect(c.planDepartureMode()).toBe('fixed');
+    c.onFinalConfirm();
+    expect(emitted.start_time).toBe('06:30');
+    expect(emitted.end_time).toBe('10:30');
+    expect(emitted.departure_id).toBe(9);
+  });
+
+  it('PR #1510 r3 P2-4/P2-5: re-agendar un plan conserva personas y evento aunque el evento esté lleno, sin cotizar', () => {
+    plan = { ...plan, plan_departure_mode: 'fixed', departures: [event({ seats_available: 0 })] };
+    const c = create(hourlyPlan, {
+      id: 301,
+      product_id: 55,
+      date: '2030-01-15',
+      start_time: '06:30',
+      end_time: '10:30',
+      pax_adults: 3,
+      pax_children: 1,
+      departure_id: 9,
+    });
+    let emitted: any = null;
+    c.scheduled.subscribe((payload) => (emitted = payload));
+    TestBed.flushEffects();
+
+    expect(c.isPlanReschedule()).toBeTrue();
+    expect(c.availableDepartures().map((d) => d.id)).toEqual([9]);
+    expect(c.departureId()).toBe(9);
+    expect(c.isPlanConfigured()).toBeTrue();
+    expect(c.isDateTimeConfigured()).toBeTrue();
+    expect(quoteBodies).toEqual([]);
+
+    c.onFinalConfirm();
+    expect(emitted.booking_id).toBe(301);
+    expect(emitted.pax_adults).toBe(3);
+    expect(emitted.pax_children).toBe(1);
+    expect(emitted.departure_id).toBe(9);
+    expect(emitted.quoted_price).toBeUndefined();
+  });
+
+  it('una línea del carrito sin reserva guardada sigue pudiendo cambiar personas (no es re-agendar)', () => {
+    const c = create(hourlyPlan, { date: '2030-01-15', start_time: '09:00', pax_adults: 2, pax_children: 0 });
+    TestBed.flushEffects();
+
+    expect(c.isPlanReschedule()).toBeFalse();
+    expect(quoteBodies.length).toBeGreaterThan(0);
   });
 
   it('un paquete arranca con los adultos en el mínimo del plan y cotiza en el servidor', () => {

@@ -291,6 +291,17 @@ export class BookingComponent implements OnInit {
       : null;
   });
 
+  /**
+   * Departure time (HH:mm) of the chosen event, when it has one: the booking starts then
+   * (the server stores that time), so a station/provider slot must start at that time too.
+   */
+  readonly eventDepartureTime = computed<string | null>(() => {
+    const id = this.departureId();
+    if (id == null) return null;
+    const time = this.planDepartures().find((d) => d.id === id)?.departure_time;
+    return time ? String(time).slice(0, 5) : null;
+  });
+
   /** Variant chips: "4 horas · $120.000". A station-rate price depends on the schedule, so it is not shown here. */
   readonly variantChips = computed(() =>
     this.variants().map((variant) => ({
@@ -692,11 +703,21 @@ export class BookingComponent implements OnInit {
   // --- Step 3: Slot selection ---
 
   onSlotSelected(slot: BookingSlot): void {
+    const eventTime = this.eventDepartureTime();
+    if (eventTime && String(slot.start_time).slice(0, 5) !== eventTime) {
+      this.toast.error(`Este evento sale a las ${this.formatTime(eventTime)}: elige ese horario.`);
+      return;
+    }
     this.selectedSlot.set(slot);
     this.currentStep.set(this.confirmStep);
   }
 
   selectFreeBookingTime(slot: { time: string; endTime: string }): void {
+    const eventTime = this.eventDepartureTime();
+    if (eventTime && slot.time.slice(0, 5) !== eventTime) {
+      this.toast.error(`Este evento sale a las ${this.formatTime(eventTime)}: elige ese horario.`);
+      return;
+    }
     this.freeBookingTime.set(slot.time);
     this.freeBookingEndTime.set(slot.endTime);
     this.currentStep.set(2);

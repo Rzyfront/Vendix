@@ -279,6 +279,12 @@
               </div>
             </div>
           } @else {
+            @if (eventDepartureTime(); as eventTime) {
+              <!-- The event fixes the start: only its time can be booked. -->
+              <p class="selected-date-label" data-testid="booking-event-time-hint">
+                Este evento sale a las {{ formatTime(eventTime) }}: elige ese horario.
+              </p>
+            }
             <!-- SlotGridComponent: verde/rojo + iconos + pluralización cupos -->
             <app-slot-grid
               [productId]="productId()"
@@ -474,7 +480,7 @@
                 <span class="summary-label">Precio</span>
                 <span class="summary-value price">
                   @if (planQuote(); as quote) {
-                    {{ quote.price | currency }}
+                    {{ quote.final_price ?? quote.price | currency }}
                     <small class="plan-quote-label">{{ quote.label }}</small>
                   } @else if (planQuoting()) {
                     Calculando…
