@@ -13,6 +13,7 @@ describe('PlatformWebhookController — bitácora', () => {
   let validatorMock: any;
   let subscriptionWebhookMock: any;
   let webhookLogMock: any;
+  let aiTopupsMock: any;
   let envBackup: string | undefined;
 
   /** Orden real de invocación, para probar «la fila se escribe ANTES». */
@@ -43,10 +44,22 @@ describe('PlatformWebhookController — bitácora', () => {
       }),
     };
 
+    aiTopupsMock = {
+      verifyWebhook: jest.fn(async (body: any) => ({
+        valid: true,
+        reference: body.data.transaction.reference,
+      })),
+      handleWebhookEvent: jest.fn(async () => {
+        callOrder.push('handleWebhookEvent');
+        return null;
+      }),
+    };
+
     controller = new PlatformWebhookController(
       validatorMock,
       subscriptionWebhookMock,
       webhookLogMock,
+      aiTopupsMock,
     );
   });
 
@@ -193,6 +206,61 @@ describe('PlatformWebhookController — bitácora', () => {
     expect(subscriptionWebhookMock.handleWompiEvent).toHaveBeenCalledTimes(1);
     expect(webhookLogMock.finalize).toHaveBeenCalledWith(null, {
       outcome: 'processed',
+    });
+  });
+
+  // ── Cuotas de IA T7 (review r1, P2-1): recargas de IA ─────────────────────
+  describe('recarga de IA (vendix_aitopup_…)', () => {
+    const topupRef = 'vendix_aitopup_5_1700000000000_ab12cd34';
+
+    it('se enruta a AiTopupService ANTES del validador SaaS y se sella processed', async () => {
+      const res = await controller.handleWompi(wompiBody({ reference: topupRef }), {});
+
+      expect(res).toEqual({ received: true });
+      expect(validatorMock.validate).not.toHaveBeenCalled();
+      expect(subscriptionWebhookMock.handleWompiEvent).not.toHaveBeenCalled();
+      expect(aiTopupsMock.handleWebhookEvent).toHaveBeenCalledWith(topupRef);
+      expect(callOrder).toEqual(['record', 'handleWebhookEvent', 'finalize']);
+      expect(webhookLogMock.record).toHaveBeenCalledWith(
+        expect.objectContaining({ outcome: 'acked_error', signatureValid: true }),
+      );
+      expect(webhookLogMock.finalize).toHaveBeenCalledWith(7, { outcome: 'processed' });
+    });
+
+    it('firma inválida → acked_invalid con motivo propio, sin tocar el negocio', async () => {
+      aiTopupsMock.verifyWebhook.mockResolvedValue({ valid: false, reason: 'bad_signature' });
+
+      const res = await controller.handleWompi(wompiBody({ reference: topupRef }), {});
+
+      expect(res).toEqual({ received: true });
+      expect(aiTopupsMock.handleWebhookEvent).not.toHaveBeenCalled();
+      expect(webhookLogMock.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          outcome: 'acked_invalid',
+          signatureValid: false,
+          validationReason: 'ai_topup_bad_signature',
+        }),
+      );
+    });
+
+    it('si el negocio lanza, ACK 200 y la fila queda acked_error con el error', async () => {
+      aiTopupsMock.handleWebhookEvent.mockRejectedValue(new Error('db down'));
+
+      const res = await controller.handleWompi(wompiBody({ reference: topupRef }), {});
+
+      expect(res).toEqual({ received: true });
+      expect(webhookLogMock.finalize).toHaveBeenCalledWith(
+        7,
+        expect.objectContaining({ outcome: 'acked_error' }),
+      );
+    });
+
+    it('una referencia SaaS sigue el camino de siempre y nunca toca las recargas', async () => {
+      await controller.handleWompi(wompiBody(), {});
+
+      expect(aiTopupsMock.verifyWebhook).not.toHaveBeenCalled();
+      expect(validatorMock.validate).toHaveBeenCalledTimes(1);
+      expect(subscriptionWebhookMock.handleWompiEvent).toHaveBeenCalledTimes(1);
     });
   });
 });

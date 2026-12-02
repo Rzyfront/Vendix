@@ -13391,7 +13391,7 @@ model store_ai_topups {
   tokens_used            Int       @default(0)
   amount                 Decimal   @db.Decimal(12, 2)
   currency               String    @default("COP") @db.VarChar(3)
-  /// pending | paid | failed
+  /// pending | paid | failed | reversed (paid, then voided/refunded/charged back)
   state                  String    @default("pending") @db.VarChar(16)
   idempotency_key        String    @db.VarChar(128)
   reference              String    @unique @db.VarChar(128)

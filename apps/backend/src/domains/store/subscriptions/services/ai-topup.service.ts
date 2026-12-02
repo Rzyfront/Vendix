@@ -10,6 +10,7 @@ import {
   WompiEnvironment,
   WompiTransactionData,
   WompiTransactionStatus,
+  WompiWebhookEvent,
 } from '../../payments/processors/wompi/wompi.types';
 import {
   DecryptedCreds,
@@ -21,14 +22,34 @@ import {
   renewalEligiblePmWhere,
 } from '../renewal-eligibility.contract';
 import {
+  AI_TOPUP_ALLOWED_SUBSCRIPTION_STATES,
   AI_TOPUP_OFFER,
   AI_TOPUP_PENDING_ORPHAN_MS,
+  AI_TOPUP_RECONCILE_BATCH,
+  AI_TOPUP_RECONCILE_MIN_AGE_MS,
   AI_TOPUP_REFERENCE_PREFIX,
+  AiTopupReversalReason,
 } from '../config/ai-topup.config';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export type AiTopupState = 'pending' | 'paid' | 'failed';
+/**
+ * `reversed`: a credited top-up whose payment was voided, refunded or charged
+ * back. Its unused tokens stop counting; tokens already spent stay recorded
+ * (never a negative balance) and the case is logged for support.
+ */
+export type AiTopupState = 'pending' | 'paid' | 'failed' | 'reversed';
+
+/** Stable failure reason when the saved card is gone / revoked (P2-3). */
+export const AI_TOPUP_PAYMENT_SOURCE_REVOKED = 'payment_source_revoked';
+
+/** Result of checking a platform webhook that carries a top-up reference. */
+export type AiTopupWebhookCheck =
+  | { valid: true; reference: string }
+  | {
+      valid: false;
+      reason: 'no_reference' | 'no_platform_creds' | 'bad_signature' | 'validation_error';
+    };
 
 /** Shape the panel reads. Never exposes gateway payloads or card data. */
 export interface AiTopupView {
@@ -73,11 +94,18 @@ type TopupRow = {
   expires_at: Date | null;
   created_at: Date;
   failure_reason: string | null;
+  metadata?: Prisma.JsonValue | null;
 };
 
 /** What the gateway says about one charge, normalized. */
 type GatewayOutcome =
-  | { kind: 'approved'; transactionId: string; amountInCents: number | null }
+  | {
+      kind: 'approved';
+      transactionId: string;
+      amountInCents: number | null;
+      /** When Wompi says the charge happened (null = unknown → detection time). */
+      paidAt: Date | null;
+    }
   | { kind: 'rejected'; transactionId: string | null; reason: string }
   | { kind: 'pending'; transactionId: string | null }
   | { kind: 'unknown'; reason: string };
@@ -98,6 +126,14 @@ type GatewayOutcome =
  *    expired leftovers simply stop counting (they are worth zero).
  *  - Consumption locks the store's live rows (`FOR UPDATE`), draws from the
  *    earliest-expiring first and never goes below zero (also a DB CHECK).
+ *  - Asynchronous charges settle through the platform webhook (routed by
+ *    the `vendix_aitopup_` prefix), the panel and a 5-minute cron; the 30
+ *    days run from Wompi's own payment time.
+ *  - A definitive rejection (revoked card, pre-charge validation error)
+ *    closes the row at once; only a truly unknown outcome stays pending.
+ *  - A paid top-up whose charge is later voided / refunded / charged back is
+ *    `reversed`: its unused tokens stop counting, spent ones stay recorded
+ *    (never negative), and the case is logged for support.
  *
  * The charge reuses the subscription's own saved card (same eligibility
  * predicate as the renewal charge) and the platform Wompi credentials, but
@@ -246,6 +282,205 @@ export class AiTopupService {
   }
 
   // ------------------------------------------------------------------
+  // Asynchronous confirmation (P2-1): platform webhook + cron
+  // ------------------------------------------------------------------
+
+  /** True when a Wompi reference belongs to an AI top-up. */
+  static isTopupReference(reference: unknown): reference is string {
+    return (
+      typeof reference === 'string' &&
+      reference.startsWith(AI_TOPUP_REFERENCE_PREFIX)
+    );
+  }
+
+  /**
+   * Verifies a platform Wompi webhook with the PLATFORM events secret (the
+   * same credentials that charged the top-up). Never throws.
+   */
+  async verifyWebhook(body: unknown): Promise<AiTopupWebhookCheck> {
+    try {
+      const event = body as WompiWebhookEvent;
+      const reference = event?.data?.transaction?.reference;
+      if (!AiTopupService.isTopupReference(reference)) {
+        return { valid: false, reason: 'no_reference' };
+      }
+      const creds = await this.platformGw.getActiveCredentials('wompi');
+      if (!creds) return { valid: false, reason: 'no_platform_creds' };
+      const client = this.wompiClientFactory.getClient(
+        'platform-webhook',
+        this.toWompiConfig(creds),
+      );
+      if (!client.validateWebhookSignature(event)) {
+        return { valid: false, reason: 'bad_signature' };
+      }
+      return { valid: true, reference };
+    } catch (err) {
+      this.logger.error(
+        `AI_TOPUP_WEBHOOK_VALIDATION_ERROR: ${err instanceof Error ? err.message : err}`,
+      );
+      return { valid: false, reason: 'validation_error' };
+    }
+  }
+
+  /**
+   * Handles a VERIFIED top-up webhook. The payload is only a trigger: the
+   * outcome is re-read from Wompi by reference (Wompi signs only a few
+   * fields, so the reference/status in the body are not trusted alone).
+   *  - pending row  → same reconciliation as the panel (credit / fail).
+   *  - paid row     → if Wompi now reports the credited transaction VOIDED,
+   *                   the top-up is reversed (P2-2).
+   * Returns null when the reference matches no top-up (logged, ACKed).
+   */
+  async handleWebhookEvent(
+    reference: string,
+    now: Date = new Date(),
+  ): Promise<AiTopupView | null> {
+    const row = (await this.prisma.store_ai_topups.findUnique({
+      where: { reference },
+    })) as TopupRow | null;
+    if (!row) {
+      this.logger.warn(`AI_TOPUP_WEBHOOK_UNKNOWN_REFERENCE reference=${reference}`);
+      return null;
+    }
+    if (row.state === 'pending') {
+      return this.toView(await this.reconcileRow(row, now));
+    }
+    if (row.state === 'paid' && row.gateway_transaction_id) {
+      const txns = await this.lookupByReference(row.reference);
+      const credited = txns?.find(
+        (t) => String(t.id) === row.gateway_transaction_id,
+      );
+      if (credited?.status === WompiTransactionStatus.VOIDED) {
+        return this.reverse(
+          row.id,
+          { reason: 'voided', source: 'gateway', note: credited.status_message ?? null },
+          now,
+        );
+      }
+    }
+    return this.toView(row);
+  }
+
+  /**
+   * Cron entry point: re-checks every pending top-up (any store) old enough
+   * not to race its own in-flight charge, so a charge approved after the
+   * modal closed is credited even if nobody opens the panel again.
+   */
+  async reconcilePending(now: Date = new Date()): Promise<{
+    checked: number;
+    settled: number;
+  }> {
+    const rows = (await this.prisma.store_ai_topups.findMany({
+      where: {
+        state: 'pending',
+        created_at: { lte: new Date(now.getTime() - AI_TOPUP_RECONCILE_MIN_AGE_MS) },
+      },
+      orderBy: { id: 'asc' },
+      take: AI_TOPUP_RECONCILE_BATCH,
+    })) as TopupRow[];
+
+    let settled = 0;
+    for (const row of rows) {
+      try {
+        const after = await this.reconcileRow(row, now);
+        if (after.state !== 'pending') settled += 1;
+      } catch (err) {
+        this.logger.error(
+          `AI_TOPUP_RECONCILE_FAILED topupId=${row.id}: ${err instanceof Error ? err.message : err}`,
+        );
+      }
+    }
+    return { checked: rows.length, settled };
+  }
+
+  // ------------------------------------------------------------------
+  // Reversal (P2-2): voided / refunded / charged back after crediting
+  // ------------------------------------------------------------------
+
+  /**
+   * Marks a PAID top-up as reversed. Conservative by design:
+   *  - its unused tokens stop counting at once (balance and consume only
+   *    read `paid` rows);
+   *  - tokens already spent stay recorded as spent — the store's balance is
+   *    never driven negative and nothing is clawed back from the plan;
+   *  - if part of it was already spent the case is logged as
+   *    AI_TOPUP_REVERSED_AFTER_CONSUMPTION and kept in `metadata.reversal`
+   *    for support to decide (no automatic debt or charge is invented).
+   * Idempotent: reversing an already reversed top-up returns it unchanged.
+   * The row is locked so a concurrent `consume` cannot slip in between.
+   */
+  async reverse(
+    topupId: number,
+    input: {
+      reason: AiTopupReversalReason;
+      source: 'gateway' | 'superadmin';
+      note?: string | null;
+      actorUserId?: number | null;
+    },
+    now: Date = new Date(),
+  ): Promise<AiTopupView> {
+    const result = await this.prisma.$transaction(
+      async (tx: Prisma.TransactionClient) => {
+        const locked = await tx.$queryRaw<Array<{ id: number }>>(Prisma.sql`
+          SELECT id FROM store_ai_topups WHERE id = ${topupId} FOR UPDATE`);
+        if (!locked.length) {
+          throw new VendixHttpException(ErrorCodes.AI_TOPUP_002);
+        }
+        const row = (await tx.store_ai_topups.findUnique({
+          where: { id: topupId },
+        })) as TopupRow;
+        if (row.state === 'reversed') return { row, changed: false };
+        if (row.state !== 'paid') {
+          throw new VendixHttpException(ErrorCodes.AI_TOPUP_004, undefined, {
+            state: row.state,
+          });
+        }
+
+        const previous =
+          row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
+            ? (row.metadata as Prisma.JsonObject)
+            : {};
+        const forfeited = Math.max(0, row.tokens_purchased - row.tokens_used);
+        const updated = (await tx.store_ai_topups.update({
+          where: { id: topupId },
+          data: {
+            state: 'reversed',
+            failure_reason: input.reason,
+            updated_at: now,
+            metadata: {
+              ...previous,
+              reversal: {
+                reason: input.reason,
+                source: input.source,
+                note: input.note ? String(input.note).slice(0, 500) : null,
+                actor_user_id: input.actorUserId ?? null,
+                reversed_at: now.toISOString(),
+                tokens_used_at_reversal: row.tokens_used,
+                tokens_forfeited: forfeited,
+              },
+            },
+          },
+        })) as TopupRow;
+        return { row: updated, changed: true };
+      },
+    );
+
+    const row = result.row;
+    if (result.changed) {
+      const msg =
+        `topupId=${row.id} storeId=${row.store_id} reason=${input.reason} ` +
+        `source=${input.source} used=${row.tokens_used} purchased=${row.tokens_purchased} ` +
+        `txn=${row.gateway_transaction_id}`;
+      if (row.tokens_used > 0) {
+        this.logger.error(`AI_TOPUP_REVERSED_AFTER_CONSUMPTION ${msg}`);
+      } else {
+        this.logger.warn(`AI_TOPUP_REVERSED ${msg}`);
+      }
+    }
+    return this.toView(row);
+  }
+
+  // ------------------------------------------------------------------
   // Purchase
   // ------------------------------------------------------------------
 
@@ -279,10 +514,19 @@ export class AiTopupService {
     // 3. Same payment method as the subscription.
     const subscription = await this.prisma.store_subscriptions.findUnique({
       where: { store_id: storeId },
-      select: { id: true },
+      select: { id: true, state: true },
     });
     if (!subscription) {
       throw new VendixHttpException(ErrorCodes.SUBSCRIPTION_001);
+    }
+    // P3-3: never sell tokens the store could not use (AI is blocked in
+    // these subscription states).
+    if (!AI_TOPUP_ALLOWED_SUBSCRIPTION_STATES.has(String(subscription.state))) {
+      throw new VendixHttpException(
+        ErrorCodes.AI_TOPUP_003,
+        'Tu suscripción no está activa. Reactívala para poder recargar IA.',
+        { subscription_state: subscription.state },
+      );
     }
 
     const candidates = await this.prisma.subscription_payment_methods.findMany({
@@ -367,12 +611,22 @@ export class AiTopupService {
       });
       outcome = this.outcomeFromChargeResult(result);
     } catch (err) {
-      // Timeout / network: the charge may or may not exist. Stay pending and
-      // let reconciliation (by reference) decide. Never credit, never fail.
-      outcome = {
-        kind: 'unknown',
-        reason: err instanceof Error ? err.message : 'charge error',
-      };
+      if (err instanceof VendixHttpException) {
+        // WompiProcessor only rethrows its own validation errors, raised
+        // BEFORE any request to the gateway: no charge exists, close now.
+        outcome = {
+          kind: 'rejected',
+          transactionId: null,
+          reason: 'charge_not_attempted',
+        };
+      } else {
+        // Timeout / network: the charge may or may not exist. Stay pending
+        // and let reconciliation (by reference) decide. Never credit.
+        outcome = {
+          kind: 'unknown',
+          reason: err instanceof Error ? err.message : 'charge error',
+        };
+      }
     }
 
     return this.toView(await this.applyOutcome(row, outcome, now));
@@ -387,6 +641,7 @@ export class AiTopupService {
     status: string;
     transactionId?: string;
     message?: string;
+    errorCode?: string;
     gatewayResponse?: unknown;
   }): GatewayOutcome {
     const txn = (result.gatewayResponse ?? null) as Partial<WompiTransactionData> | null;
@@ -398,10 +653,22 @@ export class AiTopupService {
         transactionId,
         amountInCents:
           typeof txn?.amount_in_cents === 'number' ? txn.amount_in_cents : null,
+        paidAt: this.gatewayPaidAt(txn),
       };
     }
     if (result.status === 'pending') {
       return { kind: 'pending', transactionId };
+    }
+    // P2-3: Wompi answered that the saved card is gone or revoked (404 /
+    // INVALID_PAYMENT_SOURCE). With or without a transaction id this is final
+    // and nothing was charged: close the row now with a stable reason the
+    // panel turns into «actualiza tu tarjeta».
+    if (result.status === 'failed' && result.errorCode === 'PAYMENT_SOURCE_REVOKED') {
+      return {
+        kind: 'rejected',
+        transactionId,
+        reason: AI_TOPUP_PAYMENT_SOURCE_REVOKED,
+      };
     }
     // A rejection is only final when the gateway itself answered (it has a
     // transaction). A processor-side error without one is an unknown outcome.
@@ -423,6 +690,7 @@ export class AiTopupService {
           transactionId: String(txn.id),
           amountInCents:
             typeof txn.amount_in_cents === 'number' ? txn.amount_in_cents : null,
+          paidAt: this.gatewayPaidAt(txn),
         };
       case WompiTransactionStatus.PENDING:
         return { kind: 'pending', transactionId: String(txn.id) };
@@ -465,14 +733,17 @@ export class AiTopupService {
           },
         });
       } else {
+        // R28: the 30 days run from the moment Wompi took the money, not from
+        // when we happened to notice it. Clamped to [row creation, now].
+        const paidAt = this.clampPaidAt(outcome.paidAt, row.created_at, now);
         const credited = await this.prisma.store_ai_topups.updateMany({
           where: { id: row.id, state: 'pending' },
           data: {
             state: 'paid',
             gateway_transaction_id: outcome.transactionId,
-            purchased_at: now,
+            purchased_at: paidAt,
             expires_at: new Date(
-              now.getTime() + AI_TOPUP_OFFER.validity_days * DAY_MS,
+              paidAt.getTime() + AI_TOPUP_OFFER.validity_days * DAY_MS,
             ),
             failure_reason: null,
             updated_at: now,
@@ -518,23 +789,8 @@ export class AiTopupService {
   private async reconcileRow(row: TopupRow, now: Date): Promise<TopupRow> {
     if (row.state !== 'pending') return row;
 
-    const creds = await this.platformGw.getActiveCredentials('wompi');
-    if (!creds) return row;
-
-    let txns: WompiTransactionData[];
-    try {
-      const client = this.wompiClientFactory.getClient(
-        'platform-ai-topup',
-        this.toWompiConfig(creds),
-      );
-      const response = await client.getTransactionsByReference(row.reference);
-      txns = response?.data ?? [];
-    } catch (err) {
-      this.logger.warn(
-        `AI_TOPUP_RECONCILE_LOOKUP_FAILED topupId=${row.id}: ${err instanceof Error ? err.message : err}`,
-      );
-      return row;
-    }
+    const txns = await this.lookupByReference(row.reference);
+    if (!txns) return row;
 
     const approved = txns.find((t) => t.status === WompiTransactionStatus.APPROVED);
     const latest = txns.reduce<WompiTransactionData | null>(
@@ -555,6 +811,44 @@ export class AiTopupService {
       return row;
     }
     return this.applyOutcome(row, this.outcomeFromTransaction(txn), now);
+  }
+
+  /** Wompi's own payment time: `finalized_at`, else `created_at`. */
+  private gatewayPaidAt(
+    txn: (Partial<WompiTransactionData> & { finalized_at?: string | null }) | null,
+  ): Date | null {
+    const raw = txn?.finalized_at ?? txn?.created_at ?? null;
+    if (!raw) return null;
+    const at = new Date(raw);
+    return Number.isNaN(at.getTime()) ? null : at;
+  }
+
+  /** A payment cannot predate its own row nor happen in the future. */
+  private clampPaidAt(paidAt: Date | null, createdAt: Date, now: Date): Date {
+    if (!paidAt) return now;
+    if (paidAt.getTime() > now.getTime()) return now;
+    if (paidAt.getTime() < createdAt.getTime()) return createdAt;
+    return paidAt;
+  }
+
+  private async lookupByReference(
+    reference: string,
+  ): Promise<WompiTransactionData[] | null> {
+    const creds = await this.platformGw.getActiveCredentials('wompi');
+    if (!creds) return null;
+    try {
+      const client = this.wompiClientFactory.getClient(
+        'platform-ai-topup',
+        this.toWompiConfig(creds),
+      );
+      const response = await client.getTransactionsByReference(reference);
+      return response?.data ?? [];
+    } catch (err) {
+      this.logger.warn(
+        `AI_TOPUP_LOOKUP_FAILED reference=${reference}: ${err instanceof Error ? err.message : err}`,
+      );
+      return null;
+    }
   }
 
   private async findOwned(storeId: number, topupId: number): Promise<TopupRow> {
@@ -581,7 +875,10 @@ export class AiTopupService {
       purchased_at: row.purchased_at,
       expires_at: row.expires_at,
       created_at: row.created_at,
-      failure_reason: row.state === 'failed' ? row.failure_reason : null,
+      failure_reason:
+        row.state === 'failed' || row.state === 'reversed'
+          ? row.failure_reason
+          : null,
     };
   }
 

@@ -24,9 +24,34 @@ export const AI_TOPUP_OFFER: Readonly<AiTopupOffer> = Object.freeze({
 });
 
 /** Wompi reference prefix. Not SaaS-invoice shaped on purpose: the platform
- * invoice webhook ignores it, so a top-up can never touch an invoice. */
+ * webhook routes it to `AiTopupService` BEFORE the SaaS validator, so a
+ * top-up can never touch an invoice. */
 export const AI_TOPUP_REFERENCE_PREFIX = 'vendix_aitopup_';
 
 /** A pending top-up with no gateway transaction found after this long was
  * never charged and is closed as failed. */
 export const AI_TOPUP_PENDING_ORPHAN_MS = 60 * 60 * 1000;
+
+/** The cron only reconciles pending rows older than this, so it never races
+ * a purchase whose charge request is still in flight. */
+export const AI_TOPUP_RECONCILE_MIN_AGE_MS = 2 * 60 * 1000;
+
+/** Pending rows reconciled per cron tick (one gateway lookup each). */
+export const AI_TOPUP_RECONCILE_BATCH = 50;
+
+/**
+ * Subscription states that may buy a top-up: the ones whose AI access is not
+ * blocked by `SubscriptionAccessService` (active, trial, the grace states and
+ * the transient pending_payment). Suspended, blocked, cancelled, expired,
+ * draft and no_plan stores could not use the tokens they would be paying for.
+ */
+export const AI_TOPUP_ALLOWED_SUBSCRIPTION_STATES: ReadonlySet<string> =
+  new Set(['trial', 'active', 'grace_soft', 'grace_hard', 'pending_payment']);
+
+/** Why a credited top-up stopped counting (P2-2). */
+export const AI_TOPUP_REVERSAL_REASONS = [
+  'voided',
+  'refunded',
+  'chargeback',
+] as const;
+export type AiTopupReversalReason = (typeof AI_TOPUP_REVERSAL_REASONS)[number];

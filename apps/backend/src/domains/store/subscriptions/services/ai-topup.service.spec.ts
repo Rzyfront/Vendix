@@ -28,6 +28,7 @@ type Row = {
   expires_at: Date | null;
   created_at: Date;
   updated_at: Date;
+  metadata?: any;
 };
 
 function matches(row: Row, where: any): boolean {
@@ -47,6 +48,7 @@ function matches(row: Row, where: any): boolean {
     if (cond !== null && typeof cond === 'object' && !(cond instanceof Date)) {
       const c = cond as any;
       if ('gt' in c && !(value && value > c.gt)) return false;
+      if ('lte' in c && !(value && value <= c.lte)) return false;
       continue;
     }
     if (value !== cond) return false;
@@ -71,14 +73,19 @@ function sortRows(rows: Row[], orderBy: any): Row[] {
   });
 }
 
+/** Same CHECK as migrations 20270119100000 + 20270119110000. */
+const STATES = ['pending', 'paid', 'failed', 'reversed'];
+
 function makeDb() {
   const rows: Row[] = [];
   let nextId = 1;
   const uniqueViolation = () => Object.assign(new Error('unique'), { code: 'P2002' });
 
   const table = {
-    findMany: jest.fn(async ({ where, orderBy }: any = {}) =>
-      sortRows(rows.filter((r) => matches(r, where)), orderBy).map((r) => ({ ...r })),
+    findMany: jest.fn(async ({ where, orderBy, take }: any = {}) =>
+      sortRows(rows.filter((r) => matches(r, where)), orderBy)
+        .slice(0, take ?? undefined)
+        .map((r) => ({ ...r })),
     ),
     findFirst: jest.fn(async ({ where, orderBy }: any = {}) => {
       const r = sortRows(rows.filter((x) => matches(x, where)), orderBy)[0];
@@ -123,8 +130,10 @@ function makeDb() {
           : r.tokens_used;
       // Same CHECK as the migration.
       if (used < 0 || used > r.tokens_purchased) throw new Error('check violation');
+      const { tokens_used: _ignored, ...rest } = data;
+      if (rest.state && !STATES.includes(rest.state)) throw new Error('state check violation');
+      Object.assign(r, rest);
       r.tokens_used = used;
-      r.updated_at = data.updated_at ?? r.updated_at;
       return { ...r };
     }),
     updateMany: jest.fn(async ({ where, data }: any) => {
@@ -134,8 +143,13 @@ function makeDb() {
     }),
   };
 
-  // `FOR UPDATE` query of consume(): live rows of the store, earliest expiry.
+  // Two `FOR UPDATE` queries: reverse() locks one row by id; consume() locks
+  // the live rows of the store, earliest expiry first.
   const queryRaw = jest.fn(async (sql: any) => {
+    if (sql.values.length === 1) {
+      const [id] = sql.values as [number];
+      return rows.filter((r) => r.id === id).map((r) => ({ id: r.id }));
+    }
     const [storeId, now] = sql.values as [number, Date];
     return sortRows(
       rows.filter(
@@ -154,8 +168,13 @@ function makeDb() {
   const prisma: any = {
     store_ai_topups: table,
     store_subscriptions: {
+      // Stores 1 and 2 are active; store 3 is cancelled (P3-3).
       findUnique: jest.fn(async ({ where }: any) =>
-        where.store_id === 1 || where.store_id === 2 ? { id: where.store_id * 10 } : null,
+        where.store_id === 1 || where.store_id === 2
+          ? { id: where.store_id * 10, state: 'active' }
+          : where.store_id === 3
+            ? { id: 30, state: 'cancelled' }
+            : null,
       ),
     },
     subscription_payment_methods: {
@@ -237,13 +256,14 @@ function setup() {
   const wompiProcessor = { processPayment: jest.fn() };
   const client = { getTransactionsByReference: jest.fn(async () => ({ data: [] })) };
   const factory = { getClient: jest.fn(() => client) };
+  (client as any).validateWebhookSignature = jest.fn(() => true);
   const service = new AiTopupService(
     db.prisma,
     platformGw as any,
     wompiProcessor as any,
     factory as any,
   );
-  return { ...db, service, wompiProcessor, client, platformGw };
+  return { ...db, service, wompiProcessor, client, platformGw, factory };
 }
 
 describe('AiTopupService — offer (R10, R18)', () => {
@@ -416,7 +436,9 @@ describe('AiTopupService — confirmation of a pending charge', () => {
 
     expect(a.state).toBe('paid');
     expect(b.state).toBe('paid');
-    expect(a.expires_at).toEqual(new Date(later.getTime() + 30 * DAY_MS));
+    // P2-1: the 30 days run from Wompi's payment time, not from detection.
+    expect(a.purchased_at).toEqual(T0);
+    expect(a.expires_at).toEqual(new Date(T0.getTime() + 30 * DAY_MS));
     expect((await service.getActiveBalance(1, later)).tokens).toBe(100_000_000);
   });
 
@@ -524,5 +546,282 @@ describe('AiTopupService.listForStore', () => {
     expect(res.offer.tokens).toBe(100_000_000);
     expect(res.balance.tokens).toBe(100_000_000);
     expect(res.topups).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review r1 corrections (BRIEF-C-FIX1)
+// ---------------------------------------------------------------------------
+
+function pendingResult(id = 'txn-p') {
+  return { success: true, status: 'pending', transactionId: id };
+}
+
+describe('AiTopupService — definitive rejection closes at once (P2-3)', () => {
+  it('a revoked saved card (no transaction id) fails now and does not block the next purchase', async () => {
+    const { service, wompiProcessor, rows } = setup();
+    wompiProcessor.processPayment.mockResolvedValueOnce({
+      success: false,
+      status: 'failed',
+      message: 'Wompi API error: 404',
+      errorCode: 'PAYMENT_SOURCE_REVOKED',
+    });
+
+    const first = await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    expect(first.state).toBe('failed');
+    expect(first.failure_reason).toBe('payment_source_revoked');
+    expect(first.tokens_remaining).toBe(0);
+
+    // A minute later, with the card updated, a new purchase charges again
+    // instead of returning a «Pago en confirmación» for one hour.
+    wompiProcessor.processPayment.mockResolvedValueOnce(approved('txn-2'));
+    const second = await service.purchase(
+      1,
+      { idempotencyKey: 'key-00000002' },
+      new Date(T0.getTime() + 60_000),
+    );
+    expect(wompiProcessor.processPayment).toHaveBeenCalledTimes(2);
+    expect(second.id).not.toBe(first.id);
+    expect(second.state).toBe('paid');
+    expect(rows.filter((r) => r.state === 'pending')).toHaveLength(0);
+  });
+
+  it('a processor validation error raised before any gateway call fails now', async () => {
+    const { service, wompiProcessor } = setup();
+    const { VendixHttpException, ErrorCodes } = jest.requireActual(
+      '../../../../common/errors',
+    );
+    wompiProcessor.processPayment.mockRejectedValue(
+      new VendixHttpException(ErrorCodes.PAYMENT_SOURCE_NOT_FOUND),
+    );
+    const view = await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    expect(view.state).toBe('failed');
+    expect(view.failure_reason).toBe('charge_not_attempted');
+  });
+
+  it('a timeout (charge may exist) still stays pending — never closed blind', async () => {
+    const { service, wompiProcessor } = setup();
+    wompiProcessor.processPayment.mockRejectedValue(new Error('socket hang up'));
+    const view = await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    expect(view.state).toBe('pending');
+  });
+});
+
+describe('AiTopupService — subscription state (P3-3)', () => {
+  it('refuses to sell a top-up to a cancelled subscription, before charging', async () => {
+    const { service, wompiProcessor, rows } = setup();
+    await expect(
+      service.purchase(3, { idempotencyKey: 'key-00000001' }, T0),
+    ).rejects.toMatchObject({ errorCode: 'AI_TOPUP_003' });
+    expect(wompiProcessor.processPayment).not.toHaveBeenCalled();
+    expect(rows).toHaveLength(0);
+  });
+});
+
+describe('AiTopupService — asynchronous confirmation without the panel (P2-1)', () => {
+  it('the gateway payment time is clamped to [row creation, now]', async () => {
+    const { service, wompiProcessor } = setup();
+    // A clock-skewed Wompi time earlier than our own row cannot predate it.
+    const paidAt = new Date(T0.getTime() - 5_000);
+    wompiProcessor.processPayment.mockResolvedValue({
+      ...approved(),
+      gatewayResponse: {
+        id: 'txn-1',
+        status: 'APPROVED',
+        amount_in_cents: 2_500_000,
+        created_at: T0.toISOString(),
+        finalized_at: paidAt.toISOString(),
+      },
+    });
+    const view = await service.purchase(
+      1,
+      { idempotencyKey: 'key-00000001' },
+      T0,
+    );
+    expect(view.purchased_at).toEqual(T0);
+    expect(view.expires_at).toEqual(new Date(T0.getTime() + 30 * DAY_MS));
+  });
+
+  it('the cron credits an approved pending charge with the payment time, even days later', async () => {
+    const { service, wompiProcessor, client } = setup();
+    wompiProcessor.processPayment.mockResolvedValue(pendingResult());
+    await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    const paidAt = new Date(T0.getTime() + 2 * 60_000);
+    client.getTransactionsByReference.mockResolvedValue({
+      data: [
+        {
+          id: 'txn-p',
+          status: 'APPROVED',
+          amount_in_cents: 2_500_000,
+          created_at: T0.toISOString(),
+          finalized_at: paidAt.toISOString(),
+        },
+      ],
+    } as any);
+
+    const threeDaysLater = new Date(T0.getTime() + 3 * DAY_MS);
+    const run = await service.reconcilePending(threeDaysLater);
+
+    expect(run).toEqual({ checked: 1, settled: 1 });
+    const balance = await service.getActiveBalance(1, threeDaysLater);
+    expect(balance.tokens).toBe(100_000_000);
+    expect(balance.next_expires_at).toEqual(new Date(paidAt.getTime() + 30 * DAY_MS));
+  });
+
+  it('the cron leaves a charge that is still in flight (< 2 min) alone', async () => {
+    const { service, wompiProcessor, client } = setup();
+    wompiProcessor.processPayment.mockResolvedValue(pendingResult());
+    await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+
+    const run = await service.reconcilePending(new Date(T0.getTime() + 30_000));
+
+    expect(run).toEqual({ checked: 0, settled: 0 });
+    expect(client.getTransactionsByReference).not.toHaveBeenCalled();
+  });
+
+  it('verifies the webhook with the platform secret and only accepts top-up references', async () => {
+    const { service, client } = setup();
+    const body = (reference: string) => ({
+      event: 'transaction.updated',
+      data: { transaction: { id: 'x', reference, status: 'APPROVED' } },
+      signature: { properties: [], checksum: 'aa' },
+      timestamp: 1,
+    });
+
+    expect(await service.verifyWebhook(body('vendix_saas_1_2_3'))).toEqual({
+      valid: false,
+      reason: 'no_reference',
+    });
+    (client as any).validateWebhookSignature.mockReturnValueOnce(false);
+    expect(await service.verifyWebhook(body('vendix_aitopup_1_2_ab'))).toEqual({
+      valid: false,
+      reason: 'bad_signature',
+    });
+    expect(await service.verifyWebhook(body('vendix_aitopup_1_2_ab'))).toEqual({
+      valid: true,
+      reference: 'vendix_aitopup_1_2_ab',
+    });
+  });
+
+  it('a webhook credits the pending top-up by re-reading Wompi; an unknown reference is a no-op', async () => {
+    const { service, wompiProcessor, client, rows } = setup();
+    wompiProcessor.processPayment.mockResolvedValue(pendingResult());
+    await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    client.getTransactionsByReference.mockResolvedValue({
+      data: [
+        { id: 'txn-p', status: 'APPROVED', amount_in_cents: 2_500_000, created_at: T0.toISOString() },
+      ],
+    } as any);
+
+    const view = await service.handleWebhookEvent(rows[0].reference, new Date(T0.getTime() + 60_000));
+    expect(view?.state).toBe('paid');
+    expect(await service.handleWebhookEvent('vendix_aitopup_9_9_zz', T0)).toBeNull();
+  });
+});
+
+describe('AiTopupService — reversal after crediting (P2-2)', () => {
+  it('a VOIDED webhook for the credited transaction removes the unused balance', async () => {
+    const { service, rows, client } = setup();
+    const paid = addPaid(rows, 1, T0);
+    client.getTransactionsByReference.mockResolvedValue({
+      data: [{ id: paid.gateway_transaction_id, status: 'VOIDED', created_at: T0.toISOString() }],
+    } as any);
+
+    const later = new Date(T0.getTime() + DAY_MS);
+    const view = await service.handleWebhookEvent(paid.reference, later);
+
+    expect(view?.state).toBe('reversed');
+    expect(view?.failure_reason).toBe('voided');
+    expect(view?.tokens_remaining).toBe(0);
+    expect((await service.getActiveBalance(1, later)).tokens).toBe(0);
+    expect(await service.consume(1, 1000, later)).toEqual({ consumed: 0, unconsumed: 1000 });
+  });
+
+  it('a webhook for a paid top-up whose transaction is still APPROVED changes nothing', async () => {
+    const { service, rows, client } = setup();
+    const paid = addPaid(rows, 1, T0);
+    client.getTransactionsByReference.mockResolvedValue({
+      data: [{ id: paid.gateway_transaction_id, status: 'APPROVED', created_at: T0.toISOString() }],
+    } as any);
+    const view = await service.handleWebhookEvent(paid.reference, T0);
+    expect(view?.state).toBe('paid');
+  });
+
+  it('a refund after partial use keeps spent tokens, never goes negative, and logs the case', async () => {
+    const { Logger } = jest.requireActual('@nestjs/common');
+    const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    try {
+      const { service, rows } = setup();
+      const paid = addPaid(rows, 1, T0, 40_000_000);
+      const other = addPaid(rows, 1, new Date(T0.getTime() + DAY_MS));
+
+      const view = await service.reverse(
+        paid.id,
+        { reason: 'refunded', source: 'superadmin', note: 'Wompi refund #1', actorUserId: 9 },
+        new Date(T0.getTime() + 2 * DAY_MS),
+      );
+
+      expect(view.state).toBe('reversed');
+      expect(view.tokens_used).toBe(40_000_000);
+      expect(view.tokens_remaining).toBe(0);
+      expect(rows.find((r) => r.id === paid.id)!.metadata.reversal).toMatchObject({
+        reason: 'refunded',
+        source: 'superadmin',
+        actor_user_id: 9,
+        tokens_used_at_reversal: 40_000_000,
+        tokens_forfeited: 60_000_000,
+      });
+      expect(errorSpy.mock.calls.some((c) => String(c[0]).includes('AI_TOPUP_REVERSED_AFTER_CONSUMPTION'))).toBe(true);
+      // Only the other, untouched top-up still counts.
+      const now = new Date(T0.getTime() + 2 * DAY_MS);
+      expect((await service.getActiveBalance(1, now)).tokens).toBe(other.tokens_purchased);
+
+      // Idempotent.
+      const again = await service.reverse(paid.id, { reason: 'refunded', source: 'superadmin' }, now);
+      expect(again.state).toBe('reversed');
+      expect(again.tokens_used).toBe(40_000_000);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('only a paid top-up can be reversed', async () => {
+    const { service, wompiProcessor } = setup();
+    wompiProcessor.processPayment.mockResolvedValue(pendingResult());
+    const pending = await service.purchase(1, { idempotencyKey: 'key-00000001' }, T0);
+    await expect(
+      service.reverse(pending.id, { reason: 'chargeback', source: 'superadmin' }, T0),
+    ).rejects.toMatchObject({ errorCode: 'AI_TOPUP_004' });
+    await expect(
+      service.reverse(999, { reason: 'chargeback', source: 'superadmin' }, T0),
+    ).rejects.toMatchObject({ errorCode: 'AI_TOPUP_002' });
+  });
+});
+
+describe('AiTopupService — real DB contract behind the fakes (P3-1)', () => {
+  // The concurrency specs above run on an in-memory fake that serializes
+  // transactions. These pin the SQL / migration pieces that give the same
+  // guarantees in Postgres, so the fake cannot drift from the real contract.
+  const fs = jest.requireActual('fs');
+  const path = jest.requireActual('path');
+  const migrations = path.resolve(__dirname, '../../../../../prisma/migrations');
+  const read = (dir: string) => fs.readFileSync(path.join(migrations, dir, 'migration.sql'), 'utf8');
+
+  it('consume locks the live rows FOR UPDATE, earliest expiry first', async () => {
+    const { service, rows, queryRaw } = setup();
+    addPaid(rows, 1, T0);
+    await service.consume(1, 10, T0);
+    const sql = (queryRaw.mock.calls[0][0] as any).strings.join('?');
+    expect(sql).toMatch(/state = 'paid'/);
+    expect(sql).toMatch(/ORDER BY expires_at ASC, id ASC\s+FOR UPDATE/);
+  });
+
+  it('the migrations carry one-pending-per-store, non-negative balance and the state CHECK', () => {
+    const base = read('20270119100000_store_ai_topups');
+    expect(base).toMatch(/UNIQUE INDEX IF NOT EXISTS "store_ai_topups_one_pending_per_store"\s+ON "store_ai_topups"\("store_id"\) WHERE "state" = 'pending'/);
+    expect(base).toMatch(/CHECK \("tokens_used" >= 0 AND "tokens_used" <= "tokens_purchased"\)/);
+    const reversed = read('20270119110000_store_ai_topups_reversed_state');
+    expect(reversed).toMatch(/CHECK \("state" IN \('pending', 'paid', 'failed', 'reversed'\)\)/);
+    expect(reversed).not.toMatch(/\b(UPDATE|DELETE|TRUNCATE|DROP TABLE)\b/);
   });
 });

@@ -7,6 +7,7 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
@@ -50,8 +51,13 @@ export class AiTopupController {
     return this.responseService.success(result, 'AI top-up purchase');
   }
 
-  /** Re-checks a pending top-up with the gateway. */
-  @Permissions('subscriptions:read')
+  /**
+   * Re-checks a pending top-up with the gateway. Write permission (it can
+   * settle the row) and throttled: each call is a Wompi lookup. The modal
+   * polls 8 times in ~32 s, well under the limit.
+   */
+  @Permissions('subscriptions:write')
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post(':id/confirm')
   async confirm(@Param('id', ParseIntPipe) id: number) {
     const result = await this.topups.confirm(this.storeId(), id);

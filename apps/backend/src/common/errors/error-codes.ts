@@ -6453,6 +6453,17 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'AI top-up not found for this store',
   },
+  AI_TOPUP_003: {
+    code: 'AI_TOPUP_003',
+    httpStatus: 409,
+    devMessage:
+      'The subscription state does not allow AI, so a top-up cannot be bought',
+  },
+  AI_TOPUP_004: {
+    code: 'AI_TOPUP_004',
+    httpStatus: 409,
+    devMessage: 'Only a paid AI top-up can be reversed',
+  },
 
   // Partner / reseller
   PARTNER_001: {
