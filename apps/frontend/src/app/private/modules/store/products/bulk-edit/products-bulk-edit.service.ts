@@ -640,15 +640,26 @@ function sumUnconfirmed(
 }
 
 /**
- * `true` si el servidor respondió 4xx: rechazó el lote entero antes de tocar
- * un producto. Sin estado (red caída, timeout) o con 5xx no se puede afirmar.
+ * Estados con los que el servidor rechaza el lote entero antes de tocar un
+ * producto. Otros 4xx (408, 499…) los puede emitir un proxy cuando el backend
+ * ya empezó a escribir, así que no se pueden afirmar.
+ */
+const REJECTED_BEFORE_WRITING_STATUSES: ReadonlySet<number> = new Set([
+  400, 401, 403, 404, 409, 422, 429,
+]);
+
+/**
+ * `true` si el servidor rechazó el lote entero antes de tocar un producto. Sin
+ * estado (red caída, timeout), 5xx u otro 4xx no se puede afirmar.
  */
 function isRejectedBeforeWriting(err: unknown): boolean {
   const status =
     typeof err === 'object' && err !== null
       ? (err as { status?: unknown }).status
       : undefined;
-  return typeof status === 'number' && status >= 400 && status < 500;
+  return (
+    typeof status === 'number' && REJECTED_BEFORE_WRITING_STATUSES.has(status)
+  );
 }
 
 /** Aviso de una fila cuyo lote no se envió porque la sesión terminó. */
@@ -690,9 +701,10 @@ export const BULK_APPLY_UNCONFIRMED_MESSAGE =
  * puede dejar parte ya ajustada; reintentar sumaría el ajuste otra vez. Por eso
  * esas filas salen `unknown` con un aviso propio, y no cuentan como fallidas.
  *
- * Excepción: un 4xx es un rechazo del servidor ANTES de escribir. El apply del
- * backend envuelve cada producto en su propio try/catch y devuelve su error en
- * la fila, así que un 4xx del lote entero solo sale de la validación previa
+ * Excepción: un 400/401/403/404/409/422/429 es un rechazo del servidor ANTES
+ * de escribir. El apply del backend envuelve cada producto en su propio
+ * try/catch y devuelve su error en la fila, así que ese 4xx del lote entero
+ * solo sale de la validación previa
  * (DTO, permisos, categoría archivada, «fijar y ajustar el mismo campo»…).
  * Ahí se muestra el motivo real como fallo llano.
  */

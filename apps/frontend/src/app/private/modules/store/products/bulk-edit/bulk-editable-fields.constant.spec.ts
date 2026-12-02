@@ -472,6 +472,14 @@ describe('Edición masiva — motivo de un fallo', () => {
     ).toBe(curated);
   });
 
+  // Review #1482 r4 P2-1: el aviso de la guardia de ajustes llega a la fila,
+  // no el genérico «El recurso ya existe o esta en conflicto.».
+  it('SYS_CONFLICT_001 muestra el aviso de volver a previsualizar', () => {
+    const message =
+      'El precio de este producto cambió mientras se aplicaba el ajuste. Vuelve a previsualizar.';
+    expect(describeBulkFailure('SYS_CONFLICT_001', message)).toBe(message);
+  });
+
   it('un código no sobrecargado conserva su texto curado', () => {
     const curated = describeBulkFailure('PROD_HAS_RESERVATIONS_001');
     expect(
@@ -538,6 +546,33 @@ describe('QUI-754 — lote de aplicación caído', () => {
     expect(result.unconfirmed).toBeUndefined();
     expect(result.results.map((row) => row.status)).toEqual(['error', 'error']);
     expect(result.results[0].message).not.toBe(BULK_APPLY_UNCONFIRMED_MESSAGE);
+  });
+
+  // Review #1482 r4 P3-4: solo los 4xx de validación previa son un rechazo
+  // seguro; un 408/499 de un proxy puede llegar con el lote ya a medias.
+  [400, 401, 403, 404, 409, 422, 429].forEach((status) => {
+    it(`un ${status} es un rechazo previo a escribir`, () => {
+      const result = buildApplyFallback([1], { status }, {
+        price_adjustments: { base_price: { op: 'increase_pct', value: 10 } },
+      });
+      expect(result.results[0].status).toBe('error');
+      expect(result.unconfirmed).toBeUndefined();
+    });
+  });
+
+  [408, 499, 418].forEach((status) => {
+    it(`un ${status} con ajustes relativos queda sin confirmar`, () => {
+      const result = buildApplyFallback([1, 2], { status }, {
+        price_adjustments: { base_price: { op: 'increase_pct', value: 10 } },
+      });
+      expect(result.unconfirmed).toBe(2);
+      expect(result.failed).toBe(0);
+      expect(result.results.map((row) => row.status)).toEqual([
+        'unknown',
+        'unknown',
+      ]);
+      expect(result.results[0].message).toBe(BULK_APPLY_UNCONFIRMED_MESSAGE);
+    });
   });
 
   it('un objeto de ajustes vacío no cuenta como ajuste relativo', () => {

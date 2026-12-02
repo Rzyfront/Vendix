@@ -437,6 +437,9 @@ const OVERLOADED_FAILURE_CODES: ReadonlySet<string> = new Set([
   'PROD_VALIDATE_001',
   'PROD_TAX_COMBO_001',
   'PROD_SALE_PRICE_001',
+  // El genérico «El recurso ya existe o esta en conflicto.» oculta el aviso
+  // de la guardia de ajustes («El precio … cambió … Vuelve a previsualizar.»).
+  'SYS_CONFLICT_001',
 ]);
 
 /**
