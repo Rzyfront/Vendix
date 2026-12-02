@@ -1351,6 +1351,41 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(reservations.create).not.toHaveBeenCalled();
     });
 
+    it('two plan lines (different variants) on the same event add their people before any order (r2 P3-3)', async () => {
+      mockPlanProduct({ base_price: 0 });
+      const { reservations } = mockBookingLinking();
+      mockOrderCreate(2400000);
+      const variantOf = (id: number) => ({
+        id, product_id: OPEN_SERVICE_ID, price_override: 600000, is_on_sale: false, sale_price: null,
+        service_pricing_type: null, service_duration_minutes: null,
+      });
+      prisma.product_variants.findUnique.mockImplementation(({ where }: any) => Promise.resolve(variantOf(where.id)));
+      servicePlans.resolveBooking.mockImplementation((_p: unknown, input: any) =>
+        Promise.resolve({ ...planResolution, departureId: 9, paxAdults: input.pax_adults, totalPax: input.pax_adults }),
+      );
+      servicePlans.assertDepartureSeats.mockRejectedValue(
+        Object.assign(new Error('no seats'), { errorCode: 'SERVICE_PLAN_008' }),
+      );
+
+      await expect(
+        service.checkout({
+          payment_method_id: 7,
+          items: [
+            { product_id: OPEN_SERVICE_ID, product_variant_id: 81, quantity: 1 },
+            { product_id: OPEN_SERVICE_ID, product_variant_id: 82, quantity: 1 },
+          ],
+          bookings: [
+            { product_id: OPEN_SERVICE_ID, product_variant_id: 81, date: '2026-11-02', pax_adults: 4, departure_id: 9 },
+            { product_id: OPEN_SERVICE_ID, product_variant_id: 82, date: '2026-11-02', pax_adults: 3, departure_id: 9 },
+          ],
+        } as any),
+      ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_008' });
+      expect(servicePlans.assertDepartureSeats).toHaveBeenCalledTimes(1);
+      expect(servicePlans.assertDepartureSeats).toHaveBeenCalledWith(OPEN_SERVICE_ID, 9, 7);
+      expect(prisma.orders.create).not.toHaveBeenCalled();
+      expect(reservations.create).not.toHaveBeenCalled();
+    });
+
     it('M-1: a station_rate line with quantity > 1 is rejected before anything is created', async () => {
       mockStationRateProduct();
       const { reservations } = mockBookingLinking();

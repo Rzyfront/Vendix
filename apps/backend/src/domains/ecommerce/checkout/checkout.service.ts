@@ -260,6 +260,7 @@ export class CheckoutService {
     product: Parameters<ServicePlansService['resolveBooking']>[0] & { name: string },
     item: { product_variant_id?: number | null; product_variant?: PlanVariantFields | null; quantity: unknown },
     bookings: Array<{ product_id: number; product_variant_id?: number | null; date: string; pax_adults?: number; pax_children?: number; departure_id?: number }> | undefined,
+    seatsByDeparture: Map<number, { productId: number; pax: number }>,
   ): Promise<PlanBookingResolution> {
     if (!this.servicePlans) {
       throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_001, 'No se pudo validar el plan de este servicio.');
@@ -292,17 +293,23 @@ export class CheckoutService {
         'Cada plan con un grupo distinto se compra por separado.',
       );
     }
-    // The order is charged before the bookings take their seats: check the seats first, adding
-    // every group of this line that goes on the same event.
-    const paxByDeparture = new Map<number, number>();
+    // The order is charged before the bookings take their seats: every group that goes on the
+    // same event is added up over ALL the cart lines (r2 P3-3) and checked once by
+    // `assertCheckoutPlanSeats` before the order exists.
     for (const r of resolutions) {
       if (r.departureId == null) continue;
-      paxByDeparture.set(r.departureId, (paxByDeparture.get(r.departureId) ?? 0) + r.totalPax);
-    }
-    for (const [departureId, pax] of paxByDeparture) {
-      await this.servicePlans!.assertDepartureSeats(product.id, departureId, pax);
+      const acc = seatsByDeparture.get(r.departureId) ?? { productId: product.id, pax: 0 };
+      acc.pax += r.totalPax;
+      seatsByDeparture.set(r.departureId, acc);
     }
     return resolutions[0];
+  }
+
+  /** Seats of every plan event in the cart, summed over all its lines (r2 P3-3). */
+  private async assertCheckoutPlanSeats(seatsByDeparture: Map<number, { productId: number; pax: number }>): Promise<void> {
+    for (const [departureId, { productId, pax }] of seatsByDeparture) {
+      await this.servicePlans!.assertDepartureSeats(productId, departureId, pax);
+    }
   }
 
   /**
@@ -2376,6 +2383,7 @@ export class CheckoutService {
     // dos líneas del mismo producto en presentaciones distintas y reservaría
     // solo una de las dos.
     const stockUnitsByIndex: Array<number | null> = cart_items.map(() => null);
+    const planSeatsByDeparture = new Map<number, { productId: number; pax: number }>();
 
     const itemsWithTaxes = await Promise.all(
       cart_items.map(async (item, index) => {
@@ -2410,6 +2418,7 @@ export class CheckoutService {
               productWithTaxes as Parameters<ServicePlansService['resolveBooking']>[0] & { name: string },
               item,
               dto.bookings,
+              planSeatsByDeparture,
             )
           : null;
         const resolvedLine = this.storefrontPrice.resolveLine({
@@ -2578,6 +2587,7 @@ export class CheckoutService {
         };
       }),
     );
+    await this.assertCheckoutPlanSeats(planSeatsByDeparture);
 
     const subtotal = this.roundMoney(
       itemsWithTaxes.reduce((sum, item) => sum + item.total_net, 0),
