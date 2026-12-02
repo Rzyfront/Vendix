@@ -309,8 +309,8 @@ export class ProductsBulkEditService {
               of(buildApplyFallback(batch, err, changes, resolveName)),
             ),
             // El interceptor de auth completa SIN emitir cuando la sesión
-            // termina (401 sin renovación): sin esto el lote desaparecía del
-            // informe. Con ajustes relativos queda «sin confirmar» (defensa:
+            // termina (401 sin renovación, o reintento tras renovar que
+            // falla): sin esto el lote desaparecía del informe. Con ajustes relativos queda «sin confirmar» (defensa:
             // no se puede descartar que un reintento haya escrito).
             defaultIfEmpty(
               buildSessionEndedFallback(batch, changes, resolveName),
@@ -674,10 +674,10 @@ export const BULK_APPLY_SESSION_ENDED_MESSAGE =
  *
  * Con valores absolutos el corte se trata como fallo llano: reintentar es
  * inofensivo. Con ajustes RELATIVOS las filas salen «sin confirmar», igual que
- * un lote caído: el interceptor ya propaga el error del reintento tras renovar
- * el token, pero si algún camino futuro completara en vacío después de que la
- * petición llegó al backend, decir «no se aplicó» invitaría a sumar el ajuste
- * dos veces.
+ * un lote caído: el interceptor también completa en vacío cuando falla el
+ * REINTENTO tras renovar el token (409, 5xx, red caída), y ese reintento pudo
+ * llegar al backend y escribir; decir «no se aplicó» invitaría a sumar el
+ * ajuste dos veces.
  */
 export function buildSessionEndedFallback(
   batch: readonly number[],
