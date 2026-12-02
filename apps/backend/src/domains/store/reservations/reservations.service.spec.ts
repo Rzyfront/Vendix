@@ -878,11 +878,13 @@ describe('ReservationsService.confirmHold — hold expirado', () => {
       bookings: {
         findFirst: jest.fn().mockResolvedValue({ ...expired }),
         delete: jest.fn().mockResolvedValue(expired),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
         update: jest.fn().mockResolvedValue(expired),
       },
       products: {
         findFirst: jest.fn().mockResolvedValue({ requires_station }),
       },
+      $executeRaw: jest.fn().mockResolvedValue(1),
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
     };
     const coordinator: any = { releaseBooking: jest.fn().mockResolvedValue(undefined) };
@@ -907,9 +909,26 @@ describe('ReservationsService.confirmHold — hold expirado', () => {
     await expect(service.confirmHold(7)).rejects.toThrow(
       'La reserva temporal ha expirado. Por favor selecciona un horario nuevamente.',
     );
-    expect(prisma.bookings.delete).toHaveBeenCalledWith({ where: { id: 7 } });
+    expect(prisma.bookings.deleteMany).toHaveBeenCalledWith({ where: { id: 7 } });
+    expect(prisma.bookings.delete).not.toHaveBeenCalled();
     expect(prisma.bookings.update).not.toHaveBeenCalled();
     expect(coordinator.releaseBooking).not.toHaveBeenCalled();
+  });
+
+  it('r5 P3-4: hold de plan vencido; solo la confirmación que borra la fila devuelve los cupos y la otra recibe el mensaje amable', async () => {
+    const { service, prisma } = build(false);
+    prisma.bookings.findFirst.mockResolvedValue({
+      id: 7, store_id: 1, product_id: 3, status: 'pending', expires_at: new Date(Date.now() - 60_000),
+      departure_id: 2, pax_adults: 3, pax_children: 1,
+    });
+    // First confirmation claims the row; the concurrent second one finds it already gone.
+    prisma.bookings.deleteMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+
+    await expect(service.confirmHold(7)).rejects.toThrow('La reserva temporal ha expirado');
+    await expect(service.confirmHold(7)).rejects.toThrow('La reserva temporal ha expirado');
+
+    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.bookings.delete).not.toHaveBeenCalled();
   });
 
   it('producto con estación: libera la asignación, cancela y lanza STATION_011', async () => {

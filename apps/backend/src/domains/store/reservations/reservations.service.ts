@@ -59,7 +59,7 @@ import {
   planLineName,
   type PlanVariantFields,
 } from './service-plans/service-plan-pricing.util';
-import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
+import { releasePlanSeatsForBookingInTx, releasePlanSeatsInTx } from './service-plans/service-plan-seats.util';
 import { markPlanLine } from '../orders/utils/plan-line-price.util';
 
 /** A plan line is priced at the plan price as its shelf price (inclusive tax inside). */
@@ -1317,10 +1317,16 @@ export class ReservationsService {
 
     if (booking.expires_at && new Date(booking.expires_at) < new Date()) {
       if (!product?.requires_station) {
-        // A plan hold returns its seats before the row disappears.
+        // A plan hold returns its seats with the row. r5 P3-4: the delete is a conditional
+        // claim, so two concurrent confirmations of the same expired hold do not end in a 500
+        // (P2025) and only the one that deleted the row returns its seats.
         await this.prisma.$transaction(async (tx) => {
-          await releasePlanSeatsForBookingInTx(tx, id);
-          await tx.bookings.delete({ where: { id } });
+          const held = await tx.bookings.findFirst({
+            where: { id },
+            select: { store_id: true, departure_id: true, pax_adults: true, pax_children: true },
+          });
+          const { count } = await tx.bookings.deleteMany({ where: { id } });
+          if (count === 1 && held) await releasePlanSeatsInTx(tx, held);
         });
         throw new BadRequestException(
           'La reserva temporal ha expirado. Por favor selecciona un horario nuevamente.',
