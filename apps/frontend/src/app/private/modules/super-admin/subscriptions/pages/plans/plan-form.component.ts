@@ -90,6 +90,9 @@ interface PlanFormControls {
   auto_accounting_enabled: FormControl<boolean>;
   /** QUI-1093: empty = unlimited concurrent sessions. */
   max_concurrent_sessions: FormControl<number | null>;
+  /** cuotas-ia-planes: AI tier + tokens per month (week/5 h derived). */
+  ai_tier: FormControl<'esencial' | 'potenciada' | 'turbo'>;
+  ai_monthly_tokens: FormControl<number>;
   sort_order: FormControl<number>;
   is_default: FormControl<boolean>;
 }
@@ -385,6 +388,30 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
               ></app-input>
             </div>
           </div>
+
+          <!-- cuotas-ia-planes: AI tier and tokens per month -->
+          <div class="bg-surface rounded-card border border-border p-4 md:p-6 space-y-4">
+            <h2 class="text-sm font-semibold text-text-primary uppercase tracking-wide">
+              Cupo de IA
+            </h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <app-selector
+                label="Nivel de IA"
+                formControlName="ai_tier"
+                [options]="aiTierOptions"
+                [required]="true"
+                helpText="Insignia que ve la tienda en sus planes."
+              ></app-selector>
+              <app-input
+                label="Tokens de IA al mes"
+                type="number"
+                [min]="0"
+                formControlName="ai_monthly_tokens"
+                [control]="form.get('ai_monthly_tokens')"
+                helperText="La semana (35 %) y cada 5 horas (10 %) se calculan solas, redondeadas hacia abajo. 50.000.000 ≈ 250 mensajes. 0 = sin IA."
+              ></app-input>
+            </div>
+          </div>
         }
 
         @if (activeTab() === 'incluye') {
@@ -611,6 +638,13 @@ export class PlanFormComponent {
     { value: 'undefined', label: 'Sin definir — no restringe' },
   ];
 
+  /** cuotas-ia-planes: badge texts approved by Rafael (R6), no emojis (R25). */
+  readonly aiTierOptions = [
+    { value: 'esencial', label: 'IA Esencial' },
+    { value: 'potenciada', label: 'IA x5 Potenciada' },
+    { value: 'turbo', label: 'IA x10 Turbo' },
+  ];
+
   readonly planStateOptions = [
     { value: 'draft', label: 'Borrador' },
     { value: 'active', label: 'Activo' },
@@ -678,6 +712,13 @@ export class PlanFormComponent {
     max_concurrent_sessions: this.fb.control<number | null>(null, [
       Validators.min(1),
       Validators.max(1000),
+    ]),
+    // cuotas-ia-planes: a new plan starts in IA Esencial (column defaults).
+    ai_tier: this.fb.nonNullable.control<'esencial' | 'potenciada' | 'turbo'>('esencial'),
+    ai_monthly_tokens: this.fb.nonNullable.control(50_000_000, [
+      Validators.required,
+      Validators.min(0),
+      Validators.max(2_000_000_000),
     ]),
     sort_order: this.fb.nonNullable.control(0, [Validators.min(0)]),
     is_default: this.fb.nonNullable.control(false),
@@ -850,6 +891,8 @@ export class PlanFormComponent {
             vex_editor_enabled: plan.vex_editor_enabled !== false,
             auto_accounting_enabled: plan.auto_accounting_enabled === true,
             max_concurrent_sessions: plan.max_concurrent_sessions ?? null,
+            ai_tier: plan.ai_tier ?? 'esencial',
+            ai_monthly_tokens: plan.ai_monthly_tokens ?? 50_000_000,
             sort_order: plan.sort_order ?? 0,
             is_default: plan.is_default,
           },

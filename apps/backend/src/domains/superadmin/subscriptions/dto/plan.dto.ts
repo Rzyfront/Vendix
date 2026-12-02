@@ -21,6 +21,10 @@ import {
   AI_CAPABILITIES,
   AI_ON_LIMIT_MODES,
 } from '../../../store/subscriptions/types/ai-capabilities';
+import {
+  AI_POOL_MAX_VALUE,
+  AI_POOL_TIERS,
+} from '../../../store/subscriptions/types/ai-pool';
 
 /**
  * T12 — one AI capability of the plan (`plan_ai_entitlements` row). The pair
@@ -246,6 +250,24 @@ export class CreatePlanDto {
   @Min(1)
   @Max(1000)
   max_concurrent_sessions?: number | null;
+
+  /**
+   * AI pool (cuotas-ia-planes): badge of the plan. Omitted on create = the
+   * column default ('esencial'); omitted on update keeps the stored value.
+   */
+  @IsOptional()
+  @IsIn(AI_POOL_TIERS as unknown as string[])
+  ai_tier?: string;
+
+  /**
+   * AI pool: tokens per billing month. 0 = no AI. Week (35 %) and 5 h (10 %)
+   * are derived, rounded down. Omitted = column default / kept.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(AI_POOL_MAX_VALUE)
+  ai_monthly_tokens?: number;
 
   @IsOptional()
   @IsBoolean()

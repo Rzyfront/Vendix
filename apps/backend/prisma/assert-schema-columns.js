@@ -375,6 +375,10 @@ const REQUIRED_COLUMNS = [
   // Cuotas de IA · T5 (20270119110000): cada paso de IA de un flujo escribe su
   // costo; el reporte de costos de Súper Admin lo lee.
   'workflow_ai_usage.cost_usd',
+  // cuotas-ia-planes F1 — bolsa de IA por plan (20270121090000): todo SELECT
+  // de subscription_plans nombra estas columnas y el gate de IA las lee.
+  'subscription_plans.ai_tier',
+  'subscription_plans.ai_monthly_tokens',
 ];
 
 /** Tablas cuya ausencia completa es igual de fatal. */
