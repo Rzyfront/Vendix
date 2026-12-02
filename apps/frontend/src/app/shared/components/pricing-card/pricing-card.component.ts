@@ -93,9 +93,8 @@ export interface PricingCardSelectEvent {
 
         <!-- Header -->
         <div class="p-4 md:p-6 pb-3 md:pb-4 pt-8 md:pt-10 space-y-1.5 md:space-y-2">
-          @if (isAiPlan()) {
-            <span class="ai-plan-card__badge">✦ Plan IA</span>
-          }
+          <!-- R25/R30: la insignia de IA del sistema reemplaza la etiqueta
+               «✦ Plan IA», que usaba un símbolo por defecto (prohibido). -->
           @if (aiBadgeLevel()) {
             <div class="flex">
               <app-ai-plan-badge [nivel]="aiBadgeLevel()" />
