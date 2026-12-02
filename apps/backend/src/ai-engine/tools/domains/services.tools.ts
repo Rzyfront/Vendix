@@ -28,7 +28,7 @@ import {
   resolveServicePriceFactor,
   servicePricingFieldsOf,
 } from '../../../domains/store/products/services/price-resolver.service';
-import { isDayLongService, isMultiDayPlan, shouldDerivePlanDays } from '../../../common/utils/service-rules.util';
+import { isDayLongService, isMultiDayPlan, packageDurationUnit, shouldDerivePlanDays } from '../../../common/utils/service-rules.util';
 
 /**
  * Configuración de servicios reservables y del modo Plan de varios días desde
@@ -363,7 +363,15 @@ function reconcilePlanFields(
   const effective = (field: string) =>
     dto[field] !== undefined ? dto[field] : (current?.[field] ?? null);
   const minutes = effective('service_duration_minutes');
-  const derived = shouldDerivePlanDays(dto, current)
+  const shouldDerive = shouldDerivePlanDays(dto, current);
+  // #1510 (P3-2): un paquete de días exactos (48 h, 2880 min) se guarda en días.
+  const unit = packageDurationUnit({
+    service_pricing_type: effective('service_pricing_type'),
+    service_duration_minutes: minutes,
+    service_duration_unit: effective('service_duration_unit'),
+  });
+  if (unit !== effective('service_duration_unit')) dto.service_duration_unit = unit;
+  const derived = shouldDerive
     ? derivePlanDurationDays({
         service_pricing_type: effective('service_pricing_type'),
         service_duration_minutes: minutes,

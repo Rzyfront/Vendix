@@ -11,11 +11,12 @@ import {
   isMultiDayPlanSale,
   isPlanProduct,
   isPlanSale,
+  packageDurationUnit,
   planDaysOf,
   resolveServicePriceFactor,
   shouldDerivePlanDays,
 } from './service-rules.util';
-import { PLAN_DAYS_CHANGE_CASES, PLAN_SALE_CASES, PRICE_FACTOR_BASE, PRICE_FACTOR_CASES, SERVICE_RULE_CASES } from './service-rules.cases';
+import { PACKAGE_UNIT_CASES, PLAN_DAYS_CHANGE_CASES, PLAN_SALE_CASES, PRICE_FACTOR_BASE, PRICE_FACTOR_CASES, SERVICE_RULE_CASES } from './service-rules.cases';
 
 describe('service-rules (QUI-1090)', () => {
   describe.each(SERVICE_RULE_CASES)('$name', (c) => {
@@ -46,6 +47,11 @@ describe('service-rules (QUI-1090)', () => {
   describe.each(PLAN_DAYS_CHANGE_CASES)('plan days change: $name', (c) => {
     it('decides whether the package days are re-derived', () => {
       expect(shouldDerivePlanDays(c.edit, c.current)).toBe(c.derive);
+    });
+  });
+  describe.each(PACKAGE_UNIT_CASES)('package unit: $name', (c) => {
+    it('saves an exact-days package in days', () => {
+      expect(packageDurationUnit(c.service)).toBe(c.unit);
     });
   });
 });

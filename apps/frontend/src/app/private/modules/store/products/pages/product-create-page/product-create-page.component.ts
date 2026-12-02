@@ -148,11 +148,12 @@ import {
 } from '../../components/sale-unit-section/sale-unit-section.component';
 import { ServicePlanSectionComponent } from '../../components/service-plan-section/service-plan-section.component';
 import { ServiceConfigBlockComponent } from '../../components/service-config-block/service-config-block.component';
-import { planDaysOf } from '../../../../../../shared/utils/service-rules.util';
+import { packageDurationUnit, planDaysOf } from '../../../../../../shared/utils/service-rules.util';
 import {
   convertDurationAmount,
   isDayLongService,
   isPackageUnsaved,
+  packageDurationInDays,
   perHourPriceFromTotal,
   perHourTotal,
   pricingTypeEffect,
@@ -1520,6 +1521,25 @@ export class ProductCreatePageComponent {
     if (converted.amount == null) return;
     control.setValue(converted.amount);
     if (converted.unit !== unitControl.value) unitControl.setValue(converted.unit);
+  }
+
+  /**
+   * #1510 (P3-2): a package typed as an exact number of days (24/48 h, 1440/2880 min) is
+   * shown and sent in days (48 h -> 2 days). Runs when the duration loses focus, when the
+   * pricing type changes and before saving; 36 h stays in hours.
+   */
+  showPackageDurationInDays(): void {
+    const control = this.productForm.get('service_duration_minutes');
+    const unitControl = this.productForm.get('service_duration_unit');
+    if (!control || !unitControl) return;
+    const days = packageDurationInDays(
+      control.value,
+      unitControl.value,
+      this.productForm.get('service_pricing_type')?.value,
+    );
+    if (!days) return;
+    control.setValue(days.amount);
+    unitControl.setValue(days.unit);
   }
 
   /** F2: editing the total recalculates the price per hour (total ÷ hours, 2 decimals). */
@@ -3424,7 +3444,13 @@ export class ProductCreatePageComponent {
         (product.pricing_type as any)?.value || product.pricing_type || 'unit',
       product_type: product.product_type || 'physical',
       ...(() => {
-        const shown = this.durationForDisplay(product.service_duration_minutes, product.service_duration_unit);
+        // #1510 (P3-2): a package of exact days saved in hours/minutes is shown in days.
+        const unit = packageDurationUnit({
+          service_pricing_type: product.service_pricing_type,
+          service_duration_minutes: product.service_duration_minutes,
+          service_duration_unit: product.service_duration_unit,
+        });
+        const shown = this.durationForDisplay(product.service_duration_minutes, unit);
         return { service_duration_minutes: shown.amount, service_duration_unit: shown.unit };
       })(),
       rental_pricing_mode: product.rental_pricing_mode || 'none',
@@ -5478,6 +5504,7 @@ export class ProductCreatePageComponent {
     // product, neutralize retail fields right here so the payload cannot leak
     // sale data even if a UI race left a value behind. Idempotent.
     this.applyIngredientRetailControls();
+    this.showPackageDurationInDays();
     this.isSubmitting.set(true);
     const formValue = this.productForm.getRawValue();
 

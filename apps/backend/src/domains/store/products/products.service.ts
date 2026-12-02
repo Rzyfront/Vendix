@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 import { assertPlanDurationKeepsActivities } from '../reservations/service-plans/service-plan-duration.util';
 import { derivePlanDurationDays } from '../reservations/service-plans/service-plan-pricing.util';
-import { shouldDerivePlanDays } from '@common/utils/service-rules.util';
+import { packageDurationUnit, shouldDerivePlanDays } from '@common/utils/service-rules.util';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
 // El ranking de "más vendidos" NO define su propio criterio de venta: reutiliza
@@ -1005,6 +1005,10 @@ export class ProductsService {
    * QUI-1090 (P1-3): al editar solo se deriva cuando el DTO CAMBIA la duración
    * o el tipo de precio. Renombrar o cambiar el precio de un plan de QUI-1060
    * (p. ej. 2880 min con 3 días/2 noches) no le reescribe los días.
+   *
+   * #1510 (P3-2): un paquete de días exactos (1440, 2880… min) guardado en horas o
+   * minutos se guarda en días (`packageDurationUnit`). Si no tenía días guardados,
+   * toma los de la duración (igual que la migración de datos).
    */
   private normalizePlanDurationDays(
     dto: Record<string, any>,
@@ -1012,6 +1016,7 @@ export class ProductsService {
       service_pricing_type?: string | null;
       service_duration_minutes?: number | null;
       service_duration_unit?: string | null;
+      plan_duration_days?: number | null;
     } | null,
   ): void {
     // `plan_price_mode` is NOT NULL: a null from a client means "leave it as is".
@@ -1033,6 +1038,13 @@ export class ProductsService {
           : (existing?.service_duration_minutes ?? null),
     };
     const derived = derivePlanDurationDays(effective);
+    const unit = packageDurationUnit(effective);
+    if (unit !== effective.service_duration_unit) {
+      dto.service_duration_unit = unit;
+      if (!shouldDerive && dto.plan_duration_days === undefined && existing?.plan_duration_days == null) {
+        dto.plan_duration_days = derived;
+      }
+    }
     // Un paquete con duración menor a un día (horas o minutos) no tiene días ni
     // noches: ambos quedan en null aunque el cliente los mande.
     const hasDuration = Number(effective.service_duration_minutes ?? 0) > 0;

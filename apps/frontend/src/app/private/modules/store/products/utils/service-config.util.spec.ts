@@ -3,6 +3,7 @@ import {
   groupPricePreview,
   isDayLongService,
   isPackageUnsaved,
+  packageDurationInDays,
   perHourPriceFromTotal,
   perHourTotal,
   serviceDurationMinutes,
@@ -60,6 +61,21 @@ describe('service-config.util (QUI-1090)', () => {
     it('keeps an empty amount as is', () => {
       expect(convertDurationAmount(null, 'hour', 'minute')).toEqual({ amount: null, unit: 'minute' });
       expect(convertDurationAmount('', 'hour', 'day')).toEqual({ amount: null, unit: 'day' });
+    });
+  });
+
+  describe('package in exact days (#1510 P3-2)', () => {
+    it('48 hours and 2880 minutes of a package become 2 days', () => {
+      expect(packageDurationInDays(48, 'hour', 'package')).toEqual({ amount: 2, unit: 'day' });
+      expect(packageDurationInDays(2880, 'minute', 'package')).toEqual({ amount: 2, unit: 'day' });
+      expect(packageDurationInDays(24, 'hour', 'package')).toEqual({ amount: 1, unit: 'day' });
+    });
+
+    it('36 hours, an empty duration, a day unit or a non-package stay as typed', () => {
+      expect(packageDurationInDays(36, 'hour', 'package')).toBeNull();
+      expect(packageDurationInDays(null, 'hour', 'package')).toBeNull();
+      expect(packageDurationInDays(2, 'day', 'package')).toBeNull();
+      expect(packageDurationInDays(48, 'hour', 'per_session')).toBeNull();
     });
   });
 

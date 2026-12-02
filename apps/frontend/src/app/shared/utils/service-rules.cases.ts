@@ -53,6 +53,24 @@ export const PLAN_DAYS_CHANGE_CASES: PlanDaysChangeCase[] = [
   { name: 'new pricing type derives', edit: { service_pricing_type: 'per_session' }, current: plan3Days, derive: true },
 ];
 
+export interface PackageUnitCase {
+  name: string;
+  service: PlanDurationFields;
+  unit: string | null;
+}
+
+/** #1510 P3-2: a package of an exact number of days is saved in «day». */
+export const PACKAGE_UNIT_CASES: PackageUnitCase[] = [
+  { name: '48 h package → day', service: { service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'hour' }, unit: 'day' },
+  { name: '1440 min package → day', service: { service_pricing_type: 'package', service_duration_minutes: 1440, service_duration_unit: 'minute' }, unit: 'day' },
+  { name: 'NULL unit 4320 min package → day', service: { service_pricing_type: 'package', service_duration_minutes: '4320', service_duration_unit: null }, unit: 'day' },
+  { name: 'day package stays day', service: { service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'day' }, unit: 'day' },
+  { name: '36 h package keeps hour', service: { service_pricing_type: 'package', service_duration_minutes: 2160, service_duration_unit: 'hour' }, unit: 'hour' },
+  { name: '3 h package keeps hour', service: { service_pricing_type: 'package', service_duration_minutes: 180, service_duration_unit: 'hour' }, unit: 'hour' },
+  { name: 'per-session 1440 min keeps minute', service: { service_pricing_type: 'per_session', service_duration_minutes: 1440, service_duration_unit: 'minute' }, unit: 'minute' },
+  { name: 'package without duration keeps NULL', service: { service_pricing_type: 'package', service_duration_minutes: null, service_duration_unit: null }, unit: null },
+];
+
 export interface PriceFactorCase {
   name: string;
   product: ServiceRuleFields;

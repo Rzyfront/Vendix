@@ -4,7 +4,7 @@
  * them so every number on screen comes from one definition.
  */
 
-import { isDayLongDuration } from '../../../../../shared/utils/service-rules.util';
+import { isDayLongDuration, packageDurationUnit } from '../../../../../shared/utils/service-rules.util';
 import type { PlanPriceMode } from '../services/service-plans.service';
 
 export type ServiceDurationUnit = 'minute' | 'hour' | 'day';
@@ -80,6 +80,26 @@ export function convertDurationAmount(
   const converted = Math.round((minutes / factor) * 100) / 100;
   if (Math.abs(converted * factor - minutes) < 1e-6) return { amount: converted, unit: target };
   return { amount: minutes, unit: 'minute' };
+}
+
+/**
+ * #1510 (P3-2): a package typed as an exact number of days (24/48 h, 1440/2880 min) is
+ * shown and saved in days (48 h -> 2 days). Null when nothing changes: not a package, no
+ * duration, already in days or not an exact number of days (36 h stays in hours).
+ */
+export function packageDurationInDays(
+  amount: unknown,
+  unit: unknown,
+  pricingType: unknown,
+): { amount: number; unit: 'day' } | null {
+  const minutes = serviceDurationMinutes(amount, unit);
+  if (minutes == null || unit === 'day') return null;
+  const target = packageDurationUnit({
+    service_pricing_type: typeof pricingType === 'string' ? pricingType : null,
+    service_duration_minutes: minutes,
+    service_duration_unit: typeof unit === 'string' ? unit : null,
+  });
+  return target === 'day' ? { amount: minutes / UNIT_MINUTES.day, unit: 'day' } : null;
 }
 
 /** One-line explanation of what each pricing type does to the charged price. */

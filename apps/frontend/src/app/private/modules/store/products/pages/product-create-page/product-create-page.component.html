@@ -1855,6 +1855,7 @@
                   placeholder="Ej. 60"
                   tooltipText="Duración estimada del servicio. Define la franja horaria que bloquea al proveedor."
                   customWrapperClass="!mt-0"
+                  (inputBlur)="showPackageDurationInDays()"
                 ></app-input>
                 <app-selector
                   label="Unidad"
@@ -1883,6 +1884,7 @@
                 formControlName="service_pricing_type"
                 placeholder="Seleccionar tipo"
                 customWrapperClass="!mt-0"
+                (valueChange)="showPackageDurationInDays()"
               >
               </app-selector>
               <p class="text-xs text-text-secondary">{{ pricingEffectText() }}</p>

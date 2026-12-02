@@ -1404,6 +1404,8 @@ describe('CatalogService public smart search (D.3)', () => {
         'loose_unit_price',
         'name',
         'next_available',
+        // Modo de salidas del plan (fixed | on_demand | both); null si no es plan.
+        'plan_departure_mode',
         // Duración del plan (número de días; null si no es plan).
         'plan_duration_days',
         // Cómo se cobra el plan (per_group | per_person); null si no es plan.

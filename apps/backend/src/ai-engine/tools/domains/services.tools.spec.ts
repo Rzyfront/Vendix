@@ -347,6 +347,27 @@ describe('services.tools · manage_service', () => {
       );
     });
 
+    it('#1510 P3-2: paquete de 48 h se guarda en días (2 días); uno de 36 h sigue en horas', async () => {
+      const { deps, run } = build();
+      deps.productsService.create.mockResolvedValue({ id: 92 });
+      const base = {
+        action: 'create',
+        name: 'Tour',
+        base_price: 100000,
+        booking_mode: 'free_booking',
+        duration_unit: 'hour',
+        plan: { price_mode: 'per_person' },
+      };
+      await run({ ...base, duration: 48 });
+      expect(deps.productsService.create).toHaveBeenLastCalledWith(
+        expect.objectContaining({ service_duration_minutes: 2880, service_duration_unit: 'day', plan_duration_days: 2 }),
+      );
+      await run({ ...base, duration: 36 });
+      expect(deps.productsService.create).toHaveBeenLastCalledWith(
+        expect.objectContaining({ service_duration_minutes: 2160, service_duration_unit: 'hour' }),
+      );
+    });
+
     it('S16: un paquete por horas rechaza plan.duration_days y duration_nights explícitos', async () => {
       const { run } = build();
       const answer = await run({

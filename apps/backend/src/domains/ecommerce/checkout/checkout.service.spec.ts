@@ -72,6 +72,11 @@ const PRODUCT_BASE = {
   is_sellable: true,
   product_tax_assignments: [],
   weight: 1,
+  // QUI-1090 / PR #1510: la cotización y el checkout de un plan leen el tipo de
+  // cobro del servicio. El fixture lo declara para poder sobreescribirlo en los
+  // casos de plan; en un producto físico queda null y el factor de precio es 1.
+  service_pricing_type: null as string | null,
+  service_duration_minutes: null as number | null,
 };
 
 const PRODUCT_CATEGORY = {
