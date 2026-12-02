@@ -20,6 +20,8 @@ import {
 export * from './late-payment-bookings.events';
 
 const AUTO_RELEASED_EVENT_TYPE: OrderEventType = 'bookings_auto_released';
+/** Same event every normal confirmation emits (staff, customer link, deposits). */
+const BOOKING_CONFIRMED_EVENT = 'booking.confirmed';
 
 export type LateBookingOutcome = 'reactivated' | 'unavailable' | 'skipped';
 
@@ -29,6 +31,8 @@ export type LateBookingOutcome = 'reactivated' | 'unavailable' | 'skipped';
  * a failed payment), as written to the order history (`bookings_auto_released`),
  * gets each of those bookings back when its slot / station / plan seats are still free,
  * with the same server checks and conditional seat claim a new booking uses.
+ * A booking brought back emits `booking.confirmed` once, after its commit, so
+ * it behaves like any confirmed booking (notification, plan tasks, forms).
  * Otherwise the booking stays cancelled, the order stays paid and the admin
  * gets a panel alert. Runs once per payment approval: the webhook only emits
  * after winning the payment compare-and-swap, so a repeated webhook never
@@ -110,7 +114,7 @@ export class LatePaymentBookingsService {
       ? localDateString(new Date(), await resolveStoreTimezone(this.prisma, event.store_id))
       : '';
     for (const { id } of order.bookings) {
-      const outcome = await this.reactivate(event.store_id, id, today);
+      const outcome = await this.reactivate(event.store_id, id, today, customerName);
       outcomes[id] = outcome.result;
       if (outcome.result === 'reactivated') {
         this.logger.log(`Late payment ${event.payment_id}: booking ${id} reactivated (order ${order.id})`);
@@ -149,6 +153,7 @@ export class LatePaymentBookingsService {
     storeId: number,
     bookingId: number,
     today: string,
+    orderCustomerName: string,
   ): Promise<{
     result: LateBookingOutcome;
     reason?: string;
@@ -169,6 +174,8 @@ export class LatePaymentBookingsService {
         departure_id: true,
         pax_adults: true,
         pax_children: true,
+        customer_id: true,
+        customer: { select: { first_name: true, last_name: true } },
         product: { select: { name: true, requires_station: true } },
       },
     });
@@ -252,7 +259,22 @@ export class LatePaymentBookingsService {
         }
         return true;
       }, { isolationLevel: 'Serializable' });
-      return claimed ? { result: 'reactivated', booking: summary } : { result: 'skipped' };
+      if (!claimed) return { result: 'skipped' };
+      // After the commit, and only for the delivery that won the claim above:
+      // a repeated webhook or a concurrent return finds it confirmed and skips.
+      this.emitConfirmed({
+        store_id: storeId,
+        booking_id: booking.id,
+        booking_number: booking.booking_number,
+        product_id: booking.product_id,
+        customer_id: booking.customer_id,
+        customer_name:
+          `${booking.customer?.first_name ?? ''} ${booking.customer?.last_name ?? ''}`.trim() || orderCustomerName,
+        service_name: summary.service_name,
+        date,
+        start_time: booking.start_time,
+      });
+      return { result: 'reactivated', booking: summary };
     } catch (error: unknown) {
       // A serialization failure (P2034) means a concurrent booking won the slot.
       const serialization = (error as { code?: string } | null)?.code === 'P2034';
@@ -261,6 +283,19 @@ export class LatePaymentBookingsService {
         reason: serialization ? 'slot taken (concurrent booking)' : error instanceof Error ? error.message : String(error),
         booking: summary,
       };
+    }
+  }
+
+  /** A failing listener never undoes nor stops the recovery (the booking is already committed). */
+  private emitConfirmed(payload: Record<string, unknown>): void {
+    try {
+      this.eventEmitter.emit(BOOKING_CONFIRMED_EVENT, payload);
+    } catch (error: unknown) {
+      this.logger.error(
+        `booking.confirmed of reactivated booking ${payload.booking_id} failed: ${
+          error instanceof Error ? error.message : error
+        }`,
+      );
     }
   }
 

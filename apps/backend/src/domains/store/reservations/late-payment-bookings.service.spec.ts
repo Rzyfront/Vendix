@@ -46,7 +46,11 @@ function build(options: {
     pax_adults: 2,
     pax_children: 1,
     product: { name: 'Tour Cocora', requires_station: !!options.requiresStation },
+    customer_id: 70,
+    customer: { first_name: 'Ana', last_name: 'Ruiz' },
   });
+  /** Commits of the reactivation transaction, to prove an event is emitted after one. */
+  let commits = 0;
   const tx = {
     bookings: {
       updateMany: jest.fn(async ({ where, data }: any) => {
@@ -92,7 +96,9 @@ function build(options: {
     $transaction: jest.fn(async (cb: any) => {
       const before = bookingStatus;
       try {
-        return await cb(tx);
+        const result = await cb(tx);
+        commits += 1;
+        return result;
       } catch (error) {
         bookingStatus = before; // rollback
         throw error;
@@ -128,7 +134,14 @@ function build(options: {
     servicePlans,
     status: () => bookingStatus,
     payment: () => gatewayResponse,
+    commits: () => commits,
   };
+}
+
+const BOOKING_CONFIRMED_EVENT = 'booking.confirmed';
+
+function emitted(ctx: ReturnType<typeof build>): string[] {
+  return ctx.eventEmitter.emit.mock.calls.map((call: unknown[]) => call[0] as string);
 }
 
 describe('LatePaymentBookingsService («el pago gana siempre»)', () => {
@@ -144,7 +157,7 @@ describe('LatePaymentBookingsService («el pago gana siempre»)', () => {
       departureId: 40,
       pax: 3,
     });
-    expect(ctx.eventEmitter.emit).not.toHaveBeenCalled();
+    expect(emitted(ctx)).toEqual([BOOKING_CONFIRMED_EVENT]);
     expect(ctx.prisma.payments.update).not.toHaveBeenCalled();
   });
 
@@ -203,6 +216,7 @@ describe('LatePaymentBookingsService («el pago gana siempre»)', () => {
     const ctx = build({ seats: 'free' });
     await ctx.service.recover(ctx.event);
     ctx.servicePlans.reserveSeatsInTx.mockClear();
+    ctx.eventEmitter.emit.mockClear(); // the first delivery emitted booking.confirmed
 
     await expect(ctx.service.recover(ctx.event)).resolves.toEqual({});
 
@@ -284,7 +298,8 @@ describe('LatePaymentBookingsService («el pago gana siempre»)', () => {
       expect(ctx.prisma.bookings.findFirst).toHaveBeenCalledTimes(1);
       expect(ctx.prisma.bookings.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: 12 }) }));
       expect(ctx.tx.bookings.updateMany).toHaveBeenCalledTimes(1);
-      expect(ctx.eventEmitter.emit).not.toHaveBeenCalled();
+      expect(ctx.eventEmitter.emit).toHaveBeenCalledTimes(1);
+      expect(ctx.eventEmitter.emit).toHaveBeenCalledWith(BOOKING_CONFIRMED_EVENT, expect.objectContaining({ booking_id: 12 }));
     });
 
     it('a booking cancelled on purpose stays cancelled on a normal approval: nothing claimed, alerted or written', async () => {
@@ -373,6 +388,79 @@ describe('LatePaymentBookingsService («el pago gana siempre»)', () => {
 
       await expect(ctx.service.recover(ctx.event)).resolves.toEqual({ 12: 'unavailable' });
       expect(ctx.tx.bookings.updateMany).not.toHaveBeenCalled();
+    });
+  });
+  describe('a reactivated booking behaves like a normal confirmed booking (#1512 rule 2A)', () => {
+    it('reactivation emits booking.confirmed once, after the commit, with the booking data', async () => {
+      const ctx = build({ seats: 'free' });
+      let committedAtEmit = -1;
+      let statusAtEmit = '';
+      ctx.eventEmitter.emit.mockImplementation(() => {
+        committedAtEmit = ctx.commits();
+        statusAtEmit = ctx.status();
+      });
+
+      await expect(ctx.service.recover(ctx.event)).resolves.toEqual({ 12: 'reactivated' });
+
+      expect(ctx.eventEmitter.emit).toHaveBeenCalledTimes(1);
+      expect(ctx.eventEmitter.emit).toHaveBeenCalledWith(BOOKING_CONFIRMED_EVENT, {
+        store_id: 3,
+        booking_id: 12,
+        booking_number: 'RSV-12',
+        product_id: 50,
+        customer_id: 70,
+        customer_name: 'Ana Ruiz',
+        service_name: 'Tour Cocora',
+        date: '2026-12-20',
+        start_time: '08:00',
+      });
+      expect(committedAtEmit).toBe(1);
+      expect(statusAtEmit).toBe('confirmed');
+    });
+
+    it('a booking that was not reactivated never emits booking.confirmed', async () => {
+      const ctx = build({ seats: 'full' });
+
+      await expect(ctx.service.recover(ctx.event)).resolves.toEqual({ 12: 'unavailable' });
+
+      expect(emitted(ctx)).toEqual([LATE_PAYMENT_BOOKING_UNAVAILABLE_EVENT]);
+    });
+
+    it('a claim rolled back inside the transaction never emits booking.confirmed', async () => {
+      const ctx = build({ departureId: null, providerId: 9, providerBooked: 1 });
+
+      await expect(ctx.service.recover(ctx.event)).resolves.toEqual({ 12: 'unavailable' });
+
+      expect(ctx.status()).toBe('cancelled');
+      expect(emitted(ctx)).not.toContain(BOOKING_CONFIRMED_EVENT);
+    });
+
+    it('a repeated webhook does not emit booking.confirmed again', async () => {
+      const ctx = build({ seats: 'free' });
+
+      await ctx.service.recover(ctx.event);
+      await ctx.service.recover(ctx.event);
+
+      expect(emitted(ctx)).toEqual([BOOKING_CONFIRMED_EVENT]);
+    });
+
+    it('webhook and payment return at the same time: booking.confirmed only once', async () => {
+      const ctx = build({ seats: 'free' });
+
+      const outcomes = await Promise.all([ctx.service.recover(ctx.event), ctx.service.recover(ctx.event)]);
+
+      expect(outcomes.map((o) => o[12])).toEqual(expect.arrayContaining(['reactivated', 'skipped']));
+      expect(emitted(ctx)).toEqual([BOOKING_CONFIRMED_EVENT]);
+    });
+
+    it('a failing listener never stops the recovery (the money already entered)', async () => {
+      const ctx = build({ seats: 'free' });
+      ctx.eventEmitter.emit.mockImplementation(() => {
+        throw new Error('listener down');
+      });
+
+      await expect(ctx.service.recover(ctx.event)).resolves.toEqual({ 12: 'reactivated' });
+      expect(ctx.status()).toBe('confirmed');
     });
   });
 });
