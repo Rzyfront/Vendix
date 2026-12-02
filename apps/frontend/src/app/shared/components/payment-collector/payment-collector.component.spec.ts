@@ -441,6 +441,9 @@ describe('PaymentCollectorComponent — modo multi «Varios métodos» (Paso 5)'
   // dos tramos cobran el neto, así que el padre baja el total. El tramo 1 sin
   // editar se resincroniza una vez y la bandera interna queda apagada.
   it('QUI-576: Wallet → 2 tramos resincroniza el tramo 1 al neto y apaga la bandera', () => {
+    // Wallet solo es método de cobro en el POS (contexto `generic` tiene
+    // allowWallet: false y lo saca del catálogo resuelto).
+    fixture.componentRef.setInput('context', 'pos');
     fixture.componentRef.setInput('paymentMethods', [multiCashMethod, multiWalletMethod]);
     fixture.detectChanges();
     component.setMultiEnabled(true);
