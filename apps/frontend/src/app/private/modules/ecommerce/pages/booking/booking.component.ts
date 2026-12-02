@@ -610,6 +610,8 @@ export class BookingComponent implements OnInit {
     }
     const stationId = this.selectedSlot()?.station_id;
     if (stationId) bookingSelection['station_id'] = stationId;
+    const notes = this.bookingNotes().trim();
+    if (notes) bookingSelection['notes'] = notes;
     // Persistimos también el proveedor seleccionado (cuando aplica) para
     // que el resumen del checkout pueda mostrarlo al lado de la fecha
     // y el horario, sin obligar al cliente a re-picar.
@@ -695,6 +697,7 @@ export class BookingComponent implements OnInit {
         provider_id: this.providerId() ?? undefined,
         date,
         ...bookingTimes(startTime, endTime),
+        notes: this.bookingNotes().trim() || undefined,
         guest: this.guestContact(),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))

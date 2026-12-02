@@ -30,6 +30,7 @@ import {
   cartItemToLineView,
 } from '../../components/order-line-item/order-line-item.component';
 import { cartLineKey } from '../../utils/cart-line-key.util';
+import { formatBookingSchedule } from '../../utils/booking-schedule.util';
 import {
   bookingTimes,
   formatArrivalTime,
@@ -179,7 +180,13 @@ export class CheckoutComponent implements OnInit {
   readonly summary_lines = computed(() => {
     const quotes = this.rental_quotes();
     return (this.cart()?.items ?? []).map((item) => {
-      const view = cartItemToLineView(item);
+      const selection = this.bookingSelections().get(this.getBookingKey(item));
+      const view = {
+        ...cartItemToLineView(item),
+        schedule: selection
+          ? formatBookingSchedule(selection.date, selection.start_time, selection.end_time) || null
+          : null,
+      };
       const quote = quotes[this.getBookingKey(item)];
       return {
         item,
@@ -962,6 +969,7 @@ export class CheckoutComponent implements OnInit {
           service_location_type: booking['service_location_type'],
           service_address_id: booking['service_address_id'],
           service_address_label: booking['service_address_label'],
+          notes: booking['notes'],
         });
         validKeys.add(key);
       }

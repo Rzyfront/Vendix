@@ -106,6 +106,19 @@ describe('CheckoutComponent — horas de la reserva en el payload (QUI-1090 F3-1
     ]);
   });
 
+  it('S2: restaura la nota del cliente en la selección que viaja a bookings[]', () => {
+    sessionStorage.setItem(
+      'pending_bookings',
+      JSON.stringify({
+        '7:base': { product_id: 7, date: '2030-01-15', start_time: '09:00', end_time: '10:00', notes: 'Vamos dos personas.' },
+      }),
+    );
+    const h = host([hourItem]);
+    (CheckoutComponent.prototype as any).restorePendingBooking.call(h);
+
+    expect(selected(h)[0].notes).toBe('Vamos dos personas.');
+  });
+
   it('restaura la reserva pendiente de 2 días sin hora y descarta una con hora incompleta', () => {
     sessionStorage.setItem(
       'pending_bookings',

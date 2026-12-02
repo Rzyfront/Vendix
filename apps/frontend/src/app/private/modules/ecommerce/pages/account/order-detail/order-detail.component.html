@@ -137,7 +137,7 @@
                       </span>
                       <span class="extra-row-sub">
                         #{{ booking.booking_number }} ·
-                        {{ booking.date | date: 'EEE d MMM' }} ·
+                        {{ booking.date | date: 'EEE d MMM' : 'UTC' }} ·
                         {{ booking.start_time }} - {{ booking.end_time }}
                       </span>
                     </div>

@@ -1380,6 +1380,51 @@ describe('CheckoutService - promotions and coupons', () => {
         ).not.toHaveBeenCalled();
       });
 
+      it('un rechazo de validación de las reservas no deja creado el cliente invitado (S4)', async () => {
+        mockServiceProducts();
+        const { reservations } = mockBookingLinking();
+        mockOrderCreate(10000);
+        storePrisma.store_settings.findUnique.mockResolvedValue({
+          settings: { ecommerce: { checkout: { allow_guest_booking: true } } },
+        });
+        const resolve = (service as any).customersService.resolveGuestCustomerForCheckout;
+        resolve.mockResolvedValue({ customer_id: 77, was_created: true });
+
+        // Two bookings for one cart unit: rejected before any order or booking exists.
+        await expect(
+          service.checkout({
+            ...guestDto,
+            bookings: [...guestDto.bookings, { ...guestDto.bookings[0], start_time: '11:00', end_time: '12:00' }],
+          } as any),
+        ).rejects.toMatchObject({ errorCode: 'SERVICE_BOOKING_001' });
+
+        expect(resolve).not.toHaveBeenCalled();
+        expect(reservations.create).not.toHaveBeenCalled();
+      });
+
+      it('la nota del cliente llega a la reserva creada (S2)', async () => {
+        mockServiceProducts();
+        const { reservations } = mockBookingLinking();
+        reservations.create.mockResolvedValue({ id: 57 });
+        mockOrderCreate(10000);
+        storePrisma.store_settings.findUnique.mockResolvedValue({
+          settings: { ecommerce: { checkout: { allow_guest_booking: true } } },
+        });
+        (service as any).customersService.resolveGuestCustomerForCheckout.mockResolvedValue({
+          customer_id: 77,
+          was_created: true,
+        });
+
+        await service.checkout({
+          ...guestDto,
+          bookings: [{ ...guestDto.bookings[0], notes: '  Vamos dos personas.  ' }],
+        } as any);
+
+        expect(reservations.create).toHaveBeenCalledWith(
+          expect.objectContaining({ notes: 'Vamos dos personas.' }),
+        );
+      });
+
       it('con el switch encendido reserva y crea la orden para el cliente invitado resuelto', async () => {
         mockServiceProducts();
         const { reservations, linkBookings } = mockBookingLinking();
