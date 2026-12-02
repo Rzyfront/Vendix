@@ -472,6 +472,38 @@ describe('KitchenFireService — remake consumption after D2 reuse', () => {
     }
   });
 
+  it('QUI-761 r4 P1-1: una línea vencida YA entregada no se reenvía (422, sin ticket ni consumo)', async () => {
+    const served = { ...orderItem(7, null as any), delivered_at: new Date('2026-09-23T22:00:00Z') };
+    const { service, prisma, tx, fire, events } = harness([served]);
+    prisma.orders.findUnique.mockResolvedValue({ state: 'processing' });
+    // La fila KDS quedó `expired` (opción B): ninguna fila `delivered` que vete.
+    prisma.kitchen_ticket_items = { findMany: jest.fn().mockResolvedValue([]) };
+    const result = service.resendOrderItems({ order_id: 100, order_item_ids: [7], reason: 'lost_command' });
+    await expect(result).rejects.toMatchObject({ errorCode: 'KITCHEN_FIRE_NOT_RESENDABLE' });
+    const err: any = await result.catch((e) => e);
+    expect(err.getStatus()).toBe(422);
+    expect(fire).not.toHaveBeenCalled();
+    expect(tx.kitchen_tickets.create).not.toHaveBeenCalled();
+    expect(events.emit).not.toHaveBeenCalled();
+  });
+
+  it('QUI-761 r4 P1-1: una línea vencida NO entregada sí se reenvía', async () => {
+    const pending = { ...orderItem(7, null as any), delivered_at: null };
+    const { service, prisma, tx } = harness([pending]);
+    prisma.orders.findUnique.mockResolvedValue({ state: 'processing' });
+    prisma.kitchen_ticket_items = { findMany: jest.fn().mockResolvedValue([]) };
+    (service as any).orderHistoryService = { record: jest.fn().mockResolvedValue({ id: 1 }) };
+    await service.resendOrderItems({ order_id: 100, order_item_ids: [7], reason: 'lost_command' });
+    expect(tx.kitchen_tickets.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-761 r4 P1-1: el remake post-cancelación de un plato entregado sigue permitido', async () => {
+    const served = { ...orderItem(7, 'after_fire_reused'), delivered_at: new Date('2026-09-23T09:00:00Z') };
+    const { service, fire } = harness([served]);
+    await service.resendOrderItems({ order_id: 100, order_item_ids: [7], reason: 'remake_dish' });
+    expect(fire).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects a replay after a post-cancel remake ticket without a second stock exit', async () => {
     const { service, tx, fire, events } = harness();
     tx.kitchen_ticket_items.findFirst.mockResolvedValueOnce({ id: 901 });

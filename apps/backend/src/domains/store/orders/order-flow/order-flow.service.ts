@@ -5707,7 +5707,10 @@ export class OrderFlowService {
       if (!latest) {
         return;
       }
-      // The waiter may hand off only a ready dish. A delivered remisión is
+      // The waiter may hand off only a ready dish. QUI-761 P2-1: an `expired`
+      // dish is also deliverable from the order (`canDeliverItem`), but its
+      // KDS row stays `expired` (history of the closed business day): only
+      // `delivered_at` is stamped on the line. A delivered remisión is
       // different: the customer already received the order, so the order-side
       // delivery fact wins even if KDS still says pending/in_preparation.
       // Modo cocina fisico: no hay tablero que marque `ready`; una fila

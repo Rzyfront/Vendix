@@ -2193,6 +2193,10 @@ export class KitchenFireService {
             // F-008: `orders` NO tiene `cancelled_at` (solo `order_items`).
             // El guard anti-replay del remake lo deriva de aquí (máximo).
             cancelled_at: true,
+            // QUI-761 r4 P1-1 — hecho de servicio: con la opción B una línea
+            // entregada por el mesero deja su fila KDS `expired`, así que el
+            // veto del paso 4 no puede mirar solo `kitchen_ticket_items`.
+            delivered_at: true,
             products: {
               select: {
                 id: true,
@@ -2257,7 +2261,21 @@ export class KitchenFireService {
     //    Se levanta SOLO en el remake post-cancelación: la orden cancelada ya
     //    entregó (o desechó) esos platos y el remake los cocina de nuevo por
     //    decisión explícita del operador.
+    //
+    //    QUI-761 r4 P1-1 — el veto mira también `order_items.delivered_at`:
+    //    una línea vencida (`expired`) que el mesero entregó conserva su fila
+    //    KDS `expired` (opción B), y sin esto se recocinaría y reconsumiría.
     if (!postCancelRemake) {
+      const servedIds = order.order_items
+        .filter((it) => it.delivered_at != null)
+        .map((it) => it.id);
+      if (servedIds.length > 0) {
+        throw new VendixHttpException(
+          ErrorCodes.KITCHEN_FIRE_NOT_RESENDABLE,
+          `Los items #${servedIds.join(', ')} ya fueron entregados y no se reenvían. ` +
+            `Cree un nuevo pedido si el cliente quiere repetir el plato.`,
+        );
+      }
       const deliveredRows = await this.prisma.kitchen_ticket_items.findMany({
         where: {
           order_item_id: { in: order.order_items.map((it) => it.id) },
@@ -3565,11 +3583,23 @@ export class KitchenFireService {
   }
 
   /**
-   * QUI-761 — `expired` es terminal: el barrido de fin de día de negocio
-   * (`KitchenTicketExpiryJob`) lo asigna a tickets que nadie entregó. Ninguna
-   * transición manual del KDS (start/ready/delivered/cancel/revert) lo reabre.
-   * La cancelación de la línea u orden del lado orden sí lo pasa a `cancelled`
-   * (ver `OrderFlowService.cancelLatestKitchenItemInTx`).
+   * QUI-761 — `expired` es terminal PARA EL KDS: el barrido de fin de día de
+   * negocio (`KitchenTicketExpiryJob`) lo asigna a tickets que nadie entregó y
+   * ninguna transición manual del KDS (start/ready/delivered/cancel/revert) lo
+   * reabre. Del lado orden el mesero SÍ puede marcar la línea entregada
+   * (`canDeliverItem`, QUI-761 P2-1 opción B): se estampa `delivered_at` en la
+   * línea y la fila KDS queda `expired`. Reenviarlo a cocina (ticket nuevo)
+   * también sigue disponible.
+   *
+   * Excepciones del lado orden (deliberadas, fijadas en
+   * `order-flow.kitchen-sync.spec.ts`):
+   *  1. Cancelar la línea u orden pasa la fila `expired` a `cancelled`
+   *     (`OrderFlowService.cancelLatestKitchenItemInTx`). Si con eso todas las
+   *     filas del ticket quedan `cancelled`/`delivered` y alguna está
+   *     `delivered`, la CABECERA pasa de `expired` a `delivered`.
+   *  2. Entrega por despacho (`fromDispatch`): la remisión entregada es el
+   *     hecho físico, así que `syncKitchenOnOrderItemDelivered` reescribe la
+   *     fila `expired` a `delivered` sin exigir `ready`.
    */
   private assertTicketNotExpired(status: string, to: string): void {
     if (status !== 'expired') return;

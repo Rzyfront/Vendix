@@ -31,6 +31,7 @@ import {
   OrderActionSnapshot,
   OrderItemActionSnapshot,
 } from './order-action-policy.util';
+import { ErrorCodes } from 'src/common/errors/error-codes';
 
 const ALREADY_PAID = 'ORD_PAY_ALREADY_PAID_001';
 const CANCEL_FINISHED = 'ORD_PAYMENT_CANCEL_FINISHED_001';
@@ -414,6 +415,39 @@ describe('order-action-policy — canDeliverItem (B1b)', () => {
   it('allows a non-prepared (retail) item with no kitchen gate at all', () => {
     expect(canDeliverItem(item({ item_type: 'retail' }))).toEqual({ enabled: true });
   });
+
+  describe('QUI-761 P2-1 (opción B) — última fila expired: se entrega como una lista', () => {
+    // Antes (r2, opción A) se exigía el bloqueo ORDER_ITEM_EXPIRED. Decisión
+    // de Rafael (1-dic): el mesero SÍ puede marcar entregada una línea vencida.
+    it.each(['virtual', 'physical', undefined] as const)(
+      'kitchen_mode %s => entrega permitida',
+      (kitchen_mode) =>
+        expect(
+          canDeliverItem(item({ kitchen_mode, item_type: 'prepared', latestKitchenStatus: 'expired' })),
+        ).toEqual({ enabled: true }),
+    );
+
+    it('también en una tienda que ya no es restaurante (la fila real manda)', () =>
+      expect(
+        canDeliverItem(
+          item({ item_type: 'physical', latestKitchenStatus: 'expired', isRestaurant: false }),
+        ),
+      ).toEqual({ enabled: true }));
+
+    it.each(['cancelled', 'refunded'])(
+      'orden %s => sigue bloqueada con ORDER_ITEM_NOT_DELIVERABLE (motivo verdadero)',
+      (order_state) =>
+        expect(
+          canDeliverItem(item({ order_state, item_type: 'prepared', latestKitchenStatus: 'expired' })),
+        ).toEqual({ enabled: false, reason: ErrorCodes.ORDER_ITEM_NOT_DELIVERABLE.code }),
+    );
+
+    it('reenvío y cancelación siguen disponibles como antes', () => {
+      const expired = item({ item_type: 'prepared', latestKitchenStatus: 'expired' });
+      expect(canResendItem(expired)).toEqual({ enabled: true });
+      expect(canCancelItem(expired)).toEqual({ enabled: true });
+    });
+  });
 });
 
 describe('order-action-policy — canCancelItem', () => {
@@ -503,6 +537,33 @@ describe('order-action-policy — canResendItem', () => {
       reason: 'KITCHEN_FIRE_NOT_RESENDABLE',
     }),
   );
+
+  it('QUI-761 P3-5: permite reenviar una línea vencida y no entregada (es la vía de recuperación)', () => {
+    expect(
+      canResendItem(item({ item_type: 'prepared', latestKitchenStatus: 'expired', delivered_at: null })),
+    ).toEqual({ enabled: true });
+  });
+
+  it('QUI-761 r4 P1-1: una línea vencida y ya entregada no es reenviable', () => {
+    expect(
+      canResendItem(
+        item({ item_type: 'prepared', latestKitchenStatus: 'expired', delivered_at: new Date('2026-12-01T20:00:00Z') }),
+      ),
+    ).toEqual({ enabled: false, reason: 'KITCHEN_FIRE_NOT_RESENDABLE' });
+  });
+
+  it('QUI-761 r4 P1-1: en orden cancelada el veto por delivered_at se levanta (remake post-cancelación)', () => {
+    expect(
+      canResendItem(
+        item({
+          order_state: 'cancelled',
+          item_type: 'prepared',
+          latestKitchenStatus: 'expired',
+          delivered_at: new Date('2026-12-01T20:00:00Z'),
+        }),
+      ),
+    ).toEqual({ enabled: true });
+  });
 
   it('allows resending a prepared item still in flight', () => {
     expect(canResendItem(item({ item_type: 'prepared', latestKitchenStatus: 'firing' }))).toEqual({
