@@ -31,6 +31,7 @@ import {
   OrderLineItemComponent,
   cartItemToLineView,
 } from '../../components/order-line-item/order-line-item.component';
+import { pendingBookingSchedule } from '../../utils/booking-schedule.util';
 import { CartMobileFooterComponent } from '../../components/cart-mobile-footer/cart-mobile-footer.component';
 import {
   CurrencyPipe,
@@ -66,7 +67,10 @@ export class CartComponent implements OnInit {
     (this.cart()?.items ?? []).map((item) => ({
       item,
       key: this.lineKey(item),
-      view: cartItemToLineView(item),
+      view: {
+        ...cartItemToLineView(item),
+        schedule: pendingBookingSchedule(item.product_id, item.product_variant_id),
+      },
     })),
   );
 

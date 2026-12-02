@@ -80,6 +80,13 @@ describe('GuestOrderSummaryComponent embedded physical/purchase/receipt gates', 
   const payment = (method_type: string | null = 'bank_transfer', state = 'pending'): GuestOrderPayment => ({ payment_id: 63, state, method_type, has_receipt: true });
   const withItems = (items: unknown[]): GuestOrderSummary => ({ ...SUMMARY, order: { ...SUMMARY.order, items: items as GuestOrderSummary['order']['items'] } });
 
+  it('S1: cada reserva del pedido se muestra con su fecha y horario', () => {
+    create();
+    const booking = { id: 9, booking_number: 'BKG-1', date: '2026-12-17T00:00:00.000Z', start_time: '08:00', end_time: '12:00', status: 'pending', product_id: 5, product_name: 'Playa de la Piscina y el Faro' };
+    expect(component.bookingSchedule(booking)).toBe('jue 17 dic · 8:00 a. m. – 12:00 p. m.');
+    expect(component.bookingSchedule({ ...booking, start_time: null, end_time: null })).toBe('jue 17 dic');
+  });
+
   it('hides tracking/ETA and print preparation for service-only opt-out', () => {
     create(); fixture.componentRef.setInput('physicalProgressAllowed', false); fixture.detectChanges();
     expect(component.trackingShown()).toBeFalse(); expect(component.etaVisible()).toBeFalse();

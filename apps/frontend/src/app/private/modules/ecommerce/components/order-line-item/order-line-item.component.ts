@@ -28,6 +28,8 @@ export interface OrderLineItemView {
   lineTotal: number;
   note?: string | null;
   badges?: string[];
+  /** Booked appointment of a scheduled service («jue 17 dic · 8:00 a. m. – 12:00 p. m.»). */
+  schedule?: string | null;
 }
 
 export const ORDER_LINE_NOTE_MAX_LENGTH = 200;
@@ -167,6 +169,16 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
               >
             }
           </div>
+        }
+
+        @if (item().schedule) {
+          <p
+            class="mt-1 flex items-center gap-1 text-xs font-medium text-slate-700"
+            data-testid="line-schedule"
+          >
+            <app-icon name="calendar-check" [size]="12" class="shrink-0"></app-icon>
+            <span>{{ item().schedule }}</span>
+          </p>
         }
 
         @if (!compact() && item().sku) {

@@ -130,6 +130,46 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
     expect(booking.provider_id).toBe(3);
   });
 
+  it('S2: la nota del cliente viaja en la selección guardada y en el hold', () => {
+    const c = create({
+      id: 7,
+      name: 'Corte',
+      booking_mode: 'provider_required',
+      service_duration_minutes: 60,
+      service_duration_unit: 'hour',
+      final_price: 30000,
+    });
+    c.onDateSelected('2030-01-15');
+    c.onProviderSelected({ id: 3, display_name: 'Luis' } as any);
+    c.onSlotSelected({ date: '2030-01-15', start_time: '09:00', end_time: '10:00', available_providers: [], total_available: 1 });
+    c.onServiceLocationChange('shop');
+    c.bookingNotes.set('  Vamos dos personas.  ');
+    c.confirmBooking();
+
+    expect(pendingBookings()['7:base'].notes).toBe('Vamos dos personas.');
+
+    (c as any).holdAndPay('2030-01-15', '09:00', '10:00');
+    expect(bookingService.holdBooking.calls.mostRecent().args[0].notes).toBe('Vamos dos personas.');
+  });
+
+  it('S2: sin nota no se guarda la clave notes', () => {
+    const c = create({
+      id: 7,
+      name: 'Corte',
+      booking_mode: 'provider_required',
+      service_duration_minutes: 60,
+      service_duration_unit: 'hour',
+      final_price: 30000,
+    });
+    c.onDateSelected('2030-01-15');
+    c.onProviderSelected({ id: 3, display_name: 'Luis' } as any);
+    c.onSlotSelected({ date: '2030-01-15', start_time: '09:00', end_time: '10:00', available_providers: [], total_available: 1 });
+    c.onServiceLocationChange('shop');
+    c.confirmBooking();
+
+    expect('notes' in pendingBookings()['7:base']).toBeFalse();
+  });
+
   it('QUI-1090 F3-1: el hold de un servicio de 2 días va sin start_time/end_time', () => {
     const c = create({
       id: 12602,
