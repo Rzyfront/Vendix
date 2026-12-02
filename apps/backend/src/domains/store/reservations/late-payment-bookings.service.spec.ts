@@ -4,6 +4,7 @@ import {
   LATE_PAYMENT_ORDER_NOT_REOPENED_EVENT,
   LATE_PAYMENT_UNAVAILABLE_KEY,
   LatePaymentBookingsService,
+  lateUnavailableBookingIds,
 } from './late-payment-bookings.service';
 
 /**
@@ -218,5 +219,15 @@ describe('LatePaymentBookingsService («el pago gana siempre»)', () => {
     ctx.prisma.orders.findFirst.mockRejectedValueOnce(new Error('db down'));
 
     await expect(ctx.service.handle(ctx.event)).resolves.toBeUndefined();
+  });
+
+  it('the customer view only reads bookings marked on a settled payment', () => {
+    expect([
+      ...lateUnavailableBookingIds([
+        { state: 'succeeded', gateway_response: { [LATE_PAYMENT_UNAVAILABLE_KEY]: [12, 13] } },
+        { state: 'failed', gateway_response: { [LATE_PAYMENT_UNAVAILABLE_KEY]: [99] } },
+        { state: 'succeeded', gateway_response: null },
+      ]),
+    ]).toEqual([12, 13]);
   });
 });

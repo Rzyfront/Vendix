@@ -142,9 +142,9 @@
                       </span>
                     </div>
                     <app-badge
-                      [variant]="getBookingBadgeVariant(booking.status)"
+                      [variant]="getBookingBadgeVariant(bookingBadgeKey(booking))"
                       size="sm"
-                      >{{ getBookingStatusLabel(booking.status) }}</app-badge
+                      >{{ getBookingStatusLabel(bookingBadgeKey(booking)) }}</app-badge
                     >
                   </div>
                 }

@@ -24,6 +24,7 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { S3Service } from '@common/services/s3.service';
 import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import { resolvePrintsVatBreakdownForPrint } from '../../store/print-formats/services/print-vat-breakdown.resolver';
+import { lateUnavailableBookingIds } from '../../store/reservations/late-payment-bookings.events';
 
 @Injectable()
 export class AccountService {
@@ -475,6 +476,7 @@ export class AccountService {
     const serviceIntake = order.service_session_id
       ? await loadSessionIntakeAnswers(this.storePrisma, order.store_id, order.service_session_id, { hideSensitive: true })
       : [];
+    const lateUnavailable = lateUnavailableBookingIds(order.payments);
 
     return {
       id: order.id,
@@ -589,6 +591,10 @@ export class AccountService {
           status: b.status,
           product_id: b.product_id,
           product_name: b.product?.name,
+          // «El pago gana siempre»: paid, but its slot was taken meanwhile;
+          // the store contacts the customer (no error shown).
+          awaiting_store_contact:
+            b.status === 'cancelled' && lateUnavailable.has(b.id),
         })) || [],
       // Historical discount snapshots persisted on the order.
       applied_promotions: order.order_promotions.map((op) => ({

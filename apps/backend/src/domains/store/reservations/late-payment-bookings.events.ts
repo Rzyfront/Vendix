@@ -23,3 +23,21 @@ export interface LatePaymentBookingsEvent {
   /** false when the order stayed `cancelled` (reopening it failed). */
   order_reopened: boolean;
 }
+
+/**
+ * Bookings a settled payment paid for but could not get back (slot taken):
+ * the customer sees «Tu pago entró. La tienda te contactará para confirmar tu cita».
+ */
+export function lateUnavailableBookingIds(
+  payments: ReadonlyArray<{ state: string; gateway_response?: unknown }>,
+): Set<number> {
+  const ids = new Set<number>();
+  for (const p of payments) {
+    if (!['succeeded', 'captured'].includes(p.state)) continue;
+    const response = p.gateway_response;
+    if (!response || typeof response !== 'object' || Array.isArray(response)) continue;
+    const list = (response as Record<string, unknown>)[LATE_PAYMENT_UNAVAILABLE_KEY];
+    if (Array.isArray(list)) for (const id of list) if (typeof id === 'number') ids.add(id);
+  }
+  return ids;
+}
