@@ -1190,6 +1190,14 @@ export class ReservationsService {
           startTime: dto.start_time,
           endTime: dto.end_time,
         });
+        // r2 P1-1: a plan is charged at the server plan price (people, mode, departure
+        // override), the same as the panel; the prepay and the rental order read it.
+        if (planBooking) {
+          await tx.bookings.update({
+            where: { id: created.id },
+            data: { quoted_amount: planBooking.price, updated_at: new Date() },
+          });
+        }
         // One charge online (A17): the station's "cobro para reservar" wins; without it the deposit applies (A12).
         if (this.rentalPrepay && allocated?.station_id != null) {
           holdPrepay = await this.rentalPrepay.startHoldInTx(tx, {

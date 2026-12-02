@@ -2261,6 +2261,23 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     expect(held).toMatchObject({ payment_path: '/pay/tok' });
   });
 
+  it('un hold de plan por persona guarda en quoted_amount el total del plan antes del cobro para reservar (r2 P1-1)', async () => {
+    const { service, bookings, servicePlans, prisma } = build({ prepay: true });
+    servicePlans.resolveBooking.mockResolvedValueOnce({
+      date: '2099-02-10', endDate: null, departureId: 2, paxAdults: 4, paxChildren: 0, totalPax: 4,
+      price: 3_400_000, unitPrice: 850_000, priceMode: 'per_person', priceSource: 'base', departureTime: null,
+    });
+    await service.hold({
+      customer_id: 1, product_id: 300, date: '2099-02-10', start_time: '08:00', end_time: '16:00',
+      departure_id: 2, pax_adults: 4, pax_children: 0,
+    });
+
+    expect(bookings[0].quoted_amount).toBe(3_400_000);
+    const quoteWrite = prisma.bookings.update.mock.calls.findIndex((c: any[]) => c[0].data.quoted_amount === 3_400_000);
+    const startHold = (service as any).rentalPrepay.startHoldInTx;
+    expect(prisma.bookings.update.mock.invocationCallOrder[quoteWrite]).toBeLessThan(startHold.mock.invocationCallOrder[0]);
+  });
+
   it('un paquete con estación a tarifa de la estación (station_rate) no es plan en el hold: no resuelve grupo ni cupos (r2 P2-1)', async () => {
     const { service, servicePlans } = build({ prepay: true });
     await service.hold({ customer_id: 1, product_id: 301, date: '2099-02-10', start_time: '08:00', end_time: '16:00' });

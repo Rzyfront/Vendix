@@ -485,6 +485,26 @@ describe('RentalPrepayService', () => {
       expect(tx.payments.create).toHaveBeenCalledWith({ data: expect.objectContaining({ order_id: 556 }) });
     });
 
+    it('un plan por persona abre la orden con el total del plan y la etiqueta de personas (r2 P1-1)', async () => {
+      const planBooking = { order_id: null, quoted_amount: '3400000', pax_adults: 3, pax_children: 1 };
+      const { service, tx, ordersService, booking } = build({ booking: planBooking });
+      tx.products.findFirst.mockResolvedValue({
+        name: 'Pasa Día',
+        service_pricing_type: 'package',
+        requires_booking: true,
+        requires_station: true,
+        rental_pricing_mode: 'fixed_price',
+        plan_price_mode: 'per_person',
+      });
+      tx.bookings.findFirst
+        .mockResolvedValueOnce({ ...booking })
+        .mockResolvedValue({ ...booking, order_id: 556 });
+      await service.settlePaidRequest(paidEvent());
+      const line = ordersService.create.mock.calls[0][0].items[0];
+      expect(line).toMatchObject({ booking_id: 77, quantity: 1, unit_price: 3400000, total_price: 3400000 });
+      expect(line.product_name).toMatch(/^Pasa Día \(4 personas × \$\s?850\.000\)$/);
+    });
+
     it('ignora solicitudes de otros propósitos (el anticipo sigue su camino)', async () => {
       const { service, prisma } = build();
       await service.settlePaidRequest(paidEvent('service_deposit'));
