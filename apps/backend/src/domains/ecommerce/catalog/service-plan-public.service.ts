@@ -84,6 +84,8 @@ const PUBLIC_PLAN_SELECT = {
   is_on_sale: true,
   sale_price: true,
   requires_booking: true,
+  requires_station: true,
+  rental_pricing_mode: true,
   service_pricing_type: true,
   service_duration_minutes: true,
   service_duration_unit: true,

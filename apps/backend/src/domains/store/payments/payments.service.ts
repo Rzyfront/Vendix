@@ -4553,8 +4553,9 @@ export class PaymentsService {
         // ecommerce y reservas (`resolveServicePriceFactor`).
         service_pricing_type: true,
         service_duration_minutes: true,
-        // A package is a plan only when it is booked.
+        // A package is a plan only when it is booked (and not a station_rate rental).
         requires_booking: true,
+        requires_station: true,
       },
     });
 

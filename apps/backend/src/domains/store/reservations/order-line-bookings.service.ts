@@ -86,6 +86,7 @@ const BOOKABLE_PRODUCT_SELECT = {
   name: true,
   requires_booking: true,
   requires_station: true,
+  rental_pricing_mode: true,
   booking_mode: true,
   usage_nature: true,
   is_ingredient: true,

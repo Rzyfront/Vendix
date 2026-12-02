@@ -2014,10 +2014,12 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     ...plan, id: 300, name: 'Pasa Día lancha', requires_station: true, plan_duration_days: null,
     service_duration_minutes: 480, service_duration_unit: 'hour',
   };
+  // r2 P2-1: a station rented at its own rate windows keeps that price: never a plan.
+  const stationRatePackage = { ...stationPlan, id: 301, name: 'Lancha por horas', rental_pricing_mode: 'station_rate' };
 
   function build(options: { reserveSeats?: jest.Mock; prepay?: boolean } = {}) {
     const bookings: any[] = [];
-    const products = [hourly, plan, stationPlan];
+    const products = [hourly, plan, stationPlan, stationRatePackage];
     const executeRaw = jest.fn().mockResolvedValue(1);
     const bookingsDelegate = {
       create: jest.fn(({ data }: any) => {
@@ -2257,6 +2259,14 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     expect(bookings[0].expires_at).toBeInstanceOf(Date);
     expect(servicePlans.reserveSeatsInTx).toHaveBeenCalledWith(prisma, { storeId: 1, productId: 300, departureId: 2, pax: 3 });
     expect(held).toMatchObject({ payment_path: '/pay/tok' });
+  });
+
+  it('un paquete con estación a tarifa de la estación (station_rate) no es plan en el hold: no resuelve grupo ni cupos (r2 P2-1)', async () => {
+    const { service, servicePlans } = build({ prepay: true });
+    await service.hold({ customer_id: 1, product_id: 301, date: '2099-02-10', start_time: '08:00', end_time: '16:00' });
+
+    expect(servicePlans.resolveBooking).not.toHaveBeenCalled();
+    expect(servicePlans.reserveSeatsInTx).not.toHaveBeenCalled();
   });
 
   it('un hold público de un plan sin paso de pago (sin estación) se rechaza antes de escribir: sin reserva ni cupos', async () => {

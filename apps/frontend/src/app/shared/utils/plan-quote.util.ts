@@ -30,12 +30,20 @@ export interface PlanQuote {
  */
 export function isBookedPlan(
   product:
-    | { is_plan?: boolean | null; requires_booking?: boolean | null; service_pricing_type?: string | null }
+    | {
+        is_plan?: boolean | null;
+        requires_booking?: boolean | null;
+        service_pricing_type?: string | null;
+        requires_station?: boolean | null;
+        rental_pricing_mode?: string | null;
+      }
     | null
     | undefined,
 ): boolean {
   if (!product) return false;
   if (typeof product.is_plan === 'boolean') return product.is_plan;
+  // Same rule as the server (`isPlanProduct`): a station priced by its own rate is not a plan.
+  if (product.requires_station === true && product.rental_pricing_mode === 'station_rate') return false;
   return product.service_pricing_type === 'package' && product.requires_booking === true;
 }
 

@@ -113,6 +113,8 @@ export class ServicePageViewService {
           service_duration_unit: true,
           service_modality: true,
           requires_booking: true,
+          requires_station: true,
+          rental_pricing_mode: true,
           service_pricing_type: true,
           plan_duration_days: true,
           product_images: image,

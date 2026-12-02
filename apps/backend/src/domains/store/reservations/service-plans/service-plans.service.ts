@@ -84,6 +84,8 @@ const PLAN_PRODUCT_SELECT = {
   service_duration_minutes: true,
   service_duration_unit: true,
   requires_booking: true,
+  requires_station: true,
+  rental_pricing_mode: true,
 } as const;
 
 type ActivityRow = {

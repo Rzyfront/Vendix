@@ -17,6 +17,13 @@ describe('plan-quote.util', () => {
     expect(isBookedPlan({ is_plan: true, service_pricing_type: null })).toBe(true);
     expect(isBookedPlan({ is_plan: false, service_pricing_type: 'package', requires_booking: true })).toBe(false);
     expect(isBookedPlan(null)).toBe(false);
+    // r2 P2-1: misma regla que el servidor, una estación a tarifa propia no es plan.
+    expect(
+      isBookedPlan({ service_pricing_type: 'package', requires_booking: true, requires_station: true, rental_pricing_mode: 'station_rate' }),
+    ).toBe(false);
+    expect(
+      isBookedPlan({ service_pricing_type: 'package', requires_booking: true, requires_station: true, rental_pricing_mode: 'fixed_price' }),
+    ).toBe(true);
   });
 
   it('normaliza los límites del plan', () => {

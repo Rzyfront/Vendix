@@ -24,6 +24,9 @@ export interface PlanProductFields {
   plan_duration_days?: number | null;
   /** A package is a plan only when it is booked (`requires_booking`). */
   requires_booking?: boolean | null;
+  /** A station priced by its own rate windows keeps that price: it is not a plan. */
+  requires_station?: boolean | null;
+  rental_pricing_mode?: string | null;
 }
 
 /** Variant fields that change how a plan is sold: pricing type override and price. */
@@ -41,7 +44,15 @@ export interface PlanVariantFields {
  * (regreso, noches, reserva sin hora) usa `isMultiDayPlan`.
  */
 export function isPlanProduct(product: PlanProductFields | null | undefined): boolean {
-  return isGroupPackage(product) && product?.requires_booking === true;
+  if (!isGroupPackage(product) || product?.requires_booking !== true) return false;
+  // r2 P2-1: a station rented at its own rate (`station_rate`) is charged by the
+  // station windows in every channel (panel, hold, POS, checkout), never as a plan.
+  return !isStationRatePackage(product);
+}
+
+/** Booked with a station that charges its own rate windows (`station_rate`). */
+export function isStationRatePackage(product: PlanProductFields | null | undefined): boolean {
+  return product?.requires_station === true && product?.rental_pricing_mode === 'station_rate';
 }
 
 /**

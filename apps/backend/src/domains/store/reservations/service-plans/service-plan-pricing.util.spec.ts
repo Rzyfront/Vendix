@@ -34,6 +34,14 @@ describe('service-plan-pricing.util (QUI-1060 modo Plan)', () => {
     });
   });
 
+  it('isPlanProduct: un paquete con estación a tarifa de la estación (station_rate) no es plan; a precio fijo sí (r2 P2-1)', () => {
+    const pkg = { service_pricing_type: 'package', plan_duration_days: null, requires_booking: true };
+    expect(isPlanProduct({ ...pkg, requires_station: true, rental_pricing_mode: 'station_rate' })).toBe(false);
+    expect(isPlanSale({ ...pkg, requires_station: true, rental_pricing_mode: 'station_rate' })).toBe(false);
+    expect(isPlanProduct({ ...pkg, requires_station: true, rental_pricing_mode: 'fixed_price' })).toBe(true);
+    expect(isPlanProduct({ ...pkg, requires_station: false, rental_pricing_mode: 'station_rate' })).toBe(true);
+  });
+
   describe('isPlanSale', () => {
     const pkg = { service_pricing_type: 'package', requires_booking: true };
 
