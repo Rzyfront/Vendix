@@ -16,6 +16,7 @@ import {
   getSettledOrderAmount,
   isOrderFullyPaid,
 } from '../../payments/services/payment-validator.service';
+import { settledPaymentAmount } from '../../payments/utils/payment-settled-amount.util';
 
 /**
  * order-truth-and-invoice-tz plan — Step 1.
@@ -60,6 +61,9 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
   payments?: ReadonlyArray<
     NonNullable<OrderCancellationSnapshot['payments']>[number] & {
       amount?: Prisma.Decimal | number | string;
+      /** QUI-576: retención sufrida que saldó el pago (`payments.withheld_amount`).
+       * Lo saldado por el pago es `amount + withheld_amount`. */
+      withheld_amount: Prisma.Decimal | number | string;
     }
   >;
   refunds?: ReadonlyArray<{ state?: string | null; amount?: Prisma.Decimal | number | string }>;
@@ -113,6 +117,7 @@ function toSettlementSnapshot(order: OrderActionSnapshot) {
     payments: (order.payments ?? []).map((p) => ({
       state: p.state,
       amount: p.amount ?? 0,
+      withheld_amount: p.withheld_amount ?? 0,
     })),
     refunds: (order.refunds ?? []).map((r) => ({
       state: r.state ?? '',
@@ -300,7 +305,8 @@ export function getUnpaidBalanceForFinish(
   }
   const settled = (order.payments ?? [])
     .filter((p) => SETTLED_PAYMENT_STATES.has(p.state))
-    .reduce((sum, p) => sum + Number((p as any).amount ?? 0), 0);
+    // QUI-576: lo saldado incluye la retención sufrida del cobro POS.
+    .reduce((sum, p) => sum + settledPaymentAmount(p), 0);
   const hasSettled = (order.payments ?? []).some((p) => SETTLED_PAYMENT_STATES.has(p.state));
   if (!hasSettled) return grand;
   if (settled >= grand - 0.01) return 0;
@@ -392,7 +398,11 @@ export interface FastTrackSnapshot {
    * habilita (el cobro se omite, solo avanza el ciclo de vida). */
   active_financial_split_id?: number | null;
   grand_total?: Prisma.Decimal | number | string | null;
-  payments?: ReadonlyArray<{ state: string; amount?: Prisma.Decimal | number | string }>;
+  payments?: ReadonlyArray<{
+    state: string;
+    amount?: Prisma.Decimal | number | string;
+    withheld_amount: Prisma.Decimal | number | string;
+  }>;
   refunds?: ReadonlyArray<{ state?: string | null; amount?: Prisma.Decimal | number | string }>;
   delivery_type?: string | null;
   shipping_method_id?: number | null;

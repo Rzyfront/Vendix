@@ -942,7 +942,13 @@ export class FinancialAnalyticsService {
       }>
     >`
       WITH paid_per_order AS (
-        SELECT p.order_id, SUM(p.amount) AS paid_in_window
+        -- QUI-576: lo que SALDÓ cada pago = cobrado (amount, neto) + la
+        -- retención sufrida del cliente agente retenedor (withheld_amount).
+        -- Una venta POS saldada con retención llega a pay_ratio = 1 y el
+        -- ingreso reconoce lo saldado (el 1355 es un anticipo de impuesto, no
+        -- una venta perdida). Movimientos de caja y recaudo por medio de pago
+        -- siguen sumando sólo amount.
+        SELECT p.order_id, SUM(p.amount + p.withheld_amount) AS paid_in_window
         FROM payments p
         INNER JOIN orders o ON o.id = p.order_id
         WHERE o.store_id = ${storeId}

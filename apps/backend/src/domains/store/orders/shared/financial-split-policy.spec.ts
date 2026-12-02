@@ -4,7 +4,7 @@ import {
   isFinancialSplitSettled,
 } from './financial-split-policy';
 
-const pay = (amount: number, state = 'succeeded') => ({ state, amount });
+const pay = (amount: number, state = 'succeeded') => ({ state, amount, withheld_amount: 0 });
 
 describe('isFinancialSplitSettled', () => {
   it('false sin split activo aunque este pagada', () => {

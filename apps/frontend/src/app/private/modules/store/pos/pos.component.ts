@@ -3343,6 +3343,8 @@ export class PosComponent {
           : paymentData.order?.customer_tax_id || sc?.document_number || '',
         customer: paymentData.order?.customer || sc,
         payment: paymentData.order?.payment || paymentData.payment,
+        // QUI-576 — retención sufrida del cobro: explica Total vs lo cobrado.
+        withholding: paymentData.withholding,
         invoiceDataToken: paymentData.order?.invoice_data_token,
         invoiceDataQrUrl:
           paymentData.order?.invoice_data_token && this.storeDomainHostname
@@ -4363,6 +4365,8 @@ export class PosComponent {
           sc?.document_number || shippingData.order?.customer_tax_id || '',
         customer: shippingData.order?.customer || sc,
         payment: shippingData.order?.payment || shippingData.payment,
+        // QUI-576 — retención sufrida del cobro: explica Total vs lo cobrado.
+        withholding: shippingData.withholding,
       });
 
       this.showOrderConfirmation.set(true);

@@ -60,6 +60,7 @@ import {
   resolvePromotionTierQuantity,
   WeighedAs,
 } from '../utils/line-units.util';
+import { buildWithholdingPreviewItems } from '../utils/pos-withholding-preview.util';
 import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
 import { WithholdingPreviewResult } from '../../withholding-tax/interfaces/withholding.interface';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
@@ -274,16 +275,20 @@ export class PosCartService {
           const customerId = Number(state.customer?.id ?? 0) || 0;
           const base = Number(state.summary.subtotal ?? 0) || 0;
           const ivaAmount = Number(state.summary.taxAmount ?? 0) || 0;
-          return { customerId, base, ivaAmount };
+          // QUI-576 — ver la limitación con promociones por producto/categoría
+          // documentada en `buildWithholdingPreviewItems`.
+          const items = buildWithholdingPreviewItems(state.items, ivaAmount);
+          return { customerId, base, ivaAmount, items };
         }),
         distinctUntilChanged(
           (a, b) =>
             a.customerId === b.customerId &&
             a.base === b.base &&
-            a.ivaAmount === b.ivaAmount,
+            a.ivaAmount === b.ivaAmount &&
+            JSON.stringify(a.items) === JSON.stringify(b.items),
         ),
         debounceTime(300),
-        switchMap(({ customerId, base, ivaAmount }) => {
+        switchMap(({ customerId, base, ivaAmount, items }) => {
           // No counterparty or no base → no call, reset to 0.
           if (customerId <= 0 || base <= 0) {
             return of({ lines: [], total_withholding: 0 });
@@ -293,6 +298,9 @@ export class PosCartService {
             customer_id: customerId,
             base,
             ivaAmount,
+            // QUI-576 — bienes y servicios aparte, igual que el cobro: el
+            // POS cobra el neto (total − esta retención).
+            ...(items.length > 0 ? { items } : {}),
           });
         }),
         takeUntilDestroyed(this.destroyRef),

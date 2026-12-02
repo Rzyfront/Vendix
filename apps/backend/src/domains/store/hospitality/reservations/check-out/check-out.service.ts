@@ -217,7 +217,7 @@ export class LodgingCheckOutService {
         if (!locked.length) throw new VendixHttpException(ErrorCodes.LODGING_FOLIO_FIND_001);
         const order = await tx.orders.findUnique({
           where: { id: folio.order_id },
-          include: { payments: { select: { amount: true, state: true } } },
+          include: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
         });
         if (!order) throw new VendixHttpException(ErrorCodes.LODGING_FOLIO_FIND_001);
         // D11 again under the lock: a charge may have entered after the review.

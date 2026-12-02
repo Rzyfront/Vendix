@@ -352,6 +352,11 @@ export class AutoEntryService {
    *   1. PREFER `line.account_code` (raw PUC leaf from `withholding_concepts`)
    *      when present AND it resolves to an existing chart_of_accounts account
    *      for the org. This is the per-concept override (e.g. 236515 honorarios).
+   *      QUI-576: SOLO para roles de PASIVO (`practiced`, `self`). La columna
+   *      `withholding_concepts.account_code` es única por concepto y guarda la
+   *      cuenta del RETENEDOR (2365/2367/2368). Aplicada a `suffered` debitaba
+   *      un pasivo por una retención que nos practican, que es un ACTIVO
+   *      (anticipo de impuesto, 1355xx). La sufrida va siempre por el mapping.
    *   2. ELSE fall back to the dual-source mapping via
    *      `AccountMappingService.getMapping(org, line.account_role, store_id)`,
    *      which resolves store override → org base → DEFAULT_ACCOUNT_MAPPINGS.
@@ -380,9 +385,14 @@ export class AutoEntryService {
       const desc = `Retención ${item.withholding_type.toUpperCase()} (${item.concept_code})`;
 
       // 1. Per-concept PUC leaf override — only when it actually exists in the
-      //    org's chart_of_accounts (the same validation createAutoEntry applies).
+      //    org's chart_of_accounts (the same validation createAutoEntry applies)
+      //    and only for liability roles (QUI-576). Written positively, same
+      //    criterion as `buildWithholdingAccountRole`: a future role falls to
+      //    the mapping key, never to a retenedor's liability account.
+      const override_allowed =
+        item.role === 'practiced' || item.role === 'self';
       let account_code: string | null = null;
-      if (item.account_code) {
+      if (override_allowed && item.account_code) {
         const exists = await this.accountCodeExistsForOrg(
           organization_id,
           item.account_code,
@@ -3524,8 +3534,12 @@ export class AutoEntryService {
         })),
       );
 
-      // Caso 2 (retenido) on POS-direct sale: asset 1355 debit; revenue stays
-      // gross, cash stays net-received, so debits (cash + 1355) = credits.
+      // Caso 2 (retenido) on POS-direct sale (QUI-576, decisión 1-dic-2026):
+      // the POS collects the NET (`data.amount` = porción bruta − retención del
+      // tramo, ver `processPosPaymentTransaction`), while the sale share
+      // (subtotal/IVA/flete/propina) is the GROSS portion of this leg. The
+      // withheld amount is an advance-tax asset (1355xx), so
+      // DR caja (neto) + DR 1355 (retención) = CR ingreso + CR IVA (bruto).
       lines.push(
         ...(await this.resolveWithholdingLines({
           organization_id: data.organization_id,
@@ -5344,8 +5358,34 @@ export class AutoEntryService {
     source?: 'return_order';
     /** Paid tip reverses the original tip liability, never sales revenue. */
     tip_amount?: number;
+    /**
+     * QUI-576 (P0-2, regla A) — retención sufrida que la devolución reversa,
+     * por concepto (`RefundCalculationService.withholding_reversal_lines`).
+     * `amount` es el dinero que sale (neto); el valor devuelto es
+     * `amount + Σ withholding_reversal`. Se acredita a 1355xx con la misma
+     * resolución de cuenta que el débito de `payment.received`.
+     * Ausente/[] ⇒ asiento histórico intacto.
+     */
+    withholding_reversal?: WithholdingLine[];
   }, transaction?: Prisma.TransactionClient) {
     const from_return_order = data.source === 'return_order';
+    const withholding_reversal_cents = (data.withholding_reversal ?? []).reduce(
+      (sum, line) => sum + Math.max(0, Math.round(Number(line.amount || 0) * 100)),
+      0,
+    );
+    const withholding_reversal = withholding_reversal_cents / 100;
+    // Valor devuelto (bruto) = dinero que sale + retención reversada.
+    const gross_amount =
+      withholding_reversal_cents > 0
+        ? Math.round(data.amount * 100 + withholding_reversal_cents) / 100
+        : data.amount;
+    const withholding_reversal_lines = async () =>
+      this.resolveWithholdingLines({
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        breakdown: data.withholding_reversal,
+        side: 'credit',
+      });
     const reversal_source = from_return_order
       ? AutoEntryService.RETURN_ORDER_REFUND_SOURCE
       : 'refund.completed';
@@ -5428,7 +5468,7 @@ export class AutoEntryService {
         ) +
         (!from_return_order && ids.has(data.refund_id)
           ? 0n
-          : getCents(data.amount - Number(data.tip_amount ?? 0)));
+          : getCents(gross_amount - Number(data.tip_amount ?? 0)));
       if (credit_note_lane.cents + 1n >= refunded_cents) {
         const channel_line = await this.resolveAccountLine(
           data.organization_id,
@@ -5442,8 +5482,15 @@ export class AutoEntryService {
           data.store_id,
         );
         if (!channel_line) throw new Error('Refund payout channel account is not configured');
-        const saleAmount = data.amount - Number(data.tip_amount ?? 0);
-        if (channel_line.account_code === credit_note_lane.cash_account_code && !data.tip_amount) {
+        // QUI-576 (P0-2): con retención reversada la NC reversó el BRUTO
+        // contra la cuenta del cobro; aquí sale el neto por el canal y la
+        // retención vuelve a 1355xx.
+        const saleAmount = gross_amount - Number(data.tip_amount ?? 0);
+        if (
+          channel_line.account_code === credit_note_lane.cash_account_code &&
+          !data.tip_amount &&
+          withholding_reversal_cents === 0
+        ) {
           this.logger.log(
             `refund.completed #${data.refund_id}: la NC [${credit_note_lane.entry_ids.join(', ')}] ` +
               `ya reversó la venta de la orden #${data.order_id}; sin asiento adicional.`,
@@ -5478,6 +5525,9 @@ export class AutoEntryService {
               credit_amount: 0,
             }] : []),
             ...(tipLine ? [tipLine] : []),
+            ...(withholding_reversal_cents > 0
+              ? await withholding_reversal_lines()
+              : []),
             channel_line,
           ],
           user_id: data.user_id,
@@ -5487,10 +5537,10 @@ export class AutoEntryService {
 
     const tax = Number(data.tax_amount || 0);
     const tip = Number(data.tip_amount ?? 0);
-    if (tip < 0 || tip > data.amount || tax + tip > data.amount) {
+    if (tip < 0 || tip > gross_amount || tax + tip > gross_amount) {
       throw new Error('Refund tax/tip exceeds payout amount');
     }
-    const revenue_amount = data.amount - tax - tip;
+    const revenue_amount = gross_amount - tax - tip;
 
     // La base del envío devuelto se reversa contra el ingreso por fletes
     // (414505), la misma cuenta que la acreditó en la venta, no contra 4135.
@@ -5500,7 +5550,7 @@ export class AutoEntryService {
     const shipping_line = await this.resolveRefundShippingLine({
       organization_id: data.organization_id,
       store_id: data.store_id,
-      amount: data.amount,
+      amount: gross_amount,
       tax,
       subtotal: data.subtotal,
       shipping: data.shipping,
@@ -5568,6 +5618,11 @@ export class AutoEntryService {
             : channel === 'cash'
               ? 'Reembolso al cliente (Efectivo)'
               : 'Reembolso al cliente';
+
+    // QUI-576 (P0-2): CR 1355xx por la retención sufrida reversada.
+    if (withholding_reversal_cents > 0) {
+      lines.push(...(await withholding_reversal_lines()));
+    }
 
     lines.push(
       await this.resolveAccountLine(

@@ -3,13 +3,22 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { OrderValidationResult } from '../interfaces';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
+import { settledPaymentDecimal } from '../utils/payment-settled-amount.util';
 
 type TypedOrderValidationResult = OrderValidationResult & { errorCode?: string };
 
 type MonetaryValue = Prisma.Decimal | number | string;
 type OrderSettlementSnapshot = {
   grand_total: MonetaryValue | null | undefined;
-  payments?: ReadonlyArray<{ state: string; amount: MonetaryValue }>;
+  payments?: ReadonlyArray<{
+    state: string;
+    amount: MonetaryValue;
+    /** QUI-576: retención sufrida que saldó el pago (0 si no hubo).
+     * Obligatorio: todo `select` de pagos que alimente el saldo lo trae, así
+     * el compilador señala al consumidor que lo olvide. */
+    withheld_amount: MonetaryValue;
+    gateway_response?: unknown;
+  }>;
   refunds?: ReadonlyArray<{ state: string; amount: MonetaryValue }>;
 };
 
@@ -31,8 +40,10 @@ export function getSettledOrderAmount(
       payment.state === 'partially_refunded' ||
       payment.state === 'refunded',
     )
+    // QUI-576: un cobro POS a un agente retenedor recauda el neto y su
+    // retención sufrida salda el resto: cuenta `amount + withheld_amount`.
     .reduce(
-      (sum, payment) => sum.plus(payment.amount),
+      (sum, payment) => sum.plus(settledPaymentDecimal(payment)),
       new Prisma.Decimal(0),
     );
 }
@@ -214,8 +225,9 @@ export class PaymentValidatorService {
         return false;
       }
 
+      // QUI-576: lo saldado por cada pago incluye su retención sufrida.
       const totalPaid = order.payments.reduce(
-        (sum: number, p: any) => sum + Number(p.amount),
+        (sum: number, p) => sum + settledPaymentDecimal(p).toNumber(),
         0,
       );
       const remainingAmount = Number(order.grand_total) - totalPaid;

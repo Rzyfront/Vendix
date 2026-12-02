@@ -1,5 +1,6 @@
 import type { OrderReview } from '../../customers/reviews/models/review.model';
 import type { InsufficientStockItem } from '../../../../../core/utils/parse-api-error';
+import type { WithholdingLine } from '../../withholding-tax/interfaces/withholding.interface';
 
 // Order channel types
 export type OrderChannel = 'pos' | 'ecommerce' | 'agent' | 'whatsapp' | 'marketplace';
@@ -1363,6 +1364,16 @@ export interface RefundCalculationResult {
   is_full_refund: boolean;
   already_refunded: number;
   max_refundable: number;
+  /**
+   * QUI-576 (regla A) — retención sufrida (1355xx) que esta devolución
+   * reversa. 0 sin retención. El backend la manda siempre; opcional por
+   * respuestas cacheadas o antiguas.
+   */
+  withholding_reversal?: number;
+  /** QUI-576 — dinero que sale: `total_refund − withholding_reversal`. */
+  cash_refund?: number;
+  /** QUI-576 — `withholding_reversal` por concepto (`[]` sin retención). */
+  withholding_reversal_lines?: WithholdingLine[];
 }
 
 export interface RefundRecord {
