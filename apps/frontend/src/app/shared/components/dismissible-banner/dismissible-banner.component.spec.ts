@@ -8,6 +8,7 @@ import {
   DismissibleBannerTone,
 } from './dismissible-banner.component';
 import { BannerDismissService, DAY_MS } from './banner-dismiss.service';
+import { phoneLayout } from '../../testing/phone-layout';
 
 @Component({
   standalone: true,
@@ -40,50 +41,14 @@ const LONG_TITLE =
 const LONG_DETAIL =
   'Tu pago está vencido hace 12 días. 2 días restantes antes de la suspensión total. Además, tu renovación automática falló y quedó pausada.';
 
-/**
- * Karma runs a desktop-sized window, so `@media (min-width: 641px)` would
- * apply to the test page. To measure the real phone layout, the rendered
- * banner (with its emulated-encapsulation attributes) and every stylesheet
- * of the page are copied into a 360px-wide iframe, whose own viewport makes
- * the phone rules apply.
- */
-async function phoneLayout(
-  banner: HTMLElement,
-): Promise<{ height: number; clipped: string[] }> {
-  const iframe = document.createElement('iframe');
-  iframe.style.cssText = 'width:360px;height:640px;border:0;position:absolute;left:-9999px';
-  document.body.appendChild(iframe);
-  try {
-    const doc = iframe.contentDocument!;
-    const css = Array.from(document.styleSheets)
-      .map((sheet) => {
-        try {
-          return Array.from(sheet.cssRules).map((r) => r.cssText).join('\n');
-        } catch {
-          return '';
-        }
-      })
-      .join('\n');
-    doc.open();
-    doc.write(
-      `<!doctype html><html><head><style>body{margin:0}${css}</style></head><body>${banner.outerHTML}</body></html>`,
-    );
-    doc.close();
-    expect(iframe.contentWindow!.innerWidth).toBe(360);
-    const copy = doc.querySelector('.dismissible-banner') as HTMLElement;
-    const box = copy.getBoundingClientRect();
-    // Controls that must stay fully visible at rest (not cut by the cap).
-    const clipped = ['.dismissible-banner__close', '.dismissible-banner__toggle', '[bannerPrimary]']
-      .filter((selector) => {
-        const node = copy.querySelector(selector);
-        if (!node) return false;
-        const rect = node.getBoundingClientRect();
-        return rect.height < 40 || rect.top < box.top || rect.bottom > box.bottom || rect.right > box.right;
-      });
-    return { height: box.height, clipped };
-  } finally {
-    iframe.remove();
-  }
+const BANNER_CONTROLS = ['.dismissible-banner__close', '.dismissible-banner__toggle'];
+
+function measure(banner: HTMLElement, tone: DismissibleBannerTone, rootFontSize?: string) {
+  const controls =
+    tone === 'warning' || tone === 'danger'
+      ? [...BANNER_CONTROLS, '[bannerPrimary]']
+      : BANNER_CONTROLS;
+  return phoneLayout(banner, { root: '.dismissible-banner', controls, rootFontSize });
 }
 
 /** Top-level (phone) CSS rule for the resting container. */
@@ -220,11 +185,33 @@ describe('DismissibleBannerComponent', () => {
         host.tone.set(tone);
       });
       const banner = el.querySelector('.dismissible-banner') as HTMLElement;
-      const { height, clipped } = await phoneLayout(banner);
+      const { viewportWidth, height, clipped } = await measure(banner, tone);
+      expect(viewportWidth).toBe(360);
       expect(height).toBeGreaterThan(0);
       expect(height).toBeLessThanOrEqual(DISMISSIBLE_BANNER_REST_MAX_HEIGHT_PX);
       expect(clipped).withContext(`tone ${tone}`).toEqual([]);
     }
+  });
+
+  it('with a 20px root font the resting banner is still <= 60px and the X stays whole', async () => {
+    for (const tone of ['primary', 'danger'] as DismissibleBannerTone[]) {
+      const { el } = await render((host) => {
+        host.title.set(LONG_TITLE);
+        host.detail.set(LONG_DETAIL);
+        host.tone.set(tone);
+      });
+      const banner = el.querySelector('.dismissible-banner') as HTMLElement;
+      const { viewportWidth, height, clipped } = await measure(banner, tone, '20px');
+      expect(viewportWidth).toBe(360);
+      expect(height).toBeLessThanOrEqual(DISMISSIBLE_BANNER_REST_MAX_HEIGHT_PX);
+      expect(clipped).withContext(`tone ${tone} @20px`).toEqual([]);
+    }
+  });
+
+  it('the hidden "Ver más" label uses the sr-only utility', async () => {
+    const { el } = await render();
+    const label = el.querySelector('.dismissible-banner__toggle-label') as HTMLElement;
+    expect(label.classList).toContain('sr-only');
   });
 
   it('critical tones show the short CTA at rest; informative tones do not', async () => {
@@ -271,8 +258,78 @@ describe('DismissibleBannerComponent', () => {
     close.click();
     fixture.detectChanges();
     await fixture.whenStable();
-    expect(document.activeElement).toBe(el.querySelector('main.test-main'));
-    expect(el.querySelector('main')!.getAttribute('tabindex')).toBe('-1');
+    const main = el.querySelector('main.test-main') as HTMLElement;
+    expect(document.activeElement).toBe(main);
+    expect(main.getAttribute('tabindex')).toBe('-1');
+    // The tabindex is temporary: it goes away once focus leaves <main>.
+    (el.querySelector('.test-next') as HTMLButtonElement).focus();
+    main.blur();
+    expect(main.hasAttribute('tabindex')).toBeFalse();
+  });
+
+  it('without actionLabel the title area is plain text', async () => {
+    const { el } = await render();
+    expect(el.querySelector('.dismissible-banner__text--action')).toBeNull();
+  });
+});
+
+@Component({
+  standalone: true,
+  imports: [DismissibleBannerComponent],
+  template: `
+    <app-dismissible-banner
+      bannerId="action-banner"
+      title="Tu semana en Vendix"
+      detail="¡Buena semana!"
+      actionLabel="Abrir resumen semanal"
+      (activate)="opened = opened + 1"
+    />
+  `,
+})
+class ActionHostComponent {
+  opened = 0;
+}
+
+describe('DismissibleBannerComponent with actionLabel', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: AuthFacade,
+          useValue: {
+            userId: signal(7),
+            userStore: signal({ id: 3 }),
+            userOrganization: signal({ id: 1 }),
+            selectedAppType: signal('STORE_ADMIN'),
+          },
+        },
+      ],
+    });
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+    TestBed.resetTestingModule();
+  });
+
+  it('the title area is a labelled button that emits activate; the X is separate', async () => {
+    const fixture = TestBed.createComponent(ActionHostComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    const action = el.querySelector('button.dismissible-banner__text--action') as HTMLButtonElement;
+    expect(action.getAttribute('aria-label')).toBe('Abrir resumen semanal');
+    action.click();
+    expect(fixture.componentInstance.opened).toBe(1);
+    expect(el.querySelector('.dismissible-banner')).not.toBeNull();
+    const { height, clipped } = await phoneLayout(el.querySelector('.dismissible-banner') as HTMLElement, {
+      root: '.dismissible-banner',
+      controls: BANNER_CONTROLS,
+    });
+    expect(height).toBeLessThanOrEqual(DISMISSIBLE_BANNER_REST_MAX_HEIGHT_PX);
+    expect(clipped).toEqual([]);
   });
 });
 
@@ -312,6 +369,15 @@ describe('DismissibleBannerComponent without a user id', () => {
 });
 
 describe('DismissibleBannerComponent snooze expiry (fake clock)', () => {
+  /** Moves the fake clock in steps, flushing effects so timers re-arm. */
+  function advance(ms: number): void {
+    const step = 30 * 60_000;
+    for (let left = ms; left > 0; left -= step) {
+      jasmine.clock().tick(Math.min(step, left));
+      TestBed.tick();
+    }
+  }
+
   beforeEach(() => {
     jasmine.clock().install();
     jasmine.clock().mockDate(new Date('2026-12-01T10:00:00Z'));
@@ -346,10 +412,10 @@ describe('DismissibleBannerComponent snooze expiry (fake clock)', () => {
     (el.querySelector('.dismissible-banner__close') as HTMLButtonElement).click();
     fixture.detectChanges();
     expect(el.querySelector('.dismissible-banner')).toBeNull();
-    jasmine.clock().tick(DAY_MS - 60_000);
+    advance(DAY_MS - 60_000);
     fixture.detectChanges();
     expect(el.querySelector('.dismissible-banner')).toBeNull();
-    jasmine.clock().tick(2 * 60_000);
+    advance(2 * 60_000);
     fixture.detectChanges();
     expect(el.querySelector('.dismissible-banner')).not.toBeNull();
   });

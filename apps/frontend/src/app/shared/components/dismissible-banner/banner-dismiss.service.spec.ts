@@ -57,12 +57,29 @@ describe('BannerDismissService', () => {
     expect(service.isDismissed('fiscal-obligation', 'invoicing')).toBeFalse();
   });
 
-  it('STORE_ADMIN ignores a stores array; other panels use global', () => {
-    userStore.set([{ id: 3 }, { id: 4 }] as unknown as { id: number });
-    expect(service.storageKey('promo')).toBe(`${BANNER_DISMISS_KEY_PREFIX}:7:global:promo`);
+  it('only SUPER_ADMIN persists under global', () => {
     selectedAppType.set('SUPER_ADMIN');
-    userStore.set({ id: 3 });
     expect(service.storageKey('promo')).toBe(`${BANNER_DISMISS_KEY_PREFIX}:7:global:promo`);
+  });
+
+  it('an unresolved store/organization is memory-only (never a shared global key)', () => {
+    // STORE_ADMIN with the `stores` array fallback.
+    userStore.set([{ id: 3 }, { id: 4 }] as unknown as { id: number });
+    expect(service.storageKey('promo')).toBeNull();
+    service.dismissForever('promo');
+    expect(service.isDismissed('promo')).toBeTrue();
+    expect(localStorage.length).toBe(0);
+    // ORG_ADMIN without organization, and the default/unknown panel.
+    selectedAppType.set('ORG_ADMIN');
+    userOrganization.set(null);
+    expect(service.storageKey('promo')).toBeNull();
+    selectedAppType.set(null);
+    expect(service.storageKey('promo')).toBeNull();
+    // Once the store resolves, the unscoped dismissal does not leak into it.
+    selectedAppType.set('STORE_ADMIN');
+    userStore.set({ id: 3 });
+    expect(service.isDismissed('promo')).toBeFalse();
+    expect(localStorage.length).toBe(0);
   });
 
   it('without a user id the X works in memory only (anon) and nothing is persisted', () => {
@@ -72,7 +89,22 @@ describe('BannerDismissService', () => {
     expect(service.isDismissed('promo', 'v1')).toBeTrue();
     expect(localStorage.length).toBe(0);
     expect(sessionStorage.length).toBe(0);
+  });
+
+  it('when the user id arrives, anon dismissals of the same scope move to the persisted key', () => {
+    userId.set(null);
+    TestBed.tick();
+    service.snooze('promo', 'v1', DAY_MS);
+    service.snooze('sub', 'grace', 'session');
     userId.set(7);
+    TestBed.tick();
+    expect(service.isDismissed('promo', 'v1')).toBeTrue();
+    expect(service.isDismissed('sub', 'grace')).toBeTrue();
+    const promo = JSON.parse(localStorage.getItem(service.storageKey('promo')!)!);
+    expect(promo.type).toBe('snoozed');
+    expect(sessionStorage.getItem(service.storageKey('sub')!)).not.toBeNull();
+    // Another store is another scope: nothing migrated there.
+    userStore.set({ id: 4 });
     expect(service.isDismissed('promo', 'v1')).toBeFalse();
   });
 
@@ -137,6 +169,15 @@ describe('BannerDismissService', () => {
 });
 
 describe('BannerDismissService snooze expiry (fake clock)', () => {
+  /** Moves the fake clock in steps, flushing effects so timers re-arm. */
+  function advance(ms: number): void {
+    const step = 30 * 60_000;
+    for (let left = ms; left > 0; left -= step) {
+      jasmine.clock().tick(Math.min(step, left));
+      TestBed.tick();
+    }
+  }
+
   beforeEach(() => {
     jasmine.clock().install();
     jasmine.clock().mockDate(new Date('2026-12-01T10:00:00Z'));
@@ -167,10 +208,12 @@ describe('BannerDismissService snooze expiry (fake clock)', () => {
     const service = TestBed.inject(BannerDismissService);
     const dismissed = computed(() => service.isDismissed('fiscal-obligation', 'invoicing:critical'));
     service.snooze('fiscal-obligation', 'invoicing:critical', DAY_MS);
+    TestBed.tick(); // the effect arms the expiry timer
+    expect(service.nextExpiry()).toBe(Date.now() + DAY_MS);
     expect(dismissed()).toBeTrue();
-    jasmine.clock().tick(DAY_MS - 60_000);
+    advance(DAY_MS - 60_000);
     expect(dismissed()).toBeTrue();
-    jasmine.clock().tick(2 * 60_000);
+    advance(2 * 60_000);
     expect(dismissed()).toBeFalse();
   });
 });

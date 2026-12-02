@@ -30,8 +30,12 @@ let nextPanelId = 0;
  *   visible at rest on phones so the main action (e.g. "Pagar") is one tap
  *   away; it is hidden on desktop and when expanded, where the full actions
  *   show instead.
- * - Dismissing moves focus to the page `<main>` (made focusable with
- *   `tabindex="-1"` when needed) instead of letting it fall to `<body>`.
+ * - Dismissing moves focus to the page `<main>` (made focusable with a
+ *   temporary `tabindex="-1"`, removed on blur) instead of `<body>`.
+ * - Optional `actionLabel`: the title area becomes a button that emits
+ *   `activate` (the weekly report opens its summary this way).
+ * - Phone sizes that make up the 60px row (padding, 40px controls, line
+ *   heights) are in px so a larger root font cannot clip the X.
  * - Expanded state (only on user request): full detail, projected actions
  *   and the "No volver a mostrar" option when `allowForever` is true.
  * - X snoozes the banner (7 days by default; critical notices pass a shorter
@@ -60,12 +64,26 @@ let nextPanelId = 0;
           <app-icon [name]="icon()" [size]="16" />
         </span>
 
-        <div class="dismissible-banner__text">
-          <strong class="dismissible-banner__title">{{ title() }}</strong>
-          @if (detail() && !expanded()) {
-            <span class="dismissible-banner__summary">{{ detail() }}</span>
-          }
-        </div>
+        @if (actionLabel()) {
+          <button
+            type="button"
+            class="dismissible-banner__text dismissible-banner__text--action"
+            [attr.aria-label]="actionLabel()"
+            (click)="activate.emit()"
+          >
+            <strong class="dismissible-banner__title">{{ title() }}</strong>
+            @if (detail() && !expanded()) {
+              <span class="dismissible-banner__summary">{{ detail() }}</span>
+            }
+          </button>
+        } @else {
+          <div class="dismissible-banner__text">
+            <strong class="dismissible-banner__title">{{ title() }}</strong>
+            @if (detail() && !expanded()) {
+              <span class="dismissible-banner__summary">{{ detail() }}</span>
+            }
+          </div>
+        }
 
         <div class="dismissible-banner__actions">
           <ng-content />
@@ -85,7 +103,7 @@ let nextPanelId = 0;
           [attr.aria-label]="expanded() ? 'Ver menos' : 'Ver más'"
           (click)="toggle()"
         >
-          <span class="dismissible-banner__toggle-label">
+          <span class="dismissible-banner__toggle-label sr-only">
             {{ expanded() ? 'Ver menos' : 'Ver más' }}
           </span>
           <app-icon [name]="expanded() ? 'chevron-up' : 'chevron-down'" [size]="16" />
@@ -139,9 +157,10 @@ let nextPanelId = 0;
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        column-gap: 0.5rem;
-        row-gap: 0.25rem;
-        padding: 0.5rem 0.25rem 0.5rem 0.75rem;
+        column-gap: 8px;
+        row-gap: 4px;
+        /* px, not rem: a larger root font must not grow the 60px resting row. */
+        padding: 8px 4px 8px 12px;
         border-bottom: 1px solid color-mix(in srgb, var(--db-tone) 25%, transparent);
         background: color-mix(in srgb, var(--db-tone) 7%, var(--color-surface));
         color: var(--color-text-primary);
@@ -167,10 +186,10 @@ let nextPanelId = 0;
         order: 1;
         display: grid;
         place-items: center;
-        width: 1.75rem;
-        height: 1.75rem;
+        width: 28px;
+        height: 28px;
         flex: 0 0 auto;
-        border-radius: 0.5rem;
+        border-radius: 8px;
         color: var(--db-tone);
         background: color-mix(in srgb, var(--db-tone) 12%, transparent);
       }
@@ -191,15 +210,37 @@ let nextPanelId = 0;
         text-overflow: ellipsis;
       }
 
+      .dismissible-banner__text--action {
+        align-self: stretch;
+        justify-content: center;
+        padding: 0;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+      }
+
+      .dismissible-banner__text--action:hover .dismissible-banner__title {
+        text-decoration: underline;
+      }
+
+      .dismissible-banner__text--action:focus-visible {
+        outline: 2px solid var(--db-tone);
+        outline-offset: 2px;
+      }
+
       .dismissible-banner__title {
         font-size: 0.8125rem;
-        line-height: 1.125rem;
+        line-height: 18px;
         font-weight: 600;
       }
 
       .dismissible-banner__summary {
         font-size: 0.75rem;
-        line-height: 1rem;
+        line-height: 16px;
         color: var(--color-text-secondary);
       }
 
@@ -250,10 +291,10 @@ let nextPanelId = 0;
         align-items: center;
         justify-content: center;
         gap: 0.25rem;
-        min-width: 2.5rem;
-        height: 2.5rem;
-        padding: 0 0.625rem;
-        border-radius: 0.625rem;
+        min-width: 40px;
+        height: 40px;
+        padding: 0 10px;
+        border-radius: 10px;
         background: var(--db-tone);
         color: var(--color-text-on-primary, #fff);
         font-size: 0.8125rem;
@@ -273,12 +314,12 @@ let nextPanelId = 0;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 0.25rem;
-        min-width: 2.5rem;
-        height: 2.5rem;
+        gap: 4px;
+        min-width: 40px;
+        height: 40px;
         flex: 0 0 auto;
         border: 0;
-        border-radius: 0.625rem;
+        border-radius: 10px;
         background: transparent;
         color: var(--color-text-secondary);
         font-size: 0.8125rem;
@@ -304,15 +345,6 @@ let nextPanelId = 0;
       .dismissible-banner__forever:focus-visible {
         outline: 2px solid var(--db-tone);
         outline-offset: 2px;
-      }
-
-      .dismissible-banner__toggle-label {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        overflow: hidden;
-        clip: rect(0 0 0 0);
-        white-space: nowrap;
       }
 
       .dismissible-banner__more {
@@ -394,11 +426,16 @@ let nextPanelId = 0;
           order: 7;
         }
 
+        /* Undo Tailwind's sr-only: the label is visible on desktop. */
         .dismissible-banner__toggle-label {
           position: static;
           width: auto;
           height: auto;
+          padding: 0;
+          margin: 0;
+          overflow: visible;
           clip: auto;
+          white-space: nowrap;
         }
       }
     `,
@@ -423,6 +460,14 @@ export class DismissibleBannerComponent {
   /** What the X does: `'session'` or a duration in ms (7 days by default). */
   readonly snooze = input<BannerSnooze>(DEFAULT_BANNER_SNOOZE_MS);
   readonly closeLabel = input<string>('Cerrar aviso');
+  /**
+   * When set, the title/summary area becomes a button with this aria-label
+   * that emits `activate` (e.g. "open the weekly report").
+   */
+  readonly actionLabel = input<string>('');
+
+  /** Emits when the user activates the title area (needs `actionLabel`). */
+  readonly activate = output<void>();
 
   /** Emits after the user snoozes or permanently dismisses the banner. */
   readonly dismissedBy = output<BannerDismissType>();
@@ -484,7 +529,13 @@ export class DismissibleBannerComponent {
     if (!active || !this.host.nativeElement.contains(active)) return;
     const main = this.document.querySelector<HTMLElement>('main');
     if (!main) return;
-    if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1');
+    if (!main.hasAttribute('tabindex')) {
+      // Temporary: once focus leaves <main>, it stops being focusable again.
+      main.setAttribute('tabindex', '-1');
+      main.addEventListener('blur', () => main.removeAttribute('tabindex'), {
+        once: true,
+      });
+    }
     main.focus({ preventScroll: true });
   }
 }
