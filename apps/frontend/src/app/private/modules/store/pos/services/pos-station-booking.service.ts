@@ -178,6 +178,24 @@ export class PosStationBookingService {
   }
 
   /**
+   * QUI-649 (r4 P2-1) — order the booking belongs to right now (`null`
+   * when it has none). Lets the POS tell, after an ambiguous `PUT /items`,
+   * whether the booking already reached the cashier's order before
+   * cancelling it. Errors propagate: an unknown answer must not cancel.
+   */
+  bookingOrderId(id: number): Observable<number | null> {
+    return this.http
+      .get<any>(`${this.apiUrl}/store/reservations/${id}`)
+      .pipe(
+        map((response) => {
+          const booking = response?.data ?? response;
+          const orderId = Number(booking?.order_id ?? 0);
+          return orderId > 0 ? orderId : null;
+        }),
+      );
+  }
+
+  /**
    * Stops tracking every POS-created booking: called whenever the cart
    * resets (sale charged, cart sent to a table/station, or abandoned
    * after its cancellations were issued). Charged bookings are linked

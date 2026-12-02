@@ -149,7 +149,8 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
     <app-modal
       [isOpen]="true"
       [title]="modalTitle()"
-      [showCloseButton]="true"
+      [showCloseButton]="!confirmBusy()"
+      [closeOnEscape]="!confirmBusy()"
       size="lg"
       (closed)="onCancel()"
     >
@@ -758,7 +759,7 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
             Cancelar
           </app-button>
         } @else {
-          <app-button variant="outline" size="sm" (clicked)="goPreviousStep()">
+          <app-button variant="outline" size="sm" [disabled]="confirmBusy()" (clicked)="goPreviousStep()">
             <app-icon slot="icon" name="chevron-left" [size]="14"></app-icon>
             Atrás
           </app-button>
@@ -1644,6 +1645,9 @@ export class BookingSchedulerModalComponent {
   }
 
   onCancel(): void {
+    // QUI-649 (r4 P1-1) — while "Agendando" the booking and its order are
+    // being saved: closing now would leave the adoption half done.
+    if (this.confirmBusy()) return;
     this.cancelled.emit();
   }
 

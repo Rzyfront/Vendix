@@ -170,6 +170,19 @@ describe('PosStationBookingService (QUI-970)', () => {
     expect(service.posCreatedBookingIds(items)).toEqual([41]);
   });
 
+  it('QUI-649 r4 P2-1: bookingOrderId lee la orden actual de la reserva', () => {
+    const seen: Array<number | null> = [];
+    service.bookingOrderId(41).subscribe((id) => seen.push(id));
+    http
+      .expectOne({ method: 'GET', url: `${api}/store/reservations/41` })
+      .flush({ data: { id: 41, order_id: 500 } });
+    service.bookingOrderId(42).subscribe((id) => seen.push(id));
+    http
+      .expectOne({ method: 'GET', url: `${api}/store/reservations/42` })
+      .flush({ data: { id: 42, order_id: null } });
+    expect(seen).toEqual([500, null]);
+  });
+
   it('cancels an orphan booking via PATCH :id/cancel and forgets it', () => {
     createBooking(41);
     service.cancelOrphanBookings([41]).subscribe();

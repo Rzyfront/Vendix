@@ -9,6 +9,7 @@ import {
   debounceTime,
   distinctUntilChanged,
   finalize,
+  retry,
   switchMap,
 } from 'rxjs/operators';
 import { toObservable, takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -391,6 +392,17 @@ export class PosCartService {
    *     vino de un escaneo con tarifa.
    */
   addToCart(request: AddToCartRequest): Observable<CartState> {
+    return this.addToCartTracked(request);
+  }
+
+  /**
+   * `addToCart` that reports, for an adopted order, when its `PUT /items`
+   * was sent and when it was saved (QUI-649 r4 P2-1).
+   */
+  private addToCartTracked(
+    request: AddToCartRequest,
+    track?: AdoptedPutTracker,
+  ): Observable<CartState> {
     // N2 (PR #1003): el pedido guardado no puede llevar adiciones nuevas; sin
     // este corte la línea se guardaba sin ellas, a precio de catálogo.
     if (
@@ -413,7 +425,7 @@ export class PosCartService {
 
     const adoptedId = this.cartState().linkedOrderId;
     if (adoptedId != null) {
-      return this.addItemToAdoptedOrder(request, adoptedId);
+      return this.addItemToAdoptedOrder(request, adoptedId, track);
     }
 
     return of(request).pipe(
@@ -1439,6 +1451,7 @@ export class PosCartService {
   private addItemToAdoptedOrder(
     request: AddToCartRequest,
     orderId: number,
+    track?: AdoptedPutTracker,
   ): Observable<CartState> {
     // Build the merged item list (existing items + new line) and push it to
     // the backend. processAddToCart produces the in-memory merged state; we
@@ -1446,6 +1459,7 @@ export class PosCartService {
     return this.replaceAdoptedOrderItems(
       orderId,
       this.processAddToCart(request).items,
+      track,
     );
   }
 
@@ -1458,12 +1472,19 @@ export class PosCartService {
   private replaceAdoptedOrderItems(
     orderId: number,
     items: CartItem[],
+    track?: AdoptedPutTracker,
   ): Observable<CartState> {
     this.loading.set(true);
     const payloadItems = this.serializeItemsForAdoptedOrder(items);
     const pendingBefore = this.cartState().pendingBookings;
 
-    return this.posApi.updateOrderItems(orderId, payloadItems).pipe(
+    return defer(() => {
+      track?.sent();
+      return this.posApi.updateOrderItems(orderId, payloadItems);
+    }).pipe(
+      // QUI-649 (r4 P2-1) — from here the order already holds the new list:
+      // a failure below is a failed reload, not a failed save.
+      tap(() => track?.applied()),
       switchMap((response: any) => {
         const order = response?.data ?? response;
         if (!order) {
@@ -1475,7 +1496,7 @@ export class PosCartService {
         // URLs. Hydrating from that response strips every existing product
         // image from the cart after adding a line. GET /:id signs the images
         // and is the same authoritative read used when opening the editor.
-        return this.posApi.getOrderById(String(orderId)).pipe(
+        return defer(() => this.posApi.getOrderById(String(orderId))).pipe(
           switchMap((freshResponse: any) => {
             const freshOrder = freshResponse?.data ?? freshResponse;
             if (!freshOrder) {
@@ -1483,6 +1504,9 @@ export class PosCartService {
             }
             return this.loadFromOrder(freshOrder);
           }),
+          // QUI-649 (r4 P2-1) — the PUT is already saved: a transient
+          // failure of the reload is retried before giving up.
+          retry(1),
         );
       }),
       // QUI-649 (P1-3) — the order does not store the schedule of services
@@ -1549,6 +1573,16 @@ export class PosCartService {
     // (the POS route is left while "Agendando"), `finalize` cancels it: the
     // compensation must not depend on the component's lifecycle.
     let unsettledBookingId = 0;
+    // QUI-649 (r4 P2-1) — progress of the `PUT /items` that links a new
+    // line's booking to the cashier's order (`addsLine`).
+    const put = { sent: false, applied: false };
+    const track: AdoptedPutTracker = {
+      sent: () => (put.sent = true),
+      applied: () => (put.applied = true),
+    };
+    // QUI-649 (r4 P1-1) — the cart had lines when scheduling started: if
+    // the cashier empties it during the adoption, the adoption is aborted.
+    const startedWithLines = this.cartState().items.length > 0;
     return defer(() =>
       this.stationBookings.persistScheduledStationBooking(
         request.block,
@@ -1576,13 +1610,18 @@ export class PosCartService {
             // defer: addToCart can throw before returning its Observable,
             // and that error must reach the compensation too.
             return defer(() =>
-              this.addToCart({
-                ...line,
-                booking: { ...(line.booking ?? {}), booking_id: bookingId },
-              } as AddToCartRequest),
+              this.addToCartTracked(
+                {
+                  ...line,
+                  booking: { ...(line.booking ?? {}), booking_id: bookingId },
+                } as AddToCartRequest,
+                track,
+              ),
             ).pipe(
               map((state) => result('added', state)),
-              catchError((err) => this.discardScheduledBooking(bookingId, err)),
+              catchError((err) =>
+                this.releaseAddedLineBooking(adoptedOrderId!, bookingId, put, err),
+              ),
             );
           }
           if (addsSavedLine) {
@@ -1607,6 +1646,7 @@ export class PosCartService {
           return this.adoptStationBookingOrder(orderId, {
             bookingId,
             replacesItemId: request.replacesItemId,
+            abortIfEmptied: startedWithLines,
             station: {
               booking_id: bookingId,
               station_id: nullableId(request.block['station_id']),
@@ -1626,10 +1666,118 @@ export class PosCartService {
           if (unsettledBookingId > 0) {
             const orphan = unsettledBookingId;
             unsettledBookingId = 0;
-            this.stationBookings.cancelOrphanBookings([orphan]).subscribe();
+            if (addsLine && put.sent) {
+              // The PUT may have linked it to the cashier's order already.
+              this.settleAddedLineBooking(adoptedOrderId!, orphan, put).subscribe({
+                error: () => undefined,
+              });
+            } else {
+              this.stationBookings.cancelOrphanBookings([orphan]).subscribe();
+            }
           }
         }),
       );
+  }
+
+  /**
+   * QUI-649 (r4 P2-1) — compensation for a new line of an adopted order
+   * whose `PUT /items` did not end well. Never cancels the cashier's order:
+   *  - PUT saved (the reload failed even after its retry): the booking is
+   *    in the order; nothing is cancelled and the cashier reopens the order.
+   *  - PUT never sent, or rejected by the server (4xx): the booking has no
+   *    order, so cancelling it touches nothing else.
+   *  - Anything else (network, timeout, 5xx): see
+   *    `settleAddedLineBooking`.
+   */
+  private releaseAddedLineBooking(
+    orderId: number,
+    bookingId: number,
+    put: { sent: boolean; applied: boolean },
+    err: any,
+  ): Observable<never> {
+    if (put.applied) {
+      this.stationBookings.forget([bookingId]);
+      const number = this.cartState().linkedOrderNumber ?? orderId;
+      return throwError(
+        () =>
+          new StationBookingCartError(
+            `El servicio quedó agendado en la orden #${number}, pero no se pudo recargar el carrito. Vuelve a abrir la orden antes de cobrar.`,
+            err,
+          ),
+      );
+    }
+    const status = Number(err?.status ?? 0);
+    if (!put.sent || (status >= 400 && status < 500)) {
+      return this.discardScheduledBooking(bookingId, err);
+    }
+    const message =
+      err?.error?.message ||
+      err?.message ||
+      'No se pudo agregar la reserva al carrito. Intenta agendar de nuevo.';
+    return this.settleAddedLineBooking(orderId, bookingId, put).pipe(
+      catchError(() =>
+        of(
+          ' No se pudo confirmar si la reserva quedó en la orden: revísala en Reservas y vuelve a abrir la orden.',
+        ),
+      ),
+      switchMap((note) =>
+        throwError(() => new StationBookingCartError(`${message}${note}`, err)),
+      ),
+    );
+  }
+
+  /**
+   * QUI-649 (r4 P2-1) — the `PUT /items` that carried a new booking was
+   * sent but its outcome is unknown (error without a server answer, or the
+   * caller left mid-request). Reads the booking first:
+   *  - already in the cashier's order: its line is removed by `PUT /items`,
+   *    which cancels the booking inside the server transaction and leaves
+   *    the rest of the order alone;
+   *  - without order: it is cancelled, which touches no order.
+   * Emits the note for the cashier ('' when settled cleanly). Errors of the
+   * read propagate: an unknown state never cancels anything.
+   */
+  private settleAddedLineBooking(
+    orderId: number,
+    bookingId: number,
+    put: { applied: boolean },
+  ): Observable<string> {
+    if (put.applied) {
+      this.stationBookings.forget([bookingId]);
+      return of('');
+    }
+    return this.stationBookings.bookingOrderId(bookingId).pipe(
+      switchMap((linkedTo) => {
+        if (linkedTo === orderId) {
+          return this.fetchOrderState(orderId).pipe(
+            switchMap((order) =>
+              this.posApi.updateOrderItems(
+                orderId,
+                this.serializeItemsForAdoptedOrder(
+                  order.items.filter((line) => lineBookingId(line) !== bookingId),
+                ),
+              ),
+            ),
+            tap(() => this.stationBookings.forget([bookingId])),
+            map(() => ''),
+          );
+        }
+        if (linkedTo != null) {
+          // In another order: not ours to touch.
+          this.stationBookings.forget([bookingId]);
+          return of(' La reserva quedó en otra orden: revísala en Reservas.');
+        }
+        return this.stationBookings
+          .cancelOrphanBookings([bookingId])
+          .pipe(
+            map((notCancelled) =>
+              notCancelled.includes(bookingId)
+                ? ' La reserva no se pudo cancelar y sigue ocupando la estación: cancélala desde Reservas.'
+                : '',
+            ),
+          );
+      }),
+    );
   }
 
   /**
@@ -1676,6 +1824,12 @@ export class PosCartService {
     options: {
       bookingId?: number;
       replacesItemId?: string;
+      /**
+       * The cart had lines when scheduling started: if it is found empty
+       * during the adoption (the cashier emptied it), the adoption aborts
+       * so the caller cancels the booking and the order born with it.
+       */
+      abortIfEmptied?: boolean;
       /** Station of the new booking: the order rows do not carry it. */
       station?: Pick<CartItemBooking, 'booking_id' | 'station_id' | 'station_name'>;
     } = {},
@@ -1737,10 +1891,15 @@ export class PosCartService {
   private carryLocalCartInto(
     orderId: number,
     base: CartState,
-    options: { bookingId?: number; replacesItemId?: string },
+    options: { bookingId?: number; replacesItemId?: string; abortIfEmptied?: boolean },
     attempt: number,
   ): Observable<{ fresh: CartState; local: CartState; outdated: boolean }> {
     const local = this.cartState();
+    // QUI-649 (r4 P1-1) — emptied during the adoption: abort and let the
+    // caller compensate, instead of leaving lines the cashier dropped.
+    const emptied = (state: CartState) =>
+      options.abortIfEmptied === true && state.items.length === 0;
+    if (emptied(local)) return throwError(() => cartEmptiedDuringAdoption());
     const carry = local.items.filter((item) => item.id !== options.replacesItemId);
     const replaced = options.replacesItemId
       ? local.items.find((item) => item.id === options.replacesItemId)
@@ -1751,7 +1910,9 @@ export class PosCartService {
         : line,
     );
     const priceMoved = orderLines.some((line, i) => line !== base.items[i]);
-    if (carry.length === 0 && !priceMoved) {
+    // A retry always PUTs, even with nothing left to carry: the previous
+    // PUT may have saved lines the cashier removed since (r4 P1-1).
+    if (attempt === 0 && carry.length === 0 && !priceMoved) {
       return of({ fresh: base, local, outdated: false });
     }
 
@@ -1774,6 +1935,7 @@ export class PosCartService {
         switchMap(() => this.fetchOrderState(orderId)),
         switchMap((fresh) => {
           const latest = this.cartState();
+          if (emptied(latest)) return throwError(() => cartEmptiedDuringAdoption());
           const changed = carryOf(latest) !== sent;
           if (changed && attempt < 2) {
             return this.carryLocalCartInto(orderId, base, options, attempt + 1);
@@ -3990,6 +4152,22 @@ function lineBookingId(item: CartItem): number | undefined {
  * already cancelled. Errors of the booking itself (no slot, no station)
  * come through untouched.
  */
+/** QUI-649 (r4 P1-1) — the cashier emptied the cart during the adoption. */
+function cartEmptiedDuringAdoption(): Error {
+  return new Error(
+    'Vaciaste el carrito mientras se agendaba el servicio: el agendado se deshizo.',
+  );
+}
+
+/**
+ * QUI-649 (r4 P2-1) — progress of a `PUT /store/orders/:id/items`: `sent`
+ * once the request leaves, `applied` once the server answered OK.
+ */
+interface AdoptedPutTracker {
+  sent(): void;
+  applied(): void;
+}
+
 export class StationBookingCartError extends Error {
   constructor(
     message: string,
