@@ -86,6 +86,8 @@ export class VexDesignChatService {
       content: string;
       draft: AppPageDocument;
       conversationId?: number | null;
+      /** Fotos recién subidas a la galería de la tienda (máx. 6) para este turno. */
+      mediaIds?: number[];
     },
   ): Observable<VexDesignStreamIntentResponse> {
     return this.http
@@ -93,6 +95,7 @@ export class VexDesignChatService {
         content: payload.content,
         draft: payload.draft,
         ...(payload.conversationId ? { conversation_id: payload.conversationId } : {}),
+        ...(payload.mediaIds?.length ? { media_ids: payload.mediaIds } : {}),
       })
       .pipe(map((res) => res.data));
   }
