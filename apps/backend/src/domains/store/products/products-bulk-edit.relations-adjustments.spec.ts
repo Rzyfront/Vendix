@@ -382,6 +382,17 @@ describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)
       expect(productsService.update.mock.calls[0][1]).toEqual({ brand_id: null });
     });
 
+    // Review #1482 r3 P3-5: CLEAR con id 0 da 400 con el texto de CLEAR.
+    it('el DTO rechaza CLEAR con id 0 sin pedir elegir una marca', async () => {
+      const clearZero = plainToInstance(BulkEditProductsDto, {
+        ids: [1],
+        changes: { brand_action: { mode: 'clear', id: 0 } },
+      });
+      const text = JSON.stringify(await validate(clearZero));
+      expect(text).toContain('Para quitar la marca no se envía id');
+      expect(text).not.toContain('Debes elegir la marca a asignar');
+    });
+
     it('el DTO sigue rechazando SET con id null', async () => {
       const setNull = plainToInstance(BulkEditProductsDto, {
         ids: [1],
@@ -484,6 +495,83 @@ describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)
       });
       await service.apply(dto([1], changes));
       expect(productsService.update.mock.calls[0][1]).toEqual({ base_price: 0 });
+    });
+
+    // Review #1482 r3 P2-1: un ajuste que deja el precio en 0 exacto avisa
+    // con el mismo criterio que el redondeo a 0.
+    it.each([
+      ['Bajar 100 %', { op: 'decrease_pct', value: 100 }],
+      ['Bajar monto igual al precio', { op: 'decrease_amount', value: 1000 }],
+    ])('%s: queda en 0 y la fila sale warning', async (_label, instruction) => {
+      prisma.products.findMany.mockResolvedValue([product({ base_price: 1000 })]);
+      const changes = { price_adjustments: { base_price: instruction } };
+      const preview = await service.preview(dto([1], changes));
+      expect(preview.items[0].status).toBe('warning');
+      expect(preview.items[0].message).toContain(
+        'El ajuste deja el precio base en 0.',
+      );
+      expect(preview.items[0].changes).toContainEqual({
+        field: 'base_price',
+        current: 1000,
+        next: 0,
+      });
+      await service.apply(dto([1], changes));
+      expect(productsService.update.mock.calls[0][1]).toEqual({ base_price: 0 });
+    });
+
+    // Review #1482 r3 P2-2: el apply manda a update() el valor en que basó el
+    // ajuste, para que update() lo compare dentro de su transacción.
+    it('apply: pasa como guardia el valor leído de cada campo ajustado', async () => {
+      prisma.products.findMany.mockResolvedValue([
+        product({ id: 1, cost_price: 600 }),
+        product({ id: 2, cost_price: 500 }),
+      ]);
+      const changes = {
+        price_adjustments: { cost_price: { op: 'increase_pct', value: 10 } },
+      };
+      await service.apply(dto([1, 2], changes));
+      expect(productsService.update.mock.calls[0][1]).toEqual({ cost_price: 660 });
+      expect(productsService.update.mock.calls[0][2]).toMatchObject({
+        expected_values: { cost_price: 600 },
+      });
+      expect(productsService.update.mock.calls[1][2]).toMatchObject({
+        expected_values: { cost_price: 500 },
+      });
+    });
+
+    it('apply: si el precio cambió en medio, solo esa fila falla con el aviso claro', async () => {
+      prisma.products.findMany.mockResolvedValue([
+        product({ id: 1, cost_price: 600 }),
+        product({ id: 2, cost_price: 500 }),
+      ]);
+      productsService.update.mockImplementation(async (id: number) => {
+        if (id === 1) {
+          throw new VendixHttpException(
+            ErrorCodes.SYS_CONFLICT_001,
+            'El precio de este producto cambió mientras se aplicaba el ajuste. Vuelve a previsualizar.',
+          );
+        }
+        return { id, name: `P${id}` };
+      });
+      const changes = {
+        price_adjustments: { cost_price: { op: 'increase_pct', value: 10 } },
+      };
+      const result = await service.apply(dto([1, 2], changes));
+      expect(result.results[0]).toMatchObject({
+        status: 'error',
+        code: ErrorCodes.SYS_CONFLICT_001.code,
+        message:
+          'El precio de este producto cambió mientras se aplicaba el ajuste. Vuelve a previsualizar.',
+      });
+      expect(result.results[1]).toMatchObject({ status: 'ok' });
+    });
+
+    it('apply: «Fijar» sin ajuste relativo no manda guardia', async () => {
+      prisma.products.findMany.mockResolvedValue([product()]);
+      await service.apply(dto([1], { base_price: 1500 }));
+      expect(productsService.update.mock.calls[0][2]).not.toHaveProperty(
+        'expected_values',
+      );
     });
 
     // Review #1482 r2 P3-1: con desborde Y otro problema, preview y apply dan

@@ -65,6 +65,7 @@ describe('ProductsService', () => {
       findUnique: jest.fn(),
       findFirst: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
       findUniqueOrThrow: jest.fn(),
       delete: jest.fn(),
       count: jest.fn(),
@@ -1651,6 +1652,74 @@ describe('ProductsService', () => {
           name: updateDto.name,
           base_price: updateDto.base_price,
         }),
+      });
+    });
+
+    // QUI-754 review #1482 r3 P2-2: guardia optimista de los ajustes masivos.
+    describe('expected_values (guardia optimista)', () => {
+      const existing = {
+        id: 1,
+        store_id: 1,
+        name: 'Arroz',
+        base_price: 1000,
+        cost_price: 600,
+        state: ProductState.ACTIVE,
+        stock_levels: [],
+        product_variants: [],
+        product_images: [],
+        _count: { product_variants: 0, product_images: 0, reviews: 0 },
+      };
+
+      beforeEach(() => {
+        mockPrismaService.products.findFirst.mockResolvedValue(existing);
+        mockPrismaService.$transaction.mockImplementation((callback) =>
+          callback(mockPrismaService),
+        );
+        mockPrismaService.products.update.mockResolvedValue({
+          ...existing,
+          cost_price: 660,
+        });
+      });
+
+      it('compara el valor esperado dentro de la transacción y luego escribe', async () => {
+        mockPrismaService.products.updateMany.mockResolvedValue({ count: 1 });
+
+        await service.update(1, { cost_price: 660 } as UpdateProductDto, {
+          lean: true,
+          expected_values: { cost_price: 600 },
+        });
+
+        expect(mockPrismaService.products.updateMany).toHaveBeenCalledWith({
+          where: { id: 1, cost_price: 600 },
+          data: { updated_at: expect.any(Date) },
+        });
+        expect(mockPrismaService.products.update).toHaveBeenCalled();
+      });
+
+      it('si el valor cambió, falla con 409 y no escribe el producto', async () => {
+        mockPrismaService.products.updateMany.mockResolvedValue({ count: 0 });
+
+        const error = await service
+          .update(1, { cost_price: 660 } as UpdateProductDto, {
+            lean: true,
+            expected_values: { cost_price: 600 },
+          })
+          .catch((e) => e);
+
+        expect(error).toBeInstanceOf(VendixHttpException);
+        expect(error.getStatus()).toBe(409);
+        expect(error.getResponse().message).toContain(
+          'El precio de este producto cambió mientras se aplicaba el ajuste',
+        );
+        expect(mockPrismaService.products.update).not.toHaveBeenCalled();
+      });
+
+      it('sin expected_values no hay guardia (edición normal)', async () => {
+        await service.update(1, { cost_price: 660 } as UpdateProductDto, {
+          lean: true,
+        });
+        expect(mockPrismaService.products.updateMany).not.toHaveBeenCalled();
+        expect(mockPrismaService.products.update).toHaveBeenCalled();
       });
     });
 

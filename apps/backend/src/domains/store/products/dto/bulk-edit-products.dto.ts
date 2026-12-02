@@ -15,10 +15,12 @@ import {
   Min,
   ValidateIf,
   ValidateNested,
+  ValidationArguments,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import {
   BookingMode,
+  PriceAdjustmentOp,
   PricingType,
   ProductState,
   ProductType,
@@ -27,7 +29,6 @@ import {
 } from './product-enums';
 import type { ErrorCodeEntry } from '@common/errors/error-codes';
 import { VendixHttpException } from '@common/errors/vendix-http.exception';
-import { PriceAdjustmentOp } from '../services/bulk-price-adjustment.util';
 
 // ===========================================================================
 // Mapa impuesto incluido/agregado — CP-impuesto-incluido-agregado (A.2, ADR-01)
@@ -323,6 +324,16 @@ export enum BrandActionMode {
 }
 
 /**
+ * En SET falta elegir la marca; en CLEAR sobra el id (mismo texto que el
+ * servicio), para que `{ mode: 'clear', id: 0 }` no pida elegir una marca.
+ */
+function brandIdMessage(args: ValidationArguments): string {
+  return (args.object as BulkBrandActionDto).mode === BrandActionMode.CLEAR
+    ? 'Para quitar la marca no se envía id'
+    : 'Debes elegir la marca a asignar';
+}
+
+/**
  * Acción sobre la marca — QUI-753. `set` exige `id` (marca de la tienda, no
  * archivada); `clear` deja el producto sin marca y no admite `id` (lo rechaza
  * el servicio con 400 PROD_VALIDATE_001).
@@ -338,8 +349,8 @@ export class BulkBrandActionDto {
       o.mode === BrandActionMode.SET ||
       (o.id !== undefined && o.id !== null),
   )
-  @IsInt({ message: 'Debes elegir la marca a asignar' })
-  @Min(1, { message: 'Debes elegir la marca a asignar' })
+  @IsInt({ message: brandIdMessage })
+  @Min(1, { message: brandIdMessage })
   @Type(() => Number)
   id?: number | null;
 }

@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { PriceAdjustmentOp } from '../dto/product-enums';
 
 /**
  * Ajustes RELATIVOS de la edición masiva (QUI-754).
@@ -10,12 +11,8 @@ import { Prisma } from '@prisma/client';
  * Todo el cálculo va con `Prisma.Decimal`: los precios son `Decimal` en la base
  * y un `number` en medio de un ajuste de precios descuadra centavos.
  */
-export enum PriceAdjustmentOp {
-  INCREASE_PCT = 'increase_pct',
-  DECREASE_PCT = 'decrease_pct',
-  INCREASE_AMOUNT = 'increase_amount',
-  DECREASE_AMOUNT = 'decrease_amount',
-}
+// El enum vive en el módulo hoja de enums (el DTO lo importa de allí).
+export { PriceAdjustmentOp };
 
 /** Campos que admiten ajuste relativo, en el orden en que se evalúan. */
 export const BULK_ADJUSTABLE_PRICE_FIELDS = [
@@ -58,6 +55,12 @@ export interface PriceAdjustmentResult {
    * (p. ej. 40 + 10 % con redondeo a 100). La fila debe avisarlo.
    */
   roundedToZero: boolean;
+  /**
+   * `true` si el valor actual era > 0 y el propio ajuste (sin corte ni
+   * redondeo) lo deja exactamente en 0: «Bajar 100 %» o «Bajar monto» igual al
+   * valor. Mismo resultado visible que `roundedToZero`, así que la fila avisa.
+   */
+  zeroed: boolean;
 }
 
 type DecimalInput = Prisma.Decimal | number | string;
@@ -98,7 +101,12 @@ export function applyPriceAdjustment(
   // `-0` (p. ej. 10 − 50 con redondeo a 100, o 0,01 − 140 %) se reporta igual
   // como cortado, para que la fila avise.
   if (next.isNegative() && !next.isZero()) {
-    return { next: new Prisma.Decimal(0), clamped: true, roundedToZero: false };
+    return {
+      next: new Prisma.Decimal(0),
+      clamped: true,
+      roundedToZero: false,
+      zeroed: false,
+    };
   }
 
   const beforeRounding = next;
@@ -121,5 +129,6 @@ export function applyPriceAdjustment(
     next: isZero ? new Prisma.Decimal(0) : next,
     clamped: false,
     roundedToZero: isZero && beforeRounding.greaterThan(0),
+    zeroed: isZero && beforeRounding.isZero() && base.greaterThan(0),
   };
 }

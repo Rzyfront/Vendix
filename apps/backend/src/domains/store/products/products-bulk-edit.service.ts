@@ -970,7 +970,12 @@ export class ProductsBulkEditService {
         }
 
         // QUI-754 — ajustes relativos calculados en el backend contra el valor
-        // ACTUAL de la fila, con el mismo planificador que el preview.
+        // ACTUAL de la fila, con el mismo planificador que el preview. El valor
+        // leído al inicio del lote viaja como guardia a `update()`, que lo
+        // compara dentro de su transacción: si otra escritura lo cambió en
+        // medio (p. ej. una compra que recalcula el costo), la fila falla en
+        // vez de pisarla con «valor viejo + ajuste».
+        let expectedValues: Record<string, unknown> | undefined;
         if (bulkAdjust && row && row.state !== ProductState.ARCHIVED) {
           const plan = this.planPriceAdjustments(
             bulkAdjust,
@@ -983,6 +988,15 @@ export class ProductsBulkEditService {
             );
           }
           Object.assign(productPayload, plan.values);
+          const adjustedFields = Object.keys(plan.values);
+          if (adjustedFields.length > 0) {
+            expectedValues = Object.fromEntries(
+              adjustedFields.map((field) => [
+                field,
+                (row as Record<string, unknown>)[field],
+              ]),
+            );
+          }
         }
 
         let tierPlan: BulkPriceTierPlan | null = null;
@@ -1024,7 +1038,16 @@ export class ProductsBulkEditService {
         const updated = await this.productsService.update(
           id,
           productPayload,
-          { lean: true, skip_embedding_event: true },
+          {
+            lean: true,
+            skip_embedding_event: true,
+            ...(expectedValues && {
+              expected_values: expectedValues as Record<
+                string,
+                Prisma.Decimal | number | string | null
+              >,
+            }),
+          },
         );
         updatedIds.push(id);
         if (tierPlan?.changed) priceTierChanges++;
@@ -2665,7 +2688,7 @@ export class ProductsBulkEditService {
       }
       const current =
         typeof raw === 'object' ? String(raw) : (raw as number | string);
-      const { next, clamped, roundedToZero } = applyPriceAdjustment(
+      const { next, clamped, roundedToZero, zeroed } = applyPriceAdjustment(
         current,
         instruction,
       );
@@ -2682,6 +2705,10 @@ export class ProductsBulkEditService {
       }
       if (roundedToZero) {
         warnings.push(`El redondeo deja el ${label} en 0.`);
+      }
+      // Mismo criterio que el redondeo: un valor > 0 que acaba en 0 se avisa.
+      if (zeroed) {
+        warnings.push(`El ajuste deja el ${label} en 0.`);
       }
       // Sin cambio efectivo no se escribe el campo (apply no llama a update()).
       if (next.equals(new Prisma.Decimal(current))) continue;

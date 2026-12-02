@@ -4354,6 +4354,13 @@ export class ProductsService {
       skip_embedding_event?: boolean;
       /** Hotelería edits its own "Noche – {type}" product (H0.2). */
       from_lodging?: boolean;
+      /**
+       * Optimistic guard (bulk relative price adjustments, QUI-754): the
+       * values the caller based its write on. Checked atomically inside the
+       * write transaction; if any changed, nothing is written and a conflict
+       * is thrown, so a relative adjustment never overwrites a concurrent edit.
+       */
+      expected_values?: Record<string, Prisma.Decimal | number | string | null>;
     },
   ): Promise<any> {
     // Fase 1: pure-ingredient sanitization. Idempotent.
@@ -4810,6 +4817,23 @@ export class ProductsService {
 
       const result = await this.prisma.$transaction(
         async (prisma) => {
+          // Guardia optimista: UPDATE … WHERE id AND <valores esperados> toma
+          // el bloqueo de la fila y compara en un solo paso. 0 filas ⇒ alguien
+          // cambió el valor desde que se leyó: no se escribe nada.
+          const expected = options?.expected_values;
+          if (expected && Object.keys(expected).length > 0) {
+            const guard = await prisma.products.updateMany({
+              where: { id, ...expected } as Prisma.productsWhereInput,
+              data: { updated_at: new Date() },
+            });
+            if (guard.count === 0) {
+              throw new VendixHttpException(
+                ErrorCodes.SYS_CONFLICT_001,
+                'El precio de este producto cambió mientras se aplicaba el ajuste. Vuelve a previsualizar.',
+              );
+            }
+          }
+
           // La conversión va PRIMERO y en la misma transacción: si algo no
           // divide exacto, el producto no llega a cambiar de unidad.
           if (pendingUomConversion) {

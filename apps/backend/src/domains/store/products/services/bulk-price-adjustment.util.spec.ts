@@ -169,6 +169,46 @@ describe('applyPriceAdjustment (QUI-754)', () => {
     ).toBe(false);
   });
 
+  // Review #1482 r3 P2-1: un positivo que el ajuste deja en 0 exacto se marca.
+  it('Bajar 100 % o Bajar monto igual al precio deja 0 y marca zeroed', () => {
+    const pct = applyPriceAdjustment(1000, {
+      op: PriceAdjustmentOp.DECREASE_PCT,
+      value: 100,
+    });
+    expect(dec(pct.next)).toBe('0.00');
+    expect(pct.zeroed).toBe(true);
+    expect(pct.clamped).toBe(false);
+    expect(pct.roundedToZero).toBe(false);
+
+    const amount = applyPriceAdjustment(1000, {
+      op: PriceAdjustmentOp.DECREASE_AMOUNT,
+      value: 1000,
+      round_to: 100,
+    });
+    expect(dec(amount.next)).toBe('0.00');
+    expect(amount.zeroed).toBe(true);
+  });
+
+  it('zeroed no se marca si ya era 0, si hubo corte o si lo hizo el redondeo', () => {
+    expect(
+      applyPriceAdjustment(0, { op: PriceAdjustmentOp.DECREASE_PCT, value: 100 })
+        .zeroed,
+    ).toBe(false);
+    expect(
+      applyPriceAdjustment(500, {
+        op: PriceAdjustmentOp.DECREASE_AMOUNT,
+        value: 800,
+      }).zeroed,
+    ).toBe(false);
+    expect(
+      applyPriceAdjustment(30, {
+        op: PriceAdjustmentOp.INCREASE_AMOUNT,
+        value: 10,
+        round_to: 100,
+      }).zeroed,
+    ).toBe(false);
+  });
+
   it('declara exactamente los cuatro campos habilitados', () => {
     expect([...BULK_ADJUSTABLE_PRICE_FIELDS]).toEqual([
       'base_price',
