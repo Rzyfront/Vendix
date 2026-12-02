@@ -347,4 +347,32 @@ describe('LatePaymentBookingsService («el pago gana siempre»)', () => {
       expect(ctx.eventEmitter.emit).toHaveBeenCalledWith(LATE_PAYMENT_BOOKING_UNAVAILABLE_EVENT, expect.objectContaining({ booking_id: 12 }));
     });
   });
+
+  describe('«day already passed» uses the store business day (1512-r1 P3-1)', () => {
+    afterEach(() => jest.useRealTimers());
+
+    function bookedOn(ctx: ReturnType<typeof build>, isoDate: string) {
+      ctx.prisma.bookings.findFirst.mockImplementationOnce(async () => ({
+        ...(await ctx.prisma.bookings.findFirst.getMockImplementation()!({ where: { status: 'cancelled' } })),
+        date: new Date(`${isoDate}T00:00:00Z`),
+      }));
+    }
+
+    it('at 8 p.m. in Bogotá (already tomorrow in UTC) a booking for today is still recovered', async () => {
+      jest.useFakeTimers({ now: new Date('2026-12-21T01:00:00Z'), doNotFake: ['nextTick', 'setImmediate'] });
+      const ctx = build({ seats: 'free' });
+      bookedOn(ctx, '2026-12-20');
+
+      await expect(ctx.service.recover(ctx.event)).resolves.toEqual({ 12: 'reactivated' });
+    });
+
+    it('the next store day, the booking of yesterday is not recovered', async () => {
+      jest.useFakeTimers({ now: new Date('2026-12-21T06:00:00Z'), doNotFake: ['nextTick', 'setImmediate'] });
+      const ctx = build({ seats: 'free' });
+      bookedOn(ctx, '2026-12-20');
+
+      await expect(ctx.service.recover(ctx.event)).resolves.toEqual({ 12: 'unavailable' });
+      expect(ctx.tx.bookings.updateMany).not.toHaveBeenCalled();
+    });
+  });
 });

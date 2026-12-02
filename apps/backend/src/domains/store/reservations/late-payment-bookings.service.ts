@@ -3,6 +3,7 @@ import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { booking_status_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { StoreContextRunner } from '@common/context/store-context-runner.service';
+import { localDateString, resolveStoreTimezone } from '@common/utils/store-timezone.util';
 import { AvailabilityService } from './availability.service';
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
 import { ServicePlansService } from './service-plans/service-plans.service';
@@ -104,8 +105,12 @@ export class LatePaymentBookingsService {
 
     const outcomes: Record<number, LateBookingOutcome> = {};
     const unavailable: number[] = [];
+    // Business day in the store timezone: a 7 p.m. Bogotá appointment is still today.
+    const today = order.bookings.length
+      ? localDateString(new Date(), await resolveStoreTimezone(this.prisma, event.store_id))
+      : '';
     for (const { id } of order.bookings) {
-      const outcome = await this.reactivate(event.store_id, id);
+      const outcome = await this.reactivate(event.store_id, id, today);
       outcomes[id] = outcome.result;
       if (outcome.result === 'reactivated') {
         this.logger.log(`Late payment ${event.payment_id}: booking ${id} reactivated (order ${order.id})`);
@@ -143,6 +148,7 @@ export class LatePaymentBookingsService {
   private async reactivate(
     storeId: number,
     bookingId: number,
+    today: string,
   ): Promise<{
     result: LateBookingOutcome;
     reason?: string;
@@ -176,8 +182,8 @@ export class LatePaymentBookingsService {
       start_time: booking.start_time,
     };
     // An appointment whose day already passed is not brought back (the slot is gone):
-    // the admin re-books or refunds. Date-only, so the same day is still recovered.
-    if (date < toDateOnly(new Date())) return { result: 'unavailable', reason: 'date passed', booking: summary };
+    // the admin re-books or refunds. Date-only in the store timezone, so the same day is still recovered.
+    if (date < today) return { result: 'unavailable', reason: 'date passed', booking: summary };
     try {
       // A plan with an event: its capacity is the event seats. Anything else keeps the
       // provider/slot check the reschedule uses (excluding this same booking).
