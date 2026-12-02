@@ -244,7 +244,7 @@ const SCHEMA_RULES_ES = [
   'Tú propones el JSON; la validez la decide siempre el validador, nunca tú.',
 ];
 
-function schemaReference(ctx: WorkflowValidationContext) {
+export function schemaReference(ctx: WorkflowValidationContext) {
   const {
     maxStages,
     maxFields,

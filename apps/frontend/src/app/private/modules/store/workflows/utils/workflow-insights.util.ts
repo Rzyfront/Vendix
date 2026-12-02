@@ -9,6 +9,7 @@ export const AI_PURPOSE_LABELS: Readonly<Record<WorkflowAiPurpose, string>> = {
   ai_step_test: 'Pruebas de pasos de IA',
   document_read: 'Lectura de documentos',
   insights_summary: 'Resúmenes semanales',
+  vex_design: 'Diseñar con Vex',
 };
 
 const NUMBER_FORMAT = new Intl.NumberFormat('es-CO');

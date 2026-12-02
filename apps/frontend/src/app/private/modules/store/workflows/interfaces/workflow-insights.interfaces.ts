@@ -6,7 +6,8 @@ export type WorkflowAiPurpose =
   | 'ai_step'
   | 'ai_step_test'
   | 'document_read'
-  | 'insights_summary';
+  | 'insights_summary'
+  | 'vex_design';
 
 export interface WorkflowAiQuota {
   state: WorkflowAiQuotaState;

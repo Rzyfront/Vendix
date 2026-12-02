@@ -50,6 +50,10 @@ export const TURN_BOUND_CONVERSATION_TOOLS: ReadonlySet<string> = new Set([
   'vex_design_patch',
   'vex_design_discard',
   'vex_design_propose_store_logo',
+  // QUI-1094: el borrador de «Diseñar con Vex» del editor de flujos, igual.
+  'vex_flow_read',
+  'vex_flow_apply',
+  'vex_flow_discard',
 ]);
 
 /**

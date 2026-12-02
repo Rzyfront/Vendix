@@ -28,10 +28,12 @@ import { StagePropertiesComponent } from './components/stage-properties.componen
 import { TransitionMatrixComponent } from './components/transition-matrix.component';
 import { WorkflowCanvasComponent } from './components/canvas/workflow-canvas.component';
 import { ValidationPanelComponent } from './components/validation-panel.component';
+import { VexFlowChatPanelComponent } from './components/vex-flow-chat-panel.component';
 import { WorkflowAccessPanelComponent } from '../components/workflow-access-panel/workflow-access-panel.component';
 import { WorkflowConnectionsComponent } from '../inbound/workflow-connections.component';
 import { WorkflowEditorLookups } from './workflow-editor-lookups.service';
 import { WorkflowEditorStore } from './workflow-editor.store';
+import type { WorkflowDefinitionV1 } from '../../../../../shared/workflows/contract/workflow-contract';
 import { PlanPaywallService } from '../../../../../core/services/plan-paywall.service';
 
 type CenterView = 'canvas' | 'map' | 'matrix';
@@ -88,6 +90,7 @@ function writePanelPref(panel: EditorPanel, collapsed: boolean): void {
     ApprovalGatePanelComponent,
     ValidationPanelComponent,
     WorkflowConnectionsComponent,
+    VexFlowChatPanelComponent,
   ],
   styles: `
     .panel-toggle {
@@ -147,10 +150,24 @@ function writePanelPref(panel: EditorPanel, collapsed: boolean): void {
           <app-icon name="arrow-up" [size]="14" class="-rotate-90" />
           Flujos
         </a>
-        <div class="min-w-0">
+        <div class="min-w-0 flex-1">
           <h1 class="truncate text-lg font-bold text-text-primary">{{ store.draft()?.name ?? store.row()?.name ?? 'Editor de flujo' }}</h1>
           <p class="truncate text-xs text-text-secondary">Diseña etapas, responsables y reglas. Los cambios se guardan solos.</p>
         </div>
+        @if (store.draft()) {
+          <!-- QUI-1094: «Diseñar con Vex». Same plan switch as the AI nodes: without it, lock + IA Business paywall. -->
+          <app-button
+            [variant]="vexOpen() ? 'outline' : 'ai'"
+            size="sm"
+            [attr.aria-pressed]="vexOpen()"
+            [title]="aiPlan.aiNodesEnabled() ? 'Diseña el flujo conversando con Vex' : 'Disponible en los planes con IA Business'"
+            data-testid="vex-design-toggle"
+            (clicked)="toggleVex()"
+          >
+            <app-icon [name]="aiPlan.aiNodesEnabled() ? 'sparkles' : 'lock'" [size]="14" slot="icon" />
+            {{ vexOpen() ? 'Volver al editor' : 'Diseñar con Vex' }}
+          </app-button>
+        }
       </header>
 
       @if (store.loadError(); as message) {
@@ -195,6 +212,17 @@ function writePanelPref(panel: EditorPanel, collapsed: boolean): void {
         }
 
         <div class="flex flex-col gap-3 lg:flex-row lg:items-start">
+          @if (vexOpen()) {
+            <!-- QUI-1094: with Vex on, the manual forms collapse and only chat + live canvas remain. -->
+            <div class="lg:w-96 lg:shrink-0 lg:self-stretch">
+              <app-vex-flow-chat-panel
+                [definitionId]="id()"
+                [draft]="store.draft()"
+                (draftChanged)="onVexDraft($event)"
+                (close)="vexOpen.set(false)"
+              />
+            </div>
+          }
           <!-- P5.1: the canvas already shows and edits the stages; on wide screens it takes this column too.
                On wide screens both side panels collapse to a rail so the route gets the room. -->
           <app-card [responsive]="true" [class]="stagesPanelClass()">
@@ -205,7 +233,7 @@ function writePanelPref(panel: EditorPanel, collapsed: boolean): void {
             </div>
             <app-stage-list />
           </app-card>
-          @if (view() !== 'canvas' && stagesCollapsed()) {
+          @if (!vexOpen() && view() !== 'canvas' && stagesCollapsed()) {
             <button type="button" class="panel-rail" aria-label="Mostrar etapas" title="Mostrar etapas" (click)="toggleStages()">
               <app-icon name="panel-left-open" [size]="16" />
               <span class="panel-rail-label">Etapas</span>
@@ -223,7 +251,7 @@ function writePanelPref(panel: EditorPanel, collapsed: boolean): void {
               }
             </div>
           </app-card>
-          @if (propertiesCollapsed()) {
+          @if (!vexOpen() && propertiesCollapsed()) {
             <button type="button" class="panel-rail" aria-label="Mostrar propiedades de la etapa" title="Mostrar propiedades de la etapa" (click)="toggleProperties()">
               <app-icon name="panel-right-open" [size]="16" />
               <span class="panel-rail-label">Propiedades</span>
@@ -238,6 +266,7 @@ function writePanelPref(panel: EditorPanel, collapsed: boolean): void {
             <app-stage-properties />
           </app-card>
         </div>
+        @if (!vexOpen()) {
         <app-card [responsive]="true"><app-triggers-panel /></app-card>
         @if (hasWebhook() || hasEmail() || store.isPublished()) {
           <!-- Renders its own card, also for a connection still active after its trigger was switched off. -->
@@ -251,6 +280,7 @@ function writePanelPref(panel: EditorPanel, collapsed: boolean): void {
           />
         }
         <app-card [responsive]="true"><app-approval-gate-panel /></app-card>
+        }
 
         <app-simulator-panel [(isOpen)]="simulateOpen" [definitionId]="id()" />
         <app-json-panel [(isOpen)]="jsonOpen" />
@@ -296,11 +326,33 @@ export class WorkflowEditorPageComponent implements OnInit {
   readonly stagesCollapsed = signal(readPanelPref('stages', !isWideScreen()));
   readonly propertiesCollapsed = signal(readPanelPref('properties', false));
   readonly stagesPanelClass = computed(() =>
-    this.view() === 'canvas' || this.stagesCollapsed() ? 'lg:hidden' : 'lg:w-72 lg:shrink-0',
+    this.vexOpen()
+      ? 'hidden'
+      : this.view() === 'canvas' || this.stagesCollapsed()
+        ? 'lg:hidden'
+        : 'lg:w-72 lg:shrink-0',
   );
   readonly propertiesPanelClass = computed(() =>
-    this.propertiesCollapsed() ? 'lg:hidden' : 'lg:w-96 lg:shrink-0',
+    this.vexOpen() ? 'hidden' : this.propertiesCollapsed() ? 'lg:hidden' : 'lg:w-96 lg:shrink-0',
   );
+
+  /** QUI-1094: «Diseñar con Vex» mode (chat + live canvas, manual forms collapsed). */
+  readonly vexOpen = signal(false);
+
+  toggleVex(): void {
+    if (this.vexOpen()) {
+      this.vexOpen.set(false);
+      return;
+    }
+    if (!this.aiPlan.allowAiNode()) return;
+    this.view.set('canvas');
+    this.vexOpen.set(true);
+  }
+
+  /** A change Vex applied (already validated server-side): show it and save it as draft. */
+  onVexDraft(definition: WorkflowDefinitionV1): void {
+    this.store.replaceDraft(definition);
+  }
 
   /**
    * Picking a different step means editing it, so a collapsed Propiedades
