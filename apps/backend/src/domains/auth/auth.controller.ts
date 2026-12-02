@@ -167,6 +167,13 @@ export class AuthController {
       const result = await this.authService.login(loginDto, client_info);
       return this.responseService.success(result, 'Login exitoso');
     } catch (error) {
+      // QUI-1093: el tope de sesiones viaja con su código y, para el owner, la
+      // lista de sesiones (`details.sessions`) para que elija cuál cerrar. El
+      // AllExceptionsFilter lo entrega con su status (403/409); devolverlo
+      // como `responseService.error` lo perdería.
+      if (isSessionLimitError(error)) {
+        throw error;
+      }
       return this.responseService.error(
         error.message || 'Error al iniciar sesión',
         error.response?.message || error.message,
@@ -236,6 +243,12 @@ export class AuthController {
         'Token refrescado exitosamente',
       );
     } catch (error) {
+      // QUI-1093: la sesión cerrada por el owner, la que perdió su cupo por el
+      // tope y la de una tienda inactiva salen con su código para que el
+      // cliente explique el motivo en vez de un fallo genérico de token.
+      if (isRefreshEndReasonError(error)) {
+        throw error;
+      }
       return this.responseService.error(
         error.message || 'Error al refrescar el token',
         error.response?.message || error.message,
@@ -679,12 +692,21 @@ export class AuthController {
         switchDto.target_environment as 'ORG_ADMIN' | 'STORE_ADMIN',
         switchDto.store_slug,
         client_info,
+        {
+          close_session_ids: switchDto.close_session_ids,
+          current_session_key: req.user.session_key ?? null,
+        },
       );
       return this.responseService.success(
         result,
         'Entorno cambiado exitosamente',
       );
     } catch (error) {
+      // QUI-1093: el tope de sesiones viaja con su código y la lista de
+      // sesiones (`details`) para que el owner elija cuál cerrar.
+      if (isSessionLimitError(error)) {
+        throw error;
+      }
       return this.responseService.error(
         error.message || 'Error al cambiar de entorno',
         error.response?.message || error.message,
@@ -763,4 +785,33 @@ export class AuthController {
       'Ticket de stream generado exitosamente',
     );
   }
+}
+
+/** QUI-1093: errors of the session cap that must keep their code and details. */
+const SESSION_LIMIT_CODES: string[] = [
+  ErrorCodes.AUTH_SESSION_LIMIT_001.code,
+  ErrorCodes.AUTH_SESSION_LIMIT_OWNER_001.code,
+];
+
+/** QUI-1093: reasons a refresh ends the session that the client must show. */
+const REFRESH_END_REASON_CODES: string[] = [
+  ErrorCodes.AUTH_SESSION_CLOSED_001.code,
+  ErrorCodes.AUTH_SESSION_LIMIT_001.code,
+  ErrorCodes.AUTH_STORE_INACTIVE_001.code,
+];
+
+function isSessionLimitError(error: unknown): error is VendixHttpException {
+  return (
+    error instanceof VendixHttpException &&
+    SESSION_LIMIT_CODES.includes(error.errorCode)
+  );
+}
+
+function isRefreshEndReasonError(
+  error: unknown,
+): error is VendixHttpException {
+  return (
+    error instanceof VendixHttpException &&
+    REFRESH_END_REASON_CODES.includes(error.errorCode)
+  );
 }

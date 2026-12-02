@@ -98,6 +98,15 @@ describe('AuthService — registration answers with minimal user columns', () =>
       { signUrl: jest.fn(async (key: string | null) => key) } as never,
       { emit: jest.fn() } as never,
       {} as never,
+      {
+        assertCanOpen: jest.fn().mockResolvedValue({ closed: [] }),
+        assertCanKeep: jest.fn().mockResolvedValue(undefined),
+        newSessionKey: jest.fn(() => 'sid-test'),
+        endReason: jest.fn().mockResolvedValue(null),
+        withStoreLock: jest.fn((_id: number, fn: (tx: unknown) => unknown) =>
+          fn(prisma),
+        ),
+      } as never,
     );
     jest.spyOn(service as any, 'generateTokens').mockResolvedValue({
       access_token: 'access.jwt',

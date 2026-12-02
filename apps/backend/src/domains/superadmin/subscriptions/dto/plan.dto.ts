@@ -236,6 +236,17 @@ export class CreatePlanDto {
   @IsBoolean()
   auto_accounting_enabled?: boolean;
 
+  /**
+   * QUI-1093: how many store-administration sessions (one per device) of a
+   * store may be open at the same time. `null` = unlimited. Omitted on create
+   * = `null`; omitted on update keeps the stored value, `null` clears it.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(1000)
+  max_concurrent_sessions?: number | null;
+
   @IsOptional()
   @IsBoolean()
   is_default?: boolean;

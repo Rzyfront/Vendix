@@ -211,6 +211,101 @@ describe('authInterceptorFn', () => {
       );
     });
 
+    // QUI-1093 — tope de usuarios conectados a la vez del plan.
+    it('sale al login con el motivo cuando el owner cerró esta sesión', () => {
+      authServiceSpy.refreshToken.and.returnValue(
+        rxjsThrowError(
+          () =>
+            new HttpErrorResponse({
+              status: 401,
+              error: { error_code: 'AUTH_SESSION_CLOSED_001' },
+            }),
+        ) as any,
+      );
+
+      httpClient.get(`${API}/test`).subscribe({ error: () => undefined });
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+
+      expect(sessionServiceSpy.terminateSession).toHaveBeenCalledWith(
+        'session_closed_by_owner',
+      );
+    });
+
+    it('sale al login con el motivo cuando la tienda alcanzó el tope al renovar', () => {
+      authServiceSpy.refreshToken.and.returnValue(
+        rxjsThrowError(
+          () =>
+            new HttpErrorResponse({
+              status: 403,
+              error: { error_code: 'AUTH_SESSION_LIMIT_001' },
+            }),
+        ) as any,
+      );
+
+      httpClient.get(`${API}/test`).subscribe({ error: () => undefined });
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+
+      expect(sessionServiceSpy.terminateSession).toHaveBeenCalledWith(
+        'session_limit_reached',
+      );
+    });
+
+    /**
+     * QUI-1093 r1 — forma real: el refresh viaja por HTTP (y por este mismo
+     * interceptor) y el backend responde con el status del código y el cuerpo
+     * de `AllExceptionsFilter` (`error_code`, `message`).
+     */
+    function refreshOverHttp(status: number, error_code: string): void {
+      authServiceSpy.getToken.and.returnValue('old-token');
+      authServiceSpy.refreshToken.and.callFake(
+        () => httpClient.post(`${API}/auth/refresh`, { refresh_token: 'rt' }) as any,
+      );
+
+      httpClient.get(`${API}/test`).subscribe({ error: () => undefined });
+      httpMock
+        .expectOne(`${API}/test`)
+        .flush({}, { status: 401, statusText: 'Unauthorized' });
+      httpMock.expectOne(`${API}/auth/refresh`).flush(
+        {
+          statusCode: status,
+          error_code,
+          message: 'motivo',
+          timestamp: '2026-12-02T10:00:00.000Z',
+          path: '/api/auth/refresh',
+        },
+        { status, statusText: 'Error' },
+      );
+    }
+
+    it('refresh real 401 AUTH_SESSION_CLOSED_001: avisa que el dueño cerró la sesión sin volver a refrescar', () => {
+      refreshOverHttp(401, 'AUTH_SESSION_CLOSED_001');
+
+      expect(authServiceSpy.refreshToken).toHaveBeenCalledTimes(1);
+      expect(sessionServiceSpy.terminateSession).toHaveBeenCalledOnceWith(
+        'session_closed_by_owner',
+      );
+    });
+
+    it('refresh real 403 AUTH_SESSION_LIMIT_001: avisa el tope del plan', () => {
+      refreshOverHttp(403, 'AUTH_SESSION_LIMIT_001');
+
+      expect(sessionServiceSpy.terminateSession).toHaveBeenCalledOnceWith(
+        'session_limit_reached',
+      );
+    });
+
+    it('refresh real 403 AUTH_STORE_INACTIVE_001: avisa que la tienda está inactiva', () => {
+      refreshOverHttp(403, 'AUTH_STORE_INACTIVE_001');
+
+      expect(sessionServiceSpy.terminateSession).toHaveBeenCalledOnceWith(
+        'store_inactive',
+      );
+    });
+
     it('propaga el error del reintento (5xx) sin cerrar la sesión', () => {
       authServiceSpy.refreshToken.and.returnValue(
         of({ data: { access_token: 'new-token' } }) as any,

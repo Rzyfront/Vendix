@@ -327,6 +327,8 @@ export class PlansService {
       ...(typeof dto.auto_accounting_enabled === 'boolean' && {
         auto_accounting_enabled: dto.auto_accounting_enabled,
       }),
+      // QUI-1093: omitted = NULL (unlimited concurrent sessions).
+      max_concurrent_sessions: dto.max_concurrent_sessions ?? null,
       sort_order: dto.sort_order ?? 0,
       parent_plan_id: dto.parent_plan_id || null,
       details_md: dto.details_md ?? null,
@@ -861,6 +863,10 @@ export class PlansService {
       ...(typeof dto.auto_accounting_enabled === 'boolean' && {
         auto_accounting_enabled: dto.auto_accounting_enabled,
       }),
+      // QUI-1093: `undefined` keeps it; `null` clears it (unlimited).
+      ...(dto.max_concurrent_sessions !== undefined && {
+        max_concurrent_sessions: dto.max_concurrent_sessions,
+      }),
       ...(dto.sort_order !== undefined && { sort_order: dto.sort_order }),
       ...(dto.parent_plan_id !== undefined && {
         parent_plan_id: dto.parent_plan_id,
@@ -1009,6 +1015,10 @@ export class PlansService {
                   auto_accounting_enabled:
                     dto.auto_accounting_enabled ??
                     existing.auto_accounting_enabled,
+                  max_concurrent_sessions:
+                    dto.max_concurrent_sessions !== undefined
+                      ? dto.max_concurrent_sessions
+                      : existing.max_concurrent_sessions,
                   sort_order: dto.sort_order ?? existing.sort_order,
                   parent_plan_id: dto.parent_plan_id ?? existing.parent_plan_id,
                   details_md:

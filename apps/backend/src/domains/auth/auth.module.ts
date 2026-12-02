@@ -7,6 +7,7 @@ import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { EnvironmentSwitchService } from './environment-switch.service';
 import { StreamTicketService } from './stream-ticket.service';
+import { ConcurrentSessionsService } from './services/concurrent-sessions.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { EmailModule } from '../../email/email.module';
@@ -69,6 +70,7 @@ import { TOKEN_DEFAULTS } from './constants/token.constants';
     AuthService,
     EnvironmentSwitchService,
     StreamTicketService,
+    ConcurrentSessionsService,
     JwtStrategy,
   ],
   exports: [AuthService, StreamTicketService, JwtStrategy, PassportModule],

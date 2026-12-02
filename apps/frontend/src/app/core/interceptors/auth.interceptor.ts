@@ -16,6 +16,12 @@ import {
   mayAttachAuthToken,
   notifyEditorSessionExpired,
 } from '../utils/builder-preview-frame.util';
+import {
+  SESSION_CLOSED_CODE,
+  SESSION_LIMIT_CODE,
+  STORE_INACTIVE_CODE,
+  sessionErrorCode,
+} from '../utils/session-limit';
 
 /**
  * Shared module-scoped state across all invocations of the functional
@@ -113,6 +119,22 @@ function handleRefreshFailure(
     return throwError(() => error);
   }
 
+  // QUI-1093 — el owner cerró esta sesión para entrar, o la tienda alcanzó
+  // el tope de sesiones de su plan: se sale al login con el motivo.
+  const sessionCode = sessionErrorCode(error);
+  if (sessionCode === SESSION_CLOSED_CODE) {
+    sessionService.terminateSession('session_closed_by_owner');
+    return EMPTY;
+  }
+  if (sessionCode === SESSION_LIMIT_CODE) {
+    sessionService.terminateSession('session_limit_reached');
+    return EMPTY;
+  }
+  if (sessionCode === STORE_INACTIVE_CODE) {
+    sessionService.terminateSession('store_inactive');
+    return EMPTY;
+  }
+
   if (error instanceof Error && error.name === 'TimeoutError') {
     sessionService.terminateSession('token_refresh_timeout');
   } else {
@@ -148,7 +170,12 @@ export const authInterceptorFn: HttpInterceptorFn = (
         error instanceof HttpErrorResponse &&
         error.status === 401 &&
         req.url.startsWith(environment.apiUrl) &&
-        !req.url.includes('/auth/login')
+        !req.url.includes('/auth/login') &&
+        // QUI-1093: el refresh responde 401 con su motivo (p. ej. sesión
+        // cerrada por el owner). Ese 401 lo resuelve `handleRefreshFailure`
+        // de quien lanzó el refresh; tratarlo aquí volvería a refrescar
+        // dentro del propio refresh y la sesión se colgaría hasta el timeout.
+        !req.url.includes('/auth/refresh')
       ) {
         // Only handle as session expiration if we actually sent a token.
         // A 401 on a request WITHOUT a token means the user is simply

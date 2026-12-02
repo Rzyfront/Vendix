@@ -529,8 +529,15 @@ model refresh_tokens {
   revoked_reason     String?   @db.VarChar(255)
   updated_at         DateTime? @default(now()) @db.Timestamp(6)
   user_agent         String?
+  /// QUI-1093: store and app the device session is open in, and the opaque
+  /// session key carried by its JWTs (`sid`). Used to count the concurrent
+  /// STORE_ADMIN sessions of a store against its plan.
+  store_id           Int?
+  app_type           String?   @db.VarChar(40)
+  session_key        String?   @unique @db.VarChar(64)
   users              users?    @relation(fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
+  @@index([store_id, app_type, revoked])
   @@index([user_id, revoked])
   @@index([expires_at])
   @@index([revoked])
@@ -13064,6 +13071,9 @@ model subscription_plans {
   /// Default false for new plans; migration 20270117090000 backfills true on
   /// every existing plan except the Vendix Impulsa and Emprendedor lines.
   auto_accounting_enabled Boolean                         @default(false)
+  /// QUI-1093: how many STORE_ADMIN device sessions of one store may be open
+  /// at the same time. NULL = unlimited (default for every existing plan).
+  max_concurrent_sessions Int?
   sort_order              Int                             @default(0)
   is_default              Boolean                         @default(false)
   plan_group_code         String?                         @db.VarChar(64)

@@ -344,9 +344,16 @@ export class AuthFacade {
     password: string,
     store_slug?: string,
     organization_slug?: string,
+    close_session_ids?: number[],
   ): void {
     this.store.dispatch(
-      AuthActions.login({ email, password, store_slug, organization_slug }),
+      AuthActions.login({
+        email,
+        password,
+        store_slug,
+        organization_slug,
+        ...(close_session_ids?.length ? { close_session_ids } : {}),
+      }),
     );
   }
 

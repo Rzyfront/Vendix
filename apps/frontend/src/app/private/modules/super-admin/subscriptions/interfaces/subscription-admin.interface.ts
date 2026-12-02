@@ -180,6 +180,12 @@ export interface SubscriptionPlan {
   /** QUI-1092: automatic journal entries of the business flows. */
   auto_accounting_enabled: boolean;
 
+  /**
+   * QUI-1093: how many store-administration sessions (one per device) of a
+   * store may be open at the same time. `null` = unlimited.
+   */
+  max_concurrent_sessions: number | null;
+
   // Hierarchy / metadata (read-only)
   parent_plan_id: number | null;
   created_at: string;
@@ -458,6 +464,8 @@ export interface CreatePlanDto {
   /** QUI-1092: plan switches; omitted = untouched. */
   vex_editor_enabled?: boolean;
   auto_accounting_enabled?: boolean;
+  /** QUI-1093: `null` = unlimited concurrent sessions. */
+  max_concurrent_sessions?: number | null;
   // Feature matrices
   ai_feature_flags?: AIFeatureFlags;
   /** T9 — full set of AI capability rows; omitted = untouched. */

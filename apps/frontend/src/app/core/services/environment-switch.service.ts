@@ -2,18 +2,27 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Router } from '@angular/router';
 import { Location } from '@angular/common';
-import { Observable, of } from 'rxjs';
-import { catchError } from 'rxjs/operators';
+import { Observable, from, of } from 'rxjs';
+import { catchError, switchMap } from 'rxjs/operators';
 import { AuthFacade } from '../../core/store/auth/auth.facade';
 import { AuthService } from './auth.service';
 import { AppConfigService } from './app-config.service';
 import { RouteManagerService } from './route-manager.service';
 import { environment } from '../../../environments/environment';
 import { resetStoreScopedCaches } from '../utils/store-scoped-cache';
+import { ToastService } from '../../shared/components/toast/toast.service';
+import { SessionLimitPromptService } from './session-limit-prompt.service';
+import {
+  SESSION_LIMIT_CODE,
+  readOwnerSessionPrompt,
+  sessionErrorCode,
+} from '../utils/session-limit';
 
 export interface SwitchEnvironmentRequest {
   target_environment: 'STORE_ADMIN' | 'ORG_ADMIN';
   store_slug?: string;
+  /** QUI-1093: sesiones que el owner eligió cerrar para entrar a la tienda. */
+  close_session_ids?: number[];
 }
 
 export interface SwitchEnvironmentData {
@@ -38,6 +47,11 @@ export interface SwitchEnvironmentResponse {
   success: boolean;
   message?: string;
   data?: any;
+  /**
+   * QUI-1093: la tienda alcanzó el tope de sesiones de su plan (bloqueo ya
+   * avisado al usuario, o el owner canceló el cierre de sesiones).
+   */
+  session_limit?: boolean;
 }
 
 @Injectable({
@@ -52,11 +66,17 @@ export class EnvironmentSwitchService {
   private routeManager = inject(RouteManagerService);
   private router = inject(Router);
   private location = inject(Location);
+  private toast = inject(ToastService);
+  private sessionLimitPrompt = inject(SessionLimitPromptService);
 
-  switchToStore(storeSlug: string): Observable<SwitchEnvironmentResponse> {
+  switchToStore(
+    storeSlug: string,
+    closeSessionIds?: number[],
+  ): Observable<SwitchEnvironmentResponse> {
     const request: SwitchEnvironmentRequest = {
       target_environment: 'STORE_ADMIN',
       store_slug: storeSlug,
+      ...(closeSessionIds?.length ? { close_session_ids: closeSessionIds } : {}),
     };
 
     const current_token = this.authService.getToken();
@@ -71,6 +91,33 @@ export class EnvironmentSwitchService {
       )
       .pipe(
         catchError((error) => {
+          // QUI-1093 — tope de sesiones del plan: el owner elige qué sesión
+          // cerrar y se repite el cambio; el resto ve el aviso y se queda.
+          const prompt = readOwnerSessionPrompt(error);
+          if (prompt) {
+            return from(this.sessionLimitPrompt.chooseSessionsToClose(prompt)).pipe(
+              switchMap((ids) =>
+                ids?.length
+                  ? this.switchToStore(storeSlug, ids)
+                  : of<SwitchEnvironmentResponse>({
+                      success: false,
+                      message: prompt.message,
+                      session_limit: true,
+                    }),
+              ),
+            );
+          }
+          if (sessionErrorCode(error) === SESSION_LIMIT_CODE) {
+            const message =
+              error.error?.message ||
+              'La tienda alcanzó el límite de usuarios conectados a la vez de su plan.';
+            this.toast.error(message, 'Límite de sesiones');
+            return of<SwitchEnvironmentResponse>({
+              success: false,
+              message,
+              session_limit: true,
+            });
+          }
           return of(
             this.createErrorResponse(
               error.error?.message || 'Failed to switch environment',
@@ -126,6 +173,12 @@ export class EnvironmentSwitchService {
           (await this.switchToOrganization().toPromise()) as SwitchEnvironmentResponse;
       } else {
         throw new Error('Invalid environment switch request');
+      }
+
+      // QUI-1093: el tope de sesiones ya se avisó (o el owner canceló): no
+      // es un fallo del cambio, la persona se queda donde estaba.
+      if (response?.session_limit) {
+        return false;
       }
 
       const response_data = response.data || response;
