@@ -13,7 +13,10 @@ import { InvoiceFlowService } from '../invoicing/invoice-flow/invoice-flow.servi
 describe('WebhookHandlerService', () => {
   let service: WebhookHandlerService;
   let prisma: StorePrismaService;
-  let orderFlow: { confirmPayment: jest.Mock; cancelOrder: jest.Mock };
+  // Colaborador simulado: el servicio usa confirmPayment/cancelOrder y, desde
+  // #1512, también reactivateOrder. Tiparlo como `any` evita que cada método
+  // nuevo rompa el typecheck de los specs.
+  let orderFlow: any;
   let projectTablePayment: jest.Mock;
   let closeTableSession: jest.Mock;
 
@@ -59,6 +62,14 @@ describe('WebhookHandlerService', () => {
       },
       // «El pago gana siempre»: no booking on the order unless a test says so.
       bookings: {
+        count: jest.fn().mockResolvedValue(0),
+      },
+      // Late reopen guard: no history, no refunds unless a test says so.
+      order_events: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        count: jest.fn().mockResolvedValue(0),
+      },
+      refunds: {
         count: jest.fn().mockResolvedValue(0),
       },
       table_sessions: {
@@ -698,8 +709,26 @@ describe('WebhookHandlerService', () => {
     describe('el pago gana siempre (pedido con reservas)', () => {
       const LATE_EVENT = 'order.late_payment_bookings';
       let orderState: string;
-      const arrange = (opts: { bookings: number; cancelledBookings: number; otherSettled?: boolean }) => {
+      const arrange = (opts: {
+        bookings: number;
+        cancelledBookings: number;
+        otherSettled?: boolean;
+        /** Who cancelled the order last (default: the automatic cancel on a failed payment). */
+        cancelledBy?: 'payment' | 'admin' | 'admin_after_payment';
+        refunds?: number;
+      }) => {
         orderState = 'cancelled';
+        const cancelledBy = opts.cancelledBy ?? 'payment';
+        // order_events ids: the automatic cancel writes state_changed (10) and
+        // bookings_auto_released (11) in one transaction; a later manual cancel is 20.
+        ((prisma as any).order_events.findFirst as jest.Mock).mockImplementation(async ({ where }: any) => {
+          if (where.event_type === 'state_changed') return { id: cancelledBy === 'admin_after_payment' ? 20 : 10 };
+          if (where.event_type === 'bookings_auto_released' && cancelledBy !== 'admin') {
+            return { id: 11, payload: { booking_ids: [5], reason: 'payment_failed' } };
+          }
+          return null;
+        });
+        ((prisma as any).refunds.count as jest.Mock).mockResolvedValue(opts.refunds ?? 0);
         const payments = [
           { id: 8, state: 'succeeded', amount: 100, withheld_amount: 0 },
           ...(opts.otherSettled ? [{ id: 9, state: 'succeeded', amount: 50, withheld_amount: 0 }] : []),
@@ -795,6 +824,157 @@ describe('WebhookHandlerService', () => {
 
         expect(result.reopenClaimed).toBe(false);
         expect(orderFlow.reactivateOrder).not.toHaveBeenCalled();
+      });
+
+      describe('solo se reabre lo que canceló el propio pago (1512-r2 P1-1)', () => {
+        it('pedido cancelado por el admin + pago tardío: no se reabre, queda en conciliación y se alerta', async () => {
+          arrange({ bookings: 1, cancelledBookings: 1, cancelledBy: 'admin' });
+          const accounting = jest.spyOn(service as any, 'emitPaymentReceivedAccounting');
+
+          const result = await service['updatePaymentStatus']('txn', 'succeeded', { status: 'APPROVED' });
+
+          expect(result).toMatchObject({ transitioned: true, reconciliationRequired: true, reopenClaimed: false });
+          expect(prisma.payments.updateMany).toHaveBeenCalledTimes(1);
+          expect(prisma.payments.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+            data: expect.objectContaining({ gateway_response: expect.objectContaining({ reconciliation_required: true }) }),
+          }));
+          expect(orderFlow.reactivateOrder).not.toHaveBeenCalled();
+          expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+          expect(accounting).not.toHaveBeenCalled();
+          expect((service as any).eventEmitter.emit).toHaveBeenCalledWith(LATE_EVENT, {
+            store_id: 7, order_id: 1, payment_id: 8, order_reopened: false,
+          });
+        });
+
+        it('cancelado por el pago, reactivado y cancelado después por el admin: la última cancelación manda', async () => {
+          arrange({ bookings: 1, cancelledBookings: 1, cancelledBy: 'admin_after_payment' });
+
+          await service['updatePaymentStatus']('txn', 'succeeded', { status: 'APPROVED' });
+
+          expect(orderFlow.reactivateOrder).not.toHaveBeenCalled();
+          expect((service as any).eventEmitter.emit).toHaveBeenCalledWith(LATE_EVENT, expect.objectContaining({ order_reopened: false }));
+        });
+
+        it('la guarda lee el historial de la tienda del pedido', async () => {
+          arrange({ bookings: 1, cancelledBookings: 1 });
+
+          await service['updatePaymentStatus']('txn', 'succeeded', { status: 'APPROVED' });
+
+          expect((prisma as any).order_events.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+            where: { store_id: 7, order_id: 1, event_type: 'state_changed', to_state: 'cancelled' },
+          }));
+          expect((prisma as any).bookings.count).toHaveBeenCalledWith({ where: { store_id: 7, order_id: 1 } });
+          expect(orderFlow.reactivateOrder).toHaveBeenCalled();
+        });
+      });
+
+      describe('ya cobrado y cancelado después: nunca se reabre (1512-r2 P1-2)', () => {
+        it('cobrado → cancelado con devolución → APPROVED tardío de otro intento: no reabre, conciliación y alerta', async () => {
+          // P1 (id 9) was charged, then cancelOrder left it `cancelled` with a refund.
+          arrange({ bookings: 1, cancelledBookings: 1, refunds: 1 });
+          const accounting = jest.spyOn(service as any, 'emitPaymentReceivedAccounting');
+
+          const result = await service['updatePaymentStatus']('txn', 'succeeded', { status: 'APPROVED' });
+
+          expect(result).toMatchObject({ transitioned: true, reconciliationRequired: true, reopenClaimed: false });
+          expect((prisma as any).refunds.count).toHaveBeenCalledWith({ where: { order_id: 1, orders: { store_id: 7 } } });
+          expect(orderFlow.reactivateOrder).not.toHaveBeenCalled();
+          expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+          expect(accounting).not.toHaveBeenCalled();
+          expect((service as any).eventEmitter.emit).toHaveBeenCalledWith(LATE_EVENT, expect.objectContaining({ order_reopened: false }));
+        });
+
+        it('… APPROVED repetido del mismo pago (ya cobrado, hoy cancelado): no reabre, conciliación y alerta', async () => {
+          arrange({ bookings: 1, cancelledBookings: 1 });
+          // The payment was charged before (paid_at), so it counts as money received.
+          (prisma.payments.findFirst as jest.Mock).mockResolvedValue({
+            id: 8, order_id: 1, state: 'cancelled', paid_at: new Date('2026-11-30T10:00:00Z'), gateway_response: {},
+          });
+          (prisma.payments.count as jest.Mock).mockImplementation(async ({ where }: any) =>
+            where.OR?.some((c: any) => c.paid_at) ? 1 : 0);
+          const accounting = jest.spyOn(service as any, 'emitPaymentReceivedAccounting');
+
+          const result = await service['updatePaymentStatus']('txn', 'succeeded', { status: 'APPROVED' });
+
+          expect(result).toMatchObject({ transitioned: true, reconciliationRequired: true, reopenClaimed: false });
+          expect(prisma.payments.count).toHaveBeenCalledWith({
+            where: {
+              order_id: 1,
+              orders: { store_id: 7 },
+              OR: [
+                { id: { not: 8 }, state: { in: ['succeeded', 'captured', 'partially_refunded', 'refunded'] } },
+                { paid_at: { not: null } },
+              ],
+            },
+          });
+          expect(orderFlow.reactivateOrder).not.toHaveBeenCalled();
+          expect(accounting).not.toHaveBeenCalled();
+          expect((service as any).eventEmitter.emit).toHaveBeenCalledWith(LATE_EVENT, expect.objectContaining({ order_reopened: false }));
+        });
+
+        it('un pago parcialmente reembolsado que vuelve a aprobarse no reabre', async () => {
+          arrange({ bookings: 1, cancelledBookings: 1 });
+          (prisma.payments.findFirst as jest.Mock).mockResolvedValue({ id: 8, order_id: 1, state: 'partially_refunded', gateway_response: {} });
+
+          const result = await service['updatePaymentStatus']('txn', 'succeeded', { status: 'APPROVED' });
+
+          expect(result.reopenClaimed).toBe(false);
+          expect(orderFlow.reactivateOrder).not.toHaveBeenCalled();
+        });
+
+        it('con un pago registrado en el historial del pedido no se reabre', async () => {
+          arrange({ bookings: 1, cancelledBookings: 1 });
+          ((prisma as any).order_events.count as jest.Mock).mockResolvedValue(1);
+
+          await service['updatePaymentStatus']('txn', 'succeeded', { status: 'APPROVED' });
+
+          expect((prisma as any).order_events.count).toHaveBeenCalledWith({
+            where: { store_id: 7, order_id: 1, event_type: { in: ['payment_registered', 'refund_created'] } },
+          });
+          expect(orderFlow.reactivateOrder).not.toHaveBeenCalled();
+        });
+      });
+
+      describe('reapertura reclamada que nunca terminó (1512-r2 P2-1)', () => {
+        const claimed = (updatedAt: Date) => ({
+          id: 8, order_id: 1, state: 'succeeded', updated_at: updatedAt,
+          gateway_response: { reconciliation_required: true, late_payment_reopen_claimed: true },
+        });
+
+        it('un reintento encuentra el claim viejo con el pedido aún cancelado: alerta al admin sin reabrir', async () => {
+          arrange({ bookings: 1, cancelledBookings: 1 });
+          (prisma.payments.findFirst as jest.Mock).mockResolvedValue(claimed(new Date(Date.now() - 10 * 60 * 1000)));
+
+          const result = await service['updatePaymentStatus']('txn', 'succeeded', { status: 'APPROVED' });
+
+          expect(result).toMatchObject({ transitioned: false, staleReopenClaim: true });
+          expect(prisma.payments.updateMany).not.toHaveBeenCalled();
+          expect(orderFlow.reactivateOrder).not.toHaveBeenCalled();
+          expect((service as any).eventEmitter.emit).toHaveBeenCalledWith(LATE_EVENT, {
+            store_id: 7, order_id: 1, payment_id: 8, order_reopened: false,
+          });
+        });
+
+        it('un claim reciente (la primera aprobación sigue reabriendo) no alerta', async () => {
+          arrange({ bookings: 1, cancelledBookings: 1 });
+          (prisma.payments.findFirst as jest.Mock).mockResolvedValue(claimed(new Date()));
+
+          const result = await service['updatePaymentStatus']('txn', 'succeeded', { status: 'APPROVED' });
+
+          expect(result.staleReopenClaim).toBe(false);
+          expect((service as any).eventEmitter.emit).not.toHaveBeenCalled();
+        });
+      });
+
+      it('un abono parcial sobre un pedido abierto no reactiva sus reservas liberadas (1512-r2 P2-2)', async () => {
+        (prisma.payments.findFirst as jest.Mock).mockResolvedValue({ id: 8, order_id: 1, state: 'pending', gateway_response: {} });
+        (prisma.orders.findUnique as jest.Mock).mockResolvedValue({ id: 1, store_id: 7, state: 'pending_payment', grand_total: 100, payments: [{ id: 8, state: 'succeeded', amount: 40, withheld_amount: 0 }] });
+        ((prisma as any).bookings.count as jest.Mock).mockResolvedValue(1);
+
+        await service['updatePaymentStatus']('txn', 'succeeded', { status: 'APPROVED' });
+
+        expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+        expect((service as any).eventEmitter.emit).not.toHaveBeenCalledWith(LATE_EVENT, expect.anything());
       });
 
       it('webhook repetido: el pago ya aprobado no vuelve a reabrir ni a anunciar reservas', async () => {

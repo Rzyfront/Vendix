@@ -27,6 +27,8 @@ function build(options: {
   /** Other live bookings of the provider in the same slot, counted inside the transaction. */
   providerBooked?: number;
   timezone?: string;
+  /** Live order lines (`cart-<id>` of each booking is 1000 + booking id; default: only 12's line). */
+  activeLines?: number[];
 } = {}) {
   let bookingStatus = options.bookingStatus ?? 'cancelled';
   const cancelledIds = options.cancelledIds ?? [12];
@@ -73,7 +75,10 @@ function build(options: {
         order_number: 'ORD-300',
         state: options.orderState ?? 'processing',
         users: { first_name: 'Ana', last_name: 'Ruiz' },
-        bookings: bookingStatus === 'cancelled' ? cancelledIds.map((id) => ({ id })) : [],
+        bookings: bookingStatus === 'cancelled'
+          ? cancelledIds.map((id) => ({ id, cart_item_id: `cart-${1000 + id}`, product_id: 50, product_variant_id: null }))
+          : [],
+        order_items: (options.activeLines ?? [1012]).map((id) => ({ id, product_id: 50, product_variant_id: null })),
       })),
     },
     order_events: {
@@ -84,7 +89,11 @@ function build(options: {
       findFirst: jest.fn(async () => ({ settings: {}, stores: { timezone: options.timezone ?? 'America/Bogota' } })),
     },
     bookings: {
-      findFirst: jest.fn(async ({ where }: any) => (bookingStatus === where.status ? bookingRow() : null)),
+      findFirst: jest.fn(async ({ where }: any): Promise<ReturnType<typeof bookingRow>> => {
+        // Summary read for an alert (any status).
+        if (where.status === undefined) return { ...bookingRow(), id: where.id, booking_number: `RSV-${where.id}` };
+        return (bookingStatus === where.status ? bookingRow() : null) as ReturnType<typeof bookingRow>;
+      }),
     },
     payments: {
       findFirst: jest.fn(async () => ({ gateway_response: gatewayResponse })),
@@ -302,8 +311,37 @@ describe('LatePaymentBookingsService («el pago gana siempre»)', () => {
       expect(ctx.eventEmitter.emit).toHaveBeenCalledWith(BOOKING_CONFIRMED_EVENT, expect.objectContaining({ booking_id: 12 }));
     });
 
-    it('a booking cancelled on purpose stays cancelled on a normal approval: nothing claimed, alerted or written', async () => {
+    it('a booking the team cancelled while its line is still sold stays cancelled and the admin is alerted once (1512-r2 P1-1)', async () => {
       const ctx = build({ seats: 'free', released: [] });
+
+      await expect(ctx.service.recover(ctx.event)).resolves.toEqual({ 12: 'unavailable' });
+
+      expect(ctx.status()).toBe('cancelled');
+      expect(ctx.tx.bookings.updateMany).not.toHaveBeenCalled();
+      expect(ctx.servicePlans.reserveSeatsInTx).not.toHaveBeenCalled();
+      expect(ctx.eventEmitter.emit).toHaveBeenCalledWith(LATE_PAYMENT_BOOKING_UNAVAILABLE_EVENT, {
+        store_id: 3,
+        order_id: 300,
+        order_number: 'ORD-300',
+        payment_id: 8,
+        booking_id: 12,
+        booking_number: 'RSV-12',
+        customer_name: 'Ana Ruiz',
+        service_name: 'Tour Cocora',
+        date: '2026-12-20',
+        start_time: '08:00',
+        reason: 'cancelled_by_team',
+      });
+      // The customer view says «la tienda te contactará».
+      expect(ctx.payment()[LATE_PAYMENT_UNAVAILABLE_KEY]).toEqual([12]);
+
+      // A repeated webhook does not alert again.
+      await ctx.service.recover(ctx.event);
+      expect(ctx.eventEmitter.emit).toHaveBeenCalledTimes(1);
+    });
+
+    it('a booking cancelled on purpose whose line was removed from the order: nothing claimed, alerted or written', async () => {
+      const ctx = build({ seats: 'free', released: [], activeLines: [] });
 
       await expect(ctx.service.recover(ctx.event)).resolves.toEqual({});
 
@@ -312,6 +350,30 @@ describe('LatePaymentBookingsService («el pago gana siempre»)', () => {
       expect(ctx.tx.bookings.updateMany).not.toHaveBeenCalled();
       expect(ctx.eventEmitter.emit).not.toHaveBeenCalled();
       expect(ctx.prisma.payments.update).not.toHaveBeenCalled();
+    });
+
+    it('an order with one released and one team-cancelled booking: the released one comes back, the other is alerted', async () => {
+      const ctx = build({ seats: 'free', cancelledIds: [12, 13], released: [12], activeLines: [1012, 1013] });
+
+      await expect(ctx.service.recover(ctx.event)).resolves.toEqual({ 12: 'reactivated', 13: 'unavailable' });
+
+      expect(ctx.tx.bookings.updateMany).toHaveBeenCalledTimes(1);
+      expect(emitted(ctx)).toEqual([BOOKING_CONFIRMED_EVENT, LATE_PAYMENT_BOOKING_UNAVAILABLE_EVENT]);
+      expect(ctx.eventEmitter.emit).toHaveBeenLastCalledWith(
+        LATE_PAYMENT_BOOKING_UNAVAILABLE_EVENT,
+        expect.objectContaining({ booking_id: 13, booking_number: 'RSV-13', reason: 'cancelled_by_team' }),
+      );
+    });
+
+    it('an order the admin cancelled (not reopened): the booking stays cancelled and the admin is alerted (caso b)', async () => {
+      const ctx = build({ orderState: 'cancelled', released: [] });
+
+      await ctx.service.recover({ ...ctx.event, order_reopened: false });
+
+      expect(ctx.status()).toBe('cancelled');
+      expect(ctx.tx.bookings.updateMany).not.toHaveBeenCalled();
+      expect(emitted(ctx)).toEqual([LATE_PAYMENT_ORDER_NOT_REOPENED_EVENT]);
+      expect(ctx.payment()[LATE_PAYMENT_ORDER_ALERTED_KEY]).toBe(true);
     });
 
     it('an order that stayed cancelled only marks the automatically released bookings for the customer', async () => {
@@ -333,6 +395,7 @@ describe('LatePaymentBookingsService («el pago gana siempre»)', () => {
       expect(ctx.tx.bookings.count).toHaveBeenCalledWith({
         where: {
           id: { not: 12 },
+          store_id: 3,
           provider_id: 7,
           date: new Date('2026-12-20T00:00:00Z'),
           start_time: '08:00',

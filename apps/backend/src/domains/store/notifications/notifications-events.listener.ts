@@ -1177,23 +1177,28 @@ export class NotificationsEventsListener {
     service_name: string;
     date: string;
     start_time: string;
+    /** `cancelled_by_team`: the booking was cancelled on purpose, not lost to its slot. */
+    reason?: 'cancelled_by_team';
   }) {
+    const byTeam = event.reason === 'cancelled_by_team';
     await this.notifications_service.createAndBroadcast(
       event.store_id,
       'payment_received',
-      'Pago recibido sin cupo',
-      `Pago recibido de ${event.customer_name} para ${event.service_name} (${event.date} ${event.start_time}), pero el cupo ya se ocupó: re-agéndalo o devuelve el dinero. Pedido ${event.order_number}.`,
+      byTeam ? 'Pago recibido de cita cancelada' : 'Pago recibido sin cupo',
+      byTeam
+        ? `Pago recibido de ${event.customer_name} para ${event.service_name} (${event.date} ${event.start_time}), pero la cita fue cancelada por el equipo: re-agéndala o devuelve el dinero. Pedido ${event.order_number}.`
+        : `Pago recibido de ${event.customer_name} para ${event.service_name} (${event.date} ${event.start_time}), pero el cupo ya se ocupó: re-agéndalo o devuelve el dinero. Pedido ${event.order_number}.`,
       {
         order_id: event.order_id,
         order_number: event.order_number,
         booking_id: event.booking_id,
         booking_number: event.booking_number,
-        reason: 'late_payment_booking_unavailable',
+        reason: byTeam ? 'late_payment_booking_cancelled_by_team' : 'late_payment_booking_unavailable',
       },
     );
   }
 
-  /** The payment entered on a cancelled order that could not be reopened (e.g. stock): the admin decides. */
+  /** The payment entered on a cancelled order that was not reopened (cancelled by the team, already charged, or stock): the admin decides. */
   @OnEvent(LATE_PAYMENT_ORDER_NOT_REOPENED_EVENT)
   async handleLatePaymentOrderNotReopened(event: {
     store_id: number;
@@ -1205,7 +1210,7 @@ export class NotificationsEventsListener {
       event.store_id,
       'payment_received',
       'Pago recibido en pedido cancelado',
-      `Pago recibido de ${event.customer_name} para el pedido ${event.order_number}, que estaba cancelado y no se pudo reabrir: revísalo, re-agenda la cita o devuelve el dinero.`,
+      `Pago recibido de ${event.customer_name} para el pedido ${event.order_number}, que está cancelado y no se reabrió: revísalo, re-agenda la cita o devuelve el dinero.`,
       { order_id: event.order_id, order_number: event.order_number, reason: 'late_payment_order_not_reopened' },
     );
   }

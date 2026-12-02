@@ -73,9 +73,13 @@ export class LatePaymentBookingsService {
         state: true,
         users: { select: { first_name: true, last_name: true } },
         bookings: {
-          where: { status: booking_status_enum.cancelled },
-          select: { id: true },
+          where: { store_id: event.store_id, status: booking_status_enum.cancelled },
+          select: { id: true, cart_item_id: true, product_id: true, product_variant_id: true },
           orderBy: { id: 'asc' },
+        },
+        order_items: {
+          where: { cancelled_at: null },
+          select: { id: true, product_id: true, product_variant_id: true },
         },
       },
     });
@@ -83,6 +87,12 @@ export class LatePaymentBookingsService {
     // A booking removed in the order editor or cancelled on purpose by the
     // customer/admin is never brought back: only the automatic releases.
     const released = await this.autoReleasedBookingIds(order.id);
+    // Cancelled on purpose while its order line is still sold: the customer
+    // paid for it, so the admin is told («cancelada por el equipo»). A booking
+    // whose line was removed (`PUT /items`) is not part of what was paid.
+    const byTeam = order.bookings
+      .filter((b) => !released.has(b.id) && hasActiveLine(b, order.order_items))
+      .map((b) => b.id);
     order.bookings = order.bookings.filter((b) => released.has(b.id));
     const customerName =
       `${order.users?.first_name ?? ''} ${order.users?.last_name ?? ''}`.trim() || 'Cliente';
@@ -139,8 +149,47 @@ export class LatePaymentBookingsService {
         });
       }
     }
+    for (const id of byTeam) {
+      outcomes[id] = 'unavailable';
+      // Already reported for this payment: never a second alert.
+      if (known.has(id)) continue;
+      const booking = await this.bookingSummary(id);
+      unavailable.push(id);
+      this.logger.warn(
+        `Late payment ${event.payment_id}: booking ${id} was cancelled by the team; order ${order.id} stays paid, admin alerted`,
+      );
+      this.eventEmitter.emit(LATE_PAYMENT_BOOKING_UNAVAILABLE_EVENT, {
+        store_id: event.store_id,
+        order_id: order.id,
+        order_number: order.order_number,
+        payment_id: event.payment_id,
+        booking_id: id,
+        booking_number: booking?.booking_number ?? '',
+        customer_name: customerName,
+        service_name: booking?.service_name ?? 'Servicio',
+        date: booking?.date ?? '',
+        start_time: booking?.start_time ?? '',
+        reason: 'cancelled_by_team',
+      });
+    }
     await this.markUnavailable(event.payment_id, unavailable);
     return outcomes;
+  }
+
+  private async bookingSummary(
+    bookingId: number,
+  ): Promise<{ booking_number: string; service_name: string; date: string; start_time: string } | null> {
+    const booking = await this.prisma.bookings.findFirst({
+      where: { id: bookingId },
+      select: { booking_number: true, date: true, start_time: true, product: { select: { name: true } } },
+    });
+    if (!booking) return null;
+    return {
+      booking_number: booking.booking_number,
+      service_name: booking.product?.name ?? 'Servicio',
+      date: toDateOnly(booking.date),
+      start_time: booking.start_time,
+    };
   }
 
   /**
@@ -218,6 +267,7 @@ export class LatePaymentBookingsService {
           const providerBooked = await tx.bookings.count({
             where: {
               id: { not: booking.id },
+              store_id: storeId,
               provider_id: booking.provider_id,
               date: booking.date,
               start_time: booking.start_time,
@@ -340,6 +390,24 @@ export class LatePaymentBookingsService {
     const response = payment?.gateway_response;
     return response && typeof response === 'object' && !Array.isArray(response) ? (response as Record<string, unknown>) : {};
   }
+}
+
+/**
+ * The order line that sold the booking is still on the order: its own line
+ * (`cart-<order_item_id>`, written by the POS and the order editor) or, for a
+ * booking that names no line (ecommerce), a live line of its product/variant.
+ */
+function hasActiveLine(
+  booking: { cart_item_id: string | null; product_id: number; product_variant_id: number | null },
+  lines: ReadonlyArray<{ id: number; product_id: number | null; product_variant_id: number | null }>,
+): boolean {
+  const own = /^cart-(\d+)$/.exec(booking.cart_item_id ?? '');
+  if (own) return lines.some((line) => line.id === Number(own[1]));
+  return lines.some(
+    (line) =>
+      line.product_id === booking.product_id &&
+      (line.product_variant_id ?? null) === (booking.product_variant_id ?? null),
+  );
 }
 
 function toDateOnly(value: Date | string): string {
