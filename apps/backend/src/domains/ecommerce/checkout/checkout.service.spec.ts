@@ -1778,6 +1778,23 @@ describe('CheckoutService - promotions and coupons', () => {
     });
   });
 
+  describe('whatsappCheckout() — planes (PR #1510 r5 P3-6)', () => {
+    it('rechaza un plan (SERVICE_PLAN_032) sin crear pedido: no cobra el precio de catálogo', async () => {
+      prisma.products.findUnique.mockImplementation(({ where }: any) =>
+        Promise.resolve(
+          where.id === 900
+            ? buildProduct({ id: 900, name: 'Tour', product_type: 'service', service_pricing_type: 'package', requires_booking: true })
+            : null,
+        ),
+      );
+
+      await expect(
+        service.whatsappCheckout({ items: [{ product_id: 900, quantity: 1 }] } as any),
+      ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_032' });
+      expect(prisma.orders.create).not.toHaveBeenCalled();
+    });
+  });
+
   describe('whatsappCheckout() — promotions share the same source of truth', () => {
     it('applies automatic promotions and returns discount details', async () => {
       promotionEngine.quoteDiscounts.mockResolvedValue({

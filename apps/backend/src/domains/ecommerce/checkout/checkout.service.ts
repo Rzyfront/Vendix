@@ -3517,6 +3517,12 @@ export class CheckoutService {
       }
     }
 
+    // r5 P3-6: this legacy endpoint has no people, event or booking: it would charge a
+    // plan at its catalog price. A plan is paid in the store checkout (server quote).
+    if (cart_items.some((item) => isPlanSale(item.product, item.product_variant))) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_032);
+    }
+
     // Strict carta schedule gate (same OR window semantics as the public menu).
     await this.assertCartItemsWithinMenuWindows(cart_items);
 
