@@ -44,6 +44,12 @@ export interface SalesByCategory {
   units_sold: number;
   revenue: number;
   percentage_of_total: number;
+  /**
+   * QUI-612: how a sale is attributed to a category. `primary` = each sale
+   * counts once, in the product's primary category (lowest id when it has
+   * several), so the shares add up to 100 %.
+   */
+  attribution_policy?: 'primary';
 }
 
 // Sales by Payment Method

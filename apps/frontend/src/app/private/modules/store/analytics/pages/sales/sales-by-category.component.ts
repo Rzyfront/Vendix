@@ -149,6 +149,9 @@ import { AnalyticsCardComponent } from '../../components/analytics-card/analytic
             } @else {
               <app-chart [options]="chartOptions()" size="large"></app-chart>
             }
+            @if (attributionNote(); as note) {
+              <p class="mt-3 text-xs text-text-secondary">{{ note }}</p>
+            }
           </div>
         </app-card>
       </div>
@@ -185,6 +188,17 @@ export class SalesByCategoryComponent implements OnInit {
 
   readonly salesViews: AnalyticsView[] = getViewsByCategory('sales').filter(
     (v) => v.key !== 'sales_by_category'
+  );
+
+  /**
+   * QUI-612: footnote with the base of the shares and the attribution policy
+   * the endpoint declares, shown only while the loaded rows carry it.
+   */
+  readonly attributionNote = computed<string | null>(() =>
+    !this.chartLoading() &&
+    this.chartData().some((row) => row.attribution_policy === 'primary')
+      ? 'Participación sobre el ingreso del período por líneas vendidas (sin IVA, antes de descuentos de la orden y sin envío). Cada venta cuenta una sola vez, en la categoría principal del producto (la de menor id si tiene varias).'
+      : null,
   );
 
   ngOnInit(): void {
