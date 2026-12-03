@@ -39,6 +39,9 @@ describe('Organization StoresService.update · slug (QUI-1003)', () => {
         deleteMany: jest.fn(),
       },
     };
+    // Por defecto la transacción usa los mismos mocks (lo que se escribe en
+    // ella se ve en `prisma.*`); los tests de atomicidad usan un `tx` aparte.
+    prisma.$transaction = jest.fn((fn: (tx: any) => unknown) => fn(prisma));
 
     service = new StoresService(
       prisma,
@@ -148,5 +151,106 @@ describe('Organization StoresService.update · slug (QUI-1003)', () => {
     for (const fn of Object.values(prisma.domain_settings) as jest.Mock[]) {
       expect(fn).not.toHaveBeenCalled();
     }
+  });
+
+  /**
+   * P2-2 de la revisión r3 — la configuración y la dirección se escribían
+   * antes que `stores`: un 409 por carrera dejaba el guardado a medias.
+   */
+  describe('escritura atómica (r4)', () => {
+    let tx: any;
+
+    beforeEach(() => {
+      tx = {
+        stores: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          update: jest
+            .fn()
+            .mockImplementation(({ data }: any) => ({ id: STORE_ID, ...data })),
+        },
+        store_settings: {
+          findUnique: jest.fn().mockResolvedValue({ settings: {} }),
+          upsert: jest.fn(),
+        },
+        addresses: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          update: jest.fn(),
+          create: jest.fn(),
+        },
+      };
+      prisma.$transaction = jest.fn((fn: (t: any) => unknown) => fn(tx));
+    });
+
+    const payload = {
+      slug: 'tienda-nueva',
+      settings: { general: { timezone: 'America/Bogota' } },
+      address: { address_line1: 'Calle 1', city: 'Bogotá' },
+    } as any;
+
+    it('configuración, dirección y tienda se escriben dentro de la misma transacción', async () => {
+      await service.update(STORE_ID, payload);
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(tx.store_settings.upsert).toHaveBeenCalled();
+      expect(tx.addresses.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            store_id: STORE_ID,
+            organization_id: ORG_ID,
+          }),
+        }),
+      );
+      expect(tx.stores.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: STORE_ID },
+          data: expect.objectContaining({ slug: 'tienda-nueva' }),
+        }),
+      );
+      // Nada se escribe fuera de la transacción.
+      expect(prisma.store_settings.upsert).not.toHaveBeenCalled();
+      expect(prisma.addresses.create).not.toHaveBeenCalled();
+      expect(prisma.stores.update).not.toHaveBeenCalled();
+    });
+
+    it('el slug se vuelve a validar dentro de la transacción: si ya lo tomó otra tienda, 409 antes de escribir', async () => {
+      tx.stores.findFirst.mockResolvedValue({ id: 9 });
+
+      await expect(service.update(STORE_ID, payload)).rejects.toMatchObject({
+        errorCode: ErrorCodes.STORE_SLUG_TAKEN.code,
+        status: 409,
+      });
+
+      expect(tx.stores.findFirst).toHaveBeenCalledWith({
+        where: {
+          organization_id: ORG_ID,
+          slug: 'tienda-nueva',
+          id: { not: STORE_ID },
+        },
+        select: { id: true },
+      });
+      expect(tx.store_settings.upsert).not.toHaveBeenCalled();
+      expect(tx.addresses.create).not.toHaveBeenCalled();
+      expect(tx.stores.update).not.toHaveBeenCalled();
+    });
+
+    it('P2002 al escribir la tienda: 409 y la transacción falla (se revierte lo anterior)', async () => {
+      tx.stores.update.mockRejectedValue({ code: 'P2002' });
+      let rolledBack = false;
+      prisma.$transaction = jest.fn(async (fn: (t: any) => unknown) => {
+        try {
+          return await fn(tx);
+        } catch (error) {
+          rolledBack = true;
+          throw error;
+        }
+      });
+
+      await expect(service.update(STORE_ID, payload)).rejects.toMatchObject({
+        errorCode: ErrorCodes.STORE_SLUG_TAKEN.code,
+      });
+      expect(rolledBack).toBe(true);
+      expect(prisma.store_settings.upsert).not.toHaveBeenCalled();
+      expect(prisma.addresses.create).not.toHaveBeenCalled();
+    });
   });
 });

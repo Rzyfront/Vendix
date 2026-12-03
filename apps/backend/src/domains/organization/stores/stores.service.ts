@@ -379,10 +379,10 @@ export class StoresService {
     const { settings, address, operating_hours, ...storeData } =
       updateStoreDto as any;
 
-    // QUI-1003 — el slug se valida ANTES de cualquier escritura (settings,
-    // dirección) para que un slug inválido o en uso no deje un guardado a
-    // medias. Cambiar el slug sólo toca `stores.slug`: los dominios no se
-    // renombran, crean ni borran (se gestionan aparte en Ajustes → Dominios).
+    // QUI-1003 — el slug se valida ANTES de abrir la transacción (falla
+    // rápido con un error claro) y otra vez dentro, antes de escribir. Cambiar
+    // el slug sólo toca `stores.slug`: los dominios no se renombran, crean ni
+    // borran (se gestionan aparte en Ajustes → Dominios).
     let slugChanged = false;
     if (storeData.slug !== undefined) {
       const trimmed =
@@ -399,101 +399,123 @@ export class StoresService {
       }
     }
 
-    // Update store settings if provided. Mirror `industries` into
-    // `settings.general.industries` to keep the JSON mirror in sync with
-    // the `stores.industries` column (same pattern as create()).
-    // QUI-983: merge over the STORED settings, section by section (same
-    // pattern as SettingsService.updateSettings). Building the JSON from the
-    // DTO alone wiped fiscal_data, invoicing, pos, general.timezone, etc.
-    if (settings || storeData.industries?.length) {
-      const current = await this.prisma.store_settings.findUnique({
-        where: { store_id: id },
-        select: { settings: true },
-      });
-      const mergedSettings = this.mergeSettingsSections(
-        current?.settings,
-        settings,
-      );
-      if (storeData.industries?.length) {
-        mergedSettings.general = {
-          ...(mergedSettings.general ?? {}),
-          industries: storeData.industries,
-        };
-      }
-      await this.prisma.store_settings.upsert({
-        where: { store_id: id },
-        update: { settings: mergedSettings },
-        create: { store_id: id, settings: mergedSettings },
-      });
-    }
-
-    // Handle address: upsert primary address for the store
-    if (address) {
-      const orgId = existing.organization_id;
-      const line1 = (address.address_line1 ?? address.street ?? '').trim();
-      const city = (address.city ?? '').trim();
-      const stateProv = (address.state_province ?? address.state ?? '').trim() || null;
-      const postCode = (address.postal_code ?? address.zipCode ?? '').trim() || null;
-      const countryRaw = (address.country_code ?? address.country ?? 'CO').trim();
-      const countryCode = countryRaw.length === 2
-        ? countryRaw.toUpperCase()
-        : (countryRaw.toLowerCase() === 'colombia' ? 'CO' : 'CO');
-
-      if (line1 && city) {
-        const existingPrimary =
-          (await this.prisma.addresses.findFirst({
-            where: { store_id: id, is_primary: true },
-          })) ||
-          (await this.prisma.addresses.findFirst({
-            where: { store_id: id, type: 'store_physical' },
-          }));
-
-        if (existingPrimary) {
-          await this.prisma.addresses.update({
-            where: { id: existingPrimary.id },
-            data: {
-              address_line1: line1,
-              address_line2: address.address_line2 ?? null,
-              city,
-              state_province: stateProv,
-              postal_code: postCode,
-              country_code: countryCode,
-              phone_number: address.phone_number ?? null,
-              type: 'store_physical',
-              is_primary: true,
-            },
-          });
-        } else {
-          await this.prisma.addresses.create({
-            data: {
-              store_id: id,
-              organization_id: orgId,
-              address_line1: line1,
-              address_line2: address.address_line2 ?? null,
-              city,
-              state_province: stateProv,
-              postal_code: postCode,
-              country_code: countryCode,
-              phone_number: address.phone_number ?? null,
-              type: 'store_physical',
-              is_primary: true,
-            },
-          });
-        }
-      }
-    }
-
     // Handle operating_hours: update store.operating_hours
     if (operating_hours !== undefined) {
       storeData.operating_hours = operating_hours;
     }
 
+    // QUI-1003 r4 — settings, dirección y `stores` se escriben en UNA
+    // transacción: un 409 por el slug (o cualquier fallo) revierte todo y no
+    // deja el guardado a medias. El cliente de la transacción no lleva el scope
+    // de organización, así que cada escritura filtra por la tienda `id`, que
+    // `findOne` ya comprobó que es de esta organización.
     let updated;
     try {
-      updated = await this.prisma.stores.update({
-        where: { id },
-        data: { ...storeData, updated_at: new Date() },
-        include: { organizations: true, addresses: true, store_settings: true },
+      updated = await this.prisma.$transaction(async (tx: any) => {
+        // Se vuelve a validar dentro de la transacción, justo antes de
+        // escribir: acorta la ventana con otra tienda que tome el mismo slug.
+        // El índice único `(organization_id, slug)` cierra el resto (P2002).
+        if (slugChanged) {
+          await assertStoreSlugAvailable(tx.stores, {
+            organization_id: existing.organization_id,
+            store_id: id,
+            slug: storeData.slug,
+          });
+        }
+
+        // Update store settings if provided. Mirror `industries` into
+        // `settings.general.industries` to keep the JSON mirror in sync with
+        // the `stores.industries` column (same pattern as create()).
+        // QUI-983: merge over the STORED settings, section by section (same
+        // pattern as SettingsService.updateSettings). Building the JSON from the
+        // DTO alone wiped fiscal_data, invoicing, pos, general.timezone, etc.
+        if (settings || storeData.industries?.length) {
+          const current = await tx.store_settings.findUnique({
+            where: { store_id: id },
+            select: { settings: true },
+          });
+          const mergedSettings = this.mergeSettingsSections(
+            current?.settings,
+            settings,
+          );
+          if (storeData.industries?.length) {
+            mergedSettings.general = {
+              ...(mergedSettings.general ?? {}),
+              industries: storeData.industries,
+            };
+          }
+          await tx.store_settings.upsert({
+            where: { store_id: id },
+            update: { settings: mergedSettings },
+            create: { store_id: id, settings: mergedSettings },
+          });
+        }
+
+        // Handle address: upsert primary address for the store
+        if (address) {
+          const orgId = existing.organization_id;
+          const line1 = (address.address_line1 ?? address.street ?? '').trim();
+          const city = (address.city ?? '').trim();
+          const stateProv = (address.state_province ?? address.state ?? '').trim() || null;
+          const postCode = (address.postal_code ?? address.zipCode ?? '').trim() || null;
+          const countryRaw = (address.country_code ?? address.country ?? 'CO').trim();
+          const countryCode = countryRaw.length === 2
+            ? countryRaw.toUpperCase()
+            : (countryRaw.toLowerCase() === 'colombia' ? 'CO' : 'CO');
+
+          if (line1 && city) {
+            const existingPrimary =
+              (await tx.addresses.findFirst({
+                where: { store_id: id, is_primary: true },
+              })) ||
+              (await tx.addresses.findFirst({
+                where: { store_id: id, type: 'store_physical' },
+              }));
+
+            if (existingPrimary) {
+              await tx.addresses.update({
+                where: { id: existingPrimary.id },
+                data: {
+                  address_line1: line1,
+                  address_line2: address.address_line2 ?? null,
+                  city,
+                  state_province: stateProv,
+                  postal_code: postCode,
+                  country_code: countryCode,
+                  phone_number: address.phone_number ?? null,
+                  type: 'store_physical',
+                  is_primary: true,
+                },
+              });
+            } else {
+              await tx.addresses.create({
+                data: {
+                  store_id: id,
+                  organization_id: orgId,
+                  address_line1: line1,
+                  address_line2: address.address_line2 ?? null,
+                  city,
+                  state_province: stateProv,
+                  postal_code: postCode,
+                  country_code: countryCode,
+                  phone_number: address.phone_number ?? null,
+                  type: 'store_physical',
+                  is_primary: true,
+                },
+              });
+            }
+          }
+        }
+
+        return tx.stores.update({
+          where: { id },
+          data: { ...storeData, updated_at: new Date() },
+          include: {
+            organizations: true,
+            addresses: true,
+            store_settings: true,
+          },
+        });
       });
     } catch (error) {
       // Carrera: otra tienda tomó el slug entre el pre-check y la escritura.
