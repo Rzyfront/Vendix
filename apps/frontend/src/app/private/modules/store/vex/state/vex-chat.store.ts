@@ -2474,6 +2474,8 @@ export class VexChatStore {
   ): void {
     const turnId = `vex-msg:${messageId}:${Date.now()}`;
     this._active_audio_message.set({ turnId, messageId });
+    // Presence highlights (and offers «Detener» on) the message that sounds.
+    this._spoken_message_id.set(messageId);
     this.voice.startTurn?.(turnId);
     const ordered = [...segments].sort((a, b) => a.index - b.index);
     ordered.forEach((segment, idx) => {
