@@ -92,6 +92,15 @@ export interface TrialEndingData {
   trialEndsAt?: string; // formatted date
 }
 
+export interface ApiPlanExpiryData {
+  kind: '7d' | '3d' | '1d' | 'cutoff';
+  storeName: string;
+  storeTaxId?: string; // NIT (con dígito de verificación si existe)
+  organizationName?: string;
+  cutoffAt: string; // fecha y hora del corte, ya formateadas (Colombia)
+  renewUrl?: string;
+}
+
 export interface PlanIntentReminderData {
   firstName?: string;
   planName: string;
@@ -432,6 +441,89 @@ export const SubscriptionEmailTemplates = {
       (data.trialEndsAt ? `Fecha de fin: ${data.trialEndsAt}\n` : '') +
       (data.upgradeUrl ? `\nElegir un plan: ${data.upgradeUrl}\n` : '') +
       `\n${NO_REFUND_NOTICE_TEXT}\n` +
+      `\nSoporte: ${SUPPORT_EMAIL}`;
+    return { subject, html: wrapHtml(title, body), text };
+  },
+
+  /**
+   * subscription.api-plan-expiry.email — aviso al ALIADO antes de que venza la
+   * suscripción de un comercio con plan API (S21, K5, K6). Sin días de gracia:
+   * el comercio deja de emitir el mismo día y a la misma hora del corte. Sin
+   * emojis. Los nombres se escapan porque llegan de datos del usuario.
+   */
+  apiPlanExpiry(data: ApiPlanExpiryData) {
+    const esc = (v: string) =>
+      v
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    const store = esc(data.storeName);
+    const nit = data.storeTaxId ? esc(data.storeTaxId) : undefined;
+    const cutoff = esc(data.cutoffAt);
+    const isCutoff = data.kind === 'cutoff';
+
+    let subject: string;
+    let title: string;
+    let lead: string;
+    switch (data.kind) {
+      case '7d':
+        subject = `Faltan 7 días para que venza la suscripción de ${data.storeName}`;
+        title = 'Faltan 7 días para el corte';
+        break;
+      case '3d':
+        subject = `Faltan 3 días para que venza la suscripción de ${data.storeName}`;
+        title = 'Faltan 3 días para el corte';
+        break;
+      case '1d':
+        subject = `Falta 1 día para que venza la suscripción de ${data.storeName}`;
+        title = 'Falta 1 día para el corte';
+        break;
+      case 'cutoff':
+      default:
+        subject = `La emisión de ${data.storeName} se detuvo hoy`;
+        title = `La emisión de ${store} se detuvo hoy`;
+    }
+    if (isCutoff) {
+      lead = `<p style="background:#FEE2E2;border-left:4px solid #EF4444;padding:14px 18px;margin:20px 0;border-radius:8px;color:#7F1D1D;">
+          <strong>La emisión de ${store} se detuvo hoy.</strong> La suscripción
+          venció y el comercio ya no puede emitir. Renuévala para reanudar la
+          emisión.
+        </p>`;
+    } else {
+      lead = `<p style="background:#FEF3C7;border-left:4px solid #F59E0B;padding:14px 18px;margin:20px 0;border-radius:8px;color:#78350F;">
+          La suscripción de <strong>${store}</strong> está por vencer. Si no la
+          renuevas, el comercio deja de emitir ese mismo día y a esa misma hora:
+          no hay días de gracia.
+        </p>`;
+    }
+    const renewBtn = data.renewUrl
+      ? `<p style="margin:24px 0;text-align:center;">
+           <a href="${data.renewUrl}" style="display:inline-block;background:#2F6F4E;color:#FFFFFF;padding:14px 32px;border-radius:8px;text-decoration:none;font-weight:600;font-size:16px;">Renovar la suscripción</a>
+         </p>`
+      : '';
+    const body = `
+      <p style="font-size:18px;font-weight:600;margin-top:0;">Hola${data.organizationName ? ' ' + esc(data.organizationName) : ''},</p>
+      ${lead}
+      <p>Comercio: <strong>${store}</strong></p>
+      ${nit ? `<p>NIT: <strong>${nit}</strong></p>` : ''}
+      <p>${isCutoff ? 'Corte' : 'Fecha y hora del corte'}: <strong>${cutoff}</strong> (hora de Colombia)</p>
+      ${renewBtn}
+      <p style="color:#6B7280;font-size:13px;">${
+        isCutoff
+          ? 'Mientras la suscripción no se renueve, este comercio no puede emitir.'
+          : 'Sin renovar, el comercio deja de emitir ese mismo día y a esa misma hora.'
+      }</p>
+    `;
+    const text =
+      `${subject}\n\n` +
+      `Comercio: ${data.storeName}\n` +
+      (data.storeTaxId ? `NIT: ${data.storeTaxId}\n` : '') +
+      `${isCutoff ? 'Corte' : 'Fecha y hora del corte'}: ${data.cutoffAt} (hora de Colombia)\n\n` +
+      (isCutoff
+        ? `La emisión de ${data.storeName} se detuvo hoy. Renueva la suscripción para reanudarla.\n`
+        : `Sin renovar, el comercio deja de emitir ese mismo día y a esa misma hora (sin días de gracia).\n`) +
+      (data.renewUrl ? `\nRenovar la suscripción: ${data.renewUrl}\n` : '') +
       `\nSoporte: ${SUPPORT_EMAIL}`;
     return { subject, html: wrapHtml(title, body), text };
   },

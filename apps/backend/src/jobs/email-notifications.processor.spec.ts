@@ -278,6 +278,46 @@ describe('EmailNotificationsProcessor', () => {
     });
   });
 
+  describe('subscription.api-plan-expiry.email', () => {
+    it('sends to the partner (organization email) with store, NIT and Colombia cutoff time', async () => {
+      storesFindUnique.mockResolvedValue({
+        ...STORE,
+        tax_id: '900123456',
+        tax_id_dv: '7',
+      });
+      const job = makeJob('subscription.api-plan-expiry.email', {
+        subscriptionId: 100,
+        storeId: 10,
+        kind: '3d',
+        periodEndsAt: '2026-08-01T20:00:00.000Z',
+      });
+
+      await processor.process(job);
+
+      expect(sendEmail).toHaveBeenCalledTimes(1);
+      const [to, subject, html] = sendEmail.mock.calls[0];
+      expect(to).toBe('org@example.com');
+      expect(subject).toContain('Faltan 3 días');
+      expect(html).toContain('Tienda Demo');
+      expect(html).toContain('900123456-7');
+      expect(html).toContain('3:00');
+      expect(html).toContain('/admin/subscriptions/stores/10');
+    });
+
+    it('rejects an invalid kind without sending', async () => {
+      const result = await processor.process(
+        makeJob('subscription.api-plan-expiry.email', {
+          subscriptionId: 100,
+          storeId: 10,
+          kind: 'tomorrow',
+          periodEndsAt: '2026-08-01T20:00:00.000Z',
+        }),
+      );
+      expect(result).toEqual({ success: false });
+      expect(sendEmail).not.toHaveBeenCalled();
+    });
+  });
+
   describe('error handling', () => {
     it('throws when the email provider fails (BullMQ retries)', async () => {
       sendEmail.mockResolvedValueOnce({
