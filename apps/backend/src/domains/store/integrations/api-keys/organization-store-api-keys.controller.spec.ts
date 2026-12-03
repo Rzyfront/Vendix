@@ -9,7 +9,7 @@ const ORG_CTX = {
   is_owner: true,
 } as any;
 
-function build(storesOfOrg: number[] = [10]) {
+function build(storesOfOrg: number[] = [10], accountType = 'API_PARTNER') {
   const seen: any[] = [];
   const keys: any = {
     listFor: jest.fn(async (owner: any) => {
@@ -23,6 +23,13 @@ function build(storesOfOrg: number[] = [10]) {
     revokeFor: jest.fn(async (owner: any, id: number) => ({ id, owner })),
   };
   const prisma: any = {
+    organizations: {
+      findUnique: jest.fn(async ({ where }: any) =>
+        where.id === ORG_CTX.organization_id
+          ? { account_type: accountType }
+          : null,
+      ),
+    },
     stores: {
       findFirst: jest.fn(async ({ where }: any) =>
         where.organization_id === ORG_CTX.organization_id &&
@@ -128,5 +135,68 @@ describe('OrganizationStoreApiKeysController (partner app «Llaves»)', () => {
     );
     expect((e.getResponse() as any).error_code).toBe('API_KEY_SCOPE_INVALID');
     expect(keys.createFor).not.toHaveBeenCalled();
+  });
+
+  describe('only an API_PARTNER organization creates fiscal and test keys (H11)', () => {
+    it.each([
+      ['fiscal live key', { scopes: ['fiscal:documents:write'] }],
+      [
+        'fiscal read key',
+        { scopes: ['fiscal:documents:read'], environment: 'live' },
+      ],
+      ['test key', { scopes: ['fiscal:documents:write'], environment: 'test' }],
+    ])(
+      'a non-partner organization gets 403 API_KEY_PARTNER_PANEL_ONLY for a %s and nothing is created',
+      async (_name, body) => {
+        for (const accountType of ['SINGLE_STORE', 'MULTI_STORE_ORG']) {
+          const { ctrl, keys } = build([10], accountType);
+          const e = await failure(
+            inOrg(() => ctrl.create(10, { name: 'x', ...body } as any)),
+          );
+          expect(e).toBeInstanceOf(VendixHttpException);
+          expect(e.getStatus()).toBe(403);
+          expect((e.getResponse() as any).error_code).toBe(
+            'API_KEY_PARTNER_PANEL_ONLY',
+          );
+          expect(keys.createFor).not.toHaveBeenCalled();
+        }
+      },
+    );
+
+    it('a partner organization creates fiscal live and test keys', async () => {
+      const { ctrl, keys, prisma } = build([10], 'API_PARTNER');
+      await inOrg(() =>
+        ctrl.create(10, { name: 'Prod', scopes: ['fiscal:documents:write'] }),
+      );
+      await inOrg(() =>
+        ctrl.create(10, {
+          name: 'Pruebas',
+          scopes: ['fiscal:documents:read'],
+          environment: 'test',
+        }),
+      );
+      expect(keys.createFor).toHaveBeenCalledTimes(2);
+      expect(prisma.organizations.findUnique).toHaveBeenCalledWith({
+        where: { id: 1 },
+        select: { account_type: true },
+      });
+    });
+
+    it("a non-partner organization still lists and revokes its stores' keys (Flujos ones included)", async () => {
+      const { ctrl, keys } = build([10], 'SINGLE_STORE');
+      keys.listFor.mockResolvedValueOnce([
+        { id: 3, environment: 'live', scopes: ['workflows:read'] },
+      ]);
+      const list: any = await inOrg(() => ctrl.list(10));
+      expect(list.data).toEqual([
+        { id: 3, environment: 'live', scopes: ['workflows:read'] },
+      ]);
+      const revoked: any = await inOrg(() => ctrl.revoke(10, 3));
+      expect(revoked.ok).toBe(true);
+      expect(keys.revokeFor).toHaveBeenCalledWith(
+        { store_id: 10, organization_id: 1, user_id: 7 },
+        3,
+      );
+    });
   });
 });

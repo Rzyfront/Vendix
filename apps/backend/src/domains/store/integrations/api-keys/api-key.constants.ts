@@ -62,3 +62,12 @@ export const WORKFLOW_API_KEY_SCOPES: readonly ApiKeyScope[] = [
 
 /** Permission that gates the management API (`store/integrations/api-keys`). */
 export const API_KEYS_MANAGE_PERMISSION = 'store:integrations:api_keys';
+
+/**
+ * `organizations.account_type` of a Vendix Factura API partner (H11). Only
+ * these organizations may create fiscal keys or `test` keys. String literal on
+ * purpose: the enum value is added by F-A (#1532), and the check must behave
+ * the same with or without the regenerated Prisma client. Same value as
+ * `API_PARTNER_ACCOUNT_TYPE` in `domains/auth/helpers/api-partner-scope.helper.ts`.
+ */
+export const API_PARTNER_ACCOUNT_TYPE = 'API_PARTNER';

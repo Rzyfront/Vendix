@@ -138,17 +138,33 @@ export class StoreApiKeysService {
     return { ...row, secret: generated.secret };
   }
 
-  /** Idempotent: revoking an already revoked key keeps its original `revoked_at`. */
-  async revoke(id: number, now = new Date()) {
-    return this.revokeFor(this.ctx(), id, now);
+  /**
+   * Idempotent: revoking an already revoked key keeps its original `revoked_at`.
+   * `onlyIf` (store panel, H11): a key it rejects is a 403
+   * API_KEY_PARTNER_PANEL_ONLY and nothing is written.
+   */
+  async revoke(
+    id: number,
+    now = new Date(),
+    onlyIf?: (row: { environment: string; scopes: string[] }) => boolean,
+  ) {
+    return this.revokeFor(this.ctx(), id, now, onlyIf);
   }
 
-  async revokeFor({ store_id }: ApiKeyOwnerScope, id: number, now = new Date()) {
+  async revokeFor(
+    { store_id }: ApiKeyOwnerScope,
+    id: number,
+    now = new Date(),
+    onlyIf?: (row: { environment: string; scopes: string[] }) => boolean,
+  ) {
     const row = await this.prisma.store_api_keys.findFirst({
       where: { id, store_id },
       select: PUBLIC_SELECT,
     });
     if (!row) throw new VendixHttpException(ErrorCodes.API_KEY_NOT_FOUND);
+    if (onlyIf && !onlyIf(row)) {
+      throw new VendixHttpException(ErrorCodes.API_KEY_PARTNER_PANEL_ONLY);
+    }
     if (row.revoked_at) return row;
     await this.prisma.store_api_keys.updateMany({
       where: { id, store_id, revoked_at: null },

@@ -6,6 +6,7 @@ import {
   generateApiKey,
   hashApiKey,
   hashesEqual,
+  isStorePanelApiKey,
 } from './api-key.util';
 
 describe('api-key.util', () => {
@@ -118,5 +119,45 @@ describe('api-key.util', () => {
       ).toEqual([]);
       expect(effectivePermissions(user, [])).toEqual([]);
     });
+  });
+});
+
+describe('isStorePanelApiKey (H11)', () => {
+  it.each([
+    [
+      'Flujos live key',
+      { environment: 'live', scopes: ['workflows:read'] },
+      true,
+    ],
+    [
+      'both Flujos scopes',
+      { environment: 'live', scopes: ['workflows:read', 'workflows:write'] },
+      true,
+    ],
+    [
+      'fiscal live key',
+      { environment: 'live', scopes: ['fiscal:documents:read'] },
+      false,
+    ],
+    [
+      'fiscal mixed with Flujos',
+      {
+        environment: 'live',
+        scopes: ['workflows:read', 'fiscal:documents:write'],
+      },
+      false,
+    ],
+    [
+      'test key',
+      { environment: 'test', scopes: ['fiscal:documents:write'] },
+      false,
+    ],
+    [
+      'test key with Flujos scopes',
+      { environment: 'test', scopes: ['workflows:read'] },
+      false,
+    ],
+  ])('%s → %s', (_name, key, expected) => {
+    expect(isStorePanelApiKey(key)).toBe(expected);
   });
 });

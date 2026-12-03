@@ -19,6 +19,7 @@ import {
   API_KEYS_MANAGE_PERMISSION,
   WORKFLOW_API_KEY_SCOPES,
 } from './api-key.constants';
+import { isStorePanelApiKey } from './api-key.util';
 import { CreateApiKeyDto } from './dto/create-api-key.dto';
 import { StoreApiKeysService } from './store-api-keys.service';
 
@@ -27,7 +28,8 @@ import { StoreApiKeysService } from './store-api-keys.service';
  *
  * Only Flujos keys (`workflows:*`, `live`) are managed here. Fiscal scopes and
  * `test` keys are managed only from the partner app
- * (`organization/stores/:storeId/api-keys`, H11): 403 API_KEY_PARTNER_PANEL_ONLY.
+ * (`organization/stores/:storeId/api-keys`, H11): they are left out of the
+ * list, and creating or revoking one is a 403 API_KEY_PARTNER_PANEL_ONLY.
  */
 @Controller('store/integrations/api-keys')
 @UseGuards(PermissionsGuard, IndustryModuleGuard)
@@ -41,7 +43,8 @@ export class StoreApiKeysController {
   @Get()
   @Permissions(API_KEYS_MANAGE_PERMISSION)
   async list() {
-    return this.responseService.success(await this.keys.list());
+    const rows = await this.keys.list();
+    return this.responseService.success(rows.filter(isStorePanelApiKey));
   }
 
   /** The `secret` in the response is shown once and cannot be recovered. */
@@ -65,7 +68,7 @@ export class StoreApiKeysController {
   @Permissions(API_KEYS_MANAGE_PERMISSION)
   async revoke(@Param('id', ParseIntPipe) id: number) {
     return this.responseService.updated(
-      await this.keys.revoke(id),
+      await this.keys.revoke(id, new Date(), isStorePanelApiKey),
       'API key revocada',
     );
   }

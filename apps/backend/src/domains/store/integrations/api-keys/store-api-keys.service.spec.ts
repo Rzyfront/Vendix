@@ -236,6 +236,24 @@ describe('StoreApiKeysService', () => {
     expect(rows[0].revoked_at).toBeNull();
   });
 
+  it('revoke with a store-panel filter: a rejected key is a 403 API_KEY_PARTNER_PANEL_ONLY and stays active', async () => {
+    const { svc, rows } = build();
+    const { id } = await svc.create(
+      {
+        name: 'Fiscal',
+        scopes: ['fiscal:documents:write'],
+        environment: 'test',
+      },
+      NOW,
+    );
+    const e = await failure(svc.revoke(id, NOW, () => false));
+    expect(e.getStatus()).toBe(403);
+    expect((e.getResponse() as any).error_code).toBe(
+      'API_KEY_PARTNER_PANEL_ONLY',
+    );
+    expect(rows[0].revoked_at).toBeNull();
+  });
+
   describe('acting user is always the creator', () => {
     it('is set server-side to the creator', async () => {
       const { svc, rows } = build();
@@ -285,7 +303,11 @@ describe('StoreApiKeysService', () => {
     it('creates a vdx_live_ key when environment is live or omitted', async () => {
       const { svc, rows } = build();
       const explicit = await svc.create(
-        { name: 'Prod', scopes: ['fiscal:documents:read'], environment: 'live' },
+        {
+          name: 'Prod',
+          scopes: ['fiscal:documents:read'],
+          environment: 'live',
+        },
         NOW,
       );
       const omitted = await svc.create(
@@ -314,7 +336,11 @@ describe('StoreApiKeysService', () => {
       });
       const e = await failure(
         svc.create(
-          { name: 'x', scopes: ['fiscal:documents:read'], environment: 'sandbox' } as any,
+          {
+            name: 'x',
+            scopes: ['fiscal:documents:read'],
+            environment: 'sandbox',
+          } as any,
           NOW,
         ),
       );
@@ -358,8 +384,9 @@ describe('StoreApiKeysService', () => {
     function authOver(rows: any[], industries: string[] = ['retail']) {
       const prisma: any = {
         store_api_keys: {
-          findUnique: jest.fn(async ({ where }: any) =>
-            rows.find((r) => r.key_hash === where.key_hash) ?? null,
+          findUnique: jest.fn(
+            async ({ where }: any) =>
+              rows.find((r) => r.key_hash === where.key_hash) ?? null,
           ),
           updateMany: jest.fn(async () => ({ count: 1 })),
         },
@@ -410,17 +437,26 @@ describe('StoreApiKeysService', () => {
         NOW,
       );
       const auth = authOver(rows, ['retail']);
-      await expect(auth.authenticate(t.secret, 'ip', NOW)).resolves.toMatchObject(
-        { environment: 'test', permissions: ['invoicing:write'] },
-      );
-      await expect(auth.authenticate(l.secret, 'ip', NOW)).resolves.toMatchObject(
-        { environment: 'live', permissions: ['invoicing:read'] },
-      );
+      await expect(
+        auth.authenticate(t.secret, 'ip', NOW),
+      ).resolves.toMatchObject({
+        environment: 'test',
+        permissions: ['invoicing:write'],
+      });
+      await expect(
+        auth.authenticate(l.secret, 'ip', NOW),
+      ).resolves.toMatchObject({
+        environment: 'live',
+        permissions: ['invoicing:read'],
+      });
     });
 
     it('a workflows key keeps the flows industry lock', async () => {
       const { svc, rows } = build();
-      const w = await svc.create({ name: 'w', scopes: ['workflows:read'] }, NOW);
+      const w = await svc.create(
+        { name: 'w', scopes: ['workflows:read'] },
+        NOW,
+      );
       const e = await failure(
         authOver(rows, ['retail']).authenticate(w.secret, 'ip', NOW),
       );

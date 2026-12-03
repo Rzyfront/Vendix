@@ -7,6 +7,7 @@ import {
   API_KEY_SCOPES,
   ApiKeyEnvironment,
   ApiKeyScope,
+  WORKFLOW_API_KEY_SCOPES,
 } from './api-key.constants';
 
 export interface GeneratedApiKey {
@@ -51,7 +52,9 @@ export function apiKeyEnvironmentOf(secret: string): ApiKeyEnvironment | null {
   return null;
 }
 
-export function isApiKeyEnvironment(value: unknown): value is ApiKeyEnvironment {
+export function isApiKeyEnvironment(
+  value: unknown,
+): value is ApiKeyEnvironment {
   return (
     typeof value === 'string' &&
     (API_KEY_ENVIRONMENTS as readonly string[]).includes(value)
@@ -91,6 +94,21 @@ export function isApiKeyScope(value: unknown): value is ApiKeyScope {
   return (
     typeof value === 'string' &&
     (API_KEY_SCOPES as readonly string[]).includes(value)
+  );
+}
+
+/**
+ * Whether the store panel manages this key (H11): a `live` key whose scopes are
+ * all Flujos scopes. Fiscal keys and `test` keys belong to the partner app, so
+ * the store panel neither lists nor revokes them.
+ */
+export function isStorePanelApiKey(key: {
+  environment?: string | null;
+  scopes?: readonly string[] | null;
+}): boolean {
+  if (key.environment === 'test') return false;
+  return (key.scopes ?? []).every((s) =>
+    (WORKFLOW_API_KEY_SCOPES as readonly string[]).includes(s),
   );
 }
 

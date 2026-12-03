@@ -17,10 +17,14 @@ import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import {
   API_KEYS_MANAGE_PERMISSION,
+  API_PARTNER_ACCOUNT_TYPE,
   WORKFLOW_API_KEY_SCOPES,
 } from './api-key.constants';
 import { CreateApiKeyDto } from './dto/create-api-key.dto';
-import { ApiKeyOwnerScope, StoreApiKeysService } from './store-api-keys.service';
+import {
+  ApiKeyOwnerScope,
+  StoreApiKeysService,
+} from './store-api-keys.service';
 
 /**
  * API keys of one store of the caller's organization, managed from the
@@ -30,7 +34,14 @@ import { ApiKeyOwnerScope, StoreApiKeysService } from './store-api-keys.service'
  * path and MUST belong to the organization of the JWT; otherwise 404, the
  * same answer as a key that does not exist. Only fiscal scopes
  * (`fiscal:documents:*`) can be created here: Flujos keys stay in the store
- * panel, behind its `flows` industry lock.
+ * panel, behind its `flows` industry lock. Fiscal keys and `test` keys can only
+ * be created by an `API_PARTNER` organization (H11); any other organization
+ * gets a 403 API_KEY_PARTNER_PANEL_ONLY.
+ *
+ * List and revoke cover every key of the store, Flujos ones included, even
+ * though Flujos keys are never created here: the organization owns its stores'
+ * keys, so it must be able to see them all and cut off a leaked one without
+ * going into each store panel. Revoking only takes access away.
  */
 @Controller('organization/stores/:storeId/api-keys')
 @UseGuards(PermissionsGuard)
@@ -63,9 +74,10 @@ export class OrganizationStoreApiKeysController {
     ) {
       throw new VendixHttpException(ErrorCodes.API_KEY_SCOPE_INVALID);
     }
-    const row = await this.inStore(storeId, (owner) =>
-      this.keys.createFor(owner, dto),
-    );
+    const row = await this.inStore(storeId, async (owner) => {
+      await this.assertPartnerOrganization(owner.organization_id);
+      return this.keys.createFor(owner, dto);
+    });
     return this.responseService.created(
       row,
       'API key creada. Copia el secreto ahora: no se volverá a mostrar.',
@@ -83,6 +95,24 @@ export class OrganizationStoreApiKeysController {
       this.keys.revokeFor(owner, id),
     );
     return this.responseService.updated(row, 'API key revocada');
+  }
+
+  /**
+   * Fiscal keys and `test` keys are a Vendix Factura API product (H11): only an
+   * `API_PARTNER` organization creates them. Every key created here is fiscal
+   * (Flujos scopes are rejected above), so a non-partner organization cannot
+   * create any key from this controller.
+   */
+  private async assertPartnerOrganization(organizationId: number) {
+    const org = await this.prisma.organizations.findUnique({
+      where: { id: organizationId },
+      select: { account_type: true },
+    });
+    if (
+      (org?.account_type as string | undefined) !== API_PARTNER_ACCOUNT_TYPE
+    ) {
+      throw new VendixHttpException(ErrorCodes.API_KEY_PARTNER_PANEL_ONLY);
+    }
   }
 
   /**
