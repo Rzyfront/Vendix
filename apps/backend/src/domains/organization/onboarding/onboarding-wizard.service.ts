@@ -14,6 +14,13 @@ import { SetupOrganizationWizardDto } from './dto/setup-organization-wizard.dto'
 import { SetupStoreWizardDto } from './dto/setup-store-wizard.dto';
 import { SetupAppConfigWizardDto } from './dto/setup-app-config-wizard.dto';
 import { SelectAppTypeDto } from './dto/select-app-type.dto';
+import { SetupApiPartnerWizardDto } from './dto/setup-api-partner-wizard.dto';
+import { hashTermsText } from '../../store/subscriptions/services/subscription-terms.service';
+import { normalizeNit } from '@common/utils/nit.util';
+import {
+  buildTenantFiscalColumns,
+  mergeFiscalData,
+} from '@common/helpers/organization-fiscal-columns.helper';
 import { DomainConfigService } from '@common/config/domain.config';
 import { DefaultPanelUIService } from '../../../common/services/default-panel-ui.service';
 import { StaffProvisioningService } from '../../../common/services/staff-provisioning.service';
@@ -37,6 +44,12 @@ import {
   normalizeFiscalStatusBlock,
   type FiscalStatusBlock,
 } from '@common/interfaces/fiscal-status.interface';
+
+/**
+ * Destino del panel de aliado tras el onboarding. La ruta real la define F-C
+ * (app del aliado); mientras tanto es solo una constante.
+ */
+export const API_PARTNER_PANEL_REDIRECT = '/partner';
 
 interface WizardValidation {
   isValid: boolean;
@@ -1711,37 +1724,8 @@ export class OnboardingWizardService {
    * Complete wizard and activate all entities
    */
   async completeWizard(userId: number) {
-    // ✅ NUEVO: Verificar términos OBLIGATORIOS antes de completar
-    const termsCheck = await this.globalPrisma.legal_documents.findMany({
-      where: {
-        is_system: true,
-        document_type: {
-          in: ['TERMS_OF_SERVICE', 'PRIVACY_POLICY'],
-        },
-        is_active: true,
-        organization_id: null,
-        store_id: null,
-      },
-    });
-
-    // Verificar aceptaciones para cada documento requerido
-    for (const document of termsCheck) {
-      const acceptance = await this.globalPrisma.document_acceptances.findFirst(
-        {
-          where: {
-            user_id: userId,
-            document_id: document.id,
-            acceptance_version: document.version,
-          },
-        },
-      );
-
-      if (!acceptance) {
-        throw new BadRequestException(
-          `Debe aceptar los ${document.title} (versión ${document.version}) antes de completar la configuración`,
-        );
-      }
-    }
+    // Verificar términos OBLIGATORIOS de la plataforma antes de completar
+    await this.assertPlatformLegalAccepted(userId);
 
     // Validate completion
     const validation = await this.validateWizardCompletion(userId);
@@ -1812,6 +1796,238 @@ export class OnboardingWizardService {
     return {
       onboarding_completed: true,
       redirect_to: '/admin/dashboard',
+    };
+  }
+
+  /**
+   * Exige que el usuario haya aceptado los documentos legales OBLIGATORIOS de la
+   * plataforma (términos de servicio y política de privacidad vigentes). Lo usan
+   * `completeWizard` y `setupApiPartner`: una sola verificación para ambos.
+   */
+  private async assertPlatformLegalAccepted(userId: number): Promise<void> {
+    const termsCheck = await this.globalPrisma.legal_documents.findMany({
+      where: {
+        is_system: true,
+        document_type: {
+          in: ['TERMS_OF_SERVICE', 'PRIVACY_POLICY'],
+        },
+        is_active: true,
+        organization_id: null,
+        store_id: null,
+      },
+    });
+
+    // Verificar aceptaciones para cada documento requerido
+    for (const document of termsCheck) {
+      const acceptance = await this.globalPrisma.document_acceptances.findFirst(
+        {
+          where: {
+            user_id: userId,
+            document_id: document.id,
+            acceptance_version: document.version,
+          },
+        },
+      );
+
+      if (!acceptance) {
+        throw new BadRequestException(
+          `Debe aceptar los ${document.title} (versión ${document.version}) antes de completar la configuración`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Onboarding del aliado (plan Vendix Factura API; S3, K8, H8, D16, D17, P9 = A).
+   *
+   * Deja la organización que creó el registro como `API_PARTNER` con
+   * `fiscal_scope = STORE` y `operating_scope = STORE` (cada comercio opera y
+   * factura con su NIT; sin bodega central). NO crea tienda y NO crea prueba
+   * gratis (no llama a `SubscriptionTrialService`): el aliado entra a su panel
+   * sin pagar y paga cada comercio al agregarlo.
+   *
+   * La identidad fiscal del aliado pasa por el MISMO proyector que el resto del
+   * wizard (`mergeFiscalData` + `buildTenantFiscalColumns`); `organizations.tax_id`
+   * nunca se escribe a mano. No se usa `persistWizardFiscalData` porque con
+   * `fiscal_scope = STORE` y sin tiendas el servicio de ajustes exige `store_id`.
+   */
+  async setupApiPartner(userId: number, dto: SetupApiPartnerWizardDto) {
+    const user = await this.prismaService.users.findUnique({
+      where: { id: userId },
+      select: { organization_id: true, email_verified: true },
+    });
+    if (!user) {
+      throw new BadRequestException('User not found');
+    }
+    if (!user.organization_id) {
+      throw new BadRequestException('User has no organization');
+    }
+    if (!user.email_verified) {
+      throw new BadRequestException(
+        'Debes verificar tu correo antes de continuar',
+      );
+    }
+    const organizationId = user.organization_id;
+
+    const plan = await this.globalPrisma.subscription_plans.findUnique({
+      where: { id: dto.plan_id },
+      select: {
+        id: true,
+        state: true,
+        archived_at: true,
+        is_api_plan: true,
+        terms_text: true,
+        terms_version: true,
+      },
+    });
+    if (
+      !plan ||
+      plan.state !== 'active' ||
+      plan.archived_at ||
+      plan.is_api_plan !== true
+    ) {
+      throw new BadRequestException(
+        'El plan elegido no es un plan de API activo',
+      );
+    }
+
+    // Términos del plan: solo si el plan tiene texto propio.
+    const termsText = plan.terms_text?.trim() || null;
+    if (termsText) {
+      if (dto.terms_accepted !== true) {
+        throw new BadRequestException(
+          'Debes aceptar los términos y condiciones del plan',
+        );
+      }
+      if (dto.terms_version !== plan.terms_version) {
+        throw new BadRequestException(
+          'Los términos y condiciones del plan cambiaron. Recarga la página y acéptalos de nuevo',
+        );
+      }
+    }
+
+    // Documentos legales de plataforma, igual que `completeWizard`.
+    await this.assertPlatformLegalAccepted(userId);
+
+    // NIT ya usado por otra organización: 409, como `setupOrganization`.
+    const { number: nitNumber } = normalizeNit(dto.tax_id);
+    if (nitNumber) {
+      const existingOrg = await this.prismaService.organizations.findFirst({
+        where: { tax_id: nitNumber, id: { not: organizationId } },
+        select: { id: true },
+      });
+      if (existingOrg) {
+        throw new ConflictException(
+          `El identificador fiscal (tax_id) '${dto.tax_id}' ya está en uso por otra organización. Por favor verifica el NIT o utiliza uno diferente.`,
+        );
+      }
+    }
+
+    // Identidad fiscal del aliado por el proyector único.
+    const fiscalPatch: Record<string, unknown> = {
+      legal_name: dto.legal_name,
+      nit: dto.tax_id,
+    };
+    const existingSettings =
+      await this.prismaService.organization_settings.findFirst({
+        where: { organization_id: organizationId },
+        select: { id: true, settings: true },
+      });
+    const currentSettings =
+      (existingSettings?.settings as Record<string, unknown> | null) ?? {};
+    const nextFiscalData = mergeFiscalData(
+      ((currentSettings as any).fiscal_data ?? {}) as Record<string, unknown>,
+      fiscalPatch,
+    );
+    const nextSettings = this.withFiscalIdentitySignal({
+      ...currentSettings,
+      fiscal_data: nextFiscalData,
+    });
+    if (existingSettings) {
+      await this.prismaService.organization_settings.update({
+        where: { id: existingSettings.id },
+        data: { settings: nextSettings as any, updated_at: new Date() },
+      });
+    } else {
+      await this.prismaService.organization_settings.create({
+        data: {
+          organization_id: organizationId,
+          settings: nextSettings as any,
+        },
+      });
+    }
+    const fiscalColumns = buildTenantFiscalColumns(
+      'organization',
+      fiscalPatch,
+      nextFiscalData,
+    );
+
+    try {
+      await this.prismaService.organizations.update({
+        where: { id: organizationId },
+        data: {
+          name: dto.legal_name,
+          ...fiscalColumns,
+          account_type: 'API_PARTNER' as any,
+          fiscal_scope: 'STORE' as any,
+          operating_scope: 'STORE' as any,
+          onboarding: true,
+          state: 'active',
+          updated_at: new Date(),
+        },
+      });
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new ConflictException(
+          `El identificador fiscal (tax_id) '${dto.tax_id}' ya está en uso. Por favor utiliza un NIT diferente o verifica la información.`,
+        );
+      }
+      throw error;
+    }
+
+    // Rol de administrador de la organización para el creador.
+    await this.createDefaultOrgAdminRole(organizationId, userId);
+
+    // Aceptación de los términos del plan. `subscription_terms_acceptances`
+    // exige `store_id` y el aliado aún no tiene tienda: va en
+    // `user_settings.config.api_plan_terms_acceptance`.
+    const config = await this.getUserSettingsConfig(userId);
+    const nextConfig: Record<string, unknown> = {
+      ...config,
+      selected_app_type: 'API_PARTNER_ADMIN',
+      onboarding_completed: true,
+    };
+    if (termsText) {
+      nextConfig.api_plan_terms_acceptance = {
+        plan_id: plan.id,
+        terms_version: plan.terms_version,
+        terms_hash: hashTermsText(termsText),
+        accepted_at: new Date().toISOString(),
+        user_id: userId,
+      };
+    }
+    await this.prismaService.user_settings.upsert({
+      where: { user_id: userId },
+      update: {
+        app_type: 'API_PARTNER_ADMIN' as any,
+        config: nextConfig as any,
+        updated_at: new Date(),
+      },
+      create: {
+        user_id: userId,
+        app_type: 'API_PARTNER_ADMIN' as any,
+        config: nextConfig as any,
+      },
+    });
+
+    return {
+      onboarding_completed: true,
+      account_type: 'API_PARTNER',
+      app_type: 'API_PARTNER_ADMIN',
+      redirect_to: API_PARTNER_PANEL_REDIRECT,
     };
   }
 

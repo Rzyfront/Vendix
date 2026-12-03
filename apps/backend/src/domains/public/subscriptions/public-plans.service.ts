@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import {
   AiPoolLimits,
   aiPoolLimitsFromPlan,
@@ -45,6 +45,12 @@ export interface PublicPlanFeatureDto {
   is_limited?: boolean;
   limit?: number | null;
   unit?: string | null;
+}
+
+/** Términos del plan para mostrarlos antes de aceptarlos (onboarding del aliado). */
+export interface PublicPlanTermsDto {
+  terms_text: string | null;
+  terms_version: number;
 }
 
 export interface PublicPlanDto {
@@ -226,5 +232,29 @@ export class PublicPlansService {
       plan_group_code: plan.plan_group_code,
       ai_pool: aiPoolLimitsFromPlan(plan),
     }));
+  }
+
+  /**
+   * Términos y versión de UN plan activo y público (mismos filtros que
+   * `findAll`). Solo lectura; un plan inexistente o no público es 404.
+   */
+  async findTerms(planId: number): Promise<PublicPlanTermsDto> {
+    const plan = await this.globalPrisma.subscription_plans.findFirst({
+      where: {
+        id: planId,
+        state: 'active',
+        archived_at: null,
+        resellable: true,
+        is_promotional: false,
+      },
+      select: { terms_text: true, terms_version: true },
+    });
+    if (!plan) {
+      throw new NotFoundException('Plan no encontrado');
+    }
+    return {
+      terms_text: plan.terms_text?.trim() ? plan.terms_text : null,
+      terms_version: plan.terms_version ?? 0,
+    };
   }
 }

@@ -53,10 +53,22 @@ export interface PublicPlansResponse {
   message?: string;
 }
 
+/** Términos del plan (GET /public/plans/:id/terms), para el onboarding del aliado. */
+export interface PublicPlanTerms {
+  terms_text: string | null;
+  terms_version: number;
+}
+
 @Injectable({ providedIn: 'root' })
 export class PublicPlansService {
   private http = inject(HttpClient);
   private apiUrl = `${environment.apiUrl}/public/plans`;
 
   list$ = this.http.get<PublicPlansResponse>(this.apiUrl);
+
+  terms$(planId: number | string) {
+    return this.http.get<{ success: boolean; data: PublicPlanTerms }>(
+      `${this.apiUrl}/${planId}/terms`,
+    );
+  }
 }

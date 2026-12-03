@@ -20,6 +20,7 @@ import { SetupOrganizationWizardDto } from './dto/setup-organization-wizard.dto'
 import { SetupStoreWizardDto } from './dto/setup-store-wizard.dto';
 import { SetupAppConfigWizardDto } from './dto/setup-app-config-wizard.dto';
 import { SelectAppTypeDto } from './dto/select-app-type.dto';
+import { SetupApiPartnerWizardDto } from './dto/setup-api-partner-wizard.dto';
 import { ResponseService } from '@common/responses/response.service';
 import { AuthenticatedRequest } from '@common/interfaces/authenticated-request.interface';
 import { AllowCrossDomain } from '@common/decorators/allow-cross-domain.decorator';
@@ -188,6 +189,36 @@ export class OnboardingWizardController {
     } catch (error) {
       return this.responseService.error(
         error.message || 'Error setting up organization',
+        error.response?.message || error.message,
+        error.status || 400,
+      );
+    }
+  }
+
+  @Post('setup-api-partner')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Setup API partner account',
+    description:
+      'Onboarding del plan Vendix Factura API: deja la organización como aliado, sin tienda ni prueba',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'API partner onboarding completed successfully',
+  })
+  async setupApiPartner(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: SetupApiPartnerWizardDto,
+  ) {
+    try {
+      const result = await this.wizardService.setupApiPartner(req.user.id, dto);
+      return this.responseService.success(
+        result,
+        'API partner onboarding completed successfully',
+      );
+    } catch (error) {
+      return this.responseService.error(
+        error.message || 'Error setting up API partner',
         error.response?.message || error.message,
         error.status || 400,
       );
