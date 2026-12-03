@@ -8,6 +8,7 @@
   "scripts": {
     "// ----- BUILD & START -----": "",
     "build": "nest build",
+    "build:docker": "nest build -b swc -c nest-cli.docker.json",
     "start": "nest start",
     "start:dev": "nest start --watch --config nest-cli.dev.json",
     "start:debug": "nest start --debug --watch",
