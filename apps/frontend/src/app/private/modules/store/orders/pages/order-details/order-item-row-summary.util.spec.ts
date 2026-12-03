@@ -123,8 +123,10 @@ describe('buildOrderItemStateChips — todos los estados a la vez (P1-2)', () =>
         deliveredAt: '2026-12-01T15:00:00Z',
       }),
     );
-    expect(kinds(chips)).toEqual(['production', 'delivered']);
-    expect(chips[0]).toEqual(
+    // Develop mostraba el destino «Producción» y además la OP: se conservan los dos.
+    expect(kinds(chips)).toEqual(['destination', 'production', 'delivered']);
+    expect(chips[0].label).toBe('Producción');
+    expect(chips[1]).toEqual(
       jasmine.objectContaining({
         label: 'OP-0042 · En producción',
         testId: 'production-order-chip',
@@ -144,13 +146,13 @@ describe('buildOrderItemStateChips — todos los estados a la vez (P1-2)', () =>
     ).toEqual(['Producción']);
   });
 
-  it('cocina física: «Cocina · …» con su comanda', () => {
+  it('cocina física: «Cocina (KDS) · …» con su comanda (develop nombraba el destino y el estado)', () => {
     const [chip] = buildOrderItemStateChips(
       input({
         kitchen: { physical: true, label: 'En preparación', variant: 'warning', ticketId: null },
       }),
     );
-    expect(chip.label).toBe('Cocina · En preparación');
+    expect(chip.label).toBe('Cocina (KDS) · En preparación');
     expect(chip.hint).toBe('Estado del plato en cocina');
   });
 

@@ -54,7 +54,8 @@
 
     <!-- Celular (ronda 3, diseño móvil): fecha · tienda y los botones de
          impresión de la cabecera a ancho completo, con los mismos handlers.
-         En la barra fija se ocultan (CSS) para no duplicarlos. -->
+         La barra fija conserva los suyos (como develop); en celular los del
+         Resumen de pago se ocultan para no verlos tres veces. -->
     <div class="od-mobile-head sm:hidden" data-testid="order-mobile-head">
       <p class="od-mobile-head-meta">{{ mobileHeaderMeta() }}</p>
       <div class="od-mobile-head-actions">
@@ -3360,8 +3361,8 @@
               </div>
             }
 
-            <!-- Print Ticket -->
-            <div class="pt-4">
+            <!-- Print Ticket (oculto en celular: ya están en la cabecera) -->
+            <div class="pt-4 od-print-summary">
               <app-button
                 variant="secondary"
                 [fullWidth]="true"
@@ -3374,7 +3375,7 @@
             </div>
             <!-- Imprimir despacho: tiquete del gate (`dispatch_ticket`).
                  Siempre habilitado. -->
-            <div class="pt-2">
+            <div class="pt-2 od-print-summary">
               <app-button
                 variant="secondary"
                 [fullWidth]="true"

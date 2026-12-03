@@ -1037,6 +1037,13 @@ span {
   /* Cabecera: el estado junto al número. Los botones de impresión siguen
      en la cabecera fija (como develop) y además en la fila de ancho
      completo de abajo (.od-mobile-head). */
+
+  /* En celular los botones de impresión viven en la cabecera fija y en la
+     fila de ancho completo; los del Resumen de pago se ocultan para no
+     repetirlos tres veces (S14). */
+  .od-print-summary {
+    display: none;
+  }
   :host ::ng-deep .od-sticky .sticky-header-title-stack .hidden.md\:flex {
     display: flex;
   }

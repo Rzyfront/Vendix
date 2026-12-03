@@ -113,7 +113,9 @@ export function buildOrderItemStateChips(input: OrderItemStateInput): OrderItemS
       testId: 'order-item-kitchen-state',
       variant: kitchen.variant,
       icon: 'chef-hat',
-      label: `${kitchen.physical ? 'Cocina' : 'KDS'} · ${kitchen.label}`,
+      // Develop nombraba las dos cosas en cocina física: el destino (KDS) y el
+      // estado del plato. Se conservan ambas palabras en el mismo chip.
+      label: `${kitchen.physical ? 'Cocina (KDS)' : 'KDS'} · ${kitchen.label}`,
       hint:
         (kitchen.physical
           ? 'Estado del plato en cocina'
@@ -139,26 +141,28 @@ export function buildOrderItemStateChips(input: OrderItemStateInput): OrderItemS
       hint: 'Va a la pantalla de cocina (KDS); todavía no se ha enviado',
     });
   } else if (input.destination === 'production') {
-    chips.push(
-      production
-        ? {
-            kind: 'production',
-            testId: 'production-order-chip',
-            variant: production.variant,
-            icon: 'factory',
-            label: `${production.number} · ${production.statusText}`,
-            hint: `Se fabrica en la orden de producción ${production.number}: ${production.statusText}`,
-            productionStatus: production.status,
-          }
-        : {
-            kind: 'destination',
-            testId: 'order-item-destination',
-            variant: 'service',
-            icon: 'factory',
-            label: 'Producción',
-            hint: 'Se fabrica por producción',
-          },
-    );
+    // Develop mostraba el destino «Producción» y, además, la orden de producción
+    // cuando existe. Se conservan los dos: la palabra «Producción» no puede
+    // quedar solo en el tooltip.
+    chips.push({
+      kind: 'destination',
+      testId: 'order-item-destination',
+      variant: 'service',
+      icon: 'factory',
+      label: 'Producción',
+      hint: 'Se fabrica por producción',
+    });
+    if (production) {
+      chips.push({
+        kind: 'production',
+        testId: 'production-order-chip',
+        variant: production.variant,
+        icon: 'factory',
+        label: `${production.number} · ${production.statusText}`,
+        hint: `Se fabrica en la orden de producción ${production.number}: ${production.statusText}`,
+        productionStatus: production.status,
+      });
+    }
   }
 
   if (input.selectedForFire) {
