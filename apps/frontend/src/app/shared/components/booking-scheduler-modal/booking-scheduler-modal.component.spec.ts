@@ -145,3 +145,256 @@ describe('BookingSchedulerModalComponent — servicios por días desde el POS (Q
     expect(c.isDateTimeConfigured()).toBeFalse();
   });
 });
+
+describe('BookingSchedulerModalComponent — paquetes de grupo con personas y cotización (S13)', () => {
+  let quoteBodies: any[];
+  let plan: Record<string, unknown>;
+
+  const create = (product: Record<string, unknown>, existingBooking: Record<string, unknown> | null = null) => {
+    quoteBodies = [];
+    TestBed.configureTestingModule({
+      imports: [BookingSchedulerModalComponent],
+      providers: [
+        {
+          provide: HttpClient,
+          useValue: {
+            get: (url: string) =>
+              url.includes('/store/service-plans/') ? of({ data: plan }) : of({ data: [] }),
+            post: (url: string, body: any) => {
+              quoteBodies.push({ url, body });
+              const pax = body.pax_adults + (body.pax_children ?? 0);
+              return of({
+                data: {
+                  price: 850000 * pax,
+                  unit_price: 850000,
+                  price_mode: 'per_person',
+                  total_pax: pax,
+                  return_date: null,
+                  label: `${pax} personas × $850.000`,
+                },
+              });
+            },
+          },
+        },
+        { provide: ToastService, useValue: { error: () => undefined, success: () => undefined } },
+      ],
+    }).overrideComponent(BookingSchedulerModalComponent, { set: { template: '' } });
+    const fixture = TestBed.createComponent(BookingSchedulerModalComponent);
+    fixture.componentRef.setInput('product', product);
+    if (existingBooking) fixture.componentRef.setInput('existingBooking', existingBooking);
+    fixture.detectChanges();
+    TestBed.flushEffects();
+    return fixture.componentInstance;
+  };
+
+  beforeEach(() => {
+    plan = { product_id: 55, plan_min_pax: 2, plan_max_pax: 10, departures: [] };
+  });
+
+  const variantProduct = {
+    id: 55,
+    name: 'Expedición 2 días',
+    service_pricing_type: 'package',
+    requires_booking: true,
+    booking_mode: 'free_booking',
+    service_duration_minutes: 2880,
+    service_duration_unit: 'day',
+  };
+
+  it('la variante por horas de un paquete no es plan (igual que el servidor)', () => {
+    const c = create({ ...variantProduct, selected_variant: { id: 1, service_pricing_type: 'per_hour' } });
+    expect(c.isPackage()).toBeFalse();
+  });
+
+  it('la variante paquete de un paquete sí es plan', () => {
+    const c = create({ ...variantProduct, selected_variant: { id: 2, service_pricing_type: 'package' } });
+    expect(c.isPackage()).toBeTrue();
+  });
+
+  const hourlyPlan = {
+    id: 55,
+    name: 'Pasa día',
+    service_pricing_type: 'package',
+    requires_booking: true,
+    booking_mode: 'free_booking',
+    service_duration_minutes: 240,
+    service_duration_unit: 'hour',
+  };
+  const event = (extra: Record<string, unknown> = {}) => ({
+    id: 9,
+    product_id: 55,
+    departure_date: '2030-01-15',
+    departure_time: '06:30',
+    status: 'open',
+    seats_available: 6,
+    ...extra,
+  });
+
+  it('PR #1510 r3 P2-3: un evento con hora fija el inicio y el fin (sin franja)', () => {
+    plan = { ...plan, plan_departure_mode: 'fixed', departures: [event()] };
+    const c = create(hourlyPlan);
+    let emitted: any = null;
+    c.scheduled.subscribe((payload) => (emitted = payload));
+    c.onSelectDate('2030-01-15');
+    c.onSelectTimeSlot('10:00');
+    c.setDeparture('9');
+    TestBed.flushEffects();
+
+    expect(c.eventTime()).toEqual({ start: '06:30', end: '10:30' });
+    expect(c.startTime()).toBe('06:30');
+    expect(c.endTime()).toBe('10:30');
+    expect(c.planDepartureMode()).toBe('fixed');
+    c.onFinalConfirm();
+    expect(emitted.start_time).toBe('06:30');
+    expect(emitted.end_time).toBe('10:30');
+    expect(emitted.departure_id).toBe(9);
+  });
+
+  it('PR #1510 r3 P2-4/P2-5: re-agendar un plan conserva personas y evento aunque el evento esté lleno, sin cotizar', () => {
+    plan = { ...plan, plan_departure_mode: 'fixed', departures: [event({ seats_available: 0 })] };
+    const c = create(hourlyPlan, {
+      id: 301,
+      product_id: 55,
+      date: '2030-01-15',
+      start_time: '06:30',
+      end_time: '10:30',
+      pax_adults: 3,
+      pax_children: 1,
+      departure_id: 9,
+    });
+    let emitted: any = null;
+    c.scheduled.subscribe((payload) => (emitted = payload));
+    TestBed.flushEffects();
+
+    expect(c.isPlanReschedule()).toBeTrue();
+    expect(c.availableDepartures().map((d) => d.id)).toEqual([9]);
+    expect(c.departureId()).toBe(9);
+    expect(c.isPlanConfigured()).toBeTrue();
+    expect(c.isDateTimeConfigured()).toBeTrue();
+    expect(quoteBodies).toEqual([]);
+
+    c.onFinalConfirm();
+    expect(emitted.booking_id).toBe(301);
+    expect(emitted.pax_adults).toBe(3);
+    expect(emitted.pax_children).toBe(1);
+    expect(emitted.departure_id).toBe(9);
+    expect(emitted.quoted_price).toBeUndefined();
+  });
+
+  it('una línea del carrito sin reserva guardada sigue pudiendo cambiar personas (no es re-agendar)', () => {
+    const c = create(hourlyPlan, { date: '2030-01-15', start_time: '09:00', pax_adults: 2, pax_children: 0 });
+    TestBed.flushEffects();
+
+    expect(c.isPlanReschedule()).toBeFalse();
+    expect(quoteBodies.length).toBeGreaterThan(0);
+  });
+
+  it('un paquete arranca con los adultos en el mínimo del plan y cotiza en el servidor', () => {
+    const c = create({
+      id: 55,
+      name: 'Expedición 2 días',
+      service_pricing_type: 'package',
+      requires_booking: true,
+      booking_mode: 'free_booking',
+      service_duration_minutes: 2880,
+      service_duration_unit: 'day',
+    });
+    c.onSelectDate('2030-01-15');
+    TestBed.flushEffects();
+
+    expect(c.isPackage()).toBeTrue();
+    expect(c.paxAdults()).toBe(2);
+    expect(c.paxError()).toBeNull();
+    expect(quoteBodies.at(-1).url).toContain('/store/service-plans/55/quote');
+    expect(quoteBodies.at(-1).body).toEqual({
+      date: '2030-01-15',
+      departure_id: undefined,
+      pax_adults: 2,
+      pax_children: 0,
+    });
+    expect(c.quote()?.price).toBe(1700000);
+    expect(c.isDateTimeConfigured()).toBeTrue();
+  });
+
+  it('un paquete sin «Requiere reserva previa» no es plan: no pide personas ni cotiza', () => {
+    const c = create({
+      id: 55,
+      name: 'Paquete 10 clases',
+      service_pricing_type: 'package',
+      requires_booking: false,
+      booking_mode: 'free_booking',
+    });
+    c.onSelectDate('2030-01-15');
+    TestBed.flushEffects();
+
+    expect(c.isPackage()).toBeFalse();
+    expect(quoteBodies.length).toBe(0);
+  });
+
+  it('fuera del máximo no se puede avanzar y no se cotiza', () => {
+    const c = create({
+      id: 55,
+      service_pricing_type: 'package',
+      requires_booking: true,
+      booking_mode: 'free_booking',
+      service_duration_minutes: 2880,
+      service_duration_unit: 'day',
+    });
+    c.onSelectDate('2030-01-15');
+    TestBed.flushEffects();
+    const before = quoteBodies.length;
+
+    c.setPaxAdults(11);
+    TestBed.flushEffects();
+
+    expect(c.paxError()).toBe('El plan admite máximo 10 personas.');
+    expect(c.quote()).toBeNull();
+    expect(c.canAdvanceStep()).toBeFalse();
+    expect(quoteBodies.length).toBe(before);
+  });
+
+  it('al confirmar emite personas, precio cotizado y etiqueta; el paquete por horas conserva la hora', () => {
+    const c = create({
+      id: 55,
+      name: 'Pasa día',
+      service_pricing_type: 'package',
+      requires_booking: true,
+      booking_mode: 'free_booking',
+      service_duration_minutes: 480,
+      service_duration_unit: 'hour',
+    });
+    let emitted: any = null;
+    c.scheduled.subscribe((payload) => (emitted = payload));
+    c.onSelectDate('2030-01-15');
+    c.onSelectTimeSlot('09:00');
+    c.setPaxAdults(3);
+    c.setPaxChildren(1);
+    TestBed.flushEffects();
+
+    expect(c.isDaysService()).toBeFalse();
+    expect(c.isDateTimeConfigured()).toBeTrue();
+    c.onFinalConfirm();
+
+    expect(emitted.start_time).toBe('09:00');
+    expect(emitted.end_time).toBe('17:00');
+    expect(emitted.pax_adults).toBe(3);
+    expect(emitted.pax_children).toBe(1);
+    expect(emitted.quoted_price).toBe(3400000);
+    expect(emitted.quoted_label).toBe('4 personas × $850.000');
+  });
+
+  it('un servicio que no es paquete no pide personas ni cotiza', () => {
+    const c = create({ id: 7, name: 'Corte', booking_mode: 'free_booking', service_duration_minutes: 60 });
+    let emitted: any = null;
+    c.scheduled.subscribe((payload) => (emitted = payload));
+    c.onSelectDate('2030-01-15');
+    c.onSelectTimeSlot('09:00');
+    TestBed.flushEffects();
+
+    expect(c.isPackage()).toBeFalse();
+    expect(quoteBodies).toEqual([]);
+    c.onFinalConfirm();
+    expect(emitted.pax_adults).toBeUndefined();
+    expect(emitted.quoted_price).toBeUndefined();
+  });
+});

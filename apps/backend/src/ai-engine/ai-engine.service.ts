@@ -68,7 +68,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AILoggingService } from './ai-logging.service';
 import { RequestContextService } from '../common/context/request-context.service';
 import { SubscriptionAccessService } from '../domains/store/subscriptions/services/subscription-access.service';
-import { AgentQuotaService } from '../domains/store/subscriptions/services/agent-quota.service';
+import { AiPoolService } from '../domains/store/subscriptions/services/ai-pool.service';
 import { checkAiBaseUrl, resolveConfigApiKey } from './ai-config-security';
 import {
   DECISIONS_PATH,
@@ -126,9 +126,10 @@ export class AIEngineService implements OnModuleInit {
     private readonly subscriptionAccess: SubscriptionAccessService,
     private readonly gateConfig: SubscriptionGateConfig,
     @Optional() private readonly trace?: AgentTraceService,
-    // T14 — contador de tokens de Vexi por agente. Opcional y al final por las
-    // construcciones posicionales; sin él no se mide (como antes de T14).
-    @Optional() private readonly agentQuota?: AgentQuotaService,
+    // cuotas-ia-planes — bolsa única de tokens de la tienda (gate + consumo).
+    // Opcional y al final por las construcciones posicionales; sin ella no
+    // hay tope de bolsa (internal callers, specs).
+    @Optional() private readonly aiPool?: AiPoolService,
   ) {
     if (trace)
       this.providerObserver = new ProviderAttemptObserver(
@@ -906,6 +907,12 @@ export class AIEngineService implements OnModuleInit {
               {
                 appKey: app.key ?? appKey,
                 callId: optionsOverride?.quotaKey ?? callId,
+                // The AI pool counts every provider call's real tokens.
+                poolTokens:
+                  lastResponse.usage?.totalTokens ??
+                  (lastResponse.usage?.promptTokens ?? 0) +
+                    (lastResponse.usage?.completionTokens ?? 0),
+                poolCallId: callId,
               },
             );
 
@@ -956,6 +963,7 @@ export class AIEngineService implements OnModuleInit {
         logResponse.usage?.completionTokens ?? 0,
         cacheTokens.cache_read_tokens,
         cacheTokens.cache_creation_tokens,
+        logResponse.usage?.cost,
       );
 
       this.aiLoggingService.logRequest({
@@ -1353,7 +1361,11 @@ export class AIEngineService implements OnModuleInit {
             await this.consumeSubscriptionQuota(
               app.ai_feature_category,
               resultUsage?.totalTokens ?? 0,
-              { appKey: app.key ?? appKey, callId },
+              {
+                appKey: app.key ?? appKey,
+                callId,
+                poolTokens: resultUsage?.totalTokens ?? 0,
+              },
             );
             quotaConsumed = true;
             terminal = true;
@@ -1444,6 +1456,7 @@ export class AIEngineService implements OnModuleInit {
         await this.consumeSubscriptionQuota(app.ai_feature_category, tokens, {
           appKey: app.key ?? appKey,
           callId,
+          poolTokens: tokens,
         });
       }
     } catch (error: any) {
@@ -1479,6 +1492,7 @@ export class AIEngineService implements OnModuleInit {
           usage?.completionTokens ?? 0,
           cacheTokens.cache_read_tokens,
           cacheTokens.cache_creation_tokens,
+          usage?.cost,
         );
 
         const costUsd = agentic
@@ -1652,6 +1666,7 @@ export class AIEngineService implements OnModuleInit {
         logResponse.usage?.completionTokens ?? 0,
         cacheTokens.cache_read_tokens,
         cacheTokens.cache_creation_tokens,
+        logResponse.usage?.cost,
       );
 
       this.aiLoggingService.logRequest({
@@ -1819,6 +1834,7 @@ export class AIEngineService implements OnModuleInit {
         usage?.completionTokens ?? 0,
         cacheTokens.cache_read_tokens,
         cacheTokens.cache_creation_tokens,
+        usage?.cost,
       );
 
       this.aiLoggingService.logRequest({
@@ -1998,7 +2014,11 @@ export class AIEngineService implements OnModuleInit {
         await this.consumeSubscriptionQuota(
           app.ai_feature_category,
           response.usage?.totalTokens ?? 1,
-          { appKey: app.key ?? appKey, callId },
+          {
+            appKey: app.key ?? appKey,
+            callId,
+            poolTokens: response.usage?.totalTokens ?? 0,
+          },
         );
       }
 
@@ -2197,7 +2217,11 @@ export class AIEngineService implements OnModuleInit {
         await this.consumeSubscriptionQuota(
           app.ai_feature_category,
           response.usage?.totalTokens ?? 1,
-          { appKey: app.key ?? appKey, callId },
+          {
+            appKey: app.key ?? appKey,
+            callId,
+            poolTokens: response.usage?.totalTokens ?? 0,
+          },
         );
       }
 
@@ -2333,16 +2357,21 @@ export class AIEngineService implements OnModuleInit {
     };
   }
 
-  /** Missing pricing or cache counters are unknown, never a fictitious free call. */
+  /**
+   * The provider-billed cost (OpenRouter `usage.cost`) wins (T5, R21).
+   * Otherwise missing pricing or cache counters are unknown, never a
+   * fictitious free call.
+   */
   private agentStreamCost(
     configId: number | null,
     usage: AIResponse['usage'],
   ): number | null {
     if (!usage) return null;
-    const settings = configId ? this.configSettings.get(configId) : undefined;
-    const pricing = settings?.pricing;
     const valid = (value: unknown): value is number =>
       typeof value === 'number' && Number.isFinite(value) && value >= 0;
+    if (valid(usage.cost)) return Number(usage.cost.toFixed(8));
+    const settings = configId ? this.configSettings.get(configId) : undefined;
+    const pricing = settings?.pricing;
     if (
       !pricing ||
       !valid(usage.promptTokens) ||
@@ -2490,13 +2519,14 @@ export class AIEngineService implements OnModuleInit {
       const settings = configId ? this.configSettings.get(configId) : undefined;
       await meter.usage(
         usage,
-        usage && settings?.pricing
+        usage && (settings?.pricing || usage.cost !== undefined)
           ? this.aiLoggingService.calculateCost(
               settings,
               usage.promptTokens,
               usage.completionTokens,
               usage.cacheReadTokens,
               usage.cacheCreationTokens,
+              usage.cost,
             )
           : null,
       );
@@ -2575,6 +2605,7 @@ export class AIEngineService implements OnModuleInit {
         completionTokens,
         cacheTokens.cache_read_tokens,
         cacheTokens.cache_creation_tokens,
+        record.usage?.cost,
       ),
       latency_ms: record.latencyMs,
       status: 'success',
@@ -2826,6 +2857,7 @@ export class AIEngineService implements OnModuleInit {
       usage?.completionTokens ?? 0,
       cacheTokens.cache_read_tokens,
       cacheTokens.cache_creation_tokens,
+      usage?.cost,
     );
 
     this.aiLoggingService.logRequest({
@@ -2979,6 +3011,27 @@ export class AIEngineService implements OnModuleInit {
     appKey: string,
     featureCategory: string | null,
   ): Promise<void> {
+    await this.runPlanGate(appKey, featureCategory);
+    await this.runAiPoolGate(featureCategory);
+  }
+
+  /**
+   * cuotas-ia-planes (S1, S3): the store's single AI token pool. 100 % of
+   * any window (5 h, week, month) pauses every AI call of the store with
+   * `AI_POOL_001` (429) naming the window and when it is back. Embeddings
+   * stay outside (platform indexing, decision 2026-11-24).
+   */
+  private async runAiPoolGate(featureCategory: string | null): Promise<void> {
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId || !this.aiPool) return;
+    if (featureCategory === 'rag_embeddings') return;
+    await this.aiPool.assertAvailable(storeId);
+  }
+
+  private async runPlanGate(
+    appKey: string,
+    featureCategory: string | null,
+  ): Promise<void> {
     const storeId = RequestContextService.getStoreId();
     if (!storeId) return; // internal caller
     if (!featureCategory || !isAIFeatureKey(featureCategory)) {
@@ -3056,7 +3109,14 @@ export class AIEngineService implements OnModuleInit {
   private async consumeSubscriptionQuota(
     featureCategory: string | null,
     units: number,
-    opts: { appKey?: string | null; callId?: string } = {},
+    opts: {
+      appKey?: string | null;
+      callId?: string;
+      /** Real tokens of the call, for the store's AI pool (cuotas-ia-planes). */
+      poolTokens?: number;
+      /** Per-provider-call dedup id of the pool (defaults to `callId`). */
+      poolCallId?: string;
+    } = {},
   ): Promise<void> {
     const storeId = RequestContextService.getStoreId();
     if (!storeId) return;
@@ -3065,6 +3125,14 @@ export class AIEngineService implements OnModuleInit {
     // (decision del dueño, 2026-11-24): no se consumen contadores ni topes, así
     // que una tienda sin cupo de IA no puede romper su indexación.
     if (featureCategory === 'rag_embeddings') return;
+
+    // cuotas-ia-planes (S1): every token of the store goes to ONE pool,
+    // whatever the app (Vex, Vexi, workflows, tools, editors).
+    await this.consumeAiPool(
+      storeId,
+      opts.poolTokens,
+      opts.poolCallId ?? opts.callId,
+    );
 
     // Quota unit policy:
     //   category          | feature consumed  | units              | requestId
@@ -3083,10 +3151,6 @@ export class AIEngineService implements OnModuleInit {
     let perCall: boolean;
     if (featureCategory === 'conversations') {
       if (opts.appKey !== 'chat_assistant') return;
-      // T14 — los tokens de Vexi (`chat_assistant`) se miden en su contador
-      // propio, por llamada al proveedor. Solo medición: el plan no corta a
-      // Vexi por tokens (N2/N4); alimenta su barra de consumo (N7).
-      await this.consumeVexiTokens(storeId, units, opts.callId);
       feature = 'streaming_chat';
       effectiveUnits = 1;
       perCall = false;
@@ -3132,25 +3196,24 @@ export class AIEngineService implements OnModuleInit {
     }
   }
 
-  /** T14 — best-effort; nunca lanza ni bloquea el turno. */
-  private async consumeVexiTokens(
+  /** cuotas-ia-planes — best-effort; never throws nor blocks the call. */
+  private async consumeAiPool(
     storeId: number,
-    units: number,
+    tokens: number | undefined,
     callId?: string,
   ): Promise<void> {
-    const tokens = Math.max(0, Math.floor(units));
-    if (!this.agentQuota || !(tokens > 0)) return;
+    const amount = Math.max(0, Math.floor(tokens ?? 0));
+    if (!this.aiPool || !(amount > 0)) return;
     try {
       const base =
         RequestContextService.getRequestId() ?? `internal-${randomUUID()}`;
-      await this.agentQuota.consumeAgentTokens(
+      await this.aiPool.consume(
         storeId,
-        'vexi',
-        tokens,
-        `${base}:${callId ?? randomUUID()}:vexi-tokens`,
+        amount,
+        `${base}:${callId ?? randomUUID()}:pool`,
       );
     } catch {
-      // consumeAgentTokens ya registra y no lanza; defensivo.
+      // consume already logs Redis failures; defensive.
     }
   }
 

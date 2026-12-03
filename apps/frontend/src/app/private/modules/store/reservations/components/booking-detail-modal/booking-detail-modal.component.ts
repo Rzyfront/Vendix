@@ -20,7 +20,7 @@ import { environment } from '../../../../../../../environments/environment';
 import { bookingPaymentUrl, bookingSeriesLabel } from '../../utils/booking-display.util';
 import { ProductsService } from '../../../products/services/products.service';
 import { Product } from '../../../products/interfaces/product.interface';
-import { ServicePlansService, PlanBookingTask } from '../../../products/services/service-plans.service';
+import { ServicePlansService, PlanBookingItinerary, PlanBookingTask } from '../../../products/services/service-plans.service';
 import { isPlanBooking } from '../../utils/plan-receipt.util';
 import {
   planTaskOwnerLabel,
@@ -29,6 +29,7 @@ import {
   sortPlanTasks,
 } from '../../utils/plan-tasks.util';
 import { windowMinutes } from '../../../../../../shared/utils/schedule-window.util';
+import { formatItineraryDate } from '../../../../../../shared/utils/plan-itinerary.util';
 
 const ORDER_STATE_LABELS: Record<string, string> = {
   draft: 'Borrador',
@@ -350,6 +351,25 @@ export class BookingDetailModalComponent {
   protected readonly taskStatusLabel = planTaskStatusLabel;
   protected readonly taskStatusClass = planTaskStatusClass;
   protected readonly taskOwnerLabel = planTaskOwnerLabel;
+  /** S15: group, return date and public itinerary of a plan booking; null hides the section. */
+  readonly planItinerary = signal<PlanBookingItinerary | null>(null);
+  protected readonly itineraryDate = formatItineraryDate;
+  /** «4 adultos y 2 niños»; empty when the booking has no group. */
+  readonly planPaxLabel = computed(() => {
+    const b = this.booking();
+    const adults = b?.pax_adults ?? 0;
+    const children = b?.pax_children ?? 0;
+    const parts: string[] = [];
+    if (adults) parts.push(`${adults} ${adults === 1 ? 'adulto' : 'adultos'}`);
+    if (children) parts.push(`${children} ${children === 1 ? 'niño' : 'niños'}`);
+    return parts.join(' y ');
+  });
+  /** Return date of a multi-day plan booking (itinerary first, else the booking end date). */
+  readonly planReturnDate = computed(() => {
+    const b = this.booking();
+    const end = this.planItinerary()?.end_date ?? b?.end_date ?? null;
+    return end && b && end.slice(0, 10) !== b.date.slice(0, 10) ? end : null;
+  });
 
   private bookingEffect = effect(() => {
     const b = this.booking();
@@ -357,13 +377,31 @@ export class BookingDetailModalComponent {
       this.loadSubmission(b.id);
       this.loadDeposit(b);
       this.loadPlanTasks(b);
+      this.loadPlanItinerary(b);
     } else {
+      this.planItinerary.set(null);
       this.planTasks.set([]);
       this.submission.set(null);
       this.prediagnosisHtml.set('');
       this.deposit.set(null);
     }
   });
+
+  private loadPlanItinerary(b: Booking): void {
+    this.planItinerary.set(null);
+    if (!isPlanBooking(b)) return;
+    const id = b.id;
+    this.plansService
+      .getBookingItinerary(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (itinerary) => {
+          if (this.booking()?.id !== id) return;
+          this.planItinerary.set(itinerary);
+        },
+        error: () => this.planItinerary.set(null),
+      });
+  }
 
   private loadPlanTasks(b: Booking): void {
     this.planTasks.set([]);

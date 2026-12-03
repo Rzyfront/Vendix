@@ -329,6 +329,22 @@ describe('product-search-trigram (C.3)', () => {
       expect(counted).toContain(`NOT ${lodgingSubquery}`);
     });
 
+    it('excludePlans (editor de pedidos del POS): excluye planes; station_rate no es plan; null no filtra', () => {
+      const whereOf = (excludePlans: boolean | null) =>
+        extractWhereClause(
+          buildTrigramRankedQuery(1, ['plan'], { excludePlans }, 'plan', 20, 0).sql,
+        );
+      const planPredicate =
+        "NOT (p.service_pricing_type IS NOT DISTINCT FROM 'package' AND p.requires_booking = true AND NOT (p.requires_station = true AND p.rental_pricing_mode IS NOT DISTINCT FROM 'station_rate'))";
+      expect(whereOf(true)).toContain(planPredicate);
+      expect(whereOf(false)).not.toContain('service_pricing_type');
+      expect(whereOf(null)).not.toContain('service_pricing_type');
+      const counted = extractWhereClause(
+        buildTrigramCountQuery(1, ['plan'], { excludePlans: true }).sql,
+      );
+      expect(counted).toContain(planPredicate);
+    });
+
     it('usageNature: pestañas por naturaleza efectiva (insumo heredado = Insumo)', () => {
       const run = (usageNature: string | null) => {
         const q = buildTrigramRankedQuery(1, ['harina'], { usageNature }, 'harina', 20, 0);

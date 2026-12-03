@@ -59,6 +59,11 @@ export interface WorkflowAiQuota {
   period: string;
   /** Subscription reason when the state is `blocked` or `unavailable`. */
   reason: string | null;
+  /**
+   * Customer-facing pause message of the store's AI pool (`AI_POOL_001`:
+   * which window is full and when it is back). Absent otherwise.
+   */
+  message?: string | null;
 }
 
 export interface WorkflowAiTokens {
@@ -100,6 +105,8 @@ export interface WorkflowAiUsageInput {
   appKey?: string | null;
   model?: string | null;
   tokens?: Partial<WorkflowAiTokens> | null;
+  /** T5 (R21): internal USD cost of the call, when the engine knew it. */
+  costUsd?: number | null;
   definitionId?: number | null;
   instanceId?: number | null;
   stageKey?: string | null;
@@ -115,7 +122,23 @@ export const EMPTY_TRANSCRIPTION_CODE = 'EMPTY_TRANSCRIPTION';
 export const EMPTY_AUDIO_CODE = 'EMPTY_AUDIO';
 
 /** Errors of configuration or permission: retrying the same call cannot help. */
-const NON_RETRYABLE_CODES = new Set(['SUBSCRIPTION_005', 'AI_APP_001', 'AI_APP_003', 'AI_CONFIG_001', 'AI_PROVIDER_002']);
+const NON_RETRYABLE_CODES = new Set(['SUBSCRIPTION_005', 'AI_APP_001', 'AI_APP_003', 'AI_CONFIG_001', 'AI_PROVIDER_002', 'AI_POOL_001']);
+
+/**
+ * Quota pauses: the call was refused before reaching the provider (nothing is
+ * consumed) and retrying cannot help until the window renews. The step is
+ * settled as skipped for quota, with the pause message, instead of failing
+ * and being retried by the outbox (review r1 P2-2).
+ */
+const QUOTA_PAUSE_CODES = new Set(['SUBSCRIPTION_006', 'AI_POOL_001']);
+
+/** Pause message carried by an `AI_POOL_001` exception, when any. */
+function pauseMessageOf(e: unknown, code: string | null): string | null {
+  if (code !== 'AI_POOL_001' || !(e instanceof VendixHttpException)) return null;
+  const body = e.getResponse() as { message?: unknown } | string;
+  const msg = typeof body === 'string' ? body : body?.message;
+  return typeof msg === 'string' && msg.trim().length > 0 ? msg : null;
+}
 
 /**
  * Single gateway for every AI call made by Flows (flujos-adm P6.3): the AI
@@ -164,8 +187,13 @@ export class WorkflowAiService {
       response = await this.ai.run(input.appKey, input.variables ?? {}, input.messages);
     } catch (e) {
       const code = e instanceof VendixHttpException ? e.errorCode : null;
-      if (code === 'SUBSCRIPTION_006') {
-        return this.skipped(usageRef(input), { ...quota, state: 'blocked', reason: code });
+      if (code && QUOTA_PAUSE_CODES.has(code)) {
+        return this.skipped(usageRef(input), {
+          ...quota,
+          state: 'blocked',
+          reason: code,
+          message: pauseMessageOf(e, code),
+        });
       }
       await this.recordUsage({ ...usageRef(input), status: 'failed' });
       return {
@@ -178,7 +206,13 @@ export class WorkflowAiService {
 
     const tokens = tokensOf(response);
     if (!response.success || !response.content) {
-      await this.recordUsage({ ...usageRef(input), status: 'failed', model: response.model ?? null, tokens });
+      await this.recordUsage({
+        ...usageRef(input),
+        status: 'failed',
+        model: response.model ?? null,
+        tokens,
+        costUsd: response.cost_usd ?? null,
+      });
       return {
         status: 'failed',
         error: response.error ?? 'Empty AI response',
@@ -187,7 +221,13 @@ export class WorkflowAiService {
       };
     }
 
-    await this.recordUsage({ ...usageRef(input), status: 'success', model: response.model ?? null, tokens });
+    await this.recordUsage({
+      ...usageRef(input),
+      status: 'success',
+      model: response.model ?? null,
+      tokens,
+      costUsd: response.cost_usd ?? null,
+    });
     await this.warnAfterSpend(quota, tokens.total);
     return {
       status: 'success',
@@ -218,6 +258,7 @@ export class WorkflowAiService {
         ...(empty ? { code: EMPTY_TRANSCRIPTION_CODE, retryable: false } : {}),
         model: r.model ?? null,
         tokens: r.usage?.totalTokens ?? 0,
+        costUsd: r.usage?.cost ?? null,
         value: { text: (r.text ?? '').trim() },
       };
     });
@@ -252,6 +293,8 @@ export class WorkflowAiService {
       error: string;
       model: string | null;
       tokens: number;
+      /** T5: internal USD cost when the provider reported it. */
+      costUsd?: number | null;
       value: T;
       /** Failure code when `ok` is false (default null). */
       code?: string;
@@ -266,6 +309,14 @@ export class WorkflowAiService {
       out = await call();
     } catch (e) {
       const code = e instanceof VendixHttpException ? e.errorCode : null;
+      if (code && QUOTA_PAUSE_CODES.has(code)) {
+        return (await this.skipped(ref, {
+          ...quota,
+          state: 'blocked',
+          reason: code,
+          message: pauseMessageOf(e, code),
+        })) as WorkflowAiMediaResult<T>;
+      }
       await this.recordUsage({ ...ref, status: 'failed' });
       return {
         status: 'failed',
@@ -276,7 +327,7 @@ export class WorkflowAiService {
     }
     const tokens = { prompt: out.tokens, completion: 0, total: out.tokens };
     if (!out.ok) {
-      await this.recordUsage({ ...ref, status: 'failed', model: out.model, tokens });
+      await this.recordUsage({ ...ref, status: 'failed', model: out.model, tokens, costUsd: out.costUsd });
       return {
         status: 'failed',
         error: out.error,
@@ -284,7 +335,7 @@ export class WorkflowAiService {
         retryable: out.retryable ?? true,
       };
     }
-    await this.recordUsage({ ...ref, status: 'success', model: out.model, tokens });
+    await this.recordUsage({ ...ref, status: 'success', model: out.model, tokens, costUsd: out.costUsd });
     await this.warnAfterSpend(quota, tokens.total);
     return { status: 'success', value: out.value, model: out.model, tokens };
   }
@@ -307,6 +358,7 @@ export class WorkflowAiService {
           prompt_tokens: input.tokens?.prompt ?? 0,
           completion_tokens: input.tokens?.completion ?? 0,
           total_tokens: input.tokens?.total ?? 0,
+          cost_usd: validCost(input.costUsd) ? input.costUsd : 0,
           status: input.status,
         },
       });
@@ -399,6 +451,10 @@ function stateOf(percent: number | null): WorkflowAiQuotaState {
   if (percent >= WORKFLOW_AI_BLOCK_PERCENT) return 'blocked';
   if (percent >= WORKFLOW_AI_WARNING_PERCENT) return 'warning';
   return 'ok';
+}
+
+function validCost(value: number | null | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
 function tokensOf(response: AIResponse): WorkflowAiTokens {

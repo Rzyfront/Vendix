@@ -68,7 +68,8 @@ export class WorkflowLimitsService {
   /** Caps of the plan the store is on (paid plan when paid, trial plan otherwise). */
   async effectiveLimits(storeId: number): Promise<WorkflowEffectiveLimits> {
     const sub = await this.resolver.resolveSubscription(storeId);
-    const planId = sub.paidPlanId ?? sub.planId;
+    // cuotas-ia-planes S9: a trial reflects Vendix Impulsa (capabilityPlanId).
+    const planId = sub.capabilityPlanId ?? sub.paidPlanId ?? sub.planId;
     const plan = planId
       ? await this.global.subscription_plans.findUnique({
           where: { id: planId },

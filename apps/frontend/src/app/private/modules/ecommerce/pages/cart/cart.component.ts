@@ -31,6 +31,12 @@ import {
   OrderLineItemComponent,
   cartItemToLineView,
 } from '../../components/order-line-item/order-line-item.component';
+import {
+  pendingBookingSchedule,
+  readPendingBookings,
+} from '../../utils/booking-schedule.util';
+import { isDateOnlyBookingService } from '../../../store/reservations/utils/service-duration.util';
+import { fromEvent, merge } from 'rxjs';
 import { CartMobileFooterComponent } from '../../components/cart-mobile-footer/cart-mobile-footer.component';
 import {
   CurrencyPipe,
@@ -61,14 +67,34 @@ export class CartComponent implements OnInit {
   readonly cart = signal<Cart | null>(null);
   readonly is_loading = signal(true);
 
-  /** Línea + su vista neutra, recalculada sólo cuando cambia el carrito. */
-  readonly lines = computed(() =>
-    (this.cart()?.items ?? []).map((item) => ({
+  /**
+   * Citas elegidas en la ficha (`pending_bookings`). Se relee al volver a la
+   * pestaña o cuando otra vista la cambia, así la cita del carrito no queda vieja.
+   */
+  private readonly pendingBookings = signal(readPendingBookings());
+
+  /** Línea + su vista neutra, recalculada cuando cambia el carrito o la cita guardada. */
+  readonly lines = computed(() => {
+    const bookings = this.pendingBookings();
+    return (this.cart()?.items ?? []).map((item) => ({
       item,
       key: this.lineKey(item),
-      view: cartItemToLineView(item),
-    })),
-  );
+      view: {
+        ...cartItemToLineView(item),
+        schedule: pendingBookingSchedule(
+          item.product_id,
+          item.product_variant_id,
+          bookings,
+          isDateOnlyBookingService(item.product),
+        ),
+      },
+    }));
+  });
+
+  /** Vuelve a leer la cita guardada; el `computed` de las líneas se recalcula solo. */
+  refreshPendingBookings(): void {
+    this.pendingBookings.set(readPendingBookings());
+  }
 
   readonly is_authenticated = signal(false);
   /**
@@ -138,6 +164,14 @@ export class CartComponent implements OnInit {
   ngOnInit(): void {
     // Asegurar que la moneda esté cargada para mostrar precios correctamente
     this.currencyService.loadCurrency();
+
+    merge(
+      fromEvent(window, 'storage'),
+      fromEvent(window, 'pageshow'),
+      fromEvent(document, 'visibilitychange'),
+    )
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.refreshPendingBookings());
 
     // Leer el toggle de badges dinámicos desde settings.promotions
     // forceRefresh: true para que un cambio en admin (toggle ON/OFF) se refleje

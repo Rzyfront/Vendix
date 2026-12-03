@@ -619,7 +619,7 @@ export class VexChatStore {
   newConversation(): void {
     this.voiceSafety.invalidate();
     this.stopAudio();
-    this.closeStream();
+    this.abandonTurn();
     this._error.set(null);
     this._active_id.set(null);
   }
@@ -628,7 +628,7 @@ export class VexChatStore {
     this.voiceSafety.invalidate();
     this.stopAudio();
     if (!this._conversations().some((c) => c.id === id)) return;
-    this.closeStream();
+    this.abandonTurn();
     this._error.set(null);
     this._active_id.set(id);
     // The messages decide, not only the set: a conversation that left the list
@@ -1016,29 +1016,7 @@ export class VexChatStore {
   stopStream(): void {
     this.voiceSafety.invalidate();
     this.stopAudio();
-    const active = this._active_id();
-    this.closeStream();
-    this._is_agent_typing.set(false);
-    if (active) {
-      this._conversations.update((list) =>
-        list.map((c) =>
-          c.id === active
-            ? {
-                ...c,
-                messages: c.messages.map((m) =>
-                  m.streaming
-                    ? {
-                        ...m,
-                        streaming: false,
-                        tool_steps: cancelVexToolSteps(m.tool_steps ?? []),
-                      }
-                    : m,
-                ),
-              }
-            : c,
-        ),
-      );
-    }
+    this.abandonTurn();
   }
 
   approvePlan(message_id: string, plan_id: string): void {
@@ -1822,7 +1800,7 @@ export class VexChatStore {
     this._conversations.update((list) => list.filter((c) => c.id !== id));
     this.loaded_ids.delete(id);
     if (this._active_id() === id) {
-      this.closeStream();
+      this.abandonTurn();
       this._active_id.set(null);
       this.replace_nav = true;
     }
@@ -2137,6 +2115,9 @@ export class VexChatStore {
       generation !== this.stream_generation ||
       this._active_id() !== conversation.id
     ) {
+      // The turn never started: release the flag taken above (a newer turn
+      // that bumped the generation owns it otherwise).
+      if (generation === this.stream_generation) this._is_agent_typing.set(false);
       return;
     }
     this._conversations.update((list) =>
@@ -2338,6 +2319,7 @@ export class VexChatStore {
     // when the backend reports it; otherwise the local id stays.
     let target = message_id;
     let reconcileRequired = false;
+    let ended = false;
     let voiceFinished = false;
     const liveAudioSegments: VexSpeechSegment[] = [];
     // Set by the `voice_status` frame. The live audio becomes the message's
@@ -2387,6 +2369,7 @@ export class VexChatStore {
           if (chunk.type === 'voice_status')
             voiceComplete = chunk.complete === true;
           if (chunk.type === 'done' || chunk.type === 'error') {
+            ended = true;
             finishVoiceTurn();
           }
           this.applyChunk(conversation_id, target, chunk);
@@ -2428,6 +2411,11 @@ export class VexChatStore {
         complete: () => {
           finishVoiceTurn();
           this.stream_sub = undefined;
+          // A stream that closes without `done`/`error` must not leave the turn
+          // "thinking" forever: it is a cut answer, with a retry.
+          if (!ended) {
+            this.failMessage(conversation_id, target, STREAM_CUT_MESSAGE, false, true);
+          }
         },
       });
   }
@@ -2486,6 +2474,8 @@ export class VexChatStore {
   ): void {
     const turnId = `vex-msg:${messageId}:${Date.now()}`;
     this._active_audio_message.set({ turnId, messageId });
+    // Presence highlights (and offers «Detener» on) the message that sounds.
+    this._spoken_message_id.set(messageId);
     this.voice.startTurn?.(turnId);
     const ordered = [...segments].sort((a, b) => a.index - b.index);
     ordered.forEach((segment, idx) => {
@@ -3061,6 +3051,40 @@ export class VexChatStore {
                           s.step_id === step_id ? { ...s, ...patch } : s,
                         ),
                       },
+                    }
+                  : m,
+              ),
+            }
+          : c,
+      ),
+    );
+  }
+
+  /**
+   * Ends the turn in flight from the client side (stop, switching or leaving
+   * the conversation): closes the stream, releases `is_agent_typing` and
+   * settles every message still marked as streaming, so no indicator
+   * ("Pensando", spinner, "Detener") outlives its turn.
+   */
+  private abandonTurn(): void {
+    this.closeStream();
+    this._is_agent_typing.set(false);
+    if (
+      !this._conversations().some((c) => c.messages.some((m) => m.streaming))
+    ) {
+      return;
+    }
+    this._conversations.update((list) =>
+      list.map((c) =>
+        c.messages.some((m) => m.streaming)
+          ? {
+              ...c,
+              messages: c.messages.map((m) =>
+                m.streaming
+                  ? {
+                      ...m,
+                      streaming: false,
+                      tool_steps: cancelVexToolSteps(m.tool_steps ?? []),
                     }
                   : m,
               ),

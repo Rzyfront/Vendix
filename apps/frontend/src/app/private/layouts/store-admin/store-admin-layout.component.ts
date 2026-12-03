@@ -51,6 +51,7 @@ import type { StoreSettings } from '../../../core/models/store-settings.interfac
 import { STORE_ADMIN_MENU_ITEMS } from './store-admin-menu-items';
 import { combineLatest } from 'rxjs';
 import { map, distinctUntilChanged, skip, switchMap, filter, startWith } from 'rxjs/operators';
+import { PlanIntentRedirectService } from '../../../core/services/plan-intent-redirect.service';
 
 @Component({
   selector: 'app-store-admin-layout',
@@ -571,6 +572,10 @@ export class StoreAdminLayoutComponent {
   };
 
   constructor() {
+    // S2: si el onboarding terminó con «Pagar» y el cambio de entorno recargó
+    // la página, el checkout del plan elegido se abre aquí (una sola vez).
+    void inject(PlanIntentRedirectService).openAfterOnboarding();
+
     // El shell admin scrollea solo en su contenedor interno: se bloquea el
     // scroll de html/body mientras este layout vive (las paginas publicas no
     // pasan por aqui y conservan su scroll de body).

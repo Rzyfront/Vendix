@@ -1,5 +1,5 @@
 import { providerDisplayName } from '../../../../../../shared/utils/provider-display-name';
-import { Component, input, output, signal, computed, inject, DestroyRef, effect, untracked } from '@angular/core';
+import { Component, Injector, input, output, signal, computed, inject, DestroyRef, effect, untracked } from '@angular/core';
 import { DatePipe, DecimalPipe } from '@angular/common';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
@@ -15,7 +15,9 @@ import {
   SelectorComponent,
 } from '../../../../../../shared/components';
 import { ToastService } from '../../../../../../shared/components';
-import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { isGroupPackage, isMultiDayPlan, planDaysOf } from '../../../../../../shared/utils/service-rules.util';
+import { isBookedPlan } from '../../../../../../shared/utils/plan-quote.util';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { ReservationsService } from '../../services/reservations.service';
 import { SeriesBase, SeriesFormComponent, seriesSummary } from './series-form/series-form.component';
@@ -24,12 +26,18 @@ import { AvailabilitySlot, Booking, BookingDepositInput, CreateBookingDto, Regis
 import { ServiceStationsService, ServiceStation } from '../service-stations/service-stations.service';
 import { CalendarDayViewComponent, FreeSlot } from '../calendar/calendar-day-view/calendar-day-view.component';
 import { environment } from '../../../../../../../environments/environment';
-import { debounceTime, Subject, switchMap, of, forkJoin, finalize, map, catchError } from 'rxjs';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { debounceTime, distinctUntilChanged, Subject, switchMap, of, forkJoin, finalize, map, catchError, tap } from 'rxjs';
+import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
+import type { PlanQuote, PlanQuoteBody } from '../../../../../../shared/utils/plan-quote.util';
 import { bookingPaymentUrl } from '../../utils/booking-display.util';
 import { arrivalTimeLabel, isDateOnlyBookingService } from '../../utils/service-duration.util';
 import { ServicePlan, ServicePlansService } from '../../../products/services/service-plans.service';
-import { computePlanReturnDate, planPriceFailureMessage, resolvePlanPackagePrice } from '../../utils/plan-pricing.util';
+import {
+  computePlanReturnDate,
+  planPriceFailureMessage,
+  planPriceSummary,
+  resolvePlanPackagePrice,
+} from '../../utils/plan-pricing.util';
 import { PaymentMethodsService } from '../../../settings/payments/services/payment-methods.service';
 import { PaymentMethodState, StorePaymentMethod } from '../../../settings/payments/interfaces/payment-methods.interface';
 import {
@@ -69,6 +77,8 @@ export class ReservationFormModalComponent {
   private destroyRef = inject(DestroyRef);
   private paymentMethodsApi = inject(PaymentMethodsService);
   private plansService = inject(ServicePlansService);
+  // Resolved on demand: only the plan summary needs the tenant currency.
+  private injector = inject(Injector);
 
   // Inputs / Outputs
   readonly isOpen = input<boolean>(false);
@@ -194,16 +204,25 @@ export class ReservationFormModalComponent {
   readonly paxAdults = signal(1);
   readonly paxChildren = signal(0);
 
-  /** Servicio de tipo paquete con duración en días: se reserva como plan. */
-  readonly isPlan = computed(() => {
-    const plan = this.planDetail();
-    return (
-      this.selectedService()?.service_pricing_type === 'package' &&
-      !!plan?.is_plan &&
-      (plan.plan_duration_days ?? 0) >= 1
-    );
+  /** Service rule fields of the selected package, with the stored days of the plan (legacy rows). */
+  private readonly planRuleFields = computed(() => {
+    const service = this.selectedService();
+    return {
+      service_pricing_type: service?.service_pricing_type ?? null,
+      service_duration_minutes: service?.service_duration_minutes ?? null,
+      service_duration_unit: service?.service_duration_unit ?? null,
+      plan_duration_days: this.planDetail()?.plan_duration_days ?? service?.plan_duration_days ?? null,
+    };
   });
-  readonly planDays = computed(() => this.planDetail()?.plan_duration_days ?? 0);
+  /** Package in any duration unit (days, hours or minutes): booked as a plan with people and a group price. */
+  readonly isPlan = computed(
+    () =>
+      isGroupPackage(this.selectedService()) &&
+      isBookedPlan({ is_plan: !!this.planDetail()?.is_plan }, this.selectedVariant()),
+  );
+  /** Package of one or more days: departure date, return date, no time slot. */
+  readonly isMultiDayPlanBooking = computed(() => this.isPlan() && isMultiDayPlan(this.planRuleFields()));
+  readonly planDays = computed(() => planDaysOf(this.planRuleFields()) ?? 0);
   readonly planMode = computed(() => this.planDetail()?.plan_departure_mode ?? 'on_demand');
   /** La reserva usa un evento programado (modo fixed, o both con el interruptor en «Evento programado»). */
   readonly planUsesDeparture = computed(
@@ -215,38 +234,124 @@ export class ReservationFormModalComponent {
   readonly departureOptions = computed(() =>
     this.openDepartures().map((d) => ({
       value: d.id,
-      label: `${this.formatDate(d.departure_date)} · ${d.seats_available} ${d.seats_available === 1 ? 'cupo' : 'cupos'}`,
+      label: `${this.formatDate(d.departure_date)}${d.departure_time ? ` ${d.departure_time}` : ''} · ${d.seats_available} ${d.seats_available === 1 ? 'cupo' : 'cupos'}`,
     })),
   );
   readonly selectedDeparture = computed(
     () => this.openDepartures().find((d) => d.id === this.planDepartureId()) ?? null,
   );
+  /**
+   * The plan needs no time step: a multi-day plan takes the whole days; an hourly plan on a
+   * departure with a departure time starts at that time. Otherwise the normal time step runs.
+   */
+  readonly planBooksByDate = computed(
+    () =>
+      this.isPlan() &&
+      (this.isMultiDayPlanBooking() || (this.planUsesDeparture() && !!this.selectedDeparture()?.departure_time)),
+  );
   readonly planTotalPax = computed(() => (Number(this.paxAdults()) || 0) + (Number(this.paxChildren()) || 0));
   readonly planReturnDate = computed(() => {
     const date = this.selectedDate();
-    return this.isPlan() && date ? computePlanReturnDate(date, this.planDays()) : '';
+    return this.isMultiDayPlanBooking() && date ? computePlanReturnDate(date, this.planDays()) : '';
   });
   readonly planPrice = computed(() => {
     const plan = this.planDetail();
+    const service = this.selectedService();
     return resolvePlanPackagePrice({
-      tiers: plan?.pax_prices ?? [],
       adults: Number(this.paxAdults()) || 0,
       children: Number(this.paxChildren()) || 0,
       departureOverride: this.planUsesDeparture() ? this.selectedDeparture()?.price_override : null,
+      basePrice: plan?.base_price ?? service?.base_price,
+      priceMode: plan?.plan_price_mode ?? service?.plan_price_mode,
       minPax: plan?.plan_min_pax,
       maxPax: plan?.plan_max_pax,
     });
   });
-  /** Price shown for the plan; 0 when none applies (callers check `planPrice().ok`). */
+  /**
+   * Server quote of the plan (`POST /store/service-plans/:id/quote`): same resolution the
+   * booking and its order use, with the chosen variant, sale price, event price and taxes.
+   * The local `planPrice` only validates the group instantly; the price shown is this one.
+   */
+  readonly planQuote = signal<PlanQuote | null>(null);
+  readonly planQuoteError = signal<string | null>(null);
+  /**
+   * r4 P2-1: the local check only validates the group (minimum/maximum). A plan whose own
+   * base price is 0 is still priced by the server (variant or sale price), so `no_price`
+   * does not block: the quote decides.
+   */
+  readonly planGroupValid = computed(() => {
+    const result = this.planPrice();
+    return result.ok || result.reason === 'no_price';
+  });
+  /** A price can be shown: the server quote, or the local one while it answers. */
+  readonly planHasPrice = computed(() => this.planQuote() != null || this.planPrice().ok);
+  private readonly planQuoteRequest = computed<{ key: string; pid: number; body: PlanQuoteBody } | null>(() => {
+    if (!this.isPlan() || !this.planGroupValid()) return null;
+    const pid = Number(this.selectedService()?.id);
+    if (!Number.isFinite(pid) || pid <= 0) return null;
+    const departureId = this.planUsesDeparture() ? this.planDepartureId() : null;
+    if (this.planUsesDeparture() && departureId == null) return null;
+    const date = this.selectedDate() || undefined;
+    const variantId = this.selectedVariant()?.id ?? null;
+    const body: PlanQuoteBody = {
+      ...(date ? { date } : {}),
+      ...(departureId != null ? { departure_id: departureId } : {}),
+      pax_adults: Number(this.paxAdults()) || 0,
+      pax_children: Number(this.paxChildren()) || 0,
+      ...(variantId ? { product_variant_id: Number(variantId) } : {}),
+    };
+    return { key: JSON.stringify([pid, body]), pid, body };
+  });
+  private readonly planQuoteSub = toObservable(this.planQuoteRequest)
+    .pipe(
+      distinctUntilChanged((a, b) => (a?.key ?? '') === (b?.key ?? '')),
+      tap(() => {
+        this.planQuote.set(null);
+        this.planQuoteError.set(null);
+      }),
+      switchMap((req) =>
+        req === null
+          ? of(null)
+          : this.plansService.quote(req.pid, req.body).pipe(
+              map((quote) => ({ quote: quote ?? null, error: null as string | null })),
+              catchError((err) =>
+                of({ quote: null, error: extractApiErrorMessage(err) || 'No se pudo calcular el precio del plan.' }),
+              ),
+            ),
+      ),
+      takeUntilDestroyed(),
+    )
+    .subscribe((result) => {
+      if (result === null) return;
+      this.planQuote.set(result.quote);
+      this.planQuoteError.set(result.error);
+    });
+
+  /** Price shown for the plan: the server total with taxes; 0 when none applies. */
   readonly planPriceValue = computed(() => {
+    const quote = this.planQuote();
+    if (quote) return Number(quote.final_price ?? quote.price);
     const result = this.planPrice();
     return result.ok ? result.price : 0;
   });
+  /** Server line text («Tour (4 personas × $850.000)»); the local summary until it answers. */
+  readonly planPriceText = computed(() => {
+    const quote = this.planQuote();
+    if (quote?.label) return quote.label;
+    const result = this.planPrice();
+    return result.ok ? planPriceSummary(result, (value) => this.injector.get(CurrencyFormatService).format(value)) : '';
+  });
+  /** Visible hint when the chosen date already passed (plans only). */
+  readonly planPastDateMessage = computed(() =>
+    this.isPlan() && this.selectedDate() && this.selectedDate() < this.todayString
+      ? 'Esa fecha ya pasó. Elige hoy o una fecha futura.'
+      : null,
+  );
   /** Why the plan cannot be booked yet (price, seats); null when it can. */
   readonly planBlockReason = computed<string | null>(() => {
     if (!this.isPlan()) return null;
     const price = this.planPrice();
-    if (!price.ok) {
+    if (!price.ok && price.reason !== 'no_price') {
       const plan = this.planDetail();
       return planPriceFailureMessage(price.reason, this.planTotalPax(), plan?.plan_min_pax, plan?.plan_max_pax);
     }
@@ -254,7 +359,8 @@ export class ReservationFormModalComponent {
     if (this.planUsesDeparture() && departure && this.planTotalPax() > departure.seats_available) {
       return `Solo quedan ${departure.seats_available} ${departure.seats_available === 1 ? 'cupo' : 'cupos'} en este evento.`;
     }
-    return null;
+    // The server refused the quote (closed day, event no longer open, ...): same answer as the booking.
+    return this.planQuoteError();
   });
   /** Servicio normal de varios días: pide fecha fin. Los de horas no cambian. */
   readonly isMultiDayService = computed(
@@ -343,7 +449,7 @@ export class ReservationFormModalComponent {
 
   // Computed signals
   readonly wizardSteps = computed<StepsLineItem[]>(() => {
-    if (this.isPlan()) {
+    if (this.planBooksByDate()) {
       return [{ label: 'Servicio' }, { label: 'Cliente' }, { label: 'Confirmación' }];
     }
     const days = this.isDaysService();
@@ -406,10 +512,10 @@ export class ReservationFormModalComponent {
 
   // Dynamic step numbers
   // Un plan salta proveedor y horario: Servicio → Cliente → Confirmación.
-  readonly providerStep = computed(() => this.isPlan() || this.isFreeBooking() ? -1 : 1);
+  readonly providerStep = computed(() => (this.planBooksByDate() || this.isFreeBooking() ? -1 : 1));
   /** Plans and day-long services have no time step (QUI-1090 F8). */
   readonly slotStep = computed(() =>
-    this.isPlan() || this.isDaysService() ? -1 : this.isFreeBooking() ? 1 : 2,
+    this.planBooksByDate() || this.isDaysService() ? -1 : this.isFreeBooking() ? 1 : 2,
   );
   readonly customerStep = computed(() => (this.providerStep() >= 0 ? 1 : 0) + (this.slotStep() >= 0 ? 1 : 0) + 1);
   readonly confirmStep = computed(() => this.customerStep() + 1);
@@ -687,7 +793,8 @@ export class ReservationFormModalComponent {
       if (this.loadingPlan()) return false;
       if (this.isPlan()) {
         if (this.planUsesDeparture() && !this.selectedDeparture()) return false;
-        return this.selectedDate() >= this.todayString && this.planBlockReason() === null;
+        if (this.planBlockReason() !== null) return false;
+        if (this.planBooksByDate()) return this.selectedDate() >= this.todayString;
       }
       if (this.requiresStation() && !this.selectedStation()) return false;
       if (this.isMultiDayService() && this.endDate() && this.endDate() < this.selectedDate()) return false;
@@ -868,6 +975,9 @@ export class ReservationFormModalComponent {
         next: (plan) => {
           if (this.selectedService()?.id !== service.id) return;
           this.planDetail.set(plan);
+          // Adults start at the plan minimum so the first price shown is bookable.
+          this.paxAdults.set(Math.max(1, Number(plan.plan_min_pax) || 1));
+          this.paxChildren.set(0);
           this.loadingPlan.set(false);
         },
         error: (err) => {
@@ -962,14 +1072,20 @@ export class ReservationFormModalComponent {
 
     const step = this.currentStep();
 
-    if (step === 0 && this.isPlan()) {
+    if (step === 0 && this.planBooksByDate()) {
       if (this.selectedDate() < this.todayString) {
         this.toastService.warning('No puedes reservar un evento que ya pasó. Elige hoy o una fecha futura.');
         return;
       }
-      // El plan no usa franja horaria: ocupa los días completos.
-      this.startTime.set('00:00');
-      this.endTime.set('23:59');
+      if (this.isMultiDayPlanBooking()) {
+        // A plan of days has no time slot: it takes the whole days.
+        this.startTime.set('00:00');
+        this.endTime.set('23:59');
+      } else {
+        // Hourly plan on a departure: starts at the departure time and lasts the service duration.
+        this.startTime.set(this.selectedDeparture()?.departure_time ?? '');
+        this.endTime.set(this.getEndTime());
+      }
       this.currentStep.set(this.customerStep());
       return;
     }
@@ -1551,8 +1667,10 @@ export class ReservationFormModalComponent {
     };
 
     if (this.isPlan()) {
-      dto.start_time = '00:00';
-      dto.end_time = '23:59';
+      if (this.isMultiDayPlanBooking()) {
+        dto.start_time = '00:00';
+        dto.end_time = '23:59';
+      }
       dto.pax_adults = Number(this.paxAdults());
       dto.pax_children = Number(this.paxChildren()) || 0;
       if (this.planUsesDeparture() && this.planDepartureId() != null) {

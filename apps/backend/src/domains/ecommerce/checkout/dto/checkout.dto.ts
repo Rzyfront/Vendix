@@ -15,10 +15,12 @@ import {
   IsEmail,
   IsPositive,
   ArrayMaxSize,
+  MaxLength,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { ItemNotes } from '@common/decorators/item-notes.decorator';
+import { BOOKING_CUSTOMER_NOTES_MAX } from '../../reservations/dto/hold-booking.dto';
 import { ScheduleInputDto } from '../../../store/scheduled-orders/dto/scheduled-orders.dto';
 
 class CheckoutCartItemDto {
@@ -285,7 +287,7 @@ export class CouponPreviewDto {
   items: CouponPreviewItemDto[];
 }
 
-class CheckoutBookingDto {
+export class CheckoutBookingDto {
   @IsInt()
   @Min(1)
   product_id: number;
@@ -328,4 +330,31 @@ class CheckoutBookingDto {
     message: 'end_time debe tener formato HH:mm',
   })
   end_time: string;
+
+  /** Modo Plan: personas del grupo (adultos / niños) y salida elegida. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(999)
+  pax_adults?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(999)
+  pax_children?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  departure_id?: number;
+
+  /** Customer note typed in the booking flow; stored as the booking's `notes`. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(BOOKING_CUSTOMER_NOTES_MAX)
+  notes?: string;
 }

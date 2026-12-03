@@ -4,11 +4,8 @@
  * them so every number on screen comes from one definition.
  */
 
-import {
-  derivePlanDurationDays,
-  isDayLongDuration,
-  shouldDerivePlanDays,
-} from '../../../../../shared/utils/service-rules.util';
+import { isDayLongDuration, packageDurationUnit } from '../../../../../shared/utils/service-rules.util';
+import type { PlanPriceMode } from '../services/service-plans.service';
 
 export type ServiceDurationUnit = 'minute' | 'hour' | 'day';
 export type ServicePricingType = 'per_hour' | 'per_session' | 'package' | 'subscription';
@@ -66,46 +63,43 @@ export function perHourPriceFromTotal(total: unknown, hours: number | null): num
 }
 
 /**
- * QUI-1090 (P1-3) — package days derived from the service duration, the backend rule
- * (`derivePlanDurationDays`): `ceil(minutes / 1440)` only when the duration is in days.
- * A 60- or 90-minute package is NOT a 1-day plan: null, its stored days stay in charge.
+ * Converts the visible duration number when the unit changes (S10): 3 h -> 180 min,
+ * 2 days -> 48 h, 90 min -> 1.5 h. The new unit is kept only when the value is exact
+ * (up to 2 decimals that round-trip to the same minutes); otherwise it falls back to
+ * minutes so no precision is lost. Empty or non-positive amounts are returned as typed.
  */
-export function packageDaysFromMinutes(minutes: number | null, unit?: unknown): number | null {
-  return derivePlanDurationDays({
-    service_pricing_type: 'package',
-    service_duration_minutes: minutes,
-    service_duration_unit: typeof unit === 'string' ? unit : null,
-  });
-}
-
-/** Duration and pricing type of a service, as shown in the form. */
-export interface ServiceDurationSnapshot {
-  minutes: number | null;
-  unit: string;
-  pricingType: string | null;
+export function convertDurationAmount(
+  amount: unknown,
+  fromUnit: unknown,
+  toUnit: unknown,
+): { amount: number | null; unit: ServiceDurationUnit } {
+  const target: ServiceDurationUnit = toUnit === 'hour' || toUnit === 'day' ? toUnit : 'minute';
+  const minutes = serviceDurationMinutes(amount, fromUnit);
+  if (minutes == null) return { amount: toFiniteNumber(amount), unit: target };
+  const factor = UNIT_MINUTES[target];
+  const converted = Math.round((minutes / factor) * 100) / 100;
+  if (Math.abs(converted * factor - minutes) < 1e-6) return { amount: converted, unit: target };
+  return { amount: minutes, unit: 'minute' };
 }
 
 /**
- * QUI-1090 (P1-3) — package days the form must write, or null to keep the stored ones.
- * While creating (`saved` = undefined) they follow the duration; while editing only
- * when the duration or the pricing type changed (null `saved` = still loading). Same
- * rule as the backend `normalizePlanDurationDays`: renaming a plan keeps its days.
+ * #1510 (P3-2): a package typed as an exact number of days (24/48 h, 1440/2880 min) is
+ * shown and saved in days (48 h -> 2 days). Null when nothing changes: not a package, no
+ * duration, already in days or not an exact number of days (36 h stays in hours).
  */
-export function packageDaysToApply(
-  current: ServiceDurationSnapshot,
-  saved: ServiceDurationSnapshot | null | undefined,
-): number | null {
-  if (saved === null) return null;
-  // QUI-1090 (r2-P1-A): same shared rule as the backend and Vex (NULL unit = 'minute').
-  const asFields = (s: ServiceDurationSnapshot) => ({
-    service_duration_minutes: s.minutes,
-    service_duration_unit: s.unit,
-    service_pricing_type: s.pricingType,
+export function packageDurationInDays(
+  amount: unknown,
+  unit: unknown,
+  pricingType: unknown,
+): { amount: number; unit: 'day' } | null {
+  const minutes = serviceDurationMinutes(amount, unit);
+  if (minutes == null || unit === 'day') return null;
+  const target = packageDurationUnit({
+    service_pricing_type: typeof pricingType === 'string' ? pricingType : null,
+    service_duration_minutes: minutes,
+    service_duration_unit: typeof unit === 'string' ? unit : null,
   });
-  if (!shouldDerivePlanDays(asFields(current), saved ? asFields(saved) : undefined)) {
-    return null;
-  }
-  return packageDaysFromMinutes(current.minutes, current.unit);
+  return target === 'day' ? { amount: minutes / UNIT_MINUTES.day, unit: 'day' } : null;
 }
 
 /** One-line explanation of what each pricing type does to the charged price. */
@@ -116,7 +110,7 @@ export function pricingTypeEffect(type: unknown): string {
     case 'per_session':
       return 'Se cobra el precio base una vez por sesión, sin importar la duración.';
     case 'package':
-      return 'Se vende como paquete: el precio cambia según el tamaño del grupo y puede tener eventos e itinerario.';
+      return 'Se vende como paquete: puedes cobrar por persona o un precio por el paquete completo, y tener eventos e itinerario.';
     case 'subscription':
       return 'Se cobra el precio base en cada periodo de la suscripción.';
     default:
@@ -124,61 +118,38 @@ export function pricingTypeEffect(type: unknown): string {
   }
 }
 
-export interface GroupTier {
-  min_pax: number | null;
-  max_pax: number | null;
-  price: number | null;
-}
-
-/** Price per person of a tier: tier price ÷ its maximum group size. */
-export function tierPricePerPerson(tier: GroupTier): number | null {
-  const price = toFiniteNumber(tier.price);
-  const max = toFiniteNumber(tier.max_pax);
-  if (price == null || max == null || max < 1) return null;
-  return round2(price / max);
-}
-
 export type GroupPreviewRow =
-  | { pax: number; status: 'ok'; total: number; perPerson: number; source: 'tier' | 'base' }
-  | { pax: number; status: 'below_min' | 'above_max' | 'no_tier' };
+  | { pax: number; status: 'ok'; total: number; perPerson: number }
+  | { pax: number; status: 'below_min' | 'above_max' | 'no_price' };
 
 /**
- * Totals a group of each size pays. Mirrors the backend plan pricing: the group must fit
- * the plan minimum/maximum and a tier; without any tier the service base price applies.
+ * Totals a group of each size pays. Mirrors the backend plan pricing (no tiers): the group
+ * must fit the plan minimum/maximum; `per_person` charges base x people, `per_group` charges
+ * the base once. A base of 0 or empty sells nothing.
  */
 export function groupPricePreview(args: {
-  tiers: readonly GroupTier[];
   basePrice: unknown;
+  priceMode: PlanPriceMode | null | undefined;
   minPax: unknown;
   maxPax: unknown;
   sizes?: readonly number[];
 }): GroupPreviewRow[] {
   const minPax = toFiniteNumber(args.minPax);
   const planMax = toFiniteNumber(args.maxPax);
-  const validTiers = args.tiers.filter(
-    (t) => toFiniteNumber(t.min_pax) != null && toFiniteNumber(t.max_pax) != null && toFiniteNumber(t.price) != null,
-  );
-  const tiersMax = validTiers.reduce((acc, t) => Math.max(acc, Number(t.max_pax)), 0);
-  const largest = planMax ?? (tiersMax > 0 ? tiersMax : null);
-  const sizes = args.sizes ?? [1, 2, 4, ...(largest != null ? [largest] : [])];
+  const sizes = args.sizes ?? [1, 2, 4, ...(planMax != null ? [planMax] : [])];
   // Sizes above the plan maximum are not sold: the preview stops at the maximum.
   const unique = [...new Set(sizes.filter((n) => Number.isInteger(n) && n >= 1 && (planMax == null || n <= planMax)))].sort(
     (a, b) => a - b,
   );
   const base = toFiniteNumber(args.basePrice);
+  const perPerson = args.priceMode === 'per_person';
 
   return unique.map((pax): GroupPreviewRow => {
     if (minPax != null && pax < minPax) return { pax, status: 'below_min' };
     if (planMax != null && pax > planMax) return { pax, status: 'above_max' };
-    if (validTiers.length === 0) {
-      // QUI-1090 (r2-P3-1): same rule as the backend, a base of 0 sells nothing.
-      if (base == null || base <= 0) return { pax, status: 'no_tier' };
-      return { pax, status: 'ok', total: round2(base), perPerson: round2(base / pax), source: 'base' };
-    }
-    const tier = validTiers.find((t) => pax >= Number(t.min_pax) && pax <= Number(t.max_pax));
-    if (!tier) return { pax, status: 'no_tier' };
-    const total = round2(Number(tier.price));
-    return { pax, status: 'ok', total, perPerson: round2(total / pax), source: 'tier' };
+    if (base == null || base <= 0) return { pax, status: 'no_price' };
+    const total = round2(perPerson ? base * pax : base);
+    return { pax, status: 'ok', total, perPerson: round2(total / pax) };
   });
 }
 

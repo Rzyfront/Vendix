@@ -8,6 +8,7 @@ import { PromotionsModule } from '../../store/promotions/promotions.module';
 import { MenusModule } from '../../store/menus/menus.module';
 import { StorefrontSharedModule } from '../shared/storefront-shared.module';
 import { SettingsModule } from '../../store/settings/settings.module';
+import { BusinessHoursService } from '../../store/reservations/business-hours/business-hours.service';
 
 @Module({
   imports: [
@@ -22,7 +23,9 @@ import { SettingsModule } from '../../store/settings/settings.module';
     SettingsModule,
   ],
   controllers: [CatalogController],
-  providers: [CatalogService, ServicePlanPublicService],
+  // BusinessHoursService only needs the store Prisma (global): the store hours the
+  // public plan quote checks (SERVICE_PLAN_028), same as the scheduling module.
+  providers: [CatalogService, ServicePlanPublicService, BusinessHoursService],
   exports: [CatalogService],
 })
 export class CatalogModule {}

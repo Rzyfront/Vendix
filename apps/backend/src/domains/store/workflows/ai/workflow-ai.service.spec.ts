@@ -114,6 +114,7 @@ describe('WorkflowAiService', () => {
           prompt_tokens: 30,
           completion_tokens: 12,
           total_tokens: 42,
+          cost_usd: 0,
           status: 'success',
         },
       });
@@ -158,6 +159,20 @@ describe('WorkflowAiService', () => {
       ai.run.mockRejectedValue(new VendixHttpException(ErrorCodes.SUBSCRIPTION_006));
 
       await expect(service.run(input)).resolves.toMatchObject({ status: 'skipped_quota', quota: { reason: 'SUBSCRIPTION_006' } });
+      expect(create.mock.calls[0][0].data.status).toBe('skipped_quota');
+    });
+
+    it('AI pool paused (AI_POOL_001): skipped with the pause message, not a retryable failure (r1 P2-2)', async () => {
+      const { service, ai, create } = build({ used: 10 });
+      const pause = 'Tu tienda alcanzó el tope de IA de 5 horas de su plan. La IA se reactiva en 2 h.';
+      ai.run.mockRejectedValue(new VendixHttpException(ErrorCodes.AI_POOL_001, pause));
+
+      await expect(service.run(input)).resolves.toMatchObject({
+        status: 'skipped_quota',
+        quota: { state: 'blocked', reason: 'AI_POOL_001', message: pause },
+      });
+      expect(ai.run).toHaveBeenCalledTimes(1);
+      expect(create).toHaveBeenCalledTimes(1);
       expect(create.mock.calls[0][0].data.status).toBe('skipped_quota');
     });
 
@@ -280,11 +295,48 @@ describe('WorkflowAiService', () => {
       expect(create.mock.calls[0][0].data.status).toBe('failed');
     });
 
+    it('a transcription refused by the paused AI pool is skipped, not retried (r1 P2-2)', async () => {
+      const { service, ai, create } = build();
+      ai.runTranscription.mockRejectedValue(new VendixHttpException(ErrorCodes.AI_POOL_001, 'pausa'));
+      const r = await service.transcribe(ref, { data: 'YWJj', format: 'mp3' });
+      expect(r).toMatchObject({ status: 'skipped_quota', quota: { reason: 'AI_POOL_001', message: 'pausa' } });
+      expect(create.mock.calls[0][0].data.status).toBe('skipped_quota');
+    });
+
     it('a transcription the provider reports as failed stays retryable', async () => {
       const { service, ai } = build();
       ai.runTranscription.mockResolvedValue({ success: false, error: 'timeout' });
       const r = await service.transcribe(ref, { data: 'YWJj', format: 'mp3' });
       expect(r).toMatchObject({ status: 'failed', retryable: true, code: null });
+    });
+  });
+
+  describe('costo interno por llamada (T5, R21)', () => {
+    it('guarda en el ledger el costo que devolvió el motor', async () => {
+      const { service, ai, create } = build();
+      ai.run.mockResolvedValue({
+        success: true,
+        content: '{"ok":true}',
+        model: 'm',
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+        cost_usd: 0.0007,
+      });
+      await service.run(input);
+      expect(create.mock.calls[0][0].data).toMatchObject({ total_tokens: 15, cost_usd: 0.0007, status: 'success' });
+    });
+
+    it('sin costo conocido guarda 0', async () => {
+      const { service, ai, create } = build();
+      ai.run.mockResolvedValue({ success: true, content: 'x', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } });
+      await service.run(input);
+      expect(create.mock.calls[0][0].data.cost_usd).toBe(0);
+    });
+
+    it('la transcripción guarda el costo reportado por el proveedor', async () => {
+      const { service, ai, create } = build();
+      ai.runTranscription.mockResolvedValue({ success: true, text: 'hola', usage: { totalTokens: 9, cost: 0.0003 } });
+      await service.transcribe({ purpose: 'ai_step', appKey: 'stt', definitionId: 7 }, { data: 'x', format: 'mp3' });
+      expect(create.mock.calls[0][0].data).toMatchObject({ total_tokens: 9, cost_usd: 0.0003 });
     });
   });
 });

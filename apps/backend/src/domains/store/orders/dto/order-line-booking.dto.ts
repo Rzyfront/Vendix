@@ -4,9 +4,11 @@ import {
   IsOptional,
   IsString,
   Matches,
+  Max,
   MaxLength,
   Min,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 
 /**
  * QUI-1089 — schedule of a service line, configured in the POS cart and sent
@@ -59,4 +61,25 @@ export class OrderLineBookingDto {
   @IsOptional()
   @IsIn(['shop', 'home'])
   service_location_type?: 'shop' | 'home';
+
+  /** Modo Plan: personas del grupo (adultos / niños) y salida elegida. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(999)
+  pax_adults?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(999)
+  pax_children?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  departure_id?: number;
 }

@@ -1,8 +1,11 @@
+import { VexMessage } from '../models/vex.models';
 import {
   VEX_WAVE_SHAPE,
   VexPresenceInputs,
   formatVexElapsed,
+  isVexPendingPlaceholder,
   resolveSpokenMessageId,
+  vexAvatarEndsThread,
   resolveVexPresence,
   vexWaveBarScale,
 } from './vex-presence.state';
@@ -121,5 +124,33 @@ describe('vexWaveBarScale', () => {
     expect(vexWaveBarScale(Number.NaN, 1)).toBe(0.15);
     expect(vexWaveBarScale(7, 1)).toBe(1);
     expect(vexWaveBarScale(-2, 1)).toBe(0.15);
+  });
+});
+
+describe('where the Vex avatar is', () => {
+  const at = new Date('2026-12-01T12:00:00Z');
+  const user: VexMessage = { id: 'u', role: 'user', content: 'Hola', created_at: at };
+  const answer: VexMessage = { id: 'a', role: 'agent', content: 'Hola', created_at: at };
+  const thinking: VexMessage = { id: 'p', role: 'agent', content: '', streaming: true, created_at: at };
+
+  it('an answer with nothing to show yet is a placeholder; one with text, tools or an error is not', () => {
+    expect(isVexPendingPlaceholder(thinking)).toBeTrue();
+    expect(isVexPendingPlaceholder({ ...thinking, content: 'Ya' })).toBeFalse();
+    expect(
+      isVexPendingPlaceholder({
+        ...thinking,
+        tool_steps: [{ id: 't', name: 'read_sales', status: 'running' }],
+      }),
+    ).toBeFalse();
+    expect(isVexPendingPlaceholder({ ...thinking, error: 'Falló' })).toBeFalse();
+    expect(isVexPendingPlaceholder(answer)).toBeFalse();
+  });
+
+  it('the thread ends with the avatar only when its last drawn message is Vex’s', () => {
+    expect(vexAvatarEndsThread([])).toBeFalse();
+    expect(vexAvatarEndsThread([answer, user])).toBeFalse();
+    expect(vexAvatarEndsThread([user, answer])).toBeTrue();
+    expect(vexAvatarEndsThread([user, answer, user, thinking])).toBeFalse();
+    expect(vexAvatarEndsThread([user, thinking])).toBeFalse();
   });
 });

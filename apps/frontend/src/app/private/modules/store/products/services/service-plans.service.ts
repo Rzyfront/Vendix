@@ -3,6 +3,7 @@ import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
+import type { PlanQuote, PlanQuoteBody } from '../../../../../shared/utils/plan-quote.util';
 
 export type PlanDepartureMode = 'fixed' | 'on_demand' | 'both';
 export type PlanDepartureStatus = 'open' | 'closed' | 'cancelled';
@@ -24,6 +25,8 @@ export interface PlanDeparture {
   price_override: number | null;
   status: PlanDepartureStatus;
   notes: string | null;
+  /** HH:mm departure time; used by hourly packages. */
+  departure_time?: string | null;
 }
 
 /** Actividad del itinerario (QUI-1060 F2). Costo y responsables son internos. */
@@ -91,9 +94,15 @@ export interface PlanBookingItinerary {
   }[];
 }
 
+export type PlanPriceMode = 'per_group' | 'per_person';
+
 export interface ServicePlan {
   product_id: number;
   is_plan: boolean;
+  /** How the plan is charged; `per_group` when the server does not say. */
+  plan_price_mode?: PlanPriceMode | null;
+  /** Service base price (unit price of the plan). */
+  base_price?: number | string | null;
   plan_duration_days: number | null;
   plan_duration_nights: number | null;
   plan_departure_mode: PlanDepartureMode | null;
@@ -108,12 +117,14 @@ export interface CreateDepartureInput {
   departure_date: string;
   capacity: number;
   price_override?: number | null;
+  departure_time?: string | null;
   notes?: string;
 }
 
 export interface UpdateDepartureInput {
   capacity?: number;
   price_override?: number | null;
+  departure_time?: string | null;
   status?: PlanDepartureStatus;
   notes?: string;
 }
@@ -193,5 +204,12 @@ export class ServicePlansService {
     return this.http
       .get<{ data?: PlanBookingTask[] | null }>(`${this.apiUrl}/bookings/${bookingId}/tasks`)
       .pipe(map((res) => res?.data ?? null));
+  }
+
+  /** Server quote for a group package (same body/response as the public quote). */
+  quote(productId: number, body: PlanQuoteBody): Observable<PlanQuote> {
+    return this.http
+      .post<{ data?: PlanQuote }>(`${this.apiUrl}/${productId}/quote`, body)
+      .pipe(map((res) => res?.data ?? (res as unknown as PlanQuote)));
   }
 }

@@ -1,4 +1,9 @@
 import {
+  isBookedPlan,
+  planBookingFields,
+  planNeedsBookingStep,
+} from '../../../../../shared/utils/plan-quote.util';
+import {
   Component,
   ChangeDetectionStrategy,
   ElementRef,
@@ -12,8 +17,17 @@ import {
   untracked,
 } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
-import { firstValueFrom, debounceTime, distinctUntilChanged, filter, finalize, merge, forkJoin, of } from 'rxjs';
-import { catchError, map, switchMap } from 'rxjs/operators';
+import {
+  firstValueFrom,
+  debounceTime,
+  distinctUntilChanged,
+  filter,
+  finalize,
+  merge,
+  forkJoin,
+  of,
+} from 'rxjs';
+import { catchError, map, switchMap, tap } from 'rxjs/operators';
 import { CommonModule } from '@angular/common';
 import { RouterModule, Router, ActivatedRoute } from '@angular/router';
 import {
@@ -28,8 +42,10 @@ import { CartService, Cart, CartItem } from '../../services/cart.service';
 import {
   OrderLineItemComponent,
   cartItemToLineView,
+  type OrderLineItemView,
 } from '../../components/order-line-item/order-line-item.component';
 import { cartLineKey } from '../../utils/cart-line-key.util';
+import { formatBookingSchedule } from '../../utils/booking-schedule.util';
 import {
   bookingTimes,
   formatArrivalTime,
@@ -101,12 +117,24 @@ import { PaymentInstructionsModalComponent } from '../../components/payment-inst
 import { LocationPermissionModalComponent } from '../../components/location-permission-modal/location-permission-modal.component';
 import { WhatsappFallbackModalComponent } from '../../components/whatsapp-fallback-modal/whatsapp-fallback-modal.component';
 import { AddressMapPickerComponent } from '../../components/address-map-picker/address-map-picker.component';
-import { GeolocationError, GeolocationService } from '../../services/geolocation.service';
-import { GeocodingService, GeocodePrecision } from '../../services/geocoding.service';
+import {
+  GeolocationError,
+  GeolocationService,
+} from '../../services/geolocation.service';
+import {
+  GeocodingService,
+  GeocodePrecision,
+} from '../../services/geocoding.service';
+
+/** r5 P1-2: a plan in the cart without the people (or event) chosen in /book. */
+const PLAN_NEEDS_BOOKING_MESSAGE =
+  'Elige personas y fecha del plan antes de pagar.';
 
 const UNLOCATED_ADDRESS_WARNING =
   'No pudimos ubicar tu dirección automáticamente. Marca tu ubicación en el mapa para calcular la tarifa de envío.';
 
+/** Result of one line quote: its price, a plan quote error, or nothing to show. */
+type QuoteOutcome = [string, number] | { key: string; error: string } | null;
 @Component({
   selector: 'app-checkout',
   standalone: true,
@@ -179,16 +207,104 @@ export class CheckoutComponent implements OnInit {
   readonly summary_lines = computed(() => {
     const quotes = this.rental_quotes();
     return (this.cart()?.items ?? []).map((item) => {
-      const view = cartItemToLineView(item);
+      const selection = this.bookingSelections().get(this.getBookingKey(item));
+      const view = {
+        ...cartItemToLineView(item),
+        schedule: selection
+          ? formatBookingSchedule(
+              selection.date,
+              selection.start_time,
+              selection.end_time,
+            ) || null
+          : null,
+      };
       const quote = quotes[this.getBookingKey(item)];
       return {
         item,
         key: this.lineKey(item),
         // A station rental costs the quote of its booked slot, the price checkout charges (S18).
-        view: quote == null ? view : { ...view, unitPrice: quote, lineTotal: quote * item.quantity },
+        view: this.summaryLineView(
+          view,
+          quote,
+          this.plan_quote_errors()[this.getBookingKey(item)],
+          item.quantity,
+          this.planLineState(item),
+        ),
       };
     });
   });
+
+  /**
+   * r5 P2-1: true while a plan quote is on its way. «Pagar» waits for it: until then the
+   * total is the catalog price of one package, not what the server charges.
+   */
+  readonly plan_quote_loading = signal(false);
+
+  /** r5 P1-2: plan lines still without the people (or event) chosen in `/book`. */
+  readonly plan_items_needing_booking = computed(() => {
+    const selections = this.bookingSelections();
+    return (this.cart()?.items ?? []).filter((item) =>
+      planNeedsBookingStep(
+        item.product,
+        item.variant,
+        selections.get(this.getBookingKey(item)),
+      ),
+    );
+  });
+
+  /** r5 P1-2: the plan line has no people yet; the template links it to `/book`. */
+  isPlanNeedingBooking(item: CartItem): boolean {
+    return planNeedsBookingStep(
+      item.product,
+      item.variant,
+      this.bookingSelections().get(this.getBookingKey(item)),
+    );
+  }
+
+  /** Plan line state for the summary note: not a plan, waiting for /book, or quoting. */
+  private planLineState(item: CartItem): 'none' | 'needs_booking' | 'quoting' {
+    if (!isBookedPlan(item.product, item.variant)) return 'none';
+    return this.isPlanNeedingBooking(item) ? 'needs_booking' : 'quoting';
+  }
+
+  /**
+   * r4 P2-3: why the server could not price a plan line (closed day, event full...), keyed
+   * by booking key. The line shows it and «Pagar» stays disabled until the quote answers.
+   */
+  readonly plan_quote_errors = signal<Record<string, string>>({});
+
+  private summaryLineView(
+    view: OrderLineItemView,
+    quote: number | undefined,
+    planError: string | undefined,
+    quantity: number,
+    planState: 'none' | 'needs_booking' | 'quoting' = 'none',
+  ): OrderLineItemView {
+    if (planError)
+      return { ...view, priceNote: planError, priceNoteTone: 'error' };
+    // r5 P3-2: inside the checkout the plan price is being calculated, not «at checkout».
+    if (quote == null && planState === 'needs_booking') {
+      return {
+        ...view,
+        priceNote: 'Elige personas y fecha para ver el precio',
+        priceNoteTone: 'error',
+      };
+    }
+    if (quote == null && planState === 'quoting') {
+      return {
+        ...view,
+        priceNote: 'Calculando precio…',
+        priceNoteTone: 'muted',
+      };
+    }
+    if (quote == null) return view;
+    return {
+      ...view,
+      unitPrice: quote,
+      lineTotal: quote * quantity,
+      priceNote: null,
+    };
+  }
 
   /** Quote of each station rental in the cart, keyed by booking key (S18). */
   readonly rental_quotes = signal<Record<string, number>>({});
@@ -198,7 +314,9 @@ export class CheckoutComponent implements OnInit {
     const quotes = this.rental_quotes();
     return (this.cart()?.items ?? []).reduce((sum, item) => {
       const quote = quotes[this.getBookingKey(item)];
-      return quote == null ? sum : sum + (quote - (Number(item.unit_price) || 0)) * item.quantity;
+      return quote == null
+        ? sum
+        : sum + (quote - (Number(item.unit_price) || 0)) * item.quantity;
     }, 0);
   });
   /** Línea cuya nota se está guardando (atenúa la fila). */
@@ -212,8 +330,7 @@ export class CheckoutComponent implements OnInit {
   readonly save_new_address = signal(true);
   readonly is_authenticated = signal(false);
 
-  // ========== GEO-LOCATION (explicit-trigger map pin) ==========
-  // GPS is NEVER requested automatically — only via the map's "Ubicarme"
+  // ========== GEO-LOCATION (explicit-trigger map pin) ===  // GPS is NEVER requested automatically — only via the map's "Ubicarme"
   // control (`AddressMapPickerComponent.locateRequested`). The map/GPS path
   // is a ONE-WAY sink into latitude/longitude; it never rewrites the address
   // text fields. The written address is the sole source of truth and drives
@@ -301,7 +418,11 @@ export class CheckoutComponent implements OnInit {
     }
     switch (this.geocodePrecision()) {
       case 'exact':
-        return { text: 'Ubicación exacta', icon: 'check-circle-2', tone: 'success' };
+        return {
+          text: 'Ubicación exacta',
+          icon: 'check-circle-2',
+          tone: 'success',
+        };
       case 'interpolated':
         return {
           text: 'Ubicación aproximada a la placa',
@@ -409,8 +530,7 @@ export class CheckoutComponent implements OnInit {
    */
   readonly is_whatsapp_channel = signal(false);
 
-  // ========== WHATSAPP LOCATION FALLBACK ==========
-  // Distinct from `is_whatsapp_channel` above (that one is the explicit
+  // ========== WHATSAPP LOCATION FALLBACK ===  // Distinct from `is_whatsapp_channel` above (that one is the explicit
   // "Finalizar por WhatsApp" entry point). This fallback instead offers
   // WhatsApp as a rescue path from INSIDE the normal home-delivery flow,
   // only when the buyer could not be located on the map at all.
@@ -428,8 +548,9 @@ export class CheckoutComponent implements OnInit {
    * no plain field is read by this computed.
    */
   readonly canUseWhatsappFallback = computed<boolean>(() => {
-    const checkout = this.tenant_facade.getCurrentDomainConfig()?.customConfig
-      ?.ecommerce?.checkout;
+    const checkout =
+      this.tenant_facade.getCurrentDomainConfig()?.customConfig?.ecommerce
+        ?.checkout;
     return !!checkout?.whatsapp_checkout && !!checkout?.whatsapp_number?.trim();
   });
 
@@ -518,6 +639,14 @@ export class CheckoutComponent implements OnInit {
    */
   readonly canConfirmOrder = computed(() => {
     if (this.is_submitting() || this.wompiWidgetLoading()) return false;
+    // A plan line the server could not price cannot be charged (r4 P2-3).
+    if (Object.keys(this.plan_quote_errors()).length > 0) return false;
+    // r5 P1-2 / P2-1: a plan without its people, or still being quoted, cannot be charged.
+    if (
+      this.plan_items_needing_booking().length > 0 ||
+      this.plan_quote_loading()
+    )
+      return false;
     if (!this.cartHasOnlyServices) {
       // Carrito tiene ítems físicos: necesita método de envío seleccionado
       // y al menos una opción de la zona correspondiente.
@@ -546,8 +675,7 @@ export class CheckoutComponent implements OnInit {
   /** True al alcanzar el paso final (Confirmar): header se pone 100% verde. */
   readonly isCheckoutComplete = computed(() => this.step() >= this.totalSteps);
 
-  // ========== BOOKING ==========
-  /** Booking selections keyed by product and variant, so variant services do not overwrite each other. */
+  // ========== BOOKING ===  /** Booking selections keyed by product and variant, so variant services do not overwrite each other. */
   /**
    * Mapa de selección de reserva por cart item (`product_id:variant_id`).
    * Envuelto en `signal` para que los `@let _bookingForItem =
@@ -591,8 +719,10 @@ export class CheckoutComponent implements OnInit {
   get allBookingSlotsSelected(): boolean {
     if (!this.cartHasBookableServices) return true;
     const bookableItems = this.bookableItems;
-    return bookableItems.every((item) =>
-      this.bookingSelections().has(this.getBookingKey(item)),
+    return (
+      bookableItems.every((item) =>
+        this.bookingSelections().has(this.getBookingKey(item)),
+      ) && this.plan_items_needing_booking().length === 0
     );
   }
 
@@ -647,8 +777,7 @@ export class CheckoutComponent implements OnInit {
   readonly scope_locked = signal(false);
   readonly scope_focus = signal<{ lat: number; lng: number } | null>(null);
   readonly show_postal_code = computed(
-    () =>
-      !this.scope_locked() || !!this.address_scope()?.postal_code_relevant,
+    () => !this.scope_locked() || !!this.address_scope()?.postal_code_relevant,
   );
 
   private destroyRef = inject(DestroyRef);
@@ -911,9 +1040,7 @@ export class CheckoutComponent implements OnInit {
       // clave legacy `pending_booking`), lo migramos al Map y borramos
       // la clave vieja.
       const bookingsMap: Record<string, Record<string, any>> | null =
-        this.isBookingMap(parsed)
-          ? parsed
-          : this.migrateLegacyPendingBooking();
+        this.isBookingMap(parsed) ? parsed : this.migrateLegacyPendingBooking();
       if (!bookingsMap) {
         sessionStorage.removeItem('pending_bookings');
         return;
@@ -949,7 +1076,8 @@ export class CheckoutComponent implements OnInit {
         }
         // QUI-1090 F3-1 / P1-1: only a service booked by date travels without time.
         const times = bookingTimes(booking['start_time'], booking['end_time']);
-        if (!times.start_time && !isDateOnlyBookingService(cartItem.product)) continue;
+        if (!times.start_time && !isDateOnlyBookingService(cartItem.product))
+          continue;
 
         newSelections.set(this.getBookingKey(cartItem), {
           product_id: booking['product_id'],
@@ -962,6 +1090,9 @@ export class CheckoutComponent implements OnInit {
           service_location_type: booking['service_location_type'],
           service_address_id: booking['service_address_id'],
           service_address_label: booking['service_address_label'],
+          // Group package (plan): people and event travel to `bookings[]`; the server prices them.
+          ...planBookingFields(booking),
+          notes: booking['notes'],
         });
         validKeys.add(key);
       }
@@ -988,7 +1119,9 @@ export class CheckoutComponent implements OnInit {
    * `product_id`. El formato legacy era un objeto único con `product_id`
    * directamente.
    */
-  private isBookingMap(value: unknown): value is Record<string, Record<string, any>> {
+  private isBookingMap(
+    value: unknown,
+  ): value is Record<string, Record<string, any>> {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       return false;
     }
@@ -1005,7 +1138,10 @@ export class CheckoutComponent implements OnInit {
    * `pending_bookings` (Map). Devuelve el Map migrado o null si no hay
    * legacy entry válido.
    */
-  private migrateLegacyPendingBooking(): Record<string, Record<string, any>> | null {
+  private migrateLegacyPendingBooking(): Record<
+    string,
+    Record<string, any>
+  > | null {
     try {
       const legacy = sessionStorage.getItem('pending_booking');
       if (!legacy) return null;
@@ -1210,7 +1346,9 @@ export class CheckoutComponent implements OnInit {
     if (this.pinConfirmed()) return;
 
     const base = (
-      line1 ?? this.address_form.get('address_line1')?.value ?? ''
+      line1 ??
+      this.address_form.get('address_line1')?.value ??
+      ''
     ).trim();
     if (base.length < 5) return;
 
@@ -1254,7 +1392,9 @@ export class CheckoutComponent implements OnInit {
         takeUntilDestroyed(this.destroyRef),
         // Runs on next/error AND on early unsubscribe (component destroyed
         // mid-flight) — the chip never gets stuck showing "Ubicando...".
-        finalize(() => this.locatingRequestCount.update((n) => Math.max(0, n - 1))),
+        finalize(() =>
+          this.locatingRequestCount.update((n) => Math.max(0, n - 1)),
+        ),
       )
       .subscribe({
         next: (res) => {
@@ -1349,7 +1489,8 @@ export class CheckoutComponent implements OnInit {
    */
   private scheduleAutoLocate(): void {
     if (
-      this.autoLocateAttemptedKey === (this.currentAddressKey() ?? '__nokey__') ||
+      this.autoLocateAttemptedKey ===
+        (this.currentAddressKey() ?? '__nokey__') ||
       this.pinConfirmed()
     ) {
       return;
@@ -1572,7 +1713,8 @@ export class CheckoutComponent implements OnInit {
         setTimeout(() => this.runAutoMapFocus(), 0);
       };
       active.addEventListener('blur', onBlur, { once: true });
-      this.autoMapFocusBlurCleanup = () => active.removeEventListener('blur', onBlur);
+      this.autoMapFocusBlurCleanup = () =>
+        active.removeEventListener('blur', onBlur);
       return;
     }
     if (this.pendingAddressWarning) {
@@ -1848,8 +1990,7 @@ export class CheckoutComponent implements OnInit {
     this.selectNewAddress();
   }
 
-  // ========== GEO-LOCATION HANDLERS ==========
-  // Map/GPS is a strictly ONE-WAY sink into latitude/longitude — it NEVER
+  // ========== GEO-LOCATION HANDLERS ===  // Map/GPS is a strictly ONE-WAY sink into latitude/longitude — it NEVER
   // rewrites the address text fields. The written address is the source of
   // truth; it drives the map via forward-geocode, never the other way.
 
@@ -2048,7 +2189,10 @@ export class CheckoutComponent implements OnInit {
         // Mismo método: re-abrimos el modal y salimos. Estado preservado.
         // QUI-849: si es bank_transfer y las cuentas aún no están cacheadas
         // (ej. preselección automática inicial), aseguramos su carga antes de abrir el modal.
-        if (t === 'bank_transfer' && !this.bankAccountsByMethod().has(method_id)) {
+        if (
+          t === 'bank_transfer' &&
+          !this.bankAccountsByMethod().has(method_id)
+        ) {
           this.loadBankAccountsForMethod(method_id);
         }
         this.show_payment_instructions_modal.set(true);
@@ -2321,8 +2465,7 @@ export class CheckoutComponent implements OnInit {
   );
   loading_payment_methods = false;
 
-  // ========== ENTREGA delivery-first (CP-tienda-checkout-whatsapp) ==========
-  /** Tipos de entrega que la tienda expone (FB-13 `delivery-options`). */
+  // ========== ENTREGA delivery-first (CP-tienda-checkout-whatsapp) ===  /** Tipos de entrega que la tienda expone (FB-13 `delivery-options`). */
   readonly delivery_options = signal<DeliveryOption[]>([]);
   readonly loading_delivery_options = signal(false);
   /** 'home' = envío a domicilio · 'pickup' = recoger en tienda. */
@@ -2438,8 +2581,6 @@ export class CheckoutComponent implements OnInit {
   /** The address map definitively failed to render (see `onMapFailed`). */
   readonly map_failed = signal(false);
 
-
-
   /**
    * Reason the address/shipping step's Continuar is blocked, or `null` when
    * it may proceed. Only gates a physical, HOME-delivery cart — pickup and
@@ -2513,7 +2654,9 @@ export class CheckoutComponent implements OnInit {
         // Only covers THIS forward-geocode, not the follow-up `updateAddress`
         // persist below — the chip's job is "locating", not "saving"; the
         // precision badge already takes over as soon as `next` sets it.
-        finalize(() => this.locatingRequestCount.update((n) => Math.max(0, n - 1))),
+        finalize(() =>
+          this.locatingRequestCount.update((n) => Math.max(0, n - 1)),
+        ),
       )
       .subscribe({
         next: (res) => {
@@ -2562,9 +2705,7 @@ export class CheckoutComponent implements OnInit {
                 this.savedGeocodeInFlight.delete(id);
                 this.addresses.update((list) =>
                   list.map((a) =>
-                    a.id === id
-                      ? { ...a, latitude: lat, longitude: lng }
-                      : a,
+                    a.id === id ? { ...a, latitude: lat, longitude: lng } : a,
                   ),
                 );
                 this.savedCoordsOverride.update((m) => ({
@@ -2768,12 +2909,16 @@ export class CheckoutComponent implements OnInit {
    */
   loadShippingOptions(notify = true): Promise<void> {
     if (this.use_new_address() && this.address_form.valid) {
-      const address = this.mapFormToCalcAddress(this.address_form.getRawValue());
+      const address = this.mapFormToCalcAddress(
+        this.address_form.getRawValue(),
+      );
       if (!address) {
         this.shipping_options.set([]);
         this.shipping_coverage.set('none');
         if (notify) {
-          this.error_message.set(ERROR_MESSAGES['ORD_SHIP_CITY_UNRESOLVED_001']);
+          this.error_message.set(
+            ERROR_MESSAGES['ORD_SHIP_CITY_UNRESOLVED_001'],
+          );
         }
         return Promise.resolve();
       }
@@ -2919,9 +3064,7 @@ export class CheckoutComponent implements OnInit {
               this.shipping_cost.set(0);
               this.shipping_coverage.set('none');
               if (notify) {
-                this.error_message.set(
-                  ERROR_MESSAGES['ORD_SHIP_NO_ZONE_001'],
-                );
+                this.error_message.set(ERROR_MESSAGES['ORD_SHIP_NO_ZONE_001']);
                 this.toast.error(
                   ERROR_MESSAGES['ORD_SHIP_NO_ZONE_001'],
                   'Sin cobertura de envío',
@@ -3041,7 +3184,7 @@ export class CheckoutComponent implements OnInit {
       shippingType ??
       (this.selected_delivery() === 'pickup'
         ? 'pickup'
-        : this.selected_shipping_method_type ?? undefined);
+        : (this.selected_shipping_method_type ?? undefined));
 
     const isPickup =
       effectiveShippingType === 'pickup' ||
@@ -3054,64 +3197,64 @@ export class CheckoutComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => {
-        if (response.success) {
-          this.payment_methods.set(
-            this.filterPaymentMethods(response.data, isPickup),
-          );
-
-          // Reset selection if current method is no longer available
-          if (this.selected_payment_method_id()) {
-            const stillAvailable = this.payment_methods().find(
-              (m) => m.id === this.selected_payment_method_id(),
+          if (response.success) {
+            this.payment_methods.set(
+              this.filterPaymentMethods(response.data, isPickup),
             );
-            if (!stillAvailable) {
-              this.selected_payment_method_id.set(
-                this.payment_methods()[0]?.id || null,
+
+            // Reset selection if current method is no longer available
+            if (this.selected_payment_method_id()) {
+              const stillAvailable = this.payment_methods().find(
+                (m) => m.id === this.selected_payment_method_id(),
               );
+              if (!stillAvailable) {
+                this.selected_payment_method_id.set(
+                  this.payment_methods()[0]?.id || null,
+                );
+              }
+            } else if (this.payment_methods().length > 0) {
+              this.selected_payment_method_id.set(this.payment_methods()[0].id);
             }
-          } else if (this.payment_methods().length > 0) {
-            this.selected_payment_method_id.set(this.payment_methods()[0].id);
-          }
 
-          // Update Wompi flag based on current selection
-          if (this.selected_payment_method_id()) {
-            const selectedMethod = this.payment_methods().find(
-              (m) => m.id === this.selected_payment_method_id(),
-            );
-            this.isWompiPayment.set(
-              selectedMethod?.type === 'wompi' ||
-                selectedMethod?.provider === 'wompi',
-            );
-          } else {
-            this.isWompiPayment.set(false);
-          }
+            // Update Wompi flag based on current selection
+            if (this.selected_payment_method_id()) {
+              const selectedMethod = this.payment_methods().find(
+                (m) => m.id === this.selected_payment_method_id(),
+              );
+              this.isWompiPayment.set(
+                selectedMethod?.type === 'wompi' ||
+                  selectedMethod?.provider === 'wompi',
+              );
+            } else {
+              this.isWompiPayment.set(false);
+            }
 
-          // QUI-849: Si el método seleccionado inicialmente es transferencia bancaria y no
-          // tiene cuentas cacheadas, precargar el catálogo de cuentas de inmediato para que
-          // el modal abra con datos válidos aunque el comprador no haya hecho clic en la tarjeta.
-          const initialMethodId = this.selected_payment_method_id();
-          if (initialMethodId) {
-            const initialMethod = this.payment_methods().find(
-              (m) => m.id === initialMethodId,
-            );
-            if (
-              initialMethod?.type === 'bank_transfer' &&
-              !this.bankAccountsByMethod().has(initialMethodId)
-            ) {
-              this.loadBankAccountsForMethod(initialMethodId);
+            // QUI-849: Si el método seleccionado inicialmente es transferencia bancaria y no
+            // tiene cuentas cacheadas, precargar el catálogo de cuentas de inmediato para que
+            // el modal abra con datos válidos aunque el comprador no haya hecho clic en la tarjeta.
+            const initialMethodId = this.selected_payment_method_id();
+            if (initialMethodId) {
+              const initialMethod = this.payment_methods().find(
+                (m) => m.id === initialMethodId,
+              );
+              if (
+                initialMethod?.type === 'bank_transfer' &&
+                !this.bankAccountsByMethod().has(initialMethodId)
+              ) {
+                this.loadBankAccountsForMethod(initialMethodId);
+              }
             }
           }
-        }
-        this.loading_payment_methods = false;
-      },
-      error: () => {
-        this.loading_payment_methods = false;
-        this.toast.error(
-          'No pudimos cargar los métodos de pago. Intenta de nuevo.',
-          'Error',
-        );
-      },
-    });
+          this.loading_payment_methods = false;
+        },
+        error: () => {
+          this.loading_payment_methods = false;
+          this.toast.error(
+            'No pudimos cargar los métodos de pago. Intenta de nuevo.',
+            'Error',
+          );
+        },
+      });
   }
 
   mapAddressToCalc(addr: Address) {
@@ -3245,7 +3388,9 @@ export class CheckoutComponent implements OnInit {
     if (this.bookingStep !== null && this.step() === this.bookingStep) {
       if (!this.allBookingSlotsSelected) {
         this.error_message.set(
-          'Por favor selecciona un horario para todos los servicios',
+          this.plan_items_needing_booking().length > 0
+            ? PLAN_NEEDS_BOOKING_MESSAGE
+            : 'Por favor selecciona un horario para todos los servicios',
         );
         return;
       }
@@ -3339,7 +3484,9 @@ export class CheckoutComponent implements OnInit {
   ): void {
     const newMap = new Map(this.bookingSelections());
     // QUI-1090 F3-1: a day-long service is booked by date only, without time fields.
-    const times = isDateOnlyBookingService(item.product) ? {} : bookingTimes(slot.start_time, slot.end_time);
+    const times = isDateOnlyBookingService(item.product)
+      ? {}
+      : bookingTimes(slot.start_time, slot.end_time);
     newMap.set(this.getBookingKey(item), {
       product_id: item.product_id,
       product_variant_id: item.product_variant_id || undefined,
@@ -3367,7 +3514,9 @@ export class CheckoutComponent implements OnInit {
     // QUI-1090 D: a day-long service has no time; it starts on the date (arrival time if configured).
     if (isDateOnlyBookingService(item.product)) {
       const arrival = formatArrivalTime(item.product);
-      return arrival ? `Inicia ${formatted}, llegada ${arrival}` : `Inicia ${formatted}`;
+      return arrival
+        ? `Inicia ${formatted}, llegada ${arrival}`
+        : `Inicia ${formatted}`;
     }
     return `${formatted}, ${booking.start_time} - ${booking.end_time}`;
   }
@@ -3382,45 +3531,112 @@ export class CheckoutComponent implements OnInit {
       const selections = this.bookingSelections();
       return (this.cart()?.items ?? []).flatMap((item) => {
         const booking = selections.get(this.getBookingKey(item));
+        // A group package (plan) costs the server quote for its people (S14), the price checkout charges.
+        if (isBookedPlan(item.product, item.variant)) {
+          if (!booking?.date || booking.pax_adults == null) return [];
+          return [
+            {
+              key: this.getBookingKey(item),
+              item,
+              booking: { ...booking, start_time: booking.start_time ?? '' },
+              plan: true,
+            },
+          ];
+        }
         if (item.product?.rental_pricing_mode !== 'station_rate') return [];
-        if (!booking?.station_id || !booking.date || !booking.start_time) return [];
-        return [{ key: this.getBookingKey(item), item, booking: { ...booking, start_time: booking.start_time } }];
+        if (!booking?.station_id || !booking.date || !booking.start_time)
+          return [];
+        return [
+          {
+            key: this.getBookingKey(item),
+            item,
+            booking: { ...booking, start_time: booking.start_time },
+            plan: false,
+          },
+        ];
       });
     });
     toObservable(requests)
       .pipe(
         distinctUntilChanged(
           (a, b) =>
-            JSON.stringify(a.map((r) => [r.key, r.booking.station_id, r.booking.date, r.booking.start_time])) ===
-            JSON.stringify(b.map((r) => [r.key, r.booking.station_id, r.booking.date, r.booking.start_time])),
+            JSON.stringify(a.map(quoteRequestSignature)) ===
+            JSON.stringify(b.map(quoteRequestSignature)),
         ),
+        // r5 P2-1: «Pagar» waits while a plan quote is pending.
+        tap((list) => this.plan_quote_loading.set(list.some((r) => r.plan))),
         switchMap((list) =>
           list.length === 0
-            ? of([] as Array<[string, number] | null>)
+            ? of([] as QuoteOutcome[])
             : forkJoin(
                 list.map((r) =>
-                  this.booking_service
-                    .getRentalQuote(
-                      r.item.product_id,
-                      r.booking.station_id!,
-                      r.booking.date,
-                      r.booking.start_time,
-                      r.item.product_variant_id ?? undefined,
-                    )
-                    .pipe(
-                      map((quote): [string, number] | null =>
-                        quote.pricing_mode === 'station_rate' ? [r.key, quote.amount] : null,
-                      ),
-                      catchError(() => of(null)),
-                    ),
+                  r.plan
+                    ? this.catalogService
+                        .quotePlan(r.item.product_id, {
+                          date: r.booking.date,
+                          departure_id: r.booking.departure_id ?? undefined,
+                          pax_adults: r.booking.pax_adults ?? 1,
+                          pax_children: r.booking.pax_children ?? 0,
+                          ...(r.item.product_variant_id
+                            ? { product_variant_id: r.item.product_variant_id }
+                            : {}),
+                        })
+                        .pipe(
+                          // The line total with its taxes, what checkout charges (cart prices are gross too).
+                          map(
+                            (quote): QuoteOutcome => [
+                              r.key,
+                              Number(quote.final_price ?? quote.price),
+                            ],
+                          ),
+                          // r4 P2-3: a failed plan quote is shown on its line and blocks «Pagar».
+                          catchError((err) =>
+                            of<QuoteOutcome>({
+                              key: r.key,
+                              error:
+                                extractApiErrorMessage(err) ||
+                                'No se pudo calcular el precio del plan.',
+                            }),
+                          ),
+                        )
+                    : this.booking_service
+                        .getRentalQuote(
+                          r.item.product_id,
+                          r.booking.station_id!,
+                          r.booking.date,
+                          r.booking.start_time,
+                          r.item.product_variant_id ?? undefined,
+                        )
+                        .pipe(
+                          map(
+                            (quote): QuoteOutcome =>
+                              quote.pricing_mode === 'station_rate'
+                                ? [r.key, quote.amount]
+                                : null,
+                          ),
+                          catchError(() => of<QuoteOutcome>(null)),
+                        ),
                 ),
               ),
         ),
         takeUntilDestroyed(this.destroyRef),
       )
-      .subscribe((pairs) => {
+      .subscribe((outcomes) => {
+        this.plan_quote_loading.set(false);
         this.rental_quotes.set(
-          Object.fromEntries(pairs.filter((pair): pair is [string, number] => pair !== null)),
+          Object.fromEntries(
+            outcomes.filter((o): o is [string, number] => Array.isArray(o)),
+          ),
+        );
+        this.plan_quote_errors.set(
+          Object.fromEntries(
+            outcomes
+              .filter(
+                (o): o is { key: string; error: string } =>
+                  o != null && !Array.isArray(o),
+              )
+              .map((o) => [o.key, o.error]),
+          ),
         );
       });
   }
@@ -3518,7 +3734,9 @@ export class CheckoutComponent implements OnInit {
    * Prepares the address payload with converted department/city names for Colombia
    */
   private prepareAddressPayload(): any | null {
-    const { value, unresolved } = this.resolveGeoNames(this.address_form.getRawValue());
+    const { value, unresolved } = this.resolveGeoNames(
+      this.address_form.getRawValue(),
+    );
 
     // Guardar la dirección con el ID del catálogo en el campo `city` la deja
     // permanentemente inservible para calcular envíos. Preferimos no guardarla.
@@ -3619,6 +3837,23 @@ export class CheckoutComponent implements OnInit {
   }
 
   placeOrder(): void {
+    // r5 P1-2: a plan is paid only with the people (and event) chosen in /book.
+    if (this.plan_items_needing_booking().length > 0) {
+      this.error_message.set(PLAN_NEEDS_BOOKING_MESSAGE);
+      return;
+    }
+    // r5 P2-1: the total is not final until the plan quote answers.
+    if (this.plan_quote_loading()) {
+      this.error_message.set(
+        'Espera un momento: estamos calculando el precio del plan.',
+      );
+      return;
+    }
+    const planQuoteError = Object.values(this.plan_quote_errors())[0];
+    if (planQuoteError) {
+      this.error_message.set(planQuoteError);
+      return;
+    }
     if (!this.selected_payment_method_id()) {
       this.error_message.set('Por favor selecciona un método de pago');
       return;
@@ -3763,47 +3998,47 @@ export class CheckoutComponent implements OnInit {
       this.checkout_service
         .checkout(request, this.payment_receipt_file(), idempotencyKey)
         .subscribe({
-        next: (response) => {
-          if (response.success) {
-            this.orderPlaced = true;
-            const orderId = response.data.order_id;
-            const publicOrderToken = response.data.public_order_token;
-            // Use the backend-authoritative total returned in the order
-            // creation response — never recompute on the client because
-            // promotions + coupon discounts only exist server-side.
-            const totalAmount = Number(response.data.total);
+          next: (response) => {
+            if (response.success) {
+              this.orderPlaced = true;
+              const orderId = response.data.order_id;
+              const publicOrderToken = response.data.public_order_token;
+              // Use the backend-authoritative total returned in the order
+              // creation response — never recompute on the client because
+              // promotions + coupon discounts only exist server-side.
+              const totalAmount = Number(response.data.total);
 
-            this.checkout_service
-              .prepareWompiPayment(
-                orderId,
-                totalAmount,
-                undefined,
-                publicOrderToken
-                  ? `${window.location.origin}/pedido/${publicOrderToken}?wompi_callback=true`
-                  : `${window.location.origin}/account/orders/${orderId}?wompi_callback=true`,
-                publicOrderToken,
-              )
-              .subscribe({
-                next: (res) => {
-                  this.wompiWidgetLoading.set(false);
-                  this.openWompiWidget(res.data, orderId, publicOrderToken);
-                },
-                error: (err) => {
-                  this.wompiWidgetLoading.set(false);
-                  const msg = extractApiErrorMessage(err);
-                  this.error_message.set(msg);
-                  this.toast.error(msg, 'Error al preparar pago');
-                },
-              });
-          }
-        },
-        error: (err) => {
-          this.wompiWidgetLoading.set(false);
-          const msg = extractApiErrorMessage(err);
-          this.error_message.set(msg);
-          this.toast.error(msg, 'Error al procesar el pedido');
-        },
-      });
+              this.checkout_service
+                .prepareWompiPayment(
+                  orderId,
+                  totalAmount,
+                  undefined,
+                  publicOrderToken
+                    ? `${window.location.origin}/pedido/${publicOrderToken}?wompi_callback=true`
+                    : `${window.location.origin}/account/orders/${orderId}?wompi_callback=true`,
+                  publicOrderToken,
+                )
+                .subscribe({
+                  next: (res) => {
+                    this.wompiWidgetLoading.set(false);
+                    this.openWompiWidget(res.data, orderId, publicOrderToken);
+                  },
+                  error: (err) => {
+                    this.wompiWidgetLoading.set(false);
+                    const msg = extractApiErrorMessage(err);
+                    this.error_message.set(msg);
+                    this.toast.error(msg, 'Error al preparar pago');
+                  },
+                });
+            }
+          },
+          error: (err) => {
+            this.wompiWidgetLoading.set(false);
+            const msg = extractApiErrorMessage(err);
+            this.error_message.set(msg);
+            this.toast.error(msg, 'Error al procesar el pedido');
+          },
+        });
 
       return;
     }
@@ -3811,42 +4046,42 @@ export class CheckoutComponent implements OnInit {
     this.checkout_service
       .checkout(request, this.payment_receipt_file(), idempotencyKey)
       .subscribe({
-      next: (response) => {
-        if (response.success) {
-          this.orderPlaced = true;
+        next: (response) => {
+          if (response.success) {
+            this.orderPlaced = true;
+            this.is_submitting.set(false);
+            // Canal WhatsApp: mismo flujo, pero al finalizar muestra el resumen
+            // y abre el WhatsApp de la tienda con el automensaje de la compra.
+            if (this.is_whatsapp_channel()) {
+              this.openWhatsAppFromResponse(response.data);
+            }
+            if (!this.is_authenticated() && response.data.public_order_token) {
+              this.cart_service.clearAllCart();
+              this.navigateAfterSuccessOverlay(
+                ['/pedido', response.data.public_order_token],
+                { success: true },
+              );
+            } else {
+              this.navigateAfterSuccessOverlay(
+                ['/account/orders', response.data.order_id],
+                { success: true },
+              );
+            }
+          }
+        },
+        error: (err) => {
           this.is_submitting.set(false);
-          // Canal WhatsApp: mismo flujo, pero al finalizar muestra el resumen
-          // y abre el WhatsApp de la tienda con el automensaje de la compra.
-          if (this.is_whatsapp_channel()) {
-            this.openWhatsAppFromResponse(response.data);
+          const msg = extractApiErrorMessage(err);
+          this.error_message.set(msg);
+          this.toast.error(msg, 'Error al procesar el pedido');
+          // La decisión guest que llevó a un pedido fallido se deshace: al
+          // pulsar "Finalizar" de nuevo el modal vuelve a abrirse en vez de
+          // reintentar a ciegas contra el mismo 400 (auditoría D.3).
+          if (!this.is_authenticated()) {
+            this.guest_data_decision_made = false;
           }
-          if (!this.is_authenticated() && response.data.public_order_token) {
-            this.cart_service.clearAllCart();
-            this.navigateAfterSuccessOverlay(
-              ['/pedido', response.data.public_order_token],
-              { success: true },
-            );
-          } else {
-            this.navigateAfterSuccessOverlay(
-              ['/account/orders', response.data.order_id],
-              { success: true },
-            );
-          }
-        }
-      },
-      error: (err) => {
-        this.is_submitting.set(false);
-        const msg = extractApiErrorMessage(err);
-        this.error_message.set(msg);
-        this.toast.error(msg, 'Error al procesar el pedido');
-        // La decisión guest que llevó a un pedido fallido se deshace: al
-        // pulsar "Finalizar" de nuevo el modal vuelve a abrirse en vez de
-        // reintentar a ciegas contra el mismo 400 (auditoría D.3).
-        if (!this.is_authenticated()) {
-          this.guest_data_decision_made = false;
-        }
-      },
-    });
+        },
+      });
   }
 
   onGuestDataCompleted(data: GuestCheckoutData | null): void {
@@ -3866,8 +4101,7 @@ export class CheckoutComponent implements OnInit {
     this.placeOrder();
   }
 
-  // ========== WHATSAPP LOCATION FALLBACK HANDLERS ==========
-
+  // ========== WHATSAPP LOCATION FALLBACK HANDLERS ===
   /**
    * Buyer confirmed sending the order to the store's WhatsApp instead of
    * fighting the map. Validates the SAME address form the normal home-
@@ -3960,7 +4194,9 @@ export class CheckoutComponent implements OnInit {
     };
 
     const idempotencyKey = this.newIdempotencyKey();
-    const contact = this.resolveFallbackContact(shippingAddress.shipping_address);
+    const contact = this.resolveFallbackContact(
+      shippingAddress.shipping_address,
+    );
 
     this.checkout_service.checkout(request, null, idempotencyKey).subscribe({
       next: (response) => {
@@ -4168,9 +4404,7 @@ export class CheckoutComponent implements OnInit {
       return;
     }
     const storeName =
-      config?.customConfig?.branding?.name ||
-      config?.store_name ||
-      'la tienda';
+      config?.customConfig?.branding?.name || config?.store_name || 'la tienda';
     const fmt = (v: number) => this.currencyService.format(v);
     const itemLines = (order.items ?? [])
       .map(
@@ -4204,8 +4438,7 @@ export class CheckoutComponent implements OnInit {
     // Pitch configurable por la tienda (admin ecommerce): reemplaza el
     // saludo por defecto. `{tienda}`/`{web}` se sustituyen (compat con
     // plantillas guardadas; el admin ya prellena resuelto).
-    const shopUrl =
-      typeof window !== 'undefined' ? window.location.origin : '';
+    const shopUrl = typeof window !== 'undefined' ? window.location.origin : '';
     const pitch = (
       config?.customConfig?.ecommerce?.checkout?.whatsapp_pitch || ''
     )
@@ -4255,7 +4488,10 @@ export class CheckoutComponent implements OnInit {
           : '') +
         `Quedo atento para coordinar el pago y la entrega!`,
     );
-    const popup = window.open(`https://wa.me/${phone}?text=${message}`, '_blank');
+    const popup = window.open(
+      `https://wa.me/${phone}?text=${message}`,
+      '_blank',
+    );
     if (!popup) {
       this.toast.warning(
         'Tu pedido quedó registrado. Permite ventanas emergentes para abrir WhatsApp.',
@@ -4503,4 +4739,21 @@ export class CheckoutComponent implements OnInit {
       .filter((label): label is string => Boolean(label));
     return missing.length > 0 ? `Completa: ${missing.join(', ')}` : '';
   }
+}
+
+/** What a checkout quote depends on; a change re-quotes the cart. */
+function quoteRequestSignature(r: {
+  key: string;
+  booking: BookingSelection;
+}): unknown[] {
+  const b = r.booking;
+  return [
+    r.key,
+    b.station_id,
+    b.date,
+    b.start_time,
+    b.pax_adults,
+    b.pax_children,
+    b.departure_id,
+  ];
 }

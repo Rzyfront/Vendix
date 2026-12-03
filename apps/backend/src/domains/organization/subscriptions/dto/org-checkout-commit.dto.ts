@@ -1,6 +1,8 @@
 import {
   IsBoolean,
   IsISO8601,
+  IsInt,
+  Min,
   IsNumber,
   IsOptional,
   IsString,
@@ -49,4 +51,19 @@ export class OrgCheckoutCommitDto {
   @ValidateNested()
   @Type(() => BillingProfileDto)
   billing_profile?: BillingProfileDto;
+
+  /**
+   * PR A planes — plan terms acceptance. Required (true + the plan's current
+   * `terms_version`) only when the target plan has terms; the commit records
+   * who accepted which version and when.
+   */
+  @IsOptional()
+  @IsBoolean()
+  terms_accepted?: boolean;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  terms_version?: number;
 }

@@ -57,6 +57,18 @@ describe('OrderDetailComponent account mapper and Wompi confirmation', () => {
     component.order.set(orderFixture(['physical'])); expect(component.hasPhysicalItems()).toBeTrue();
     component.order.set(orderFixture([null])); expect(component.hasPhysicalItems()).toBeTrue();
   });
+  it('a paid booking whose slot was taken tells the customer the store will contact them, not «Cancelada»', () => {
+    const booking = { id: 12, booking_number: 'RSV-12', date: '2026-12-20', start_time: '08:00', end_time: '17:00', product_id: 10, product_name: 'Tour' };
+    component.order.set({ ...orderFixture(['service'], 'succeeded'), bookings: [{ ...booking, status: 'cancelled', awaiting_store_contact: true }] });
+    expect(component.postPurchaseMessage()).toBe('Tu pago entró. La tienda te contactará para confirmar tu cita.');
+    const key = component.bookingBadgeKey(component.order()!.bookings[0]);
+    expect(component.getBookingStatusLabel(key)).toBe('Por confirmar');
+    expect(component.getBookingBadgeVariant(key)).toBe('warning');
+
+    component.order.set({ ...orderFixture(['service']), bookings: [{ ...booking, status: 'cancelled' }] });
+    expect(component.getBookingStatusLabel(component.bookingBadgeKey(component.order()!.bookings[0]))).toBe('Cancelada');
+    expect(component.postPurchaseMessage()).not.toContain('Tu pago entró');
+  });
   it('maps actual backend gross aliases without recomputing taxes and preserves method_type', () => {
     component.order.set(orderFixture());
     expect(component.guestSummary()?.order.items[0].unit_price).toBe(119);

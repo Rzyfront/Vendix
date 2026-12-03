@@ -3,10 +3,12 @@ import { TestBed } from '@angular/core/testing';
 import { Router, RouterStateSnapshot, UrlTree, provideRouter } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { ConfigFacade } from '../store/config/config.facade';
+import { PlanIntentRedirectService } from '../services/plan-intent-redirect.service';
 import { LandingOnlyGuard } from './landing-only.guard';
 
 describe('LandingOnlyGuard', () => {
   let environment: string | undefined;
+  let resumeFromLink: jasmine.Spy;
 
   const canOpen = async (url = '/auth/login') => {
     const guard = TestBed.inject(LandingOnlyGuard);
@@ -16,8 +18,10 @@ describe('LandingOnlyGuard', () => {
   };
 
   beforeEach(() => {
+    resumeFromLink = jasmine.createSpy('resumeFromLink').and.returnValue(true);
     TestBed.configureTestingModule({
       providers: [
+        { provide: PlanIntentRedirectService, useValue: { resumeFromLink } },
         provideZonelessChangeDetection(),
         provideRouter([]),
         {
@@ -50,5 +54,31 @@ describe('LandingOnlyGuard', () => {
       expect(result instanceof UrlTree).withContext(env).toBeTrue();
       expect(router.serializeUrl(result as UrlTree)).withContext(env).toBe('/');
     }
+  });
+
+  it('enlace del recordatorio con sesión de admin abierta: guarda el plan para abrir su compra', async () => {
+    environment = 'STORE_ADMIN';
+    const guard = TestBed.inject(LandingOnlyGuard);
+    const params = new Map([
+      ['plan', 'emprendedor'],
+      ['cycle', 'annual'],
+    ]);
+    const queryParamMap = { get: (k: string) => params.get(k) ?? null };
+    const result = await firstValueFrom(
+      guard.canActivate(
+        { queryParamMap } as never,
+        { url: '/auth/login?plan=emprendedor&cycle=annual' } as RouterStateSnapshot,
+      ),
+    );
+    expect(result instanceof UrlTree).toBeTrue();
+    expect(resumeFromLink).toHaveBeenCalledWith(queryParamMap);
+  });
+
+  it('no toca el plan en otras rutas de auth ni en contextos landing', async () => {
+    environment = 'STORE_ADMIN';
+    await canOpen('/auth/register?plan=emprendedor');
+    environment = 'VENDIX_LANDING';
+    await canOpen('/auth/login?plan=emprendedor');
+    expect(resumeFromLink).not.toHaveBeenCalled();
   });
 });

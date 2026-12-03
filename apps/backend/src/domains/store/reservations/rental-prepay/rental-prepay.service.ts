@@ -23,7 +23,15 @@ import { shouldRecordCashMovement } from '../../cash-registers/movements/cash-mo
 import { MovementsService } from '../../cash-registers/movements/movements.service';
 import { SessionsService } from '../../cash-registers/sessions/sessions.service';
 import { toCents } from '../../service-deposits/utils/service-deposit-math';
+import {
+  isPlanSale,
+  planLineName,
+  planShowsGroupSize,
+  type PlanPriceMode,
+  type PlanProductFields,
+} from '../service-plans/service-plan-pricing.util';
 import { publicPaymentUrl, resolveStorePublicOrigin } from '../../../../common/utils/store-public-origin.util';
+import { markPlanLine } from '../../orders/utils/plan-line-price.util';
 
 type Tx = Prisma.TransactionClient;
 
@@ -1024,23 +1032,34 @@ export class RentalPrepayService {
   }): Promise<number> {
     const product = await this.prisma.products.findFirst({
       where: { id: booking.product_id },
-      select: { name: true },
+      select: {
+        name: true,
+        service_pricing_type: true,
+        requires_booking: true,
+        requires_station: true,
+        rental_pricing_mode: true,
+        plan_price_mode: true,
+        plan_min_pax: true,
+        plan_max_pax: true,
+        plan_departure_mode: true,
+      },
     });
     const unitPrice = Number(booking.quoted_amount ?? 0);
+    const line = await this.rentalLineName(booking, product, unitPrice);
+    const item = {
+      product_id: booking.product_id,
+      product_variant_id: booking.product_variant_id ?? undefined,
+      booking_id: booking.id,
+      product_name: line.name,
+      quantity: 1,
+      unit_price: unitPrice,
+      total_price: unitPrice,
+    };
     const created = await this.ordersService.create(
       {
         customer_id: booking.customer_id ?? undefined,
-        items: [
-          {
-            product_id: booking.product_id,
-            product_variant_id: booking.product_variant_id ?? undefined,
-            booking_id: booking.id,
-            product_name: product?.name || 'Alquiler',
-            quantity: 1,
-            unit_price: unitPrice,
-            total_price: unitPrice,
-          },
-        ],
+        // r4 P1-1: a plan line takes the plan price as its shelf price (inclusive tax inside).
+        items: [line.isPlan ? markPlanLine(item, unitPrice) : item],
         subtotal: unitPrice,
         total_amount: unitPrice,
         internal_notes: `Reserva ${booking.booking_number}`,
@@ -1054,6 +1073,45 @@ export class RentalPrepayService {
       select: { order_id: true },
     });
     return linked?.order_id ?? (created as { id: number }).id;
+  }
+
+  /**
+   * r2 P1-1: a plan hold names its line like every other channel
+   * («X (4 personas × $850.000)» / «X (paquete para 4 personas)»). The frozen
+   * `quoted_amount` is the plan total, so the per-person unit is total ÷ people.
+   */
+  private async rentalLineName(
+    booking: { id: number; product_variant_id: number | null },
+    product:
+      | (PlanProductFields & {
+          name: string | null;
+          plan_price_mode: string | null;
+          plan_min_pax?: number | null;
+          plan_max_pax?: number | null;
+          plan_departure_mode?: string | null;
+        })
+      | null,
+    total: number,
+  ): Promise<{ name: string; isPlan: boolean }> {
+    const name = product?.name || 'Alquiler';
+    if (!product) return { name, isPlan: false };
+    const variant = booking.product_variant_id
+      ? await this.prisma.product_variants.findFirst({
+          where: { id: booking.product_variant_id },
+          select: { service_pricing_type: true },
+        })
+      : null;
+    if (!isPlanSale(product, variant)) return { name, isPlan: false };
+    const pax = await this.prisma.bookings.findFirst({
+      where: { id: booking.id },
+      select: { pax_adults: true, pax_children: true, departure_id: true },
+    });
+    const totalPax = (pax?.pax_adults ?? 0) + (pax?.pax_children ?? 0);
+    if (totalPax <= 0) return { name, isPlan: true };
+    const priceMode: PlanPriceMode = product.plan_price_mode === 'per_person' ? 'per_person' : 'per_group';
+    const unitPrice = priceMode === 'per_person' ? Math.round((total / totalPax) * 100) / 100 : total;
+    const groupSized = planShowsGroupSize(product, pax?.departure_id ?? null);
+    return { name: planLineName(name, { priceMode, totalPax, unitPrice, groupSized }), isPlan: true };
   }
 
   /** `payment.received` of the sale payment (cash/bank/Wompi accounting, never the wallet). */

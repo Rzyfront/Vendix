@@ -86,6 +86,12 @@
   &:active {
     transform: translateY(1px);
   }
+
+  &:focus-visible {
+    outline: 2px solid var(--color-text-primary);
+    /* Inside the button: the phone cap uses overflow:hidden. */
+    outline-offset: -2px;
+  }
 }
 
 .arrival-banner__btn--primary {
@@ -98,6 +104,11 @@
   }
 }
 
+/* Short "Ver N" label is phone-only. */
+.arrival-banner__label--short {
+  display: none;
+}
+
 .arrival-banner__btn--ghost {
   background: transparent;
   color: var(--color-text-primary);
@@ -106,5 +117,85 @@
 
   &:hover {
     background: var(--color-warning-light);
+  }
+}
+
+/*
+ * Phones: hard cap of 60px at rest (padding, border and the X included).
+ * Sizes are in px so a larger root font cannot grow the row past the cap.
+ * Title and secondary line stay on one line each, truncated with an ellipsis.
+ */
+@media (max-width: 640px) {
+  .arrival-banner {
+    box-sizing: border-box;
+    max-height: 60px;
+    overflow: hidden;
+  }
+
+  .arrival-banner__inner {
+    padding: 8px 4px 8px 12px;
+    gap: 8px;
+  }
+
+  .arrival-banner__icon {
+    width: 28px;
+    height: 28px;
+  }
+
+  .arrival-banner__title {
+    font-size: 13px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .arrival-banner__sub {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .arrival-banner__actions {
+    gap: 4px;
+  }
+
+  .arrival-banner__btn {
+    min-height: 40px;
+    white-space: nowrap;
+    font-size: 12px;
+    padding: 0 10px;
+  }
+
+  /*
+   * Very narrow screens (< 260px): the primary button caps its width and
+   * truncates its label with an ellipsis, so the row always leaves room for
+   * the X and the 60px container's overflow never clips it.
+   * 168px = inner padding 16 + icon 28 + gaps 20 + X 40 + 64 for the text.
+   */
+  .arrival-banner__btn--primary {
+    min-width: 40px;
+    max-width: max(40px, calc(100vw - 168px));
+    overflow: hidden;
+  }
+
+  .arrival-banner__label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .arrival-banner__label--long {
+    display: none;
+  }
+
+  .arrival-banner__label--short {
+    display: inline;
+  }
+
+  .arrival-banner__btn--ghost {
+    flex-shrink: 0;
+    min-width: 40px;
+    justify-content: center;
+    padding: 0;
+    border-color: transparent;
   }
 }

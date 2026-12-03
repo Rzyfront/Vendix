@@ -1218,6 +1218,8 @@ model stores {
   // SaaS Subscription (one per store)
   subscription                  store_subscriptions?
   subscription_payment_methods  subscription_payment_methods[]
+  // Cuotas de IA T7 — recargas pagas de tokens (R10, R18, R23, R28).
+  ai_topups                     store_ai_topups[]
   inventory_valuation_snapshots inventory_valuation_snapshots[]
   fiscal_status_audit_log       fiscal_status_audit_log[]
 
@@ -2396,6 +2398,8 @@ model products {
   /// Tamaño de grupo admitido (pax totales = adultos + niños).
   plan_min_pax                   Int?
   plan_max_pax                   Int?
+  /// Cómo se cobra el paquete: per_group = precio único del paquete, per_person = precio base por persona.
+  plan_price_mode                plan_price_mode_enum             @default(per_group)
   /// Ficha informativa del plan.
   plan_includes                  String?                          @db.Text
   plan_excludes                  String?                          @db.Text
@@ -13076,6 +13080,27 @@ model subscription_plans {
   /// QUI-1093: how many STORE_ADMIN device sessions of one store may be open
   /// at the same time. NULL = unlimited (default for every existing plan).
   max_concurrent_sessions Int?
+  /// AI pool (cuotas-ia-planes F1): one AI token allowance per store shared
+  /// by every AI use of the store. Tier = badge ('esencial' | 'potenciada' |
+  /// 'turbo'); tokens per billing month. Week (35 %) and 5 h (10 %) are
+  /// derived in code, rounded down. Defaults = Esencial. 0 = no AI.
+  ai_tier                 String                          @default("esencial") @db.VarChar(16)
+  ai_monthly_tokens       Int                             @default(50000000)
+  /// Tax percentage charged on top of the plan price (0-100). Default 0: every
+  /// plan was exempt when the column landed (migration 20270121100000). Not
+  /// wired into subscription invoicing yet: the billing service still emits
+  /// tax_amount 0 with the VAT-excluded line (art. 476 ET).
+  tax_rate_pct            Decimal                         @default(0) @db.Decimal(5, 2)
+  /// Terms and conditions shown and accepted at checkout. NULL/empty = the plan
+  /// has no terms and checkout asks for nothing.
+  terms_text              String?                         @db.Text
+  /// Version of terms_text; bumps by one every time the text changes. Stored
+  /// with each acceptance in subscription_terms_acceptances.
+  terms_version           Int                             @default(0)
+  /// API plan: sells API access only. The AI token pool (aiPoolLimitsFromPlan)
+  /// gives it zero tokens; the plan admin rejects saving it with AI on.
+  is_api_plan             Boolean                         @default(false)
+  terms_acceptances       subscription_terms_acceptances[]
   sort_order              Int                             @default(0)
   is_default              Boolean                         @default(false)
   plan_group_code         String?                         @db.VarChar(64)
@@ -13102,6 +13127,25 @@ model subscription_plans {
   @@index([plan_type, state])
   @@index([is_promotional, promo_priority])
   @@index([plan_group_code])
+}
+
+/// Who accepted which version of a plan's terms and when (checkout commit).
+/// Append-only audit log.
+model subscription_terms_acceptances {
+  id              Int                @id @default(autoincrement())
+  plan_id         Int
+  store_id        Int
+  organization_id Int?
+  user_id         Int?
+  terms_version   Int
+  /// SHA-256 of the exact text accepted, so a later edit cannot be confused
+  /// with what the user read.
+  terms_hash      String             @db.VarChar(64)
+  accepted_at     DateTime           @default(now()) @db.Timestamp(6)
+  plan            subscription_plans @relation(fields: [plan_id], references: [id], onDelete: Restrict)
+
+  @@index([store_id, accepted_at])
+  @@index([plan_id, terms_version])
 }
 
 /// Matriz de accesos por plan (odd/tasks/planes-matriz-accesos.md). Una fila
@@ -13375,6 +13419,37 @@ model subscription_payment_methods {
   @@index([store_id, state])
   @@index([store_subscription_id, is_default])
   @@index([store_id, provider_payment_source_id], map: "idx_spm_store_psid")
+}
+
+/// Cuotas de IA T7 (R10, R18, R23, R28) — paid AI token top-ups.
+/// Each row is one purchase: tokens are credited only once the charge is
+/// confirmed (state=paid) and expire 30 days after their own purchase.
+/// Consumption draws from the earliest-expiring paid row first.
+model store_ai_topups {
+  id                     Int       @id @default(autoincrement())
+  store_id               Int
+  store_subscription_id  Int?
+  tokens_purchased       Int
+  tokens_used            Int       @default(0)
+  amount                 Decimal   @db.Decimal(12, 2)
+  currency               String    @default("COP") @db.VarChar(3)
+  /// pending | paid | failed | reversed (paid, then voided/refunded/charged back)
+  state                  String    @default("pending") @db.VarChar(16)
+  idempotency_key        String    @db.VarChar(128)
+  reference              String    @unique @db.VarChar(128)
+  gateway_transaction_id String?   @db.VarChar(64)
+  payment_method_id      Int?
+  failure_reason         String?   @db.Text
+  purchased_at           DateTime? @db.Timestamp(6)
+  expires_at             DateTime? @db.Timestamp(6)
+  metadata               Json?
+  created_at             DateTime  @default(now()) @db.Timestamp(6)
+  updated_at             DateTime  @default(now()) @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict)
+
+  @@unique([store_id, idempotency_key])
+  @@index([store_id, state, expires_at])
 }
 
 model subscription_events {
@@ -17297,6 +17372,12 @@ enum service_plan_departure_mode_enum {
   both
 }
 
+/// Cómo se cobra un plan: precio único del paquete o precio por persona.
+enum plan_price_mode_enum {
+  per_group
+  per_person
+}
+
 /// QUI-1060: estado de una salida fija de un plan.
 enum service_plan_departure_status_enum {
   open
@@ -17314,6 +17395,8 @@ model service_plan_departures {
   capacity       Int
   seats_sold     Int                                @default(0)
   price_override Decimal?                           @db.Decimal(12, 2)
+  /// Hora de salida (HH:mm) de una salida fija de un paquete por horas. NULL = sin hora.
+  departure_time String?                            @db.VarChar(5)
   status         service_plan_departure_status_enum @default(open)
   notes          String?                            @db.Text
   created_at     DateTime                           @default(now()) @db.Timestamptz(6)
@@ -18090,6 +18173,8 @@ model workflow_ai_usage {
   prompt_tokens     Int      @default(0)
   completion_tokens Int      @default(0)
   total_tokens      Int      @default(0)
+  /// T5 (R21): internal USD cost of the call (0 = unknown). Never shown to the store.
+  cost_usd          Decimal  @default(0) @db.Decimal(12, 8)
   /// success | failed | skipped_quota
   status            String   @db.VarChar(20)
   created_at        DateTime @default(now()) @db.Timestamp(6)

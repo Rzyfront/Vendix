@@ -75,3 +75,35 @@ describe('EcommerceReservationsController - cancelar desde Mis reservas', () => 
     expect(result).toEqual({ success: true, data: { id: 77, status: 'cancelled' } });
   });
 });
+
+describe('EcommerceReservationsController - reserva directa desde la tienda (NO-GO #1519 P1-1)', () => {
+  function buildController(create: jest.Mock) {
+    return new EcommerceReservationsController(
+      {} as any,
+      { create } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+  }
+
+  it('marca la reserva como directa de la tienda para que un plan se rechace sin tomar cupos', async () => {
+    const create = jest.fn().mockResolvedValue({ id: 5 });
+    await buildController(create).createBooking({ user: { id: 1 } }, {
+      product_id: 200, date: '2099-02-10', pax_adults: 2, pax_children: 1, departure_id: 2,
+    } as any);
+
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ customer_id: 1, product_id: 200, channel: 'ecommerce', pax_adults: 2, departure_id: 2 }),
+      { storefrontDirect: true },
+    );
+  });
+
+  it('el rechazo del plan llega al cliente sin respuesta de éxito', async () => {
+    const create = jest.fn().mockRejectedValue(Object.assign(new Error('plan'), { errorCode: 'SERVICE_PLAN_029' }));
+    await expect(
+      buildController(create).createBooking({ user: { id: 1 } }, { product_id: 200, date: '2099-02-10' } as any),
+    ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_029' });
+  });
+});

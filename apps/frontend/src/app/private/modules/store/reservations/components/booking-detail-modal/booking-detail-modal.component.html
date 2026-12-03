@@ -318,6 +318,42 @@
           </div>
         }
 
+        <!-- Plan: group, return and itinerary (S15) -->
+        @if (planPaxLabel() || planItinerary()) {
+          <div class="deposit-block" data-test="plan-detail">
+            <div class="deposit-head">
+              <span class="info-label">
+                <app-icon name="users" [size]="13"></app-icon>
+                Plan reservado
+              </span>
+            </div>
+            @if (planPaxLabel()) {
+              <p class="deposit-hint" data-test="plan-pax">Personas: {{ planPaxLabel() }}</p>
+            }
+            @if (planReturnDate(); as returnDate) {
+              <p class="deposit-hint" data-test="plan-return">Regreso: {{ itineraryDate(returnDate) }}</p>
+            }
+            @if (planItinerary(); as plan) {
+              @for (day of plan.itinerary; track day.day_number) {
+                @if (day.activities.length > 0) {
+                  <div class="plan-task-row">
+                    <div class="plan-task-main">
+                      <span class="plan-task-title">
+                        Día {{ day.day_number }}@if (day.date) { · {{ itineraryDate(day.date) }} }
+                      </span>
+                      @for (a of day.activities; track $index) {
+                        <span class="deposit-hint">
+                          @if (a.start_time) { {{ a.start_time }} · }{{ a.title }}
+                        </span>
+                      }
+                    </div>
+                  </div>
+                }
+              }
+            }
+          </div>
+        }
+
         <!-- Plan tasks (QUI-1060 F3) -->
         @if (planTasks().length > 0) {
           <div class="deposit-block">

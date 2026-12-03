@@ -11,6 +11,7 @@ import { InventoryModule } from '../inventory/inventory.module';
 import { MenusModule } from '../menus/menus.module';
 import { RecipesModule } from '../recipes/recipes.module';
 import { ReservationsModule } from '../reservations/reservations.module';
+import { ServiceAllocationModule } from '../reservations/service-allocation.module';
 import { ServiceStationsModule } from '../service-stations/service-stations.module';
 import { BulkImportController } from './bulk-import.controller';
 import { BulkImportService } from './services/bulk-import.service';
@@ -44,6 +45,8 @@ import { MembershipsBulkImportHandler } from './handlers/memberships-bulk-import
     MenusModule,
     RecipesModule,
     ReservationsModule,
+    // ServicePlansService (plan configuration of imported services).
+    ServiceAllocationModule,
     ServiceStationsModule,
   ],
   controllers: [BulkImportController],

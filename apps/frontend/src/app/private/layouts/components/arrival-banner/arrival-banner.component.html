@@ -1,4 +1,4 @@
-@if (pendingArrivals().length > 0) {
+@if (showBanner()) {
   <div class="arrival-banner" role="status" aria-live="polite">
     <div class="arrival-banner__inner">
       <div class="arrival-banner__icon">
@@ -38,15 +38,21 @@
             (click)="attend(pendingArrivals()[0])"
           >
             <app-icon name="user-check" [size]="16"></app-icon>
-            Atender ahora
+            <span class="arrival-banner__label">Atender ahora</span>
           </button>
         } @else {
           <button
             type="button"
             class="arrival-banner__btn arrival-banner__btn--primary"
             [routerLink]="['/admin/reservations']"
+            [attr.aria-label]="'Ver ' + count() + ' en sala de espera'"
           >
-            Ver {{ count() }} en sala de espera
+            <span class="arrival-banner__label arrival-banner__label--long">
+              Ver {{ count() }} en sala de espera
+            </span>
+            <span class="arrival-banner__label arrival-banner__label--short">
+              Ver {{ count() }}
+            </span>
           </button>
         }
 
@@ -56,6 +62,16 @@
             class="arrival-banner__btn arrival-banner__btn--ghost"
             (click)="dismiss(pendingArrivals()[0])"
             aria-label="Descartar llegada"
+          >
+            <app-icon name="x" [size]="14"></app-icon>
+          </button>
+        } @else {
+          <button
+            type="button"
+            class="arrival-banner__btn arrival-banner__btn--ghost"
+            (click)="hideCurrent()"
+            aria-label="Ocultar aviso de llegadas"
+            title="Ocultar hasta que llegue otro cliente"
           >
             <app-icon name="x" [size]="14"></app-icon>
           </button>

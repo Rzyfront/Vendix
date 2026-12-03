@@ -1,0 +1,275 @@
+:host {
+  display: block;
+}
+
+/* Mobile-first: the base styles ARE the compact phone layout. */
+.dismissible-banner {
+  --db-tone: var(--color-primary);
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 4px;
+  /* px, not rem: a larger root font must not grow the 60px resting row. */
+  padding: 8px 4px 8px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--db-tone) 25%, transparent);
+  background: color-mix(in srgb, var(--db-tone) 7%, var(--color-surface));
+  color: var(--color-text-primary);
+}
+
+/* Hard cap at rest: 60px including padding, border and the X. */
+.dismissible-banner--rest {
+  max-height: 60px;
+  overflow: hidden;
+}
+
+.dismissible-banner--info {
+  --db-tone: var(--color-info);
+}
+.dismissible-banner--warning {
+  --db-tone: var(--color-warning);
+}
+.dismissible-banner--danger {
+  --db-tone: var(--color-error);
+}
+
+.dismissible-banner__icon {
+  order: 1;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  border-radius: 8px;
+  color: var(--db-tone);
+  background: color-mix(in srgb, var(--db-tone) 12%, transparent);
+}
+
+.dismissible-banner__text {
+  order: 2;
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dismissible-banner__title,
+.dismissible-banner__summary {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dismissible-banner__text--action {
+  align-self: stretch;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dismissible-banner__text--action:hover .dismissible-banner__title {
+  text-decoration: underline;
+}
+
+.dismissible-banner__text--action:focus-visible {
+  outline: 2px solid var(--db-tone);
+  outline-offset: 2px;
+}
+
+.dismissible-banner__title {
+  font-size: 0.8125rem;
+  line-height: 18px;
+  font-weight: 600;
+}
+
+.dismissible-banner__summary {
+  font-size: 0.75rem;
+  line-height: 16px;
+  color: var(--color-text-secondary);
+}
+
+.dismissible-banner--expanded .dismissible-banner__title {
+  white-space: normal;
+}
+
+.dismissible-banner__actions {
+  order: 7;
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.dismissible-banner--expanded .dismissible-banner__actions {
+  display: flex;
+  flex-basis: 100%;
+  padding-left: 2.25rem;
+}
+
+.dismissible-banner__actions:empty {
+  display: none !important;
+}
+
+/*
+ * Phone-only short CTA for critical notices, shown at rest between the
+ * text and "Ver más". Same 40px row height, so the 60px cap holds.
+ */
+.dismissible-banner__primary {
+  order: 3;
+  display: none;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.dismissible-banner--critical.dismissible-banner--rest
+  .dismissible-banner__primary {
+  display: flex;
+}
+
+.dismissible-banner__primary:empty {
+  display: none !important;
+}
+
+/*
+ * The projected [bannerPrimary] CTA belongs to the caller's template, so
+ * its look lives in the global stylesheet (src/styles.scss, section
+ * "Dismissible banner: [bannerPrimary]") instead of ::ng-deep.
+ */
+
+.dismissible-banner__toggle,
+.dismissible-banner__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 40px;
+  height: 40px;
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dismissible-banner__toggle {
+  order: 4;
+}
+.dismissible-banner__close {
+  order: 5;
+}
+
+.dismissible-banner__toggle:hover,
+.dismissible-banner__close:hover {
+  background: color-mix(in srgb, var(--db-tone) 10%, transparent);
+  color: var(--color-text-primary);
+}
+
+.dismissible-banner__toggle:focus-visible,
+.dismissible-banner__close:focus-visible,
+.dismissible-banner__forever:focus-visible {
+  outline: 2px solid var(--db-tone);
+  outline-offset: 2px;
+}
+
+.dismissible-banner__more {
+  order: 6;
+  flex-basis: 100%;
+  padding: 0 0.5rem 0.25rem 2.25rem;
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+}
+
+.dismissible-banner__detail {
+  margin: 0 0 0.375rem;
+  color: var(--color-text-secondary);
+}
+
+.dismissible-banner__options {
+  display: flex;
+  align-items: center;
+  min-height: 2.5rem;
+}
+
+.dismissible-banner__forever {
+  min-height: 2.5rem;
+  padding: 0 0.25rem;
+  border: 0;
+  background: transparent;
+  color: var(--db-tone);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.dismissible-banner__note {
+  font-size: 0.75rem;
+  color: var(--color-text-secondary);
+}
+
+/* Desktop: same banner, lighter; actions inline and labelled toggle. */
+@media (min-width: 641px) {
+  /* The 60px cap is a phone requirement; desktop never clips CTAs. */
+  .dismissible-banner--rest {
+    max-height: none;
+  }
+
+  .dismissible-banner {
+    padding: 0.375rem 0.5rem 0.375rem 1rem;
+    column-gap: 0.75rem;
+  }
+
+  .dismissible-banner__summary {
+    font-size: 0.8125rem;
+  }
+
+  /* Desktop shows the full projected actions instead. */
+  .dismissible-banner--critical.dismissible-banner--rest
+    .dismissible-banner__primary {
+    display: none;
+  }
+
+  .dismissible-banner__actions {
+    order: 3;
+    display: flex;
+  }
+
+  .dismissible-banner--expanded .dismissible-banner__actions {
+    flex-basis: auto;
+    padding-left: 0;
+  }
+
+  .dismissible-banner__toggle {
+    order: 4;
+    padding: 0 0.5rem;
+  }
+  .dismissible-banner__close {
+    order: 5;
+  }
+  .dismissible-banner__more {
+    order: 7;
+  }
+
+  /* Undo Tailwind's sr-only: the label is visible on desktop. */
+  .dismissible-banner__toggle-label {
+    position: static;
+    width: auto;
+    height: auto;
+    padding: 0;
+    margin: 0;
+    overflow: visible;
+    clip: auto;
+    white-space: nowrap;
+  }
+}

@@ -19,7 +19,8 @@ import { EnvironmentSwitchService } from './environment-switch.service';
 import { StreamTicketService } from './stream-ticket.service';
 import { LoginDto } from './dto/login.dto';
 import { LoginCustomerDto } from './dto/login-customer.dto';
-import { RegisterOwnerDto } from './dto/register-owner.dto';
+import { RegisterOwnerDto, IntendedPlanDto } from './dto/register-owner.dto';
+import { IntendedPlanService } from './services/intended-plan.service';
 import { RegisterCustomerDto } from './dto/register-customer.dto';
 import { RegisterStaffDto } from './dto/register-staff.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
@@ -48,6 +49,7 @@ export class AuthController {
     private readonly environmentSwitchService: EnvironmentSwitchService,
     private readonly streamTicketService: StreamTicketService,
     private readonly responseService: ResponseService,
+    private readonly intendedPlanService: IntendedPlanService,
   ) {}
 
   @Post('register-owner')
@@ -341,6 +343,84 @@ export class AuthController {
     } catch (error) {
       return this.responseService.error(
         error.message || 'Error al actualizar la configuración',
+        error.response?.message || error.message,
+        error.status || 400,
+      );
+    }
+  }
+
+  @Put('intended-plan')
+  async saveIntendedPlan(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: IntendedPlanDto,
+  ) {
+    try {
+      const intent = await this.intendedPlanService.save(req.user.id, dto);
+      return this.responseService.success(
+        intent,
+        'Plan elegido guardado exitosamente',
+      );
+    } catch (error) {
+      return this.responseService.error(
+        error.message || 'Error al guardar el plan elegido',
+        error.response?.message || error.message,
+        error.status || 400,
+      );
+    }
+  }
+
+  @Get('intended-plan')
+  async getIntendedPlan(@Req() req: AuthenticatedRequest) {
+    try {
+      const intent = await this.intendedPlanService.get(req.user.id);
+      return this.responseService.success(
+        intent,
+        'Plan elegido obtenido exitosamente',
+      );
+    } catch (error) {
+      return this.responseService.error(
+        error.message || 'Error al obtener el plan elegido',
+        error.response?.message || error.message,
+        error.status || 400,
+      );
+    }
+  }
+
+  @Get('intended-plan/stores')
+  async listIntendedPlanStores(@Req() req: AuthenticatedRequest) {
+    try {
+      const roles = (req.user.user_roles ?? [])
+        .map((ur) => ur.roles?.name)
+        .filter((name): name is string => !!name);
+      const stores = await this.intendedPlanService.listPurchaseStores(
+        req.user.id,
+        roles,
+      );
+      return this.responseService.success(
+        stores,
+        'Tiendas obtenidas exitosamente',
+      );
+    } catch (error) {
+      return this.responseService.error(
+        error.message || 'Error al obtener las tiendas',
+        error.response?.message || error.message,
+        error.status || 400,
+      );
+    }
+  }
+
+  @Delete('intended-plan')
+  @HttpCode(HttpStatus.OK)
+  async clearIntendedPlan(@Req() req: AuthenticatedRequest) {
+    try {
+      await this.intendedPlanService.clear(req.user.id);
+      return this.responseService.success(
+        null,
+        'Plan elegido eliminado exitosamente',
+      );
+    } catch (error) {
+      return this.responseService.error(
+        error.message || 'Error al eliminar el plan elegido',
         error.response?.message || error.message,
         error.status || 400,
       );

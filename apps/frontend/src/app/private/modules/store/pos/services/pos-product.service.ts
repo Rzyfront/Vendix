@@ -92,6 +92,8 @@ export interface Product {
   // QUI-970 — the backend list already exposes this; the scheduler
   // modal and the pre-pay guard read it to offer/require a station.
   requires_station?: boolean;
+  /** `station_rate`: a rental charged at the station rate, never a plan (`isBookedPlan`). */
+  rental_pricing_mode?: string | null;
   booking_mode?: 'free_booking' | 'provider_required' | string | null;
   is_eligible_for_home_service?: boolean;
   service_duration_minutes?: number | null;
@@ -235,6 +237,11 @@ export interface SearchFilters {
    * scoped products query; the POS sends it explicitly for clarity.
    */
   is_sellable?: boolean;
+  /**
+   * POS order editor: hide service plans, which cannot be added to an existing
+   * order (SERVICE_PLAN_030). Only sent when true.
+   */
+  exclude_plans?: boolean;
   /**
    * Orden por defecto de la grilla del POS: antepone los productos marcados
    * como destacados (`is_featured`). Sólo se envía en la carga sin búsqueda ni
@@ -495,6 +502,10 @@ export class PosProductService {
 
     if (filters.is_sellable !== undefined) {
       query.is_sellable = filters.is_sellable ? 'true' : 'false';
+    }
+
+    if (filters.exclude_plans) {
+      query.exclude_plans = 'true';
     }
 
     // Orden por defecto de la grilla (destacados → más vendidos). Se serializa
@@ -911,6 +922,7 @@ export class PosProductService {
         product_type: product.product_type || 'physical',
         requires_booking: product.requires_booking === true,
         requires_station: product.requires_station === true,
+        rental_pricing_mode: product.rental_pricing_mode ?? null,
         booking_mode: product.booking_mode || null,
         is_eligible_for_home_service: product.is_eligible_for_home_service === true,
         service_duration_minutes: product.service_duration_minutes || null,

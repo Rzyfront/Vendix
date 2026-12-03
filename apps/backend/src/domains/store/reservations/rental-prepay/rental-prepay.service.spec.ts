@@ -10,6 +10,7 @@ import { PaymentLinksService } from '../../payment-links/payment-links.service';
 import { SessionsService } from '../../cash-registers/sessions/sessions.service';
 import { MovementsService } from '../../cash-registers/movements/movements.service';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { planLineShelfPrice } from '../../orders/utils/plan-line-price.util';
 
 (RequestContextService.getStoreId as jest.Mock) = jest.fn().mockReturnValue(1);
 (RequestContextService.getUserId as jest.Mock) = jest.fn().mockReturnValue(9);
@@ -482,7 +483,30 @@ describe('RentalPrepayService', () => {
         }),
         9,
       );
+      expect(planLineShelfPrice(ordersService.create.mock.calls[0][0].items[0])).toBeNull();
       expect(tx.payments.create).toHaveBeenCalledWith({ data: expect.objectContaining({ order_id: 556 }) });
+    });
+
+    it('un plan por persona abre la orden con el total del plan y la etiqueta de personas (r2 P1-1)', async () => {
+      const planBooking = { order_id: null, quoted_amount: '3400000', pax_adults: 3, pax_children: 1 };
+      const { service, tx, ordersService, booking } = build({ booking: planBooking });
+      tx.products.findFirst.mockResolvedValue({
+        name: 'Pasa Día',
+        service_pricing_type: 'package',
+        requires_booking: true,
+        requires_station: true,
+        rental_pricing_mode: 'fixed_price',
+        plan_price_mode: 'per_person',
+      });
+      tx.bookings.findFirst
+        .mockResolvedValueOnce({ ...booking })
+        .mockResolvedValue({ ...booking, order_id: 556 });
+      await service.settlePaidRequest(paidEvent());
+      const line = ordersService.create.mock.calls[0][0].items[0];
+      expect(line).toMatchObject({ booking_id: 77, quantity: 1, unit_price: 3400000, total_price: 3400000 });
+      expect(line.product_name).toMatch(/^Pasa Día \(4 personas × \$\s?850\.000\)$/);
+      // r4 P1-1: the plan price is the line's shelf price (an included VAT stays inside it).
+      expect(planLineShelfPrice(line)).toBe(3400000);
     });
 
     it('ignora solicitudes de otros propósitos (el anticipo sigue su camino)', async () => {

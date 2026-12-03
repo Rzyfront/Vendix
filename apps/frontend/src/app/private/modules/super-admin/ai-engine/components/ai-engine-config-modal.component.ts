@@ -42,6 +42,51 @@ import {
   SelectorOption,
 } from '../../../../../shared/components/index';
 
+/**
+ * T5 (R21): the engine prices a call with `settings.pricing` (USD per 1k
+ * tokens) only when the provider did not report its cost. The modal shows it
+ * per million tokens, the unit providers publish.
+ */
+export function pricingPerMillion(settings?: Record<string, any> | null): {
+  price_input_per_m: number | null;
+  price_output_per_m: number | null;
+} {
+  const perMillion = (value: unknown) =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0
+      ? Number((value * 1000).toFixed(6))
+      : null;
+  return {
+    price_input_per_m: perMillion(settings?.['pricing']?.input_per_1k),
+    price_output_per_m: perMillion(settings?.['pricing']?.output_per_1k),
+  };
+}
+
+/**
+ * Writes the per-million prices back as `pricing.input_per_1k` /
+ * `output_per_1k`, keeping any other pricing key (cache rates). Empty fields
+ * remove their rate; an empty `pricing` is removed.
+ */
+export function applyPricingPerMillion(
+  settings: Record<string, any>,
+  inputPerMillion: unknown,
+  outputPerMillion: unknown,
+): void {
+  const pricing: Record<string, unknown> = { ...(settings['pricing'] ?? {}) };
+  const perThousand = (value: unknown) => {
+    if (value === null || value === undefined || value === '') return null;
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 0 ? Number((n / 1000).toFixed(10)) : null;
+  };
+  const input = perThousand(inputPerMillion);
+  const output = perThousand(outputPerMillion);
+  if (input === null) delete pricing['input_per_1k'];
+  else pricing['input_per_1k'] = input;
+  if (output === null) delete pricing['output_per_1k'];
+  else pricing['output_per_1k'] = output;
+  if (Object.keys(pricing).length > 0) settings['pricing'] = pricing;
+  else delete settings['pricing'];
+}
+
 @Component({
   selector: 'app-ai-engine-config-modal',
   standalone: true,
@@ -221,6 +266,28 @@ import {
               type="number"
               placeholder="1024"
               [control]="form.get('max_tokens')"
+              [disabled]="isSubmitting()"
+            ></app-input>
+          </div>
+
+          <!-- Precio por modelo (T5, R21): respaldo cuando el proveedor no informa el costo -->
+          <div class="grid grid-cols-2 gap-4">
+            <app-input
+              formControlName="price_input_per_m"
+              label="Precio entrada (US$ / 1 M tokens)"
+              type="number"
+              placeholder="0.27"
+              [control]="form.get('price_input_per_m')"
+              [disabled]="isSubmitting()"
+              helpText="Solo si el proveedor no informa el costo"
+            ></app-input>
+
+            <app-input
+              formControlName="price_output_per_m"
+              label="Precio salida (US$ / 1 M tokens)"
+              type="number"
+              placeholder="1.10"
+              [control]="form.get('price_output_per_m')"
               [disabled]="isSubmitting()"
             ></app-input>
           </div>
@@ -469,6 +536,8 @@ export class AIEngineConfigModalComponent implements OnChanges {
     api_key_ref: [''],
     temperature: [null],
     max_tokens: [null],
+    price_input_per_m: [null as number | null, [Validators.min(0)]],
+    price_output_per_m: [null as number | null, [Validators.min(0)]],
     embedding_model: [''],
     dimensions: [null],
     encoding_format: [''],
@@ -569,6 +638,7 @@ export class AIEngineConfigModalComponent implements OnChanges {
         api_key_ref: '',
         temperature: c.settings?.temperature ?? null,
         max_tokens: c.settings?.maxTokens ?? null,
+        ...pricingPerMillion(c.settings),
         is_default: c.is_default,
         is_active: c.is_active,
         thinking: c.settings?.thinking ?? false,
@@ -591,6 +661,7 @@ export class AIEngineConfigModalComponent implements OnChanges {
         api_key_ref: '',
         temperature: p.settings?.temperature ?? null,
         max_tokens: p.settings?.maxTokens ?? null,
+        ...pricingPerMillion(p.settings),
         is_default: false,
         is_active: p.is_active,
         thinking: p.settings?.thinking ?? false,
@@ -622,6 +693,11 @@ export class AIEngineConfigModalComponent implements OnChanges {
     } else {
       delete settings['maxTokens'];
     }
+    applyPricingPerMillion(
+      settings,
+      raw.price_input_per_m,
+      raw.price_output_per_m,
+    );
     settings['thinking'] = !!raw.thinking;
     settings['supports_vision'] = !!raw.supports_vision;
     const modelType = (raw.model_type || 'text') as AIModelType;
@@ -684,6 +760,8 @@ export class AIEngineConfigModalComponent implements OnChanges {
       api_key_ref: '',
       temperature: null,
       max_tokens: null,
+      price_input_per_m: null,
+      price_output_per_m: null,
       embedding_model: '',
       dimensions: null,
       encoding_format: '',

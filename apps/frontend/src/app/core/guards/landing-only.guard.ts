@@ -8,6 +8,7 @@ import {
 } from '@angular/router';
 import { Observable, of } from 'rxjs';
 import { ConfigFacade } from '../store/config/config.facade';
+import { PlanIntentRedirectService } from '../services/plan-intent-redirect.service';
 
 /**
  * Guard that restricts access to LANDING app types only.
@@ -26,6 +27,7 @@ import { ConfigFacade } from '../store/config/config.facade';
 export class LandingOnlyGuard implements CanActivate {
   private configFacade = inject(ConfigFacade);
   private router = inject(Router);
+  private planIntentRedirect = inject(PlanIntentRedirectService);
 
   private readonly ALLOWED_APP_TYPES = [
     'VENDIX_LANDING',
@@ -40,7 +42,7 @@ export class LandingOnlyGuard implements CanActivate {
   private readonly ALWAYS_ALLOWED_ROUTES = ['/auth/verify-email'];
 
   canActivate(
-    _route: ActivatedRouteSnapshot,
+    route: ActivatedRouteSnapshot,
     state: RouterStateSnapshot,
   ): Observable<boolean | UrlTree> {
     const appConfig = this.configFacade.getCurrentConfig();
@@ -62,6 +64,12 @@ export class LandingOnlyGuard implements CanActivate {
     // Check if current app type is a LANDING type
     if (this.ALLOWED_APP_TYPES.includes(environment)) {
       return of(true);
+    }
+
+    // Plan reminder e-mail (`/auth/login?plan=&cycle=`) opened with an admin
+    // session already open: keep the plan so the panel opens its checkout.
+    if (state.url.startsWith('/auth/login')) {
+      this.planIntentRedirect.resumeFromLink(route.queryParamMap);
     }
 
     // Not a LANDING app type - redirect to home

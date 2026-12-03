@@ -18,6 +18,7 @@ import { VexPresenceStore } from '../../state/vex-presence.store';
 import { VexAnalysisCodeComponent } from '../vex-blocks/vex-analysis-code/vex-analysis-code.component';
 import { VexScriptRunComponent } from '../vex-blocks/vex-script-run/vex-script-run.component';
 import { VEX_COPY } from '../../vex-copy';
+import { isVexPendingPlaceholder } from '../../state/vex-presence.state';
 import { VEXI_RESTART_LABEL } from '../../../../../../core/store/vexi/vexi-user-copy.utils';
 import {
   VexBlockInteraction,
@@ -110,7 +111,10 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
                 }
               }
             </div>
-          } @else {
+          } @else if (!isPendingPlaceholder(message)) {
+            <!-- An answer with nothing to show yet is not drawn: the status
+                 line above the composer already says «Pensando» with the
+                 animated mark, so no second avatar or loader here. -->
             <div
               class="flex items-start gap-3 min-w-0 rounded-2xl transition-colors"
               [class]="
@@ -126,12 +130,6 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
                 class="w-7 h-7 object-contain shrink-0"
               />
               <div class="flex-1 min-w-0 flex flex-col gap-3">
-                @if (presence.speaking_message_id() === message.id) {
-                  <p class="inline-flex items-center gap-1.5 text-xs font-semibold text-primary-on-tint">
-                    <app-icon name="volume-2" [size]="14" />
-                    {{ copy.reading_aloud }}
-                  </p>
-                }
                 @if (message.tool_steps?.length) {
                   <vendix-vex-tool-trace [steps]="message.tool_steps ?? []" />
                 }
@@ -238,55 +236,33 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
                     </app-button>
                   }
                 }
-                @if (
-                  message.streaming &&
-                  (message.content || message.blocks?.length) &&
-                  !message.error
-                ) {
-                  <p
-                    class="inline-flex items-center gap-1.5 text-xs text-text-secondary"
-                    aria-hidden="true"
-                  >
-                    <span class="w-1.5 h-1.5 rounded-full bg-text-secondary motion-safe:animate-pulse"></span>
-                    {{ copy.still_writing }}
-                  </p>
-                }
-                @if (
-                  message.streaming &&
-                  !message.content &&
-                  !message.blocks?.length
-                ) {
-                  <app-spinner
-                    size="sm"
-                    color="text-text-secondary"
-                    [attr.aria-label]="threadCopy.writing"
-                  ></app-spinner>
-                }
+                <!-- While the answer streams, the status line says «Respondiendo»
+                     (and the tool trace shows its own progress): no «sigue
+                     escribiendo» or spinner repeated here. -->
                 @if (!message.streaming && message.content.trim()) {
                   <div class="flex items-center gap-2 pt-0.5">
                     <button
                       type="button"
                       [class]="
-                        store.speaking_message_id() === message.id
+                        isReading(message)
                           ? 'min-h-8 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--color-primary)] bg-[rgba(var(--color-primary-rgb),0.12)] text-xs font-medium text-[var(--color-primary)] transition-colors'
                           : 'min-h-8 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] text-xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors'
                       "
-                      [attr.aria-pressed]="
-                        store.speaking_message_id() === message.id
-                      "
+                      [attr.aria-pressed]="isReading(message)"
                       [attr.aria-label]="
                         store.loading_audio_message_id() === message.id
                           ? 'Cancelar generación de audio'
-                          : store.speaking_message_id() === message.id
+                          : isReading(message)
                             ? 'Detener lectura de este mensaje'
                             : 'Escuchar este mensaje'
                       "
-                      (click)="store.toggleListenMessage(message)"
+                      data-testid="vex-message-listen"
+                      (click)="toggleListen(message)"
                     >
                       @if (store.loading_audio_message_id() === message.id) {
                         <app-icon name="loader-2" [size]="14" [spin]="true" />
                         <span>Generando audio…</span>
-                      } @else if (store.speaking_message_id() === message.id) {
+                      } @else if (isReading(message)) {
                         <app-icon name="square" [size]="12" />
                         <span>Detener</span>
                       } @else {
@@ -331,8 +307,9 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
             </app-button>
           </div>
         }
-        <!-- Progress and «Detener» live only in the composer (presence chip
-             + stop button): a second copy here ate the phone screen. -->
+        <!-- Turn progress and the turn's «Detener» live only in the composer
+             (status line + stop button): a second copy here ate the phone
+             screen. The read-aloud «Detener» is the message's own button. -->
       </div>
     </div>
     <ng-template #compacted_divider>
@@ -366,7 +343,6 @@ export class VexThreadComponent {
   private readonly settings = inject(StoreSettingsFacade);
   /** Zone follow-up dates are shown and edited in. */
   protected readonly timezone = computed(() => this.settings.timezone());
-  protected readonly copy = VEX_COPY.presence;
   protected readonly followupCopy = VEX_COPY.followup;
   protected readonly threadCopy = VEX_COPY.thread;
   protected readonly restartLabel = VEXI_RESTART_LABEL;
@@ -414,6 +390,31 @@ export class VexThreadComponent {
     } finally {
       document.body.removeChild(area);
     }
+  }
+
+  protected readonly isPendingPlaceholder = isVexPendingPlaceholder;
+
+  /**
+   * The message whose audio sounds, by any path (its «Escuchar», voice mode or
+   * a voice receipt): its button turns into the only «Detener» on screen.
+   */
+  protected isReading(message: VexMessage): boolean {
+    return (
+      this.store.speaking_message_id() === message.id ||
+      this.presence.speaking_message_id() === message.id
+    );
+  }
+
+  protected toggleListen(message: VexMessage): void {
+    if (
+      this.presence.speaking_message_id() === message.id &&
+      this.store.speaking_message_id() !== message.id
+    ) {
+      // Read by a path the store does not track per message (voice receipt).
+      this.store.stopAudio();
+      return;
+    }
+    this.store.toggleListenMessage(message);
   }
 
   openAttachment(handle: string): void {

@@ -2171,6 +2171,34 @@ html:has(body > .waybox-modal:not([hidden])) body {
   height: auto !important;
 }
 
+/* ── Dismissible banner: [bannerPrimary] ──
+   Short CTA projected by callers of `app-dismissible-banner` (e.g. «Pagar»,
+   «Activar»). It lives in the caller's template, so its look is global
+   instead of `::ng-deep`. `--db-tone` comes from the banner's tone class.
+   40px tall: the 60px phone cap holds. */
+.dismissible-banner__primary [bannerPrimary] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  min-width: 40px;
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 10px;
+  background: var(--db-tone);
+  color: var(--color-text-on-primary, #fff);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+.dismissible-banner__primary [bannerPrimary]:focus-visible {
+  outline: 2px solid var(--db-tone);
+  outline-offset: 2px;
+}
+
 /* ── Vendix AI Style ──
    Va al final a propósito: debe quedar después de `@tailwind base` (el preflight
    resetea el fondo de <button>) y de las utilidades. Ver

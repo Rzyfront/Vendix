@@ -8,6 +8,7 @@ import {
   PricingCardPlan,
   PricingCardSelectEvent,
 } from '../../shared/components/pricing-card/pricing-card.component';
+import { aiPlanBadgeLevel } from '../../shared/components/ai-plan-badge/ai-plan-badge.component';
 import { PlanComparisonTableComponent } from './components/plan-comparison-table/plan-comparison-table.component';
 import { Meta, Title } from '@angular/platform-browser';
 import { applyMarketingPageMetadata, MARKETING_PAGES, marketingOrigin } from '../marketing-page-metadata';
@@ -162,6 +163,9 @@ export class PricingComponent {
     const inCycle = all.filter((p) => normalizePricingCycle(p.billing_cycle) === this.cycle());
     return inCycle.length > 0 ? inCycle : all;
   });
+
+  /** cuotas-ia-planes (R5/R6): AI badge of each card; `null` = no badge (R33). */
+  readonly aiBadgeLevel = aiPlanBadgeLevel;
 
   setCycle(cycle: PricingCycle): void {
     this.cycle.set(cycle);

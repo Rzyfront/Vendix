@@ -7885,12 +7885,18 @@ export class OrderFlowService {
    * de pasarela no se reversan por API porque el dinero se queda en la tienda
    * (saldo a favor o retención de una reserva cancelada). Por defecto, igual
    * que siempre.
+   *
+   * `options.autoReleaseReason` (llamadores internos automáticos, nunca HTTP):
+   * la cancelación no la pidió una persona (p. ej. pago rechazado por la
+   * pasarela). Las reservas que libera quedan anotadas en el historial
+   * (`bookings_auto_released`) para que un pago tardío las recupere; las que
+   * cancela una persona nunca vuelven solas.
    */
   async cancelOrder(
     orderId: number,
     dto: CancelOrderDto,
     force = false,
-    options: { keepGatewayFunds?: boolean } = {},
+    options: { keepGatewayFunds?: boolean; autoReleaseReason?: string } = {},
   ) {
     const order = await this.getOrder(orderId);
     assertNoActiveFinancialSplit(order);
@@ -8185,6 +8191,16 @@ export class OrderFlowService {
         skipWithDeposit: true,
       });
       keptBookingsWithDeposit = bookingOutcome?.keptWithDeposit ?? [];
+      if (options.autoReleaseReason && bookingOutcome?.cancelled.length) {
+        await this.orderHistoryService?.record(tx, {
+          orderId,
+          storeId: freshOrder.store_id,
+          organizationId: freshOrder.stores?.organization_id,
+          type: 'bookings_auto_released',
+          source: 'system',
+          payload: { booking_ids: bookingOutcome.cancelled, reason: options.autoReleaseReason },
+        });
+      }
 
       // Winner (ADR-13): cancel pending attempts plus EVERY received leg
       // (`succeeded`/`captured`) — the cash legs the cash-out just returned

@@ -27,6 +27,16 @@ import {
 } from '../../../../../../core/services/wompi-checkout.service';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { markdownToHtml } from '../../../../../../shared/utils/markdown.util';
+import {
+  AiPlanBadgeComponent,
+  aiPlanBadgeLevel,
+} from '../../../../../../shared/components/ai-plan-badge/ai-plan-badge.component';
+import { PlanIntentService } from '../../../../../../core/services/plan-intent.service';
+import {
+  CheckoutOutcome,
+  parseCheckoutOrigin,
+  resolveCheckoutOutcome,
+} from './checkout-origin.util';
 
 // S2.1 — Map backend coupon validation `reason` codes to user-facing
 // Spanish copy. Kept inline (rather than i18n keys) to match the existing
@@ -79,6 +89,7 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
     ReactiveFormsModule,
     StickyHeaderComponent,
     AddressFormFieldsComponent,
+    AiPlanBadgeComponent,
   ],
   template: `
     <div class="w-full space-y-6">
@@ -239,6 +250,12 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
                         </span>
                       }
                     </div>
+                    <!-- cuotas-ia-planes (R5/R6): AI level of the plan being bought -->
+                    @if (selectedPlanAiBadge(); as aiLevel) {
+                      <div class="flex">
+                        <app-ai-plan-badge [nivel]="aiLevel" />
+                      </div>
+                    }
                     @if (sp.description) {
                       <p class="text-xs md:text-sm text-text-secondary leading-relaxed">{{ sp.description }}</p>
                     }
@@ -714,6 +731,29 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
                 </div>
               }
 
+              @if (planTerms(); as terms) {
+                <div class="space-y-2" data-testid="checkout-plan-terms">
+                  <p class="text-xs font-semibold text-text-primary">
+                    Términos y condiciones del plan
+                  </p>
+                  <div
+                    class="max-h-48 overflow-y-auto rounded-lg border border-border bg-surface p-3 text-xs text-text-secondary leading-relaxed whitespace-pre-line"
+                  >{{ terms.text }}</div>
+                  <label class="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      [checked]="termsAccepted()"
+                      (change)="toggleTerms($event)"
+                      data-testid="checkout-plan-terms-checkbox"
+                      class="w-4 h-4 rounded border-border text-primary focus:ring-primary shrink-0"
+                    />
+                    <span class="text-xs text-text-secondary leading-tight">
+                      Leí y acepto los términos y condiciones del plan.
+                    </span>
+                  </label>
+                </div>
+              }
+
               <label class="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
@@ -738,6 +778,7 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
                   [loading]="committing()"
                   [disabled]="
                     (chargeNow() > 0 && !noRefundAcknowledged()) ||
+                    (!!planTerms() && !termsAccepted()) ||
                     (billingFormVisible() && !billingProfileValid()) ||
                     committing()
                   "
@@ -854,6 +895,11 @@ export class CheckoutComponent implements OnInit {
   private facade = inject(SubscriptionFacade);
   private subscriptionService = inject(StoreSubscriptionService);
   private toastService = inject(ToastService);
+  private planIntent = inject(PlanIntentService);
+  /** S7: where the person came from (`?from=onboarding|login`); null keeps the old behavior. */
+  private readonly origin = parseCheckoutOrigin(
+    this.route.snapshot.queryParamMap.get('from'),
+  );
   private wompiCheckoutService = inject(WompiCheckoutService);
 
   readonly preview = signal<CheckoutPreviewResponse | null>(null);
@@ -861,8 +907,12 @@ export class CheckoutComponent implements OnInit {
   readonly committing = signal(false);
   readonly hasError = signal(false);
   readonly selectedPlan = signal<SubscriptionPlan | null>(null);
+  /** cuotas-ia-planes (R5/R6): AI badge of the plan being bought; `null` = none (R33). */
+  readonly selectedPlanAiBadge = computed(() => aiPlanBadgeLevel(this.selectedPlan()));
   // G8 — checkbox obligatorio de aceptación de política de no-reembolso.
   readonly noRefundAcknowledged = signal(false);
+  /** Plan terms checkbox; required only when the plan has terms. */
+  readonly termsAccepted = signal(false);
 
   // ── Datos fiscales del adquiriente ──────────────────────────────────────
   // Vendix emite factura electrónica por cada cobro, así que la organización
@@ -1124,6 +1174,16 @@ export class CheckoutComponent implements OnInit {
     return md.trim() ? markdownToHtml(md) : '';
   });
 
+  /**
+   * Terms of the TARGET plan, read from the preview (its own text or the
+   * platform default). Never from the plan listing: promotional or redeemed
+   * plans are not listed, and the commit would be rejected without the box.
+   */
+  readonly planTerms = computed<{ text: string; version: number } | null>(() => {
+    const terms = this.preview()?.terms;
+    const text = terms?.text?.trim() ?? '';
+    return text ? { text, version: terms?.version ?? 0 } : null;
+  });
   readonly freePlan = computed(() => this.preview()?.free_plan ?? null);
   readonly proration = computed(() => this.preview()?.proration ?? null);
   readonly invoice = computed(() => this.preview()?.invoice ?? null);
@@ -1466,6 +1526,11 @@ export class CheckoutComponent implements OnInit {
     this.couponControl.reset('');
   }
 
+  toggleTerms(event: Event): void {
+    const target = event.target as HTMLInputElement | null;
+    this.termsAccepted.set(!!target?.checked);
+  }
+
   toggleAck(event: Event): void {
     const target = event.target as HTMLInputElement | null;
     this.noRefundAcknowledged.set(!!target?.checked);
@@ -1510,6 +1575,13 @@ export class CheckoutComponent implements OnInit {
       return;
     }
 
+    // Plan terms apply to every plan that has them, free ones included.
+    const terms = this.planTerms();
+    if (terms && !this.termsAccepted()) {
+      this.toastService.error('Debes aceptar los términos y condiciones del plan');
+      return;
+    }
+
     // Datos fiscales del adquiriente: si el cobro va a existir y aún no hay
     // perfil completo, sin esto la factura electrónica se rechaza después de
     // gastar un consecutivo.
@@ -1538,6 +1610,7 @@ export class CheckoutComponent implements OnInit {
         acknowledgedAt,
         couponCode,
         this.buildBillingProfile(),
+        terms ? { accepted: this.termsAccepted(), version: terms.version } : undefined,
       )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -1620,6 +1693,7 @@ export class CheckoutComponent implements OnInit {
     this.paymentSucceeded.set(false);
     await this.wompiCheckoutService.openWidget(config, {
       onApproved: () => {
+        this.applyOutcome('approved');
         this.paymentSucceeded.set(true);
         this.committing.set(false);
         // Always refresh first; the response might already be `active` if
@@ -1636,9 +1710,23 @@ export class CheckoutComponent implements OnInit {
       onDeclined: () => {
         this.committing.set(false);
         this.facade.loadCurrent();
-        this.toastService.error(
-          'El pago fue rechazado. Intenta con otro método de pago.',
-        );
+        if (this.origin === 'onboarding') {
+          // The paid change is reverted (backend restores the trial) and the
+          // person lands in the panel with a retry notice.
+          this.cancelThenApplyOutcome('declined');
+          return;
+        }
+        const declinedToast = () =>
+          this.toastService.error(
+            'El pago fue rechazado. Intenta con otro método de pago.',
+          );
+        if (this.origin === 'login') {
+          // A retried trial conversion goes back to the 14-day trial (P1):
+          // tell the person instead of the generic declined toast.
+          this.revertThenApplyLoginOutcome('declined', declinedToast, declinedToast);
+          return;
+        }
+        declinedToast();
       },
       onPending: () => {
         // PSE/transferencia in-flight — backend awaits webhook, do NOT cancel
@@ -1648,6 +1736,7 @@ export class CheckoutComponent implements OnInit {
         this.committing.set(false);
         this.facade.loadCurrent();
         this.facade.pollSubscriptionUntilActive({ invoiceId });
+        if (this.applyOutcome('pending')) return;
         this.toastService.info(
           'Pago pendiente de confirmación. Verificando…',
         );
@@ -1662,6 +1751,21 @@ export class CheckoutComponent implements OnInit {
         // True abandonment — wipe the pending change server-side so the
         // subscription returns to its previous state. If the HTTP call
         // fails, fall back to the cron's 60-minute reconciler.
+        if (this.origin === 'onboarding') {
+          this.cancelThenApplyOutcome('closed');
+          return;
+        }
+        if (this.origin === 'login') {
+          this.revertThenApplyLoginOutcome(
+            'closed',
+            () => this.toastService.info('Cambio cancelado'),
+            () =>
+              this.toastService.warning(
+                'No pudimos limpiar el cambio. Se eliminará automáticamente en unos minutos.',
+              ),
+          );
+          return;
+        }
         this.subscriptionService.cancelPendingChange().subscribe({
           next: () => {
             this.facade.loadCurrent();
@@ -1681,6 +1785,67 @@ export class CheckoutComponent implements OnInit {
         this.toastService.error(
           'No se pudo abrir el widget de pago. Intenta de nuevo.',
         );
+      },
+    });
+  }
+
+  /**
+   * S7 — applies the origin-specific effect of a payment outcome. Returns true
+   * when a notice replaced the checkout's own message and navigation.
+   */
+  private applyOutcome(outcome: CheckoutOutcome, revertedTo: string | null = null): boolean {
+    const effect = resolveCheckoutOutcome(this.origin, outcome, revertedTo);
+    if (effect.clearIntent) this.planIntent.clearEverywhere();
+    if (!effect.notice) return false;
+    if (effect.notice.severity === 'warning') {
+      this.toastService.warning(effect.notice.message, undefined, 8000);
+    } else {
+      this.toastService.info(effect.notice.message, undefined, 8000);
+    }
+    if (effect.navigateTo) void this.router.navigateByUrl(effect.navigateTo);
+    return true;
+  }
+
+  /**
+   * From the login (P1): reverts the pending change and, when the store went
+   * back to the trial, shows the trial notice; otherwise keeps the old toasts.
+   * When the revert call fails (e.g. the webhook already reverted it), the
+   * reloaded subscription state decides.
+   */
+  private revertThenApplyLoginOutcome(
+    outcome: CheckoutOutcome,
+    onReverted: () => void,
+    onRevertFailed: () => void,
+  ): void {
+    const notify = (revertedTo: string | null, fallback: () => void) => {
+      if (!this.applyOutcome(outcome, revertedTo)) fallback();
+    };
+    this.subscriptionService.cancelPendingChange().subscribe({
+      next: (res) => {
+        this.facade.loadCurrent();
+        notify(res?.reverted_to_state ?? null, onReverted);
+      },
+      error: () => {
+        this.facade.loadCurrent();
+        this.subscriptionService.getCurrent().subscribe({
+          next: (res) => notify(res?.data?.state ?? null, onRevertFailed),
+          error: () => onRevertFailed(),
+        });
+      },
+    });
+  }
+
+  /** Reverts the pending paid change (trial is restored server-side), then notifies. */
+  private cancelThenApplyOutcome(outcome: CheckoutOutcome): void {
+    this.subscriptionService.cancelPendingChange().subscribe({
+      next: () => {
+        this.facade.loadCurrent();
+        this.applyOutcome(outcome);
+      },
+      error: () => {
+        // The cron reconciler reverts it later; the notice is still accurate.
+        this.facade.loadCurrent();
+        this.applyOutcome(outcome);
       },
     });
   }

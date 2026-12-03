@@ -4,6 +4,7 @@ import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import {
   SubscriptionPlan,
+  CurrentSubscription,
   Invoice,
   CheckoutPreviewResponse,
   PaymentMethod,
@@ -112,6 +113,11 @@ export class StoreSubscriptionService {
     return `${environment.apiUrl}/store/subscriptions${endpoint ? '/' + endpoint : ''}`;
   }
 
+  /** Current subscription of the store in context (GET /store/subscriptions/current). */
+  getCurrent(): Observable<ApiResponse<CurrentSubscription | null>> {
+    return this.http.get<ApiResponse<CurrentSubscription | null>>(this.getApiUrl('current'));
+  }
+
   getPlans(): Observable<ApiResponse<SubscriptionPlan[]>> {
     return this.http.get<ApiResponse<SubscriptionPlan[]>>(this.getApiUrl('plans'));
   }
@@ -202,6 +208,7 @@ export class StoreSubscriptionService {
     noRefundAcknowledgedAt?: string,
     couponCode?: string,
     billingProfile?: BillingProfile,
+    terms?: { accepted: boolean; version: number },
   ): Observable<ApiResponse<any>> {
     const body: Record<string, number | string | boolean> = {
       planId: Number(planId),
@@ -227,6 +234,12 @@ export class StoreSubscriptionService {
     const payload: Record<string, unknown> = { ...body };
     if (billingProfile) {
       payload['billing_profile'] = billingProfile;
+    }
+    // Plan terms: only sent when the plan has terms (the backend requires the
+    // current version then and records the acceptance).
+    if (terms) {
+      payload['terms_accepted'] = terms.accepted;
+      payload['terms_version'] = terms.version;
     }
     return this.http.post<ApiResponse<any>>(
       this.getApiUrl('checkout/commit'),

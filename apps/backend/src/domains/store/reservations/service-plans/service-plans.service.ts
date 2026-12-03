@@ -4,6 +4,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '@common/context/request-context.service';
 import { resolveStoreTimezone, localDateString } from '@common/utils/store-timezone.util';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { PLAN_TAX_SELECT, planAmountWithTaxes } from './plan-tax.util';
 import { BusinessHoursService } from '../business-hours/business-hours.service';
 import {
   CreatePlanActivityDto,
@@ -16,11 +17,19 @@ import { assertPlanDurationKeepsActivities } from './service-plan-duration.util'
 import { supplierContactLine } from './service-plan-tasks.util';
 import { buildPublicItinerary, compareActivities, type PublicItineraryDay } from './service-plan-itinerary.util';
 import {
-  findOverlappingTiers,
+  isGroupPackage,
+  isMultiDayPlan,
   isPlanProduct,
+  planDaysOf,
+  planLineName,
+  planShowsGroupSize,
   planReturnDate,
   resolvePlanPrice,
+  isPlanSale,
+  planUnitPriceOf,
   type PlanPaxTier,
+  type PlanVariantFields,
+  type PlanPriceMode,
 } from './service-plan-pricing.util';
 
 /** Campos del producto que la reserva de un plan necesita. */
@@ -31,8 +40,17 @@ export interface PlanBookingProduct {
   plan_departure_mode: 'fixed' | 'on_demand' | 'both' | null;
   plan_min_pax: number | null;
   plan_max_pax: number | null;
-  /** QUI-1090 (S5): precio del plan cuando no tiene tramos por grupo. */
+  /** Precio del plan: por paquete completo o por persona (`per_group` si falta). */
+  plan_price_mode?: PlanPriceMode | null;
+  /** Duración: decide si el paquete es de varios días o por horas/minutos. */
+  service_duration_minutes?: number | null;
+  service_duration_unit?: string | null;
+  /** Precio base del plan (unitario: del paquete o por persona según `plan_price_mode`). */
   base_price?: Prisma.Decimal | number | string | null;
+  /** Offer fields: the plan unit price is what the product sells at without plans. */
+  is_on_sale?: boolean | null;
+  sale_price?: Prisma.Decimal | number | string | null;
+  requires_booking?: boolean | null;
 }
 
 /** Lo que la reserva de un plan guarda: fechas, salida, grupo y precio del paquete. */
@@ -44,8 +62,16 @@ export interface PlanBookingResolution {
   paxAdults: number;
   paxChildren: number;
   totalPax: number;
+  /** Total del paquete para el grupo (precio de la línea). */
   price: number;
-  priceSource: 'tier' | 'departure_override' | 'base';
+  /** Precio unitario (por persona en `per_person`, del paquete en `per_group`). */
+  unitPrice: number;
+  priceMode: PlanPriceMode;
+  priceSource: 'departure_override' | 'base';
+  /** HH:mm de la salida elegida (paquetes por horas); null sin salida u hora. */
+  departureTime: string | null;
+  /** r5 P3-1: the line says «(paquete para N personas)» only when the group matters. */
+  groupSized: boolean;
 }
 
 const PLAN_PRODUCT_SELECT = {
@@ -57,6 +83,12 @@ const PLAN_PRODUCT_SELECT = {
   plan_departure_mode: true,
   plan_min_pax: true,
   plan_max_pax: true,
+  plan_price_mode: true,
+  service_duration_minutes: true,
+  service_duration_unit: true,
+  requires_booking: true,
+  requires_station: true,
+  rental_pricing_mode: true,
 } as const;
 
 type ActivityRow = {
@@ -105,6 +137,7 @@ type DepartureRow = {
   capacity: number;
   seats_sold: number;
   price_override: Prisma.Decimal | null;
+  departure_time?: string | null;
   status: 'open' | 'closed' | 'cancelled';
   notes: string | null;
 };
@@ -152,6 +185,8 @@ export class ServicePlansService {
     return {
       product_id: product.id,
       is_plan: isPlanProduct(product),
+      is_multi_day: isMultiDayPlan(product),
+      plan_price_mode: product.plan_price_mode ?? 'per_group',
       plan_duration_days: product.plan_duration_days,
       plan_duration_nights: product.plan_duration_nights,
       plan_departure_mode: product.plan_departure_mode,
@@ -167,38 +202,16 @@ export class ServicePlansService {
   // Tramos de precio por tamaño de grupo
   // ---------------------------------------------------------------------------
 
-  /** Reemplaza todos los tramos del plan. Valida min ≤ max y que no se solapen. */
+  /**
+   * @deprecated Group-size tiers were retired (the plan price is the service price, per
+   * person or per package). r4 P3-5: only an empty list is accepted, to delete old tiers;
+   * new tiers are rejected (SERVICE_PLAN_031) so nobody configures prices with no effect.
+   */
   async replacePaxPrices(productId: number, tiers: PlanPaxTierDto[]) {
     await this.findPackageProduct(productId);
-    for (const tier of tiers) {
-      if (tier.min_pax > tier.max_pax) throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_003);
-    }
-    const overlap = findOverlappingTiers(tiers);
-    if (overlap) {
-      const [a, b] = overlap;
-      throw new VendixHttpException(
-        ErrorCodes.SERVICE_PLAN_002,
-        `Los tramos ${tiers[a].min_pax}-${tiers[a].max_pax} y ${tiers[b].min_pax}-${tiers[b].max_pax} personas se solapan.`,
-      );
-    }
+    if (tiers.length > 0) throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_031);
     const storeId = this.requireStoreId();
-    const now = new Date();
-    await this.prisma.$transaction(async (tx) => {
-      await tx.service_plan_pax_prices.deleteMany({ where: { store_id: storeId, product_id: productId } });
-      if (tiers.length > 0) {
-        await tx.service_plan_pax_prices.createMany({
-          data: tiers.map((t) => ({
-            store_id: storeId,
-            product_id: productId,
-            min_pax: t.min_pax,
-            max_pax: t.max_pax,
-            price: new Prisma.Decimal(t.price),
-            created_at: now,
-            updated_at: now,
-          })),
-        });
-      }
-    });
+    await this.prisma.service_plan_pax_prices.deleteMany({ where: { store_id: storeId, product_id: productId } });
     const saved = await this.prisma.service_plan_pax_prices.findMany({
       where: { product_id: productId },
       orderBy: { min_pax: 'asc' },
@@ -222,6 +235,7 @@ export class ServicePlansService {
         departure_date: new Date(`${date}T00:00:00.000Z`),
         capacity: dto.capacity,
         price_override: dto.price_override != null ? new Prisma.Decimal(dto.price_override) : null,
+        departure_time: dto.departure_time ?? null,
         notes: dto.notes ?? null,
       },
     });
@@ -254,6 +268,7 @@ export class ServicePlansService {
     if (dto.price_override !== undefined) {
       data.price_override = dto.price_override === null ? null : new Prisma.Decimal(dto.price_override);
     }
+    if (dto.departure_time !== undefined) data.departure_time = dto.departure_time;
     if (dto.notes !== undefined) data.notes = dto.notes;
 
     const storeId = this.requireStoreId();
@@ -280,7 +295,7 @@ export class ServicePlansService {
   /** Agrega una actividad al final de su día. */
   async createActivity(productId: number, dto: CreatePlanActivityDto) {
     const product = await this.findPackageProduct(productId);
-    this.assertActivityDay(dto.day_number, product.plan_duration_days);
+    this.assertActivityDay(dto.day_number, this.itineraryDays(product));
     const title = this.requireTitle(dto.title);
     const owner = await this.resolveActivityOwner(dto, null);
     const storeId = this.requireStoreId();
@@ -312,7 +327,7 @@ export class ServicePlansService {
     const data: Prisma.service_plan_activitiesUpdateManyMutationInput = { updated_at: new Date() };
 
     if (dto.day_number !== undefined && dto.day_number !== current.day_number) {
-      this.assertActivityDay(dto.day_number, product.plan_duration_days);
+      this.assertActivityDay(dto.day_number, this.itineraryDays(product));
       data.day_number = dto.day_number;
       data.sort_order = await this.nextSortOrder(productId, dto.day_number);
     }
@@ -399,7 +414,7 @@ export class ServicePlansService {
     const product = booking.product;
     if (!product || !isPlanProduct(product)) return null;
 
-    const days = product.plan_duration_days as number;
+    const days = this.itineraryDays(product) as number;
     const start = this.dateOnly(booking.date);
     const end = booking.end_date ? this.dateOnly(booking.end_date) : planReturnDate(start, days);
     const activities = await this.prisma.service_plan_activities.findMany({
@@ -414,7 +429,7 @@ export class ServicePlansService {
       start_date: start,
       end_date: end,
       duration_days: days,
-      duration_nights: product.plan_duration_nights ?? null,
+      duration_nights: isMultiDayPlan(product) ? (product.plan_duration_nights ?? null) : null,
       pax_adults: adults,
       pax_children: children,
       total_pax: adults == null && children == null ? null : (adults ?? 0) + (children ?? 0),
@@ -439,7 +454,7 @@ export class ServicePlansService {
    * tiene horarios y el día pedido no tiene ningún bloque, la salida no se
    * ofrece. Sin horarios configurados no se bloquea nada.
    */
-  private async assertStoreOpenOn(product_id: number, date: string): Promise<void> {
+  async assertStoreOpenOn(product_id: number, date: string): Promise<void> {
     const product = await this.prisma.products.findFirst({
       where: { id: product_id },
       select: { store_id: true },
@@ -465,6 +480,8 @@ export class ServicePlansService {
       departure_id?: number | null;
       pax_adults?: number | null;
       pax_children?: number | null;
+      /** Chosen variant (its price and pricing type); omit for the product itself. */
+      variant?: PlanVariantFields | null;
     },
   ): Promise<PlanBookingResolution> {
     const mode = product.plan_departure_mode ?? 'on_demand';
@@ -480,6 +497,7 @@ export class ServicePlansService {
 
     let date = input.date.slice(0, 10);
     let override: number | null = null;
+    let departureTime: string | null = null;
     // QUI-1060 — a fecha libre la reserva caía en cualquier día, incluso uno
     // cerrado. Solo se valida cuando la tienda tiene horarios configurados:
     // sin configuración no hay "día no laboral" que hacer valer.
@@ -493,25 +511,22 @@ export class ServicePlansService {
       if (date !== departureDate) throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_014);
       date = departureDate;
       override = departure.price_override != null ? Number(departure.price_override) : null;
+      departureTime = departure.departure_time ?? null;
     }
 
-    const tiers = await this.prisma.service_plan_pax_prices.findMany({
-      where: { product_id: product.id },
-      orderBy: { min_pax: 'asc' },
-    });
     const priced = resolvePlanPrice({
-      tiers: tiers.map((t) => this.mapTier(t)),
+      priceMode: product.plan_price_mode ?? 'per_group',
       totalPax,
       minPax: product.plan_min_pax,
       maxPax: product.plan_max_pax,
       departureOverride: override,
-      basePrice: product.base_price != null ? Number(product.base_price) : null,
+      basePrice: planUnitPriceOf(product, input.variant ?? null),
     });
     if (!priced.ok) {
-      if (priced.reason === 'no_tier') {
+      if (priced.reason === 'no_price') {
         throw new VendixHttpException(
           ErrorCodes.SERVICE_PLAN_009,
-          `No hay una tarifa del plan para ${totalPax} ${totalPax === 1 ? 'persona' : 'personas'}.`,
+          'El plan no tiene un precio configurado: define el precio del servicio.',
         );
       }
       throw new VendixHttpException(
@@ -520,7 +535,8 @@ export class ServicePlansService {
       );
     }
 
-    const returnDate = planReturnDate(date, product.plan_duration_days ?? 1);
+    // Un paquete por horas o minutos es de un solo día: la fecha de regreso es la de salida.
+    const returnDate = isMultiDayPlan(product) ? planReturnDate(date, planDaysOf(product) ?? 1) : date;
     const endDate = returnDate === date ? null : returnDate;
     const sentEnd = input.end_date ? input.end_date.slice(0, 10) : null;
     if (sentEnd && sentEnd !== returnDate) throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_015);
@@ -533,7 +549,95 @@ export class ServicePlansService {
       paxChildren,
       totalPax,
       price: priced.price,
+      unitPrice: priced.unitPrice,
+      priceMode: priced.priceMode,
       priceSource: priced.source,
+      departureTime,
+      groupSized: planShowsGroupSize(product, departureId),
+    };
+  }
+
+  /**
+   * Rejects (SERVICE_PLAN_008) when a departure has fewer seats left than `pax`. A read-only
+   * pre-check for channels that charge before the booking takes the seats (online checkout).
+   */
+  async assertDepartureSeats(productId: number, departureId: number, pax: number): Promise<void> {
+    const departure = await this.findDeparture(productId, departureId);
+    this.assertSeatsLeft(Math.max(departure.capacity - departure.seats_sold, 0), pax);
+  }
+
+  private assertSeatsLeft(seatsLeft: number, pax: number): void {
+    if (pax <= seatsLeft) return;
+    throw new VendixHttpException(
+      ErrorCodes.SERVICE_PLAN_008,
+      `No quedan cupos suficientes en este evento: ${seatsLeft === 1 ? 'queda 1 cupo' : `quedan ${seatsLeft} cupos`}.`,
+    );
+  }
+
+  /**
+   * Cotización para el panel y el POS: misma resolución que la reserva (`resolveBooking` →
+   * `resolvePlanPrice`), con la misma forma de respuesta que la cotización pública. Sin fecha
+   * ni evento cotiza para hoy; con evento y sin fecha usa la fecha del evento. Con evento,
+   * además comprueba que al grupo le quepan cupos.
+   */
+  async quote(
+    productId: number,
+    dto: {
+      date?: string | null;
+      departure_id?: number | null;
+      pax_adults: number;
+      pax_children?: number | null;
+      product_variant_id?: number | null;
+    },
+  ) {
+    const product = await this.prisma.products.findFirst({
+      where: { id: productId, state: { not: 'archived' } },
+      select: {
+        ...PLAN_PRODUCT_SELECT,
+        name: true,
+        base_price: true,
+        is_on_sale: true,
+        sale_price: true,
+        product_tax_assignments: PLAN_TAX_SELECT,
+      },
+    });
+    if (!product) throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
+    const variant = dto.product_variant_id
+      ? await this.prisma.product_variants.findFirst({
+          where: { id: dto.product_variant_id, product_id: product.id },
+          select: { service_pricing_type: true, price_override: true, is_on_sale: true, sale_price: true },
+        })
+      : null;
+    if (dto.product_variant_id && !variant) throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
+    if (!isPlanSale(product, variant)) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_001, SERVICE_PLAN_NOT_PACKAGE_MESSAGE);
+    }
+    const departureId = dto.departure_id ?? null;
+    let date = dto.date ? dto.date.slice(0, 10) : null;
+    let seatsLeft: number | null = null;
+    if (departureId != null) {
+      const departure = await this.findDeparture(product.id, departureId);
+      seatsLeft = Math.max(departure.capacity - departure.seats_sold, 0);
+      date = date ?? this.dateOnly(departure.departure_date);
+    }
+    const resolved = await this.resolveBooking(product, {
+      date: date ?? (await this.storeToday()),
+      departure_id: departureId,
+      pax_adults: dto.pax_adults,
+      pax_children: dto.pax_children ?? 0,
+      variant,
+    });
+    if (seatsLeft != null) this.assertSeatsLeft(seatsLeft, resolved.totalPax);
+    return {
+      price: resolved.price,
+      // What the order charges: the plan price with the product taxes (panel and POS show it).
+      final_price: planAmountWithTaxes(product.product_tax_assignments, resolved.price),
+      unit_price: resolved.unitPrice,
+      price_mode: resolved.priceMode,
+      total_pax: resolved.totalPax,
+      return_date: resolved.endDate,
+      label: planLineName(product.name ?? 'Plan', resolved),
+      group_sized: resolved.groupSized,
     };
   }
 
@@ -628,6 +732,18 @@ export class ServicePlansService {
         `El plan dura ${durationDays} ${durationDays === 1 ? 'día' : 'días'}: elige un día entre 1 y ${durationDays}.`,
       );
     }
+  }
+
+  /** Días del itinerario: los del plan de varios días; un paquete por horas tiene un solo día. */
+  private itineraryDays(product: {
+    service_pricing_type?: string | null;
+    plan_duration_days?: number | null;
+    service_duration_minutes?: number | null;
+    service_duration_unit?: string | null;
+  }): number | null {
+    if (isMultiDayPlan(product)) return planDaysOf(product);
+    // Itinerary setup works on any package, booked or not yet.
+    return isGroupPackage(product) ? 1 : (product.plan_duration_days ?? null);
   }
 
   private requireTitle(title: string | null | undefined): string {
@@ -776,6 +892,7 @@ export class ServicePlansService {
       seats_sold: d.seats_sold,
       seats_available: Math.max(d.capacity - d.seats_sold, 0),
       price_override: d.price_override != null ? Number(d.price_override) : null,
+      departure_time: d.departure_time ?? null,
       status: d.status,
       notes: d.notes,
     };

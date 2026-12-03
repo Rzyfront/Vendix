@@ -80,6 +80,7 @@ export interface Product {
   /** QUI-1060 — datos del modo Plan (solo con `service_pricing_type = 'package'`). */
   plan_duration_days?: number | null;
   plan_duration_nights?: number | null;
+  plan_price_mode?: 'per_group' | 'per_person' | null;
   plan_departure_mode?: 'fixed' | 'on_demand' | 'both' | null;
   plan_min_pax?: number | null;
   plan_max_pax?: number | null;
@@ -431,6 +432,7 @@ export interface CreateProductDto {
   /** QUI-1060 — datos del modo Plan (solo con `service_pricing_type = 'package'`). */
   plan_duration_days?: number | null;
   plan_duration_nights?: number | null;
+  plan_price_mode?: 'per_group' | 'per_person' | null;
   plan_departure_mode?: 'fixed' | 'on_demand' | 'both' | null;
   plan_min_pax?: number | null;
   plan_max_pax?: number | null;
@@ -564,6 +566,7 @@ export interface UpdateProductDto {
   /** QUI-1060 — datos del modo Plan (solo con `service_pricing_type = 'package'`). */
   plan_duration_days?: number | null;
   plan_duration_nights?: number | null;
+  plan_price_mode?: 'per_group' | 'per_person' | null;
   plan_departure_mode?: 'fixed' | 'on_demand' | 'both' | null;
   plan_min_pax?: number | null;
   plan_max_pax?: number | null;

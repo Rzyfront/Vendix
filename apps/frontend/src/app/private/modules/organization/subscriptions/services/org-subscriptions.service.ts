@@ -80,6 +80,9 @@ export class OrgSubscriptionsService {
       no_refund_acknowledged_at?: string;
       coupon_code?: string;
       returnUrl?: string;
+      /** Plan terms acceptance; required when the target plan has terms. */
+      terms_accepted?: boolean;
+      terms_version?: number;
     },
   ): Observable<ApiResponse<any>> {
     return this.http.post<ApiResponse<any>>(this.getApiUrl('checkout/commit'), {
@@ -90,6 +93,8 @@ export class OrgSubscriptionsService {
         options?.no_refund_acknowledged_at ?? new Date().toISOString(),
       coupon_code: options?.coupon_code,
       returnUrl: options?.returnUrl,
+      terms_accepted: options?.terms_accepted,
+      terms_version: options?.terms_version,
     });
   }
 }

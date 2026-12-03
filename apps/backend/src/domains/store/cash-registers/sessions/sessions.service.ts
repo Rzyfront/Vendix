@@ -1671,10 +1671,9 @@ export class SessionsService {
                 type: 'ai-chunk',
               } as MessageEvent);
               subscriber.next({
-                data: JSON.stringify({
-                  type: 'done',
-                  usage: result.usage,
-                }),
+                data: JSON.stringify(
+                  withoutClientCost({ type: 'done', usage: result.usage }),
+                ),
                 type: 'ai-chunk',
               } as MessageEvent);
               subscriber.complete();

@@ -23,9 +23,11 @@ function memoryDb(opts: {
   variants?: Row[];
   allocations?: Row[];
   deposits?: Row[];
+  departures?: Row[];
 }) {
   const state = {
     orders: [] as Row[],
+    departures: (opts.departures ?? []).map((d) => ({ ...d })),
     bookings: [...(opts.bookings ?? [])],
     allocations: [...(opts.allocations ?? [])],
     locks: [] as string[],
@@ -77,8 +79,15 @@ function memoryDb(opts: {
       s.locks.push(key);
       return 1;
     }),
+    // releasePlanSeatsForBookingInTx: UPDATE service_plan_departures SET seats_sold -= pax
+    $executeRaw: jest.fn(async (_strings: TemplateStringsArray, pax: number, departureId: number, storeId: number) => {
+      const dep = s.departures.find((d) => d.id === departureId && d.store_id === storeId);
+      if (dep) dep.seats_sold = Math.max(dep.seats_sold - pax, 0);
+      return dep ? 1 : 0;
+    }),
     bookings: {
       findFirst: jest.fn(async ({ where }: any) => {
+        if (where.id != null) return s.bookings.find((b) => b.id === where.id) ?? null;
         const rows = s.bookings
           .filter((b) => b.store_id === where.store_id && String(b.booking_number).startsWith(where.booking_number.startsWith))
           .sort((a, b) => String(b.booking_number).localeCompare(String(a.booking_number)));
@@ -112,7 +121,11 @@ function memoryDb(opts: {
       }),
       updateMany: jest.fn(async ({ where, data }: any) => {
         const rows = s.bookings.filter(
-          (b) => b.id === where.id && b.store_id === where.store_id && b.order_id === where.order_id,
+          (b) =>
+            b.id === where.id &&
+            b.store_id === where.store_id &&
+            (where.order_id == null || b.order_id === where.order_id) &&
+            (!where.status?.in || where.status.in.includes(b.status)),
         );
         rows.forEach((row) => Object.assign(row, data));
         return { count: rows.length };
@@ -125,6 +138,7 @@ function memoryDb(opts: {
       const draft = {
         orders: [...state.orders],
         bookings: state.bookings.map((b) => ({ ...b })),
+        departures: state.departures.map((d) => ({ ...d })),
         allocations: state.allocations.map((a) => ({ ...a })),
         locks: [] as string[],
       };
@@ -150,7 +164,7 @@ const providerServices = [
   { provider_id: 66, product_id: 20, provider: { id: 66, is_active: true, store_id: OTHER_STORE } },
 ];
 
-function build(opts: { allocate?: jest.Mock; available?: boolean; freeProviders?: Array<{ id: number }> } = {}) {
+function build(opts: { allocate?: jest.Mock; available?: boolean; freeProviders?: Array<{ id: number }>; resolveBooking?: jest.Mock } = {}) {
   const coordinator = {
     allocateBooking: opts.allocate ?? jest.fn().mockResolvedValue({ id: 1 }),
     releaseBooking: jest.fn().mockResolvedValue(undefined),
@@ -161,8 +175,12 @@ function build(opts: { allocate?: jest.Mock; available?: boolean; freeProviders?
     validateNoOverlapForCustomer: jest.fn().mockResolvedValue(undefined),
   };
   const emitter = { emit: jest.fn() };
-  const service = new OrderLineBookingsService(coordinator as any, availability as any, emitter as any);
-  return { service, coordinator, availability, emitter };
+  const servicePlans = {
+    resolveBooking: opts.resolveBooking ?? jest.fn(),
+    reserveSeatsInTx: jest.fn().mockResolvedValue(undefined),
+  };
+  const service = new OrderLineBookingsService(coordinator as any, availability as any, emitter as any, servicePlans as any);
+  return { service, coordinator, availability, emitter, servicePlans };
 }
 
 const stationLine = {
@@ -339,20 +357,220 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
       expect(db.state.locks).toEqual(['booking_provider:3:5:2030-01-10']);
     });
 
-    it('un plan no se agenda con una orden del POS (SERVICE_PLAN_018)', async () => {
-      const plan = { id: 30, store_id: STORE, requires_station: false, ...bookable, service_pricing_type: 'package', plan_duration_days: 3 };
-      const db = memoryDb({ products: [plan], providerServices });
-      const { service } = build();
-      await expect(
-        db.$transaction((tx) =>
+    describe('modo Plan (S4/S5)', () => {
+      const plan = {
+        id: 30,
+        store_id: STORE,
+        requires_station: false,
+        ...bookable,
+        booking_mode: 'free_booking',
+        service_pricing_type: 'package',
+        plan_duration_days: 2,
+        plan_min_pax: 2,
+        plan_max_pax: 10,
+        plan_price_mode: 'per_person',
+        plan_departure_mode: 'fixed',
+        base_price: 850000,
+        service_duration_minutes: 2880,
+        service_duration_unit: 'days',
+        service_arrival_time: null,
+      };
+      const planLine = {
+        orderItemId: 5,
+        productId: 30,
+        productVariantId: null,
+        booking: { date: '2030-01-10', pax_adults: 3, pax_children: 1, departure_id: 8 },
+      };
+      const resolution = {
+        date: '2030-01-10',
+        endDate: '2030-01-11',
+        departureId: 8,
+        paxAdults: 3,
+        paxChildren: 1,
+        totalPax: 4,
+        price: 3400000,
+        unitPrice: 850000,
+        priceMode: 'per_person',
+        priceSource: 'base',
+        departureTime: null,
+      };
+
+      it('una línea de plan crea la reserva con personas y salida, y toma los cupos', async () => {
+        const db = memoryDb({ products: [plan], providerServices });
+        const { service, servicePlans } = build({ resolveBooking: jest.fn().mockResolvedValue(resolution) });
+
+        await db.$transaction((tx) =>
+          service.createForOrder(tx, { storeId: STORE, orderId: 1, customerId: 9, lines: [planLine] }),
+        );
+
+        expect(servicePlans.resolveBooking).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 30 }),
+          { date: '2030-01-10', departure_id: 8, pax_adults: 3, pax_children: 1, variant: null },
+        );
+        expect(db.state.bookings).toEqual([
+          expect.objectContaining({
+            product_id: 30,
+            order_id: 1,
+            channel: 'pos',
+            date: new Date('2030-01-10'),
+            end_date: new Date('2030-01-11'),
+            departure_id: 8,
+            pax_adults: 3,
+            pax_children: 1,
+          }),
+        ]);
+        expect(servicePlans.reserveSeatsInTx).toHaveBeenCalledWith(
+          expect.anything(),
+          { storeId: STORE, productId: 30, departureId: 8, pax: 4 },
+        );
+      });
+
+      it('sin personas en el bloque usa el mínimo del plan y 0 niños', async () => {
+        const db = memoryDb({ products: [plan], providerServices });
+        const { service, servicePlans } = build({
+          resolveBooking: jest.fn().mockResolvedValue({ ...resolution, departureId: null, paxAdults: 2, totalPax: 2 }),
+        });
+
+        await db.$transaction((tx) =>
           service.createForOrder(tx, {
             storeId: STORE,
             orderId: 1,
             customerId: 9,
-            lines: [{ ...plainLine, productId: 30 }],
+            lines: [{ ...planLine, booking: { date: '2030-01-10', departure_id: 8 } }],
           }),
-        ),
-      ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_018' });
+        );
+
+        expect(servicePlans.resolveBooking).toHaveBeenCalledWith(expect.anything(), {
+          date: '2030-01-10',
+          departure_id: 8,
+          pax_adults: 2,
+          pax_children: null,
+          variant: null,
+        });
+      });
+
+      it('paquete con variante: la reserva resuelve el plan con el precio de la variante', async () => {
+        const variant = { id: 71, product_id: 30, service_pricing_type: null, price_override: 1200000, is_on_sale: false, sale_price: null };
+        const db = memoryDb({ products: [plan], providerServices, variants: [variant] });
+        const { service, servicePlans } = build({ resolveBooking: jest.fn().mockResolvedValue(resolution) });
+
+        await db.$transaction((tx) =>
+          service.createForOrder(tx, {
+            storeId: STORE,
+            orderId: 1,
+            customerId: 9,
+            lines: [{ ...planLine, productVariantId: 71 }],
+          }),
+        );
+
+        expect(servicePlans.resolveBooking).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 30 }),
+          expect.objectContaining({ variant: expect.objectContaining({ id: 71, price_override: 1200000 }) }),
+        );
+      });
+
+      it('variante por hora de un producto Paquete no entra al flujo de plan', async () => {
+        const variant = { id: 72, product_id: 30, service_pricing_type: 'per_hour', price_override: 50000, is_on_sale: false, sale_price: null };
+        const db = memoryDb({ products: [{ ...plan, booking_mode: 'free_booking' }], providerServices, variants: [variant] });
+        const { service, servicePlans } = build({ resolveBooking: jest.fn() });
+
+        await expect(
+          db.$transaction((tx) =>
+            service.quotePlanLine(tx, {
+              storeId: STORE,
+              productId: 30,
+              productVariantId: 72,
+              block: { date: '2030-01-10', pax_adults: 2 },
+            }),
+          ),
+        ).resolves.toBeNull();
+        expect(servicePlans.resolveBooking).not.toHaveBeenCalled();
+      });
+
+      it('quotePlanLine pasa la variante elegida; un paquete sin reserva previa no es plan', async () => {
+        const variant = { id: 71, product_id: 30, service_pricing_type: null, price_override: 1200000, is_on_sale: false, sale_price: null };
+        const db = memoryDb({
+          products: [plan, { ...plan, id: 31, requires_booking: false }],
+          providerServices,
+          variants: [variant],
+        });
+        const { service, servicePlans } = build({ resolveBooking: jest.fn().mockResolvedValue(resolution) });
+
+        const quoted = await db.$transaction((tx) =>
+          service.quotePlanLine(tx, {
+            storeId: STORE,
+            productId: 30,
+            productVariantId: 71,
+            block: { date: '2030-01-10', pax_adults: 2 },
+          }),
+        );
+        expect(quoted).toMatchObject({ price: 3400000, productName: 'Servicio' });
+        expect(servicePlans.resolveBooking).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ variant: expect.objectContaining({ id: 71 }) }),
+        );
+
+        await expect(
+          db.$transaction((tx) =>
+            service.quotePlanLine(tx, { storeId: STORE, productId: 31, block: { date: '2030-01-10', pax_adults: 2 } }),
+          ),
+        ).resolves.toBeNull();
+      });
+
+      it('una línea de plan con reserva es una sola unidad: quantity distinto de 1 se rechaza (r2 P3-1)', async () => {
+        const db = memoryDb({ products: [plan], providerServices });
+        const { service, servicePlans } = build({ resolveBooking: jest.fn().mockResolvedValue(resolution) });
+        const quote = (quantity: unknown) =>
+          db.$transaction((tx) =>
+            service.quotePlanLine(tx, { storeId: STORE, productId: 30, block: { date: '2030-01-10', pax_adults: 2 }, quantity }),
+          );
+
+        await expect(quote(2)).rejects.toMatchObject({
+          errorCode: 'POS_BOOKING_INVALID',
+          message: 'Cada plan agendado es una sola unidad: para otro grupo agrega otra línea con su reserva.',
+        });
+        expect(servicePlans.resolveBooking).not.toHaveBeenCalled();
+        await expect(quote('1')).resolves.toMatchObject({ price: 3400000 });
+      });
+
+      it('un grupo por encima del máximo se rechaza con SERVICE_PLAN_010 y no queda reserva', async () => {
+        const db = memoryDb({ products: [plan], providerServices });
+        const { service, servicePlans } = build({
+          resolveBooking: jest.fn().mockRejectedValue(new VendixHttpException(ErrorCodes.SERVICE_PLAN_010)),
+        });
+
+        await expect(
+          db.$transaction((tx) =>
+            service.createForOrder(tx, {
+              storeId: STORE,
+              orderId: 1,
+              customerId: 9,
+              lines: [{ ...planLine, booking: { date: '2030-01-10', pax_adults: 11, departure_id: 8 } }],
+            }),
+          ),
+        ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_010' });
+        expect(db.state.bookings).toHaveLength(0);
+        expect(servicePlans.reserveSeatsInTx).not.toHaveBeenCalled();
+      });
+
+      it('un paquete por horas con salida con hora empieza a esa hora y termina al cumplir la duración', async () => {
+        const hourly = { ...plan, id: 31, booking_mode: 'free_booking', plan_duration_days: null, service_duration_minutes: 480, service_duration_unit: 'hours' };
+        const db = memoryDb({ products: [hourly], providerServices });
+        const { service } = build({
+          resolveBooking: jest.fn().mockResolvedValue({ ...resolution, endDate: null, departureTime: '07:30' }),
+        });
+
+        await db.$transaction((tx) =>
+          service.createForOrder(tx, {
+            storeId: STORE,
+            orderId: 1,
+            customerId: 9,
+            lines: [{ ...planLine, productId: 31 }],
+          }),
+        );
+
+        expect(db.state.bookings[0]).toMatchObject({ start_time: '07:30', end_time: '15:30', end_date: null, departure_id: 8 });
+      });
     });
 
     it('un producto que no se vende (insumo) no se agenda', async () => {
@@ -652,6 +870,54 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
         service.cancelOrderBookings(tx, { storeId: STORE, orderId: 50, keepBookingIds: [1], rejectWithDeposit: true }),
       );
       expect(result).toEqual({ cancelled: [2, 3], keptWithDeposit: [] });
+    });
+
+    it('anular la orden devuelve los cupos del evento de un plan (r2 P1-2)', async () => {
+      const planBooking = { id: 7, store_id: STORE, order_id: 50, product_id: 20, product_variant_id: null, product: plain, status: 'confirmed', departure_id: 900, pax_adults: 3, pax_children: 1 };
+      const db = memoryDb({ products, bookings: [planBooking], departures: [{ id: 900, store_id: STORE, seats_sold: 4 }] });
+      const { service } = build();
+      const result = await db.$transaction((tx) =>
+        service.cancelOrderBookings(tx, { storeId: STORE, orderId: 50, skipWithDeposit: true }),
+      );
+      expect(result.cancelled).toEqual([7]);
+      expect(db.state.bookings[0].status).toBe('cancelled');
+      expect(db.state.departures[0].seats_sold).toBe(0);
+    });
+
+    it('PUT /items sin la línea del plan devuelve sus cupos; la reserva conservada no (r2 P1-2)', async () => {
+      const bookings = [
+        { id: 7, store_id: STORE, order_id: 50, product_id: 20, product_variant_id: null, product: plain, status: 'confirmed', departure_id: 900, pax_adults: 2, pax_children: 0 },
+        { id: 8, store_id: STORE, order_id: 50, product_id: 20, product_variant_id: null, product: plain, status: 'confirmed', departure_id: 900, pax_adults: 3, pax_children: 0 },
+      ];
+      const db = memoryDb({ products, bookings, departures: [{ id: 900, store_id: STORE, seats_sold: 5 }] });
+      const { service } = build();
+      const result = await db.$transaction((tx) =>
+        service.cancelOrderBookings(tx, { storeId: STORE, orderId: 50, keepBookingIds: [8], rejectWithDeposit: true }),
+      );
+      expect(result.cancelled).toEqual([7]);
+      expect(db.state.departures[0].seats_sold).toBe(3);
+    });
+
+    it('una reserva que ya cambió de estado no se cancela ni devuelve cupos dos veces (r2 P1-2)', async () => {
+      const db = memoryDb({
+        products,
+        bookings: [{ id: 7, store_id: STORE, order_id: 50, product_id: 20, product_variant_id: null, product: plain, status: 'confirmed', departure_id: 900, pax_adults: 2, pax_children: 0 }],
+        departures: [{ id: 900, store_id: STORE, seats_sold: 2 }],
+      });
+      const { service, coordinator } = build();
+      const result = await db.$transaction(async (tx) => {
+        // A concurrent cancel lands between the read and the claim.
+        const realFindMany = tx.bookings.findMany;
+        tx.bookings.findMany = jest.fn(async (args: any) => {
+          const rows = await realFindMany(args);
+          await tx.bookings.update({ where: { id: 7 }, data: { status: 'cancelled' } });
+          return rows;
+        });
+        return service.cancelOrderBookings(tx, { storeId: STORE, orderId: 50 });
+      });
+      expect(result.cancelled).toEqual([]);
+      expect(coordinator.releaseBooking).not.toHaveBeenCalled();
+      expect(db.state.departures[0].seats_sold).toBe(2);
     });
 
     it('relinkKeptBookings apunta la reserva conservada a la línea recreada', async () => {

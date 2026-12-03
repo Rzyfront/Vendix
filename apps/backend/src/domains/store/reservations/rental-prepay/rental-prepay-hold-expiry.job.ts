@@ -7,6 +7,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { ServiceAllocationCoordinator } from '../service-allocation-coordinator.service';
 import { bookingIdFromRentalPurpose } from './rental-prepay.service';
+import { releasePlanSeatsForBookingInTx } from '../service-plans/service-plan-seats.util';
 
 /**
  * Releases the unpaid "cobro para reservar" holds (D11): the booking still
@@ -65,6 +66,8 @@ export class RentalPrepayHoldExpiryJob {
           });
           if (booking.count === 1) {
             await this.allocationCoordinator.releaseBooking(tx, storeId, bookingId, 'expired');
+            // A plan hold on an event gives its seats back (same claim, same transaction).
+            await releasePlanSeatsForBookingInTx(tx, bookingId);
           }
           // `expired` (not cancelled): a Wompi payment already in flight can still settle it (A9).
           await tx.payment_requests.updateMany({

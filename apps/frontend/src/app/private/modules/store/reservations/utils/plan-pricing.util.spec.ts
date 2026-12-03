@@ -1,4 +1,9 @@
-import { computePlanReturnDate, resolvePlanPackagePrice, PlanPaxTier } from './plan-pricing.util';
+import {
+  computePlanReturnDate,
+  planPriceFailureMessage,
+  planPriceSummary,
+  resolvePlanPackagePrice,
+} from './plan-pricing.util';
 
 describe('plan-pricing.util', () => {
   describe('computePlanReturnDate', () => {
@@ -24,38 +29,87 @@ describe('plan-pricing.util', () => {
   });
 
   describe('resolvePlanPackagePrice', () => {
-    const tiers: PlanPaxTier[] = [
-      { min_pax: 1, max_pax: 2, price: 1000 },
-      { min_pax: 3, max_pax: 5, price: 2500 },
-    ];
-
-    it('selects the tier by total pax (adults + children)', () => {
-      const r = resolvePlanPackagePrice({ tiers, adults: 2, children: 1 });
-      expect(r).toEqual({ ok: true, price: 2500, source: 'tier' });
+    it('per_group charges the base price once whatever the group size', () => {
+      const r = resolvePlanPackagePrice({ adults: 3, children: 1, basePrice: 850000, priceMode: 'per_group' });
+      expect(r).toEqual({
+        ok: true,
+        price: 850000,
+        unitPrice: 850000,
+        source: 'base',
+        priceMode: 'per_group',
+        totalPax: 4,
+      });
     });
 
-    it('matches tier boundaries inclusively', () => {
-      expect(resolvePlanPackagePrice({ tiers, adults: 2, children: 0 })).toEqual({ ok: true, price: 1000, source: 'tier' });
-      expect(resolvePlanPackagePrice({ tiers, adults: 5, children: 0 })).toEqual({ ok: true, price: 2500, source: 'tier' });
+    it('per_person multiplies the base price by adults + children', () => {
+      const r = resolvePlanPackagePrice({ adults: 3, children: 1, basePrice: '850000', priceMode: 'per_person' });
+      expect(r).toEqual({
+        ok: true,
+        price: 3400000,
+        unitPrice: 850000,
+        source: 'base',
+        priceMode: 'per_person',
+        totalPax: 4,
+      });
     });
 
-    it('departure override wins over the tier', () => {
-      const r = resolvePlanPackagePrice({ tiers, adults: 2, children: 0, departureOverride: 900 });
-      expect(r).toEqual({ ok: true, price: 900, source: 'departure_override' });
+    it('defaults to per_group when no mode is given', () => {
+      const r = resolvePlanPackagePrice({ adults: 2, children: 0, basePrice: 1000 });
+      expect(r.ok && r.priceMode).toBe('per_group');
     });
 
-    it('returns no_tier when no tier applies', () => {
-      expect(resolvePlanPackagePrice({ tiers, adults: 6, children: 0 })).toEqual({ ok: false, reason: 'no_tier' });
-      expect(resolvePlanPackagePrice({ tiers: [], adults: 2, children: 0 })).toEqual({ ok: false, reason: 'no_tier' });
+    it('departure override replaces the base price in both modes', () => {
+      expect(
+        resolvePlanPackagePrice({ adults: 2, children: 0, basePrice: 1000, departureOverride: 900, priceMode: 'per_group' }),
+      ).toEqual({ ok: true, price: 900, unitPrice: 900, source: 'departure_override', priceMode: 'per_group', totalPax: 2 });
+      expect(
+        resolvePlanPackagePrice({ adults: 2, children: 1, basePrice: 1000, departureOverride: 900, priceMode: 'per_person' }),
+      ).toEqual({ ok: true, price: 2700, unitPrice: 900, source: 'departure_override', priceMode: 'per_person', totalPax: 3 });
+    });
+
+    it('returns no_price without base price or override (never a tier reason)', () => {
+      expect(resolvePlanPackagePrice({ adults: 2, children: 0, basePrice: null })).toEqual({ ok: false, reason: 'no_price' });
+      expect(resolvePlanPackagePrice({ adults: 2, children: 0, basePrice: 0 })).toEqual({ ok: false, reason: 'no_price' });
     });
 
     it('returns below_min and above_max against the plan limits', () => {
-      expect(resolvePlanPackagePrice({ tiers, adults: 1, children: 0, minPax: 2 })).toEqual({ ok: false, reason: 'below_min' });
-      expect(resolvePlanPackagePrice({ tiers, adults: 4, children: 2, maxPax: 5 })).toEqual({ ok: false, reason: 'above_max' });
+      expect(resolvePlanPackagePrice({ adults: 1, children: 0, minPax: 2, basePrice: 1 })).toEqual({
+        ok: false,
+        reason: 'below_min',
+      });
+      expect(resolvePlanPackagePrice({ adults: 4, children: 2, maxPax: 5, basePrice: 1 })).toEqual({
+        ok: false,
+        reason: 'above_max',
+      });
     });
 
     it('returns no_pax without adults', () => {
-      expect(resolvePlanPackagePrice({ tiers, adults: 0, children: 2 })).toEqual({ ok: false, reason: 'no_pax' });
+      expect(resolvePlanPackagePrice({ adults: 0, children: 2, basePrice: 1 })).toEqual({ ok: false, reason: 'no_pax' });
+    });
+  });
+
+  describe('planPriceSummary', () => {
+    const money = (v: number) => `$${v.toLocaleString('es-CO')}`;
+
+    it('per person: «4 personas × $850.000 = $3.400.000»', () => {
+      const r = resolvePlanPackagePrice({ adults: 4, children: 0, basePrice: 850000, priceMode: 'per_person' });
+      expect(r.ok && planPriceSummary(r, money)).toBe('4 personas × $850.000 = $3.400.000');
+    });
+
+    it('per group: «Paquete para 4 personas: $850.000»', () => {
+      const r = resolvePlanPackagePrice({ adults: 4, children: 0, basePrice: 850000, priceMode: 'per_group' });
+      expect(r.ok && planPriceSummary(r, money)).toBe('Paquete para 4 personas: $850.000');
+    });
+
+    it('uses the singular for one person and the default formatter', () => {
+      const r = resolvePlanPackagePrice({ adults: 1, children: 0, basePrice: 500, priceMode: 'per_person' });
+      expect(r.ok && planPriceSummary(r)).toBe('1 persona × $500 = $500');
+    });
+  });
+
+  describe('planPriceFailureMessage', () => {
+    it('no_price never talks about tiers', () => {
+      expect(planPriceFailureMessage('no_price', 4)).toBe('Este plan no tiene precio configurado.');
     });
   });
 });

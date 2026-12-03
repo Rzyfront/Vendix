@@ -115,6 +115,7 @@ function build(
   run: jest.Mock,
   redis = fakeRedis(),
   http?: jest.Mock,
+  aiPool?: { consume: jest.Mock },
 ) {
   const prisma = {
     ai_engine_applications: { findMany: jest.fn().mockResolvedValue(rows) },
@@ -134,6 +135,7 @@ function build(
     trace as any,
     quota as any,
     http as unknown as ClassifierHttpClient,
+    aiPool as any,
   );
   return { service, prisma, trace, quota, redis, run, http };
 }
@@ -375,13 +377,8 @@ describe('AgentGuardrailService', () => {
       ];
       expect(appKey).toBe(AGENT_GUARDRAIL_RESPONDER_APP_KEY);
       expect(JSON.stringify(messages)).not.toContain(SECRET_TEXT);
-      // Charged to the agent's monthly counter, like the rest of the turn.
-      expect(quota.consumeAgentTokens).toHaveBeenCalledWith(
-        5,
-        'vex',
-        100,
-        expect.any(String),
-      );
+      // cuotas-ia-planes: no per-agent counter; the engine feeds the pool.
+      expect(quota.consumeAgentTokens).not.toHaveBeenCalled();
     });
 
     it('abuse without responder uses the agent template', async () => {
@@ -779,6 +776,49 @@ describe('AgentGuardrailService', () => {
       expect(payload.questions.verdict.criteria).toEqual(GUARDRAIL_DECISIONS_CRITERIA);
       expect(payload.questions.verdict.criteria.in_scope).toContain('el rojo');
       expect(payload.questions.verdict.instructions).toContain('nunca cortes algo que podría ser de la tienda');
+    });
+
+    it('charges the Decisions tokens to the store AI pool with a stable id (R19, r2 P2-3)', async () => {
+      const http = jest
+        .fn()
+        .mockResolvedValue(decisionsOk('in_scope', 1, { total_tokens: 25, cost: 0.00001 }));
+      const aiPool = { consume: jest.fn().mockResolvedValue(undefined) };
+      const { service } = build(
+        [classifierRow({ config: decisionsConfig() })],
+        jest.fn(),
+        fakeRedis(),
+        http,
+        aiPool,
+      );
+
+      await expect(inStore(() => service.check(input()))).resolves.toEqual({
+        action: 'pass',
+        verdict: 'in_scope',
+      });
+      expect(aiPool.consume).toHaveBeenCalledTimes(1);
+      expect(aiPool.consume).toHaveBeenCalledWith(5, 25, 'req-1:guardrail-decisions:pool');
+    });
+
+    it('does not charge the pool without a store, and a pool failure never changes the verdict', async () => {
+      const http = jest
+        .fn()
+        .mockResolvedValue(decisionsOk('in_scope', 1, { total_tokens: 25, cost: 0.00001 }));
+      const aiPool = { consume: jest.fn().mockRejectedValue(new Error('redis down')) };
+      const { service } = build(
+        [classifierRow({ config: decisionsConfig() })],
+        jest.fn(),
+        fakeRedis(),
+        http,
+        aiPool,
+      );
+
+      await expect(service.check(input())).resolves.toEqual({ action: 'pass', verdict: 'in_scope' });
+      expect(aiPool.consume).not.toHaveBeenCalled();
+      await expect(inStore(() => service.check(input()))).resolves.toEqual({
+        action: 'pass',
+        verdict: 'in_scope',
+      });
+      expect(aiPool.consume).toHaveBeenCalledTimes(1);
     });
 
     it('redirects, counts strikes, calls chat responder and records guardrail span with the decisions model', async () => {

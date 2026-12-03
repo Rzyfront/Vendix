@@ -25,11 +25,14 @@ describe('SubscriptionAccessController.getUsage — agent_usage (T14)', () => {
     vexi: { enabled: true, meters: [] },
   };
 
-  function fixture(agentQuota?: { getAgentUsage: jest.Mock }) {
+  function fixture(
+    agentQuota?: { getAgentUsage: jest.Mock },
+    aiPool?: { check: jest.Mock },
+  ) {
     const resolver = {
       resolveSubscription: jest.fn().mockResolvedValue({
         found: true,
-        features: { streaming_chat: { enabled: true, daily_messages_cap: 300 } },
+        features: { text_generation: { enabled: true, monthly_tokens_cap: 300 } },
       }),
     };
     const access = {
@@ -41,6 +44,7 @@ describe('SubscriptionAccessController.getUsage — agent_usage (T14)', () => {
       access as never,
       { success: (data: unknown) => data } as never,
       agentQuota as never,
+      aiPool as never,
     );
     return controller;
   }
@@ -59,7 +63,7 @@ describe('SubscriptionAccessController.getUsage — agent_usage (T14)', () => {
 
     expect(getAgentUsage).toHaveBeenCalledWith(42);
     expect(body.agent_usage).toEqual(usage);
-    expect(body.features.streaming_chat).toEqual(
+    expect(body.features.text_generation).toEqual(
       expect.objectContaining({ used: 7, cap: 300 }),
     );
   });
@@ -70,7 +74,7 @@ describe('SubscriptionAccessController.getUsage — agent_usage (T14)', () => {
     );
 
     expect(body).not.toHaveProperty('agent_usage');
-    expect(body.features.streaming_chat.used).toBe(7);
+    expect(body.features.text_generation.used).toBe(7);
   });
 
   it('sin el servicio la respuesta queda como antes', async () => {
@@ -80,5 +84,72 @@ describe('SubscriptionAccessController.getUsage — agent_usage (T14)', () => {
     expect(Object.keys(body).sort()).toEqual(
       ['consumption', 'features', 'period_start'].sort(),
     );
+  });
+
+  describe('ai_pool (cuotas-ia-planes S5)', () => {
+    const status = {
+      tier: 'esencial',
+      tier_label: 'IA Esencial',
+      tier_icon: 'sparkles',
+      windows: [],
+      level: 'warning',
+      paused_by: null,
+      paused_until: null,
+    };
+
+    it('agrega el medidor de la bolsa con el aviso del 80 %', async () => {
+      const check = jest.fn().mockResolvedValue({
+        allowed: true,
+        status,
+        warning: 'Tu tienda lleva el 80 % del tope de IA de la semana de su plan.',
+        message: null,
+      });
+      const body = await run(fixture(undefined, { check }));
+      expect(check).toHaveBeenCalledWith(42);
+      expect(body.ai_pool).toEqual({
+        ...status,
+        warning: 'Tu tienda lleva el 80 % del tope de IA de la semana de su plan.',
+        source: 'plan',
+        topup_tokens: 0,
+      });
+    });
+
+    it('plan en tope con recarga: fuente topup y saldo, sin mensaje de pausa (r2 P2-1)', async () => {
+      const check = jest.fn().mockResolvedValue({
+        allowed: true,
+        source: 'topup',
+        topupTokens: 1_500_000,
+        status: { ...status, level: 'paused' },
+        warning: null,
+        message: null,
+      });
+      const body = await run(fixture(undefined, { check }));
+      expect(body.ai_pool).toMatchObject({
+        level: 'paused',
+        source: 'topup',
+        topup_tokens: 1_500_000,
+      });
+      expect(body.ai_pool).not.toHaveProperty('paused_message');
+    });
+
+    it('en pausa incluye el mensaje claro', async () => {
+      const check = jest.fn().mockResolvedValue({
+        allowed: false,
+        status: { ...status, level: 'paused' },
+        warning: null,
+        message: 'Tu tienda alcanzó el tope de IA del mes de su plan.',
+      });
+      const body = await run(fixture(undefined, { check }));
+      expect(body.ai_pool.paused_message).toBe(
+        'Tu tienda alcanzó el tope de IA del mes de su plan.',
+      );
+    });
+
+    it('un fallo de la bolsa no rompe el endpoint', async () => {
+      const body = await run(
+        fixture(undefined, { check: jest.fn().mockRejectedValue(new Error('x')) }),
+      );
+      expect(body).not.toHaveProperty('ai_pool');
+    });
   });
 });

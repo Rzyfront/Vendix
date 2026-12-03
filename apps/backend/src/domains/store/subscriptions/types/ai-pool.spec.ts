@@ -1,0 +1,242 @@
+import {
+  AI_POOL_NONE,
+  AI_POOL_TIER_LABELS,
+  AI_POOL_TIER_ICONS,
+  AI_POOL_WINDOW_MS,
+  AiPoolUsage,
+  aiPoolBlockingWindow,
+  aiPoolLimitsFromPlan,
+  aiPoolPausedMessage,
+  aiPoolPeriods,
+  aiPoolWarningMessage,
+  approxMessages,
+  deriveAiPoolLimits,
+  evaluateAiPool,
+  mergeAiPoolLimits,
+} from './ai-pool';
+
+/**
+ * cuotas-ia-planes F1 — one AI token pool per store with monthly, weekly and
+ * 5-hour caps per plan tier (odd/tasks/cuotas-ia-planes.md, R1–R34).
+ */
+describe('ai-pool', () => {
+  const empty = (): AiPoolUsage => ({
+    month: 0,
+    week: 0,
+    window: { tokens: 0, startedAt: null },
+  });
+
+  describe('approved table (R1–R4, R17)', () => {
+    it.each([
+      ['esencial', 50_000_000, 17_500_000, 5_000_000, 250],
+      ['potenciada', 250_000_000, 87_500_000, 25_000_000, 1_250],
+      ['turbo', 500_000_000, 175_000_000, 50_000_000, 2_500],
+    ] as const)('%s', (tier, month, week, window, messages) => {
+      expect(deriveAiPoolLimits(tier, month)).toEqual({
+        tier,
+        monthly_tokens: month,
+        weekly_tokens: week,
+        window_tokens: window,
+        approx_monthly_messages: messages,
+      });
+    });
+
+    it('week and 5 h are rounded down', () => {
+      const l = deriveAiPoolLimits('esencial', 33);
+      expect(l.weekly_tokens).toBe(11); // 11.55
+      expect(l.window_tokens).toBe(3); // 3.3
+    });
+
+    it('badge texts and system icons, no emojis (R6, R25, R30)', () => {
+      expect(AI_POOL_TIER_LABELS).toEqual({
+        esencial: 'IA Esencial',
+        potenciada: 'IA x5 Potenciada',
+        turbo: 'IA x10 Turbo',
+      });
+      expect(AI_POOL_TIER_ICONS).toEqual({
+        esencial: 'sparkles',
+        potenciada: 'zap',
+        turbo: 'rocket',
+      });
+      const emoji = /\p{Extended_Pictographic}/u;
+      Object.values(AI_POOL_TIER_LABELS).forEach((l) =>
+        expect(emoji.test(l)).toBe(false),
+      );
+    });
+
+    it('approximate messages: ~200 000 tokens each (R26)', () => {
+      expect(approxMessages(50_000_000)).toBe(250);
+      expect(approxMessages(199_999)).toBe(0);
+      expect(approxMessages(-5)).toBe(0);
+    });
+  });
+
+  describe('aiPoolLimitsFromPlan', () => {
+    it('a plan nobody configured is Esencial', () => {
+      expect(aiPoolLimitsFromPlan(null)).toEqual(
+        deriveAiPoolLimits('esencial', 50_000_000),
+      );
+      expect(aiPoolLimitsFromPlan({ ai_tier: 'unknown' }).tier).toBe('esencial');
+    });
+
+    it('reads tier + month; an invalid month falls back to the tier figure', () => {
+      expect(
+        aiPoolLimitsFromPlan({ ai_tier: 'turbo', ai_monthly_tokens: 600_000_000 })
+          .weekly_tokens,
+      ).toBe(210_000_000);
+      expect(
+        aiPoolLimitsFromPlan({ ai_tier: 'turbo', ai_monthly_tokens: -1 })
+          .monthly_tokens,
+      ).toBe(500_000_000);
+    });
+
+    it('keeps 0 as "nothing", never as unlimited', () => {
+      const l = aiPoolLimitsFromPlan({ ai_tier: 'esencial', ai_monthly_tokens: 0 });
+      expect([l.monthly_tokens, l.weekly_tokens, l.window_tokens]).toEqual([0, 0, 0]);
+    });
+
+    it('API plan has no AI: no tier, cap 0 (R33)', () => {
+      expect(aiPoolLimitsFromPlan({ ai_tier: 'turbo', is_api_plan: true })).toEqual(
+        AI_POOL_NONE,
+      );
+      expect(AI_POOL_NONE.tier).toBeNull();
+      // Column absent (other branch not merged): read tolerantly.
+      expect(aiPoolLimitsFromPlan({ ai_tier: 'turbo' }).tier).toBe('turbo');
+    });
+  });
+
+  it('promotion: the higher cap and the higher tier rule (R24)', () => {
+    const base = deriveAiPoolLimits('potenciada', 250_000_000);
+    const promo = deriveAiPoolLimits('esencial', 50_000_000);
+    expect(mergeAiPoolLimits(base, promo)).toEqual(base);
+    expect(mergeAiPoolLimits(promo, base)).toEqual(base);
+    expect(mergeAiPoolLimits(base, null)).toBe(base);
+  });
+
+  describe('aiPoolPeriods (payment date, R16, R29)', () => {
+    const anchor = new Date('2026-10-15T14:30:00.000Z');
+
+    it('month renews on the same day of every month after the payment date', () => {
+      const p = aiPoolPeriods(anchor, new Date('2026-12-02T10:00:00.000Z'));
+      expect(p.monthStartsAt.toISOString()).toBe('2026-11-15T14:30:00.000Z');
+      expect(p.monthEndsAt.toISOString()).toBe('2026-12-15T14:30:00.000Z');
+    });
+
+    it('week renews every 7 days after the payment date', () => {
+      const p = aiPoolPeriods(anchor, new Date('2026-10-23T00:00:00.000Z'));
+      expect(p.weekStartsAt.toISOString()).toBe('2026-10-22T14:30:00.000Z');
+      expect(p.weekEndsAt.toISOString()).toBe('2026-10-29T14:30:00.000Z');
+    });
+
+    it('a payment on the 31st renews on the last day of shorter months', () => {
+      const p = aiPoolPeriods(
+        new Date('2026-01-31T12:00:00.000Z'),
+        new Date('2026-02-28T13:00:00.000Z'),
+      );
+      expect(p.monthStartsAt.toISOString()).toBe('2026-02-28T12:00:00.000Z');
+    });
+
+    it('trial: counts from the trial start like any other anchor', () => {
+      const trialStart = new Date('2026-12-01T05:00:00.000Z');
+      const p = aiPoolPeriods(trialStart, new Date('2026-12-02T10:00:00.000Z'));
+      expect(p.monthStartsAt).toEqual(trialStart);
+      expect(p.weekStartsAt).toEqual(trialStart);
+    });
+  });
+
+  describe('evaluateAiPool', () => {
+    const limits = deriveAiPoolLimits('esencial', 50_000_000);
+    const periods = aiPoolPeriods(
+      new Date('2026-11-15T00:00:00.000Z'),
+      new Date('2026-12-02T10:00:00.000Z'),
+    );
+
+    it('ok below 80 %, the unopened 5-hour window has no reset time', () => {
+      const s = evaluateAiPool(limits, empty(), periods);
+      expect(s.level).toBe('ok');
+      expect(s.tier_label).toBe('IA Esencial');
+      expect(s.tier_icon).toBe('sparkles');
+      expect(s.windows.find((w) => w.key === 'window')!.resets_at).toBeNull();
+    });
+
+    it('warns at 80 % of any cap (R8)', () => {
+      const s = evaluateAiPool(
+        limits,
+        { ...empty(), week: 14_000_000 },
+        periods,
+      );
+      const week = s.windows.find((w) => w.key === 'week')!;
+      expect(week.level).toBe('warning');
+      expect(week.percent).toBe(80);
+      expect(s.level).toBe('warning');
+      expect(aiPoolWarningMessage(week)).toContain('80 %');
+    });
+
+    it('pauses at 100 % of the 5-hour window until it renews (R9)', () => {
+      const startedAt = new Date('2026-12-02T08:00:00.000Z');
+      const s = evaluateAiPool(
+        limits,
+        { ...empty(), window: { tokens: 5_000_000, startedAt } },
+        periods,
+      );
+      expect(s.level).toBe('paused');
+      expect(s.paused_by).toBe('window');
+      expect(s.paused_until).toBe(
+        new Date(startedAt.getTime() + AI_POOL_WINDOW_MS).toISOString(),
+      );
+    });
+
+    it('several windows full: back when the last one renews', () => {
+      const s = evaluateAiPool(
+        limits,
+        {
+          month: 50_000_000,
+          week: 17_500_000,
+          window: { tokens: 5_000_000, startedAt: new Date('2026-12-02T08:00:00Z') },
+        },
+        periods,
+      );
+      expect(s.paused_by).toBe('month');
+      expect(s.paused_until).toBe(periods.monthEndsAt.toISOString());
+    });
+
+    it('a plan without AI (cap 0) is paused from the start (R33)', () => {
+      const s = evaluateAiPool(AI_POOL_NONE, empty(), periods);
+      expect(s.level).toBe('paused');
+      expect(s.tier).toBeNull();
+    });
+  });
+
+  describe('aiPoolBlockingWindow + messages', () => {
+    const limits = deriveAiPoolLimits('esencial', 50_000_000);
+    const periods = aiPoolPeriods(
+      new Date('2026-11-15T00:00:00.000Z'),
+      new Date('2026-12-02T10:00:00.000Z'),
+    );
+    const full = evaluateAiPool(limits, { ...empty(), week: 17_500_000 }, periods);
+
+    it('a full window blocks', () => {
+      expect(aiPoolBlockingWindow(full)!.key).toBe('week');
+      expect(aiPoolBlockingWindow(evaluateAiPool(limits, empty(), periods))).toBeNull();
+    });
+
+    it('top-up seam: a balance lets the request through (R23)', () => {
+      expect(aiPoolBlockingWindow(full, 1)).toBeNull();
+    });
+
+    it('pause message names the cap and when it is back', () => {
+      const now = new Date('2026-12-02T10:00:00.000Z');
+      const msg = aiPoolPausedMessage(aiPoolBlockingWindow(full)!, now);
+      expect(msg).toContain('de la semana');
+      expect(msg).toMatch(/se reactiva en/);
+      // r2 P2-2: a plan with AI offers the paid top-up.
+      expect(msg).toMatch(/o compra una recarga en Suscripción\.$/);
+      expect(
+        aiPoolPausedMessage(
+          evaluateAiPool(AI_POOL_NONE, empty(), periods).windows[0],
+          now,
+        ),
+      ).toBe('Tu plan no incluye uso de IA.'); // cap 0: no top-up offer
+    });
+  });
+});

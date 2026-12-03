@@ -55,6 +55,7 @@ import {
   formatDateOnlyUTC,
   formatStoreDateTime,
 } from '../../../../../../shared/utils/date.util';
+import { formatItineraryDate } from '../../../../../../shared/utils/plan-itinerary.util';
 import { productionScopeFor } from '../../../../../../shared/utils/production-site.util';
 import {
   InvoiceStatusCardComponent,
@@ -1081,6 +1082,14 @@ export function orderEventLabel(
   if (evt.event_type === 'invoice_issued') {
     const number = evt.payload?.['invoice_number'];
     return number ? `Factura emitida — ${number}` : 'Factura emitida';
+  }
+  if (evt.event_type === 'bookings_auto_released') {
+    const ids = evt.payload?.['booking_ids'];
+    const count = Array.isArray(ids) ? ids.length : 0;
+    const what = count === 1 ? 'Reserva liberada' : `${count} reservas liberadas`;
+    return evt.payload?.['reason'] === 'abandoned_plan_booking'
+      ? `${what} por falta de pago`
+      : `${what} al cancelar el pedido`;
   }
   if (evt.event_type === 'kitchen_fired') {
     const base =
@@ -5998,6 +6007,21 @@ export class OrderDetailsPageComponent {
   formatDate(dateString: string | undefined): string {
     if (!dateString) return 'N/A';
     return new Date(dateString).toLocaleString();
+  }
+
+  /** Booking date is a @db.Date: always read in UTC so it never shifts a day (S15). */
+  formatBookingDate(dateString: string | undefined): string {
+    return dateString ? formatItineraryDate(dateString) : '—';
+  }
+
+  /** «4 adultos y 2 niños»; empty when the booking has no group. */
+  bookingPaxLabel(booking: { pax_adults?: number | null; pax_children?: number | null }): string {
+    const adults = booking.pax_adults ?? 0;
+    const children = booking.pax_children ?? 0;
+    const parts: string[] = [];
+    if (adults) parts.push(`${adults} ${adults === 1 ? 'adulto' : 'adultos'}`);
+    if (children) parts.push(`${children} ${children === 1 ? 'niño' : 'niños'}`);
+    return parts.join(' y ');
   }
 
   formatDueDate(dateString: string | Date | undefined): string {

@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 import { assertPlanDurationKeepsActivities } from '../reservations/service-plans/service-plan-duration.util';
 import { derivePlanDurationDays } from '../reservations/service-plans/service-plan-pricing.util';
-import { shouldDerivePlanDays } from '@common/utils/service-rules.util';
+import { packageDurationUnit, shouldDerivePlanDays } from '@common/utils/service-rules.util';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
 // El ranking de "más vendidos" NO define su propio criterio de venta: reutiliza
@@ -319,6 +319,20 @@ interface OnlinePurchaseData {
   online_purchase_domain_id: number;
   online_purchase_generated_at: Date;
 }
+
+/**
+ * Products that are NOT a service plan (`isPlanProduct`: a booked group
+ * package, except a station-rate package). Positive form so a NULL
+ * `service_pricing_type` (any normal product or service) stays listed.
+ */
+const PRODUCT_NOT_PLAN_WHERE: Prisma.productsWhereInput = {
+  OR: [
+    { service_pricing_type: null },
+    { service_pricing_type: { not: 'package' } },
+    { requires_booking: false },
+    { requires_station: true, rental_pricing_mode: 'station_rate' },
+  ],
+};
 
 @Injectable()
 export class ProductsService {
@@ -1005,6 +1019,10 @@ export class ProductsService {
    * QUI-1090 (P1-3): al editar solo se deriva cuando el DTO CAMBIA la duración
    * o el tipo de precio. Renombrar o cambiar el precio de un plan de QUI-1060
    * (p. ej. 2880 min con 3 días/2 noches) no le reescribe los días.
+   *
+   * #1510 (P3-2): un paquete de días exactos (1440, 2880… min) guardado en horas o
+   * minutos se guarda en días (`packageDurationUnit`). Si no tenía días guardados,
+   * toma los de la duración (igual que la migración de datos).
    */
   private normalizePlanDurationDays(
     dto: Record<string, any>,
@@ -1012,11 +1030,14 @@ export class ProductsService {
       service_pricing_type?: string | null;
       service_duration_minutes?: number | null;
       service_duration_unit?: string | null;
+      plan_duration_days?: number | null;
     } | null,
   ): void {
+    // `plan_price_mode` is NOT NULL: a null from a client means "leave it as is".
+    if (dto.plan_price_mode === null) delete dto.plan_price_mode;
     // QUI-1090 (r2-P2-1): regla compartida; una unidad NULL guardada cuenta como 'minute'.
-    if (!shouldDerivePlanDays(dto, existing)) return;
-    const derived = derivePlanDurationDays({
+    const shouldDerive = shouldDerivePlanDays(dto, existing);
+    const effective = {
       service_duration_unit:
         dto.service_duration_unit !== undefined
           ? dto.service_duration_unit
@@ -1029,7 +1050,24 @@ export class ProductsService {
         dto.service_duration_minutes !== undefined
           ? dto.service_duration_minutes
           : (existing?.service_duration_minutes ?? null),
-    });
+    };
+    const derived = derivePlanDurationDays(effective);
+    const unit = packageDurationUnit(effective);
+    if (unit !== effective.service_duration_unit) {
+      dto.service_duration_unit = unit;
+      if (!shouldDerive && dto.plan_duration_days === undefined && existing?.plan_duration_days == null) {
+        dto.plan_duration_days = derived;
+      }
+    }
+    // Un paquete con duración menor a un día (horas o minutos) no tiene días ni
+    // noches: ambos quedan en null aunque el cliente los mande.
+    const hasDuration = Number(effective.service_duration_minutes ?? 0) > 0;
+    if (effective.service_pricing_type === 'package' && hasDuration && derived == null) {
+      if (shouldDerive || dto.plan_duration_days !== undefined) dto.plan_duration_days = null;
+      if (shouldDerive || dto.plan_duration_nights !== undefined) dto.plan_duration_nights = null;
+      return;
+    }
+    if (!shouldDerive) return;
     if (derived != null) {
       dto.plan_duration_days = derived;
     }
@@ -2012,6 +2050,7 @@ export class ProductsService {
       is_batch_produced,
       is_ingredient,
       ids,
+      exclude_plans,
     } = query;
     const isLodging = this.resolveIsLodging(query);
 
@@ -2110,6 +2149,10 @@ export class ProductsService {
       // archivado no reaparece: el `effectiveState` por defecto lo sigue
       // excluyendo, igual que en el listado.
       ...(ids?.length && { id: { in: ids } }),
+      // POS order editor: plans cannot be added to an existing order
+      // (SERVICE_PLAN_030), so its search never lists them. In AND so it does
+      // not collide with the OR/NOT keys above.
+      ...(exclude_plans === true && { AND: [PRODUCT_NOT_PLAN_WHERE] }),
     } as Prisma.productsWhereInput;
     // Pestañas Venta · Insumos · Uso interno (naturaleza efectiva). Va en AND
     // para no chocar con las claves OR/NOT de los filtros de arriba.
@@ -2543,6 +2586,7 @@ export class ProductsService {
       (query.without_category === true ? '|wc' : '') +
       (query.without_brand === true ? '|wb' : '') +
       (query.usage_nature ? `|un:${query.usage_nature}` : '') +
+      (query.exclude_plans === true ? '|np' : '') +
       // QUI-1006 — el conjunto depende de la bodega de la caja: dos cajeros
       // de la misma tienda nunca comparten la lista rankeada.
       (registerLocationId != null ? `|rl:${registerLocationId}` : '');
@@ -2765,6 +2809,7 @@ export class ProductsService {
       isBatchProduced: query.is_batch_produced ?? null,
       isIngredient: query.is_ingredient ?? undefined,
       isLodging: this.resolveIsLodging(query) ?? null,
+      excludePlans: query.exclude_plans === true ? true : null,
       usageNature: query.pos_optimized ? 'sale' : (query.usage_nature ?? null),
       ids: query.ids ?? null,
     };
@@ -3612,6 +3657,7 @@ export class ProductsService {
             // QUI-1060: el modal de reservas decide con estos si pide fecha fin o es un plan.
             service_duration_unit: product.service_duration_unit,
             plan_duration_days: product.plan_duration_days,
+            plan_price_mode: product.plan_price_mode ?? 'per_group',
             // QUI-1090 (B1): hora de llegada informada en servicios de varios días.
             service_arrival_time: product.service_arrival_time ?? null,
             image_url: signed_image_url || null,
@@ -3846,6 +3892,7 @@ export class ProductsService {
           // QUI-1060: el modal de reservas decide con estos si pide fecha fin o es un plan.
           service_duration_unit: product.service_duration_unit,
           plan_duration_days: product.plan_duration_days,
+          plan_price_mode: product.plan_price_mode ?? 'per_group',
           // QUI-1090 (B1): hora de llegada informada en servicios de varios días.
           service_arrival_time: product.service_arrival_time ?? null,
           image_url: signed_image_url || null,
@@ -4185,6 +4232,7 @@ export class ProductsService {
       plan_departure_mode: product.plan_departure_mode,
       plan_min_pax: product.plan_min_pax,
       plan_max_pax: product.plan_max_pax,
+      plan_price_mode: product.plan_price_mode ?? 'per_group',
       plan_includes: product.plan_includes,
       plan_excludes: product.plan_excludes,
       plan_recommendations: product.plan_recommendations,

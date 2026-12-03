@@ -1251,6 +1251,8 @@ export type OrderEventType =
   | 'shipping_assigned'
   | 'invoice_issued'
   | 'kitchen_fired'
+  // #1512: reservas liberadas por un camino automático (vuelven con un pago tardío).
+  | 'bookings_auto_released'
   // QUI-1063 — pasos sintéticos de solo lectura derivados del libro de
   // anticipos de la reserva (nunca filas de `order_events`).
   | 'lodging_deposit_received'
@@ -1505,6 +1507,12 @@ export interface OrderBooking {
   customer_id: number;
   /** Calendar date (YYYY-MM-DD) of the appointment. */
   date: string;
+  /** Return date of a multi-day plan booking (@db.Date). */
+  end_date?: string | null;
+  /** Plan bookings: group size and chosen departure. */
+  pax_adults?: number | null;
+  pax_children?: number | null;
+  departure_id?: number | null;
   /** "HH:mm" wall-clock time, store-local. */
   start_time: string;
   end_time: string;

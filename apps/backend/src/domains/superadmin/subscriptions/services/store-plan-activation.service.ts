@@ -7,6 +7,7 @@ import { SubscriptionBillingService } from '../../../store/subscriptions/service
 import { SubscriptionManualPaymentService } from '../../../store/subscriptions/services/subscription-manual-payment.service';
 import { SubscriptionStateService } from '../../../store/subscriptions/services/subscription-state.service';
 import { SubscriptionResolverService } from '../../../store/subscriptions/services/subscription-resolver.service';
+import { dropTrialConversionSnapshotInTx } from '../../../store/subscriptions/services/trial-conversion-snapshot';
 import { ActivateStorePlanDto } from '../dto/activate-store-plan.dto';
 import {
   computeActivationQuote,
@@ -238,6 +239,10 @@ export class StorePlanActivationService {
         where: { id: sub.id },
         data: updateData,
       });
+      // The manual activation clears every pending_* column, so a kept trial
+      // snapshot would be orphaned and could later send this paying store
+      // back to an expired trial (release review P1-2).
+      await dropTrialConversionSnapshotInTx(tx, sub.id);
 
       await this.createPlanChangedEvent(tx, sub.id, actorUserId, dto, {
         from: sub.plan_id ?? null,

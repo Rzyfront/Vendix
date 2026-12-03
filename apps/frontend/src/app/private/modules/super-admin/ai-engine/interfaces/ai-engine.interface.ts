@@ -592,3 +592,38 @@ export interface AIAppHealthQuery {
   date_from?: string;
   date_to?: string;
 }
+
+// --- Reporte de costos (T5, R21, R27): GET superadmin/ai-engine/cost-report ---
+
+/** Una fila de cualquier desglose: llamadas, tokens y costo interno en USD. */
+export interface AICostRow {
+  key: string;
+  label: string;
+  detail: string | null;
+  calls: number;
+  total_tokens: number;
+  cost_usd: number;
+  /** Llamadas con tokens pero sin precio conocido: el costo queda corto. */
+  unpriced_calls: number;
+}
+
+export interface AICostTotals {
+  calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cache_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  unpriced_calls: number;
+}
+
+export interface AICostReport {
+  date_from: string;
+  date_to: string;
+  totals: AICostTotals;
+  by_store: AICostRow[];
+  by_model: AICostRow[];
+  by_tool: AICostRow[];
+  by_agent: AICostRow[];
+  by_flow: AICostRow[];
+}

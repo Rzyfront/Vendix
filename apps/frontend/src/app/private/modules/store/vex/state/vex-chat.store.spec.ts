@@ -413,6 +413,53 @@ describe('VexChatStore', () => {
     });
   });
 
+  describe('«Pensando» never outlives its turn', () => {
+    async function ask(): Promise<void> {
+      await open('1');
+      store.sendMessage('¿Cuánto vendí hoy?');
+      await settle();
+      expect(store.is_agent_typing()).toBe(true);
+    }
+
+    function streamingIn(id: string): number {
+      return (
+        store.conversations().find((c) => c.id === id)?.messages ?? []
+      ).filter((m) => m.streaming).length;
+    }
+
+    it('ends with the done frame', async () => {
+      await ask();
+      api.streams.at(-1)!.next({ type: 'done' } as VexStreamChunk);
+      await settle();
+      expect(store.is_agent_typing()).toBe(false);
+      expect(streamingIn('1')).toBe(0);
+    });
+
+    it('ends when the stream closes without done or error, as a cut answer', async () => {
+      await ask();
+      api.streams.at(-1)!.complete();
+      await settle();
+      expect(store.is_agent_typing()).toBe(false);
+      expect(streamingIn('1')).toBe(0);
+      expect(store.active_conversation()?.messages.at(-1)?.can_retry).toBe(true);
+    });
+
+    it('ends when the person opens another conversation mid-turn', async () => {
+      await ask();
+      await open('2');
+      expect(store.is_agent_typing()).toBe(false);
+      expect(streamingIn('1')).toBe(0);
+    });
+
+    it('ends when the person starts a new conversation mid-turn', async () => {
+      await ask();
+      store.newConversation();
+      await settle();
+      expect(store.is_agent_typing()).toBe(false);
+      expect(streamingIn('1')).toBe(0);
+    });
+  });
+
   describe('message read aloud (T6)', () => {
     it('points at the answer of the spoken turn, even after a newer written one', async () => {
       await open('1');

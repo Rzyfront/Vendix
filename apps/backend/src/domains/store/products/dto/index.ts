@@ -725,6 +725,11 @@ export class CreateProductDto {
   @IsIn(['fixed', 'on_demand', 'both'], { message: 'El modo de eventos del plan debe ser fijos, a fecha libre o ambos' })
   plan_departure_mode?: 'fixed' | 'on_demand' | 'both' | null;
 
+  @ApiPropertyOptional({ enum: ['per_group', 'per_person'], description: 'Cómo se cobra el plan: precio único del paquete o por persona.' })
+  @IsOptional()
+  @IsIn(['per_group', 'per_person'], { message: 'El modo de cobro del plan debe ser por paquete o por persona' })
+  plan_price_mode?: 'per_group' | 'per_person';
+
   @ApiPropertyOptional({ nullable: true, description: 'Mínimo de personas del grupo.' })
   @IsOptional()
   @Type(() => Number)
@@ -1365,6 +1370,11 @@ export class UpdateProductDto {
   @IsIn(['fixed', 'on_demand', 'both'], { message: 'El modo de eventos del plan debe ser fijos, a fecha libre o ambos' })
   plan_departure_mode?: 'fixed' | 'on_demand' | 'both' | null;
 
+  @ApiPropertyOptional({ enum: ['per_group', 'per_person'], description: 'Cómo se cobra el plan: precio único del paquete o por persona.' })
+  @IsOptional()
+  @IsIn(['per_group', 'per_person'], { message: 'El modo de cobro del plan debe ser por paquete o por persona' })
+  plan_price_mode?: 'per_group' | 'per_person';
+
   @ApiPropertyOptional({ nullable: true, description: 'Mínimo de personas del grupo.' })
   @IsOptional()
   @Type(() => Number)
@@ -1735,6 +1745,22 @@ export class ProductQueryDto {
   @IsBoolean()
   @Type(() => Boolean)
   is_sellable?: boolean;
+
+  /**
+   * POS order editor: `true` hides service plans, which cannot be added to an
+   * existing order (SERVICE_PLAN_030). Absent or `false` → no filter. Same raw
+   * `@Transform` as `pos_optimized` so `?exclude_plans=false` is really false.
+   */
+  @IsOptional()
+  @Transform(({ obj, key }) => {
+    const raw = obj?.[key];
+    if (raw === undefined || raw === null || raw === '') return undefined;
+    if (raw === true || raw === 'true') return true;
+    if (raw === false || raw === 'false') return false;
+    return raw;
+  })
+  @IsBoolean()
+  exclude_plans?: boolean;
 
   /**
    * Restaurant Suite — filtra el listado a productos producibles por lote
@@ -2349,6 +2375,11 @@ export class UpdateProductWithVariantsDto {
   @IsOptional()
   @IsIn(['fixed', 'on_demand', 'both'], { message: 'El modo de eventos del plan debe ser fijos, a fecha libre o ambos' })
   plan_departure_mode?: 'fixed' | 'on_demand' | 'both' | null;
+
+  @ApiPropertyOptional({ enum: ['per_group', 'per_person'], description: 'Cómo se cobra el plan: precio único del paquete o por persona.' })
+  @IsOptional()
+  @IsIn(['per_group', 'per_person'], { message: 'El modo de cobro del plan debe ser por paquete o por persona' })
+  plan_price_mode?: 'per_group' | 'per_person';
 
   @ApiPropertyOptional({ nullable: true, description: 'Mínimo de personas del grupo.' })
   @IsOptional()

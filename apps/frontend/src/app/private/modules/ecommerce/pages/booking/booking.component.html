@@ -135,6 +135,86 @@
               </div>
             </div>
           }
+          @if (isPlan()) {
+            <!-- Group package: people first (the date click moves to the next step) -->
+            <div class="plan-block" data-testid="booking-plan-pax">
+              <h2 class="step-title">Personas</h2>
+              @if (paxRangeText(); as range) {
+                <p class="selected-date-label">El plan es {{ range }}.</p>
+              }
+              <div class="plan-pax-row">
+                <label class="plan-pax-field">
+                  <span>Adultos</span>
+                  <input
+                    type="number"
+                    min="1"
+                    inputmode="numeric"
+                    data-testid="booking-pax-adults"
+                    [ngModel]="paxAdults()"
+                    (ngModelChange)="onPaxAdultsChange($event)"
+                  />
+                </label>
+                <label class="plan-pax-field">
+                  <span>Niños</span>
+                  <input
+                    type="number"
+                    min="0"
+                    inputmode="numeric"
+                    data-testid="booking-pax-children"
+                    [ngModel]="paxChildren()"
+                    (ngModelChange)="onPaxChildrenChange($event)"
+                  />
+                </label>
+              </div>
+              @if (paxError(); as paxMessage) {
+                <p class="plan-error" data-testid="booking-pax-error">{{ paxMessage }}</p>
+              }
+            </div>
+
+            @if (planDepartures().length > 0) {
+              <div class="plan-block" data-testid="booking-plan-departures">
+                <h2 class="step-title">Elige un evento</h2>
+                <div class="variant-list">
+                  @for (dep of planDepartures(); track dep.departure_date + (dep.departure_time ?? '')) {
+                    <button
+                      type="button"
+                      class="variant-btn"
+                      [class.selected]="dep.id != null && selectedDepartureId() === dep.id"
+                      (click)="onDepartureSelected(dep)"
+                    >
+                      <span class="variant-name">
+                        {{ formatPlanDate(dep.departure_date) }}@if (dep.departure_time) { · {{ dep.departure_time }}}
+                      </span>
+                      <span class="variant-price">{{ dep.seats_available }} cupos</span>
+                    </button>
+                  }
+                </div>
+              </div>
+            }
+
+            @if (plan(); as planSheet) {
+              @if (planSheet.itinerary.length > 0) {
+                <div class="plan-block" data-testid="booking-plan-itinerary">
+                  <h2 class="step-title">Itinerario</h2>
+                  <ol class="plan-itinerary">
+                    @for (day of planSheet.itinerary; track day.day_number) {
+                      <li>
+                        <strong>Día {{ day.day_number }}</strong>
+                        <ul>
+                          @for (act of day.activities; track $index) {
+                            <li>
+                              @if (act.start_time) {<span class="plan-time">{{ act.start_time }} · </span>}{{ act.title }}
+                            </li>
+                          }
+                        </ul>
+                      </li>
+                    }
+                  </ol>
+                </div>
+              }
+            }
+          }
+          @if (!isPlan() || planAllowsOwnDate()) {
           <h2 class="step-title">{{ isDaysService() ? "Selecciona la fecha de inicio" : "Selecciona una fecha" }}</h2>
           @if (isDaysService() && arrivalTime(); as arrival) {
             <p class="selected-date-label" data-testid="booking-arrival-time">Hora de llegada: {{ arrival }}</p>
@@ -146,6 +226,7 @@
             [freeBooking]="isFreeBooking()"
             (dateSelected)="onDateSelected($event)"
           />
+          }
         </div>
       }
 
@@ -198,6 +279,12 @@
               </div>
             </div>
           } @else {
+            @if (eventDepartureTime(); as eventTime) {
+              <!-- The event fixes the start: only its time can be booked. -->
+              <p class="selected-date-label" data-testid="booking-event-time-hint">
+                Este evento sale a las {{ formatTime(eventTime) }}: elige ese horario.
+              </p>
+            }
             <!-- SlotGridComponent: verde/rojo + iconos + pluralización cupos -->
             <app-slot-grid
               [productId]="productId()"
@@ -373,7 +460,38 @@
               >
             </div>
             }
-            @if (product(); as p) {
+            @if (isPlan()) {
+              <div class="summary-row" data-testid="booking-summary-pax">
+                <span class="summary-label">Personas</span>
+                <span class="summary-value">
+                  {{ totalPax() }} {{ totalPax() === 1 ? "persona" : "personas" }}
+                  ({{ paxAdults() }} {{ paxAdults() === 1 ? "adulto" : "adultos" }}@if (paxChildren() > 0) {, {{ paxChildren() }} {{ paxChildren() === 1 ? "niño" : "niños" }}})
+                </span>
+              </div>
+              @if (planQuote(); as quote) {
+                @if (quote.return_date) {
+                  <div class="summary-row" data-testid="booking-summary-return">
+                    <span class="summary-label">Regreso</span>
+                    <span class="summary-value">{{ formatPlanDate(quote.return_date) }}</span>
+                  </div>
+                }
+              }
+              <div class="summary-row summary-price" data-testid="booking-summary-plan-price">
+                <span class="summary-label">Precio</span>
+                <span class="summary-value price">
+                  @if (planQuote(); as quote) {
+                    {{ quote.final_price ?? quote.price | currency }}
+                    <small class="plan-quote-label">{{ quote.label }}</small>
+                  } @else if (planQuoting()) {
+                    Calculando…
+                  } @else if (planQuoteError(); as quoteMessage) {
+                    {{ quoteMessage }}
+                  } @else {
+                    Elige personas y fecha
+                  }
+                </span>
+              </div>
+            } @else if (product(); as p) {
               <div class="summary-row summary-price">
                 <span class="summary-label">Precio</span>
                 <!-- A station rental costs what the quote of the chosen slot says (S18). -->
@@ -474,6 +592,7 @@
                 (ngModelChange)="bookingNotes.set($event)"
                 placeholder="Alguna indicación especial..."
                 rows="3"
+                maxlength="500"
               ></textarea>
             </div>
 

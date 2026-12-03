@@ -1,4 +1,7 @@
-import { OpenAICompatibleProvider } from './openai-compatible.provider';
+import {
+  OpenAICompatibleProvider,
+  providerReportedCost,
+} from './openai-compatible.provider';
 import {
   AIModelType,
   AIProviderConfig,
@@ -1827,5 +1830,74 @@ describe('OpenAI-compatible reasoning control (options.thinking)', () => {
     const result = await instance.chat(msg, { thinking: false });
     expect(result.success).toBe(false);
     expect(create).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('OpenAICompatibleProvider · costo real del proveedor (T5, R21)', () => {
+  const build = () =>
+    new OpenAICompatibleProvider({
+      provider: 'OpenRouter',
+      sdkType: 'openai_compatible',
+      apiKey: 'test-key',
+      modelId: 'deepseek/deepseek-v4-flash',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      settings: { stream_usage_supported: true },
+    });
+  const usage = {
+    prompt_tokens: 100,
+    completion_tokens: 20,
+    total_tokens: 120,
+    cost: 0.00042,
+  };
+
+  it('providerReportedCost acepta solo un número finito y no negativo', () => {
+    expect(providerReportedCost({ cost: 0.00042 })).toEqual({ cost: 0.00042 });
+    expect(providerReportedCost({ cost: 0 })).toEqual({ cost: 0 });
+    for (const bad of [{ cost: -1 }, { cost: '0.1' }, { cost: NaN }, {}, null, undefined])
+      expect(providerReportedCost(bad)).toEqual({});
+  });
+
+  it('chat conserva usage.cost en la respuesta normal y en la del agente', async () => {
+    const provider = build();
+    (provider as any).client.chat.completions.create = jest.fn().mockResolvedValue({
+      choices: [{ message: { content: 'hola' }, finish_reason: 'stop' }],
+      model: 'deepseek/deepseek-v4-flash',
+      usage,
+    });
+    const plain = await provider.chat([{ role: 'user', content: 'hola' }]);
+    expect(plain.usage).toEqual({ promptTokens: 100, completionTokens: 20, totalTokens: 120, cost: 0.00042 });
+    const agent = await provider.chat([{ role: 'user', content: 'hola' }], { agenticStream: true });
+    expect(agent.usage?.cost).toBe(0.00042);
+  });
+
+  it('sin usage.cost la respuesta no inventa costo', async () => {
+    const provider = build();
+    (provider as any).client.chat.completions.create = jest.fn().mockResolvedValue({
+      choices: [{ message: { content: 'hola' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    });
+    const res = await provider.chat([{ role: 'user', content: 'hola' }]);
+    expect(res.usage).not.toHaveProperty('cost');
+  });
+
+  it('chatStream lleva usage.cost en el done (normal y agente)', async () => {
+    const chunks = [
+      { choices: [{ delta: { content: 'ho' } }] },
+      { choices: [{ delta: { content: 'la' }, finish_reason: 'stop' }] },
+      { choices: [], usage },
+    ];
+    for (const agenticStream of [false, true]) {
+      const provider = build();
+      (provider as any).client.chat.completions.create = jest.fn().mockResolvedValue({
+        async *[Symbol.asyncIterator]() {
+          for (const c of chunks) yield c;
+        },
+      });
+      const out: any[] = [];
+      for await (const c of provider.chatStream([{ role: 'user', content: 'hola' }], { agenticStream }))
+        out.push(c);
+      const done = out.find((c) => c.type === 'done');
+      expect(done.usage.cost).toBe(0.00042);
+    }
   });
 });

@@ -1,3 +1,4 @@
+import type { EffectivePlanTerms } from '../../../superadmin/subscriptions/utils/plan-terms.util';
 import { Prisma } from '@prisma/client';
 
 /**
@@ -196,6 +197,12 @@ export interface CheckoutPreviewResult {
    * commit succeeds. `null` when no coupon was sent or it was invalid.
    */
   coupon?: CouponPreviewInfo | null;
+  /**
+   * PR A planes — terms of the TARGET plan the commit must accept: its own
+   * text or DEFAULT_TERMS_TEXT. The checkout reads them from here, never from
+   * the plan listing (promotional/redeemed plans are not listed).
+   */
+  terms?: EffectivePlanTerms;
 }
 
 export interface CouponPreviewInfo {

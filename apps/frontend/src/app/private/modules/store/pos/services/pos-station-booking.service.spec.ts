@@ -8,6 +8,7 @@ import {
   PosStationBookingService,
   findUnscheduledStationLine,
   findUnsavedScheduleOnLinkedOrder,
+  isBookedServiceLine,
   newBookingBlock,
   stationBookingWithOptionsBlocker,
   STATION_BOOKING_WITH_OPTIONS_MESSAGE,
@@ -287,5 +288,46 @@ describe('stationBookingWithOptionsBlocker (QUI-1089)', () => {
     const saved = { ...scheduled, booking: { ...scheduled.booking, booking_id: 55 } };
     expect(stationBookingWithOptionsBlocker({ linkedOrderId: null, items: [saved, withOptions] } as any)).toBeNull();
     expect(stationBookingWithOptionsBlocker({ linkedOrderId: 500, items: [scheduled, withOptions] } as any)).toBeNull();
+  });
+});
+
+describe('plan bookings in the POS cart (S13)', () => {
+  const line = (booking: any) => ({ id: 'a', booking }) as any;
+
+  it('sends people and event in the booking block of a package', () => {
+    expect(
+      newBookingBlock(
+        line({
+          date: '2030-01-15',
+          start_time: '09:00',
+          end_time: '17:00',
+          pax_adults: 3,
+          pax_children: 1,
+          departure_id: 8,
+        }),
+      ),
+    ).toEqual({
+      date: '2030-01-15',
+      start_time: '09:00',
+      end_time: '17:00',
+      pax_adults: 3,
+      pax_children: 1,
+      departure_id: 8,
+    });
+  });
+
+  it('does not add people fields to a regular service block', () => {
+    const block = newBookingBlock(
+      line({ date: '2030-01-15', start_time: '09:00', end_time: '10:00' }),
+    );
+    expect('pax_adults' in (block ?? {})).toBeFalse();
+    expect('departure_id' in (block ?? {})).toBeFalse();
+  });
+
+  it('a line with a reservation is a booked line (no quantity stepper)', () => {
+    expect(isBookedServiceLine(line({ date: '2030-01-15' }))).toBeTrue();
+    expect(isBookedServiceLine(line({ booking_id: 5 }))).toBeTrue();
+    expect(isBookedServiceLine(line(undefined))).toBeFalse();
+    expect(isBookedServiceLine(null)).toBeFalse();
   });
 });

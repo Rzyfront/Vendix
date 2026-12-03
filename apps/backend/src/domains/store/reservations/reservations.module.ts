@@ -38,6 +38,8 @@ import { ServicePlanTasksListener } from './service-plans/service-plan-tasks.lis
 import { RentalPrepayService } from './rental-prepay/rental-prepay.service';
 import { RentalPrepayPaidListener } from './rental-prepay/rental-prepay-paid.listener';
 import { RentalPrepayHoldExpiryJob } from './rental-prepay/rental-prepay-hold-expiry.job';
+import { AbandonedPlanBookingJob } from './service-plans/abandoned-plan-booking.job';
+import { LatePaymentBookingsService } from './late-payment-bookings.service';
 import { ServiceDepositPaidListener } from './listeners/service-deposit-paid.listener';
 import { ServiceDepositHoldExpiryJob } from './jobs/service-deposit-hold-expiry.job';
 import { BookingSeriesController } from './recurrence/booking-series.controller';
@@ -90,7 +92,9 @@ import { ProductsService } from '../products/products.service';
     RentalPrepayService,
     RentalPrepayPaidListener,
     RentalPrepayHoldExpiryJob,
-    ServicePlansService,
+    AbandonedPlanBookingJob,
+    LatePaymentBookingsService,
+    // ServicePlansService comes from ServiceAllocationModule (single owner).
     ServicePlanTasksService,
     ServicePlanTasksListener,
   ],
@@ -105,7 +109,6 @@ import { ProductsService } from '../products/products.service';
     BusinessHoursService,
     ProvidersService,
     ProviderAvailabilityService,
-    ServicePlansService,
   ],
 })
 export class ReservationsModule implements OnModuleInit {
@@ -119,7 +122,7 @@ export class ReservationsModule implements OnModuleInit {
     private readonly providerScheduleService: ProviderScheduleService,
     private readonly businessHoursService: BusinessHoursService,
     // Configuración de servicios y modo Plan desde Vex: ProductsService llega
-    // por ProductsModule (ya importado) y ServicePlansService es local.
+    // por ProductsModule (ya importado) y ServicePlansService llega por ServiceAllocationModule.
     private readonly productsService: ProductsService,
     private readonly servicePlansService: ServicePlansService,
   ) {}

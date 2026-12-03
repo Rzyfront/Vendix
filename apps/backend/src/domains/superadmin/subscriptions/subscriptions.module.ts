@@ -26,6 +26,7 @@ import { SubscriptionsStatsService } from './services/stats.service';
 import { SubscriptionMetricsController } from './controllers/metrics.controller';
 import { SubscriptionMetricsService } from './services/subscription-metrics.service';
 import { ManualPaymentController } from './controllers/manual-payment.controller';
+import { AiTopupAdminController } from './controllers/ai-topup-admin.controller';
 import { StorePlanActivationController } from './controllers/store-plan-activation.controller';
 import { StorePlanActivationService } from './services/store-plan-activation.service';
 import { StorePlanActivationCatalogService } from './services/store-plan-activation-catalog.service';
@@ -54,6 +55,7 @@ import { SubscriptionFiscalModule } from './fiscal/subscription-fiscal.module';
     SubscriptionsStatsController,
     SubscriptionMetricsController,
     ManualPaymentController,
+    AiTopupAdminController,
     StorePlanActivationController,
   ],
   providers: [

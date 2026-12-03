@@ -73,10 +73,22 @@ export function newBookingBlock(
     start_time: String(booking.start_time).slice(0, 5),
     end_time: String(booking.end_time).slice(0, 5),
     ...(booking.notes ? { notes: booking.notes } : {}),
+    // Group package: people and event reach the server, which prices the line.
+    ...(booking.pax_adults != null ? { pax_adults: Number(booking.pax_adults) } : {}),
+    ...(booking.pax_children != null ? { pax_children: Number(booking.pax_children) } : {}),
+    ...(Number(booking.departure_id ?? 0) > 0 ? { departure_id: Number(booking.departure_id) } : {}),
     ...(booking.service_location_type
       ? { service_location_type: booking.service_location_type }
       : {}),
   };
+}
+
+/**
+ * A cart line that carries a reservation (new schedule or saved booking) is a single
+ * unit: the cart shows its fixed quantity instead of the +/- stepper.
+ */
+export function isBookedServiceLine(item: CartItem | null | undefined): boolean {
+  return !!item?.booking && !!(item.booking.date || Number(item.booking.booking_id ?? 0) > 0);
 }
 
 /**

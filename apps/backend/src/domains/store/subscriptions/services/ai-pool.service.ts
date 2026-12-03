@@ -1,0 +1,391 @@
+import {
+  Inject,
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+  Optional,
+} from '@nestjs/common';
+import Redis from 'ioredis';
+import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
+import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { SubscriptionResolverService } from './subscription-resolver.service';
+import { AiTopupService } from './ai-topup.service';
+import {
+  AI_POOL_DEFAULT_TIER,
+  AI_POOL_TIER_MONTHLY_TOKENS,
+  AI_POOL_WINDOW_MS,
+  AiPoolLimits,
+  AiPoolPeriods,
+  AiPoolStatus,
+  AiPoolUsage,
+  AiPoolWindowStatus,
+  aiPoolBlockingWindow,
+  aiPoolPausedMessage,
+  aiPoolPeriods,
+  aiPoolWarningMessage,
+  deriveAiPoolLimits,
+  evaluateAiPool,
+} from '../types/ai-pool';
+
+/** Extra life of a period counter after its window ends (cleanup only). */
+const PERIOD_GRACE_SECONDS = 7 * 24 * 60 * 60;
+
+/**
+ * Atomic dedup + increment of the three windows.
+ *
+ * KEYS[1] month counter, KEYS[2] week counter, KEYS[3] 5-hour hash,
+ * KEYS[4] dedup set
+ * ARGV[1] dedup id, ARGV[2] tokens, ARGV[3] now (ms),
+ * ARGV[4] month expire-at (s), ARGV[5] week expire-at (s), ARGV[6] window ms,
+ * ARGV[7] dedup expire-at (s)
+ *
+ * The 5-hour hash opens on the first use after the previous one expired: it
+ * records `start` and expires exactly five hours later, on every replica.
+ */
+const CONSUME_LUA = `
+  if redis.call('SISMEMBER', KEYS[4], ARGV[1]) == 1 then return 0 end
+  redis.call('SADD', KEYS[4], ARGV[1])
+  redis.call('EXPIREAT', KEYS[4], ARGV[7])
+  local t = tonumber(ARGV[2])
+  redis.call('INCRBY', KEYS[1], t)
+  redis.call('EXPIREAT', KEYS[1], ARGV[4])
+  redis.call('INCRBY', KEYS[2], t)
+  redis.call('EXPIREAT', KEYS[2], ARGV[5])
+  if redis.call('EXISTS', KEYS[3]) == 0 then
+    redis.call('HSET', KEYS[3], 'start', ARGV[3])
+    redis.call('PEXPIREAT', KEYS[3], tonumber(ARGV[3]) + tonumber(ARGV[6]))
+  end
+  redis.call('HINCRBY', KEYS[3], 'tokens', t)
+  return 1
+`;
+
+/** Dedup of a top-up charge: 1 the first time an id is seen, 0 after. */
+const TOPUP_DEDUP_LUA = `
+  if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 1 then return 0 end
+  redis.call('SADD', KEYS[1], ARGV[1])
+  redis.call('EXPIREAT', KEYS[1], ARGV[2])
+  return 1
+`;
+
+/** Where the tokens of an allowed request are charged (R23). */
+export type AiPoolSource = 'plan' | 'topup';
+
+export interface AiPoolDecision {
+  allowed: boolean;
+  /** `topup` when the plan is full and the paid top-up pays (T7). */
+  source: AiPoolSource;
+  status: AiPoolStatus | null;
+  /** Window that stops the request (only when `allowed` is false). */
+  blockedBy: AiPoolWindowStatus | null;
+  message: string | null;
+  /** 80 % notice of the most used window (R8), when any. */
+  warning: string | null;
+  /** Live top-up balance, only when `source` is `topup` (review r2 P2-1). */
+  topupTokens?: number;
+}
+
+/**
+ * The single AI token pool of a store: every AI use of the store (Vex and
+ * Vexi in every channel, workflows, AI tools, editors) checks and adds here
+ * (odd/tasks/cuotas-ia-planes.md, S1–S3, R19, R22).
+ *
+ * - `check` is read-only and runs BEFORE any provider call.
+ * - `consume` runs AFTER the work, with the real tokens, deduplicated by a
+ *   stable id (the same request retried never counts twice).
+ * - `assertAvailable` = `check` + the customer-facing 429 (`AI_POOL_001`).
+ *
+ * Windows: month and week from the store's payment date
+ * (`current_period_start`; trial start in a trial), 5 h from the first use.
+ *
+ * Paid top-up (T7, `AiTopupService`, R18, R23, R28): when a plan window is
+ * full and the store has an unexpired top-up with balance, the request goes
+ * on and its tokens are charged ONLY to the top-up (`source: 'topup'`): the
+ * top-up has no window caps, the plan stays paused until its window renews
+ * and then the plan pays again while the top-up stays for its own expiry.
+ * The top-up draw is atomic (`FOR UPDATE`, never negative) and only counts
+ * paid, unexpired rows. Tokens the top-up cannot cover (it ran out during
+ * the call) are added to the plan counters, which are already full, so the
+ * next request is paused for real.
+ *
+ * Soft cap (review r1 P2-1, accepted): `check` reads and `consume` adds
+ * after the call; there is no reservation. N requests that pass the gate at
+ * the same time can all finish, so the overdraft is bounded by the tokens
+ * of the calls in flight. The counters themselves are atomic and
+ * deduplicated, and the next request after the overdraft is paused.
+ *
+ * Store id always comes from the server context of the caller (JWT store or
+ * the resolved ecommerce domain), never from a request body.
+ *
+ * Fail-open: when Redis, the subscription resolver or the top-up balance
+ * cannot be read the request goes on; the subscription state gate
+ * (`canUseAIFeature`) still decides whether the AI is on at all.
+ */
+@Injectable()
+export class AiPoolService {
+  private readonly logger = new Logger(AiPoolService.name);
+
+  constructor(
+    private readonly resolver: SubscriptionResolverService,
+    @Inject(REDIS_CLIENT) private readonly redis: Redis,
+    @Optional() private readonly topups?: AiTopupService,
+  ) {}
+
+  /** Limits + window anchor in force for the store. */
+  private async contextFor(
+    storeId: number,
+  ): Promise<{ limits: AiPoolLimits; anchor: Date | null } | null> {
+    const resolved = await this.resolver.resolveSubscription(storeId);
+    if (!resolved.found) return null;
+    return {
+      limits:
+        resolved.aiPool ??
+        deriveAiPoolLimits(
+          AI_POOL_DEFAULT_TIER,
+          AI_POOL_TIER_MONTHLY_TOKENS[AI_POOL_DEFAULT_TIER],
+        ),
+      anchor: resolved.currentPeriodStart ?? null,
+    };
+  }
+
+  /** Usage of the three windows + level, for the meters. Read-only. */
+  async getStatus(
+    storeId: number,
+    now: Date = new Date(),
+  ): Promise<AiPoolStatus | null> {
+    if (!Number.isInteger(storeId) || storeId <= 0) return null;
+    const ctx = await this.contextFor(storeId);
+    if (!ctx) return null;
+    const periods = aiPoolPeriods(ctx.anchor, now);
+    const usage = await this.readUsage(storeId, periods, now);
+    return evaluateAiPool(ctx.limits, usage, periods);
+  }
+
+  async check(
+    storeId: number,
+    now: Date = new Date(),
+  ): Promise<AiPoolDecision> {
+    const open: AiPoolDecision = {
+      allowed: true,
+      source: 'plan',
+      status: null,
+      blockedBy: null,
+      message: null,
+      warning: null,
+    };
+    if (!Number.isInteger(storeId) || storeId <= 0) return open;
+    try {
+      const status = await this.getStatus(storeId, now);
+      if (!status) return open;
+      const blockedBy = aiPoolBlockingWindow(status);
+      if (!blockedBy) {
+        return { ...open, status, warning: this.warningOf(status) };
+      }
+      // A plan without AI (cap 0, API plan R33) never spends a top-up.
+      if (blockedBy.tokens_cap > 0) {
+        const topup = await this.topupBalance(storeId, now);
+        if (topup.tokens > 0) {
+          return { ...open, source: 'topup', status, topupTokens: topup.tokens };
+        }
+      }
+      return {
+        allowed: false,
+        source: 'plan',
+        status,
+        blockedBy,
+        message: aiPoolPausedMessage(blockedBy, now),
+        warning: null,
+      };
+    } catch (err) {
+      this.logger.warn(
+        `AI pool check failed (fail-open) store=${storeId}: ${(err as Error).message}`,
+      );
+      return open;
+    }
+  }
+
+  /** Throws `AI_POOL_001` (429) with the customer-facing message (R9). */
+  async assertAvailable(storeId: number | null | undefined): Promise<void> {
+    if (!storeId) return;
+    const decision = await this.check(storeId);
+    if (decision.allowed) return;
+    this.logger.warn(
+      JSON.stringify({
+        event: 'AI_POOL_PAUSED',
+        storeId,
+        window: decision.blockedBy?.key,
+        resets_at: decision.blockedBy?.resets_at,
+      }),
+    );
+    throw new VendixHttpException(
+      ErrorCodes.AI_POOL_001,
+      decision.message ?? undefined,
+      {
+        window: decision.blockedBy?.key ?? null,
+        resets_at: decision.blockedBy?.resets_at ?? null,
+        tokens_used: decision.blockedBy?.tokens_used ?? null,
+        tokens_cap: decision.blockedBy?.tokens_cap ?? null,
+      },
+    );
+  }
+
+  /**
+   * Adds the tokens a finished provider call spent. While a plan window is
+   * full and a top-up pays, they go to the top-up only (R23). Never throws
+   * for Redis errors (the work already happened); a missing id is a bug.
+   */
+  async consume(
+    storeId: number | null | undefined,
+    tokens: number,
+    dedupId: string,
+    now: Date = new Date(),
+  ): Promise<void> {
+    if (typeof dedupId !== 'string' || dedupId.trim().length === 0) {
+      throw new InternalServerErrorException(
+        'AI pool consumption requires a non-empty dedup id.',
+      );
+    }
+    if (!storeId || !Number.isInteger(storeId) || storeId <= 0) return;
+    let amount =
+      Number.isFinite(tokens) && tokens > 0 ? Math.floor(tokens) : 0;
+    if (amount === 0) return;
+
+    try {
+      const ctx = await this.contextFor(storeId);
+      if (!ctx) return;
+      const periods = aiPoolPeriods(ctx.anchor, now);
+      const status = evaluateAiPool(
+        ctx.limits,
+        await this.readUsage(storeId, periods, now),
+        periods,
+      );
+      const blocking = aiPoolBlockingWindow(status);
+      // A plan without AI (cap 0, R33) never spends a top-up.
+      if (blocking && blocking.tokens_cap > 0) {
+        // The request was let through by the top-up (or raced the pause):
+        // the plan windows stay as they are until they renew.
+        const remainder = await this.chargeTopup(
+          storeId,
+          amount,
+          dedupId,
+          periods,
+          now,
+        );
+        if (remainder === null) return;
+        amount = remainder;
+        if (amount === 0) return;
+      }
+      const keys = this.keys(storeId, periods);
+      await this.redis.eval(
+        CONSUME_LUA,
+        4,
+        keys.month,
+        keys.week,
+        keys.window,
+        keys.dedup,
+        dedupId,
+        amount,
+        now.getTime(),
+        Math.ceil(periods.monthEndsAt.getTime() / 1000) + PERIOD_GRACE_SECONDS,
+        Math.ceil(periods.weekEndsAt.getTime() / 1000) + PERIOD_GRACE_SECONDS,
+        AI_POOL_WINDOW_MS,
+        Math.ceil(periods.monthEndsAt.getTime() / 1000) + PERIOD_GRACE_SECONDS,
+      );
+    } catch (err) {
+      this.logger.warn(
+        `AI pool consume failed store=${storeId} id=${dedupId}: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  /** Tokens left in the store's paid, unexpired top-ups (0 when none). */
+  private async topupBalance(
+    storeId: number,
+    now: Date,
+  ): Promise<{ tokens: number }> {
+    if (!this.topups) return { tokens: 0 };
+    const balance = await this.topups.getActiveBalance(storeId, now);
+    return { tokens: Math.max(0, balance.tokens) };
+  }
+
+  /**
+   * Charges a finished call to the top-ups while the plan is full (R23).
+   * Returns the tokens the top-up did not cover (the full amount when there
+   * is no balance), which go to the plan counters; `null` when this dedup id
+   * was already charged (a retry never charges twice).
+   */
+  private async chargeTopup(
+    storeId: number,
+    amount: number,
+    dedupId: string,
+    periods: AiPoolPeriods,
+    now: Date,
+  ): Promise<number | null> {
+    if (!this.topups) return amount;
+    if ((await this.topupBalance(storeId, now)).tokens <= 0) return amount;
+    const fresh = await this.redis.eval(
+      TOPUP_DEDUP_LUA,
+      1,
+      this.keys(storeId, periods).dedup,
+      `topup:${dedupId}`,
+      Math.ceil(periods.monthEndsAt.getTime() / 1000) + PERIOD_GRACE_SECONDS,
+    );
+    if (Number(fresh) !== 1) return null;
+    const res = await this.topups.consume(storeId, amount, now);
+    if (res.unconsumed > 0) {
+      this.logger.warn(
+        JSON.stringify({
+          event: 'AI_POOL_TOPUP_EXHAUSTED',
+          storeId,
+          consumed: res.consumed,
+          unconsumed: res.unconsumed,
+        }),
+      );
+    }
+    return res.unconsumed;
+  }
+
+  private warningOf(status: AiPoolStatus): string | null {
+    const worst = status.windows
+      .filter((w) => w.level === 'warning')
+      .sort((a, b) => b.percent - a.percent)[0];
+    return worst ? aiPoolWarningMessage(worst) : null;
+  }
+
+  /** Counter keys are named by the start of their period (payment date). */
+  private keys(storeId: number, periods: AiPoolPeriods) {
+    const m = periods.monthStartsAt.getTime();
+    return {
+      month: `ai:pool:${storeId}:m:${m}`,
+      week: `ai:pool:${storeId}:w:${periods.weekStartsAt.getTime()}`,
+      window: `ai:pool:${storeId}:s`,
+      dedup: `ai:pool:dedup:${storeId}:${m}`,
+    };
+  }
+
+  private async readUsage(
+    storeId: number,
+    periods: AiPoolPeriods,
+    now: Date,
+  ): Promise<AiPoolUsage> {
+    const keys = this.keys(storeId, periods);
+    const [month, week, window] = await Promise.all([
+      this.redis.get(keys.month),
+      this.redis.get(keys.week),
+      this.redis.hmget(keys.window, 'tokens', 'start'),
+    ]);
+    const num = (raw: string | null | undefined): number => {
+      const v = raw ? parseInt(raw, 10) : 0;
+      return Number.isFinite(v) && v > 0 ? v : 0;
+    };
+    const start = num(window[1]);
+    // The key expires by itself; this guards a read in the same millisecond.
+    const open = start > 0 && start + AI_POOL_WINDOW_MS > now.getTime();
+    return {
+      month: num(month),
+      week: num(week),
+      window: open
+        ? { tokens: num(window[0]), startedAt: new Date(start) }
+        : { tokens: 0, startedAt: null },
+    };
+  }
+}

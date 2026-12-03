@@ -16,6 +16,7 @@ import { switchMap } from 'rxjs/operators';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
+import { VexPanelPresenceService } from '../../../../../../shared/components/vex-floating-avatar/vex-panel-presence.service';
 import type { WorkflowDefinitionV1 } from '../../../../../../shared/workflows/contract/workflow-contract';
 import { WorkflowAiPlanService } from '../../services/workflow-ai-plan.service';
 import { VexFlowDesignService, VexFlowStreamChunk } from '../../services/vex-flow-design.service';
@@ -200,6 +201,7 @@ export class VexFlowChatPanelComponent {
   private readonly service = inject(VexFlowDesignService);
   private readonly aiPlan = inject(WorkflowAiPlanService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly vexPresence = inject(VexPanelPresenceService);
 
   readonly definitionId = input.required<number>();
   readonly draft = input<WorkflowDefinitionV1 | null>(null);
@@ -234,6 +236,8 @@ export class VexFlowChatPanelComponent {
       });
     });
     this.destroyRef.onDestroy(() => this.cancel());
+    // The editor mounts this panel only while it is open: hide the floating Vex button meanwhile.
+    this.destroyRef.onDestroy(this.vexPresence.register());
   }
 
   onEscape(event: Event): void {

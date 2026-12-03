@@ -1,4 +1,9 @@
 import { jobOrigin } from '../../../../common/queue/job-origin';
+import {
+  TRIAL_CONVERSION_SNAPSHOT_KEY,
+  resolvePendingRevert,
+  restoreTrialConversionSnapshotInTx,
+} from './trial-conversion-snapshot';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -1043,6 +1048,15 @@ export class SubscriptionPaymentService {
       sub.pending_revert_state === 'trial'
     ) {
       updateData.trial_ends_at = null;
+    }
+
+    // The payment is confirmed: the trial snapshot kept for a possible revert
+    // of a trial conversion has nothing left to restore.
+    const subMetadata = sub.metadata as Record<string, unknown> | null;
+    if (subMetadata && TRIAL_CONVERSION_SNAPSHOT_KEY in subMetadata) {
+      const { [TRIAL_CONVERSION_SNAPSHOT_KEY]: _snapshot, ...restMetadata } =
+        subMetadata;
+      updateData.metadata = restMetadata as Prisma.InputJsonValue;
     }
 
     const updated = await tx.store_subscriptions.update({
@@ -2838,13 +2852,18 @@ export class SubscriptionPaymentService {
           store_id: true,
           state: true,
           pending_revert_state: true,
+          pending_change_kind: true,
+          metadata: true,
         },
       });
+      const revert = subForRevert
+        ? resolvePendingRevert(subForRevert)
+        : { state: null, restoreTrial: false };
 
       if (
         subForRevert &&
         subForRevert.state === 'pending_payment' &&
-        subForRevert.pending_revert_state
+        revert.state
       ) {
         await client.store_subscriptions.update({
           where: { id: subForRevert.id },
@@ -2860,12 +2879,20 @@ export class SubscriptionPaymentService {
         await this.stateService.transitionInTx(
           client as Prisma.TransactionClient,
           subForRevert.store_id,
-          subForRevert.pending_revert_state as any,
+          revert.state as any,
           {
             reason: `payment_failed_invoice_${invoiceId}`,
             payload: { invoice_id: invoiceId },
           },
         );
+        // S7: a failed trial→paid charge puts the original trial back (default
+        // plan, prices, period, trial end) instead of the paid plan in 'trial'.
+        if (revert.restoreTrial) {
+          await restoreTrialConversionSnapshotInTx(
+            client as Prisma.TransactionClient,
+            subForRevert.id,
+          );
+        }
       }
     } catch (revertErr: any) {
       this.logger.warn(

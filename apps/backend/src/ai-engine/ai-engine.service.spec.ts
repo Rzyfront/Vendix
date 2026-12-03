@@ -404,6 +404,7 @@ describe('AIEngineService cache token logging (vexR3-C)', () => {
       20,
       80,
       15,
+      undefined,
     );
     expect(aiLogging.logRequest).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -436,7 +437,14 @@ describe('AIEngineService cache token logging (vexR3-C)', () => {
       latencyMs: 12,
     });
 
-    expect(aiLogging.calculateCost).toHaveBeenCalledWith(settings, 40, 6, 3, 0);
+    expect(aiLogging.calculateCost).toHaveBeenCalledWith(
+      settings,
+      40,
+      6,
+      3,
+      0,
+      undefined,
+    );
     expect(aiLogging.logRequest).toHaveBeenCalledWith({
       app_key: 'tool_search_probe',
       telemetry_metadata: { purpose: 'tool_search_probe', background: true },
@@ -617,46 +625,52 @@ describe('AIEngineService.consumeSubscriptionQuota wiring', () => {
     );
   });
 
-  it('T14: los tokens de Vexi (chat_assistant) van a su contador por agente, por llamada', async () => {
-    const { service, prisma, subscriptionAccess } = buildService();
-    const agentQuota = { consumeAgentTokens: jest.fn().mockResolvedValue(undefined) };
-    (service as any).agentQuota = agentQuota;
-    prisma.ai_engine_applications.findUnique.mockResolvedValue(
-      textApp('chat_assistant', 'conversations'),
-    );
+  it('cuotas-ia-planes: every provider call adds its real tokens to the store AI pool, once', async () => {
+    const { service, prisma } = buildService();
+    const aiPool = { consume: jest.fn().mockResolvedValue(undefined) };
+    (service as any).aiPool = aiPool;
+    prisma.ai_engine_applications.findUnique
+      .mockResolvedValueOnce(textApp('chat_assistant', 'conversations'))
+      .mockResolvedValueOnce(textApp('vex_assistant', 'conversations'))
+      .mockResolvedValueOnce(textApp('product_desc', 'text_generation'));
     withTextProvider(service);
 
     await inRequest(async () => {
       await service.run('chat_assistant');
-      await service.run('chat_assistant');
+      await service.run('vex_assistant');
+      await service.run('product_desc');
     });
 
-    const calls = agentQuota.consumeAgentTokens.mock.calls;
-    expect(calls).toHaveLength(2);
-    expect(calls[0].slice(0, 3)).toEqual([STORE_ID, 'vexi', 15]);
-    expect(calls[0][3]).toMatch(new RegExp(`^${BASE}:.+:vexi-tokens$`));
-    expect(calls[0][3]).not.toEqual(calls[1][3]);
-    // El cobro previo de streaming_chat no cambia: 1 unidad por request.
-    expect(subscriptionAccess.consumeAIQuota).toHaveBeenCalledWith(
-      STORE_ID,
-      'streaming_chat',
-      1,
-      BASE,
-    );
+    const calls = aiPool.consume.mock.calls;
+    expect(calls).toHaveLength(3);
+    calls.forEach((c) => {
+      expect(c.slice(0, 2)).toEqual([STORE_ID, 15]);
+      expect(c[2]).toMatch(new RegExp(`^${BASE}:.+:pool$`));
+    });
+    expect(new Set(calls.map((c) => c[2])).size).toBe(3);
   });
 
-  it('T14: Vex (vex_assistant) no toca el contador de tokens de Vexi', async () => {
+  it('cuotas-ia-planes: a full pool window stops the call before the provider (AI_POOL_001)', async () => {
     const { service, prisma } = buildService();
-    const agentQuota = { consumeAgentTokens: jest.fn() };
-    (service as any).agentQuota = agentQuota;
+    (service as any).runSubscriptionGate.mockRestore();
+    const paused = Object.assign(new Error('Tu tienda alcanzó el tope de IA de 5 horas'), {
+      code: 'AI_POOL_001',
+    });
+    const aiPool = {
+      assertAvailable: jest.fn().mockRejectedValue(paused),
+      consume: jest.fn(),
+    };
+    (service as any).aiPool = aiPool;
     prisma.ai_engine_applications.findUnique.mockResolvedValue(
-      textApp('vex_assistant', 'conversations'),
+      textApp('chat_assistant', 'conversations'),
     );
     withTextProvider(service);
+    const chat = (service as any).providers.get(5).chat;
 
-    await inRequest(() => service.run('vex_assistant'));
-
-    expect(agentQuota.consumeAgentTokens).not.toHaveBeenCalled();
+    await expect(inRequest(() => service.run('chat_assistant'))).rejects.toBe(paused);
+    expect(aiPool.assertAvailable).toHaveBeenCalledWith(STORE_ID);
+    expect(chat).not.toHaveBeenCalled();
+    expect(aiPool.consume).not.toHaveBeenCalled();
   });
 
   it('does not consume quota for vex_assistant (own counters)', async () => {
@@ -2223,5 +2237,72 @@ describe('AIEngineService.testProvider (decisions vs chat)', () => {
         last_test_ok: true,
       },
     });
+  });
+});
+
+describe('AIEngineService costo real por llamada (T5, R21)', () => {
+  const buildService = () => {
+    const prisma = { ai_engine_applications: { findUnique: jest.fn() } };
+    const aiLogging = {
+      calculateCost: jest.fn(
+        (_s: unknown, _p: number, _c: number, _r: number, _w: number, reported?: number) =>
+          reported ?? 0,
+      ),
+      logRequest: jest.fn(),
+    };
+    const service = new AIEngineService(
+      prisma as any,
+      { get: jest.fn() } as any,
+      { on: jest.fn() } as any,
+      aiLogging as any,
+      { emit: jest.fn() } as any,
+      {
+        canUseAIFeature: jest.fn().mockResolvedValue({ allowed: true }),
+      } as any,
+      { isEnforce: jest.fn().mockReturnValue(false) } as any,
+    );
+    return { service, prisma, aiLogging };
+  };
+
+  it('run() registra en ai_engine_logs el costo que reportó el proveedor', async () => {
+    const { service, prisma, aiLogging } = buildService();
+    prisma.ai_engine_applications.findUnique.mockResolvedValue({
+      key: 'workflow_ai_step',
+      is_active: true,
+      config_id: 5,
+      model_type: 'text',
+      system_prompt: 'sys',
+      prompt_template: 'hi',
+      ai_feature_category: null,
+    });
+    (service as any).providers.set(5, {
+      chat: jest.fn().mockResolvedValue({
+        success: true,
+        content: 'ok',
+        model: 'deepseek/deepseek-v4-flash',
+        usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120, cost: 0.0042 },
+      }),
+    });
+    jest.spyOn(service as any, 'runSubscriptionGate').mockResolvedValue(undefined);
+    jest.spyOn(service as any, 'checkRateLimit').mockResolvedValue(undefined);
+    jest.spyOn(service as any, 'consumeSubscriptionQuota').mockResolvedValue(undefined);
+
+    const response = await service.run('workflow_ai_step');
+
+    // The caller (flows ledger, agent turn) gets the same internal cost.
+    expect(response.cost_usd).toBe(0.0042);
+    expect(aiLogging.calculateCost).toHaveBeenCalledWith(undefined, 100, 20, 0, 0, 0.0042);
+    expect(aiLogging.logRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ cost_usd: 0.0042, model: 'deepseek/deepseek-v4-flash' }),
+    );
+  });
+
+  it('agentStreamCost: el costo del proveedor gana; sin él ni precio es desconocido', () => {
+    const { service } = buildService();
+    const cost = (usage: any) => (service as any).agentStreamCost(null, usage);
+    expect(cost({ promptTokens: 1, completionTokens: 1, totalTokens: 2, cost: 0.000123456789 })).toBe(0.00012346);
+    expect(cost({ promptTokens: 1, completionTokens: 1, totalTokens: 2 })).toBeNull();
+    expect(cost({ promptTokens: 1, completionTokens: 1, totalTokens: 2, cost: -1 })).toBeNull();
+    expect(cost(undefined)).toBeNull();
   });
 });

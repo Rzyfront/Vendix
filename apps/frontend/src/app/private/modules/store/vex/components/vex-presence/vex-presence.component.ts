@@ -31,6 +31,12 @@ const STATIC_ICONS: Record<VexPresenceState, string> = {
  *
  * Every state also has a text label; `live` makes the label an
  * `aria-live="polite"` region (only one instance per page should set it).
+ *
+ * One indicator per state: with `mark` off (the thread already shows the Vex
+ * avatar right above) the mark and its animation are not drawn, only the
+ * label; and «Detener» for the read-aloud appears here only when no message
+ * of the thread offers it (the message being read has its own «Detener»).
+ *
  * With `prefers-reduced-motion: reduce` the animations are replaced by a
  * static icon next to the same text.
  */
@@ -45,24 +51,27 @@ const STATIC_ICONS: Record<VexPresenceState, string> = {
       [class.vex-presence--chip]="variant() === 'chip'"
       [attr.data-state]="state()"
     >
-      <span
-        class="relative shrink-0 grid place-items-center"
-        [class]="variant() === 'chip' ? 'w-6 h-6' : 'w-8 h-8'"
-        aria-hidden="true"
-      >
-        @if (state() === 'listening_text') {
-          <span class="vex-fx vex-halo"></span>
-        }
-        @if (state() === 'thinking') {
-          <span class="vex-fx vex-orbit"><span class="vex-orbit-dot"></span></span>
-        }
-        <img
-          src="assets/vex/vexicon-96.webp"
-          alt=""
-          class="relative w-full h-full object-contain"
-          [class.opacity-60]="state() === 'silent'"
-        />
-      </span>
+      @if (mark()) {
+        <span
+          class="relative shrink-0 grid place-items-center"
+          [class]="variant() === 'chip' ? 'w-6 h-6' : 'w-8 h-8'"
+          aria-hidden="true"
+          data-testid="vex-presence-mark"
+        >
+          @if (state() === 'listening_text') {
+            <span class="vex-fx vex-halo"></span>
+          }
+          @if (state() === 'thinking') {
+            <span class="vex-fx vex-orbit"><span class="vex-orbit-dot"></span></span>
+          }
+          <img
+            src="assets/vex/vexicon-96.webp"
+            alt=""
+            class="relative w-full h-full object-contain"
+            [class.opacity-60]="state() === 'silent'"
+          />
+        </span>
+      }
 
       @switch (state()) {
         @case ('listening_voice') {
@@ -84,7 +93,7 @@ const STATIC_ICONS: Record<VexPresenceState, string> = {
           </span>
         }
       }
-      @if (state() !== 'silent') {
+      @if (mark() && state() !== 'silent') {
         <app-icon
           class="vex-static text-primary shrink-0"
           [name]="static_icon()"
@@ -93,7 +102,7 @@ const STATIC_ICONS: Record<VexPresenceState, string> = {
       }
 
       <span
-        class="text-xs font-semibold truncate"
+        class="text-xs font-semibold truncate shrink-0"
         [class]="state() === 'silent' ? 'text-text-secondary' : 'text-text-primary'"
         [attr.role]="live() ? 'status' : null"
         [attr.aria-live]="live() ? 'polite' : null"
@@ -112,16 +121,17 @@ const STATIC_ICONS: Record<VexPresenceState, string> = {
       }
 
       @if (variant() === 'chip' && state() === 'thinking' && chat.stream_progress()) {
-        <span class="text-xs text-text-secondary truncate" aria-hidden="true">
+        <span class="min-w-0 text-xs text-text-secondary truncate" aria-hidden="true">
           · {{ chat.stream_progress() }}
         </span>
       }
 
-      @if (variant() === 'chip' && presence.reading_aloud()) {
+      @if (variant() === 'chip' && stop_reading_here()) {
         <app-button
           variant="outline"
           size="xsm"
           [ariaLabel]="copy.stop_reading_aria"
+          data-testid="vex-presence-stop-reading"
           (clicked)="presence.stopReading()"
         >
           <app-icon name="square" [size]="12" slot="icon" />
@@ -281,12 +291,26 @@ export class VexPresenceComponent {
   protected readonly chat = inject(VexChatStore);
   protected readonly copy = VEX_COPY.presence;
 
-  /** `header`: compact mark + label. `chip`: smaller, with progress line and «Detener». */
+  /** `header`: compact mark + label. `chip`: smaller, with progress line and fallback «Detener». */
   readonly variant = input<'header' | 'chip'>('chip');
+  /**
+   * Draws the Vex mark (avatar + its animation). Off when the avatar is
+   * already on screen next to this badge, so Vex never shows two avatars.
+   */
+  readonly mark = input(true);
   /** Makes the label an `aria-live="polite"` region. Set it on ONE instance only. */
   readonly live = input(false);
 
   protected readonly state = this.presence.state;
+  /**
+   * «Detener» for the read-aloud: the message being read owns it in the
+   * thread; here only when that message is not on screen (nothing else would
+   * stop the voice).
+   */
+  protected readonly stop_reading_here = computed(
+    () =>
+      this.presence.reading_aloud() && this.presence.speaking_message_id() === null,
+  );
   protected readonly static_icon = computed(() => STATIC_ICONS[this.state()]);
   protected readonly elapsed = computed(() =>
     formatVexElapsed(this.presence.recording_seconds()),

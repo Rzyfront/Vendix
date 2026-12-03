@@ -336,7 +336,8 @@ describe('VexiPublicService (Vexi público F2)', () => {
       expect(ctx).toMatchObject({ store_id: 10, organization_id: 100, roles: [], permissions: [] });
       expect(ctx.user_id).toBeUndefined();
       expect(ctx.access_token).toBeUndefined();
-      expect(quota.consumeAgentTokens).toHaveBeenCalledWith(10, 'vexi', 120, expect.any(String));
+      // cuotas-ia-planes: the engine feeds the store's AI pool, not a per-agent counter.
+      expect(quota.consumeAgentTokens).not.toHaveBeenCalled();
     });
 
     it('a missing or inactive vexi row is unavailable, never another agent', async () => {

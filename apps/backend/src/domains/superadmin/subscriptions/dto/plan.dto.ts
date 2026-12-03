@@ -13,6 +13,10 @@ import {
   Max,
   IsIn,
   IsInt,
+  Validate,
+  ValidatorConstraint,
+  ValidatorConstraintInterface,
+  ValidationArguments,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { PlanFeatureItemDto } from './plan-feature-item.dto';
@@ -21,6 +25,28 @@ import {
   AI_CAPABILITIES,
   AI_ON_LIMIT_MODES,
 } from '../../../store/subscriptions/types/ai-capabilities';
+import {
+  AI_POOL_MAX_VALUE,
+  AI_POOL_TIERS,
+} from '../../../store/subscriptions/types/ai-pool';
+import {
+  API_PLAN_AI_MESSAGE,
+  ApiPlanAIInput,
+  activeAIInputs,
+} from '../utils/api-plan-ai.util';
+
+/** PR A planes — `is_api_plan: true` with any AI input in the same payload ⇒ 400. */
+@ValidatorConstraint({ name: 'apiPlanWithoutAI', async: false })
+export class ApiPlanWithoutAIConstraint implements ValidatorConstraintInterface {
+  validate(value: unknown, args: ValidationArguments): boolean {
+    if (value !== true) return true;
+    return activeAIInputs(args.object as ApiPlanAIInput).length === 0;
+  }
+
+  defaultMessage(): string {
+    return API_PLAN_AI_MESSAGE;
+  }
+}
 
 /**
  * T12 — one AI capability of the plan (`plan_ai_entitlements` row). The pair
@@ -247,6 +273,24 @@ export class CreatePlanDto {
   @Max(1000)
   max_concurrent_sessions?: number | null;
 
+  /**
+   * AI pool (cuotas-ia-planes): badge of the plan. Omitted on create = the
+   * column default ('esencial'); omitted on update keeps the stored value.
+   */
+  @IsOptional()
+  @IsIn(AI_POOL_TIERS as unknown as string[])
+  ai_tier?: string;
+
+  /**
+   * AI pool: tokens per billing month. 0 = no AI. Week (35 %) and 5 h (10 %)
+   * are derived, rounded down. Omitted = column default / kept.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(AI_POOL_MAX_VALUE)
+  ai_monthly_tokens?: number;
+
   @IsOptional()
   @IsBoolean()
   is_default?: boolean;
@@ -276,4 +320,38 @@ export class CreatePlanDto {
   @IsOptional()
   @IsString()
   details_md?: string;
+
+  // --- Tax, terms and API plan (PR A planes) ---
+
+  /**
+   * Tax percentage on the plan price, 0-100 with up to 2 decimals. Omitted on
+   * create = 0 (exempt); omitted on update keeps the stored value.
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(100)
+  tax_rate_pct?: number;
+
+  /**
+   * Terms and conditions the buyer accepts at checkout. `null` or blank = no
+   * terms. Every change of the text bumps `terms_version` server-side.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(50000)
+  terms_text?: string | null;
+
+  /**
+   * API plan: no AI. The AI token pool gives it zero tokens, but the
+   * capability gate does not read this flag, so the plan cannot be saved with
+   * any AI input on (`is_ai_plan`, enabled `ai_entitlements` switches or
+   * enabled `ai_feature_flags`). PlansService checks the plan as it will be
+   * saved, stored capability rows included.
+   */
+  @IsOptional()
+  @IsBoolean()
+  @Validate(ApiPlanWithoutAIConstraint)
+  is_api_plan?: boolean;
 }

@@ -15,7 +15,7 @@
       <span class="checkout-header__eyebrow">
         @if (isCheckoutComplete()) {
           <app-icon name="check" [size]="11"></app-icon>
-          ¡Todo listo!
+          Revisa y confirma
         } @else {
           <app-icon name="lock" [size]="11"></app-icon>
           Compra segura
@@ -860,7 +860,25 @@
 
             @for (item of bookableItems; track item.id) {
               @let _bookingForItem = preBookedSelectionFor(item);
-              @if (_bookingForItem) {
+              @let _planNeedsBooking = isPlanNeedingBooking(item);
+              @if (_planNeedsBooking) {
+                <!-- r5 P1-2: a plan is priced for its people (and event) chosen in /book;
+                     the generic slot picker would book it at a price never shown. -->
+                <div class="prebooked-summary" data-testid="plan-needs-booking">
+                  <app-icon name="users" [size]="16"></app-icon>
+                  <div class="prebooked-summary__body">
+                    <strong>Elige personas y fecha</strong>
+                    <span>
+                      {{ item.product.name }}: el precio depende de cuántas personas van.
+                      <a
+                        [routerLink]="['/book', item.product_id]"
+                        [queryParams]="item.product_variant_id ? { variant_id: item.product_variant_id } : null"
+                        >Elegir personas y fecha</a
+                      >
+                    </span>
+                  </div>
+                </div>
+              } @else if (_bookingForItem) {
                 <!-- El cliente YA eligió fecha + horario + (cuando
                      aplica) proveedor y modalidad en el flujo
                      BookingComponent. Mostramos un resumen para confirmar
@@ -868,7 +886,7 @@
                 <div class="prebooked-summary">
                   <app-icon name="calendar-check" [size]="16"></app-icon>
                   <div class="prebooked-summary__body">
-                    <strong>Reserva confirmada</strong>
+                    <strong>Horario seleccionado</strong>
                     <span>
                       @if (_bookingForItem.provider_name) {
                         <span class="prebooked-summary__provider">
@@ -921,7 +939,7 @@
                   (slotSelected)="onBookingSlotSelected(item, $event)"
                 />
               }
-              @if (hasBookingForItem(item)) {
+              @if (hasBookingForItem(item) && !_planNeedsBooking) {
                 <div class="booking-confirmed">
                   <i class="pi pi-check-circle"></i>
                   <span>{{ getBookingSummary(item) }}</span>

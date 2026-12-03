@@ -1855,11 +1855,13 @@
                   placeholder="Ej. 60"
                   tooltipText="Duración estimada del servicio. Define la franja horaria que bloquea al proveedor."
                   customWrapperClass="!mt-0"
+                  (inputBlur)="showPackageDurationInDays()"
                 ></app-input>
                 <app-selector
                   label="Unidad"
                   [options]="serviceDurationUnitOptions"
                   formControlName="service_duration_unit"
+                  (valueChange)="onServiceDurationUnitPicked()"
                   customWrapperClass="!mt-0 w-28 sm:w-32"
                 ></app-selector>
               </div>
@@ -1882,6 +1884,7 @@
                 formControlName="service_pricing_type"
                 placeholder="Seleccionar tipo"
                 customWrapperClass="!mt-0"
+                (valueChange)="showPackageDurationInDays()"
               >
               </app-selector>
               <p class="text-xs text-text-secondary">{{ pricingEffectText() }}</p>
@@ -1911,7 +1914,8 @@
               <app-service-plan-section
                 [form]="productForm"
                 [productId]="productId"
-                [derivedDays]="derivedPackageDays()"
+                [packageDays]="packageDays()"
+                [hourly]="isHourlyPackage()"
                 [basePrice]="basePriceNumber()"
                 [packageUnsaved]="packageUnsaved()"
                 [hasUnsavedChanges]="serviceHasUnsavedChanges()"

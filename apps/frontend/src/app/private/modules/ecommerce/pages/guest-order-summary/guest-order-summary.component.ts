@@ -13,6 +13,7 @@ import {
 } from '@angular/core';
 import { buildOrderInquiryMessage } from '../../../../../shared/utils/order-whatsapp-inquiry.util';
 import { sumGrossSubtotal } from '../../utils/gross-subtotal.util';
+import { formatBookingSchedule } from '../../utils/booking-schedule.util';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, RouterModule } from '@angular/router';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
@@ -130,6 +131,19 @@ export interface GuestOrderInvoice {
   status: string;
 }
 
+/** Booked appointment of the order (same contract as the customer's order detail). */
+export interface GuestOrderBooking {
+  id: number;
+  booking_number: string;
+  /** `@db.Date` ISO string: read as a UTC calendar day. */
+  date: string;
+  start_time?: string | null;
+  end_time?: string | null;
+  status: string;
+  product_id: number;
+  product_name: string | null;
+}
+
 export interface GuestOrderData {
   order_number: string | number;
   state: string;
@@ -152,6 +166,7 @@ export interface GuestOrderData {
   grand_total: number;
   shipping_address?: GuestOrderAddress | null;
   payments?: GuestOrderPayment[];
+  bookings?: GuestOrderBooking[];
   invoice?: GuestOrderInvoice | null;
 }
 
@@ -433,6 +448,36 @@ export interface GuestOrderSummary {
                   </div>
                 }
               </div>
+            </section>
+          }
+
+          <!-- CITA: la fecha y el horario de cada reserva del pedido -->
+          @if (data.order.bookings?.length) {
+            <section class="order-section" data-testid="order-bookings">
+              <div class="section-header">
+                <app-icon name="calendar-check" [size]="18" />
+                <h2>{{ data.order.bookings!.length === 1 ? 'Tu cita' : 'Tus citas' }}</h2>
+              </div>
+              @for (booking of data.order.bookings; track booking.id) {
+                <div
+                  class="item-row"
+                  [class.item-row--cancelled]="isBookingCancelled(booking)"
+                  data-testid="order-booking"
+                >
+                  <div class="item-info">
+                    <div class="item-name-row">
+                      <span class="item-name">{{ booking.product_name }}</span>
+                      @if (isBookingCancelled(booking)) {
+                        <app-badge variant="warning" size="sm">
+                          <app-icon name="x-circle" [size]="11" />
+                          Cancelada
+                        </app-badge>
+                      }
+                    </div>
+                    <span class="item-variant">{{ bookingSchedule(booking) }}</span>
+                  </div>
+                </div>
+              }
             </section>
           }
 
@@ -2750,6 +2795,15 @@ export class GuestOrderSummaryComponent implements OnInit {
   );
 
   // === E2 — helpers de cancelación de línea =================================
+
+  bookingSchedule(booking: GuestOrderBooking): string {
+    return formatBookingSchedule(booking.date, booking.start_time, booking.end_time);
+  }
+
+  /** A cancelled or no-show booking is no longer an appointment: shown struck through as "Cancelada". */
+  isBookingCancelled(booking: GuestOrderBooking): boolean {
+    return booking.status === 'cancelled' || booking.status === 'no_show';
+  }
 
   /**
    * True si el item fue cancelado (soft cancel vía D2). El backend persiste
