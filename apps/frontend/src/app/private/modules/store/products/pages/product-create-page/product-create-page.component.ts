@@ -188,6 +188,12 @@ import { SaveRequirementsModalComponent } from '../../../../../../shared/compone
 import { SaveRequirement } from '../../../../../../shared/components/save-requirements-modal/save-requirements.interface';
 import { mapBackendErrorToRequirements } from '../../utils/product-save-requirements';
 import {
+  buildStockReservedRequirement,
+  findReservedInventoryChanges,
+  InventoryFieldsSnapshot,
+  ReservedInventoryField,
+} from '../../utils/reserved-inventory-change.util';
+import {
   effectiveUsageNature,
   ProductUsageNature,
   USAGE_NATURE_HELP,
@@ -1713,11 +1719,32 @@ export class ProductCreatePageComponent {
   readonly releasableSaleReservations = computed(
     () => this.reservationsPanel()?.releasable().count ?? 0,
   );
-  readonly releaseReservationsTitle = computed(() =>
-    this.releasableSaleReservations() === 0
-      ? 'No hay reservas de ventas para liberar: las de separados, transferencias y remisiones no se liberan desde el producto'
-      : 'Libera solo las reservas de ventas',
+  /** QUI-575 — the reservations detail failed to load (its real error). */
+  readonly reservationsLoadError = computed(
+    () => this.reservationsPanel()?.loadError() ?? null,
   );
+  /**
+   * «Liberar»/«Limpiar» stay enabled when the detail failed to load: the
+   * click retries the load instead of claiming there is nothing to release.
+   */
+  readonly canReleaseReservations = computed(
+    () =>
+      !this.isReleasingReservations() &&
+      (this.reservationsLoadError() !== null ||
+        this.releasableSaleReservations() > 0),
+  );
+  readonly releaseReservationsTitle = computed(() => {
+    const loadError = this.reservationsLoadError();
+    if (loadError !== null) {
+      return `No se pudo cargar el detalle de reservas: ${loadError}. Toca para reintentar.`;
+    }
+    if (!(this.reservationsPanel()?.loaded() ?? false)) {
+      return 'Cargando el detalle de reservas…';
+    }
+    return this.releasableSaleReservations() === 0
+      ? 'No hay reservas de ventas para liberar: las de separados, transferencias y remisiones no se liberan desde el producto'
+      : 'Libera solo las reservas de ventas';
+  });
   /** QUI-575 — read-model reserved total (null until loaded or on error). */
   readonly reservationsReadTotal = signal<number | null>(null);
   categoryOptions: MultiSelectorOption[] = [];
@@ -4627,6 +4654,8 @@ export class ProductCreatePageComponent {
    * QUI-575 (decisión 12C) — «Liberar»/«Limpiar» del indicador y el CTA de
    * requisitos usan el mismo «Liberar todas» del panel de reservas: solo
    * libera las reservas de ventas, con su confirmación y su explicación.
+   * Si el detalle no cargó, el panel muestra el error real y reintenta la
+   * carga (QUI-575 ronda 2, P2).
    */
   releaseReservations(): void {
     void this.reservationsPanel()?.releaseAll();
@@ -5371,17 +5400,114 @@ export class ProductCreatePageComponent {
     }
 
     // (c) Stock reservado (producto simple) -------------------------------
-    if (!this.hasVariants && this.totalStockReserved > 0) {
-      requirements.push({
-        id: 'stock-reserved',
-        label: 'Stock reservado',
-        reason: `Este producto tiene ${this.totalStockReserved} unidad(es) reservada(s). Libera las reservas antes de guardar cambios.`,
-        severity: 'blocker',
-        action: { label: 'Liberar reservas', kind: 'release-reservations' },
-      });
+    // QUI-575 (decisión 24A): con un separado, un traslado o una remisión
+    // activa el producto se guarda si el cambio no toca su inventario; solo se
+    // bloquea el cambio de stock o de configuración de inventario (mismo
+    // predicado que `update()` en el backend).
+    const reservedChanges = this.reservedInventoryChanges(form.getRawValue());
+    if (reservedChanges.length > 0) {
+      requirements.push(this.stockReservedRequirement(reservedChanges));
     }
 
     return requirements;
+  }
+
+  /**
+   * Inventory fields exactly as `onSubmit()` sends them, to tell a real
+   * inventory change from the echo of the loaded product.
+   */
+  private inventoryFieldsToSend(formValue: any): InventoryFieldsSnapshot {
+    const usageNature: ProductUsageNature = formValue.usage_nature ?? 'sale';
+    const isPureIngredient =
+      (!!formValue.is_ingredient && !formValue.is_sellable) ||
+      usageNature !== 'sale';
+    const usesSaleUnit = !isPureIngredient && !this.isService;
+    return {
+      stock_quantity: formValue.track_inventory
+        ? Number(formValue.stock_quantity)
+        : undefined,
+      track_inventory: !!formValue.track_inventory,
+      stock_uom_id: usesSaleUnit
+        ? saleUnitToPayload(
+            this.saleUnitState(),
+            this.uomOptions(),
+            this.saleUnitTouched(),
+            this.saleUnitOriginal,
+          ).stock_uom_id
+        : (formValue.stock_uom_id ?? null),
+      product_type: formValue.is_ingredient
+        ? 'physical'
+        : formValue.product_type || 'physical',
+      requires_serial_numbers: !!formValue.requires_serial_numbers,
+      has_variants: this.hasVariants,
+      state: formValue.state || ProductState.ACTIVE,
+    };
+  }
+
+  /**
+   * QUI-575 (24A) — inventory fields the form changed on a simple product
+   * with active reservations. Empty when nothing blocks the save.
+   */
+  private reservedInventoryChanges(formValue: any): ReservedInventoryField[] {
+    const product = this.product;
+    if (
+      !this.isEditMode() ||
+      !product ||
+      this.originalHadVariants() ||
+      this.reservedIndicatorTotal <= 0
+    ) {
+      return [];
+    }
+    return findReservedInventoryChanges(this.inventoryFieldsToSend(formValue), {
+      stock_quantity: this.originalBaseStock(),
+      track_inventory: product.track_inventory !== false,
+      stock_uom_id: (product as any).stock_uom_id ?? null,
+      product_type: product.product_type || 'physical',
+      requires_serial_numbers: !!product.requires_serial_numbers,
+      has_variants: this.originalHadVariants(),
+      state: product.state || ProductState.ACTIVE,
+    });
+  }
+
+  /**
+   * QUI-575 (24A) — «Liberar reservas» only when there are sale reservations to
+   * release; when the detail failed to load the row offers to retry instead.
+   */
+  private withReleaseCtaForKnownReservations(
+    rows: SaveRequirement[],
+  ): SaveRequirement[] {
+    const state = this.reservationsPanel()?.panelState();
+    if (!state) return rows;
+    return rows.map((row): SaveRequirement => {
+      if (row.action?.kind !== 'release-reservations') return row;
+      if (state.error !== null) {
+        return {
+          ...row,
+          action: { label: 'Reintentar', kind: 'retry-reservations' },
+        };
+      }
+      if (state.loaded && state.saleCount === 0) {
+        const withoutRelease: SaveRequirement = { ...row };
+        delete withoutRelease.action;
+        return withoutRelease;
+      }
+      return row;
+    });
+  }
+
+  private stockReservedRequirement(
+    changedFields: ReservedInventoryField[],
+  ): SaveRequirement {
+    return buildStockReservedRequirement({
+      reservedUnits: this.reservedIndicatorTotal,
+      changedFields,
+      reservations: this.reservationsPanel()?.panelState() ?? {
+        error: null,
+        loaded: false,
+        saleCount: 0,
+        keptTypes: [],
+      },
+    });
   }
 
   /**
@@ -5392,6 +5518,11 @@ export class ProductCreatePageComponent {
     if (req.action?.kind === 'release-reservations') {
       this.isRequirementsModalOpen.set(false);
       this.releaseReservations();
+      return;
+    }
+    if (req.action?.kind === 'retry-reservations') {
+      this.isRequirementsModalOpen.set(false);
+      this.reservationsPanel()?.retryLoad();
       return;
     }
     if (
@@ -5946,7 +6077,21 @@ export class ProductCreatePageComponent {
         }
         // Todo error de guardado se explica en el modal (bloqueo explicado), con
         // mensaje curado en español + CTA cuando aplica. Nunca un toast genérico.
-        this.saveRequirements.set(mapBackendErrorToRequirements(err));
+        // QUI-575 (24A): el 409 por reservas de un producto simple se explica
+        // igual que la guarda local (qué reservas hay y qué hacer con ellas).
+        this.saveRequirements.set(
+          parsed.errorCode === 'PROD_HAS_RESERVATIONS_001' &&
+            !this.originalHadVariants() &&
+            this.reservedIndicatorTotal > 0
+            ? [
+                this.stockReservedRequirement(
+                  this.reservedInventoryChanges(formValue),
+                ),
+              ]
+            : this.withReleaseCtaForKnownReservations(
+                mapBackendErrorToRequirements(err),
+              ),
+        );
         this.isRequirementsModalOpen.set(true);
         this.isSubmitting.set(false);
       },

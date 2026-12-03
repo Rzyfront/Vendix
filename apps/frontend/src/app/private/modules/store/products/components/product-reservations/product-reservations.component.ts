@@ -34,6 +34,7 @@ import type {
   ProductReservationRow,
   ProductReservationsSummary,
 } from '../../../inventory/interfaces';
+import type { ReservationsPanelState } from '../../utils/reserved-inventory-change.util';
 
 const TYPE_LABELS: Record<ProductReservationRefType, string> = {
   order: 'Orden',
@@ -124,6 +125,14 @@ const EMPTY_SUMMARY: ProductReservationsSummary = {
       >
         <app-icon name="alert-circle" size="12"></app-icon>
         <span>No se pudo cargar el detalle de reservas: {{ error }}</span>
+        <button
+          type="button"
+          class="font-bold text-primary-600 hover:text-primary-700 shrink-0 cursor-pointer"
+          (click)="retryLoad()"
+          data-testid="product-reservations-retry"
+        >
+          Reintentar
+        </button>
       </p>
     }
 
@@ -142,8 +151,15 @@ const EMPTY_SUMMARY: ProductReservationsSummary = {
         que falte.
       </p>
       @if (loadError(); as error) {
-        <p class="text-xs text-destructive mb-3" data-testid="product-reservations-modal-error">
-          No se pudo cargar el detalle de reservas: {{ error }}
+        <p class="text-xs text-destructive mb-3 flex items-center gap-1.5" data-testid="product-reservations-modal-error">
+          <span>No se pudo cargar el detalle de reservas: {{ error }}</span>
+          <button
+            type="button"
+            class="font-bold text-primary-600 hover:text-primary-700 shrink-0 cursor-pointer"
+            (click)="retryLoad()"
+          >
+            Reintentar
+          </button>
         </p>
       }
 
@@ -236,6 +252,8 @@ export class ProductReservationsComponent {
   readonly releasingAll = signal(false);
   /** Error of the last by-product load (null when it loaded fine). */
   readonly loadError = signal<string | null>(null);
+  /** True once the per-reservation detail of the current product loaded. */
+  readonly loaded = signal(false);
 
   private readonly timezone = computed(() => this.settings.timezone());
   private readonly referenceCell =
@@ -253,6 +271,27 @@ export class ProductReservationsComponent {
       order_count: new Set(sales.map((r) => r.reserved_for_id)).size,
     };
   });
+
+  /** Types of the reservations «Liberar todas» keeps (decision 12C). */
+  readonly keptTypes = computed<ProductReservationRefType[]>(() => [
+    ...new Set(
+      this.rows()
+        .filter((r) => r.reserved_for_type !== RELEASABLE_TYPE)
+        .map((r) => r.reserved_for_type),
+    ),
+  ]);
+
+  /**
+   * QUI-575 (decision 24A) — what the product page needs to explain a blocked
+   * inventory change: which reservations can be released from the product and
+   * whether the detail is known at all.
+   */
+  readonly panelState = computed<ReservationsPanelState>(() => ({
+    error: this.loadError(),
+    loaded: this.loaded(),
+    saleCount: this.releasable().count,
+    keptTypes: this.keptTypes(),
+  }));
 
   /** Units reserved by layaways, transfers or dispatch notes (kept). */
   private readonly keptQuantity = computed(() =>
@@ -394,10 +433,17 @@ export class ProductReservationsComponent {
           this.summary.set(EMPTY_SUMMARY);
           this.loading.set(false);
           this.loadError.set(null);
+          this.loaded.set(false);
           this.totalChange.emit(null);
         }
       });
     });
+  }
+
+  /** Loads the detail again after a failed load. */
+  retryLoad(): void {
+    const id = this.productId();
+    if (id) this.load(id);
   }
 
   openDetail(): void {
@@ -488,6 +534,23 @@ export class ProductReservationsComponent {
   async releaseAll(): Promise<void> {
     const id = this.productId();
     if (!id || this.releasingAll()) return;
+    // Without the detail there is no telling which reservations are sales:
+    // say so (with the real error) and load it again instead of claiming
+    // there is nothing to release.
+    const loadError = this.loadError();
+    if (loadError !== null) {
+      this.toastService.error(
+        `No se pudo cargar el detalle de reservas: ${loadError}. Se reintenta la carga.`,
+        undefined,
+        5000,
+      );
+      this.retryLoad();
+      return;
+    }
+    if (!this.loaded()) {
+      this.toastService.info('Cargando el detalle de reservas; inténtalo en un momento.');
+      return;
+    }
     const { count, quantity, order_count } = this.releasable();
     if (count === 0) {
       this.toastService.warning(
@@ -561,6 +624,7 @@ export class ProductReservationsComponent {
           this.rows.set(response.data?.rows ?? []);
           this.summary.set(summary);
           this.loadError.set(null);
+          this.loaded.set(true);
           this.loading.set(false);
           this.totalChange.emit(summary.total_quantity);
         },
@@ -570,6 +634,7 @@ export class ProductReservationsComponent {
           this.rows.set([]);
           this.summary.set(EMPTY_SUMMARY);
           this.loadError.set(message || 'error desconocido');
+          this.loaded.set(false);
           this.loading.set(false);
           this.totalChange.emit(null);
         },

@@ -89,7 +89,7 @@ describe('ProductReservationsComponent (QUI-575)', () => {
       'releaseReservationsByProduct',
     ]);
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
-    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning']);
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning', 'info']);
 
     TestBed.configureTestingModule({
       imports: [ProductReservationsComponent],
@@ -335,6 +335,78 @@ describe('ProductReservationsComponent (QUI-575)', () => {
       'No se pudo cargar el detalle de reservas: No tienes permisos',
     );
     expect(totals).toEqual([null]);
+  });
+
+  it('error al cargar: muestra el error real con «Reintentar» y reintentar vuelve a cargar', async () => {
+    inventory.getProductReservations.and.returnValue(
+      throwError(() => 'No tienes permisos'),
+    );
+    const fixture = TestBed.createComponent(ProductReservationsComponent);
+    fixture.componentRef.setInput('productId', 100);
+    await settle(fixture);
+
+    const cmp = fixture.componentInstance;
+    expect(cmp.panelState()).toEqual({
+      error: 'No tienes permisos',
+      loaded: false,
+      saleCount: 0,
+      keptTypes: [],
+    });
+    expect(text(fixture, 'product-reservations-error')).toContain(
+      'No se pudo cargar el detalle de reservas: No tienes permisos',
+    );
+    const retry = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="product-reservations-retry"]',
+    ) as HTMLButtonElement;
+    expect(retry.textContent).toContain('Reintentar');
+
+    inventory.getProductReservations.and.returnValue(
+      of({ success: true, data: result([A]) } as any),
+    );
+    retry.click();
+    await settle(fixture);
+
+    expect(inventory.getProductReservations).toHaveBeenCalledTimes(2);
+    expect(cmp.loadError()).toBeNull();
+    expect(cmp.panelState()).toEqual({
+      error: null,
+      loaded: true,
+      saleCount: 1,
+      keptTypes: [],
+    });
+  });
+
+  it('«Liberar todas» con error de carga no dice «No hay reservas de ventas»: muestra el error y reintenta', async () => {
+    inventory.getProductReservations.and.returnValue(
+      throwError(() => 'Tiempo de espera agotado'),
+    );
+    const fixture = TestBed.createComponent(ProductReservationsComponent);
+    fixture.componentRef.setInput('productId', 100);
+    await settle(fixture);
+
+    await fixture.componentInstance.releaseAll();
+
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      'No se pudo cargar el detalle de reservas: Tiempo de espera agotado. Se reintenta la carga.',
+      undefined,
+      5000,
+    );
+    expect(inventory.getProductReservations).toHaveBeenCalledTimes(2);
+    expect(dialog.confirm).not.toHaveBeenCalled();
+    expect(inventory.releaseReservationsByProduct).not.toHaveBeenCalled();
+  });
+
+  it('reservas mixtas: el estado para la página cuenta las ventas y nombra los tipos conservados', async () => {
+    const layaway = row({ id: 5, reserved_for_type: 'layaway', reserved_for_id: 41, quantity: 2 });
+    const fixture = await mount([A, layaway]);
+
+    expect(fixture.componentInstance.panelState()).toEqual({
+      error: null,
+      loaded: true,
+      saleCount: 1,
+      keptTypes: ['layaway'],
+    });
   });
 
   it('una respuesta tardía de otro producto no deja «loading» en true ni pisa las filas', async () => {
