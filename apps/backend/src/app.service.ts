@@ -18,8 +18,6 @@ export class AppService {
           <p style="font-size:1em;margin-bottom:12px;color:#222;">System operational and healthy <span style='color:#16ff6a;text-shadow:0 0 8px #16ff6a77;'>●</span></p>
           <div style="margin-bottom:6px;font-size:0.98em;">🕒 <b>Colombia Time:</b> ${colombiaDate.toLocaleString('en-US', { hour12: false })}</div>
           <div style="margin-bottom:6px;font-size:0.98em;">📦 <b>Version:</b> ${version}</div>
-          <div style="margin-bottom:6px;font-size:0.98em;">💻 <b>Node:</b> ${process.version}</div>
-          <div style="margin-bottom:6px;font-size:0.98em;">⏱️ <b>Uptime:</b> ${Math.floor(process.uptime())}s</div>
         </div>
       </div>
     `;
