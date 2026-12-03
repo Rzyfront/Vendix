@@ -847,3 +847,90 @@ describe('CustomersAnalyticsService.getCustomersChannels (QUI-627)', () => {
     expect(result.summary.dominant_channel).toBeNull();
   });
 });
+
+/**
+ * QUI-627 · Ronda 2 (decisión 10B): las tarjetas del Resumen de Clientes
+ * cuentan «nuevos» con la MISMA base que la gráfica (Tendencias): vinculación
+ * del cliente a ESTA tienda (`store_users."createdAt"`), no su alta global.
+ */
+describe('CustomersAnalyticsService.getCustomersSummary (QUI-627 · ronda 2)', () => {
+  let service: CustomersAnalyticsService;
+  let prisma: MockStorePrismaService & {
+    users: { count: jest.Mock };
+    orders: { groupBy: jest.Mock; aggregate: jest.Mock };
+  };
+
+  const QUERY = { date_from: '2026-07-01', date_to: '2026-07-31' };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    const built = buildService();
+    service = built.service;
+    prisma = Object.assign(built.prisma, {
+      users: { count: jest.fn().mockResolvedValue(120) },
+      orders: {
+        groupBy: jest.fn().mockResolvedValue([]),
+        aggregate: jest.fn().mockResolvedValue({ _sum: { grand_total: null } }),
+      },
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('un cliente antiguo (alta global 2024) recién vinculado a la tienda en el período cuenta como nuevo', async () => {
+    // Fixture de la BD: un único cliente, `users.created_at` = 2024-03-10
+    // (alta global, en otra tienda) y `store_users."createdAt"` = 2026-07-15
+    // en la tienda 10. Por alta global NO es nuevo; por vinculación SÍ.
+    const linkedAt = new Date('2026-07-15T15:00:00Z');
+    prisma.$queryRaw.mockImplementation((...args: unknown[]) => {
+      const { sql, values } = sqlOf(args);
+      if (!sql.includes('store_users')) {
+        return Promise.reject(new Error(`consulta inesperada: ${sql}`));
+      }
+      const [start, end, prevStart, prevEnd] = values.filter(
+        (v): v is Date => v instanceof Date,
+      );
+      const inWin = (a: Date, b: Date) =>
+        linkedAt >= a && linkedAt <= b ? 1n : 0n;
+      return Promise.resolve([
+        {
+          new_in_window: inWin(start, end),
+          new_in_previous: inWin(prevStart, prevEnd),
+        },
+      ]);
+    });
+
+    const result = await service.getCustomersSummary(QUERY as any);
+
+    expect(result.new_customers).toBe(1);
+    expect(result.new_customers_growth).toBe(0);
+    expect(result.total_customers).toBe(120);
+
+    // Ninguna tarjeta cuenta «nuevos» por alta global.
+    for (const [args] of prisma.users.count.mock.calls) {
+      expect(JSON.stringify(args)).not.toContain('created_at');
+    }
+
+    // Misma base que la gráfica: vinculación filtrada por store_id.
+    const linkageQueries = prisma.$queryRaw.mock.calls
+      .map((c) => sqlOf(c))
+      .filter((q) => q.sql.includes('store_users'));
+    expect(linkageQueries).toHaveLength(1);
+    expect(linkageQueries[0].sql).toContain('su."createdAt"');
+    expectStoreIdOnEveryTable(linkageQueries[0].sql);
+    expect(linkageQueries[0].values).toContain(10);
+  });
+
+  it('el crecimiento compara vinculaciones de la ventana contra el período anterior', async () => {
+    prisma.$queryRaw.mockResolvedValue([
+      { new_in_window: 6n, new_in_previous: 4n },
+    ]);
+
+    const result = await service.getCustomersSummary(QUERY as any);
+
+    expect(result.new_customers).toBe(6);
+    expect(result.new_customers_growth).toBe(50);
+  });
+});

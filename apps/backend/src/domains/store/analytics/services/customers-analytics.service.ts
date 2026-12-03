@@ -123,21 +123,24 @@ export class CustomersAnalyticsService {
       },
     });
 
-    // New customers in period (store_users created in date range with customer role)
-    const newCustomers = await this.prisma.users.count({
-      where: {
-        ...customerRoleFilter,
-        created_at: { gte: startDate, lte: endDate },
-      },
-    });
-
-    // New customers in previous period (for growth calculation)
-    const previousNewCustomers = await this.prisma.users.count({
-      where: {
-        ...customerRoleFilter,
-        created_at: { gte: previousStartDate, lte: previousEndDate },
-      },
-    });
+    // QUI-627 · ronda 2 (decisión 10B): «nuevos» por VINCULACIÓN a esta tienda
+    // (`store_users."createdAt"`), la misma base que la gráfica (Tendencias)
+    // y Adquisición. Un cliente antiguo recién vinculado cuenta como nuevo.
+    const [linkage] = await (this.prisma.withoutScope() as any).$queryRaw<
+      Array<{ new_in_window: bigint; new_in_previous: bigint }>
+    >`
+      SELECT
+        COUNT(*) FILTER (
+          WHERE lc.linked_at >= ${startDate} AND lc.linked_at <= ${endDate}
+        ) AS new_in_window,
+        COUNT(*) FILTER (
+          WHERE lc.linked_at >= ${previousStartDate}
+            AND lc.linked_at <= ${previousEndDate}
+        ) AS new_in_previous
+      FROM (${this.linkedCustomersSql(storeId)}) lc
+    `;
+    const newCustomers = Number(linkage?.new_in_window ?? 0);
+    const previousNewCustomers = Number(linkage?.new_in_previous ?? 0);
 
     // Total revenue from completed orders (for average spend calculation)
     const revenueAgg = await this.prisma.orders.aggregate({
