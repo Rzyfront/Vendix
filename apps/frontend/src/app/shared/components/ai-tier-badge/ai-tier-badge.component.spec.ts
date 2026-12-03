@@ -50,6 +50,15 @@ describe('AiTierBadgeComponent', () => {
     expect(turbo.textContent).toContain('~2.500 mensajes');
   });
 
+  it('wraps the develop badge (app-ai-plan-badge): one source for texts and icons (r2 P2-4)', () => {
+    const levels = (['esencial', 'potenciada', 'turbo'] as const).map((tier) => {
+      TestBed.resetTestingModule();
+      const el = render({ tierOnly: tier });
+      return el.querySelector('app-ai-plan-badge [data-level]')?.getAttribute('data-level');
+    });
+    expect(levels).toEqual(['esencial', 'x5', 'x10']);
+  });
+
   it('plan without AI (API plan) renders nothing', () => {
     const el = render({ pool: pool(null, 0) });
     expect(el.querySelector('[data-testid="ai-tier-badge"]')).toBeNull();

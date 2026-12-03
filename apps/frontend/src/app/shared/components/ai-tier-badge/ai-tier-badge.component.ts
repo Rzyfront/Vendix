@@ -1,6 +1,8 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
-import { IconComponent } from '../icon/icon.component';
-import type { IconName } from '../icon/icons.registry';
+import {
+  AiPlanBadgeComponent,
+  aiPlanBadgeLevel,
+} from '../ai-plan-badge/ai-plan-badge.component';
 
 /** AI level of a plan (cuotas-ia-planes). `null` = plan without AI (API plan). */
 export type AiTier = 'esencial' | 'potenciada' | 'turbo';
@@ -13,13 +15,6 @@ export interface AiPoolLimitsView {
   window_tokens: number;
   approx_monthly_messages: number;
 }
-
-/** Badge texts approved by Rafael (R6). Icons from the app icon system (R25, R30). */
-export const AI_TIER_BADGES: Record<AiTier, { label: string; icon: IconName }> = {
-  esencial: { label: 'IA Esencial', icon: 'sparkles' as IconName },
-  potenciada: { label: 'IA x5 Potenciada', icon: 'zap' as IconName },
-  turbo: { label: 'IA x10 Turbo', icon: 'rocket' as IconName },
-};
 
 /** 50000000 → «50 M», 17500000 → «17,5 M» (presentation only). */
 export function formatAiTokens(tokens: number): string {
@@ -43,33 +38,24 @@ export function approxAiMessages(tokens: number): number {
 }
 
 /**
- * cuotas-ia-planes (S4) — eye-catching AI level badge of a plan: «IA
- * Esencial», «IA x5 Potenciada» or «IA x10 Turbo» with a system icon (no
- * emojis), and optionally its limits in plain words (tokens + approximate
- * messages). Never says «ilimitado» (R7). Renders nothing for a plan without
- * AI (API plan, R33).
+ * cuotas-ia-planes (S4) — AI level badge of a plan plus, optionally, its
+ * limits in plain words (tokens + approximate messages). The pill itself is
+ * `app-ai-plan-badge` (the single source of the level texts and icons, R6,
+ * R25, R30; review r2 P2-4): this component only maps the tier and adds the
+ * limits. Never says «ilimitado» (R7). Renders nothing for a plan without AI
+ * (API plan, R33).
  *
  * Usage: `<app-ai-tier-badge [pool]="plan.ai_pool" [showLimits]="true" />`
  */
 @Component({
   selector: 'app-ai-tier-badge',
   standalone: true,
-  imports: [IconComponent],
+  imports: [AiPlanBadgeComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (badge(); as b) {
+    @if (level(); as nivel) {
       <div class="inline-flex flex-col gap-1">
-        <span
-          class="ai-tier-badge inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold text-white shadow-sm"
-          [class.ai-tier-esencial]="tier() === 'esencial'"
-          [class.ai-tier-potenciada]="tier() === 'potenciada'"
-          [class.ai-tier-turbo]="tier() === 'turbo'"
-          [attr.aria-label]="b.label"
-          data-testid="ai-tier-badge"
-        >
-          <app-icon [name]="b.icon" [size]="14" />
-          <span>{{ b.label }}</span>
-        </span>
+        <app-ai-plan-badge [nivel]="nivel" data-testid="ai-tier-badge" />
         @if (showLimits() && limits(); as l) {
           <span class="text-xs text-text-secondary" data-testid="ai-tier-limits">
             {{ l.month }} tokens al mes (~{{ l.messages }} mensajes)
@@ -81,24 +67,6 @@ export function approxAiMessages(tokens: number): number {
       </div>
     }
   `,
-  styles: [
-    `
-      .ai-tier-badge {
-        letter-spacing: 0.01em;
-        white-space: nowrap;
-      }
-      .ai-tier-esencial {
-        background: linear-gradient(135deg, var(--color-primary, #2563eb), #7c3aed);
-      }
-      .ai-tier-potenciada {
-        background: linear-gradient(135deg, #7c3aed, #db2777);
-      }
-      .ai-tier-turbo {
-        background: linear-gradient(135deg, #ea580c, #db2777 55%, #7c3aed);
-        box-shadow: 0 0 0 2px rgba(234, 88, 12, 0.18);
-      }
-    `,
-  ],
 })
 export class AiTierBadgeComponent {
   /** The plan's `ai_pool` (preferred) — or only the tier via `tierOnly`. */
@@ -112,10 +80,10 @@ export class AiTierBadgeComponent {
     () => this.pool()?.tier ?? this.tierOnly() ?? null,
   );
 
-  readonly badge = computed(() => {
-    const tier = this.tier();
-    return tier ? AI_TIER_BADGES[tier] : null;
-  });
+  /** Same mapping as the develop badge (`ai_pool.tier` → level). */
+  readonly level = computed(() =>
+    aiPlanBadgeLevel({ ai_pool: { tier: this.tier() } }),
+  );
 
   readonly limits = computed(() => {
     const pool = this.pool();
