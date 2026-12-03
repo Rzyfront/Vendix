@@ -620,6 +620,29 @@ describe('PosTicketService — sección Crédito legacy (QUI-979)', () => {
     expect(html).not.toContain('/g');
   });
 
+  it('QUI-1080 r3 (28A): 2 docenas se imprimen «2 docena», con el total de 24 piezas', async () => {
+    const html = await createRenderService().generateTicketHTML(
+      baseTicket({
+        items: [
+          {
+            id: 3,
+            name: 'Huevos',
+            quantity: 24,
+            unitPrice: 500,
+            totalPrice: 12000,
+            saleUnitCode: 'docena',
+            saleQuantity: 2,
+            priceUnitCode: 'und',
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain('>2 docena<');
+    expect(html).not.toContain('>24<');
+    expect(html).toContain('$12.000');
+  });
+
   it('QUI-1080: la línea por unidad sale igual que antes (solo el número, sin sufijo)', async () => {
     const html = await createRenderService().generateTicketHTML(
       baseTicket({

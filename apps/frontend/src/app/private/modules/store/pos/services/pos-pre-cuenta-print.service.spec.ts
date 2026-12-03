@@ -56,6 +56,22 @@ describe('PosPreCuentaPrintService — cantidad por línea (QUI-1080)', () => {
     expect(qtyCells(html)).toEqual(['300 g x']);
   });
 
+  it('28A: 2 docenas se imprimen "2 docena x", no "24 x"', () => {
+    const html = service.buildBody(
+      cart([
+        {
+          product: { name: 'Huevos' },
+          quantity: 24,
+          sale_unit_code: 'docena',
+          stock_units_per_sale_unit: 12,
+          sale_unit_dimension: 'count',
+          totalPrice: 12000,
+        },
+      ]),
+    );
+    expect(qtyCells(html)).toEqual(['2 docena x']);
+  });
+
   it('línea por unidad: "2 x", igual que antes', () => {
     const html = service.buildBody(
       cart([{ product: { name: 'Gaseosa' }, quantity: 2, totalPrice: 6000 }]),
