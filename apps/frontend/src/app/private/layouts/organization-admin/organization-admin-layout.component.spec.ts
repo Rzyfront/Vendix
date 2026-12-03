@@ -123,12 +123,14 @@ describe('OrganizationAdminLayoutComponent', () => {
 
     expect(items.map((i) => i.label)).toEqual([
       'Comercios',
+      'Configurar DIAN',
       'Llaves',
       'Documentos',
       'Cuenta',
     ]);
     expect(items.map((i) => i.route)).toEqual([
       '/admin/merchants',
+      '/admin/fiscal',
       '/admin/keys',
       '/admin/documents',
       '/admin/account',

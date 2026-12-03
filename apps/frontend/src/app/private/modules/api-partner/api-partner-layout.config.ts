@@ -12,6 +12,7 @@ export const API_PARTNER_LAYOUT: AdminLayoutConfig = {
   title: API_PARTNER_APP_NAME,
   menuItems: [
     { label: 'Comercios', icon: 'store', route: '/admin/merchants' },
+    { label: 'Configurar DIAN', icon: 'shield-check', route: '/admin/fiscal' },
     { label: 'Llaves', icon: 'key-round', route: '/admin/keys' },
     { label: 'Documentos', icon: 'file-text', route: '/admin/documents' },
     { label: 'Cuenta', icon: 'user-circle', route: '/admin/account' },
