@@ -13080,6 +13080,12 @@ model subscription_plans {
   /// QUI-1093: how many STORE_ADMIN device sessions of one store may be open
   /// at the same time. NULL = unlimited (default for every existing plan).
   max_concurrent_sessions Int?
+  /// AI pool (cuotas-ia-planes F1): one AI token allowance per store shared
+  /// by every AI use of the store. Tier = badge ('esencial' | 'potenciada' |
+  /// 'turbo'); tokens per billing month. Week (35 %) and 5 h (10 %) are
+  /// derived in code, rounded down. Defaults = Esencial. 0 = no AI.
+  ai_tier                 String                          @default("esencial") @db.VarChar(16)
+  ai_monthly_tokens       Int                             @default(50000000)
   sort_order              Int                             @default(0)
   is_default              Boolean                         @default(false)
   plan_group_code         String?                         @db.VarChar(64)

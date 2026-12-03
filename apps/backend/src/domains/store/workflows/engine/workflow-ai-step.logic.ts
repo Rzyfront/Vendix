@@ -52,7 +52,13 @@ export function aiStepFailure(code: AiStepFailureCode): AiStepFailure {
 export function failureOfRun(
   result: Exclude<WorkflowAiRunResult, { status: 'success' }>,
 ): AiStepFailure {
-  if (result.status === 'skipped_quota') return aiStepFailure('quota');
+  if (result.status === 'skipped_quota') {
+    // AI pool paused (AI_POOL_001): say which cap and when the AI is back.
+    const pause = result.quota?.message;
+    return pause
+      ? { reason_code: 'quota', reason: `La IA no se ejecutó: ${pause}` }
+      : aiStepFailure('quota');
+  }
   return aiStepFailure(result.code === 'SUBSCRIPTION_005' ? 'not_included' : 'provider_error');
 }
 

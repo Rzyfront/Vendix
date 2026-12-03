@@ -156,6 +156,14 @@ export class SubscriptionAdminService {
           ? null
           : Math.trunc(sessions);
     }
+    // cuotas-ia-planes: AI tier + tokens per month (omitted = untouched).
+    if (d.ai_tier !== undefined) payload['ai_tier'] = d.ai_tier;
+    if (d.ai_monthly_tokens !== undefined && d.ai_monthly_tokens !== null) {
+      const tokens = Number(d.ai_monthly_tokens);
+      if (Number.isFinite(tokens) && tokens >= 0) {
+        payload['ai_monthly_tokens'] = Math.trunc(tokens);
+      }
+    }
     if (d.sort_order !== undefined) payload['sort_order'] = Number(d.sort_order);
     if (d.is_default !== undefined) payload['is_default'] = Boolean(d.is_default);
 
@@ -282,6 +290,12 @@ export class SubscriptionAdminService {
         typeof raw.max_concurrent_sessions === 'number' && raw.max_concurrent_sessions > 0
           ? raw.max_concurrent_sessions
           : null,
+      ai_tier:
+        raw.ai_tier === 'potenciada' || raw.ai_tier === 'turbo' ? raw.ai_tier : 'esencial',
+      ai_monthly_tokens:
+        typeof raw.ai_monthly_tokens === 'number' && raw.ai_monthly_tokens >= 0
+          ? raw.ai_monthly_tokens
+          : 50_000_000,
       sort_order: Number(raw.sort_order ?? 0),
       is_default: Boolean(raw.is_default),
 

@@ -1,0 +1,303 @@
+import { AiPoolService } from './ai-pool.service';
+import { deriveAiPoolLimits } from '../types/ai-pool';
+import { VendixHttpException } from '../../../../common/errors';
+
+/**
+ * cuotas-ia-planes T2 — the store's single AI token pool: windows from the
+ * payment date, 5 h from the first use, pause at 100 % with a clear message,
+ * 80 % notice, fail-open, and the top-up seam for T7 (R23).
+ */
+describe('AiPoolService', () => {
+  const STORE = 7;
+  const anchor = new Date('2026-11-15T14:00:00.000Z');
+  const now = new Date('2026-12-02T10:00:00.000Z');
+
+  let store: Record<string, string>;
+  let hashes: Record<string, Record<string, string>>;
+  let redis: {
+    get: jest.Mock;
+    hmget: jest.Mock;
+    eval: jest.Mock;
+  };
+  let resolver: { resolveSubscription: jest.Mock };
+
+  const build = () => new AiPoolService(resolver as never, redis as never);
+
+  beforeEach(() => {
+    store = {};
+    hashes = {};
+    redis = {
+      get: jest.fn(async (k: string) => store[k] ?? null),
+      hmget: jest.fn(async (k: string, ...f: string[]) =>
+        f.map((x) => hashes[k]?.[x] ?? null),
+      ),
+      eval: jest.fn().mockResolvedValue(1),
+    };
+    resolver = {
+      resolveSubscription: jest.fn().mockResolvedValue({
+        found: true,
+        aiPool: deriveAiPoolLimits('esencial', 50_000_000),
+        currentPeriodStart: anchor,
+      }),
+    };
+  });
+
+  // Month 2026-11-15T14:00Z; week: 2 whole weeks after the anchor.
+  const monthKey = `ai:pool:${STORE}:m:${anchor.getTime()}`;
+  const weekKey = `ai:pool:${STORE}:w:${new Date('2026-11-29T14:00:00.000Z').getTime()}`;
+
+  it('counters are named by the payment-date periods (R16)', async () => {
+    store[monthKey] = '1000';
+    store[weekKey] = '500';
+    const status = await build().getStatus(STORE, now);
+    const by = Object.fromEntries(status!.windows.map((w) => [w.key, w]));
+    expect(by.month.tokens_used).toBe(1000);
+    expect(by.week.tokens_used).toBe(500);
+    expect(by.month.resets_at).toBe('2026-12-15T14:00:00.000Z');
+    expect(by.week.resets_at).toBe('2026-12-06T14:00:00.000Z');
+  });
+
+  it('5 h window: open from its first use, closed after five hours', async () => {
+    const started = now.getTime() - 60 * 60 * 1000;
+    hashes[`ai:pool:${STORE}:s`] = { tokens: '4000000', start: String(started) };
+    let s = await build().getStatus(STORE, now);
+    expect(s!.windows.find((w) => w.key === 'window')!.tokens_used).toBe(4_000_000);
+
+    hashes[`ai:pool:${STORE}:s`].start = String(now.getTime() - 5 * 3600 * 1000);
+    s = await build().getStatus(STORE, now);
+    expect(s!.windows.find((w) => w.key === 'window')!.tokens_used).toBe(0);
+  });
+
+  it('80 %: allowed with the notice (R8)', async () => {
+    store[weekKey] = '14000000';
+    const d = await build().check(STORE, now);
+    expect(d.allowed).toBe(true);
+    expect(d.warning).toContain('80 %');
+  });
+
+  it('100 %: blocked with AI_POOL_001 naming the window and when it is back (R9)', async () => {
+    store[monthKey] = '50000000';
+    const service = build();
+    const d = await service.check(STORE, now);
+    expect(d.allowed).toBe(false);
+    expect(d.blockedBy!.key).toBe('month');
+    expect(d.message).toContain('del mes');
+
+    jest.useFakeTimers().setSystemTime(now);
+    try {
+      const err = (await service
+        .assertAvailable(STORE)
+        .catch((e: unknown) => e)) as VendixHttpException;
+      expect(err).toBeInstanceOf(VendixHttpException);
+      expect(err.errorCode).toBe('AI_POOL_001');
+      expect(err.getResponse()).toMatchObject({
+        message: expect.stringContaining('se reactiva en'),
+        details: { window: 'month', resets_at: '2026-12-15T14:00:00.000Z' },
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('plan without AI (API plan, cap 0) is always paused (R33)', async () => {
+    resolver.resolveSubscription.mockResolvedValue({
+      found: true,
+      aiPool: deriveAiPoolLimits(null, 0),
+      currentPeriodStart: anchor,
+    });
+    const d = await build().check(STORE, now);
+    expect(d.allowed).toBe(false);
+    expect(d.message).toBe('Tu plan no incluye uso de IA.');
+  });
+
+  it('fail-open when Redis fails', async () => {
+    redis.get.mockRejectedValue(new Error('down'));
+    await expect(build().check(STORE, now)).resolves.toMatchObject({
+      allowed: true,
+    });
+  });
+
+  it('consume adds the real tokens to the three windows, deduplicated', async () => {
+    await build().consume(STORE, 1234.9, 'req-1:call-1:pool', now);
+    const args = redis.eval.mock.calls[0];
+    expect(args.slice(1, 7)).toEqual([
+      4,
+      monthKey,
+      weekKey,
+      `ai:pool:${STORE}:s`,
+      `ai:pool:dedup:${STORE}:${anchor.getTime()}`,
+      'req-1:call-1:pool',
+    ]);
+    expect(args[7]).toBe(1234);
+  });
+
+  it('consume without a dedup id is a bug; zero tokens do nothing', async () => {
+    await expect(build().consume(STORE, 10, ' ', now)).rejects.toThrow();
+    await build().consume(STORE, 0, 'x', now);
+    expect(redis.eval).not.toHaveBeenCalled();
+  });
+
+  it('fail-open when the subscription resolver fails', async () => {
+    resolver.resolveSubscription.mockRejectedValue(new Error('db down'));
+    const service = build();
+    await expect(service.check(STORE, now)).resolves.toMatchObject({
+      allowed: true,
+    });
+    await expect(service.assertAvailable(STORE)).resolves.toBeUndefined();
+  });
+
+  describe('paid top-up (AiTopupService, R18, R23, R28)', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    type Topup = { purchased: number; used: number; expires: Date };
+    let topups: Topup[];
+    let dedup: Set<string>;
+    /**
+     * Same contract as AiTopupService (its own spec pins the SQL): only
+     * unexpired rows count, consumption never goes negative.
+     */
+    let topupService: {
+      getActiveBalance: jest.Mock;
+      consume: jest.Mock;
+    };
+    const live = (at: Date) => topups.filter((t) => t.expires > at);
+
+    const buildWithTopup = () =>
+      new AiPoolService(
+        resolver as never,
+        redis as never,
+        topupService as never,
+      );
+
+    beforeEach(() => {
+      topups = [];
+      dedup = new Set();
+      topupService = {
+        getActiveBalance: jest.fn(async (_s: number, at: Date) => ({
+          tokens: live(at).reduce((n, t) => n + (t.purchased - t.used), 0),
+          next_expires_at: null,
+        })),
+        consume: jest.fn(async (_s: number, tokens: number, at: Date) => {
+          let left = tokens;
+          for (const t of live(at)) {
+            const take = Math.min(left, t.purchased - t.used);
+            t.used += take;
+            left -= take;
+          }
+          return { consumed: tokens - left, unconsumed: left };
+        }),
+      };
+      redis.eval.mockImplementation(async (lua: string, n: number, ...rest: unknown[]) => {
+        // TOPUP_DEDUP_LUA: 1 key, then id.
+        if (n === 1) {
+          const id = String(rest[1]);
+          if (dedup.has(id)) return 0;
+          dedup.add(id);
+          return 1;
+        }
+        return 1;
+      });
+    });
+
+    const planEvals = () => redis.eval.mock.calls.filter((c) => c[1] === 4);
+
+    it('plan full + live top-up: allowed, charged ONLY to the top-up', async () => {
+      store[monthKey] = '50000000';
+      topups.push({ purchased: 100_000_000, used: 0, expires: new Date(now.getTime() + 20 * DAY) });
+      const service = buildWithTopup();
+
+      expect(await service.check(STORE, now)).toMatchObject({
+        allowed: true,
+        source: 'topup',
+        topupTokens: 100_000_000, // r2 P2-1: the meter shows the balance
+      });
+      await service.consume(STORE, 300, 'req-2:pool', now);
+
+      expect(topupService.consume).toHaveBeenCalledWith(STORE, 300, now);
+      expect(topups[0].used).toBe(300);
+      expect(planEvals()).toHaveLength(0);
+    });
+
+    it('the same request retried is charged to the top-up once', async () => {
+      store[monthKey] = '50000000';
+      topups.push({ purchased: 100_000_000, used: 0, expires: new Date(now.getTime() + 20 * DAY) });
+      const service = buildWithTopup();
+      await service.consume(STORE, 300, 'req-r:pool', now);
+      await service.consume(STORE, 300, 'req-r:pool', now);
+      expect(topups[0].used).toBe(300);
+    });
+
+    it('5 h window renewed: back to the plan, the top-up stays intact', async () => {
+      hashes[`ai:pool:${STORE}:s`] = {
+        tokens: '5000000',
+        start: String(now.getTime() - 60 * 60 * 1000),
+      };
+      topups.push({ purchased: 100_000_000, used: 0, expires: new Date(now.getTime() + 20 * DAY) });
+      const service = buildWithTopup();
+      expect(await service.check(STORE, now)).toMatchObject({ source: 'topup' });
+
+      const later = new Date(now.getTime() + 5 * 60 * 60 * 1000);
+      expect(await service.check(STORE, later)).toMatchObject({ allowed: true, source: 'plan' });
+      await service.consume(STORE, 300, 'req-3:pool', later);
+      expect(topupService.consume).not.toHaveBeenCalled();
+      expect(topups[0].used).toBe(0);
+      expect(planEvals()).toHaveLength(1);
+    });
+
+    it('plan with room: the top-up is not touched', async () => {
+      topups.push({ purchased: 100_000_000, used: 0, expires: new Date(now.getTime() + 20 * DAY) });
+      const service = buildWithTopup();
+      expect(await service.check(STORE, now)).toMatchObject({ source: 'plan' });
+      await service.consume(STORE, 300, 'req-4:pool', now);
+      expect(topupService.consume).not.toHaveBeenCalled();
+      expect(planEvals()).toHaveLength(1);
+    });
+
+    it('expired top-up does not count: the pause stands', async () => {
+      store[monthKey] = '50000000';
+      topups.push({ purchased: 100_000_000, used: 0, expires: new Date(now.getTime() - 1) });
+      const service = buildWithTopup();
+      const d = await service.check(STORE, now);
+      expect(d.allowed).toBe(false);
+      await expect(service.assertAvailable(STORE)).rejects.toBeInstanceOf(VendixHttpException);
+      expect(topupService.getActiveBalance).toHaveBeenCalledWith(STORE, expect.any(Date));
+    });
+
+    it('top-up runs out: never negative, the rest goes to the plan and the next request is paused', async () => {
+      store[monthKey] = '50000000';
+      topups.push({ purchased: 1_000, used: 0, expires: new Date(now.getTime() + 20 * DAY) });
+      const service = buildWithTopup();
+      expect((await service.check(STORE, now)).allowed).toBe(true);
+
+      await service.consume(STORE, 1_500, 'req-5:pool', now);
+      expect(topups[0].used).toBe(1_000);
+      expect(planEvals()).toHaveLength(1);
+      expect(planEvals()[0][7]).toBe(500);
+
+      const d = await service.check(STORE, now);
+      expect(d).toMatchObject({ allowed: false, source: 'plan' });
+      expect(d.blockedBy?.key).toBe('month');
+    });
+
+    it('plan without AI (API plan, cap 0) never spends a top-up', async () => {
+      resolver.resolveSubscription.mockResolvedValue({
+        found: true,
+        aiPool: deriveAiPoolLimits('esencial', 0),
+        currentPeriodStart: anchor,
+      });
+      topups.push({ purchased: 100_000_000, used: 0, expires: new Date(now.getTime() + 20 * DAY) });
+      expect((await buildWithTopup().check(STORE, now)).allowed).toBe(false);
+      expect(topupService.getActiveBalance).not.toHaveBeenCalled();
+    });
+
+    it('top-up balance read fails: fail-open', async () => {
+      store[monthKey] = '50000000';
+      topupService.getActiveBalance.mockRejectedValue(new Error('db down'));
+      expect((await buildWithTopup().check(STORE, now)).allowed).toBe(true);
+    });
+
+    it('without the top-up service (not wired): the pause stands', async () => {
+      store[monthKey] = '50000000';
+      expect((await build().check(STORE, now)).allowed).toBe(false);
+    });
+  });
+});

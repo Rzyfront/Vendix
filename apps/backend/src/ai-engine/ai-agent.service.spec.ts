@@ -1515,46 +1515,29 @@ describe('AIAgentService.runAgentStream', () => {
     expect(consumeAIQuota).not.toHaveBeenCalled();
   });
 
-  it('(rx2-e) vex daily_messages cap exhausted with degradation block stops the turn before the provider', async () => {
+  it('(rx2-e) cuotas-ia-planes: a full window of the store AI pool stops the turn before the provider', async () => {
     configureStorePlan(['*']);
-    checkExtraQuota.mockImplementation(
-      async (_s: number, _f: string, c: string) =>
-        c === 'daily_messages'
-          ? { exceeded: true, cap: 5, used: 5, degradation: 'block' }
-          : { exceeded: false, cap: null, used: 0, degradation: 'block' },
-    );
-
-    await expect(drain({ agent_key: 'vex' })).rejects.toMatchObject({
-      errorCode: 'SUBSCRIPTION_006',
+    const paused = Object.assign(new Error('tope de IA de 5 horas'), {
+      errorCode: 'AI_POOL_001',
     });
+    const assertAvailable = jest.fn().mockRejectedValue(paused);
+    (service as any).aiPool = { assertAvailable };
+
+    await expect(drain({ agent_key: 'vexi' })).rejects.toMatchObject({
+      errorCode: 'AI_POOL_001',
+    });
+    expect(assertAvailable).toHaveBeenCalledWith(42);
     expect(chat).not.toHaveBeenCalled();
     expect(executeTool).not.toHaveBeenCalled();
-    expect(consumeExtraQuota).not.toHaveBeenCalled();
   });
 
-  it('(rx2-f) vex turn consumes one daily message and the turn tokens; vexi does not touch vex caps', async () => {
+  it('(rx2-f) cuotas-ia-planes: the old per-assistant caps are retired (R22)', async () => {
     configureStorePlan(['*']);
+    (service as any).aiPool = {
+      assertAvailable: jest.fn().mockResolvedValue(undefined),
+    };
     chat.mockResolvedValueOnce(ok({ content: 'listo' }));
     await drain({ agent_key: 'vex' });
-    expect(consumeExtraQuota).toHaveBeenCalledWith(
-      42,
-      'vex_agent',
-      'daily_messages',
-      1,
-      expect.any(String),
-    );
-    expect(consumeExtraQuota).toHaveBeenCalledWith(
-      42,
-      'vex_agent',
-      'monthly_tokens',
-      expect.any(Number),
-      expect.any(String),
-    );
-
-    checkExtraQuota.mockClear();
-    consumeExtraQuota.mockClear();
-    chat.mockResolvedValueOnce(ok({ content: 'listo' }));
-    await drain({});
     expect(checkExtraQuota).not.toHaveBeenCalled();
     expect(consumeExtraQuota).not.toHaveBeenCalled();
   });

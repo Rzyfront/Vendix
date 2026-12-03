@@ -1,3 +1,4 @@
+import { aiPoolLimitsFromPlan } from '../types/ai-pool';
 import {
   Body,
   Controller,
@@ -160,6 +161,8 @@ export class StoreSubscriptionsController {
           is_popular: p.is_popular,
           is_ai_plan: p.is_ai_plan,
           is_current: isCurrent,
+          // cuotas-ia-planes: AI pool tier + caps (badge and limits).
+          ai_pool: aiPoolLimitsFromPlan(p),
         };
       }
 
@@ -181,6 +184,7 @@ export class StoreSubscriptionsController {
         is_popular: p.is_popular,
         is_ai_plan: p.is_ai_plan,
         is_current: isCurrent,
+        ai_pool: aiPoolLimitsFromPlan(p),
       };
     });
 

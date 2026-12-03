@@ -55,6 +55,7 @@ import type {
 import { RequestContextService } from '@common/context/request-context.service';
 import { UserRole } from '../../auth/enums/user-role.enum';
 import { SubscriptionAccessService } from '../subscriptions/services/subscription-access.service';
+import { AiPoolService } from '../subscriptions/services/ai-pool.service';
 import { SubscriptionGateConfig } from '../subscriptions/config/subscription-gate.config';
 import {
   AgentQuotaService,
@@ -467,6 +468,9 @@ export class AIChatService {
     // Pre-turn guardrail (Vex text, voice and app design). Optional-final:
     // without it (or with `agent_guardrail` off) the turn is unchanged.
     @Optional() private readonly guardrail?: AgentGuardrailService,
+    // cuotas-ia-planes: the store's single AI token pool, checked when a turn
+    // is created (Vex and Vexi alike). Optional-final like the rest.
+    @Optional() private readonly aiPool?: AiPoolService,
   ) {}
 
   async createConversation(
@@ -900,8 +904,8 @@ export class AIChatService {
     const agentKey = this.turnAgentKey(conversation);
     await this.assertVexTurnAccess(agentKey);
     // Solo al crear el turno, nunca en la revalidación del attach: el turno
-    // que gastó el último mensaje tiene que poder reconectarse.
-    await this.assertVexTurnQuota(agentKey);
+    // que gastó lo último de la bolsa tiene que poder reconectarse.
+    await this.assertTurnAiPool();
 
     // Solo hilos de Vex (los únicos que se borran de verdad): el adjunto del
     // primer turno se subió sin conversación y hay que atarlo a esta.
@@ -949,7 +953,7 @@ export class AIChatService {
       );
     }
     await this.assertVexTurnAccess(agentKey);
-    await this.assertVexTurnQuota(agentKey);
+    await this.assertTurnAiPool();
 
     return this.streamIntents.create({
       conversation_id: conversationId,
@@ -2093,51 +2097,16 @@ export class AIChatService {
   }
 
   /**
-   * T14 — cupos de mensajes y tokens de Vex antes de crear el turno, con un
-   * mensaje que la persona entiende (el loop vuelve a chequearlos y consume;
-   * esto solo evita abrir un turno que va a morir con un 429 genérico).
-   *
-   * Mismo criterio que `enforceVexTurnCaps`, que corta en cualquier modo del
-   * gate: solo `degradation: 'block'` corta. No-op para cualquier agente que
-   * no sea Vex y sin tienda en contexto.
+   * cuotas-ia-planes (S3) — la bolsa de IA de la tienda antes de crear el
+   * turno, para cualquier asistente: al 100 % de una ventana (5 h, semana o
+   * mes) el turno no se abre y la persona ve qué tope alcanzó y cuándo se
+   * libera (`AI_POOL_001`). Reemplaza los cupos viejos de mensajes por día y
+   * tokens de Vex (R22). El motor vuelve a chequear en cada llamada.
    */
-  private async assertVexTurnQuota(agentKey: string | null): Promise<void> {
-    if (agentKey !== VEX_AGENT_KEY) return;
+  private async assertTurnAiPool(): Promise<void> {
     const storeId = RequestContextService.getContext()?.store_id;
-    if (!storeId || !this.subscriptionAccess) return;
-
-    const [daily, tokens] = await Promise.all([
-      this.subscriptionAccess.checkExtraQuota(
-        storeId,
-        'vex_agent',
-        'daily_messages',
-      ),
-      this.subscriptionAccess.checkExtraQuota(
-        storeId,
-        'vex_agent',
-        'monthly_tokens',
-      ),
-    ]);
-    for (const [counter, status, message] of [
-      [
-        'daily_messages',
-        daily,
-        'Vex ya usó todos los mensajes de hoy de tu plan. Mañana se renueva el cupo; si lo necesitas antes, puedes mejorar el plan.',
-      ],
-      [
-        'monthly_tokens',
-        tokens,
-        'Vex ya usó todo el cupo de uso del modelo de este mes de tu plan. Se renueva el próximo mes; si lo necesitas antes, puedes mejorar el plan.',
-      ],
-    ] as const) {
-      if (!status.exceeded || status.degradation !== 'block') continue;
-      throw new VendixHttpException(ErrorCodes.SUBSCRIPTION_006, message, {
-        feature: 'vex_agent',
-        counter,
-        cap: status.cap,
-        used: status.used,
-      });
-    }
+    if (!storeId || !this.aiPool) return;
+    await this.aiPool.assertAvailable(storeId);
   }
 
   /**

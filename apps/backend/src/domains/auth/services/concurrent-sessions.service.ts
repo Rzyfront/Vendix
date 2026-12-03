@@ -2,6 +2,18 @@ import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
+import {
+  TRIAL_MIRROR_ORDER_BY,
+  TRIAL_MIRROR_WHERE,
+  isTrialPlan,
+  pickTrialMirror,
+} from '../../store/subscriptions/types/trial-mirror';
+
+const PLAN_SESSION_SELECT = {
+  code: true,
+  is_default: true,
+  max_concurrent_sessions: true,
+} as const;
 
 /**
  * QUI-1093 — concurrent store-administration sessions capped by the plan.
@@ -211,12 +223,25 @@ export class ConcurrentSessionsService {
         where: { store_id: storeId },
         select: {
           state: true,
-          plan: { select: { max_concurrent_sessions: true } },
-          paid_plan: { select: { max_concurrent_sessions: true } },
+          plan: { select: PLAN_SESSION_SELECT },
+          paid_plan: { select: PLAN_SESSION_SELECT },
         },
       }),
     ]);
-    const plan = sub ? (sub.state === 'trial' ? sub.plan : sub.paid_plan) : null;
+    let plan = sub ? (sub.state === 'trial' ? sub.plan : sub.paid_plan) : null;
+    // cuotas-ia-planes S9 (R31, R34): a trial plan reflects Vendix Impulsa.
+    if (isTrialPlan(plan)) {
+      const mirror = await this.prisma.subscription_plans
+        .findMany({
+          where: TRIAL_MIRROR_WHERE,
+          orderBy: TRIAL_MIRROR_ORDER_BY,
+          take: 10,
+          select: { ...PLAN_SESSION_SELECT, billing_cycle: true },
+        })
+        .then(pickTrialMirror)
+        .catch(() => null);
+      if (mirror) plan = mirror;
+    }
     const raw = plan?.max_concurrent_sessions ?? null;
     return {
       limit: raw && raw > 0 ? raw : null,

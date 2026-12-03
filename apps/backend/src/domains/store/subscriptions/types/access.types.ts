@@ -1,3 +1,4 @@
+import type { AiPoolLimits } from './ai-pool';
 import { store_subscription_state_enum } from '@prisma/client';
 
 /**
@@ -96,6 +97,22 @@ export interface ResolvedSubscription {
   gracePeriodSoftDays: number;
   gracePeriodHardDays: number;
   currentPeriodEnd: Date | null;
+  /**
+   * AI pool limits in force (effective plan, promo overlay = union-of-max).
+   * `null` when the store has no effective plan (no AI pool at all).
+   */
+  aiPool?: AiPoolLimits | null;
+  /**
+   * Start of the current subscription period (payment date; trial start in a
+   * trial). Anchor of the AI pool week and month windows.
+   */
+  currentPeriodStart?: Date | null;
+  /**
+   * cuotas-ia-planes S9: plan whose capabilities apply. A trial reflects
+   * Vendix Impulsa (R31, R34); any other plan is itself. `null` = no plan.
+   */
+  capabilityPlanId?: number | null;
+  capabilityPlanCode?: string | null;
 }
 
 export interface AccessCheckResult {
@@ -125,7 +142,10 @@ export const FEATURE_QUOTA_CONFIG: Record<
   { capField: keyof FeatureConfig; period: 'daily' | 'monthly' } | null
 > = {
   text_generation: { capField: 'monthly_tokens_cap', period: 'monthly' },
-  streaming_chat: { capField: 'daily_messages_cap', period: 'daily' },
+  // cuotas-ia-planes (R22): the assistant's messages per day are no longer
+  // capped. Every token of the store goes to ONE pool with 5 h, week and
+  // month windows (`AiPoolService`), checked by the AI engine.
+  streaming_chat: null,
   conversations: null, // not quota-gated per call (retention_days is housekeeping)
   // N4 — el plan no restringe herramientas (las limita el rol): solo
   // `monthly_tool_calls_cap` limita las ejecuciones del periodo. Sin cap declarado el contador sigue escribiéndose pero el

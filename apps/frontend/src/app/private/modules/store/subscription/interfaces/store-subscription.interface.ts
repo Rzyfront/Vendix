@@ -1,3 +1,5 @@
+import type { AiPoolLimitsView } from '../../../../../shared/components/ai-tier-badge/ai-tier-badge.component';
+
 export interface SubscriptionPlan {
   id: string;
   name: string;
@@ -23,6 +25,11 @@ export interface SubscriptionPlan {
    * Optional + defensive: plans created before multi-cycle shipped omit it.
    */
   details_md?: string;
+  /**
+   * cuotas-ia-planes: AI level badge and token caps of the plan. `tier: null`
+   * = plan without AI (API plan): no badge.
+   */
+  ai_pool?: AiPoolLimitsView | null;
 }
 
 export interface PlanFeature {

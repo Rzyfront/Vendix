@@ -186,6 +186,13 @@ export interface SubscriptionPlan {
    */
   max_concurrent_sessions: number | null;
 
+  /**
+   * cuotas-ia-planes: AI tier badge and tokens per billing month. Week (35 %)
+   * and 5 h (10 %) are derived by the backend, rounded down.
+   */
+  ai_tier: 'esencial' | 'potenciada' | 'turbo';
+  ai_monthly_tokens: number;
+
   // Hierarchy / metadata (read-only)
   parent_plan_id: number | null;
   created_at: string;
@@ -466,6 +473,9 @@ export interface CreatePlanDto {
   auto_accounting_enabled?: boolean;
   /** QUI-1093: `null` = unlimited concurrent sessions. */
   max_concurrent_sessions?: number | null;
+  /** cuotas-ia-planes: AI tier and tokens per month; omitted = untouched. */
+  ai_tier?: 'esencial' | 'potenciada' | 'turbo';
+  ai_monthly_tokens?: number;
   // Feature matrices
   ai_feature_flags?: AIFeatureFlags;
   /** T9 — full set of AI capability rows; omitted = untouched. */

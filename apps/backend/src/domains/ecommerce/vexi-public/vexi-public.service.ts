@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type Redis from 'ioredis';
 import { REDIS_CLIENT } from '../../../common/redis/redis.module';
 import {
@@ -352,10 +352,8 @@ export class VexiPublicService {
         where: { id: session.id },
         data: { message_count: { increment: 1 }, last_message_at: new Date() },
       });
-      if (tokens > 0)
-        await this.quota
-          .consumeAgentTokens(store.id, VEXI_AGENT_KEY, tokens, randomUUID())
-          .catch(() => undefined);
+      // cuotas-ia-planes: the turn's tokens already reached the store's AI
+      // pool through the engine (one pool, R19); no per-agent counter.
 
       return { reply, cards };
     });

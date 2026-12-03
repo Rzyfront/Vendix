@@ -230,6 +230,23 @@ export class PlansService {
     }
   }
 
+  /** AI pool columns present in the DTO (cuotas-ia-planes); absent = untouched. */
+  private aiPoolData(
+    dto: Partial<CreatePlanDto>,
+  ): Partial<
+    Pick<
+      Prisma.subscription_plansUncheckedCreateInput,
+      'ai_tier' | 'ai_monthly_tokens'
+    >
+  > {
+    return {
+      ...(dto.ai_tier !== undefined && { ai_tier: dto.ai_tier }),
+      ...(dto.ai_monthly_tokens !== undefined && {
+        ai_monthly_tokens: dto.ai_monthly_tokens,
+      }),
+    };
+  }
+
   private normalizeRedemptionCode(value: string | null | undefined) {
     if (value === undefined) return undefined;
     const code = String(value ?? '').trim();
@@ -329,6 +346,8 @@ export class PlansService {
       }),
       // QUI-1093: omitted = NULL (unlimited concurrent sessions).
       max_concurrent_sessions: dto.max_concurrent_sessions ?? null,
+      // AI pool: omitted = column defaults (Esencial).
+      ...this.aiPoolData(dto),
       sort_order: dto.sort_order ?? 0,
       parent_plan_id: dto.parent_plan_id || null,
       details_md: dto.details_md ?? null,
@@ -867,6 +886,8 @@ export class PlansService {
       ...(dto.max_concurrent_sessions !== undefined && {
         max_concurrent_sessions: dto.max_concurrent_sessions,
       }),
+      // AI pool: `undefined` keeps each value.
+      ...this.aiPoolData(dto),
       ...(dto.sort_order !== undefined && { sort_order: dto.sort_order }),
       ...(dto.parent_plan_id !== undefined && {
         parent_plan_id: dto.parent_plan_id,
@@ -1019,6 +1040,9 @@ export class PlansService {
                     dto.max_concurrent_sessions !== undefined
                       ? dto.max_concurrent_sessions
                       : existing.max_concurrent_sessions,
+                  ai_tier: dto.ai_tier ?? existing.ai_tier,
+                  ai_monthly_tokens:
+                    dto.ai_monthly_tokens ?? existing.ai_monthly_tokens,
                   sort_order: dto.sort_order ?? existing.sort_order,
                   parent_plan_id: dto.parent_plan_id ?? existing.parent_plan_id,
                   details_md:
