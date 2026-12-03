@@ -977,6 +977,12 @@ jobs:
           --include='**/public/payment-request/return-path.util.spec.ts'
           --include='**/public/payment-request/payment-request-page.component.spec.ts'
           --include='**/store-delivery/state/active-route.store.spec.ts'
+          --include='**/core/services/auth.service.environment-access.spec.ts'
+          --include='**/core/services/plan-intent-redirect.service.spec.ts'
+          --include='**/core/services/app-config.service.spec.ts'
+          --include='**/core/guards/auth.guard.spec.ts'
+          --include='**/layouts/organization-admin/organization-admin-layout.component.spec.ts'
+          --include='**/routes/private/api_partner.routes.spec.ts'
 
   mobile:
     name: Mobile

@@ -12,6 +12,13 @@ import { ConfigFacade } from '../store/config/config.facade';
 import { ToastService } from '../../shared/components/toast/toast.service';
 import { SessionService } from '../services/session.service';
 
+/**
+ * K1/K2 — shown when a partner account (Vendix Factura API) reaches the
+ * organization panel: its login always opens the partner app.
+ */
+export const PARTNER_ACCOUNT_ORG_PANEL_BLOCKED =
+  'Tu cuenta de aliado se abre en el panel de aliado. Inicia sesión de nuevo para entrar.';
+
 @Injectable({
   providedIn: 'root',
 })
@@ -62,7 +69,16 @@ export class AuthGuard implements CanActivate {
       return of(this.router.createUrlTree(['/auth/login']));
     }
 
-    // 4. Check role-based permissions
+    // 4. K1/K2 — a partner account never uses the organization panel (e.g. a
+    // stored environment edited by hand). Its login always opens the partner
+    // app, so the session is closed instead of bouncing between panel routes.
+    if (this.isPartnerAccountInOrgPanel(path)) {
+      this.toastService.error(PARTNER_ACCOUNT_ORG_PANEL_BLOCKED);
+      this.authFacade.logout();
+      return of(this.router.createUrlTree(['/auth/login']));
+    }
+
+    // 5. Check role-based permissions
     const hasPermission = this.hasRolePermission(path);
     if (!hasPermission) {
       // Solo mostrar toast si NO estamos en proceso de logout
@@ -99,6 +115,15 @@ export class AuthGuard implements CanActivate {
     ];
 
     return publicPrefixes.some((prefix) => path.startsWith(prefix));
+  }
+
+  /** True for an `API_PARTNER` organization inside the ORG_ADMIN panel. */
+  private isPartnerAccountInOrgPanel(path: string): boolean {
+    if (!path.startsWith('/admin') && !path.startsWith('/store')) return false;
+    const env = this.configFacade.getCurrentConfig()?.domainConfig?.environment;
+    if (env !== 'ORG_ADMIN') return false;
+    const user = this.authFacade.getCurrentUser();
+    return user?.organizations?.account_type === 'API_PARTNER';
   }
 
   /**

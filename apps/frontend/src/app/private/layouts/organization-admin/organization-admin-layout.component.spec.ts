@@ -111,6 +111,17 @@ describe('OrganizationAdminLayoutComponent', () => {
     expect(stores.getAllStores).not.toHaveBeenCalled();
   });
 
+  it('the org panel keeps its subtitle and public link; the partner app has neither', () => {
+    const org = create(null);
+    expect(org.sidebarSubtitle()).toBe('Administrador de Organización');
+    expect(org.showPublicLink()).toBeTrue();
+
+    TestBed.resetTestingModule();
+    const partner = create({ [ADMIN_LAYOUT_CONFIG_KEY]: API_PARTNER_LAYOUT });
+    expect(partner.sidebarSubtitle()).toBeNull();
+    expect(partner.showPublicLink()).toBeFalse();
+  });
+
   it('the partner menu has no AI entry (plan API sin IA)', () => {
     const layout = create({ [ADMIN_LAYOUT_CONFIG_KEY]: API_PARTNER_LAYOUT });
     const text = JSON.stringify(layout.filteredMenuItems()).toLowerCase();

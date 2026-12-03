@@ -51,6 +51,10 @@ export interface AdminLayoutConfig {
   menuItems: MenuItem[];
   /** Sidebar heading (the app name) instead of the organization name. */
   title: string;
+  /** Sidebar subtitle; omitted = none (the org panel uses its own). */
+  subtitle?: string;
+  /** Link to the organization public page; omitted = hidden. */
+  showPublicLink?: boolean;
 }
 
 export const ADMIN_LAYOUT_CONFIG_KEY = 'adminLayout';
@@ -75,8 +79,9 @@ export const ADMIN_LAYOUT_CONFIG_KEY = 'adminLayout';
         [menuItems]="filteredMenuItems()"
         [title]="sidebarTitle()"
         [logoUrl]="logoUrl()"
-        subtitle="Administrador de Organización"
+        [attr.subtitle]="sidebarSubtitle()"
         [vlink]="organizationSlug() || 'slug'"
+        [showVlink]="showPublicLink()"
         [domainHostname]="organizationDomainHostname()"
         [collapsed]="sidebarCollapsed()"
         (expandSidebar)="toggleSidebar()"
@@ -144,7 +149,6 @@ export class OrganizationAdminLayoutComponent {
       ADMIN_LAYOUT_CONFIG_KEY
     ] as AdminLayoutConfig | undefined) ?? null;
 
-
   // --- Signals from facade observables ---
   readonly organizationName = toSignal(this.authFacade.userOrganizationName$, {
     initialValue: null as string | null,
@@ -170,6 +174,16 @@ export class OrganizationAdminLayoutComponent {
   readonly sidebarTitle = computed(
     () =>
       this.layoutConfig?.title ?? (this.organizationName() || 'Cargando...'),
+  );
+
+  /** Organization panel as today; a `data` shell decides both. */
+  readonly sidebarSubtitle = computed(() =>
+    this.layoutConfig
+      ? (this.layoutConfig.subtitle ?? null)
+      : 'Administrador de Organización',
+  );
+  readonly showPublicLink = computed(() =>
+    this.layoutConfig ? this.layoutConfig.showPublicLink === true : true,
   );
 
   // --- Local state signals ---

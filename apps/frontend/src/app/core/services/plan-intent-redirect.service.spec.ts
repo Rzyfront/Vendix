@@ -9,6 +9,7 @@ import { EnvironmentSwitchService } from './environment-switch.service';
 import { PlanIntentService, PLAN_INTENT_STORAGE_KEY } from './plan-intent.service';
 import {
   PARTNER_PANEL_ON_ENTER_KEY,
+  PARTNER_PANEL_SWITCH_FAILED,
   PlanIntentRedirectService,
 } from './plan-intent-redirect.service';
 import { PlanIntentStoreChooser } from './plan-intent-store-chooser.service';
@@ -21,6 +22,7 @@ describe('PlanIntentRedirectService', () => {
   let intents: PlanIntentService;
   let router: jasmine.SpyObj<Router>;
   let envSwitch: jasmine.SpyObj<EnvironmentSwitchService>;
+  let logout: jasmine.Spy;
   let chooser: jasmine.SpyObj<PlanIntentStoreChooser>;
   let subs: jasmine.SpyObj<StoreSubscriptionService>;
   let orgStores: { getAllStores: jasmine.Spy };
@@ -47,6 +49,7 @@ describe('PlanIntentRedirectService', () => {
     };
     router = jasmine.createSpyObj('Router', ['navigate']);
     router.navigate.and.resolveTo(true);
+    logout = jasmine.createSpy('logout');
     envSwitch = jasmine.createSpyObj('EnvironmentSwitchService', ['performEnvironmentSwitch']);
     envSwitch.performEnvironmentSwitch.and.resolveTo(true);
     chooser = jasmine.createSpyObj('PlanIntentStoreChooser', ['choose']);
@@ -75,6 +78,7 @@ describe('PlanIntentRedirectService', () => {
           useValue: {
             isAuthenticated: () => true,
             getCurrentUser: () => currentUser,
+            logout,
           },
         },
       ],
@@ -91,6 +95,8 @@ describe('PlanIntentRedirectService', () => {
 
     expect(intents.read()).toBeNull();
     expect(await service.openAfterOnboarding()).toBe('partner-panel');
+    // K11: the session moves to the partner app before the page reloads.
+    expect(envSwitch.performEnvironmentSwitch).toHaveBeenCalledOnceWith('API_PARTNER_ADMIN');
     // environment.partnerPanelUrl = '/admin': the partner app (S18).
     expect(loadPage).toHaveBeenCalledWith('/admin');
     expect(toast.info).not.toHaveBeenCalled();
@@ -98,25 +104,46 @@ describe('PlanIntentRedirectService', () => {
     // The layout calling it again after a reload does not repeat it.
     expect(await service.openAfterOnboarding()).toBe('none');
     expect(loadPage).toHaveBeenCalledTimes(1);
+    expect(envSwitch.performEnvironmentSwitch).toHaveBeenCalledTimes(1);
   });
 
-  it('openPartnerPanel loads the configured route as a page (another app)', () => {
+  it('openPartnerPanel switches the session to API_PARTNER_ADMIN, then loads the route as a page (K11)', async () => {
     intents = TestBed.inject(PlanIntentService);
     service = TestBed.inject(PlanIntentRedirectService);
+    const order: string[] = [];
+    envSwitch.performEnvironmentSwitch.and.callFake(async (env) => {
+      order.push(`switch:${env}`);
+      return true;
+    });
     (router as any).navigateByUrl = jasmine.createSpy('navigateByUrl').and.resolveTo(true);
-    const loadPage = spyOn(service as any, 'loadPage');
-    service.openPartnerPanel('/admin');
-    expect(loadPage).toHaveBeenCalledWith('/admin');
+    const loadPage = spyOn(service as any, 'loadPage').and.callFake((url: string) =>
+      order.push(`load:${url}`),
+    );
+    await service.openPartnerPanel('/admin');
+    expect(order).toEqual(['switch:API_PARTNER_ADMIN', 'load:/admin']);
+    expect(loadPage).toHaveBeenCalledOnceWith('/admin');
     expect((router as any).navigateByUrl).not.toHaveBeenCalled();
     expect(toast.info).not.toHaveBeenCalled();
   });
 
-  it('openPartnerPanel without a configured panel only shows the notice', () => {
+  it('openPartnerPanel never reloads into the organization panel when the switch fails', async () => {
+    intents = TestBed.inject(PlanIntentService);
+    service = TestBed.inject(PlanIntentRedirectService);
+    envSwitch.performEnvironmentSwitch.and.rejectWith(new Error('Forbidden'));
+    const loadPage = spyOn(service as any, 'loadPage');
+    await service.openPartnerPanel('/admin');
+    expect(loadPage).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(PARTNER_PANEL_SWITCH_FAILED);
+    expect(logout).toHaveBeenCalled();
+  });
+
+  it('openPartnerPanel without a configured panel only shows the notice', async () => {
     intents = TestBed.inject(PlanIntentService);
     service = TestBed.inject(PlanIntentRedirectService);
     const loadPage = spyOn(service as any, 'loadPage');
-    service.openPartnerPanel('');
+    await service.openPartnerPanel('');
     expect(loadPage).not.toHaveBeenCalled();
+    expect(envSwitch.performEnvironmentSwitch).not.toHaveBeenCalled();
     expect(toast.info).toHaveBeenCalled();
   });
 
