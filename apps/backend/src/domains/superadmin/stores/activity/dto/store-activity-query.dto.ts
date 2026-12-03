@@ -9,8 +9,9 @@ import {
   Max,
   Min,
 } from 'class-validator';
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
 import { store_type_enum } from '@prisma/client';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export const STORE_ACTIVITY_SORTS = [
   'score',
@@ -57,11 +58,7 @@ export class StoreActivityQueryDto {
   organization_id?: number;
 
   @IsOptional()
-  @Transform(({ value }) =>
-    value === undefined || value === null
-      ? undefined
-      : value === 'true' || value === true,
-  )
+  @QueryBoolean()
   @IsBoolean()
   is_active?: boolean;
 
