@@ -180,17 +180,18 @@ export interface ProductionByPlantRow {
   avg_unit_cost: number;
 }
 
+/** Sin total de cantidad: las plantas producen en unidades distintas. */
 export interface ProductionByPlantTotals {
   orders_count: number;
-  produced_qty: number;
   standard_cost: number;
   actual_cost: number;
   cost_variance: number;
-  avg_unit_cost: number;
   plants_count: number;
 }
 
 export interface ConsumptionByPlantRow {
+  /** `plant_id:product_id`: el mismo insumo aparece una vez por planta. */
+  row_key: string;
   plant_id: number | null;
   plant_name: string;
   product_id: number;

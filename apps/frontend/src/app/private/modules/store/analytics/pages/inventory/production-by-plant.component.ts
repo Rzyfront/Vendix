@@ -45,11 +45,9 @@ import { truncateLabel } from '../../../../../../shared/utils/chart-labels.util'
 
 const EMPTY_TOTALS: ProductionByPlantTotals = {
   orders_count: 0,
-  produced_qty: 0,
   standard_cost: 0,
   actual_cost: 0,
   cost_variance: 0,
-  avg_unit_cost: 0,
   plants_count: 0,
 };
 
@@ -102,11 +100,13 @@ const EMPTY_TOTALS: ProductionByPlantTotals = {
           [loading]="loading()"
         ></app-stats>
 
+        <!-- Sin «Cantidad producida»: las plantas hacen productos en unidades
+             distintas y sumarlas no significa nada. Los costos sí se suman. -->
         <app-stats
-          title="Cantidad producida"
-          [value]="producedQtyFormatted()"
-          smallText=" unidades"
-          iconName="package"
+          title="Variación de costo"
+          [value]="costVarianceFormatted()"
+          smallText=" real − planificado"
+          iconName="trending-up"
           iconBgColor="bg-blue-100"
           iconColor="text-blue-600"
           [loading]="loading()"
@@ -248,8 +248,8 @@ export class ProductionByPlantComponent implements OnInit, Refreshable {
   readonly actualCostFormatted = computed(() =>
     this.currencyService.format(this.totals().actual_cost),
   );
-  readonly producedQtyFormatted = computed(() =>
-    Number(this.totals().produced_qty || 0).toLocaleString('es-CO'),
+  readonly costVarianceFormatted = computed(() =>
+    this.currencyService.format(this.totals().cost_variance),
   );
 
   readonly costChartOptions = signal<EChartsOption>({});
@@ -351,15 +351,11 @@ export class ProductionByPlantComponent implements OnInit, Refreshable {
   private sumTotals(rows: ProductionByPlantRow[]): ProductionByPlantTotals {
     const sum = (f: (r: ProductionByPlantRow) => number) =>
       rows.reduce((s, r) => s + (Number(f(r)) || 0), 0);
-    const produced = sum((r) => r.produced_qty);
-    const actual = sum((r) => r.actual_cost);
     return {
       orders_count: sum((r) => r.orders_count),
-      produced_qty: produced,
       standard_cost: sum((r) => r.standard_cost),
-      actual_cost: actual,
+      actual_cost: sum((r) => r.actual_cost),
       cost_variance: sum((r) => r.cost_variance),
-      avg_unit_cost: produced > 0 ? actual / produced : 0,
       plants_count: rows.length,
     };
   }

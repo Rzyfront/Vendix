@@ -1,3 +1,4 @@
+import { outputLogTx } from '../../../testing/production-output-log.mock';
 import { Prisma } from '@prisma/client';
 import { ProductionOrdersService } from './production-orders.service';
 import { expandAddonRequirements, plannedLinesCreate } from './production-order-lines.util';
@@ -145,6 +146,7 @@ describe('ProductionOrdersService.getDetail — lines (S3 backend)', () => {
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue(ctx as any);
     prisma = {
       production_orders: { findFirst: jest.fn().mockResolvedValue(order) },
+      ...outputLogTx(),
       production_order_lines: { findMany: jest.fn().mockResolvedValue([]) },
       recipes: { findMany: jest.fn().mockResolvedValue([]) },
       products: { findMany: jest.fn().mockResolvedValue([]) },
@@ -238,6 +240,7 @@ describe('ProductionOrdersService.complete — generic consumption lines (S2)', 
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         update: jest.fn().mockImplementation(async ({ data }: any) => ({ id: 5, ...data })),
       },
+      ...outputLogTx(),
       production_order_lines: lines,
     };
     prisma = {

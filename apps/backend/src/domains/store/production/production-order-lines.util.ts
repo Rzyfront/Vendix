@@ -254,7 +254,7 @@ export async function plannedLinesMatch(
 }
 
 /** Folds the consumptions of the same component (recipe item + add-on) into one entry. */
-function mergeConsumptions(consumptions: LineConsumption[]): LineConsumption[] {
+export function mergeConsumptions(consumptions: LineConsumption[]): LineConsumption[] {
   const groups = new Map<number, LineConsumption[]>();
   for (const c of consumptions) {
     const list = groups.get(c.component_product_id) ?? [];

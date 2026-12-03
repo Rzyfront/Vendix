@@ -1101,7 +1101,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     title: 'Producción por planta',
     description: 'Órdenes, cantidad y costos de producción separados por planta',
     detailedDescription:
-      'Compara las plantas de la tienda en el período: órdenes producidas, cantidad producida, costo planificado de lo producido, costo real, variación y costo unitario promedio. Cada orden cuenta en el período de su última producción registrada.',
+      'Compara las plantas de la tienda en el período: órdenes producidas, cantidad producida, costo planificado de lo producido, costo real, variación y costo unitario promedio. Cada entrega cuenta en el período en que se produjo: una orden parcial reparte su producción entre los períodos de sus entregas.',
     icon: 'factory',
     route: '/admin/reports/inventory/inventory-production-by-plant',
     requiresDateRange: true,
@@ -1114,7 +1114,8 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     columns: [
       { key: 'plant_name', header: 'Planta', type: 'text' },
       { key: 'orders_count', header: 'Órdenes producidas', type: 'number', footer: 'sum' },
-      { key: 'produced_qty', header: 'Cantidad producida', type: 'number', footer: 'sum' },
+      // Sin pie de suma: cada planta produce en sus propias unidades.
+      { key: 'produced_qty', header: 'Cantidad producida', type: 'number' },
       { key: 'standard_cost', header: 'Costo planificado', type: 'currency', footer: 'sum' },
       { key: 'actual_cost', header: 'Costo real', type: 'currency', footer: 'sum' },
       { key: 'cost_variance', header: 'Variación', type: 'currency', footer: 'sum' },
@@ -1123,7 +1124,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     exportFilename: 'produccion_por_planta',
     stats: [
       { key: 'actual_cost', label: 'Costo real', type: 'currency', icon: 'dollar-sign' },
-      { key: 'produced_qty', label: 'Cantidad producida', type: 'number', icon: 'package' },
+      { key: 'cost_variance', label: 'Variación de costo', type: 'currency', icon: 'trending-up' },
       { key: 'orders_count', label: 'Órdenes producidas', type: 'number', icon: 'clipboard-check' },
       { key: 'plants_count', label: 'Plantas', type: 'number', icon: 'factory' },
     ],
@@ -1137,13 +1138,14 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     title: 'Consumo de insumos por planta',
     description: 'Insumos consumidos y su costo, por planta',
     detailedDescription:
-      'Detalla qué insumos consumió cada planta en el período, con cantidad, unidad y costo. Usa las mismas órdenes que el reporte de producción por planta.',
+      'Detalla qué insumos consumió cada planta en el período, con cantidad, unidad y costo. Usa las mismas entregas que el reporte de producción por planta, cada una en el período en que se produjo.',
     icon: 'factory',
     route: '/admin/reports/inventory/inventory-consumption-by-plant',
     requiresDateRange: true,
     requiresFiscalPeriod: false,
     type: 'list' as ReportType,
-    trackKey: 'product_id',
+    // Clave compuesta `plant_id:product_id`: el mismo insumo sale en varias plantas.
+    trackKey: 'row_key',
     dataFilters: [
       { key: 'plant_id', label: 'Planta', placeholder: 'Todas', optionsSource: 'plants' },
     ],
@@ -1152,7 +1154,8 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'supply_name', header: 'Insumo', type: 'text' },
       { key: 'sku', header: 'SKU', type: 'text' },
       { key: 'unit', header: 'Unidad', type: 'text' },
-      { key: 'consumed_qty', header: 'Cantidad consumida', type: 'number', footer: 'sum' },
+      // Sin pie de suma: g, kg y unidades no se suman entre sí.
+      { key: 'consumed_qty', header: 'Cantidad consumida', type: 'number' },
       { key: 'total_cost', header: 'Costo', type: 'currency', footer: 'sum' },
     ],
     exportFilename: 'consumo_insumos_por_planta',

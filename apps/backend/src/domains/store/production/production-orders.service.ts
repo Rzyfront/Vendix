@@ -54,6 +54,11 @@ import {
   sessionAttribution,
 } from './sessions/production-attribution.util';
 import {
+  recordProductionOutput,
+  type OutputOrderSnapshot,
+  type OutputWriter,
+} from './production-order-outputs.util';
+import {
   VendixHttpException,
   ErrorCodes,
 } from '../../../common/errors';
@@ -1160,6 +1165,15 @@ export class ProductionOrdersService {
             consumptions,
           })
         : undefined;
+
+      // 1b'''. QUI-1013: this delivery with its date (plant reports add these
+      // rows by period). Before the lines accumulate it: an order produced
+      // before the table existed carries its previous totals over first.
+      await recordProductionOutput(tx as unknown as OutputWriter, order as unknown as OutputOrderSnapshot, {
+        producedQty,
+        actualCost: totalConsumedCost,
+        consumptions: lineConsumptions,
+      });
 
       // 1b''. Planned vs consumed per supply, for every source (restaurant,
       // sale, Planta). An order with no lines yet is planned from its recipe.
