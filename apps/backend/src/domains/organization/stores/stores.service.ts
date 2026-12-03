@@ -74,10 +74,11 @@ export class StoresService {
   }
 
   /**
-   * QUI-1003 — disponibilidad en vivo del slug para los modales «Nueva tienda»
-   * y «Editar Tienda» de la organización. `excludeStoreId` sólo aplica a una
-   * tienda de esta organización (el cliente es scoped): un id ajeno se ignora,
-   * así que su slug cuenta como ocupado igual que el de cualquier otra tienda.
+   * QUI-1003 — disponibilidad en vivo del slug para el modal «Editar Tienda»
+   * de la organización (al crear, el slug se deriva del nombre: decisión 25A).
+   * `excludeStoreId` sólo aplica a una tienda de esta organización (el cliente
+   * es scoped): un id ajeno se ignora, así que su slug cuenta como ocupado
+   * igual que el de cualquier otra tienda.
    */
   async checkSlugAvailability(
     slug: string,
@@ -109,32 +110,22 @@ export class StoresService {
       throw new BadRequestException('Organization context is required');
     }
 
-    // QUI-1003 — el modal «Nueva tienda» pide el slug y lo verifica antes de
-    // crear; aquí se vuelve a validar (formato + unicidad por organización) y se
-    // usa ese, no uno derivado del nombre. Sin slug, se deriva del nombre.
-    let slug: string;
-    if (
-      typeof createStoreDto.slug === 'string' &&
-      createStoreDto.slug.trim() !== ''
-    ) {
-      slug = await assertStoreSlugAvailable(this.prisma.stores, {
-        organization_id,
-        slug: createStoreDto.slug,
-      });
-    } else {
-      slug = slugify(createStoreDto.name, { lower: true, strict: true });
+    // QUI-1003 · decisión 25A (3-dic): al crear, el slug se deriva SIEMPRE del
+    // nombre (`slugify` translitera tildes y ñ) y el `slug` del DTO se ignora,
+    // así la app móvil sigue creando igual que antes. El slug sólo se cambia
+    // después, al editar, con la verificación de disponibilidad.
+    const slug = slugify(createStoreDto.name, { lower: true, strict: true });
 
-      // Pre-check for slug conflict so we surface a clear error before the
-      // transaction opens. The helper also re-checks via P2002 as a safety
-      // net inside the atomic section.
-      const existingStore = await this.prisma.stores.findFirst({
-        where: { slug },
-      });
-      if (existingStore) {
-        throw new ConflictException(
-          'Store slug already exists in this organization',
-        );
-      }
+    // Pre-check for slug conflict so we surface a clear error before the
+    // transaction opens. The helper also re-checks via P2002 as a safety
+    // net inside the atomic section.
+    const existingStore = await this.prisma.stores.findFirst({
+      where: { slug },
+    });
+    if (existingStore) {
+      throw new ConflictException(
+        'Store slug already exists in this organization',
+      );
     }
 
     // Extract settings, address and operating_hours from DTO and remove from main store data

@@ -4,7 +4,6 @@ import {
   signal,
   inject,
   DestroyRef,
-  Injector,
   OnInit,
   input,
   output,
@@ -45,15 +44,6 @@ import {
 } from '../../../../../../shared/constants/industry-modules.constant';
 import { OperatingHoursPickerComponent, OperatingHoursValue } from '../operating-hours-picker/operating-hours-picker.component';
 import { UserSelectComponent } from '../user-select/user-select.component';
-import {
-  generateStoreSlug,
-  storeSlugFormatValidator,
-} from '../../../../../../shared/utils/store-slug.util';
-import {
-  StoreSlugFieldState,
-  createStoreSlugFieldState,
-  storeSlugAvailabilityValidator,
-} from '../../../../../../shared/utils/store-slug-availability.validator';
 
 const nonEmptyArray: ValidatorFn = (control) => {
   const v = control.value;
@@ -62,7 +52,6 @@ const nonEmptyArray: ValidatorFn = (control) => {
 
 export interface StoreCreateModalData {
   name: string;
-  slug?: string;
   store_code?: string;
   store_type?: StoreType;
   industries?: StoreIndustry[];
@@ -175,6 +164,7 @@ interface Tab {
                   [required]="true"
                   [control]="nameControl"
                   [error]="getErrorMessage(nameControl)"
+                  helperText="El slug (URL) se genera desde el nombre; podrás cambiarlo en Editar Tienda"
                   size="md"
                 >
                   <app-icon name="building" [size]="16" slot="prefix" />
@@ -199,33 +189,6 @@ interface Tab {
               </div>
 
               <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <!-- QUI-1003 r2 — el slug se verifica (formato + único) antes de crear -->
-                <div>
-                  <app-input
-                    formControlName="slug"
-                    label="Slug (URL)"
-                    placeholder="tienda-central"
-                    [required]="true"
-                    [control]="slugControl"
-                    [error]="slugState.error() ?? ''"
-                    helperText="Generado desde el nombre; puedes editarlo"
-                    size="md"
-                  >
-                    <app-icon name="link" [size]="16" slot="prefix" />
-                  </app-input>
-                  @if (slugState.pending()) {
-                    <p class="mt-1 flex items-center gap-1 text-sm text-text-secondary" aria-live="polite">
-                      <app-icon name="loader-2" [size]="14" [spin]="true" />
-                      Verificando disponibilidad…
-                    </p>
-                  } @else if (slugState.available()) {
-                    <p class="mt-1 flex items-center gap-1 text-sm text-[var(--color-success)]" aria-live="polite">
-                      <app-icon name="circle-check" [size]="14" />
-                      Disponible
-                    </p>
-                  }
-                </div>
-
                 <app-selector
                   formControlName="store_type"
                   label="Tipo de Tienda"
@@ -551,7 +514,7 @@ interface Tab {
           <app-button
             variant="primary"
             (clicked)="onSubmit()"
-            [disabled]="storeForm.invalid || slugState.pending() || isSubmitting() || checkingCode()"
+            [disabled]="storeForm.invalid || isSubmitting() || checkingCode()"
             [loading]="isSubmitting()"
           >
             <app-icon name="plus" [size]="16" slot="icon" />
@@ -570,10 +533,6 @@ export class StoreCreateModalComponent implements OnInit {
   private destroyRef = inject(DestroyRef);
   private http = inject(HttpClient);
   private storesService = inject(OrganizationStoresService);
-  private injector = inject(Injector);
-
-  /** QUI-1003 r2 — «Verificando…» / «Disponible» / error del slug. */
-  slugState!: StoreSlugFieldState;
 
   readonly isOpen = model<boolean>(false);
   readonly isSubmitting = input<boolean>(false);
@@ -620,7 +579,6 @@ export class StoreCreateModalComponent implements OnInit {
 
   // Typed getters
   get nameControl(): FormControl<string> { return this.storeForm.get('name') as FormControl<string>; }
-  get slugControl(): FormControl<string> { return this.storeForm.get('slug') as FormControl<string>; }
   get storeCodeControl(): FormControl<string> { return this.storeForm.get('store_code') as FormControl<string>; }
   get storeTypeControl(): FormControl<string> { return this.storeForm.get('store_type') as FormControl<string>; }
   get websiteControl(): FormControl<string> { return this.storeForm.get('website') as FormControl<string>; }
@@ -645,7 +603,6 @@ export class StoreCreateModalComponent implements OnInit {
   ngOnInit(): void {
     this.initializeForm();
     this.loadOptions();
-    this.setupAutoSlugGeneration();
     this.setupStoreCodeValidation();
   }
 
@@ -653,17 +610,8 @@ export class StoreCreateModalComponent implements OnInit {
     this.storeForm = this.fb.group({
       // Basic
       name: ['', [Validators.required, Validators.minLength(2), Validators.maxLength(255)]],
-      // QUI-1003 r2 — obligatorio y verificado en el backend (formato + único
-      // en la organización): «Crear Tienda» no avanza con un slug sin verificar.
-      slug: [
-        '',
-        [storeSlugFormatValidator()],
-        [
-          storeSlugAvailabilityValidator((slug) =>
-            this.storesService.checkSlugAvailability(slug),
-          ),
-        ],
-      ],
+      // QUI-1003 · decisión 25A — sin campo slug: el backend lo deriva del
+      // nombre al crear. Se cambia después en «Editar Tienda».
       store_code: ['', [Validators.maxLength(20)]],
       store_type: [StoreType.PHYSICAL, [Validators.required]],
       industries: [['retail'], { validators: [nonEmptyArray] }],
@@ -690,33 +638,12 @@ export class StoreCreateModalComponent implements OnInit {
       currency_code: ['COP'],
       tax_included: [false],
     });
-
-    // Built in ngOnInit (not the constructor): pass the injector to toSignal.
-    this.slugState = createStoreSlugFieldState(
-      this.slugControl,
-      () => null,
-      this.injector,
-    );
   }
 
   private async loadOptions(): Promise<void> {
     this.storeTypeOptions = this.storesService.getStoreTypeOptions();
     this.timezoneOptions = this.storesService.getTimezoneOptions();
     this.currencyOptions = await this.storesService.getCurrencyOptions();
-  }
-
-  /**
-   * El slug sigue al nombre mientras el usuario no lo edite a mano (`dirty`).
-   * Antes sólo se generaba con la primera letra y se quedaba ahí. Se emite el
-   * evento para que la verificación de disponibilidad pinte su estado.
-   */
-  private setupAutoSlugGeneration(): void {
-    this.storeForm.get('name')?.valueChanges
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((name: string) => {
-        if (this.slugControl.dirty) return;
-        this.slugControl.setValue(this.generateSlug(name || ''));
-      });
   }
 
   private setupStoreCodeValidation(): void {
@@ -758,10 +685,6 @@ export class StoreCreateModalComponent implements OnInit {
       });
   }
 
-  private generateSlug(name: string): string {
-    return generateStoreSlug(name);
-  }
-
   setTab(tabId: string): void {
     this.activeTabId.set(tabId);
   }
@@ -790,8 +713,6 @@ export class StoreCreateModalComponent implements OnInit {
       this.storeForm.markAllAsTouched();
       return;
     }
-    // QUI-1003 r2 — el slug todavía se está verificando.
-    if (this.storeForm.pending) return;
     if (this.checkingCode()) return;
 
     const v = this.storeForm.value;
@@ -810,7 +731,6 @@ export class StoreCreateModalComponent implements OnInit {
 
     const storeData: StoreCreateModalData = {
       name: v.name,
-      slug: v.slug || undefined,
       store_code: v.store_code || undefined,
       store_type: v.store_type,
       industries: Array.isArray(v.industries) && v.industries.length > 0
@@ -834,7 +754,6 @@ export class StoreCreateModalComponent implements OnInit {
   private resetForm(): void {
     this.storeForm.reset({
       name: '',
-      slug: '',
       store_code: '',
       store_type: StoreType.PHYSICAL,
       industries: ['retail'],

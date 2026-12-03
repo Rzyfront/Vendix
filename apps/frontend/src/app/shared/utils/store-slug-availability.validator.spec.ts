@@ -12,7 +12,7 @@ import {
   storeSlugAvailabilityValidator,
   storeSlugStatusOf,
 } from './store-slug-availability.validator';
-import { generateStoreSlug, storeSlugFormatValidator } from './store-slug.util';
+import { storeSlugFormatValidator } from './store-slug.util';
 
 /**
  * QUI-1003 r2 — el slug de la tienda se verifica antes de guardarlo (decisión
@@ -180,9 +180,5 @@ describe('store slug validators (QUI-1003 r2)', () => {
     tick(400);
 
     expect(state.error()).toBe(STORE_SLUG_UNVERIFIED_MESSAGE);
-  });
-
-  it('generateStoreSlug transliterates accents like the backend slugify', () => {
-    expect(generateStoreSlug('Café Ñandú  Centro')).toBe('cafe-nandu-centro');
   });
 });
