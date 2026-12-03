@@ -1,6 +1,6 @@
 import { Component, DestroyRef, computed, inject, OnInit, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import {
   AlertBannerComponent,
   BadgeComponent,
@@ -40,6 +40,7 @@ const TAX_REGIME_LABEL: Record<string, string> = {
     ButtonComponent,
     AlertBannerComponent,
     PayMerchantModalComponent,
+    RouterLink,
   ],
   template: `
     <div class="w-full">
@@ -53,6 +54,25 @@ const TAX_REGIME_LABEL: Record<string, string> = {
 
       @if (loading() && !merchant()) {
         <p class="p-4 text-sm text-text-secondary">Cargando comercio…</p>
+      }
+
+      @if (loadError(); as message) {
+        @if (!merchant()) {
+          <div class="p-2 md:p-4" data-testid="merchant-load-error">
+            <app-card>
+              <div class="space-y-3 text-sm">
+                <p class="font-medium text-text-primary" role="alert">{{ message }}</p>
+                <a
+                  routerLink="/admin/merchants"
+                  class="inline-block font-medium text-primary underline"
+                  data-testid="merchant-back-link"
+                >
+                  Volver a Comercios
+                </a>
+              </div>
+            </app-card>
+          </div>
+        }
       }
 
       @if (merchant(); as m) {
@@ -94,9 +114,19 @@ const TAX_REGIME_LABEL: Record<string, string> = {
                 <p class="text-text-secondary">Emisión ilimitada: sin tope de documentos.</p>
                 @if (status().tone === 'warning') {
                   <p class="text-text-secondary">
-                    Estamos esperando la confirmación del pago. Actualiza en unos minutos.
+                    Estamos esperando la confirmación del pago. Actualiza en unos minutos; si no lo terminaste, reintenta el pago.
                   </p>
-                  <app-button variant="outline" size="sm" (clicked)="load()">Actualizar</app-button>
+                  <div class="flex flex-wrap gap-2">
+                    <app-button
+                      variant="primary"
+                      size="sm"
+                      data-testid="merchant-retry-pay-button"
+                      (clicked)="payOpen.set(true)"
+                    >
+                      Reintentar el pago
+                    </app-button>
+                    <app-button variant="outline" size="sm" (clicked)="load()">Actualizar</app-button>
+                  </div>
                 } @else if (status().tone !== 'inactive') {
                   <app-button
                     variant="primary"
@@ -132,6 +162,8 @@ export class PartnerMerchantDetailPageComponent implements OnInit {
   readonly merchant = signal<MerchantDetail | null>(null);
   readonly loading = signal(false);
   readonly payOpen = signal(false);
+  /** Shown instead of the ficha when it cannot be loaded (404: not this partner's). */
+  readonly loadError = signal<string | null>(null);
 
   readonly status = computed(() => {
     const m = this.merchant();
@@ -178,6 +210,7 @@ export class PartnerMerchantDetailPageComponent implements OnInit {
 
   load(): void {
     this.loading.set(true);
+    this.loadError.set(null);
     this.merchants
       .get(this.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -188,7 +221,12 @@ export class PartnerMerchantDetailPageComponent implements OnInit {
         },
         error: (err) => {
           this.loading.set(false);
-          this.toast.error(err?.error?.message || 'No se pudo cargar el comercio');
+          const message =
+            err?.status === 404
+              ? 'No encontramos este comercio en tu cuenta.'
+              : err?.error?.message || 'No se pudo cargar el comercio';
+          this.loadError.set(message);
+          this.toast.error(message);
         },
       });
   }

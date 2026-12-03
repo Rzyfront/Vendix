@@ -2,6 +2,7 @@ import { Component, DestroyRef, computed, inject, OnInit, signal } from '@angula
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
+import { catchError, of, Subject, switchMap } from 'rxjs';
 import {
   CardComponent,
   EmptyStateComponent,
@@ -179,29 +180,40 @@ export class PartnerMerchantsPageComponent implements OnInit {
     detailKeys: [{ key: 'cutoff_label', label: 'Corte', icon: 'calendar-clock' }],
   };
 
+  /**
+   * Each load cancels the previous request (switchMap), so a late answer of
+   * an older search term never overwrites the newest one.
+   */
+  private readonly reload$ = new Subject<void>();
+
+  constructor() {
+    this.reload$
+      .pipe(
+        switchMap(() => {
+          const { page, limit } = this.filters();
+          return this.merchants.list({ q: this.search(), page, limit }).pipe(
+            catchError((err) => {
+              this.toast.error(err?.error?.message || 'No se pudieron cargar los comercios');
+              return of(null);
+            }),
+          );
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((res) => {
+        this.items.set(res?.data ?? []);
+        this.totalItems.set(res ? (res.meta?.total ?? res.data?.length ?? 0) : 0);
+        this.loading.set(false);
+      });
+  }
+
   ngOnInit(): void {
     this.load();
   }
 
   load(): void {
     this.loading.set(true);
-    const { page, limit } = this.filters();
-    this.merchants
-      .list({ q: this.search(), page, limit })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (res) => {
-          this.items.set(res.data ?? []);
-          this.totalItems.set(res.meta?.total ?? res.data?.length ?? 0);
-          this.loading.set(false);
-        },
-        error: (err) => {
-          this.items.set([]);
-          this.totalItems.set(0);
-          this.loading.set(false);
-          this.toast.error(err?.error?.message || 'No se pudieron cargar los comercios');
-        },
-      });
+    this.reload$.next();
   }
 
   onSearch(term: string): void {

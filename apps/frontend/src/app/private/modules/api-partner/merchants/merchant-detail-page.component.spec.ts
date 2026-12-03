@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { PartnerMerchantDetailPageComponent } from './merchant-detail-page.component';
 import { PartnerMerchantsService } from '../services/partner-merchants.service';
 import { ToastService } from '../../../../shared/components/index';
@@ -45,9 +45,13 @@ function merchant(sub: MerchantDetail['subscription'], requires_payment: boolean
 describe('PartnerMerchantDetailPageComponent', () => {
   let service: jasmine.SpyObj<PartnerMerchantsService>;
 
-  function render(data: MerchantDetail) {
+  function render(data: MerchantDetail | { status: number }) {
     service = jasmine.createSpyObj('PartnerMerchantsService', ['get']);
-    service.get.and.returnValue(of({ success: true, data } as any));
+    service.get.and.returnValue(
+      'status' in data && !('id' in data)
+        ? throwError(() => ({ status: data.status, error: { message: 'Not found' } }))
+        : of({ success: true, data } as any),
+    );
     TestBed.configureTestingModule({
       imports: [PartnerMerchantDetailPageComponent],
       providers: [
@@ -106,6 +110,45 @@ describe('PartnerMerchantDetailPageComponent', () => {
     expect(q(fixture.nativeElement, 'merchant-expiry-notice')).toBeNull();
   });
 
+  const sub = (state: string, end: string | null) =>
+    ({ state, plan_id: 1, plan_name: 'Vendix Factura API', current_period_start: null, current_period_end: end }) as any;
+
+  it('pending payment: K9 notice and a button to retry the payment', () => {
+    const fixture = render(merchant(sub('pending_payment', null), true));
+    const el: HTMLElement = fixture.nativeElement;
+    expect(q(el, 'merchant-pay-notice')?.textContent).toContain(
+      'Paga este comercio para empezar a emitir.',
+    );
+    expect(q(el, 'merchant-retry-pay-button')?.textContent).toContain('Reintentar el pago');
+    expect(q(el, 'merchant-expiry-notice')).toBeNull();
+    q(el, 'merchant-retry-pay-button')?.querySelector('button')?.click();
+    expect(fixture.componentInstance.payOpen()).toBeTrue();
+  });
+
+  for (const state of ['grace_soft', 'grace_hard', 'expired', 'suspended']) {
+    it(`${state}: «Vencido», clear notice that it does not emit and «Renovar»`, () => {
+      const end = new Date(Date.now() - 2 * DAY).toISOString();
+      const fixture = render(merchant(sub(state, end), true));
+      const el: HTMLElement = fixture.nativeElement;
+      expect(q(el, 'merchant-subscription')?.textContent).toContain('Vencido');
+      expect(q(el, 'merchant-expiry-notice')?.textContent).toContain(
+        'Este comercio no emite documentos',
+      );
+      expect(q(el, 'merchant-pay-button')?.textContent).toContain('Renovar suscripción');
+    });
+  }
+
+  it('a 404 shows an error state with a link back to «Comercios»', () => {
+    const fixture = render({ status: 404 });
+    fixture.detectChanges();
+    const el: HTMLElement = fixture.nativeElement;
+    expect(q(el, 'merchant-load-error')?.textContent).toContain(
+      'No encontramos este comercio en tu cuenta.',
+    );
+    expect(q(el, 'merchant-back-link')?.getAttribute('href')).toBe('/admin/merchants');
+    expect(q(el, 'merchant-subscription')).toBeNull();
+  });
+
   it('shows no AI', () => {
     const fixture = render(merchant(null, true));
     const text: string = fixture.nativeElement.textContent.toLowerCase();
@@ -123,6 +166,9 @@ describe('merchant-status.util', () => {
     expect(expiryNotice('active', at(7), now)).toContain('vence en 7 días');
     expect(expiryNotice('active', at(1), now)).toContain('vence en 1 día,');
     expect(expiryNotice('active', at(-0.1), now)).toContain('venció');
+    expect(expiryNotice('expired', at(-1), now)).toContain('no emite documentos');
+    expect(expiryNotice('suspended', null, now)).toContain('está vencida');
+    expect(expiryNotice('pending_payment', at(3), now)).toBeNull();
   });
 
   it('status labels', () => {

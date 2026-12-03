@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideRouter, Router } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import { PartnerMerchantsPageComponent } from './merchants-page.component';
 import { AddMerchantModalComponent, OTHER_PARTNER_MESSAGE } from './add-merchant-modal.component';
 import { PartnerMerchantsService } from '../services/partner-merchants.service';
@@ -93,6 +93,21 @@ describe('PartnerMerchantsPageComponent', () => {
     expect(service.list).toHaveBeenCalledWith({ q: '900123', page: 1, limit: 10 });
   });
 
+  it('a newer search cancels the previous request (a late answer is ignored)', () => {
+    const fixture = render();
+    const older = new Subject<any>();
+    const newer = new Subject<any>();
+    service.list.and.returnValues(older, newer);
+    const page = fixture.componentInstance;
+    page.onSearch('pan');
+    page.onSearch('panaderia');
+    newer.next({ success: true, data: [PAGE.data[0]], meta: { total: 1, page: 1, limit: 10 } });
+    older.next(PAGE);
+    expect(older.observed).toBeFalse();
+    expect(page.items().map((m) => m.id)).toEqual([11]);
+    expect(page.totalItems()).toBe(1);
+  });
+
   it('after adding a comercio it opens its ficha and tells to pay it (K9)', () => {
     const fixture = render();
     const router = TestBed.inject(Router);
@@ -179,6 +194,24 @@ describe('AddMerchantModalComponent', () => {
     expect(OTHER_PARTNER_MESSAGE).toBe(
       'Este comercio ya está con otro aliado. El cambio lo hace soporte de Vendix.',
     );
+  });
+
+  it('a NIT already registered in this organization shows the backend message (409)', () => {
+    service.create.and.returnValue(
+      throwError(() => ({
+        status: 409,
+        error: {
+          error_code: 'API_PARTNER_MERCHANT_DUPLICATE',
+          message: 'Ya tienes un comercio con este NIT.',
+        },
+      })),
+    );
+    const fixture = TestBed.createComponent(AddMerchantModalComponent);
+    const modal = fixture.componentInstance;
+    modal.isOpen.set(true);
+    fill(modal);
+    modal.submit();
+    expect(modal.error()).toBe('Ya tienes un comercio con este NIT.');
   });
 
   it('does not send an incomplete form', () => {

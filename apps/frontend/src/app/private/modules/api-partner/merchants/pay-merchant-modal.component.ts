@@ -4,6 +4,7 @@ import { ButtonComponent, ModalComponent, ToastService } from '../../../../share
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { WompiCheckoutService, WompiWidgetConfig } from '../../../../core/services/wompi-checkout.service';
 import { OrgSubscriptionsService } from '../../organization/subscriptions/services/org-subscriptions.service';
+import { isApiPlan } from '../../../../core/services/plan-intent.util';
 import type { PartnerPlan } from '../interfaces/partner.interface';
 
 interface PlanTerms {
@@ -11,14 +12,42 @@ interface PlanTerms {
   version: number;
 }
 
-/** Billing cycle → «al año», «al mes»… */
-const CYCLE_LABEL: Record<string, string> = {
-  annual: 'al año',
-  yearly: 'al año',
+/** Charge of `organization/subscriptions/checkout/preview` (what the backend bills). */
+interface CheckoutPreview {
+  invoice?: { total?: string | number | null } | null;
+  proration?: { proration_amount?: string | number | null } | null;
+  free_plan?: { plan?: { effective_price?: string | number | null } | null } | null;
+  terms?: { text?: unknown; version?: unknown } | null;
+}
+
+/** `subscription_billing_cycle_enum` → «al año», «al mes»… */
+export const CYCLE_LABEL: Record<string, string> = {
   monthly: 'al mes',
   quarterly: 'al trimestre',
   semiannual: 'al semestre',
+  annual: 'al año',
+  lifetime: 'pago único',
 };
+
+/** Shown before the commit sends `no_refund_acknowledged` (same rule as the checkout). */
+export const NO_REFUND_NOTICE =
+  'Los pagos de la suscripción no son reembolsables: si das de baja el comercio o cambias de plan, no se devuelve el tiempo que quede del periodo.';
+
+/**
+ * Amount the backend will charge, from the preview: the invoice total (with
+ * tax, coupon and renewal), else the proration amount, else the free plan
+ * price. Null when the preview has no charge figure.
+ */
+export function previewChargeAmount(preview: CheckoutPreview | null | undefined): number | null {
+  const raw =
+    preview?.invoice?.total ??
+    preview?.proration?.proration_amount ??
+    preview?.free_plan?.plan?.effective_price ??
+    null;
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
 
 /**
  * Pay (or renew) the API plan of one comercio (S6, H7, H9, K9). Reuses the
@@ -38,14 +67,25 @@ const CYCLE_LABEL: Record<string, string> = {
         } @else if (plan(); as p) {
           <div class="rounded-2xl border border-border p-4" data-testid="pay-merchant-plan">
             <p class="font-semibold text-text-primary">{{ p.name }}</p>
-            <p class="mt-1 text-2xl font-bold text-primary">
-              {{ price() }} <span class="text-sm font-medium text-text-secondary">{{ cycle() }}</span>
-            </p>
+            @if (price()) {
+              <p class="mt-1 text-2xl font-bold text-primary" data-testid="pay-merchant-amount">
+                {{ price() }} <span class="text-sm font-medium text-text-secondary">{{ cycle() }}</span>
+              </p>
+              <p class="text-xs text-text-secondary">Total a pagar hoy.</p>
+            }
             <ul class="mt-2 space-y-1 text-sm text-text-secondary">
               <li>{{ taxLabel() }}</li>
               <li>Emisión ilimitada: sin tope de documentos.</li>
               <li>Lo pagas tú, el aliado; el comercio no recibe cobros de Vendix.</li>
             </ul>
+          </div>
+
+          <div class="space-y-2" data-testid="pay-merchant-no-refund">
+            <p class="text-sm text-text-secondary">{{ noRefundNotice }}</p>
+            <label class="flex items-start gap-2 text-sm text-text-primary">
+              <input type="checkbox" [checked]="noRefundAccepted()" (change)="toggleNoRefund($event)" />
+              Entiendo que el pago no es reembolsable
+            </label>
           </div>
 
           @if (terms(); as t) {
@@ -77,7 +117,7 @@ const CYCLE_LABEL: Record<string, string> = {
           [disabled]="!canPay()"
           (clicked)="pay()"
         >
-          Pagar {{ price() }}
+          {{ payLabel() }}
         </app-button>
       </div>
     </app-modal>
@@ -103,24 +143,31 @@ export class PayMerchantModalComponent {
   readonly plan = signal<PartnerPlan | null>(null);
   readonly terms = signal<PlanTerms | null>(null);
   readonly termsAccepted = signal(false);
+  readonly noRefundAccepted = signal(false);
+  /** Charge returned by the checkout preview; the button and card show it. */
+  readonly amount = signal<number | null>(null);
+  readonly noRefundNotice = NO_REFUND_NOTICE;
 
   readonly title = computed(() =>
     `${this.renewal() ? 'Renovar' : 'Pagar'} ${this.merchantName() || 'comercio'}`,
   );
   readonly price = computed(() => {
-    const p = this.plan();
-    return p ? this.currency.format(Number(p.base_price) || 0) : '';
+    const amount = this.amount();
+    return this.plan() && amount !== null ? this.currency.format(amount) : '';
   });
+  readonly payLabel = computed(() => (this.price() ? `Pagar ${this.price()}` : 'Pagar'));
   readonly cycle = computed(() => CYCLE_LABEL[this.plan()?.billing_cycle ?? ''] ?? '');
   readonly taxLabel = computed(() => {
     const rate = Number(this.plan()?.tax_rate_pct ?? 0) || 0;
-    return rate > 0 ? `Más IVA del ${rate} %.` : 'Sin IVA.';
+    return rate > 0 ? `Incluye IVA del ${rate} %.` : 'Sin IVA.';
   });
   readonly canPay = computed(
     () =>
       !!this.plan() &&
       !this.loading() &&
       !this.submitting() &&
+      this.amount() !== null &&
+      this.noRefundAccepted() &&
       (!this.terms() || this.termsAccepted()),
   );
 
@@ -131,12 +178,15 @@ export class PayMerchantModalComponent {
     this.plan.set(null);
     this.terms.set(null);
     this.termsAccepted.set(false);
+    this.noRefundAccepted.set(false);
+    this.amount.set(null);
     this.orgSubs
       .getPlans(this.storeId())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
-          const plans = ((res?.data ?? []) as PartnerPlan[]).filter((p) => p.is_api_plan);
+          // Explicit filter of the partner app: only the API plan is paid here.
+          const plans = ((res?.data ?? []) as PartnerPlan[]).filter((p) => isApiPlan(p));
           const plan = plans.find((p) => p.is_current) ?? plans[0] ?? null;
           this.plan.set(plan);
           if (plan) this.loadTerms(plan.id);
@@ -155,9 +205,12 @@ export class PayMerchantModalComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
-          const t = res?.data?.terms;
+          const preview = (res?.data ?? null) as CheckoutPreview | null;
+          const t = preview?.terms;
           const text = typeof t?.text === 'string' ? t.text.trim() : '';
-          this.terms.set(text ? { text, version: Number(t.version) || 0 } : null);
+          this.terms.set(text ? { text, version: Number(t?.version) || 0 } : null);
+          this.amount.set(previewChargeAmount(preview));
+          if (this.amount() === null) this.error.set('No se pudo calcular el valor a pagar');
           this.loading.set(false);
         },
         error: (err) => {
@@ -169,6 +222,10 @@ export class PayMerchantModalComponent {
 
   toggleTerms(event: Event): void {
     this.termsAccepted.set(!!(event.target as HTMLInputElement | null)?.checked);
+  }
+
+  toggleNoRefund(event: Event): void {
+    this.noRefundAccepted.set(!!(event.target as HTMLInputElement | null)?.checked);
   }
 
   close(): void {
@@ -184,6 +241,9 @@ export class PayMerchantModalComponent {
     this.orgSubs
       .commitPlanChange(this.storeId(), plan.id, {
         returnUrl: typeof window !== 'undefined' ? window.location.href : undefined,
+        // Sent only after the partner read and checked the no-refund policy.
+        no_refund_acknowledged: true,
+        no_refund_acknowledged_at: new Date().toISOString(),
         ...(terms ? { terms_accepted: true, terms_version: terms.version } : {}),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
