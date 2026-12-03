@@ -21,6 +21,7 @@ import {
   OrganizationFiscalScope,
 } from './fiscal-scope.service';
 import { FiscalStatusResolverService } from './fiscal-status-resolver.service';
+import { assertNotPlatformOrganizationScopeChange } from './platform-org-scope.guard';
 import type { OrganizationOperatingScope } from './operating-scope.service';
 
 export interface FiscalScopeMigrationPreview {
@@ -152,7 +153,8 @@ export class FiscalScopeMigrationService {
         `SELECT id,
                 fiscal_scope::text AS fiscal_scope,
                 operating_scope::text AS operating_scope,
-                account_type::text AS account_type
+                account_type::text AS account_type,
+                is_platform
            FROM organizations
           WHERE id = $1
           FOR UPDATE`,
@@ -162,12 +164,16 @@ export class FiscalScopeMigrationService {
         fiscal_scope: string;
         operating_scope: string;
         account_type: string;
+        is_platform: boolean | null;
       }>;
       if (!lockedRows?.length) {
         throw new NotFoundException(`Organization ${organization_id} not found`);
       }
 
       const locked = lockedRows[0];
+      // Fresh read inside the tx: the platform org never changes its scope
+      // from organization routes (settings controller and agent tool).
+      assertNotPlatformOrganizationScopeChange(locked);
       const previous_fiscal_scope: OrganizationFiscalScope =
         (locked.fiscal_scope as OrganizationFiscalScope) ??
         ((locked.operating_scope as OrganizationFiscalScope | null) ||

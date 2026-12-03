@@ -14,6 +14,7 @@ import {
   OrganizationOperatingScope,
 } from './operating-scope.service';
 import { FiscalScopeService } from './fiscal-scope.service';
+import { assertNotPlatformOrganizationScopeChange } from './platform-org-scope.guard';
 import { OrgLocationsService } from '../../domains/organization/inventory/locations/org-locations.service';
 
 /**
@@ -199,7 +200,7 @@ export class OperatingScopeMigrationService {
       // Prisma does not expose `for update` directly; emulate with raw SQL.
       // `$queryRawUnsafe` is untyped at the SDK level — cast the result.
       const lockedRows = (await tx.$queryRawUnsafe(
-        `SELECT id, operating_scope::text AS operating_scope, is_partner, account_type::text AS account_type
+        `SELECT id, operating_scope::text AS operating_scope, is_partner, account_type::text AS account_type, is_platform
          FROM organizations WHERE id = $1 FOR UPDATE`,
         organization_id,
       )) as Array<{
@@ -207,6 +208,7 @@ export class OperatingScopeMigrationService {
         operating_scope: string;
         is_partner: boolean;
         account_type: string;
+        is_platform: boolean | null;
       }>;
       if (!lockedRows || lockedRows.length === 0) {
         throw new NotFoundException(
@@ -214,6 +216,9 @@ export class OperatingScopeMigrationService {
         );
       }
       const locked = lockedRows[0];
+      // Fresh read inside the tx: the platform org never changes its scope
+      // from organization routes. Force never bypasses it.
+      assertNotPlatformOrganizationScopeChange(locked);
 
       const previous_scope: OrganizationOperatingScope =
         (locked.operating_scope as OrganizationOperatingScope) ??

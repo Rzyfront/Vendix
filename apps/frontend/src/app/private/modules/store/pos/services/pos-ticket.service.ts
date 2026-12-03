@@ -14,6 +14,7 @@ import { DocumentPrintService } from '../../../../../shared/services/print';
 import { PrintGatewayClientService } from '../../../../../shared/services/print/print-gateway-client.service';
 import type { PrintTrigger } from '../../../../../shared/services/print';
 import { normalizeFiscalResponsibilityCode } from '../../../../../shared/constants/fiscal-responsibilities.constants';
+import { POS_DATE_TIME_FORMAT } from '../utils/pos-date-time.util';
 
 /**
  * Ticket-specific CSS handed to `DocumentPrintService`. The `@page` rule is NOT
@@ -221,10 +222,7 @@ interface ClientTicketCreditSection {
 }
 
 /** Fecha corta + hora con a. m./p. m., sin segundos (QUI-997). */
-const TICKET_DATE_TIME_FORMAT: Intl.DateTimeFormatOptions = {
-  dateStyle: 'short',
-  timeStyle: 'short',
-};
+const TICKET_DATE_TIME_FORMAT = POS_DATE_TIME_FORMAT;
 
 @Injectable({
   providedIn: 'root',

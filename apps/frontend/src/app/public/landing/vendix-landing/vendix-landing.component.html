@@ -1279,8 +1279,10 @@
                   $ {{ savings | number: '1.0-0' : 'es-CO' }} COP
                 } @else if (annualSavings() === 0) {
                   $ 0 COP
-                } @else {
+                } @else if (roiCardState() === 'loading') {
                   <span class="text-base text-slate-500 font-semibold">Cargando planes…</span>
+                } @else {
+                  <span class="block text-base text-slate-500 font-semibold" data-testid="roi-unavailable">No pudimos calcular el ahorro en este momento. Consulta los precios más abajo.</span>
                 }
               </div>
               <p class="text-xs sm:text-sm text-slate-600 mt-3 leading-relaxed">

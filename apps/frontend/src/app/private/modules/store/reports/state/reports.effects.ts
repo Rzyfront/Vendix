@@ -16,6 +16,7 @@ import {
   selectDataFilters,
 } from './reports.selectors';
 import { ReportsDataService } from '../services/reports-data.service';
+import { getReportById } from '../config/report-registry';
 import { ReportExportService } from '../services/report-export.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 
@@ -46,7 +47,13 @@ export class ReportsEffects {
   selectReportAndLoad$ = createEffect(() =>
     this.actions$.pipe(
       ofType(ReportsActions.selectReport),
-      tap(({ reportId }) => this.reportsDataService.clearCache(reportId)),
+      // QUI-543: a report with its own long TTL (`cacheTtlMs`) keeps its pages
+      // when the user comes back; "Actualizar" still clears it on demand.
+      tap(({ reportId }) => {
+        if (!getReportById(reportId)?.cacheTtlMs) {
+          this.reportsDataService.clearCache(reportId);
+        }
+      }),
       map(() => ReportsActions.loadReportData()),
     ),
   );
@@ -59,7 +66,16 @@ export class ReportsEffects {
         ReportsActions.setPage,
         ReportsActions.setItemsPerPage,
       ),
-      tap(() => this.reportsDataService.clearCache()),
+      withLatestFrom(this.store.select(selectSelectedReport)),
+      // QUI-543: a report with `cacheTtlMs` keeps its cache: paging or coming
+      // back (the shell re-dispatches the range on entry) must not re-hit the
+      // database. The cache key already carries range/page/limit, and
+      // `fetchReportData` drops the report's entries when its range changes.
+      tap(([, report]) => {
+        if (!report?.cacheTtlMs) {
+          this.reportsDataService.clearCache();
+        }
+      }),
       map(() => ReportsActions.loadReportData()),
     ),
   );

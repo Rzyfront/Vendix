@@ -1,10 +1,11 @@
 import { IsOptional, IsString, IsNumber, IsBoolean } from 'class-validator';
 import { Type } from 'class-transformer';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export class PartnerPlanQueryDto {
   @IsOptional()
+  @QueryBoolean()
   @IsBoolean()
-  @Type(() => Boolean)
   is_active?: boolean;
 
   @IsOptional()

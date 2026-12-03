@@ -16,8 +16,11 @@ export class OrderPrintService {
    * Solo dos formatos, decididos por el backend: ticket POS sin FE,
    * factura electrónica de venta en producción fiscal
    * (`/resolve-for-document`).
+   *
+   * Solo lee `id` y `order_number`: acepta cualquier forma que los traiga
+   * (p. ej. `converted_order` del detalle de cotización, QUI-703).
    */
-  async printOrder(order: Order): Promise<void> {
+  async printOrder(order: Pick<Order, 'id' | 'order_number'>): Promise<void> {
     try {
       await this.documentPrint.resolveAndPrint({
         documentType: 'pos_order',

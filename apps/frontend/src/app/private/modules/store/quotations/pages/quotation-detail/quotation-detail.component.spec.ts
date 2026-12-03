@@ -4,6 +4,7 @@ import { of } from 'rxjs';
 import { QuotationDetailComponent } from './quotation-detail.component';
 import { QuotationsService } from '../../services/quotations.service';
 import { QuotationPrintService } from '../../services/quotation-print.service';
+import { OrderPrintService } from '../../../orders/services/order-print.service';
 import { ContractsService } from '../../../contracts/services/contracts.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
@@ -18,6 +19,9 @@ describe('QuotationDetailComponent — destination gates and trace', () => {
     grand_total: 100, created_at: '', updated_at: '', quotation_items: [], ...overrides,
   });
   let quotations: jasmine.SpyObj<QuotationsService>;
+  let quotationPrint: jasmine.SpyObj<QuotationPrintService>;
+  let orderPrint: jasmine.SpyObj<OrderPrintService>;
+  let toast: jasmine.SpyObj<ToastService>;
 
   function create() {
     const fixture = TestBed.createComponent(QuotationDetailComponent);
@@ -28,12 +32,18 @@ describe('QuotationDetailComponent — destination gates and trace', () => {
   beforeEach(() => {
     quotations = jasmine.createSpyObj<QuotationsService>('QuotationsService', ['getQuotationById', 'invalidateCache', 'processCompleteQuotation']);
     quotations.getQuotationById.and.returnValue(of(quote()));
+    quotationPrint = jasmine.createSpyObj<QuotationPrintService>('QuotationPrintService', ['printQuotation']);
+    quotationPrint.printQuotation.and.resolveTo();
+    orderPrint = jasmine.createSpyObj<OrderPrintService>('OrderPrintService', ['printOrder']);
+    orderPrint.printOrder.and.resolveTo();
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error']);
     TestBed.configureTestingModule({
       imports: [QuotationDetailComponent],
       providers: [
         provideRouter([]),
         { provide: QuotationsService, useValue: quotations },
-        { provide: QuotationPrintService, useValue: { printQuotation: jasmine.createSpy('printQuotation') } },
+        { provide: QuotationPrintService, useValue: quotationPrint },
+        { provide: OrderPrintService, useValue: orderPrint },
         { provide: ContractsService, useValue: { createFromQuotation: jasmine.createSpy('createFromQuotation') } },
         { provide: ActivatedRoute, useValue: { snapshot: { paramMap: { get: () => '12' } } } },
         { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined, format: (value: number) => String(value) } },
@@ -43,8 +53,69 @@ describe('QuotationDetailComponent — destination gates and trace', () => {
           userRoles: () => [],
         } },
         { provide: DialogService, useValue: { confirm: () => Promise.resolve(true) } },
-        { provide: ToastService, useValue: { success: () => undefined, error: () => undefined } },
+        { provide: ToastService, useValue: toast },
       ],
+    });
+  });
+
+  describe('print button (QUI-703)', () => {
+    const convertedOrder = { id: 501, order_number: 'ORD-0501', state: 'created', grand_total: 100 };
+
+    function printButton(fixture: ReturnType<typeof create>): HTMLButtonElement {
+      const hosts = Array.from(fixture.nativeElement.querySelectorAll('app-button')) as HTMLElement[];
+      const host = hosts.find((el) => /Imprimir/.test(el.textContent ?? ''));
+      expect(host).withContext('print button rendered').toBeDefined();
+      return host!.querySelector('button') as HTMLButtonElement;
+    }
+
+    it('keeps "Imprimir Cotización" and prints the quotation while it is not converted', () => {
+      quotations.getQuotationById.and.returnValue(of(quote({ destination: 'sale', status: 'accepted' })));
+      const fixture = create();
+      const button = printButton(fixture);
+      expect(button.textContent).toContain('Imprimir Cotización');
+      expect(button.textContent).not.toContain('Imprimir orden de venta');
+
+      button.click();
+
+      expect(quotationPrint.printQuotation).toHaveBeenCalledOnceWith(jasmine.objectContaining({ id: 12, quotation_number: 'COT-012' }));
+      expect(orderPrint.printOrder).not.toHaveBeenCalled();
+      fixture.destroy();
+    });
+
+    it('says "Imprimir orden de venta" and prints the generated sales order once converted', async () => {
+      quotations.getQuotationById.and.returnValue(of(quote({
+        destination: 'sale', status: 'converted', converted_order_id: 501, converted_order: convertedOrder,
+      })));
+      const fixture = create();
+      const button = printButton(fixture);
+      expect(button.textContent).toContain('Imprimir orden de venta');
+      expect(button.textContent).not.toContain('Imprimir Cotización');
+
+      button.click();
+      await fixture.whenStable();
+
+      expect(orderPrint.printOrder).toHaveBeenCalledOnceWith(jasmine.objectContaining({ id: 501, order_number: 'ORD-0501' }));
+      expect(quotationPrint.printQuotation).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+      fixture.destroy();
+    });
+
+    it('shows an error toast and swallows the rejection when the sales order print fails', async () => {
+      orderPrint.printOrder.and.rejectWith(new Error('print-gateway-unavailable'));
+      quotations.getQuotationById.and.returnValue(of(quote({
+        destination: 'sale', status: 'converted', converted_order_id: 501, converted_order: convertedOrder,
+      })));
+      const fixture = create();
+
+      await expectAsync(fixture.componentInstance.printDocument()).toBeResolved();
+      printButton(fixture).click();
+      await fixture.whenStable();
+
+      expect(orderPrint.printOrder).toHaveBeenCalledTimes(2);
+      expect(toast.error).toHaveBeenCalledTimes(2);
+      expect(toast.error).toHaveBeenCalledWith(jasmine.stringMatching(/No se pudo imprimir la orden de venta/));
+      expect(quotationPrint.printQuotation).not.toHaveBeenCalled();
+      fixture.destroy();
     });
   });
 

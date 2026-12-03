@@ -81,3 +81,84 @@ describe('CustomerDetailsComponent industry sections (H0.6)', () => {
     expect(component.showConsultationHistory()).toBeFalse();
   });
 });
+
+/**
+ * QUI-808 — card de resumen del cliente. El backend ya excluye canceladas,
+ * reembolsadas y borradores; el front deriva el ticket promedio
+ * (gasto ÷ pedidos) y el total bajo «Última compra».
+ */
+describe('CustomerDetailsComponent resumen de compras (QUI-808)', () => {
+  function create() {
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        {
+          provide: ActivatedRoute,
+          // Sin id → el constructor no dispara cargas.
+          useValue: {
+            paramMap: of(convertToParamMap({})),
+            queryParamMap: of(convertToParamMap({})),
+          },
+        },
+        { provide: Router, useValue: { navigate: jasmine.createSpy('navigate') } },
+        { provide: CustomersService, useValue: {} },
+        { provide: CustomerHistoryService, useValue: {} },
+        {
+          provide: AuthFacade,
+          useValue: {
+            storeIndustries: signal<string[]>([]),
+            isGym: computed(() => false),
+            isHospitality: computed(() => false),
+          },
+        },
+      ],
+    });
+    return TestBed.runInInjectionContext(() => new CustomerDetailsComponent());
+  }
+
+  it('ticket promedio = gasto ÷ pedidos con los números de QA (Edwin Amnin)', () => {
+    const component = create();
+    component.customer.set({ total_orders: 34, total_spend: 109_520_144 });
+    expect(component.getAverageTicket()).toBeCloseTo(109_520_144 / 34, 6);
+  });
+
+  it('ticket promedio es 0 sin pedidos, sin dividir por cero', () => {
+    const component = create();
+    component.customer.set({ total_orders: 0, total_spend: 0, last_order_date: null });
+    expect(component.getAverageTicket()).toBe(0);
+  });
+
+  it('muestra el total de la última compra válida bajo la fecha', () => {
+    const component = create();
+    component.customer.set({
+      total_orders: 11,
+      total_spend: 32_463_873,
+      last_order_date: '2026-11-05T15:00:00.000Z',
+      last_order_total: '2951261',
+    });
+    expect(component.lastPurchaseTotal()).toBe(2_951_261);
+  });
+
+  it('sin compras válidas no muestra total («Sin compras»)', () => {
+    const component = create();
+    component.customer.set({
+      total_orders: 0,
+      total_spend: 0,
+      last_order_date: null,
+      last_order_total: null,
+    });
+    expect(component.lastPurchaseTotal()).toBeNull();
+  });
+
+  it('una compra válida con total 0 sí muestra el total', () => {
+    const component = create();
+    component.customer.set({
+      total_orders: 1,
+      total_spend: 0,
+      last_order_date: '2026-11-05T15:00:00.000Z',
+      last_order_total: 0,
+    });
+    expect(component.lastPurchaseTotal()).toBe(0);
+  });
+});

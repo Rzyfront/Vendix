@@ -75,6 +75,7 @@ decide qué ordenar con ese valor.
 | debounceMs   | number           | 350                  | Milisegundos de debounce para cambios |
 | isLoading    | boolean          | false                | Estado de carga                       |
 | singleActionAsMenu | boolean    | false                | Con una sola acción, la muestra dentro del menú "Acciones" (ver "Una sola acción") |
+| panelFit     | boolean          | false                | Bajo 1024 px, si el panel no cabe a la derecha de los botones, se ancla a su borde derecho y limita su ancho al viewport (usado en reportes, QUI-853) |
 
 ## Outputs
 

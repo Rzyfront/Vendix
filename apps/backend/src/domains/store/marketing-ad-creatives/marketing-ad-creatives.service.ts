@@ -11,6 +11,13 @@ import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { S3PathHelper } from '../../../common/helpers/s3-path.helper';
 import { REDIS_CLIENT } from '../../../common/redis/redis.module';
 import { S3Service } from '../../../common/services/s3.service';
+import {
+  buildNoQrImageInstruction,
+  buildPromptSuggestionQrContext,
+  buildSelectedQrImageInstruction,
+  computeQrOverlayGeometry,
+  mentionsQr,
+} from './marketing-ad-qr-overlay';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import {
   CreateMarketingAdCreativeDto,
@@ -297,6 +304,7 @@ export class MarketingAdCreativesService {
       products,
       [],
       dto.selected_resource_types,
+      'prompt_suggestion',
     );
     const response = await this.aiEngine.run(
       'marketing_ad_prompt_specialist',
@@ -959,9 +967,29 @@ export class MarketingAdCreativesService {
     const products = (creative.creative_products || []).map(
       (item: any) => item.product,
     );
-    const inventory = this.buildResourcesInventory(sourceTypes, products);
+    const baseInventory = this.buildResourcesInventory(sourceTypes, products);
+    const qrSelected = this.hasQrReference(creative);
+    // QUI-458: the image AI never draws a QR. With a selected QR it must keep
+    // the exact overlay corner clean; without one, any QR mention in the
+    // user's texts (e.g. a suggested prompt) is neutralized. The seeded image
+    // template does not render {{qr_context}}, so the rule travels inside the
+    // inventory block, which it always renders.
+    const qrInstruction = qrSelected
+      ? buildSelectedQrImageInstruction(size)
+      : mentionsQr(
+            creative.prompt,
+            creative.title,
+            creative.description,
+            correction,
+          )
+        ? buildNoQrImageInstruction()
+        : null;
+    const inventory = qrInstruction
+      ? `${baseInventory}\n\n${qrInstruction}`
+      : baseInventory;
 
-    const basePrompt = creative.prompt?.trim() || 'Sin instrucciones adicionales';
+    const basePrompt =
+      creative.prompt?.trim() || 'Sin instrucciones adicionales';
     const promptValue = correction?.trim()
       ? `${basePrompt}\n\nCorreccion solicitada por el usuario respecto al intento anterior: ${correction.trim()}`
       : basePrompt;
@@ -976,8 +1004,8 @@ export class MarketingAdCreativesService {
       reference_images_context:
         imageContext || 'No se seleccionaron imagenes de referencia',
       available_resources_inventory: inventory,
-      qr_context: this.hasQrReference(creative)
-        ? 'El QR seleccionado se insertara despues como overlay exacto. Deja una zona limpia, profesional y discreta en una esquina o area de baja interferencia visual.'
+      qr_context: qrSelected
+        ? buildSelectedQrImageInstruction(size)
         : 'Sin QR seleccionado',
     };
   }
@@ -1095,6 +1123,7 @@ export class MarketingAdCreativesService {
     products: any[],
     creativeImages: any[],
     selectedSourceTypes?: string[],
+    target: 'prompt_suggestion' | 'post_copy' = 'post_copy',
   ): Promise<Record<string, string>> {
     const data = dto as Partial<CreateMarketingAdCreativeDto>;
     const context = this.getContext();
@@ -1111,8 +1140,7 @@ export class MarketingAdCreativesService {
             .map((image) => image?.source_type)
             .filter((type): type is string => !!type);
     const storeQrAvailable = Boolean(
-      ecommerce?.general?.qr_code_url ||
-        ecommerce?.general?.qr_code_data_url,
+      ecommerce?.general?.qr_code_url || ecommerce?.general?.qr_code_data_url,
     );
     const productQrAvailable = (products || []).some(
       (product) => !!product?.online_purchase_qr_code,
@@ -1157,11 +1185,20 @@ export class MarketingAdCreativesService {
         this.resourcesContext(creativeImages) ||
         'Sin recursos visuales adicionales',
       available_resources_inventory: inventory,
-      qr_context: qrSelected
-        ? 'Hay un QR seleccionado por el usuario. El post puede invitar a escanearlo, pero sin asumir descuentos no indicados.'
-        : qrAvailable
-          ? 'La tienda tiene QR disponible (configurado en ajustes o en productos). El post puede mencionarlo como mecanismo de compra/contacto si encaja con la intencion, sin asumir descuentos no indicados.'
-          : 'No hay QR disponible ni seleccionado',
+      // The prompt specialist writes the image prompt, so it gets the overlay
+      // rules (QUI-458); the post copywriter keeps its text-only guidance.
+      qr_context:
+        target === 'prompt_suggestion'
+          ? buildPromptSuggestionQrContext(
+              qrSelected,
+              qrAvailable,
+              this.formatToSize(format),
+            )
+          : qrSelected
+            ? 'Hay un QR seleccionado por el usuario. El post puede invitar a escanearlo, pero sin asumir descuentos no indicados.'
+            : qrAvailable
+              ? 'La tienda tiene QR disponible (configurado en ajustes o en productos). El post puede mencionarlo como mecanismo de compra/contacto si encaja con la intencion, sin asumir descuentos no indicados.'
+              : 'No hay QR disponible ni seleccionado',
     };
   }
 
@@ -1189,9 +1226,7 @@ export class MarketingAdCreativesService {
     const hasProductImage = has(
       (type) => type === 'product' || type === 'product_image',
     );
-    const hasCustom = has(
-      (type) => type === 'uploaded' || type === 'custom',
-    );
+    const hasCustom = has((type) => type === 'uploaded' || type === 'custom');
     const productCount = (products || []).length;
 
     // QR es senal de disponibilidad: la tienda puede tener QR configurado
@@ -1200,15 +1235,19 @@ export class MarketingAdCreativesService {
     // por seleccion explicita.
     const storeQrAvailable = Boolean(availability.storeQrAvailable);
     const productQrAvailable = Boolean(availability.productQrAvailable);
+    // DISPONIBLE (not selected) means no overlay will be pasted: it can be
+    // mentioned in the text post, never requested inside the image (QUI-458).
+    const availableQrFlag =
+      'DISPONIBLE (no seleccionado: no va dentro de la imagen; solo puede mencionarse en el texto del post)';
     const storeQrFlag = hasStoreQrSelected
       ? 'SELECCIONADO'
       : storeQrAvailable
-        ? 'DISPONIBLE'
+        ? availableQrFlag
         : 'NO';
     const productQrFlag = hasProductQrSelected
       ? 'SELECCIONADO'
       : productQrAvailable
-        ? 'DISPONIBLE'
+        ? availableQrFlag
         : 'NO';
 
     return [
@@ -1310,13 +1349,10 @@ export class MarketingAdCreativesService {
     const baseMeta = await sharp(baseBuffer).metadata();
     const width = baseMeta.width || 1024;
     const height = baseMeta.height || 1024;
-    const shorterSide = Math.min(width, height);
-    const qrSize = Math.round(Math.max(128, Math.min(shorterSide * 0.18, 280)));
-    const padding = Math.round(qrSize * 0.12);
-    const boxSize = qrSize + padding * 2;
-    const margin = Math.round(Math.max(28, shorterSide * 0.045));
-    const left = Math.max(margin, width - boxSize - margin);
-    const top = Math.max(margin, height - boxSize - margin);
+    const { qrSize, padding, boxSize, left, top } = computeQrOverlayGeometry(
+      width,
+      height,
+    );
 
     const qr = await sharp(qrBuffer)
       .resize(qrSize, qrSize, {

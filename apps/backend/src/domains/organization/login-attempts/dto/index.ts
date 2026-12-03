@@ -1,6 +1,7 @@
 import { IsOptional, IsString, IsInt, Min, IsBoolean } from 'class-validator';
 import { ApiPropertyOptional, ApiProperty } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export class LoginAttemptsQueryDto {
   @ApiPropertyOptional({
@@ -38,7 +39,7 @@ export class LoginAttemptsQueryDto {
     example: true,
   })
   @IsOptional()
-  @Type(() => Boolean)
+  @QueryBoolean()
   @IsBoolean()
   success?: boolean;
 

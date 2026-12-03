@@ -1,6 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { IsBoolean, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 /**
  * Búsqueda de artículos del centro de ayuda.
@@ -39,9 +40,7 @@ export class ArticleSearchQueryDto {
       'entero se lee con GET /help-center/articles/{slug}.',
   })
   @IsOptional()
-  @Transform(({ value }) =>
-    typeof value === 'string' ? value === 'true' : value,
-  )
+  @QueryBoolean()
   @IsBoolean()
   include_content?: boolean;
 }

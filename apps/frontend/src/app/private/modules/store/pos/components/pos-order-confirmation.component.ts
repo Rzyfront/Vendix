@@ -23,6 +23,7 @@ import {
 import { PosPaymentService } from '../services/pos-payment.service';
 import { PosTicketService } from '../services/pos-ticket.service';
 import { formatSaleAmount } from '../utils/line-units.util';
+import { formatPosDateTime } from '../utils/pos-date-time.util';
 import { RepartosService } from '../../../store-delivery/services/repartos.service';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
@@ -65,6 +66,7 @@ import {
   UpdateAddressPayload,
 } from '../../orders/services/store-orders.service';
 import { ShippingAddressModalComponent } from '../../orders/components/shipping-address-modal/shipping-address-modal.component';
+import { cartOptionLines } from '../models/cart.model';
 
 @Component({
   selector: 'app-pos-order-confirmation',
@@ -150,6 +152,19 @@ import { ShippingAddressModalComponent } from '../../orders/components/shipping-
 	                        {{ item.quantity }}x {{ formatCurrency(item.unitPrice) }}
 	                      }
 	                    </span>
+	                    <!-- QUI-994: adiciones con su nota, mismo formato del carrito. -->
+	                    @if (item.optionLines.length) {
+	                      <ul class="mt-0.5 flex flex-col gap-0.5" aria-label="Adiciones de la línea">
+	                        @for (opt of item.optionLines; track $index) {
+	                          <li class="text-xs leading-tight text-text-secondary">
+	                            <span class="font-semibold text-text-primary">+ {{ opt.label }}</span>
+	                            @if (opt.note) {
+	                              <span class="italic"> — {{ opt.note }}</span>
+	                            }
+	                          </li>
+	                        }
+	                      </ul>
+	                    }
 	                    @if (item.appliedPriceTierName) {
 	                      <app-badge variant="warning" size="xs" class="confirm-item-badge">
 	                        Tarifa: {{ item.appliedPriceTierName }}
@@ -907,13 +922,14 @@ export class PosOrderConfirmationComponent {
         : ' guardado. Puedes volver a modificarla antes de cobrar.')
     );
   });
-  readonly derivedCurrentDate = computed(() => {
-    const d = this.orderData();
-    if (!d) return new Date().toLocaleString('es-AR');
-    return d.created_at
-      ? new Date(d.created_at).toLocaleString('es-AR')
-      : new Date().toLocaleString('es-AR');
-  });
+  // QUI-1070: mismo formato que el tiquete impreso (a. m./p. m., sin
+  // segundos) y en la zona horaria de la tienda, no la del navegador.
+  readonly derivedCurrentDate = computed(() =>
+    formatPosDateTime(
+      this.orderData()?.created_at,
+      this.settingsFacade.timezone(),
+    ),
+  );
   readonly derivedCustomerName = computed(() => {
     const d = this.orderData();
     if (!d) return 'Consumidor Final';
@@ -1008,6 +1024,9 @@ export class PosOrderConfirmationComponent {
         saleUnitCode,
         saleQuantity,
         isTakeaway: !!item.is_takeaway,
+        // QUI-994 — adiciones de la línea del carrito (nombre + nota). Las
+        // líneas sin `option_labels` (orden del servidor) devuelven [].
+        optionLines: cartOptionLines(item),
         serials: (() => {
           const raw = item.serial_numbers_snapshot ?? item.serials ?? item.serial_numbers ?? null;
           if (Array.isArray(raw)) return raw.map((s: any) => String(s).trim()).filter((s: string) => s.length > 0);

@@ -384,7 +384,7 @@ export class StoreAdminLayoutComponent {
   readonly storeLogo = computed(() => {
     const store = this.storeSignal();
     const domainConfig = this.configFacade.getCurrentConfig()?.domainConfig;
-    if (domainConfig?.isMainVendixDomain) return 'vlogo.png';
+    if (domainConfig?.isMainVendixDomain) return 'vlogo-128.png';
     return store?.logo_url || 'vlogomono.png';
   });
 

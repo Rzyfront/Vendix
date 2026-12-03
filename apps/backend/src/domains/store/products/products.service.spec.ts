@@ -1190,6 +1190,77 @@ describe('ProductsService', () => {
         mockPrismaService.product_tax_assignments.deleteMany,
       ).not.toHaveBeenCalled();
     });
+
+    // QUI-911 — el payload de la edición masiva de impuestos (solo ids y mapa)
+    // no apaga ni reescribe la oferta de un producto de venta.
+    it.each([
+      ['sin tax_inclusive', undefined],
+      ['con tax_inclusive', { 3: true }],
+    ])(
+      'update con solo impuestos (%s) conserva is_on_sale y sale_price',
+      async (_label, map) => {
+        const existingProduct = {
+          id: 1,
+          store_id: 1,
+          name: 'Producto en oferta',
+          base_price: 20000,
+          sale_price: 15000,
+          is_on_sale: true,
+          usage_nature: 'sale',
+          is_ingredient: false,
+          is_sellable: true,
+          state: ProductState.ACTIVE,
+          stock_levels: [],
+          product_variants: [],
+          product_images: [],
+          _count: { product_variants: 0, product_images: 0, reviews: 0 },
+        };
+        mockPrismaService.products.findFirst.mockResolvedValue(existingProduct);
+        mockPrismaService.products.update.mockResolvedValue(existingProduct);
+        mockPrismaService.tax_categories.findMany.mockResolvedValue([
+          {
+            id: 3,
+            name: 'IVA 19%',
+            tax_type: 'iva',
+            is_inclusive: false,
+            tax_rates: [{ is_inclusive: false, store_id: 1 }],
+          },
+        ]);
+        const assignments = mockPrismaService.product_tax_assignments as Record<
+          string,
+          jest.Mock
+        >;
+        assignments.findMany = jest.fn().mockResolvedValue([]);
+        assignments.upsert = jest.fn().mockResolvedValue({});
+        // Comercio responsable de IVA (régimen común): el IVA se puede asignar.
+        mockSettingsService.getFiscalData.mockResolvedValueOnce({
+          tax_regime: 'COMUN',
+        });
+        txPassthrough();
+
+        await service.update(
+          1,
+          {
+            tax_category_ids: [3],
+            ...(map && { tax_inclusive_map: map }),
+          } as UpdateProductDto,
+          { lean: true, skip_embedding_event: true },
+        );
+
+        expect(assignments.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({
+            create: expect.objectContaining({ tax_category_id: 3 }),
+          }),
+        );
+        expect(mockPrismaService.products.update).toHaveBeenCalled();
+        for (const call of mockPrismaService.products.update.mock.calls) {
+          const data = call[0].data;
+          expect(data).not.toHaveProperty('is_on_sale');
+          expect(data).not.toHaveProperty('sale_price');
+          expect(data).not.toHaveProperty('base_price');
+        }
+      },
+    );
   });
 
   describe('findAll', () => {
@@ -1685,6 +1756,72 @@ describe('ProductsService', () => {
           name: updateDto.name,
           base_price: updateDto.base_price,
         }),
+      });
+    });
+
+    // QUI-1069 — archivar desde Editar respondía 404 PROD_FIND_001 aunque el
+    // archivado quedaba guardado: la relectura final usaba findOne(), que
+    // oculta los archivados.
+    describe('archivar desde Editar (QUI-1069)', () => {
+      const existing = {
+        id: 1,
+        store_id: 1,
+        name: 'Tour en lancha',
+        base_price: 99.99,
+        state: ProductState.ACTIVE,
+        stock_levels: [],
+        product_variants: [],
+        product_images: [],
+        _count: { product_variants: 0, product_images: 0, reviews: 0 },
+      };
+
+      beforeEach(() => {
+        mockPrismaService.$transaction.mockImplementation((callback) =>
+          callback(mockPrismaService),
+        );
+      });
+
+      it('devuelve el producto archivado en vez de lanzar PROD_FIND_001', async () => {
+        const archived = { ...existing, state: ProductState.ARCHIVED };
+        // 1.ª lectura: guardia de existencia (no archivado). 2.ª: relectura
+        // final; la BD real ya no lo devolvería si filtrara archivados.
+        mockPrismaService.products.findFirst.mockImplementation(({ where }) =>
+          Promise.resolve(where.state ? existing : archived),
+        );
+        mockPrismaService.products.update.mockResolvedValue(archived);
+
+        const result = await service.update(1, {
+          state: ProductState.ARCHIVED,
+        } as UpdateProductDto);
+
+        expect(result).toEqual(
+          expect.objectContaining({ id: 1, state: ProductState.ARCHIVED }),
+        );
+        // La relectura no filtra por estado pero conserva el alcance de tienda.
+        expect(mockPrismaService.products.findFirst).toHaveBeenLastCalledWith({
+          where: { id: 1, store_id: 1 },
+          include: expect.any(Object),
+        });
+      });
+
+      it('un update normal sigue releyendo con findOne (oculta archivados)', async () => {
+        mockPrismaService.products.findFirst.mockResolvedValue(existing);
+        mockPrismaService.products.update.mockResolvedValue({
+          ...existing,
+          name: 'Otro nombre',
+        });
+
+        const result = await service.update(1, {
+          name: 'Otro nombre',
+        } as UpdateProductDto);
+
+        expect(result).toEqual(
+          expect.objectContaining({ id: 1, state: ProductState.ACTIVE }),
+        );
+        expect(mockPrismaService.products.findFirst).toHaveBeenLastCalledWith({
+          where: { id: 1, state: { not: ProductState.ARCHIVED }, store_id: 1 },
+          include: expect.any(Object),
+        });
       });
     });
 

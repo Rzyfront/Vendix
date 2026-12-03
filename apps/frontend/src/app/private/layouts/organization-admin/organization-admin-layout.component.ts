@@ -164,7 +164,7 @@ export class OrganizationAdminLayoutComponent {
     this.authFacade.userOrganization$.pipe(
       map((org) => {
         const domainConfig = this.configFacade.getCurrentConfig()?.domainConfig;
-        if (domainConfig?.isMainVendixDomain) return 'vlogo.png';
+        if (domainConfig?.isMainVendixDomain) return 'vlogo-128.png';
         return org?.logo_url || null;
       }),
     ),

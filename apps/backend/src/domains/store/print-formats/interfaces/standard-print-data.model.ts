@@ -291,4 +291,10 @@ export interface StandardPrintDataModel {
 export interface DispatchTicketCustomVariables {
   ordered_qty_by_sku?: Record<string, number>;
   courier_name?: string;
+  /** QUI-1022 — conductor de la ruta activa (interno o externo). */
+  driver_name?: string;
+  /** QUI-1022 — número de la ruta activa. */
+  route_number?: string;
+  /** QUI-1022 — placa del vehículo de la ruta activa. */
+  vehicle_plate?: string;
 }

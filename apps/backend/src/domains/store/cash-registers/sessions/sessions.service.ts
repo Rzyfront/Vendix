@@ -47,6 +47,7 @@ import {
   getUnpaidBalanceForFinish,
 } from '../../orders/order-flow/order-action-policy.util';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
+import { computeSalesByMethod } from './sales-by-method.util';
 
 /** Dinero en céntimos enteros: evita acumular floats. */
 const toCents = (v: unknown): number => Math.round(Number(v ?? 0) * 100);
@@ -54,6 +55,55 @@ const fromCents = (c: number): number => Math.round(c) / 100;
 
 /** Los movimientos manuales (`cash_in`/`cash_out`) siempre son en efectivo. */
 const CASH_PAYMENT_METHOD = 'cash';
+
+/**
+ * QUI-920 — Órdenes pendientes de una sesión de caja.
+ *
+ * Una orden es pendiente si su ciclo operativo no terminó, o si terminó
+ * (`finished`/`delivered`) con saldo sin cobrar. Las anuladas
+ * (`cancelled`/`refunded`) nunca son pendientes, ni por saldo: cancelar es una
+ * forma válida de resolver una pendiente. El listado, el conteo y el cierre usan
+ * esta única definición para que la huella del cliente cuadre con la del cierre.
+ */
+const PENDING_TERMINAL_STATES: order_state_enum[] = [
+  order_state_enum.finished,
+  order_state_enum.delivered,
+  order_state_enum.cancelled,
+  order_state_enum.refunded,
+];
+const PENDING_VOID_STATES: order_state_enum[] = [
+  order_state_enum.cancelled,
+  order_state_enum.refunded,
+];
+
+const isVoidOrderState = (state: unknown): boolean =>
+  PENDING_VOID_STATES.includes(state as order_state_enum);
+
+function buildSessionPendingOrdersWhere(
+  store_id: number | undefined,
+  session_id: number,
+) {
+  return {
+    store_id,
+    origin_cash_session_id: session_id,
+    state: { notIn: PENDING_VOID_STATES },
+    OR: [
+      { state: { notIn: PENDING_TERMINAL_STATES } },
+      { remaining_balance: { gt: 0 } },
+      {
+        grand_total: { gt: 0 },
+        OR: [{ payment_form: { not: '2' } }, { payment_form: null }],
+        payments: {
+          none: {
+            state: {
+              in: ['succeeded', 'captured', 'partially_refunded', 'refunded'],
+            },
+          },
+        },
+      },
+    ],
+  };
+}
 
 /**
  * Referencia escrita por el cajero. Devuelve null si está vacía o es una
@@ -537,34 +587,9 @@ export class SessionsService {
         );
       }
 
-      const terminal_states: order_state_enum[] = [
-        order_state_enum.finished,
-        order_state_enum.delivered,
-        order_state_enum.cancelled,
-        order_state_enum.refunded,
-      ];
-      const missing_payment_where = {
-        grand_total: { gt: 0 },
-        OR: [{ payment_form: { not: '2' } }, { payment_form: null }],
-        payments: {
-          none: {
-            state: {
-              in: ['succeeded', 'captured', 'partially_refunded', 'refunded'],
-            },
-          },
-        },
-      };
       const pending_orders = session.pending_orders_tracking_enabled
         ? await tx.orders.findMany({
-            where: {
-              store_id: context.store_id,
-              origin_cash_session_id: session_id,
-              OR: [
-                { state: { notIn: terminal_states } },
-                { remaining_balance: { gt: 0 } },
-                missing_payment_where,
-              ],
-            },
+            where: buildSessionPendingOrdersWhere(context.store_id, session_id),
             select: {
               id: true,
               order_number: true,
@@ -857,35 +882,11 @@ export class SessionsService {
       store_id: session.store_id,
       origin_cash_session_id: session.id,
     };
-    const terminal_states: order_state_enum[] = [
-      order_state_enum.finished,
-      order_state_enum.delivered,
-      order_state_enum.cancelled,
-      order_state_enum.refunded,
-    ];
     const operational_where = {
       ...ownership_where,
-      state: { notIn: terminal_states },
+      state: { notIn: PENDING_TERMINAL_STATES },
     };
-    const missing_payment_where = {
-      grand_total: { gt: 0 },
-      OR: [{ payment_form: { not: '2' } }, { payment_form: null }],
-      payments: {
-        none: {
-          state: {
-            in: ['succeeded', 'captured', 'partially_refunded', 'refunded'],
-          },
-        },
-      },
-    };
-    const where = {
-      ...ownership_where,
-      OR: [
-        { state: { notIn: terminal_states } },
-        { remaining_balance: { gt: 0 } },
-        missing_payment_where,
-      ],
-    };
+    const where = buildSessionPendingOrdersWhere(session.store_id, session.id);
     const [total, operational_count, rows, pending_snapshot_rows] = await Promise.all([
       this.prisma.orders.count({ where }),
       this.prisma.orders.count({ where: operational_where }),
@@ -931,10 +932,12 @@ export class SessionsService {
 
     const fingerprint = computePendingSessionFingerprint(pending_snapshot_rows);
     const effectiveBalance = (order: any) =>
-      Math.max(
-        Number(order.remaining_balance ?? 0),
-        getUnpaidBalanceForFinish(order),
-      );
+      isVoidOrderState(order.state)
+        ? 0
+        : Math.max(
+            Number(order.remaining_balance ?? 0),
+            getUnpaidBalanceForFinish(order),
+          );
     const balance_count = pending_snapshot_rows.filter(
       (order) => effectiveBalance(order) > 0.01,
     ).length;
@@ -946,7 +949,7 @@ export class SessionsService {
     const data = rows.map((order) => {
       const balance = Number(order.remaining_balance ?? 0);
       const payment_amount_due = effectiveBalance(order);
-      const operational = !terminal_states.includes(order.state);
+      const operational = !PENDING_TERMINAL_STATES.includes(order.state);
       const all_items_delivered = this.allOrderItemsDelivered(order.order_items);
       const version = order.updated_at?.toISOString?.() ?? null;
       const fingerprint = computePendingOrderFingerprint(order, version);
@@ -1402,6 +1405,7 @@ export class SessionsService {
               where: {
                 store_id: session.store_id,
                 origin_cash_session_id: session.id,
+                state: { notIn: PENDING_VOID_STATES },
                 remaining_balance: { gt: 0.01 },
               },
               select: { remaining_balance: true },
@@ -1822,8 +1826,6 @@ export class SessionsService {
     let cash_out_d = new Prisma.Decimal(0);
     let cash_refunds_d = new Prisma.Decimal(0);
 
-    const by_method = new Map<string, { count: number; total: Prisma.Decimal }>();
-
     for (const m of movements) {
       const amount = D(m.amount);
       const is_cash = m.payment_method === 'cash';
@@ -1832,12 +1834,6 @@ export class SessionsService {
         case 'sale': {
           // A non-cash booking deposit sits in the drawer for traceability (S14) but is not a sale.
           if (isServiceDepositSale(m)) break;
-          const method = m.payment_method || 'unknown';
-          const bucket = by_method.get(method) ?? { count: 0, total: new Prisma.Decimal(0) };
-          bucket.count++;
-          bucket.total = bucket.total.plus(amount);
-          by_method.set(method, bucket);
-
           sales_total_d = sales_total_d.plus(amount);
           sales_count++;
           if (is_cash) cash_sales_d = cash_sales_d.plus(amount);
@@ -1855,16 +1851,10 @@ export class SessionsService {
       }
     }
 
+    // QUI-543: fuente única compartida con el reporte «Arqueo de caja».
     // `cash` primero y el resto alfabético: la UI hace poll de este endpoint y
     // un orden inestable haría saltar las filas entre refrescos.
-    const sales_by_method = [...by_method.entries()]
-      .map(([method, val]) => ({ method, count: val.count, total: val.total.toNumber() }))
-      .sort((a, b) => {
-        if (a.method === b.method) return 0;
-        if (a.method === 'cash') return -1;
-        if (b.method === 'cash') return 1;
-        return a.method.localeCompare(b.method);
-      });
+    const sales_by_method = computeSalesByMethod(movements);
 
     const sales_total = sales_total_d.toNumber();
     const cash_sales = cash_sales_d.toNumber();

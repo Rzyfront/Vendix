@@ -43,6 +43,12 @@ export interface MenuSectionItem {
     image_url?: string | null;
     sku?: string | null;
     base_price?: number | string | null;
+    /**
+     * QUI-862 — Precio que ve el cliente en la carta pública (impuestos y
+     * oferta vigente incluidos). Lo calcula el backend en `findFull` con el
+     * mismo resolver de la vitrina; el builder no lo recalcula.
+     */
+    final_price?: number | string | null;
     is_sellable?: boolean;
     is_combo?: boolean;
     state?: string;

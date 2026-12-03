@@ -1,7 +1,9 @@
 import { Injectable } from '@angular/core';
 import {
+  ReportColumn,
   ReportDefinition,
   ReportAdaptedData,
+  ReportFooterTotal,
   ReportType,
 } from '../interfaces/report.interface';
 
@@ -12,6 +14,41 @@ interface NormalizedResponse {
 
 @Injectable({ providedIn: 'root' })
 export class ReportDataAdapterService {
+
+  /**
+   * QUI-543 — columnas de la tabla en pantalla: `previewColumns` en su orden
+   * (las llaves que no existan en `columns` se ignoran) o, si el reporte no lo
+   * declara, todas. El export no pasa por aquí: el backend emite todas.
+   */
+  previewColumns(report: ReportDefinition): ReportColumn[] {
+    const keys = report.previewColumns;
+    if (!keys || keys.length === 0) return report.columns;
+    const byKey = new Map(report.columns.map((c) => [c.key, c] as const));
+    return keys
+      .map((key) => byKey.get(key))
+      .filter((c): c is ReportColumn => c !== undefined);
+  }
+
+  /**
+   * QUI-543 — footer del preview: una entrada por columna visible con `footer`
+   * cuyo total llegó en `summaryData` (los totales del rango que envía el
+   * backend en `meta.totals`, la misma fuente que la fila TOTAL del XLSX).
+   */
+  previewFooter(
+    report: ReportDefinition,
+    summaryData: Record<string, any> | null,
+  ): ReportFooterTotal[] {
+    if (!summaryData) return [];
+    return this.previewColumns(report)
+      .filter((c) => c.footer && summaryData[c.key] != null)
+      .map((c) => ({
+        key: c.key,
+        header: c.header,
+        type: c.type,
+        value: Number(summaryData[c.key]),
+      }))
+      .filter((f) => !Number.isNaN(f.value));
+  }
 
   /**
    * Adapts raw backend response to the format expected by the frontend,
@@ -39,9 +76,20 @@ export class ReportDataAdapterService {
     }
 
     if (report.rowsPath) {
-      const nested = rawData?.data?.[report.rowsPath] ?? rawData?.[report.rowsPath];
+      const container =
+        rawData?.data?.[report.rowsPath] !== undefined ? rawData.data : rawData;
+      const nested = container?.[report.rowsPath];
       if (Array.isArray(nested)) {
-        rawData = { data: nested };
+        // QUI-627: el `summary` hermano de las filas trae los totales ya
+        // calculados por el backend (no se pueden sumar de las filas). Antes se
+        // descartaba y las stats del reporte quedaban vacías. Sólo viaja
+        // `summary`: los demás hermanos siguen fuera para no cambiar las stats
+        // que otros reportes calculan desde sus filas.
+        const summary = container?.summary;
+        rawData =
+          summary && typeof summary === 'object' && !Array.isArray(summary)
+            ? { data: nested, meta: { summary } }
+            : { data: nested };
       }
     }
 

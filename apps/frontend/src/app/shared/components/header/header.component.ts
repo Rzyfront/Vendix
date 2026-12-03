@@ -419,7 +419,7 @@ export class HeaderComponent {
    */
   readonly storeLogo = computed<string | null>(() => {
     const domainConfig = this.configFacade.getCurrentConfig()?.domainConfig;
-    if (domainConfig?.isMainVendixDomain) return 'vlogo.png';
+    if (domainConfig?.isMainVendixDomain) return 'vlogo-128.png';
 
     const ownLogo =
       this.authFacade.userStore()?.logo_url ||
