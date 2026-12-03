@@ -215,6 +215,9 @@ import { StoreDocumentReceptionConnectionsController } from '../../received-docu
     // (`superadmin/subscriptions/fiscal/sales-invoices/scan-draft/async`) llama
     // `assertReady()` antes de encolar el mismo kind `invoice_draft`.
     InvoiceDraftScannerService,
+    // `/api/v1/invoices` (Vendix Factura API) emits a just-created invoice with
+    // the same validate + send steps as the panel's «emitir de una vez».
+    ManualInvoiceEmissionService,
   ],
 })
 export class InvoicingModule implements OnModuleInit {

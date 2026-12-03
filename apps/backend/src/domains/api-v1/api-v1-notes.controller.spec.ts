@@ -1,0 +1,192 @@
+import 'reflect-metadata';
+import { IS_PUBLIC_KEY } from '../../common/decorators/public.decorator';
+import { ApiV1InvoicesController } from './api-v1-invoices.controller';
+import {
+  ApiV1CreditNotesController,
+  ApiV1DebitNotesController,
+} from './api-v1-notes.controller';
+import {
+  buildFiscalKit,
+  errorCode,
+  failure,
+  INVOICE_BODY,
+} from '../../testing/api-v1/api-v1-fiscal-kit';
+
+describe('/api/v1/credit-notes and /api/v1/debit-notes', () => {
+  let kit: ReturnType<typeof buildFiscalKit>;
+  let invoices: ApiV1InvoicesController;
+  let credit: ApiV1CreditNotesController;
+  let debit: ApiV1DebitNotesController;
+
+  beforeEach(() => {
+    kit = buildFiscalKit();
+    invoices = new ApiV1InvoicesController(
+      kit.invoicing,
+      kit.flow,
+      kit.pdf,
+      kit.emission,
+      kit.delivery,
+      kit.documents,
+      kit.environment,
+      kit.idempotency,
+      kit.responses,
+    );
+    credit = new ApiV1CreditNotesController(kit.notes, kit.documents, kit.pdf, kit.responses);
+    debit = new ApiV1DebitNotesController(kit.notes, kit.documents, kit.pdf, kit.responses);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  /** Emits an invoice in `store_id` and returns its id. */
+  async function invoiceIn(store_id: number, key = `inv-${store_id}`) {
+    const out = await kit.call(
+      invoices,
+      ApiV1InvoicesController,
+      'create',
+      kit.principal({ store_id }),
+      (req) => [req, INVOICE_BODY, key],
+      'POST',
+    );
+    return out.id as number;
+  }
+
+  const noteBody = (related_invoice_id: number, extra: Record<string, unknown> = {}) => ({
+    related_invoice_id,
+    reason: 'Devolución parcial',
+    items: [{ source_invoice_item_id: 1, quantity: 1, unit_price: 500 }],
+    ...extra,
+  });
+
+  const postNote = (
+    ctrl: ApiV1CreditNotesController | ApiV1DebitNotesController,
+    cls: any,
+    p: ReturnType<typeof kit.principal>,
+    body: Record<string, unknown>,
+    key = 'note-1',
+  ) => kit.call(ctrl, cls, 'create', p, (req) => [req, body, key], 'POST');
+
+  it('the two controllers are API-key surfaces under their own paths', () => {
+    expect(Reflect.getMetadata('path', ApiV1CreditNotesController)).toBe('v1/credit-notes');
+    expect(Reflect.getMetadata('path', ApiV1DebitNotesController)).toBe('v1/debit-notes');
+    for (const c of [ApiV1CreditNotesController, ApiV1DebitNotesController]) {
+      expect(Reflect.getMetadata(IS_PUBLIC_KEY, c)).toBe(true);
+    }
+  });
+
+  it('credit note on an invoice of the same store: 201, issued to the DIAN (CUFE), linked to the invoice', async () => {
+    const invoiceId = await invoiceIn(1);
+    const note = await postNote(credit, ApiV1CreditNotesController, kit.principal(), noteBody(invoiceId));
+    expect(note).toMatchObject({
+      kind: 'credit_note',
+      related_invoice_id: invoiceId,
+      status: 'accepted',
+      emission: { success: true },
+    });
+    expect(note.cufe).toMatch(/^CUFE-/);
+    expect(kit.creditNotes.createCreditNote).toHaveBeenCalledTimes(1);
+    expect(kit.creditNotes.issueNote).toHaveBeenCalledWith(note.id);
+  });
+
+  it('debit note on an invoice of the same store: 201, issued to the DIAN', async () => {
+    const invoiceId = await invoiceIn(1);
+    const note = await postNote(debit, ApiV1DebitNotesController, kit.principal(), noteBody(invoiceId));
+    expect(note).toMatchObject({ kind: 'debit_note', related_invoice_id: invoiceId, status: 'accepted' });
+    expect(kit.creditNotes.createDebitNote).toHaveBeenCalledTimes(1);
+  });
+
+  it('a note on an invoice of another store is a 404, and nothing is created or numbered', async () => {
+    const otherStoreInvoice = await invoiceIn(2);
+    for (const [ctrl, cls] of [
+      [credit, ApiV1CreditNotesController],
+      [debit, ApiV1DebitNotesController],
+    ] as const) {
+      const e = await failure(
+        postNote(ctrl as any, cls, kit.principal({ store_id: 1 }), noteBody(otherStoreInvoice)),
+      );
+      expect(e.getStatus()).toBe(404);
+      expect(errorCode(e)).toBe('API_V1_DOCUMENT_NOT_FOUND');
+    }
+    expect(kit.creditNotes.createCreditNote).not.toHaveBeenCalled();
+    expect(kit.creditNotes.createDebitNote).not.toHaveBeenCalled();
+    expect(kit.db.idem.filter((r) => r.resource !== 'invoices')).toHaveLength(0);
+  });
+
+  it('a note of another store is 404 on get, pdf and xml; lists only show the own store', async () => {
+    const inv2 = await invoiceIn(2);
+    const note2 = await postNote(credit, ApiV1CreditNotesController, kit.principal({ store_id: 2 }), noteBody(inv2));
+    const res: any = { status: jest.fn(() => res), type: jest.fn(() => res), send: jest.fn() };
+    for (const [handler, extra] of [['get', []], ['getPdf', []], ['getXml', [res]]] as const) {
+      const e = await failure(
+        kit.call(credit, ApiV1CreditNotesController, handler, kit.principal({ store_id: 1 }), (req) => [req, note2.id, ...extra]),
+      );
+      expect(e.getStatus()).toBe(404);
+    }
+    const own = await kit.call(credit, ApiV1CreditNotesController, 'list', kit.principal({ store_id: 2 }), (req) => [req, {}]);
+    expect(own.data.map((d: any) => d.id)).toEqual([note2.id]);
+    const other = await kit.call(credit, ApiV1CreditNotesController, 'list', kit.principal({ store_id: 1 }), (req) => [req, {}]);
+    expect(other.data).toEqual([]);
+  });
+
+  it('a credit note id is not served as a debit note (404) nor as an invoice', async () => {
+    const inv = await invoiceIn(1);
+    const note = await postNote(credit, ApiV1CreditNotesController, kit.principal(), noteBody(inv));
+    const e = await failure(
+      kit.call(debit, ApiV1DebitNotesController, 'get', kit.principal(), (req) => [req, note.id]),
+    );
+    expect(e.getStatus()).toBe(404);
+    const i = await failure(
+      kit.call(invoices, ApiV1InvoicesController, 'get', kit.principal(), (req) => [req, note.id]),
+    );
+    expect(i.getStatus()).toBe(404);
+  });
+
+  it('idempotency: same key and body → same note; another body → 409', async () => {
+    const inv = await invoiceIn(1);
+    const first = await postNote(credit, ApiV1CreditNotesController, kit.principal(), noteBody(inv));
+    const again = await postNote(credit, ApiV1CreditNotesController, kit.principal(), noteBody(inv));
+    expect(again.id).toBe(first.id);
+    expect(again.idempotency_replayed).toBe(true);
+    expect(kit.creditNotes.createCreditNote).toHaveBeenCalledTimes(1);
+    const e = await failure(
+      postNote(credit, ApiV1CreditNotesController, kit.principal(), noteBody(inv, { reason: 'Otra' })),
+    );
+    expect(e.getStatus()).toBe(409);
+    expect(errorCode(e)).toBe('API_V1_IDEMPOTENCY_CONFLICT');
+  });
+
+  it('a DIAN failure on issue keeps the note and reports it in emission', async () => {
+    const inv = await invoiceIn(1);
+    kit.creditNotes.issueNote.mockRejectedValueOnce(
+      Object.assign(new Error('Rechazada por la DIAN: FAD06'), {
+        getResponse: () => ({ error_code: 'DIAN_REJECTED', message: 'Rechazada por la DIAN: FAD06' }),
+      }),
+    );
+    const note = await postNote(credit, ApiV1CreditNotesController, kit.principal(), noteBody(inv));
+    expect(note.status).toBe('draft');
+    expect(note.emission).toEqual({
+      attempted: true,
+      success: false,
+      phase: 'send',
+      error_code: 'DIAN_REJECTED',
+      message: 'Rechazada por la DIAN: FAD06',
+    });
+  });
+
+  it('a test key cannot emit notes (409) and sees no notes', async () => {
+    const inv = await invoiceIn(1);
+    const test = kit.principal({ environment: 'test' });
+    kit.db.dian[1] = ['test'];
+    const e = await failure(postNote(credit, ApiV1CreditNotesController, test, noteBody(inv)));
+    expect(e.getStatus()).toBe(409);
+    expect(errorCode(e)).toBe('API_V1_TEST_EMISSION_UNAVAILABLE');
+    const list = await kit.call(credit, ApiV1CreditNotesController, 'list', test, (req) => [req, {}]);
+    expect(list).toEqual({ data: [], total: 0 });
+  });
+
+  it('validation is a 422 by field (related_invoice_id required)', async () => {
+    const e = await failure(
+      postNote(credit, ApiV1CreditNotesController, kit.principal(), { reason: 'x', items: [] }),
+    );
+    expect(e.getStatus()).toBe(422);
+    expect((e.getResponse() as any).details.fields).toHaveProperty('related_invoice_id');
+  });
+});

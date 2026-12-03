@@ -58,6 +58,16 @@ export const ErrorCodes = {
   API_KEY_RATE_LIMITED: { code: 'API_KEY_RATE_LIMITED', httpStatus: 429, devMessage: 'Demasiadas solicitudes con esta API key. Intenta de nuevo en un minuto.' },
   API_KEY_ENVIRONMENT_INVALID: { code: 'API_KEY_ENVIRONMENT_INVALID', httpStatus: 400, devMessage: 'El ambiente de la API key debe ser test o live.' },
   API_KEY_PARTNER_PANEL_ONLY: { code: 'API_KEY_PARTNER_PANEL_ONLY', httpStatus: 403, devMessage: 'Las llaves fiscales y las llaves de prueba solo se administran desde el panel de aliado.' },
+  // API pública de facturación /api/v1 (factura y notas, F-B). Códigos estables: el contrato es público.
+  API_V1_VALIDATION: { code: 'API_V1_VALIDATION', httpStatus: 422, devMessage: 'La solicitud tiene campos inválidos. Revisa details.fields.' },
+  API_V1_IDEMPOTENCY_KEY_REQUIRED: { code: 'API_V1_IDEMPOTENCY_KEY_REQUIRED', httpStatus: 422, devMessage: 'Envía el header Idempotency-Key (1 a 80 caracteres) para crear documentos.' },
+  API_V1_IDEMPOTENCY_CONFLICT: { code: 'API_V1_IDEMPOTENCY_CONFLICT', httpStatus: 409, devMessage: 'Esta Idempotency-Key ya se usó con otro cuerpo. Usa una llave nueva para un documento distinto.' },
+  API_V1_IDEMPOTENCY_IN_PROGRESS: { code: 'API_V1_IDEMPOTENCY_IN_PROGRESS', httpStatus: 409, devMessage: 'Ya hay una solicitud en curso con esta Idempotency-Key. Consulta el documento en unos segundos.' },
+  API_V1_DOCUMENT_NOT_FOUND: { code: 'API_V1_DOCUMENT_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró el documento.' },
+  API_V1_XML_NOT_AVAILABLE: { code: 'API_V1_XML_NOT_AVAILABLE', httpStatus: 409, devMessage: 'Este documento todavía no tiene XML: aún no se ha enviado a la DIAN.' },
+  API_V1_TEST_KEY_PRODUCTION_CONFIG: { code: 'API_V1_TEST_KEY_PRODUCTION_CONFIG', httpStatus: 409, devMessage: 'Esta es una llave de prueba (vdx_test_) y la configuración DIAN de este comercio está en producción. Una llave de prueba nunca emite en producción.' },
+  API_V1_TEST_EMISSION_UNAVAILABLE: { code: 'API_V1_TEST_EMISSION_UNAVAILABLE', httpStatus: 409, devMessage: 'Las llaves de prueba (vdx_test_) todavía no emiten documentos: la emisión contra el ambiente de habilitación DIAN aún no está disponible por API.' },
+  API_V1_LIVE_KEY_NO_PRODUCTION_CONFIG: { code: 'API_V1_LIVE_KEY_NO_PRODUCTION_CONFIG', httpStatus: 409, devMessage: 'Esta es una llave de producción (vdx_live_) y este comercio no tiene configuración DIAN de producción. Una llave de producción nunca emite contra habilitación.' },
   // Webhooks salientes de Flujos
   WEBHOOK_NOT_FOUND: { code: 'WEBHOOK_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró el webhook.' },
   WEBHOOK_URL_INVALID: { code: 'WEBHOOK_URL_INVALID', httpStatus: 400, devMessage: 'La URL del webhook no es válida o no está permitida (solo https público).' },
