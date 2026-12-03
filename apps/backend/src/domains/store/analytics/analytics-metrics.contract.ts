@@ -545,6 +545,138 @@ export function round2(value: number): number {
 }
 
 // =============================================================================
+// ADQUISICIÓN DE CLIENTES (Analíticas › Clientes › Adquisición) — QUI-627
+// -----------------------------------------------------------------------------
+// No existe un campo de origen capturado al vincular al cliente, así que el
+// canal de adquisición se APROXIMA con el canal de la primera venta consumada
+// del cliente en la tienda. La respuesta y la UI lo rotulan como aproximación.
+// =============================================================================
+
+/** Rótulo único de cómo se deriva el canal de adquisición. */
+export const ACQUISITION_CHANNEL_NOTE =
+  'Canal de la primera compra (aproximación): no hay campo de origen del cliente';
+
+/**
+ * Pseudo-canal de los clientes vinculados en la ventana que, al cierre de la
+ * ventana, todavía no tienen una venta consumada en la tienda. Se muestra como
+ * fila propia («Sin compra»): esconderlos inflaría el % de los canales reales.
+ */
+export const NO_PURCHASE_CHANNEL = 'no_purchase';
+
+/**
+ * Primera venta consumada de cada cliente en UNA tienda: una fila por
+ * `customer_id` con su `channel` (texto) y `created_at`.
+ *
+ *  - Venta consumada = {@link COMPLETED_SALE_STATES}.
+ *  - Sin límite de ventana: es la primera de TODA la historia del cliente en la
+ *    tienda; quien filtra por ventana lo hace sobre su `created_at`.
+ *  - Desempate determinista por `orders.id` cuando dos ventas comparten instante.
+ *
+ * `orders.created_at` es un INSTANTE (UTC): la ventana que se le aplique sale de
+ * `parseDateRange`.
+ */
+export function firstCompletedSalePerCustomerSql(storeId: number): Prisma.Sql {
+  return Prisma.sql`
+    SELECT DISTINCT ON (o.customer_id)
+      o.customer_id,
+      o.channel::text AS channel,
+      o.created_at
+    FROM orders o
+    WHERE o.store_id = ${storeId}
+      AND o.customer_id IS NOT NULL
+      AND o.state IN (${sqlStateList(COMPLETED_SALE_STATES)})
+    ORDER BY o.customer_id, o.created_at ASC, o.id ASC`;
+}
+
+/** Conteos crudos de un canal de adquisición (cohorte adquirida en la ventana). */
+export interface AcquisitionChannelCounts {
+  channel: string;
+  /** Clientes cuya primera venta consumada (por este canal) cae en la ventana. */
+  customers: number;
+  /** Ventas consumadas de esos clientes dentro de la ventana. */
+  orders: number;
+  /** Ingreso operativo (sin IVA) de esas ventas. */
+  revenue: number;
+}
+
+/**
+ * Fila de canal con cada % sobre UNA sola base, todas sobre el mismo universo
+ * de filas:
+ *  - `customers_percentage` = clientes del canal / Σ clientes de todas las filas
+ *    (incluida «Sin compra»).
+ *  - `orders_percentage`    = órdenes del canal / Σ órdenes.
+ *  - `revenue_percentage`   = ingreso del canal / Σ ingreso.
+ *  - `percentage` (clave histórica) = `customers_percentage`. Antes era el % de
+ *    órdenes del período junto a un ingreso con IVA (dos bases en una fila).
+ */
+export interface AcquisitionChannelShare extends AcquisitionChannelCounts {
+  customers_percentage: number;
+  orders_percentage: number;
+  revenue_percentage: number;
+  percentage: number;
+}
+
+/**
+ * Reparte los % de adquisición. Los totales se calculan UNA vez antes de
+ * recorrer las filas (antes era un `reduce` dentro del `map`, O(n²)). Emite
+ * montos y % redondeados con {@link round2}; el orden es por clientes
+ * descendente y «Sin compra» siempre al final.
+ */
+export function buildAcquisitionChannelShares(
+  rows: readonly AcquisitionChannelCounts[],
+): {
+  channels: AcquisitionChannelShare[];
+  totals: { customers: number; orders: number; revenue: number };
+} {
+  const totals = rows.reduce(
+    (acc, r) => ({
+      customers: acc.customers + r.customers,
+      orders: acc.orders + r.orders,
+      revenue: acc.revenue + r.revenue,
+    }),
+    { customers: 0, orders: 0, revenue: 0 },
+  );
+
+  const channels = rows
+    .map((r) => {
+      const customersPct = round2(shareOfUniverse(r.customers, totals.customers));
+      return {
+        channel: r.channel,
+        customers: r.customers,
+        orders: r.orders,
+        revenue: round2(r.revenue),
+        customers_percentage: customersPct,
+        orders_percentage: round2(shareOfUniverse(r.orders, totals.orders)),
+        revenue_percentage: round2(shareOfUniverse(r.revenue, totals.revenue)),
+        percentage: customersPct,
+      };
+    })
+    .sort((a, b) => {
+      const aLast = a.channel === NO_PURCHASE_CHANNEL ? 1 : 0;
+      const bLast = b.channel === NO_PURCHASE_CHANNEL ? 1 : 0;
+      if (aLast !== bLast) return aLast - bLast;
+      if (b.customers !== a.customers) return b.customers - a.customers;
+      return a.channel.localeCompare(b.channel);
+    });
+
+  return { channels, totals: { ...totals, revenue: round2(totals.revenue) } };
+}
+
+/**
+ * Canal dominante = el canal real con más clientes adquiridos (empate: el
+ * primero en el orden de {@link buildAcquisitionChannelShares}). «Sin compra»
+ * nunca es canal dominante; sin clientes adquiridos es `null`.
+ */
+export function pickDominantAcquisitionChannel(
+  channels: readonly AcquisitionChannelShare[],
+): string | null {
+  const top = channels.find(
+    (c) => c.channel !== NO_PURCHASE_CHANNEL && c.customers > 0,
+  );
+  return top ? top.channel : null;
+}
+
+// =============================================================================
 // PER-PRODUCT MARGIN / MARKUP (rentabilidad por producto) — QUI-623
 // -----------------------------------------------------------------------------
 // Raw ratio helpers (un-rounded) for emit-time rounding by the service or

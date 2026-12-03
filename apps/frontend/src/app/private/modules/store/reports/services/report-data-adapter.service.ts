@@ -76,9 +76,20 @@ export class ReportDataAdapterService {
     }
 
     if (report.rowsPath) {
-      const nested = rawData?.data?.[report.rowsPath] ?? rawData?.[report.rowsPath];
+      const container =
+        rawData?.data?.[report.rowsPath] !== undefined ? rawData.data : rawData;
+      const nested = container?.[report.rowsPath];
       if (Array.isArray(nested)) {
-        rawData = { data: nested };
+        // QUI-627: el `summary` hermano de las filas trae los totales ya
+        // calculados por el backend (no se pueden sumar de las filas). Antes se
+        // descartaba y las stats del reporte quedaban vacías. Sólo viaja
+        // `summary`: los demás hermanos siguen fuera para no cambiar las stats
+        // que otros reportes calculan desde sus filas.
+        const summary = container?.summary;
+        rawData =
+          summary && typeof summary === 'object' && !Array.isArray(summary)
+            ? { data: nested, meta: { summary } }
+            : { data: nested };
       }
     }
 

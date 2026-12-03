@@ -705,6 +705,7 @@ jobs:
           --include='**/pos/components/pos-order-confirmation.component.spec.ts'
           --include='**/shared/services/print/document-print.service.spec.ts'
           --include='**/analytics/config/analytics-registry.spec.ts'
+          --include='**/analytics/pages/customers/state/customer-acquisition.effects.spec.ts'
           --include='**/orders/pages/order-details/can-resend.spec.ts'
           --include='**/orders/components/order-payment-modal/order-payment-modal.component.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.component.spec.ts'
