@@ -16,6 +16,7 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { PartialType } from '@nestjs/mapped-types';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export enum CouponDiscountType {
   PERCENTAGE = 'PERCENTAGE',
@@ -133,7 +134,7 @@ export class CouponQueryDto {
   sort_order?: 'asc' | 'desc' = 'desc';
 
   @IsOptional()
-  @Transform(({ value }) => value === 'true' || value === true)
+  @QueryBoolean()
   @IsBoolean()
   is_active?: boolean;
 

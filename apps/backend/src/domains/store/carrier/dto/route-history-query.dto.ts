@@ -1,5 +1,6 @@
 import { IsOptional, IsString, IsInt, Min, IsBoolean } from 'class-validator';
 import { Transform } from 'class-transformer';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 /**
  * Query params for `GET /store/carrier/routes` (carrier route history).
@@ -28,13 +29,7 @@ export class RouteHistoryQueryDto {
   status?: string;
 
   @IsOptional()
-  @Transform(({ value }) =>
-    value === true || value === 'true'
-      ? true
-      : value === false || value === 'false'
-        ? false
-        : value,
-  )
+  @QueryBoolean()
   @IsBoolean()
   active?: boolean;
 }

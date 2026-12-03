@@ -656,7 +656,7 @@ export class AdminStoreQueryDto {
   organization_id?: number;
 
   @IsOptional()
-  @Transform(({ value }) => value === 'true' || value === true)
+  @QueryBoolean()
   @IsBoolean()
   include_non_production?: boolean;
 }

@@ -1,5 +1,6 @@
 import { IsBoolean, IsNumber, IsOptional, Min } from 'class-validator';
-import { Type, Transform } from 'class-transformer';
+import { Type } from 'class-transformer';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export class QueryTransactionsDto {
   // TODO: phase3-round2-keep-justification — store_id used as breakdown filter
@@ -17,11 +18,7 @@ export class QueryTransactionsDto {
   account_id?: number;
 
   @IsOptional()
-  @Transform(({ value }) => {
-    if (value === 'true') return true;
-    if (value === 'false') return false;
-    return value;
-  })
+  @QueryBoolean()
   @IsBoolean()
   eliminated?: boolean;
 
