@@ -2672,6 +2672,11 @@
                     >
                   </div>
                 </div>
+                <!-- QUI-575: reservas activas por orden (mini sección + modal) -->
+                <app-product-reservations
+                  [productId]="product?.id ?? null"
+                  (changed)="onReservationsChanged()"
+                />
                 @if (!isService) {
                 <div class="mt-2 p-2.5 bg-surface rounded-lg border border-border flex items-center justify-between text-xs">
                   <div class="flex items-center gap-1.5 text-text-muted">

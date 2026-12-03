@@ -1,0 +1,202 @@
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { of } from 'rxjs';
+
+import { ProductReservationsComponent } from './product-reservations.component';
+import { InventoryService } from '../../../inventory/services/inventory.service';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { DialogService, ToastService } from '../../../../../../shared/components';
+import type {
+  ProductReservationRow,
+  ProductReservationsResult,
+} from '../../../inventory/interfaces';
+
+/**
+ * QUI-575 — Como operador de inventario, en el detalle del producto veo
+ * «Tienes N unidades reservadas en M órdenes», abro el detalle por orden y
+ * libero UNA reserva (con confirmación) sin tocar las demás.
+ */
+describe('ProductReservationsComponent (QUI-575)', () => {
+  const row = (over: Partial<ProductReservationRow>): ProductReservationRow => ({
+    id: 1,
+    product_id: 100,
+    product_variant_id: null,
+    variant_name: null,
+    location_id: 5,
+    location_name: 'Bodega principal',
+    quantity: 1,
+    created_at: '2026-12-01T15:00:00.000Z',
+    expires_at: null,
+    reserved_for_type: 'order',
+    reserved_for_id: 11,
+    reference_number: 'ORD-11',
+    customer_name: null,
+    ...over,
+  });
+
+  const result = (rows: ProductReservationRow[]): ProductReservationsResult => {
+    const refs = new Set(rows.map((r) => `${r.reserved_for_type}:${r.reserved_for_id}`));
+    return {
+      rows,
+      summary: {
+        total_quantity: rows.reduce((s, r) => s + r.quantity, 0),
+        reservation_count: rows.length,
+        reference_count: refs.size,
+        order_count: [...refs].filter((k) => k.startsWith('order:')).length,
+      },
+    };
+  };
+
+  const A = row({ id: 1, reserved_for_id: 11, reference_number: 'ORD-11', quantity: 2, customer_name: 'Ana Pérez' });
+  const B = row({ id: 2, reserved_for_id: 12, reference_number: 'ORD-12', quantity: 3 });
+  const C = row({ id: 3, reserved_for_id: 13, reference_number: 'ORD-13', quantity: 4 });
+
+  let inventory: jasmine.SpyObj<InventoryService>;
+  let dialog: jasmine.SpyObj<DialogService>;
+  let toast: jasmine.SpyObj<ToastService>;
+
+  const settle = async (fixture: ComponentFixture<unknown>): Promise<void> => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  };
+
+  const mount = async (rows: ProductReservationRow[]) => {
+    inventory.getProductReservations.and.returnValue(
+      of({ success: true, data: result(rows) } as any),
+    );
+    const fixture = TestBed.createComponent(ProductReservationsComponent);
+    fixture.componentRef.setInput('productId', 100);
+    await settle(fixture);
+    return fixture;
+  };
+
+  const text = (fixture: ComponentFixture<unknown>, testId: string): string =>
+    (fixture.nativeElement as HTMLElement)
+      .querySelector(`[data-testid="${testId}"]`)
+      ?.textContent?.replace(/\s+/g, ' ')
+      .trim() ?? '';
+
+  beforeEach(() => {
+    inventory = jasmine.createSpyObj<InventoryService>('InventoryService', [
+      'getProductReservations',
+      'releaseReservation',
+      'releaseReservationsByProduct',
+    ]);
+    dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error']);
+
+    TestBed.configureTestingModule({
+      imports: [ProductReservationsComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        { provide: InventoryService, useValue: inventory },
+        { provide: DialogService, useValue: dialog },
+        { provide: ToastService, useValue: toast },
+        { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
+      ],
+    });
+  });
+
+  it('sin reservas activas no aparece la mini sección', async () => {
+    const fixture = await mount([]);
+
+    expect(
+      (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-testid="product-reservations-summary"]',
+      ),
+    ).toBeNull();
+    expect(inventory.getProductReservations).toHaveBeenCalledWith(100);
+  });
+
+  it('reservas en 3 órdenes: la mini sección y el total del modal cuadran', async () => {
+    const fixture = await mount([A, B, C]);
+
+    expect(text(fixture, 'product-reservations-summary')).toContain(
+      'Tienes 9 unidades reservadas en 3 órdenes',
+    );
+
+    fixture.componentInstance.openDetail();
+    await settle(fixture);
+
+    const total = text(fixture, 'product-reservations-total');
+    expect(total).toContain('Total reservado');
+    expect(total).toContain('9 unidades');
+    const cmp = fixture.componentInstance;
+    expect(cmp.rows().map((r) => cmp.partyLabel(r))).toEqual([
+      'Ana Pérez',
+      'Venta anónima',
+      'Venta anónima',
+    ]);
+  });
+
+  it('liberar la reserva de la orden A: confirma con la semántica real, libera solo A y refresca', async () => {
+    const fixture = await mount([A, B, C]);
+    const changed = jasmine.createSpy('changed');
+    fixture.componentInstance.changed.subscribe(changed);
+    dialog.confirm.and.resolveTo(true);
+    inventory.releaseReservation.and.returnValue(of({ success: true, data: {} } as any));
+    inventory.getProductReservations.and.returnValue(
+      of({ success: true, data: result([B, C]) } as any),
+    );
+
+    await fixture.componentInstance.releaseOne(A);
+    await settle(fixture);
+
+    const message = dialog.confirm.calls.mostRecent().args[0].message;
+    expect(message).toContain('Quedarán disponibles para otras ventas');
+    expect(message).toContain('La orden NO se cancela');
+    expect(message).toContain('igual descontará estas unidades del inventario');
+    expect(message).not.toContain('no se consumirá');
+    expect(inventory.releaseReservation).toHaveBeenCalledOnceWith(1);
+    expect(fixture.componentInstance.summary().total_quantity).toBe(7);
+    expect(text(fixture, 'product-reservations-summary')).toContain(
+      'Tienes 7 unidades reservadas en 2 órdenes',
+    );
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('si se cancela la confirmación no libera nada', async () => {
+    const fixture = await mount([A]);
+    dialog.confirm.and.resolveTo(false);
+
+    await fixture.componentInstance.releaseOne(A);
+
+    expect(inventory.releaseReservation).not.toHaveBeenCalled();
+  });
+
+  it('reservas transfer/layaway se muestran con su tipo, sin acción individual', async () => {
+    const transfer = row({ id: 4, reserved_for_type: 'transfer', reserved_for_id: 31, reference_number: 'TR-31' });
+    const layaway = row({ id: 5, reserved_for_type: 'layaway', reserved_for_id: 41, reference_number: null });
+    const fixture = await mount([A, transfer, layaway]);
+    fixture.componentInstance.openDetail();
+    await settle(fixture);
+
+    const cmp = fixture.componentInstance;
+    expect(cmp.partyLabel(transfer)).toBe('Transferencia');
+    expect(cmp.referenceLabel(transfer)).toBe('Transferencia TR-31');
+    expect(cmp.referenceLabel(layaway)).toBe('Separado #41');
+    expect(cmp.actions[0].show!(transfer)).toBeFalse();
+    expect(cmp.actions[0].show!(A)).toBeTrue();
+    expect(text(fixture, 'product-reservations-summary')).toContain(
+      'Tienes 4 unidades reservadas en 3 referencias',
+    );
+  });
+
+  it('producto con variantes muestra la variante; el simple muestra «—»', async () => {
+    const variantRow = row({ id: 6, product_variant_id: 7, variant_name: 'Talla M' });
+    const fixture = await mount([A, variantRow]);
+
+    const variantColumn = fixture.componentInstance
+      .columns()
+      .find((c) => c.key === 'variant_name')!;
+    expect(variantColumn.transform!(variantRow.variant_name, variantRow)).toBe('Talla M');
+    expect(variantColumn.transform!(A.variant_name, A)).toBe('—');
+    const expiresColumn = fixture.componentInstance
+      .columns()
+      .find((c) => c.key === 'expires_at')!;
+    expect(expiresColumn.transform!(null, A)).toBe('Sin vencimiento');
+  });
+});

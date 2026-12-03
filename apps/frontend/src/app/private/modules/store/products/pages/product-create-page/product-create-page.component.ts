@@ -9,6 +9,7 @@ import {
   inject,
   DestroyRef,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { ManufacturingPlantsService } from '../../../manufacturing/services/manufacturing-plants.service';
 import {
@@ -85,6 +86,7 @@ import { ProductImageSourceModalComponent } from '../../components/product-image
 import { ProductImageAiEnhanceModalComponent } from '../../components/product-image-ai-enhance-modal.component';
 import { AdjustmentCreateModalComponent } from '../../../inventory/operations/components/adjustment-create-modal.component';
 import { InventoryService } from '../../../inventory/services/inventory.service';
+import { ProductReservationsComponent } from '../../components/product-reservations/product-reservations.component';
 import {
   BatchCreateAdjustmentsRequest,
   PreselectedProduct,
@@ -277,7 +279,7 @@ interface PriceTierOverrideRow {
 @Component({
   selector: 'app-product-create-page',
   standalone: true,
-  imports: [ProviderNamePipe, 
+  imports: [ProviderNamePipe, ProductReservationsComponent, 
     RouterModule,
     AlertBannerComponent,
     ReactiveFormsModule,
@@ -1700,6 +1702,7 @@ export class ProductCreatePageComponent {
   readonly imagesTouched = signal(false);
   isStockDetailsOpen = false;
   isReleasingReservations = false;
+  private readonly reservationsPanel = viewChild(ProductReservationsComponent);
   categoryOptions: MultiSelectorOption[] = [];
   brandOptions: SelectorOption[] = [];
   // F4 — Gate "no responsable de IVA". Fuente cruda de categorías (para
@@ -4586,6 +4589,11 @@ export class ProductCreatePageComponent {
     return expiryDate < today;
   }
 
+  /** QUI-575 — a release from the reservations modal refreshes the stock numbers. */
+  onReservationsChanged(): void {
+    if (this.productId) this.loadProduct(this.productId);
+  }
+
   async releaseReservations(): Promise<void> {
     if (!this.product?.id || this.totalStockReserved === 0) return;
 
@@ -4609,6 +4617,7 @@ export class ProductCreatePageComponent {
             `${data.released_count} reserva(s) liberadas (${data.total_quantity} unidades)`,
           );
           this.loadProduct(this.productId!);
+          this.reservationsPanel()?.reload();
           this.isReleasingReservations = false;
         },
         error: (error) => {
