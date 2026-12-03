@@ -1175,12 +1175,14 @@ export class PopComponent implements OnInit, OnDestroy {
     invoiceNumber?: string;
     invoiceDate?: string;
     supplierId?: number | null;
+    supplier?: { id: number; name: string; code?: string } | null;
   }): void {
     this.showInvoiceScanner.set(false);
 
     // Punto 2 (i): usa el proveedor ELEGIDO en el modal (preseleccionado desde
     // el match pero editable). Si es null no tocamos el proveedor actual.
     if (data.supplierId != null) {
+      this.ensureHeaderKnowsSupplier(data.supplierId, data.supplier);
       this.popCartService.setSupplier(data.supplierId);
     }
 
@@ -1778,6 +1780,25 @@ export class PopComponent implements OnInit, OnDestroy {
       this.header.refreshSuppliers().pipe(takeUntilDestroyed(this.destroyRef)).subscribe();
     }
     this.popCartService.setSupplier(supplier.id);
+  }
+
+  /**
+   * QUI-845: el escáner puede confirmar con un proveedor que el header aún no
+   * conoce (recién creado en su quick-create). Sin esto el selector, el nombre
+   * del carrito y `shellSupplierOptions` mostraban solo el ID hasta recargar.
+   * Mismo patrón que `onSupplierCreated`: append en memoria + reload. Si el
+   * header ya lo tiene no se toca (sin duplicados ni requests de más).
+   */
+  private ensureHeaderKnowsSupplier(
+    supplierId: number,
+    supplier?: { id: number; name: string; code?: string } | null,
+  ): void {
+    const header = this.header;
+    if (!header || header.suppliers().some((s) => s.id === supplierId)) return;
+    if (supplier?.id === supplierId) {
+      header.addSupplier(supplier);
+    }
+    header.refreshSuppliers().pipe(takeUntilDestroyed(this.destroyRef)).subscribe();
   }
 
   onWarehouseCreated(warehouse: { id: number; name: string; code?: string }): void {
