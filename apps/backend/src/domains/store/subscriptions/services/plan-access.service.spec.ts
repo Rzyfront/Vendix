@@ -60,12 +60,17 @@ describe('PlanAccessService', () => {
     found?: boolean;
     orgStores?: number[];
     resolverError?: boolean;
+    capabilityByStore?: Record<number, string>;
   }) => {
     const resolver: any = {
       resolveSubscription: jest.fn(async (storeId: number) => {
         if (opts.resolverError) throw new Error('redis down');
         const code = opts.planByStore?.[storeId] ?? null;
-        return { found: opts.found ?? true, planCode: code ?? '' };
+        return {
+          found: opts.found ?? true,
+          planCode: code ?? '',
+          capabilityPlanCode: opts.capabilityByStore?.[storeId] ?? code,
+        };
       }),
     };
     const switches: any = {
@@ -236,6 +241,30 @@ describe('PlanAccessService', () => {
         upgrade_url:
           '/admin/subscription/plans?plan=empresarial-pro&cycle=annual&from=payroll',
       });
+    });
+  });
+  describe('prueba gratis: el espejo de Impulsa solo aplica a la IA (release #1519 P0-1)', () => {
+    it('una tienda en prueba conserva su emisión y su contabilidad automática, y toma de Impulsa solo los interruptores de IA', async () => {
+      const { svc, switches } = build({
+        planByStore: { 1: 'trial-default' },
+        capabilityByStore: { 1: 'vendix-impulsa' },
+      });
+      const { switches: result } = await svc.switchesForStore(1);
+      // Propios de la prueba (NONE = null = nunca restringe): Impulsa tiene emisión en false.
+      expect(result.electronic_emission_enabled).toBeNull();
+      expect(result.auto_accounting_enabled).toBeNull();
+      // IA: reflejo de Impulsa.
+      expect(result.ai_workflow_nodes_enabled).toBe(false);
+      expect(result.vex_editor_enabled).toBe(true);
+      expect(switches.switchesFor).toHaveBeenCalledWith('trial-default');
+      expect(switches.switchesFor).toHaveBeenCalledWith('vendix-impulsa');
+    });
+
+    it('un plan que no es prueba usa solo sus propios interruptores', async () => {
+      const { svc, switches } = build({ planByStore: { 1: 'empresarial-pro-monthly' } });
+      const { switches: result } = await svc.switchesForStore(1);
+      expect(result).toEqual(SWITCHES['empresarial-pro-monthly']);
+      expect(switches.switchesFor).toHaveBeenCalledTimes(1);
     });
   });
 });

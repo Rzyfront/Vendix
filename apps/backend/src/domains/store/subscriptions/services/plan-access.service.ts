@@ -15,6 +15,7 @@ import {
   planModuleFamily,
 } from '../../../../common/access/plan-modules';
 import { SubscriptionResolverService } from './subscription-resolver.service';
+import { TRIAL_MIRROR_AI_SWITCH_KEYS } from '../types/trial-mirror';
 
 /** Panel route of the plan catalog; the paywall CTA preselects plan/cycle. */
 export const PLAN_CATALOG_ROUTE = '/admin/subscription/plans';
@@ -124,16 +125,24 @@ export class PlanAccessService {
     switches: PlanSwitches;
   }> {
     const current = await this.currentPlanForStore(storeId);
-    const switches = current
-      ? await this.switches.switchesFor(
-          (await this.capabilityPlanCode(storeId)) ?? current.code,
-        )
-      : undefinedSwitches();
+    if (!current) return { current, switches: undefinedSwitches() };
+    const switches = await this.switches.switchesFor(current.code);
+    // A trial reflects Vendix Impulsa ONLY for the AI switches (R31, R34).
+    // Every other switch (electronic emission, automatic accounting) stays
+    // the trial plan's own: the mirror must never take away a function a
+    // trial store already uses (release #1519 P0-1).
+    const mirrorCode = await this.capabilityPlanCode(storeId);
+    if (mirrorCode && mirrorCode !== current.code) {
+      const mirror = await this.switches.switchesFor(mirrorCode);
+      for (const key of TRIAL_MIRROR_AI_SWITCH_KEYS) {
+        switches[key] = mirror[key];
+      }
+    }
     return { current, switches };
   }
 
   /**
-   * cuotas-ia-planes S9 (R31, R34): the plan whose switches apply. A trial
+   * cuotas-ia-planes S9 (R31, R34): the plan whose AI switches apply. A trial
    * reflects Vendix Impulsa; any other plan is itself. `null` falls back to
    * the plan in force.
    */
