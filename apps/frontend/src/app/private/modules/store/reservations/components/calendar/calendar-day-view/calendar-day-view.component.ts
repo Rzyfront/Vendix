@@ -7,12 +7,13 @@ import { isBookingExpired as checkBookingExpired } from '../booking-expired.util
 import { bookingDaySpan, localDayKey } from '../booking-day-span.util';
 import {
   BookingStackGroup,
+  PlacedBookingGroup,
   StackMetrics,
   bookingCustomerName,
   bookingProviderName,
+  displacedGroupTitle,
   groupBookingsByStart,
-  layoutGroupColumn,
-  stackRequiredPx,
+  placeGroups,
 } from '../booking-stack.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import {
@@ -34,12 +35,13 @@ export interface FreeSlot {
   end: string;
 }
 
-/** A booking group with its final, non-overlapping box (percent). */
-interface PlacedBookingGroup {
-  group: BookingStackGroup;
-  top: number;
-  height: number;
-}
+/**
+ * QUI-971: single source of the Day view's pixel metrics. The component
+ * binds them to the host as CSS custom properties (`--cal-*`), read by the
+ * SCSS, so the TS stack layout and the rendered rows never drift.
+ */
+const DAY_VIEW_ROW_PX = 60;
+const DAY_VIEW_STACK_METRICS: StackMetrics = { rowPx: 24, togglePx: 20, gapPx: 2 };
 
 @Component({
   selector: 'app-calendar-day-view',
@@ -47,6 +49,12 @@ interface PlacedBookingGroup {
   imports: [ProviderNamePipe, IconComponent],
   templateUrl: './calendar-day-view.component.html',
   styleUrls: ['./calendar-day-view.component.scss'],
+  host: {
+    '[style.--cal-row-px]': 'cssVars.rowPx',
+    '[style.--cal-stack-row-px]': 'cssVars.stackRowPx',
+    '[style.--cal-stack-toggle-px]': 'cssVars.stackTogglePx',
+    '[style.--cal-stack-gap-px]': 'cssVars.stackGapPx',
+  },
 })
 export class CalendarDayViewComponent {
   private readonly destroyRef = inject(DestroyRef);
@@ -112,12 +120,17 @@ export class CalendarDayViewComponent {
 
   private currentTimeSignal = signal(new Date());
 
+  /** QUI-971: pixel metrics exposed to the SCSS (see `DAY_VIEW_*`). */
+  protected readonly cssVars = {
+    rowPx: `${DAY_VIEW_ROW_PX}px`,
+    stackRowPx: `${DAY_VIEW_STACK_METRICS.rowPx}px`,
+    stackTogglePx: `${DAY_VIEW_STACK_METRICS.togglePx}px`,
+    stackGapPx: `${DAY_VIEW_STACK_METRICS.gapPx}px`,
+  };
+
   /** QUI-971: expanded stack keys (`${start}`) showing all rows. */
   private readonly expandedStacks = signal<Set<string>>(new Set());
   private readonly STACK_VISIBLE_ROWS = 4;
-  /** Must match `.time-row` and the `.booking-stack` metrics in the SCSS. */
-  private readonly ROW_PX = 60;
-  private readonly STACK_METRICS: StackMetrics = { rowPx: 24, togglePx: 20, gapPx: 2 };
 
   readonly timeSlots = computed<string[]>(() =>
     generateTimeSlots(this.viewRange().start, this.viewRange().end, this.slotMinutes()),
@@ -226,39 +239,31 @@ export class CalendarDayViewComponent {
    * QUI-971: bookings grouped by start time so same-hour appointments
    * render stacked instead of overlapped.
    */
-  readonly bookingGroups = computed<BookingStackGroup[]>(() =>
-    groupBookingsByStart(this.bookings()),
-  );
+  readonly bookingGroups = computed<BookingStackGroup[]>(() => {
+    const day = localDayKey(this.currentDate());
+    // Key by the start drawn today (00:00 on an overnight booking's end day).
+    return groupBookingsByStart(this.bookings(), (b) => bookingDaySpan(b, day).start);
+  });
 
   /**
-   * QUI-971: column layout in time order. A stack grows to fit its rows
-   * and "+N más"; the next group is pushed below it when they would
-   * overlap, so nothing covers the stack. Non-overlapping groups keep the
-   * time/duration geometry.
+   * QUI-971: column layout (`placeGroups`). Only a stack taller than its
+   * duration pushes the next group below it; plain overlaps keep their
+   * time-based geometry, and no box leaves the column.
    */
-  readonly placedGroups = computed<PlacedBookingGroup[]>(() => {
-    const groups = this.bookingGroups();
-    const columnPx = this.timeSlots().length * this.ROW_PX;
-    const pxToPercent = (px: number) => (columnPx > 0 ? (px / columnPx) * 100 : 0);
-    const boxes = layoutGroupColumn(
-      groups.map((group) => ({
-        top: this.getBlockTop(group.bookings[0]),
-        height: Math.max(...group.bookings.map((b) => this.getBlockHeight(b))),
-        requiredHeight:
-          group.bookings.length > 1
-            ? pxToPercent(
-                stackRequiredPx(
-                  this.visibleStackBookings(group).length,
-                  this.stackHiddenCount(group) > 0 || this.isStackExpanded(group.startKey),
-                  this.STACK_METRICS,
-                ),
-              )
-            : 0,
-      })),
-      pxToPercent(this.STACK_METRICS.gapPx),
-    );
-    return groups.map((group, i) => ({ group, ...boxes[i] }));
-  });
+  readonly placedGroups = computed<PlacedBookingGroup[]>(() =>
+    placeGroups(this.bookingGroups(), {
+      columnPx: this.timeSlots().length * DAY_VIEW_ROW_PX,
+      metrics: DAY_VIEW_STACK_METRICS,
+      boxOf: (booking) => ({ top: this.getBlockTop(booking), height: this.getBlockHeight(booking) }),
+      visibleRows: (group) => this.visibleStackBookings(group).length,
+      hasToggle: (group) =>
+        this.stackHiddenCount(group) > 0 || this.isStackExpanded(group.startKey),
+    }),
+  );
+
+  displacedTitle(startKey: string): string {
+    return displacedGroupTitle(startKey);
+  }
 
   isStackExpanded(startKey: string): boolean {
     return this.expandedStacks().has(startKey);

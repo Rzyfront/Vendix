@@ -43,7 +43,7 @@
 
 .time-gutter {
   .time-label {
-    height: 60px;
+    height: var(--cal-row-px, 60px);
     display: flex;
     align-items: flex-start;
     justify-content: flex-end;
@@ -67,7 +67,7 @@
   cursor: pointer;
 
   .time-row {
-    height: 60px;
+    height: var(--cal-row-px, 60px);
     border-bottom: 1px solid var(--color-border);
     position: relative;
 
@@ -229,7 +229,7 @@
   z-index: 2;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--cal-stack-gap-px, 2px);
 
   .stack-row {
     display: flex;
@@ -242,7 +242,7 @@
     // exactly how tall a stack is and never lets the next group cover it.
     flex: none;
     box-sizing: border-box;
-    height: 24px;
+    height: var(--cal-stack-row-px, 24px);
     overflow: hidden;
     padding: 4px 10px;
     font-size: 11px;
@@ -297,7 +297,7 @@
     align-self: flex-start;
     flex: none;
     box-sizing: border-box;
-    height: 20px;
+    height: var(--cal-stack-toggle-px, 20px);
     line-height: 1;
     border: 0;
     background: var(--color-surface, #fff);
@@ -522,4 +522,42 @@
     padding: 2px 6px;
     border-radius: 4px;
   }
+}
+
+/**
+ * QUI-971: a group pushed below its start by the stack above it. Dashed
+ * top edge plus a small "↓ HH:mm" badge, so it never reads as a booking of
+ * the hour where it is drawn.
+ */
+.booking-block.is-displaced::before,
+.booking-stack.is-displaced::before {
+  // Drawn over the box (not a border) so the stack keeps the exact height
+  // the TS layout computed.
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 1;
+  border-top: 2px dashed var(--color-text-muted, #9ca3af);
+  pointer-events: none;
+}
+
+.displaced-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--color-surface, #fff);
+  color: var(--color-text-muted, #6b7280);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  pointer-events: auto;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
 }

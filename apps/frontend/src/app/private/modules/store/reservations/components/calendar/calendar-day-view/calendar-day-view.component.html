@@ -83,9 +83,15 @@
           class="booking-block"
           [class]="'status-' + booking.status"
           [class.expired-pending]="isBookingExpired(booking)"
+          [class.is-displaced]="placed.displaced"
           [style.top.%]="placed.top"
           [style.height.%]="placed.height"
           (click)="onBookingClick($event, booking)">
+          @if (placed.displaced) {
+            <span class="displaced-badge" [title]="displacedTitle(group.startKey)">
+              <app-icon name="arrow-down" [size]="10"></app-icon>{{ group.startKey }}
+            </span>
+          }
           <!-- Status label centered at the top, mirroring the DISPONIBLE /
                NO DISPONIBLE labels in the other overlay blocks so the
                wizard's three block types all carry the same visual
@@ -115,10 +121,16 @@
         } @else {
           <div
             class="booking-stack"
+            [class.is-displaced]="placed.displaced"
             [style.top.%]="placed.top"
             [style.height.%]="placed.height"
             (click)="$event.stopPropagation()"
             [attr.aria-label]="group.bookings.length + ' citas a las ' + group.startKey">
+            @if (placed.displaced) {
+              <span class="displaced-badge" [title]="displacedTitle(group.startKey)">
+                <app-icon name="arrow-down" [size]="10"></app-icon>{{ group.startKey }}
+              </span>
+            }
             @for (stacked of visibleStackBookings(group); track stacked.id) {
               <button
                 type="button"
