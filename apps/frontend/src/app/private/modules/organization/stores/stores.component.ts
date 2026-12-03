@@ -699,15 +699,7 @@ openCreateStoreModal(): void {
         },
         error: (error) => {
           console.error('Error creating store:', error);
-          // QUI-1003 — slug inválido o tomado entre la verificación y el
-          // guardado: el mensaje dice qué corregir.
-          const parsed = parseApiError(error);
-          this.toastService.error(
-            parsed.errorCode === 'STORE_SLUG_TAKEN' ||
-              parsed.errorCode === 'STORE_SLUG_INVALID'
-              ? parsed.userMessage
-              : 'Error al crear la tienda',
-          );
+          this.toastService.error('Error al crear la tienda');
           this.isCreatingStore.set(false);
         }});
   }
@@ -946,16 +938,20 @@ openCreateStoreModal(): void {
   }
 
   updateStore(storeData: StoreEditFormValue): void {
-    if (!this.selectedStore()) return;
+    const store = this.selectedStore();
+    if (!store) return;
+    // QUI-1003 (P2-2): the id is captured before saving; if another store is
+    // opened while the PATCH is in flight, the session slug still patches this one.
+    const storeId = store.id;
 
     this.isUpdatingStore.set(true);
 
-    // QUI-1076: send only what the modal edits; store_type, slug, etc. are
-    // never in the form, so they must not be overwritten here.
-    const updateData = buildStoreUpdatePayload(storeData, this.selectedStore()!);
+    // QUI-1076: send only what the modal edits; store_type and other fields
+    // outside the form must not be overwritten here.
+    const updateData = buildStoreUpdatePayload(storeData, store);
 
     this.storesService
-      .updateStore(this.selectedStore()!.id, updateData)
+      .updateStore(storeId, updateData)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => {
@@ -964,10 +960,7 @@ openCreateStoreModal(): void {
             // panel de tienda muestra el slug nuevo sin recargar.
             const savedSlug = (response.data as { slug?: string }).slug;
             if (savedSlug) {
-              this.authFacade.updateStoreSlug(
-                savedSlug,
-                this.selectedStore()!.id,
-              );
+              this.authFacade.updateStoreSlug(savedSlug, storeId);
             }
             this.isEditModalOpen.set(false);
             this.selectedStore.set(undefined);
