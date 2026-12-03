@@ -486,6 +486,93 @@ describe('MenuFilterService.firstActiveModuleRoute (QUI-860)', () => {
   });
 });
 
+describe('MenuFilterService.registerMenuTree — QUI-773 (orden sidebar vs catálogo)', () => {
+  let service: MenuFilterService;
+  let warnSpy: jasmine.Spy;
+
+  const posNode: MenuItem = {
+    label: 'Punto de Venta',
+    icon: '',
+    route: '/admin/pos',
+    panelUiKey: 'pos',
+  };
+  const ordersNode: MenuItem = {
+    label: 'Órdenes',
+    icon: '',
+    route: '/admin/orders/sales',
+    panelUiKey: 'orders_sales',
+  };
+
+  beforeEach(() => {
+    const authFacade = {
+      fiscalScope: signal('STORE'),
+      operatingScope: signal('STORE'),
+      activeFiscalAreas: signal<string[]>([]),
+      storeSettings: signal<any>(null),
+      userIndustries: signal<string[]>(['retail']),
+      userStoreType: signal<string | null>('physical'),
+      currentAppPanelUi: signal<Record<string, boolean> | null>(null),
+      // Catálogo: «Punto de Venta» va antes que «Órdenes».
+      isModuleVisible: jasmine
+        .createSpy('isModuleVisible')
+        .and.callFake((key: string) =>
+          ['pos', 'orders', 'orders_sales'].includes(key),
+        ),
+      hasPermission: jasmine.createSpy('hasPermission').and.returnValue(true),
+      hasAnyRole: jasmine.createSpy('hasAnyRole').and.returnValue(false),
+      hasAnyPermission: jasmine.createSpy('hasAnyPermission').and.returnValue(false),
+      isOwner: jasmine.createSpy('isOwner').and.returnValue(false),
+      isAdmin: jasmine.createSpy('isAdmin').and.returnValue(false),
+      getVisibleModules$: jasmine.createSpy('getVisibleModules$'),
+    };
+
+    TestBed.configureTestingModule({
+      providers: [
+        MenuFilterService,
+        { provide: AuthFacade, useValue: authFacade },
+        { provide: AccessGateService, useValue: accessGateStub() },
+        {
+          provide: SubscriptionAccessService,
+          useValue: { canUseAI: () => () => true },
+        },
+      ],
+    });
+    service = TestBed.inject(MenuFilterService);
+    warnSpy = spyOn(console, 'warn');
+  });
+
+  it('advierte una vez con ambas rutas si el primer ítem visible difiere del catálogo', () => {
+    service.registerMenuTree([ordersNode, posNode]);
+
+    expect(service.menuOrderDivergence([ordersNode, posNode])).toEqual({
+      sidebar: '/admin/orders/sales',
+      catalog: '/admin/pos',
+    });
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    const message = warnSpy.calls.mostRecent().args[0] as string;
+    expect(message).toContain('[MenuFilterService] QUI-773');
+    expect(message).toContain('/admin/orders/sales');
+    expect(message).toContain('/admin/pos');
+    // Diagnóstico, no fix: el árbol registrado sigue mandando.
+    expect(service.currentMenuTree()).toEqual([ordersNode, posNode]);
+  });
+
+  it('no advierte si el primer ítem visible coincide con el catálogo', () => {
+    service.registerMenuTree([posNode, ordersNode]);
+
+    expect(service.menuOrderDivergence([posNode, ordersNode])).toBeNull();
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('no repite la advertencia al re-registrar el mismo árbol divergente', () => {
+    service.registerMenuTree([ordersNode, posNode]);
+    service.registerMenuTree([ordersNode, posNode]);
+    service.registerMenuTree([ordersNode, posNode]);
+
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('MenuFilterService fiscal read fallback for received documents', () => {
   let service: MenuFilterService;
   let visibleModules$: BehaviorSubject<string[]>;
