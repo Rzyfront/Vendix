@@ -2782,6 +2782,9 @@ export class PosCartService {
       quantity,
       sale_unit_code: nextSaleUnitCode,
       stock_units_per_sale_unit: nextStockUnitsPerSaleUnit,
+      sale_unit_dimension: restoresSaleUnit
+        ? (saleUnit.stockUnit?.dimension ?? null)
+        : null,
       price_unit_quantity: nextPriceUnitQuantity,
       unitPrice,
       finalPrice: finalUnitPrice,
@@ -3049,6 +3052,11 @@ export class PosCartService {
           ? (request.sale_unit_override?.stock_units_per_sale_unit ??
             saleUnit.unitsPerCapture)
           : null,
+        // QUI-1080 ronda 2 — la unidad elegida comparte dimensión con la de
+        // stock (la conversión lo exige): decide si la línea es medible.
+        sale_unit_dimension: annotateSaleUnit
+          ? (saleUnit.stockUnit?.dimension ?? null)
+          : null,
         // QUI-978 — unidad del precio publicado (ver el modelo).
         price_unit_code: annotateSaleUnit
           ? (request.sale_unit_override?.price_unit_code ??
@@ -3174,7 +3182,13 @@ export class PosCartService {
       // QUI-978 — misma regla para la unidad de venta: reeditar en otra
       // unidad la anota; los cambios solo-cantidad la preservan.
       ...('sale_unit_code' in request
-        ? { sale_unit_code: request.sale_unit_code ?? null }
+        ? {
+            sale_unit_code: request.sale_unit_code ?? null,
+            sale_unit_dimension: request.sale_unit_code
+              ? (this.saleUnitService.configFor(item.product).stockUnit
+                  ?.dimension ?? null)
+              : null,
+          }
         : {}),
       ...('stock_units_per_sale_unit' in request
         ? { stock_units_per_sale_unit: request.stock_units_per_sale_unit ?? null }

@@ -3139,6 +3139,9 @@ export class PosComponent {
             // la unidad mínima, que es lo que el backend persistió.
             sale_unit_code: item.sale_unit_code || undefined,
             sale_quantity: resolveSaleQuantity(item),
+            // QUI-1080 — unidad del PRECIO ("/kg" aunque se pesaran gramos):
+            // sin ella el cobro y el tiquete ponían "/g" junto a $25.000.
+            price_unit_code: item.price_unit_code || undefined,
             // QUI-994 — adiciones y sus notas para la vista previa del recibo.
             option_ids: item.option_ids,
             option_labels: item.option_labels,
@@ -4166,6 +4169,9 @@ export class PosComponent {
             // la unidad mínima, que es lo que el backend persistió.
             sale_unit_code: item.sale_unit_code || undefined,
             sale_quantity: resolveSaleQuantity(item),
+            // QUI-1080 — unidad del PRECIO ("/kg" aunque se pesaran gramos):
+            // sin ella el cobro y el tiquete ponían "/g" junto a $25.000.
+            price_unit_code: item.price_unit_code || undefined,
             // QUI-994 — adiciones y sus notas para la vista previa del recibo.
             option_ids: item.option_ids,
             option_labels: item.option_labels,

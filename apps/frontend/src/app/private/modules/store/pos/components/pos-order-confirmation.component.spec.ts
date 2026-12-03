@@ -815,6 +815,139 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     expect(component.derivedOrderTax()).toBe(0);
   });
 
+  it('QUI-1080 — la línea pesada en g con precio por kg muestra «300 g x $25.000/kg»', () => {
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('orderData', {
+      id: 3003,
+      order_number: 'ORD-3003',
+      state: 'completed',
+      payment_status: 'paid',
+      grand_total: 13500,
+      subtotal: 13500,
+      items: [
+        // Lo que arma el POS al cobrar desde el carrito (`pos.component`).
+        {
+          id: 1,
+          product_name: 'Carne de res',
+          quantity: 300,
+          unit_price: 25000,
+          total_price: 7500,
+          sale_unit_code: 'g',
+          sale_quantity: 300,
+          price_unit_code: 'kg',
+        },
+        { id: 2, product_name: 'Gaseosa', quantity: 2, unit_price: 3000, total_price: 6000 },
+      ],
+    });
+    fixture.detectChanges();
+
+    const [carne, gaseosa] = component.derivedOrderItems();
+    expect(carne.saleUnitCode).toBe('g');
+    expect(carne.saleQuantity).toBe(300);
+    expect(carne.priceUnitCode).toBe('kg');
+    // El cobro no cambia: precio, cantidad y total son los mismos.
+    expect(carne.quantity).toBe(300);
+    expect(carne.unitPrice).toBe(25000);
+    expect(carne.totalPrice).toBe(7500);
+
+    const details = Array.from(
+      fixture.nativeElement.querySelectorAll('.confirm-item-detail') as NodeListOf<HTMLElement>,
+    ).map((el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim());
+    expect(details[0]).toContain('300 g x');
+    expect(details[0]).toContain('/kg');
+    expect(details[0]).not.toContain('/g');
+    // Producto por unidad: igual que antes.
+    expect(gaseosa.saleUnitCode ?? null).toBeNull();
+    expect(details[1]).toMatch(/^2x /);
+    expect(details[1]).not.toContain('/');
+  });
+
+  it('QUI-1080 — línea en metros muestra «3 m x $5.000/m»; sin price_unit_code no hay sufijo', () => {
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('orderData', {
+      id: 3004,
+      order_number: 'ORD-3004',
+      state: 'completed',
+      payment_status: 'paid',
+      grand_total: 22500,
+      subtotal: 22500,
+      items: [
+        {
+          id: 1,
+          product_name: 'Cable',
+          quantity: 3000,
+          unit_price: 5000,
+          total_price: 15000,
+          sale_unit_code: 'm',
+          sale_quantity: 3,
+          price_unit_code: 'm',
+        },
+        // Línea con unidad de venta pero sin unidad de precio explícita.
+        {
+          id: 2,
+          product_name: 'Carne de res',
+          quantity: 300,
+          unit_price: 25000,
+          total_price: 7500,
+          sale_unit_code: 'g',
+          sale_quantity: 300,
+        },
+      ],
+    });
+    fixture.detectChanges();
+
+    const [cable, carne] = component.derivedOrderItems();
+    expect(cable.priceUnitCode).toBe('m');
+    expect(carne.priceUnitCode).toBeNull();
+
+    const details = Array.from(
+      fixture.nativeElement.querySelectorAll('.confirm-item-detail') as NodeListOf<HTMLElement>,
+    ).map((el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim());
+    expect(details[0]).toContain('3 m x');
+    expect(details[0]).toMatch(/3 m x \$5\.?000\/m$/);
+    expect(details[1]).toContain('300 g x');
+    expect(details[1]).not.toContain('/');
+  });
+
+  it('QUI-1080 r3 (28A) — 2 docenas se ven «2 docena x», con el total de sus 24 piezas', () => {
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('orderData', {
+      id: 3005,
+      order_number: 'ORD-3005',
+      state: 'completed',
+      payment_status: 'paid',
+      grand_total: 12000,
+      subtotal: 12000,
+      items: [
+        // Lo que arma el POS al cobrar desde el carrito: piezas + docena anotada.
+        {
+          id: 1,
+          product_name: 'Huevos',
+          quantity: 24,
+          unit_price: 500,
+          total_price: 12000,
+          sale_unit_code: 'docena',
+          sale_quantity: 2,
+          price_unit_code: 'und',
+        },
+      ],
+    });
+    fixture.detectChanges();
+
+    const [huevos] = component.derivedOrderItems();
+    expect(huevos.saleUnitCode).toBe('docena');
+    expect(huevos.saleQuantity).toBe(2);
+    // El cobro no cambia: 24 piezas a $500 = $12.000.
+    expect(huevos.quantity).toBe(24);
+    expect(huevos.totalPrice).toBe(12000);
+
+    const details = Array.from(
+      fixture.nativeElement.querySelectorAll('.confirm-item-detail') as NodeListOf<HTMLElement>,
+    ).map((el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim());
+    expect(details[0]).toContain('2 docena x');
+    expect(details[0]).not.toMatch(/^24/);
+  });
+
   it('QUI-844 — Despachar con todo habilitado abre el selector', () => {
     component.orderId = '1001';
     fixture.detectChanges();
