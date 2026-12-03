@@ -13,16 +13,21 @@
  *    `parseDateRange(query, tz)` (analytics/utils/date.util) which delegates to
  *    `resolveLocalDateRange` in `@common/utils/store-timezone.util`. This DTO
  *    only declares/validates the raw input strings; it never parses ranges.
+ *  - When both dates are present, `date_from` must not be after `date_to`
+ *    (same day = one-day range). An inverted range is a 400, never a silent
+ *    empty report (QUI-1018).
  *  - `page` / `limit` are optional positive integers coerced from query strings
  *    by the global `ValidationPipe` (`enableImplicitConversion` + `@Type`).
  */
 import { IsDateString, IsNumber, IsOptional } from 'class-validator';
 import { Type } from 'class-transformer';
+import { IsNotAfterDate } from '@common/validators/date-range-order.validator';
 
 export class BaseReportQueryDto {
   /** Inclusive range start — `YYYY-MM-DD`, interpreted in the store timezone. */
   @IsOptional()
   @IsDateString()
+  @IsNotAfterDate('date_to')
   date_from?: string;
 
   /** Inclusive range end — `YYYY-MM-DD`; pushed to end-of-day by `parseDateRange`. */

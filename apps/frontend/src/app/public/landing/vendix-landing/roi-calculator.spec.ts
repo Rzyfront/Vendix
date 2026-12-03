@@ -1,5 +1,5 @@
 import type { PublicPlan } from '../../pricing/services/public-plans.service';
-import { estimateAnnualSavings, referenceAnnualPrice } from './roi-calculator';
+import { estimateAnnualSavings, referenceAnnualPrice, roiCardState } from './roi-calculator';
 
 const plan = (p: Partial<PublicPlan>): PublicPlan => p as PublicPlan;
 
@@ -40,5 +40,12 @@ describe('roi-calculator', () => {
 
   it('nunca devuelve ahorro negativo', () => {
     expect(estimateAnnualSavings(1, 0, 99999999)).toBe(0);
+  });
+
+  it('la tarjeta solo dice «cargando» mientras se piden los planes (QUI-962)', () => {
+    expect(roiCardState(true, null)).toBe('loading');
+    expect(roiCardState(false, null)).toBe('unavailable');
+    expect(roiCardState(false, 0)).toBe('ready');
+    expect(roiCardState(false, 1200000)).toBe('ready');
   });
 });

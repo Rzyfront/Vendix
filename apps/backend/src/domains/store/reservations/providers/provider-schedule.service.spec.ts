@@ -227,10 +227,23 @@ describe('ProviderScheduleService.upsertSchedule (QUI-968)', () => {
       expect(tx.provider_schedules.deleteMany).not.toHaveBeenCalled();
     });
 
-    it('keeps accepting overlapping daytime blocks as before', async () => {
+    // QUI-1037: antes los bloques diurnos cruzados se guardaban con 200 aunque la
+    // UI los bloqueara; ahora el API aplica el mismo criterio.
+    it('rejects two daytime blocks of the same day that overlap', async () => {
+      const { service, tx } = buildService();
+      await expect(
+        service.upsertSchedule(8, [
+          { day_of_week: 1, block_order: 0, start_time: '08:00', end_time: '13:00' },
+          { day_of_week: 1, block_order: 1, start_time: '12:00', end_time: '18:00' },
+        ] as any),
+      ).rejects.toThrow('se cruzan');
+      expect(tx.provider_schedules.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('still accepts two daytime blocks that only touch (08:00-12:00, 12:00-18:00)', async () => {
       const { service, tx } = buildService();
       await service.upsertSchedule(8, [
-        { day_of_week: 1, block_order: 0, start_time: '08:00', end_time: '13:00' },
+        { day_of_week: 1, block_order: 0, start_time: '08:00', end_time: '12:00' },
         { day_of_week: 1, block_order: 1, start_time: '12:00', end_time: '18:00' },
       ] as any);
       expect(tx.provider_schedules.createMany).toHaveBeenCalled();

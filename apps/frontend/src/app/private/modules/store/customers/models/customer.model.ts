@@ -29,9 +29,16 @@ export interface Customer {
     price_tier_id?: number | null;
     created_at?: string;
     updated_at?: string;
+    /**
+     * Resumen de compras (solo `findOne`): cuenta las órdenes del cliente en
+     * la tienda salvo canceladas, reembolsadas y borradores (QUI-808).
+     */
     total_orders?: number;
     total_spend?: number;
+    /** Fecha de la última compra válida (`null` = sin compras). */
     last_order_date?: string;
+    /** Total de esa última compra (`null` = sin compras). */
+    last_order_total?: number | null;
     state?: 'active' | 'inactive';
     /** Dirección de envío primaria (backend la incluye solo en `findOne`). */
     addresses?: CustomerAddress[];

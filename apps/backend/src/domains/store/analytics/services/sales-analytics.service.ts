@@ -26,11 +26,17 @@ import {
   resolveSaleUnitCodes,
 } from '../../products/services/sale-unit-display.util';
 import {
+  apportionCents,
   COMPLETED_SALE_STATES,
   computeOperatingRevenue,
+  LINE_REVENUE_WEIGHT_SQL,
+  ORDER_GOODS_REVENUE_SQL,
+  ORDER_SHIPPING_REVENUE_SQL,
   computeGrowth,
   OPERATING_REVENUE_SQL,
   round2,
+  sharesOfTotal,
+  sqlStateList,
 } from '../analytics-metrics.contract';
 import {
   ORDER_PAYMENT_MEANS_INCLUDE,
@@ -47,6 +53,17 @@ const SALES_SUMMARY_CACHE_TTL_MS = 120_000;
 // mute cut) via `OrdersExportResult.truncated`.
 const ORDER_EXPORT_BATCH_SIZE = 1000;
 const ORDER_EXPORT_HARD_LIMIT = 100_000;
+
+// Ventas por Categoría (QUI-612): row for the lines without a category in the
+// store, and the attribution policy every row declares ("primary": each sold
+// line counts once, in the product's primary category).
+const UNCATEGORIZED_CATEGORY_ID = 0;
+const UNCATEGORIZED_CATEGORY_NAME = 'Sin categoría';
+const CATEGORY_ATTRIBUTION_POLICY = 'primary' as const;
+// The shipping revenue of the period belongs to no category: one explicit,
+// non-attributable row, so the rows add up to the operating revenue.
+const SHIPPING_CATEGORY_ID = -1;
+const SHIPPING_CATEGORY_NAME = 'Envío';
 
 /**
  * Instante del pago MÁS RECIENTE de la orden, o `null` si no hay ninguno
@@ -554,108 +571,164 @@ export class SalesAnalyticsService {
     });
   }
 
+  /**
+   * Ventas por Categoría (QUI-612): how the period's OPERATING revenue splits
+   * across categories, so the parts add up to the same "Ingresos" of Resumen
+   * de Ventas (`computeOperatingRevenue`).
+   *
+   * Attribution policy A, `primary`: every sold line counts ONCE, in the
+   * product's primary category. `product_categories` has no `is_primary`
+   * flag, so the primary category is the lowest `category_id` of the product
+   * within this store (the deterministic tie-break of PR #644). A product with
+   * no category in this store, a line without a product and an order without
+   * live lines go to "Sin categoría" (`category_id` 0), which is never hidden:
+   * it is a data alert. Adding the full revenue of a product to EACH of its
+   * categories (what this endpoint did after the regression) makes the shares
+   * add up to more than 100 %.
+   *
+   * Universe: completed sales (`COMPLETED_SALE_STATES`) of the store whose
+   * `orders.created_at` (an instant) falls in the store-local window,
+   * optionally of one channel — the same orders as Resumen de Ventas.
+   *  - `units_sold` = Σ `order_items.quantity` of the live lines.
+   *  - `revenue` = Σ of each line's share of its order's goods revenue
+   *    (`subtotal − discount`, ex-VAT), split by the line's net base
+   *    (`apportionOrderRevenue` / `LINE_REVENUE_WEIGHT_SQL`): the line's own
+   *    discount when it has one, otherwise the order discount prorated by
+   *    `total_price`.
+   *  - The order's shipping revenue (`shipping − shipping tax`) belongs to no
+   *    category: it comes as one row "Envío" (`category_id` -1,
+   *    `attributable: false`), only when the period has shipping.
+   *  - Σ `revenue` of all rows = operating revenue of the period, to the cent
+   *    (`apportionCents`).
+   *  - `percentage_of_total` = `revenue` over that total (every row, not just
+   *    the returned page), apportioned with `sharesOfTotal` so the shares add
+   *    up to exactly 100.
+   *
+   * The aggregation runs in SQL: one row per category, whatever the size of
+   * the catalog or of the period.
+   */
   async getSalesByCategory(query: SalesAnalyticsQueryDto) {
-    const tz = await this.getStoreTimezone();
+    const context = RequestContextService.getContext();
+    if (!context?.store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    const storeId = context.store_id;
+    const tz = await resolveStoreTimezone(this.prisma, storeId);
     const { startDate, endDate } = parseDateRange(query, tz);
 
-    // Step 1: Aggregate order_items by product_id at DB level
-    const productAggregates = await this.prisma.order_items.groupBy({
-      by: ['product_id'],
-      where: {
-        // [resid-fiscal] — Mismo criterio que arriba: productos
-        // "vendidos" no deben incluir cancelados en revenue ni unidades.
-        cancelled_at: null,
-        orders: {
-          state: { in: this.COMPLETED_STATES },
-          created_at: {
-            gte: startDate,
-            lte: endDate,
-          },
-        },
-      },
-      _sum: {
-        quantity: true,
-        total_price: true,
-      },
-    });
+    // Raw SQL bypasses the scoped client, so the tenant goes explicitly into
+    // the query AND into the category subquery: a category of another store
+    // never names this store's sales.
+    const rows = await this.prisma.withoutScope().$queryRaw<
+      Array<{
+        kind: 'category' | 'shipping';
+        category_id: number | null;
+        category_name: string | null;
+        units_sold: bigint | number | null;
+        revenue: Prisma.Decimal | number | null;
+      }>
+    >`
+      WITH sale_orders AS (
+        SELECT
+          o.id,
+          ${ORDER_GOODS_REVENUE_SQL} AS goods_revenue,
+          ${ORDER_SHIPPING_REVENUE_SQL} AS shipping_revenue
+        FROM orders o
+        WHERE o.store_id = ${storeId}
+          AND o.state IN (${sqlStateList(COMPLETED_SALE_STATES)})
+          AND o.created_at >= ${startDate}
+          AND o.created_at <= ${endDate}
+          ${query.channel ? Prisma.sql`AND o.channel = ${query.channel}::order_channel_enum` : Prisma.empty}
+      ),
+      sale_lines AS (
+        SELECT
+          so.goods_revenue,
+          oi.product_id,
+          oi.quantity,
+          ${LINE_REVENUE_WEIGHT_SQL} AS line_weight,
+          SUM(${LINE_REVENUE_WEIGHT_SQL}) OVER (PARTITION BY so.id) AS order_weight,
+          COUNT(oi.id) OVER (PARTITION BY so.id) AS order_lines
+        FROM sale_orders so
+        -- [resid-fiscal] A cancelled line is not a sale: no units, no revenue.
+        LEFT JOIN order_items oi
+          ON oi.order_id = so.id
+         AND oi.cancelled_at IS NULL
+      )
+      SELECT
+        'category' AS kind,
+        primary_category.id AS category_id,
+        primary_category.name AS category_name,
+        COALESCE(SUM(sl.quantity), 0) AS units_sold,
+        COALESCE(SUM(
+          CASE
+            WHEN sl.order_lines = 0 THEN sl.goods_revenue
+            WHEN sl.order_weight = 0 THEN sl.goods_revenue / sl.order_lines
+            ELSE sl.goods_revenue * sl.line_weight / sl.order_weight
+          END
+        ), 0) AS revenue
+      FROM sale_lines sl
+      LEFT JOIN LATERAL (
+        SELECT cat.id, cat.name
+        FROM product_categories pc
+        JOIN categories cat ON cat.id = pc.category_id
+        WHERE pc.product_id = sl.product_id
+          AND cat.store_id = ${storeId}
+        ORDER BY pc.category_id ASC
+        LIMIT 1
+      ) primary_category ON TRUE
+      GROUP BY primary_category.id, primary_category.name
+      UNION ALL
+      SELECT
+        'shipping' AS kind,
+        NULL AS category_id,
+        NULL AS category_name,
+        0 AS units_sold,
+        COALESCE(SUM(so.shipping_revenue), 0) AS revenue
+      FROM sale_orders so
+    `;
 
-    const productIds = productAggregates
-      .map((r) => r.product_id)
-      .filter(Boolean) as number[];
-
-    // Step 2: Get product->category mappings with a lightweight select
-    const productCategories = await this.prisma.product_categories.findMany({
-      where: {
-        product_id: { in: productIds },
-      },
-      select: {
-        product_id: true,
-        category_id: true,
-        categories: {
-          select: { id: true, name: true },
-        },
-      },
-    });
-
-    // Build product -> categories map
-    const productCategoryMap = new Map<
-      number,
-      { id: number; name: string }[]
-    >();
-    for (const pc of productCategories) {
-      const cats = productCategoryMap.get(pc.product_id) || [];
-      if (pc.categories) {
-        cats.push({ id: pc.categories.id, name: pc.categories.name });
-      }
-      productCategoryMap.set(pc.product_id, cats);
-    }
-
-    // Step 3: Aggregate by category in memory (iterating over product aggregates, not all order_items)
-    const categoryMap = new Map<
-      number,
-      { name: string; units: number; revenue: number }
-    >();
-    let totalRevenue = 0;
-
-    for (const agg of productAggregates) {
-      const revenue = Number(agg._sum.total_price || 0);
-      const units = Number(agg._sum.quantity || 0);
-      totalRevenue += revenue;
-
-      const categories = productCategoryMap.get(agg.product_id as number) || [];
-      if (categories.length > 0) {
-        for (const cat of categories) {
-          const existing = categoryMap.get(cat.id) || {
-            name: cat.name,
-            units: 0,
-            revenue: 0,
-          };
-          existing.units += units;
-          existing.revenue += revenue;
-          categoryMap.set(cat.id, existing);
-        }
-      } else {
-        const existing = categoryMap.get(0) || {
-          name: 'Sin categoría',
-          units: 0,
-          revenue: 0,
-        };
-        existing.units += units;
-        existing.revenue += revenue;
-        categoryMap.set(0, existing);
-      }
-    }
-
-    const allResults = Array.from(categoryMap.entries())
-      .map(([id, data]) => ({
-        category_id: id,
-        category_name: data.name,
-        units_sold: data.units,
-        revenue: data.revenue,
-        percentage_of_total:
-          totalRevenue > 0 ? (data.revenue / totalRevenue) * 100 : 0,
+    const categoryRows = rows
+      .filter((row) => row.kind !== 'shipping')
+      .map((row) => ({
+        category_id: row.category_id ?? UNCATEGORIZED_CATEGORY_ID,
+        category_name: row.category_name ?? UNCATEGORIZED_CATEGORY_NAME,
+        units_sold: Number(row.units_sold ?? 0),
+        revenue: Number(row.revenue ?? 0),
+        attributable: true,
       }))
-      .sort((a, b) => b.revenue - a.revenue);
+      .sort(
+        (a, b) => b.revenue - a.revenue || a.category_id - b.category_id,
+      );
+    const shippingRevenue = rows
+      .filter((row) => row.kind === 'shipping')
+      .reduce((sum, row) => sum + Number(row.revenue ?? 0), 0);
+    // Shipping is part of the operating revenue but of no category: it is
+    // shown apart, last, and only when the period charged shipping.
+    const allRows =
+      round2(shippingRevenue) !== 0
+        ? [
+            ...categoryRows,
+            {
+              category_id: SHIPPING_CATEGORY_ID,
+              category_name: SHIPPING_CATEGORY_NAME,
+              units_sold: 0,
+              revenue: shippingRevenue,
+              attributable: false,
+            },
+          ]
+        : categoryRows;
+
+    const revenues = apportionCents(allRows.map((row) => row.revenue));
+    const shares = sharesOfTotal(revenues);
+    const allResults = allRows.map((row, index) => ({
+      category_id: row.category_id,
+      category_name: row.category_name,
+      units_sold: row.units_sold,
+      revenue: revenues[index],
+      percentage_of_total: shares[index],
+      attributable: row.attributable,
+      attribution_policy: CATEGORY_ATTRIBUTION_POLICY,
+    }));
 
     const isPaginated = query.page !== undefined && query.limit !== undefined;
     if (isPaginated) {

@@ -19,6 +19,7 @@ import { FiscalDocumentValidator } from '../../../store/invoicing/validators/fis
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
 import { SubscriptionFiscalController } from './subscription-fiscal.controller';
 import { SubscriptionFiscalListener } from './subscription-fiscal.listener';
+import { SubscriptionFiscalAlertsService } from './subscription-fiscal-alerts.service';
 import { SubscriptionFiscalService } from './subscription-fiscal.service';
 
 /**
@@ -114,6 +115,7 @@ import { PlatformInvoicePaymentsService } from './platform-invoice-payments.serv
     FiscalDocumentValidator,
     SubscriptionFiscalService,
     SubscriptionFiscalListener,
+    SubscriptionFiscalAlertsService,
     // MvpV1 providers (Phase B.5):
     // Servicio read-only de busqueda de tenants (ADR-7).
     PlatformTenantsService,

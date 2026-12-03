@@ -561,6 +561,10 @@ jobs:
           src/domains/store/inventory/adjustments/inventory-adjustments-bulk.service.spec.ts
           src/domains/store/inventory/shared/services/stock-level-manager-negative-available.spec.ts
           src/domains/store/inventory/shared/services/stock-level-manager.service.spec.ts
+          src/domains/store/inventory/shared/services/stock-level-manager-release-by-id.spec.ts
+          src/domains/store/inventory/shared/services/stock-level-manager-release-all-claim.spec.ts
+          src/domains/store/inventory/shared/services/order-stock-commit.service.spec.ts
+          src/domains/store/inventory/adjustments/product-reservations.service.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.b1-partial-kernel.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.recalculation.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.service.createnote.spec.ts
@@ -692,6 +696,7 @@ jobs:
           --include='**/pos/components/pos-manual-weight-modal.component.spec.ts'
           --include='**/pos/utils/manual-weigh.util.spec.ts'
           --include='**/pos/utils/line-units.util.spec.ts'
+          --include='**/pos/utils/pos-date-time.util.spec.ts'
           --include='**/pos/services/pos-payment.service.spec.ts'
           --include='**/pos/services/pos-scheduled-order.service.spec.ts'
           --include='**/pos/components/pos-scheduled-order-picker/pos-scheduled-order-picker.component.spec.ts'
@@ -738,6 +743,7 @@ jobs:
           --include='**/restaurant-ops/kds/components/kds-ticket-detail-modal/kds-ticket-detail-modal.addons.spec.ts'
           --include='**/restaurant-ops/kds/components/kitchen-confirm-modal/kitchen-confirm-modal.addons.spec.ts'
           --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.a11y.spec.ts'
+          --include='**/restaurant-ops/menus/pages/menu-builder-page/menu-builder-page.component.spec.ts'
           --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.component.spec.ts'
           --include='**/restaurant-ops/tables/services/tables-informal-notes.service.spec.ts'
           --include='**/manufacturing/orders/pages/order-detail-page/order-detail-page.component.spec.ts'
@@ -776,6 +782,9 @@ jobs:
           --include='**/workflows/services/workflow-live.service.spec.ts'
           --include='**/store/dashboard/utils/auto-rotator.util.spec.ts'
           --include='**/store/dashboard/components/channels-log-card/channels-log-card.component.spec.ts'
+          --include='**/store/dashboard/dashboard.component.spec.ts'
+          --include='**/analytics/pages/financial/profit-loss.component.spec.ts'
+          --include='**/store/shared/utils/analytics-load-error.util.spec.ts'
           --include='**/store/vex/state/vex-reminders.util.spec.ts'
           --include='**/store/vex/components/vex-log-sidebar/vex-log-sidebar.component.spec.ts'
           --include='**/store/vex/state/vex-chat.store.spec.ts'
@@ -802,10 +811,13 @@ jobs:
           --include='**/ecommerce/pages/account/order-detail/order-detail.component.spec.ts'
           --include='**/reports/services/reports-data.service.spec.ts'
           --include='**/reports/state/reports.effects.spec.ts'
+          --include='**/reports/services/report-data-adapter.service.spec.ts'
+          --include='**/reports/components/report-viewer/report-viewer.component.spec.ts'
           --include='**/reports/pages/support-documents/support-documents-report-page.component.spec.ts'
           --include='**/shared/directives/pull-to-refresh.directive.spec.ts'
           --include='**/reviews/review-summary.component.spec.ts'
           --include='**/products/utils/product.utils.spec.ts'
+          --include='**/products/components/product-reservations/product-reservations.component.spec.ts'
           --include='**/products/utils/variant-stock-requirements.util.spec.ts'
           --include='**/products/utils/variant-price-inheritance.util.spec.ts'
           --include='**/products/utils/sale-uom-principal.util.spec.ts'
@@ -817,6 +829,7 @@ jobs:
           --include='**/price-tier-form-page/price-tier-form-page.component.spec.ts'
           --include='**/customers/components/customer-modal/customer-modal.component.spec.ts'
           --include='**/customers/components/customer-list/crm-filters.util.spec.ts'
+          --include='**/customers/details/customer-details.component.spec.ts'
           --include='**/pos/utils/customer-tier-prompt.util.spec.ts'
           --include='**/pos/components/pos-customer-tier-modal.component.spec.ts'
           --include='**/orders/utils/order-customer-tier-prompt.util.spec.ts'
@@ -836,6 +849,7 @@ jobs:
           --include='**/store/settings/domains/components/domain-form-modal.component.spec.ts'
           --include='**/public/landing-page/landing-offer.component.spec.ts'
           --include='**/public/pricing/pricing.cycle.spec.ts'
+          --include='**/public/landing/help-center/help-center-faqs.spec.ts'
           --include='**/public/pricing/pricing.offers.spec.ts'
           --include='**/public/sectors/sector-pages.content.spec.ts'
           --include='**/public/implementation/implementation-page.component.spec.ts'
@@ -948,6 +962,12 @@ jobs:
           --include='**/shared/components/weekly-hours-editor/weekly-hours-editor.component.spec.ts'
           --include='**/store/reservations/components/schedule-management/weekly-schedule-editor/weekly-schedule-editor.component.spec.ts'
           --include='**/store/reservations/components/schedule-management/schedule-management.component.spec.ts'
+          --include='**/store/reservations/components/calendar/calendar-range.util.spec.ts'
+          --include='**/store/reservations/components/calendar/calendar-scroll.util.spec.ts'
+          --include='**/store/reservations/components/calendar/calendar-week-view/calendar-week-view.component.spec.ts'
+          --include='**/store/reservations/components/calendar/calendar-day-view/calendar-day-view.component.spec.ts'
+          --include='**/store/reservations/components/calendar/calendar-container/calendar-container.component.spec.ts'
+          --include='**/store/reservations/components/reservation-form-modal/reservation-form-modal.component.spec.ts'
           --include='**/store/scheduling/pages/agenda-shell/agenda-shell.component.spec.ts'
           --include='**/store/scheduling/agenda-access.guard.spec.ts'
           --include='**/store/scheduling/services/scheduling-api.service.spec.ts'
@@ -965,6 +985,7 @@ jobs:
           --include='**/reports/hotel-night-audit-access.spec.ts'
           --include='**/payment-requests/payment-requests-access.spec.ts'
           --include='**/analytics/components/analytics-shell/analytics-shell.component.spec.ts'
+          --include='**/analytics/utils/stock-movement-format.util.spec.ts'
           --include='**/reservations/utils/plan-pricing.util.spec.ts'
           --include='**/reservations/utils/plan-receipt.util.spec.ts'
           --include='**/reservations/utils/plan-tasks.util.spec.ts'
@@ -983,6 +1004,7 @@ jobs:
           --include='**/core/guards/auth.guard.spec.ts'
           --include='**/layouts/organization-admin/organization-admin-layout.component.spec.ts'
           --include='**/routes/private/api_partner.routes.spec.ts'
+          --include='**/organization/stores/utils/store-card-subtitle.util.spec.ts'
 
   mobile:
     name: Mobile

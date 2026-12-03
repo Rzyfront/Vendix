@@ -25,6 +25,9 @@ export const PLATFORM_ALERT_SEVERITIES: readonly PlatformAlertSeverity[] = [
  * - `queue_stalled`: cola con trabajo esperando y nadie que lo procese.
  * - `worker`: el worker dejó de dar latido.
  * - `incident`: incidente de QUI-1009 / QUI-1020 (`PlatformIncidentService`).
+ * - `fiscal`: facturación electrónica de suscripciones de la plataforma
+ *   (`SubscriptionFiscalAlertsService`): factura saltada, emisión fallida,
+ *   reintentos agotados o entidad fiscal de plataforma inconsistente.
  * - `test`: alerta de prueba disparada desde Superadmin.
  */
 export type PlatformAlertSource =
@@ -35,6 +38,7 @@ export type PlatformAlertSource =
   | 'queue_stalled'
   | 'worker'
   | 'incident'
+  | 'fiscal'
   | 'test';
 
 export type PlatformAlertStatus = 'open' | 'resolved';

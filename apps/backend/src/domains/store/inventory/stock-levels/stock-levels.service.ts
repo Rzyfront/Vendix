@@ -10,7 +10,7 @@ import {
   resolveLowStockAlertsScope,
   ResolvedInventoryScope,
 } from '../shared/helpers/pos-stock-scope.helper';
-import { resolveStockLevelLowStockThreshold } from '../shared/helpers/low-stock-threshold.helper';
+import { resolveStockLevelRowLowStockThreshold } from '../shared/helpers/low-stock-threshold.helper';
 import { syncDenormalizedProductStock } from '../shared/helpers/sync-product-stock.helper';
 import { deriveUoMSplit, UoMSplit } from '../shared/helpers/uom-display.helper';
 import { mergeStoreSettingsWithDefaults } from '../../settings/defaults/default-store-settings';
@@ -357,9 +357,10 @@ export class StockLevelsService {
     });
 
     return stockLevels.filter((stockLevel) => {
-      const threshold = resolveStockLevelLowStockThreshold(
+      const threshold = resolveStockLevelRowLowStockThreshold(
         settings,
         stockLevel,
+        stockLevel.products,
       );
       return Number(stockLevel.quantity_available ?? 0) <= threshold;
     });

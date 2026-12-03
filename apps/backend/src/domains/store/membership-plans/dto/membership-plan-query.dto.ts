@@ -1,5 +1,6 @@
 import { IsBoolean, IsInt, IsOptional, IsString, Min } from 'class-validator';
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 /**
  * Query DTO for the membership-plan list endpoint. Mirrors the standard
@@ -24,8 +25,6 @@ export class MembershipPlanQueryDto {
 
   @IsOptional()
   @IsBoolean()
-  @Transform(({ value }) =>
-    typeof value === 'string' ? value === 'true' : value,
-  )
+  @QueryBoolean()
   is_active?: boolean;
 }

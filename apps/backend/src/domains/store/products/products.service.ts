@@ -3997,6 +3997,19 @@ export class ProductsService {
   }
 
   async findOne(id: number) {
+    return this.loadProductDetail(id, { include_archived: false });
+  }
+
+  /**
+   * Lectura enriquecida del detalle. `findOne()` (GET público) oculta los
+   * archivados; solo `update()` la usa con `include_archived` para devolver
+   * el producto que acaba de archivar (QUI-1069). El alcance de tienda no
+   * cambia en ningún caso.
+   */
+  private async loadProductDetail(
+    id: number,
+    options: { include_archived: boolean },
+  ) {
     // Obtener contexto para aplicar scope automático
     const context = RequestContextService.getContext();
     // QUI-727 (A.1) / ADR-10 — proyección por rol: `cocina` no ve dinero.
@@ -4005,7 +4018,10 @@ export class ProductsService {
     const product = await this.prisma.products.findFirst({
       where: {
         id,
-        state: { not: ProductState.ARCHIVED }, // No mostrar productos archivados
+        // No mostrar productos archivados
+        ...(!options.include_archived && {
+          state: { not: ProductState.ARCHIVED },
+        }),
         // Aplicar scope de store_id a menos que sea super admin
         ...(!context?.is_super_admin && {
           store_id: context?.store_id,
@@ -5680,6 +5696,15 @@ export class ProductsService {
       // extra.
       if (options?.lean) {
         return { id: result.id, name: result.name, sku: result.sku };
+      }
+
+      // QUI-1069 — archivar desde Editar: `findOne()` oculta los archivados y
+      // respondía 404 aunque el cambio ya estaba guardado. Se relee el mismo
+      // detalle incluyendo archivados solo para este retorno.
+      if (result.state === ProductState.ARCHIVED) {
+        return await this.loadProductDetail(result.id, {
+          include_archived: true,
+        });
       }
 
       return await this.findOne(result.id);

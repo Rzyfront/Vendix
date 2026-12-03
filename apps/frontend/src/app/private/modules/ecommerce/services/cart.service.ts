@@ -235,6 +235,12 @@ export interface Cart {
    * banner by `<app-cart-promotions>` so the failure is no longer silent.
    */
   promotions_load_state?: 'ok' | 'degraded';
+  /**
+   * QUI-795: última modificación del carrito del backend (ISO). Con
+   * `cart_expiration_hours` marca cuándo vence el carrito con sesión. Opcional
+   * porque el carrito invitado lo guarda en localStorage, no aquí.
+   */
+  updated_at?: string | null;
 }
 
 /**
@@ -346,6 +352,17 @@ export class CartService {
    */
   private summary_seq = 0;
 
+  /** QUI-795: temporizador que vacía el carrito al llegar su vencimiento. */
+  private expiration_timer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * QUI-795: `updated_at` del carrito con sesión para el que ya se volvió a
+   * pedir el carrito al vencer. Evita un bucle de peticiones si el backend
+   * (reloj desfasado) todavía no lo considera vencido.
+   */
+  private expiration_refreshed_for: string | null = null;
+  /** Máximo plazo que admite `setTimeout` (2^31 - 1 ms ≈ 24,8 días). */
+  private static readonly MAX_TIMEOUT_MS = 2_147_483_647;
+
   constructor(
     private http: HttpClient,
     private domain_service: TenantFacade,
@@ -354,7 +371,115 @@ export class CartService {
     private currencyFormatService: CurrencyFormatService,
     private priceResolver: PriceResolverService,
   ) {
+    this.destroy_ref.onDestroy(() => this.clearExpirationTimer());
     this.initializeCart();
+  }
+
+  /**
+   * Único punto de escritura de la signal `cart`: además de emitir, reprograma
+   * el temporizador de vencimiento (QUI-795) con el estado recién escrito.
+   */
+  private setCart(cart: Cart): void {
+    this.cart.set(cart);
+    this.scheduleExpirationCheck();
+  }
+
+  /**
+   * QUI-795 — programa un temporizador al instante exacto en que vence el
+   * carrito (`updated_at + cart_expiration_hours`), para vaciarlo aunque la
+   * pestaña siga abierta y visible. Se reprograma en cada escritura del
+   * carrito y se cancela cuando queda vacío o sin expiración configurada.
+   *
+   * - Invitado: el `updated_at` sale de localStorage (lo escribe
+   *   `writeLocalCart`).
+   * - Con sesión: sale del `updated_at` que devuelve el backend; al vencer se
+   *   vuelve a pedir el carrito una sola vez y el backend lo purga al leerlo.
+   *
+   * Los navegadores frenan los temporizadores en pestañas de fondo; el
+   * `visibilitychange` del layout del storefront sigue de red de seguridad.
+   */
+  private scheduleExpirationCheck(): void {
+    this.clearExpirationTimer();
+
+    const expiresAt = this.getExpirationTime();
+    if (expiresAt === null) return;
+
+    // +1 ms porque el vencimiento se evalúa con `Date.now() > expiresAt`.
+    const delay = Math.min(
+      Math.max(expiresAt - Date.now(), 0) + 1,
+      CartService.MAX_TIMEOUT_MS,
+    );
+    this.expiration_timer = setTimeout(() => {
+      this.expiration_timer = null;
+      this.handleExpirationTimer();
+    }, delay);
+  }
+
+  private clearExpirationTimer(): void {
+    if (this.expiration_timer !== null) {
+      clearTimeout(this.expiration_timer);
+      this.expiration_timer = null;
+    }
+  }
+
+  /**
+   * Instante (ms) en que vence el carrito actual, o `null` si no hay nada que
+   * vigilar: sin expiración configurada, carrito vacío, carrito legacy sin
+   * `updated_at`, o carrito con sesión cuyo vencimiento ya se refrescó.
+   */
+  private getExpirationTime(): number | null {
+    const hours = this.getCartExpirationHours();
+    if (!hours) return null;
+
+    let updatedAt: string | null | undefined;
+    if (this.is_authenticated) {
+      const current = this.cart();
+      if (!current?.items?.length) return null;
+      updatedAt = current.updated_at;
+      if (updatedAt && updatedAt === this.expiration_refreshed_for) return null;
+    } else {
+      updatedAt = this.readStoredCartUpdatedAt();
+    }
+
+    if (!updatedAt) return null;
+    const updatedMs = new Date(updatedAt).getTime();
+    if (Number.isNaN(updatedMs)) return null;
+    return updatedMs + hours * 60 * 60 * 1000;
+  }
+
+  /** `updated_at` del carrito invitado guardado, si tiene líneas. */
+  private readStoredCartUpdatedAt(): string | null {
+    const stored = localStorage.getItem(this.local_storage_key);
+    if (!stored) return null;
+    try {
+      const parsed = JSON.parse(stored) as LocalCartItem[] | StoredLocalCart;
+      // Carrito legacy (array plano): no tiene fecha, sigue como hoy.
+      if (!parsed || Array.isArray(parsed)) return null;
+      return parsed.items?.length ? parsed.updated_at || null : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private handleExpirationTimer(): void {
+    const expiresAt = this.getExpirationTime();
+    if (expiresAt === null) return;
+
+    // Plazo limitado por `MAX_TIMEOUT_MS` (o reloj ajustado): aún no vence.
+    if (Date.now() <= expiresAt) {
+      this.scheduleExpirationCheck();
+      return;
+    }
+
+    if (this.is_authenticated) {
+      // Una sola relectura por `updated_at`: el backend purga al leer
+      // (`clearCartIfExpired`) y la respuesta vacía la UI. Sin sondeo.
+      this.expiration_refreshed_for = this.cart()?.updated_at ?? null;
+      this.getCart().subscribe({ error: () => undefined });
+      return;
+    }
+
+    this.purgeExpiredLocalCart();
   }
 
   private initializeCart() {
@@ -520,7 +645,7 @@ export class CartService {
                 item_count: cartItems.reduce((sum, i) => sum + i.quantity, 0),
                 items: cartItems,
               };
-              this.cart.set(this.normalizeCart(cart));
+              this.setCart(this.normalizeCart(cart));
               // Centrally enrich the cart signal with promotional discounts +
               // tier progress from the stateless summary endpoint (localStorage
               // carts are not persisted server-side).
@@ -752,7 +877,7 @@ export class CartService {
       item_count: 0,
       items: [],
     };
-    this.cart.set(cart);
+    this.setCart(cart);
   }
 
   private getLocalCart(): LocalCartItem[] {
@@ -974,7 +1099,7 @@ export class CartService {
       .pipe(
         tap((response: any) => {
           if (response.success) {
-            this.cart.set(this.normalizeCart(response.data));
+            this.setCart(this.normalizeCart(response.data));
             this.enrichCartWithSummary();
           }
         }),
@@ -1005,7 +1130,7 @@ export class CartService {
       .pipe(
         tap((response: any) => {
           if (response.success) {
-            this.cart.set(this.normalizeCart(response.data));
+            this.setCart(this.normalizeCart(response.data));
             this.enrichCartWithSummary();
             this.item_added_subject.next();
           }
@@ -1023,7 +1148,7 @@ export class CartService {
       .pipe(
         tap((response: any) => {
           if (response.success) {
-            this.cart.set(this.normalizeCart(response.data));
+            this.setCart(this.normalizeCart(response.data));
             this.enrichCartWithSummary();
           }
         }),
@@ -1045,7 +1170,7 @@ export class CartService {
       .pipe(
         tap((response: any) => {
           if (response.success) {
-            this.cart.set(this.normalizeCart(response.data));
+            this.setCart(this.normalizeCart(response.data));
             this.enrichCartWithSummary();
           }
         }),
@@ -1060,7 +1185,7 @@ export class CartService {
       .pipe(
         tap((response: any) => {
           if (response.success) {
-            this.cart.set(this.normalizeCart(response.data));
+            this.setCart(this.normalizeCart(response.data));
             this.enrichCartWithSummary();
           }
         }),
@@ -1098,7 +1223,7 @@ export class CartService {
       .pipe(
         tap((response: any) => {
           if (response.success) {
-            this.cart.set(this.normalizeCart(response.data));
+            this.setCart(this.normalizeCart(response.data));
             this.enrichCartWithSummary();
             // Limpiar localStorage INMEDIATAMENTE después de sincronizar
             localStorage.removeItem(this.local_storage_key);
@@ -1158,7 +1283,7 @@ export class CartService {
         (current.applied_promotions?.length ?? 0) > 0 ||
         (current.tier_progress?.length ?? 0) > 0;
       if (hasPromo) {
-        this.cart.set({
+        this.setCart({
           ...current,
           promotion_discount: 0,
           promotional_subtotal: current.subtotal,
@@ -1189,7 +1314,7 @@ export class CartService {
           const data = response?.data ?? response;
           const now = this.cart();
           if (!now || !data) return;
-          this.cart.set({
+          this.setCart({
             ...now,
             promotion_discount: Number(data.promotion_discount) || 0,
             promotional_subtotal:

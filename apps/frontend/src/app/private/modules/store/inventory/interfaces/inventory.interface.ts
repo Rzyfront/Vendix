@@ -970,3 +970,39 @@ export interface SupplierPayableRow {
     days_overdue: number;
     installment_info?: PayableInstallmentInfo | null;
 }
+
+// QUI-575 — Per-order active reservations of a product (read model).
+export type ProductReservationRefType =
+  | 'order'
+  | 'transfer'
+  | 'adjustment'
+  | 'layaway'
+  | 'dispatch_note';
+
+export interface ProductReservationRow {
+  id: number;
+  product_id: number;
+  product_variant_id: number | null;
+  variant_name: string | null;
+  location_id: number;
+  location_name: string | null;
+  quantity: number;
+  created_at: string | null;
+  expires_at: string | null;
+  reserved_for_type: ProductReservationRefType;
+  reserved_for_id: number;
+  reference_number: string | null;
+  customer_name: string | null;
+}
+
+export interface ProductReservationsSummary {
+  total_quantity: number;
+  reservation_count: number;
+  reference_count: number;
+  order_count: number;
+}
+
+export interface ProductReservationsResult {
+  rows: ProductReservationRow[];
+  summary: ProductReservationsSummary;
+}

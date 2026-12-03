@@ -47,7 +47,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
         <button
           class="action-btn draft-btn"
           (click)="saveDraft.emit()"
-          [disabled]="itemCount() === 0"
+          [disabled]="itemCount() === 0 || readOnly()"
           >
           <app-icon name="save" [size]="16"></app-icon>
           <span>Borrador</span>
@@ -55,7 +55,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
         <button
           class="action-btn create-btn"
           (click)="createOrder.emit()"
-          [disabled]="itemCount() === 0"
+          [disabled]="itemCount() === 0 || readOnly()"
           >
           <app-icon name="file-plus" [size]="16"></app-icon>
           <span>Crear</span>
@@ -65,7 +65,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
       <button
         class="action-btn receive-btn receive-btn-full"
         (click)="createAndReceive.emit()"
-        [disabled]="itemCount() === 0"
+        [disabled]="itemCount() === 0 || readOnly()"
         >
         <app-icon name="package-check" [size]="18"></app-icon>
         <span>Crear + Recibir</span>
@@ -304,6 +304,8 @@ export class PopMobileFooterComponent {
 
   readonly cartSummary = input<PopCartSummary | null>(null);
   readonly itemCount = input(0);
+  /** QUI-1078 — OC abierta de solo lectura: sin acciones que creen una OC. */
+  readonly readOnly = input(false);
 
   readonly viewOrder = output<void>();
   readonly saveDraft = output<void>();

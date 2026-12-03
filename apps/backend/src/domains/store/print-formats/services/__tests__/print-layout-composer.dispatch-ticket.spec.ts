@@ -124,4 +124,37 @@ describe('PrintLayoutComposerService — dispatch ticket courier_name', () => {
     expect(html).toContain('data-token="custom_variables.courier_name"');
     expect(html).toContain('{{ courier_name }}');
   });
+
+  // QUI-1022 — ruta y placa del transportador bajo "Despachado por".
+  // El pie genérico solo pinta la línea cuando el tiquete publicó
+  // `courier_name` (la planilla de ruta también publica `vehicle_plate`).
+  const withRoute = (vars: Record<string, string>): any => ({
+    ...baseData('Rafael Martinez'),
+    custom_variables: { courier_name: 'Rafael Martinez', ...vars },
+  });
+
+  it('10. footer con ruta y placa → "Ruta: <n> · Placa: <p>"', () => {
+    const html = renderFooter(
+      withRoute({ courier_name: 'Carlos Gómez', route_number: 'RUT-7', vehicle_plate: 'XYZ987' }),
+    );
+    expect(html).toContain('Despachado por: Carlos Gómez');
+    expect(html).toContain('Ruta: RUT-7 · Placa: XYZ987');
+  });
+
+  it('11. sección dispatch_ticket con ruta → pinta la línea de ruta', () => {
+    const html = renderTicket(withRoute({ route_number: 'RUT-7' }));
+    expect(html).toContain('Ruta: RUT-7');
+    expect(html).not.toContain('Placa:');
+  });
+
+  it('12. sin ruta → ninguna línea de ruta (salida histórica)', () => {
+    expect(renderFooter(baseData('Edga'))).not.toContain('dt-dispatch-route');
+    expect(renderTicket(baseData('Edga'))).not.toContain('dt-dispatch-route');
+  });
+
+  it('13. la ruta se escapa (nunca HTML crudo)', () => {
+    const html = renderFooter(withRoute({ route_number: '<b>x</b>' }));
+    expect(html).not.toContain('<b>x</b>');
+    expect(html).toContain('&lt;b&gt;');
+  });
 });
