@@ -1764,6 +1764,18 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Organization context required',
   },
+  // QUI-575: release of a single reservation by id (product detail).
+  INV_RESERVATION_FIND_001: {
+    code: 'INV_RESERVATION_FIND_001',
+    httpStatus: 404,
+    devMessage: 'Reservation not found in this store or no longer active',
+  },
+  INV_RESERVATION_RELEASE_001: {
+    code: 'INV_RESERVATION_RELEASE_001',
+    httpStatus: 409,
+    devMessage:
+      'Only order reservations can be released one by one; manage the others from their document',
+  },
   INV_STOCK_001: {
     code: 'INV_STOCK_001',
     httpStatus: 400,

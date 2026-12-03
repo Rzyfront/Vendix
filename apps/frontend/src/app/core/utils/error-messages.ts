@@ -416,6 +416,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // Inventory
   INV_FIND_001: 'Inventario no encontrado.',
+  INV_RESERVATION_FIND_001: 'La reserva ya no está activa o no pertenece a esta tienda.',
+  INV_RESERVATION_RELEASE_001: 'Solo las reservas de órdenes se liberan una por una. Las demás se gestionan desde su documento.',
   INV_CREATE_001: 'Error al crear el registro de inventario.',
   INV_VALIDATE_001: 'La validacion del inventario fallo.',
   INV_PERM_001: 'No tiene permisos para acceder al inventario.',

@@ -573,6 +573,20 @@ describe('OrderStockCommitService — descuento multi-ubicación', () => {
     expect(result.committedItemCount).toBe(1);
   });
 
+  it('QUI-575: culminar una orden cuya reserva se liberó (sin reservas activas) descuenta el stock igual', async () => {
+    // reservations = [] → la reserva de la orden fue liberada desde el producto.
+    setup(3, [{ location_id: 1, quantity_available: 10 }], []);
+
+    const result = await service.commitOrderDelivery(1, OPTS, txMock);
+
+    expect(stockLevelManagerMock.updateStock).toHaveBeenCalledTimes(1);
+    expect(stockLevelManagerMock.updateStock).toHaveBeenCalledWith(
+      expect.objectContaining({ product_id: 100, location_id: 1, quantity_change: -3 }),
+      txMock,
+    );
+    expect(result.committedItemCount).toBe(1);
+  });
+
   it('8+4 → venta de 13 sigue bloqueando con INV_STOCK_002 y `available: 12`', async () => {
     setup(13);
 

@@ -1484,6 +1484,94 @@ export class StockLevelManager {
   }
 
   /**
+   * QUI-575 — Libera UNA reserva activa por su id (herramienta administrativa
+   * del detalle de producto). Quita la protección: la fila pasa a `cancelled`
+   * y sus unidades vuelven a `quantity_available` de su bodega. No toca
+   * `quantity_on_hand`, ni otras filas de la misma referencia (otra línea de
+   * la misma orden con el mismo producto conserva su reserva), ni el flujo de
+   * consumo: si la orden se culmina después, `OrderStockCommitService`
+   * descuenta igual el stock con `updateStock`.
+   *
+   * La lectura pasa por el cliente scoped por tienda, así que una reserva de
+   * otra tienda u organización no se encuentra. Devuelve `null` cuando la
+   * reserva no existe en el scope o ya no está activa.
+   */
+  async releaseReservationById(
+    reservation_id: number,
+    tx?: Prisma.TransactionClient,
+  ): Promise<{
+    id: number;
+    product_id: number;
+    product_variant_id: number | null;
+    location_id: number;
+    quantity: number;
+  } | null> {
+    const execute = async (prisma: any) => {
+      const reservation = await prisma.stock_reservations.findFirst({
+        where: { id: reservation_id, status: 'active' },
+      });
+      if (!reservation) return null;
+
+      // Claim condicional: solo una liberación concurrente gana la fila.
+      const claimed = await prisma.stock_reservations.updateMany({
+        where: { id: reservation.id, status: 'active' },
+        data: { status: 'cancelled', updated_at: new Date() },
+      });
+      if (claimed.count === 0) return null;
+
+      const stock_level = await prisma.stock_levels.findFirst({
+        where: {
+          product_id: reservation.product_id,
+          product_variant_id: reservation.product_variant_id ?? null,
+          location_id: reservation.location_id,
+        },
+      });
+      if (stock_level) {
+        await prisma.$queryRaw`
+          SELECT id FROM stock_levels WHERE id = ${stock_level.id} FOR UPDATE
+        `;
+        const locked = await prisma.stock_levels.findFirst({
+          where: { id: stock_level.id },
+        });
+        if (locked) {
+          await prisma.stock_levels.update({
+            where: { id: locked.id },
+            data: {
+              quantity_reserved: Math.max(
+                0,
+                locked.quantity_reserved - reservation.quantity,
+              ),
+              quantity_available:
+                locked.quantity_available + reservation.quantity,
+              last_updated: new Date(),
+              updated_at: new Date(),
+            },
+          });
+        }
+      }
+
+      await this.syncProductStock(
+        prisma,
+        reservation.product_id,
+        reservation.product_variant_id ?? undefined,
+      );
+
+      return {
+        id: reservation.id,
+        product_id: reservation.product_id,
+        product_variant_id: reservation.product_variant_id ?? null,
+        location_id: reservation.location_id,
+        quantity: reservation.quantity,
+      };
+    };
+
+    if (tx) {
+      return execute(tx);
+    }
+    return this.prisma.$transaction(async (prisma) => execute(prisma));
+  }
+
+  /**
    * Libera TODAS las reservas activas de la organización (emergencia administrativa).
    */
   async releaseAllActiveReservations(
