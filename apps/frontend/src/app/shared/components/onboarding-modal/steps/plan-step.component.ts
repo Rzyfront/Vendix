@@ -159,8 +159,8 @@ const TRIAL_FEATURE_LIMIT = 6;
         } @else {
           @if (selected(); as plan) {
             <app-button
-              [variant]="mode() === 'pay-first' ? 'primary' : 'outline'"
-              [size]="mode() === 'pay-first' ? 'lg' : 'md'"
+              [variant]="mode() === 'trial-first' ? 'outline' : 'primary'"
+              [size]="mode() === 'trial-first' ? 'md' : 'lg'"
               [fullWidth]="true"
               (clicked)="pay()"
             >
@@ -169,7 +169,7 @@ const TRIAL_FEATURE_LIMIT = 6;
             </app-button>
           }
 
-          @if (mode() === 'pay-first') {
+          @if (mode() === 'pay-first' || mode() === 'direct') {
             <div class="text-center">
               <button
                 type="button"
@@ -217,11 +217,14 @@ export class PlanStepComponent {
   private readonly allPlans = signal<PublicPlan[]>([]);
   readonly cycle = signal<PlanIntentCycle | null>(null);
   private readonly selectedId = signal<string | null>(null);
-  private readonly source = signal<'pricing' | 'trial'>('trial');
+  private readonly source = signal<'pricing' | 'trial' | 'direct'>('direct');
 
-  /** Sellable plans only (same filter as the landing). */
+  /**
+   * Sellable plans only (same filter as the landing). The API plan is left out
+   * (P15 = A): it is only taken from its own link and has its own onboarding.
+   */
   private readonly sellable = computed(() =>
-    this.allPlans().filter((p) => isSellablePlan(p)),
+    this.allPlans().filter((p) => isSellablePlan(p) && !isApiPlan(p)),
   );
 
   readonly cycles = computed<PlanIntentCycle[]>(() => {
@@ -250,9 +253,16 @@ export class PlanStepComponent {
     return row && isApiPlan(row) ? row : null;
   });
 
-  readonly mode = computed<'api' | 'pay-first' | 'trial-first'>(() => {
+  /**
+   * api: plan de API (aliado). pay-first (a): llegó con un plan. trial-first
+   * (c): llegó de un botón de prueba. direct (b): registro directo, sin plan ni
+   * `intent`: planes sin marcar y «Quiero la prueba gratis» en texto pequeño.
+   */
+  readonly mode = computed<'api' | 'pay-first' | 'trial-first' | 'direct'>(() => {
     if (this.apiPlan()) return 'api';
-    return this.source() === 'pricing' ? 'pay-first' : 'trial-first';
+    const source = this.source();
+    if (source === 'pricing') return 'pay-first';
+    return source === 'trial' ? 'trial-first' : 'direct';
   });
 
   /** S10 — the trial has the same capabilities as «Vendix Impulsa». */
@@ -274,14 +284,14 @@ export class PlanStepComponent {
   constructor() {
     let intent = this.planIntent.read();
     this.intentRef.set(intent);
-    this.source.set(intent?.plan ? intent.source : 'trial');
+    this.source.set(this.sourceOf(intent));
 
     // The plan may have been chosen on another device (registered there,
     // verified the e-mail here): read the server copy before preselecting.
     const hydrated = this.planIntent.hydrateFromServer().then((fresh) => {
       intent = fresh;
       this.intentRef.set(fresh);
-      this.source.set(fresh?.plan ? fresh.source : 'trial');
+      this.source.set(this.sourceOf(fresh));
     });
 
     this.plansService.list$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
@@ -296,6 +306,14 @@ export class PlanStepComponent {
     });
   }
 
+  /** Variante del paso (S2): con plan → (a); `intent=trial` → (c); sin ninguno → (b). */
+  private sourceOf(
+    intent: ReturnType<PlanIntentService['read']>,
+  ): 'pricing' | 'trial' | 'direct' {
+    if (intent?.plan) return 'pricing';
+    return intent?.source === 'trial' ? 'trial' : 'direct';
+  }
+
   private preselect(intent: ReturnType<PlanIntentService['read']>): void {
     const sellable = this.sellable();
     const cycles = this.cycles();
@@ -306,8 +324,8 @@ export class PlanStepComponent {
     if (!cycles.includes(this.cycle() as PlanIntentCycle)) this.cycle.set(fallback);
     if (row) {
       this.selectedId.set(String(row.id));
-    } else if (this.source() === 'trial') {
-      // Trial-first visitors see the plans but nothing is preselected.
+    } else if (this.source() !== 'pricing') {
+      // Trial-first and direct visitors see the plans but nothing is preselected.
       this.selectedId.set(null);
     } else {
       this.selectedId.set(this.visiblePlans()[0] ? String(this.visiblePlans()[0].id) : null);
@@ -349,9 +367,13 @@ export class PlanStepComponent {
     this.continued.emit();
   }
 
-  /** S3 — skips payment; the default-plan trial already exists. */
+  /**
+   * S3 — skips payment; the default-plan trial already exists. A remembered plan
+   * is kept (S1): the reminder e-mail invites to finish that purchase. Without a
+   * plan there is nothing to remember, so the visit is forgotten.
+   */
   chooseTrial(): void {
-    this.planIntent.clearEverywhere();
+    if (!this.planIntent.read()?.plan) this.planIntent.clearEverywhere();
     this.continued.emit();
   }
 

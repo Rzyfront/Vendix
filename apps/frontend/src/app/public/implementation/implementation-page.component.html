@@ -18,7 +18,7 @@
     <a class="implementation-cta implementation-cta--primary" [href]="whatsappUrl" target="_blank" rel="noopener"
       >Cuéntanos cómo trabaja tu negocio</a
     >
-    <a class="implementation-cta" routerLink="/auth/register">Probar 14 días gratis</a>
+    <a class="implementation-cta" routerLink="/auth/register" [queryParams]="{ intent: 'trial' }">Probar 14 días gratis</a>
   </div>
 
   <section class="article-section" aria-labelledby="incluye">
@@ -105,7 +105,7 @@
       <a class="implementation-cta implementation-cta--primary" [href]="whatsappUrl" target="_blank" rel="noopener"
         >Cuéntanos cómo trabaja tu negocio</a
       >
-      <a class="implementation-cta" routerLink="/auth/register">Probar 14 días gratis</a>
+      <a class="implementation-cta" routerLink="/auth/register" [queryParams]="{ intent: 'trial' }">Probar 14 días gratis</a>
     </div>
   </section>
 </main>
