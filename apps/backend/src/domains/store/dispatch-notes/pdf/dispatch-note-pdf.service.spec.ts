@@ -1,5 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import { DispatchNotePdfService } from './dispatch-note-pdf.service';
+import { DISPATCH_TRANSPORTER_STOPS_SELECT } from '../utils/dispatch-transporter.util';
 import {
   DispatchNotePdfBuilder,
   DispatchNotePdfData,
@@ -78,6 +79,63 @@ describe('DispatchNotePdfService — courier_name (domiciliario) en el PDF', () 
 
     const data: DispatchNotePdfData = generateSpy.mock.calls[0][0];
     expect(data.courier_name).toBe('Edga');
+  });
+
+  it('QUI-1022: transportador con el resolvedor compartido (conductor interno)', async () => {
+    const generateSpy = mockBuilder();
+    prismaMock.dispatch_notes.findFirst.mockResolvedValue({
+      ...baseNote(),
+      dispatch_route_stops: [
+        {
+          status: 'released',
+          route: { route_number: 'RUT-OLD', status: 'completed', vehicle: null, driver_user: null, external_driver_name: 'Viejo' },
+        },
+        {
+          status: 'pending',
+          route: {
+            route_number: 'RUT-0007',
+            status: 'in_transit',
+            vehicle: { plate: 'XYZ987' },
+            driver_user: { first_name: 'Carlos', last_name: 'Gómez' },
+            external_driver_name: 'Ignorado',
+          },
+        },
+      ],
+    });
+
+    await service.generatePdf(220);
+
+    const data: DispatchNotePdfData = generateSpy.mock.calls[0][0];
+    expect(data.transporter).toEqual({
+      route_number: 'RUT-0007',
+      vehicle_plate: 'XYZ987',
+      driver_name: 'Carlos Gómez',
+    });
+    const include = prismaMock.dispatch_notes.findFirst.mock.calls[0][0].include;
+    expect(include.dispatch_route_stops).toBe(DISPATCH_TRANSPORTER_STOPS_SELECT);
+  });
+
+  it('QUI-1022: conductor externo y sin paradas → externo / sin transportador', async () => {
+    const generateSpy = mockBuilder();
+    prismaMock.dispatch_notes.findFirst.mockResolvedValueOnce({
+      ...baseNote(),
+      dispatch_route_stops: [
+        {
+          status: 'pending',
+          route: { route_number: 'RUT-9', status: 'planned', vehicle: null, driver_user: null, external_driver_name: 'Transportes Ruiz' },
+        },
+      ],
+    });
+    await service.generatePdf(220);
+    expect(generateSpy.mock.calls[0][0].transporter).toEqual({
+      route_number: 'RUT-9',
+      vehicle_plate: null,
+      driver_name: 'Transportes Ruiz',
+    });
+
+    prismaMock.dispatch_notes.findFirst.mockResolvedValueOnce(baseNote());
+    await service.generatePdf(220);
+    expect(generateSpy.mock.calls[1][0].transporter).toBeUndefined();
   });
 
   it('ausenta courier_name cuando es NULL (PDF idéntico al actual)', async () => {

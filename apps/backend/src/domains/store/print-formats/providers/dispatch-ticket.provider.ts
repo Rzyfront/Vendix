@@ -18,6 +18,10 @@ import {
   formatStoreTime,
   resolveStoreTimezone,
 } from '../../../../common/utils/store-timezone.util';
+import {
+  DISPATCH_TRANSPORTER_STOPS_SELECT,
+  resolveDispatchTransporter,
+} from '../../dispatch-notes/utils/dispatch-transporter.util';
 
 /**
  * CP-DTLP-20260827 — Tiquete de Despacho (dispatch_ticket).
@@ -92,6 +96,8 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
           take: 1,
           include: {
             dispatch_note_items: true,
+            // QUI-1022 — misma fuente del transportador que la remisión.
+            dispatch_route_stops: DISPATCH_TRANSPORTER_STOPS_SELECT,
           },
         },
       },
@@ -207,6 +213,11 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
         // que el propio sample ya rellena. Mantener los mapas en paralelo era
         // dos copias de la misma verdad que se desincronizan fácil.
         ordered_qty_by_sku: { 'SKU-001': 2, 'SKU-002': 1, 'SKU-003': 3 },
+        // QUI-1022 — transportador de ejemplo para la vista previa del editor.
+        courier_name: 'Carlos Gómez',
+        driver_name: 'Carlos Gómez',
+        route_number: 'RUT-0001',
+        vehicle_plate: 'ABC123',
       },
     } as unknown as StandardPrintDataModel;
   }
@@ -220,7 +231,10 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
       { token: '{{ items.product_name }}', path: 'items[].product_name', description: 'Nombre del producto despachado', example: 'Camiseta Polo Azul' },
       { token: '{{ items.ordered_qty }}', path: 'items[].quantity', description: 'Cantidad pedida (de la orden)', example: '3' },
       { token: '{{ items.dispatched_qty }}', path: 'items[].dispatched_qty', description: 'Cantidad despachada (del último despacho)', example: '2' },
-      { token: '{{ courier_name }}', path: 'custom_variables.courier_name', description: 'Domiciliario de la entrega rápida (última remisión no anulada)', example: 'Juan Pérez' },
+      { token: '{{ courier_name }}', path: 'custom_variables.courier_name', description: 'Quien lleva el pedido: conductor de la ruta o, sin ruta, domiciliario de la entrega rápida', example: 'Juan Pérez' },
+      { token: '{{ driver_name }}', path: 'custom_variables.driver_name', description: 'Conductor de la ruta (interno o externo), igual que la remisión', example: 'Carlos Gómez' },
+      { token: '{{ route_number }}', path: 'custom_variables.route_number', description: 'Número de la ruta de despacho', example: 'RUT-0001' },
+      { token: '{{ vehicle_plate }}', path: 'custom_variables.vehicle_plate', description: 'Placa del vehículo de la ruta', example: 'ABC123' },
       { token: '{{ store.name }}', path: 'store.name', description: 'Nombre comercial de la tienda', example: 'Tienda Principal' },
     ];
   }
@@ -286,6 +300,20 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
     // Construir un índice sku -> dispatched_qty a partir del último despacho
     // no anulado, para mezclarlo en cada item de la orden.
     const latestDispatch = (order.dispatch_notes || [])[0] as any | undefined;
+
+    // QUI-1022 — transportador de la última remisión con el MISMO resolvedor
+    // que el PDF de la remisión (parada no liberada de ruta no anulada).
+    const transporter = resolveDispatchTransporter(
+      latestDispatch?.dispatch_route_stops,
+    );
+    const handwrittenCourier =
+      typeof latestDispatch?.courier_name === 'string' &&
+      latestDispatch.courier_name.trim()
+        ? latestDispatch.courier_name.trim()
+        : undefined;
+    // Conductor de la ruta primero; sin conductor de ruta, el domiciliario
+    // escrito a mano (QUI-820) gana como antes.
+    const effectiveCourier = transporter?.driver_name || handwrittenCourier;
 
     const items: StandardPrintItem[] = (order.order_items || []).map(
       (it: any, idx: number) => {
@@ -414,15 +442,20 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
           if (it.variant_sku) acc[it.variant_sku] = it.quantity;
           return acc;
         }, {}),
-        // Plan despacho-rapido-domiciliario (paso 3): domiciliario de la
-        // ÚLTIMA remisión no anulada de la orden — la misma fuente que ya usa
-        // este provider para `dispatched_qty`. `courier_name` es columna escalar
-        // de `dispatch_notes`, así que el `include` de arriba ya la trae sin
-        // necesidad de select explícito. Sin nombre no se publica (nunca vacío:
-        // el consumidor pinta la línea solo cuando hay valor).
-        ...(typeof latestDispatch?.courier_name === 'string' &&
-        latestDispatch.courier_name.trim()
-          ? { courier_name: latestDispatch.courier_name.trim() }
+        // Plan despacho-rapido-domiciliario (paso 3) + QUI-1022: quien lleva
+        // el pedido. Conductor de la ruta activa de la ÚLTIMA remisión no
+        // anulada; sin él, el domiciliario escrito a mano. Sin nombre no se
+        // publica (nunca vacío: el consumidor pinta la línea solo con valor).
+        ...(effectiveCourier ? { courier_name: effectiveCourier } : {}),
+        // QUI-1022 — datos de la ruta, opcionales y ausentes sin ruta activa.
+        ...(transporter?.driver_name
+          ? { driver_name: transporter.driver_name }
+          : {}),
+        ...(transporter?.route_number
+          ? { route_number: transporter.route_number }
+          : {}),
+        ...(transporter?.vehicle_plate
+          ? { vehicle_plate: transporter.vehicle_plate }
           : {}),
       },
     };
