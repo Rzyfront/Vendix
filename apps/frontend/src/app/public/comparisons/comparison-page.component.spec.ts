@@ -134,10 +134,10 @@ describe('ComparisonPageComponent metadata on the marketing host (SEO-OPS-30)', 
 describe('Comparison page flag in production (SEO-OPS-30)', () => {
   it('turns comparisonPageEnabled on in environment.ts', () => {
     expect(environment.comparisonPageEnabled).toBeTrue();
-    expect(COMPARISON_PAGE_ENABLED).toBeFalse();
+    expect(COMPARISON_PAGE_ENABLED).toBeTrue();
   });
 
-  it('does not register the comparison route while the flag is off', () => {
-    expect(vendixLandingPublicRoutes.some((route) => route.path === COMPARISON_PAGE_PATH)).toBeFalse();
+  it('registers the comparison route now that the flag is on', () => {
+    expect(vendixLandingPublicRoutes.some((route) => route.path === COMPARISON_PAGE_PATH)).toBeTrue();
   });
 });
