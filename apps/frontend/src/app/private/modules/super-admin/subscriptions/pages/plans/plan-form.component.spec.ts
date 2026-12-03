@@ -221,4 +221,60 @@ describe('PlanFormComponent: Límites de Flujos (P7.1)', () => {
       expect(payload['auto_accounting_enabled']).toBeFalse();
     });
   });
+
+  describe('PR A planes: impuesto, términos y plan de API', () => {
+    it('un plan nuevo arranca exento, sin términos y sin plan de API, y los envía', () => {
+      const cmp = setup(null);
+      expect(cmp.form.controls.tax_rate_pct.value).toBe(0);
+      expect(cmp.form.controls.terms_text.value).toBe('');
+      expect(cmp.form.controls.is_api_plan.value).toBeFalse();
+      cmp.form.patchValue({ code: 'nuevo', name: 'Nuevo' });
+      cmp.onSubmit();
+      const payload = service.createPlan.calls.mostRecent().args[0] as Record<string, unknown>;
+      expect(payload['tax_rate_pct']).toBe(0);
+      expect(payload['terms_text']).toBe('');
+      expect(payload['is_api_plan']).toBeFalse();
+    });
+
+    it('carga los valores guardados y guarda lo que el admin cambia', () => {
+      const cmp = setup(
+        '7',
+        stored({ tax_rate_pct: 0, terms_text: 'Términos v1', terms_version: 1, is_api_plan: false }),
+      );
+      expect(cmp.form.controls.terms_text.value).toBe('Términos v1');
+      expect(cmp.termsVersion()).toBe(1);
+      cmp.form.patchValue({ tax_rate_pct: 19, terms_text: 'Términos v2', is_api_plan: true });
+      cmp.onSubmit();
+      const payload = service.updatePlan.calls.mostRecent().args[1] as Record<string, unknown>;
+      expect(payload['tax_rate_pct']).toBe(19);
+      expect(payload['terms_text']).toBe('Términos v2');
+      expect(payload['is_api_plan']).toBeTrue();
+    });
+
+    it('un plan de API se guarda con la IA apagada (plan de IA y capacidades)', () => {
+      const cmp = setup('7', stored({ is_ai_plan: true, is_api_plan: false }));
+      cmp.form.patchValue({ is_api_plan: true });
+      cmp.onSubmit();
+      const payload = service.updatePlan.calls.mostRecent().args[1] as Record<string, any>;
+      expect(payload['is_api_plan']).toBeTrue();
+      expect(payload['is_ai_plan']).toBeFalse();
+      expect(payload['ai_entitlements'].length).toBeGreaterThan(0);
+      expect(payload['ai_entitlements'].every((r: any) => r.enabled === false)).toBeTrue();
+    });
+
+    it('un plan que no es de API conserva su IA', () => {
+      const cmp = setup('7', stored({ is_ai_plan: true, is_api_plan: false }));
+      cmp.onSubmit();
+      const payload = service.updatePlan.calls.mostRecent().args[1] as Record<string, any>;
+      expect(payload['is_ai_plan']).toBeTrue();
+      expect(payload['ai_entitlements'].some((r: any) => r.enabled === true)).toBeTrue();
+    });
+
+    it('un impuesto fuera de 0-100 no se guarda', () => {
+      const cmp = setup('7', stored());
+      cmp.form.controls.tax_rate_pct.setValue(120);
+      cmp.onSubmit();
+      expect(service.updatePlan).not.toHaveBeenCalled();
+    });
+  });
 });

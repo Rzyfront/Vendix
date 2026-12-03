@@ -1083,6 +1083,14 @@ export function orderEventLabel(
     const number = evt.payload?.['invoice_number'];
     return number ? `Factura emitida — ${number}` : 'Factura emitida';
   }
+  if (evt.event_type === 'bookings_auto_released') {
+    const ids = evt.payload?.['booking_ids'];
+    const count = Array.isArray(ids) ? ids.length : 0;
+    const what = count === 1 ? 'Reserva liberada' : `${count} reservas liberadas`;
+    return evt.payload?.['reason'] === 'abandoned_plan_booking'
+      ? `${what} por falta de pago`
+      : `${what} al cancelar el pedido`;
+  }
   if (evt.event_type === 'kitchen_fired') {
     const base =
       evt.payload?.['resend'] === true

@@ -112,6 +112,26 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
                 </h2>
                 <p class="text-text-primary">{{ concurrentSessionsLabel() }}</p>
               </div>
+              <div>
+                <h2 class="text-sm font-medium text-text-secondary mb-1">Impuesto</h2>
+                <p class="text-text-primary" data-testid="plan-tax-rate">
+                  {{ formatTaxRate(plan()!.tax_rate_pct) }}
+                </p>
+              </div>
+              <div>
+                <h2 class="text-sm font-medium text-text-secondary mb-1">Plan de API</h2>
+                <p class="text-text-primary" data-testid="plan-api-plan">
+                  {{ plan()!.is_api_plan ? 'Sí' : 'No' }}
+                </p>
+              </div>
+              <div>
+                <h2 class="text-sm font-medium text-text-secondary mb-1">
+                  Términos y condiciones
+                </h2>
+                <p class="text-text-primary" data-testid="plan-terms">
+                  {{ plan()!.terms_text ? 'Versión ' + plan()!.terms_version : 'Sin términos' }}
+                </p>
+              </div>
             </div>
 
             <div>
@@ -425,6 +445,16 @@ export class PlanDetailComponent {
       },
       error: () => this.loading.set(false),
     });
+  }
+
+  /**
+   * Plan tax as a short percentage: `19 %`, `5,5 %`, `0 % (exento)`. The API
+   * serializes the Decimal as a string ("19.00"), so it is parsed first.
+   */
+  formatTaxRate(value: number | string | null | undefined): string {
+    const rate = Number(value ?? 0);
+    if (!Number.isFinite(rate) || rate === 0) return '0 % (exento)';
+    return `${rate.toLocaleString('es-CO', { maximumFractionDigits: 2 })} %`;
   }
 
   formatFeatureKey(key: string): string {

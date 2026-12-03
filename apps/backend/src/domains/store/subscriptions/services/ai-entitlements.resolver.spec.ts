@@ -275,6 +275,34 @@ describe('AIEntitlementsResolverService (T10)', () => {
     expect(redis.set).toHaveBeenCalledWith('sub:entitlements:7', expect.any(String), 'EX', 60);
   });
 
+  it('cuotas-ia-planes: a trial plan reflects Vendix Impulsa and Vex/Vexi are always on (R31, R32, R34)', async () => {
+    const impulsaRows = legacyFlagsToAIEntitlements(FULL_FLAGS).map((r) => ({
+      ...r,
+      enabled: r.capability_key === 'agent' ? false : r.enabled,
+      cap_value: r.cap_value === null ? null : BigInt(r.cap_value),
+    }));
+    const { service, prisma } = build({
+      state: 'trial',
+      plan_id: 1,
+      paid_plan_id: null,
+      promotional_applied_at: null,
+      plan: planRow({ id: 1, code: 'trial-default', is_default: true, ai_entitlements: [] }),
+      paid_plan: null,
+      promotional_plan: null,
+      partner_override: null,
+    });
+    (prisma as any).subscription_plans = {
+      findMany: jest.fn().mockResolvedValue([
+        planRow({ id: 50, code: 'vendix-impulsa', billing_cycle: 'monthly', ai_entitlements: impulsaRows }),
+      ]),
+    };
+    const resolved = await service.resolveForStore(7);
+    expect(resolved.planId).toBe(50);
+    expect(resolved.baseSource).toBe('table');
+    expect(byId(resolved.rows)['vex.agent'].enabled).toBe(true);
+    expect(byId(resolved.rows)['vexi.agent'].enabled).toBe(true);
+  });
+
   it('falls back to the legacy JSON when the plan has no rows yet', async () => {
     const { service } = build({
       state: 'trial',

@@ -375,6 +375,16 @@ const REQUIRED_COLUMNS = [
   // Cuotas de IA · T5 (20270119110000): cada paso de IA de un flujo escribe su
   // costo; el reporte de costos de Súper Admin lo lee.
   'workflow_ai_usage.cost_usd',
+  // cuotas-ia-planes F1 — bolsa de IA por plan (20270121090000): todo SELECT
+  // de subscription_plans nombra estas columnas y el gate de IA las lee.
+  'subscription_plans.ai_tier',
+  'subscription_plans.ai_monthly_tokens',
+  // PR A planes — impuesto, términos y plan de API (20270121100000): todo
+  // SELECT de subscription_plans nombra estas columnas.
+  'subscription_plans.tax_rate_pct',
+  'subscription_plans.terms_text',
+  'subscription_plans.terms_version',
+  'subscription_plans.is_api_plan',
 ];
 
 /** Tablas cuya ausencia completa es igual de fatal. */
@@ -404,6 +414,10 @@ const REQUIRED_TABLES = [
   'service_plan_booking_tasks',
   // QUI-658 — Web Push del feed de plataforma (20270114100000).
   'platform_push_subscriptions',
+  // Cuotas de IA T7 — recarga paga de tokens (20270119100000).
+  'store_ai_topups',
+  // PR A planes — aceptación de términos en el checkout (20270121100000).
+  'subscription_terms_acceptances',
 ];
 
 /** Tipos enum que el schema referencia y la base debe conocer. */

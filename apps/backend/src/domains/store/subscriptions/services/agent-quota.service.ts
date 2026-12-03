@@ -86,28 +86,12 @@ interface MeterDefinition {
 }
 
 /**
- * The counters each meter reads. Messages and Vex tokens are the counters the
- * gate already writes (`ai:quota:{store}:streaming_chat:{day}` for Vexi,
- * `vex_agent` extras for Vex); voice and Vexi tokens are new per-agent counters.
+ * The counters each meter reads. Only the reading aloud stays per agent:
+ * messages and tokens are measured by the store's single AI pool
+ * (cuotas-ia-planes R19, R22; `AiPoolService`).
  */
 const METERS: Record<QuotaAgentKey, MeterDefinition[]> = {
   vex: [
-    {
-      capability: 'agent',
-      kind: 'messages',
-      label: 'Mensajes',
-      unit: 'messages',
-      period: 'daily',
-      key: (s, p) => `ai:quota:${s}:vex_agent:daily_messages:${p}`,
-    },
-    {
-      capability: 'model_tokens',
-      kind: 'tokens',
-      label: 'Tokens del modelo',
-      unit: 'tokens',
-      period: 'monthly',
-      key: (s, p) => `ai:quota:${s}:vex_agent:monthly_tokens:${p}`,
-    },
     {
       capability: 'voice_readout',
       kind: 'voice_seconds',
@@ -120,22 +104,6 @@ const METERS: Record<QuotaAgentKey, MeterDefinition[]> = {
   ],
   vexi: [
     {
-      capability: 'agent',
-      kind: 'messages',
-      label: 'Mensajes',
-      unit: 'messages',
-      period: 'daily',
-      key: (s, p) => `ai:quota:${s}:streaming_chat:${p}`,
-    },
-    {
-      capability: 'model_tokens',
-      kind: 'tokens',
-      label: 'Tokens del modelo',
-      unit: 'tokens',
-      period: 'monthly',
-      key: (s, p) => agentCounterKey(s, 'vexi', 'tokens', p),
-    },
-    {
       capability: 'voice_readout',
       kind: 'voice_seconds',
       label: 'Lectura en voz',
@@ -147,7 +115,7 @@ const METERS: Record<QuotaAgentKey, MeterDefinition[]> = {
   ],
 };
 
-type AgentCounter = 'voice_ms' | 'tokens';
+type AgentCounter = 'voice_ms';
 
 function agentCounterKey(
   storeId: number,
@@ -273,16 +241,6 @@ export class AgentQuotaService {
     requestId: string,
   ): Promise<void> {
     await this.consume(storeId, agent, 'voice_ms', milliseconds, requestId);
-  }
-
-  /** Adds model tokens to the agent's own monthly counter (Vexi, T14). */
-  async consumeAgentTokens(
-    storeId: number,
-    agent: QuotaAgentKey,
-    tokens: number,
-    requestId: string,
-  ): Promise<void> {
-    await this.consume(storeId, agent, 'tokens', tokens, requestId);
   }
 
   /**

@@ -44,8 +44,18 @@ interface PlanWithEntitlements {
   }>;
 }
 
+import {
+  TRIAL_MIRROR_ORDER_BY,
+  TRIAL_MIRROR_WHERE,
+  isTrialPlan,
+  pickTrialMirror,
+} from '../types/trial-mirror';
+import { withAgentRowsOn } from '../types/agents-always-on';
+
 const PLAN_SELECT = {
   id: true,
+  code: true,
+  is_default: true,
   ai_feature_flags: true,
   ai_entitlements: {
     select: {
@@ -93,6 +103,21 @@ export class AIEntitlementsResolverService {
       this.logger.warn(
         `Failed to invalidate AI entitlements cache for store ${storeId}: ${(err as Error).message}`,
       );
+    }
+  }
+
+  /** Active Vendix Impulsa row a trial reflects (S9); `null` when none. */
+  private async findTrialMirror() {
+    try {
+      const rows = await this.prisma.subscription_plans.findMany({
+        where: TRIAL_MIRROR_WHERE,
+        orderBy: TRIAL_MIRROR_ORDER_BY,
+        take: 10,
+        select: { ...PLAN_SELECT, billing_cycle: true },
+      });
+      return pickTrialMirror(rows);
+    } catch {
+      return null;
     }
   }
 
@@ -148,8 +173,14 @@ export class AIEntitlementsResolverService {
       };
     }
 
-    const base = this.planEntitlements(effectivePlan);
-    let rows = base.rows;
+    // cuotas-ia-planes S9 (R31, R34): a trial plan reflects Vendix Impulsa.
+    const capabilityPlan = isTrialPlan(effectivePlan)
+      ? ((await this.findTrialMirror()) ?? effectivePlan)
+      : effectivePlan;
+    const base = this.planEntitlements(capabilityPlan);
+    // cuotas-ia-planes S10 (R32): Vex and Vexi are on in every plan; their
+    // limit is the store's AI token pool. Partner restrictions still apply.
+    let rows = withAgentRowsOn(base.rows);
 
     const patch = partnerOverrideToPatch(
       sub.partner_override?.feature_overrides ?? null,
@@ -170,7 +201,7 @@ export class AIEntitlementsResolverService {
     return {
       found: true,
       storeId,
-      planId: effectivePlan.id,
+      planId: capabilityPlan.id,
       rows,
       baseSource: base.source,
       partnerRestricted: patch.length > 0,

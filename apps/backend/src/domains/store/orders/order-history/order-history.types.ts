@@ -22,7 +22,12 @@ export type OrderEventType =
   | 'invoice_issued'
   /** Platos enviados a cocina (fire o resend). Payload: `ticket_ids`,
    * `order_item_ids`, `kds_ids`, y `resend: true` (+ `reason`) en reenvíos. */
-  | 'kitchen_fired';
+  | 'kitchen_fired'
+  /** Reservas del pedido liberadas por un camino automático (job de planes
+   * abandonados o cancelación automática del pedido por pago fallido).
+   * Payload: `booking_ids`, `reason`. Solo esas vuelven con un pago tardío
+   * («El pago gana siempre», #1512). */
+  | 'bookings_auto_released';
 
 /**
  * Origen del cambio. Determina `actor_source` cuando el llamador no puede

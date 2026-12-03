@@ -97,6 +97,7 @@ import {
 } from './agent-execution.contract';
 import { RequestContextService } from '../common/context/request-context.service';
 import { SubscriptionAccessService } from '../domains/store/subscriptions/services/subscription-access.service';
+import { AiPoolService } from '../domains/store/subscriptions/services/ai-pool.service';
 import { ErrorCodes, VendixHttpException } from '../common/errors';
 import { VexiUiChannelService } from '../domains/store/vexi/vexi-ui-channel.service';
 import { PROPOSE_PLAN_TOOL } from './tools/domains/planning.tools';
@@ -715,6 +716,8 @@ export class AIAgentService {
     // F10/T65b: both are needed to OFFER `run_code`; either missing = never offered.
     @Optional() private readonly entitlements?: AIEntitlementsResolverService,
     @Optional() private readonly codeModeBridge?: CodeModeBridgeService,
+    // cuotas-ia-planes: the store's single AI token pool (gate before the turn).
+    @Optional() private readonly aiPool?: AiPoolService,
   ) {}
 
   /**
@@ -737,82 +740,6 @@ export class AIAgentService {
       !response.tool_calls?.length &&
       !response.usage?.totalTokens
     );
-  }
-
-  /**
-   * R3-A — topes `daily_messages_cap` y `monthly_tokens_cap` de `vex_agent`,
-   * antes de la primera llamada al proveedor. Verifica ambos y, si pasan,
-   * consume 1 mensaje del contador diario. Con `degradation: 'block'` un cap
-   * agotado corta el turno con el mismo error de cuota que el resto
-   * (`SUBSCRIPTION_006`); sin `block` solo se registra. Sin tienda (interno)
-   * no hay metering.
-   */
-  private async enforceVexTurnCaps(storeId: number | undefined): Promise<void> {
-    if (!storeId) return;
-    const [daily, tokens] = await Promise.all([
-      this.subscriptionAccess.checkExtraQuota(
-        storeId,
-        'vex_agent',
-        'daily_messages',
-      ),
-      this.subscriptionAccess.checkExtraQuota(
-        storeId,
-        'vex_agent',
-        'monthly_tokens',
-      ),
-    ]);
-    for (const [counter, status] of [
-      ['daily_messages', daily],
-      ['monthly_tokens', tokens],
-    ] as const) {
-      if (!status.exceeded) continue;
-      this.logger.warn(
-        JSON.stringify({
-          event: 'VEX_CAP_EXCEEDED',
-          storeId,
-          counter,
-          cap: status.cap,
-          used: status.used,
-          degradation: status.degradation,
-        }),
-      );
-      if (status.degradation === 'block') {
-        throw new VendixHttpException(ErrorCodes.SUBSCRIPTION_006, undefined, {
-          feature: 'vex_agent',
-          counter,
-          cap: status.cap,
-          used: status.used,
-        });
-      }
-    }
-    await this.subscriptionAccess.consumeExtraQuota(
-      storeId,
-      'vex_agent',
-      'daily_messages',
-      1,
-      `${RequestContextService.getRequestId() ?? `internal-${randomUUID()}`}:vex-msg`,
-    );
-  }
-
-  /** R3-A — suma los tokens del turno al contador mensual de `vex_agent`. */
-  private async consumeVexTurnTokens(
-    storeId: number | undefined,
-    tokens: number,
-  ): Promise<void> {
-    if (!storeId || !(tokens > 0)) return;
-    try {
-      await this.subscriptionAccess.consumeExtraQuota(
-        storeId,
-        'vex_agent',
-        'monthly_tokens',
-        tokens,
-        `${RequestContextService.getRequestId() ?? `internal-${randomUUID()}`}:vex-tokens`,
-      );
-    } catch (err) {
-      this.logger.warn(
-        `VEX_TOKENS_CONSUMED failed for store=${storeId}: REDACTED_ERROR`,
-      );
-    }
   }
 
   /**
@@ -2648,12 +2575,12 @@ export class AIAgentService {
     // screen latency, not the model's work, so it must not eat the turn budget.
     let waitedMs = 0;
 
-    // R3-A: vex caps gate the turn BEFORE the first provider call. Outside the
-    // try on purpose: a cap breach is a quota error the caller surfaces, not a
-    // loop failure to narrate.
-    if (isVex) {
-      await this.enforceVexTurnCaps(context?.store_id);
-    }
+    // cuotas-ia-planes (S1, S3): the store's AI token pool gates the turn
+    // BEFORE the first provider call, for every agent (it replaces the old
+    // per-assistant caps, R22). Outside the try on purpose: a full window is
+    // a quota error the caller surfaces, not a loop failure to narrate. The
+    // engine checks it again on every provider call and adds the tokens.
+    await this.aiPool?.assertAvailable(context?.store_id);
 
     // One tool-free inference that turns what the loop already gathered into
     // words for the person. Shared by the two ways a turn can reach its end
@@ -5250,11 +5177,6 @@ export class AIAgentService {
       };
     } finally {
       deadline?.dispose();
-      // R3-A: tokens (input + output) of the whole turn, whichever way it
-      // ended, into the monthly counter. Never throws.
-      if (isVex) {
-        await this.consumeVexTurnTokens(context?.store_id, totalTokens);
-      }
     }
   }
 }

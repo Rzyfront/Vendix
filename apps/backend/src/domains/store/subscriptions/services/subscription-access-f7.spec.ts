@@ -100,11 +100,9 @@ describe('SubscriptionAccessService — F7 usage + upgrade suggestion', () => {
 
       const snap = await service.getAIUsageSnapshot(7);
 
-      expect(snap.streaming_chat).toEqual({
-        used: 12,
-        cap: 50,
-        period: 'daily',
-      });
+      // cuotas-ia-planes (R22): the daily messages cap is retired; the
+      // store's AI pool measures every token instead.
+      expect(snap.streaming_chat).toBeUndefined();
       expect(snap.text_generation).toEqual({
         used: 500,
         cap: 10000,
@@ -121,17 +119,17 @@ describe('SubscriptionAccessService — F7 usage + upgrade suggestion', () => {
       resolverMock.resolveSubscription.mockResolvedValue(
         resolvedActive({
           features: {
-            streaming_chat: { enabled: true, degradation: 'warn' },
+            text_generation: { enabled: true, degradation: 'warn' },
           },
         }) as any,
       );
 
       const snap = await service.getAIUsageSnapshot(7);
 
-      expect(snap.streaming_chat).toEqual({
+      expect(snap.text_generation).toEqual({
         used: 0,
         cap: null,
-        period: 'daily',
+        period: 'monthly',
       });
     });
 

@@ -208,6 +208,7 @@ export class StoreSubscriptionService {
     noRefundAcknowledgedAt?: string,
     couponCode?: string,
     billingProfile?: BillingProfile,
+    terms?: { accepted: boolean; version: number },
   ): Observable<ApiResponse<any>> {
     const body: Record<string, number | string | boolean> = {
       planId: Number(planId),
@@ -233,6 +234,12 @@ export class StoreSubscriptionService {
     const payload: Record<string, unknown> = { ...body };
     if (billingProfile) {
       payload['billing_profile'] = billingProfile;
+    }
+    // Plan terms: only sent when the plan has terms (the backend requires the
+    // current version then and records the acceptance).
+    if (terms) {
+      payload['terms_accepted'] = terms.accepted;
+      payload['terms_version'] = terms.version;
     }
     return this.http.post<ApiResponse<any>>(
       this.getApiUrl('checkout/commit'),

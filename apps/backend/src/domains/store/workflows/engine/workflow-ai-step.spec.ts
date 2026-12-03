@@ -514,6 +514,13 @@ describe('Paso de IA — mensaje y validación (una sola implementación)', () =
 
   it('traduce el resultado del gateway al motivo en español', () => {
     expect(failureOfRun({ status: 'skipped_quota', quota: {} as any }).reason).toBe(AI_STEP_FAILURE_REASONS.quota);
+    // r1 P2-2: the AI pool pause says which cap and when the AI is back.
+    expect(
+      failureOfRun({
+        status: 'skipped_quota',
+        quota: { state: 'blocked', reason: 'AI_POOL_001', message: 'Tu tienda alcanzó el tope de IA semanal de su plan.' } as any,
+      }),
+    ).toEqual({ reason_code: 'quota', reason: 'La IA no se ejecutó: Tu tienda alcanzó el tope de IA semanal de su plan.' });
     expect(failureOfRun({ status: 'failed', error: 'x', code: 'SUBSCRIPTION_005', retryable: false }).reason_code).toBe(
       'not_included',
     );

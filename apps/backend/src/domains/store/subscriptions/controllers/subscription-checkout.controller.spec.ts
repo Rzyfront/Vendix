@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { SubscriptionCheckoutController } from './subscription-checkout.controller';
+import { DEFAULT_TERMS_TEXT } from '../../../superadmin/subscriptions/utils/plan-terms.util';
 
 describe('SubscriptionCheckoutController', () => {
   let controller: SubscriptionCheckoutController;
@@ -24,6 +25,7 @@ describe('SubscriptionCheckoutController', () => {
       {} as any,
       prismaMock,
       {} as any,
+      {} as any, // terms
     );
   });
 
@@ -112,6 +114,7 @@ interface Harness {
   applyCoupon: jest.Mock;
   subUpdate: jest.Mock;
   prisma: any;
+  terms: { assertAndRecordAcceptance: jest.Mock };
 }
 
 function buildHarness(opts: {
@@ -227,6 +230,11 @@ function buildHarness(opts: {
     ensureCaptured: jest.fn().mockResolvedValue(undefined),
   };
 
+  // PR A planes — the terms gate passes (its own spec covers the rules).
+  const terms: any = {
+    assertAndRecordAcceptance: jest.fn().mockResolvedValue(null),
+  };
+
   const controller = new SubscriptionCheckoutController(
     proration,
     billing,
@@ -238,10 +246,12 @@ function buildHarness(opts: {
     platformGw,
     prisma,
     responseService,
+    terms,
   );
 
   return {
     controller,
+    terms,
     ensureOperational,
     transition,
     applyResubscribe,
@@ -312,6 +322,43 @@ describe('SubscriptionCheckoutController.commit — reactivation seam', () => {
       await expect(
         h.controller.commit({ planId: PLAN_ID } as any),
       ).rejects.toThrow(/did not leave store 1 operational/);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // PR A planes — plan terms gate.
+  // -------------------------------------------------------------------------
+  describe('plan terms', () => {
+    it('passes who and which version to the terms gate', async () => {
+      const h = buildHarness({ subState: 'cancelled', invoice: null });
+
+      await h.controller.commit({
+        planId: PLAN_ID,
+        terms_accepted: true,
+        terms_version: 3,
+      } as any);
+
+      expect(h.terms.assertAndRecordAcceptance).toHaveBeenCalledWith({
+        planId: PLAN_ID,
+        storeId: STORE_ID,
+        organizationId: null,
+        userId: 9,
+        accepted: true,
+        version: 3,
+      });
+    });
+
+    it('a refused terms gate stops the commit before any change', async () => {
+      const h = buildHarness({ subState: 'cancelled', invoice: null });
+      h.terms.assertAndRecordAcceptance.mockRejectedValueOnce(
+        new Error('Debes aceptar los términos y condiciones del plan'),
+      );
+
+      await expect(
+        h.controller.commit({ planId: PLAN_ID } as any),
+      ).rejects.toThrow(/términos y condiciones/);
+      expect(h.transition).not.toHaveBeenCalled();
+      expect(h.ensureOperational).not.toHaveBeenCalled();
     });
   });
 
@@ -734,5 +781,92 @@ describe('SubscriptionCheckoutController — retrying a trial conversion (P1)', 
       expect.anything(),
     );
     expect(tx.store_subscriptions.update.mock.calls[0][0].data.plan_id).toBe(1);
+  });
+});
+
+// PR A planes — the checkout reads the TARGET plan's terms from the preview,
+// so a promotional/redeemed plan missing from the listing still gets its box.
+describe('SubscriptionCheckoutController.preview — target plan terms', () => {
+  function buildPreviewController(plan: Record<string, unknown>) {
+    const prisma: any = {
+      subscription_plans: { findUnique: jest.fn().mockResolvedValue(plan) },
+      store_subscriptions: { findUnique: jest.fn().mockResolvedValue(null) },
+    };
+    const responseService: any = {
+      success: (data: unknown, message: string) => ({ data, message }),
+    };
+    const controller = new SubscriptionCheckoutController(
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      prisma,
+      responseService,
+      {} as any,
+    );
+    jest.spyOn(controller as any, 'resolveTargetPricing').mockResolvedValue({
+      effective_price: new Prisma.Decimal(0),
+      base_price: new Prisma.Decimal(0),
+      margin_amount: new Prisma.Decimal(0),
+      margin_pct: new Prisma.Decimal(0),
+      partner_org_id: null,
+    });
+    return controller;
+  }
+
+  beforeEach(() => {
+    jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(STORE_ID);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('a promotional (unlisted) plan returns its own terms and version', async () => {
+    const controller = buildPreviewController({
+      id: 40,
+      code: 'promo-x',
+      name: 'Promo X',
+      billing_cycle: 'monthly',
+      state: 'active',
+      archived_at: null,
+      is_promotional: true,
+      resellable: false,
+      terms_text: 'Términos promo',
+      terms_version: 3,
+    });
+
+    const res: any = await controller.preview({ planId: 40 } as any);
+
+    expect(res.data.terms).toEqual({
+      text: 'Términos promo',
+      version: 3,
+      is_default: false,
+      version_label: 'v3',
+    });
+  });
+
+  it('a plan without own terms returns the default terms', async () => {
+    const controller = buildPreviewController({
+      id: 41,
+      code: 'basic',
+      name: 'Básico',
+      billing_cycle: 'monthly',
+      state: 'active',
+      archived_at: null,
+      terms_text: null,
+      terms_version: 0,
+    });
+
+    const res: any = await controller.preview({ planId: 41 } as any);
+
+    expect(res.data.terms).toEqual({
+      text: DEFAULT_TERMS_TEXT,
+      version: 0,
+      is_default: true,
+      version_label: 'v1-default',
+    });
+    expect(res.data.terms.text).toContain('no es proveedor tecnológico');
   });
 });

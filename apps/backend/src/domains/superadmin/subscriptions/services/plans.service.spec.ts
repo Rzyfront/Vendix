@@ -2,6 +2,8 @@ import { Prisma } from '@prisma/client';
 import { PlansService } from './plans.service';
 import { PlanSwitchesService } from '../../../../common/access/plan-switches.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { API_PLAN_AI_MESSAGE } from '../utils/api-plan-ai.util';
+import { AI_CAPABILITIES } from '../../../store/subscriptions/types/ai-capabilities';
 
 describe('PlansService', () => {
   let service: PlansService;
@@ -25,6 +27,9 @@ describe('PlansService', () => {
       store_subscriptions: {
         count: jest.fn().mockResolvedValue(0),
       },
+      subscription_terms_acceptances: {
+        count: jest.fn().mockResolvedValue(0),
+      },
       plan_module_rules: {
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
@@ -43,6 +48,12 @@ describe('PlansService', () => {
         create: jest.fn(),
         update: jest.fn(),
         delete: jest.fn(),
+      },
+      subscription_terms_acceptances: {
+        count: jest.fn().mockResolvedValue(0),
+      },
+      plan_ai_entitlements: {
+        findMany: jest.fn().mockResolvedValue([]),
       },
       // Execute the callback with the tx client and ignore the isolation opts.
       $transaction: jest.fn((fn: any) => fn(tx)),
@@ -457,6 +468,25 @@ describe('PlansService', () => {
       });
     });
 
+    it('archives (never deletes) a removed cycle with recorded terms acceptances', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
+      tx.subscription_plans.findMany.mockResolvedValue([
+        planFixture({ id: 1, code: 'pro', billing_cycle: 'monthly' }),
+        planFixture({ id: 2, code: 'pro-annual', billing_cycle: 'annual' }),
+      ]);
+      tx.store_subscriptions.count.mockResolvedValue(0);
+      tx.subscription_terms_acceptances.count.mockResolvedValue(1);
+
+      await service.update(1, {
+        pricings: [{ billing_cycle: 'monthly', price: 99000, is_default: true }],
+      } as any);
+
+      expect(tx.subscription_plans.delete).not.toHaveBeenCalled();
+      expect(tx.subscription_terms_acceptances.count).toHaveBeenCalledWith({
+        where: { plan_id: 2 },
+      });
+    });
+
     it('borra las reglas de la matriz del ciclo removido ANTES del plan (FK RESTRICT)', async () => {
       prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
       tx.subscription_plans.findMany.mockResolvedValue([
@@ -760,6 +790,244 @@ describe('PlansService', () => {
     });
   });
 
+  describe('PR A planes — tax_rate_pct, terms and is_api_plan', () => {
+    it('create without the fields ⇒ 0 % tax, no terms (version 0), not an API plan', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(null);
+      prisma.subscription_plans.create.mockResolvedValue(planFixture());
+
+      await service.create({ code: 'pro', name: 'Pro', base_price: 1 } as any);
+
+      const args = prisma.subscription_plans.create.mock.calls[0][0];
+      expect(args.data.tax_rate_pct).toBe(0);
+      expect(args.data.terms_text).toBeNull();
+      expect(args.data.terms_version).toBe(0);
+      expect(args.data.is_api_plan).toBe(false);
+    });
+
+    it('create with the fields persists them; terms start at version 1', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(null);
+      prisma.subscription_plans.create.mockResolvedValue(planFixture());
+
+      await service.create({
+        code: 'api',
+        name: 'API',
+        base_price: 1,
+        tax_rate_pct: 19,
+        terms_text: '  Términos del plan API  ',
+        is_api_plan: true,
+      } as any);
+
+      const args = prisma.subscription_plans.create.mock.calls[0][0];
+      expect(args.data.tax_rate_pct).toBe(19);
+      expect(args.data.terms_text).toBe('Términos del plan API');
+      expect(args.data.terms_version).toBe(1);
+      expect(args.data.is_api_plan).toBe(true);
+    });
+
+    it('update with new terms text bumps the version for the whole group', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(
+        planFixture({ terms_text: 'v1', terms_version: 1 }),
+      );
+
+      await service.update(1, {
+        terms_text: 'v2',
+        tax_rate_pct: 5,
+        is_api_plan: true,
+      } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.where.plan_group_code).toBe('pro');
+      expect(args.data).toMatchObject({
+        terms_text: 'v2',
+        terms_version: 2,
+        tax_rate_pct: 5,
+        is_api_plan: true,
+      });
+    });
+
+    it('update with the same terms text keeps the version', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(
+        planFixture({ terms_text: 'v1', terms_version: 1 }),
+      );
+
+      await service.update(1, { terms_text: ' v1 ' } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.data).not.toHaveProperty('terms_text');
+      expect(args.data).not.toHaveProperty('terms_version');
+    });
+
+    it('update without the fields keeps the stored values', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
+
+      await service.update(1, { name: 'Pro 2' } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.data).not.toHaveProperty('tax_rate_pct');
+      expect(args.data).not.toHaveProperty('terms_text');
+      expect(args.data).not.toHaveProperty('terms_version');
+      expect(args.data).not.toHaveProperty('is_api_plan');
+    });
+
+    // 3A — an API plan carries no AI.
+    it.each([
+      ['is_ai_plan', { is_ai_plan: true }],
+      [
+        'ai_entitlements',
+        {
+          ai_entitlements: [
+            {
+              agent_key: 'vex',
+              capability_key: 'chat',
+              enabled: true,
+              on_limit: 'block',
+            },
+          ],
+        },
+      ],
+      ['ai_feature_flags', { ai_feature_flags: { text_generation: { enabled: true } } }],
+    ])('create an API plan with %s on ⇒ 400, nothing saved', async (input, ai) => {
+      const err = await service
+        .create({
+          code: 'api',
+          name: 'API',
+          base_price: 1,
+          is_api_plan: true,
+          ...ai,
+        } as any)
+        .catch((e: VendixHttpException) => e);
+
+      expect(err).toBeInstanceOf(VendixHttpException);
+      expect((err as VendixHttpException).message).toBe(API_PLAN_AI_MESSAGE);
+      expect(
+        ((err as VendixHttpException).getResponse() as any).details,
+      ).toEqual({ field: 'is_api_plan', active_ai_inputs: [input] });
+      expect(prisma.subscription_plans.create).not.toHaveBeenCalled();
+    });
+
+    it('create an API plan with only engine config (async_queue) and AI off ⇒ saved', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(null);
+      prisma.subscription_plans.create.mockResolvedValue(planFixture());
+
+      await service.create({
+        code: 'api',
+        name: 'API',
+        base_price: 1,
+        is_api_plan: true,
+        is_ai_plan: false,
+        ai_feature_flags: {
+          async_queue: { enabled: true },
+          text_generation: { enabled: false },
+        },
+      } as any);
+
+      expect(prisma.subscription_plans.create).toHaveBeenCalled();
+    });
+
+    it('update turning a stored AI plan into an API plan ⇒ 400, nothing saved', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(
+        planFixture({ is_ai_plan: true, is_api_plan: false }),
+      );
+
+      await expect(
+        service.update(1, { is_api_plan: true } as any),
+      ).rejects.toMatchObject({ message: API_PLAN_AI_MESSAGE });
+      expect(tx.subscription_plans.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('update of a stored API plan switching AI flags on ⇒ 400', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(
+        planFixture({ is_api_plan: true }),
+      );
+
+      await expect(
+        service.update(1, {
+          ai_feature_flags: { streaming_chat: { enabled: true } },
+        } as any),
+      ).rejects.toMatchObject({ message: API_PLAN_AI_MESSAGE });
+      expect(tx.subscription_plans.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('update turning an API plan on while switching its AI off ⇒ saved', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(
+        planFixture({ is_ai_plan: true, is_api_plan: false }),
+      );
+
+      await service.update(1, { is_api_plan: true, is_ai_plan: false } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.data).toMatchObject({ is_api_plan: true, is_ai_plan: false });
+    });
+
+    // A plan sold with AI: every legacy AI feature on, no capability rows yet
+    // (they come from the legacy translation of these flags).
+    const AI_ON_FLAGS = {
+      async_queue: { enabled: true },
+      vex_agent: { enabled: true },
+      streaming_chat: { enabled: true },
+      text_generation: { enabled: true },
+      realtime_voice: { enabled: true },
+      rag_embeddings: { enabled: true },
+      conversations: { enabled: true },
+      tool_agents: { enabled: true },
+    };
+    const allAIOff = () =>
+      AI_CAPABILITIES.map((def) => ({
+        agent_key: def.agent_key,
+        capability_key: def.capability_key,
+        enabled: false,
+        cap_value: null,
+        on_limit: 'warn',
+      }));
+
+    it('update turning a plan with AI on into an API plan with every capability sent off ⇒ saved, AI flags off', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(
+        planFixture({
+          is_ai_plan: true,
+          is_api_plan: false,
+          ai_feature_flags: AI_ON_FLAGS,
+        }),
+      );
+
+      // What the plan form sends for an API plan (no ai_feature_flags).
+      await service.update(1, {
+        is_api_plan: true,
+        is_ai_plan: false,
+        ai_entitlements: allAIOff(),
+      } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.data).toMatchObject({ is_api_plan: true, is_ai_plan: false });
+      const saved = args.data.ai_feature_flags as Record<string, any>;
+      for (const key of Object.keys(AI_ON_FLAGS).filter((k) => k !== 'async_queue')) {
+        expect(saved[key].enabled).toBe(false);
+      }
+    });
+
+    it('update turning a plan into an API plan while its STORED capability rows are on ⇒ 400, nothing saved', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(
+        planFixture({ is_ai_plan: false, is_api_plan: false, ai_feature_flags: {} }),
+      );
+      prisma.plan_ai_entitlements.findMany.mockResolvedValue([
+        {
+          agent_key: 'vexi',
+          capability_key: 'agent',
+          enabled: true,
+          cap_value: null,
+          on_limit: 'warn',
+        },
+      ]);
+
+      await expect(
+        service.update(1, { is_api_plan: true } as any),
+      ).rejects.toMatchObject({ message: API_PLAN_AI_MESSAGE });
+      expect(prisma.plan_ai_entitlements.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { plan_id: 1 } }),
+      );
+      expect(tx.subscription_plans.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
   describe('QUI-680b electronic_emission_enabled (tri-state)', () => {
     it('create without the flag ⇒ NULL ("not defined") and invalidates the cache', async () => {
       prisma.subscription_plans.findUnique.mockResolvedValue(null);
@@ -917,6 +1185,17 @@ describe('PlansService', () => {
       ).toBeLessThan(tx.subscription_plans.delete.mock.invocationCallOrder[0]);
       expect(prisma.subscription_plans.delete).not.toHaveBeenCalled();
       expect(rulesCache.invalidate).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses to delete a plan with recorded terms acceptances (archive it instead)', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(planFixture());
+      prisma.subscription_terms_acceptances.count.mockResolvedValue(2);
+
+      await expect(service.remove(1)).rejects.toMatchObject({
+        errorCode: ErrorCodes.SYS_CONFLICT_001.code,
+      });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(tx.subscription_plans.delete).not.toHaveBeenCalled();
     });
 
     it('throws SYS_NOT_FOUND_001 when plan missing', async () => {

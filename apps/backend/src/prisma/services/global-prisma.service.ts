@@ -277,6 +277,10 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.subscription_plans;
   }
 
+  get subscription_terms_acceptances() {
+    return this.baseClient.subscription_terms_acceptances;
+  }
+
   // Units of Measure catalog (Fase UoM). Global read-only data — same
   // rationale as `countries` / `currencies` / `brands`. See
   // uom-display.helper.ts and the units_of_measure migration.
@@ -845,6 +849,11 @@ export class GlobalPrismaService extends BasePrismaService {
 
   get subscription_payment_methods() {
     return this.baseClient.subscription_payment_methods;
+  }
+
+  // Cuotas de IA T7 — paid AI token top-ups (cross-store reconciliation).
+  get store_ai_topups() {
+    return this.baseClient.store_ai_topups;
   }
 
   get partner_commissions() {

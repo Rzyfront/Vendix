@@ -90,6 +90,15 @@ interface PlanFormControls {
   auto_accounting_enabled: FormControl<boolean>;
   /** QUI-1093: empty = unlimited concurrent sessions. */
   max_concurrent_sessions: FormControl<number | null>;
+  /** cuotas-ia-planes: AI tier + tokens per month (week/5 h derived). */
+  ai_tier: FormControl<'esencial' | 'potenciada' | 'turbo'>;
+  ai_monthly_tokens: FormControl<number>;
+  /** Tax percentage on the plan price (0-100). 0 = exempt. */
+  tax_rate_pct: FormControl<number>;
+  /** Terms accepted at checkout; empty = no terms. */
+  terms_text: FormControl<string>;
+  /** API plan: no AI (zero AI tokens; saving it with AI on is rejected). */
+  is_api_plan: FormControl<boolean>;
   sort_order: FormControl<number>;
   is_default: FormControl<boolean>;
 }
@@ -368,6 +377,51 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
             </div>
           </div>
 
+          <!-- Tax, terms and API plan -->
+          <div class="bg-surface rounded-card border border-border p-4 md:p-6 space-y-4">
+            <h2 class="text-sm font-semibold text-text-primary uppercase tracking-wide">
+              Impuesto, términos y API
+            </h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+              <app-input
+                label="Impuesto (%)"
+                type="number"
+                [min]="0"
+                [max]="100"
+                formControlName="tax_rate_pct"
+                [control]="form.get('tax_rate_pct')"
+                data-testid="plan-tax-rate"
+                helperText="Porcentaje de impuesto sobre el precio del plan. 0 = exento (valor actual de todos los planes)."
+              ></app-input>
+              <div class="flex items-start gap-2">
+                <app-toggle
+                  formControlName="is_api_plan"
+                  data-testid="plan-switch-api-plan"
+                ></app-toggle>
+                <div class="flex flex-col">
+                  <span class="text-sm text-text-primary">Plan de API</span>
+                  <span class="text-xs text-text-secondary">
+                    Plan para consumir Vendix por API. Este plan no incluye IA: al
+                    guardarlo, el plan de IA y todas sus capacidades quedan apagados.
+                  </span>
+                </div>
+              </div>
+            </div>
+            <app-textarea
+              label="Términos y condiciones"
+              formControlName="terms_text"
+              [control]="form.get('terms_text')"
+              [rows]="6"
+              data-testid="plan-terms-text"
+              helperText="Se muestran en el checkout y el cliente debe aceptarlos para contratar. Vacío = el plan no tiene términos. Cada cambio del texto crea una nueva versión."
+            ></app-textarea>
+            @if (isEdit() && termsVersion() > 0) {
+              <p class="text-xs text-text-secondary" data-testid="plan-terms-version">
+                Versión vigente de los términos: {{ termsVersion() }}
+              </p>
+            }
+          </div>
+
           <!-- QUI-1093: concurrent store-administration sessions -->
           <div class="bg-surface rounded-card border border-border p-4 md:p-6 space-y-4">
             <h2 class="text-sm font-semibold text-text-primary uppercase tracking-wide">
@@ -382,6 +436,30 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
                 formControlName="max_concurrent_sessions"
                 [control]="form.get('max_concurrent_sessions')"
                 helperText="Cuántas sesiones del panel de la tienda pueden estar abiertas al mismo tiempo. Cada equipo cuenta como una sesión. Vacío = ilimitado. No cuentan los clientes del e-commerce ni Súper Admin/soporte. Un navegador cerrado sin cerrar sesión retiene su cupo hasta 90 minutos sin actividad; el dueño de la tienda puede liberarlo al entrar."
+              ></app-input>
+            </div>
+          </div>
+
+          <!-- cuotas-ia-planes: AI tier and tokens per month -->
+          <div class="bg-surface rounded-card border border-border p-4 md:p-6 space-y-4">
+            <h2 class="text-sm font-semibold text-text-primary uppercase tracking-wide">
+              Cupo de IA
+            </h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <app-selector
+                label="Nivel de IA"
+                formControlName="ai_tier"
+                [options]="aiTierOptions"
+                [required]="true"
+                helpText="Insignia que ve la tienda en sus planes."
+              ></app-selector>
+              <app-input
+                label="Tokens de IA al mes"
+                type="number"
+                [min]="0"
+                formControlName="ai_monthly_tokens"
+                [control]="form.get('ai_monthly_tokens')"
+                helperText="La semana (35 %) y cada 5 horas (10 %) se calculan solas, redondeadas hacia abajo. 50.000.000 ≈ 250 mensajes. 0 = sin IA."
               ></app-input>
             </div>
           </div>
@@ -555,6 +633,8 @@ export class PlanFormComponent {
 
   readonly planId = signal<string | null>(null);
   readonly isEdit = signal(false);
+  /** Current terms version of the loaded plan (server-owned, read-only). */
+  readonly termsVersion = signal(0);
   readonly submitting = signal(false);
   readonly activeTab = signal('overview');
   readonly isFreePlan = signal(false);
@@ -609,6 +689,13 @@ export class PlanFormComponent {
     { value: 'included', label: 'Incluida' },
     { value: 'not_included', label: 'No incluida' },
     { value: 'undefined', label: 'Sin definir — no restringe' },
+  ];
+
+  /** cuotas-ia-planes: badge texts approved by Rafael (R6), no emojis (R25). */
+  readonly aiTierOptions = [
+    { value: 'esencial', label: 'IA Esencial' },
+    { value: 'potenciada', label: 'IA x5 Potenciada' },
+    { value: 'turbo', label: 'IA x10 Turbo' },
   ];
 
   readonly planStateOptions = [
@@ -679,6 +766,21 @@ export class PlanFormComponent {
       Validators.min(1),
       Validators.max(1000),
     ]),
+    // cuotas-ia-planes: a new plan starts in IA Esencial (column defaults).
+    ai_tier: this.fb.nonNullable.control<'esencial' | 'potenciada' | 'turbo'>('esencial'),
+    ai_monthly_tokens: this.fb.nonNullable.control(50_000_000, [
+      Validators.required,
+      Validators.min(0),
+      Validators.max(2_000_000_000),
+    ]),
+    // New plans start exempt (0 %), without terms and not as an API plan.
+    tax_rate_pct: this.fb.nonNullable.control(0, [
+      Validators.required,
+      Validators.min(0),
+      Validators.max(100),
+    ]),
+    terms_text: this.fb.nonNullable.control('', [Validators.maxLength(50000)]),
+    is_api_plan: this.fb.nonNullable.control(false),
     sort_order: this.fb.nonNullable.control(0, [Validators.min(0)]),
     is_default: this.fb.nonNullable.control(false),
   });
@@ -850,6 +952,11 @@ export class PlanFormComponent {
             vex_editor_enabled: plan.vex_editor_enabled !== false,
             auto_accounting_enabled: plan.auto_accounting_enabled === true,
             max_concurrent_sessions: plan.max_concurrent_sessions ?? null,
+            ai_tier: plan.ai_tier ?? 'esencial',
+            ai_monthly_tokens: plan.ai_monthly_tokens ?? 50_000_000,
+            tax_rate_pct: plan.tax_rate_pct ?? 0,
+            terms_text: plan.terms_text ?? '',
+            is_api_plan: plan.is_api_plan === true,
             sort_order: plan.sort_order ?? 0,
             is_default: plan.is_default,
           },
@@ -858,6 +965,7 @@ export class PlanFormComponent {
         this.aiEntitlements.set(completeAIEntitlements(plan.ai_entitlements));
         this.limitsForm.setValue(workflowLimitsToForm(plan.workflow_limits));
         this.isFreePlan.set(plan.is_free);
+        this.termsVersion.set(plan.terms_version ?? 0);
         if (plan.is_free) {
           this.form.controls.setup_fee.disable({ emitEvent: false });
         } else {
@@ -982,7 +1090,15 @@ export class PlanFormComponent {
       redemption_code: raw.redemption_code.trim() || null,
       // The COMPLETE list (one row per catalog entry) so saving never drops a
       // capability. `ai_feature_flags` is no longer sent: the backend derives it.
-      ai_entitlements: completeAIEntitlements(this.aiEntitlements()),
+      // PR A planes (3A): an API plan carries no AI, and the backend rejects
+      // it with any AI on, so every AI switch is sent off.
+      ai_entitlements: raw.is_api_plan
+        ? completeAIEntitlements(this.aiEntitlements()).map((row) => ({
+            ...row,
+            enabled: false,
+          }))
+        : completeAIEntitlements(this.aiEntitlements()),
+      ...(raw.is_api_plan && { is_ai_plan: false }),
       // Empty section = null: clears the limits so the platform defaults apply.
       workflow_limits: buildWorkflowLimits(this.limitsForm.getRawValue()),
       feature_matrix: includedItems,

@@ -9,8 +9,9 @@ import { VendixHttpException } from '../../../common/errors';
  * - La voz de lectura se decide por agente: sin voz en el plan o con el cupo
  *   agotado la respuesta llega en texto con su aviso; cada segmento generado
  *   se mide en milisegundos con dedup por stream y segmento.
- * - Con los mensajes o tokens de Vex agotados, Vex lo dice al crear el turno
- *   (HTTP con mensaje claro), nunca al reconectar el stream.
+ * - Con una ventana de la bolsa de IA de la tienda agotada (cuotas-ia-planes),
+ *   el asistente lo dice al crear el turno (HTTP con mensaje claro), nunca
+ *   al reconectar el stream.
  */
 const context = {
   store_id: 1,
@@ -32,7 +33,7 @@ type Internals = {
     notice?: { type: string; code: string; message: string };
     meter?: (seconds: number, index: number) => void;
   }>;
-  assertVexTurnQuota(agentKey: string | null): Promise<void>;
+  assertTurnAiPool(): Promise<void>;
 };
 
 /**
@@ -158,75 +159,34 @@ describe('AIChatService — voz por agente (T14)', () => {
   });
 });
 
-describe('AIChatService — cupos de Vex antes del turno (T14)', () => {
-  const exceeded = (degradation: 'block' | 'warn') => ({
-    exceeded: true,
-    cap: 200,
-    used: 200,
-    degradation,
-  });
-  const free = { exceeded: false, cap: 200, used: 3, degradation: 'block' };
-
-  it('mensajes del día agotados: lo dice con un mensaje claro y código de cuota', async () => {
-    const checkExtraQuota = jest
-      .fn()
-      .mockImplementation(async (_s: number, _f: string, counter: string) =>
-        counter === 'daily_messages' ? exceeded('block') : free,
-      );
-    const service = serviceWith({
-      subscriptionAccess: { checkExtraQuota },
-    });
+describe('AIChatService — bolsa de IA antes del turno (cuotas-ia-planes)', () => {
+  it('ventana llena: corta con el error de la bolsa, para Vex y Vexi', async () => {
+    const paused = new Error('Tu tienda alcanzó el tope de IA de 5 horas de su plan.');
+    const assertAvailable = jest.fn().mockRejectedValue(paused);
+    const service = serviceWith({ aiPool: { assertAvailable } });
 
     const error = await RequestContextService.run(context, () =>
-      service.assertVexTurnQuota('vex').catch((e: unknown) => e),
+      service.assertTurnAiPool().catch((e: unknown) => e),
     );
 
-    expect(error).toBeInstanceOf(VendixHttpException);
-    const exception = error as VendixHttpException;
-    expect(exception.errorCode).toBe('SUBSCRIPTION_006');
-    expect(exception.getResponse()).toMatchObject({
-      message:
-        'Vex ya usó todos los mensajes de hoy de tu plan. Mañana se renueva el cupo; si lo necesitas antes, puedes mejorar el plan.',
-      details: { feature: 'vex_agent', counter: 'daily_messages' },
-    });
+    expect(error).toBe(paused);
+    expect(assertAvailable).toHaveBeenCalledWith(context.store_id);
   });
 
-  it('tokens del mes agotados: mensaje propio', async () => {
-    const checkExtraQuota = jest
-      .fn()
-      .mockImplementation(async (_s: number, _f: string, counter: string) =>
-        counter === 'monthly_tokens' ? exceeded('block') : free,
-      );
-    const service = serviceWith({ subscriptionAccess: { checkExtraQuota } });
-
-    const error = (await RequestContextService.run(context, () =>
-      service.assertVexTurnQuota('vex').catch((e: unknown) => e),
-    )) as VendixHttpException;
-
-    expect(error.errorCode).toBe('SUBSCRIPTION_006');
-    expect(error.getResponse()).toMatchObject({
-      message: expect.stringContaining('cupo de uso del modelo de este mes'),
-      details: { counter: 'monthly_tokens' },
-    });
-  });
-
-  it('degradación warn no corta; Vexi no pasa por este cupo', async () => {
-    const checkExtraQuota = jest.fn().mockResolvedValue(exceeded('warn'));
-    const service = serviceWith({ subscriptionAccess: { checkExtraQuota } });
-
-    await RequestContextService.run(context, async () => {
-      await expect(service.assertVexTurnQuota('vex')).resolves.toBeUndefined();
-      checkExtraQuota.mockClear();
-      await expect(
-        service.assertVexTurnQuota('vexi'),
-      ).resolves.toBeUndefined();
-    });
-    expect(checkExtraQuota).not.toHaveBeenCalled();
+  it('sin tienda en contexto o sin bolsa no chequea', async () => {
+    await expect(serviceWith({}).assertTurnAiPool()).resolves.toBeUndefined();
+    const assertAvailable = jest.fn();
+    await RequestContextService.run({ ...context, store_id: undefined }, () =>
+      expect(
+        serviceWith({ aiPool: { assertAvailable } }).assertTurnAiPool(),
+      ).resolves.toBeUndefined(),
+    );
+    expect(assertAvailable).not.toHaveBeenCalled();
   });
 
   it('el prechequeo corre al crear el turno y no deja crear el intent', async () => {
     const create = jest.fn().mockResolvedValue('stream-1');
-    const assertVexTurnQuota = jest
+    const assertTurnAiPool = jest
       .fn()
       .mockRejectedValue(new Error('cupo agotado'));
     const service = serviceWith({
@@ -234,7 +194,7 @@ describe('AIChatService — cupos de Vex antes del turno (T14)', () => {
         .fn()
         .mockResolvedValue({ id: 7, metadata: { agent_key: 'vex' }, status: 'active' }),
       assertVexTurnAccess: jest.fn().mockResolvedValue(undefined),
-      assertVexTurnQuota,
+      assertTurnAiPool,
       streamIntents: { create },
     });
 
@@ -243,12 +203,12 @@ describe('AIChatService — cupos de Vex antes del turno (T14)', () => {
         service.createStreamIntent(7, { content: 'hola' } as never),
       ),
     ).rejects.toThrow('cupo agotado');
-    expect(assertVexTurnQuota).toHaveBeenCalledWith('vex');
+    expect(assertTurnAiPool).toHaveBeenCalledTimes(1);
     expect(create).not.toHaveBeenCalled();
   });
 
   it('reconectar el stream no vuelve a chequear el cupo (el turno que gastó el último mensaje sigue vivo)', async () => {
-    const assertVexTurnQuota = jest.fn();
+    const assertTurnAiPool = jest.fn();
     const service = serviceWith({
       streamReplay: new ChatStreamReplay(),
       executeMessageStream: jest.fn(async function* () {
@@ -258,7 +218,7 @@ describe('AIChatService — cupos de Vex antes del turno (T14)', () => {
         .fn()
         .mockResolvedValue({ id: 7, metadata: { agent_key: 'vex' }, status: 'active' }),
       assertVexTurnAccess: jest.fn().mockResolvedValue(undefined),
-      assertVexTurnQuota,
+      assertTurnAiPool,
     });
 
     await RequestContextService.run(context, async () => {
@@ -269,6 +229,6 @@ describe('AIChatService — cupos de Vex antes del turno (T14)', () => {
         }),
       );
     });
-    expect(assertVexTurnQuota).not.toHaveBeenCalled();
+    expect(assertTurnAiPool).not.toHaveBeenCalled();
   });
 });

@@ -125,9 +125,25 @@ export class PlanAccessService {
   }> {
     const current = await this.currentPlanForStore(storeId);
     const switches = current
-      ? await this.switches.switchesFor(current.code)
+      ? await this.switches.switchesFor(
+          (await this.capabilityPlanCode(storeId)) ?? current.code,
+        )
       : undefinedSwitches();
     return { current, switches };
+  }
+
+  /**
+   * cuotas-ia-planes S9 (R31, R34): the plan whose switches apply. A trial
+   * reflects Vendix Impulsa; any other plan is itself. `null` falls back to
+   * the plan in force.
+   */
+  private async capabilityPlanCode(storeId: number): Promise<string | null> {
+    try {
+      const resolved = await this.resolver.resolveSubscription(storeId);
+      return resolved.capabilityPlanCode ?? null;
+    } catch {
+      return null;
+    }
   }
 
   /**

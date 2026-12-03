@@ -139,6 +139,7 @@ function buildHarness(opts: {
     platformGw,
     prisma,
     responseService,
+    { assertAndRecordAcceptance: jest.fn().mockResolvedValue(null) } as any,
   );
 
   return {

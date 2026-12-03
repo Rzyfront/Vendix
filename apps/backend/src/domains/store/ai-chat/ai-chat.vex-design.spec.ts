@@ -145,6 +145,10 @@ function buildHarness(opts: {
     { issue: jest.fn().mockResolvedValue('su-1') } as any,
   );
 
+  // cuotas-ia-planes: the store's AI pool is checked when the turn is created.
+  const assertAvailable = jest.fn().mockResolvedValue(undefined);
+  (service as any).aiPool = { assertAvailable };
+
   jest
     .spyOn(service as any, 'durableTurnArgs')
     .mockImplementation(async (conv: any, _key, _goal, base: any) => ({
@@ -162,6 +166,7 @@ function buildHarness(opts: {
     streamIntents,
     canUseAIFeature,
     checkExtraQuota,
+    assertAvailable,
   };
 }
 
@@ -209,7 +214,8 @@ describe('AIChatService — seguridad y alcance del chat de diseño con Vex', ()
 
     expect(streamId).toBe('stream-design-1');
     expect(h.canUseAIFeature).toHaveBeenCalledWith(1, 'vex_agent');
-    expect(h.checkExtraQuota).toHaveBeenCalled();
+    expect(h.assertAvailable).toHaveBeenCalledWith(1);
+    expect(h.checkExtraQuota).not.toHaveBeenCalled();
     expect(h.streamIntents.create).toHaveBeenCalledWith(
       expect.objectContaining({
         conversation_id: 7,

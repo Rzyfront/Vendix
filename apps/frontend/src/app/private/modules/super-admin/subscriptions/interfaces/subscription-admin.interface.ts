@@ -186,6 +186,21 @@ export interface SubscriptionPlan {
    */
   max_concurrent_sessions: number | null;
 
+  /**
+   * cuotas-ia-planes: AI tier badge and tokens per billing month. Week (35 %)
+   * and 5 h (10 %) are derived by the backend, rounded down.
+   */
+  ai_tier: 'esencial' | 'potenciada' | 'turbo';
+  ai_monthly_tokens: number;
+  /** Tax percentage on the plan price (0-100). 0 = exempt. */
+  tax_rate_pct: number;
+  /** Terms and conditions accepted at checkout. `null` = no terms. */
+  terms_text: string | null;
+  /** Bumps by one every time `terms_text` changes (server-side). */
+  terms_version: number;
+  /** API plan: no AI (zero AI tokens; saving it with AI on is rejected). */
+  is_api_plan: boolean;
+
   // Hierarchy / metadata (read-only)
   parent_plan_id: number | null;
   created_at: string;
@@ -466,6 +481,15 @@ export interface CreatePlanDto {
   auto_accounting_enabled?: boolean;
   /** QUI-1093: `null` = unlimited concurrent sessions. */
   max_concurrent_sessions?: number | null;
+  /** cuotas-ia-planes: AI tier and tokens per month; omitted = untouched. */
+  ai_tier?: 'esencial' | 'potenciada' | 'turbo';
+  ai_monthly_tokens?: number;
+  /** Tax percentage (0-100); omitted = untouched (0 on create). */
+  tax_rate_pct?: number;
+  /** Terms text; `null`/blank = no terms. A change bumps the version. */
+  terms_text?: string | null;
+  /** API plan flag. */
+  is_api_plan?: boolean;
   // Feature matrices
   ai_feature_flags?: AIFeatureFlags;
   /** T9 — full set of AI capability rows; omitted = untouched. */

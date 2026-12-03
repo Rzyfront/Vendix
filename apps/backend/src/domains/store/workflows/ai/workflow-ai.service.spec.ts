@@ -162,6 +162,20 @@ describe('WorkflowAiService', () => {
       expect(create.mock.calls[0][0].data.status).toBe('skipped_quota');
     });
 
+    it('AI pool paused (AI_POOL_001): skipped with the pause message, not a retryable failure (r1 P2-2)', async () => {
+      const { service, ai, create } = build({ used: 10 });
+      const pause = 'Tu tienda alcanzó el tope de IA de 5 horas de su plan. La IA se reactiva en 2 h.';
+      ai.run.mockRejectedValue(new VendixHttpException(ErrorCodes.AI_POOL_001, pause));
+
+      await expect(service.run(input)).resolves.toMatchObject({
+        status: 'skipped_quota',
+        quota: { state: 'blocked', reason: 'AI_POOL_001', message: pause },
+      });
+      expect(ai.run).toHaveBeenCalledTimes(1);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(create.mock.calls[0][0].data.status).toBe('skipped_quota');
+    });
+
     it('reports a plan without AI as a failure that retrying cannot fix', async () => {
       const { service, ai, create } = build();
       ai.run.mockRejectedValue(new VendixHttpException(ErrorCodes.SUBSCRIPTION_005));
@@ -279,6 +293,14 @@ describe('WorkflowAiService', () => {
       expect(ai.runSpeech).toHaveBeenCalledTimes(1);
       expect(create).toHaveBeenCalledTimes(1);
       expect(create.mock.calls[0][0].data.status).toBe('failed');
+    });
+
+    it('a transcription refused by the paused AI pool is skipped, not retried (r1 P2-2)', async () => {
+      const { service, ai, create } = build();
+      ai.runTranscription.mockRejectedValue(new VendixHttpException(ErrorCodes.AI_POOL_001, 'pausa'));
+      const r = await service.transcribe(ref, { data: 'YWJj', format: 'mp3' });
+      expect(r).toMatchObject({ status: 'skipped_quota', quota: { reason: 'AI_POOL_001', message: 'pausa' } });
+      expect(create.mock.calls[0][0].data.status).toBe('skipped_quota');
     });
 
     it('a transcription the provider reports as failed stays retryable', async () => {

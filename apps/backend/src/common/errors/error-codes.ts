@@ -6310,6 +6310,16 @@ export const ErrorCodes = {
     httpStatus: 429,
     devMessage: 'AI quota exceeded for this billing period',
   },
+  /**
+   * cuotas-ia-planes: the store reached 100 % of a window of its AI token
+   * pool (5 h, week or month). The message says which one and when it is
+   * back; `details.resets_at` carries the time.
+   */
+  AI_POOL_001: {
+    code: 'AI_POOL_001',
+    httpStatus: 429,
+    devMessage: 'AI token pool window exhausted for this store',
+  },
   SUBSCRIPTION_007: {
     code: 'SUBSCRIPTION_007',
     httpStatus: 200,
@@ -6447,6 +6457,30 @@ export const ErrorCodes = {
     code: 'SUBSCRIPTION_GATEWAY_003',
     httpStatus: 404,
     devMessage: 'Credenciales no configuradas',
+  },
+
+  // Cuotas de IA T7 — recarga paga de tokens
+  AI_TOPUP_001: {
+    code: 'AI_TOPUP_001',
+    httpStatus: 409,
+    devMessage:
+      'No saved card on the subscription can be charged for an AI top-up',
+  },
+  AI_TOPUP_002: {
+    code: 'AI_TOPUP_002',
+    httpStatus: 404,
+    devMessage: 'AI top-up not found for this store',
+  },
+  AI_TOPUP_003: {
+    code: 'AI_TOPUP_003',
+    httpStatus: 409,
+    devMessage:
+      'The subscription state does not allow AI, so a top-up cannot be bought',
+  },
+  AI_TOPUP_004: {
+    code: 'AI_TOPUP_004',
+    httpStatus: 409,
+    devMessage: 'Only a paid AI top-up can be reversed',
   },
 
   // Partner / reseller

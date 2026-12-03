@@ -3,6 +3,7 @@ import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Public } from '../../../../common/decorators/public.decorator';
 import { SkipSubscriptionGate } from '../../../store/subscriptions/decorators/skip-subscription-gate.decorator';
 import { SubscriptionWebhookService } from '../../../store/subscriptions/services/subscription-webhook.service';
+import { AiTopupService } from '../../../store/subscriptions/services/ai-topup.service';
 import { PlatformWebhookLogService } from './platform-webhook-log.service';
 import { PlatformWompiWebhookValidatorService } from './platform-wompi-webhook-validator.service';
 
@@ -72,6 +73,7 @@ export class PlatformWebhookController {
     private readonly validator: PlatformWompiWebhookValidatorService,
     private readonly subscriptionWebhook: SubscriptionWebhookService,
     private readonly webhookLog: PlatformWebhookLogService,
+    private readonly aiTopups: AiTopupService,
   ) {}
 
   @Post('wompi')
@@ -118,6 +120,14 @@ export class PlatformWebhookController {
       });
       await this.webhookLog.finalize(logId, { outcome: 'acked_disabled' });
       return { received: true };
+    }
+
+    // Cuotas de IA T7: las recargas de IA (`vendix_aitopup_…`) se cobran con
+    // las mismas credenciales de plataforma pero NO son facturas SaaS. Se
+    // enrutan aquí, antes del validador SaaS; cualquier otra referencia sigue
+    // exactamente el camino de siempre.
+    if (AiTopupService.isTopupReference(body?.data?.transaction?.reference)) {
+      return this.handleAiTopup(body);
     }
 
     const result = await this.validator.validate(body);
@@ -183,6 +193,50 @@ export class PlatformWebhookController {
       // Wompi retry safe and avoiding endpoint-health penalties from repeated 4xx.
       return { received: true };
     }
+  }
+
+  /**
+   * Recarga de IA: misma bitácora y mismo contrato de ACK que el camino SaaS
+   * (fila antes del negocio, outcome pesimista, siempre 200). Si el proceso
+   * falla, `AiTopupReconcileJob` re-consulta la pendiente cada 5 minutos.
+   */
+  private async handleAiTopup(body: any): Promise<{ received: boolean }> {
+    const check = await this.aiTopups.verifyWebhook(body);
+    if (!check.valid) {
+      this.logger.warn(
+        `ACK (not processed) AI top-up webhook: reason=${check.reason}`,
+      );
+      const logId = await this.webhookLog.record({
+        processor: PlatformWebhookController.PROCESSOR,
+        body,
+        outcome: 'acked_invalid',
+        signatureValid: check.reason === 'bad_signature' ? false : null,
+        validationReason: `ai_topup_${check.reason}`,
+      });
+      await this.webhookLog.finalize(logId, { outcome: 'acked_invalid' });
+      return { received: true };
+    }
+
+    const logId = await this.webhookLog.record({
+      processor: PlatformWebhookController.PROCESSOR,
+      body,
+      outcome: 'acked_error',
+      signatureValid: true,
+    });
+    try {
+      await this.aiTopups.handleWebhookEvent(check.reference);
+      await this.webhookLog.finalize(logId, { outcome: 'processed' });
+    } catch (error: any) {
+      this.logger.error(
+        `Error processing AI top-up webhook ${check.reference}: ${error?.message ?? error}`,
+        error?.stack,
+      );
+      await this.webhookLog.finalize(logId, {
+        outcome: 'acked_error',
+        errorMessage: this.describeError(error),
+      });
+    }
+    return { received: true };
   }
 
   /**

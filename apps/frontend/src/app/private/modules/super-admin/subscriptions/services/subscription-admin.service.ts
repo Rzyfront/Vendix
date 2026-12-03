@@ -156,6 +156,26 @@ export class SubscriptionAdminService {
           ? null
           : Math.trunc(sessions);
     }
+    // cuotas-ia-planes: AI tier + tokens per month (omitted = untouched).
+    if (d.ai_tier !== undefined) payload['ai_tier'] = d.ai_tier;
+    if (d.ai_monthly_tokens !== undefined && d.ai_monthly_tokens !== null) {
+      const tokens = Number(d.ai_monthly_tokens);
+      if (Number.isFinite(tokens) && tokens >= 0) {
+        payload['ai_monthly_tokens'] = Math.trunc(tokens);
+      }
+    }
+    // Tax (0-100, 2 decimals), terms and API plan flag.
+    if (d.tax_rate_pct !== undefined) {
+      const rate = Number(d.tax_rate_pct);
+      payload['tax_rate_pct'] = Number.isFinite(rate)
+        ? Math.round(Math.min(Math.max(rate, 0), 100) * 100) / 100
+        : 0;
+    }
+    if (d.terms_text !== undefined) {
+      const terms = typeof d.terms_text === 'string' ? d.terms_text.trim() : '';
+      payload['terms_text'] = terms || null;
+    }
+    if (d.is_api_plan !== undefined) payload['is_api_plan'] = Boolean(d.is_api_plan);
     if (d.sort_order !== undefined) payload['sort_order'] = Number(d.sort_order);
     if (d.is_default !== undefined) payload['is_default'] = Boolean(d.is_default);
 
@@ -282,6 +302,17 @@ export class SubscriptionAdminService {
         typeof raw.max_concurrent_sessions === 'number' && raw.max_concurrent_sessions > 0
           ? raw.max_concurrent_sessions
           : null,
+      ai_tier:
+        raw.ai_tier === 'potenciada' || raw.ai_tier === 'turbo' ? raw.ai_tier : 'esencial',
+      ai_monthly_tokens:
+        typeof raw.ai_monthly_tokens === 'number' && raw.ai_monthly_tokens >= 0
+          ? raw.ai_monthly_tokens
+          : 50_000_000,
+      // Decimal travels as a string; missing = 0 % (exempt).
+      tax_rate_pct: Number(raw.tax_rate_pct ?? 0) || 0,
+      terms_text: typeof raw.terms_text === 'string' ? raw.terms_text : null,
+      terms_version: Number(raw.terms_version ?? 0) || 0,
+      is_api_plan: raw.is_api_plan === true,
       sort_order: Number(raw.sort_order ?? 0),
       is_default: Boolean(raw.is_default),
 

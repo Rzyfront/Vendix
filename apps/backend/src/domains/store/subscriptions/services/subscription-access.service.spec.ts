@@ -289,18 +289,23 @@ describe('SubscriptionAccessService', () => {
     expect(call[6]).toBe(40 * 24 * 60 * 60); // monthly ttl applied to BOTH keys
   });
 
-  it('consumeAIQuota: counter and dedup keys share the period suffix', async () => {
+  it('cuotas-ia-planes (R22): assistant messages per day are no longer counted', async () => {
     await service.consumeAIQuota(1, 'streaming_chat', 1, 'req-daily');
+    expect(redisMock.eval).not.toHaveBeenCalled();
+  });
+
+  it('consumeAIQuota: counter and dedup keys share the period suffix', async () => {
+    await service.consumeAIQuota(1, 'text_generation', 1, 'req-daily');
     const call = redisMock.eval.mock.calls[0];
     const quotaKey: string = call[2];
     const dedupKey: string = call[3];
-    // Both keys end with the same YYYYMMDD period.
+    // Both keys end with the same YYYYMM period.
     const quotaPeriod = quotaKey.split(':').pop();
     const dedupPeriod = dedupKey.split(':').pop();
     expect(quotaPeriod).toBe(dedupPeriod);
-    expect(quotaPeriod).toMatch(/^\d{8}$/); // daily
-    // Daily TTL applied to both keys (same ARGV[3])
-    expect(call[6]).toBe(48 * 60 * 60);
+    expect(quotaPeriod).toMatch(/^\d{6}$/); // monthly
+    // Monthly TTL applied to both keys (same ARGV[3])
+    expect(call[6]).toBe(40 * 24 * 60 * 60);
   });
 
   it('consumeAIQuota: floors fractional units before passing to Redis', async () => {

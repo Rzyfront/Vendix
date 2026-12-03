@@ -17,6 +17,7 @@ import { SubscriptionPlan } from '../../interfaces/store-subscription.interface'
 import { WompiCheckoutService } from '../../../../../../core/services/wompi-checkout.service';
 import { PricingCardSelectEvent } from '../../../../../../shared/components/pricing-card/pricing-card.component';
 import { planModuleFamily } from '../../../../../../shared/constants/plan-modules';
+import { AiTierBadgeComponent } from '../../../../../../shared/components/ai-tier-badge/ai-tier-badge.component';
 
 type BillingCycle = 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'lifetime';
 
@@ -84,6 +85,7 @@ const COUPON_REASON_COPY: Record<string, string> = {
     ButtonComponent,
     IconComponent,
     ReactiveFormsModule,
+    AiTierBadgeComponent,
   ],
   template: `
     <div class="w-full max-w-7xl mx-auto px-4 py-2 lg:py-4 space-y-5">
@@ -167,13 +169,19 @@ const COUPON_REASON_COPY: Record<string, string> = {
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 lg:gap-6 items-stretch pt-2">
           @for (plan of visiblePlans(); track plan.id) {
             <div
-              class="flex rounded-2xl"
+              class="flex flex-col rounded-2xl"
               [class.ring-2]="plan.code === highlightedPlan()"
               [class.ring-primary]="plan.code === highlightedPlan()"
               [attr.data-recommended]="plan.code === highlightedPlan() ? 'true' : null"
             >
+              <!-- cuotas-ia-planes (S4): AI level of the plan, system icon, no emojis. -->
+              @if (plan.ai_pool?.tier) {
+                <div class="flex justify-center pb-2">
+                  <app-ai-tier-badge [pool]="plan.ai_pool" [showLimits]="true" />
+                </div>
+              }
               <app-pricing-card
-                class="flex-1"
+                class="flex-1 flex"
                 [plan]="plan"
                 [subscriptionStatus]="subscriptionStatus()"
                 ctaLabel="Seleccionar plan"

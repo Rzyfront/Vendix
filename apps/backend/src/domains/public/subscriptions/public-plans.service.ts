@@ -1,4 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
+import {
+  AiPoolLimits,
+  aiPoolLimitsFromPlan,
+} from '../../store/subscriptions/types/ai-pool';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 
 /**
@@ -63,6 +67,8 @@ export interface PublicPlanDto {
   details_md: string | null;
   /** Multi-cycle group key: every billing cycle of the same plan shares it. */
   plan_group_code: string | null;
+  /** cuotas-ia-planes: AI tier badge and token caps (+ approx. messages). */
+  ai_pool: AiPoolLimits;
 }
 
 const FEATURE_HUMAN_LABELS: Record<string, string> = {
@@ -189,6 +195,8 @@ export class PublicPlansService {
         feature_matrix: true,
         details_md: true,
         plan_group_code: true,
+        ai_tier: true,
+        ai_monthly_tokens: true,
       },
       orderBy: [{ sort_order: 'asc' }, { base_price: 'asc' }],
     });
@@ -212,6 +220,7 @@ export class PublicPlansService {
       ),
       details_md: plan.details_md,
       plan_group_code: plan.plan_group_code,
+      ai_pool: aiPoolLimitsFromPlan(plan),
     }));
   }
 }

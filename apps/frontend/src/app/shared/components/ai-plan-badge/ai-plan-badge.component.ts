@@ -21,7 +21,7 @@ export interface AiPlanBadgeSource {
   ai_pool?: { tier?: string | null } | null;
 }
 
-/** Same plan codes the T1 migration (20270119090000) assigns to x5 / x10. */
+/** Same plan codes the T1 migration (20270121090000) assigns to x5 / x10. */
 const X5_CODE = /^empresarial-pro(-.*)?$/;
 const X5_CODES = new Set(['acceso-exclusivo-annual', 'plan-acceso-especial', 'PLAN-ANUAL-NUEVO']);
 const X10_CODE = /^ia-business(-.*)?$/;

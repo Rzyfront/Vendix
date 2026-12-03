@@ -731,6 +731,29 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
                 </div>
               }
 
+              @if (planTerms(); as terms) {
+                <div class="space-y-2" data-testid="checkout-plan-terms">
+                  <p class="text-xs font-semibold text-text-primary">
+                    Términos y condiciones del plan
+                  </p>
+                  <div
+                    class="max-h-48 overflow-y-auto rounded-lg border border-border bg-surface p-3 text-xs text-text-secondary leading-relaxed whitespace-pre-line"
+                  >{{ terms.text }}</div>
+                  <label class="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      [checked]="termsAccepted()"
+                      (change)="toggleTerms($event)"
+                      data-testid="checkout-plan-terms-checkbox"
+                      class="w-4 h-4 rounded border-border text-primary focus:ring-primary shrink-0"
+                    />
+                    <span class="text-xs text-text-secondary leading-tight">
+                      Leí y acepto los términos y condiciones del plan.
+                    </span>
+                  </label>
+                </div>
+              }
+
               <label class="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
@@ -755,6 +778,7 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
                   [loading]="committing()"
                   [disabled]="
                     (chargeNow() > 0 && !noRefundAcknowledged()) ||
+                    (!!planTerms() && !termsAccepted()) ||
                     (billingFormVisible() && !billingProfileValid()) ||
                     committing()
                   "
@@ -887,6 +911,8 @@ export class CheckoutComponent implements OnInit {
   readonly selectedPlanAiBadge = computed(() => aiPlanBadgeLevel(this.selectedPlan()));
   // G8 — checkbox obligatorio de aceptación de política de no-reembolso.
   readonly noRefundAcknowledged = signal(false);
+  /** Plan terms checkbox; required only when the plan has terms. */
+  readonly termsAccepted = signal(false);
 
   // ── Datos fiscales del adquiriente ──────────────────────────────────────
   // Vendix emite factura electrónica por cada cobro, así que la organización
@@ -1148,6 +1174,16 @@ export class CheckoutComponent implements OnInit {
     return md.trim() ? markdownToHtml(md) : '';
   });
 
+  /**
+   * Terms of the TARGET plan, read from the preview (its own text or the
+   * platform default). Never from the plan listing: promotional or redeemed
+   * plans are not listed, and the commit would be rejected without the box.
+   */
+  readonly planTerms = computed<{ text: string; version: number } | null>(() => {
+    const terms = this.preview()?.terms;
+    const text = terms?.text?.trim() ?? '';
+    return text ? { text, version: terms?.version ?? 0 } : null;
+  });
   readonly freePlan = computed(() => this.preview()?.free_plan ?? null);
   readonly proration = computed(() => this.preview()?.proration ?? null);
   readonly invoice = computed(() => this.preview()?.invoice ?? null);
@@ -1490,6 +1526,11 @@ export class CheckoutComponent implements OnInit {
     this.couponControl.reset('');
   }
 
+  toggleTerms(event: Event): void {
+    const target = event.target as HTMLInputElement | null;
+    this.termsAccepted.set(!!target?.checked);
+  }
+
   toggleAck(event: Event): void {
     const target = event.target as HTMLInputElement | null;
     this.noRefundAcknowledged.set(!!target?.checked);
@@ -1534,6 +1575,13 @@ export class CheckoutComponent implements OnInit {
       return;
     }
 
+    // Plan terms apply to every plan that has them, free ones included.
+    const terms = this.planTerms();
+    if (terms && !this.termsAccepted()) {
+      this.toastService.error('Debes aceptar los términos y condiciones del plan');
+      return;
+    }
+
     // Datos fiscales del adquiriente: si el cobro va a existir y aún no hay
     // perfil completo, sin esto la factura electrónica se rechaza después de
     // gastar un consecutivo.
@@ -1562,6 +1610,7 @@ export class CheckoutComponent implements OnInit {
         acknowledgedAt,
         couponCode,
         this.buildBillingProfile(),
+        terms ? { accepted: this.termsAccepted(), version: terms.version } : undefined,
       )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
