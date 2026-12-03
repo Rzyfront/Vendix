@@ -638,7 +638,7 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
     expect(result[0]?.children?.map((child) => child.route)).toEqual(['/admin/invoicing/received-documents']);
     expect(service.diagnose(buildTree()[0].children![1]).visible).toBe(true);
     expect(service.isMenuItemVisible(buildTree()[0].children![1])).toBe(true);
-    expect(result[0].children?.[0]).toEqual(jasmine.objectContaining({ label: 'Facturación', _fiscalReadFallbackActive: true, accessAuditOnly: false }) as any);
+    expect(result[0].children?.[0]).toEqual(jasmine.objectContaining({ label: 'Documentos recibidos', panelUiKey: 'invoicing', _fiscalReadFallbackActive: true, accessAuditOnly: false }) as any);
     expect(result[0].children?.[0]?.requiresFiscalArea).toBeUndefined();
     expect(result[0].children?.[0]?.requiredFiscalScope).toBeUndefined();
   });
@@ -675,6 +675,18 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
     visibleModules$.next(['fiscal_operations']);
     permissions$.next(['organization:invoicing:received:read']);
     expect((await filteredOnce('ORGANIZATION'))[0]?.children?.map((child) => child.route)).toEqual(['/admin/fiscal', '/admin/invoicing/received-documents']);
+  });
+
+  it('names the org admin read-only inbox «Documentos recibidos», not «Facturación»', async () => {
+    organization$.next({ operating_scope: 'ORGANIZATION', fiscal_scope: 'ORGANIZATION' });
+    permissions$.next(['organization:invoicing:received:read']);
+    // Same shape as the org admin layout entry (explicit `panelUiKey`).
+    const tree = buildTree('ORGANIZATION');
+    tree[0].children![1] = { ...tree[0].children![1], panelUiKey: 'invoicing', accessAuditOnly: true };
+    const children = (await firstValueFrom(service.filterMenuItems(tree).pipe(take(1))))[0]?.children ?? [];
+    const inbox = children.find((child) => child.route === '/admin/invoicing/received-documents');
+    expect(inbox).toEqual(jasmine.objectContaining({ label: 'Documentos recibidos', panelUiKey: 'invoicing', _fiscalReadFallbackActive: true }) as any);
+    expect(children.map((child) => child.label)).not.toContain('Facturación');
   });
 
   it('keeps a fiscal group that has only its read-only received-document child', async () => {

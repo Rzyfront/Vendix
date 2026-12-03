@@ -1,4 +1,5 @@
 import { MenuItem } from '../../../shared/components/sidebar/sidebar.component';
+import { fiscalSetupPermissionsFor } from '../../../core/models/fiscal-status.model';
 
 /**
  * Every possible entry of the STORE_ADMIN sidebar, in render order. A plain
@@ -767,13 +768,29 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         requiredFiscalScope: 'STORE',
       },
       {
+        // Entry to the fiscal wizard while no area is active yet ("Operación
+        // fiscal" takes over afterwards). Same key and permission as the
+        // wizard route (MODULE_ROUTE_ALIASES.settings, fiscalManagementGuard).
+        label: 'Asistente fiscal',
+        icon: 'list-checks',
+        route: '/admin/fiscal/wizard',
+        panelUiKey: 'settings',
+        requiredFiscalScope: 'STORE',
+        hiddenWhenFiscalAreaActive: 'any',
+        fiscalSetupPermissions: fiscalSetupPermissionsFor('/admin/fiscal'),
+      },
+      {
         label: 'Activar facturación electrónica',
         icon: 'zap',
         route: '/admin/invoicing/activation',
-        // Same panel_ui key as "Facturación" (explicit key, not label-joined).
+        // Same panel_ui key as "Facturación" (explicit key, not label-joined),
+        // read raw: the inactive-area filter drops it while it must show.
         panelUiKey: 'invoicing',
         requiredFiscalScope: 'STORE',
         hiddenWhenFiscalAreaActive: 'invoicing',
+        // `invoicing:write` (dian-config) AND the fiscal status permission
+        // (wizard status, finalize): either one alone would 403.
+        fiscalSetupPermissions: fiscalSetupPermissionsFor('/admin/invoicing'),
       },
       {
         label: 'Facturación',

@@ -48,9 +48,12 @@ import {
   isFiscalStageReadFallbackUrl,
   isFiscalStageReady,
   isFiscalStageSetupUrl,
+  FISCAL_MANAGEMENT_PERMISSIONS,
   type FiscalArea,
+  type FiscalSetupRequirement,
   type FiscalStageRouteGate,
 } from '../models/fiscal-status.model';
+import { FISCAL_MANAGEMENT_TRUSTED_ROLES } from '../guards/fiscal-management.guard';
 
 /**
  * Terminal garantizado de la cadena de fallback "primer módulo activo".
@@ -744,16 +747,71 @@ export class MenuFilterService {
     item: MenuItem,
     activeFiscalAreas: FiscalArea[],
   ): boolean {
-    if (
-      item.hiddenWhenFiscalAreaActive &&
-      activeFiscalAreas.includes(item.hiddenWhenFiscalAreaActive)
-    ) {
-      return false;
-    }
+    if (this.isFiscalSetupDone(item, activeFiscalAreas)) return false;
     if (!this.matchesFiscalStage(item, activeFiscalAreas)) return false;
     if (!item.requiresFiscalArea) return true;
     if (item.requiresFiscalArea === 'any') return activeFiscalAreas.length > 0;
     return activeFiscalAreas.includes(item.requiresFiscalArea);
+  }
+
+  /** True when the setup entry's area (or, for 'any', some area) is active. */
+  private isFiscalSetupDone(item: MenuItem, activeFiscalAreas: FiscalArea[]): boolean {
+    const area = item.hiddenWhenFiscalAreaActive;
+    if (!area) return false;
+    return area === 'any' ? activeFiscalAreas.length > 0 : activeFiscalAreas.includes(area);
+  }
+
+  /**
+   * Fiscal setup entries (`fiscalSetupPermissions`): only the owner or a user
+   * meeting EVERY requirement may see them (a requirement lists equivalent
+   * alternatives). The fiscal management requirement is also met by the
+   * trusted roles of `fiscalManagementGuard`, the guard of the wizard route.
+   */
+  private canSeeFiscalSetup(item: MenuItem, hasPermission: (permission: string) => boolean): boolean {
+    const requirements = item.fiscalSetupPermissions;
+    if (!requirements) return true;
+    return this.meetsFiscalSetupRequirements(requirements, hasPermission);
+  }
+
+  private meetsFiscalSetupRequirements(
+    requirements: readonly FiscalSetupRequirement[],
+    hasPermission: (permission: string) => boolean,
+  ): boolean {
+    if (this.authFacade.isOwner()) return true;
+    return requirements.every((requirement) => {
+      const alternatives: readonly string[] = typeof requirement === 'string' ? [requirement] : requirement;
+      if (alternatives.some(hasPermission)) return true;
+      return (
+        alternatives.some((permission) => FISCAL_MANAGEMENT_PERMISSIONS.includes(permission)) &&
+        this.authFacade.hasAnyRole(FISCAL_MANAGEMENT_TRUSTED_ROLES)
+      );
+    });
+  }
+
+  /**
+   * Keys read from the raw per-app panel_ui for a fiscal setup screen. The
+   * inactive-area filter drops the fiscal keys precisely while their setup
+   * screens must open, so a menu setup entry (`fiscalSetupPermissions`) and
+   * any item whose route is a setup screen of `FISCAL_STAGE_ROUTE_GATES` (the
+   * catalog item `panelUiGuard` diagnoses for `/admin/invoicing/activation`)
+   * also accept the raw keys, plus the key of the module they set up: the
+   * same key the sidebar entry uses, so the menu and the URL guard agree.
+   * A setup URL applies the gate's `setupPermissions`, the same list as its
+   * sidebar entry, so a user who does not see the entry cannot type its URL.
+   */
+  private fiscalSetupRawKeys(item: MenuItem, moduleKeys: string[]): string[] {
+    if (item.fiscalSetupPermissions) return moduleKeys;
+    const gate = item.route ? fiscalStageGateForUrl(item.route) : null;
+    if (!gate || !isFiscalStageSetupUrl(gate, item.route!)) return [];
+    if (
+      gate.setupPermissions &&
+      !this.meetsFiscalSetupRequirements(gate.setupPermissions, (permission) =>
+        this.authFacade.hasPermission(permission),
+      )
+    ) {
+      return [];
+    }
+    return [...moduleKeys, ...this.resolveKeysForRoute(gate.route)];
   }
 
   /**
@@ -849,6 +907,10 @@ export class MenuFilterService {
     if (this.matchesFiscalScope(item, fiscalScope) && this.matchesFiscalArea(item, activeFiscalAreas)) return item;
     return {
       ...item,
+      // The read-only inbox is not the emission module: name it for what it is.
+      label: 'Documentos recibidos',
+      // The label no longer resolves through `moduleKeyMap`, so pin its key.
+      panelUiKey: item.panelUiKey ?? keys[0],
       route: fallback.route,
       requiredFiscalScope: undefined,
       requiresFiscalArea: undefined,
@@ -925,6 +987,9 @@ export class MenuFilterService {
       // entries that carry no panel_ui key and were previously removed from
       // the tree by the caller.
       if (!this.passesAuthorizationGates(item)) {
+        return filtered;
+      }
+      if (!this.canSeeFiscalSetup(item, (permission) => userPermissions.includes(permission))) {
         return filtered;
       }
       const fiscalBlocked = !this.matchesFiscalScope(item, fiscalScope) || !this.matchesFiscalArea(item, activeFiscalAreas);
@@ -1017,9 +1082,13 @@ export class MenuFilterService {
       if (moduleKey) {
         // Only include if this specific module (or any key in array) is visible
         const itemKeys = Array.isArray(moduleKey) ? moduleKey : [moduleKey];
+        // Fiscal setup entries must show precisely while their area is
+        // inactive, when the selector has already dropped the fiscal keys:
+        // they also accept the raw per-app key (same ceilings as the fallback).
         const legacyVisible = item._fiscalReadFallbackActive
           ? itemKeys.some((key) => fallbackModuleKeys.has(key))
-          : this.isModuleKeyVisible(moduleKey, visibleModules);
+          : this.isModuleKeyVisible(moduleKey, visibleModules) ||
+            (!!item.fiscalSetupPermissions && itemKeys.some((key) => fallbackModuleKeys.has(key)));
         // apps-f4 S4: same gate as the URL guard, the Apps card and Vexi.
         // Audit mode never hides beyond `legacyVisible`; it only records.
         const isVisible = this.applyAccessGate(
@@ -1205,6 +1274,15 @@ export class MenuFilterService {
       };
     }
 
+    if (!this.canSeeFiscalSetup(menuItem, (permission) => this.authFacade.hasPermission(permission))) {
+      return {
+        visible: false,
+        blockedBy: 'permission',
+        detail: 'Solo el propietario o quien tenga permiso de configurar el manejo fiscal puede activarlo.',
+        fixPath: null,
+      };
+    }
+
     // ─── 1. Fiscal scope ─────────────────────────────────────────────
     // Binary ownership: the app that does not own the fiscal_scope hides
     // fiscal items outright, with no locked state.
@@ -1222,6 +1300,15 @@ export class MenuFilterService {
 
     // ─── 2. Fiscal area activation ───────────────────────────────────
     if (!this.matchesFiscalArea(menuItem, this.authFacade.activeFiscalAreas())) {
+      if (menuItem.hiddenWhenFiscalAreaActive === 'any') {
+        return {
+          visible: false,
+          blockedBy: 'fiscal_area',
+          detail:
+            'El manejo fiscal ya está activo, así que el asistente se abre desde Operación fiscal.',
+          fixPath: '/admin/fiscal',
+        };
+      }
       if (menuItem.hiddenWhenFiscalAreaActive) {
         return {
           visible: false,
@@ -1330,7 +1417,15 @@ export class MenuFilterService {
       // la restricción UX para que el owner nunca aterrice en "sin módulos"
       // ni tenga que mantener su propio `panel_ui`. Coherente con
       // `mergePanelUiSoft` que ya rellena defaults para roles privilegiados.
-      if (!this.authFacade.isOwner() && !moduleKeys.some((key) => this.isUserModuleVisible(key))) {
+      const rawSetupKeys = this.fiscalSetupRawKeys(menuItem, moduleKeys);
+      const rawUserPanel = rawSetupKeys.length
+        ? (this.authFacade.currentAppPanelUi() as Record<string, boolean> | null | undefined)
+        : null;
+      if (
+        !this.authFacade.isOwner() &&
+        !moduleKeys.some((key) => this.isUserModuleVisible(key)) &&
+        !rawSetupKeys.some((key) => rawUserPanel?.[key] === true)
+      ) {
         return {
           visible: false,
           blockedBy: 'user_panel_ui',
@@ -1528,7 +1623,9 @@ export class MenuFilterService {
   /** Depth-first lookup of the menu item whose label maps to `moduleKey`. */
   findItemByModuleKey(items: MenuItem[], moduleKey: string): MenuItem | null {
     for (const item of items) {
-      if (this.moduleKeysFor(item).includes(moduleKey)) return item;
+      // Fiscal setup entries borrow the key of the module they set up
+      // (`invoicing`, `settings`); they are never that module's canonical item.
+      if (!item.fiscalSetupPermissions && this.moduleKeysFor(item).includes(moduleKey)) return item;
       if (item.children?.length) {
         const found = this.findItemByModuleKey(item.children, moduleKey);
         if (found) return found;
