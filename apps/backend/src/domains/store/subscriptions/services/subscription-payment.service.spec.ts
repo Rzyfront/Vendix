@@ -1375,6 +1375,81 @@ describe('SubscriptionPaymentService', () => {
       expect(calls[0].data.plan_id).toBeUndefined();
     });
 
+    it('a webhook rejection of a retried trial conversion (stamped `cancelled`) returns the store to the trial (P1)', async () => {
+      prismaMock.subscription_payments.findUnique = jest
+        .fn()
+        .mockResolvedValue({ id: 92, state: 'pending', metadata: null });
+      prismaMock.subscription_payments.update.mockResolvedValue({
+        id: 92,
+        state: 'failed',
+      });
+      // A retry from the login before this fix overwrote the revert target.
+      prismaMock.store_subscriptions.findFirst = jest.fn().mockResolvedValue({
+        id: 203,
+        store_id: 13,
+        state: 'pending_payment',
+        pending_revert_state: 'cancelled',
+        pending_change_kind: 'resubscribe',
+        metadata: {
+          trial_conversion_snapshot: {
+            plan_id: 1,
+            effective_price: '0',
+            vendix_base_price: '0',
+            partner_margin_amount: '0',
+            current_period_start: '2026-12-01T00:00:00.000Z',
+            current_period_end: '2026-12-15T00:00:00.000Z',
+            next_billing_at: null,
+            trial_ends_at: '2026-12-15T00:00:00.000Z',
+            resolved_features: null,
+          },
+        },
+      });
+      prismaMock.store_subscriptions.findUnique = jest.fn().mockResolvedValue({
+        id: 203,
+        metadata: {
+          trial_conversion_snapshot: {
+            plan_id: 1,
+            effective_price: '0',
+            vendix_base_price: '0',
+            partner_margin_amount: '0',
+            current_period_start: '2026-12-01T00:00:00.000Z',
+            current_period_end: '2026-12-15T00:00:00.000Z',
+            next_billing_at: null,
+            trial_ends_at: '2026-12-15T00:00:00.000Z',
+            resolved_features: null,
+          },
+        },
+      });
+      prismaMock.store_subscriptions.update = jest
+        .fn()
+        .mockResolvedValue({ id: 203 });
+
+      await service.markPaymentFailedFromWebhook({
+        paymentId: 92,
+        invoiceId: 504,
+        reason: 'DECLINED',
+      });
+
+      expect(stateServiceMock.transitionInTx).toHaveBeenCalledWith(
+        expect.anything(),
+        13,
+        'trial',
+        expect.anything(),
+      );
+      expect(stateServiceMock.transitionInTx).not.toHaveBeenCalledWith(
+        expect.anything(),
+        13,
+        'cancelled',
+        expect.anything(),
+      );
+      const restore = prismaMock.store_subscriptions.update.mock.calls
+        .map((c: any[]) => c[0])
+        .find((arg: any) => arg.data.plan_id === 1);
+      expect(restore.data.trial_ends_at).toEqual(
+        new Date('2026-12-15T00:00:00.000Z'),
+      );
+    });
+
     it('skips revert when no pending change linked to the invoice', async () => {
       prismaMock.subscription_invoices.findUnique.mockResolvedValue(
         invoiceFixture({ id: 501 }),

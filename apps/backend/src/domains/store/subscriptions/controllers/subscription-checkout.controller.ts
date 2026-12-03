@@ -10,6 +10,7 @@ import {
 import {
   TRIAL_CONVERSION_SNAPSHOT_KEY,
   buildTrialConversionSnapshot,
+  resolvePendingRevert,
   restoreTrialConversionSnapshotInTx,
 } from '../services/trial-conversion-snapshot';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -862,6 +863,10 @@ export class SubscriptionCheckoutController {
       // detect+void any stale pending invoice for the previous plan.
       const planNeedsAssignment =
         sub.plan_id == null || sub.plan_id !== dto.planId;
+      // A retry of a trial→paid checkout (e.g. PSE still in verification and
+      // the owner comes back from the login) stays a trial conversion: a
+      // failure must return to the 14-day trial, never to `cancelled`.
+      const isTrialConversionRetry = resolvePendingRevert(subPending).restoreTrial;
 
       if (planNeedsAssignment) {
         await this.proration.applyResubscribe(sub.id, dto.planId);
@@ -873,7 +878,11 @@ export class SubscriptionCheckoutController {
       const invoice = await this.billing.issueInvoice(sub.id, {
         fromPlanId: subPending.paid_plan_id ?? sub.plan_id,
         toPlanId: dto.planId,
-        changeKind: planNeedsAssignment ? 'resubscribe' : undefined,
+        changeKind: planNeedsAssignment
+          ? isTrialConversionRetry
+            ? 'trial_conversion'
+            : 'resubscribe'
+          : undefined,
       });
 
       if (!invoice) {
@@ -894,11 +903,15 @@ export class SubscriptionCheckoutController {
         data: {
           pending_plan_id: dto.planId,
           pending_change_invoice_id: invoice.id,
-          pending_change_kind: (isFreshInitial
-            ? 'initial'
-            : 'resubscribe') as any,
+          pending_change_kind: (isTrialConversionRetry
+            ? 'trial_conversion'
+            : isFreshInitial
+              ? 'initial'
+              : 'resubscribe') as any,
           pending_change_started_at: new Date(),
-          pending_revert_state: 'cancelled' as any,
+          pending_revert_state: (isTrialConversionRetry
+            ? 'trial'
+            : 'cancelled') as any,
         },
       });
 
@@ -1527,6 +1540,7 @@ export class SubscriptionCheckoutController {
         pending_change_invoice_id: true,
         pending_revert_state: true,
         pending_change_kind: true,
+        metadata: true,
       },
     });
 
@@ -1538,8 +1552,8 @@ export class SubscriptionCheckoutController {
       );
     }
 
-    const revertState: string = subAny.pending_revert_state ?? 'cancelled';
-    const wasTrialConversion = subAny.pending_change_kind === 'trial_conversion';
+    const revert = resolvePendingRevert(subAny);
+    const revertState: string = revert.state ?? 'cancelled';
 
     await this.prisma.$transaction(async (tx) => {
       await this.voidPendingChange(subAny, tx);
@@ -1548,7 +1562,7 @@ export class SubscriptionCheckoutController {
         triggeredByUserId: context?.user_id ?? undefined,
         payload: { cancelled_pending_plan_id: subAny.pending_plan_id },
       });
-      if (revertState === 'trial' && wasTrialConversion) {
+      if (revert.restoreTrial) {
         await restoreTrialConversionSnapshotInTx(tx, sub.id);
       }
     });

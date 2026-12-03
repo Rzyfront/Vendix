@@ -87,3 +87,32 @@ export async function dropTrialConversionSnapshotInTx(
     data: { metadata: rest as Prisma.InputJsonValue },
   });
 }
+
+/** True when the metadata still holds the trial taken before a trial→paid checkout. */
+export function hasTrialConversionSnapshot(metadata: unknown): boolean {
+  return (
+    !!metadata &&
+    typeof metadata === 'object' &&
+    !!(metadata as Record<string, unknown>)[TRIAL_CONVERSION_SNAPSHOT_KEY]
+  );
+}
+
+/**
+ * Where a reverted pending change must land. A trial conversion — stamped as
+ * such, or any pending change while the pre-checkout trial snapshot is still
+ * kept (e.g. a retry that overwrote the pending_* columns) — always goes back
+ * to `trial` with the snapshot restored, never to `cancelled`: a failed or
+ * abandoned payment keeps the 14-day trial.
+ */
+export function resolvePendingRevert(sub: {
+  pending_revert_state?: string | null;
+  pending_change_kind?: string | null;
+  metadata?: unknown;
+}): { state: string | null; restoreTrial: boolean } {
+  const isTrialConversion =
+    hasTrialConversionSnapshot(sub.metadata) ||
+    (sub.pending_change_kind === 'trial_conversion' &&
+      sub.pending_revert_state === 'trial');
+  if (isTrialConversion) return { state: 'trial', restoreTrial: true };
+  return { state: sub.pending_revert_state ?? null, restoreTrial: false };
+}

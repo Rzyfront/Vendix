@@ -3,6 +3,7 @@ import {
   buildTrialConversionSnapshot,
   restoreTrialConversionSnapshotInTx,
   dropTrialConversionSnapshotInTx,
+  resolvePendingRevert,
 } from './trial-conversion-snapshot';
 
 describe('trial-conversion-snapshot', () => {
@@ -93,5 +94,40 @@ describe('trial-conversion-snapshot', () => {
     expect(tx.store_subscriptions.update.mock.calls[0][0].data).toEqual({
       metadata: { keep: 1 },
     });
+  });
+});
+
+describe('resolvePendingRevert (P1)', () => {
+  it('a stamped trial_conversion goes back to the trial', () => {
+    expect(
+      resolvePendingRevert({
+        pending_revert_state: 'trial',
+        pending_change_kind: 'trial_conversion',
+        metadata: null,
+      }),
+    ).toEqual({ state: 'trial', restoreTrial: true });
+  });
+
+  it('a kept trial snapshot wins over a `cancelled` stamp', () => {
+    expect(
+      resolvePendingRevert({
+        pending_revert_state: 'cancelled',
+        pending_change_kind: 'resubscribe',
+        metadata: { trial_conversion_snapshot: { plan_id: 1 } },
+      }),
+    ).toEqual({ state: 'trial', restoreTrial: true });
+  });
+
+  it('other pending changes keep their own revert target', () => {
+    expect(
+      resolvePendingRevert({
+        pending_revert_state: 'cancelled',
+        pending_change_kind: 'initial',
+        metadata: { pending_coupon_code: 'X' },
+      }),
+    ).toEqual({ state: 'cancelled', restoreTrial: false });
+    expect(
+      resolvePendingRevert({ pending_revert_state: null, metadata: null }),
+    ).toEqual({ state: null, restoreTrial: false });
   });
 });
