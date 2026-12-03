@@ -42,7 +42,7 @@ describe('ComparisonPageComponent (SEO-OPS-30)', () => {
   it('discloses that Vendix publishes it and shows the date prices were checked', () => {
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
     expect(text).toContain('Publicado por Vendix.');
-    expect(text).toContain('Precios consultados el 19 de noviembre de 2026');
+    expect(text).toContain('Precios consultados el 3 de diciembre de 2026');
   });
 
   it('never leaves a cell empty: missing data says «no publicado»', () => {
@@ -53,9 +53,9 @@ describe('ComparisonPageComponent (SEO-OPS-30)', () => {
     }
   });
 
-  it('stays noindex with the draft label until the legal review and sign-off', () => {
-    expect(COMPARISON_PAGE_INDEXABLE).toBeFalse();
-    expect((fixture.nativeElement as HTMLElement).querySelector('.preview-label')).not.toBeNull();
+  it('is published after the legal review and sign-off: indexable and without the draft label', () => {
+    expect(COMPARISON_PAGE_INDEXABLE).toBeTrue();
+    expect((fixture.nativeElement as HTMLElement).querySelector('.preview-label')).toBeNull();
   });
 
   it('formats the checked date without depending on the timezone', () => {
@@ -83,7 +83,7 @@ describe('ComparisonPageComponent (SEO-OPS-30)', () => {
   });
 });
 
-/** SEO-OPS-30: en el host comercial la página escribe noindex y lo restaura al salir. */
+/** SEO-OPS-30: en el host comercial la página escribe index, canonical y og:url propios, y los restaura al salir. */
 describe('ComparisonPageComponent metadata on the marketing host (SEO-OPS-30)', () => {
   function marketingDocument(): Document {
     const doc = document.implementation.createHTMLDocument('Vendix — Plataforma');
@@ -100,7 +100,7 @@ describe('ComparisonPageComponent metadata on the marketing host (SEO-OPS-30)', 
     return doc;
   }
 
-  it('sets robots «noindex, follow» without canonical or og:url, and restores them on destroy', async () => {
+  it('sets robots «index, follow» with its own canonical and og:url, and restores them on destroy', async () => {
     const doc = marketingDocument();
     await TestBed.configureTestingModule({
       imports: [ComparisonPageComponent],
@@ -117,9 +117,10 @@ describe('ComparisonPageComponent metadata on the marketing host (SEO-OPS-30)', 
     const meta = TestBed.inject(Meta);
     const title = TestBed.inject(Title);
     const canonical = doc.querySelector('link[rel="canonical"]');
-    expect(meta.getTag('name="robots"')?.content).toBe('noindex, follow');
-    expect(canonical?.hasAttribute('href')).toBeFalse();
-    expect(meta.getTag('property="og:url"')?.content).toBe('https://vendix.online/');
+    const pageUrl = 'https://vendix.online/comparativas/software-pos-colombia';
+    expect(meta.getTag('name="robots"')?.content).toBe('index, follow');
+    expect(canonical?.getAttribute('href')).toBe(pageUrl);
+    expect(meta.getTag('property="og:url"')?.content).toBe(pageUrl);
     expect(title.getTitle().length).toBeLessThanOrEqual(70);
 
     fixture.destroy();
@@ -129,10 +130,10 @@ describe('ComparisonPageComponent metadata on the marketing host (SEO-OPS-30)', 
   });
 });
 
-/** SEO-OPS-30: el build de producción (environment.ts) deja la comparativa apagada. */
+/** SEO-OPS-30: el build de producción (environment.ts) enciende la comparativa desde el 3-dic-2026. */
 describe('Comparison page flag in production (SEO-OPS-30)', () => {
-  it('keeps comparisonPageEnabled false in environment.ts', () => {
-    expect(environment.comparisonPageEnabled).toBeFalse();
+  it('turns comparisonPageEnabled on in environment.ts', () => {
+    expect(environment.comparisonPageEnabled).toBeTrue();
     expect(COMPARISON_PAGE_ENABLED).toBeFalse();
   });
 

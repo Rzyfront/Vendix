@@ -37,6 +37,7 @@ import { SectorGuidesComponent } from '../guides/sector-guides.component';
 import { PUBLISHED_SECTOR_GUIDES, SECTOR_GUIDES_ENABLED } from '../guides/sector-guides.config';
 import { SECTOR_PAGES_ENABLED } from '../../sectors/sector-pages.config';
 import { IMPLEMENTATION_PAGE_ENABLED } from '../../implementation/implementation-page.config';
+import { COMPARISON_PAGE_ENABLED, COMPARISON_PAGE_PATH } from '../../comparisons/comparison-page.config';
 import {
   PublicPlansService,
   PublicPlan,
@@ -303,6 +304,9 @@ export class VendixLandingComponent implements OnInit {
   // El pie solo enlaza páginas cuyas rutas existen: si se apaga un interruptor, no queda un enlace roto.
   readonly sectorPagesEnabled = SECTOR_PAGES_ENABLED;
   readonly implementationPageEnabled = IMPLEMENTATION_PAGE_ENABLED;
+  // SEO-OPS-30: enlace del pie a la comparativa publicada.
+  readonly comparisonPageEnabled = COMPARISON_PAGE_ENABLED;
+  readonly comparisonPagePath = '/' + COMPARISON_PAGE_PATH;
 
   private readonly landingRoute = inject(ActivatedRoute);
   private readonly landingScroller = inject(ViewportScroller);
