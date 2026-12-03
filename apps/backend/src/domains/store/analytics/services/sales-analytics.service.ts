@@ -26,8 +26,12 @@ import {
   resolveSaleUnitCodes,
 } from '../../products/services/sale-unit-display.util';
 import {
+  apportionCents,
   COMPLETED_SALE_STATES,
   computeOperatingRevenue,
+  LINE_REVENUE_WEIGHT_SQL,
+  ORDER_GOODS_REVENUE_SQL,
+  ORDER_SHIPPING_REVENUE_SQL,
   computeGrowth,
   OPERATING_REVENUE_SQL,
   round2,
@@ -56,6 +60,10 @@ const ORDER_EXPORT_HARD_LIMIT = 100_000;
 const UNCATEGORIZED_CATEGORY_ID = 0;
 const UNCATEGORIZED_CATEGORY_NAME = 'Sin categoría';
 const CATEGORY_ATTRIBUTION_POLICY = 'primary' as const;
+// The shipping revenue of the period belongs to no category: one explicit,
+// non-attributable row, so the rows add up to the operating revenue.
+const SHIPPING_CATEGORY_ID = -1;
+const SHIPPING_CATEGORY_NAME = 'Envío';
 
 /**
  * Instante del pago MÁS RECIENTE de la orden, o `null` si no hay ninguno
@@ -564,29 +572,37 @@ export class SalesAnalyticsService {
   }
 
   /**
-   * Ventas por Categoría (QUI-612): how the period's sales split across
-   * categories, so the parts add up to the whole.
+   * Ventas por Categoría (QUI-612): how the period's OPERATING revenue splits
+   * across categories, so the parts add up to the same "Ingresos" of Resumen
+   * de Ventas (`computeOperatingRevenue`).
    *
    * Attribution policy A, `primary`: every sold line counts ONCE, in the
    * product's primary category. `product_categories` has no `is_primary`
    * flag, so the primary category is the lowest `category_id` of the product
    * within this store (the deterministic tie-break of PR #644). A product with
-   * no category in this store, and a line without a product, go to
-   * "Sin categoría" (`category_id` 0), which is never hidden: it is a data
-   * alert. Adding the full revenue of a product to EACH of its categories
-   * (what this endpoint did after the regression) makes the shares add up to
-   * more than 100 %.
+   * no category in this store, a line without a product and an order without
+   * live lines go to "Sin categoría" (`category_id` 0), which is never hidden:
+   * it is a data alert. Adding the full revenue of a product to EACH of its
+   * categories (what this endpoint did after the regression) makes the shares
+   * add up to more than 100 %.
    *
-   * Columns, over the non-cancelled lines of completed sales
-   * (`COMPLETED_SALE_STATES`) of the store whose `orders.created_at` (an
-   * instant) falls in the store-local window, optionally of one channel:
-   *  - `units_sold` = Σ `order_items.quantity`.
-   *  - `revenue` = Σ `order_items.total_price`: the line base, ex-VAT and
-   *    before order-level discounts, without shipping. Same base as "Por
-   *    producto" (`getSalesByProduct`), so both views reconcile line by line.
-   *  - `percentage_of_total` = `revenue` over the Σ `revenue` of ALL the
-   *    categories of the period (not just the returned page), apportioned with
-   *    `sharesOfTotal` so the shares add up to exactly 100.
+   * Universe: completed sales (`COMPLETED_SALE_STATES`) of the store whose
+   * `orders.created_at` (an instant) falls in the store-local window,
+   * optionally of one channel — the same orders as Resumen de Ventas.
+   *  - `units_sold` = Σ `order_items.quantity` of the live lines.
+   *  - `revenue` = Σ of each line's share of its order's goods revenue
+   *    (`subtotal − discount`, ex-VAT), split by the line's net base
+   *    (`apportionOrderRevenue` / `LINE_REVENUE_WEIGHT_SQL`): the line's own
+   *    discount when it has one, otherwise the order discount prorated by
+   *    `total_price`.
+   *  - The order's shipping revenue (`shipping − shipping tax`) belongs to no
+   *    category: it comes as one row "Envío" (`category_id` -1,
+   *    `attributable: false`), only when the period has shipping.
+   *  - Σ `revenue` of all rows = operating revenue of the period, to the cent
+   *    (`apportionCents`).
+   *  - `percentage_of_total` = `revenue` over that total (every row, not just
+   *    the returned page), apportioned with `sharesOfTotal` so the shares add
+   *    up to exactly 100.
    *
    * The aggregation runs in SQL: one row per category, whatever the size of
    * the catalog or of the period.
@@ -605,47 +621,112 @@ export class SalesAnalyticsService {
     // never names this store's sales.
     const rows = await this.prisma.withoutScope().$queryRaw<
       Array<{
+        kind: 'category' | 'shipping';
         category_id: number | null;
         category_name: string | null;
         units_sold: bigint | number | null;
         revenue: Prisma.Decimal | number | null;
       }>
     >`
+      WITH sale_orders AS (
+        SELECT
+          o.id,
+          ${ORDER_GOODS_REVENUE_SQL} AS goods_revenue,
+          ${ORDER_SHIPPING_REVENUE_SQL} AS shipping_revenue
+        FROM orders o
+        WHERE o.store_id = ${storeId}
+          AND o.state IN (${sqlStateList(COMPLETED_SALE_STATES)})
+          AND o.created_at >= ${startDate}
+          AND o.created_at <= ${endDate}
+          ${query.channel ? Prisma.sql`AND o.channel = ${query.channel}::order_channel_enum` : Prisma.empty}
+      ),
+      sale_lines AS (
+        SELECT
+          so.goods_revenue,
+          oi.product_id,
+          oi.quantity,
+          ${LINE_REVENUE_WEIGHT_SQL} AS line_weight,
+          SUM(${LINE_REVENUE_WEIGHT_SQL}) OVER (PARTITION BY so.id) AS order_weight,
+          COUNT(oi.id) OVER (PARTITION BY so.id) AS order_lines
+        FROM sale_orders so
+        -- [resid-fiscal] A cancelled line is not a sale: no units, no revenue.
+        LEFT JOIN order_items oi
+          ON oi.order_id = so.id
+         AND oi.cancelled_at IS NULL
+      )
       SELECT
+        'category' AS kind,
         primary_category.id AS category_id,
         primary_category.name AS category_name,
-        COALESCE(SUM(oi.quantity), 0) AS units_sold,
-        COALESCE(SUM(oi.total_price), 0) AS revenue
-      FROM order_items oi
-      JOIN orders o ON o.id = oi.order_id
+        COALESCE(SUM(sl.quantity), 0) AS units_sold,
+        COALESCE(SUM(
+          CASE
+            WHEN sl.order_lines = 0 THEN sl.goods_revenue
+            WHEN sl.order_weight = 0 THEN sl.goods_revenue / sl.order_lines
+            ELSE sl.goods_revenue * sl.line_weight / sl.order_weight
+          END
+        ), 0) AS revenue
+      FROM sale_lines sl
       LEFT JOIN LATERAL (
         SELECT cat.id, cat.name
         FROM product_categories pc
         JOIN categories cat ON cat.id = pc.category_id
-        WHERE pc.product_id = oi.product_id
+        WHERE pc.product_id = sl.product_id
           AND cat.store_id = ${storeId}
         ORDER BY pc.category_id ASC
         LIMIT 1
       ) primary_category ON TRUE
-      WHERE o.store_id = ${storeId}
-        AND o.state IN (${sqlStateList(COMPLETED_SALE_STATES)})
-        AND o.created_at >= ${startDate}
-        AND o.created_at <= ${endDate}
-        -- [resid-fiscal] A cancelled line is not a sale: no units, no revenue.
-        AND oi.cancelled_at IS NULL
-        ${query.channel ? Prisma.sql`AND o.channel = ${query.channel}::order_channel_enum` : Prisma.empty}
       GROUP BY primary_category.id, primary_category.name
-      ORDER BY revenue DESC, primary_category.id ASC NULLS FIRST
+      UNION ALL
+      SELECT
+        'shipping' AS kind,
+        NULL AS category_id,
+        NULL AS category_name,
+        0 AS units_sold,
+        COALESCE(SUM(so.shipping_revenue), 0) AS revenue
+      FROM sale_orders so
     `;
 
-    const revenues = rows.map((row) => Number(row.revenue ?? 0));
+    const categoryRows = rows
+      .filter((row) => row.kind !== 'shipping')
+      .map((row) => ({
+        category_id: row.category_id ?? UNCATEGORIZED_CATEGORY_ID,
+        category_name: row.category_name ?? UNCATEGORIZED_CATEGORY_NAME,
+        units_sold: Number(row.units_sold ?? 0),
+        revenue: Number(row.revenue ?? 0),
+        attributable: true,
+      }))
+      .sort(
+        (a, b) => b.revenue - a.revenue || a.category_id - b.category_id,
+      );
+    const shippingRevenue = rows
+      .filter((row) => row.kind === 'shipping')
+      .reduce((sum, row) => sum + Number(row.revenue ?? 0), 0);
+    // Shipping is part of the operating revenue but of no category: it is
+    // shown apart, last, and only when the period charged shipping.
+    const allRows =
+      round2(shippingRevenue) !== 0
+        ? [
+            ...categoryRows,
+            {
+              category_id: SHIPPING_CATEGORY_ID,
+              category_name: SHIPPING_CATEGORY_NAME,
+              units_sold: 0,
+              revenue: shippingRevenue,
+              attributable: false,
+            },
+          ]
+        : categoryRows;
+
+    const revenues = apportionCents(allRows.map((row) => row.revenue));
     const shares = sharesOfTotal(revenues);
-    const allResults = rows.map((row, index) => ({
-      category_id: row.category_id ?? UNCATEGORIZED_CATEGORY_ID,
-      category_name: row.category_name ?? UNCATEGORIZED_CATEGORY_NAME,
-      units_sold: Number(row.units_sold ?? 0),
-      revenue: round2(revenues[index]),
+    const allResults = allRows.map((row, index) => ({
+      category_id: row.category_id,
+      category_name: row.category_name,
+      units_sold: row.units_sold,
+      revenue: revenues[index],
       percentage_of_total: shares[index],
+      attributable: row.attributable,
       attribution_policy: CATEGORY_ATTRIBUTION_POLICY,
     }));
 

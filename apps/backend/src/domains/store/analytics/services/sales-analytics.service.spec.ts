@@ -2,6 +2,11 @@ import { Prisma } from '@prisma/client';
 import { SalesAnalyticsService } from './sales-analytics.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import {
+  apportionOrderRevenue,
+  computeOperatingRevenue,
+  lineRevenueWeight,
+} from '../analytics-metrics.contract';
 
 /**
  * Mock shape for StorePrismaService. Only the delegates touched by
@@ -407,9 +412,19 @@ describe('SalesAnalyticsService', () => {
       units: number,
       revenue: string,
     ) => ({
+      kind: 'category',
       category_id,
       category_name,
       units_sold: BigInt(units),
+      revenue: new Prisma.Decimal(revenue),
+    });
+
+    /** The shipping branch of the UNION: one row, revenue = Σ shipping net. */
+    const shippingRow = (revenue: string) => ({
+      kind: 'shipping',
+      category_id: null,
+      category_name: null,
+      units_sold: 0,
       revenue: new Prisma.Decimal(revenue),
     });
 
@@ -428,7 +443,7 @@ describe('SalesAnalyticsService', () => {
       // Política A: el producto aporta su línea a una sola categoría, la
       // primaria = menor category_id (desempate determinista de PR #644).
       expect(text).toMatch(
-        /LEFT JOIN LATERAL \([\s\S]*FROM product_categories pc[\s\S]*WHERE pc\.product_id = oi\.product_id[\s\S]*AND cat\.store_id = \?[\s\S]*ORDER BY pc\.category_id ASC\s+LIMIT 1\s*\) primary_category ON TRUE/,
+        /LEFT JOIN LATERAL \([\s\S]*FROM product_categories pc[\s\S]*WHERE pc\.product_id = sl\.product_id[\s\S]*AND cat\.store_id = \?[\s\S]*ORDER BY pc\.category_id ASC\s+LIMIT 1\s*\) primary_category ON TRUE/,
       );
       // Se agrupa por la categoría primaria, no por producto × categoría.
       expect(text).toContain(
@@ -437,11 +452,125 @@ describe('SalesAnalyticsService', () => {
       // Tenant explícito en la consulta y en la subconsulta de categoría.
       expect(text).toContain('WHERE o.store_id = ?');
       expect(values.filter((v) => v === 1)).toHaveLength(2);
-      // Estados desde el contrato, líneas canceladas fuera, ingreso por línea.
+      // Estados desde el contrato y líneas canceladas fuera.
       expect(text).toContain("o.state IN ('delivered', 'finished')");
       expect(text).toContain('oi.cancelled_at IS NULL');
-      expect(text).toContain('SUM(oi.total_price)');
-      expect(text).toContain('SUM(oi.quantity)');
+      expect(text).toContain('SUM(sl.quantity)');
+    });
+
+    it('usa la base del ingreso operacional del contrato: subtotal − descuento repartido por línea y el envío aparte', async () => {
+      await service.getSalesByCategory(QUERY as any);
+
+      const { text } = capturedSql();
+      // Mismos términos que OPERATING_REVENUE_SQL (Resumen de Ventas).
+      expect(text).toContain('(o.subtotal_amount - o.discount_amount) AS goods_revenue');
+      expect(text).toContain(
+        '(o.shipping_cost - COALESCE(o.shipping_tax_amount, 0)) AS shipping_revenue',
+      );
+      // Peso de la línea = base neta; el reparto es proporcional dentro de la orden.
+      expect(text).toContain(
+        '(oi.total_price - COALESCE(oi.discount_amount, 0)) AS line_weight',
+      );
+      expect(text).toContain('OVER (PARTITION BY so.id) AS order_weight');
+      expect(text).toContain('sl.goods_revenue * sl.line_weight / sl.order_weight');
+      // El envío no se reparte entre categorías: rama propia de la UNION.
+      expect(text).toContain("'shipping' AS kind");
+      expect(text).toContain('SUM(so.shipping_revenue)');
+    });
+
+    it('con descuento de orden y envío, Σ ingreso de las filas = ingreso operacional del Resumen (computeOperatingRevenue)', async () => {
+      // Dos órdenes del período:
+      //  #1 subtotal 100.000 (Bebidas 60.000 + Snacks 40.000), descuento de
+      //     orden 10.000 (legado: sin descuento por línea), envío 11.900 con
+      //     IVA 1.900 → envío neto 10.000.
+      //  #2 subtotal 50.000 (una línea sin categoría con descuento propio
+      //     5.000), sin envío.
+      const orders = [
+        {
+          subtotal: 100000,
+          discount: 10000,
+          shipping: 11900,
+          shipping_tax: 1900,
+          lines: [
+            { category: 3, total_price: 60000, discount_amount: null },
+            { category: 7, total_price: 40000, discount_amount: null },
+          ],
+        },
+        {
+          subtotal: 50000,
+          discount: 5000,
+          shipping: 0,
+          shipping_tax: 0,
+          lines: [{ category: 0, total_price: 50000, discount_amount: 5000 }],
+        },
+      ];
+      // Lo que devuelve el SQL, construido con la regla del contrato.
+      const byCategory = new Map<number, number>();
+      for (const order of orders) {
+        const parts = apportionOrderRevenue(
+          order.subtotal - order.discount,
+          order.lines.map(lineRevenueWeight),
+        );
+        order.lines.forEach((line, i) =>
+          byCategory.set(
+            line.category,
+            (byCategory.get(line.category) ?? 0) + parts[i],
+          ),
+        );
+      }
+      expect(Object.fromEntries(byCategory)).toEqual({
+        3: 54000,
+        7: 36000,
+        0: 45000,
+      });
+      queryRaw.mockResolvedValue([
+        sqlRow(3, 'Bebidas', 6, '54000.00'),
+        sqlRow(7, 'Snacks', 4, '36000.00'),
+        sqlRow(null, null, 1, '45000.00'),
+        shippingRow('10000.00'),
+      ]);
+
+      const rows = (await service.getSalesByCategory(QUERY as any)) as any[];
+
+      const resumen = computeOperatingRevenue({
+        subtotal: 150000,
+        discounts: 15000,
+        shipping: 11900,
+        shipping_tax: 1900,
+        tax: 0,
+      });
+      expect(resumen).toBe(145000);
+      expect(rows.reduce((sum, row) => sum + row.revenue, 0)).toBe(resumen);
+      // Categorías por ingreso; «Envío» al final y marcada como no atribuible.
+      expect(
+        rows.map((r) => [r.category_id, r.category_name, r.revenue, r.attributable]),
+      ).toEqual([
+        [3, 'Bebidas', 54000, true],
+        [0, 'Sin categoría', 45000, true],
+        [7, 'Snacks', 36000, true],
+        [-1, 'Envío', 10000, false],
+      ]);
+      expect(Math.abs(percentageSum(rows) - 100)).toBeLessThanOrEqual(0.01);
+    });
+
+    it('sin envío en el período no emite la fila «Envío»', async () => {
+      queryRaw.mockResolvedValue([
+        sqlRow(3, 'Bebidas', 1, '1000.00'),
+        shippingRow('0.00'),
+      ]);
+      const rows = (await service.getSalesByCategory(QUERY as any)) as any[];
+      expect(rows.map((r) => r.category_id)).toEqual([3]);
+    });
+
+    it('reparte los centavos para que Σ filas sea exactamente el total redondeado', async () => {
+      // Una orden de 100,00 repartida en tres líneas iguales: 33,333… cada una.
+      queryRaw.mockResolvedValue([
+        sqlRow(1, 'A', 1, '33.3333333333'),
+        sqlRow(2, 'B', 1, '33.3333333333'),
+        sqlRow(3, 'C', 1, '33.3333333334'),
+      ]);
+      const rows = (await service.getSalesByCategory(QUERY as any)) as any[];
+      expect(rows.reduce((sum, row) => sum + Math.round(row.revenue * 100), 0)).toBe(10000);
     });
 
     it('cuenta un producto de 2 categorías una sola vez: las partes suman el total y los % suman 100', async () => {
@@ -464,6 +593,7 @@ describe('SalesAnalyticsService', () => {
           units_sold: 6,
           revenue: 60000,
           percentage_of_total: 60,
+          attributable: true,
           attribution_policy: 'primary',
         },
         {
@@ -472,6 +602,7 @@ describe('SalesAnalyticsService', () => {
           units_sold: 3,
           revenue: 30000,
           percentage_of_total: 30,
+          attributable: true,
           attribution_policy: 'primary',
         },
         {
@@ -480,6 +611,7 @@ describe('SalesAnalyticsService', () => {
           units_sold: 1,
           revenue: 10000,
           percentage_of_total: 10,
+          attributable: true,
           attribution_policy: 'primary',
         },
       ]);

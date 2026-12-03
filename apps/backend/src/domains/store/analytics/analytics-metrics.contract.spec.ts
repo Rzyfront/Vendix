@@ -7,6 +7,12 @@ import {
   OPERATING_REVENUE_SQL,
   computeGrowth,
   sharesOfTotal,
+  apportionCents,
+  apportionOrderRevenue,
+  lineRevenueWeight,
+  ORDER_GOODS_REVENUE_SQL,
+  ORDER_SHIPPING_REVENUE_SQL,
+  LINE_REVENUE_WEIGHT_SQL,
   round2,
   sqlStateList,
   CostCoverage,
@@ -266,6 +272,85 @@ describe('Analytics-metrics contract (Anchor regression)', () => {
     it('has no share to distribute when the total is not positive: every part is 0', () => {
       expect(sharesOfTotal([0, 0])).toEqual([0, 0]);
       expect(sharesOfTotal([])).toEqual([]);
+    });
+  });
+
+  describe('operating revenue split by line (Ventas por Categoría, QUI-612)', () => {
+    const sum = (values: number[]) => values.reduce((acc, v) => acc + v, 0);
+
+    it('goods + shipping SQL are the same terms as OPERATING_REVENUE_SQL', () => {
+      const goods = (ORDER_GOODS_REVENUE_SQL as any).sql as string;
+      const shipping = (ORDER_SHIPPING_REVENUE_SQL as any).sql as string;
+      const operating = (OPERATING_REVENUE_SQL as any).sql as string;
+      expect(goods).toBe('(o.subtotal_amount - o.discount_amount)');
+      expect(shipping).toBe('(o.shipping_cost - COALESCE(o.shipping_tax_amount, 0))');
+      expect(operating).toBe(
+        `(${goods.slice(1, -1)} + ${shipping})`,
+      );
+      expect((LINE_REVENUE_WEIGHT_SQL as any).sql).toBe(
+        '(oi.total_price - COALESCE(oi.discount_amount, 0))',
+      );
+    });
+
+    it('prorates a legacy order-level discount by total_price', () => {
+      // subtotal 100.000 − descuento de orden 10.000; líneas 60.000 / 40.000.
+      const weights = [
+        lineRevenueWeight({ total_price: 60000, discount_amount: null }),
+        lineRevenueWeight({ total_price: 40000 }),
+      ];
+      expect(apportionOrderRevenue(90000, weights)).toEqual([54000, 36000]);
+    });
+
+    it('uses the line discount when the line carries it', () => {
+      // Línea A 60.000 con descuento propio 10.000, línea B 40.000 sin
+      // descuento: orden subtotal 100.000, descuento 10.000.
+      const weights = [
+        lineRevenueWeight({ total_price: 60000, discount_amount: 10000 }),
+        lineRevenueWeight({ total_price: 40000, discount_amount: 0 }),
+      ];
+      expect(apportionOrderRevenue(90000, weights)).toEqual([50000, 40000]);
+    });
+
+    it('never drops the order revenue: drift spread, zero weights split equally, no lines → []', () => {
+      // Subtotal 100 pero las líneas vivas suman 80 (una cancelada sin recalcular).
+      expect(sum(apportionOrderRevenue(100, [50, 30]))).toBe(100);
+      expect(apportionOrderRevenue(30, [0, 0, 0])).toEqual([10, 10, 10]);
+      expect(apportionOrderRevenue(30, [])).toEqual([]);
+    });
+
+    it('Σ split goods + Σ shipping net = computeOperatingRevenue of the same orders', () => {
+      const orders = [
+        { subtotal: 100000, discount: 10000, shipping: 11900, shipping_tax: 1900, lines: [60000, 40000] },
+        { subtotal: 50000, discount: 5000, shipping: 0, shipping_tax: 0, lines: [50000] },
+        { subtotal: 33333.33, discount: 3333.33, shipping: 5000, shipping_tax: 0, lines: [11111.11, 11111.11, 11111.11] },
+      ];
+      const lineParts = orders.flatMap((o) =>
+        apportionOrderRevenue(o.subtotal - o.discount, o.lines),
+      );
+      const shippingNet = sum(orders.map((o) => o.shipping - o.shipping_tax));
+      const resumen = computeOperatingRevenue({
+        subtotal: sum(orders.map((o) => o.subtotal)),
+        discounts: sum(orders.map((o) => o.discount)),
+        shipping: sum(orders.map((o) => o.shipping)),
+        shipping_tax: sum(orders.map((o) => o.shipping_tax)),
+        tax: 0,
+      });
+      const rows = apportionCents([...lineParts, shippingNet]);
+      expect(Math.round(sum(rows) * 100)).toBe(Math.round(round2(resumen) * 100));
+    });
+  });
+
+  describe('apportionCents — money parts that add up to the rounded total', () => {
+    const sum = (values: number[]) => values.reduce((acc, v) => acc + v, 0);
+
+    it('keeps exact cents untouched', () => {
+      expect(apportionCents([54000, 36000, 10000])).toEqual([54000, 36000, 10000]);
+    });
+
+    it('gives the leftover cent so three thirds of 100 add up to 100.00', () => {
+      const parts = apportionCents([100 / 3, 100 / 3, 100 / 3]);
+      expect(parts).toEqual([33.34, 33.33, 33.33]);
+      expect(Math.round(sum(parts) * 100)).toBe(10000);
     });
   });
 
