@@ -23,6 +23,7 @@ export enum AppType {
   STORE_ADMIN = 'STORE_ADMIN',         // Admin de tienda
   STORE_ECOMMERCE = 'STORE_ECOMMERCE', // Ecommerce de tienda
   STORE_DELIVERY = 'STORE_DELIVERY',   // App interna de reparto (rol carrier)
+  API_PARTNER_ADMIN = 'API_PARTNER_ADMIN', // App del aliado de Vendix Factura API (comercios, llaves, documentos)
   STORE_PRODUCT_PAGE = 'STORE_PRODUCT_PAGE', // Apps: página de un producto en su propio dominio
   STORE_SERVICE_PAGE = 'STORE_SERVICE_PAGE', // Apps: servicios y agenda en su propio dominio
   STORE_BOOKING = 'STORE_BOOKING', // Apps: reservas y check-in en línea del hotel en su propio dominio

@@ -82,6 +82,7 @@ export class AppConfigService {
         AppType.STORE_ADMIN,
         AppType.VENDIX_ADMIN,
         AppType.STORE_DELIVERY,
+        AppType.API_PARTNER_ADMIN,
       ].includes(cachedUserEnv);
 
     // Solo usar el user environment si hay una sesión válida
@@ -156,6 +157,7 @@ export class AppConfigService {
       AppType.ORG_ADMIN,
       AppType.VENDIX_ADMIN,
       AppType.STORE_DELIVERY,
+      AppType.API_PARTNER_ADMIN,
     ].includes(domainConfig.environment);
 
     let finalRoutes = [...publicRoutes, ...privateRoutes];
@@ -214,6 +216,8 @@ export class AppConfigService {
         return '/superadmin/dashboard';
       case AppType.STORE_DELIVERY:
         return '/repartos/pool';
+      case AppType.API_PARTNER_ADMIN:
+        return '/admin/merchants';
       default:
         return '/admin/dashboard';
     }
@@ -281,6 +285,13 @@ export class AppConfigService {
         routes = this.lazyPrivateRoutes(() =>
           import('../../routes/private/store_delivery.routes').then(
             (m) => m.storeDeliveryRoutes,
+          ),
+        );
+        break;
+      case AppType.API_PARTNER_ADMIN:
+        routes = this.lazyPrivateRoutes(() =>
+          import('../../routes/private/api_partner.routes').then(
+            (m) => m.apiPartnerRoutes,
           ),
         );
         break;

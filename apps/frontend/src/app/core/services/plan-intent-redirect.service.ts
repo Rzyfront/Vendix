@@ -81,11 +81,15 @@ export class PlanIntentRedirectService {
       this.toast.info(PARTNER_PANEL_SOON_NOTICE, undefined, 8000);
       return;
     }
-    if (/^https?:\/\//i.test(url)) {
-      window.location.assign(url);
-      return;
-    }
-    void this.router.navigateByUrl(url);
+    // The partner panel is another app (API_PARTNER_ADMIN): its routes are
+    // only built when the page boots with that environment, so a relative URL
+    // also loads the page instead of navigating inside the current app.
+    this.loadPage(url);
+  }
+
+  /** Full page load (seam for specs: `window.location` cannot be spied). */
+  protected loadPage(url: string): void {
+    window.location.assign(url);
   }
 
   /** Only the owner buys plans; staff must never get a checkout opened. */

@@ -8,7 +8,7 @@ import {
   computed,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { RouterModule } from '@angular/router';
+import { ActivatedRoute, RouterModule } from '@angular/router';
 import {
   SidebarComponent,
   MenuItem,
@@ -40,6 +40,21 @@ import { ToastService } from '../../../shared/components/toast/toast.service';
 import { PullToRefreshDirective } from '../../../shared/directives/pull-to-refresh.directive';
 import { PlanIntentRedirectService } from '../../../core/services/plan-intent-redirect.service';
 
+/**
+ * Optional shell config passed through the route `data` under
+ * {@link ADMIN_LAYOUT_CONFIG_KEY}. Lets another app reuse this layout with its
+ * own menu (the partner app of Vendix Factura API, S18). Without it the layout
+ * is exactly the organization panel: same menu, panel_ui filter and stores.
+ */
+export interface AdminLayoutConfig {
+  /** Fixed menu: rendered as-is, without the org panel_ui filter or stores. */
+  menuItems: MenuItem[];
+  /** Sidebar heading (the app name) instead of the organization name. */
+  title: string;
+}
+
+export const ADMIN_LAYOUT_CONFIG_KEY = 'adminLayout';
+
 @Component({
   selector: 'app-organization-admin-layout',
   standalone: true,
@@ -58,7 +73,7 @@ import { PlanIntentRedirectService } from '../../../core/services/plan-intent-re
       <app-sidebar
         #sidebarRef
         [menuItems]="filteredMenuItems()"
-        [title]="organizationName() || 'Cargando...'"
+        [title]="sidebarTitle()"
         [logoUrl]="logoUrl()"
         subtitle="Administrador de Organización"
         [vlink]="organizationSlug() || 'slug'"
@@ -123,6 +138,13 @@ export class OrganizationAdminLayoutComponent {
   private readonly menuFilterService = inject(MenuFilterService);
   private readonly configFacade = inject(ConfigFacade);
 
+  /** Shell config from the route `data`; null = organization panel as today. */
+  private readonly layoutConfig: AdminLayoutConfig | null =
+    (inject(ActivatedRoute, { optional: true })?.snapshot?.data?.[
+      ADMIN_LAYOUT_CONFIG_KEY
+    ] as AdminLayoutConfig | undefined) ?? null;
+
+
   // --- Signals from facade observables ---
   readonly organizationName = toSignal(this.authFacade.userOrganizationName$, {
     initialValue: null as string | null,
@@ -143,6 +165,11 @@ export class OrganizationAdminLayoutComponent {
       }),
     ),
     { initialValue: null as string | null },
+  );
+
+  readonly sidebarTitle = computed(
+    () =>
+      this.layoutConfig?.title ?? (this.organizationName() || 'Cargando...'),
   );
 
   // --- Local state signals ---
@@ -443,14 +470,19 @@ export class OrganizationAdminLayoutComponent {
   ];
 
   // --- Reactive filtered menu (base, without stores) ---
-  private readonly baseFilteredMenuItems = toSignal(
-    this.menuFilterService.filterMenuItems(this.allMenuItems),
-    { initialValue: [] as MenuItem[] },
-  );
+  // A route-provided menu is rendered as-is: it is visibility only, the
+  // backend still authorizes every call (vendix-panel-ui).
+  private readonly baseFilteredMenuItems = this.layoutConfig
+    ? signal<MenuItem[]>(this.layoutConfig.menuItems).asReadonly()
+    : toSignal(this.menuFilterService.filterMenuItems(this.allMenuItems), {
+        initialValue: [] as MenuItem[],
+      });
 
   // --- Computed menu: base filtered + dynamic stores ---
   readonly filteredMenuItems = computed(() =>
-    this.addDynamicStoresToMenu(this.baseFilteredMenuItems()),
+    this.layoutConfig
+      ? this.baseFilteredMenuItems()
+      : this.addDynamicStoresToMenu(this.baseFilteredMenuItems()),
   );
 
   private destroyRef = inject(DestroyRef);
@@ -468,8 +500,9 @@ export class OrganizationAdminLayoutComponent {
     this.destroyRef.onDestroy(() =>
       rootEl.classList.remove('vx-admin-shell-lock'),
     );
-    // Load stores for sidebar
-    this.loadStores();
+    // Load stores for sidebar (org panel only: a route-provided menu has no
+    // store switcher)
+    if (!this.layoutConfig) this.loadStores();
   }
 
   loadStores(): void {

@@ -81,33 +81,43 @@ describe('PlanIntentRedirectService', () => {
     });
   });
 
-  it('partner panel requested: after the wizard it shows «disponible pronto» once, without checkout (P2.3)', async () => {
+  it('partner panel requested: after the wizard it opens the partner app once, without checkout (P2.3, K11)', async () => {
     intents = TestBed.inject(PlanIntentService);
     service = TestBed.inject(PlanIntentRedirectService);
+    const loadPage = spyOn(service as any, 'loadPage');
     intents.capture({ plan: 'vendix-api', cycle: 'annual', checkoutOnEnter: true });
 
     service.requestPartnerPanelAfterOnboarding();
 
     expect(intents.read()).toBeNull();
     expect(await service.openAfterOnboarding()).toBe('partner-panel');
-    expect(toast.info).toHaveBeenCalledWith(
-      'Tu panel de aliado estará disponible pronto',
-      undefined,
-      8000,
-    );
+    // environment.partnerPanelUrl = '/admin': the partner app (S18).
+    expect(loadPage).toHaveBeenCalledWith('/admin');
+    expect(toast.info).not.toHaveBeenCalled();
     expect(router.navigate).not.toHaveBeenCalled();
     // The layout calling it again after a reload does not repeat it.
     expect(await service.openAfterOnboarding()).toBe('none');
-    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(loadPage).toHaveBeenCalledTimes(1);
   });
 
-  it('openPartnerPanel goes to a configured route', () => {
+  it('openPartnerPanel loads the configured route as a page (another app)', () => {
     intents = TestBed.inject(PlanIntentService);
     service = TestBed.inject(PlanIntentRedirectService);
     (router as any).navigateByUrl = jasmine.createSpy('navigateByUrl').and.resolveTo(true);
-    service.openPartnerPanel('/partner');
-    expect((router as any).navigateByUrl).toHaveBeenCalledWith('/partner');
+    const loadPage = spyOn(service as any, 'loadPage');
+    service.openPartnerPanel('/admin');
+    expect(loadPage).toHaveBeenCalledWith('/admin');
+    expect((router as any).navigateByUrl).not.toHaveBeenCalled();
     expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it('openPartnerPanel without a configured panel only shows the notice', () => {
+    intents = TestBed.inject(PlanIntentService);
+    service = TestBed.inject(PlanIntentRedirectService);
+    const loadPage = spyOn(service as any, 'loadPage');
+    service.openPartnerPanel('');
+    expect(loadPage).not.toHaveBeenCalled();
+    expect(toast.info).toHaveBeenCalled();
   });
 
   it('does nothing without an intent that has a plan', async () => {

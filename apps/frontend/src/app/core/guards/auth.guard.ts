@@ -154,8 +154,8 @@ export class AuthGuard implements CanActivate {
       const env =
         this.configFacade.getCurrentConfig()?.domainConfig?.environment;
 
-      // ORG_ADMIN: only owner and admin
-      if (env === 'ORG_ADMIN') {
+      // ORG_ADMIN and the partner app (API_PARTNER_ADMIN): only owner and admin
+      if (env === 'ORG_ADMIN' || env === 'API_PARTNER_ADMIN') {
         return userRoles.some((r) =>
           ['super_admin', 'admin', 'owner'].includes(r),
         );
