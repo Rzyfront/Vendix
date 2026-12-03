@@ -1,3 +1,5 @@
+import type { VexMessage } from '../models/vex.models';
+
 /**
  * Presence of Vex: what it is doing right now, from the person's point of
  * view. ONE pure function maps every source signal to ONE state, so the header
@@ -81,4 +83,34 @@ export function vexWaveBarScale(level: number, weight: number): number {
   const safe = Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0;
   const floor = 0.15;
   return Math.round((floor + (1 - floor) * safe * weight) * 100) / 100;
+}
+
+/**
+ * An answer that has nothing to show yet (Vex is still thinking): the thread
+ * does not draw it, so its avatar and a second loader never appear next to the
+ * status line, which already says «Pensando» with the animated mark.
+ */
+export function isVexPendingPlaceholder(message: VexMessage): boolean {
+  return (
+    message.role === 'agent' &&
+    !!message.streaming &&
+    !message.content &&
+    !message.blocks?.length &&
+    !message.tool_steps?.length &&
+    !message.plan &&
+    !message.error
+  );
+}
+
+/**
+ * True when the last message the thread draws is Vex's: its avatar is already
+ * on screen right above the status line, so the line must not repeat it.
+ */
+export function vexAvatarEndsThread(messages: readonly VexMessage[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (isVexPendingPlaceholder(message)) continue;
+    return message.role === 'agent';
+  }
+  return false;
 }
