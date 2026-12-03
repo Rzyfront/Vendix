@@ -1,5 +1,15 @@
 import { ProviderNamePipe } from '../../../../../../../shared/pipes/provider-name/provider-name.pipe';
-import { Component, input, output, computed, signal, DestroyRef, inject } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  ElementRef,
+  afterRenderEffect,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 
 import { IconComponent } from '../../../../../../../shared/components';
 import { Booking, BookingStatus } from '../../../interfaces/reservation.interface';
@@ -15,9 +25,15 @@ import { StoreSettingsFacade } from '../../../../../../../core/store/store-setti
 import {
   clampBlockHeight,
   clampBlockTop,
+  DEFAULT_CALENDAR_RANGE,
   generateTimeSlots,
+  initialScrollMinute,
+  providerSpansForDates,
+  ProviderScheduleBlock,
   resolveCalendarRange,
+  storeRangeForDates,
 } from '../calendar-range.util';
+import { CalendarGridAutoScroll } from '../calendar-scroll.util';
 
 /**
  * A free slot = a time range where the provider has capacity and no booking.
@@ -41,6 +57,8 @@ export interface FreeSlot {
 export class CalendarDayViewComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly settings = inject(StoreSettingsFacade);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly gridScroll = new CalendarGridAutoScroll();
 
   readonly bookings = input.required<Booking[]>();
   /**
@@ -58,6 +76,18 @@ export class CalendarDayViewComponent {
    */
   readonly unavailableSlots = input<FreeSlot[]>([]);
   readonly currentDate = input.required<Date>();
+  /**
+   * QUI-977 — weekly blocks of providers with their own schedule. A block
+   * outside the store hours widens the grid. Default `[]` keeps callers
+   * that don't pass it unchanged.
+   */
+  readonly providerSchedules = input<ProviderScheduleBlock[]>([]);
+  /**
+   * QUI-977 — when true (agenda calendar), the grid opens at the current
+   * time or the store opening. Off by default so embedded uses (booking
+   * wizard) keep their scroll untouched.
+   */
+  readonly autoScroll = input(false);
 
   /**
    * Duration of one slot in minutes. Drives the grid's time-divider lines
@@ -83,7 +113,10 @@ export class CalendarDayViewComponent {
     resolveCalendarRange(
       this.settings.pos()?.business_hours,
       [this.currentDate()],
-      this.bookings().map((b) => bookingDaySpan(b, localDayKey(this.currentDate()))),
+      [
+        ...this.bookings().map((b) => bookingDaySpan(b, localDayKey(this.currentDate()))),
+        ...providerSpansForDates(this.providerSchedules(), [this.currentDate()]),
+      ],
       this.slotMinutes(),
     ),
   );
@@ -115,6 +148,25 @@ export class CalendarDayViewComponent {
       this.currentTimeSignal.set(new Date());
     }, 60_000);
     this.destroyRef.onDestroy(() => clearInterval(interval));
+
+    // QUI-977 — open the day at the current time (when it is today and
+    // inside the range) or at the store opening, once per day shown.
+    afterRenderEffect(() => {
+      if (!this.autoScroll()) return;
+      const range = this.viewRange();
+      const date = this.currentDate();
+      const opening =
+        storeRangeForDates(this.settings.pos()?.business_hours, [date])?.start ??
+        DEFAULT_CALENDAR_RANGE.start;
+      const minute = initialScrollMinute(range, opening, [date], new Date(), this.slotMinutes());
+      this.gridScroll.apply(
+        this.host.nativeElement,
+        localDayKey(date),
+        (minute - range.start) / (range.end - range.start),
+        '.day-view-body',
+        '.day-view-header',
+      );
+    });
   }
 
   readonly statusLabels: Record<string, string> = {

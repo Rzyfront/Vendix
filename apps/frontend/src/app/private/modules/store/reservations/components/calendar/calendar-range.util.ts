@@ -142,6 +142,61 @@ export function resolveCalendarRange(
   return snapRangeToStep(expandRangeToSpans(store, spans), stepMinutes);
 }
 
+/**
+ * Weekly schedule block of a service provider (subset of `ProviderSchedule`).
+ * `day_of_week` follows `Date.getDay()` (0 = Sunday).
+ */
+export interface ProviderScheduleBlock {
+  day_of_week: number;
+  start_time: string;
+  end_time: string;
+  is_active: boolean;
+}
+
+/**
+ * QUI-977 — active provider schedule blocks that fall on the visible dates,
+ * as spans for `resolveCalendarRange`, so a provider who works earlier or
+ * later than the store widens the grid (same treatment as bookings).
+ */
+export function providerSpansForDates(
+  schedules: ReadonlyArray<ProviderScheduleBlock> | null | undefined,
+  dates: Date[],
+): Array<{ start: string; end: string }> {
+  if (!schedules?.length) return [];
+  const visibleDays = new Set(dates.map((date) => date.getDay()));
+  return schedules
+    .filter((block) => block.is_active && visibleDays.has(block.day_of_week))
+    .map((block) => ({ start: block.start_time, end: block.end_time }));
+}
+
+/**
+ * QUI-977 — minute the grid should scroll to when it opens: the current
+ * time (snapped down to the step) when today is visible and now falls
+ * inside the range; otherwise the store opening (`openingMinute`, or the
+ * range start when unknown), clamped into the range.
+ */
+export function initialScrollMinute(
+  range: CalendarRange,
+  openingMinute: number | null,
+  dates: Date[],
+  now: Date,
+  stepMinutes: number,
+): number {
+  const step = stepMinutes > 0 ? stepMinutes : 30;
+  const isTodayVisible = dates.some(
+    (date) =>
+      date.getFullYear() === now.getFullYear() &&
+      date.getMonth() === now.getMonth() &&
+      date.getDate() === now.getDate(),
+  );
+  const nowMinute = now.getHours() * 60 + now.getMinutes();
+  if (isTodayVisible && nowMinute >= range.start && nowMinute < range.end) {
+    return Math.max(range.start, Math.floor(nowMinute / step) * step);
+  }
+  const opening = openingMinute ?? range.start;
+  return Math.min(Math.max(opening, range.start), range.end);
+}
+
 /** `"HH:mm"` grid labels from `startMin` to `endMin` (inclusive) every step. */
 export function generateTimeSlots(startMin: number, endMin: number, stepMinutes: number): string[] {
   const step = stepMinutes > 0 ? stepMinutes : 30;

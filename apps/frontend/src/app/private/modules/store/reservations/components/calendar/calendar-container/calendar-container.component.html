@@ -29,6 +29,8 @@
           [freeSlotsByDate]="freeSlotsByDate()"
           [currentDate]="currentDate()"
           [slotMinutes]="selectedServiceDuration()"
+          [providerSchedules]="providerSchedules()"
+          [autoScroll]="true"
           (slotClicked)="onSlotClicked($event)"
           (bookingClicked)="onBookingClicked($event)"
           (bookingDropped)="onBookingDropped($event)"
@@ -38,6 +40,8 @@
         <app-calendar-day-view
           [bookings]="bookingsByDate()[formatDate(currentDate())] || []"
           [currentDate]="currentDate()"
+          [providerSchedules]="providerSchedules()"
+          [autoScroll]="true"
           (slotClicked)="onSlotClicked({ date: formatDate(currentDate()), time: $event.time })"
           (bookingClicked)="onBookingClicked($event)"
           (bookingDropped)="onBookingDropped($event)"

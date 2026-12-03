@@ -1,5 +1,15 @@
 import { ProviderNamePipe } from '../../../../../../../shared/pipes/provider-name/provider-name.pipe';
-import { Component, input, output, computed, signal, DestroyRef, inject } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  ElementRef,
+  afterRenderEffect,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 
 import { Booking } from '../../../interfaces/reservation.interface';
 import { isBookingExpired as checkBookingExpired } from '../booking-expired.util';
@@ -14,9 +24,15 @@ import { StoreSettingsFacade } from '../../../../../../../core/store/store-setti
 import {
   clampBlockHeight,
   clampBlockTop,
+  DEFAULT_CALENDAR_RANGE,
   generateTimeSlots,
+  initialScrollMinute,
+  providerSpansForDates,
+  ProviderScheduleBlock,
   resolveCalendarRange,
+  storeRangeForDates,
 } from '../calendar-range.util';
+import { CalendarGridAutoScroll } from '../calendar-scroll.util';
 
 /**
  * A free slot = a time range where the provider has capacity and no booking.
@@ -47,6 +63,8 @@ interface WeekDay {
 export class CalendarWeekViewComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly settings = inject(StoreSettingsFacade);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly gridScroll = new CalendarGridAutoScroll();
 
   readonly bookingsByDate = input.required<Record<string, Booking[]>>();
   /**
@@ -55,6 +73,18 @@ export class CalendarWeekViewComponent {
    */
   readonly freeSlotsByDate = input<Record<string, FreeSlot[]>>({});
   readonly currentDate = input.required<Date>();
+  /**
+   * QUI-977 — weekly blocks of providers with their own schedule. A block
+   * outside the store hours widens the grid. Default `[]` keeps callers
+   * that don't pass it unchanged.
+   */
+  readonly providerSchedules = input<ProviderScheduleBlock[]>([]);
+  /**
+   * QUI-977 — when true (agenda calendar), the grid opens at the current
+   * time or the store opening. Off by default so embedded uses (booking
+   * wizard) keep their scroll untouched.
+   */
+  readonly autoScroll = input(false);
 
   /**
    * Duration of one slot in minutes. Drives the grid's time-divider lines
@@ -80,9 +110,12 @@ export class CalendarWeekViewComponent {
     resolveCalendarRange(
       this.settings.pos()?.business_hours,
       this.weekDates(),
-      Object.entries(this.bookingsByDate()).flatMap(([day, list]) =>
-        list.map((b) => bookingDaySpan(b, day)),
-      ),
+      [
+        ...Object.entries(this.bookingsByDate()).flatMap(([day, list]) =>
+          list.map((b) => bookingDaySpan(b, day)),
+        ),
+        ...providerSpansForDates(this.providerSchedules(), this.weekDates()),
+      ],
       this.slotMinutes(),
     ),
   );
@@ -114,6 +147,25 @@ export class CalendarWeekViewComponent {
       this.currentTimeSignal.set(new Date());
     }, 60_000);
     this.destroyRef.onDestroy(() => clearInterval(interval));
+
+    // QUI-977 — open the week at the current time (when it is this week
+    // and inside the range) or at the store opening, once per week.
+    afterRenderEffect(() => {
+      if (!this.autoScroll()) return;
+      const range = this.viewRange();
+      const dates = this.weekDates();
+      const opening =
+        storeRangeForDates(this.settings.pos()?.business_hours, dates)?.start ??
+        DEFAULT_CALENDAR_RANGE.start;
+      const minute = initialScrollMinute(range, opening, dates, new Date(), this.slotMinutes());
+      this.gridScroll.apply(
+        this.host.nativeElement,
+        this.formatDateStr(dates[0]),
+        (minute - range.start) / (range.end - range.start),
+        '.week-body',
+        '.week-header',
+      );
+    });
   }
 
   readonly dayNames = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];

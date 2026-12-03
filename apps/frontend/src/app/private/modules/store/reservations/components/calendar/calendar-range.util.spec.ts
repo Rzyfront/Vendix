@@ -3,7 +3,9 @@ import {
   clampBlockTop,
   expandRangeToSpans,
   generateTimeSlots,
+  initialScrollMinute,
   parseClockToMinutes,
+  providerSpansForDates,
   resolveCalendarRange,
   snapRangeToStep,
   storeRangeForDates,
@@ -160,6 +162,69 @@ describe('calendar-range.util (QUI-977)', () => {
       expect(clampBlockHeight(90, 30)).toBe(10);
       expect(clampBlockTop(20, 10)).toBe(20);
       expect(clampBlockHeight(20, 10)).toBe(10);
+    });
+  });
+  describe('providerSpansForDates (criterio 2: horario de profesionales)', () => {
+    // 2026-12-07 = lunes (getDay 1), 2026-12-13 = domingo (getDay 0).
+    const monday = new Date(2026, 11, 7);
+    const sunday = new Date(2026, 11, 13);
+    const schedules = [
+      { day_of_week: 1, start_time: '06:00', end_time: '12:00', is_active: true },
+      { day_of_week: 1, start_time: '20:00', end_time: '23:00', is_active: false },
+      { day_of_week: 0, start_time: '10:00', end_time: '14:00', is_active: true },
+      { day_of_week: 3, start_time: '05:00', end_time: '23:30', is_active: true },
+    ];
+
+    it('devuelve solo bloques activos de los días visibles', () => {
+      expect(providerSpansForDates(schedules, [monday])).toEqual([
+        { start: '06:00', end: '12:00' },
+      ]);
+      expect(providerSpansForDates(schedules, [monday, sunday])).toEqual([
+        { start: '06:00', end: '12:00' },
+        { start: '10:00', end: '14:00' },
+      ]);
+    });
+
+    it('amplía la grilla de la tienda cuando el profesional empieza antes', () => {
+      const range = resolveCalendarRange(
+        { monday: { open: '09:00', close: '18:00' } },
+        [monday],
+        providerSpansForDates(schedules, [monday]),
+        30,
+      );
+      expect(range).toEqual({ start: 360, end: 1080 });
+    });
+
+    it('sin horarios de profesionales no cambia nada', () => {
+      expect(providerSpansForDates([], [monday])).toEqual([]);
+      expect(providerSpansForDates(null, [monday])).toEqual([]);
+    });
+  });
+
+  describe('initialScrollMinute (criterio 4: posición inicial)', () => {
+    const range = { start: 360, end: 1200 }; // 06:00–20:00
+    const monday = new Date(2026, 11, 7);
+    const tuesday = new Date(2026, 11, 8);
+
+    it('hoy visible y hora actual dentro del rango → hora actual (al paso)', () => {
+      const now = new Date(2026, 11, 8, 14, 47);
+      expect(initialScrollMinute(range, 540, [monday, tuesday], now, 30)).toBe(14 * 60 + 30);
+    });
+
+    it('hoy visible pero hora actual fuera del rango → apertura', () => {
+      const now = new Date(2026, 11, 8, 22, 10);
+      expect(initialScrollMinute(range, 540, [monday, tuesday], now, 30)).toBe(540);
+    });
+
+    it('semana/día que no contiene hoy → apertura aunque la hora esté en rango', () => {
+      const now = new Date(2026, 11, 20, 14, 0);
+      expect(initialScrollMinute(range, 540, [monday, tuesday], now, 30)).toBe(540);
+    });
+
+    it('apertura fuera del rango (o ausente) se ajusta al rango', () => {
+      const now = new Date(2026, 11, 20, 14, 0);
+      expect(initialScrollMinute(range, 300, [monday], now, 30)).toBe(360);
+      expect(initialScrollMinute(range, null, [monday], now, 30)).toBe(360);
     });
   });
 });
