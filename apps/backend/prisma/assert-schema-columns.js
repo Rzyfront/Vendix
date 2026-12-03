@@ -39,6 +39,10 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Baja de comercio del aliado (20270125100000, Factura API C6) ---
+  // Crear cualquier API key consulta esta tabla: sin la migración, crear
+  // llaves (panel de tienda o de aliado) da 500.
+  'api_partner_store_offboardings.store_id',
   // --- Pago por cuota en OC (20270116090000, QUI-714) ---
   // Prisma nombra todas las columnas del modelo en cada SELECT: sin la
   // migración, abrir el detalle de una OC, pagarla o abrir una CxP da 500.

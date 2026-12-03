@@ -110,6 +110,13 @@ export class StoreApiKeysService {
     // cannot both pass the cap (same pattern as the workflow reference generator).
     const row = await this.prisma.$transaction(async (tx: any) => {
       await tx.$queryRaw`SELECT id FROM stores WHERE id = ${store_id} FOR NO KEY UPDATE`;
+      // A comercio offboarded by its API partner (C6, S19) stops issuing: no new
+      // key, from any panel. Only such stores have a row here; the offboarding
+      // takes the same lock, so it cannot race this check.
+      const offboarded: unknown[] = await tx.$queryRaw`SELECT 1 FROM api_partner_store_offboardings WHERE store_id = ${store_id} LIMIT 1`;
+      if (offboarded.length > 0) {
+        throw new VendixHttpException(ErrorCodes.API_KEY_STORE_OFFBOARDED);
+      }
       const active = await tx.store_api_keys.count({
         where: this.activeWhere(store_id, now),
       });

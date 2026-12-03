@@ -1007,6 +1007,7 @@ model stores {
   workflow_instance_comments workflow_instance_comments[]
   workflow_public_links      workflow_public_links[]
   store_api_keys             store_api_keys[]
+  api_partner_offboarding    api_partner_store_offboardings?
   api_v1_idempotency_keys    api_v1_idempotency_keys[]
   workflow_webhook_endpoints workflow_webhook_endpoints[]
   workflow_webhook_deliveries workflow_webhook_deliveries[]
@@ -17261,6 +17262,18 @@ model workflow_public_links {
   created_by   users                @relation(fields: [created_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@index([store_id, definition_id, is_active])
+}
+
+/// Factura API C6 (S19): the API partner offboarded this comercio. One row per
+/// store; while it exists no new API key can be created for the store.
+model api_partner_store_offboardings {
+  id                    Int      @id @default(autoincrement())
+  store_id              Int      @unique
+  organization_id       Int
+  offboarded_by_user_id Int?
+  offboarded_at         DateTime @default(now()) @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 }
 
 /// API key de tienda para `/api/v1/*`. Solo se guarda el sha256 de la clave; el
