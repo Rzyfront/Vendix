@@ -6,6 +6,7 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { findDefaultPlantId } from './plant-resolution.util';
 import {
   assertPlantAccess,
+  isPrivilegedCaller,
   plantAccessWhere,
   resolvePlantAccess,
 } from './plant-access.util';
@@ -105,13 +106,19 @@ export class ManufacturingPlantsService {
   }
 
   async findOne(id: number) {
+    const plant = await this.readPlant(id);
+    assertPlantAccess(await resolvePlantAccess(this.prisma), plant.id);
+    return plant;
+  }
+
+  /** The plant with its people, without the access check (callers decide). */
+  private async readPlant(id: number) {
     this.requireStoreId();
     const plant = await this.prisma.manufacturing_plants.findFirst({
       where: { id },
       include: PLANT_INCLUDE,
     });
     if (!plant) throw new VendixHttpException(ErrorCodes.MFG_PLANT_NOT_FOUND);
-    assertPlantAccess(await resolvePlantAccess(this.prisma), plant.id);
     return withPlantUsers(plant);
   }
 
@@ -173,27 +180,53 @@ export class ManufacturingPlantsService {
   }
 
   /**
+   * QUI-1013 r1: only owner/admin assign people to plants. Anyone else (also a
+   * user restricted to some plants) may save the plant only with its people
+   * unchanged: no self-assignment, no adding or removing others.
+   */
+  private async assertCanAssignUsers(
+    plant_id: number | null,
+    user_ids: number[] | undefined,
+  ): Promise<void> {
+    if (user_ids === undefined || isPrivilegedCaller()) return;
+    const wanted = [...new Set(user_ids)].sort((a, b) => a - b);
+    const current =
+      plant_id == null
+        ? []
+        : (
+            await this.prisma.manufacturing_plant_users.findMany({
+              where: { plant_id },
+              select: { user_id: true },
+            })
+          )
+            .map((r) => r.user_id)
+            .sort((a, b) => a - b);
+    const same = wanted.length === current.length && wanted.every((id, i) => id === current[i]);
+    if (!same) throw new VendixHttpException(ErrorCodes.MFG_PLANT_USERS_FORBIDDEN);
+  }
+
+  /**
    * Replaces the people with access to the plant by `user_ids` (validated
-   * before). Removes only this plant's rows that are no longer listed.
+   * before), inside the caller's transaction so the plant and its people are
+   * saved together. Removes only this plant's rows that are no longer listed.
    */
   private async replacePlantUsers(
+    tx: Prisma.TransactionClient,
     store_id: number,
     plant_id: number,
     user_ids: number[],
   ): Promise<void> {
     const ids = [...new Set(user_ids)];
     const created_by = RequestContextService.getContext()?.user_id ?? null;
-    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      await tx.manufacturing_plant_users.deleteMany({
-        where: { store_id, plant_id, user_id: { notIn: ids } },
-      });
-      if (ids.length > 0) {
-        await tx.manufacturing_plant_users.createMany({
-          data: ids.map((user_id) => ({ store_id, plant_id, user_id, created_by })),
-          skipDuplicates: true,
-        });
-      }
+    await tx.manufacturing_plant_users.deleteMany({
+      where: { store_id, plant_id, user_id: { notIn: ids } },
     });
+    if (ids.length > 0) {
+      await tx.manufacturing_plant_users.createMany({
+        data: ids.map((user_id) => ({ store_id, plant_id, user_id, created_by })),
+        skipDuplicates: true,
+      });
+    }
   }
 
   /** Names are unique per store, case-insensitively (the DB index is case-sensitive). */
@@ -225,27 +258,35 @@ export class ManufacturingPlantsService {
     await this.assertLocation(dto.input_location_id);
     await this.assertLocation(dto.output_location_id);
     await this.assertManager(dto.manager_user_id);
+    await this.assertCanAssignUsers(null, dto.user_ids);
     await this.assertPlantUsers(dto.user_ids);
 
+    let createdId: number;
     try {
-      const created = await this.prisma.manufacturing_plants.create({
-        data: {
-          store_id,
-          name: dto.name,
-          input_location_id: dto.input_location_id,
-          output_location_id: dto.output_location_id,
-          manager_user_id: dto.manager_user_id ?? null,
-          is_active: true,
-        },
-        select: { id: true },
+      // The plant and its people commit together. The `tx` is the base client
+      // (no scope): the store goes explicitly in every write.
+      createdId = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        const created = await tx.manufacturing_plants.create({
+          data: {
+            store_id,
+            name: dto.name,
+            input_location_id: dto.input_location_id,
+            output_location_id: dto.output_location_id,
+            manager_user_id: dto.manager_user_id ?? null,
+            is_active: true,
+          },
+          select: { id: true },
+        });
+        if (dto.user_ids?.length) {
+          await this.replacePlantUsers(tx, store_id, created.id, dto.user_ids);
+        }
+        return created.id;
       });
-      if (dto.user_ids?.length) {
-        await this.replacePlantUsers(store_id, created.id, dto.user_ids);
-      }
-      return this.findOne(created.id);
     } catch (error) {
       this.rethrowDuplicate(error);
     }
+    // The creator gets the plant back even when they are restricted to others.
+    return this.readPlant(createdId);
   }
 
   async update(id: number, dto: UpdateManufacturingPlantDto) {
@@ -255,6 +296,7 @@ export class ManufacturingPlantsService {
     await this.assertLocation(dto.input_location_id);
     await this.assertLocation(dto.output_location_id);
     await this.assertManager(dto.manager_user_id);
+    await this.assertCanAssignUsers(id, dto.user_ids);
     await this.assertPlantUsers(dto.user_ids);
 
     const deactivating = dto.is_active === false && plant.is_active;
@@ -278,31 +320,34 @@ export class ManufacturingPlantsService {
     }
 
     try {
-      // updateMany: scope-safe write (the store filter joins the WHERE).
-      await this.prisma.manufacturing_plants.updateMany({
-        where: { id },
-        data: {
-          ...(dto.name !== undefined && { name: dto.name }),
-          ...(dto.input_location_id !== undefined && {
-            input_location_id: dto.input_location_id,
-          }),
-          ...(dto.output_location_id !== undefined && {
-            output_location_id: dto.output_location_id,
-          }),
-          ...(dto.manager_user_id !== undefined && {
-            manager_user_id: dto.manager_user_id,
-          }),
-          ...(dto.is_active !== undefined && { is_active: dto.is_active }),
-          // La última planta activa se desactiva y deja de ser la por defecto.
-          ...(deactivating && { is_default: false }),
-          updated_at: new Date(),
-        },
+      // The plant and its people commit together. The `tx` is the base client
+      // (no scope): the store goes explicitly in the WHERE.
+      await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        await tx.manufacturing_plants.updateMany({
+          where: { id, store_id },
+          data: {
+            ...(dto.name !== undefined && { name: dto.name }),
+            ...(dto.input_location_id !== undefined && {
+              input_location_id: dto.input_location_id,
+            }),
+            ...(dto.output_location_id !== undefined && {
+              output_location_id: dto.output_location_id,
+            }),
+            ...(dto.manager_user_id !== undefined && {
+              manager_user_id: dto.manager_user_id,
+            }),
+            ...(dto.is_active !== undefined && { is_active: dto.is_active }),
+            // La última planta activa se desactiva y deja de ser la por defecto.
+            ...(deactivating && { is_default: false }),
+            updated_at: new Date(),
+          },
+        });
+        if (dto.user_ids !== undefined) {
+          await this.replacePlantUsers(tx, store_id, id, dto.user_ids);
+        }
       });
     } catch (error) {
       this.rethrowDuplicate(error);
-    }
-    if (dto.user_ids !== undefined) {
-      await this.replacePlantUsers(store_id, id, dto.user_ids);
     }
     return this.findOne(id);
   }

@@ -7990,6 +7990,12 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'No tienes acceso a esta planta: pide que te asignen a ella',
   },
+  // QUI-1013 r1 — solo dueño/administrador asignan personas a una planta.
+  MFG_PLANT_USERS_FORBIDDEN: {
+    code: 'MFG_PLANT_USERS_FORBIDDEN',
+    httpStatus: 403,
+    devMessage: 'Solo el dueño o un administrador pueden asignar personas a una planta',
+  },
   MFG_PLANT_INVALID_USER: {
     code: 'MFG_PLANT_INVALID_USER',
     httpStatus: 422,

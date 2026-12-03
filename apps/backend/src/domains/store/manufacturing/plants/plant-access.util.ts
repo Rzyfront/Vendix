@@ -19,8 +19,12 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
  * production module can call it without importing the manufacturing module.
  */
 
-/** Roles that always see every plant (same list as the production sessions). */
-export const PLANT_UNRESTRICTED_ROLES: readonly string[] = ['owner', 'admin', 'super_admin'];
+/**
+ * Owner / admin roles: always see every plant, are the only ones who assign
+ * people to plants, and may close another user's production session. The ONE
+ * list for manufacturing and production (QUI-1013 r1).
+ */
+export const PRIVILEGED_ROLES: readonly string[] = ['owner', 'admin', 'super_admin'];
 
 export type PlantAccess =
   | { restricted: false }
@@ -43,13 +47,20 @@ type AccessContext = Pick<
   'user_id' | 'store_id' | 'roles' | 'is_super_admin' | 'is_owner'
 >;
 
+/** Owner / admin (role or context flag): see {@link PRIVILEGED_ROLES}. */
+export function isPrivilegedCaller(
+  ctx: Partial<AccessContext> | null | undefined = RequestContextService.getContext(),
+): boolean {
+  if (ctx?.is_super_admin || ctx?.is_owner) return true;
+  return (ctx?.roles ?? []).some((role) => PRIVILEGED_ROLES.includes(role));
+}
+
 /** `true` when the context sees every plant without reading assignments. */
 export function isPlantAccessUnrestricted(
   ctx: Partial<AccessContext> | null | undefined,
 ): boolean {
   if (!ctx?.user_id || !ctx.store_id) return true;
-  if (ctx.is_super_admin || ctx.is_owner) return true;
-  return (ctx.roles ?? []).some((role) => PLANT_UNRESTRICTED_ROLES.includes(role));
+  return isPrivilegedCaller(ctx);
 }
 
 /** Plant access of the current request user (see the rules above). */

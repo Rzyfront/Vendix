@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
-import { Observable, Subject, interval, map, merge } from 'rxjs';
+import { Observable, Subject, filter, from, interval, map, merge, switchMap } from 'rxjs';
 import {
   PRODUCTION_ORDER_UPDATED_EVENT,
   type ProductionOrderUpdatedPayload,
@@ -45,14 +45,22 @@ export class ProductionSseService {
    * plus a 30 s heartbeat. The subscription is released when the request
    * closes. Shared by Producción (`store/production-orders/stream`) and Planta
    * (`store/manufacturing/orders/stream`), each behind its own industry guard.
+   *
+   * `accept` (QUI-1013 r1) filters the events of the connection, e.g. Planta
+   * drops other plants' orders for a user restricted to some plants. It may
+   * resolve later: the subscription and its release are registered first.
    */
   stream(
     store_id: number,
     req: { on(event: 'close', listener: () => void): unknown },
+    accept?: Promise<(payload: ProductionOrderUpdatedPayload) => boolean>,
   ): Observable<MessageEvent> {
     const subject = this.getOrCreate(store_id);
     req.on('close', () => this.unsubscribe(store_id));
-    const live$ = subject.pipe(
+    const events$: Observable<ProductionOrderUpdatedPayload> = accept
+      ? from(accept).pipe(switchMap((keep) => subject.pipe(filter(keep))))
+      : subject;
+    const live$ = events$.pipe(
       map((payload) => ({ data: JSON.stringify(payload) }) as MessageEvent),
     );
     const heartbeat$ = interval(30_000).pipe(

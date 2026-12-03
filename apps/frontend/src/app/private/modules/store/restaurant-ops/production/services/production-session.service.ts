@@ -18,6 +18,7 @@ import {
   SESSION_PLANT_REQUIRED_MESSAGE,
   sessionNeedsPlantPick,
   sessionStartPlantId,
+  type ProductionSessionSite,
 } from '../utils/production-session.util';
 import { ProductionClockService } from './production-clock.service';
 
@@ -47,7 +48,10 @@ export class ProductionSessionService {
   private readonly sessionState = signal<ProductionSession | null>(null);
   private readonly loadedState = signal(false);
   private readonly plantsState = signal<ProductionSessionPlant[]>([]);
+  private readonly defaultPlantIdState = signal<number | null>(null);
   private readonly pickedPlantId = signal<number | null>(null);
+  /** Screen showing the session: set by Producción / Planta on load. */
+  private readonly siteState = signal<ProductionSessionSite>('kitchen');
 
   /** Open session of the user (active or expired), or null. */
   readonly session = this.sessionState.asReadonly();
@@ -57,20 +61,36 @@ export class ProductionSessionService {
   readonly canProduce = computed(() => canProduceWith(this.sessionState()));
   /** Active plants of the store, to choose where the session produces. */
   readonly plants = this.plantsState.asReadonly();
+  readonly site = this.siteState.asReadonly();
   /**
    * Plant the next start uses: the operator's pick; with one plant, that one;
-   * with several and no pick, `null` (QUI-1013 fase 2: never preselected).
+   * with several and no pick, `null` in Planta (QUI-1013 fase 2: never
+   * preselected) and the default plant in Producción de cocina (as before).
    */
-  readonly startPlantId = computed(() =>
-    sessionStartPlantId(this.plantsState(), this.pickedPlantId()),
-  );
-  /** 2+ plants and none chosen yet: starting must ask for the plant first. */
-  readonly needsPlantPick = computed(() =>
-    sessionNeedsPlantPick(this.plantsState(), this.startPlantId()),
-  );
+  readonly startPlantId = computed(() => this.startPlantIdFor(this.siteState()));
+  /** Planta, 2+ plants and none chosen yet: starting must ask for the plant first. */
+  readonly needsPlantPick = computed(() => this.needsPlantPickFor(this.siteState()));
   readonly startPlant = computed(
     () => this.plantsState().find((p) => p.id === this.startPlantId()) ?? null,
   );
+
+  /** Producción (`kitchen`) or Planta (`plant`): the screen that shows the session. */
+  useSite(site: ProductionSessionSite): void {
+    this.siteState.set(site);
+  }
+
+  private startPlantIdFor(site: ProductionSessionSite): number | null {
+    return sessionStartPlantId(
+      this.plantsState(),
+      this.pickedPlantId(),
+      site,
+      this.defaultPlantIdState(),
+    );
+  }
+
+  private needsPlantPickFor(site: ProductionSessionSite): boolean {
+    return sessionNeedsPlantPick(this.plantsState(), this.startPlantIdFor(site), site);
+  }
 
   /** The operator picks the plant before starting (only asked with 2+ plants). */
   selectPlant(plantId: number | null): void {
@@ -85,6 +105,7 @@ export class ProductionSessionService {
         this.clock.sync(current.server_now);
         this.sessionState.set(current.session);
         this.plantsState.set(current.plants ?? []);
+        this.defaultPlantIdState.set(current.default_plant_id ?? null);
         this.loadedState.set(true);
       }),
       map((current) => current.session),
@@ -95,13 +116,14 @@ export class ProductionSessionService {
   /**
    * Starts the session of the day. Idempotent on the server; with an expired
    * session it closes it first and opens today's. It opens in the chosen
-   * plant (with one plant, that one). With several and none chosen it sends
-   * nothing and fails with «Elige la planta en la que vas a producir».
+   * plant (with one plant, that one). In Planta, with several and none chosen
+   * it sends nothing and fails with «Elige la planta en la que vas a producir»;
+   * Producción de cocina never asks (default plant, as before).
    */
-  start(): Observable<ProductionSession> {
-    if (this.needsPlantPick()) return throwError(() => SESSION_PLANT_REQUIRED_MESSAGE);
-    const plantId = this.startPlantId();
-    const body = plantId != null ? { plant_id: plantId } : {};
+  start(site: ProductionSessionSite = this.siteState()): Observable<ProductionSession> {
+    if (this.needsPlantPickFor(site)) return throwError(() => SESSION_PLANT_REQUIRED_MESSAGE);
+    const plantId = this.startPlantIdFor(site);
+    const body = plantId != null ? { plant_id: plantId, site } : { site };
     return this.http.post<ApiResponse<ProductionSession>>(`${this.baseUrl}/start`, body).pipe(
       map((res) => res.data),
       tap((session) => {
@@ -131,16 +153,19 @@ export class ProductionSessionService {
    * «Iniciar sesión de producción» right there and lets the error through
    * unchanged, so each screen keeps its message and state.
    */
-  guard<T>(): MonoTypeOperatorFunction<T> {
+  guard<T>(site?: ProductionSessionSite): MonoTypeOperatorFunction<T> {
     return catchError((error: unknown) => {
       const kind = sessionGateKind(parseApiError(error).errorCode);
-      if (kind) void this.promptStart(kind);
+      if (kind) void this.promptStart(kind, site ?? this.siteState());
       return throwError(() => error);
     });
   }
 
   /** Asks to start the session of the day; one dialog at a time. */
-  async promptStart(kind: SessionGateKind): Promise<boolean> {
+  async promptStart(
+    kind: SessionGateKind,
+    site: ProductionSessionSite = this.siteState(),
+  ): Promise<boolean> {
     if (this.prompting) return false;
     this.prompting = true;
     const toast = this.injector.get(ToastService);
@@ -152,7 +177,7 @@ export class ProductionSessionService {
         return true;
       }
       const prompt = sessionGatePrompt(kind, session);
-      if (this.needsPlantPick()) {
+      if (this.needsPlantPickFor(site)) {
         // QUI-1013 fase 2: with several plants the operator chooses; the
         // session is never started silently in the default plant.
         await this.injector.get(DialogService).confirm({
@@ -163,7 +188,9 @@ export class ProductionSessionService {
         });
         return false;
       }
-      const plant = this.plants().length > 1 ? this.startPlant() : null;
+      const startPlantId = this.startPlantIdFor(site);
+      const plant =
+        this.plants().length > 1 ? (this.plants().find((p) => p.id === startPlantId) ?? null) : null;
       const ok = await this.injector.get(DialogService).confirm({
         ...prompt,
         message: plant
@@ -173,7 +200,7 @@ export class ProductionSessionService {
         cancelText: 'Ahora no',
       });
       if (!ok) return false;
-      await firstValueFrom(this.start());
+      await firstValueFrom(this.start(site));
       toast.success('Sesión de producción iniciada. Ya puedes continuar.');
       return true;
     } catch (error) {

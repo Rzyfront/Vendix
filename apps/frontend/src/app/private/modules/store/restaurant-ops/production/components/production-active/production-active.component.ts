@@ -49,6 +49,7 @@ import {
   ProductionApiScope,
   ProductionClockService,
   ProductionOrdersService,
+  ProductionSessionService,
   ProductionSseService,
 } from '../../services';
 import { ProductionOrderDetailModalComponent } from '../production-order-detail/production-order-detail-modal.component';
@@ -507,6 +508,7 @@ export class ProductionActiveComponent {
     this.routeData['apiScope'] === 'manufacturing' ? 'manufacturing' : 'restaurant';
   /** QUI-1013: with several plants the session shows one plant (Planta only). */
   readonly plantSession = injectPlantSession(this.apiScope === 'manufacturing');
+  private readonly productionSession = inject(ProductionSessionService);
 
   readonly headerActions: StickyHeaderActionButton[] = this.listBase
     ? [
@@ -586,6 +588,8 @@ export class ProductionActiveComponent {
   private scrolledDate: string | null = null;
 
   constructor() {
+    // QUI-1013 r1: only Planta makes the operator choose the plant to start.
+    this.productionSession.useSite(this.apiScope === 'manufacturing' ? 'plant' : 'kitchen');
     this.destroyRef.onDestroy(() => this.loadSub?.unsubscribe());
 
     effect(() => {

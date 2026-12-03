@@ -14,11 +14,14 @@ import {
 import {
   assertPlantAccess,
   canAccessPlant,
+  isPrivilegedCaller,
   plantAccessWhere,
   type PlantAccess,
   type PlantAccessReader,
   resolvePlantAccess,
 } from '../../manufacturing/plants/plant-access.util';
+import { findDefaultPlantId } from '../../manufacturing/plants/plant-resolution.util';
+import type { ProductionSite } from '../production-site.util';
 import {
   ProductionAttribution,
   claimPendingConsumption,
@@ -26,8 +29,6 @@ import {
   sessionAttribution,
 } from './production-attribution.util';
 
-/** Roles que pueden cerrar la sesión de otro usuario (espejo del KDS). */
-const PRIVILEGED_ROLES = ['owner', 'admin', 'super_admin'];
 
 /**
  * `active`  = abierta y del día de negocio de hoy: autoriza producir.
@@ -103,9 +104,9 @@ export class ProductionSessionsService {
     return { storeId: ctx.store_id, userId: ctx.user_id };
   }
 
+  /** Dueño/administrador: puede cerrar la sesión de otro usuario (espejo del KDS). */
   private isCallerPrivileged(): boolean {
-    const roles = RequestContextService.getContext()?.roles ?? [];
-    return roles.some((r) => PRIVILEGED_ROLES.includes(r));
+    return isPrivilegedCaller(RequestContextService.getContext());
   }
 
   /** Día de negocio de hoy en la zona horaria de la tienda (`YYYY-MM-DD`). */
@@ -151,12 +152,24 @@ export class ProductionSessionsService {
   /**
    * Planta de la sesión:
    * - pedida → activa, de la tienda y de las plantas del usuario;
+   * - sin pedir, desde Producción de cocina (`site` ≠ `plant`, u omitido) → la
+   *   planta por defecto de la tienda, como antes de QUI-1013 fase 2;
+   * Solo en Planta (`site: 'plant'`):
    * - sin pedir y una sola planta activa (accesible) → esa (sin pasos extra);
    * - sin pedir y ninguna → `null` (cocina, como siempre); un usuario asignado
    *   a plantas sin ninguna activa → `MFG_PLANT_ACCESS_DENIED`;
    * - sin pedir y varias → `MFG_PLANT_REQUIRED`: hay que elegirla.
    */
-  private async resolveSessionPlant(storeId: number, plantId?: number): Promise<number | null> {
+  private async resolveSessionPlant(
+    storeId: number,
+    plantId?: number,
+    site?: ProductionSite,
+  ): Promise<number | null> {
+    if (plantId == null && site !== 'plant') {
+      // Producción de cocina: sin elegir, la planta por defecto (comportamiento
+      // anterior). La cocina no pide planta aunque la tienda tenga varias.
+      return findDefaultPlantId(this.prisma, storeId);
+    }
     const access = await this.plantAccess();
     if (plantId == null) {
       const { plants } = await this.plantChoices(storeId, access);
@@ -211,7 +224,7 @@ export class ProductionSessionsService {
     const today = await this.today(storeId);
     const open = await this.findOpenForUser(storeId, userId);
     if (open && sessionState(open, today) === 'active') return this.toView(open, today);
-    const plantId = await this.resolveSessionPlant(storeId, dto.plant_id);
+    const plantId = await this.resolveSessionPlant(storeId, dto.plant_id, dto.site);
     if (open) await this.closeRow(open, userId, today, { closing_notes: null });
 
     const now = new Date();

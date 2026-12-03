@@ -119,7 +119,7 @@ export class ManufacturingOrdersService {
       )
       .pipe(
         map((res) => res.data),
-        this.session.guard(),
+        this.session.guard('plant'),
         catchError((e) => handleManufacturingError(e)),
       );
   }
@@ -147,7 +147,7 @@ export class ManufacturingOrdersService {
       .pipe(
         map((res) => res.data),
         // Only `start` meets the session rule; release/cancel never answer it.
-        this.session.guard(),
+        this.session.guard('plant'),
         catchError((e) => handleManufacturingError(e)),
       );
   }

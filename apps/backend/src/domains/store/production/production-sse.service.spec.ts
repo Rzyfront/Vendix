@@ -44,4 +44,33 @@ describe('ProductionSseService (QUI-1002)', () => {
     service.onProductionOrderUpdated(payload(1, 4));
     expect(seen).toHaveLength(1);
   });
+
+  it('QUI-1013 r1: with a filter the stream only sends the accepted events (Planta, restricted user)', async () => {
+    const service = new ProductionSseService();
+    const req = { on: jest.fn() };
+    const seen: string[] = [];
+    const sub = service
+      .stream(1, req, Promise.resolve((p) => p.plant_id === 2))
+      .subscribe((e) => seen.push(e.data));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    service.onProductionOrderUpdated({ ...payload(1, 10), plant_id: 1 });
+    service.onProductionOrderUpdated({ ...payload(1, 11), plant_id: 2 });
+    service.onProductionOrderUpdated({ ...payload(1, 12), plant_id: null });
+
+    expect(seen.map((d) => JSON.parse(d).id)).toEqual([11]);
+    expect(req.on).toHaveBeenCalledWith('close', expect.any(Function));
+    sub.unsubscribe();
+  });
+
+  it('without a filter the stream sends every event of the store (Producción)', () => {
+    const service = new ProductionSseService();
+    const seen: string[] = [];
+    const sub = service.stream(1, { on: jest.fn() }).subscribe((e) => seen.push(e.data));
+    service.onProductionOrderUpdated({ ...payload(1, 10), plant_id: 1 });
+    service.onProductionOrderUpdated(payload(1, 11));
+    expect(seen).toHaveLength(2);
+    sub.unsubscribe();
+  });
 });

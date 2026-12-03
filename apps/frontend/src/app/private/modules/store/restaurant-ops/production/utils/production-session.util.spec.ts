@@ -110,6 +110,24 @@ describe('production-session.util', () => {
     expect(sessionNeedsPlantPick([], null)).toBe(false);
   });
 
+  it('QUI-1013 r1: Producción de cocina never asks for the plant: default plant, as before', () => {
+    const plants = [
+      { id: 1, name: 'Cocina', is_default: false },
+      { id: 2, name: 'Panadería', is_default: true },
+    ];
+    expect(sessionStartPlantId(plants, null, 'kitchen', 2)).toBe(2);
+    expect(sessionNeedsPlantPick(plants, 2, 'kitchen')).toBe(false);
+    // The pick still wins in the kitchen.
+    expect(sessionStartPlantId(plants, 1, 'kitchen', 2)).toBe(1);
+    // Without a known default (or an inactive one), the first active plant.
+    expect(sessionStartPlantId(plants, null, 'kitchen', null)).toBe(1);
+    expect(sessionStartPlantId(plants, null, 'kitchen', 9)).toBe(1);
+    expect(sessionNeedsPlantPick(plants, null, 'kitchen')).toBe(false);
+    expect(sessionStartPlantId([], null, 'kitchen', null)).toBeNull();
+    // Planta, same plants: must choose.
+    expect(sessionNeedsPlantPick(plants, sessionStartPlantId(plants, null, 'plant', 2), 'plant')).toBe(true);
+  });
+
   it('the active bar names the plant of the session', () => {
     expect(sessionPlantPrefix(session({ plant_id: 2, plant: { id: 2, name: 'Panadería' } }))).toBe(
       'Planta Panadería · ',

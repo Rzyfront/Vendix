@@ -3,6 +3,7 @@ import {
   assertPlantAccess,
   canAccessPlant,
   isPlantAccessUnrestricted,
+  isPrivilegedCaller,
   plantAccessWhere,
   resolvePlantAccess,
 } from './plant-access.util';
@@ -78,5 +79,17 @@ describe('plant-access.util', () => {
     expect(canAccessPlant(access, null)).toBe(true);
     expect(() => assertPlantAccess(access, 9)).not.toThrow();
     expect(plantAccessWhere(access)).toEqual({});
+  });
+
+  it('QUI-1013 r1: una sola lista de roles privilegiados (dueño/admin), también por las banderas del contexto', () => {
+    for (const roles of [['owner'], ['admin'], ['super_admin']]) {
+      expect(isPrivilegedCaller({ ...operator, roles })).toBe(true);
+    }
+    expect(isPrivilegedCaller({ ...operator, is_owner: true })).toBe(true);
+    expect(isPrivilegedCaller({ ...operator, is_super_admin: true })).toBe(true);
+    expect(isPrivilegedCaller(operator)).toBe(false);
+    expect(isPrivilegedCaller(null)).toBe(false);
+    // Without a user the plant filter is off, but that is not «privileged».
+    expect(isPlantAccessUnrestricted({ roles: ['employee'] })).toBe(true);
   });
 });

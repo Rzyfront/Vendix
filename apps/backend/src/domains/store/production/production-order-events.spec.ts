@@ -49,6 +49,14 @@ describe('emitProductionOrderUpdated (QUI-1002)', () => {
     });
   });
 
+  it('QUI-1013 r1: carries the plant of the order when the row has it (NULL included)', () => {
+    const emitter = { emit: jest.fn() };
+    emitProductionOrderUpdated(emitter as any, logger, { ...row, plant_id: 3 });
+    emitProductionOrderUpdated(emitter as any, logger, { ...row, plant_id: null });
+    expect(emitter.emit.mock.calls[0][1]).toMatchObject({ id: 5, plant_id: 3 });
+    expect(emitter.emit.mock.calls[1][1]).toMatchObject({ id: 5, plant_id: null });
+  });
+
   it('never throws when the emitter fails; it logs a warning', () => {
     const emitter = {
       emit: jest.fn(() => {

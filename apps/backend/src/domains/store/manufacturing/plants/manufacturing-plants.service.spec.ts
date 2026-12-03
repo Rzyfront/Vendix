@@ -73,7 +73,9 @@ describe('ManufacturingPlantsService', () => {
       production_orders: { count: jest.fn().mockResolvedValue(0) },
       manufacturing_plant_users: {
         findMany: jest.fn(async ({ where }: Row) =>
-          assignments.filter((a) => a.store_id === where.store_id && a.user_id === where.user_id),
+          where.plant_id !== undefined
+            ? assignments.filter((a) => a.plant_id === where.plant_id)
+            : assignments.filter((a) => a.store_id === where.store_id && a.user_id === where.user_id),
         ),
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
         createMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -154,7 +156,7 @@ describe('ManufacturingPlantsService', () => {
     it('edits only the fields sent, with a store-scoped write', async () => {
       await service.update(1, { name: 'Pantalones', manager_user_id: null });
       const args = prisma.manufacturing_plants.updateMany.mock.calls[0][0];
-      expect(args.where).toEqual({ id: 1 });
+      expect(args.where).toEqual({ id: 1, store_id: 1 });
       expect(args.data).toMatchObject({ name: 'Pantalones', manager_user_id: null });
       expect(args.data).not.toHaveProperty('input_location_id');
       expect(args.data).not.toHaveProperty('is_active');
@@ -353,6 +355,7 @@ describe('ManufacturingPlantsService', () => {
     };
 
     it('crear con user_ids valida que sean del equipo activo y guarda las asignaciones', async () => {
+      asUser({ roles: ['owner'] });
       prisma.store_users.findMany.mockResolvedValueOnce([{ user_id: 7 }, { user_id: 8 }]);
       await service.create({ name: 'Camisas', input_location_id: 11, output_location_id: 12, user_ids: [7, 8] });
       expect(prisma.store_users.findMany).toHaveBeenCalledWith({
@@ -375,6 +378,7 @@ describe('ManufacturingPlantsService', () => {
     });
 
     it('un usuario que no es del equipo activo → MFG_PLANT_INVALID_USER y no se crea la planta', async () => {
+      asUser({ roles: ['admin'] });
       prisma.store_users.findMany.mockResolvedValueOnce([{ user_id: 7 }]);
       await expect(
         service.create({ name: 'Camisas', input_location_id: 11, output_location_id: 12, user_ids: [7, 9] }),
@@ -384,6 +388,7 @@ describe('ManufacturingPlantsService', () => {
     });
 
     it('editar con user_ids reemplaza el conjunto; [] quita a todos', async () => {
+      asUser({ roles: ['owner'] });
       prisma.store_users.findMany.mockResolvedValueOnce([{ user_id: 5 }]);
       await service.update(1, { user_ids: [5] });
       expect(prisma.manufacturing_plant_users.deleteMany).toHaveBeenLastCalledWith({
@@ -394,6 +399,77 @@ describe('ManufacturingPlantsService', () => {
         where: { store_id: 1, plant_id: 1, user_id: { notIn: [] } },
       });
       expect(prisma.manufacturing_plant_users.createMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('QUI-1013 r1: la planta y sus personas se guardan en la MISMA transacción (crear y editar)', async () => {
+      asUser({ roles: ['owner'] });
+      let inTx = false;
+      const seen: string[] = [];
+      prisma.$transaction.mockImplementation(async (cb: (tx: unknown) => unknown) => {
+        inTx = true;
+        try {
+          return await cb(prisma);
+        } finally {
+          inTx = false;
+        }
+      });
+      const track = (name: string, result: unknown) =>
+        jest.fn(async () => {
+          seen.push(`${name}:${inTx ? 'tx' : 'outside'}`);
+          return result;
+        });
+      prisma.manufacturing_plants.create = track('create', { id: 99 });
+      prisma.manufacturing_plants.updateMany = track('update', { count: 1 });
+      prisma.manufacturing_plant_users.deleteMany = track('users', { count: 0 });
+      prisma.store_users.findMany.mockResolvedValue([{ user_id: 7 }]);
+      plants.push(plant({ id: 99 }));
+
+      await service.create({ name: 'Camisas', input_location_id: 11, output_location_id: 12, user_ids: [7] });
+      await service.update(1, { name: 'Otra', user_ids: [7] });
+      expect(seen).toEqual(['create:tx', 'users:tx', 'update:tx', 'users:tx']);
+    });
+
+    it('QUI-1013 r1: si guardar las personas falla, la edición de la planta tampoco queda (un solo $transaction)', async () => {
+      asUser({ roles: ['owner'] });
+      prisma.store_users.findMany.mockResolvedValue([{ user_id: 7 }]);
+      prisma.manufacturing_plant_users.createMany.mockRejectedValueOnce(new Error('boom'));
+      await expect(service.update(1, { name: 'Otra', user_ids: [7] })).rejects.toThrow('boom');
+      // Both writes ran inside the single transaction callback that rejected.
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.manufacturing_plants.updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('QUI-1013 r1: un usuario que no es dueño/admin no asigna personas: ni a sí mismo al crear, ni a otros al editar', async () => {
+      asUser({ roles: ['employee'] });
+      await expect(
+        service.create({ name: 'Camisas', input_location_id: 11, output_location_id: 12, user_ids: [42] }),
+      ).rejects.toMatchObject({ errorCode: 'MFG_PLANT_USERS_FORBIDDEN' });
+      expect(prisma.manufacturing_plants.create).not.toHaveBeenCalled();
+
+      assign(2);
+      plants.push(plant({ id: 2 }));
+      await expect(service.update(2, { user_ids: [42, 8] })).rejects.toMatchObject({
+        errorCode: 'MFG_PLANT_USERS_FORBIDDEN',
+      });
+      await expect(service.update(2, { user_ids: [] })).rejects.toMatchObject({
+        errorCode: 'MFG_PLANT_USERS_FORBIDDEN',
+      });
+      expect(prisma.manufacturing_plants.updateMany).not.toHaveBeenCalled();
+      expect(prisma.manufacturing_plant_users.deleteMany).not.toHaveBeenCalled();
+
+      // Saving with the same people (e.g. only renaming) is allowed.
+      prisma.store_users.findMany.mockResolvedValueOnce([{ user_id: 42 }]);
+      await service.update(2, { name: 'Otra', user_ids: [42] });
+      expect(prisma.manufacturing_plants.updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('QUI-1013 r1: un operario restringido a otra planta crea una sin personas y la recibe (sin 403 después de escribir)', async () => {
+      asUser({ roles: ['employee'] });
+      assign(2);
+      plants.push(plant({ id: 2 }));
+      await expect(
+        service.create({ name: 'Camisas', input_location_id: 11, output_location_id: 12 }),
+      ).resolves.toMatchObject({ id: 99, user_count: 0 });
     });
 
     it('editar sin user_ids no toca las asignaciones', async () => {

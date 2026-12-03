@@ -14,6 +14,9 @@ export interface PlantFormValue {
   user_ids?: (number | string)[];
 }
 
+/** Roles that assign people to plants (backend `PRIVILEGED_ROLES`, QUI-1013 r1). */
+export const PLANT_USER_ADMIN_ROLES: readonly string[] = ['owner', 'admin', 'super_admin'];
+
 /** A positive integer id, or `null` for an empty / invalid selection. */
 export function toId(value: number | string | null | undefined): number | null {
   const id = Number(value);

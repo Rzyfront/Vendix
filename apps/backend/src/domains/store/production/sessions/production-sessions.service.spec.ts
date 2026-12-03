@@ -353,10 +353,10 @@ describe('ProductionSessionsService', () => {
     });
     const flour = { name: 'Harina', sku: 'HAR', stock_unit: 'g', store_id: STORE_ID };
 
-    it('QUI-1013 fase 2: con varias plantas activas, iniciar sin elegir responde MFG_PLANT_REQUIRED y no abre nada; eligiendo, abre en esa', async () => {
+    it('QUI-1013 fase 2: en Planta, con varias plantas activas, iniciar sin elegir responde MFG_PLANT_REQUIRED y no abre nada; eligiendo, abre en esa', async () => {
       plants.push(plant({ id: 1, name: 'Cocina' }), plant({ id: 2, name: 'Panadería', is_default: true }));
 
-      await expect(service.start()).rejects.toMatchObject({ errorCode: 'MFG_PLANT_REQUIRED' });
+      await expect(service.start({ site: 'plant' })).rejects.toMatchObject({ errorCode: 'MFG_PLANT_REQUIRED' });
       expect(sessions).toHaveLength(0);
       const current = await service.getCurrent();
       expect(current).toMatchObject({
@@ -368,9 +368,30 @@ describe('ProductionSessionsService', () => {
         ],
       });
 
-      const view = await service.start({ plant_id: 1 });
+      const view = await service.start({ plant_id: 1, site: 'plant' });
       expect(sessions[0].plant_id).toBe(1);
       expect(view).toMatchObject({ plant_id: 1 });
+    });
+
+    it('QUI-1013 r1: la sesión de cocina (sin site o site kitchen) con varias plantas NO exige planta: abre en la por defecto, como antes', async () => {
+      plants.push(plant({ id: 1, name: 'Cocina' }), plant({ id: 2, name: 'Panadería', is_default: true }));
+
+      const view = await service.start();
+      expect(sessions[0].plant_id).toBe(2);
+      expect(view).toMatchObject({ plant_id: 2 });
+
+      sessions.length = 0;
+      await service.start({ site: 'kitchen' });
+      expect(sessions[0].plant_id).toBe(2);
+    });
+
+    it('QUI-1013 r1: la cocina con una sola planta inicia en esa; en Planta también, sin pasos extra', async () => {
+      plants.push(plant({ id: 3 }));
+      await service.start();
+      expect(sessions[0].plant_id).toBe(3);
+      sessions.length = 0;
+      await service.start({ site: 'plant' });
+      expect(sessions[0].plant_id).toBe(3);
     });
 
     it('QUI-1013 fase 2: sin plantas la sesión inicia sin planta (cocina) y no pide elegir', async () => {
@@ -390,7 +411,7 @@ describe('ProductionSessionsService', () => {
       await expect(service.start({ plant_id: 2 })).rejects.toMatchObject({
         errorCode: 'MFG_PLANT_ACCESS_DENIED',
       });
-      await service.start();
+      await service.start({ site: 'plant' });
       expect(sessions[0].plant_id).toBe(1);
     });
 

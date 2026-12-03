@@ -708,5 +708,19 @@ describe('ManufacturingOrdersService', () => {
       await expect(service.findOne(1)).resolves.toMatchObject({ id: 1 });
       expect(prisma.manufacturing_plant_users.findMany).not.toHaveBeenCalled();
     });
+
+    it('QUI-1013 r1: el stream de Planta de un operario asignado solo deja pasar eventos de sus plantas', async () => {
+      asOperator([2]);
+      const keep = await service.streamFilter();
+      expect(keep({ plant_id: 2 })).toBe(true);
+      expect(keep({ plant_id: 1 })).toBe(false);
+      expect(keep({ plant_id: null })).toBe(false);
+      expect(keep({})).toBe(false);
+
+      asOperator([2], ['owner']);
+      const all = await service.streamFilter();
+      expect(all({ plant_id: 1 })).toBe(true);
+      expect(all({})).toBe(true);
+    });
   });
 });

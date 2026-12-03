@@ -25,11 +25,13 @@ import {
   ToastService,
 } from '../../../../../../../shared/components/index';
 
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { ManufacturingPlant, ManufacturingPlantManager } from '../../../interfaces';
 import { ManufacturingPlantsService } from '../../../services';
 import {
   createPlantPayload,
   managerName,
+  PLANT_USER_ADMIN_ROLES,
   plantFormError,
   plantFormValue,
   PlantFormValue,
@@ -92,13 +94,19 @@ import {
           [options]="managerOptions()"
           [searchable]="true"
         />
-        <app-multi-selector
-          formControlName="user_ids"
-          label="Personas con acceso (opcional)"
-          placeholder="Todo el equipo"
-          helpText="Quien tenga plantas asignadas solo ve y trabaja las órdenes y sesiones de esas plantas. Sin asignar, ve todas. Dueño y administradores ven todas."
-          [options]="userOptions()"
-        />
+        @if (canAssignUsers()) {
+          <app-multi-selector
+            formControlName="user_ids"
+            label="Personas con acceso (opcional)"
+            placeholder="Todo el equipo"
+            helpText="Quien tenga plantas asignadas solo ve y trabaja las órdenes y sesiones de esas plantas. Sin asignar, ve todas. Dueño y administradores ven todas."
+            [options]="userOptions()"
+          />
+        } @else {
+          <p class="text-xs text-[var(--color-text-secondary)]">
+            Solo el dueño o un administrador pueden asignar personas a una planta.
+          </p>
+        }
       </form>
 
       <div slot="footer" class="flex flex-col-reverse md:flex-row md:justify-end gap-2">
@@ -123,6 +131,10 @@ export class PlantFormModalComponent {
   private readonly plantsService = inject(ManufacturingPlantsService);
   private readonly toastService = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly auth = inject(AuthFacade);
+
+  /** QUI-1013 r1: only owner/admin assign people (the backend enforces it too). */
+  readonly canAssignUsers = computed(() => this.auth.hasAnyRole([...PLANT_USER_ADMIN_ROLES]));
 
   readonly isOpen = model<boolean>(false);
   /** Plant to edit; `null` creates a new one. */

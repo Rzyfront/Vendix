@@ -17,6 +17,7 @@ import { ManufacturingPlantsService } from '../plants/manufacturing-plants.servi
 import { findPlantLocations, type PlantLocations } from '../plants/plant-resolution.util';
 import {
   assertPlantAccess,
+  canAccessPlant,
   plantAccessWhere,
   resolvePlantAccess,
 } from '../plants/plant-access.util';
@@ -135,6 +136,18 @@ export class ManufacturingOrdersService {
         settings.default_output_location_id ??
         undefined,
     };
+  }
+
+  /**
+   * QUI-1013 r1 — filtro del stream en vivo de Planta: un usuario asignado a
+   * plantas solo recibe los eventos de órdenes de SUS plantas (las de otras
+   * plantas, sin planta o sin `plant_id` en el evento no le llegan). Sin
+   * restricción, todos.
+   */
+  async streamFilter(): Promise<(payload: { plant_id?: number | null }) => boolean> {
+    const access = await resolvePlantAccess(this.prisma);
+    if (!access.restricted) return () => true;
+    return (payload) => payload.plant_id != null && canAccessPlant(access, payload.plant_id);
   }
 
   /** Solo órdenes de manufactura (tienen consecutivo); las del restaurante no. */

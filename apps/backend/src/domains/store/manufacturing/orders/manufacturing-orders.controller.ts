@@ -83,7 +83,8 @@ export class ManufacturingOrdersController {
     if (!store_id) {
       throw new ForbiddenException('Store context required');
     }
-    return this.productionSse.stream(store_id, req);
+    // QUI-1013 r1: a user restricted to some plants only gets their events.
+    return this.productionSse.stream(store_id, req, this.ordersService.streamFilter());
   }
 
   @Get()
