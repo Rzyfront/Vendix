@@ -79,7 +79,10 @@ describe('Organization StoresService.update · slug (QUI-1003)', () => {
         slug: 'tienda-sur',
         settings: { general: { timezone: 'America/Bogota' } },
       } as any),
-    ).rejects.toMatchObject({ errorCode: ErrorCodes.STORE_SLUG_TAKEN.code });
+    ).rejects.toMatchObject({
+      errorCode: ErrorCodes.STORE_SLUG_TAKEN.code,
+      status: 409,
+    });
 
     expect(prisma.stores.update).not.toHaveBeenCalled();
     expect(prisma.store_settings.upsert).not.toHaveBeenCalled();

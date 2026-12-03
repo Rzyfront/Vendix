@@ -1011,6 +1011,8 @@ jobs:
           --include='**/general/components/general-settings-form/general-settings-form.component.spec.ts'
           --include='**/shared/utils/store-slug-availability.validator.spec.ts'
           --include='**/stores/utils/store-update-payload.util.spec.ts'
+          --include='**/stores/components/store-create-modal/store-create-modal.component.spec.ts'
+          --include='**/general/services/general-settings.store.spec.ts'
           --include='**/organization/stores/utils/store-card-subtitle.util.spec.ts'
 
   mobile:
