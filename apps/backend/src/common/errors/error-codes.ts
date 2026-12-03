@@ -6972,6 +6972,7 @@ export const ErrorCodes = {
   SERVICE_PLAN_031: { code: 'SERVICE_PLAN_031', httpStatus: 400, devMessage: 'Los tramos de precio por tamaño de grupo se retiraron: el precio del plan es el del servicio, por persona o por paquete completo. Solo se puede enviar una lista vacía para borrar tramos viejos.' },
   SERVICE_PLAN_032: { code: 'SERVICE_PLAN_032', httpStatus: 400, devMessage: 'Este plan se paga en el checkout de la tienda con sus personas y fecha, no por el pedido de WhatsApp.' },
   SERVICE_BOOKING_END_DATE_001: { code: 'SERVICE_BOOKING_END_DATE_001', httpStatus: 400, devMessage: 'La fecha de fin no puede ser anterior a la fecha de inicio.' },
+  SERVICE_BOOKING_PAST_DATE_001: { code: 'SERVICE_BOOKING_PAST_DATE_001', httpStatus: 400, devMessage: 'La fecha de la reserva no puede ser anterior a hoy.' },
   // QUI-1090 (P2-6): un servicio que no se reserva por fecha necesita la hora de inicio.
   SERVICE_BOOKING_START_TIME_001: { code: 'SERVICE_BOOKING_START_TIME_001', httpStatus: 400, devMessage: 'Elige la hora de inicio.' },
   STATION_BOOKING_010: { code: 'STATION_BOOKING_010', httpStatus: 409, devMessage: 'Esta estación cobra anticipo: reserva desde el flujo de reservas, no desde el carrito.' },
