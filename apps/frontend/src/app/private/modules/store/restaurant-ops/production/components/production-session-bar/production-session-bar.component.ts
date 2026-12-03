@@ -25,6 +25,7 @@ import {
   sessionElapsedSeconds,
   sessionHeadline,
   sessionPlantPrefix,
+  SESSION_PLANT_REQUIRED_MESSAGE,
   sessionSuppliesLabel,
 } from '../../utils/production-session.util';
 import { formatClock } from '../production-active/production-timer.util';
@@ -142,6 +143,9 @@ import { formatProductionQty } from '../production-day-supplies/production-day-s
             [disabled]="busy()"
             (change)="pickPlant($event)"
           >
+            @if (startPlantId() == null) {
+              <option value="" disabled selected>Elige la planta</option>
+            }
             @for (p of plants(); track p.id) {
               <option [value]="p.id" [selected]="p.id === startPlantId()">
                 {{ p.name }}{{ p.is_default ? ' (por defecto)' : '' }}
@@ -203,6 +207,7 @@ export class ProductionSessionBarComponent {
   readonly session = this.sessions.session;
   readonly plants = this.sessions.plants;
   readonly startPlantId = this.sessions.startPlantId;
+  readonly needsPlantPick = this.sessions.needsPlantPick;
   readonly busy = signal(false);
   readonly suppliesOpen = signal(false);
   readonly now = signal(this.clock.now());
@@ -304,6 +309,11 @@ export class ProductionSessionBarComponent {
 
   startSession(): void {
     if (this.busy()) return;
+    // QUI-1013 fase 2: with several plants the operator chooses first.
+    if (this.needsPlantPick()) {
+      this.toast.warning(SESSION_PLANT_REQUIRED_MESSAGE);
+      return;
+    }
     const wasExpired = this.state() === 'expired';
     this.busy.set(true);
     this.sessions.start().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
