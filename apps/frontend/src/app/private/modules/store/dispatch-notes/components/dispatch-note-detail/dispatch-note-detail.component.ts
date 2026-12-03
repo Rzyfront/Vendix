@@ -26,6 +26,10 @@ import { DispatchNoteAddressEditorComponent } from '../../../../../../shared/com
 import type { AddressPayload } from '../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { DispatchNote, DispatchNoteStatus } from '../../interfaces/dispatch-note.interface';
+import {
+  isShippingDispatchNote,
+  ROUTE_DRIVER_PREVAILS_HINT,
+} from '../../utils/dispatch-shipping.util';
 
 const STATUS_LABELS: Record<DispatchNoteStatus, string> = {
   draft: 'Borrador',
@@ -86,6 +90,8 @@ export class DispatchNoteDetailComponent {
   readonly invoiceAction = output<DispatchNote>();
   readonly printAction = output<DispatchNote>();
   readonly assignRouteAction = output<DispatchNote>();
+  /** QUI-1023: abrir la corrección del domiciliario (remisión entregada/facturada). */
+  readonly editCourierAction = output<DispatchNote>();
   /** Emite cuando el editor de dirección guarda — el parent debe refrescar la nota. */
   readonly addressSaved = output<void>();
 
@@ -213,6 +219,24 @@ export class DispatchNoteDetailComponent {
   readonly courierName = computed<string>(() => (this.dispatch_note().courier_name ?? '').trim());
 
   readonly hasCourierName = computed<boolean>(() => this.courierName().length > 0);
+
+  /**
+   * QUI-1023: el domiciliario se puede corregir una vez la remisión salió
+   * (entregada o facturada; es dato operativo, no fiscal). Antes se registra
+   * en el modal de entrega; anulada no aplica.
+   */
+  readonly canEditCourier = computed<boolean>(
+    () =>
+      ['delivered', 'invoiced'].includes(this.dispatch_note().status) &&
+      // 34B: only shipment remisiones carry a courier.
+      isShippingDispatchNote(this.dispatch_note()),
+  );
+
+  readonly routeDriverHint = ROUTE_DRIVER_PREVAILS_HINT;
+
+  onEditCourier(): void {
+    this.editCourierAction.emit(this.dispatch_note());
+  }
 
   // ── Items for ResponsiveDataView ────────────────────
   readonly computedItems = computed(() => {
