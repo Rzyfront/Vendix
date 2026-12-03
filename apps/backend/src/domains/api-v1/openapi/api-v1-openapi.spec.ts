@@ -1,0 +1,125 @@
+import 'reflect-metadata';
+import { CreateInvoiceDto } from '../../store/invoicing/dto/create-invoice.dto';
+import {
+  CreateCreditNoteDto,
+  CreateDebitNoteDto,
+} from '../../store/invoicing/credit-notes/dto/create-credit-note.dto';
+import { ApiV1InvoicesController } from '../api-v1-invoices.controller';
+import {
+  ApiV1CreditNotesController,
+  ApiV1DebitNotesController,
+} from '../api-v1-notes.controller';
+import { ApiV1WorkflowsController } from '../api-v1-workflows.controller';
+import { validateV1Body } from '../fiscal/api-v1-validation';
+import { ApiV1TestModeService } from '../fiscal/api-v1-test-mode.service';
+import { filterFiscalDocument } from './api-v1-openapi.filter';
+import * as examples from './api-v1-openapi.examples';
+
+/** Metadata keys of @nestjs/swagger (its constants are not exported by the package). */
+const DECORATORS = {
+  API_TAGS: 'swagger/apiUseTags',
+  API_PARAMETERS: 'swagger/apiParameters',
+} as const;
+
+describe('Vendix Factura API OpenAPI (P13)', () => {
+  it('keeps only /v1 invoices and notes: no Flujos and no internal routes', () => {
+    const doc: any = {
+      openapi: '3.0.0',
+      info: { title: 't', version: '1' },
+      paths: {
+        '/v1/invoices': {},
+        '/v1/invoices/{id}/xml': {},
+        '/v1/credit-notes': {},
+        '/v1/debit-notes/{id}': {},
+        '/v1/workflows/instances': {},
+        '/store/invoicing': {},
+        '/v1/invoicesX': {},
+      },
+      tags: [{ name: 'Facturas' }, { name: 'Flujos' }, { name: 'Notas débito' }],
+    };
+    const out = filterFiscalDocument(doc);
+    expect(Object.keys(out.paths).sort()).toEqual([
+      '/v1/credit-notes',
+      '/v1/debit-notes/{id}',
+      '/v1/invoices',
+      '/v1/invoices/{id}/xml',
+    ]);
+    expect(out.tags!.map((t) => t.name)).toEqual(['Facturas', 'Notas débito']);
+  });
+
+  it('documents one example per document, and each example is a valid /v1 body', async () => {
+    const bodyOf = (ctrl: any) =>
+      Reflect.getMetadata(DECORATORS.API_PARAMETERS, ctrl.prototype.create).find(
+        (p: any) => p.in === 'body',
+      ).examples;
+    expect(Object.values(bodyOf(ApiV1InvoicesController))[0]).toMatchObject({
+      value: examples.INVOICE_REQUEST_EXAMPLE,
+    });
+    expect(Object.values(bodyOf(ApiV1CreditNotesController))[0]).toMatchObject({
+      value: examples.CREDIT_NOTE_REQUEST_EXAMPLE,
+    });
+    expect(Object.values(bodyOf(ApiV1DebitNotesController))[0]).toMatchObject({
+      value: examples.DEBIT_NOTE_REQUEST_EXAMPLE,
+    });
+
+    const invoiceErrors = await validateV1Body(CreateInvoiceDto, {
+      ...examples.INVOICE_REQUEST_EXAMPLE,
+      invoice_type: 'sales_invoice',
+    }).then(
+      () => null,
+      (e) => (e.getResponse() as any).details.fields,
+    );
+    expect(invoiceErrors).toBeNull();
+    await expect(
+      validateV1Body(CreateCreditNoteDto, examples.CREDIT_NOTE_REQUEST_EXAMPLE),
+    ).resolves.toBeDefined();
+    await expect(
+      validateV1Body(CreateDebitNoteDto, examples.DEBIT_NOTE_REQUEST_EXAMPLE),
+    ).resolves.toBeDefined();
+  });
+
+  it('the invoicing controllers are tagged and Flujos is not part of this reference', () => {
+    const tags = (c: any) => Reflect.getMetadata(DECORATORS.API_TAGS, c);
+    expect(tags(ApiV1InvoicesController)).toEqual(['Facturas']);
+    expect(tags(ApiV1CreditNotesController)).toEqual(['Notas crédito']);
+    expect(tags(ApiV1DebitNotesController)).toEqual(['Notas débito']);
+    expect(tags(ApiV1WorkflowsController)).toBeUndefined();
+  });
+
+  it('no example carries a credential (only placeholders)', () => {
+    const text = JSON.stringify(examples);
+    expect(text).not.toMatch(/vdx_(live|test)_[0-9a-f]{6}_/);
+    expect(text).not.toMatch(/eyJ[A-Za-z0-9_-]{10,}/); // JWT-looking
+  });
+  it('documents the test-key simulation (P26) with the same keys the simulator returns', async () => {
+    const sim = new ApiV1TestModeService().invoice(
+      { store_id: 1 },
+      'k',
+      examples.INVOICE_REQUEST_EXAMPLE,
+      await validateV1Body(CreateInvoiceDto, {
+        ...examples.INVOICE_REQUEST_EXAMPLE,
+        invoice_type: 'sales_invoice',
+      }),
+    );
+    const doc = examples.INVOICE_TEST_RESPONSE_EXAMPLE.data;
+    expect(Object.keys(doc).sort()).toEqual(Object.keys(sim).sort());
+    expect(Object.keys(examples.INVOICE_RESPONSE_EXAMPLE.data).sort()).toEqual(Object.keys(sim).sort());
+    for (const d of [
+      doc,
+      examples.CREDIT_NOTE_TEST_RESPONSE_EXAMPLE.data,
+      examples.DEBIT_NOTE_TEST_RESPONSE_EXAMPLE.data,
+    ]) {
+      expect(d).toMatchObject({ test: true, environment: 'test' });
+      expect(String(d.id)).toMatch(/^test_/);
+      expect(d.number).toMatch(/^PRUEBA-/);
+      expect(d.cufe).toMatch(/^TEST/);
+    }
+    expect(examples.INVOICE_RESPONSE_EXAMPLE.data).toMatchObject({ test: false, environment: 'live' });
+    // The test note examples differ from live only in the simulated related invoice.
+    await expect(
+      validateV1Body(CreateCreditNoteDto, { ...examples.CREDIT_NOTE_TEST_REQUEST_EXAMPLE, related_invoice_id: 1 }),
+    ).resolves.toBeDefined();
+    expect(examples.CREDIT_NOTE_TEST_REQUEST_EXAMPLE.related_invoice_id).toMatch(/^test_/);
+    expect(examples.DEBIT_NOTE_TEST_REQUEST_EXAMPLE.related_invoice_id).toMatch(/^test_/);
+  });
+});

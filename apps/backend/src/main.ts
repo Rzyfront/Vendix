@@ -18,6 +18,7 @@ import {
   resolveVendixProcessRole,
 } from './app.module';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { setupApiV1FiscalDocs } from './domains/api-v1/openapi/api-v1-openapi';
 import { AllExceptionsFilter } from '@common/filters/http-exception.filter';
 import { PlatformAlertService } from './common/platform-alerts/platform-alert.service';
 import { DomainConfigService } from '@common/config/domain.config';
@@ -481,6 +482,9 @@ async function bootstrapApi(role: VendixProcessRole) {
       .build();
     const document = SwaggerModule.createDocument(app, config);
     SwaggerModule.setup('api-docs', app, document);
+    // Public reference of the invoicing API for partners' developers (P13):
+    // separate document, only /v1 invoices and notes.
+    setupApiV1FiscalDocs(app);
   }
 
   // SEO routes (must be registered before global prefix)
