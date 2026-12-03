@@ -70,6 +70,37 @@ describe('PATCH /store/table-sessions/:id/informal-notes (QUI-898)', () => {
     expect(response.updated).toHaveBeenCalledWith(session, 'Notas de la mesa actualizadas');
   });
 
+  // QUI-1033 — un PATCH sin `informal_notes` no borra la nota.
+  it('no toca las notas cuando el cuerpo no trae informal_notes', async () => {
+    const session = { id: 83, informal_notes: 'vaso extra' };
+    const service = {
+      updateInformalNotes: jest.fn(),
+      findOne: jest.fn().mockResolvedValue(session),
+    };
+    const response = { updated: jest.fn().mockReturnValue({ data: session }) };
+    const controller = new TableSessionsController(
+      service as any, response as any, {} as any, {} as any,
+    );
+    const handler = (controller as any).updateInformalNotes;
+
+    await handler.call(controller, 83, {});
+    expect(service.updateInformalNotes).not.toHaveBeenCalled();
+    expect(service.findOne).toHaveBeenCalledWith(83);
+    expect(response.updated).toHaveBeenCalledWith(session, 'Sin cambios en las notas de la mesa');
+  });
+
+  it('borra con `informal_notes: null` explícito', async () => {
+    const session = { id: 83, informal_notes: null };
+    const service = { updateInformalNotes: jest.fn().mockResolvedValue(session) };
+    const response = { updated: jest.fn().mockReturnValue({ data: session }) };
+    const controller = new TableSessionsController(
+      service as any, response as any, {} as any, {} as any,
+    );
+    const handler = (controller as any).updateInformalNotes;
+    await handler.call(controller, 83, { informal_notes: null });
+    expect(service.updateInformalNotes).toHaveBeenCalledWith(83, null, undefined);
+  });
+
   // QUI-1032 — la versión leída viaja al servicio para la escritura optimista.
   it('pasa expected_version al servicio cuando el cliente lo manda', async () => {
     const session = { id: 83, informal_notes: 'vaso extra', informal_notes_version: 5 };

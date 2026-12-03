@@ -1483,6 +1483,17 @@ export class TableSessionPageComponent implements OnInit {
     if (!this.canSaveInformalNotes()) return;
 
     const trimmed = this.informalNotesText().trim();
+
+    // QUI-1033 — vaciar una nota que ya tenía contenido borra todo de golpe:
+    // se pide confirmación explícita antes de enviar el cambio.
+    const previous = (this.session()?.informal_notes ?? '').trim();
+    if (!trimmed && previous.length > 0) {
+      const confirmed =
+        typeof window === 'undefined' ||
+        window.confirm('¿Borrar la nota completa de esta mesa? No se puede deshacer.');
+      if (!confirmed) return;
+    }
+
     this.isSavingInformalNotes.set(true);
     this.tablesService
       .updateInformalNotes(
