@@ -2,7 +2,11 @@ import { Component, input, output, signal, computed, effect, untracked } from '@
 
 import { FormsModule } from '@angular/forms';
 import { SelectorComponent, SelectorOption } from '../selector/selector.component';
-import { toLocalDateString } from '../../utils/date.util';
+import {
+  INVERTED_DATE_RANGE_MESSAGE,
+  isInvertedDateRange,
+  toLocalDateString,
+} from '../../utils/date.util';
 import {
   DateRangeFilter,
   DatePreset,
@@ -71,6 +75,12 @@ imports: [
             class="flex-1 px-3 py-2 text-sm border-[3px] border-black rounded-2xl bg-background text-text-primary focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 transition-colors w-full"
           />
         </div>
+        <!-- QUI-1018: an inverted range is not emitted; this says why. -->
+        @if (invertedRange()) {
+          <p role="alert" class="w-full text-xs text-error" data-testid="date-range-inverted">
+            {{ invertedRangeMessage }}
+          </p>
+        }
       } @else {
         <!-- Compact date range display pill -->
         <div
@@ -126,6 +136,19 @@ export class DateRangeFilterComponent {
     { value: 'custom', label: 'Personalizado' },
   ];
 
+  readonly invertedRangeMessage = INVERTED_DATE_RANGE_MESSAGE;
+
+  /**
+   * QUI-1018: the custom inputs hold a start day after the end day. Such a
+   * range is never emitted (the reports would answer 400), so the screen keeps
+   * its last valid range and this flag drives the inline message.
+   */
+  readonly invertedRange = computed(
+    () =>
+      (this.selectedPreset() === 'custom' || !this.showPresets()) &&
+      isInvertedDateRange(this.customStartDate(), this.customEndDate()),
+  );
+
   dateRangeLabel = computed(() => {
     const range = this.getDateRange(this.selectedPreset());
     if (!range) return '';
@@ -143,6 +166,9 @@ export class DateRangeFilterComponent {
     return `${start} - ${end}`;
   });
 
+  /** Content of the last `value` received, to tell a re-render from a change. */
+  private lastIncomingKey: string | null = null;
+
   constructor() {
     // El valor puede llegar DESPUÉS del primer render (NgRx hidrata el rango
     // asincrónicamente, y dentro del dropdown se reconstruye desde 3 keys de
@@ -151,7 +177,19 @@ export class DateRangeFilterComponent {
     // para no reescribir señales con el mismo valor en cada pasada.
     effect(() => {
       const incoming = this.value();
-      untracked(() => this.syncFromValue(incoming));
+      untracked(() => {
+        const key = incoming
+          ? `${incoming.preset ?? ''}|${incoming.start_date ?? ''}|${incoming.end_date ?? ''}`
+          : '';
+        const unchanged = key === this.lastIncomingKey;
+        this.lastIncomingKey = key;
+        // QUI-1018: an inverted range is held back, so a parent that rebuilds
+        // `value` on every render (options-dropdown) keeps handing back the
+        // last valid range. Re-applying it would undo the date just picked and
+        // hide the message; only a real change from the parent replaces it.
+        if (unchanged && this.invertedRange()) return;
+        this.syncFromValue(incoming);
+      });
     });
   }
 
@@ -230,7 +268,7 @@ export class DateRangeFilterComponent {
   private emitCustomRange(): void {
     const start = this.customStartDate();
     const end = this.customEndDate();
-    if (start && end) {
+    if (start && end && !isInvertedDateRange(start, end)) {
       this.valueChange.emit({
         start_date: start,
         end_date: end,

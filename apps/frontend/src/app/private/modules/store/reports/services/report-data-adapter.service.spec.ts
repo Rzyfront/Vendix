@@ -257,4 +257,87 @@ describe('ReportDataAdapterService summary adaptation', () => {
     ]);
     expect(result.data[0]['product_count']).toBe(2);
   });
+
+  describe('QUI-543 arqueo de caja: preview reducido y footer', () => {
+    const cashSessions = () => getReportById('cash-sessions')!;
+
+    it('la tabla en pantalla usa previewColumns en su orden; el registry conserva todas las columnas', () => {
+      const report = cashSessions();
+      expect(adapter.previewColumns(report).map((c) => c.key)).toEqual([
+        'opened_at',
+        'register_name',
+        'opened_by_name',
+        'total_sales',
+        'payment_methods',
+        'expected_closing_amount',
+        'actual_closing_amount',
+        'difference',
+      ]);
+      // Export intacto: las 12 columnas del XLSX siguen en el registry.
+      const allKeys = report.columns.map((c) => c.key);
+      for (const key of ['closed_at', 'closed_by_name', 'opening_amount', 'total_expenses', 'status']) {
+        expect(allKeys).toContain(key);
+      }
+      expect(report.exportEndpoint).toBe('store/analytics/financial/cash-sessions/export');
+    });
+
+    it('un reporte sin previewColumns muestra todas sus columnas', () => {
+      const report = getReportById('expenses-summary')!;
+      expect(report.previewColumns).toBeUndefined();
+      expect(adapter.previewColumns(report)).toEqual(report.columns);
+    });
+
+    it('footer sum en saldo inicial, ventas, salidas, esperado, contado y diferencia', () => {
+      const footers = Object.fromEntries(
+        cashSessions().columns.filter((c) => c.footer).map((c) => [c.key, c.footer]),
+      );
+      expect(footers).toEqual({
+        opening_amount: 'sum',
+        total_sales: 'sum',
+        total_expenses: 'sum',
+        expected_closing_amount: 'sum',
+        actual_closing_amount: 'sum',
+        difference: 'sum',
+      });
+      const salidas = cashSessions().columns.find((c) => c.key === 'total_expenses')!;
+      expect(salidas.header).toBe('Salidas de caja');
+    });
+
+    it('el footer del preview lee los totales del rango (meta.totals), no la suma de la página', () => {
+      const report = cashSessions();
+      const adapted = adapter.adapt(
+        {
+          success: true,
+          data: [
+            { opened_at: '2026-07-08T15:30:00Z', total_sales: 100, expected_closing_amount: 50, actual_closing_amount: 50, difference: 0, payment_methods: [] },
+          ],
+          meta: {
+            total: 30, page: 1, limit: 10,
+            totals: { opening_amount: 900, total_sales: 5000, total_expenses: 120, expected_closing_amount: 4000, actual_closing_amount: 3990, difference: -10 },
+          },
+        },
+        report,
+      );
+      const footer = adapter.previewFooter(report, adapted.summaryData ?? null);
+      expect(footer.map((f) => [f.key, f.value])).toEqual([
+        ['total_sales', 5000],
+        ['expected_closing_amount', 4000],
+        ['actual_closing_amount', 3990],
+        ['difference', -10],
+      ]);
+    });
+
+    it('la columna Métodos resume el desglose por método de la sesión', () => {
+      const col = cashSessions().columns.find((c) => c.key === 'payment_methods')!;
+      expect(col.header).toBe('Métodos');
+      expect(col.footer).toBeUndefined();
+      expect(
+        col.transform!([
+          { method: 'cash', label: 'Efectivo', count: 2, total: 20000 },
+          { method: 'card', label: 'Tarjeta', count: 1, total: 30000 },
+        ]),
+      ).toBe('Efectivo $20.000 · Tarjeta $30.000');
+      expect(col.transform!([])).toBe('—');
+    });
+  });
 });

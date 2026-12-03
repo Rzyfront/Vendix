@@ -1,4 +1,4 @@
-import { Component, computed, output, inject, DestroyRef, signal } from '@angular/core';
+import { Component, computed, input, output, inject, DestroyRef, signal } from '@angular/core';
 import { DecimalPipe } from '@angular/common';
 import { Observable } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -235,7 +235,7 @@ import {
                   size="sm"
                   [fullWidth]="true"
                   (clicked)="onSaveDraft()"
-                  [disabled]="actionState.loading || actionState.isEmpty || !!submitBlock()"
+                  [disabled]="actionState.loading || actionState.isEmpty || !!submitBlock() || readOnly()"
                   customClasses="!h-10 !font-semibold !border-border !text-text-primary !bg-surface hover:!bg-muted/30 hover:!text-text-primary"
                 >
                   Borrador
@@ -245,7 +245,7 @@ import {
                   size="sm"
                   [fullWidth]="true"
                   (clicked)="onSubmitOrder()"
-                  [disabled]="actionState.loading || actionState.isEmpty || !!submitBlock()"
+                  [disabled]="actionState.loading || actionState.isEmpty || !!submitBlock() || readOnly()"
                   customClasses="!h-10 !font-semibold"
                 >
                   <app-icon name="file-text" [size]="18" slot="icon" ></app-icon>
@@ -258,7 +258,7 @@ import {
                   size="md"
                   [fullWidth]="true"
                   (clicked)="onCreateAndReceive()"
-                  [disabled]="actionState.loading || actionState.isEmpty || !!submitBlock() || !!receiveBlock()"
+                  [disabled]="actionState.loading || actionState.isEmpty || !!submitBlock() || !!receiveBlock() || readOnly()"
                   customClasses="!h-11 !font-semibold !shadow-sm"
                 >
                   Crear + Recibir
@@ -812,6 +812,9 @@ export class PopCartComponent {
    * impuesto confirmado (o el kernel no la pudo calcular) con IVA encendido.
    * Deshabilita «Borrador» / «Crear orden» / «Crear + Recibir».
    */
+  /** QUI-1078 — OC abierta de solo lectura: sin acciones que creen una OC. */
+  readonly readOnly = input(false);
+
   readonly submitBlock = computed(() => {
     const st = this.cartState();
     return st ? submitBlockMessage(st) : null;

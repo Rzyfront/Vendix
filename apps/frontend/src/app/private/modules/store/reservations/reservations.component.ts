@@ -575,6 +575,24 @@ export class ReservationsComponent {
 
   isExportModalOpen = signal(false);
 
+  /** Range the calendar is showing (`YYYY-MM-DD`), reported by the calendar. */
+  readonly calendarVisibleRange = signal<{ from: string; to: string } | null>(null);
+
+  /**
+   * Default export range (QUI-975, H1): the visible calendar range in the
+   * calendar view; the list date filters in the list view. The modal falls
+   * back to today for an empty bound.
+   */
+  readonly exportDefaultRange = computed(() => {
+    const calendarRange = this.calendarVisibleRange();
+    if (this.activeView() === 'calendar' && calendarRange) return calendarRange;
+    return { from: this.dateFrom(), to: this.dateTo() };
+  });
+
+  onCalendarVisibleRangeChange(range: { from: string; to: string }): void {
+    this.calendarVisibleRange.set(range);
+  }
+
   onExportReport(): void {
     this.isExportModalOpen.set(true);
   }

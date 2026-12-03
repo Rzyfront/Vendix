@@ -195,7 +195,11 @@ describe('InvoiceScannerModalComponent — QUI-845 proveedor nuevo en el confirm
     expect(component.showSupplierCreate()).toBe(false);
     expect(emit).toHaveBeenCalledTimes(1);
     expect(emit).toHaveBeenCalledWith(
-      jasmine.objectContaining({ supplierId: 42 }),
+      jasmine.objectContaining({
+        supplierId: 42,
+        // Devolución QA punto 3: el POP necesita el nombre para mostrarlo sin recargar.
+        supplier: jasmine.objectContaining({ id: 42, name: 'Proveedor OCR S.A.S.' }),
+      }),
     );
   });
 

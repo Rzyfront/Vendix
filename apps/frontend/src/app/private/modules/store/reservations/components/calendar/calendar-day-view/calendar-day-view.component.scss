@@ -3,6 +3,13 @@
   overflow: auto;
 }
 
+// QUI-977 P1-1 — agenda (autoScroll): the container's `.calendar-content` is
+// the only scroller, so the sticky `.day-view-header` (date + «Hoy») pins to
+// it. The booking wizard keeps the host scroll above.
+:host(.agenda-scroll) {
+  overflow: visible;
+}
+
 .day-view {
   min-width: 320px;
 }

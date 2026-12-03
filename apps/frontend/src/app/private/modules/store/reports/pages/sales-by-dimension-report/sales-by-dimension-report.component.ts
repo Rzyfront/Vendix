@@ -130,7 +130,7 @@ const EMPTY_SUMMARY: SalesByDimensionSummary = {
         ></app-stats>
       </div>
 
-      <app-card shadow="none" [padding]="false" overflow="hidden" [showHeader]="true">
+      <app-card shadow="none" [padding]="false" overflow="visible" customClasses="md:min-h-[400px]" [showHeader]="true">
         <div slot="header" class="results-header flex items-center justify-between gap-3 flex-wrap">
           <div class="flex items-center gap-2 min-w-0">
             <app-icon [name]="headerIcon()" [size]="20" class="shrink-0 text-[var(--color-primary)]"></app-icon>
@@ -144,6 +144,7 @@ const EMPTY_SUMMARY: SalesByDimensionSummary = {
               (valueChange)="onDateRangeChange($event)"
             ></vendix-date-range-filter>
             <app-options-dropdown
+              [panelFit]="true"
               class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
               [filters]="filterConfigs()"
               [filterValues]="dropdownFilterValues()"

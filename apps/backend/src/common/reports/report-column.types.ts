@@ -16,6 +16,9 @@
  *                    (0.15 = 15%), because Excel's `%` format multiplies by 100.
  *  - `date`       -> written as a real date pinned to the store-LOCAL calendar day
  *                    (root fix for the off-by-one TZ bug — see report-builder).
+ *  - `datetime`   -> same as `date` but keeps the store-LOCAL wall-clock time
+ *                    (`dd/mm/yyyy hh:mm`). For instants whose hour is part of the
+ *                    record, e.g. an audit log of inventory movements.
  *  - `date-only`  -> written as the raw UTC calendar day of a business-date
  *                    column (Prisma `@db.Date` materialized as Date at UTC midnight).
  *                    No TZ conversion is applied: e.g. 2026-02-01 stays 2026-02-01
@@ -27,6 +30,7 @@ export type ReportColumnType =
   | 'number'
   | 'currency'
   | 'date'
+  | 'datetime'
   | 'date-only'
   | 'percent';
 
@@ -54,8 +58,9 @@ export interface ReportColumn {
   /** Horizontal alignment. Falls back to a per-type default. */
   align?: ReportColumnAlign;
   /**
-   * IANA timezone used ONLY by `date` columns to resolve the store-local
-   * calendar day. Falls back to the sheet `tz`, then the platform default.
+   * IANA timezone used ONLY by `date`/`datetime` columns to resolve the
+   * store-local calendar day (and clock). Falls back to the sheet `tz`, then
+   * the platform default.
    */
   tz?: string;
 }

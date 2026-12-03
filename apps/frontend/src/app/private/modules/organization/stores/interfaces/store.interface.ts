@@ -247,6 +247,17 @@ export interface CreateStoreDto {
   settings?: StoreSettings;
 }
 
+/** Address shape accepted by PATCH /organization/stores/:id (snake_case). */
+export interface StoreAddressPayload {
+  address_line1: string;
+  address_line2?: string | null;
+  city: string;
+  state_province?: string | null;
+  postal_code?: string | null;
+  country_code: string;
+  phone_number?: string | null;
+}
+
 export interface UpdateStoreDto {
   name?: string;
   is_active?: boolean;
@@ -258,8 +269,8 @@ export interface UpdateStoreDto {
   phone?: string;
   website?: string;
   domain?: string;
-  address?: Address | string; // Allow both object and string for compatibility
-  logo_url?: string;
+  address?: Address | StoreAddressPayload | string; // Allow both object and string for compatibility
+  logo_url?: string | null;
   banner_url?: string;
   color_primary?: string;
   color_secondary?: string;

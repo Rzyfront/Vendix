@@ -762,6 +762,14 @@ export const ErrorCodes = {
     httpStatus: 401,
     devMessage: 'Invalid or expired token',
   },
+  // QUI-1044: password-reset link that does not exist, was already used or
+  // expired. 400 (not 401) so the frontend auth interceptor does not treat it
+  // as an expired session and sign out whoever opened the link.
+  AUTH_RESET_TOKEN_001: {
+    code: 'AUTH_RESET_TOKEN_001',
+    httpStatus: 400,
+    devMessage: 'El enlace no es válido o caducó. Pide uno nuevo.',
+  },
   AUTH_STREAM_TICKET_UNAVAILABLE: {
     code: 'AUTH_STREAM_TICKET_UNAVAILABLE',
     httpStatus: 503,
@@ -1763,6 +1771,18 @@ export const ErrorCodes = {
     code: 'INV_CONTEXT_001',
     httpStatus: 400,
     devMessage: 'Organization context required',
+  },
+  // QUI-575: release of a single reservation by id (product detail).
+  INV_RESERVATION_FIND_001: {
+    code: 'INV_RESERVATION_FIND_001',
+    httpStatus: 404,
+    devMessage: 'Reservation not found in this store or no longer active',
+  },
+  INV_RESERVATION_RELEASE_001: {
+    code: 'INV_RESERVATION_RELEASE_001',
+    httpStatus: 409,
+    devMessage:
+      'Only order reservations can be released one by one; manage the others from their document',
   },
   INV_STOCK_001: {
     code: 'INV_STOCK_001',

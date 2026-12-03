@@ -13,6 +13,7 @@ import { MenuAvailabilityService } from './menu-availability.service';
 import { MenuEngineeringController } from './menu-engineering.controller';
 import { MenuEngineeringService } from './menu-engineering.service';
 import { MenuAvailabilityCheckerService } from './menu-availability-checker.service';
+import { StorefrontSharedModule } from '../../ecommerce/shared/storefront-shared.module';
 
 /**
  * MenusModule — Restaurant Suite Fase G.
@@ -29,9 +30,14 @@ import { MenuAvailabilityCheckerService } from './menu-availability-checker.serv
  * `S3Module` is imported because the carta responses expose product images:
  * the DB stores raw S3 keys, so every read has to sign them before answering
  * (see `vendix-s3-storage`).
+ *
+ * `StorefrontSharedModule` (QUI-862) aporta `StorefrontPriceService`: el builder
+ * muestra el `final_price` de cada plato con el MISMO resolver que la carta
+ * publica, en vez de una copia de la formula. Sin ciclo: su cadena
+ * (`ProductsModule`) no importa `MenusModule`.
  */
 @Module({
-  imports: [ResponseModule, PrismaModule, S3Module],
+  imports: [ResponseModule, PrismaModule, S3Module, StorefrontSharedModule],
   controllers: [
     MenusController,
     MenuSectionsController,

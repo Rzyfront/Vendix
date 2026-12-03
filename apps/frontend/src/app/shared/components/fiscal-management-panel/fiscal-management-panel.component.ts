@@ -11,6 +11,7 @@ import {
   FISCAL_AREA_LABELS,
   FiscalArea,
   FiscalAreaStatus,
+  fiscalStepLabel,
 } from '../../../core/models/fiscal-status.model';
 import { IconComponent } from '../icon/icon.component';
 import { AlertBannerComponent } from '../alert-banner/alert-banner.component';
@@ -216,9 +217,9 @@ const LOCKED_REASON_LABELS: Record<string, string> = {
                     {{ descriptionFor(area) }}
                   </p>
 
-                  @if (statusFor(area)?.wizard?.current_step) {
-                    <div class="text-xs leading-snug text-text-secondary">
-                      Paso pendiente: {{ statusFor(area)?.wizard?.current_step }}
+                  @if (pendingStepLabel(area); as stepLabel) {
+                    <div class="text-xs leading-snug text-text-secondary" data-testid="pending-step">
+                      Paso pendiente: {{ stepLabel }}
                     </div>
                   }
 
@@ -452,6 +453,12 @@ export class FiscalManagementPanelComponent implements OnInit {
 
   statusFor(area: FiscalArea): FiscalAreaStatus | null {
     return this.fiscalStatus()?.[area] ?? null;
+  }
+
+  /** Spanish label of the area's pending wizard step, or null to hide the line. */
+  pendingStepLabel(area: FiscalArea): string | null {
+    const step = this.statusFor(area)?.wizard?.current_step;
+    return step ? fiscalStepLabel(step) || null : null;
   }
 
   stateFor(area: FiscalArea): string {

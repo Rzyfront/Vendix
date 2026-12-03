@@ -7,6 +7,7 @@ import { InventoryModule } from '../inventory/inventory.module';
 import { OrderStockCommitModule } from '../inventory/shared/order-stock-commit.module';
 import { RecipesModule } from '../recipes/recipes.module';
 import { S3Module } from '@common/services/s3.module';
+import { SseBusModule } from '@common/sse-bus/sse-bus.module';
 import { OrderSequenceService } from '../manufacturing/orders/order-sequence.service';
 import { ProductionSaleLinkService } from './production-sale-link.service';
 import { ProductionOrdersController } from './production-orders.controller';
@@ -35,6 +36,8 @@ import { ProductionSessionsService } from './sessions/production-sessions.servic
     OrderStockCommitModule,
     RecipesModule,
     S3Module,
+    // QUI-949: lleva las actualizaciones del worker a las pestañas de la API.
+    SseBusModule,
   ],
   controllers: [ProductionOrdersController, ProductionSessionsController],
   providers: [

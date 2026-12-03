@@ -3,7 +3,11 @@ import { Response } from 'express';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { SalesAnalyticsService } from './services/sales-analytics.service';
-import { InventoryAnalyticsService, calculateLowStockTotals } from './services/inventory-analytics.service';
+import {
+  InventoryAnalyticsService,
+  calculateLowStockTotals,
+  toMovementExportSheetRows,
+} from './services/inventory-analytics.service';
 import { ProductsAnalyticsService } from './services/products-analytics.service';
 import { OverviewAnalyticsService } from './services/overview-analytics.service';
 import { CustomersAnalyticsService } from './services/customers-analytics.service';
@@ -742,14 +746,20 @@ export class AnalyticsController {
   async getStockMovements(@Query() query: InventoryAnalyticsQueryDto) {
     const result =
       await this.inventory_analytics_service.getStockMovements(query);
-    if (Array.isArray(result)) {
-      return this.response_service.success(result);
+    if ('pagination' in result.meta) {
+      return this.response_service.paginated(
+        result.data,
+        result.meta.pagination.total,
+        result.meta.pagination.page,
+        result.meta.pagination.limit,
+      );
     }
-    return this.response_service.paginated(
+    // Sin page/limit: las filas más recientes hasta `limit`, y `meta.truncated`
+    // dice si quedaron movimientos del período por fuera (QUI-618).
+    return this.response_service.success(
       result.data,
-      result.meta.pagination.total,
-      result.meta.pagination.page,
-      result.meta.pagination.limit,
+      'Operation completed successfully',
+      result.meta,
     );
   }
 
@@ -813,12 +823,14 @@ export class AnalyticsController {
     @Res() res: Response,
   ): Promise<void> {
     const tz = await this.resolveReportTz();
-    const rows =
+    const result =
       await this.inventory_analytics_service.getMovementsForExport(query);
 
+    // QUI-618: bitácora de auditoría → fecha Y hora en la TZ de la tienda, como
+    // la pantalla. Si el export llegó al tope, la última fila es un AVISO.
     const columns: ReportColumn[] = [
       { key: 'id', header: 'ID', type: 'number' },
-      { key: 'created_at', header: 'Fecha', type: 'date' },
+      { key: 'created_at', header: 'Fecha', type: 'datetime' },
       { key: 'movement_type', header: 'Tipo', type: 'text' },
       { key: 'product_id', header: 'ID Producto', type: 'number' },
       { key: 'product_name', header: 'Producto', type: 'text' },
@@ -829,11 +841,17 @@ export class AnalyticsController {
       { key: 'to_location', header: 'Destino', type: 'text' },
       { key: 'user_name', header: 'Usuario', type: 'text' },
       { key: 'reason', header: 'Motivo', type: 'text' },
+      { key: 'reference_type', header: 'Tipo Referencia', type: 'text' },
       { key: 'reference_id', header: 'Referencia', type: 'text' },
     ];
 
     await this.emitReport(res, 'movimientos_inventario', tz, [
-      this.toSheet('Movimientos', columns, rows, tz),
+      this.toSheet(
+        'Movimientos',
+        columns,
+        toMovementExportSheetRows(result),
+        tz,
+      ),
     ]);
   }
 
@@ -1679,11 +1697,16 @@ export class AnalyticsController {
   async getCashSessionsReport(@Query() query: AnalyticsQueryDto) {
     const result =
       await this.financial_analytics_service.getCashSessionsReport(query);
+    // QUI-543: `meta.totals` = footer of the whole range (same source as the
+    // XLSX totals row), not the sum of the visible page.
     return this.response_service.paginated(
       result.data,
       result.meta.pagination.total,
       result.meta.pagination.page,
       result.meta.pagination.limit,
+      undefined,
+      undefined,
+      { totals: result.totals },
     );
   }
 
@@ -1823,10 +1846,15 @@ export class AnalyticsController {
     @Res() res: Response,
   ): Promise<void> {
     const tz = await this.resolveReportTz();
-    const rows =
+    const { sessions, methods, totals, truncated } =
       await this.financial_analytics_service.getCashSessionsForExport(query);
+    // QUI-543: past the export cap the rows are cut but the totals still cover
+    // the whole range, so the label says it instead of looking like a sum.
+    const totalLabel = truncated ? 'TOTAL (rango completo)' : 'TOTAL';
 
-    const columns: ReportColumn[] = [
+    // QUI-543: same keys as the screen rows; money columns carry the totals
+    // row (footer `sum`), computed over the whole range by the service.
+    const sessionColumns: ReportColumn[] = [
       { key: 'opened_at', header: 'Apertura', type: 'date' },
       { key: 'closed_at', header: 'Cierre', type: 'date' },
       { key: 'register_name', header: 'Caja', type: 'text' },
@@ -1834,7 +1862,7 @@ export class AnalyticsController {
       { key: 'closed_by_name', header: 'Cerró', type: 'text' },
       { key: 'opening_amount', header: 'Monto Apertura', type: 'currency' },
       { key: 'total_sales', header: 'Ventas', type: 'currency' },
-      { key: 'total_expenses', header: 'Gastos', type: 'currency' },
+      { key: 'total_expenses', header: 'Salidas de caja', type: 'currency' },
       {
         key: 'expected_closing_amount',
         header: 'Cierre Esperado',
@@ -1848,9 +1876,31 @@ export class AnalyticsController {
       { key: 'difference', header: 'Diferencia', type: 'currency' },
       { key: 'status', header: 'Estado', type: 'text' },
     ];
+    const methodColumns: ReportColumn[] = [
+      { key: 'register_name', header: 'Caja', type: 'text' },
+      { key: 'opened_at', header: 'Apertura', type: 'date' },
+      { key: 'closed_at', header: 'Cierre', type: 'date' },
+      { key: 'opened_by_name', header: 'Abrió', type: 'text' },
+      { key: 'method', header: 'Método de pago', type: 'text' },
+      { key: 'method_count', header: 'Nº ventas', type: 'number' },
+      { key: 'method_total', header: 'Total método', type: 'currency' },
+    ];
 
     await this.emitReport(res, 'sesiones_caja', tz, [
-      this.toSheet('Sesiones de Caja', columns, rows, tz),
+      this.toSheet('Sesiones', sessionColumns, sessions, tz, {
+        register_name: totalLabel,
+        opening_amount: totals.opening_amount,
+        total_sales: totals.total_sales,
+        total_expenses: totals.total_expenses,
+        expected_closing_amount: totals.expected_closing_amount,
+        actual_closing_amount: totals.actual_closing_amount,
+        difference: totals.difference,
+      }),
+      this.toSheet('Detalle por método', methodColumns, methods, tz, {
+        register_name: totalLabel,
+        method_count: totals.method_count,
+        method_total: totals.method_total,
+      }),
     ]);
   }
 

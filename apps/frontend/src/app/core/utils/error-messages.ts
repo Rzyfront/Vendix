@@ -136,6 +136,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PAYMENT_NOT_OWNED: 'No puedes operar este pago: pertenece a otra persona.',
   PRODUCT_VARIANT_MISMATCH: 'La variante seleccionada no corresponde al producto.',
   AUTH_TOKEN_001: 'Token invalido o expirado.',
+  AUTH_RESET_TOKEN_001: 'El enlace no es válido o caducó. Pide uno nuevo.',
   AUTH_STORE_INACTIVE_001:
     'La tienda esta inactiva. Elige otra tienda o pide que la reactiven.',
   AUTH_SESSION_LIMIT_001:
@@ -416,6 +417,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // Inventory
   INV_FIND_001: 'Inventario no encontrado.',
+  INV_RESERVATION_FIND_001: 'La reserva ya no está activa o no pertenece a esta tienda.',
+  INV_RESERVATION_RELEASE_001: 'Solo las reservas de órdenes se liberan una por una. Las demás se gestionan desde su documento.',
   INV_CREATE_001: 'Error al crear el registro de inventario.',
   INV_VALIDATE_001: 'La validacion del inventario fallo.',
   INV_PERM_001: 'No tiene permisos para acceder al inventario.',

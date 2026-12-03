@@ -1,4 +1,10 @@
-import { InventoryAnalyticsService } from './inventory-analytics.service';
+import {
+  InventoryAnalyticsService,
+  MOVEMENT_EXPORT_HARD_LIMIT,
+  MOVEMENT_EXPORT_TRUNCATION_NOTICE,
+  resolveMovementReference,
+  toMovementExportSheetRows,
+} from './inventory-analytics.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from 'src/common/errors';
@@ -18,7 +24,7 @@ jest.mock('../../../../prisma/base/base-prisma.service', () => ({
 type MockStorePrismaService = {
   products: { findMany: jest.Mock };
   store_settings: { findFirst: jest.Mock };
-  inventory_movements: { findMany: jest.Mock };
+  inventory_movements: { findMany: jest.Mock; count: jest.Mock };
   supplier_products: { findMany: jest.Mock };
   $queryRaw: jest.Mock;
   withoutScope: jest.Mock;
@@ -51,7 +57,7 @@ describe('InventoryAnalyticsService', () => {
       // resolveStoreTimezone / loadMergedSettings read store_settings.findFirst;
       // null -> DEFAULT_STORE_TIMEZONE ('America/Bogota') + default settings.
       store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
-      inventory_movements: { findMany: jest.fn() },
+      inventory_movements: { findMany: jest.fn(), count: jest.fn() },
       supplier_products: { findMany: jest.fn().mockResolvedValue([]) },
       $queryRaw: jest.fn().mockResolvedValue([]),
       withoutScope: jest.fn().mockReturnValue({
@@ -252,15 +258,17 @@ describe('InventoryAnalyticsService', () => {
           movement_type: 'stock_in',
           quantity: 12,
           reason: 'compra',
+          source_order_type: 'purchase',
           source_order_id: 99,
         },
       ]);
 
-      const rows = await service.getMovementsForExport({
+      const { rows, truncated } = await service.getMovementsForExport({
         date_from: '2026-07-01',
         date_to: '2026-07-31',
       } as any);
 
+      expect(truncated).toBe(false);
       expect(rows).toHaveLength(1);
       const row = rows[0];
 
@@ -283,6 +291,7 @@ describe('InventoryAnalyticsService', () => {
       expect(row.user_name).toBe('ana');
       expect(row.reason).toBe('compra');
       expect(row.reference_id).toBe('99');
+      expect(row.reference_type).toBe('purchase');
     });
 
     it('keeps created_at null when the movement has no timestamp (raw passthrough)', async () => {
@@ -298,11 +307,12 @@ describe('InventoryAnalyticsService', () => {
           movement_type: 'adjustment',
           quantity: 1,
           reason: null,
+          source_order_type: null,
           source_order_id: null,
         },
       ]);
 
-      const rows = await service.getMovementsForExport({
+      const { rows } = await service.getMovementsForExport({
         date_from: '2026-07-01',
         date_to: '2026-07-31',
       } as any);
@@ -310,6 +320,260 @@ describe('InventoryAnalyticsService', () => {
       expect(rows[0].created_at).toBeNull();
       expect(rows[0].product_name).toBeNull();
       expect(rows[0].reference_id).toBeNull();
+      expect(rows[0].reference_type).toBeNull();
+    });
+  });
+
+  // ==================== QUI-618: movements log ====================
+
+  describe('movements log (QUI-618)', () => {
+    /** A raw movement as the DB returns it with MOVEMENT_LOG_INCLUDE. */
+    function movement(id: number, overrides: Record<string, unknown> = {}) {
+      return {
+        id,
+        created_at: new Date('2026-07-15T01:00:00.000Z'),
+        product_id: 3,
+        products: { name: 'Café', sku: 'CF-1' },
+        from_location: null,
+        to_location: { name: 'Bodega Norte' },
+        users: { username: 'ana' },
+        movement_type: 'stock_in',
+        quantity: 5,
+        reason: null,
+        source_order_type: null,
+        source_order_id: null,
+        source_module: null,
+        ...overrides,
+      };
+    }
+
+    /**
+     * In-memory movements table for the cursor-paged export: newest first
+     * (descending id), honouring `take` and `cursor` + `skip`.
+     */
+    function serveTable(total: number) {
+      const ids = Array.from({ length: total }, (_, i) => total - i);
+      prisma.inventory_movements.findMany.mockImplementation(
+        async (args: { take: number; cursor?: { id: number }; skip?: number }) => {
+          const from = args.cursor
+            ? ids.indexOf(args.cursor.id) + (args.skip ?? 0)
+            : 0;
+          return ids.slice(from, from + args.take).map((id) => movement(id));
+        },
+      );
+    }
+
+    const range = { date_from: '2026-07-01', date_to: '2026-07-31' };
+
+    it('filters the table by location in DB with the summary/trends predicate (from OR to), next to the store scope', async () => {
+      prisma.inventory_movements.count.mockResolvedValue(1);
+      prisma.inventory_movements.findMany.mockResolvedValue([movement(1)]);
+
+      await service.getStockMovements({
+        ...range,
+        location_id: 12,
+        page: 1,
+        limit: 25,
+      } as any);
+
+      const expectedLocation = {
+        AND: [{ OR: [{ from_location_id: 12 }, { to_location_id: 12 }] }],
+      };
+      const expectedStore = {
+        OR: [
+          { products: { store_id: 1 } },
+          { from_location: { store_id: 1 } },
+          { to_location: { store_id: 1 } },
+        ],
+      };
+      const countWhere = prisma.inventory_movements.count.mock.calls[0][0].where;
+      const listWhere = prisma.inventory_movements.findMany.mock.calls[0][0].where;
+      for (const where of [countWhere, listWhere]) {
+        expect(where).toMatchObject(expectedLocation);
+        expect(where).toMatchObject(expectedStore);
+        expect(where.created_at.gte).toBeInstanceOf(Date);
+      }
+    });
+
+    it('does not add a location predicate when no location is requested (previous behaviour)', async () => {
+      prisma.inventory_movements.findMany.mockResolvedValue([movement(1)]);
+
+      await service.getStockMovements({ ...range, movement_type: 'sale' } as any);
+
+      const where = prisma.inventory_movements.findMany.mock.calls[0][0].where;
+      expect(where).not.toHaveProperty('AND');
+      expect(where.movement_type).toBe('sale');
+    });
+
+    it('opens the window at 00:00 Bogotá (05:00Z) and closes it at 23:59:59.999 Bogotá', async () => {
+      prisma.inventory_movements.findMany.mockResolvedValue([]);
+
+      await service.getStockMovements({
+        date_from: '2026-07-01',
+        date_to: '2026-07-01',
+      } as any);
+
+      const where = prisma.inventory_movements.findMany.mock.calls[0][0].where;
+      // A 23:00 Bogotá movement (04:00Z on the 2nd) is inside day 1, a
+      // 00:30 Bogotá movement (05:30Z) too.
+      expect(where.created_at.gte.toISOString()).toBe('2026-07-01T05:00:00.000Z');
+      expect(where.created_at.lte.toISOString()).toBe('2026-07-02T04:59:59.999Z');
+    });
+
+    it('emits null instead of presentation fallbacks and the raw ISO instant', async () => {
+      prisma.inventory_movements.findMany.mockResolvedValue([
+        movement(1, { products: null, users: null, to_location: null }),
+      ]);
+
+      const result = await service.getStockMovements(range as any);
+      const [row] = result.data;
+
+      expect(row.product_name).toBeNull();
+      expect(row.sku).toBeNull();
+      expect(row.user_name).toBeNull();
+      expect(row.to_location).toBeNull();
+      expect(row.date).toBe('2026-07-15T01:00:00.000Z');
+    });
+
+    it('resolves the reference with its origin kind', async () => {
+      prisma.inventory_movements.findMany.mockResolvedValue([
+        movement(1, { source_order_type: 'purchase', source_order_id: 45 }),
+        movement(2, { source_order_type: 'transfer', source_order_id: 7 }),
+        movement(3, { source_order_type: null, source_order_id: 88 }),
+        movement(4, { source_module: 'pop_purchase' }),
+      ]);
+
+      const { data } = await service.getStockMovements(range as any);
+
+      expect(data.map((r) => [r.reference_type, r.reference_id])).toEqual([
+        ['purchase', '45'],
+        ['transfer', '7'],
+        [null, '88'],
+        [null, null],
+      ]);
+      expect(data[3].source_module).toBe('pop_purchase');
+    });
+
+    it('resolveMovementReference never invents an id', () => {
+      expect(
+        resolveMovementReference({
+          source_order_type: 'return',
+          source_order_id: null,
+          source_module: '',
+        }),
+      ).toEqual({
+        reference_id: null,
+        reference_type: 'return',
+        source_module: null,
+      });
+    });
+
+    it('non-paginated: cuts at the default 100 rows and says so with meta.truncated', async () => {
+      prisma.inventory_movements.findMany.mockResolvedValue(
+        Array.from({ length: 101 }, (_, i) => movement(200 - i)),
+      );
+
+      const result = await service.getStockMovements(range as any);
+
+      expect(prisma.inventory_movements.findMany.mock.calls[0][0].take).toBe(101);
+      expect(result.data).toHaveLength(100);
+      expect(result.meta).toEqual({ limit: 100, truncated: true });
+    });
+
+    it('non-paginated: exactly the limit is not truncated', async () => {
+      prisma.inventory_movements.findMany.mockResolvedValue(
+        Array.from({ length: 30 }, (_, i) => movement(100 - i)),
+      );
+
+      const result = await service.getStockMovements({ ...range, limit: 30 } as any);
+
+      expect(result.data).toHaveLength(30);
+      expect(result.meta).toEqual({ limit: 30, truncated: false });
+    });
+
+    it('paginated: keeps the COUNT-based pagination envelope', async () => {
+      prisma.inventory_movements.count.mockResolvedValue(51);
+      prisma.inventory_movements.findMany.mockResolvedValue([movement(1)]);
+
+      const result = await service.getStockMovements({
+        ...range,
+        page: 3,
+        limit: 25,
+      } as any);
+
+      expect(result.meta).toEqual({
+        pagination: { total: 51, page: 3, limit: 25, total_pages: 3 },
+      });
+      const args = prisma.inventory_movements.findMany.mock.calls[0][0];
+      expect(args.skip).toBe(50);
+      expect(args.take).toBe(25);
+    });
+
+    it('export: pages by cursor and flags truncated when rows exist past the ceiling', async () => {
+      serveTable(MOVEMENT_EXPORT_HARD_LIMIT + 1);
+
+      const { rows, truncated } = await service.getMovementsForExport({
+        ...range,
+        location_id: 12,
+      } as any);
+
+      expect(truncated).toBe(true);
+      expect(rows).toHaveLength(MOVEMENT_EXPORT_HARD_LIMIT);
+      // No row repeated across batches, newest first.
+      expect(new Set(rows.map((r) => r.id)).size).toBe(MOVEMENT_EXPORT_HARD_LIMIT);
+      expect(rows[0].id).toBe(MOVEMENT_EXPORT_HARD_LIMIT + 1);
+      // Every batch carries the same filter as the screen.
+      for (const [args] of prisma.inventory_movements.findMany.mock.calls) {
+        expect(args.where).toMatchObject({
+          AND: [{ OR: [{ from_location_id: 12 }, { to_location_id: 12 }] }],
+        });
+      }
+    });
+
+    it('export: exactly the ceiling is complete, not truncated', async () => {
+      serveTable(MOVEMENT_EXPORT_HARD_LIMIT);
+
+      const { rows, truncated } = await service.getMovementsForExport(range as any);
+
+      expect(truncated).toBe(false);
+      expect(rows).toHaveLength(MOVEMENT_EXPORT_HARD_LIMIT);
+    });
+
+    it('export: a small window is one batch and not truncated', async () => {
+      serveTable(3);
+
+      const { rows, truncated } = await service.getMovementsForExport(range as any);
+
+      expect(truncated).toBe(false);
+      expect(rows.map((r) => r.id)).toEqual([3, 2, 1]);
+      expect(prisma.inventory_movements.findMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('export sheet rows: reference kind as its label and a closing AVISO row when truncated', () => {
+      const base = {
+        id: 1,
+        created_at: new Date('2026-07-15T01:00:00.000Z'),
+        product_id: 3,
+        product_name: 'Café',
+        sku: null,
+        movement_type: 'stock_in' as const,
+        quantity: 5,
+        unit: '',
+        from_location: null,
+        to_location: 'Bodega',
+        user_name: null,
+        reason: null,
+        reference_id: '45',
+        reference_type: 'purchase' as const,
+      };
+
+      const complete = toMovementExportSheetRows({ rows: [base], truncated: false });
+      expect(complete).toHaveLength(1);
+      expect(complete[0].reference_type).toBe('Orden de Compra');
+
+      const cut = toMovementExportSheetRows({ rows: [base], truncated: true });
+      expect(cut).toHaveLength(2);
+      expect(cut[1]).toEqual({ product_name: MOVEMENT_EXPORT_TRUNCATION_NOTICE });
     });
   });
 

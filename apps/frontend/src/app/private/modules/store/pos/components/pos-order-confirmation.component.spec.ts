@@ -289,6 +289,53 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     expect(fixture.nativeElement.textContent).not.toContain('Despachar');
   });
 
+  // QUI-994 (hallazgo 2 de QA) — Como cajero de una repostería, al cobrar
+  // quiero ver en la vista previa del recibo las adiciones de cada línea con
+  // su nota, igual que en el carrito y en el recibo impreso.
+  it('lista las adiciones de la línea con su nota, como el carrito', () => {
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('orderData', {
+      ...sampleOrder,
+      items: [
+        {
+          product_id: 11799,
+          product_name: 'Torta de vainilla por encargo',
+          quantity: 1,
+          unit_price: 95000,
+          total_price: 95000,
+          option_ids: [2, 3, 5],
+          option_labels: ['Ganache de chocolate', 'Fresas', 'Vela de número'],
+          option_notes: [{ option_id: 3, note: 'solo encima, en corona' }],
+        },
+      ],
+    });
+    fixture.detectChanges();
+
+    const list = fixture.nativeElement.querySelector(
+      '[aria-label="Adiciones de la línea"]',
+    ) as HTMLElement | null;
+    expect(list).not.toBeNull();
+    const lines = Array.from(list!.querySelectorAll('li')).map((li) =>
+      (li.textContent ?? '').replace(/\s+/g, ' ').trim(),
+    );
+    expect(lines).toEqual([
+      '+ Ganache de chocolate',
+      '+ Fresas — solo encima, en corona',
+      '+ Vela de número',
+    ]);
+  });
+
+  it('una línea sin adiciones se ve igual que antes, sin lista de adiciones', () => {
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('orderData', sampleOrder);
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('Producto Test');
+    expect(
+      fixture.nativeElement.querySelector('[aria-label="Adiciones de la línea"]'),
+    ).toBeNull();
+  });
+
   it('1. Venta sin FE dispara auto-impresion inmediata', async () => {
     mockTicketService.shouldAutoPrint.and.returnValue(Promise.resolve(true));
     activeFiscalAreasSignal.set([]); // Tienda sin invoicing

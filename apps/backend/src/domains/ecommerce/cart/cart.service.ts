@@ -791,6 +791,9 @@ export class CartService {
       subtotal: Number(cart.subtotal),
       item_count: items.reduce((sum: number, i: any) => sum + i.quantity, 0),
       items,
+      // QUI-795 (aditivo): la UI programa con esta fecha la relectura que
+      // dispara `clearCartIfExpired` al vencer, sin recargar la página.
+      updated_at: cart.updated_at ?? null,
     };
   }
 

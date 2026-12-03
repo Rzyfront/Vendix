@@ -1190,6 +1190,77 @@ describe('ProductsService', () => {
         mockPrismaService.product_tax_assignments.deleteMany,
       ).not.toHaveBeenCalled();
     });
+
+    // QUI-911 — el payload de la edición masiva de impuestos (solo ids y mapa)
+    // no apaga ni reescribe la oferta de un producto de venta.
+    it.each([
+      ['sin tax_inclusive', undefined],
+      ['con tax_inclusive', { 3: true }],
+    ])(
+      'update con solo impuestos (%s) conserva is_on_sale y sale_price',
+      async (_label, map) => {
+        const existingProduct = {
+          id: 1,
+          store_id: 1,
+          name: 'Producto en oferta',
+          base_price: 20000,
+          sale_price: 15000,
+          is_on_sale: true,
+          usage_nature: 'sale',
+          is_ingredient: false,
+          is_sellable: true,
+          state: ProductState.ACTIVE,
+          stock_levels: [],
+          product_variants: [],
+          product_images: [],
+          _count: { product_variants: 0, product_images: 0, reviews: 0 },
+        };
+        mockPrismaService.products.findFirst.mockResolvedValue(existingProduct);
+        mockPrismaService.products.update.mockResolvedValue(existingProduct);
+        mockPrismaService.tax_categories.findMany.mockResolvedValue([
+          {
+            id: 3,
+            name: 'IVA 19%',
+            tax_type: 'iva',
+            is_inclusive: false,
+            tax_rates: [{ is_inclusive: false, store_id: 1 }],
+          },
+        ]);
+        const assignments = mockPrismaService.product_tax_assignments as Record<
+          string,
+          jest.Mock
+        >;
+        assignments.findMany = jest.fn().mockResolvedValue([]);
+        assignments.upsert = jest.fn().mockResolvedValue({});
+        // Comercio responsable de IVA (régimen común): el IVA se puede asignar.
+        mockSettingsService.getFiscalData.mockResolvedValueOnce({
+          tax_regime: 'COMUN',
+        });
+        txPassthrough();
+
+        await service.update(
+          1,
+          {
+            tax_category_ids: [3],
+            ...(map && { tax_inclusive_map: map }),
+          } as UpdateProductDto,
+          { lean: true, skip_embedding_event: true },
+        );
+
+        expect(assignments.upsert).toHaveBeenCalledWith(
+          expect.objectContaining({
+            create: expect.objectContaining({ tax_category_id: 3 }),
+          }),
+        );
+        expect(mockPrismaService.products.update).toHaveBeenCalled();
+        for (const call of mockPrismaService.products.update.mock.calls) {
+          const data = call[0].data;
+          expect(data).not.toHaveProperty('is_on_sale');
+          expect(data).not.toHaveProperty('sale_price');
+          expect(data).not.toHaveProperty('base_price');
+        }
+      },
+    );
   });
 
   describe('findAll', () => {
