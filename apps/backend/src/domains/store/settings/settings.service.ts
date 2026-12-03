@@ -546,7 +546,7 @@ export class SettingsService {
 
     // Sólo dueño o administrador cambian el slug (como el Panel Principal);
     // reenviar el de siempre no lo exige. Se decide antes de consultar la
-    // disponibilidad para no responder nada sobre otras tiendas.
+    // disponibilidad: sin el rol no se consulta ni se escribe nada.
     const puedeCambiarSlug = RequestContextService.getRoles().some((role) =>
       STORE_SLUG_EDITOR_ROLES.includes(role),
     );

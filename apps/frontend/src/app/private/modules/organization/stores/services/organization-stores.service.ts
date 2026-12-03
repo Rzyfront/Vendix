@@ -106,7 +106,7 @@ export class OrganizationStoresService {
   }
 
   /**
-   * QUI-1003 — live slug availability for «Nueva tienda» / «Editar Tienda».
+   * QUI-1003 — live slug availability for «Editar Tienda» (on create the backend derives the slug from the name).
    * `excludeStoreId` is the store being edited (its own slug is available).
    */
   checkSlugAvailability(
