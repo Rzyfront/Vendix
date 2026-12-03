@@ -1762,6 +1762,7 @@ export class SubscriptionFiscalService {
         invoiceId,
         reason: 'subscription_fiscal_billing_disabled',
         source: opts.source ?? 'auto',
+        billingNeverEnabled: await this.isBillingNeverEnabled(),
       });
       return {
         skipped: true,
@@ -5706,6 +5707,25 @@ export class SubscriptionFiscalService {
    * is always current, and the row rewrites itself on the next `upsertConfig`
    * without a data migration that could go stale the moment the entity changes.
    */
+  /**
+   * `true` si la configuración fiscal de suscripciones nunca tuvo `is_enabled`
+   * guardado (entorno sin arrancar, típico de staging). Solo gradúa la alerta
+   * del área apagada; ante cualquier error responde `false` (grave), que es lo
+   * prudente. No se expone en `getSettings()` porque `upsertConfig` persiste lo
+   * que esta devuelve.
+   */
+  private async isBillingNeverEnabled(): Promise<boolean> {
+    try {
+      const row = await this.prisma.withoutScope().platform_settings.findUnique({
+        where: { key: SETTINGS_KEY },
+      });
+      const value = (row?.value ?? {}) as Partial<SubscriptionFiscalSettings>;
+      return value.is_enabled === undefined;
+    } catch {
+      return false;
+    }
+  }
+
   private async getSettings(): Promise<SubscriptionFiscalSettings> {
     const row = await this.prisma.withoutScope().platform_settings.findUnique({
       where: { key: SETTINGS_KEY },

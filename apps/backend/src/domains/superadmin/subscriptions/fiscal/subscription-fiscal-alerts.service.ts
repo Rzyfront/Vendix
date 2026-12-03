@@ -25,10 +25,13 @@ const SKIP_REASON_LABELS: Record<SubscriptionInvoiceSkipReason, string> = {
 
 /**
  * Grave (ticket y correo a soporte por el bot de monitoreo): la venta queda
- * pagada sin factura electrónica y nadie la reintenta. Eso incluye el área
- * fiscal de suscripciones apagada. Solo la emisión automática apagada queda
- * leve: es el modo manual elegido por el operador (la factura se emite a mano
- * desde Súper Admin).
+ * pagada sin factura electrónica y nadie la reintenta. La emisión automática
+ * apagada queda leve: es el modo manual elegido por el operador (la factura se
+ * emite a mano desde Súper Admin).
+ *
+ * El área fiscal apagada es grave solo si estuvo habilitada y se apagó; si
+ * nunca se habilitó (entorno sin configurar, típico de staging) queda leve.
+ * Ver `invoiceSkipped`.
  */
 const SKIP_REASON_SEVERITY: Record<
   SubscriptionInvoiceSkipReason,
@@ -115,14 +118,51 @@ export class SubscriptionFiscalAlertsService {
     });
   }
 
-  /** Factura de suscripción pagada que la emisión automática saltó. */
+  /**
+   * Factura de suscripción pagada que la emisión automática saltó.
+   *
+   * El área fiscal apagada es una condición global, no de la factura: se
+   * agrupa en una sola alerta (`fiscal|subscription_billing_disabled`) que suma
+   * una ocurrencia por factura, con la última factura en `details`. Así un
+   * entorno con el área apagada a propósito no abre un ticket ni manda un
+   * correo por cada pago. `billingNeverEnabled` (la configuración nunca tuvo
+   * `is_enabled`) la deja leve; sin ese dato se asume que estuvo habilitada y
+   * se apagó, y es grave.
+   */
   invoiceSkipped(input: {
     invoiceId: number;
     reason: SubscriptionInvoiceSkipReason;
     organizationId?: number | null;
     detail?: string | null;
     source?: string | null;
+    billingNeverEnabled?: boolean;
   }): void {
+    if (input.reason === 'subscription_fiscal_billing_disabled') {
+      const neverEnabled = input.billingNeverEnabled === true;
+      this.capture({
+        groupKey: ['fiscal', 'subscription_billing_disabled'].join('|'),
+        // Una captura por factura (no por condición) para que cada pago sume
+        // su ocurrencia a la misma alerta.
+        throttleKey: ['fiscal', 'subscription_billing_disabled', input.invoiceId].join('|'),
+        errorType: `subscription_invoice_skipped:${input.reason}`,
+        severity: neverEnabled ? 'warning' : 'critical',
+        title: neverEnabled
+          ? 'Facturas de suscripción pagadas sin factura electrónica: la facturación electrónica de suscripciones nunca se habilitó'
+          : 'Facturas de suscripción pagadas sin factura electrónica: la facturación electrónica de suscripciones está apagada',
+        message: neverEnabled
+          ? 'La configuración fiscal de suscripciones nunca se habilitó en este entorno. Ninguna suscripción pagada recibe factura electrónica mientras siga así.'
+          : 'La facturación electrónica de suscripciones estuvo habilitada y se apagó. Cada suscripción pagada queda sin factura electrónica mientras siga así.',
+        details: {
+          'Última factura de suscripción (id)': input.invoiceId,
+          Motivo: input.reason,
+          'Configuración nunca habilitada': neverEnabled,
+          Origen: input.source ?? null,
+        },
+        organizationId: null,
+        action: 'habilitar la facturación electrónica de suscripciones',
+      });
+      return;
+    }
     this.capture({
       groupKey: ['fiscal', 'subscription_invoice', input.invoiceId, 'skipped', input.reason].join('|'),
       errorType: `subscription_invoice_skipped:${input.reason}`,
@@ -194,6 +234,8 @@ export class SubscriptionFiscalAlertsService {
 
   private capture(input: {
     groupKey: string;
+    /** Clave del throttle por proceso; por defecto, el `groupKey`. */
+    throttleKey?: string;
     errorType: string;
     severity: PlatformAlertSeverity;
     title: string;
@@ -206,14 +248,15 @@ export class SubscriptionFiscalAlertsService {
     if (!this.alerts) return;
     try {
       const now = Date.now();
-      const last = this.lastCapturedAt.get(input.groupKey);
+      const throttleKey = input.throttleKey ?? input.groupKey;
+      const last = this.lastCapturedAt.get(throttleKey);
       if (last !== undefined && now - last < FISCAL_ALERT_THROTTLE_MS) return;
       if (this.lastCapturedAt.size >= THROTTLE_MAP_MAX_ENTRIES) {
         for (const [key, at] of this.lastCapturedAt) {
           if (now - at >= FISCAL_ALERT_THROTTLE_MS) this.lastCapturedAt.delete(key);
         }
       }
-      this.lastCapturedAt.set(input.groupKey, now);
+      this.lastCapturedAt.set(throttleKey, now);
       this.alerts.capture({
         source: 'fiscal',
         process: PROCESS,

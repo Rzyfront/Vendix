@@ -16,7 +16,9 @@ import { SubscriptionFiscalService } from './subscription-fiscal.service';
  * Criterios:
  * - cada caso deja UNA alerta `fiscal` en `platform_alerts` (vía
  *   `PlatformAlertService.capture`) agrupada por factura+motivo o por
- *   configurada+derivada; repetir el mismo caso no la duplica;
+ *   configurada+derivada; repetir el mismo caso no la duplica. El área fiscal
+ *   apagada es una condición global: una sola alerta para todas las facturas
+ *   (leve si nunca se habilitó, grave si estuvo habilitada y se apagó);
  * - la emisión no cambia: mismos retornos, `getSettings()` sigue usando la
  *   derivada y el listener sigue sin lanzar.
  */
@@ -298,10 +300,120 @@ describe('SubscriptionFiscalService · facturas de suscripción saltadas o falli
     expect(events()).toEqual([
       expect.objectContaining({
         severity: 'critical',
-        groupKey:
-          'fiscal|subscription_invoice|50|skipped|subscription_fiscal_billing_disabled',
+        groupKey: 'fiscal|subscription_billing_disabled',
       }),
     ]);
+  });
+
+  /**
+   * Como soporte de Vendix en Súper Admin › Monitoreo › Alertas, quiero UNA
+   * sola alerta por «facturación de suscripciones apagada» (no una por pago)
+   * para no recibir un ticket y un correo por cada suscripción pagada en un
+   * entorno con el área apagada a propósito, como staging.
+   */
+  describe('área fiscal apagada: una alerta por condición, no por factura', () => {
+    /** Agrupa las capturas como `PlatformAlertService` (por `groupKey`). */
+    function alertsByGroup(events: Captured[]) {
+      const groups = new Map<string, { severity: string; occurrences: number; details: any }>();
+      for (const event of events) {
+        const current = groups.get(event.groupKey);
+        groups.set(event.groupKey, {
+          severity:
+            current?.severity === 'critical' ? 'critical' : event.severity,
+          occurrences: (current?.occurrences ?? 0) + 1,
+          details: event.details,
+        });
+      }
+      return [...groups.values()];
+    }
+
+    function disabledService(stored: Record<string, any> | null) {
+      const { service: fiscalAlerts, events } = alertsWithSpy();
+      const service = buildFiscalService({
+        prisma: {
+          platform_settings: {
+            findUnique: jest
+              .fn()
+              .mockResolvedValue(stored === null ? null : { value: stored }),
+          },
+        },
+        fiscalAlerts,
+      });
+      jest
+        .spyOn(service as any, 'getSettings')
+        .mockResolvedValue({ ...enabled, is_enabled: false, auto_issue: false });
+      return { service, events };
+    }
+
+    it('nunca configurada: dos facturas dejan UNA alerta leve con 2 ocurrencias', async () => {
+      const { service, events } = disabledService(null);
+
+      const first = await service.issueForInvoice(50, { source: 'payment_succeeded' });
+      const second = await service.issueForInvoice(51, { source: 'payment_succeeded' });
+
+      for (const result of [first, second]) {
+        expect(result).toEqual({
+          skipped: true,
+          reason: 'subscription_fiscal_billing_disabled',
+        });
+      }
+      expect(events()).toHaveLength(2);
+      for (const event of events()) {
+        expect(event).toEqual(
+          expect.objectContaining({
+            source: 'fiscal',
+            severity: 'warning',
+            groupKey: 'fiscal|subscription_billing_disabled',
+            errorType:
+              'subscription_invoice_skipped:subscription_fiscal_billing_disabled',
+          }),
+        );
+        expect(event.context.entityId).toBeUndefined();
+      }
+      const alerts = alertsByGroup(events());
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]).toEqual(
+        expect.objectContaining({ severity: 'warning', occurrences: 2 }),
+      );
+      expect(alerts[0].details).toEqual(
+        expect.objectContaining({
+          'Última factura de suscripción (id)': 51,
+          'Configuración nunca habilitada': true,
+        }),
+      );
+    });
+
+    it('configuración guardada sin is_enabled también cuenta como nunca habilitada', async () => {
+      const { service, events } = disabledService({ auto_issue: true });
+      await service.issueForInvoice(50);
+      expect(events()[0]).toEqual(
+        expect.objectContaining({ severity: 'warning' }),
+      );
+    });
+
+    it('habilitada y luego apagada: la misma alerta única es grave', async () => {
+      const { service, events } = disabledService({
+        ...enabled,
+        is_enabled: false,
+      });
+
+      await service.issueForInvoice(50);
+      await service.issueForInvoice(51);
+
+      const alerts = alertsByGroup(events());
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]).toEqual(
+        expect.objectContaining({ severity: 'critical', occurrences: 2 }),
+      );
+      expect(events()[0].groupKey).toBe('fiscal|subscription_billing_disabled');
+    });
+
+    it('la misma factura repetida dentro del throttle no suma otra ocurrencia', async () => {
+      const { service, events } = disabledService(null);
+      await service.issueForInvoice(50);
+      await service.issueForInvoice(50);
+      expect(events()).toHaveLength(1);
+    });
   });
 
   it('comercio sin NIT: devuelve el mismo skipped y deja alerta grave con la organización', async () => {
