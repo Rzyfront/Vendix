@@ -22,6 +22,7 @@ import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voic
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import { VexPanelPresenceService } from '../../../../../shared/components/vex-floating-avatar/vex-panel-presence.service';
 import type { AppPageDocument } from '../templates';
 import { VexApiService } from '../../vex/services/vex-api.service';
 import { AppMediaService } from '../services/app-media.service';
@@ -580,6 +581,7 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
   private readonly appMedia = inject(AppMediaService);
   private readonly vexApi = inject(VexApiService);
   private readonly injector = inject(Injector);
+  private readonly vexPresence = inject(VexPanelPresenceService);
   readonly pipeline = inject(VexiVoicePipelineService);
 
   readonly kind = input.required<DesignChatAppKind>();
@@ -706,6 +708,12 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
       const err = this.pipeline.errorMessage();
       // Errores de otras superficies (Vex principal, Vexi) no se muestran aquí.
       if (err && untracked(() => this.voiceInUse)) this.voiceNotice.set(err);
+    });
+
+    // Mientras el panel está abierto, el botón flotante de Vex se oculta.
+    effect((onCleanup) => {
+      if (!this.open()) return;
+      onCleanup(this.vexPresence.register());
     });
 
     // Al abrir el panel, mueve el foco al campo de entrada sin bloquear el editor.
