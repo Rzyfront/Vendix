@@ -3,8 +3,18 @@ import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.s
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { industryAllowsKey } from '../../../../common/access/module-industries';
 import { resolveUserStorePermissions } from '../../../../common/utils/user-store-permissions.util';
-import { API_KEY_LAST_USED_INTERVAL_MS } from './api-key.constants';
-import { effectivePermissions, hashApiKey, hashesEqual } from './api-key.util';
+import {
+  API_KEY_LAST_USED_INTERVAL_MS,
+  ApiKeyEnvironment,
+  WORKFLOW_API_KEY_SCOPES,
+} from './api-key.constants';
+import {
+  apiKeyEnvironmentOf,
+  effectivePermissions,
+  hashApiKey,
+  hashesEqual,
+  isApiKeyEnvironment,
+} from './api-key.util';
 
 /** What the guard attaches to the request once a key is accepted. */
 export interface ApiKeyPrincipal {
@@ -13,6 +23,11 @@ export interface ApiKeyPrincipal {
   organization_id: number;
   /** The store user the key acts as. */
   user_id: number;
+  /**
+   * `live` = production key; `test` = simulated documents only (I12, P26).
+   * Always the stored value, never derived from the request.
+   */
+  environment: ApiKeyEnvironment;
   scopes: string[];
   /** (acting user's permissions) ∩ (scope-allowed permissions). */
   permissions: string[];
@@ -45,11 +60,18 @@ export class ApiKeyAuthService {
     const row = await this.prisma.store_api_keys.findUnique({
       where: { key_hash: hash },
     });
+    // The column is NOT NULL DEFAULT 'live' (pre-I12 keys got `live` from the
+    // migration). A row without a valid environment is inconsistent: it fails
+    // as an invalid key instead of being assumed `live`.
+    const environment: unknown = row?.environment;
     if (
       !row ||
+      !isApiKeyEnvironment(environment) ||
       !hashesEqual(row.key_hash, hash) ||
       row.revoked_at ||
-      (row.expires_at && row.expires_at.getTime() <= now.getTime())
+      (row.expires_at && row.expires_at.getTime() <= now.getTime()) ||
+      // The prefix the caller presented must match the stored environment.
+      apiKeyEnvironmentOf(secret) !== environment
     ) {
       throw this.invalid();
     }
@@ -86,7 +108,12 @@ export class ApiKeyAuthService {
       throw this.invalid();
     }
 
-    if (!industryAllowsKey('flows', store.industries)) {
+    // Flujos keys keep their industry lock. A key with only fiscal scopes
+    // (`fiscal:documents:*`) does not depend on the `flows` module.
+    const hasWorkflowScope = row.scopes.some((s) =>
+      (WORKFLOW_API_KEY_SCOPES as readonly string[]).includes(s),
+    );
+    if (hasWorkflowScope && !industryAllowsKey('flows', store.industries)) {
       throw new VendixHttpException(
         ErrorCodes.MODULE_INDUSTRY_001,
         'Este módulo no está disponible para la industria de tu tienda.',
@@ -106,6 +133,7 @@ export class ApiKeyAuthService {
       store_id: store.id,
       organization_id: row.organization_id,
       user_id: user.id,
+      environment,
       scopes: row.scopes,
       permissions,
     };

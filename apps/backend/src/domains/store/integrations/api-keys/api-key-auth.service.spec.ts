@@ -27,6 +27,7 @@ function build(
           key_hash: k.key_hash,
           scopes: ['workflows:write'],
           acting_user_id: 5,
+          environment: 'live',
           last_used_at: null,
           expires_at: null,
           revoked_at: null,
@@ -152,6 +153,11 @@ describe('ApiKeyAuthService', () => {
         { user: { locked_until: new Date('2026-11-06') } },
       ],
       ['acting user of another organization', { user: { organization_id: 2 } }],
+      // NOT NULL column: a row without a valid environment is inconsistent and
+      // is never assumed `live`.
+      ['row without environment (null)', { row: { environment: null } }],
+      ['row without environment (absent)', { row: { environment: undefined } }],
+      ['row with an unknown environment', { row: { environment: 'sandbox' } }],
     ];
     it.each(cases)('%s', async (_name, over) => {
       const { svc, secret } = build(over);
