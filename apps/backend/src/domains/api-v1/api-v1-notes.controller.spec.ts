@@ -11,6 +11,7 @@ import {
   failure,
   INVOICE_BODY,
 } from '../../testing/api-v1/api-v1-fiscal-kit';
+import { noteRequestIdFor } from './fiscal/api-v1-idempotency.service';
 
 describe('/api/v1/credit-notes and /api/v1/debit-notes', () => {
   let kit: ReturnType<typeof buildFiscalKit>;
@@ -172,6 +173,65 @@ describe('/api/v1/credit-notes and /api/v1/debit-notes', () => {
     });
   });
 
+  describe('second idempotency barrier of live notes (marker on the note row)', () => {
+    const requestId = (key = 'note-1') =>
+      noteRequestIdFor({ store_id: 1, environment: 'live', resource: 'credit-notes', key });
+
+    it('the created note carries the derived marker of its store, environment, resource and key', async () => {
+      const inv = await invoiceIn(1);
+      const note = await postNote(credit, ApiV1CreditNotesController, kit.principal(), noteBody(inv));
+      const row = kit.db.invoices.find((r) => r.id === note.id);
+      expect(row.client_request_id).toBe(requestId());
+      expect(row.client_request_id).not.toBe(
+        noteRequestIdFor({ store_id: 1, environment: 'live', resource: 'debit-notes', key: 'note-1' }),
+      );
+    });
+
+    it('a note already marked with the key (its idempotency row lost) is replayed: never numbered nor sent again', async () => {
+      const inv = await invoiceIn(1);
+      const first = await postNote(credit, ApiV1CreditNotesController, kit.principal(), noteBody(inv));
+      kit.db.idem = [];
+      jest.clearAllMocks();
+      const again = await postNote(credit, ApiV1CreditNotesController, kit.principal(), noteBody(inv));
+      expect(again.id).toBe(first.id);
+      expect(again.idempotency_replayed).toBe(true);
+      expect(kit.creditNotes.createCreditNote).not.toHaveBeenCalled();
+      expect(kit.creditNotes.issueNote).not.toHaveBeenCalled();
+      expect(kit.db.idem).toEqual([expect.objectContaining({ document_id: first.id })]);
+      // A debit note with the same key is another resource: not replayed as the credit note.
+      const dn = await postNote(debit, ApiV1DebitNotesController, kit.principal(), noteBody(inv));
+      expect(dn.id).not.toBe(first.id);
+    });
+
+    it('a concurrent request that marked its note first wins: the loser is left as a draft and never sent', async () => {
+      const inv = await invoiceIn(1);
+      const create = kit.creditNotes.createCreditNote.getMockImplementation();
+      kit.creditNotes.createCreditNote.mockImplementationOnce(async (dto: any) => {
+        kit.db.invoices.push({
+          id: 500,
+          store_id: 1,
+          invoice_type: 'credit_note',
+          related_invoice_id: inv,
+          status: 'accepted',
+          dian_status: 'accepted',
+          cufe: 'CUFE-500',
+          client_request_id: requestId(),
+        });
+        return create(dto);
+      });
+      const out = await postNote(credit, ApiV1CreditNotesController, kit.principal(), noteBody(inv));
+      expect(out.id).toBe(500);
+      expect(out.idempotency_replayed).toBe(true);
+      expect(kit.creditNotes.issueNote).not.toHaveBeenCalled();
+      const loser = kit.db.invoices.find((r) => r.invoice_type === 'credit_note' && r.id !== 500);
+      expect(loser).toMatchObject({ status: 'draft' });
+      expect(loser.client_request_id ?? null).toBeNull();
+      expect(kit.db.idem.filter((r) => r.resource === 'credit-notes')).toEqual([
+        expect.objectContaining({ document_id: 500, status: 'completed' }),
+      ]);
+    });
+  });
+
   describe('test key = simulated notes (P26)', () => {
     const test = () => kit.principal({ environment: 'test' });
     const testInvoice = async (p = test()) =>
@@ -210,6 +270,28 @@ describe('/api/v1/credit-notes and /api/v1/debit-notes', () => {
         expect(errorCode(e)).toBe('API_V1_DOCUMENT_NOT_FOUND');
       }
       expect(kit.touchedCore()).toEqual([]);
+    });
+
+    it('an oversized or forged related test_ id is the 404 of a missing invoice, without decoding it nor the core', async () => {
+      const inv = await testInvoice();
+      const [payload] = inv.slice('test_'.length).split('.');
+      for (const related of [`test_${'A'.repeat(3000)}`, `test_${payload}.AAAAAAAAAAAAAAAAAAAAAA`]) {
+        const e = await failure(postNote(credit, ApiV1CreditNotesController, test(), noteBody(related)));
+        expect(e.getStatus()).toBe(404);
+        expect(errorCode(e)).toBe('API_V1_DOCUMENT_NOT_FOUND');
+      }
+      expect(kit.touchedCore()).toEqual([]);
+    });
+
+    it('a simulated note totals its own items, not the whole invoice', async () => {
+      const inv = await testInvoice();
+      const full = await kit.call(invoices, ApiV1InvoicesController, 'get', test(), (req) => [req, inv]);
+      const cn = await postNote(credit, ApiV1CreditNotesController, test(), noteBody(inv));
+      expect(full.subtotal).toBe(1000);
+      expect(cn.subtotal).toBe(500);
+      expect(cn.total).toBe(cn.subtotal + cn.tax_total);
+      const whole = await postNote(credit, ApiV1CreditNotesController, test(), { related_invoice_id: inv, reason: 'Anulación' }, 'note-2');
+      expect(whole).toMatchObject({ subtotal: full.subtotal, tax_total: full.tax_total, total: full.total });
     });
 
     it('an invalid note body is the same 422 for a test key as for a live key', async () => {

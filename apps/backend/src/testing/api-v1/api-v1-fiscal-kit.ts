@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import type { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import { firstValueFrom, from } from 'rxjs';
 import { RequestContextService } from '../../common/context/request-context.service';
@@ -13,6 +14,7 @@ import { ApiV1FiscalEnvironmentService } from '../../domains/api-v1/fiscal/api-v
 import { ApiV1IdempotencyService } from '../../domains/api-v1/fiscal/api-v1-idempotency.service';
 import { ApiV1NotesService } from '../../domains/api-v1/fiscal/api-v1-notes.service';
 import { ApiV1TestModeService } from '../../domains/api-v1/fiscal/api-v1-test-mode.service';
+import { assertManualAcquirerEmail } from '../../domains/store/invoicing/utils/acquirer-email.util';
 
 /**
  * In-memory kit for the `/api/v1` fiscal surface: two stores (1 and 2) of the
@@ -21,12 +23,30 @@ import { ApiV1TestModeService } from '../../domains/api-v1/fiscal/api-v1-test-mo
  * fakes of the invoicing services. The store-scoped Prisma fake filters by
  * the context's store, like `StorePrismaService` does.
  */
-export function buildFiscalKit() {
+/** A DIAN own-software configuration of the fake: an environment, or the row. */
+export type KitDianConfig =
+  | string
+  | { environment: string; is_default?: boolean };
+
+/** Server env the kit's `ConfigService` answers (the test-id secret lives here). */
+export const KIT_ENV: Readonly<Record<string, string>> = {
+  JWT_SECRET: 'kit-jwt-secret',
+};
+
+/** A `ConfigService` over a plain env map. */
+export function kitConfig(env: Record<string, string | undefined> = KIT_ENV): ConfigService {
+  return { get: (k: string) => env[k] } as unknown as ConfigService;
+}
+
+export function buildFiscalKit(opts: { env?: Record<string, string | undefined> } = {}) {
   const db = {
     invoices: [] as any[],
     idem: [] as any[],
-    /** DIAN own-software configurations per store. */
-    dian: { 1: ['production'], 2: ['production'] } as Record<number, string[]>,
+    /**
+     * DIAN own-software configurations per store, oldest first (the later the
+     * newer). The fake picks like the core: default first, then newest.
+     */
+    dian: { 1: ['production'], 2: ['production'] } as Record<number, KitDianConfig[]>,
   };
   let seq = 0;
   const ctxStore = () => RequestContextService.getContext()?.store_id;
@@ -39,10 +59,29 @@ export function buildFiscalKit() {
           db.invoices.find(
             (r) =>
               r.store_id === ctxStore() &&
-              r.id === where.id &&
+              (where.id === undefined || r.id === where.id) &&
+              (where.client_request_id === undefined ||
+                r.client_request_id === where.client_request_id) &&
               (!types || types.includes(r.invoice_type)),
           ) ?? null
         );
+      }),
+      /** Only the `/v1` note marker: unique `(store_id, client_request_id)`. */
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const dup = db.invoices.find(
+          (r) =>
+            r.store_id === ctxStore() &&
+            r.client_request_id === data.client_request_id,
+        );
+        if (dup) throw Object.assign(new Error('unique'), { code: 'P2002' });
+        const rows = db.invoices.filter(
+          (r) =>
+            r.store_id === ctxStore() &&
+            r.id === where.id &&
+            (r.client_request_id ?? null) === where.client_request_id,
+        );
+        rows.forEach((r) => Object.assign(r, data));
+        return { count: rows.length };
       }),
     },
   };
@@ -89,10 +128,19 @@ export function buildFiscalKit() {
   const globalPrisma: any = {
     api_v1_idempotency_keys: idemTable,
     dian_configurations: {
+      // Same order the query asks (is_default desc, created_at desc).
       findMany: jest.fn(async ({ where }: any) =>
-        (db.dian[where.accounting_entity_id / 100] ?? []).map((environment) => ({
-          environment,
-        })),
+        (db.dian[where.accounting_entity_id / 100] ?? [])
+          .map((c, created_at) => ({
+            ...(typeof c === 'string' ? { environment: c } : c),
+            created_at,
+          }))
+          .sort(
+            (a, b) =>
+              Number(!!b.is_default) - Number(!!a.is_default) ||
+              b.created_at - a.created_at,
+          )
+          .map(({ environment }) => ({ environment })),
       ),
     },
   };
@@ -104,7 +152,22 @@ export function buildFiscalKit() {
 
   /** Fake of `InvoicingService`: create (by client_request_id) and list. */
   const invoicing: any = {
-    createIdempotently: jest.fn(async (dto: any) => {
+    createIdempotently: jest.fn(async (dto: any, options: any = {}) => {
+      // Same rule (and inputs) `InvoicingService.assertManualInvoiceAcquirerEmail`
+      // applies before numbering when the buyer has no customer_id.
+      if (options.require_acquirer_email && dto.customer_id == null) {
+        const inline = dto.inline_customer ?? null;
+        const inlineName = inline
+          ? (inline.legal_name ?? '').trim() ||
+            `${inline.first_name ?? ''} ${inline.last_name ?? ''}`.trim()
+          : '';
+        assertManualAcquirerEmail({
+          email_candidates: [dto.customer_email, inline?.email],
+          document_type: dto.customer_document_type ?? inline?.document_type,
+          document_number: dto.customer_tax_id ?? inline?.document_number,
+          name: dto.customer_name ?? (inlineName || null),
+        });
+      }
       const existing = db.invoices.find(
         (r) =>
           r.store_id === ctxStore() &&
@@ -173,7 +236,22 @@ export function buildFiscalKit() {
     getPdf: jest.fn(async (id: number) => `https://s3.example/invoice-${id}.pdf`),
   };
   const delivery: any = { deliver: jest.fn(async () => ({ sent: true })) };
-  const flow: any = { getDianStatus: jest.fn(async () => ({ is_valid: true })) };
+  /** Fake of `InvoiceFlowService.getDianStatus` (internal report shape). */
+  const flow: any = {
+    getDianStatus: jest.fn(async (id: number) => ({
+      invoice_id: id,
+      invoice_number: `SETP${id}`,
+      invoice_type: 'sales_invoice',
+      document_key: `CUFE-${id}`,
+      document_key_label: 'CUFE',
+      local_status: 'accepted',
+      dian_status: 'accepted',
+      dian_status_code: '00',
+      message: 'Procesado Correctamente.',
+      rules: [{ code: 'FAJ43b', text: 'Nombre informado no corresponde', severity: 'warning' }],
+      checked_at: '2026-12-03T15:00:00.000Z',
+    })),
+  };
   const responses: any = {
     success: (d: any) => d,
     created: (d: any) => d,
@@ -184,7 +262,7 @@ export function buildFiscalKit() {
   const documents = new ApiV1DocumentsService(storePrisma);
   const environment = new ApiV1FiscalEnvironmentService(globalPrisma, fiscalScope);
   const idempotency = new ApiV1IdempotencyService(globalPrisma);
-  const testMode = new ApiV1TestModeService();
+  const testMode = new ApiV1TestModeService(kitConfig(opts.env ?? KIT_ENV));
   const notes = new ApiV1NotesService(
     creditNotes,
     invoicing,
@@ -207,6 +285,7 @@ export function buildFiscalKit() {
     'creditNotes.createDebitNote': creditNotes.createDebitNote,
     'creditNotes.issueNote': creditNotes.issueNote,
     'storePrisma.invoices.findFirst': storePrisma.invoices.findFirst,
+    'storePrisma.invoices.updateMany': storePrisma.invoices.updateMany,
     'idempotency.create': idemTable.create,
     'idempotency.update': idemTable.update,
     'dian_configurations.findMany': globalPrisma.dian_configurations.findMany,

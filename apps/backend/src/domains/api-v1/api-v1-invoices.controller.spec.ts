@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import { createHash } from 'crypto';
+import { deflateRawSync } from 'zlib';
 import { IS_PUBLIC_KEY } from '../../common/decorators/public.decorator';
 import { PERMISSIONS_KEY } from '../auth/decorators/permissions.decorator';
 import { ApiKeyGuard } from '../store/integrations/api-keys/api-key.guard';
@@ -8,6 +10,7 @@ import {
   errorCode,
   failure,
   INVOICE_BODY,
+  KitDianConfig,
 } from '../../testing/api-v1/api-v1-fiscal-kit';
 
 describe('/api/v1/invoices', () => {
@@ -179,14 +182,32 @@ describe('/api/v1/invoices', () => {
     expect(errorCode(e)).toBe('API_V1_XML_NOT_AVAILABLE');
   });
 
-  it('dian-status: stored state by default; refresh=true also asks the DIAN', async () => {
+  it('dian-status: stored state by default; refresh=true also asks the DIAN, in a fixed public shape', async () => {
     await create(kit.principal());
     const id = kit.db.invoices[0].id;
     const stored = await kit.call(ctrl, ApiV1InvoicesController, 'dianStatus', kit.principal(), (req) => [req, id, {}]);
     expect(stored).toMatchObject({ id, dian_status: 'accepted', cufe: `CUFE-${id}` });
     expect(kit.flow.getDianStatus).not.toHaveBeenCalled();
     const fresh = await kit.call(ctrl, ApiV1InvoicesController, 'dianStatus', kit.principal(), (req) => [req, id, { refresh: 'true' }]);
-    expect(fresh.dian_response).toEqual({ is_valid: true });
+    // Never the internal report (invoice_id, document_key, local_status…).
+    expect(fresh.dian_response).toEqual({
+      dian_status: 'accepted',
+      status_code: '00',
+      message: 'Procesado Correctamente.',
+      rules: [{ code: 'FAJ43b', text: 'Nombre informado no corresponde', severity: 'warning' }],
+      checked_at: '2026-12-03T15:00:00.000Z',
+      simulated: false,
+    });
+  });
+
+  it('an Idempotency-Key whose client_request_id belongs to another kind of document of the store is a 409, never that document', async () => {
+    const uuid = '8f14e45f-ceea-4e7a-9d3b-1c2a3b4c5d6e';
+    kit.db.invoices.push({ id: 99, store_id: 1, invoice_type: 'credit_note', client_request_id: uuid });
+    const e = await failure(create(kit.principal(), INVOICE_BODY, uuid));
+    expect(e.getStatus()).toBe(409);
+    expect(errorCode(e)).toBe('API_V1_IDEMPOTENCY_CONFLICT');
+    expect(kit.emission.emitCreated).not.toHaveBeenCalled();
+    expect(kit.db.idem).toHaveLength(0);
   });
 
   it('email: sends the invoice to the given address; invalid email is a 422', async () => {
@@ -201,13 +222,18 @@ describe('/api/v1/invoices', () => {
   });
 
   describe('environment rule of live keys (I12)', () => {
-    const cases: Array<[string, 'live', string[], string | null]> = [
-      ['live key + production config → emits', 'live', ['production'], null],
-      ['live key + test config → 409, never against habilitación', 'live', ['test'], 'API_V1_LIVE_KEY_NO_PRODUCTION_CONFIG'],
+    // Configurations oldest first; the core uses the default one, else the newest.
+    const cases: Array<[string, KitDianConfig[], string | null]> = [
+      ['production config → emits', ['production'], null],
+      ['only a test config → 409, never against habilitación', ['test'], 'API_V1_LIVE_KEY_NO_PRODUCTION_CONFIG'],
+      ['production + newer test config (the one the emission would use) → 409', ['production', 'test'], 'API_V1_LIVE_KEY_TEST_CONFIG_IN_USE'],
+      ['production + default test config → 409', [{ environment: 'test', is_default: true }, 'production'], 'API_V1_LIVE_KEY_TEST_CONFIG_IN_USE'],
+      ['test + newer production config → emits', ['test', 'production'], null],
+      ['default production + newer test config → emits', [{ environment: 'production', is_default: true }, 'test'], null],
     ];
-    it.each(cases)('%s', async (_name, env, config, code) => {
+    it.each(cases)('live key + %s', async (_name, config, code) => {
       kit.db.dian[1] = config;
-      const p = kit.principal({ environment: env });
+      const p = kit.principal({ environment: 'live' });
       if (code === null) {
         await expect(create(p)).resolves.toMatchObject({ status: 'accepted' });
         return;
@@ -219,6 +245,24 @@ describe('/api/v1/invoices', () => {
       expect(kit.invoicing.createIdempotently).not.toHaveBeenCalled();
       expect(kit.db.invoices).toHaveLength(0);
       expect(kit.db.idem).toHaveLength(0);
+    });
+
+    it('the runtime does not change the pick (invoice-flow picks default-first without NODE_ENV): a default test config blocks on production too', async () => {
+      const prev = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      try {
+        kit.db.dian[1] = [{ environment: 'test', is_default: true }, 'production'];
+        const e = await failure(create(kit.principal()));
+        expect(errorCode(e)).toBe('API_V1_LIVE_KEY_TEST_CONFIG_IN_USE');
+        kit.db.dian[1] = [{ environment: 'production', is_default: true }, 'test'];
+        await expect(create(kit.principal(), INVOICE_BODY, 'idem-2')).resolves.toMatchObject({ status: 'accepted' });
+      } finally {
+        process.env.NODE_ENV = prev;
+      }
+      const where = kit.globalPrisma.dian_configurations.findMany.mock.calls.at(-1)[0].where;
+      expect(where).toMatchObject({ operation_mode: 'own_software', configuration_type: 'invoicing' });
+      expect(where).not.toHaveProperty('environment');
+      expect(kit.invoicing.createIdempotently).toHaveBeenCalledTimes(1);
     });
 
     it('a failure of the invoicing service (e.g. the payment gate) releases the Idempotency-Key and propagates as is', async () => {
@@ -307,7 +351,11 @@ describe('/api/v1/invoices', () => {
       const state = await kit.call(ctrl, ApiV1InvoicesController, 'dianStatus', test(), (req) => [req, created.id, {}]);
       expect(state).toMatchObject({ id: created.id, test: true, dian_status: 'accepted', cufe: created.cufe });
       const fresh = await kit.call(ctrl, ApiV1InvoicesController, 'dianStatus', test(), (req) => [req, created.id, { refresh: 'true' }]);
-      expect(fresh.dian_response).toMatchObject({ simulated: true });
+      expect(fresh.dian_response).toMatchObject({ simulated: true, dian_status: 'accepted', rules: [] });
+      // Same public shape as the live answer.
+      expect(Object.keys(fresh.dian_response).sort()).toEqual(
+        ['checked_at', 'dian_status', 'message', 'rules', 'simulated', 'status_code'],
+      );
 
       expect(kit.touchedCore()).toEqual([]);
     });
@@ -363,11 +411,32 @@ describe('/api/v1/invoices', () => {
       expect(kit.db.invoices).toHaveLength(0);
     });
 
-    it('the acquirer-email rule of a real emission also applies to a simulation (same 4xx)', async () => {
+    it('the acquirer-email rule of a real emission also applies to a simulation (the same error as live)', async () => {
       const body = { ...INVOICE_BODY, customer_tax_id: '900123456' };
-      const e = await failure(create(test(), body));
-      expect(e.getStatus()).toBeGreaterThanOrEqual(400);
-      expect(e.getStatus()).toBeLessThan(500);
+      const live = await failure(create(kit.principal(), body, 'mail-live'));
+      expect(kit.db.invoices).toHaveLength(0);
+      jest.clearAllMocks();
+      const sim = await failure(create(test(), body, 'mail-test'));
+      expect(sim.getStatus()).toBeGreaterThanOrEqual(400);
+      expect(sim.getStatus()).toBeLessThan(500);
+      expect(sim.getStatus()).toBe(live.getStatus());
+      expect(sim.getResponse()).toEqual(live.getResponse());
+      expect(kit.touchedCore()).toEqual([]);
+    });
+
+    it('P26 attack surface through the endpoint: forged, oversized, bomb and badly typed ids are the 404 of a missing invoice', async () => {
+      const created = await create(test());
+      const [payload] = created.id.slice('test_'.length).split('.');
+      const oldSum = createHash('sha256').update(`vdx-api-v1-test:${payload}`).digest('hex').slice(0, 12);
+      const bomb = `test_${deflateRawSync(Buffer.alloc(4 * 1024 * 1024)).toString('base64url')}.x`;
+      const typed = `test_${deflateRawSync(Buffer.from('{"v":1,"s":1,"k":"invoice","h":7}')).toString('base64url')}.AAAAAAAAAAAAAAAAAAAAAA`;
+      for (const id of [`test_${payload}.${oldSum}`, bomb, typed]) {
+        for (const handler of ['get', 'getPdf']) {
+          const e = await failure(get(test(), id, handler));
+          expect(e.getStatus()).toBe(404);
+          expect(errorCode(e)).toBe('API_V1_DOCUMENT_NOT_FOUND');
+        }
+      }
       expect(kit.touchedCore()).toEqual([]);
     });
   });

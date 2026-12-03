@@ -22,12 +22,18 @@ import { InvoicePdfService } from '../store/invoicing/services/invoice-pdf.servi
 import { ManualInvoiceEmissionService } from '../store/invoicing/manual-invoice-emission.service';
 import { InvoiceDeliveryService } from '../store/invoicing/delivery/invoice-delivery.service';
 import { CreateInvoiceDto } from '../store/invoicing/dto/create-invoice.dto';
+import { QueryInvoiceDto } from '../store/invoicing/dto/query-invoice.dto';
+import { ErrorCodes, VendixHttpException } from '../../common/errors';
 import {
   V1DianStatusQueryDto,
   V1DocumentsQueryDto,
   V1SendEmailDto,
 } from './dto/api-v1-fiscal.dto';
-import { ApiV1DocumentsService, toV1Document } from './fiscal/api-v1-documents.service';
+import {
+  ApiV1DocumentsService,
+  toV1DianResponse,
+  toV1Document,
+} from './fiscal/api-v1-documents.service';
 import { ApiV1FiscalEnvironmentService } from './fiscal/api-v1-fiscal-environment.service';
 import {
   ApiV1IdempotencyService,
@@ -143,16 +149,23 @@ export class ApiV1InvoicesController {
       );
     }
 
-    let created: Record<string, any>;
+    let created: { id: number; invoice_type?: string | null } & Record<string, any>;
     let replayed: boolean;
     try {
+      const input: CreateInvoiceDto = { ...dto, client_request_id: clientRequestIdFor(scope) };
       ({ invoice: created, replayed } = await this.invoicing.createIdempotently(
-        { ...dto, client_request_id: clientRequestIdFor(scope) } as CreateInvoiceDto,
+        input,
         { require_acquirer_email: true },
       ));
     } catch (err) {
       await this.idempotency.release(start.row_id);
       throw err;
+    }
+    if (created.invoice_type !== 'sales_invoice') {
+      // The key's client_request_id already belongs to another kind of document
+      // of this store (a note, a support document): never answer with it.
+      await this.idempotency.release(start.row_id);
+      throw new VendixHttpException(ErrorCodes.API_V1_IDEMPOTENCY_CONFLICT);
     }
     await this.idempotency.complete(start.row_id, created.id);
 
@@ -163,7 +176,7 @@ export class ApiV1InvoicesController {
       );
     }
 
-    const { invoice, emission } = await this.emission.emitCreated(created as any);
+    const { invoice, emission } = await this.emission.emitCreated(created);
     return this.responseService.created(
       { ...toV1Document(invoice), emission: toV1Emission(emission) },
       emission?.success
@@ -182,7 +195,7 @@ export class ApiV1InvoicesController {
     if (principal.environment !== 'live') {
       return this.responseService.paginated([], 0, page, limit);
     }
-    const r = await this.invoicing.findAll({
+    const listQuery: QueryInvoiceDto = {
       page,
       limit,
       status: q.status,
@@ -191,7 +204,8 @@ export class ApiV1InvoicesController {
       invoice_type: 'sales_invoice',
       sort_by: 'created_at',
       sort_order: 'desc',
-    } as any);
+    };
+    const r = await this.invoicing.findAll(listQuery);
     return this.responseService.paginated(
       (r.data ?? []).map(toV1Document),
       r.meta?.total ?? 0,
@@ -250,7 +264,8 @@ export class ApiV1InvoicesController {
 
   /**
    * DIAN state for polling. By default the stored state (no call to the
-   * DIAN); `?refresh=true` also asks the DIAN now by CUFE.
+   * DIAN); `?refresh=true` also asks the DIAN now by CUFE and adds its answer
+   * in the fixed public shape `dian_response` (`V1DianResponse`).
    */
   @Get(':id/dian-status')
   @Permissions(READ, WRITE)
@@ -271,7 +286,10 @@ export class ApiV1InvoicesController {
     const state = this.documents.dianState(row);
     if (q.refresh === 'true' && row.cufe) {
       const dian = await this.flow.getDianStatus(id);
-      return this.responseService.success({ ...state, dian_response: dian });
+      return this.responseService.success({
+        ...state,
+        dian_response: toV1DianResponse(dian),
+      });
     }
     return this.responseService.success(state);
   }

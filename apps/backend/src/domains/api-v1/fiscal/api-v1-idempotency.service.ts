@@ -53,6 +53,12 @@ export function requestHash(body: unknown): string {
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** A UUID (v4 layout) made of the first bytes of a SHA-256 hex digest. */
+function uuidOf(h: string): string {
+  const variant = ((parseInt(h[16], 16) & 0x3) | 0x8).toString(16);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
 /**
  * Maps the `Idempotency-Key` to the invoice's existing `client_request_id`
  * (UUID): a UUID key is used as is; any other key becomes a deterministic
@@ -64,11 +70,29 @@ export function clientRequestIdFor(scope: {
   key: string;
 }): string {
   if (UUID_RE.test(scope.key)) return scope.key.toLowerCase();
-  const h = createHash('sha256')
-    .update(`api-v1:${scope.store_id}:${scope.environment}:${scope.key}`)
-    .digest('hex');
-  const variant = ((parseInt(h[16], 16) & 0x3) | 0x8).toString(16);
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  return uuidOf(
+    createHash('sha256')
+      .update(`api-v1:${scope.store_id}:${scope.environment}:${scope.key}`)
+      .digest('hex'),
+  );
+}
+
+/**
+ * `client_request_id` a `/v1` note carries (second idempotency barrier of
+ * notes): always derived, never the raw key, and with the resource in it,
+ * so it never equals the id of an invoice nor of the other kind of note.
+ */
+export function noteRequestIdFor(scope: {
+  store_id: number;
+  environment: ApiKeyEnvironment;
+  resource: ApiV1Resource;
+  key: string;
+}): string {
+  return uuidOf(
+    createHash('sha256')
+      .update(`api-v1-note:${scope.store_id}:${scope.environment}:${scope.resource}:${scope.key}`)
+      .digest('hex'),
+  );
 }
 
 export type IdempotencyStart =

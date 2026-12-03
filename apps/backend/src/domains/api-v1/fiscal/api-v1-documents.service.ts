@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import type { ApiKeyEnvironment } from '../../store/integrations/api-keys/api-key.constants';
+import type { InvoiceDianStatusReport } from '../../store/invoicing/invoice-flow/invoice-flow.service';
 
 /** Public kinds of `/v1` documents and the `invoice_type` each one maps to. */
 export const V1_DOCUMENT_TYPES = {
@@ -14,6 +15,10 @@ export type V1DocumentKind = keyof typeof V1_DOCUMENT_TYPES;
 const KIND_BY_TYPE: Record<string, V1DocumentKind> = Object.fromEntries(
   Object.entries(V1_DOCUMENT_TYPES).map(([k, t]) => [t, k as V1DocumentKind]),
 );
+
+/** `invoice_type` values of the given kinds. */
+const typesOf = (kinds: readonly V1DocumentKind[]) =>
+  kinds.map((k) => V1_DOCUMENT_TYPES[k]);
 
 const num = (v: unknown): number | null =>
   v === null || v === undefined ? null : Number(v);
@@ -83,6 +88,37 @@ export function toV1Document(row: Record<string, any>): V1Document {
 }
 
 /**
+ * Public answer of the DIAN to `GET …/dian-status?refresh=true`. A contract
+ * like `V1Document`: a fixed shape, never the internal report.
+ */
+export interface V1DianResponse {
+  /** `unavailable` = the DIAN did not answer (not a rejection). */
+  dian_status: InvoiceDianStatusReport['dian_status'];
+  status_code: string | null;
+  message: string | null;
+  /** Validation rules the DIAN reported (`FAD06`…). */
+  rules: Array<{ code: string; text: string; severity: string }>;
+  checked_at: string;
+  /** `true` only on simulations of a test key: the DIAN was not asked. */
+  simulated: boolean;
+}
+
+export function toV1DianResponse(report: InvoiceDianStatusReport): V1DianResponse {
+  return {
+    dian_status: report.dian_status,
+    status_code: report.dian_status_code ?? null,
+    message: report.message ?? null,
+    rules: (report.rules ?? []).map((r) => ({
+      code: r.code,
+      text: r.text,
+      severity: r.severity,
+    })),
+    checked_at: report.checked_at,
+    simulated: false,
+  };
+}
+
+/**
  * Store-scoped reads of `/v1` documents (the request context carries the
  * key's store, so a document of another store is simply not found).
  *
@@ -109,11 +145,47 @@ export class ApiV1DocumentsService {
     const row = await this.prisma.invoices.findFirst({
       where: {
         id,
-        invoice_type: { in: kinds.map((k) => V1_DOCUMENT_TYPES[k]) as any },
+        invoice_type: { in: typesOf(kinds) },
       },
     });
     if (!row) throw this.notFound();
     return row as Record<string, any>;
+  }
+
+  /**
+   * The note of this store marked with `client_request_id` (second
+   * idempotency barrier of `/v1` notes), or null.
+   */
+  async findByRequestId(
+    client_request_id: string,
+    kinds: readonly V1DocumentKind[],
+  ): Promise<Record<string, any> | null> {
+    const row = await this.prisma.invoices.findFirst({
+      where: { client_request_id, invoice_type: { in: typesOf(kinds) } },
+    });
+    return (row as Record<string, any> | null) ?? null;
+  }
+
+  /**
+   * Marks a just-created `/v1` note with its `client_request_id` (the
+   * existing unique `(store_id, client_request_id)` index). `duplicate` means
+   * another note of this store already carries it: this request lost a race
+   * after an idempotency takeover. Any other failure is `failed` (the note
+   * exists; the idempotency row stays the first barrier).
+   */
+  async markRequest(
+    id: number,
+    client_request_id: string,
+  ): Promise<'marked' | 'duplicate' | 'failed'> {
+    try {
+      await this.prisma.invoices.updateMany({
+        where: { id, client_request_id: null },
+        data: { client_request_id },
+      });
+      return 'marked';
+    } catch (err) {
+      return (err as { code?: string })?.code === 'P2002' ? 'duplicate' : 'failed';
+    }
   }
 
   async findXml(
