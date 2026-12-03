@@ -192,10 +192,6 @@ export class CrmPublicService {
     // fallo se trata como "sin ventas" y cae al fallback de catálogo.
     let productIds: number[] = [];
     try {
-      const to = new Date();
-      const from = new Date(
-        to.getTime() - TOP_PRODUCTS_WINDOW_DAYS * 24 * 60 * 60 * 1000,
-      );
       const top = await this.productsAnalytics.getTopSellingProducts({
         date_from: from.toISOString().slice(0, 10),
         date_to: to.toISOString().slice(0, 10),

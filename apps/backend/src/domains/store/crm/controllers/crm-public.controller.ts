@@ -1,4 +1,5 @@
 import { Controller, Get, Post, Body, HttpCode, HttpStatus } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { CrmPublicService } from '../services/crm-public.service';
 import { CrmContactDto } from '../dto/crm-contact.dto';
 import { Public } from '../../../../common/decorators/public.decorator';
@@ -23,7 +24,10 @@ export class CrmPublicController {
     return this.responseService.success(result);
   }
 
+  // Cada envío crea o actualiza un cliente y notifica al dueño: límite propio
+  // por IP además del techo global (QUI-741).
   @Public()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @HttpCode(HttpStatus.CREATED)
   @Post('contact')
   async submitContact(@Body() dto: CrmContactDto) {
