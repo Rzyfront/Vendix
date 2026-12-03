@@ -820,6 +820,8 @@ jobs:
           --include='**/reviews/review-summary.component.spec.ts'
           --include='**/products/utils/product.utils.spec.ts'
           --include='**/products/components/product-reservations/product-reservations.component.spec.ts'
+          --include='**/products/utils/reserved-inventory-change.util.spec.ts'
+          --include='**/products/pages/product-create-page/product-create-page.reserved-inventory.spec.ts'
           --include='**/products/utils/variant-stock-requirements.util.spec.ts'
           --include='**/products/utils/variant-price-inheritance.util.spec.ts'
           --include='**/products/utils/sale-uom-principal.util.spec.ts'
