@@ -344,9 +344,11 @@ export class CreatePlanDto {
   terms_text?: string | null;
 
   /**
-   * API plan: the AI quota resolver caps AI at zero, and the plan cannot be
-   * saved with any AI input on (`is_ai_plan`, enabled `ai_entitlements` or
-   * enabled `ai_feature_flags`). PlansService also checks the stored values.
+   * API plan: no AI. The AI token pool gives it zero tokens, but the
+   * capability gate does not read this flag, so the plan cannot be saved with
+   * any AI input on (`is_ai_plan`, enabled `ai_entitlements` switches or
+   * enabled `ai_feature_flags`). PlansService checks the plan as it will be
+   * saved, stored capability rows included.
    */
   @IsOptional()
   @IsBoolean()

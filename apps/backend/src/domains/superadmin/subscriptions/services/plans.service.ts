@@ -816,19 +816,6 @@ export class PlansService {
       throw new VendixHttpException(ErrorCodes.SYS_NOT_FOUND_001);
     }
 
-    // PR A planes (3A) — the plan as it will be saved: sent values win over
-    // stored ones. Stored AI capability rows are not re-read; only the ones
-    // sent count (the quota resolver caps AI at zero for API plans anyway).
-    this.assertApiPlanWithoutAI(
-      (dto.is_api_plan ?? existing.is_api_plan) === true,
-      {
-        is_ai_plan: dto.is_ai_plan ?? existing.is_ai_plan,
-        ai_entitlements: dto.ai_entitlements,
-        ai_feature_flags: (dto.ai_feature_flags ??
-          existing.ai_feature_flags) as Record<string, unknown> | null,
-      },
-    );
-
     // F6 — solo se valida lo que el caller envía: si no toca flags, las filas
     // legadas con refs viejas siguen editables en el resto de campos.
     if (dto.ai_feature_flags !== undefined) {
@@ -840,6 +827,35 @@ export class PlansService {
     }
     // T12: unknown/repeated AI capabilities → 400 before any write.
     const parsedAI = parsePlanAIEntitlements(dto.ai_entitlements);
+
+    // PR A planes (3A) — an API plan is saved with no AI. Checked on the plan
+    // as it will be saved: the capability rows and legacy flags this save
+    // writes (same projection the transaction uses), or the stored ones when
+    // the save sends no AI field. Stored rows are re-read here: no other gate
+    // turns a plan's AI capabilities off because it is an API plan.
+    if ((dto.is_api_plan ?? existing.is_api_plan) === true) {
+      let storedAI: AIEntitlement[] | undefined;
+      const loadStoredAI = async () =>
+        (storedAI ??= await loadPlanAIEntitlements(
+          this.prisma,
+          id,
+          existing.ai_feature_flags,
+        ));
+      const aiWrite = await this.resolveAIUpdate(
+        dto,
+        parsedAI,
+        existing.ai_feature_flags,
+        loadStoredAI,
+      );
+      this.assertApiPlanWithoutAI(true, {
+        is_ai_plan: dto.is_ai_plan ?? existing.is_ai_plan,
+        ai_entitlements: aiWrite?.rows ?? (await loadStoredAI()),
+        ai_feature_flags: (aiWrite?.flags ?? existing.ai_feature_flags) as Record<
+          string,
+          unknown
+        > | null,
+      });
+    }
 
     // P7.1: `undefined` keeps the stored limits, `null` clears them.
     const workflowLimits = parseWorkflowLimits(dto.workflow_limits);

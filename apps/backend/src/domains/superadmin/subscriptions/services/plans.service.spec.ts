@@ -3,6 +3,7 @@ import { PlansService } from './plans.service';
 import { PlanSwitchesService } from '../../../../common/access/plan-switches.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { API_PLAN_AI_MESSAGE } from '../utils/api-plan-ai.util';
+import { AI_CAPABILITIES } from '../../../store/subscriptions/types/ai-capabilities';
 
 describe('PlansService', () => {
   let service: PlansService;
@@ -50,6 +51,9 @@ describe('PlansService', () => {
       },
       subscription_terms_acceptances: {
         count: jest.fn().mockResolvedValue(0),
+      },
+      plan_ai_entitlements: {
+        findMany: jest.fn().mockResolvedValue([]),
       },
       // Execute the callback with the tx client and ignore the isolation opts.
       $transaction: jest.fn((fn: any) => fn(tx)),
@@ -953,6 +957,74 @@ describe('PlansService', () => {
 
       const args = tx.subscription_plans.updateMany.mock.calls[0][0];
       expect(args.data).toMatchObject({ is_api_plan: true, is_ai_plan: false });
+    });
+
+    // A plan sold with AI: every legacy AI feature on, no capability rows yet
+    // (they come from the legacy translation of these flags).
+    const AI_ON_FLAGS = {
+      async_queue: { enabled: true },
+      vex_agent: { enabled: true },
+      streaming_chat: { enabled: true },
+      text_generation: { enabled: true },
+      realtime_voice: { enabled: true },
+      rag_embeddings: { enabled: true },
+      conversations: { enabled: true },
+      tool_agents: { enabled: true },
+    };
+    const allAIOff = () =>
+      AI_CAPABILITIES.map((def) => ({
+        agent_key: def.agent_key,
+        capability_key: def.capability_key,
+        enabled: false,
+        cap_value: null,
+        on_limit: 'warn',
+      }));
+
+    it('update turning a plan with AI on into an API plan with every capability sent off ⇒ saved, AI flags off', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(
+        planFixture({
+          is_ai_plan: true,
+          is_api_plan: false,
+          ai_feature_flags: AI_ON_FLAGS,
+        }),
+      );
+
+      // What the plan form sends for an API plan (no ai_feature_flags).
+      await service.update(1, {
+        is_api_plan: true,
+        is_ai_plan: false,
+        ai_entitlements: allAIOff(),
+      } as any);
+
+      const args = tx.subscription_plans.updateMany.mock.calls[0][0];
+      expect(args.data).toMatchObject({ is_api_plan: true, is_ai_plan: false });
+      const saved = args.data.ai_feature_flags as Record<string, any>;
+      for (const key of Object.keys(AI_ON_FLAGS).filter((k) => k !== 'async_queue')) {
+        expect(saved[key].enabled).toBe(false);
+      }
+    });
+
+    it('update turning a plan into an API plan while its STORED capability rows are on ⇒ 400, nothing saved', async () => {
+      prisma.subscription_plans.findUnique.mockResolvedValue(
+        planFixture({ is_ai_plan: false, is_api_plan: false, ai_feature_flags: {} }),
+      );
+      prisma.plan_ai_entitlements.findMany.mockResolvedValue([
+        {
+          agent_key: 'vexi',
+          capability_key: 'agent',
+          enabled: true,
+          cap_value: null,
+          on_limit: 'warn',
+        },
+      ]);
+
+      await expect(
+        service.update(1, { is_api_plan: true } as any),
+      ).rejects.toMatchObject({ message: API_PLAN_AI_MESSAGE });
+      expect(prisma.plan_ai_entitlements.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { plan_id: 1 } }),
+      );
+      expect(tx.subscription_plans.updateMany).not.toHaveBeenCalled();
     });
   });
 
