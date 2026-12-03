@@ -1,5 +1,15 @@
-/** Prefix every Vendix store API key starts with (secret and visible prefix). */
-export const API_KEY_PREFIX = 'vdx_live_';
+/** Environment of a key (I12): `test` = DIAN habilitación, `live` = DIAN production. */
+export const API_KEY_ENVIRONMENTS = ['test', 'live'] as const;
+export type ApiKeyEnvironment = (typeof API_KEY_ENVIRONMENTS)[number];
+
+/** Prefix of each environment's keys (secret and visible prefix). */
+export const API_KEY_PREFIXES: Record<ApiKeyEnvironment, string> = {
+  live: 'vdx_live_',
+  test: 'vdx_test_',
+};
+
+/** Prefix of production keys: every key that existed before test keys. */
+export const API_KEY_PREFIX = API_KEY_PREFIXES.live;
 
 /** Hard cap on the length of a presented key (anything longer is garbage). */
 export const API_KEY_MAX_LENGTH = 128;
@@ -12,7 +22,12 @@ export const API_KEY_THROTTLE = { limit: 120, ttl: 60_000 } as const;
 /** `last_used_at` / `last_used_ip` are written at most once per this interval. */
 export const API_KEY_LAST_USED_INTERVAL_MS = 60_000;
 
-export const API_KEY_SCOPES = ['workflows:read', 'workflows:write'] as const;
+export const API_KEY_SCOPES = [
+  'workflows:read',
+  'workflows:write',
+  'fiscal:documents:read',
+  'fiscal:documents:write',
+] as const;
 export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
 
 /**
@@ -28,7 +43,19 @@ export const API_KEY_SCOPE_PERMISSIONS: Record<ApiKeyScope, readonly string[]> =
   {
     'workflows:read': ['store:workflows:read'],
     'workflows:write': ['store:workflows:start', 'store:workflows:task'],
+    // Electronic invoices and their credit/debit notes over `/api/v1` (S7).
+    // Same permissions the store panel's invoicing routes require. `write`
+    // does not imply `read`; `/v1` reads accept either, so a write key can
+    // follow the documents it emitted.
+    'fiscal:documents:read': ['invoicing:read'],
+    'fiscal:documents:write': ['invoicing:write'],
   };
+
+/** Scopes that belong to Flujos: only these require the `flows` industry. */
+export const WORKFLOW_API_KEY_SCOPES: readonly ApiKeyScope[] = [
+  'workflows:read',
+  'workflows:write',
+];
 
 /** Permission that gates the management API (`store/integrations/api-keys`). */
 export const API_KEYS_MANAGE_PERMISSION = 'store:integrations:api_keys';

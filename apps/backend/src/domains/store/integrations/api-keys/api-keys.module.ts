@@ -5,6 +5,7 @@ import { PrismaModule } from '../../../../prisma/prisma.module';
 import { ApiKeyAuthService } from './api-key-auth.service';
 import { ApiKeyGuard } from './api-key.guard';
 import { ApiKeyThrottlerGuard } from './api-key-throttler.guard';
+import { OrganizationStoreApiKeysController } from './organization-store-api-keys.controller';
 import { StoreApiKeysController } from './store-api-keys.controller';
 import { StoreApiKeysService } from './store-api-keys.service';
 
@@ -15,7 +16,7 @@ import { StoreApiKeysService } from './store-api-keys.service';
  */
 @Module({
   imports: [PrismaModule, ResponseModule],
-  controllers: [StoreApiKeysController],
+  controllers: [StoreApiKeysController, OrganizationStoreApiKeysController],
   providers: [
     ApiKeyAuthService,
     ApiKeyGuard,

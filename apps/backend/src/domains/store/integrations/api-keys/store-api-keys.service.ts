@@ -3,7 +3,11 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { MAX_ACTIVE_API_KEYS } from './api-key.constants';
-import { generateApiKey, isApiKeyScope } from './api-key.util';
+import {
+  generateApiKey,
+  isApiKeyEnvironment,
+  isApiKeyScope,
+} from './api-key.util';
 import { CreateApiKeyDto } from './dto/create-api-key.dto';
 
 /** Never select the hash: nothing but the guard's lookup may ever read it. */
@@ -11,6 +15,7 @@ const PUBLIC_SELECT = {
   id: true,
   name: true,
   prefix: true,
+  environment: true,
   scopes: true,
   created_by_user_id: true,
   acting_user_id: true,
@@ -23,12 +28,24 @@ const PUBLIC_SELECT = {
 
 const DAY_MS = 86_400_000;
 
-/** Management of the store's API keys (JWT, `store:integrations:api_keys`). */
+/** Store, organization and acting user a management call works on. */
+export interface ApiKeyOwnerScope {
+  store_id: number;
+  organization_id: number;
+  user_id: number;
+}
+
+/**
+ * Management of the store's API keys (JWT, `store:integrations:api_keys`).
+ * `list`/`create`/`revoke` work on the store of the request context; the
+ * `*For` variants take the owner explicitly (the partner app manages the keys
+ * of a store of its organization after checking it belongs to it).
+ */
 @Injectable()
 export class StoreApiKeysService {
   constructor(private readonly prisma: StorePrismaService) {}
 
-  private ctx() {
+  private ctx(): ApiKeyOwnerScope {
     const c = RequestContextService.getContext();
     if (!c?.store_id || !c.organization_id || !c.user_id) {
       throw new VendixHttpException(ErrorCodes.API_KEY_NOT_FOUND);
@@ -49,7 +66,10 @@ export class StoreApiKeysService {
   }
 
   async list() {
-    const { store_id } = this.ctx();
+    return this.listFor(this.ctx());
+  }
+
+  async listFor({ store_id }: ApiKeyOwnerScope) {
     return this.prisma.store_api_keys.findMany({
       where: { store_id },
       select: PUBLIC_SELECT,
@@ -59,18 +79,33 @@ export class StoreApiKeysService {
 
   /** Returns the secret exactly once, alongside the stored (public) fields. */
   async create(dto: CreateApiKeyDto, now = new Date()) {
-    const { store_id, organization_id, user_id } = this.ctx();
+    return this.createFor(this.ctx(), dto, now);
+  }
 
+  /**
+   * `environment` (I12): `live` (default, `vdx_live_`) emits only against the
+   * store's DIAN production configuration; `test` (`vdx_test_`) only against
+   * habilitación. It is fixed at creation and cannot be changed afterwards.
+   */
+  async createFor(
+    { store_id, organization_id, user_id }: ApiKeyOwnerScope,
+    dto: CreateApiKeyDto,
+    now = new Date(),
+  ) {
     const scopes = [...new Set(dto.scopes ?? [])];
     if (scopes.length === 0 || !scopes.every(isApiKeyScope)) {
       throw new VendixHttpException(ErrorCodes.API_KEY_SCOPE_INVALID);
+    }
+    const environment = dto.environment ?? 'live';
+    if (!isApiKeyEnvironment(environment)) {
+      throw new VendixHttpException(ErrorCodes.API_KEY_ENVIRONMENT_INVALID);
     }
 
     // A key ALWAYS acts as the user who creates it. Server-side only: no input
     // can choose another identity.
     const acting_user_id = user_id;
 
-    const generated = generateApiKey();
+    const generated = generateApiKey(environment);
     // Count + insert under a lock on the store row, so two concurrent creations
     // cannot both pass the cap (same pattern as the workflow reference generator).
     const row = await this.prisma.$transaction(async (tx: any) => {
@@ -88,6 +123,7 @@ export class StoreApiKeysService {
           name: dto.name.trim(),
           prefix: generated.prefix,
           key_hash: generated.key_hash,
+          environment,
           scopes,
           created_by_user_id: user_id,
           acting_user_id,
@@ -104,7 +140,10 @@ export class StoreApiKeysService {
 
   /** Idempotent: revoking an already revoked key keeps its original `revoked_at`. */
   async revoke(id: number, now = new Date()) {
-    const { store_id } = this.ctx();
+    return this.revokeFor(this.ctx(), id, now);
+  }
+
+  async revokeFor({ store_id }: ApiKeyOwnerScope, id: number, now = new Date()) {
     const row = await this.prisma.store_api_keys.findFirst({
       where: { id, store_id },
       select: PUBLIC_SELECT,

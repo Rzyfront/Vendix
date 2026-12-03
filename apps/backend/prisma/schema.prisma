@@ -1006,6 +1006,7 @@ model stores {
   workflow_instance_comments workflow_instance_comments[]
   workflow_public_links      workflow_public_links[]
   store_api_keys             store_api_keys[]
+  api_v1_idempotency_keys    api_v1_idempotency_keys[]
   workflow_webhook_endpoints workflow_webhook_endpoints[]
   workflow_webhook_deliveries workflow_webhook_deliveries[]
   workflow_inbound_hooks     workflow_inbound_hooks[]
@@ -17200,6 +17201,8 @@ model store_api_keys {
   expires_at         DateTime? @db.Timestamp(6)
   revoked_at         DateTime? @db.Timestamp(6)
   created_at         DateTime  @default(now()) @db.Timestamp(6)
+  /// test = DIAN habilitación only (`vdx_test_`); live = DIAN production only (`vdx_live_`).
+  environment        api_key_environment_enum @default(live)
 
   organization organizations @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   store        stores        @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -17207,6 +17210,36 @@ model store_api_keys {
   acting_user  users         @relation("store_api_keys_acting_user", fields: [acting_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@index([store_id])
+  @@index([store_id, environment])
+}
+
+/// Ambiente de una llave de API de tienda (I12).
+enum api_key_environment_enum {
+  test
+  live
+}
+
+/// Idempotencia de `/api/v1` (factura y notas): la misma `Idempotency-Key` con
+/// el mismo cuerpo devuelve el mismo documento; con otro cuerpo, 409.
+model api_v1_idempotency_keys {
+  id              Int                      @id @default(autoincrement())
+  store_id        Int
+  environment     api_key_environment_enum
+  /// invoices | credit-notes | debit-notes
+  resource        String                   @db.VarChar(32)
+  idempotency_key String                   @db.VarChar(80)
+  /// sha256 hex of the canonical request body.
+  request_hash    String                   @db.Char(64)
+  /// pending (first request in flight) | completed
+  status          String                   @default("pending") @db.VarChar(16)
+  document_id     Int?
+  api_key_id      Int?
+  created_at      DateTime                 @default(now()) @db.Timestamp(6)
+  updated_at      DateTime                 @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, environment, resource, idempotency_key], map: "api_v1_idempotency_keys_scope_key")
 }
 
 /// Webhooks salientes de Flujos (bloque 13). El secreto de firma se guarda
