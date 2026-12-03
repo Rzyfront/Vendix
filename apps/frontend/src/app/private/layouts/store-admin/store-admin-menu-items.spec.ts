@@ -4,6 +4,7 @@ import { BehaviorSubject, firstValueFrom, of, take } from 'rxjs';
 import { STORE_ADMIN_MENU_ITEMS } from './store-admin-menu-items';
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
+import { FISCAL_AREA_PANEL_UI_MAP } from '../../../core/store/auth/auth.selectors';
 import { AccessGateService } from '../../../core/services/access-gate.service';
 import { SubscriptionAccessService } from '../../../core/services/subscription-access.service';
 import { MenuItem } from '../../../shared/components/sidebar/sidebar.component';
@@ -25,6 +26,7 @@ const FINANZAS_ORDER = [
   'Gastos',
   'Impuestos',
   'Operación fiscal',
+  'Asistente fiscal',
   'Activar facturación electrónica',
   'Facturación',
   'Contabilidad',
@@ -80,8 +82,34 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
   let activeAreas$: BehaviorSubject<FiscalArea[]>;
   let settings$: BehaviorSubject<Record<string, unknown>>;
   let permissions$: BehaviorSubject<string[]>;
+  let rawPanelUi$: BehaviorSubject<Record<string, boolean>>;
+  let owner: boolean;
+  let userKeys: string[];
   const activeAreas = signal<FiscalArea[]>([]);
   const status = signal<FiscalStatusBlock | null>(null);
+  const rawPanelUi = signal<Record<string, boolean>>({});
+
+  /**
+   * Like the real `selectVisibleModules`: the user's keys minus the fiscal
+   * keys of every inactive area. The raw per-app map keeps them all.
+   */
+  const publishKeys = () => {
+    const active = activeAreas();
+    const disabled = new Set(
+      (Object.keys(FISCAL_AREA_PANEL_UI_MAP) as FiscalArea[])
+        .filter((area) => !active.includes(area))
+        .flatMap((area) => FISCAL_AREA_PANEL_UI_MAP[area]),
+    );
+    const raw = Object.fromEntries(userKeys.map((key) => [key, true]));
+    rawPanelUi.set(raw);
+    rawPanelUi$.next(raw);
+    visibleModules$.next(userKeys.filter((key) => !disabled.has(key)));
+  };
+
+  const setUserKeys = (keys: string[]) => {
+    userKeys = keys;
+    publishKeys();
+  };
 
   /** Moves the observable (sidebar) and the signals (diagnose, URL) together. */
   const setFiscal = (block: FiscalStatusBlock | null) => {
@@ -94,6 +122,7 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
     activeAreas.set(active);
     activeAreas$.next(active);
     settings$.next({ fiscal_status: block });
+    publishKeys();
   };
 
   beforeEach(() => {
@@ -101,8 +130,12 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
     activeAreas$ = new BehaviorSubject<FiscalArea[]>([]);
     settings$ = new BehaviorSubject<Record<string, unknown>>({});
     permissions$ = new BehaviorSubject<string[]>([]);
+    rawPanelUi$ = new BehaviorSubject<Record<string, boolean>>({});
+    owner = true;
+    userKeys = OWNER_KEYS;
     activeAreas.set([]);
     status.set(null);
+    publishKeys();
     const authFacade = {
       getVisibleModules$: () => visibleModules$.asObservable(),
       userStoreType$: of('physical'),
@@ -110,7 +143,7 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
       storeSettings$: settings$.asObservable(),
       userOrganization$: of({ operating_scope: 'STORE', fiscal_scope: 'STORE' }),
       activeFiscalAreas$: activeAreas$.asObservable(),
-      currentAppPanelUi$: of({}),
+      currentAppPanelUi$: rawPanelUi$.asObservable(),
       userPermissions$: permissions$.asObservable(),
       fiscalScope: signal('STORE'),
       operatingScope: signal('STORE'),
@@ -119,12 +152,13 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
       storeSettings: signal({}),
       userIndustries: signal(['retail']),
       userStoreType: signal<string | null>('physical'),
-      currentAppPanelUi: signal({}),
+      currentAppPanelUi: rawPanelUi,
       storeHasPqrs: signal(false),
       hasPermission: (permission: string) => permissions$.value.includes(permission),
+      isModuleVisible: (key: string) => visibleModules$.value.includes(key),
       hasAnyRole: () => true,
       hasAnyPermission: () => true,
-      isOwner: () => true,
+      isOwner: () => owner,
       isAdmin: () => true,
     };
     TestBed.configureTestingModule({
@@ -182,10 +216,63 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
   });
 
   describe('sidebar', () => {
-    it('sin configuración fiscal: solo Gastos y la entrada para activar facturación', async () => {
+    it('sin configuración fiscal: solo Gastos y las entradas al asistente y a activar facturación', async () => {
       setFiscal(null);
       expect(childLabels(await filtered(), 'Finanzas')).toEqual([
         'Gastos',
+        'Asistente fiscal',
+        'Activar facturación electrónica',
+      ]);
+    });
+
+    it('STORE + todo INACTIVE + sin pasos (Oria): entra al asistente y a activar; sin Operación fiscal ni Impuestos', async () => {
+      setFiscal(fiscalStatus({}));
+      const finanzas = (await filtered()).find((item) => item.label === 'Finanzas');
+      const labels = finanzas?.children?.map((child) => child.label);
+      expect(labels).toEqual(['Gastos', 'Asistente fiscal', 'Activar facturación electrónica']);
+      expect(labels).not.toContain('Operación fiscal');
+      expect(labels).not.toContain('Impuestos');
+      expect(finanzas?.children?.map((child) => child.route)).toEqual([
+        '/admin/expenses',
+        '/admin/fiscal/wizard',
+        '/admin/invoicing/activation',
+      ]);
+      const activation = STORE_ADMIN_MENU_ITEMS.find((item) => item.label === 'Finanzas')!
+        .children!.find((child) => child.label === 'Activar facturación electrónica')!;
+      expect(service.diagnose(activation).visible).toBe(true);
+    });
+
+    it('las entradas de configuración no suplantan al módulo de su key (Configuración, Facturación)', () => {
+      setFiscal(fiscalStatus({ invoicing: { state: 'ACTIVE' } }));
+      const tree = [...STORE_ADMIN_MENU_ITEMS];
+      expect(service.findItemByModuleKey(tree, 'settings')?.label).toBe('Configuración');
+      expect(service.findItemByModuleKey(tree, 'invoicing')?.label).toBe('Facturación');
+      expect(service.diagnoseModule('invoicing', tree).visible).toBe(true);
+    });
+
+    it('la bandeja de solo lectura se llama «Documentos recibidos», no «Facturación»', async () => {
+      permissions$.next(['invoicing:received:read']);
+      setFiscal(fiscalStatus({}));
+      const children = (await filtered()).find((item) => item.label === 'Finanzas')?.children ?? [];
+      const inbox = children.find((child) => child.route === '/admin/invoicing/received-documents');
+      expect(inbox?.label).toBe('Documentos recibidos');
+      expect(children.map((child) => child.label)).not.toContain('Facturación');
+    });
+
+    it('sin permiso fiscal ni propiedad no ve las entradas de configuración; cada permiso abre la suya', async () => {
+      owner = false;
+      setFiscal(fiscalStatus({}));
+      expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos']);
+
+      permissions$.next(['invoicing:write']);
+      setFiscal(fiscalStatus({}));
+      expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos', 'Activar facturación electrónica']);
+
+      permissions$.next(['store:settings:fiscal_status:write']);
+      setFiscal(fiscalStatus({}));
+      expect(childLabels(await filtered(), 'Finanzas')).toEqual([
+        'Gastos',
+        'Asistente fiscal',
         'Activar facturación electrónica',
       ]);
     });
@@ -195,6 +282,7 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
       expect(childLabels(await filtered(), 'Finanzas')).toEqual([
         'Gastos',
         'Impuestos',
+        'Asistente fiscal',
         'Activar facturación electrónica',
       ]);
     });
@@ -219,28 +307,38 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
       ]);
     });
 
-    it('todo activo: los siete hijos menos el asistente de activación', async () => {
-      setFiscal(fiscalStatus({ invoicing: { state: 'ACTIVE' }, accounting: { state: 'LOCKED' }, payroll: { state: 'ACTIVE' } }));
-      expect(childLabels(await filtered(), 'Finanzas')).toEqual(
-        FINANZAS_ORDER.filter((label) => label !== 'Activar facturación electrónica'),
-      );
+    it('todo activo (Pollo Árabe, asistente terminado): los mismos módulos de hoy, sin entradas de configuración', async () => {
+      const done: FiscalWizardStepId[] = ['area_selection', 'legal_data', 'default_taxes'];
+      setFiscal(fiscalStatus({
+        invoicing: { state: 'ACTIVE', completed: done },
+        accounting: { state: 'LOCKED', completed: done },
+        payroll: { state: 'ACTIVE', completed: done },
+      }));
+      expect(childLabels(await filtered(), 'Finanzas')).toEqual([
+        'Gastos',
+        'Impuestos',
+        'Operación fiscal',
+        'Facturación',
+        'Contabilidad',
+        'Nómina',
+      ]);
     });
 
     it('Gastos no depende del wizard: un rol con solo expenses ve Finanzas > Gastos', async () => {
-      visibleModules$.next(['expenses']);
+      setUserKeys(['expenses']);
       setFiscal(null);
       expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos']);
     });
 
     it('Canales sigue la key marketing_social_sales dentro de Configuración', async () => {
       expect(childLabels(await filtered(), 'Configuración')).toContain('Canales');
-      visibleModules$.next(OWNER_KEYS.filter((key) => key !== 'marketing_social_sales'));
+      setUserKeys(OWNER_KEYS.filter((key) => key !== 'marketing_social_sales'));
       expect(childLabels(await filtered(), 'Configuración')).not.toContain('Canales');
     });
 
     it('QUI-1004: Historial de cargas aparece en Configuración con la key settings_general', async () => {
       expect(childLabels(await filtered(), 'Configuración')).toContain('Historial de cargas');
-      visibleModules$.next(OWNER_KEYS.filter((key) => key !== 'settings_general'));
+      setUserKeys(OWNER_KEYS.filter((key) => key !== 'settings_general'));
       expect(childLabels(await filtered(), 'Configuración')).not.toContain('Historial de cargas');
     });
 

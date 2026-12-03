@@ -107,9 +107,19 @@ export interface MenuItem {
    * Inverse of `requiresFiscalArea`: hides the item once the given fiscal area
    * is ACTIVE/LOCKED (present in `AuthFacade.activeFiscalAreas()`). Used by the
    * "Activar facturación electrónica" entry, reachable only while the area is
-   * still being set up.
+   * still being set up. 'any' hides it once at least one fiscal area is active
+   * (the fiscal wizard entry, replaced then by "Operación fiscal").
    */
-  hiddenWhenFiscalAreaActive?: FiscalArea;
+  hiddenWhenFiscalAreaActive?: FiscalArea | 'any';
+  /**
+   * Marks a fiscal setup entry (activation / wizard). The inactive-area panel
+   * filter removes the fiscal keys while the area is not active, which is
+   * exactly when a setup entry must show, so its key is read from the raw
+   * per-app panel_ui instead (industry, store-wide and store-type ceilings
+   * still apply). Only the owner or a user holding one of these permissions
+   * sees it.
+   */
+  fiscalSetupPermissions?: string[];
   /**
    * Narrow read-only route used when the fiscal owner cannot access the full
    * module yet. It never enables the emission module or changes fiscal state.

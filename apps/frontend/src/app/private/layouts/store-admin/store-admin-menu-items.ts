@@ -767,13 +767,27 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         requiredFiscalScope: 'STORE',
       },
       {
+        // Entry to the fiscal wizard while no area is active yet ("Operación
+        // fiscal" takes over afterwards). Same key and permission as the
+        // wizard route (MODULE_ROUTE_ALIASES.settings, fiscalManagementGuard).
+        label: 'Asistente fiscal',
+        icon: 'list-checks',
+        route: '/admin/fiscal/wizard',
+        panelUiKey: 'settings',
+        requiredFiscalScope: 'STORE',
+        hiddenWhenFiscalAreaActive: 'any',
+        fiscalSetupPermissions: ['store:settings:fiscal_status:write'],
+      },
+      {
         label: 'Activar facturación electrónica',
         icon: 'zap',
         route: '/admin/invoicing/activation',
-        // Same panel_ui key as "Facturación" (explicit key, not label-joined).
+        // Same panel_ui key as "Facturación" (explicit key, not label-joined),
+        // read raw: the inactive-area filter drops it while it must show.
         panelUiKey: 'invoicing',
         requiredFiscalScope: 'STORE',
         hiddenWhenFiscalAreaActive: 'invoicing',
+        fiscalSetupPermissions: ['invoicing:write', 'store:settings:fiscal_status:write'],
       },
       {
         label: 'Facturación',

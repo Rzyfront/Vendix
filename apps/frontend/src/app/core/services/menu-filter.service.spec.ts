@@ -638,7 +638,7 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
     expect(result[0]?.children?.map((child) => child.route)).toEqual(['/admin/invoicing/received-documents']);
     expect(service.diagnose(buildTree()[0].children![1]).visible).toBe(true);
     expect(service.isMenuItemVisible(buildTree()[0].children![1])).toBe(true);
-    expect(result[0].children?.[0]).toEqual(jasmine.objectContaining({ label: 'Facturación', _fiscalReadFallbackActive: true, accessAuditOnly: false }) as any);
+    expect(result[0].children?.[0]).toEqual(jasmine.objectContaining({ label: 'Documentos recibidos', panelUiKey: 'invoicing', _fiscalReadFallbackActive: true, accessAuditOnly: false }) as any);
     expect(result[0].children?.[0]?.requiresFiscalArea).toBeUndefined();
     expect(result[0].children?.[0]?.requiredFiscalScope).toBeUndefined();
   });
