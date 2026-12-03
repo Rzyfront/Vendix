@@ -102,7 +102,7 @@ const STATIC_ICONS: Record<VexPresenceState, string> = {
       }
 
       <span
-        class="text-xs font-semibold truncate"
+        class="text-xs font-semibold truncate shrink-0"
         [class]="state() === 'silent' ? 'text-text-secondary' : 'text-text-primary'"
         [attr.role]="live() ? 'status' : null"
         [attr.aria-live]="live() ? 'polite' : null"
@@ -121,7 +121,7 @@ const STATIC_ICONS: Record<VexPresenceState, string> = {
       }
 
       @if (variant() === 'chip' && state() === 'thinking' && chat.stream_progress()) {
-        <span class="text-xs text-text-secondary truncate" aria-hidden="true">
+        <span class="min-w-0 text-xs text-text-secondary truncate" aria-hidden="true">
           · {{ chat.stream_progress() }}
         </span>
       }
