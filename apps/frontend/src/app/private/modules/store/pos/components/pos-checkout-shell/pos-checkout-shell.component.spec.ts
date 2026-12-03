@@ -1107,16 +1107,30 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       quantity: 1, unitPrice: 0, finalPrice: 0, totalPrice: 0, taxAmount: 0,
       ...overrides,
     });
+    // La línea tal como la arma el carrito al agregar (`pos-cart.service.ts`
+    // `addToCart`): desde la ronda 2 anota `sale_unit_dimension`, que decide
+    // si es medible. Sin ella el fixture no era la línea real de 300 g.
     const meat = () =>
       line({
         product: { id: '1', name: 'Carne' },
         quantity: 300,
         sale_unit_code: 'g',
         stock_units_per_sale_unit: 1,
+        sale_unit_dimension: 'mass',
         price_unit_code: 'kg',
         price_unit_quantity: 1000,
       });
     const soda = () => line({ product: { id: '2', name: 'Gaseosa' }, quantity: 2 });
+    // Huevos: stock en "und", vendidos por docena (count, factor 12).
+    const eggs = () =>
+      line({
+        product: { id: '4', name: 'Huevos' },
+        quantity: 24,
+        sale_unit_code: 'docena',
+        stock_units_per_sale_unit: 12,
+        sale_unit_dimension: 'count',
+        price_unit_code: 'und',
+      });
     const render = (items: unknown[], totalItems: number) => {
       fixture.componentRef.setInput('cartState', {
         items, customer: null, summary: { total: 10, itemCount: items.length, totalItems },
@@ -1149,6 +1163,18 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       render([soda(), line({ product: { id: '3', name: 'Pan' }, quantity: 3 })], 5);
       expect(qtyTexts()).toEqual(['x2', 'x3']);
       expect(cantidad()).toBe('5');
+    });
+
+    it('28A: 2 docenas se ven «2 docena» y cuentan sus piezas (Cantidad 24)', () => {
+      render([eggs()], 24);
+      expect(qtyTexts()).toEqual(['2 docena']);
+      expect(cantidad()).toBe('24');
+    });
+
+    it('28A: 300 g + 2 docenas + 2 gaseosas: Cantidad 27 (1 + 24 + 2)', () => {
+      render([meat(), eggs(), soda()], 326);
+      expect(qtyTexts()).toEqual(['300 g', '2 docena', 'x2']);
+      expect(cantidad()).toBe('27');
     });
   });
 
