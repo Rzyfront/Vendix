@@ -213,7 +213,18 @@ export class StoreQueryDto {
 
   @IsOptional()
   @IsBoolean()
-  @Type(() => Boolean)
+  // `@Type(() => Boolean)` convertía el texto "false" en `true` (el constructor
+  // Boolean de cualquier cadena no vacía es `true`), así que el filtro
+  // «Inactiva» no filtraba. Se interpreta el texto explícitamente.
+  @Transform(({ value }) => {
+    if (typeof value === 'boolean') return value;
+    if (typeof value === 'string') {
+      const normalized = value.trim().toLowerCase();
+      if (['true', '1', 'si', 'sí'].includes(normalized)) return true;
+      if (['false', '0', 'no'].includes(normalized)) return false;
+    }
+    return value;
+  })
   is_active?: boolean;
 }
 
@@ -273,7 +284,17 @@ export class AdminStoreQueryDto {
 
   @IsOptional()
   @IsBoolean()
-  @Type(() => Boolean)
+  // Mismo caso que arriba: "false" llegaba como `true` y el filtro «Inactiva»
+  // del listado de tiendas de la organización no filtraba.
+  @Transform(({ value }) => {
+    if (typeof value === 'boolean') return value;
+    if (typeof value === 'string') {
+      const normalized = value.trim().toLowerCase();
+      if (['true', '1', 'si', 'sí'].includes(normalized)) return true;
+      if (['false', '0', 'no'].includes(normalized)) return false;
+    }
+    return value;
+  })
   is_active?: boolean;
 
   @IsOptional()
