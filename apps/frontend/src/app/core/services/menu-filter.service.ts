@@ -51,6 +51,10 @@ import {
   type FiscalArea,
   type FiscalStageRouteGate,
 } from '../models/fiscal-status.model';
+import {
+  FISCAL_MANAGEMENT_PERMISSIONS,
+  FISCAL_MANAGEMENT_TRUSTED_ROLES,
+} from '../guards/fiscal-management.guard';
 
 /**
  * Terminal garantizado de la cadena de fallback "primer módulo activo".
@@ -760,12 +764,34 @@ export class MenuFilterService {
 
   /**
    * Fiscal setup entries (`fiscalSetupPermissions`): only the owner or a user
-   * holding one of the listed permissions may see them.
+   * holding one of the listed permissions may see them. An entry gated by the
+   * fiscal management permission (the wizard) also trusts the roles of
+   * `fiscalManagementGuard`, the guard of its route.
    */
   private canSeeFiscalSetup(item: MenuItem, hasPermission: (permission: string) => boolean): boolean {
     const permissions = item.fiscalSetupPermissions;
     if (!permissions) return true;
-    return this.authFacade.isOwner() || permissions.some(hasPermission);
+    if (this.authFacade.isOwner() || permissions.some(hasPermission)) return true;
+    return (
+      permissions.some((permission) => FISCAL_MANAGEMENT_PERMISSIONS.includes(permission)) &&
+      this.authFacade.hasAnyRole(FISCAL_MANAGEMENT_TRUSTED_ROLES)
+    );
+  }
+
+  /**
+   * Keys read from the raw per-app panel_ui for a fiscal setup screen. The
+   * inactive-area filter drops the fiscal keys precisely while their setup
+   * screens must open, so a menu setup entry (`fiscalSetupPermissions`) and
+   * any item whose route is a setup screen of `FISCAL_STAGE_ROUTE_GATES` (the
+   * catalog item `panelUiGuard` diagnoses for `/admin/invoicing/activation`)
+   * also accept the raw keys, plus the key of the module they set up: the
+   * same key the sidebar entry uses, so the menu and the URL guard agree.
+   */
+  private fiscalSetupRawKeys(item: MenuItem, moduleKeys: string[]): string[] {
+    if (item.fiscalSetupPermissions) return moduleKeys;
+    const gate = item.route ? fiscalStageGateForUrl(item.route) : null;
+    if (!gate || !isFiscalStageSetupUrl(gate, item.route!)) return [];
+    return [...moduleKeys, ...this.resolveKeysForRoute(gate.route)];
   }
 
   /**
@@ -1371,12 +1397,14 @@ export class MenuFilterService {
       // la restricción UX para que el owner nunca aterrice en "sin módulos"
       // ni tenga que mantener su propio `panel_ui`. Coherente con
       // `mergePanelUiSoft` que ya rellena defaults para roles privilegiados.
-      const rawUserPanel = menuItem.fiscalSetupPermissions
+      const rawSetupKeys = this.fiscalSetupRawKeys(menuItem, moduleKeys);
+      const rawUserPanel = rawSetupKeys.length
         ? (this.authFacade.currentAppPanelUi() as Record<string, boolean> | null | undefined)
         : null;
       if (
         !this.authFacade.isOwner() &&
-        !moduleKeys.some((key) => this.isUserModuleVisible(key) || rawUserPanel?.[key] === true)
+        !moduleKeys.some((key) => this.isUserModuleVisible(key)) &&
+        !rawSetupKeys.some((key) => rawUserPanel?.[key] === true)
       ) {
         return {
           visible: false,

@@ -787,7 +787,9 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         panelUiKey: 'invoicing',
         requiredFiscalScope: 'STORE',
         hiddenWhenFiscalAreaActive: 'invoicing',
-        fiscalSetupPermissions: ['invoicing:write', 'store:settings:fiscal_status:write'],
+        // The screen reads and saves through `invoicing:read`/`invoicing:write`
+        // endpoints (dian-config): the fiscal status permission alone would 403.
+        fiscalSetupPermissions: ['invoicing:write'],
       },
       {
         label: 'Facturación',
