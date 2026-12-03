@@ -9,6 +9,7 @@ import { ChartComponent } from '../../../../shared/components/chart/chart.compon
 import { IconComponent } from '../../../../shared/components/icon/icon.component';
 import { EmptyStateComponent } from '../../../../shared/components/empty-state/empty-state.component';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
+import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { OptionsDropdownComponent } from '../../../../shared/components/options-dropdown/options-dropdown.component';
 import { FilterConfig, FilterValues, HeaderPinConfig } from '../../../../shared/components/options-dropdown/options-dropdown.interfaces';
@@ -655,8 +656,17 @@ export class DashboardComponent {
           this.profitLoss.set(response.data);
           this.loading.set(false);
         },
-        error: () => {
-          this.toastService.error('Error al cargar el resumen');
+        error: (err: unknown) => {
+          // QUI-1018: un 400 de validación (p. ej. rango invertido) trae su
+          // motivo en `details.validationErrors`; se muestra ese texto en vez
+          // del genérico para que el dueño sepa qué corregir.
+          const parsed = parseApiError(err);
+          const [reason] =
+            parsed.errorCode === 'SYS_VALIDATION_001' &&
+            Array.isArray(parsed.details?.validationErrors)
+              ? (parsed.details.validationErrors as string[])
+              : [];
+          this.toastService.error(reason || 'Error al cargar el resumen');
           this.loading.set(false);
         },
       });
