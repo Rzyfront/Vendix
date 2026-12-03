@@ -208,7 +208,13 @@ export class AuthService {
         return normalizedEnv === 'VENDIX_ADMIN';
       case 'admin':
       case 'owner':
-        return normalizedEnv === 'ORG_ADMIN' || normalizedEnv === 'STORE_ADMIN';
+        // API_PARTNER_ADMIN: app del aliado (Vendix Factura API). El backend
+        // solo la entrega a organizaciones API_PARTNER (S14).
+        return (
+          normalizedEnv === 'ORG_ADMIN' ||
+          normalizedEnv === 'STORE_ADMIN' ||
+          normalizedEnv === 'API_PARTNER_ADMIN'
+        );
       case 'manager':
       case 'employee':
         return normalizedEnv === 'STORE_ADMIN';

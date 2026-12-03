@@ -1,7 +1,8 @@
 export const environment = {
-  // Panel del aliado (plan API). Vacío: aún no existe y el paso «Elige tu plan»
-  // muestra «Tu panel de aliado estará disponible pronto».
-  partnerPanelUrl: '',
+  // Panel del aliado (plan API, app API_PARTNER_ADMIN): «Entrar al panel de
+  // aliado» del paso «Elige tu plan» abre esta ruta (K11). Vacío = aviso
+  // «Tu panel de aliado estará disponible pronto».
+  partnerPanelUrl: '/admin',
   production: true,
   apiUrl: 'https://api.vendix.online/api',
   vendixDomain: 'vendix.online',

@@ -42,6 +42,8 @@ export class NavigationService {
         return '/';
       case AppEnvironment.STORE_DELIVERY:
         return '/repartos';
+      case AppEnvironment.API_PARTNER_ADMIN:
+        return '/admin';
       default:
         return '/';
     }
