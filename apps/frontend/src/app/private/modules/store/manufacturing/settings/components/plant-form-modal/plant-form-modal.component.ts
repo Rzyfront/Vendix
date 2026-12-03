@@ -18,6 +18,8 @@ import {
   IconComponent,
   InputComponent,
   ModalComponent,
+  MultiSelectorComponent,
+  MultiSelectorOption,
   SelectorComponent,
   SelectorOption,
   ToastService,
@@ -36,12 +38,21 @@ import {
 
 /**
  * QUI-1013 — create or edit a production plant: name, input location,
- * finished-goods location and an optional manager.
+ * finished-goods location, an optional manager and (QUI-1013 fase 2) the
+ * people with access to the plant.
  */
 @Component({
   selector: 'app-plant-form-modal',
   standalone: true,
-  imports: [ReactiveFormsModule, ModalComponent, InputComponent, SelectorComponent, ButtonComponent, IconComponent],
+  imports: [
+    ReactiveFormsModule,
+    ModalComponent,
+    InputComponent,
+    SelectorComponent,
+    MultiSelectorComponent,
+    ButtonComponent,
+    IconComponent,
+  ],
   template: `
     <app-modal
       [(isOpen)]="isOpen"
@@ -80,6 +91,13 @@ import {
           placeholder="Sin responsable"
           [options]="managerOptions()"
           [searchable]="true"
+        />
+        <app-multi-selector
+          formControlName="user_ids"
+          label="Personas con acceso (opcional)"
+          placeholder="Todo el equipo"
+          helpText="Quien tenga plantas asignadas solo ve y trabaja las órdenes y sesiones de esas plantas. Sin asignar, ve todas. Dueño y administradores ven todas."
+          [options]="userOptions()"
         />
       </form>
 
@@ -130,11 +148,24 @@ export class PlantFormModalComponent {
     return options;
   });
 
+  /** Team members for «Personas con acceso»; current ones stay listed beyond the first 50. */
+  readonly userOptions = computed<MultiSelectorOption[]>(() => {
+    const options: MultiSelectorOption[] = [];
+    const seen = new Set<number>();
+    for (const u of [...(this.plant()?.users ?? []), ...(this.managers() ?? [])]) {
+      if (seen.has(u.id)) continue;
+      seen.add(u.id);
+      options.push({ value: u.id, label: managerName(u) ?? `Usuario #${u.id}` });
+    }
+    return options;
+  });
+
   readonly form = this.fb.nonNullable.group({
     name: this.fb.nonNullable.control(''),
     input_location_id: this.fb.nonNullable.control<number | string | null>(null),
     output_location_id: this.fb.nonNullable.control<number | string | null>(null),
     manager_user_id: this.fb.nonNullable.control<number | string | null>(null),
+    user_ids: this.fb.nonNullable.control<(number | string)[]>([]),
   });
 
   constructor() {

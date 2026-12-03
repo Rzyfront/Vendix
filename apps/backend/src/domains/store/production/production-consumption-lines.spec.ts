@@ -389,6 +389,8 @@ describe('ProductionOrdersService.findDaySupplies (S4)', () => {
   beforeEach(() => {
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue(ctx as any);
     prisma = {
+      // QUI-1013 fase 2: the user has no plant assigned → sees every plant.
+      manufacturing_plant_users: { findMany: jest.fn().mockResolvedValue([]) },
       production_orders: {
         findMany: jest.fn().mockResolvedValue([
           // completed, A consumed above plan

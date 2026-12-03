@@ -104,6 +104,49 @@ describe('ProductionOrdersService.findDay (QUI-996)', () => {
     expect(prisma.production_orders.findMany.mock.calls[0][0].where).not.toHaveProperty('plant_id');
   });
 
+  describe('QUI-1013 fase 2: operario asignado a plantas', () => {
+    beforeEach(() => {
+      prisma.manufacturing_plant_users = {
+        findMany: jest.fn().mockResolvedValue([{ plant_id: 3 }]),
+      };
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        store_id: 1,
+        organization_id: 9,
+        user_id: 40,
+        roles: ['employee'],
+      });
+    });
+
+    it('Planta: sin plant_id solo ve el día de sus plantas (lista y resumen)', async () => {
+      await service.findDay({ date: '2026-11-10' }, 'plant');
+      expect(prisma.production_orders.findMany.mock.calls[0][0].where.plant_id).toEqual({ in: [3] });
+      expect(prisma.production_orders.groupBy.mock.calls[0][0].where.plant_id).toEqual({ in: [3] });
+    });
+
+    it('Planta: pedir otra planta responde MFG_PLANT_ACCESS_DENIED', async () => {
+      await expect(service.findDay({ date: '2026-11-10', plant_id: 4 }, 'plant')).rejects.toMatchObject({
+        errorCode: 'MFG_PLANT_ACCESS_DENIED',
+      });
+      expect(prisma.production_orders.findMany).not.toHaveBeenCalled();
+    });
+
+    it('Producción (cocina) no cambia: no filtra por planta', async () => {
+      await service.findDay({ date: '2026-11-10' }, 'kitchen');
+      expect(prisma.production_orders.findMany.mock.calls[0][0].where).not.toHaveProperty('plant_id');
+      expect(prisma.manufacturing_plant_users.findMany).not.toHaveBeenCalled();
+    });
+
+    it('el dueño ve todas las plantas aunque esté asignado', async () => {
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        store_id: 1,
+        user_id: 40,
+        roles: ['owner'],
+      });
+      await service.findDay({ date: '2026-11-10' }, 'plant');
+      expect(prisma.production_orders.findMany.mock.calls[0][0].where).not.toHaveProperty('plant_id');
+    });
+  });
+
   describe('cada pantalla ve solo lo suyo (cocina vs planta)', () => {
     it('Producción (kitchen) filters list, summary and supplies to kitchen orders', async () => {
       prisma.production_orders.findMany.mockResolvedValue([]);

@@ -973,6 +973,8 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     eventEmitter = { emit: jest.fn() };
     orderStockCommit = { commitOrderLines: jest.fn().mockResolvedValue({ totalCost: 0, committedItemCount: 1 }) };
     prismaMock = {
+      // QUI-1013 fase 2: the user has no plant assigned → sees every plant.
+      manufacturing_plant_users: { findMany: jest.fn().mockResolvedValue([]) },
       production_order_lines: { findMany: jest.fn().mockResolvedValue([]) },
       production_orders: { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn().mockResolvedValue(0), aggregate: jest.fn() },
       orders: { findFirst: jest.fn() },
@@ -1013,6 +1015,18 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     expect(stock.updateStock).not.toHaveBeenCalled();
     expect(stock.reserveStock).not.toHaveBeenCalled();
     expect(eventEmitter.emit).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1013 fase 2: una orden de Planta de otra planta da 403 al operario asignado; la de cocina (sin planta) no cambia', async () => {
+    prismaMock.manufacturing_plant_users.findMany.mockResolvedValue([{ plant_id: 3 }]);
+    prismaMock.production_orders.findFirst.mockResolvedValue(linkedOrder({ plant_id: 5 }));
+    await expect(service.findOne(100)).rejects.toMatchObject({ errorCode: 'MFG_PLANT_ACCESS_DENIED' });
+
+    prismaMock.production_orders.findFirst.mockResolvedValue(linkedOrder({ plant_id: 3 }));
+    await expect(service.findOne(100)).resolves.toMatchObject({ id: 100 });
+
+    prismaMock.production_orders.findFirst.mockResolvedValue(linkedOrder({ plant_id: null }));
+    await expect(service.findOne(100)).resolves.toMatchObject({ id: 100 });
   });
 
   it('linked completion is not forced into whole recipe batches (yield 10, sold 3)', async () => {

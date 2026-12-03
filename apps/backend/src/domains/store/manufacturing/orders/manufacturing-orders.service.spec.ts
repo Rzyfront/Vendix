@@ -91,6 +91,8 @@ describe('ManufacturingOrdersService', () => {
       inventory_locations: { findFirst: jest.fn().mockResolvedValue({ id: 3 }) },
       // QUI-1013: no plant row unless a test sets one.
       manufacturing_plants: { findFirst: jest.fn().mockResolvedValue(null) },
+      // QUI-1013 fase 2: no plant assigned to the user unless a test says so.
+      manufacturing_plant_users: { findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn(async (cb: any) => cb(tx)),
     };
     production = {
@@ -634,6 +636,77 @@ describe('ManufacturingOrdersService', () => {
     it('works without an emitter (previous behavior)', async () => {
       order = baseOrder({ status: 'draft' });
       await expect(service.release(1)).resolves.toBeDefined();
+    });
+  });
+
+  describe('acceso por planta (QUI-1013 fase 2)', () => {
+    const asOperator = (plantIds: number[], roles = ['employee']) => {
+      jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ store_id: 1, organization_id: 1, user_id: 42, roles } as any);
+      prisma.manufacturing_plant_users.findMany.mockResolvedValue(
+        plantIds.map((plant_id) => ({ plant_id })),
+      );
+    };
+
+    it('operario asignado a la planta 3: el listado sin filtro solo trae órdenes de la planta 3', async () => {
+      asOperator([3]);
+      await service.findAll({} as any);
+      const where = prisma.production_orders.findMany.mock.calls[0][0].where;
+      expect(where.plant_id).toEqual({ in: [3] });
+      expect(prisma.production_orders.count.mock.calls[0][0].where.plant_id).toEqual({ in: [3] });
+      expect(prisma.manufacturing_plant_users.findMany).toHaveBeenCalledWith({
+        where: { store_id: 1, user_id: 42 },
+        select: { plant_id: true },
+      });
+    });
+
+    it('operario asignado a la planta 3: pedir la planta 4 → 403 y no se consulta nada', async () => {
+      asOperator([3]);
+      await expect(service.findAll({ plant_id: 4 } as any)).rejects.toMatchObject({
+        errorCode: 'MFG_PLANT_ACCESS_DENIED',
+      });
+      expect(prisma.production_orders.findMany).not.toHaveBeenCalled();
+      await service.findAll({ plant_id: 3 } as any);
+      expect(prisma.production_orders.findMany.mock.calls[0][0].where.plant_id).toBe(3);
+    });
+
+    it('operario asignado a la planta 3: abrir, editar o mover una orden de otra planta → 403', async () => {
+      asOperator([3]);
+      order = baseOrder({ plant_id: 4, status: 'released' });
+      await expect(service.findOne(1)).rejects.toMatchObject({ errorCode: 'MFG_PLANT_ACCESS_DENIED' });
+      await expect(service.update(1, { notes: 'x' })).rejects.toMatchObject({
+        errorCode: 'MFG_PLANT_ACCESS_DENIED',
+      });
+      await expect(service.cancel(1)).rejects.toMatchObject({ errorCode: 'MFG_PLANT_ACCESS_DENIED' });
+      await expect(service.shortages(1)).rejects.toMatchObject({ errorCode: 'MFG_PLANT_ACCESS_DENIED' });
+      expect(tx.production_orders.update).not.toHaveBeenCalled();
+      expect(tx.production_orders.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('operario restringido no ve órdenes sin planta; las de su planta sí', async () => {
+      asOperator([3]);
+      order = baseOrder({ plant_id: null });
+      await expect(service.findOne(1)).rejects.toMatchObject({ errorCode: 'MFG_PLANT_ACCESS_DENIED' });
+      order = baseOrder({ plant_id: 3 });
+      await expect(service.findOne(1)).resolves.toMatchObject({ id: 1 });
+    });
+
+    it('usuario sin asignación: listado y detalle como hoy (sin filtro de planta)', async () => {
+      asOperator([]);
+      await service.findAll({} as any);
+      expect(prisma.production_orders.findMany.mock.calls[0][0].where).not.toHaveProperty('plant_id');
+      order = baseOrder({ plant_id: 4 });
+      await expect(service.findOne(1)).resolves.toMatchObject({ id: 1 });
+    });
+
+    it('dueño o administrador asignado a una planta ve todas sin leer asignaciones', async () => {
+      asOperator([3], ['admin']);
+      await service.findAll({} as any);
+      expect(prisma.production_orders.findMany.mock.calls[0][0].where).not.toHaveProperty('plant_id');
+      order = baseOrder({ plant_id: 4 });
+      await expect(service.findOne(1)).resolves.toMatchObject({ id: 1 });
+      expect(prisma.manufacturing_plant_users.findMany).not.toHaveBeenCalled();
     });
   });
 });

@@ -205,6 +205,7 @@ model users {
   layaway_payments_received layaway_payments[] @relation("layaway_payment_received_by")
   // QUI-1013: plants this user is the manager of (optional).
   manufacturing_plants_managed manufacturing_plants[] @relation("manufacturing_plants_manager")
+  manufacturing_plant_access   manufacturing_plant_users[] @relation("manufacturing_plant_users_user")
 
   // Bank Reconciliation & Advanced Accounting
   bank_reconciliations_created      bank_reconciliations[]        @relation("bank_reconciliations_created_by")
@@ -1144,6 +1145,7 @@ model stores {
   cash_register_sessions  cash_register_sessions[]  @relation("cash_register_sessions_store")
   kds                     kds[]
   kds_sessions            kds_sessions[]            @relation("kds_sessions_store")
+  manufacturing_plant_users manufacturing_plant_users[] @relation("manufacturing_plant_users_store")
   production_sessions     production_sessions[]     @relation("production_sessions_store")
   cash_register_movements cash_register_movements[]
 
@@ -14017,9 +14019,30 @@ model manufacturing_plants {
   products_produced products[]           @relation("products_production_plant")
   production_sessions production_sessions[]
   pending_production_consumption inventory_transactions[] @relation("inventory_transactions_production_plant")
+  assigned_users     manufacturing_plant_users[]
 
   @@unique([store_id, name])
   @@index([store_id, is_active])
+}
+
+/// QUI-1013 fase 2 — personas con acceso a una planta. Un usuario con al menos
+/// una fila solo ve y trabaja las órdenes y sesiones de SUS plantas; sin filas
+/// ve todas (comportamiento anterior). Dueño/administrador ve todas siempre.
+/// Se reemplaza el conjunto completo al guardar la planta; nunca se edita fila a fila.
+model manufacturing_plant_users {
+  id         Int       @id @default(autoincrement())
+  store_id   Int
+  plant_id   Int
+  user_id    Int
+  created_by Int?
+  created_at DateTime? @default(now()) @db.Timestamp(6)
+
+  store stores               @relation("manufacturing_plant_users_store", fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  plant manufacturing_plants @relation(fields: [plant_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  user  users                @relation("manufacturing_plant_users_user", fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([plant_id, user_id])
+  @@index([store_id, user_id])
 }
 
 enum production_session_status_enum {

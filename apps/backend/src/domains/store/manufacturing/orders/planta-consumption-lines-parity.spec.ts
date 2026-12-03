@@ -83,6 +83,8 @@ function makeWorld(initialLines: any[], orderOver: Record<string, unknown> = {})
     },
     production_order_lines: lines,
     inventory_locations: { findFirst: jest.fn(async () => ({ id: 1 })) },
+    // QUI-1013 fase 2: no plant assigned to the user → sees every plant.
+    manufacturing_plant_users: { findMany: jest.fn(async () => []) },
     $transaction: jest.fn(async (cb: any) => cb(tx)),
   };
   const validator = {

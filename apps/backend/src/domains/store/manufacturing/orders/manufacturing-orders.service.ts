@@ -15,6 +15,11 @@ import { ManufacturingSettingsService } from '../settings/manufacturing-settings
 import type { ManufacturingSettingsView } from '../settings/manufacturing-settings.service';
 import { ManufacturingPlantsService } from '../plants/manufacturing-plants.service';
 import { findPlantLocations, type PlantLocations } from '../plants/plant-resolution.util';
+import {
+  assertPlantAccess,
+  plantAccessWhere,
+  resolvePlantAccess,
+} from '../plants/plant-access.util';
 import { OrderSequenceService } from './order-sequence.service';
 import { productionSiteWhere } from '../../production/production-site.util';
 import {
@@ -141,6 +146,9 @@ export class ManufacturingOrdersService {
     if (!order) {
       throw new VendixHttpException(ErrorCodes.MFG_ORDER_NOT_FOUND);
     }
+    // QUI-1013 fase 2: every by-id read and action goes through here, so an
+    // operator assigned to plants only reaches the orders of those plants.
+    assertPlantAccess(await resolvePlantAccess(this.prisma), order.plant_id);
     return order;
   }
 
@@ -184,13 +192,18 @@ export class ManufacturingOrdersService {
       search,
     } = query ?? {};
 
+    // QUI-1013 fase 2: an operator assigned to plants only lists those plants;
+    // asking for another plant is a 403, not an empty list.
+    const access = await resolvePlantAccess(this.prisma);
+    if (plant_id) assertPlantAccess(access, plant_id);
+
     const where: Prisma.production_ordersWhereInput = {
       order_number: { not: null },
       // Planta never lists kitchen orders (sales made in Producción).
       AND: [productionSiteWhere('plant')],
       ...(status && { status }),
       ...(product_id && { product_id }),
-      ...(plant_id && { plant_id }),
+      ...(plant_id ? { plant_id } : plantAccessWhere(access)),
       ...((date_from || date_to) && {
         created_at: {
           ...(date_from && { gte: new Date(date_from) }),

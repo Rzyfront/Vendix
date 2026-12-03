@@ -1,4 +1,7 @@
 import {
+  ArrayMaxSize,
+  ArrayUnique,
+  IsArray,
   IsBoolean,
   IsInt,
   IsNotEmpty,
@@ -41,6 +44,20 @@ export class CreateManufacturingPlantDto {
   @IsInt()
   @IsPositive()
   manager_user_id?: number | null;
+
+  /**
+   * QUI-1013 fase 2 — people who may see and work this plant. Omitted: the
+   * assignments are not touched. `[]`: nobody is assigned (whoever has no
+   * plant assigned sees every plant, as before).
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ArrayUnique()
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @IsPositive({ each: true })
+  user_ids?: number[];
 }
 
 export class UpdateManufacturingPlantDto {
@@ -78,6 +95,20 @@ export class UpdateManufacturingPlantDto {
     typeof value === 'string' ? value === 'true' : value,
   )
   is_active?: boolean;
+
+  /**
+   * QUI-1013 fase 2 — people who may see and work this plant. Omitted: the
+   * assignments are not touched. `[]`: nobody is assigned (whoever has no
+   * plant assigned sees every plant, as before).
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ArrayUnique()
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @IsPositive({ each: true })
+  user_ids?: number[];
 }
 
 export class ManufacturingPlantQueryDto {

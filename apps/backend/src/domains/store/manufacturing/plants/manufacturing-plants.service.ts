@@ -5,6 +5,11 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { findDefaultPlantId } from './plant-resolution.util';
 import {
+  assertPlantAccess,
+  plantAccessWhere,
+  resolvePlantAccess,
+} from './plant-access.util';
+import {
   CreateManufacturingPlantDto,
   ManufacturingPlantManagersQueryDto,
   ManufacturingPlantQueryDto,
@@ -23,7 +28,23 @@ const PLANT_INCLUDE = {
   input_location: { select: { id: true, name: true, code: true } },
   output_location: { select: { id: true, name: true, code: true } },
   manager: { select: { id: true, first_name: true, last_name: true } },
+  // QUI-1013 fase 2 — people with access to the plant.
+  assigned_users: {
+    select: { user: { select: { id: true, first_name: true, last_name: true } } },
+    orderBy: { user_id: 'asc' },
+  },
 } satisfies Prisma.manufacturing_plantsInclude;
+
+type PlantUser = { id: number; first_name: string | null; last_name: string | null };
+
+/** `assigned_users` rows → `users` (people with access) + `user_count`. */
+function withPlantUsers<T extends { assigned_users?: Array<{ user: PlantUser }> }>(
+  plant: T,
+): Omit<T, 'assigned_users'> & { users: PlantUser[]; user_count: number } {
+  const { assigned_users, ...rest } = plant;
+  const users = (assigned_users ?? []).map((a) => a.user);
+  return { ...rest, users, user_count: users.length };
+}
 
 /** Staff only: a user whose only role is `customer` is never a plant manager. */
 const STAFF_USER_WHERE = {
@@ -57,8 +78,13 @@ export class ManufacturingPlantsService {
   // ------------------------------------------------------------------- read
   async findAll(query?: ManufacturingPlantQueryDto) {
     this.requireStoreId();
+    // QUI-1013 fase 2: a user assigned to plants only lists those plants.
+    const access = await resolvePlantAccess(this.prisma);
     const plants = await this.prisma.manufacturing_plants.findMany({
-      where: query?.include_inactive ? {} : { is_active: true },
+      where: {
+        ...(query?.include_inactive ? {} : { is_active: true }),
+        ...plantAccessWhere(access, 'id'),
+      },
       orderBy: { id: 'asc' },
       include: {
         ...PLANT_INCLUDE,
@@ -71,7 +97,7 @@ export class ManufacturingPlantsService {
     const active = plants.filter((p) => p.is_active);
     const defaultId = (active.find((p) => p.is_default) ?? active[0])?.id ?? null;
     return plants.map(({ _count, ...p }) => ({
-      ...p,
+      ...withPlantUsers(p),
       is_default: p.id === defaultId,
       is_main: p.id === defaultId,
       product_count: _count?.products_produced ?? 0,
@@ -85,7 +111,8 @@ export class ManufacturingPlantsService {
       include: PLANT_INCLUDE,
     });
     if (!plant) throw new VendixHttpException(ErrorCodes.MFG_PLANT_NOT_FOUND);
-    return plant;
+    assertPlantAccess(await resolvePlantAccess(this.prisma), plant.id);
+    return withPlantUsers(plant);
   }
 
   /** Active staff of the store for the "Responsable" picker. */
@@ -131,6 +158,44 @@ export class ManufacturingPlantsService {
     if (!member) throw new VendixHttpException(ErrorCodes.MFG_PLANT_INVALID_MANAGER);
   }
 
+  /** Every id must be active staff of the store (same rule as the manager). */
+  private async assertPlantUsers(user_ids: number[] | undefined): Promise<void> {
+    if (!user_ids?.length) return;
+    const ids = [...new Set(user_ids)];
+    const members = await this.prisma.store_users.findMany({
+      where: { user_id: { in: ids }, user: STAFF_USER_WHERE },
+      select: { user_id: true },
+    });
+    const found = new Set(members.map((m) => m.user_id));
+    if (ids.some((id) => !found.has(id))) {
+      throw new VendixHttpException(ErrorCodes.MFG_PLANT_INVALID_USER);
+    }
+  }
+
+  /**
+   * Replaces the people with access to the plant by `user_ids` (validated
+   * before). Removes only this plant's rows that are no longer listed.
+   */
+  private async replacePlantUsers(
+    store_id: number,
+    plant_id: number,
+    user_ids: number[],
+  ): Promise<void> {
+    const ids = [...new Set(user_ids)];
+    const created_by = RequestContextService.getContext()?.user_id ?? null;
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await tx.manufacturing_plant_users.deleteMany({
+        where: { store_id, plant_id, user_id: { notIn: ids } },
+      });
+      if (ids.length > 0) {
+        await tx.manufacturing_plant_users.createMany({
+          data: ids.map((user_id) => ({ store_id, plant_id, user_id, created_by })),
+          skipDuplicates: true,
+        });
+      }
+    });
+  }
+
   /** Names are unique per store, case-insensitively (the DB index is case-sensitive). */
   private async assertUniqueName(name: string, exceptId?: number): Promise<void> {
     const clash = await this.prisma.manufacturing_plants.findFirst({
@@ -160,6 +225,7 @@ export class ManufacturingPlantsService {
     await this.assertLocation(dto.input_location_id);
     await this.assertLocation(dto.output_location_id);
     await this.assertManager(dto.manager_user_id);
+    await this.assertPlantUsers(dto.user_ids);
 
     try {
       const created = await this.prisma.manufacturing_plants.create({
@@ -173,6 +239,9 @@ export class ManufacturingPlantsService {
         },
         select: { id: true },
       });
+      if (dto.user_ids?.length) {
+        await this.replacePlantUsers(store_id, created.id, dto.user_ids);
+      }
       return this.findOne(created.id);
     } catch (error) {
       this.rethrowDuplicate(error);
@@ -186,6 +255,7 @@ export class ManufacturingPlantsService {
     await this.assertLocation(dto.input_location_id);
     await this.assertLocation(dto.output_location_id);
     await this.assertManager(dto.manager_user_id);
+    await this.assertPlantUsers(dto.user_ids);
 
     const deactivating = dto.is_active === false && plant.is_active;
     if (deactivating) {
@@ -231,6 +301,9 @@ export class ManufacturingPlantsService {
     } catch (error) {
       this.rethrowDuplicate(error);
     }
+    if (dto.user_ids !== undefined) {
+      await this.replacePlantUsers(store_id, id, dto.user_ids);
+    }
     return this.findOne(id);
   }
 
@@ -265,9 +338,14 @@ export class ManufacturingPlantsService {
    * - none and exactly one active plant → that plant (no extra step);
    * - none and no plant → `null` (store keeps today's settings defaults);
    * - none and several active plants → `MFG_PLANT_REQUIRED`.
+   *
+   * QUI-1013 fase 2: a user assigned to plants only creates orders in them —
+   * an explicit plant of someone else → `MFG_PLANT_ACCESS_DENIED`; without
+   * `plant_id`, only their active plants count (one → that one).
    */
   async resolveForOrder(plant_id?: number | null): Promise<number | null> {
     this.requireStoreId();
+    const access = await resolvePlantAccess(this.prisma);
     if (plant_id != null) {
       const plant = await this.prisma.manufacturing_plants.findFirst({
         where: { id: plant_id },
@@ -275,15 +353,21 @@ export class ManufacturingPlantsService {
       });
       if (!plant) throw new VendixHttpException(ErrorCodes.MFG_PLANT_NOT_FOUND);
       if (!plant.is_active) throw new VendixHttpException(ErrorCodes.MFG_PLANT_INACTIVE);
+      assertPlantAccess(access, plant.id);
       return plant.id;
     }
     const active = await this.prisma.manufacturing_plants.findMany({
-      where: { is_active: true },
+      where: { is_active: true, ...plantAccessWhere(access, 'id') },
       orderBy: { id: 'asc' },
       select: { id: true },
       take: 2,
     });
-    if (active.length === 0) return null;
+    if (active.length === 0) {
+      // A restricted user never creates an order without plant: they could
+      // not see it afterwards.
+      if (access.restricted) throw new VendixHttpException(ErrorCodes.MFG_PLANT_ACCESS_DENIED);
+      return null;
+    }
     if (active.length === 1) return active[0].id;
     throw new VendixHttpException(ErrorCodes.MFG_PLANT_REQUIRED);
   }
