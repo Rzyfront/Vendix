@@ -267,6 +267,29 @@
               <app-icon name="pencil" size="11" class="text-text-secondary"></app-icon>
             }
           </button>
+          <!-- Estado de producción de la orden (antes, barra dentro de
+               «Ítems de la Orden»). Desde sm va en esta fila; en celular la
+               fila no tiene espacio y va como segunda línea de la franja. -->
+          @if (productionStatusLabel(); as productionLabel) {
+            <span class="hidden sm:block w-px h-3.5 bg-border"></span>
+            <app-tooltip [content]="'Producción de la orden: ' + productionLabel" color="default" size="sm" class="hidden sm:inline-block">
+              <span
+                tabindex="0"
+                class="flex items-center gap-1.5 font-medium whitespace-nowrap"
+                [class.text-primary]="orderData.production_status === 'completed'"
+                [class.text-text-primary]="orderData.production_status !== 'completed'"
+                [attr.aria-label]="productionLabel"
+                data-testid="production-status"
+              >
+                <app-icon
+                  [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
+                  size="14"
+                  [class.text-text-secondary]="orderData.production_status !== 'completed'"
+                ></app-icon>
+                <span>{{ productionLabel }}</span>
+              </span>
+            </app-tooltip>
+          }
           <!-- T10 B2 — la sección "Mesa" sólo aparece en tiendas restaurante
                Y si la orden trae sesión de mesa. Hoy se pintaba con sólo
                `tableName()`, sin preguntar la industria: una orden anómala
@@ -320,6 +343,27 @@
             </div>
           }
         </div>
+        <!-- Celular: el estado de producción, como segunda línea de la franja. -->
+        @if (productionStatusLabel(); as productionLabel) {
+          <div class="sm:hidden flex items-center gap-2.5 mt-1 pt-1 border-t border-border text-[11px]">
+            <app-tooltip [content]="'Producción de la orden: ' + productionLabel" color="default" size="sm">
+              <span
+                tabindex="0"
+                class="flex items-center gap-1.5 font-medium whitespace-nowrap"
+                [class.text-primary]="orderData.production_status === 'completed'"
+                [class.text-text-primary]="orderData.production_status !== 'completed'"
+                data-testid="production-status-mobile"
+              >
+                <app-icon
+                  [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
+                  size="14"
+                  [class.text-text-secondary]="orderData.production_status !== 'completed'"
+                ></app-icon>
+                <span>{{ productionLabel }}</span>
+              </span>
+            </app-tooltip>
+          </div>
+        }
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-3 lg:gap-5">
@@ -942,33 +986,17 @@
               </div>
             </div>
 
-            @if (splitLocked() || productionStatusLabel()) {
-              <div class="space-y-2 px-4 pt-3 text-left sm:px-6">
-                @if (splitLocked()) {
-                  <p
-                    class="flex items-start gap-2 rounded-xl border border-warning/25 bg-warning/10 px-3 py-2 text-xs text-text-primary"
-                    data-testid="split-locked-reason"
-                  >
-                    <app-icon name="split" [size]="14" class="mt-0.5 shrink-0 text-warning" />
-                    <span>{{ splitLockedReason }}</span>
-                  </p>
-                }
-                @if (productionStatusLabel(); as productionLabel) {
-                  <p
-                    class="flex items-center justify-start gap-2 rounded-xl border px-3 py-2 text-xs font-semibold"
-                    [class.border-primary]="orderData.production_status === 'completed'"
-                    [class.text-primary]="orderData.production_status === 'completed'"
-                    [class.border-border]="orderData.production_status !== 'completed'"
-                    [class.text-text-secondary]="orderData.production_status !== 'completed'"
-                    data-testid="production-status"
-                  >
-                    <app-icon
-                      [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
-                      [size]="14"
-                    />
-                    <span>{{ productionLabel }}</span>
-                  </p>
-                }
+            <!-- El estado de producción de la orden vive en la franja
+                 «Resumen de compra» (ronda 2). -->
+            @if (splitLocked()) {
+              <div class="px-4 pt-3 text-left sm:px-6">
+                <p
+                  class="flex items-start gap-2 rounded-xl border border-warning/25 bg-warning/10 px-3 py-2 text-xs text-text-primary"
+                  data-testid="split-locked-reason"
+                >
+                  <app-icon name="split" [size]="14" class="mt-0.5 shrink-0 text-warning" />
+                  <span>{{ splitLockedReason }}</span>
+                </p>
               </div>
             }
 
