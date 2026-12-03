@@ -1560,7 +1560,6 @@ export class UpdateProductDto {
   tax_inclusive_map?: Record<string, boolean>;
 }
 
-
 /**
  * Query de `GET /store/products` y `GET /store/products/ids`. Todo booleano de
  * este DTO usa `@QueryBoolean()`, nunca `@Type(() => Boolean)`: con la
