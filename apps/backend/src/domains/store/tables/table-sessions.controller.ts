@@ -361,7 +361,8 @@ export class TableSessionsController {
     @Body() dto: UpdateTableSessionInformalNotesDto,
   ) {
     // QUI-1033: un PATCH sin `informal_notes` no borra la nota. Solo se cambia
-    // cuando la clave viene en el cuerpo; el borrado explícito es `null`.
+    // cuando la clave viene en el cuerpo; el borrado explícito es `null` o
+    // cadena vacía (ver el DTO).
     if (!Object.prototype.hasOwnProperty.call(dto, 'informal_notes')) {
       const current = await this.tableSessionsService.findOne(id);
       return this.responseService.updated(current, 'Sin cambios en las notas de la mesa');

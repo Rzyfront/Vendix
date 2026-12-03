@@ -1484,16 +1484,33 @@ export class TableSessionPageComponent implements OnInit {
 
     const trimmed = this.informalNotesText().trim();
 
-    // QUI-1033 — vaciar una nota que ya tenía contenido borra todo de golpe:
-    // se pide confirmación explícita antes de enviar el cambio.
+    // QUI-1033 — vaciar una nota que ya tenía contenido borra todo de golpe: se
+    // pide confirmación con el diálogo del sistema (no `window.confirm`) antes
+    // de enviar el cambio.
     const previous = (this.session()?.informal_notes ?? '').trim();
     if (!trimmed && previous.length > 0) {
-      const confirmed =
-        typeof window === 'undefined' ||
-        window.confirm('¿Borrar la nota completa de esta mesa? No se puede deshacer.');
-      if (!confirmed) return;
+      this.dialogService
+        .confirm({
+          title: 'Borrar la nota de la mesa',
+          message: '¿Borrar la nota completa de esta mesa? No se puede deshacer.',
+          confirmText: 'Borrar',
+          cancelText: 'Atrás',
+          confirmVariant: 'danger',
+        })
+        .then((confirmed) => {
+          if (!confirmed) return;
+          this.persistInformalNotes(trimmed);
+        });
+      return;
     }
 
+    this.persistInformalNotes(trimmed);
+  }
+
+  /** Envía las notas ya confirmadas (QUI-898/QUI-1033). */
+  private persistInformalNotes(trimmed: string): void {
+    const sessionId = this.session()?.id;
+    if (!sessionId) return;
     this.isSavingInformalNotes.set(true);
     this.tablesService
       .updateInformalNotes(
