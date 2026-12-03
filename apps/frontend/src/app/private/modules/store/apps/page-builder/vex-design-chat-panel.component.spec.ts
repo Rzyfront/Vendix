@@ -8,6 +8,7 @@ import { VexiRealtimeService } from '../../../../../core/services/vexi-realtime.
 import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
 import { VexApiService } from '../../vex/services/vex-api.service';
 import { AppMediaService } from '../services/app-media.service';
+import { VexPanelPresenceService } from '../../../../../shared/components/vex-floating-avatar/vex-panel-presence.service';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
@@ -169,6 +170,22 @@ describe('VexDesignChatPanelComponent (F4)', () => {
   });
 
   const el = () => fixture.nativeElement as HTMLElement;
+
+  it('oculta el botón flotante de Vex mientras está abierto y lo vuelve a mostrar al cerrarse', () => {
+    const presence = TestBed.inject(VexPanelPresenceService);
+    expect(presence.anyOpen()).toBeTrue();
+
+    fixture.componentRef.setInput('open', false);
+    fixture.detectChanges();
+    expect(presence.anyOpen()).toBeFalse();
+
+    fixture.componentRef.setInput('open', true);
+    fixture.detectChanges();
+    expect(presence.anyOpen()).toBeTrue();
+
+    fixture.destroy();
+    expect(presence.anyOpen()).toBeFalse();
+  });
 
   it('muestra estado vacío con sugerencias y permite enviar un pedido', () => {
     expect(el().querySelector('[data-testid="vex-design-empty"]')).toBeTruthy();

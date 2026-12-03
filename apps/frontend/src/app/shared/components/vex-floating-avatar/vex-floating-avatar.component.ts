@@ -2,12 +2,14 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  ElementRef,
   PLATFORM_ID,
   computed,
   effect,
   inject,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { DOCUMENT, isPlatformBrowser } from '@angular/common';
 import { NavigationEnd, Router, RouterLink } from '@angular/router';
@@ -47,7 +49,8 @@ export function isVexRoute(url: string): boolean {
  * Vex floats gently all the time. Every 5–10 minutes (random, recomputed per
  * cycle) it plays frames 1 → 5 → greeting with a crossfade, bounces when it
  * waves and shows a bubble with a short help line; the bubble closes by itself,
- * can be closed by hand and opens Vex when tapped. Then it crossfades back to
+ * can be closed by hand (or with Escape), waits while it is hovered or
+ * focused and opens Vex when tapped. Then it crossfades back to
  * frame 1. While Vex is open (its view or an embedded Vex panel) the button
  * fades out and no cycle runs; with the tab hidden the wait is paused.
  *
@@ -66,9 +69,27 @@ export function isVexRoute(url: string): boolean {
     'data-testid': 'vex-fab',
   },
   template: `
-    <div class="vex-fab__live" aria-live="polite">
+    <!-- Only the line is announced: the live region is persistent (so screen
+         readers pick up the change) and does not hold the close button. -->
+    <span
+      class="vex-fab__sr-only"
+      aria-live="polite"
+      data-testid="vex-fab-announce"
+      >{{ greeting() ?? '' }}</span
+    >
+
+    <div class="vex-fab__live">
       @if (greeting(); as text) {
-        <div class="vex-fab__bubble" data-testid="vex-fab-bubble">
+        <div
+          #bubble
+          class="vex-fab__bubble"
+          data-testid="vex-fab-bubble"
+          (keydown.escape)="closeBubble()"
+          (mouseenter)="onBubbleHover(true)"
+          (mouseleave)="onBubbleHover(false)"
+          (focusin)="onBubbleFocusIn()"
+          (focusout)="onBubbleFocusOut($event)"
+        >
           <button
             type="button"
             class="vex-fab__bubble-text"
@@ -100,6 +121,7 @@ export function isVexRoute(url: string): boolean {
         data-testid="vex-fab-wave"
       >
         <a
+          #link
           [routerLink]="vexRoute"
           class="vex-floating-avatar"
           aria-label="Abrir Vex"
@@ -111,10 +133,11 @@ export function isVexRoute(url: string): boolean {
               <img
                 class="vex-floating-avatar__frame"
                 [class.vex-floating-avatar__frame--active]="i === frame()"
+                [class.vex-floating-avatar__frame--prev]="i === prevFrame()"
                 [src]="src"
                 alt=""
-                width="39"
-                height="56"
+                width="36"
+                height="52"
                 decoding="async"
                 [attr.fetchpriority]="i === 0 ? null : 'low'"
                 [attr.data-frame]="i"
@@ -137,6 +160,7 @@ export function isVexRoute(url: string): boolean {
         transition:
           opacity 300ms ease,
           visibility 0s linear 0s;
+        transition-duration: 300ms, 0s !important;
       }
       /* Vex is open: fade out, then drop out of hit-testing, focus order and
          the accessibility tree (visibility flips once the fade is done). */
@@ -147,10 +171,29 @@ export function isVexRoute(url: string): boolean {
         transition:
           opacity 300ms ease,
           visibility 0s linear 300ms;
+        transition-duration: 300ms, 0s !important;
+      }
+
+      /* Vex animates ALWAYS, also with the OS "reduce motion" setting: the
+         global reduced-motion rule in styles.scss sets every duration to
+         ~0 with !important, so each timing here is pinned with !important
+         too (these selectors are more specific than its universal one). */
+      .vex-fab__sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
       }
 
       .vex-fab__float {
         animation: vex-fab-float 3.6s ease-in-out infinite;
+        animation-duration: 3.6s !important;
+        animation-iteration-count: infinite !important;
         will-change: transform;
       }
       @keyframes vex-fab-float {
@@ -168,6 +211,8 @@ export function isVexRoute(url: string): boolean {
       }
       .vex-fab__wave--greeting {
         animation: vex-fab-wave 650ms ease-out;
+        animation-duration: 650ms !important;
+        animation-iteration-count: 1 !important;
       }
       @keyframes vex-fab-wave {
         0% {
@@ -203,6 +248,7 @@ export function isVexRoute(url: string): boolean {
         transition:
           transform 0.15s ease,
           box-shadow 0.15s ease;
+        transition-duration: 0.15s, 0.15s !important;
       }
       .vex-floating-avatar:hover {
         transform: translateY(-2px);
@@ -214,23 +260,32 @@ export function isVexRoute(url: string): boolean {
       }
       /* Every frame is stacked in the same box and already in the DOM, so all
          six are downloaded up front and a frame change is only an opacity
-         crossfade: no request, no blink. */
+         crossfade: no request, no blink. The previous frame stays fully
+         opaque underneath while the new one fades in on top, and only then
+         fades out itself, so the figure is never see-through mid-change. */
       .vex-floating-avatar__figure {
         position: relative;
         display: block;
-        width: 2.27rem;
+        width: 2.25rem;
         height: 3.25rem;
       }
       .vex-floating-avatar__frame {
         position: absolute;
         inset: 0;
+        z-index: 0;
         width: 100%;
         height: 100%;
         object-fit: contain;
         opacity: 0;
         transition: opacity var(--vex-fab-crossfade, 300ms) ease-in-out;
+        transition-duration: var(--vex-fab-crossfade, 300ms) !important;
+      }
+      .vex-floating-avatar__frame--prev {
+        z-index: 1;
+        opacity: 1;
       }
       .vex-floating-avatar__frame--active {
+        z-index: 2;
         opacity: 1;
       }
 
@@ -256,6 +311,8 @@ export function isVexRoute(url: string): boolean {
         color: #fff;
         box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
         animation: vex-fab-bubble-in 220ms ease-out;
+        animation-duration: 220ms !important;
+        animation-iteration-count: 1 !important;
       }
       .vex-fab__bubble::after {
         content: '';
@@ -329,6 +386,15 @@ export class VexFloatingAvatarComponent {
   /** Index of the visible frame in `VEX_FAB_FRAMES`; 0 is the resting pose. */
   readonly frame = signal(0);
 
+  /**
+   * Frame that was visible before the last change; kept opaque under the
+   * incoming one for the length of the crossfade, then released.
+   */
+  readonly prevFrame = signal<number | null>(null);
+
+  private readonly bubbleRef = viewChild<ElementRef<HTMLElement>>('bubble');
+  private readonly linkRef = viewChild<ElementRef<HTMLElement>>('link');
+
   private readonly greetingIndex = signal<number | null>(null);
 
   /** Line shown in the bubble, or `null` while there is no bubble. */
@@ -353,6 +419,13 @@ export class VexFloatingAvatarComponent {
   private cycleTimer: ReturnType<typeof setTimeout> | null = null;
   private frameTimer: ReturnType<typeof setTimeout> | null = null;
   private bubbleTimer: ReturnType<typeof setTimeout> | null = null;
+  private prevFrameTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Epoch ms when the armed bubble auto-close fires. */
+  private bubbleDueAt = 0;
+  /** Auto-close time left while it is paused by hover or focus. */
+  private bubbleRemaining = 0;
+  private bubbleHovered = false;
+  private bubbleFocused = false;
   /** Epoch ms when the armed cycle fires. */
   private cycleDueAt = 0;
   /** Wait left before the next cycle; kept while the tab is hidden. */
@@ -387,12 +460,35 @@ export class VexFloatingAvatarComponent {
       );
       this.clearCycleTimer();
       this.clearPlaybackTimers();
+      this.clearPrevFrameTimer();
     });
   }
 
-  /** Close button: dismisses the bubble and goes back to frame 1. */
+  /**
+   * Close button and Escape: dismisses the bubble and goes back to frame 1.
+   * Keyboard focus inside the bubble moves back to the button.
+   */
   closeBubble(): void {
-    this.endCycle();
+    this.dismissGreeting();
+  }
+
+  /** The auto-close waits while the pointer is over the bubble. */
+  onBubbleHover(over: boolean): void {
+    this.bubbleHovered = over;
+    this.syncBubbleTimer();
+  }
+
+  /** The auto-close waits while keyboard focus is inside the bubble. */
+  onBubbleFocusIn(): void {
+    this.bubbleFocused = true;
+    this.syncBubbleTimer();
+  }
+
+  onBubbleFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget as Node | null;
+    if (next && this.bubbleRef()?.nativeElement.contains(next)) return;
+    this.bubbleFocused = false;
+    this.syncBubbleTimer();
   }
 
   /** Tapping the bubble opens Vex, same destination as the button. */
@@ -426,7 +522,7 @@ export class VexFloatingAvatarComponent {
         this.clearCycleTimer();
       }
       // Nobody can see a greeting in a hidden tab: drop it and wait again.
-      if (this.playing) this.endCycle();
+      if (this.playing) this.dismissGreeting();
       return;
     }
 
@@ -444,7 +540,7 @@ export class VexFloatingAvatarComponent {
       return;
     }
     this.playing = true;
-    this.frame.set(0);
+    this.showFrame(0);
     this.advanceFrame();
   }
 
@@ -452,7 +548,7 @@ export class VexFloatingAvatarComponent {
     this.frameTimer = setTimeout(() => {
       this.frameTimer = null;
       const next = this.frame() + 1;
-      this.frame.set(next);
+      this.showFrame(next);
       if (next >= VEX_FAB_GREETING_FRAME) {
         this.showGreeting();
       } else {
@@ -465,10 +561,52 @@ export class VexFloatingAvatarComponent {
     const index = pickVexFabGreeting(this.lastGreetingIndex);
     this.lastGreetingIndex = index;
     this.greetingIndex.set(index);
+    this.bubbleHovered = false;
+    this.bubbleFocused = false;
+    this.startBubbleTimer(VEX_FAB_BUBBLE_MS);
+  }
+
+  private startBubbleTimer(delay: number): void {
+    this.clearBubbleTimer();
+    this.bubbleDueAt = Date.now() + delay;
     this.bubbleTimer = setTimeout(() => {
       this.bubbleTimer = null;
-      this.endCycle();
-    }, VEX_FAB_BUBBLE_MS);
+      this.dismissGreeting();
+    }, delay);
+  }
+
+  /** Pauses the auto-close while hovered or focused; resumes what was left. */
+  private syncBubbleTimer(): void {
+    if (this.greetingIndex() === null) return;
+    if (this.bubbleHovered || this.bubbleFocused) {
+      if (this.bubbleTimer === null) return;
+      this.bubbleRemaining = Math.max(0, this.bubbleDueAt - Date.now());
+      this.clearBubbleTimer();
+    } else if (this.bubbleTimer === null) {
+      this.startBubbleTimer(this.bubbleRemaining);
+    }
+  }
+
+  /** Ends the cycle; focus that was inside the bubble returns to the button. */
+  private dismissGreeting(): void {
+    const bubble = this.bubbleRef()?.nativeElement;
+    const hadFocus =
+      !!bubble && bubble.contains(this.document.activeElement);
+    this.endCycle();
+    if (hadFocus) this.linkRef()?.nativeElement.focus();
+  }
+
+  /** Crossfades to `index`, keeping the outgoing frame opaque underneath. */
+  private showFrame(index: number): void {
+    const current = this.frame();
+    if (index === current) return;
+    this.clearPrevFrameTimer();
+    this.prevFrame.set(current);
+    this.frame.set(index);
+    this.prevFrameTimer = setTimeout(() => {
+      this.prevFrameTimer = null;
+      this.prevFrame.set(null);
+    }, this.crossfadeMs);
   }
 
   /** Back to frame 1 (crossfaded), no bubble, next cycle armed. */
@@ -481,7 +619,9 @@ export class VexFloatingAvatarComponent {
   private stopPlayback(): void {
     this.clearPlaybackTimers();
     this.greetingIndex.set(null);
-    this.frame.set(0);
+    this.bubbleHovered = false;
+    this.bubbleFocused = false;
+    this.showFrame(0);
     this.playing = false;
   }
 
@@ -496,9 +636,18 @@ export class VexFloatingAvatarComponent {
       clearTimeout(this.frameTimer);
       this.frameTimer = null;
     }
-    if (this.bubbleTimer !== null) {
-      clearTimeout(this.bubbleTimer);
-      this.bubbleTimer = null;
-    }
+    this.clearBubbleTimer();
+  }
+
+  private clearBubbleTimer(): void {
+    if (this.bubbleTimer === null) return;
+    clearTimeout(this.bubbleTimer);
+    this.bubbleTimer = null;
+  }
+
+  private clearPrevFrameTimer(): void {
+    if (this.prevFrameTimer === null) return;
+    clearTimeout(this.prevFrameTimer);
+    this.prevFrameTimer = null;
   }
 }

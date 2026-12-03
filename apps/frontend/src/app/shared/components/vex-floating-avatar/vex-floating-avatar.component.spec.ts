@@ -5,6 +5,7 @@ import { Router, provideRouter } from '@angular/router';
 import { VexFloatingAvatarComponent } from './vex-floating-avatar.component';
 import {
   VEX_FAB_BUBBLE_MS,
+  VEX_FAB_CROSSFADE_MS,
   VEX_FAB_CYCLE_MAX_MS,
   VEX_FAB_CYCLE_MIN_MS,
   VEX_FAB_FRAME_MS,
@@ -57,6 +58,8 @@ describe('VexFloatingAvatarComponent', () => {
     expect(active.length).toBe(1);
     return Number(active[0].dataset['frame']);
   };
+
+  const component = (): VexFloatingAvatarComponent => fixture.componentInstance;
 
   const bubble = (): HTMLElement | null =>
     host.querySelector('[data-testid="vex-fab-bubble"]');
@@ -152,9 +155,12 @@ describe('VexFloatingAvatarComponent', () => {
     expect(bubble()).not.toBeNull();
     expect(bubbleText()).toBe(VEX_FAB_GREETINGS[0]);
     expect(isWaving()).toBeTrue();
-    expect(host.querySelector('.vex-fab__live')!.getAttribute('aria-live')).toBe(
-      'polite',
-    );
+    // Only the line is announced, never the close button.
+    const announce = host.querySelector('[data-testid="vex-fab-announce"]')!;
+    expect(announce.getAttribute('aria-live')).toBe('polite');
+    expect(announce.textContent!.trim()).toBe(VEX_FAB_GREETINGS[0]);
+    expect(host.querySelectorAll('[aria-live]').length).toBe(1);
+    expect(announce.querySelector('button')).toBeNull();
 
     // Closes by itself after a few seconds and returns to frame 1.
     tick(VEX_FAB_BUBBLE_MS - 1);
@@ -163,6 +169,25 @@ describe('VexFloatingAvatarComponent', () => {
     expect(bubble()).toBeNull();
     expect(activeFrame()).toBe(0);
     expect(isWaving()).toBeFalse();
+    expect(announce.textContent!.trim()).toBe('');
+  });
+
+  it('crossfades over the previous frame, which stays opaque underneath until the new one is in', async () => {
+    await create();
+    tick(VEX_FAB_CYCLE_MIN_MS + VEX_FAB_FRAME_MS);
+    expect(activeFrame()).toBe(1);
+
+    const frameEl = (i: number): HTMLImageElement =>
+      host.querySelector<HTMLImageElement>(`[data-frame="${i}"]`)!;
+    expect(frameEl(0).classList).toContain('vex-floating-avatar__frame--prev');
+    expect(getComputedStyle(frameEl(0)).opacity).toBe('1');
+    expect(Number(getComputedStyle(frameEl(1)).zIndex)).toBeGreaterThan(
+      Number(getComputedStyle(frameEl(0)).zIndex),
+    );
+
+    tick(VEX_FAB_CROSSFADE_MS);
+    expect(host.querySelector('.vex-floating-avatar__frame--prev')).toBeNull();
+    expect(activeFrame()).toBe(1);
   });
 
   it('waits a random 5–10 min between cycles, recomputed every time', async () => {
@@ -308,29 +333,38 @@ describe('VexFloatingAvatarComponent', () => {
     expect(bubble()).not.toBeNull();
   });
 
-  it('still animates when the OS asks for reduced motion', async () => {
-    spyOn(window, 'matchMedia').and.callFake(
-      (query: string) =>
-        ({
-          matches: query.includes('reduce'),
-          media: query,
-          addEventListener: () => undefined,
-          removeEventListener: () => undefined,
-        }) as unknown as MediaQueryList,
-    );
-    await create();
+  it('keeps every animation and fade timing under the global reduced-motion rule', async () => {
+    // Same declarations as the reduced-motion block in styles.scss, without
+    // the media query so it applies here.
+    const globalRule = document.createElement('style');
+    globalRule.textContent = `
+      *, *::before, *::after {
+        animation-duration: 0.001ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.001ms !important;
+      }`;
+    document.head.appendChild(globalRule);
+    try {
+      await create();
+      const css = (selector: string): CSSStyleDeclaration =>
+        getComputedStyle(host.querySelector(selector)!);
 
-    tick(VEX_FAB_CYCLE_MIN_MS);
-    playToGreeting();
-    expect(activeFrame()).toBe(VEX_FAB_GREETING_FRAME);
-    expect(isWaving()).toBeTrue();
-    expect(bubble()).not.toBeNull();
+      expect(getComputedStyle(host).transitionDuration).toBe('0.3s, 0s');
+      expect(css('.vex-fab__float').animationDuration).toBe('3.6s');
+      expect(css('.vex-fab__float').animationIterationCount).toBe('infinite');
+      expect(css('.vex-floating-avatar__frame').transitionDuration).toBe('0.3s');
 
-    const styles = Array.from(document.querySelectorAll('style'))
-      .map((style) => style.textContent ?? '')
-      .filter((css) => css.includes('vex-fab__float'));
-    expect(styles.length).toBeGreaterThan(0);
-    expect(styles.some((css) => css.includes('prefers-reduced-motion'))).toBeFalse();
+      tick(VEX_FAB_CYCLE_MIN_MS);
+      playToGreeting();
+      expect(css('.vex-fab__wave--greeting').animationDuration).toBe('0.65s');
+      expect(css('.vex-fab__bubble').animationDuration).toBe('0.22s');
+
+      await navigate('/admin/vex');
+      expect(isHidden()).toBeTrue();
+      expect(getComputedStyle(host).transitionDuration).toBe('0.3s, 0s');
+    } finally {
+      globalRule.remove();
+    }
   });
 
   it('pauses the wait while the tab is hidden and resumes with what was left', async () => {
@@ -359,12 +393,155 @@ describe('VexFloatingAvatarComponent', () => {
     expect(activeFrame()).toBe(0);
   });
 
-  it('clears its timers on destroy', async () => {
-    await create();
-    tick(VEX_FAB_CYCLE_MIN_MS);
-    tick(VEX_FAB_FRAME_MS);
+  describe('bubble and keyboard', () => {
+    const bubbleEl = (): HTMLElement => bubble()!;
+    const link = (): HTMLElement =>
+      host.querySelector<HTMLElement>('[data-testid="vex-floating-avatar"]')!;
 
-    fixture.destroy();
-    expect(() => jasmine.clock().tick(VEX_FAB_CYCLE_MAX_MS * 2)).not.toThrow();
+    beforeEach(async () => {
+      await create();
+      tick(VEX_FAB_CYCLE_MIN_MS);
+      playToGreeting();
+      expect(bubble()).not.toBeNull();
+    });
+
+    it('closes with Escape and moves the focus back to the floating button', () => {
+      const text = host.querySelector<HTMLElement>('[data-testid="vex-fab-bubble-open"]')!;
+      text.focus();
+      expect(document.activeElement).toBe(text);
+
+      text.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      render();
+
+      expect(bubble()).toBeNull();
+      expect(activeFrame()).toBe(0);
+      expect(document.activeElement).toBe(link());
+    });
+
+    it('moves the focus back to the button when closed by hand from the close button', () => {
+      const close = host.querySelector<HTMLElement>('[data-testid="vex-fab-bubble-close"]')!;
+      close.focus();
+      close.click();
+      render();
+
+      expect(bubble()).toBeNull();
+      expect(document.activeElement).toBe(link());
+    });
+
+    it('moves the focus back to the button when it closes by itself', () => {
+      const close = host.querySelector<HTMLElement>('[data-testid="vex-fab-bubble-close"]')!;
+      close.focus();
+      // Focus left the bubble's auto-close running (no focusin seen).
+      component().onBubbleFocusOut(new FocusEvent('focusout'));
+      tick(VEX_FAB_BUBBLE_MS);
+
+      expect(bubble()).toBeNull();
+      expect(document.activeElement).toBe(link());
+    });
+
+    it('does not steal the focus when it was elsewhere', () => {
+      const outside = document.createElement('button');
+      document.body.appendChild(outside);
+      outside.focus();
+      try {
+        tick(VEX_FAB_BUBBLE_MS);
+        expect(bubble()).toBeNull();
+        expect(document.activeElement).toBe(outside);
+      } finally {
+        outside.remove();
+      }
+    });
+
+    it('pauses the auto-close while hovered and resumes the time left on leave', () => {
+      tick(2_000);
+      bubbleEl().dispatchEvent(new MouseEvent('mouseenter'));
+      tick(VEX_FAB_BUBBLE_MS * 3);
+      expect(bubble()).not.toBeNull();
+
+      bubbleEl().dispatchEvent(new MouseEvent('mouseleave'));
+      tick(VEX_FAB_BUBBLE_MS - 2_000 - 1);
+      expect(bubble()).not.toBeNull();
+      tick(1);
+      expect(bubble()).toBeNull();
+    });
+
+    it('pauses the auto-close while focused inside and resumes when focus leaves', () => {
+      const text = host.querySelector<HTMLElement>('[data-testid="vex-fab-bubble-open"]')!;
+      const close = host.querySelector<HTMLElement>('[data-testid="vex-fab-bubble-close"]')!;
+      bubbleEl().dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      tick(VEX_FAB_BUBBLE_MS * 3);
+      expect(bubble()).not.toBeNull();
+
+      // Moving between the two buttons of the bubble keeps it paused.
+      text.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: close }));
+      tick(VEX_FAB_BUBBLE_MS * 3);
+      expect(bubble()).not.toBeNull();
+
+      close.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }));
+      tick(VEX_FAB_BUBBLE_MS);
+      expect(bubble()).toBeNull();
+    });
+  });
+
+  describe('on destroy', () => {
+    const listeners = (): {
+      added: jasmine.Spy;
+      removed: jasmine.Spy;
+    } => ({
+      added: spyOn(document, 'addEventListener').and.callThrough(),
+      removed: spyOn(document, 'removeEventListener').and.callThrough(),
+    });
+
+    it('removes the visibilitychange listener it added', async () => {
+      const { added, removed } = listeners();
+      await create();
+      const handler = added.calls
+        .allArgs()
+        .find(([type]) => type === 'visibilitychange')![1];
+
+      fixture.destroy();
+      expect(removed).toHaveBeenCalledWith('visibilitychange', handler);
+
+      // A tab coming back must not re-arm anything (no render: it is destroyed).
+      hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      jasmine.clock().tick(VEX_FAB_CYCLE_MAX_MS * 2);
+      expect(component().frame()).toBe(0);
+    });
+
+    it('leaves no cycle timer behind while waiting', async () => {
+      await create();
+      tick(1_000);
+      fixture.destroy();
+
+      jasmine.clock().tick(VEX_FAB_CYCLE_MAX_MS * 2);
+      // A live cycle timer would have started 1 → 5.
+      expect(component().frame()).toBe(0);
+    });
+
+    it('leaves no frame or crossfade timer behind mid-cycle', async () => {
+      await create();
+      tick(VEX_FAB_CYCLE_MIN_MS + VEX_FAB_FRAME_MS);
+      expect(component().frame()).toBe(1);
+      expect(component().prevFrame()).toBe(0);
+      fixture.destroy();
+
+      jasmine.clock().tick(VEX_FAB_CYCLE_MAX_MS * 2);
+      expect(component().frame()).toBe(1);
+      expect(component().prevFrame()).toBe(0);
+    });
+
+    it('leaves no bubble timer behind while greeting', async () => {
+      await create();
+      tick(VEX_FAB_CYCLE_MIN_MS);
+      playToGreeting();
+      fixture.destroy();
+
+      jasmine.clock().tick(VEX_FAB_BUBBLE_MS * 2);
+      // A live auto-close would have cleared the greeting.
+      expect(component().greeting()).not.toBeNull();
+    });
   });
 });
