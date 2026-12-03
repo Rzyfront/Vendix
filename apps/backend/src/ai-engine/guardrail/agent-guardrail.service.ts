@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import type Redis from 'ioredis';
 import { REDIS_CLIENT } from '../../common/redis/redis.module';
 import { RequestContextService } from '../../common/context/request-context.service';
@@ -21,6 +22,7 @@ import {
   AgentTraceService,
 } from '../observability/agent-trace.service';
 import { AgentQuotaService } from '../../domains/store/subscriptions/services/agent-quota.service';
+import { AiPoolService } from '../../domains/store/subscriptions/services/ai-pool.service';
 
 /**
  * Pre-turn guardrail for Vex and Vexi.
@@ -442,10 +444,14 @@ export class AgentGuardrailService {
     private readonly aiEngine: AIEngineService,
     @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
     @Optional() private readonly trace?: AgentTraceService,
-    // cuotas-ia-planes: unused since the guardrail's tokens reach the store's
-    // AI pool through `aiEngine.run`; kept for positional construction.
+    // cuotas-ia-planes: unused; the chat classifier's tokens reach the store's
+    // AI pool through `aiEngine.run` and the Decisions ones through `aiPool`
+    // below. Kept for positional construction.
     @Optional() private readonly quota?: AgentQuotaService,
     @Optional() @Inject(AGENT_GUARDRAIL_HTTP) http?: ClassifierHttpClient,
+    // cuotas-ia-planes (R19, review r2 P2-3): the Decisions API is called
+    // directly, outside `aiEngine.run`, so its tokens are charged here.
+    @Optional() private readonly aiPool?: AiPoolService,
   ) {
     this.http =
       http ??
@@ -686,12 +692,14 @@ export class AgentGuardrailService {
         input.agent,
         scope,
       );
-      return this.callDecisions(
+      const outcome = await this.callDecisions(
         s.classifier.decisions,
         s.classifier.timeoutMs,
         this.classifierState(input, s),
         instructions,
       );
+      await this.chargeDecisionsToPool(outcome.tokens);
+      return outcome;
     }
 
     const call = await this.call(
@@ -731,6 +739,30 @@ export class AgentGuardrailService {
       cost,
       usage: call.response.usage,
     };
+  }
+
+  /**
+   * Store AI pool (R19): the Decisions call bypasses `aiEngine.run`, so it
+   * adds its tokens itself. One classification per request: the dedup id is
+   * stable for the request, so a retried request never counts twice.
+   * Best-effort; never throws nor changes the verdict.
+   */
+  private async chargeDecisionsToPool(tokens: number): Promise<void> {
+    const storeId = RequestContextService.getStoreId();
+    if (!this.aiPool || !storeId || !(tokens > 0)) return;
+    try {
+      const base =
+        RequestContextService.getRequestId() ?? `internal-${randomUUID()}`;
+      await this.aiPool.consume(
+        storeId,
+        tokens,
+        `${base}:guardrail-decisions:pool`,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `agent_guardrail decisions pool charge failed store=${storeId}: ${(error as Error)?.message}`,
+      );
+    }
   }
 
   private async callDecisions(
