@@ -1892,9 +1892,10 @@ describe('AuthService Login Flow', () => {
         arrangeResetToken(state, { email_verified: false });
         mockPrismaService.user_roles.findFirst.mockResolvedValue({ id: 1 });
 
+        // Same answer as an invalid link (QUI-1044 code), never a distinct one.
         await expect(
           service.resetCustomerPassword('tok', NEW_PASSWORD, 22),
-        ).rejects.toMatchObject({ errorCode: 'AUTH_TOKEN_001' });
+        ).rejects.toMatchObject({ errorCode: 'AUTH_RESET_TOKEN_001' });
         expect(mockPrismaService.users.update).not.toHaveBeenCalled();
         expect(
           mockPrismaService.password_reset_tokens.updateMany,
@@ -1913,6 +1914,87 @@ describe('AuthService Login Flow', () => {
         service.resetCustomerPassword('tok', NEW_PASSWORD, 22),
       ).rejects.toMatchObject({ errorCode: 'AUTH_CUSTOMER_ARCHIVED_001' });
       expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+    });
+
+    /**
+     * QUI-1044 — a link that does not exist, was already used or expired is
+     * rejected with a 400 (not a 401, which the frontend would read as an
+     * expired session) and a Spanish message, and never changes the password.
+     */
+    describe('enlace inválido (QUI-1044)', () => {
+      const RESET_LINK_INVALID =
+        'El enlace no es válido o caducó. Pide uno nuevo.';
+      const INVALID_LINKS = ['inexistente', 'ya usado', 'caducado'];
+
+      function arrangeInvalidLink(kind: string) {
+        const hour = 60 * 60 * 1000;
+        mockPrismaService.password_reset_tokens.findUnique.mockResolvedValue(
+          kind === 'inexistente'
+            ? null
+            : {
+                id: 5,
+                token: 'tok',
+                used: kind === 'ya usado',
+                expires_at: new Date(
+                  Date.now() + (kind === 'caducado' ? -hour : hour),
+                ),
+                user_id: 41,
+                users: {
+                  id: 41,
+                  organization_id: 12,
+                  state: 'active',
+                  email_verified: true,
+                  password: oldHash,
+                },
+              },
+        );
+        mockPrismaService.user_roles.findFirst.mockResolvedValue({ id: 1 });
+      }
+
+      async function rejectionOf(promise: Promise<unknown>): Promise<any> {
+        try {
+          await promise;
+        } catch (error) {
+          return error;
+        }
+        throw new Error('expected the reset to be rejected');
+      }
+
+      it.each(INVALID_LINKS)(
+        'resetPassword: enlace %s → 400 AUTH_RESET_TOKEN_001 en español',
+        async (kind) => {
+          arrangeInvalidLink(kind);
+
+          const error = await rejectionOf(
+            service.resetPassword('tok', NEW_PASSWORD),
+          );
+
+          expect(error.errorCode).toBe('AUTH_RESET_TOKEN_001');
+          expect(error.getStatus()).toBe(400);
+          expect(error.getResponse()).toMatchObject({
+            message: RESET_LINK_INVALID,
+          });
+          expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each(INVALID_LINKS)(
+        'resetCustomerPassword: enlace %s → 400 AUTH_RESET_TOKEN_001 en español',
+        async (kind) => {
+          arrangeInvalidLink(kind);
+
+          const error = await rejectionOf(
+            service.resetCustomerPassword('tok', NEW_PASSWORD, 22),
+          );
+
+          expect(error.errorCode).toBe('AUTH_RESET_TOKEN_001');
+          expect(error.getStatus()).toBe(400);
+          expect(error.getResponse()).toMatchObject({
+            message: RESET_LINK_INVALID,
+          });
+          expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+        },
+      );
     });
 
     it('resetCustomerPassword: pending_verification sí se activa', async () => {
