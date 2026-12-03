@@ -24,7 +24,6 @@ import {
   ModalComponent,
   InputComponent,
   SelectorComponent,
-  TextareaComponent,
   SelectorOption,
   IconComponent,
   ToastService,
@@ -43,7 +42,6 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
     ModalComponent,
     InputComponent,
     SelectorComponent,
-    TextareaComponent,
     IconComponent,
     ImageSourceModalComponent,
   ],
@@ -82,27 +80,6 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
               [control]="editForm.get('name')"
             ></app-input>
 
-            <!-- Domain -->
-            <app-input
-              [label]="'Dominio'"
-              formControlName="domain"
-              styleVariant="modern"
-              placeholder="dominio-tienda"
-              [required]="true"
-              [control]="editForm.get('domain')"
-            ></app-input>
-
-            <!-- Email -->
-            <app-input
-              [label]="'Correo Electrónico'"
-              type="email"
-              formControlName="email"
-              styleVariant="modern"
-              placeholder="contacto@tienda.com"
-              [required]="true"
-              [control]="editForm.get('email')"
-            ></app-input>
-
             <!-- Phone -->
             <app-input
               [label]="'Teléfono'"
@@ -119,17 +96,6 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
               styleVariant="modern"
               [options]="statusOptions"
             ></app-selector>
-
-            <!-- Description -->
-            <div class="md:col-span-2">
-              <app-textarea
-                [label]="'Descripción'"
-                formControlName="description"
-                styleVariant="modern"
-                placeholder="Breve descripción de tu tienda"
-                [rows]="3"
-              ></app-textarea>
-            </div>
           </div>
         </div>
 
@@ -296,15 +262,10 @@ export class StoreEditModalComponent {
     this.editForm = this.fb.group({
       id: [''],
       name: ['', [Validators.required, Validators.minLength(2)]],
-      description: [''],
-      domain: [
-        '',
-        [
-          Validators.required,
-          Validators.pattern(/^[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]$/),
-        ],
-      ],
-      email: ['', [Validators.required, Validators.email]],
+      // QUI-1076: stores have no email/description/domain columns (the
+      // public domain lives in the Dominios module), so the modal only edits
+      // what PATCH /organization/stores/:id persists. The phone is the
+      // primary address phone_number.
       phone: [''],
       address: this.fb.group({
         street: [''],
@@ -369,10 +330,7 @@ export class StoreEditModalComponent {
       this.editForm.patchValue({
         id: store.id,
         name: store.name,
-        description: store.description || '',
-        domain: store.domain,
-        email: store.email,
-        phone: store.phone || '',
+        phone: physicalAddr?.phone_number || store.phone || '',
         address: {
           street,
           city,
@@ -380,7 +338,9 @@ export class StoreEditModalComponent {
           zipCode,
           country,
         },
-        status: store.status,
+        // The list endpoint only returns `is_active`; derive the selector
+        // from it so saving untouched never (de)activates the store.
+        status: store.status || (store.is_active ? 'active' : 'inactive'),
         logoUrl: store.logo_url || '',
       });
 
@@ -469,6 +429,7 @@ export class StoreEditModalComponent {
             state_province: (addrVal.state || addrVal.state_province || '').trim() || null,
             postal_code: (addrVal.zipCode || addrVal.postal_code || '').trim() || null,
             country_code: (addrVal.country || addrVal.country_code || 'CO').trim(),
+            phone_number: (formVal.phone || '').trim() || null,
           }
         : undefined;
 
