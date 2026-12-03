@@ -32,3 +32,88 @@ describe('authReducer updateUserSettingsSuccess (QUI-998)', () => {
     expect(next.user_settings.app_type).toBe('ORG_ADMIN');
   });
 });
+
+/**
+ * QUI-1003 — el slug de la tienda vive en el snapshot de sesión en dos sitios:
+ * `user.store` (sidebar del panel de tienda) y `user.stores[]` («Cambiar a
+ * tienda» del menú de usuario). El cambio de entorno busca la tienda por slug,
+ * así que tras editarlo ambos deben quedar con el nuevo.
+ */
+describe('authReducer updateStoreSlug (QUI-1003)', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  const session = {
+    ...initialAuthState,
+    user: {
+      id: 1,
+      store: { id: 7, slug: 'tienda-norte', name: 'Tienda Norte' },
+      stores: [
+        { id: 7, slug: 'tienda-norte', name: 'Tienda Norte' },
+        { id: 9, slug: 'tienda-sur', name: 'Tienda Sur' },
+      ],
+    } as any,
+    tokens: { access_token: 'a', refresh_token: 'r' } as any,
+  };
+
+  it('una tienda ajena al snapshot es un no-op y no persiste nada', () => {
+    const next = authReducer(
+      session,
+      AuthActions.updateStoreSlug({ slug: 'otra', store_id: 42 }),
+    );
+
+    expect(next).toBe(session);
+    expect(localStorage.getItem('vendix_auth_state')).toBeNull();
+  });
+
+  it('la tienda de la sesión: parcha user.store y su entrada de user.stores', () => {
+    const next = authReducer(
+      session,
+      AuthActions.updateStoreSlug({ slug: 'norte-centro', store_id: 7 }),
+    );
+    const user = next.user as any;
+
+    expect(user.store.slug).toBe('norte-centro');
+    expect(user.stores.map((s: any) => s.slug)).toEqual([
+      'norte-centro',
+      'tienda-sur',
+    ]);
+  });
+
+  it('sin store_id (Configuración → General) usa la tienda de la sesión', () => {
+    const next = authReducer(
+      session,
+      AuthActions.updateStoreSlug({ slug: 'norte-centro' }),
+    );
+    const user = next.user as any;
+
+    expect(user.store.slug).toBe('norte-centro');
+    expect(user.stores[0].slug).toBe('norte-centro');
+    expect(user.stores[1].slug).toBe('tienda-sur');
+  });
+
+  it('otra tienda de la organización: parcha sólo su entrada de user.stores', () => {
+    const next = authReducer(
+      session,
+      AuthActions.updateStoreSlug({ slug: 'sur-nuevo', store_id: 9 }),
+    );
+    const user = next.user as any;
+
+    expect(user.store.slug).toBe('tienda-norte');
+    expect(user.stores.map((s: any) => s.slug)).toEqual([
+      'tienda-norte',
+      'sur-nuevo',
+    ]);
+  });
+
+  it('persiste el slug nuevo para que sobreviva a la recarga', () => {
+    authReducer(
+      session,
+      AuthActions.updateStoreSlug({ slug: 'sur-nuevo', store_id: 9 }),
+    );
+
+    const saved = JSON.parse(localStorage.getItem('vendix_auth_state')!);
+    expect(saved.user.stores[1].slug).toBe('sur-nuevo');
+    expect(saved.user.store.slug).toBe('tienda-norte');
+  });
+});

@@ -622,8 +622,9 @@ export class AuthFacade {
 
   /**
    * QUI-1003 — refresca el slug de la tienda en el snapshot de auth tras
-   * editarlo, para que el sidebar lo muestre sin recargar. Con `storeId`, sólo
-   * aplica si es la tienda del snapshot.
+   * editarlo, para que el sidebar y el cambio de entorno lo usen sin recargar.
+   * Con `storeId` parcha esa tienda (la de la sesión y/o su entrada en
+   * `user.stores`); sin él, la tienda de la sesión.
    */
   updateStoreSlug(slug: string, storeId?: number): void {
     this.store.dispatch(

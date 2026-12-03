@@ -514,20 +514,45 @@ export const authReducer = createReducer(
   }),
 
   /**
-   * QUI-1003 — parche puntual del slug dentro del snapshot de la tienda, con
-   * la misma persistencia que el logo. No-op sin `user.store`, si el slug no
-   * cambió o si `store_id` apunta a otra tienda.
+   * QUI-1003 — parche puntual del slug en el snapshot de sesión, con la misma
+   * persistencia que el logo. Toca los dos sitios que lo leen: `user.store`
+   * (sidebar del panel de tienda) y la entrada con ese id en `user.stores`
+   * («Cambiar a tienda» del menú de usuario, que cambia de entorno por slug).
+   * Sin `store_id`, la tienda es la de la sesión. No-op si el slug no cambia en
+   * ninguno de los dos o si `store_id` no está en el snapshot.
    */
   on(AuthActions.updateStoreSlug, (state, { slug, store_id }) => {
-    const store = (state.user as any)?.store;
-    if (!store || !slug || store.slug === slug) return state;
-    if (store_id !== undefined && store.id !== store_id) return state;
+    const user = state.user as any;
+    if (!user || !slug) return state;
+
+    const store = user.store;
+    const targetId = store_id ?? store?.id;
+    const patchStore =
+      !!store &&
+      store.slug !== slug &&
+      (store_id === undefined || store.id === store_id);
+
+    const stores: any[] | undefined = Array.isArray(user.stores)
+      ? user.stores
+      : undefined;
+    const patchStores =
+      targetId !== undefined &&
+      !!stores?.some((entry) => entry?.id === targetId && entry.slug !== slug);
+
+    if (!patchStore && !patchStores) return state;
 
     const newState = {
       ...state,
       user: {
-        ...(state.user as any),
-        store: { ...store, slug },
+        ...user,
+        ...(patchStore ? { store: { ...store, slug } } : {}),
+        ...(patchStores
+          ? {
+              stores: stores!.map((entry) =>
+                entry?.id === targetId ? { ...entry, slug } : entry,
+              ),
+            }
+          : {}),
       },
     };
     saveAuthState(newState);
