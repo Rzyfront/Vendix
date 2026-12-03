@@ -36,6 +36,7 @@ import { ProductionOrdersService, ProductionSseService } from '../../services';
 import { formatYieldQuantity } from '../../services/yield-unit.util';
 import { ProductionSaleLinesComponent } from '../production-sale-lines/production-sale-lines.component';
 import { formatProductionQty } from '../production-day-supplies/production-day-supplies.util';
+import { openDialogOnce, productionErrorMessage } from '../../utils/production-action-guard.util';
 
 /**
  * Shared detail of one production order (QUI-995 / T13): product, quantity,
@@ -203,22 +204,22 @@ import { formatProductionQty } from '../production-day-supplies/production-day-s
         @if (canStart() || canComplete() || canCancel() || canRestart()) {
           <div class="flex flex-wrap justify-end gap-2">
             @if (canRestart()) {
-              <app-button variant="primary" [loading]="busy()" (clicked)="restart()">
+              <app-button variant="primary" [loading]="busy()" [disabled]="dialogOpen()" (clicked)="restart()">
                 Volver a iniciar
               </app-button>
             }
             @if (canCancel()) {
-              <app-button variant="outline-danger" [disabled]="busy()" (clicked)="cancel()">
+              <app-button variant="outline-danger" [disabled]="busy() || dialogOpen()" (clicked)="cancel()">
                 Cancelar
               </app-button>
             }
             @if (canStart()) {
-              <app-button variant="outline" [disabled]="busy()" (clicked)="start()">
+              <app-button variant="outline" [disabled]="busy() || dialogOpen()" (clicked)="start()">
                 Iniciar
               </app-button>
             }
             @if (canComplete()) {
-              <app-button variant="primary" [loading]="busy()" (clicked)="complete()">
+              <app-button variant="primary" [loading]="busy()" [disabled]="dialogOpen()" (clicked)="complete()">
                 Completar
               </app-button>
             }
@@ -247,6 +248,8 @@ export class ProductionOrderDetailComponent {
   readonly order = signal<ProductionOrder | null>(null);
   readonly loading = signal(false);
   readonly busy = signal(false);
+  /** A confirm/prompt dialog is open: blocks a second one from a double click. */
+  readonly dialogOpen = signal(false);
 
   readonly baseComponents = computed<ProductionOrderComponent[]>(
     () => this.order()?.base_recipe?.components ?? [],
@@ -360,8 +363,8 @@ export class ProductionOrderDetailComponent {
 
   async start(): Promise<void> {
     const o = this.order();
-    if (!o || this.busy()) return;
-    const ok = await this.dialog.confirm({
+    if (!o || this.busy() || this.dialogOpen()) return;
+    const ok = await this.confirm({
       title: 'Iniciar producción',
       message: '¿Iniciar esta orden de producción?',
       confirmText: 'Iniciar',
@@ -373,7 +376,7 @@ export class ProductionOrderDetailComponent {
 
   async complete(): Promise<void> {
     const o = this.order();
-    if (!o || this.busy()) return;
+    if (!o || this.busy() || this.dialogOpen()) return;
     if (finishesInPlanta(o.status)) {
       void this.router.navigate([PLANTA_ORDER_DETAIL_BASE, o.id]);
       return;
@@ -382,7 +385,7 @@ export class ProductionOrderDetailComponent {
 
     if (o.source === 'order') {
       // Linked to a sale: the quantity is the purchased one, no batch rounding.
-      const ok = await this.dialog.confirm({
+      const ok = await this.confirm({
         title: `Completar producción de ${name}`,
         message: `Se registrará lo producido (${this.qty(o.planned_qty)}) y quedará reservado para el pedido ${o.sale_order?.order_number ?? ''}.`,
         confirmText: 'Completar',
@@ -398,7 +401,7 @@ export class ProductionOrderDetailComponent {
     const yieldQty = Number.isFinite(rawYield) && rawYield > 0 ? rawYield : 1;
     const unit = o.recipe?.yield_unit ?? 'unidades';
     const plannedBatches = Math.max(1, Math.round(Number(o.planned_qty) / yieldQty));
-    const value = await this.dialog.prompt({
+    const value = await openDialogOnce(this.dialogOpen, () => this.dialog.prompt({
       title: `Completar producción de ${name}`,
       message: `Indica cuántas tandas de la receta se hicieron (cada tanda rinde ${formatYieldQuantity(yieldQty, unit, String(yieldQty))}). Al confirmar, se descuentan los insumos y se suma el stock del producto terminado.`,
       placeholder: 'Número de tandas',
@@ -406,7 +409,7 @@ export class ProductionOrderDetailComponent {
       confirmText: 'Completar y registrar stock',
       cancelText: 'Cancelar',
       inputType: 'number',
-    });
+    }));
     if (value == null) return;
     const batches = Number(value);
     if (!Number.isInteger(batches) || batches < 1) {
@@ -418,8 +421,8 @@ export class ProductionOrderDetailComponent {
 
   async restart(): Promise<void> {
     const o = this.order();
-    if (!o || this.busy()) return;
-    const ok = await this.dialog.confirm({
+    if (!o || this.busy() || this.dialogOpen()) return;
+    const ok = await this.confirm({
       title: 'Volver a iniciar',
       message: `La orden de "${this.displayName() || `#${o.id}`}" volverá a quedar en espera con la cantidad y la entrega vigentes de la venta.`,
       confirmText: 'Volver a iniciar',
@@ -431,8 +434,8 @@ export class ProductionOrderDetailComponent {
 
   async cancel(): Promise<void> {
     const o = this.order();
-    if (!o || this.busy()) return;
-    const ok = await this.dialog.confirm({
+    if (!o || this.busy() || this.dialogOpen()) return;
+    const ok = await this.confirm({
       title: 'Cancelar producción',
       message: `¿Cancelar la producción de "${o.product?.name ?? `#${o.id}`}"? Esta acción no se puede deshacer.`,
       confirmText: 'Cancelar producción',
@@ -441,6 +444,10 @@ export class ProductionOrderDetailComponent {
     });
     if (!ok) return;
     this.run(this.service.cancel(o.id), 'Producción cancelada', 'Error al cancelar la producción');
+  }
+
+  private confirm(options: Parameters<DialogService['confirm']>[0]): Promise<boolean | null> {
+    return openDialogOnce(this.dialogOpen, () => this.dialog.confirm(options));
   }
 
   private doComplete(o: ProductionOrder, producedQty: number): void {
@@ -485,6 +492,6 @@ export class ProductionOrderDetailComponent {
 
   private onError(err: unknown, fallback: string): void {
     this.busy.set(false);
-    this.toast.error(typeof err === 'string' ? err : fallback);
+    this.toast.error(productionErrorMessage(err, fallback));
   }
 }
