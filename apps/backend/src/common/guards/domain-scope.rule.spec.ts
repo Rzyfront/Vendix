@@ -168,3 +168,46 @@ describe('domainScopeDecision (regla compartida guard ↔ puente IA)', () => {
     );
   });
 });
+
+describe('domainScopeDecision — aliado API (S14/S18)', () => {
+  const allowed = { allowed: true };
+
+  it('API_PARTNER_ADMIN → /organization/* permitido', () => {
+    expect(
+      domainScopeDecision(
+        { app_type: 'API_PARTNER_ADMIN' },
+        '/api/organization/stores',
+      ),
+    ).toEqual(allowed);
+  });
+
+  it('API_PARTNER_ADMIN → /store/* sigue rechazado', () => {
+    expect(
+      domainScopeDecision(
+        { app_type: 'API_PARTNER_ADMIN' },
+        '/api/store/products',
+      ),
+    ).toMatchObject({ allowed: false, reason: 'non_admin_app_type' });
+  });
+
+  it('STORE_ECOMMERCE → /organization/* sigue 403', () => {
+    expect(
+      domainScopeDecision(
+        { app_type: 'STORE_ECOMMERCE' },
+        '/api/organization/stores',
+      ),
+    ).toMatchObject({ allowed: false, reason: 'non_admin_app_type' });
+  });
+
+  it('ORG_ADMIN igual que hoy: /organization/* sí, /store/* no', () => {
+    expect(
+      domainScopeDecision(
+        { app_type: 'ORG_ADMIN' },
+        '/api/organization/stores',
+      ),
+    ).toEqual(allowed);
+    expect(
+      domainScopeDecision({ app_type: 'ORG_ADMIN' }, '/api/store/products'),
+    ).toMatchObject({ allowed: false, reason: 'org_admin_store_path' });
+  });
+});
