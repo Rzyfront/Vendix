@@ -233,6 +233,8 @@ export class ReportsShellComponent {
     'inventory-movements': '/admin/analytics/inventory/movements',
     'inventory-movement-analysis': '/admin/analytics/inventory/movement-analysis',
     'inventory-ingredient-consumption': '/admin/analytics/inventory/ingredient-consumption',
+    'inventory-production-by-plant': '/admin/analytics/inventory/production-by-plant',
+    'inventory-consumption-by-plant': '/admin/analytics/inventory/production-by-plant',
     // Products
     'product-performance': '/admin/analytics/products/performance',
     'product-top-sellers': '/admin/analytics/products/top-sellers',

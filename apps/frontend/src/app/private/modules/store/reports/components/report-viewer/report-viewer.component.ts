@@ -327,6 +327,8 @@ export class ReportViewerComponent {
   readonly dataFiltersChange = output<Record<string, string | null>>();
   /** Opciones del select de categorías (las carga la página cuando el reporte las declara). */
   readonly categoryOptions = input<SelectorOption[]>([]);
+  /** Opciones del select de plantas (las carga la página cuando el reporte las declara). */
+  readonly plantOptions = input<SelectorOption[]>([]);
   /**
    * Filtros vigentes en el store (la página los pasa). Si el viewer nace o
    * vuelve con valores distintos a los locales (recreación, navegación),
@@ -362,6 +364,14 @@ export class ReportViewerComponent {
           type: 'select',
           placeholder: f.placeholder ?? 'Todas',
           options: this.categoryOptions(),
+        });
+      } else if (f.optionsSource === 'plants') {
+        configs.push({
+          key: f.key,
+          label: f.label,
+          type: 'select',
+          placeholder: f.placeholder ?? 'Todas',
+          options: this.plantOptions(),
         });
       }
     }

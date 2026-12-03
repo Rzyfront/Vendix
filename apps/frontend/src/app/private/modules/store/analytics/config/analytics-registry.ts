@@ -301,6 +301,15 @@ export const ANALYTICS_VIEWS: AnalyticsView[] = [
     category: 'inventory',
     icon: 'utensils',
   },
+  {
+    key: 'inventory_production_by_plant',
+    title: 'Producción por planta',
+    description: 'Costo real vs planificado y producción por planta',
+    detailedDescription: 'Compara las plantas de la tienda en el período: costo real contra costo planificado, cantidad producida, órdenes producidas y costo de insumos por planta.',
+    route: '/admin/analytics/inventory/production-by-plant',
+    category: 'inventory',
+    icon: 'factory',
+  },
 
   // Products (3)
   {

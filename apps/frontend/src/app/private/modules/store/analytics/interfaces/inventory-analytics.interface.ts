@@ -165,3 +165,44 @@ export interface InventoryAnalyticsQueryDto {
   sort_order?: 'asc' | 'desc';
 }
 
+
+// ─── Producción y consumo por planta (QUI-1013 fase 2) ───────────────────────
+
+export interface ProductionByPlantRow {
+  plant_id: number | null;
+  plant_name: string;
+  orders_count: number;
+  produced_qty: number;
+  /** Costo planificado de lo producido (proporcional en órdenes parciales). */
+  standard_cost: number;
+  actual_cost: number;
+  cost_variance: number;
+  avg_unit_cost: number;
+}
+
+export interface ProductionByPlantTotals {
+  orders_count: number;
+  produced_qty: number;
+  standard_cost: number;
+  actual_cost: number;
+  cost_variance: number;
+  avg_unit_cost: number;
+  plants_count: number;
+}
+
+export interface ConsumptionByPlantRow {
+  plant_id: number | null;
+  plant_name: string;
+  product_id: number;
+  supply_name: string;
+  sku: string | null;
+  unit: string | null;
+  consumed_qty: number;
+  total_cost: number;
+}
+
+export interface ConsumptionByPlantTotals {
+  total_cost: number;
+  consumed_lines: number;
+  plants_count: number;
+}

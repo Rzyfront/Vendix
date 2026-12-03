@@ -79,13 +79,14 @@ export interface ReportAdaptedData {
  * Filtro extra declarado por un reporte y resuelto en cliente/servidor según
  * el caso. `key: 'order'` usa el preset alfabético compartido
  * (`buildAlphabeticalOrderFilter`); cualquier otra key con
- * `optionsSource: 'categories'` se pinta como select de categorías.
+ * `optionsSource: 'categories'` se pinta como select de categorías y
+ * `optionsSource: 'plants'` como select de plantas de manufactura.
  */
 export interface ReportDataFilter {
   key: string;
   label: string;
   placeholder?: string;
-  optionsSource?: 'categories';
+  optionsSource?: 'categories' | 'plants';
 }
 
 export interface ReportColumn {
