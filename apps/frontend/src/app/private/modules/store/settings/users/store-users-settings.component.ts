@@ -108,9 +108,10 @@ import { StoreUser, StoreUserState } from './interfaces/store-user.interface';
               />
               <app-options-dropdown
                 [filters]="stateFilterConfigs"
-                [filterValues]="filterValues"
+                [filterValues]="filterValues()"
                 [actions]="dropdownActions"
                 (filterChange)="onFilterChange($event)"
+                (clearAllFilters)="onClearFilters()"
                 (actionClick)="onActionClick($event)"
               />
             </div>
@@ -193,7 +194,7 @@ export class StoreUsersSettingsComponent implements OnInit {
   showEditModal = false;
   editingUser = signal<StoreUser | null>(null);
 
-  filterValues: FilterValues = { state: null };
+  readonly filterValues = signal<FilterValues>({ state: null });
 
   stateFilterConfigs: FilterConfig[] = [
     {
@@ -323,9 +324,20 @@ export class StoreUsersSettingsComponent implements OnInit {
   }
 
   onFilterChange(values: FilterValues) {
-    this.filterValues = values;
+    this.filterValues.set(values);
     const state_filter = (values['state'] as string) || '';
     this.store.dispatch(StoreUsersActions.setStateFilter({ state_filter }));
+  }
+
+  /**
+   * QUI-1028 — «Limpiar» del dropdown solo emite `clearAllFilters` (no
+   * `filterChange`), así que el padre vuelve a su valor por defecto: estado
+   * «Todos». El reducer de `setStateFilter` ya regresa a la página 1 y el
+   * effect recarga la lista. La búsqueda por texto no se toca, igual que en
+   * Roles y Dominios de Configuración.
+   */
+  onClearFilters() {
+    this.onFilterChange({ state: null });
   }
 
   onPageChange(page: number) {
