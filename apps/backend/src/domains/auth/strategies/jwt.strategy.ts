@@ -21,7 +21,8 @@ export type JwtAppType =
   | 'STORE_LANDING'
   | 'STORE_ADMIN'
   | 'STORE_ECOMMERCE'
-  | 'STORE_DELIVERY';
+  | 'STORE_DELIVERY'
+  | 'API_PARTNER_ADMIN';
 
 export interface JwtPayload {
   sub: number; // user id
