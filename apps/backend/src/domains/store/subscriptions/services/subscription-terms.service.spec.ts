@@ -29,24 +29,75 @@ describe('SubscriptionTermsService.assertAndRecordAcceptance', () => {
   });
 
   it.each([null, '', '   '])(
-    'plan without own terms (%p) still requires accepting the default terms',
+    'plan with default terms (%p) and a commit without terms fields (cached client) ⇒ passes and records an implicit acceptance',
     async (text) => {
       prisma.subscription_plans.findUnique.mockResolvedValue({
         id: 7,
         terms_text: text,
         terms_version: 0,
       });
+      prisma.subscription_terms_acceptances.create.mockResolvedValue({
+        id: 101,
+        terms_version: 0,
+      });
 
-      await expect(
-        service.assertAndRecordAcceptance({
-          ...base,
-          accepted: undefined,
-          version: undefined,
-        }),
-      ).rejects.toMatchObject({ message: TERMS_NOT_ACCEPTED_MESSAGE });
-      expect(prisma.subscription_terms_acceptances.create).not.toHaveBeenCalled();
+      const result = await service.assertAndRecordAcceptance({
+        ...base,
+        accepted: undefined,
+        version: undefined,
+      });
+
+      expect(result).toEqual({ id: 101, terms_version: 0, implicit: true });
+      expect(prisma.subscription_terms_acceptances.create).toHaveBeenCalledWith({
+        data: {
+          plan_id: 7,
+          store_id: 3,
+          organization_id: 2,
+          user_id: 11,
+          terms_version: 0,
+          terms_hash: hashTermsText(DEFAULT_TERMS_TEXT),
+        },
+        select: { id: true, terms_version: true },
+      });
     },
   );
+
+  it('plan with default terms and an explicit `terms_accepted: false` ⇒ still rejected', async () => {
+    prisma.subscription_plans.findUnique.mockResolvedValue({
+      id: 7,
+      terms_text: null,
+      terms_version: 0,
+    });
+
+    await expect(
+      service.assertAndRecordAcceptance({
+        ...base,
+        accepted: false,
+        version: undefined,
+      }),
+    ).rejects.toMatchObject({ message: TERMS_NOT_ACCEPTED_MESSAGE });
+    expect(prisma.subscription_terms_acceptances.create).not.toHaveBeenCalled();
+  });
+
+  it('plan with its own terms and a commit without terms fields ⇒ rejected, nothing recorded', async () => {
+    prisma.subscription_plans.findUnique.mockResolvedValue({
+      id: 7,
+      terms_text: 'Términos propios',
+      terms_version: 1,
+    });
+
+    await expect(
+      service.assertAndRecordAcceptance({
+        ...base,
+        accepted: undefined,
+        version: undefined,
+      }),
+    ).rejects.toMatchObject({
+      errorCode: ErrorCodes.SUBSCRIPTION_VALIDATION.code,
+      message: TERMS_NOT_ACCEPTED_MESSAGE,
+    });
+    expect(prisma.subscription_terms_acceptances.create).not.toHaveBeenCalled();
+  });
 
   it('accepting the default terms records the hash of the default text', async () => {
     prisma.subscription_plans.findUnique.mockResolvedValue({
@@ -65,7 +116,7 @@ describe('SubscriptionTermsService.assertAndRecordAcceptance', () => {
       version: 0,
     });
 
-    expect(result).toEqual({ id: 100, terms_version: 0 });
+    expect(result).toEqual({ id: 100, terms_version: 0, implicit: false });
     expect(prisma.subscription_terms_acceptances.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
@@ -131,7 +182,7 @@ describe('SubscriptionTermsService.assertAndRecordAcceptance', () => {
       version: 2,
     });
 
-    expect(result).toEqual({ id: 99, terms_version: 2 });
+    expect(result).toEqual({ id: 99, terms_version: 2, implicit: false });
     expect(prisma.subscription_terms_acceptances.create).toHaveBeenCalledWith({
       data: {
         plan_id: 7,
