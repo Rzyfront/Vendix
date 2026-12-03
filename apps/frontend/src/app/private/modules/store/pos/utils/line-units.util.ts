@@ -187,11 +187,46 @@ export function isMeasurableDimension(
  *    cantidad se edita en el modal) y la fila «Cantidad» cuenta 1.
  *  - Por unidad (`count`: caja, docena, par, und): botones +/- y la fila
  *    «Cantidad» suma sus unidades reales (2 docenas = 24). Cubre el producto
- *    con unidad adicional reeditado a "und", que perdía los +/-.
+ *    con unidad adicional reeditado a "und", que perdía los +/-. Caja y
+ *    docena (factor > 1) van en su unidad de venta: ver
+ *    `resolveCountSaleUnitFactor` (decisión 28A).
  */
 export function isMeasurableLine(item: LineUnitsInput): boolean {
   if (item.is_weight_product) return true;
   return isSaleUnitLine(item) && isMeasurableDimension(item.sale_unit_dimension);
+}
+
+/**
+ * QUI-1080 ronda 3 (decisión 28A) — factor de la unidad de venta "por unidad"
+ * (caja, docena): la línea anota una unidad de venta con factor > 1 que NO es
+ * medible. Esas líneas se muestran y se editan SIEMPRE en su unidad de venta:
+ * el +/- del carrito suma o resta UNA (12 piezas por docena) y todo el flujo
+ * dice "2 docena". Devuelve 1 en el resto —medibles, unidad simple, "und"
+ * reeditada con factor 1, presentaciones—, donde el +/- sigue de a 1.
+ */
+export function resolveCountSaleUnitFactor(item: LineUnitsInput): number {
+  if (!isSaleUnitLine(item) || isMeasurableLine(item)) return 1;
+  const factor = Number(item.stock_units_per_sale_unit ?? 1);
+  return Number.isFinite(factor) && factor > 1 ? factor : 1;
+}
+
+/** `true` cuando la línea es caja/docena (ver `resolveCountSaleUnitFactor`). */
+export function isCountSaleUnitLine(item: LineUnitsInput): boolean {
+  return resolveCountSaleUnitFactor(item) > 1;
+}
+
+/**
+ * QUI-1080 ronda 3 (28A) — lo que marca el stepper (docenas) a la unidad
+ * mínima que guarda `quantity` (piezas): 3 docenas = 36. Es lo único que
+ * cambia; el carrito recalcula totales e inventario con `quantity`, igual que
+ * siempre. Con factor 1 devuelve el mismo número.
+ */
+export function countSaleUnitsToStock(
+  item: LineUnitsInput,
+  saleUnits: number,
+): number {
+  const factor = resolveCountSaleUnitFactor(item);
+  return Math.round(Number((saleUnits * factor).toFixed(6)));
 }
 
 /**

@@ -1,11 +1,14 @@
 import {
+  countSaleUnitsToStock,
   countSummaryQuantity,
   formatSaleAmount,
   formatSaleQuantity,
+  isCountSaleUnitLine,
   isPresentationLine,
   isMeasurableDimension,
   isMeasurableLine,
   isSaleUnitLine,
+  resolveCountSaleUnitFactor,
   resolveLinePackSize,
   resolveLineUnits,
   resolvePriceUnitQuantity,
@@ -558,6 +561,89 @@ describe('resolvePromotionTierQuantity — tramos del carrito alineados con el b
       expect(formatSaleAmount(300)).toBe('300');
       expect(formatSaleAmount(1250)).toMatch(/^1\D?250$/);
       expect(formatSaleAmount(null)).toBe('0');
+    });
+  });
+
+  describe('caja/docena en su unidad de venta (QUI-1080 r3, decisión 28A)', () => {
+    // Huevos: stock en "und", vendidos por docena (dimensión count, factor 12).
+    const dosDocenas = {
+      quantity: 24,
+      sale_unit_code: 'docena',
+      stock_units_per_sale_unit: 12,
+      sale_unit_dimension: 'count',
+    };
+    const carne = {
+      quantity: 300,
+      sale_unit_code: 'g',
+      stock_units_per_sale_unit: 1,
+      price_unit_code: 'kg',
+      sale_unit_dimension: 'mass',
+    };
+    const tresMetros = {
+      quantity: 3000,
+      sale_unit_code: 'm',
+      stock_units_per_sale_unit: 1000,
+      sale_unit_dimension: 'length',
+    };
+
+    it('una docena se edita en docenas: factor 12', () => {
+      expect(resolveCountSaleUnitFactor(dosDocenas)).toBe(12);
+      expect(isCountSaleUnitLine(dosDocenas)).toBe(true);
+    });
+
+    it('2 docenas con +1 = 3 docenas (36 piezas), y se ve «3 docena»', () => {
+      const stock = countSaleUnitsToStock(
+        dosDocenas,
+        resolveSaleQuantity(dosDocenas) + 1,
+      );
+      expect(stock).toBe(36);
+      expect(formatSaleQuantity({ ...dosDocenas, quantity: stock })).toBe(
+        '3 docena',
+      );
+    });
+
+    it('2 docenas con −1 = 1 docena (12 piezas), nunca 23', () => {
+      expect(
+        countSaleUnitsToStock(dosDocenas, resolveSaleQuantity(dosDocenas) - 1),
+      ).toBe(12);
+    });
+
+    it('el carrito, el cobro y el tiquete dicen «2 docena»; «Cantidad» suma 24', () => {
+      expect(resolveSaleQuantity(dosDocenas)).toBe(2);
+      expect(formatSaleQuantity(dosDocenas)).toBe('2 docena');
+      expect(countSummaryQuantity([dosDocenas])).toBe(24);
+    });
+
+    it('300 g + 2 docenas + 2 gaseosas: «Cantidad» = 1 + 24 + 2', () => {
+      expect(
+        countSummaryQuantity([carne, dosDocenas, { quantity: 2 }]),
+      ).toBe(27);
+    });
+
+    it('los medibles (300 g, 3 m) quedan como en la ronda 2: no entran al stepper por unidad', () => {
+      expect(isCountSaleUnitLine(carne)).toBe(false);
+      expect(isCountSaleUnitLine(tresMetros)).toBe(false);
+      expect(resolveCountSaleUnitFactor(tresMetros)).toBe(1);
+    });
+
+    it('la unidad simple y la «und» reeditada (factor 1) siguen sumando de a 1', () => {
+      const gaseosa = { quantity: 2 };
+      const und = {
+        quantity: 5,
+        sale_unit_code: 'und',
+        stock_units_per_sale_unit: 1,
+        sale_unit_dimension: 'count',
+      };
+      expect(isCountSaleUnitLine(gaseosa)).toBe(false);
+      expect(isCountSaleUnitLine(und)).toBe(false);
+      expect(countSaleUnitsToStock(gaseosa, 3)).toBe(3);
+      expect(countSaleUnitsToStock(und, 6)).toBe(6);
+    });
+
+    it('una presentación (paquete) no cambia: su stepper ya cuenta paquetes', () => {
+      const presentacion = { quantity: 2, is_package_unit: true, units_per_package: 12 };
+      expect(isCountSaleUnitLine(presentacion)).toBe(false);
+      expect(countSaleUnitsToStock(presentacion, 3)).toBe(3);
     });
   });
 });

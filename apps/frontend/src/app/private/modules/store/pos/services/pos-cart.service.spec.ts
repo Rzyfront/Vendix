@@ -11,7 +11,14 @@ import {
 import { PosProductService } from './pos-product.service';
 import { PosApiService } from './pos-api.service';
 import { PosSaleUnitService } from './pos-sale-unit.service';
-import { isMeasurableLine } from '../utils/line-units.util';
+import {
+  countSaleUnitsToStock,
+  formatSaleQuantity,
+  isCountSaleUnitLine,
+  isMeasurableLine,
+  resolveSaleQuantity,
+  resolveSaleUnitSnapshot,
+} from '../utils/line-units.util';
 import { PriceResolverService } from '../../../../../shared/services/pricing';
 import { PriceTierCacheService } from '../../price-tiers/services/price-tier-cache.service';
 import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
@@ -1544,6 +1551,46 @@ describe('PosCartService — precio con impuesto incluido al repetir producto', 
             expect(isMeasurableLine(line)).toBe(false);
             // Totales sin cambio: 5 unidades al precio de siempre.
             expect(line.totalPrice).toBe(line.finalPrice * 5);
+            done();
+          });
+      });
+  });
+
+  // QUI-1080 ronda 3 (28A) — caja/docena se edita SIEMPRE en su unidad de
+  // venta: el +/- del carrito suma UNA docena (12 piezas), nunca una pieza.
+  it('28A: 2 docenas con +1 = 3 docenas (36 und), mismo total por pieza', (done) => {
+    withStockDimension('count');
+    service
+      .addToCart({
+        product: inclusiveProduct(),
+        quantity: 24,
+        sale_unit_override: {
+          code: 'docena',
+          stock_units_per_sale_unit: 12,
+          price_unit_code: 'und',
+        },
+      })
+      .subscribe((added) => {
+        const dozens = added.items[0];
+        expect(isCountSaleUnitLine(dozens)).toBe(true);
+        expect(formatSaleQuantity(dozens)).toBe('2 docena');
+        // Lo que hace el stepper del carrito al tocar "+".
+        const next = countSaleUnitsToStock(dozens, resolveSaleQuantity(dozens) + 1);
+        service
+          .updateCartItem({ itemId: dozens.id, quantity: next })
+          .subscribe((state) => {
+            const line = state.items[0];
+            // Al servidor sigue yendo la unidad mínima (und) y la docena anotada.
+            expect(line.quantity).toBe(36);
+            expect(line.sale_unit_code).toBe('docena');
+            expect(line.stock_units_per_sale_unit).toBe(12);
+            expect(formatSaleQuantity(line)).toBe('3 docena');
+            expect(resolveSaleUnitSnapshot(line)).toEqual({
+              sale_unit_code: 'docena',
+              sale_quantity: 3,
+            });
+            // Totales sin cambio de regla: 36 piezas al precio de siempre.
+            expect(line.totalPrice).toBe(line.finalPrice * 36);
             done();
           });
       });

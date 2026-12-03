@@ -57,8 +57,12 @@ import {
 } from '../../price-tiers';
 import { PosSaleUnitService } from '../services/pos-sale-unit.service';
 import {
+  countSaleUnitsToStock,
   formatSaleQuantity,
+  isCountSaleUnitLine as isCountSaleUnitCartLine,
   isMeasurableLine as isMeasurableUnitLine,
+  resolveCountSaleUnitFactor,
+  resolveSaleQuantity,
   WeighedAs,
 } from '../utils/line-units.util';
 import { scheduledLineTimeLabel } from '../../reservations/utils/service-duration.util';
@@ -683,6 +687,31 @@ import {
                           saleQuantityLabel(item)
                         }}</span>
                       </button>
+                    } @else if (isCountSaleUnitLine(item)) {
+                      <!-- QUI-1080 r3 (28A): caja/docena SIEMPRE en su unidad de venta.
+                           El +/- suma o resta UNA (una docena = 12 piezas); la línea
+                           dice "2 docena" como el cobro, la pre-cuenta y el tiquete. -->
+                      <div class="flex flex-col gap-0.5">
+                        <div class="cart-stepper-sm">
+                          <app-quantity-control
+                            [value]="saleUnitCount(item)"
+                            [min]="1"
+                            [max]="getSaleUnitMax(item)"
+                            [editable]="true"
+                            [size]="'sm'"
+                            (valueChange)="updateSaleUnitCount(item, $event)"
+                            (valueClamped)="onSaleUnitClamped(item, $event)"
+                          ></app-quantity-control>
+                        </div>
+                        <span
+                          class="text-[10px] font-medium text-blue-700 leading-none"
+                          data-testid="cart-sale-unit-quantity"
+                          >{{ saleQuantityLabel(item) }}</span
+                        >
+                        @if (getOversellWarning(item); as warning) {
+                          <span class="text-[10px] font-medium text-amber-700" role="status">{{ warning }}</span>
+                        }
+                      </div>
                     } @else if (isBookedLine(item)) {
                       <!-- A booked service is one reservation: fixed quantity, no +/- -->
                       <span
@@ -2119,6 +2148,40 @@ private cartService = inject(PosCartService);
    */
   isMeasurableLine(item: CartItem): boolean {
     return isMeasurableUnitLine(item);
+  }
+
+  /**
+   * QUI-1080 ronda 3 (28A) — caja/docena: el stepper cuenta unidades de
+   * venta (docenas), no piezas. `quantity` sigue en piezas.
+   */
+  isCountSaleUnitLine(item: CartItem): boolean {
+    return isCountSaleUnitCartLine(item);
+  }
+
+  /** Lo que marca el stepper de una caja/docena: 24 piezas = 2 docenas. */
+  saleUnitCount(item: CartItem): number {
+    return resolveSaleQuantity(item);
+  }
+
+  /** Tope del stepper en unidades de venta: el de piezas dividido por el factor. */
+  getSaleUnitMax(item: CartItem): number | null {
+    const max = this.getQuantityMax(item);
+    return max == null
+      ? null
+      : Math.floor(max / resolveCountSaleUnitFactor(item));
+  }
+
+  /** +/- o digitado en docenas → piezas, que es lo que guarda `quantity`. */
+  updateSaleUnitCount(item: CartItem, saleUnits: number): void {
+    this.updateQuantity(item.id, countSaleUnitsToStock(item, saleUnits));
+  }
+
+  /** El aviso de tope habla en piezas, como el inventario. */
+  onSaleUnitClamped(item: CartItem, event: QuantityClampEvent): void {
+    this.onQuantityClamped(item, {
+      ...event,
+      limit: event.limit * resolveCountSaleUnitFactor(item),
+    });
   }
 
   /** "3 m" / "2,35 kg": la cantidad tal como la capturó el cajero. */
