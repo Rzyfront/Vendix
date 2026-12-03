@@ -7,7 +7,10 @@ import { AuthFacade } from '../store/auth/auth.facade';
 import { ConfigFacade } from '../store/config';
 import { EnvironmentSwitchService } from './environment-switch.service';
 import { PlanIntentService, PLAN_INTENT_STORAGE_KEY } from './plan-intent.service';
-import { PlanIntentRedirectService } from './plan-intent-redirect.service';
+import {
+  PARTNER_PANEL_ON_ENTER_KEY,
+  PlanIntentRedirectService,
+} from './plan-intent-redirect.service';
 import { PlanIntentStoreChooser } from './plan-intent-store-chooser.service';
 import { ToastService } from '../../shared/components/toast/toast.service';
 import { StoreSubscriptionService } from '../../private/modules/store/subscription/services/store-subscription.service';
@@ -33,7 +36,8 @@ describe('PlanIntentRedirectService', () => {
   beforeEach(() => {
     localStorage.removeItem(PLAN_INTENT_STORAGE_KEY);
     environment = 'STORE_ADMIN';
-    toast = jasmine.createSpyObj('ToastService', ['error']);
+    toast = jasmine.createSpyObj('ToastService', ['error', 'info']);
+    sessionStorage.removeItem(PARTNER_PANEL_ON_ENTER_KEY);
     currentUser = {
       id: 7,
       roles: ['owner'],
@@ -75,6 +79,35 @@ describe('PlanIntentRedirectService', () => {
         },
       ],
     });
+  });
+
+  it('partner panel requested: after the wizard it shows «disponible pronto» once, without checkout (P2.3)', async () => {
+    intents = TestBed.inject(PlanIntentService);
+    service = TestBed.inject(PlanIntentRedirectService);
+    intents.capture({ plan: 'vendix-api', cycle: 'annual', checkoutOnEnter: true });
+
+    service.requestPartnerPanelAfterOnboarding();
+
+    expect(intents.read()).toBeNull();
+    expect(await service.openAfterOnboarding()).toBe('partner-panel');
+    expect(toast.info).toHaveBeenCalledWith(
+      'Tu panel de aliado estará disponible pronto',
+      undefined,
+      8000,
+    );
+    expect(router.navigate).not.toHaveBeenCalled();
+    // The layout calling it again after a reload does not repeat it.
+    expect(await service.openAfterOnboarding()).toBe('none');
+    expect(toast.info).toHaveBeenCalledTimes(1);
+  });
+
+  it('openPartnerPanel goes to a configured route', () => {
+    intents = TestBed.inject(PlanIntentService);
+    service = TestBed.inject(PlanIntentRedirectService);
+    (router as any).navigateByUrl = jasmine.createSpy('navigateByUrl').and.resolveTo(true);
+    service.openPartnerPanel('/partner');
+    expect((router as any).navigateByUrl).toHaveBeenCalledWith('/partner');
+    expect(toast.info).not.toHaveBeenCalled();
   });
 
   it('does nothing without an intent that has a plan', async () => {

@@ -1667,9 +1667,17 @@ export class CheckoutComponent implements OnInit {
           this.cancelThenApplyOutcome('declined');
           return;
         }
-        this.toastService.error(
-          'El pago fue rechazado. Intenta con otro método de pago.',
-        );
+        const declinedToast = () =>
+          this.toastService.error(
+            'El pago fue rechazado. Intenta con otro método de pago.',
+          );
+        if (this.origin === 'login') {
+          // A retried trial conversion goes back to the 14-day trial (P1):
+          // tell the person instead of the generic declined toast.
+          this.revertThenApplyLoginOutcome('declined', declinedToast, declinedToast);
+          return;
+        }
+        declinedToast();
       },
       onPending: () => {
         // PSE/transferencia in-flight — backend awaits webhook, do NOT cancel
@@ -1696,6 +1704,17 @@ export class CheckoutComponent implements OnInit {
         // fails, fall back to the cron's 60-minute reconciler.
         if (this.origin === 'onboarding') {
           this.cancelThenApplyOutcome('closed');
+          return;
+        }
+        if (this.origin === 'login') {
+          this.revertThenApplyLoginOutcome(
+            'closed',
+            () => this.toastService.info('Cambio cancelado'),
+            () =>
+              this.toastService.warning(
+                'No pudimos limpiar el cambio. Se eliminará automáticamente en unos minutos.',
+              ),
+          );
           return;
         }
         this.subscriptionService.cancelPendingChange().subscribe({
@@ -1725,8 +1744,8 @@ export class CheckoutComponent implements OnInit {
    * S7 — applies the origin-specific effect of a payment outcome. Returns true
    * when a notice replaced the checkout's own message and navigation.
    */
-  private applyOutcome(outcome: CheckoutOutcome): boolean {
-    const effect = resolveCheckoutOutcome(this.origin, outcome);
+  private applyOutcome(outcome: CheckoutOutcome, revertedTo: string | null = null): boolean {
+    const effect = resolveCheckoutOutcome(this.origin, outcome, revertedTo);
     if (effect.clearIntent) this.planIntent.clearEverywhere();
     if (!effect.notice) return false;
     if (effect.notice.severity === 'warning') {
@@ -1736,6 +1755,35 @@ export class CheckoutComponent implements OnInit {
     }
     if (effect.navigateTo) void this.router.navigateByUrl(effect.navigateTo);
     return true;
+  }
+
+  /**
+   * From the login (P1): reverts the pending change and, when the store went
+   * back to the trial, shows the trial notice; otherwise keeps the old toasts.
+   * When the revert call fails (e.g. the webhook already reverted it), the
+   * reloaded subscription state decides.
+   */
+  private revertThenApplyLoginOutcome(
+    outcome: CheckoutOutcome,
+    onReverted: () => void,
+    onRevertFailed: () => void,
+  ): void {
+    const notify = (revertedTo: string | null, fallback: () => void) => {
+      if (!this.applyOutcome(outcome, revertedTo)) fallback();
+    };
+    this.subscriptionService.cancelPendingChange().subscribe({
+      next: (res) => {
+        this.facade.loadCurrent();
+        notify(res?.reverted_to_state ?? null, onReverted);
+      },
+      error: () => {
+        this.facade.loadCurrent();
+        this.subscriptionService.getCurrent().subscribe({
+          next: (res) => notify(res?.data?.state ?? null, onRevertFailed),
+          error: () => onRevertFailed(),
+        });
+      },
+    });
   }
 
   /** Reverts the pending paid change (trial is restored server-side), then notifies. */

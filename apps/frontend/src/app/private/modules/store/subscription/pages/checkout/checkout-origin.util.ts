@@ -26,13 +26,29 @@ export function parseCheckoutOrigin(value: string | null | undefined): CheckoutO
 
 const UNCHANGED: CheckoutOutcomeEffect = { clearIntent: false, notice: null, navigateTo: null };
 
+/**
+ * `revertedTo` is the subscription state after the failed/abandoned payment
+ * was reverted (backend `reverted_to_state` or the reloaded `state`). From the
+ * login, a revert to `trial` means the person kept the 14-day trial (P1), so
+ * they get the same notice as from the onboarding.
+ */
 export function resolveCheckoutOutcome(
   origin: CheckoutOrigin | null,
   outcome: CheckoutOutcome,
+  revertedTo: string | null = null,
 ): CheckoutOutcomeEffect {
   if (!origin) return UNCHANGED;
   if (outcome === 'approved') return { clearIntent: true, notice: null, navigateTo: null };
-  if (origin !== 'onboarding') return UNCHANGED;
+  if (origin === 'login') {
+    if ((outcome === 'declined' || outcome === 'closed') && revertedTo === 'trial') {
+      return {
+        clearIntent: false,
+        notice: { severity: 'warning', message: ONBOARDING_PAYMENT_FAILED_NOTICE },
+        navigateTo: '/admin',
+      };
+    }
+    return UNCHANGED;
+  }
   if (outcome === 'pending') {
     return {
       clearIntent: false,

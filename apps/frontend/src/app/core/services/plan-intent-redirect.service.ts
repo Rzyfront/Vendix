@@ -9,7 +9,9 @@ import { PlanIntentStoreChooser } from './plan-intent-store-chooser.service';
 import { ToastService } from '../../shared/components/toast/toast.service';
 import {
   IntentPlanRow,
+  PARTNER_PANEL_SOON_NOTICE,
   isApiPlan,
+  resolvePartnerPanelUrl,
   resolveIntendedPlan,
 } from './plan-intent.util';
 import { StoreSubscriptionService } from '../../private/modules/store/subscription/services/store-subscription.service';
@@ -18,12 +20,16 @@ import type { PlanIntentStoreOption } from '../../shared/components/plan-intent-
 
 export type PurchaseOrigin = 'onboarding' | 'login';
 
+/** Set by «Entrar al panel de aliado»; honored once the wizard completes. */
+export const PARTNER_PANEL_ON_ENTER_KEY = 'vendix_partner_panel_on_enter';
+
 export type PurchaseOutcome =
   | 'none'
   | 'already-active'
   | 'checkout'
   | 'plans-fallback'
-  | 'cancelled';
+  | 'cancelled'
+  | 'partner-panel';
 
 /**
  * S5/S8 — opens the purchase of the plan the visitor chose before signing up:
@@ -41,6 +47,46 @@ export class PlanIntentRedirectService {
   private readonly authFacade = inject(AuthFacade);
   private readonly configFacade = inject(ConfigFacade);
   private readonly toast = inject(ToastService);
+
+
+  /**
+   * P2.3 — the API plan has no trial nor checkout here: the wizard completes
+   * first and then the person goes to the partner panel (or sees that it is
+   * coming soon). The chosen plan is forgotten so no checkout or reminder
+   * fires for it.
+   */
+  requestPartnerPanelAfterOnboarding(): void {
+    this.planIntent.clearEverywhere();
+    try {
+      sessionStorage.setItem(PARTNER_PANEL_ON_ENTER_KEY, '1');
+    } catch {
+      /* storage unavailable: nothing else to remember it with */
+    }
+  }
+
+  /** Reads and clears the «open the partner panel» flag (survives a reload). */
+  private consumePartnerPanelOnEnter(): boolean {
+    try {
+      if (sessionStorage.getItem(PARTNER_PANEL_ON_ENTER_KEY) !== '1') return false;
+      sessionStorage.removeItem(PARTNER_PANEL_ON_ENTER_KEY);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Goes to the configured partner panel, or tells it is coming soon. */
+  openPartnerPanel(url: string | null = resolvePartnerPanelUrl()): void {
+    if (!url) {
+      this.toast.info(PARTNER_PANEL_SOON_NOTICE, undefined, 8000);
+      return;
+    }
+    if (/^https?:\/\//i.test(url)) {
+      window.location.assign(url);
+      return;
+    }
+    void this.router.navigateByUrl(url);
+  }
 
   /** Only the owner buys plans; staff must never get a checkout opened. */
   isOwner(user: any): boolean {
@@ -72,6 +118,10 @@ export class PlanIntentRedirectService {
 
   /** After the onboarding environment switch (or a reminder link), when flagged. */
   async openAfterOnboarding(): Promise<PurchaseOutcome> {
+    if (this.consumePartnerPanelOnEnter()) {
+      this.openPartnerPanel();
+      return 'partner-panel';
+    }
     const from = this.planIntent.consumeCheckoutOnEnter();
     if (!from) return 'none';
     return this.openPurchase(from);

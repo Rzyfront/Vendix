@@ -50,6 +50,30 @@ describe('resolveCheckoutOutcome (S7)', () => {
     }
   });
 
+  it('from=login: a declined/closed payment reverted to the trial shows the trial notice (P1)', () => {
+    for (const outcome of ['declined', 'closed'] as const) {
+      expect(resolveCheckoutOutcome('login', outcome, 'trial')).toEqual({
+        clearIntent: false,
+        notice: {
+          severity: 'warning',
+          message:
+            'Tu pago no se completó. Entraste con la prueba gratis de 14 días; puedes reintentar el pago desde Suscripción.',
+        },
+        navigateTo: '/admin',
+      });
+    }
+  });
+
+  it('from=login: a revert to another state keeps the existing toasts', () => {
+    for (const revertedTo of ['active', 'cancelled', null]) {
+      expect(resolveCheckoutOutcome('login', 'declined', revertedTo)).toEqual({
+        clearIntent: false,
+        notice: null,
+        navigateTo: null,
+      });
+    }
+  });
+
   it('without `from` nothing changes: no notice, no navigation, intent untouched', () => {
     for (const outcome of ['approved', 'declined', 'pending', 'closed'] as const) {
       expect(resolveCheckoutOutcome(parseCheckoutOrigin(null), outcome)).toEqual({

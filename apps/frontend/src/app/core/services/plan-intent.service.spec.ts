@@ -10,6 +10,7 @@ import { PLAN_INTENT_STORAGE_KEY, PlanIntentService } from './plan-intent.servic
 import {
   PLAN_INTENT_TTL_MS,
   isApiPlan,
+  resolvePartnerPanelUrl,
   resolveIntendedPlan,
 } from './plan-intent.util';
 
@@ -254,5 +255,18 @@ describe('plan-intent.util', () => {
     expect(isApiPlan({ code: 'vendix-api' })).toBeTrue();
     expect(isApiPlan({ code: 'api_partner' })).toBeTrue();
     expect(isApiPlan({ code: 'rapid-plan' })).toBeFalse();
+  });
+
+  it('the plan field decides over the code when the backend sends it (P2.3)', () => {
+    expect(isApiPlan({ code: 'aliados', is_api_plan: true })).toBeTrue();
+    expect(isApiPlan({ code: 'vendix-api', is_api_plan: false })).toBeFalse();
+    expect(isApiPlan({ code: 'vendix-api', is_api_plan: null })).toBeTrue();
+  });
+
+  it('partner panel URL: empty or missing means there is no panel yet (P2.3)', () => {
+    expect(resolvePartnerPanelUrl('')).toBeNull();
+    expect(resolvePartnerPanelUrl('   ')).toBeNull();
+    expect(resolvePartnerPanelUrl(null)).toBeNull();
+    expect(resolvePartnerPanelUrl(' /partner ')).toBe('/partner');
   });
 });

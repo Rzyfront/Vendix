@@ -9,13 +9,12 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CurrencyPipe } from '@angular/common';
-import { Router } from '@angular/router';
 import { ButtonComponent } from '../../button/button.component';
 import { IconComponent } from '../../icon/icon.component';
 import { PublicPlansService, PublicPlan } from '../../../../public/pricing/services/public-plans.service';
 import { PlanIntentService } from '../../../../core/services/plan-intent.service';
+import { PlanIntentRedirectService } from '../../../../core/services/plan-intent-redirect.service';
 import {
-  PARTNER_PANEL_URL,
   PlanIntentCycle,
   isApiPlan,
   isSellablePlan,
@@ -186,7 +185,7 @@ export class PlanStepComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly plansService = inject(PublicPlansService);
   private readonly planIntent = inject(PlanIntentService);
-  private readonly router = inject(Router);
+  private readonly planIntentRedirect = inject(PlanIntentRedirectService);
 
   /** Emitted after the choice is recorded: the wizard moves to the next step. */
   readonly continued = output<void>();
@@ -323,8 +322,14 @@ export class PlanStepComponent {
     this.continued.emit();
   }
 
+  /**
+   * P2.3 — never leaves the wizard half done: the step moves on, the wizard
+   * completes (onboarding marked done) and only then the partner panel opens,
+   * or the «disponible pronto» notice shows when there is no panel yet.
+   */
   goToPartnerPanel(): void {
-    void this.router.navigateByUrl(PARTNER_PANEL_URL);
+    this.planIntentRedirect.requestPartnerPanelAfterOnboarding();
+    this.continued.emit();
   }
 
   cycleLabel(c: PlanIntentCycle): string {

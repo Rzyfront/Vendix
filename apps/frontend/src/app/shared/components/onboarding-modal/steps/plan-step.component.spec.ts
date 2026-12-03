@@ -12,7 +12,7 @@ import {
   PlanIntentService,
 } from '../../../../core/services/plan-intent.service';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
-import { PARTNER_PANEL_URL } from '../../../../core/services/plan-intent.util';
+import { PlanIntentRedirectService } from '../../../../core/services/plan-intent-redirect.service';
 
 registerLocaleData(localeEsCo, 'es-CO');
 
@@ -31,6 +31,7 @@ describe('PlanStepComponent', () => {
   let intents: PlanIntentService;
   let authenticated = false;
   let router: jasmine.SpyObj<Router>;
+  let redirect: jasmine.SpyObj<PlanIntentRedirectService>;
 
   async function create(): Promise<HTMLElement> {
     fixture = TestBed.createComponent(PlanStepComponent);
@@ -52,12 +53,16 @@ describe('PlanStepComponent', () => {
     localStorage.removeItem(PLAN_INTENT_STORAGE_KEY);
     router = jasmine.createSpyObj('Router', ['navigateByUrl']);
     router.navigateByUrl.and.resolveTo(true);
+    redirect = jasmine.createSpyObj('PlanIntentRedirectService', [
+      'requestPartnerPanelAfterOnboarding',
+    ]);
     TestBed.configureTestingModule({
       imports: [PlanStepComponent],
       providers: [
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: Router, useValue: router },
+        { provide: PlanIntentRedirectService, useValue: redirect },
         { provide: PublicPlansService, useValue: { list$: of({ success: true, data: PLANS }) } },
         {
           provide: AuthFacade,
@@ -152,7 +157,18 @@ describe('PlanStepComponent', () => {
     );
     expect(button(el, 'Quiero la prueba gratis')).toBeUndefined();
     expect(button(el, 'Pagar API')).toBeUndefined();
+  });
+
+  it('«Entrar al panel de aliado» completes the wizard first: emits continued and defers the panel (P2.3)', async () => {
+    intents.capture({ plan: 'vendix-api', cycle: 'annual' });
+    const el = await create();
+    let continued = 0;
+    fixture.componentInstance.continued.subscribe(() => continued++);
+
     button(el, 'Entrar al panel de aliado')!.click();
-    expect(router.navigateByUrl).toHaveBeenCalledWith(PARTNER_PANEL_URL);
+
+    expect(continued).toBe(1);
+    expect(redirect.requestPartnerPanelAfterOnboarding).toHaveBeenCalledTimes(1);
+    expect(router.navigateByUrl).not.toHaveBeenCalled();
   });
 });
