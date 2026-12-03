@@ -85,6 +85,27 @@ describe('PublicPlansService', () => {
       expect(plan.is_ai_plan).toBe(true);
     });
 
+    it('asks Postgres for is_api_plan and exposes it (P16 = B: el plan de API es público)', async () => {
+      prisma.subscription_plans.findMany.mockResolvedValue([
+        planRow({ code: 'vendix-factura-api', is_api_plan: true }),
+        planRow({ id: 2 }),
+      ]);
+
+      const [api, normal] = await service.findAll();
+
+      const args = prisma.subscription_plans.findMany.mock.calls[0][0];
+      expect(args.select.is_api_plan).toBe(true);
+      expect(api.is_api_plan).toBe(true);
+      expect(normal.is_api_plan).toBe(false);
+      // El filtro público no cambia: el plan de API sale si es activo y revendible.
+      expect(args.where).toEqual({
+        state: 'active',
+        archived_at: null,
+        resellable: true,
+        is_promotional: false,
+      });
+    });
+
     it('keeps only the public AI feature keys', async () => {
       prisma.subscription_plans.findMany.mockResolvedValue([
         planRow({

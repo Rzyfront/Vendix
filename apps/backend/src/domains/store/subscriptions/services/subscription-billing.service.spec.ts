@@ -428,5 +428,62 @@ describe('SubscriptionBillingService', () => {
       expect(invArg.data.line_items[0].meta.prorated).toBe(false);
       expect(prismaMock.store_subscriptions.update).not.toHaveBeenCalled();
     });
+
+    describe('impuesto del plan (S13: tax_rate_pct)', () => {
+      function issueWithRate(rate: unknown) {
+        prismaMock.$queryRaw
+          .mockResolvedValueOnce([{ id: 1 }])
+          .mockResolvedValueOnce([]);
+        prismaMock.store_subscriptions.findUniqueOrThrow = jest
+          .fn()
+          .mockResolvedValue(
+            subFixture({
+              plan: {
+                id: 1,
+                code: 'pro',
+                base_price: new Prisma.Decimal(100),
+                max_partner_margin_pct: null,
+                billing_cycle: 'monthly',
+                tax_rate_pct: rate,
+              },
+            }),
+          );
+        prismaMock.subscription_invoices.create.mockResolvedValue({ id: 99 });
+        return service.issueInvoice(1);
+      }
+
+      it('tarifa 0 → línea excluida y tax_amount 0, igual que hoy', async () => {
+        await issueWithRate(new Prisma.Decimal(0));
+
+        const invArg = prismaMock.subscription_invoices.create.mock.calls[0][0];
+        expect(invArg.data.line_items[0].vat_excluded).toBe(true);
+        expect(invArg.data.line_items[0].tax_rate_pct).toBeUndefined();
+        expect(invArg.data.tax_amount.toFixed(2)).toBe('0.00');
+        expect(invArg.data.subtotal.toFixed(2)).toBe('100.00');
+        expect(invArg.data.total.toFixed(2)).toBe('100.00');
+      });
+
+      it('plan sin el campo → igual que tarifa 0', async () => {
+        await issueWithRate(undefined);
+
+        const invArg = prismaMock.subscription_invoices.create.mock.calls[0][0];
+        expect(invArg.data.line_items[0].vat_excluded).toBe(true);
+        expect(invArg.data.tax_amount.toFixed(2)).toBe('0.00');
+        expect(invArg.data.total.toFixed(2)).toBe('100.00');
+      });
+
+      it('tarifa 19 → línea gravada al 19 % y el impuesto se suma al total', async () => {
+        await issueWithRate(new Prisma.Decimal(19));
+
+        const invArg = prismaMock.subscription_invoices.create.mock.calls[0][0];
+        expect(invArg.data.line_items[0].vat_excluded).toBe(false);
+        expect(invArg.data.line_items[0].tax_rate_pct).toBe('19.00');
+        expect(invArg.data.line_items[0].total).toBe('100.00');
+        expect(invArg.data.subtotal.toFixed(2)).toBe('100.00');
+        expect(invArg.data.tax_amount.toFixed(2)).toBe('19.00');
+        expect(invArg.data.total.toFixed(2)).toBe('119.00');
+        expect(invArg.data.metadata.document_discount).toBe('0.00');
+      });
+    });
   });
 });

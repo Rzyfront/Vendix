@@ -31,6 +31,9 @@ export interface PublicPlan extends PricingCardPlan {
   /** Código del grupo de planes: los ciclos (mensual/anual…) del mismo plan
    *  comparten grupo y, por tanto, la misma lista de ítems incluidos. */
   plan_group_code?: string | null;
+  /** Vendix Factura API (P16 = B): el plan del aliado se muestra aparte, con
+   *  su propio botón al onboarding de aliado. */
+  is_api_plan?: boolean;
 }
 
 export interface AIFeatureValue {
