@@ -1,6 +1,10 @@
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { AdminStoreQueryDto, StoreQueryDto } from './index';
+import { AdminStoreQueryDto as OrgAdminStoreQueryDto, StoreQueryDto as OrgStoreQueryDto } from './index';
+import {
+  AdminStoreQueryDto as RealAdminStoreQueryDto,
+  StoreQueryDto as RealStoreQueryDto,
+} from '../../../store/stores/dto';
 
 /**
  * QUI-1071: `?is_active=false` llegaba como `true` (el `@Type(() => Boolean)`
@@ -13,9 +17,13 @@ describe('Query DTO de tiendas · is_active (QUI-1071)', () => {
   const toInstance = <T>(cls: new () => T, query: Record<string, unknown>) =>
     plainToInstance(cls, query, { enableImplicitConversion: true });
 
+  // Los DTO que usa el panel de verdad (store/stores) y los de organization,
+  // que comparten el mismo defecto.
   describe.each([
-    ['StoreQueryDto', StoreQueryDto],
-    ['AdminStoreQueryDto', AdminStoreQueryDto],
+    ['store/stores StoreQueryDto', RealStoreQueryDto],
+    ['store/stores AdminStoreQueryDto', RealAdminStoreQueryDto],
+    ['organization StoreQueryDto', OrgStoreQueryDto],
+    ['organization AdminStoreQueryDto', OrgAdminStoreQueryDto],
   ])('%s', (_name, cls) => {
     it('"false" llega como false', () => {
       expect((toInstance(cls, { is_active: 'false' }) as { is_active?: boolean }).is_active).toBe(false);

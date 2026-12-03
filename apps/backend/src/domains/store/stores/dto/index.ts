@@ -579,7 +579,14 @@ export class StoreQueryDto {
 
   @IsOptional()
   @IsBoolean()
-  @Type(() => Boolean)
+  // El pipe global usa `enableImplicitConversion`, que convierte "false" en
+  // `true` antes del `@Transform`; se lee el valor crudo de la query (QUI-1071).
+  @Transform(({ obj, key }) => {
+    const raw = obj[key];
+    if (raw === true || raw === 'true' || raw === '1') return true;
+    if (raw === false || raw === 'false' || raw === '0') return false;
+    return raw;
+  })
   is_active?: boolean;
 }
 
@@ -646,7 +653,14 @@ export class AdminStoreQueryDto {
 
   @IsOptional()
   @IsBoolean()
-  @Type(() => Boolean)
+  // El pipe global usa `enableImplicitConversion`, que convierte "false" en
+  // `true` antes del `@Transform`; se lee el valor crudo de la query (QUI-1071).
+  @Transform(({ obj, key }) => {
+    const raw = obj[key];
+    if (raw === true || raw === 'true' || raw === '1') return true;
+    if (raw === false || raw === 'false' || raw === '0') return false;
+    return raw;
+  })
   is_active?: boolean;
 
   @IsOptional()
