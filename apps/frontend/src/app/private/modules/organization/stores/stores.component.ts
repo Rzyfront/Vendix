@@ -24,6 +24,7 @@ import {
   StoreType,
   OrganizationProfitLossSummary} from './interfaces/store.interface';
 import { OrganizationStoresService } from './services/organization-stores.service';
+import { storeCardSubtitle } from './utils/store-card-subtitle.util';
 import {
   buildBalanceSubText,
   buildGananciasSubText,
@@ -460,7 +461,7 @@ export class StoresComponent implements OnInit {
   cardConfig: ItemListCardConfig = {
     titleKey: 'name',
     subtitleKey: 'organizations.name',
-    subtitleTransform: (val: any) => val || 'N/A',
+    subtitleTransform: (item: StoreListItem) => storeCardSubtitle(item, (type) => this.formatStoreType(type)),
     badgeKey: 'is_active',
     badgeConfig: { type: 'status', size: 'sm' },
     badgeTransform: (val: boolean) => (val ? 'active' : 'inactive'),

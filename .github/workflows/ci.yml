@@ -983,6 +983,7 @@ jobs:
           --include='**/core/guards/auth.guard.spec.ts'
           --include='**/layouts/organization-admin/organization-admin-layout.component.spec.ts'
           --include='**/routes/private/api_partner.routes.spec.ts'
+          --include='**/organization/stores/utils/store-card-subtitle.util.spec.ts'
 
   mobile:
     name: Mobile
