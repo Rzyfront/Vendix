@@ -16,6 +16,26 @@ import {
   untracked,
 } from '@angular/core';
 import { NgClass, DatePipe } from '@angular/common';
+import {
+  CdkConnectedOverlay,
+  CdkOverlayOrigin,
+  ConnectedPosition,
+} from '@angular/cdk/overlay';
+import { TooltipComponent } from '../../../../../../shared/components/tooltip/tooltip.component';
+import {
+  buildOrderItemMenu,
+  OrderItemMenuAction,
+  orderItemQuantityBadge,
+} from './order-item-menu.util';
+import {
+  buildOrderItemFallbackChip,
+  buildOrderItemPriceRows,
+  buildOrderItemStateChips,
+  resolveOrderItemBookings,
+  OrderItemFallbackChip,
+  OrderItemPriceRows,
+  OrderItemStateChip,
+} from './order-item-row-summary.util';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../../../../../environments/environment';
 import {
@@ -415,6 +435,29 @@ export const ORDER_DELIVERY_CONFIG: Record<
   dine_in: { label: 'Consumo en mesa', icon: 'store' },
   other: { label: 'Otro', icon: 'box' },
 };
+
+/** Fila de ítem precalculada por `itemRows` (P3 de la ronda r2 del PR #1539). */
+interface OrderItemRowView {
+  menu: OrderItemMenuAction[];
+  busy: boolean;
+  quantityLabel: string;
+  quantityBadge: string;
+  attributes: VariantAttribute[];
+  /** «Descontó N unid. de stock (paquete x M)» o null. */
+  packageStock: string | null;
+  /** Variantes, nota, promoción, tarifa o paquete: la fila crece para mostrarlos. */
+  hasDetails: boolean;
+  canEditNote: boolean;
+  /** Todos los estados de la línea, juntos (o solo el respaldo). */
+  chips: OrderItemStateChip[];
+  /** Desglose completo; null si la línea no trae `line_breakdown`. */
+  price: OrderItemPriceRows | null;
+  total: number;
+  unitPrice: number;
+  refundHint: boolean;
+  missingRecipe: boolean;
+  hasNotices: boolean;
+}
 
 type PaymentReceiptPreviewKind = 'image' | 'pdf';
 
@@ -1229,6 +1272,9 @@ import { OrderWithholdingCertificateComponent } from '../../components/order-wit
     ProductionOrderDetailModalComponent,
     BadgeComponent,
     ScheduledFulfillmentNoticeComponent,
+    TooltipComponent,
+    CdkConnectedOverlay,
+    CdkOverlayOrigin,
   ],
   templateUrl: './order-details-page.component.html',
   styleUrls: ['./order-details-page.component.css'],
@@ -1926,6 +1972,26 @@ export class OrderDetailsPageComponent {
     if (terminalStates.includes(order.state as OrderState)) return false;
     return true;
   });
+  /**
+   * Platos seleccionados que siguen pendientes (intersección con
+   * `pendingKitchenItems()`): el conteo y el rótulo del botón no cuentan
+   * selecciones rancias (plato enviado o cancelado desde otro lugar).
+   */
+  readonly selectedPendingKitchenCount = computed<number>(() => {
+    const selected = this.selectedKitchenItemIds();
+    if (selected.size === 0) return 0;
+    return this.pendingKitchenItems().filter((it) => selected.has(it.id)).length;
+  });
+  /**
+   * Hay selección pero ninguno sigue pendiente: `fireSelectedToKitchen`
+   * (igual que develop) no enviaría nada. El botón conserva el habilitado de
+   * develop; el rótulo («Enviar 0 a cocina») y el tooltip lo dicen.
+   */
+  readonly kitchenSelectionStale = computed<boolean>(
+    () =>
+      this.selectedKitchenItemIds().size > 0 &&
+      this.selectedPendingKitchenCount() === 0,
+  );
   isLoadingPaymentReceipt = signal(false);
   loadingPaymentReceiptId = signal<number | null>(null);
   paymentReceiptPreview = signal<PaymentReceiptPreview | null>(null);
@@ -3099,6 +3165,14 @@ export class OrderDetailsPageComponent {
     const date = this.formatDate(order.created_at);
     const store = order.stores?.name || order.store_id;
     return `${date} • Tienda: ${store}`;
+  });
+
+  /** Celular (ronda 3): «fecha · tienda» bajo la barra fija. */
+  readonly mobileHeaderMeta = computed(() => {
+    const order = this.order();
+    if (!order) return '';
+    const store = order.stores?.name || order.store_id;
+    return `${this.formatDate(order.created_at)} · ${store}`;
   });
 
   readonly headerBadgeText = computed(() => {
@@ -5403,12 +5477,6 @@ export class OrderDetailsPageComponent {
   }
 
   /**
-   * Lleva al operador a la card "Gestión de Envío"
-   * (`#gestionEnvioAnchor`): scroll suave + foco para teclado/lector de
-   * pantalla. Respeta `prefers-reduced-motion`. Lo invoca el indicador
-   * de entrega del strip de resumen.
-   */
-  /**
    * Nombre del país para mostrar en las mini-cards de dirección.
    * Solo presentación: persiste el `country_code` (`CO`) y resuelve el
    * nombre vía `CountryService` (fallback al código si no lo conoce).
@@ -5418,6 +5486,12 @@ export class OrderDetailsPageComponent {
     return this.countryService.getCountryName(code);
   }
 
+  /**
+   * Lleva al operador a la card "Gestión de Envío"
+   * (`#gestionEnvioAnchor`): scroll suave + foco para teclado/lector de
+   * pantalla. Respeta `prefers-reduced-motion`. Lo invoca el indicador
+   * de entrega del strip de resumen.
+   */
   focusGestionEnvio(): void {
     const el = document.getElementById('gestionEnvioAnchor');
     if (!el) return;
@@ -6278,14 +6352,27 @@ export class OrderDetailsPageComponent {
    * stream is not always live on this page).
    */
   fireSelectedToKitchen(): void {
-    const order = this.order();
-    if (!order?.id) return;
     const selected = this.selectedKitchenItemIds();
     const ids = selected.size
       ? this.pendingKitchenItems()
           .filter((it) => selected.has(it.id))
           .map((it) => it.id)
       : this.pendingKitchenItems().map((it) => it.id);
+    this.fireKitchenItems(ids, 'batch');
+  }
+
+  /**
+   * Menú «…» del ítem (acción nueva): envía solo ese plato con el mismo
+   * endpoint del lote; en cocina física imprime su comanda igual que el lote.
+   */
+  fireItemToKitchen(item: OrderItem): void {
+    if (!this.pendingKitchenItems().some((it) => it.id === item.id)) return;
+    this.fireKitchenItems([item.id], 'single');
+  }
+
+  private fireKitchenItems(ids: number[], mode: 'batch' | 'single'): void {
+    const order = this.order();
+    if (!order?.id) return;
     if (ids.length === 0) return;
     this.isFiringKitchen.set(true);
     this.kitchenTicketsService
@@ -6294,7 +6381,18 @@ export class OrderDetailsPageComponent {
       .subscribe({
         next: (res) => {
           this.isFiringKitchen.set(false);
-          this.clearKitchenSelection();
+          if (mode === 'batch') {
+            // Igual que develop: tras el lote se limpia toda la selección.
+            this.clearKitchenSelection();
+          } else {
+            // Por plato: solo ese plato sale de la selección; el resto del
+            // lote que el operador armó se conserva.
+            this.selectedKitchenItemIds.update((sel) => {
+              const next = new Set(sel);
+              for (const id of ids) next.delete(id);
+              return next;
+            });
+          }
           this.toastService.success('Enviado a cocina');
           // No-op en cocina virtual; en fisica imprime la comanda.
           this.kitchenTicketPrint.printAfterFire(
@@ -7027,6 +7125,319 @@ export class OrderDetailsPageComponent {
   /** Boton "Imprimir comanda" (solo cocina fisica). */
   printKitchenTickets(): void {
     this.kitchenTicketPrint.printTickets(this.printableTicketIds());
+  }
+
+  // ─── items-orden-stitch — menú «…» por ítem ─────────────────────────
+  /** Ítem cuyo menú «…» está abierto (uno a la vez). */
+  readonly openItemMenuId = signal<number | null>(null);
+
+  /** Abre arriba si no cabe abajo (última fila), alineado al borde derecho. */
+  readonly itemMenuPositions: ConnectedPosition[] = [
+    { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'top', offsetY: 4 },
+    { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'bottom', offsetY: -4 },
+  ];
+
+  /** Botón «…» que abrió el menú: recibe el foco al cerrarlo. */
+  private itemMenuTrigger: HTMLElement | null = null;
+
+  toggleItemMenu(item: OrderItem, event?: Event): void {
+    if (this.openItemMenuId() === item.id) {
+      this.closeItemMenu();
+      return;
+    }
+    const trigger = event?.currentTarget;
+    this.itemMenuTrigger = trigger instanceof HTMLElement ? trigger : null;
+    this.openItemMenuId.set(item.id);
+  }
+
+  /**
+   * Cierra el menú abierto y, salvo `restoreFocus = false` (el overlay se
+   * desmontó solo), devuelve el foco al botón «…» que lo abrió.
+   */
+  closeItemMenu(restoreFocus = true): void {
+    const wasOpen = this.openItemMenuId() !== null;
+    this.openItemMenuId.set(null);
+    const trigger = this.itemMenuTrigger;
+    this.itemMenuTrigger = null;
+    if (restoreFocus && wasOpen && trigger?.isConnected) trigger.focus();
+  }
+
+  /** Al abrir, el foco entra al primer `menuitem` habilitado. */
+  onItemMenuAttached(item: OrderItem): void {
+    setTimeout(() => {
+      if (this.openItemMenuId() !== item.id) return;
+      const items = this.itemMenuElements(item.id);
+      const first =
+        items.find((el) => el.getAttribute('aria-disabled') !== 'true') ??
+        items[0];
+      first?.focus();
+    });
+  }
+
+  /**
+   * Teclado dentro del menú: flechas arriba/abajo, Inicio/Fin entre
+   * `menuitem`; Escape y Tab cierran (Tab sigue desde el botón «…»).
+   */
+  onItemMenuKeydown(event: KeyboardEvent, item: OrderItem): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.closeItemMenu();
+      return;
+    }
+    if (event.key === 'Tab') {
+      // Sin preventDefault: con el foco ya en «…», el Tab avanza desde ahí.
+      this.closeItemMenu();
+      return;
+    }
+    const items = this.itemMenuElements(item.id);
+    if (items.length === 0) return;
+    const current = items.indexOf(document.activeElement as HTMLElement);
+    let next: number;
+    switch (event.key) {
+      case 'ArrowDown':
+        next = current < 0 ? 0 : (current + 1) % items.length;
+        break;
+      case 'ArrowUp':
+        next = current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length;
+        break;
+      case 'Home':
+        next = 0;
+        break;
+      case 'End':
+        next = items.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    items[next].focus();
+  }
+
+  /**
+   * Escape con el foco en «…» y el menú abierto: un solo golpe lo cierra
+   * (el `app-tooltip` que envuelve el botón detiene la propagación del
+   * Escape y el `overlayKeydown` del CDK nunca lo recibiría).
+   */
+  onItemMenuTriggerEscape(event: Event, item: OrderItem): void {
+    if (this.openItemMenuId() !== item.id) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.closeItemMenu();
+  }
+
+  private itemMenuElements(itemId: number): HTMLElement[] {
+    const menu = document.querySelector<HTMLElement>(
+      `[data-testid="order-item-menu"][data-item-id="${itemId}"]`,
+    );
+    return menu
+      ? Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+      : [];
+  }
+
+  /** «Orden cobrada: no se puede cancelar este plato … Abrir Reembolso». */
+  itemRefundHint(item: OrderItem): boolean {
+    return (
+      (!!item.delivered_at || !item.cancelled_at) &&
+      !this.splitLocked() &&
+      this.cancellationPaid() &&
+      this.lineHasRefundableBalance(item)
+    );
+  }
+
+  /** Plato `prepared` aún no disparado: mismo gate que la casilla anterior. */
+  canFireItem(item: OrderItem): boolean {
+    return (
+      this.canShowKitchenDispatch() &&
+      item.products?.product_type === 'prepared' &&
+      !item.skip_kds &&
+      !item.cancelled_at &&
+      !item.inventory_consumed_at_fire &&
+      !(this.managedByKitchen(item) && this.kitchenStateFor(item))
+    );
+  }
+
+  itemMenu(item: OrderItem): OrderItemMenuAction[] {
+    const ks = this.managedByKitchen(item) ? this.kitchenStateFor(item) : null;
+    const virtualKds = !!ks && !this.kitchenTicketPrint.isPhysicalKitchen();
+    return buildOrderItemMenu({
+      cancelled: !!item.cancelled_at,
+      hasNote: !!item.notes,
+      canEditNote: this.canEditItemNotes(item),
+      canDeliver: !item.delivered_at && this.canDeliver(item),
+      delivering: this.deliveringItemId() === item.id,
+      canFire: this.canFireItem(item),
+      canFireNow: this.pendingKitchenItems().some((it) => it.id === item.id),
+      selectedForFire: this.isKitchenItemSelected(item.id),
+      firing: this.isFiringKitchen(),
+      canResend: !!ks && this.canResend(item),
+      canUseResend: this.canUseKitchenResend(),
+      resendDisabledReason: this.resendDisabledReason,
+      kdsTicket: !virtualKds ? 'none' : ks?.kitchen_ticket_id ? 'linked' : 'missing',
+      canViewProduction:
+        item.fulfillment_destination === 'production' &&
+        !!item.production_order &&
+        !!this.productionDetailTarget(),
+      canCreateRecipe: this.hasMissingProductionRecipe(item) && !!item.product_id,
+      showRefund: this.itemRefundHint(item),
+      canReverse: this.canReverseDeliveredItem(item),
+      canUseReverse: this.canUseReverseDelivered(),
+      reverseDisabledReason: this.reverseDisabledReason,
+      canCancel: this.canCancelItem(item),
+      cancelling: this.cancellingItemId() === item.id,
+      reversing: this.reversingItemId() === item.id,
+      splitLocked: this.splitLocked(),
+      splitLockedReason: this.splitLockedReason,
+    });
+  }
+
+  /** Algo del ítem en vuelo (entrega/cancelación/reversa): spinner en «…». */
+  itemBusy(item: OrderItem): boolean {
+    return (
+      this.deliveringItemId() === item.id ||
+      this.cancellingItemId() === item.id ||
+      this.reversingItemId() === item.id
+    );
+  }
+
+  itemQuantityBadge(item: OrderItem): string {
+    return orderItemQuantityBadge(this.lineQuantityLabel(item));
+  }
+
+  /**
+   * Chip de respaldo de la columna de estado cuando la línea no tiene otro
+   * estado: su cita si es un servicio reservado en esta orden, «Pendiente de
+   * cocina» si es un plato que aún puede enviarse (P2-2) o «Sin estado». Solo
+   * nombra la cita cuando es inequívocamente de ESTA línea
+   * (`resolveOrderItemBookings`); si el servicio se repite, lista las citas
+   * sin atribuirle a la línea la de otra.
+   */
+  itemFallbackChip(item: OrderItem): OrderItemFallbackChip {
+    const order = this.order();
+    const match = resolveOrderItemBookings(
+      item,
+      order?.order_items ?? [],
+      order?.bookings ?? [],
+    );
+    const formatDate = (date: string) => this.formatBookingDate(date);
+    if (match.kind === 'single') {
+      return buildOrderItemFallbackChip(match.booking, formatDate);
+    }
+    if (match.kind === 'ambiguous') {
+      return buildOrderItemFallbackChip(match.bookings, formatDate);
+    }
+    return buildOrderItemFallbackChip(null, formatDate, {
+      pendingKitchen: this.canFireItem(item),
+    });
+  }
+
+  /**
+   * Vista de cada fila de ítem, calculada una vez por cambio de estado (P3):
+   * la plantilla lee `itemRows().get(item.id)` en lugar de llamar media
+   * docena de métodos por fila en cada detección de cambios. Todo lo que
+   * lee sale de señales (`order`, selección de cocina, ítems en vuelo,
+   * reembolsos), así que el `computed` se recalcula cuando cambian.
+   */
+  readonly itemRows = computed(() => {
+    const rows = new Map<number, OrderItemRowView>();
+    for (const item of this.order()?.order_items ?? []) {
+      rows.set(item.id, this.buildItemRow(item));
+    }
+    return rows;
+  });
+
+  private buildItemRow(item: OrderItem): OrderItemRowView {
+    const ks = this.managedByKitchen(item) ? this.kitchenStateFor(item) : null;
+    const po = item.production_order;
+    const attributes = this.parseVariantAttributes(item.variant_attributes);
+    const multiplier = this.getPackageMultiplier(item);
+    const packageStock = this.hasPackageStockConsumption(item)
+      ? `Descontó ${item.stock_units_consumed} unid. de stock` +
+        (multiplier ? ` (paquete x ${multiplier})` : '')
+      : null;
+    const missingRecipe = this.hasMissingProductionRecipe(item);
+    const refundHint = this.itemRefundHint(item);
+    const line = item.line_breakdown ?? null;
+    return {
+      menu: this.itemMenu(item),
+      busy: this.itemBusy(item),
+      quantityLabel: this.lineQuantityLabel(item),
+      quantityBadge: this.itemQuantityBadge(item),
+      attributes,
+      packageStock,
+      hasDetails:
+        attributes.length > 0 ||
+        !!item.notes ||
+        !!item.promotion_label ||
+        !!item.applied_price_tier_name_snapshot ||
+        !!packageStock,
+      canEditNote: this.canEditItemNotes(item),
+      chips: buildOrderItemStateChips({
+        kitchen: ks
+          ? {
+              physical: this.kitchenTicketPrint.isPhysicalKitchen(),
+              label: this.kitchenStateLabel(ks),
+              variant: this.kitchenBadgeVariant(ks),
+              ticketId: ks.kitchen_ticket_id ?? null,
+            }
+          : null,
+        destination: item.fulfillment_destination,
+        production:
+          item.fulfillment_destination === 'production' && po
+            ? {
+                number: po.order_number || `#${po.id}`,
+                status: po.status,
+                statusText: this.productionStatusText(po),
+                variant: this.productionStatusVariant(po),
+              }
+            : null,
+        selectedForFire: this.canFireItem(item) && this.isKitchenItemSelected(item.id),
+        deliveredAt: item.delivered_at,
+        refund: this.lineRefundInfo(item),
+        cancelledAt: item.cancelled_at,
+        fallback: this.itemFallbackChip(item),
+      }),
+      price: line ? buildOrderItemPriceRows(line) : null,
+      total: line ? line.total : Number((item.final_total_price ?? item.total_price) || 0),
+      unitPrice: Number((item.final_unit_price ?? item.unit_price) || 0),
+      refundHint,
+      missingRecipe,
+      hasNotices: refundHint || missingRecipe || (!!item.cancelled_at && !!item.cancellation_reason),
+    };
+  }
+
+  /**
+   * Ejecuta la entrada elegida con el MISMO handler que usaba el botón de la
+   * fila en develop (cada handler conserva sus propias guardas).
+   */
+  runItemMenuAction(action: OrderItemMenuAction, item: OrderItem): void {
+    if (action.disabled) return;
+    this.closeItemMenu();
+    switch (action.code) {
+      case 'deliver':
+        return this.deliverItem(item);
+      case 'fire':
+        return this.fireItemToKitchen(item);
+      case 'toggle_fire_selection':
+        return this.toggleKitchenItem(item.id);
+      case 'resend':
+        return this.openResendModal(item);
+      case 'note':
+        return this.openItemNoteEditor(item);
+      case 'view_kds':
+        return this.openKdsTicket(this.kitchenStateFor(item));
+      case 'view_production':
+        if (item.production_order) this.openProductionDetail(item.production_order);
+        return;
+      case 'create_recipe':
+        return this.openCreateRecipeForItem(item);
+      case 'refund':
+        return this.openRefundModal();
+      case 'reverse_delivered':
+        return this.reverseDeliveredItem(item);
+      case 'cancel':
+        return this.cancelItem(item);
+    }
   }
 
   /** Keep every short line visible and offer the first product's inventory settings. */

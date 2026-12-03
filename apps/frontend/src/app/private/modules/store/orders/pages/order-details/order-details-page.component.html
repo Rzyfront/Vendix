@@ -39,6 +39,7 @@
    <div class="relative" [attr.aria-busy]="isLoading()">
     <!-- Sticky Header Component -->
     <app-sticky-header
+      class="od-sticky"
       [title]="headerTitle()"
       [subtitle]="headerSubtitle()"
       icon="shopping-cart"
@@ -50,6 +51,35 @@
       [actions]="headerActions()"
       (actionClicked)="onHeaderAction($event)"
     ></app-sticky-header>
+
+    <!-- Celular (ronda 3, diseño móvil): fecha · tienda y los botones de
+         impresión de la cabecera a ancho completo, con los mismos handlers.
+         La barra fija conserva los suyos (como develop); en celular los del
+         Resumen de pago se ocultan para no verlos tres veces. -->
+    <div class="od-mobile-head sm:hidden" data-testid="order-mobile-head">
+      <p class="od-mobile-head-meta">{{ mobileHeaderMeta() }}</p>
+      <div class="od-mobile-head-actions">
+        @for (action of headerActions(); track action.id) {
+          @if (action.visible !== false) {
+            <app-button
+              variant="outline"
+              size="sm"
+              [fullWidth]="true"
+              [loading]="!!action.loading"
+              [disabled]="!!action.disabled"
+              [ariaLabel]="action.label"
+              (clicked)="onHeaderAction(action.id)"
+              [attr.data-mobile-action-id]="action.id"
+            >
+              @if (action.icon) {
+                <app-icon slot="icon" [name]="action.icon" size="14"></app-icon>
+              }
+              {{ action.label }}
+            </app-button>
+          }
+        }
+      </div>
+    </div>
 
     <!-- Avisos de la orden: DEBAJO del sticky header y dentro del contenido,
          para que al aparecer/desaparecer no empujen el encabezado. -->
@@ -227,13 +257,13 @@
     <!-- Main Grid: Two columns -->
     <div class="max-w-[1600px] mx-auto">
       <!-- Order summary strip: channel + delivery + credit (ultra-thin) -->
-      <div class="bg-surface border border-border rounded-lg px-3 py-1 mb-2">
-        <div class="flex items-center gap-2.5 text-[11px]">
+      <div class="od-strip bg-surface border border-border rounded-lg px-3 py-1 mb-2">
+        <div class="od-strip-row flex items-center gap-2.5 text-[11px]">
           <span
-            class="text-[10px] font-black uppercase tracking-wider text-text-secondary whitespace-nowrap"
+            class="od-strip-label text-[10px] font-black uppercase tracking-wider text-text-secondary whitespace-nowrap"
             >Resumen de compra</span
           >
-          <span class="w-px h-3.5 bg-border"></span>
+          <span class="od-strip-label w-px h-3.5 bg-border"></span>
           <div class="flex items-center gap-1.5 text-text-primary font-medium">
             <app-icon
               [name]="channelConfig().icon"
@@ -252,21 +282,61 @@
             [disabled]="orderData.delivery_type === 'dine_in'"
             [title]="orderData.delivery_type === 'dine_in' ? 'Consumo en mesa: no requiere envío' : 'Editar envío: ir a Gestión de Envío'"
             [attr.aria-label]="orderData.delivery_type === 'dine_in' ? 'Consumo en mesa: no requiere envío' : 'Editar envío: ir a Gestión de Envío'"
-            class="flex items-center gap-1.5 text-text-primary font-medium enabled:cursor-pointer enabled:hover:underline underline-offset-2"
+            class="od-strip-delivery flex items-center gap-1.5 text-text-primary font-medium enabled:cursor-pointer enabled:hover:underline underline-offset-2"
           >
             <app-icon
               [name]="deliveryConfig().icon"
               size="14"
               class="text-text-secondary"
             ></app-icon>
-            <span>Entrega:</span>
-            <span class="text-text-secondary font-normal">{{
+            <span class="od-strip-key">Entrega:</span>
+            <span class="od-strip-value text-text-secondary font-normal">{{
               deliveryConfig().label
             }}</span>
             @if (orderData.delivery_type !== 'dine_in') {
               <app-icon name="pencil" size="11" class="text-text-secondary"></app-icon>
             }
           </button>
+          <!-- Estado de producción de la orden (antes, barra dentro de
+               «Ítems de la Orden»). Desde sm va en esta fila; en celular la
+               fila no tiene espacio y va como segunda línea de la franja. -->
+          @if (productionStatusLabel(); as productionLabel) {
+            <span class="hidden sm:block w-px h-3.5 bg-border"></span>
+            <app-tooltip [content]="'Producción de la orden: ' + productionLabel" color="default" size="sm" class="hidden sm:inline-block">
+              <span
+                class="flex items-center gap-1.5 font-medium whitespace-nowrap"
+                [class.text-primary]="orderData.production_status === 'completed'"
+                [class.text-text-primary]="orderData.production_status !== 'completed'"
+                data-testid="production-status"
+              >
+                <app-icon
+                  [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
+                  size="14"
+                  [class.text-text-secondary]="orderData.production_status !== 'completed'"
+                ></app-icon>
+                <span>{{ productionLabel }}</span>
+              </span>
+            </app-tooltip>
+          }
+          <!-- Celular (ronda 3): en la misma línea, solo icono + estado. -->
+          @if (productionStatusLabel(); as productionLabel) {
+            <span class="sm:hidden w-px h-3.5 bg-border shrink-0"></span>
+            <app-tooltip [content]="'Producción de la orden: ' + productionLabel" color="default" size="sm" class="sm:hidden shrink-0">
+              <span
+                class="flex items-center gap-1 font-medium whitespace-nowrap"
+                [class.text-primary]="orderData.production_status === 'completed'"
+                [class.text-text-primary]="orderData.production_status !== 'completed'"
+                data-testid="production-status-mobile"
+              >
+                <app-icon
+                  [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
+                  size="14"
+                  [class.text-text-secondary]="orderData.production_status !== 'completed'"
+                ></app-icon>
+                <span>{{ productionLabel }}</span>
+              </span>
+            </app-tooltip>
+          }
           <!-- T10 B2 — la sección "Mesa" sólo aparece en tiendas restaurante
                Y si la orden trae sesión de mesa. Hoy se pintaba con sólo
                `tableName()`, sin preguntar la industria: una orden anómala
@@ -322,11 +392,18 @@
         </div>
       </div>
 
+      <!-- Celular (ronda 3): las columnas se vuelven `display: contents` y
+           cada tarjeta toma su lugar con `order` (CSS .od-col / .od-o-*):
+           Cliente → Estación/Mesa y notas/Citas/Pedido programado → Ítems →
+           Gestión de envío, Plan de cuotas y Despacho/Remisiones (también
+           .od-o-items, tras Ítems por orden del DOM) → Progreso → Acciones →
+           Resumen → Historial → resto. -->
       <div class="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-3 lg:gap-5">
         <!-- ═══ COLUMNA IZQUIERDA ═══ -->
-        <div class="flex flex-col gap-3">
+        <div class="od-col flex flex-col gap-3">
           <!-- 1. INFORMACION DEL CLIENTE -->
           <app-card
+            class="od-o-customer"
             shadow="sm"
             [responsivePadding]="true"
             [showHeader]="true"
@@ -337,8 +414,8 @@
                   <app-icon name="user-check" size="18"></app-icon>
                 </span>
                 <div class="min-w-0">
-                  <h3>Informacion del Cliente</h3>
-                  <p>Contacto, entrega y facturacion de esta orden</p>
+                  <h3><span class="hidden sm:inline">Informacion del Cliente</span><span class="sm:hidden">Información del Cliente</span></h3>
+                  <p><span class="hidden sm:inline">Contacto, entrega y facturacion de esta orden</span><span class="sm:hidden">Contacto y entrega</span></p>
                 </div>
               </div>
               <div class="customer-card-header-actions">
@@ -350,7 +427,7 @@
                   ariaLabel="Cambiar titular de la orden"
                 >
                   <app-icon slot="icon" name="repeat" size="13"></app-icon>
-                  Cambiar cliente
+                  <span class="hidden sm:inline">Cambiar cliente</span><span class="sm:hidden">Cambiar</span>
                 </app-button>
               </div>
             </div>
@@ -574,7 +651,7 @@
           <!-- 1.4. MESA Y NOTAS DE LA ORDEN (Sección compacta y unificada) -->
           <!-- 1.3b. ESTACIÓN DE SERVICIO (órdenes SVC-*, mismo patrón que la mesa) -->
           @if (serviceSession(); as svc) {
-            <app-card shadow="sm" [responsivePadding]="true">
+            <app-card class="od-o-ops" shadow="sm" [responsivePadding]="true">
               <div class="flex flex-col gap-3">
                 <div class="flex flex-wrap items-center justify-between gap-2.5">
                   <div class="flex items-center gap-2.5 min-w-0">
@@ -629,7 +706,7 @@
           }
 
           @if (tableSession() || cleanOrderNotes() || (cleanInternalNotes() && !flowMetadata().internal_notes_as_json)) {
-            <app-card shadow="sm" [responsivePadding]="true">
+            <app-card class="od-o-ops" shadow="sm" [responsivePadding]="true">
               <div class="flex flex-col gap-2.5">
                 <!-- Información de Mesa (si aplica) -->
                 @if (tableSession(); as session) {
@@ -718,7 +795,7 @@
 
           <!-- 1.7. CITAS AGENDADAS — CP-POS-SVC-PERF-001 / C.5 -->
           @if (orderData.bookings && orderData.bookings.length > 0) {
-            <app-card shadow="sm" [responsivePadding]="true">
+            <app-card class="od-o-ops" shadow="sm" [responsivePadding]="true">
               <div slot="header" class="flex items-center gap-2">
                 <app-icon name="calendar" [size]="18" class="text-violet-500"></app-icon>
                 <h3 class="text-base sm:text-lg font-semibold text-[var(--color-text-primary)]">
@@ -797,602 +874,575 @@
           <!-- Pedido programado: aviso con fecha/hora (zona de la tienda) y
                estado, arriba de los artículos. La programación es por orden. -->
           <app-scheduled-fulfillment-notice
+            class="od-o-ops"
             [schedule]="orderData.scheduled_fulfillment"
             [timezone]="settingsFacade.timezone()"
           />
 
-          <!-- 2. ARTICULOS DEL PEDIDO -->
-          <app-card shadow="sm" [responsivePadding]="true">
-            <div slot="header" class="flex items-center justify-between w-full">
-              <h3
-                class="text-sm font-semibold text-[var(--color-text-primary)]"
-              >
-                Articulos del Pedido
-              </h3>
-              <span
-                class="text-[10px] font-medium text-gray-500 bg-[var(--color-background)] px-2 py-0.5 rounded-lg"
-              >
-                {{ orderData.order_items?.length || 0 }} productos
-              </span>
-            </div>
-
-            @if (splitLocked()) {
-              <p
-                class="mb-2 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800"
-                data-testid="split-locked-reason"
-              >
-                <app-icon name="split" [size]="14" class="mt-0.5 shrink-0" />
-                <span>{{ splitLockedReason }}</span>
-              </p>
-            }
-            @if (productionStatusLabel(); as productionLabel) {
-              <p
-                class="mb-2 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold"
-                [class.border-primary]="orderData.production_status === 'completed'"
-                [class.text-primary]="orderData.production_status === 'completed'"
-                [class.border-border]="orderData.production_status !== 'completed'"
-                [class.text-text-secondary]="orderData.production_status !== 'completed'"
-                data-testid="production-status"
-              >
-                <app-icon
-                  [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
-                  [size]="14"
-                />
-                <span>{{ productionLabel }}</span>
-              </p>
-            }
-            @if (canSendScheduledToKitchen()) {
-              <div class="mb-2 flex justify-end">
-                <app-button
-                  variant="outline"
-                  size="sm"
-                  [loading]="sendingScheduledToKitchen()"
-                  (clicked)="sendScheduledToKitchen()"
-                  data-testid="send-scheduled-to-kitchen"
+          <!-- 2. ÍTEMS DE LA ORDEN (rediseño items-orden-stitch): tabla
+               Producto | Cocina/Estado | Subtotal | Acciones. Todas las
+               acciones del ítem viven en el menú «…» (`itemMenu`), con las
+               mismas condiciones de antes; las de toda la orden, en el
+               encabezado. En pantallas angostas cada fila es una tarjeta
+               (container query en `.oi-table`). -->
+          <app-card
+            shadow="sm"
+            [responsivePadding]="true"
+            [padding]="false"
+            [showHeader]="true"
+            class="od-o-items"
+            data-testid="order-items-card"
+          >
+            <div slot="header" class="oi-header flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-2 text-left">
+              <div class="oi-header-title flex min-w-0 flex-wrap items-center gap-2">
+                <h3 class="text-lg font-bold text-text-primary">Ítems de la Orden</h3>
+                <!-- Como develop: el conteo con su palabra, en texto visible. -->
+                <span
+                  class="inline-flex h-6 items-center justify-center rounded-md bg-text-secondary/10 px-2 text-xs font-semibold text-text-secondary"
+                  data-testid="order-items-count"
                 >
-                  Enviar a cocina
-                </app-button>
+                  {{ orderData.order_items?.length || 0 }} productos
+                </span>
+                @if (cancellationPaid()) {
+                  <app-tooltip
+                    content="La orden ya tiene un pago registrado: los ítems no se cancelan, se reembolsan."
+                    color="default"
+                    size="sm"
+                  >
+                    <span class="oi-paid inline-flex rounded-full" data-testid="order-items-paid">
+                      <app-badge variant="warning" size="sm">
+                        <span class="inline-flex items-center gap-1 font-semibold">
+                          <app-icon name="lock" [size]="12" />
+                          Cobrada
+                        </span>
+                      </app-badge>
+                    </span>
+                  </app-tooltip>
+                }
               </div>
-            }
-            <div class="space-y-1 items-compact">
-              @for (item of orderData.order_items; track item.id) {
-                <div
-                  class="p-2 bg-[var(--color-surface)] rounded-lg border border-border hover:border-gray-300 transition-colors"
-                >
-                  <div class="flex items-center gap-2">
-                    <!-- Product Image -->
-                    <div
-                      class="w-[65px] h-[65px] bg-surface rounded-md flex-shrink-0 flex items-center justify-center border border-border overflow-hidden"
+
+              <div class="oi-header-actions flex flex-wrap items-center justify-end gap-2" data-testid="order-items-header-actions">
+                @if (canSendScheduledToKitchen()) {
+                  <app-tooltip content="Envía a cocina los platos de este pedido programado" color="default" size="sm">
+                    <app-button
+                      variant="outline"
+                      size="sm"
+                      [loading]="sendingScheduledToKitchen()"
+                      (clicked)="sendScheduledToKitchen()"
+                      data-testid="send-scheduled-to-kitchen"
                     >
-                      @if (item.variant_image_url || (item.products && item.products.image_url)) {
-                        <img
-                          [src]="item.variant_image_url || item.products?.image_url"
-                          class="w-full h-full object-cover"
-                        />
-                      } @else {
-                        <app-icon
-                          name="image"
-                          size="24"
-                          class="text-gray-300"
-                        ></app-icon>
-                      }
-                    </div>
-
-                    <!-- Product Info -->
-                    <div class="flex-1 min-w-0">
-                      <h3
-                        class="text-sm font-semibold text-gray-900 truncate"
-                      >
-                        {{ item.product_name }}
-                      </h3>
-                      <p class="text-[10px] font-mono text-gray-400 truncate">
-                        SKU: {{ item.variant_sku || "N/A" }}@if (parseVariantAttributes(item.variant_attributes); as attrs) {@if (attrs.length) {@for (attr of attrs; track attr.name + attr.value) {<span class="variant-mini-badge">@if (attr.name) {<span>{{ attr.name }}: </span>}{{ attr.value }}</span>}}}
-                      </p>
-                      <!-- Nota del ítem: ver + editar -->
-                      @if (item.notes || canEditItemNotes(item)) {
-                        <div class="flex items-start gap-1 mt-0.5 text-[11px] text-gray-500 min-w-0">
-                          @if (item.notes) {
-                            <app-icon name="sticky-note" [size]="12" class="mt-0.5 shrink-0" />
-                            <span class="break-words min-w-0">{{ item.notes }}</span>
-                          }
-                          @if (canEditItemNotes(item)) {
-                            @if (item.notes) {
-                              <button
-                                type="button"
-                                class="shrink-0 p-0.5 text-gray-400 hover:text-primary"
-                                title="Editar nota"
-                                aria-label="Editar nota"
-                                (click)="openItemNoteEditor(item)"
-                              >
-                                <app-icon name="pencil" [size]="12" />
-                              </button>
-                            } @else {
-                              <button
-                                type="button"
-                                class="text-gray-400 hover:text-primary underline-offset-2 hover:underline"
-                                (click)="openItemNoteEditor(item)"
-                              >
-                                + Nota
-                              </button>
-                            }
-                          }
-                        </div>
-                      }
-                      <!-- CP-REFUND-FLOW-REDESIGN paso 8 — badge Reembolsado
-                           por línea (total o parcial con cantidades) desde la
-                           cobertura refund↔NC; la línea facturada no se toca. -->
-                      @if (lineRefundInfo(item); as ri) {
-                        @if (ri.refundedQty > 0) {
-                          <span
-                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1 bg-orange-100 text-orange-800 border border-orange-200"
-                            [title]="
-                              ri.isNcCovered
-                                ? 'Reembolsado ' + ri.refundedQty + ' de ' + ri.quantity + ' — cubierto por nota crédito'
-                                : 'Reembolsado ' + ri.refundedQty + ' de ' + ri.quantity
-                            "
-                          >
-                            <app-icon name="rotate-ccw" [size]="10" />
-                            @if (ri.isFull) {
-                              Reembolsado
-                            } @else {
-                              Reembolsado parcial {{ ri.refundedQty }}/{{ ri.quantity }}
-                            }
-                            @if (ri.isNcCovered) {
-                              · NC
-                            }
-                          </span>
-                        }
-                      }
-                      <!-- QUI-999: destination chip of the line (KDS,
-                           Producción, Del stock). Legacy lines (NULL) have
-                           none. T13: a Producción line links to its
-                           production order and shows its status. -->
-                      @if (destinationLabel(item); as destination) {
-                        <span
-                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1 mr-1 border"
-                          [class]="destinationBadgeClass(item)"
-                          title="Destino de la línea"
-                        >
-                          {{ destination }}
-                        </span>
-                      }
-                      @if (item.fulfillment_destination === 'production' && item.production_order; as po) {
-                        <!-- QUI-1001: sin restaurante el modal daría 403; Planta abre su detalle y el resto solo informa.
-                             Chip con el badge compartido: color por estado (en espera, en producción,
-                             finalizada, cancelada) igual que el módulo de producción; se refresca en vivo
-                             con `order.production_status_changed`. -->
-                        @if (productionDetailTarget()) {
-                          <button
-                            type="button"
-                            class="inline-flex max-w-full mt-1 mr-1 rounded-full cursor-pointer hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary transition-opacity"
-                            [attr.title]="'Ver la orden de producción ' + (po.order_number || '#' + po.id)"
-                            [attr.data-production-status]="po.status"
-                            data-testid="production-order-chip"
-                            (click)="openProductionDetail(po)"
-                          >
-                            <app-badge [variant]="productionStatusVariant(po)" size="sm">
-                              <span class="inline-flex items-center gap-1 font-semibold">
-                                <app-icon name="flame" [size]="12" />
-                                {{ po.order_number || "#" + po.id }} · {{ productionStatusText(po) }}
-                                <app-icon name="arrow-right" [size]="12" />
-                              </span>
-                            </app-badge>
-                          </button>
-                        } @else {
-                          <app-badge
-                            class="inline-flex max-w-full mt-1 mr-1"
-                            [variant]="productionStatusVariant(po)"
-                            size="sm"
-                            [attr.data-production-status]="po.status"
-                            data-testid="production-order-chip"
-                          >
-                            <span class="inline-flex items-center gap-1 font-semibold">
-                              <app-icon name="flame" [size]="12" />
-                              {{ po.order_number || "#" + po.id }} · {{ productionStatusText(po) }}
-                            </span>
-                          </app-badge>
-                        }
-                      }
-                      @if (hasMissingProductionRecipe(item)) {
-                        <div
-                          class="mt-1.5 flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200"
-                          role="status"
-                        >
-                          <span class="inline-flex items-center gap-1.5 font-medium">
-                            <app-icon name="alert-triangle" [size]="13" />
-                            Esta línea va a producción y no tiene receta vigente
-                          </span>
-                          @if (item.product_id) {
-                            <button
-                              type="button"
-                              class="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 transition-colors cursor-pointer dark:border-amber-400/50 dark:bg-amber-500/20 dark:text-amber-100 dark:hover:bg-amber-500/30"
-                              (click)="openCreateRecipeForItem(item)"
-                            >
-                              Crear receta
-                            </button>
-                          }
-                        </div>
-                      }
-                      <!-- Restaurant Suite — Fase K Gap 2: per-item KDS
-                           state badge. Renders only for items that were
-                           actually fired to the kitchen. -->
-                      @if (managedByKitchen(item) && kitchenStateFor(item); as ks) {
-                        @if (kitchenTicketPrint.isPhysicalKitchen()) {
-                          <!-- Cocina fisica: no hay KDS al que navegar. -->
-                          <app-badge class="inline-flex mt-1" [variant]="kitchenBadgeVariant(ks)" size="sm">
-                            <span class="inline-flex items-center gap-1 font-semibold">
-                              <app-icon name="flame" [size]="12" />
-                              Cocina: {{ kitchenStateLabel(ks) }}
-                            </span>
-                          </app-badge>
-                        } @else {
-                          <button
-                            type="button"
-                            class="inline-flex mt-1 rounded-full cursor-pointer hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary transition-opacity disabled:cursor-default disabled:hover:opacity-100"
-                            [attr.title]="
-                              (ks.kitchen_ticket_id
-                                ? 'Ver ticket #' + ks.kitchen_ticket_id + ' en el KDS'
-                                : 'Ver en el KDS')
-                            "
-                            [disabled]="!ks.kitchen_ticket_id"
-                            (click)="openKdsTicket(ks)"
-                          >
-                            <app-badge [variant]="kitchenBadgeVariant(ks)" size="sm">
-                              <span class="inline-flex items-center gap-1 font-semibold">
-                                <app-icon name="flame" [size]="12" />
-                                Cocina: {{ kitchenStateLabel(ks) }}
-                                <app-icon name="arrow-right" [size]="12" />
-                              </span>
-                            </app-badge>
-                          </button>
-                        }
-                        <!-- QUI-762 — reenviar a cocina un plato ya
-                             disparado. Solo se ofrece cuando el ítem es
-                             reenviable por el predicado del backend
-                             (ver `canResend` en el componente): fue
-                             consumido, la orden no está cancelada ni
-                             devuelta, y ningún `kitchen_ticket_item`
-                             está delivered. -->
-                        @if (canResend(item)) {
-                          <button
-                            type="button"
-                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1 ml-1 cursor-pointer hover:opacity-80 transition-opacity bg-blue-100 text-blue-800 border border-blue-200 disabled:opacity-50 disabled:cursor-not-allowed"
-                            [attr.title]="canUseKitchenResend() ? 'Reenviar este plato a cocina (la comanda se perdió o hay que rehacerlo)' : resendDisabledReason"
-                            [disabled]="!canUseKitchenResend()"
-                            (click)="openResendModal(item)"
-                          >
-                            <app-icon name="refresh-cw" [size]="10" />
-                            Reenviar a cocina
-                          </button>
-                        }
-                      } @else if (
-                        canShowKitchenDispatch() &&
-                        item.products?.product_type === 'prepared' &&
-                        !item.skip_kds &&
-                        !item.cancelled_at &&
-                        !item.inventory_consumed_at_fire
-                      ) {
-                        <!-- Plan KDS fire-flows (F3): the item is
-                             `prepared`, the cashier didn't flag it as
-                             `usar stock`, and it has not been fired.
-                             The detail page offers a per-plate checkbox so
-                             the operator can SELECT which dishes to dispatch
-                             and fire them in a batch from the action bar
-                             below. -->
-                        <label
-                          class="inline-flex items-center gap-1.5 mt-1 cursor-pointer select-none text-[11px] font-semibold text-amber-800"
-                          [title]="'Seleccionar este plato para enviar a cocina'"
-                        >
-                          <input
-                            type="checkbox"
-                            class="h-3.5 w-3.5 rounded border-amber-300 text-amber-600 focus:ring-amber-500 cursor-pointer"
-                            [checked]="isKitchenItemSelected(item.id)"
-                            [disabled]="isFiringKitchen()"
-                            (change)="toggleKitchenItem(item.id)"
-                          />
-                          <app-icon name="flame" [size]="10" />
-                          Enviar a cocina
-                        </label>
-                      }
-                      <!-- T9p6 — entregar ítem desde el detalle de la orden.
-                           Sister del bloque `canResend` para que la jerarquía
-                           visual sea: estado KDS (si aplica) → acción sobre
-                           el ítem. Aplica a TODO ítem no terminal: los
-                           platos disparados a cocina solo cuando el ticket
-                           está 'ready' (controlado en `canDeliver`), y los
-                           ítems de retail directo sin pasar por cocina —
-                           ese es el caso que el ticket vino a cubrir.
-
-                           Si el ítem YA fue entregado se muestra la fecha
-                           que viene del payload (`delivered_at` poblado
-                           por el findOne del backend). El control es
-                           `app-button` del sistema de diseño, no un botón
-                           plano: `xsm` ≈ 28px para alinear con los badges
-                           de 10px que viven arriba. -->
-                      @if (item.delivered_at) {
-                        <span
-                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1 ml-1 bg-sky-100 text-sky-800 border border-sky-200"
-                          [title]="'Entregado el ' + (item.delivered_at | date: 'short')"
-                        >
-                          <app-icon name="check" [size]="10" />
-                          Entregado
-                        </span>
-                      } @else if (canDeliver(item)) {
-                        <app-button
-                          variant="outline"
-                          size="xsm"
-                          customClasses="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1 ml-1 bg-sky-50 text-sky-700 border border-sky-200 disabled:opacity-50"
-                          title="Marcar este ítem como entregado al cliente"
-                          [disabled]="deliveringItemId() === item.id"
-                          (clicked)="deliverItem(item)"
-                        >
-                          <app-icon slot="icon" name="check" [size]="10" />
-                          @if (deliveringItemId() === item.id) {
-                            Entregando…
-                          } @else {
-                            Entregar
-                          }
-                        </app-button>
-                      }
-                      <!-- Plan 1060 (reversa) — reversar un ítem entregado:
-                           pide motivo + destino (restock|waste) y llama
-                           POST .../flow/items/:id/cancel-delivered. Sin el
-                           permiso, visible pero deshabilitado con motivo. -->
-                      @if (canReverseDeliveredItem(item)) {
-                        <app-button
-                          variant="outline"
-                          size="xsm"
-                          customClasses="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1 ml-1 bg-amber-50 text-amber-700 border border-amber-200 disabled:opacity-50"
-                          [attr.title]="splitLocked() ? splitLockedReason : canUseReverseDelivered() ? 'Reversar la entrega de este ítem (pide motivo y destino)' : reverseDisabledReason"
-                          [disabled]="!canUseReverseDelivered() || splitLocked()"
-                          [loading]="reversingItemId() === item.id"
-                          (clicked)="reverseDeliveredItem(item)"
-                        >
-                          <app-icon slot="icon" name="rotate-ccw" [size]="10" />
-                          Reversar
-                        </app-button>
-                      }
-                      @if ((item.delivered_at || !item.cancelled_at) && !splitLocked() && cancellationPaid() && lineHasRefundableBalance(item)) {
-                        <span class="text-xs text-amber-700">
-                          Orden cobrada: no se puede cancelar este plato.
-                          <button type="button" class="underline font-semibold" (click)="openRefundModal()">
-                            Abrir Reembolso
-                          </button>
-                        </span>
-                      }
-                      <!-- Paso 2 PLAN-order-detail-cancel-item — badge de
-                           cancelado + motivo persistido (misma data que ya
-                           viaja en el GET), y botón Cancelar con el guard
-                           `canCancelItem`: oculto en cancelados, entregados
-                           y cocina en in_preparation/ready/delivered;
-                           permite pending como merma, igual que mesa. -->
-                      @if (item.cancelled_at) {
-                        <span
-                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1 ml-1 bg-red-100 text-red-700 border border-red-200"
-                          [title]="'Cancelado el ' + (item.cancelled_at | date: 'short')"
-                        >
-                          <app-icon name="x-circle" [size]="10" />
-                          Cancelado
-                        </span>
-                        @if (item.cancellation_reason) {
-                          <p
-                            class="mt-1 ml-1 text-[11px] text-red-700"
-                            [title]="item.cancellation_reason"
-                          >
-                            Motivo: {{ item.cancellation_reason }}
-                          </p>
-                        }
-                      } @else if (canCancelItem(item)) {
-                        <app-button
-                          variant="outline-danger"
-                          size="xsm"
-                          customClasses="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold mt-1 ml-1 disabled:opacity-50"
-                          [attr.title]="splitLocked() ? splitLockedReason : 'Cancelar este ítem del pedido (queda visible, se excluye del total)'"
-                          [disabled]="splitLocked()"
-                          [loading]="cancellingItemId() === item.id"
-                          (clicked)="cancelItem(item)"
-                        >
-                          <app-icon slot="icon" name="x-circle" [size]="10" />
-                          Cancelar
-                        </app-button>
-                      }
-	                      @if (item.applied_price_tier_name_snapshot) {
-	                        <div class="mt-2 flex flex-wrap gap-1.5">
-	                          <span
-	                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-semibold"
-	                            [title]="'Snapshot inmutable de la tarifa aplicada al crear la orden'"
-	                          >
-	                            Tarifa: {{ item.applied_price_tier_name_snapshot }}
-	                          </span>
-	                          @if (hasPackageStockConsumption(item)) {
-	                            <span
-	                              class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-100 text-[11px] font-semibold"
-	                            >
-	                              Descontó {{ item.stock_units_consumed }} unid. de stock
-	                              @if (getPackageMultiplier(item); as multiplier) {
-	                                (paquete x {{ multiplier }})
-	                              }
-	                            </span>
-	                          }
-	                        </div>
-	                      }
-	                    </div>
-
-                    <!-- Promo de la línea (aditivo): nombre de la promoción
-                         que produjo el descuento. Solo llega en líneas con
-                         descuento, así que su presencia ya es la señal. -->
-                    @if (item.promotion_label) {
-                      <div class="mt-2 flex flex-wrap gap-1.5">
-                        <span
-                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-green-50 text-green-700 border border-green-200 text-[11px] font-semibold"
-                          [attr.title]="'Promoción aplicada: ' + item.promotion_label"
-                        >
-                          <app-icon name="tag" [size]="10" />
-                          {{ item.promotion_label }}
-                        </span>
-                      </div>
-                    }
-
-                    <!-- Price -->
-                    <!-- F-136 (C.9, major — revisión 2026-09-14): antes eran
-                         dos cifras sin una sola palabra que las distinguiera
-                         (sólo tamaño y color). Se agrega un rótulo visible
-                         para la cifra ambigua y uno para lector de pantalla
-                         en la segunda, sin tocar el layout existente. -->
-                    <div class="text-right flex-shrink-0">
-                      <p class="text-[10px] font-medium uppercase tracking-wide text-gray-400 leading-none">
-                        Total línea
-                      </p>
-                      @if (item.line_breakdown; as line) {
-                        <!-- Desglose persistido: la base sola no es el precio
-                             de la línea; el total ya trae descuento e impuesto. -->
-                        @if (
-                          line.discount > 0 &&
-                          (line.total_before_discount ?? 0) > line.total
-                        ) {
-                          <!-- Precio de la línea (con impuesto) antes de la
-                               promo, tachado. -->
-                          <p
-                            class="text-[11px] text-gray-400 line-through tabular-nums leading-none mb-0.5"
-                            [attr.title]="'Precio antes de la promoción'"
-                          >
-                            {{ line.total_before_discount | currency }}
-                          </p>
-                        }
-                        <p class="font-bold text-gray-900 text-sm">
-                          {{ line.total | currency }}
-                        </p>
-                        <dl
-                          class="mt-1 grid grid-cols-[auto_auto] justify-end gap-x-2 gap-y-0.5 text-[11px] leading-tight text-gray-500"
-                        >
-                          <dt>Sin impuesto</dt>
-                          <dd class="tabular-nums">{{ line.base | currency }}</dd>
-                          @if (line.discount > 0) {
-                            <dt class="text-green-600">Descuento</dt>
-                            <dd class="tabular-nums text-green-600">
-                              -{{ line.discount | currency }}
-                            </dd>
-                          }
-                          @for (tax of line.taxes; track $index) {
-                            <dt>{{ tax.name }}</dt>
-                            <dd class="tabular-nums">{{ tax.amount | currency }}</dd>
-                          }
-                          <dt class="font-semibold text-gray-700">Con impuesto</dt>
-                          <dd class="tabular-nums font-semibold text-gray-700">
-                            {{ line.total | currency }}
-                          </dd>
-                        </dl>
-                      } @else {
-                        <p class="font-bold text-gray-900 text-sm">
-                          {{
-                            (item.final_total_price ?? item.total_price) || 0
-                              | currency
-                          }}
-                        </p>
-                        <p class="text-[11px] text-gray-500">
-                          <span class="sr-only">Precio unitario: </span>{{ lineQuantityLabel(item) }} x
-                          {{
-                            (item.final_unit_price ?? item.unit_price) || 0
-                              | currency
-                          }}
-                        </p>
-                      }
-                    </div>
-                  </div>
-                </div>
-	              }
-	            </div>
-
-            <!-- Plan KDS fire-flows (F3): selective per-plate dispatch
-                 action bar. Visible only for restaurant stores with at
-                 least one pending prepared item and a non-terminal order.
-                 The per-item checkboxes above feed the selection; an empty
-                 selection fires all pending items. -->
-            @if (canShowKitchenDispatch()) {
-              <div
-                class="mt-2 border-t border-border pt-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5"
-              >
-                <p class="text-[11px] text-gray-500">
-                  {{ selectedKitchenItemIds().size }} de
-                  {{ pendingKitchenItems().length }} plato(s) seleccionado(s)
-                </p>
-                <div class="flex flex-wrap items-center gap-1.5">
+                      <app-icon slot="icon" name="chef-hat" [size]="14" />
+                      Enviar a cocina
+                    </app-button>
+                  </app-tooltip>
+                }
+                <!-- Plan KDS fire-flows (F3), igual que develop: «Seleccionar
+                     todo», «Limpiar» y el contador viven con el envío por lote.
+                     La selección se arma con «Seleccionar para enviar» del
+                     menú «…» de cada plato; sin selección se envían todos. -->
+                @if (canShowKitchenDispatch()) {
+                  <p class="oi-kitchen-count text-xs text-text-secondary" data-testid="kitchen-selection-count">
+                    {{ selectedPendingKitchenCount() }} de
+                    {{ pendingKitchenItems().length }} plato(s) seleccionado(s)
+                  </p>
                   <app-button
                     variant="ghost"
-                    size="xsm"
+                    size="sm"
                     [disabled]="isFiringKitchen()"
                     (clicked)="selectAllPendingKitchen()"
+                    data-testid="kitchen-select-all"
                   >
                     Seleccionar todo
                   </app-button>
                   <app-button
                     variant="ghost"
-                    size="xsm"
+                    size="sm"
                     [disabled]="isFiringKitchen() || selectedKitchenItemIds().size === 0"
                     (clicked)="clearKitchenSelection()"
+                    data-testid="kitchen-clear-selection"
                   >
-                    Limpiar
+                    Limpiar selección
                   </app-button>
-                  <app-button
-                    variant="primary"
-                    size="xsm"
-                    [loading]="isFiringKitchen()"
-                    [disabled]="pendingKitchenItems().length === 0"
-                    (clicked)="fireSelectedToKitchen()"
+                  <app-tooltip
+                    [content]="kitchenSelectionStale()
+                      ? 'Los platos seleccionados ya no están pendientes: no se enviará nada. Limpia la selección o usa «Seleccionar todo»'
+                      : selectedPendingKitchenCount() > 0
+                        ? 'Envía a cocina solo los platos seleccionados, en una sola comanda'
+                        : 'Envía a cocina los ' + pendingKitchenItems().length + ' plato(s) que aún no se han enviado'"
+                    color="default"
+                    size="sm"
                   >
-                    <app-icon slot="icon" name="flame" [size]="14" />
-                    Enviar a cocina
-                  </app-button>
+                    <!-- Mismo habilitado y handler que develop. -->
+                    <app-button
+                      variant="primary"
+                      size="sm"
+                      [loading]="isFiringKitchen()"
+                      [disabled]="pendingKitchenItems().length === 0"
+                      (clicked)="fireSelectedToKitchen()"
+                      data-testid="kitchen-fire"
+                    >
+                      <app-icon slot="icon" name="chef-hat" [size]="14" />
+                      @if (selectedKitchenItemIds().size > 0) {
+                        Enviar {{ selectedPendingKitchenCount() }} a cocina
+                      } @else {
+                        Enviar a cocina ({{ pendingKitchenItems().length }})
+                      }
+                    </app-button>
+                  </app-tooltip>
+                }
+                <!-- Cocina física: reimpresión de comanda y entrega en bloque. -->
+                @if (kitchenTicketPrint.isPhysicalKitchen() && (printableTicketIds().length > 0 || deliverableKitchenItems().length > 0)) {
+                  <app-tooltip
+                    [content]="printableTicketIds().length === 0 ? 'Aún no hay comandas para imprimir' : 'Vuelve a imprimir las comandas de cocina de esta orden'"
+                    color="default"
+                    size="sm"
+                  >
+                    <span
+                      class="oi-focus inline-flex rounded-xl"
+                      [class.oi-disabled-wrap]="printableTicketIds().length === 0"
+                      [attr.tabindex]="printableTicketIds().length === 0 ? 0 : null"
+                    >
+                      <app-button
+                        variant="outline"
+                        size="sm"
+                        [disabled]="printableTicketIds().length === 0"
+                        (clicked)="printKitchenTickets()"
+                        data-testid="kitchen-print"
+                      >
+                        <app-icon slot="icon" name="printer" [size]="14" />
+                        <span class="sm:hidden">Comanda</span><span class="hidden sm:inline">Imprimir comanda</span>
+                      </app-button>
+                    </span>
+                  </app-tooltip>
+                  @if (deliverableKitchenItems().length > 0) {
+                    <app-tooltip content="Marca como entregados todos los platos que siguen en cocina" color="default" size="sm">
+                      <app-button
+                        variant="success"
+                        size="sm"
+                        [loading]="deliveringAll()"
+                        [disabled]="deliveringAll()"
+                        (clicked)="deliverAllKitchenItems()"
+                        data-testid="kitchen-deliver-all"
+                      >
+                        <app-icon slot="icon" name="check-check" [size]="14" />
+                        Entregar todo
+                      </app-button>
+                    </app-tooltip>
+                  }
+                }
+              </div>
+            </div>
+
+            <!-- El estado de producción de la orden vive en la franja
+                 «Resumen de compra» (ronda 2). -->
+            @if (splitLocked()) {
+              <div class="px-4 pt-3 text-left sm:px-6">
+                <p
+                  class="flex items-start gap-2 rounded-xl border border-warning/25 bg-warning/10 px-3 py-2 text-xs text-text-primary"
+                  data-testid="split-locked-reason"
+                >
+                  <app-icon name="split" [size]="14" class="mt-0.5 shrink-0 text-warning" />
+                  <span>{{ splitLockedReason }}</span>
+                </p>
+              </div>
+            }
+
+            <div class="oi-table text-left" role="table" aria-label="Ítems de la orden">
+              <div class="oi-head" role="row">
+                <span role="columnheader">Producto</span>
+                <span role="columnheader" class="oi-head-center">
+                  <app-tooltip
+                    content="Por dónde sale cada ítem: directo del stock, por la pantalla de cocina (KDS) o por producción, y en qué va"
+                    color="default"
+                    size="sm"
+                  >
+                    <span tabindex="0" class="oi-focus inline-flex items-center gap-1 rounded-md">
+                      Cocina / Estado
+                      <app-icon name="info" [size]="12" />
+                    </span>
+                  </app-tooltip>
+                </span>
+                <span role="columnheader" class="oi-head-end">Total línea</span>
+                <span role="columnheader" class="oi-head-end">Acciones</span>
+              </div>
+
+              @for (item of orderData.order_items; track item.id) {
+                <!-- Vista precalculada de la fila (itemRows): sin llamadas a
+                     métodos por fila en cada detección de cambios. -->
+                @let row = itemRows().get(item.id)!;
+                @let menu = row.menu;
+                <div
+                  class="oi-row"
+                  [class.oi-row--cancelled]="!!item.cancelled_at"
+                  role="row"
+                  data-testid="order-item-row"
+                  [attr.data-item-id]="item.id"
+                >
+                  <!-- PRODUCTO -->
+                  <div class="oi-product" role="cell">
+                    <div class="oi-thumb-wrap relative shrink-0 pl-1.5 pt-1.5">
+                      <div class="oi-thumb overflow-hidden rounded-xl border border-border">
+                        @if (item.variant_image_url || (item.products && item.products.image_url)) {
+                          <img
+                            [src]="item.variant_image_url || item.products?.image_url"
+                            [alt]="item.product_name"
+                            class="h-full w-full object-cover"
+                          />
+                        } @else {
+                          <app-icon name="image" [size]="20" class="text-text-secondary" />
+                        }
+                      </div>
+                      <app-tooltip
+                        [content]="'Cantidad: ' + row.quantityLabel"
+                        color="default"
+                        size="sm"
+                        class="oi-qty-anchor"
+                      >
+                        <span
+                          class="oi-qty inline-flex h-5 items-center rounded-full bg-text-primary px-1.5 text-xs font-bold text-surface"
+                          data-testid="order-item-qty"
+                        >{{ row.quantityBadge }}</span>
+                      </app-tooltip>
+                    </div>
+
+                    <div class="oi-info min-w-0 flex-1">
+                      <app-tooltip
+                        [content]="item.product_name + ' · SKU: ' + (item.variant_sku || 'N/A')"
+                        color="default"
+                        size="sm"
+                        class="oi-name-tip"
+                      >
+                        <p
+                          class="oi-name rounded-md text-sm font-bold text-text-primary"
+                          [class.line-through]="!!item.cancelled_at"
+                          data-testid="order-item-name"
+                        >
+                          {{ item.product_name }}
+                        </p>
+                      </app-tooltip>
+                      <div class="oi-sku-line mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-text-secondary">
+                        <span class="oi-sku font-mono break-all">SKU: {{ item.variant_sku || "N/A" }}</span>
+                        @if (row.canEditNote) {
+                          <span aria-hidden="true">·</span>
+                          <app-tooltip
+                            [content]="item.notes ? 'Cambia la nota de este ítem' : 'Agrega una indicación para este ítem (p. ej. sin cebolla)'"
+                            color="default"
+                            size="sm"
+                          >
+                            <button
+                              type="button"
+                              class="oi-focus inline-flex items-center gap-0.5 rounded-md font-semibold text-primary hover:underline"
+                              (click)="openItemNoteEditor(item)"
+                              data-testid="order-item-note-shortcut"
+                            >
+                              @if (item.notes) {
+                                <app-icon name="pencil" [size]="12" />
+                                Editar
+                              } @else {
+                                <app-icon name="plus" [size]="12" />
+                                Nota
+                              }
+                            </button>
+                          </app-tooltip>
+                        }
+                      </div>
+                      <!-- Detalle visible en todos los tamaños (como develop):
+                           variantes, nota completa, promoción, tarifa y
+                           paquete. En celular la fila crece para mostrarlo. -->
+                      @if (row.hasDetails) {
+                        <div class="oi-desk" data-testid="order-item-details">
+                          @if (row.attributes.length) {
+                            <div class="oi-desk-group flex flex-wrap gap-1">
+                              @for (attr of row.attributes; track attr.name + attr.value) {
+                                <span class="inline-block max-w-full rounded-xl border border-border bg-text-secondary/5 px-2 py-0.5 text-xs text-text-secondary">
+                                  @if (attr.name) {<span class="font-semibold">{{ attr.name }}:&nbsp;</span>}{{ attr.value }}
+                                </span>
+                              }
+                            </div>
+                          }
+                          @if (item.notes) {
+                            <p
+                              class="oi-desk-group flex items-start gap-1.5 rounded-xl border border-border bg-text-secondary/5 px-2 py-1 text-xs text-text-secondary"
+                              data-testid="order-item-note"
+                            >
+                              <app-icon name="sticky-note" [size]="12" class="mt-0.5 shrink-0" />
+                              <span class="min-w-0 break-words"><span class="sr-only">Nota: </span>{{ item.notes }}</span>
+                            </p>
+                          }
+                          @if (item.promotion_label || item.applied_price_tier_name_snapshot || row.packageStock) {
+                            <div class="oi-desk-group flex flex-wrap gap-1">
+                              @if (item.promotion_label) {
+                                <app-tooltip [content]="'Promoción aplicada: ' + item.promotion_label" color="default" size="sm">
+                                  <span class="inline-flex max-w-full rounded-full">
+                                    <app-badge variant="success" size="sm">
+                                      <span class="oi-desk-text"><app-icon name="tag" [size]="12" />{{ item.promotion_label }}</span>
+                                    </app-badge>
+                                  </span>
+                                </app-tooltip>
+                              }
+                              @if (item.applied_price_tier_name_snapshot) {
+                                <app-tooltip content="Tarifa con la que se vendió este ítem (queda fija aunque la tarifa cambie)" color="default" size="sm">
+                                  <span class="inline-flex max-w-full rounded-full">
+                                    <app-badge variant="warning" size="sm">
+                                      <span class="oi-desk-text">Tarifa: {{ item.applied_price_tier_name_snapshot }}</span>
+                                    </app-badge>
+                                  </span>
+                                </app-tooltip>
+                              }
+                              @if (row.packageStock) {
+                                <app-tooltip content="Unidades que salieron del inventario por vender en paquete" color="default" size="sm">
+                                  <span class="inline-flex max-w-full rounded-full">
+                                    <app-badge variant="info" size="sm">
+                                      <span class="oi-desk-text">{{ row.packageStock }}</span>
+                                    </app-badge>
+                                  </span>
+                                </app-tooltip>
+                              }
+                            </div>
+                          }
+                        </div>
+                      }
+                    </div>
+
+                    <!-- Avisos de la línea en texto visible (igual que develop,
+                         escritorio y celular): receta faltante, orden cobrada
+                         → Reembolso, y el motivo de la cancelación. -->
+                    @if (row.hasNotices) {
+                      <div class="oi-notes text-xs" data-testid="order-item-notices">
+                        @if (row.missingRecipe) {
+                          <div
+                            class="oi-recipe-notice flex flex-wrap items-center gap-2 rounded-lg border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-text-primary"
+                            role="status"
+                            data-testid="order-item-missing-recipe"
+                          >
+                            <span class="inline-flex items-center gap-1.5 font-medium">
+                              <app-icon name="alert-triangle" [size]="13" class="shrink-0 text-warning" />
+                              Esta línea va a producción y no tiene receta vigente
+                            </span>
+                            @if (item.product_id) {
+                              <button
+                                type="button"
+                                class="oi-focus inline-flex items-center gap-1 rounded-md border border-warning/50 bg-surface px-2 py-0.5 font-semibold text-text-primary transition-colors hover:bg-warning/15"
+                                (click)="openCreateRecipeForItem(item)"
+                                data-testid="order-item-create-recipe"
+                              >
+                                Crear receta
+                              </button>
+                            }
+                          </div>
+                        }
+                        @if (row.refundHint) {
+                          <p class="text-warning" data-testid="order-item-paid-notice">
+                            Orden cobrada: no se puede cancelar este plato.
+                            <button
+                              type="button"
+                              class="oi-focus rounded-sm font-semibold underline"
+                              (click)="openRefundModal()"
+                              data-testid="order-item-open-refund"
+                            >
+                              Abrir Reembolso
+                            </button>
+                          </p>
+                        }
+                        @if (item.cancelled_at && item.cancellation_reason) {
+                          <p class="break-words text-error" data-testid="order-item-cancel-reason">
+                            Motivo: {{ item.cancellation_reason }}
+                          </p>
+                        }
+                      </div>
+                    }
+                  </div>
+
+                  <!-- COCINA / ESTADO: todos los estados de la línea juntos
+                       (como develop), en escritorio y en celular. Si no hay
+                       ninguno, el chip de respaldo (cita, «Pendiente de
+                       cocina» o «Sin estado»). -->
+                  <div class="oi-state" role="cell" data-testid="order-item-states">
+                    @for (chip of row.chips; track chip.kind) {
+                      <app-tooltip
+                        [content]="chip.hint + (chip.at ? (chip.at | date: 'short') : '') + (chip.hintEnd ?? '')"
+                        color="default"
+                        size="sm"
+                      >
+                        <span
+                          class="oi-focus inline-flex max-w-full rounded-full"
+                          [attr.tabindex]="chip.focusable ? 0 : null"
+                          [attr.data-testid]="chip.testId"
+                          [attr.data-production-status]="chip.productionStatus ?? null"
+                        >
+                          <app-badge [variant]="chip.variant" size="sm">
+                            <span class="oi-badge-text font-semibold"><app-icon [name]="chip.icon" [size]="12" />{{ chip.label }}</span>
+                          </app-badge>
+                        </span>
+                      </app-tooltip>
+                    }
+                  </div>
+
+                  <!-- TOTAL LÍNEA (rótulos de develop: «Sin impuesto» = base,
+                       «Con impuesto» = total). -->
+                  <div class="oi-subtotal" role="cell">
+                    <!-- Celular: rótulo, precio tachado y total junto al
+                         nombre; el desglose completo va en su propia fila. -->
+                    <div class="oi-price-m" data-testid="order-item-total-mobile">
+                      <span class="oi-price-cap">Total línea</span>
+                      @if (row.price?.before; as before) {
+                        <span class="oi-price-before tabular-nums line-through" title="Precio antes de la promoción">{{ before | currency }}</span>
+                      }
+                      <span
+                        class="oi-price-total text-sm font-bold text-text-primary tabular-nums"
+                        [class.line-through]="!!item.cancelled_at"
+                        [class.text-text-secondary]="!!item.cancelled_at"
+                      >{{ row.total | currency }}</span>
+                    </div>
+                    <div class="oi-price-d text-right">
+                      @if (row.price; as price) {
+                        @if (price.before !== null) {
+                          <p class="oi-price-d-head text-xs text-text-secondary line-through tabular-nums" title="Precio antes de la promoción">
+                            {{ price.before | currency }}
+                          </p>
+                        }
+                        <p class="oi-price-d-head text-base font-bold text-text-primary tabular-nums" [class.line-through]="!!item.cancelled_at">
+                          {{ row.total | currency }}
+                        </p>
+                        <dl class="oi-breakdown text-xs text-text-secondary" data-testid="order-item-breakdown">
+                          @for (r of price.rows; track $index) {
+                            <dt
+                              [class.text-success]="r.tone === 'discount'"
+                              [class.oi-breakdown-total]="r.tone === 'total'"
+                            >{{ r.label }}</dt>
+                            <dd
+                              class="tabular-nums"
+                              [class.text-success]="r.tone === 'discount'"
+                              [class.oi-breakdown-total]="r.tone === 'total'"
+                            >
+                              @if (r.tone === 'discount') {
+                                -{{ -r.amount | currency }}
+                              } @else {
+                                {{ r.amount | currency }}
+                              }
+                            </dd>
+                          }
+                        </dl>
+                      } @else {
+                        <p class="oi-price-d-head text-base font-bold text-text-primary tabular-nums" [class.line-through]="!!item.cancelled_at">
+                          {{ row.total | currency }}
+                        </p>
+                        <p class="text-xs text-text-secondary tabular-nums" data-testid="order-item-unit-price">
+                          <span class="sr-only">Precio unitario: </span>{{ row.quantityLabel }} x
+                          {{ row.unitPrice | currency }}
+                        </p>
+                      }
+                    </div>
+                  </div>
+
+                  <!-- ACCIONES -->
+                  <div class="oi-actions" role="cell">
+                    <app-tooltip
+                      [content]="menu.length ? 'Acciones de este ítem' : 'No hay acciones disponibles para este ítem en su estado actual'"
+                      color="default"
+                      size="sm"
+                      position="left"
+                    >
+                      <button
+                        type="button"
+                        cdkOverlayOrigin
+                        #menuOrigin="cdkOverlayOrigin"
+                        class="oi-focus oi-more inline-flex h-8 w-8 items-center justify-center rounded-md border border-border text-text-primary transition-colors hover:bg-text-secondary/10 disabled:cursor-not-allowed disabled:opacity-50"
+                        [class.oi-more--open]="openItemMenuId() === item.id"
+                        [class.oi-more--empty]="menu.length === 0"
+                        [attr.aria-disabled]="menu.length === 0 ? 'true' : null"
+                        aria-haspopup="menu"
+                        [attr.aria-expanded]="openItemMenuId() === item.id"
+                        [attr.aria-label]="'Acciones de ' + item.product_name"
+                        (click)="menu.length && toggleItemMenu(item, $event)"
+                        (keydown.escape)="onItemMenuTriggerEscape($event, item)"
+                        data-testid="order-item-menu-trigger"
+                      >
+                        @if (row.busy) {
+                          <app-icon name="loader-2" [size]="16" [spin]="true" />
+                        } @else {
+                          <app-icon name="more-horizontal" [size]="16" />
+                        }
+                      </button>
+                    </app-tooltip>
+                    <ng-template
+                      cdkConnectedOverlay
+                      [cdkConnectedOverlayOrigin]="menuOrigin"
+                      [cdkConnectedOverlayOpen]="openItemMenuId() === item.id"
+                      [cdkConnectedOverlayPositions]="itemMenuPositions"
+                      [cdkConnectedOverlayHasBackdrop]="true"
+                      cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
+                      [cdkConnectedOverlayPush]="true"
+                      [cdkConnectedOverlayViewportMargin]="8"
+                      (attach)="onItemMenuAttached(item)"
+                      (backdropClick)="closeItemMenu()"
+                      (detach)="closeItemMenu(false)"
+                      (overlayKeydown)="$event.key === 'Escape' && closeItemMenu()"
+                    >
+                      <!-- Teclado: el foco entra al primer ítem habilitado,
+                           flechas/Inicio/Fin navegan, Escape y Tab cierran y
+                           el foco vuelve a «…». -->
+                      <div
+                        role="menu"
+                        class="oi-menu overflow-hidden rounded-2xl border border-border py-1.5 shadow-md"
+                        [attr.aria-label]="'Acciones de ' + item.product_name"
+                        [attr.data-item-id]="item.id"
+                        (keydown)="onItemMenuKeydown($event, item)"
+                        data-testid="order-item-menu"
+                      >
+                        @for (action of menu; track action.code) {
+                          @if (action.destructive && $index > 0 && !menu[$index - 1].destructive) {
+                            <div role="separator" class="my-1.5 border-t border-border"></div>
+                          }
+                          <button
+                            type="button"
+                            role="menuitem"
+                            tabindex="-1"
+                            class="oi-menu-item"
+                            [class.oi-menu-item--success]="action.tone === 'success'"
+                            [class.oi-menu-item--warning]="action.tone === 'warning'"
+                            [class.oi-menu-item--danger]="action.tone === 'danger'"
+                            [class.oi-menu-item--disabled]="action.disabled"
+                            [attr.aria-disabled]="action.disabled ? 'true' : null"
+                            [attr.title]="action.disabled ? action.reason : null"
+                            [attr.data-action]="action.code"
+                            (click)="runItemMenuAction(action, item)"
+                          >
+                            <app-icon [name]="action.icon" [size]="16" class="mt-0.5 shrink-0" />
+                            <span class="min-w-0">
+                              <span class="block text-sm font-semibold">{{ action.label }}</span>
+                              @if (action.disabled && action.reason) {
+                                <span class="block text-xs font-normal text-text-secondary" data-testid="order-item-menu-reason">{{ action.reason }}</span>
+                              }
+                            </span>
+                          </button>
+                        }
+                      </div>
+                    </ng-template>
+                  </div>
+                </div>
+              }
+            </div>
+
+            @if (appliedTierSummary().length > 0) {
+              <div class="border-t border-border px-4 py-3 sm:px-6">
+                <p class="mb-1.5 text-xs font-bold uppercase tracking-wide text-text-secondary">
+                  Resumen por tarifa
+                </p>
+                <div class="flex flex-wrap gap-1.5">
+                  @for (tier of appliedTierSummary(); track tier.name) {
+                    <span class="inline-flex items-center gap-1.5 rounded-xl border border-warning/25 bg-warning/10 px-2 py-0.5 text-xs text-text-primary">
+                      <span class="font-semibold">{{ tier.name }}</span>
+                      <span>{{ tier.total | currency }}</span>
+                      <span class="text-text-secondary">({{ tier.count }})</span>
+                    </span>
+                  }
                 </div>
               </div>
             }
-            <!-- Cocina fisica: entrega manual en bloque y reimpresion de comanda. -->
-            @if (kitchenTicketPrint.isPhysicalKitchen() && (printableTicketIds().length > 0 || deliverableKitchenItems().length > 0)) {
-              <div class="mt-2 border-t border-border pt-2 flex flex-wrap items-center justify-end gap-1.5">
-                <app-button
-                  variant="outline"
-                  size="xsm"
-                  [disabled]="printableTicketIds().length === 0"
-                  (clicked)="printKitchenTickets()"
-                >
-                  <app-icon slot="icon" name="printer" [size]="14" />
-                  Imprimir comanda
-                </app-button>
-                @if (deliverableKitchenItems().length > 0) {
-                  <app-button
-                    variant="success"
-                    size="xsm"
-                    [loading]="deliveringAll()"
-                    [disabled]="deliveringAll()"
-                    (clicked)="deliverAllKitchenItems()"
-                  >
-                    <app-icon slot="icon" name="check" [size]="14" />
-                    Entregar todo
-                  </app-button>
-                }
-              </div>
-            }
-	            @if (appliedTierSummary().length > 0) {
-	              <div class="mt-2 border-t border-border pt-2">
-	                <p class="text-[11px] font-bold uppercase tracking-wide text-gray-500 mb-1.5">
-	                  Resumen por tarifa
-	                </p>
-	                <div class="flex flex-wrap gap-1.5">
-	                  @for (tier of appliedTierSummary(); track tier.name) {
-	                    <span
-	                      class="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] text-amber-900"
-	                    >
-	                      <span class="font-semibold">{{ tier.name }}</span>
-	                      <span>{{ tier.total | currency }}</span>
-	                      <span class="text-amber-700">({{ tier.count }})</span>
-	                    </span>
-	                  }
-	                </div>
-	              </div>
-	            }
-	          </app-card>
+          </app-card>
 
-          <div class="shipping-history-grid">
+          <div class="od-col shipping-history-grid">
           <!-- 3. GESTIÓN DE ENVÍO (asignación + info + seguimiento, integral) -->
           @if (
             showShippingAssignment() ||
@@ -1403,6 +1453,7 @@
             <!-- Agente C — ancla del badge pre-despacho (`focusGestionEnvio`):
                  `tabindex="-1"` la hace enfocable sin entrar al orden de tab. -->
             <app-card
+              class="od-o-items"
               shadow="sm"
               [responsivePadding]="true"
               id="gestionEnvioAnchor"
@@ -1680,6 +1731,7 @@
 
           <!-- 4. HISTORIAL DE LA ORDEN (cronológico ascendente) -->
           <app-card
+            class="od-o-history"
             title="Historial de la Orden"
             shadow="sm"
             [responsivePadding]="true"
@@ -1780,6 +1832,7 @@
           <!-- PLAN DE CUOTAS (Credit Installments) -->
           @if (isInstallmentCredit() && order()?.order_installments?.length) {
             <app-card
+              class="od-o-items"
               title="Plan de Cuotas"
               shadow="sm"
               [responsivePadding]="true"
@@ -1989,6 +2042,7 @@
           <!-- 5. DESPACHO / REMISIONES (trazabilidad orden → remisión → ruta) -->
           @if (dispatchNotes().length > 0) {
             <app-card
+              class="od-o-items"
               title="Despacho / Remisiones"
               shadow="sm"
               [responsivePadding]="true"
@@ -2046,13 +2100,13 @@
         </div>
 
         <!-- ═══ COLUMNA DERECHA (SIDEBAR) ═══ -->
-        <div class="flex flex-col gap-3 lg:pt-0 pt-1">
+        <div class="od-col flex flex-col gap-3 lg:pt-0 pt-1">
           <!-- Gestión de envío consolidada en la card "Gestión de Envío" (columna izquierda). -->
 
           <!-- 4. PROGRESO DE LA ORDEN -->
-          <app-card shadow="sm" [responsivePadding]="true">
+          <app-card class="od-o-progress" shadow="sm" [responsivePadding]="true">
             <h2
-              class="text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-3 sm:mb-4"
+              class="od-card-title text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-3 sm:mb-4"
             >
               Progreso de la Orden
             </h2>
@@ -2067,7 +2121,7 @@
 
           <!-- EXPERIENCIA DE COMPRA (solo lectura; solo si el cliente ya calificó) -->
           @if (orderReview(); as review) {
-          <app-card shadow="sm" [responsivePadding]="true">
+          <app-card class="od-o-flow" shadow="sm" [responsivePadding]="true">
             <h2
               class="text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-2 sm:mb-3"
             >
@@ -2122,7 +2176,7 @@
                configuración DIAN y sin factura aceptada: la tarjeta no
                existe. -->
           @if (showElectronicInvoiceCard()) {
-            <app-card shadow="sm" [responsivePadding]="true">
+            <app-card class="od-o-flow" shadow="sm" [responsivePadding]="true">
               <h2
                 class="text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-2 sm:mb-3"
               >
@@ -2202,7 +2256,7 @@
             flowMetadata().shipping_notes
           ) {
             <div
-              class="bg-blue-50 rounded-xl border border-blue-200 p-4 shadow-sm"
+              class="od-o-flow bg-blue-50 rounded-xl border border-blue-200 p-4 shadow-sm"
             >
               <h3
                 class="text-xs font-bold text-blue-800 uppercase tracking-wider mb-3 flex items-center gap-2"
@@ -2245,7 +2299,7 @@
           <!-- Delivery Info Card -->
           @if (flowMetadata().delivered_to || flowMetadata().delivery_notes) {
             <div
-              class="bg-green-50 rounded-xl border border-green-200 p-4 shadow-sm"
+              class="od-o-flow bg-green-50 rounded-xl border border-green-200 p-4 shadow-sm"
             >
               <h3
                 class="text-xs font-bold text-green-800 uppercase tracking-wider mb-3 flex items-center gap-2"
@@ -2283,7 +2337,7 @@
             flowMetadata().cancellation_reason
           ) {
             <div
-              class="bg-red-50 rounded-xl border border-red-200 p-4 shadow-sm"
+              class="od-o-flow bg-red-50 rounded-xl border border-red-200 p-4 shadow-sm"
             >
               <h3
                 class="text-xs font-bold text-red-800 uppercase tracking-wider mb-3 flex items-center gap-2"
@@ -2307,7 +2361,8 @@
             (flowMetadata().refund_reason || flowMetadata().refund_amount)
           ) {
             <div
-              class="bg-orange-50 rounded-xl border border-orange-200 p-4 shadow-sm"
+              class="od-o-flow bg-orange-50 rounded-xl border border-orange-200 p-4 shadow-sm"
+              data-testid="refund-info-card"
             >
               <h3
                 class="text-xs font-bold text-orange-800 uppercase tracking-wider mb-3 flex items-center gap-2"
@@ -2344,7 +2399,8 @@
           @if (feNotice(); as notice) {
             <div
               role="alert"
-              class="bg-amber-50 rounded-xl border border-amber-200 p-4 shadow-sm flex items-start gap-3"
+              class="od-o-flow bg-amber-50 rounded-xl border border-amber-200 p-4 shadow-sm flex items-start gap-3"
+              data-testid="fe-nc-notice"
             >
               <app-icon
                 name="alert-triangle"
@@ -2375,7 +2431,7 @@
 
           <!-- Refund History (for partial refunds or detailed view) -->
           @if (orderRefunds() && orderRefunds().length > 0) {
-            <app-card shadow="sm" [responsivePadding]="true">
+            <app-card class="od-o-flow" shadow="sm" [responsivePadding]="true" data-testid="refund-history-card">
               <h2
                 class="text-xs font-bold text-gray-900 uppercase tracking-wider mb-3 flex items-center gap-2"
               >
@@ -2556,9 +2612,9 @@
           }
 
           <!-- 6. ACCIONES DE FLUJO -->
-          <app-card shadow="sm" [responsivePadding]="true">
+          <app-card class="od-o-actions" shadow="sm" [responsivePadding]="true">
             <h2
-              class="text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-3 sm:mb-4"
+              class="od-card-title text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-3 sm:mb-4"
             >
               Acciones
             </h2>
@@ -2703,9 +2759,9 @@
           </app-card>
 
           <!-- 8. RESUMEN DE PAGO -->
-          <app-card shadow="sm" [responsivePadding]="true">
+          <app-card class="od-o-payment" shadow="sm" [responsivePadding]="true">
             <h2
-              class="text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-3 sm:mb-4"
+              class="od-card-title text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-3 sm:mb-4"
             >
               Resumen de Pago
             </h2>
@@ -3305,8 +3361,8 @@
               </div>
             }
 
-            <!-- Print Ticket -->
-            <div class="pt-4">
+            <!-- Print Ticket (oculto en celular: ya están en la cabecera) -->
+            <div class="pt-4 od-print-summary">
               <app-button
                 variant="secondary"
                 [fullWidth]="true"
@@ -3319,7 +3375,7 @@
             </div>
             <!-- Imprimir despacho: tiquete del gate (`dispatch_ticket`).
                  Siempre habilitado. -->
-            <div class="pt-2">
+            <div class="pt-2 od-print-summary">
               <app-button
                 variant="secondary"
                 [fullWidth]="true"

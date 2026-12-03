@@ -197,6 +197,44 @@ async function assertStockDelta(page, fixture, before, expectedMultiplier) {
   }
 }
 
+/** Filas de «Ítems de la Orden» (mismo nodo en escritorio y celular). */
+function orderItemRows(page) {
+  return page.locator('[data-testid="order-item-row"]');
+}
+
+/**
+ * Entradas del menú «…» de una fila: [{ code, disabled }]. Exige que la fila
+ * exista una sola vez para que una aserción negativa no pase en vacío.
+ */
+async function orderItemMenuActions(page, row) {
+  await row.waitFor();
+  assert.equal(await row.count(), 1, 'La fila del ítem debe existir una sola vez');
+  const trigger = row.locator('[data-testid="order-item-menu-trigger"]');
+  await trigger.waitFor();
+  if ((await trigger.getAttribute('aria-disabled')) === 'true') return [];
+  await trigger.click();
+  const itemId = await row.getAttribute('data-item-id');
+  const menu = page.locator(`[data-testid="order-item-menu"][data-item-id="${itemId}"]`);
+  await menu.waitFor();
+  const actions = await menu.locator('[role="menuitem"]').evaluateAll((els) =>
+    els.map((el) => ({
+      code: el.getAttribute('data-action'),
+      disabled: el.getAttribute('aria-disabled') === 'true',
+    })));
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'detached' });
+  return actions;
+}
+
+/** Ejecuta una entrada del menú «…» de la fila (`data-action`). */
+async function runOrderItemMenuAction(page, row, code) {
+  await row.waitFor();
+  await row.locator('[data-testid="order-item-menu-trigger"]').click();
+  const itemId = await row.getAttribute('data-item-id');
+  await page.locator(`[data-testid="order-item-menu"][data-item-id="${itemId}"]`)
+    .locator(`[role="menuitem"][data-action="${code}"]`).click();
+}
+
 async function run(name, reviewId, scheme, fn) {
   const started = Date.now();
   try {
@@ -249,13 +287,13 @@ async function main() {
         admin.getByRole('heading', { name: `Orden #${fixture.orderNumber}` }), 'R6 order detail');
       assert((await admin.locator('body').innerText()).includes(fixture.orderNumber),
         `Order ID ${fixture.orderId} does not display ${fixture.orderNumber}; wrong fixture.`);
-      const items = admin.locator('.items-compact > div');
+      const items = orderItemRows(admin);
       const direct = items.filter({ hasText: fixture.directName });
       const dish = items.filter({ hasText: fixture.dishName });
       assert.equal(await direct.count(), 1, 'Direct item must appear exactly once.');
       assert.equal(await dish.count(), 1, 'Prepared dish must appear exactly once.');
       await admin.getByText(/plato\(s\) pendientes de cocina/).waitFor();
-      assert.equal(await dish.getByRole('button', { name: 'Entregar', exact: true }).count(), 0,
+      assert(!(await orderItemMenuActions(admin, dish)).some((a) => a.code === 'deliver'),
         'Pending prepared dish must not offer individual delivery.');
       // A disabled app-button sets aria-label to the blocking reason; the
       // visible text still says Despachar Orden but its accessible name does
@@ -264,15 +302,17 @@ async function main() {
         .filter({ hasText: 'Despachar Orden' }).locator('button');
       assert.equal(await dispatch.count(), 1, 'Exactly one dispatch action should be projected.');
       assert(await dispatch.isDisabled(), 'Whole-order dispatch must remain disabled while dish is pending.');
-      await direct.getByRole('button', { name: 'Entregar', exact: true }).click();
-      await direct.getByText('Entregado', { exact: true }).waitFor();
+      await runOrderItemMenuAction(admin, direct, 'deliver');
+      await direct.locator('[data-testid="order-item-delivered"]').waitFor();
       await admin.reload({ waitUntil: 'commit' });
       await admin.getByRole('heading', { name: `Orden #${fixture.orderNumber}` }).waitFor();
-      const after = admin.locator('.items-compact > div');
+      const after = orderItemRows(admin);
       await after.filter({ hasText: fixture.directName })
-        .getByText('Entregado', { exact: true }).waitFor();
+        .locator('[data-testid="order-item-delivered"]').waitFor();
       const dishAfter = after.filter({ hasText: fixture.dishName });
-      assert.equal(await dishAfter.getByText('Entregado', { exact: true }).count(), 0,
+      await dishAfter.waitFor();
+      assert.equal(await dishAfter.count(), 1, 'Prepared dish must appear exactly once after reload.');
+      assert.equal(await dishAfter.locator('[data-testid="order-item-delivered"]').count(), 0,
         'Delivering direct item must not mark the dish delivered after reload.');
       await openKds(kds);
       await requireTicket(kds, 'pending', fixture);
@@ -295,9 +335,12 @@ async function main() {
 
       await openView(admin, `${BASE}/admin/orders/${fixture.orderId}`,
         admin.getByRole('heading', { name: `Orden #${fixture.orderNumber}` }), 'R6 ready order detail');
-      const dish = admin.locator('.items-compact > div').filter({ hasText: fixture.dishName });
+      const dish = orderItemRows(admin).filter({ hasText: fixture.dishName });
       await dish.waitFor();
-      assert(!(await dish.innerText()).includes('Cocina: Pendiente'),
+      assert.equal(await dish.count(), 1, 'Prepared dish must appear exactly once.');
+      const kitchenState = dish.locator('[data-testid="order-item-kitchen-state"]');
+      await kitchenState.waitFor();
+      assert(!/(Cocina|KDS) · Pendiente/.test(await kitchenState.innerText()),
         'The delivered kitchen ticket still looks pending in the order detail.');
       const dispatch = admin.locator('app-button:visible')
         .filter({ hasText: 'Despachar Orden' }).locator('button');
