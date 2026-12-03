@@ -70,6 +70,24 @@ export class CalendarContainerComponent {
   readonly bookingClicked = output<Booking>();
   readonly bookingDropped = output<{ bookingId: number; newDate: string; newStartTime: string; newEndTime: string }>();
   readonly createNew = output<void>();
+  /**
+   * Range the user is looking at (`YYYY-MM-DD`): the day, the Monday–Sunday
+   * week or the calendar month of the active view. Emitted on every change so
+   * the parent can default the report export to it (QUI-975, H1).
+   */
+  readonly visibleRangeChange = output<{ from: string; to: string }>();
+
+  readonly visibleRange = computed(() => {
+    const d = this.currentDate();
+    if (this.viewMode() === 'month') {
+      return {
+        from: this.formatDate(new Date(d.getFullYear(), d.getMonth(), 1)),
+        to: this.formatDate(new Date(d.getFullYear(), d.getMonth() + 1, 0)),
+      };
+    }
+    const { dateFrom, dateTo } = this.getDateRange();
+    return { from: dateFrom, to: dateTo };
+  });
 
   constructor() {
     effect(() => {
@@ -79,6 +97,11 @@ export class CalendarContainerComponent {
       const _service = this.selectedServiceId();
       const _refresh = this.refreshTrigger();
       untracked(() => this.loadCalendarData());
+    });
+
+    effect(() => {
+      const range = this.visibleRange();
+      untracked(() => this.visibleRangeChange.emit(range));
     });
 
     // Load the services catalog once so the calendar can snap clicks to
