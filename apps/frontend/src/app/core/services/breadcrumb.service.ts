@@ -579,9 +579,12 @@ export class BreadcrumbService {
       icon: 'store',
     },
 
-    // Stores Management
+    // Tiendas (QUI-1074): la ruta real del panel de organización es `admin/stores`
+    // (`org_admin.routes.ts`); `/admin/stores-management` no existía. Se queda en
+    // esta posición, detrás de `/stores`, para no cambiar qué entrada «Tiendas»
+    // resuelve `resolveParentChain` como padre.
     {
-      path: '/admin/stores-management',
+      path: '/admin/stores',
       title: 'Tiendas',
       parent: 'Panel Administrativo',
       icon: 'store',
