@@ -159,8 +159,10 @@ export class ProviderScheduleService {
 
     // S21: end <= start means the block ends the next day (00:00-00:00 = 24 h).
     // Blocks that cross midnight must not overlap another block of the same day
-    // nor the previous day's spill. Daytime-only payloads validate as before.
-    if (normalized.some((item) => isOvernight(item))) {
+    // nor the previous day's spill. QUI-1037: la comprobación corre SIEMPRE, no
+    // solo cuando hay bloques nocturnos; antes un payload diurno con dos bloques
+    // cruzados se guardaba con 200 aunque la UI lo bloqueara.
+    {
       const invalid = validateWeeklyBlocks(
         normalized.map((item) => ({
           day: item.day_of_week,
