@@ -13,12 +13,16 @@ import {
 
 import { Booking } from '../../../interfaces/reservation.interface';
 import { isBookingExpired as checkBookingExpired } from '../booking-expired.util';
-import { bookingDaySpan } from '../booking-day-span.util';
+import { bookingDaySpan, bookingDurationMinutes } from '../booking-day-span.util';
 import {
   BookingStackGroup,
+  PlacedBookingGroup,
+  StackMetrics,
   bookingCustomerName,
   bookingProviderName,
-  groupBookingsByStart,
+  groupBookingsBySpan,
+  placeBookingGroups,
+  placedOverflowPx,
 } from '../booking-stack.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import {
@@ -43,6 +47,15 @@ export interface FreeSlot {
   end: string;
 }
 
+/**
+ * QUI-971: single source of the Week view's pixel metrics. The host binds
+ * the row and stack sizes as CSS custom properties (`--cal-*`), which the
+ * SCSS reads, so the TS layout and the rendered rows never drift.
+ * `blockHeaderPx` is the time + service band of a block (readability only).
+ */
+const WEEK_VIEW_ROW_PX = 48;
+const WEEK_VIEW_STACK_METRICS: StackMetrics = { rowPx: 20, togglePx: 18, gapPx: 2, blockHeaderPx: 32 };
+
 interface WeekDay {
   date: string;
   name: string;
@@ -53,9 +66,15 @@ interface WeekDay {
 @Component({
   selector: 'app-calendar-week-view',
   standalone: true,
-  imports: [ProviderNamePipe, ],
+  imports: [ProviderNamePipe],
   templateUrl: './calendar-week-view.component.html',
   styleUrls: ['./calendar-week-view.component.scss'],
+  host: {
+    '[style.--cal-row-px]': 'cssVars.rowPx',
+    '[style.--cal-stack-row-px]': 'cssVars.stackRowPx',
+    '[style.--cal-stack-toggle-px]': 'cssVars.stackTogglePx',
+    '[style.--cal-stack-gap-px]': 'cssVars.stackGapPx',
+  },
 })
 export class CalendarWeekViewComponent {
   private readonly destroyRef = inject(DestroyRef);
@@ -131,9 +150,16 @@ export class CalendarWeekViewComponent {
 
   private currentTimeSignal = signal(new Date());
 
-  /** QUI-971: expanded stack keys (`${date}|${start}`) showing all rows. */
+  /** QUI-971: expanded stack keys (`${date}|HH:mm-HH:mm`) showing all rows. */
   private readonly expandedStacks = signal<Set<string>>(new Set());
   private readonly STACK_VISIBLE_ROWS = 4;
+  /** QUI-971: pixel metrics exposed to the SCSS (see `WEEK_VIEW_*`). */
+  protected readonly cssVars = {
+    rowPx: `${WEEK_VIEW_ROW_PX}px`,
+    stackRowPx: `${WEEK_VIEW_STACK_METRICS.rowPx}px`,
+    stackTogglePx: `${WEEK_VIEW_STACK_METRICS.togglePx}px`,
+    stackGapPx: `${WEEK_VIEW_STACK_METRICS.gapPx}px`,
+  };
 
   readonly timeSlots = computed<string[]>(() =>
     generateTimeSlots(this.viewRange().start, this.viewRange().end, this.slotMinutes()),
@@ -209,28 +235,57 @@ export class CalendarWeekViewComponent {
   }
 
   /**
-   * QUI-971: bookings grouped by start time so same-hour appointments
-   * render stacked instead of overlapped.
+   * QUI-971: bookings grouped by the span drawn that day (start AND end),
+   * so same-span appointments render as one stack with "+N más".
    */
   getBookingGroupsForDate(dateStr: string): BookingStackGroup[] {
-    return groupBookingsByStart(this.getBookingsForDate(dateStr));
+    // The span drawn that day (00:00 start on an overnight booking's end day).
+    return groupBookingsBySpan(this.getBookingsForDate(dateStr), (b) => bookingDaySpan(b, dateStr));
   }
 
-  getGroupTop(group: BookingStackGroup, day: string): number {
-    return this.getBlockTop(group.bookings[0], day);
+  /**
+   * QUI-971 (ronda 4): per-day overlap layout. Every group at its real time;
+   * when groups overlap the shorter one is painted on top of the longer one
+   * and indented to the right, so nothing is fully covered. Bottom to top.
+   */
+  readonly placedGroupsByDate = computed<Record<string, PlacedBookingGroup[]>>(() => {
+    const columnPx = this.timeSlots().length * WEEK_VIEW_ROW_PX;
+    const result: Record<string, PlacedBookingGroup[]> = {};
+    for (const { date } of this.weekDays()) {
+      result[date] = placeBookingGroups(this.getBookingGroupsForDate(date), {
+        columnPx,
+        metrics: WEEK_VIEW_STACK_METRICS,
+        boxOf: (booking) => ({
+          top: this.getBlockTop(booking, date),
+          height: this.getBlockHeight(booking, date),
+        }),
+        durationOf: (booking) => bookingDurationMinutes(booking),
+        visibleRows: (group) => this.visibleStackBookings(date, group).length,
+        hasToggle: (group) =>
+          this.stackHiddenCount(date, group) > 0 || this.isStackExpanded(date, group.key),
+      });
+    }
+    return result;
+  });
+
+  /**
+   * QUI-971 (ronda 5, P1-1): pixels the tallest day's stack in the last slot
+   * runs past the grid. The body grows by them so every row and "+N más"
+   * stays visible.
+   */
+  readonly gridOverflowPx = computed<number>(() => {
+    const columnPx = this.timeSlots().length * WEEK_VIEW_ROW_PX;
+    const byDate = this.placedGroupsByDate();
+    return Math.max(0, ...Object.values(byDate).map((placed) => placedOverflowPx(placed, columnPx)));
+  });
+
+  isStackExpanded(dateStr: string, groupKey: string): boolean {
+    return this.expandedStacks().has(`${dateStr}|${groupKey}`);
   }
 
-  getGroupMinHeight(group: BookingStackGroup, day: string): number {
-    return Math.max(...group.bookings.map((b) => this.getBlockHeight(b, day)));
-  }
-
-  isStackExpanded(dateStr: string, startKey: string): boolean {
-    return this.expandedStacks().has(`${dateStr}|${startKey}`);
-  }
-
-  toggleStackExpanded(dateStr: string, startKey: string, event: MouseEvent): void {
+  toggleStackExpanded(dateStr: string, groupKey: string, event: MouseEvent): void {
     event.stopPropagation();
-    const key = `${dateStr}|${startKey}`;
+    const key = `${dateStr}|${groupKey}`;
     this.expandedStacks.update((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
@@ -240,13 +295,24 @@ export class CalendarWeekViewComponent {
   }
 
   visibleStackBookings(dateStr: string, group: BookingStackGroup): Booking[] {
-    if (this.isStackExpanded(dateStr, group.startKey)) return group.bookings;
+    if (this.isStackExpanded(dateStr, group.key)) return group.bookings;
     return group.bookings.slice(0, this.STACK_VISIBLE_ROWS);
   }
 
   stackHiddenCount(dateStr: string, group: BookingStackGroup): number {
-    if (this.isStackExpanded(dateStr, group.startKey)) return 0;
+    if (this.isStackExpanded(dateStr, group.key)) return 0;
     return Math.max(group.bookings.length - this.STACK_VISIBLE_ROWS, 0);
+  }
+
+  /** Hover text of a booking: time range · customer · provider. */
+  bookingTitle(booking: Booking): string {
+    const provider = this.providerName(booking);
+    return (
+      `${this.formatTime(booking.start_time)} - ${this.formatTime(booking.end_time)}` +
+      ' · ' +
+      this.customerName(booking) +
+      (provider ? ' · ' + provider : '')
+    );
   }
 
   customerName(booking: Booking): string {
