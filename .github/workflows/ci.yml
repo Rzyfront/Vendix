@@ -836,6 +836,7 @@ jobs:
           --include='**/store/settings/domains/components/domain-form-modal.component.spec.ts'
           --include='**/public/landing-page/landing-offer.component.spec.ts'
           --include='**/public/pricing/pricing.cycle.spec.ts'
+          --include='**/public/landing/help-center/help-center-faqs.spec.ts'
           --include='**/public/pricing/pricing.offers.spec.ts'
           --include='**/public/sectors/sector-pages.content.spec.ts'
           --include='**/public/implementation/implementation-page.component.spec.ts'
