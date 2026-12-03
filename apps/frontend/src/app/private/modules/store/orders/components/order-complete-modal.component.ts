@@ -96,7 +96,7 @@ interface OrderWorkflowStep {
           <section class="rounded-xl border border-border bg-surface p-3 space-y-2">
             <div class="flex items-center justify-between gap-3 text-sm">
               <span class="font-semibold">Avance del cierre</span>
-              <span class="text-text-secondary">{{ completed() }} de {{ total() }} órdenes listas</span>
+              <span class="text-text-secondary">{{ completed() }} de {{ total() }} {{ total() === 1 ? 'orden lista' : 'órdenes listas' }}</span>
             </div>
             <div
               class="h-2 overflow-hidden rounded-full bg-gray-200"
@@ -465,14 +465,14 @@ interface OrderWorkflowStep {
           }
         } @else {
           <p class="text-sm font-semibold text-emerald-700">
-            Proceso terminado: {{ completed() }} órdenes finalizadas.
+            Proceso terminado: {{ completedSummaryText() }}.
           </p>
           @if (failures().length > 0) {
             <div
               class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"
             >
               <p class="font-semibold">
-                {{ failures().length }} órdenes quedaron pendientes:
+                {{ failuresSummaryText() }}:
               </p>
               <ul class="mt-1 list-disc pl-5">
                 @for (failure of failures(); track $index) {
@@ -657,6 +657,14 @@ export class OrderCompleteModalComponent {
   readonly currentSequence = computed(() =>
     Math.min(Math.max(1, this.sequence()), Math.max(1, this.total())),
   );
+  readonly completedSummaryText = computed(() => {
+    const count = this.completed();
+    return `${count} ${count === 1 ? 'orden finalizada' : 'órdenes finalizadas'}`;
+  });
+  readonly failuresSummaryText = computed(() => {
+    const count = this.failures().length;
+    return `${count} ${count === 1 ? 'orden quedó pendiente' : 'órdenes quedaron pendientes'}`;
+  });
   readonly stateLabel = computed(() => {
     const labels: Record<string, string> = {
       draft: 'Borrador',
@@ -667,6 +675,8 @@ export class OrderCompleteModalComponent {
       shipped: 'Despachada',
       delivered: 'Entregada',
       finished: 'Finalizada',
+      cancelled: 'Cancelada',
+      refunded: 'Reembolsada',
     };
     const state = this.order()?.state ?? '';
     return labels[state] ?? (state.replaceAll('_', ' ') || 'Sin estado');

@@ -8,7 +8,14 @@ import {
   DestroyRef,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Subject, debounceTime, distinctUntilChanged } from 'rxjs';
+import {
+  EMPTY,
+  Subject,
+  catchError,
+  debounceTime,
+  distinctUntilChanged,
+  switchMap,
+} from 'rxjs';
 
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { InputsearchComponent } from '../../../../../../shared/components/inputsearch/inputsearch.component';
@@ -54,14 +61,17 @@ import {
         class="products-header flex-none px-4 lg:px-6 py-3 lg:py-4 border-b border-border bg-surface rounded-t-card"
       >
         <!-- Desktop Header -->
-        <div class="hidden lg:flex justify-between items-center gap-4">
-          <div class="flex-1 min-w-0">
-            <h2 class="text-lg font-semibold text-text-primary">
-              Productos Disponibles ({{ totalProducts() }})
-            </h2>
-          </div>
+        <!-- QUI-947: el título nunca se parte; si no cabe junto al buscador, los controles bajan a otra fila. -->
+        <div
+          class="hidden lg:flex flex-wrap justify-between items-center gap-x-4 gap-y-2"
+        >
+          <h2
+            class="shrink-0 whitespace-nowrap text-lg font-semibold text-text-primary"
+          >
+            Productos Disponibles ({{ totalProductsLabel() }})
+          </h2>
 
-          <div class="flex items-center gap-3">
+          <div class="ml-auto flex items-center gap-3">
             <app-inputsearch
               class="w-64"
               size="sm"
@@ -293,6 +303,10 @@ export class PopProductSelectionComponent {
   searchQuery = '';
   filteredProducts = signal<any[]>([]);
   totalProducts = signal(0);
+  /** QUI-947: contador con separador de miles es-CO («1.000.000»). */
+  readonly totalProductsLabel = computed(() =>
+    this.totalProducts().toLocaleString('es-CO'),
+  );
   categories = signal<any[]>([]);
   addingToCart = new Set<string>();
 
@@ -334,6 +348,7 @@ export class PopProductSelectionComponent {
   private toastService = inject(ToastService);
   private storeSettingsFacade = inject(StoreSettingsFacade);
   private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+distinctUntilChanged search stream
+  private productsRequest$ = new Subject<void>(); // LEGÍTIMO — switchMap descarta respuestas de búsquedas viejas (QUI-947)
 
   readonly lowStockThreshold = computed(() => {
     const threshold = Number(
@@ -344,6 +359,7 @@ export class PopProductSelectionComponent {
 
   constructor() {
     this.setupSearchSubscription();
+    this.setupProductsSubscription();
     this.loadProducts();
   }
 
@@ -365,35 +381,47 @@ export class PopProductSelectionComponent {
     this.filterProducts();
   }
 
-  private filterProducts(): void {
-    const filters: any = {
-      page: 1,
-      limit: 25,
-      state: 'active',
-      track_inventory: true,
-      include_variants: true,
-    };
+  /**
+   * QUI-947: una sola suscripción a la API; cada búsqueda nueva cancela la
+   * anterior, así el contador y la grilla siempre son del último término.
+   */
+  private setupProductsSubscription(): void {
+    this.productsRequest$
+      .pipe(
+        switchMap(() => {
+          const filters: any = {
+            page: 1,
+            limit: 25,
+            state: 'active',
+            track_inventory: true,
+            include_variants: true,
+          };
 
-    if (this.searchQuery) {
-      filters.search = this.searchQuery;
-    }
+          if (this.searchQuery) {
+            filters.search = this.searchQuery;
+          }
 
-    this.productsService
-      .getProducts(filters)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (response) => {
-          this.filteredProducts.set(response.data || []);
-          this.totalProducts.set(
-            response.pagination?.total ?? response.data?.length ?? 0,
+          return this.productsService.getProducts(filters).pipe(
+            catchError(() => {
+              this.loading.set(false);
+              this.toastService.error('Error al cargar productos');
+              return EMPTY;
+            }),
           );
-          this.loading.set(false);
-        },
-        error: (error: any) => {
-          this.loading.set(false);
-          this.toastService.error('Error al cargar productos');
-        },
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((response) => {
+        this.filteredProducts.set(response.data || []);
+        this.totalProducts.set(
+          response.pagination?.total ?? response.data?.length ?? 0,
+        );
+        this.loading.set(false);
       });
+  }
+
+  private filterProducts(): void {
+    this.productsRequest$.next();
   }
 
   onSearch(searchTerm: string): void {

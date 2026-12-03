@@ -1394,6 +1394,8 @@ export class AvailabilityService {
       date: string;
       day_of_week: number;
       has_schedule: boolean;
+      /** QUI-972: free slots for the service duration (only when product_id is given). */
+      available_slot_count?: number;
       booking_count: number;
       bookings: Array<{
         id: number;
@@ -1490,12 +1492,30 @@ export class AvailabilityService {
       }
     }
 
+    // QUI-972: a day with blocks may still have no slot long enough for the
+    // service (e.g. 08:00-08:30 blocks and a 60 min service), or the provider
+    // may be inactive. With product_id, count the real free slots per date
+    // with the same generator the slot grid uses (one call for the range).
+    let freeSlotsByDate: Map<string, number> | null = null;
+    if (productId) {
+      freeSlotsByDate = new Map();
+      const slots = await this.getAvailableSlots(productId, dateFrom, dateTo, {
+        provider_id: providerId,
+      });
+      for (const slot of slots) {
+        if (slot.total_available <= 0) continue;
+        freeSlotsByDate.set(slot.date, (freeSlotsByDate.get(slot.date) ?? 0) + 1);
+      }
+    }
+
     // 4. Build result for each date in range
     const dates = this.getDatesInRange(dateFrom, dateTo);
     const result: Array<{
       date: string;
       day_of_week: number;
       has_schedule: boolean;
+      /** QUI-972: free slots for the service duration (only when product_id is given). */
+      available_slot_count?: number;
       booking_count: number;
       bookings: Array<{
         id: number;
@@ -1535,6 +1555,9 @@ export class AvailabilityService {
         date: dateStr,
         day_of_week: dayOfWeek,
         has_schedule: hasSchedule,
+        ...(freeSlotsByDate
+          ? { available_slot_count: freeSlotsByDate.get(dateStr) ?? 0 }
+          : {}),
         booking_count: dayBookings.length,
         bookings: dayBookings,
       });

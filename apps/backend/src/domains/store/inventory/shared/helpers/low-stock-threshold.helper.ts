@@ -34,14 +34,24 @@ export function resolveProductLowStockThreshold(
   );
 }
 
-export function resolveStockLevelLowStockThreshold(
+/**
+ * Umbral de stock bajo de una fila `stock_levels` junto con su producto.
+ *
+ * Fuente única para la notificación de stock bajo y el listado de alertas de
+ * la tienda (QUI-861): reorder_point de la fila → reorder_point del producto →
+ * stock mínimo del producto → umbral de la tienda → 10. Si la fila trae
+ * `reorder_point` en null/undefined se usa el del producto; luego solo cuentan
+ * los valores mayores que cero.
+ */
+export function resolveStockLevelRowLowStockThreshold(
   settings: SettingsLike,
-  source?: StockLevelLowStockThresholdSource | null,
+  stockLevel?: StockLevelLowStockThresholdSource | null,
+  product?: ProductLowStockThresholdSource | null,
 ): number {
-  return (
-    toPositiveNumber(source?.reorder_point) ??
-    resolveConfiguredLowStockThreshold(settings)
-  );
+  return resolveProductLowStockThreshold(settings, {
+    reorder_point: stockLevel?.reorder_point ?? product?.reorder_point,
+    min_stock_level: product?.min_stock_level,
+  });
 }
 
 function toPositiveNumber(value: unknown): number | null {

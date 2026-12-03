@@ -519,20 +519,38 @@
           <span class="current-value">{{ formatDate(b.date) }} · {{ formatTime(b.start_time) }} - {{ formatTime(b.end_time) }}</span>
         </div>
 
-        <!-- QUI-972: professional without schedule → say so and offer a switch -->
-        @if (!isFreeBooking() && providerHasSchedule() === false && !loadingDates()) {
-          <p class="empty-slots">
-            {{ rescheduleProviderName() || 'Este profesional' }} no tiene horario configurado
-          </p>
+        <!-- QUI-972: the professional cannot take the booking → say so and offer a switch -->
+        @if (!isFreeBooking() && providerIssue() && !loadingDates()) {
+          <div class="provider-notice" role="alert" data-testid="reschedule-provider-notice">
+            <app-icon name="alert-triangle" [size]="16" class="provider-notice__icon"></app-icon>
+            <div>
+              <p class="provider-notice__title">{{ providerIssueMessage() }}</p>
+              @if (!providersLoading()) {
+                <p class="provider-notice__hint">{{ providerIssueHint() }}</p>
+              }
+            </div>
+          </div>
+        }
+
+        @if (!isFreeBooking() && (providerIssue() || switchedProvider())) {
           @if (providersLoading()) {
             <div class="loading-center">
               <app-spinner size="sm" color="primary"></app-spinner>
             </div>
-          } @else if (serviceProviders().length > 1) {
-            <label class="section-label">Elegir otro profesional</label>
-            <div class="date-selector">
+          } @else if (showProviderPicker()) {
+            <label class="section-label">
+              {{ switchedProvider() ? 'Profesional' : 'Elegir otro profesional' }}
+            </label>
+            @if (switchedProvider()) {
+              <p class="provider-target" data-testid="reschedule-provider-target">
+                <app-icon name="user-round" [size]="14"></app-icon>
+                Se reagenda con {{ rescheduleProviderName() }}
+              </p>
+            }
+            <div class="date-selector" data-testid="reschedule-provider-picker">
               @for (p of serviceProviders(); track p.id) {
                 <button
+                  type="button"
                   class="date-chip"
                   [class.selected]="rescheduleProviderId() === p.id"
                   (click)="selectRescheduleProvider(p.id)">
@@ -543,6 +561,7 @@
           }
         }
 
+        @if (isFreeBooking() || !providerIssue()) {
         <!-- Date selector -->
         <label class="section-label">Nueva fecha</label>
         @if (loadingDates()) {
@@ -583,6 +602,7 @@
               </button>
             }
           </div>
+        }
         }
       </div>
     }
