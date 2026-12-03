@@ -19,6 +19,18 @@ export interface VexFabPosition {
   y: number;
 }
 
+/** Side of the viewport the button is parked against. */
+export type VexFabSide = 'left' | 'right';
+
+/**
+ * What is remembered after a drag. `side` is the source of truth for the
+ * horizontal placement; `x` is kept so a value written before `side` existed
+ * (and an older build reading this one) still works.
+ */
+interface StoredVexFabPosition extends VexFabPosition {
+  side?: VexFabSide;
+}
+
 /**
  * Where the floating Vex button sits. A copy of `VexiDockPositionService` (the
  * old Vexi dock, still used outside the admin) with Vex's own storage key and
@@ -28,6 +40,16 @@ export interface VexFabPosition {
  * a 12px margin, a drag ends snapped to the nearest side (only the horizontal
  * axis snaps; the height is whatever the user chose) and only that snapped
  * position is remembered.
+ *
+ * One rule stricter than Vexi: the button is ALWAYS flush with a side, never
+ * left floating mid-screen. The side it parked on is remembered (in memory and
+ * in storage) and every placement after a drag (restore, resize, rotation,
+ * crossing the desktop breakpoint) puts it back against that side, computed
+ * from the current width; only the height is clamped. An `x` re-used against
+ * a different width would float (phone rotated, window maximized) or flip
+ * sides (Vexi's re-snap compares the old `x` with the new width). Until the
+ * first drag the button follows the bottom-right corner instead, as it did
+ * while it was fixed.
  *
  * Like the Vexi dock, the size depends on the breakpoint (`vexFabSizeFor()`:
  * 56px on phones and tablets, 62px on desktop) and every bound is computed
@@ -55,8 +77,17 @@ export class VexFabPositionService {
   });
 
   /**
-   * Restores the stored position, or drops the button at the bottom-right
-   * default. Always clamped: a window that shrank since the last visit (phone
+   * Side the button was parked on by the last drag, or `null` while it was
+   * never dragged (it then follows the bottom-right corner). Set by
+   * `snapToEdge()` and by `restore()`; read by every later placement.
+   */
+  private parkedSide: VexFabSide | null = null;
+
+  /**
+   * Restores the stored spot against its side, or drops the button at the
+   * bottom-right default. The side wins over the stored `x`: a spot saved in a
+   * narrower window would otherwise come back floating away from the edge. The
+   * height is clamped: a window that shrank since the last visit (phone
    * rotated, browser resized) would otherwise restore the button off-screen
    * where it can never be dragged back.
    */
@@ -68,7 +99,17 @@ export class VexFabPositionService {
     this.syncSize();
 
     const stored = this.read();
-    this.position.set(this.clamp(stored ?? this.defaultPosition()));
+    if (!stored) {
+      this.parkedSide = null;
+      this.position.set(this.clamp(this.defaultPosition()));
+      return;
+    }
+
+    // Saved before the side was stored: deduced from the center, the same
+    // test the magnet uses.
+    const side = stored.side ?? this.sideOf(stored.x);
+    this.parkedSide = side;
+    this.position.set(this.parked(side, stored.y));
   }
 
   moveTo(x: number, y: number): void {
@@ -77,30 +118,34 @@ export class VexFabPositionService {
 
   /**
    * Snaps to the nearest horizontal edge after a drag and remembers the
-   * result. Vertical placement is whatever the user chose: only the horizontal
-   * axis snaps, so the button always parks against a side instead of floating
-   * over page content.
+   * result, side included. Vertical placement is whatever the user chose: only
+   * the horizontal axis snaps, so the button always parks against a side
+   * instead of floating over page content.
    */
   snapToEdge(): void {
     if (!this.isBrowser) return;
 
     const { x, y } = this.position();
-    const size = this.size();
-    const centerX = x + size / 2;
-    const snappedX =
-      centerX < window.innerWidth / 2
-        ? VEX_FAB_EDGE_MARGIN_PX
-        : window.innerWidth - size - VEX_FAB_EDGE_MARGIN_PX;
+    const side = this.sideOf(x);
+    this.parkedSide = side;
 
-    const next = this.clamp({ x: snappedX, y });
+    const next = this.parked(side, y);
     this.position.set(next);
-    this.persist(next);
+    this.persist({ ...next, side });
   }
 
   /**
-   * Re-clamps after a viewport change (resize, rotation) without touching the
-   * stored preference. A fresh object every time, so whatever derives from the
-   * position (the side the bubble opens to) is re-evaluated too.
+   * Re-places the button after a viewport change (resize, rotation) without
+   * touching the stored preference. A fresh object every time, so whatever
+   * derives from the position (the side the bubble opens to) is re-evaluated
+   * too.
+   *
+   * Always flush with the side it parked on, whether the size changed or not:
+   * the `x` of the old width would leave it floating once the window grows
+   * (phone rotated to landscape, window maximized) or, when it crosses the
+   * desktop breakpoint, on the opposite side. Re-aligning never takes away a
+   * spot the user chose, because every drag ends snapped to a side. Never
+   * dragged, it follows the bottom-right corner.
    *
    * Also where the button crosses the desktop breakpoint: a resize or a
    * rotation is the only way the size changes after the first paint, and the
@@ -110,30 +155,34 @@ export class VexFabPositionService {
   reclamp(): void {
     if (!this.isBrowser) return;
 
-    const previous = this.size();
     this.syncSize();
-    const next = this.size();
 
-    // Crossing the breakpoint is not only a clamp: the button parks flush with
-    // a side, and an x computed with the previous size would leave a gap of the
-    // difference (6px) with the button floating over the content. Only when the
-    // size changed, because re-aligning on every resize would move a button the
-    // user left where they wanted. The clamp covers the other case (the window
-    // shrinks) by pushing it against the edge on its own.
-    if (next !== previous) {
-      const { x, y } = this.position();
-      const onLeft = x + previous / 2 < window.innerWidth / 2;
-      const realignedX = onLeft
-        ? VEX_FAB_EDGE_MARGIN_PX
-        : window.innerWidth - next - VEX_FAB_EDGE_MARGIN_PX;
-      this.position.set(this.clamp({ x: realignedX, y }));
+    const side = this.parkedSide;
+    if (side === null) {
+      this.position.set(this.clamp(this.defaultPosition()));
       return;
     }
-
-    this.position.set(this.clamp(this.position()));
+    this.position.set(this.parked(side, this.position().y));
   }
 
   // ------------------------------------------------------------------
+
+  /**
+   * Flush with `side` for the current width and size, at height `y`
+   * (clamped).
+   */
+  private parked(side: VexFabSide, y: number): VexFabPosition {
+    const x =
+      side === 'left'
+        ? VEX_FAB_EDGE_MARGIN_PX
+        : window.innerWidth - this.size() - VEX_FAB_EDGE_MARGIN_PX;
+    return this.clamp({ x, y });
+  }
+
+  /** The magnet's test: which half of the viewport the button's center is on. */
+  private sideOf(x: number): VexFabSide {
+    return x + this.size() / 2 < window.innerWidth / 2 ? 'left' : 'right';
+  }
 
   private syncSize(): void {
     const width = window.innerWidth;
@@ -165,21 +214,31 @@ export class VexFabPositionService {
     };
   }
 
-  private read(): VexFabPosition | null {
+  /**
+   * Tolerant read: an unreadable value is no value (default spot) and a
+   * missing or unknown `side` is left out, so `restore()` deduces it.
+   */
+  private read(): StoredVexFabPosition | null {
     try {
       const raw = localStorage.getItem(VEX_FAB_POSITION_STORAGE_KEY);
       if (!raw) return null;
-      const parsed = JSON.parse(raw) as Partial<VexFabPosition>;
+      const parsed = JSON.parse(raw) as Partial<
+        Record<keyof StoredVexFabPosition, unknown>
+      > | null;
       if (typeof parsed?.x !== 'number' || typeof parsed?.y !== 'number') {
         return null;
       }
-      return { x: parsed.x, y: parsed.y };
+      const side =
+        parsed.side === 'left' || parsed.side === 'right'
+          ? parsed.side
+          : undefined;
+      return { x: parsed.x, y: parsed.y, side };
     } catch {
       return null;
     }
   }
 
-  private persist(pos: VexFabPosition): void {
+  private persist(pos: StoredVexFabPosition): void {
     try {
       localStorage.setItem(VEX_FAB_POSITION_STORAGE_KEY, JSON.stringify(pos));
     } catch {

@@ -18,7 +18,10 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { filter, map } from 'rxjs';
 import { IconComponent } from '../icon/icon.component';
 import { VexPanelPresenceService } from './vex-panel-presence.service';
-import { VexFabPositionService } from './vex-fab-position.service';
+import {
+  VexFabPosition,
+  VexFabPositionService,
+} from './vex-fab-position.service';
 import {
   VEX_FAB_BUBBLE_MS,
   VEX_FAB_CROSSFADE_MS,
@@ -70,7 +73,9 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
  * It can be dragged anywhere with the mouse or a finger, exactly like the old
  * Vexi dock: past 8px of travel a press becomes a drag (and no longer opens
  * Vex), on release it glides to the nearest side and the spot is remembered.
- * No greeting or bounce runs while it is being moved.
+ * It never floats mid-screen: after a resize, a rotation or the next visit it
+ * is put back against the side it parked on (`VexFabPositionService`). No
+ * greeting or bounce runs while it is being moved.
  *
  * The header avatar (`assets/vex/vexicon*`) is a different asset on purpose.
  */
@@ -105,6 +110,7 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
          dock's anchor: the bubble travels with the button and opens toward
          the inside of the screen from whichever side it parked on. -->
     <div
+      #anchor
       class="vex-fab__anchor"
       [class.vex-fab__anchor--settling]="settling()"
       [style.transform]="transform()"
@@ -172,7 +178,8 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
               (pointermove)="onPointerMove($event)"
               (pointerup)="onPointerUp($event)"
               (pointercancel)="onPointerCancel($event)"
-              (contextmenu)="$event.preventDefault()"
+              (lostpointercapture)="abortGesture()"
+              (contextmenu)="onContextMenu($event)"
               (dragstart)="$event.preventDefault()"
               (keydown)="onLinkKeydown()"
             >
@@ -571,6 +578,7 @@ export class VexFloatingAvatarComponent {
 
   private readonly bubbleRef = viewChild<ElementRef<HTMLElement>>('bubble');
   private readonly linkRef = viewChild<ElementRef<HTMLElement>>('link');
+  private readonly anchorRef = viewChild<ElementRef<HTMLElement>>('anchor');
 
   private readonly greetingIndex = signal<number | null>(null);
 
@@ -650,6 +658,14 @@ export class VexFloatingAvatarComponent {
   private origin = { x: 0, y: 0 };
   private grabOffset = { x: 0, y: 0 };
   private activePointerId: number | null = null;
+  /** Kind of the last pointer pressed on the button (`contextmenu` policy). */
+  private lastPointerType: string | null = null;
+  /**
+   * Set when a press caught the button mid-glide: the glide was cut where the
+   * button was painted, so whatever the press turns out to be (a tap, a
+   * cancel) has to finish the trip to the side. A drag settles on its own.
+   */
+  private resumeSettle = false;
   /**
    * Set when a drag ends on the button: the click the browser fires right
    * after that pointerup must not open Vex. Cleared by that click, by the next
@@ -735,10 +751,20 @@ export class VexFloatingAvatarComponent {
 
   onPointerDown(event: PointerEvent): void {
     this.suppressClick = false;
+    this.lastPointerType = event.pointerType;
     if (!this.isBrowser || this.gesture() !== 'idle') return;
+    // Only the main mouse button drags. The right one opens the browser's
+    // menu for the link (open in a new tab) and the middle one keeps the
+    // browser's own middle-click.
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
 
     this.activePointerId = event.pointerId;
     this.origin = { x: event.clientX, y: event.clientY };
+
+    // Mid-glide `position()` is already the glide's destination: grabbed
+    // against it, the button would jump from where it is painted to the side
+    // plus the pointer's travel. Caught where it is seen instead.
+    if (this.settling()) this.interruptSettle();
 
     const { x, y } = this.position();
     this.grabOffset = { x: event.clientX - x, y: event.clientY - y };
@@ -782,10 +808,13 @@ export class VexFloatingAvatarComponent {
     const gesture = this.gesture();
     this.activePointerId = null;
 
-    // `pending` is a tap: nothing to do here, the link's click opens Vex
-    // (the same path as Enter and as middle/ctrl-click to a new tab).
+    // `pending` is a tap: the link's click opens Vex (the same path as Enter
+    // and as middle/ctrl-click to a new tab). A tap that caught the glide only
+    // finishes the trip to the side.
     if (gesture === 'drag') {
       this.suppressClick = true;
+      this.settleToEdge();
+    } else if (this.resumeSettle) {
       this.settleToEdge();
     }
 
@@ -806,6 +835,18 @@ export class VexFloatingAvatarComponent {
     this.suppressClick = false;
   }
 
+  /**
+   * A long press with a finger or a pen would open the system callout in the
+   * middle of a drag, so it is cancelled for them. With the mouse (and from
+   * the keyboard) the browser's menu stays: it offers to open Vex in a new
+   * tab.
+   */
+  onContextMenu(event: Event): void {
+    if (this.lastPointerType === 'touch' || this.lastPointerType === 'pen') {
+      event.preventDefault();
+    }
+  }
+
   onViewportChange(): void {
     this.positionService.reclamp();
   }
@@ -824,11 +865,50 @@ export class VexFloatingAvatarComponent {
     if (this.playing) this.dismissGreeting();
   }
 
-  private abortGesture(): void {
+  /**
+   * Ends whatever gesture is open without it counting as a tap. Also bound to
+   * `lostpointercapture`, which follows every pointerup/cancel: idle by then,
+   * so it does nothing; it only acts when the capture was lost while the
+   * gesture was still open and its up/cancel will never reach the button.
+   */
+  abortGesture(): void {
     const gesture = this.gesture();
     this.activePointerId = null;
-    if (gesture === 'drag') this.settleToEdge();
+    if (gesture === 'drag' || this.resumeSettle) this.settleToEdge();
     if (gesture !== 'idle') this.gesture.set('idle');
+  }
+
+  /**
+   * Stops the glide where the button is painted right now. The glide is a CSS
+   * transition, so that point only exists in the computed transform. The
+   * bubble side frozen by the previous drag is released too (the glide never
+   * crosses the middle, so the painted point is already on its final half); a
+   * drag freezes it again and a tap re-lands with its own release.
+   */
+  private interruptSettle(): void {
+    const painted = this.paintedPosition();
+    this.clearSettleTimers();
+    this.settling.set(false);
+    this.anchorFrozen.set(null);
+    if (painted) this.positionService.moveTo(painted.x, painted.y);
+    this.resumeSettle = true;
+  }
+
+  /** Top-left corner as painted (mid-transition included), if readable. */
+  private paintedPosition(): VexFabPosition | null {
+    const anchor = this.anchorRef()?.nativeElement;
+    if (!anchor) return null;
+    const transform = getComputedStyle(anchor).transform;
+    if (!transform || transform === 'none') return null;
+    try {
+      const matrix = new DOMMatrixReadOnly(transform);
+      if (!Number.isFinite(matrix.m41) || !Number.isFinite(matrix.m42)) {
+        return null;
+      }
+      return { x: matrix.m41, y: matrix.m42 };
+    } catch {
+      return null;
+    }
   }
 
   /** Fixes the bubble side for the rest of the gesture. */
@@ -845,6 +925,7 @@ export class VexFloatingAvatarComponent {
    * the shake starts before the glide ends, which a single timer cannot place.
    */
   private settleToEdge(): void {
+    this.resumeSettle = false;
     this.positionService.snapToEdge();
 
     if (!this.isBrowser) return;

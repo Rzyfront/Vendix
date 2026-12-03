@@ -137,8 +137,11 @@ export const VEX_FAB_WOBBLE_MS = 200;
 export const VEX_FAB_WOBBLE_LEAD_MS = 50;
 
 /**
- * Own storage key for the remembered position, `{"x":number,"y":number}` in CSS
- * pixels. Never the old dock's `vendix_vexi_dock_position`.
+ * Own storage key for the remembered position,
+ * `{"x":number,"y":number,"side":"left"|"right"}` in CSS pixels. `side` decides
+ * the edge on every later placement; a value saved without it (before it was
+ * stored) is read too, deducing the side from `x`. Never the old dock's
+ * `vendix_vexi_dock_position`.
  */
 export const VEX_FAB_POSITION_STORAGE_KEY = 'vendix_vex_fab_position';
 
