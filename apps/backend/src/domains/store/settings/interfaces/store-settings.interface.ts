@@ -540,6 +540,12 @@ export interface StoreSettings {
    * Stamped on every persist. Optional on read for legacy rows.
    */
   _schema_version?: number;
+  /**
+   * QUI-1003 r4 — proyección de sólo lectura de `stores.slug` en el GET. Va
+   * fuera de `general` para que un cliente que reenvía `general` completo (la
+   * app móvil) nunca reenvíe el slug. No se persiste en el JSON.
+   */
+  store_slug?: string;
 
   // NUEVAS SECCIONES - Única fuente de verdad
   branding: BrandingSettings;
@@ -698,6 +704,12 @@ export interface GeneralSettings {
   tax_included: boolean;
   // Campos de la tabla stores (sincronizados)
   name?: string;
+  /**
+   * QUI-1003 — sólo entrada (PATCH): la web lo envía cuando el usuario cambia
+   * el slug y se escribe en `stores.slug`. El GET no lo devuelve aquí, sino en
+   * `StoreSettings.store_slug`.
+   */
+  slug?: string;
   // `null` = borrado explícito del logo; `undefined` = no vino en el payload.
   logo_url?: string | null;
   store_type?: 'physical' | 'online' | 'hybrid' | 'popup' | 'kiosko';

@@ -1,6 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { S3Service } from '@common/services/s3.service';
-import { S3PathHelper } from '@common/helpers/s3-path.helper';
+import {
+  S3PathHelper,
+  withoutStoreFolderSlugs,
+} from '@common/helpers/s3-path.helper';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import {
@@ -13,9 +16,17 @@ import {
 import { sanitizeUploadFileName } from './utils/file-name.util';
 import { matchesDeclaredSignature } from './utils/file-signature.util';
 
-/** True when `key` lives under `prefix` (which ends with `/`) without traversal. */
+/**
+ * True when `key` lives under `prefix` (which ends with `/`) without traversal.
+ * The store folder is compared by ids, not slugs: keys uploaded before a slug
+ * change (QUI-1003) still belong to the store.
+ */
 export function isUnderPrefix(key: string, prefix: string): boolean {
-  return key.startsWith(prefix) && !key.includes('..') && !key.includes('\\');
+  return (
+    withoutStoreFolderSlugs(key).startsWith(withoutStoreFolderSlugs(prefix)) &&
+    !key.includes('..') &&
+    !key.includes('\\')
+  );
 }
 
 export interface SignedDocument extends StoredDocument {

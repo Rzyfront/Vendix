@@ -54,6 +54,8 @@ import {
 
 import { EnvironmentSwitchService } from '../../../../core/services/environment-switch.service';
 import { DialogService } from '../../../../shared/components/dialog/dialog.service';
+import { AuthFacade } from '../../../../core/store/auth/auth.facade';
+import { parseApiError } from '../../../../core/utils/parse-api-error';
 
 // Import shared components
 import {
@@ -368,6 +370,7 @@ export class StoresComponent implements OnInit {
   private dialogService = inject(DialogService);
   private toastService = inject(ToastService);
   private environmentSwitchService = inject(EnvironmentSwitchService);
+  private authFacade = inject(AuthFacade);
 
   readonly stores = signal<StoreListItem[]>([]);
   readonly isLoading = signal(false);
@@ -935,20 +938,30 @@ openCreateStoreModal(): void {
   }
 
   updateStore(storeData: StoreEditFormValue): void {
-    if (!this.selectedStore()) return;
+    const store = this.selectedStore();
+    if (!store) return;
+    // QUI-1003 (P2-2): the id is captured before saving; if another store is
+    // opened while the PATCH is in flight, the session slug still patches this one.
+    const storeId = store.id;
 
     this.isUpdatingStore.set(true);
 
-    // QUI-1076: send only what the modal edits; store_type, slug, etc. are
-    // never in the form, so they must not be overwritten here.
-    const updateData = buildStoreUpdatePayload(storeData, this.selectedStore()!);
+    // QUI-1076: send only what the modal edits; store_type and other fields
+    // outside the form must not be overwritten here.
+    const updateData = buildStoreUpdatePayload(storeData, store);
 
     this.storesService
-      .updateStore(this.selectedStore()!.id, updateData)
+      .updateStore(storeId, updateData)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => {
           if (response.success && response.data) {
+            // QUI-1003 — si es la tienda del snapshot de sesión, el sidebar del
+            // panel de tienda muestra el slug nuevo sin recargar.
+            const savedSlug = (response.data as { slug?: string }).slug;
+            if (savedSlug) {
+              this.authFacade.updateStoreSlug(savedSlug, storeId);
+            }
             this.isEditModalOpen.set(false);
             this.selectedStore.set(undefined);
             this.loadStores();
@@ -963,7 +976,14 @@ openCreateStoreModal(): void {
         },
         error: (error) => {
           console.error('Error updating store:', error);
-          this.toastService.error('Error al actualizar la tienda');
+          // QUI-1003 — slug inválido o en uso: el mensaje dice qué corregir.
+          const parsed = parseApiError(error);
+          this.toastService.error(
+            parsed.errorCode === 'STORE_SLUG_TAKEN' ||
+              parsed.errorCode === 'STORE_SLUG_INVALID'
+              ? parsed.userMessage
+              : 'Error al actualizar la tienda',
+          );
           this.isUpdatingStore.set(false);
         }});
   }

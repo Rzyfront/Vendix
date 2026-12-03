@@ -47,4 +47,24 @@ describe('buildStoreUpdatePayload (QUI-1076)', () => {
       ).logo_url,
     ).toBeNull();
   });
+
+  // QUI-1003 r2 — el slug viaja sólo si el usuario lo cambió.
+  it('sends the slug when the user changed it', () => {
+    const payload = buildStoreUpdatePayload(
+      { name: 'T', status: 'active', slug: ' tienda-nueva ', address },
+      { logo_url: null as unknown as string, slug: 'tienda-vieja' },
+    );
+
+    expect(payload.slug).toBe('tienda-nueva');
+  });
+
+  it('never sends an unchanged slug, even an old one out of format', () => {
+    for (const slug of ['tienda-vieja', 'Tienda_Vieja']) {
+      const payload = buildStoreUpdatePayload(
+        { name: 'T', status: 'active', slug, address },
+        { logo_url: null as unknown as string, slug },
+      );
+      expect('slug' in payload).withContext(slug).toBeFalse();
+    }
+  });
 });

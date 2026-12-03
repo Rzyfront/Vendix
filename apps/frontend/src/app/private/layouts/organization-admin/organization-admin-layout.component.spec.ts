@@ -1,6 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute } from '@angular/router';
-import { of } from 'rxjs';
+import { provideMockActions } from '@ngrx/effects/testing';
+import { of, Subject } from 'rxjs';
+import type { Action } from '@ngrx/store';
 import {
   ADMIN_LAYOUT_CONFIG_KEY,
   OrganizationAdminLayoutComponent,
@@ -15,6 +17,7 @@ import { ConfigFacade } from '../../../core/store/config';
 import { PlanIntentRedirectService } from '../../../core/services/plan-intent-redirect.service';
 import { API_PARTNER_LAYOUT } from '../../modules/api-partner/api-partner-layout.config';
 import type { MenuItem } from '../../../shared/components/sidebar/sidebar.component';
+import * as AuthActions from '../../../core/store/auth/auth.actions';
 
 /**
  * S18 — the organization layout takes its menu from the route `data`; without
@@ -24,6 +27,8 @@ describe('OrganizationAdminLayoutComponent', () => {
   const ORG_STORES = [{ id: 7, name: 'Tienda Norte', slug: 'tienda-norte' }];
   let menuFilter: { filterMenuItems: jasmine.Spy };
   let stores: { getAllStores: jasmine.Spy };
+  let actions$: Subject<Action>;
+  let environmentSwitch: { performEnvironmentSwitch: jasmine.Spy };
 
   function create(
     routeData: Record<string, unknown> | null,
@@ -37,6 +42,12 @@ describe('OrganizationAdminLayoutComponent', () => {
     };
     stores = {
       getAllStores: jasmine.createSpy('getAllStores').and.returnValue(of(ORG_STORES)),
+    };
+    actions$ = new Subject<Action>();
+    environmentSwitch = {
+      performEnvironmentSwitch: jasmine
+        .createSpy('performEnvironmentSwitch')
+        .and.resolveTo(true),
     };
 
     TestBed.configureTestingModule({
@@ -52,9 +63,16 @@ describe('OrganizationAdminLayoutComponent', () => {
           },
         },
         { provide: OrganizationStoresService, useValue: stores },
-        { provide: EnvironmentSwitchService, useValue: {} },
-        { provide: DialogService, useValue: {} },
-        { provide: ToastService, useValue: {} },
+        { provide: EnvironmentSwitchService, useValue: environmentSwitch },
+        {
+          provide: DialogService,
+          useValue: { confirm: () => Promise.resolve(true) },
+        },
+        {
+          provide: ToastService,
+          useValue: { success: () => undefined, error: () => undefined },
+        },
+        provideMockActions(() => actions$),
         { provide: MenuFilterService, useValue: menuFilter },
         {
           provide: ConfigFacade,
@@ -135,6 +153,38 @@ describe('OrganizationAdminLayoutComponent', () => {
     const layout = create({ [ADMIN_LAYOUT_CONFIG_KEY]: API_PARTNER_LAYOUT });
     const text = JSON.stringify(layout.filteredMenuItems()).toLowerCase();
     expect(text).not.toMatch(/\bvex|vexi|\bia\b|inteligencia artificial|ai-/);
+  });
+
+  /**
+   * QUI-1003 — el submenú «Tiendas» cambia de entorno por slug. Tras editar el
+   * slug en Organización → Tiendas, entrar a esa tienda debe usar el nuevo sin
+   * recargar (el backend busca la tienda por slug).
+   */
+  it('tras editar el slug de una tienda, el submenú Tiendas entra con el slug nuevo', async () => {
+    const layout = create(null);
+
+    actions$.next(
+      AuthActions.updateStoreSlug({ slug: 'norte-centro', store_id: 7 }),
+    );
+
+    const tiendas = layout.filteredMenuItems().find((i) => i.label === 'Tiendas');
+    const norte = tiendas?.children?.find((c) => c.label === 'Tienda Norte');
+    expect(norte).toBeDefined();
+    // La acción del menú devuelve la promesa del cambio de entorno.
+    await (norte!.action!(norte!) as unknown as Promise<void>);
+
+    expect(environmentSwitch.performEnvironmentSwitch).toHaveBeenCalledWith(
+      'STORE_ADMIN',
+      'norte-centro',
+    );
+  });
+
+  it('el slug de otra tienda no cambia las tiendas del submenú', () => {
+    const layout = create(null);
+
+    actions$.next(AuthActions.updateStoreSlug({ slug: 'otra', store_id: 42 }));
+
+    expect(layout.stores().map((s) => s.slug)).toEqual(['tienda-norte']);
   });
 
   it('on the main Vendix domain the sidebar uses the lightweight 128px logo (QUI-963)', () => {

@@ -8,6 +8,7 @@ import { CurrencyFormatService } from '../../../../shared/pipes/currency/currenc
 import { DialogService } from '../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../shared/components/index';
 import { EnvironmentSwitchService } from '../../../../core/services/environment-switch.service';
+import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 
 function summary(expensesGrowth: number | null): OrganizationProfitLossSummary {
   return {
@@ -44,6 +45,8 @@ describe('StoresComponent · period selector (QUI-1035)', () => {
         { provide: DialogService, useValue: {} },
         { provide: ToastService, useValue: { error: jasmine.createSpy('error') } },
         { provide: EnvironmentSwitchService, useValue: {} },
+        // QUI-1003: el componente parcha el slug de la sesión al editar.
+        { provide: AuthFacade, useValue: { updateStoreSlug: () => undefined } },
       ],
     });
     TestBed.overrideComponent(StoresComponent, {
@@ -150,6 +153,8 @@ describe('StoresComponent · textos en español', () => {
         { provide: CurrencyFormatService, useValue: {} },
         { provide: OrganizationStoresService, useValue: {} },
         { provide: EnvironmentSwitchService, useValue: {} },
+        // QUI-1003: el componente parcha el slug de la sesión al editar.
+        { provide: AuthFacade, useValue: { updateStoreSlug: () => undefined } },
         { provide: DialogService, useValue: {} },
         { provide: ToastService, useValue: {} },
       ],
@@ -180,5 +185,50 @@ describe('StoresComponent · textos en español', () => {
     expect(component.formatActiveStatus(false)).toBe('Inactiva');
     expect(component.cardConfig.badgeTransform?.(true)).toBe('Activa');
     expect(component.cardConfig.badgeTransform?.(false)).toBe('Inactiva');
+  });
+});
+
+/**
+ * QUI-1003 (P2-2): Editar Tienda toma el id de la tienda antes de guardar.
+ * Si mientras el guardado sigue en curso se abre otra tienda, el slug nuevo
+ * se parcha en la sesión con el id de la tienda que se guardó.
+ */
+describe('StoresComponent · Editar Tienda parcha el slug de la tienda guardada', () => {
+  let component: StoresComponent;
+  let updateStore$: Subject<{ success: boolean; data: { slug: string } }>;
+  let updateStoreSpy: jasmine.Spy;
+  let updateStoreSlug: jasmine.Spy;
+
+  beforeEach(() => {
+    updateStore$ = new Subject();
+    updateStoreSpy = jasmine
+      .createSpy('updateStore')
+      .and.returnValue(updateStore$.asObservable());
+    updateStoreSlug = jasmine.createSpy('updateStoreSlug');
+
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: CurrencyFormatService, useValue: {} },
+        { provide: OrganizationStoresService, useValue: { updateStore: updateStoreSpy } },
+        { provide: EnvironmentSwitchService, useValue: {} },
+        { provide: AuthFacade, useValue: { updateStoreSlug } },
+        { provide: DialogService, useValue: {} },
+        { provide: ToastService, useValue: { success: jasmine.createSpy('success') } },
+      ],
+    });
+    component = TestBed.runInInjectionContext(() => new StoresComponent());
+    spyOn(component, 'loadStores');
+    spyOn(component, 'loadStats');
+  });
+
+  it('con otra tienda abierta durante el guardado, el slug se parcha en la tienda guardada', () => {
+    component.selectedStore.set({ id: 1, slug: 'tienda-uno', logo_url: '' } as never);
+
+    component.updateStore({ name: 'Tienda Uno', status: 'active', slug: 'tienda-nueva' } as never);
+    component.selectedStore.set({ id: 2, slug: 'tienda-dos', logo_url: '' } as never);
+    updateStore$.next({ success: true, data: { slug: 'tienda-nueva' } });
+
+    expect(updateStoreSpy).toHaveBeenCalledWith(1, jasmine.objectContaining({ slug: 'tienda-nueva' }));
+    expect(updateStoreSlug).toHaveBeenCalledWith('tienda-nueva', 1);
   });
 });

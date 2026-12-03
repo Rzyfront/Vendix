@@ -32,6 +32,16 @@ import {
 import { ImageSourceModalComponent } from '../../../../../../shared/components/image-source-modal/image-source-modal.component';
 import { ImageUploadService } from '../../../../../../shared/services/image-upload.service';
 import { dataUrlToFile } from '../../../../../../shared/utils/data-url.util';
+import {
+  STORE_SLUG_HELPER_TEXT,
+  storeSlugFormatValidator,
+} from '../../../../../../shared/utils/store-slug.util';
+import {
+  StoreSlugFieldState,
+  createStoreSlugFieldState,
+  storeSlugAvailabilityValidator,
+} from '../../../../../../shared/utils/store-slug-availability.validator';
+import { OrganizationStoresService } from '../../services/organization-stores.service';
 
 /**
  * The phone is stored in the primary address, which the backend only upserts
@@ -91,6 +101,33 @@ function phoneRequiresAddress(group: AbstractControl): ValidationErrors | null {
               [required]="true"
               [control]="editForm.get('name')"
             ></app-input>
+
+            <!-- Slug (QUI-1003): se verifica (formato + único) sólo si cambia -->
+            <div>
+              <app-input
+                [label]="'Slug (URL)'"
+                formControlName="slug"
+                styleVariant="modern"
+                placeholder="tienda-central"
+                [required]="true"
+                [control]="editForm.get('slug')"
+                [error]="slugState.error() ?? ''"
+                [helperText]="slugHelperText"
+              >
+                <app-icon name="link" [size]="16" slot="prefix" />
+              </app-input>
+              @if (slugState.pending()) {
+                <p class="mt-1 flex items-center gap-1 text-sm text-text-secondary" aria-live="polite">
+                  <app-icon name="loader-2" [size]="14" [spin]="true" />
+                  Verificando disponibilidad…
+                </p>
+              } @else if (slugState.available()) {
+                <p class="mt-1 flex items-center gap-1 text-sm text-[var(--color-success)]" aria-live="polite">
+                  <app-icon name="circle-check" [size]="14" />
+                  Disponible
+                </p>
+              }
+            </div>
 
             <!-- Phone -->
             <app-input
@@ -238,6 +275,7 @@ function phoneRequiresAddress(group: AbstractControl): ValidationErrors | null {
           (clicked)="onSubmit()"
           [disabled]="
             !editForm.valid ||
+            slugState.pending() ||
             isSubmitting() ||
             uploadingLogo()
           "
@@ -254,6 +292,7 @@ function phoneRequiresAddress(group: AbstractControl): ValidationErrors | null {
 })
 export class StoreEditModalComponent {
   private imageUploadService = inject(ImageUploadService);
+  private storesService = inject(OrganizationStoresService);
   private toastService = inject(ToastService);
   private destroyRef = inject(DestroyRef);
 
@@ -266,6 +305,10 @@ export class StoreEditModalComponent {
   readonly cancel = output<void>();
 
   editForm: FormGroup;
+
+  readonly slugHelperText = STORE_SLUG_HELPER_TEXT;
+  /** QUI-1003 — «Verificando…» / «Disponible» / error del slug. */
+  readonly slugState: StoreSlugFieldState;
 
   // Brand assets upload state
   readonly logoModalOpen = signal(false);
@@ -286,6 +329,20 @@ export class StoreEditModalComponent {
       // public domain lives in the Dominios module), so the modal only edits
       // what PATCH /organization/stores/:id persists. The phone is the
       // primary address phone_number.
+      // QUI-1003 r2 — el slug cambiado se verifica en el backend (formato +
+      // único en la organización) antes de poder guardar; el que la tienda ya
+      // tiene no se valida (un slug viejo fuera de formato no bloquea).
+      slug: [
+        '',
+        [storeSlugFormatValidator(() => this.store()?.slug)],
+        [
+          storeSlugAvailabilityValidator(
+            (slug) =>
+              this.storesService.checkSlugAvailability(slug, this.store()?.id),
+            { originalValue: () => this.store()?.slug },
+          ),
+        ],
+      ],
       phone: [''],
       address: this.fb.group({
         street: [''],
@@ -298,6 +355,11 @@ export class StoreEditModalComponent {
       status: ['active', Validators.required],
       logoUrl: [''],
     }, { validators: phoneRequiresAddress });
+
+    this.slugState = createStoreSlugFieldState(
+      this.editForm.get('slug')!,
+      () => this.store()?.slug,
+    );
   }
 
   phoneNeedsAddress(): boolean {
@@ -341,6 +403,7 @@ export class StoreEditModalComponent {
       this.editForm.patchValue({
         id: store.id,
         name: store.name,
+        slug: store.slug || '',
         phone: physicalAddr?.phone_number || store.phone || '',
         address: {
           street,
