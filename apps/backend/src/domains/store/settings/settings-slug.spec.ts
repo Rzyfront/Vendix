@@ -1,5 +1,6 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes } from '@common/errors';
+import { AuditResource } from '../../../common/audit/audit.service';
 import { SettingsService } from './settings.service';
 
 /**
@@ -15,6 +16,7 @@ describe('SettingsService.updateSettings · general.slug (QUI-1003)', () => {
 
   let prisma: any;
   let scopeless: any;
+  let audit: { logUpdate: jest.Mock };
   let service: SettingsService;
 
   beforeEach(() => {
@@ -51,13 +53,15 @@ describe('SettingsService.updateSettings · general.slug (QUI-1003)', () => {
       },
     };
 
+    audit = { logUpdate: jest.fn().mockResolvedValue(undefined) };
+
     service = new SettingsService(
       prisma,
       {} as any, // organizationPrisma
       {} as any, // globalPrisma
       {} as any, // s3Service
       {} as any, // s3PathHelper
-      { logUpdate: jest.fn().mockResolvedValue(undefined) } as any,
+      audit as any,
       {} as any, // migrator
       {} as any, // fiscalScope
       {} as any, // sessionsService
@@ -131,5 +135,44 @@ describe('SettingsService.updateSettings · general.slug (QUI-1003)', () => {
     for (const fn of Object.values(prisma.domain_settings) as jest.Mock[]) {
       expect(fn).not.toHaveBeenCalled();
     }
+  });
+
+  it('una guarda posterior que rechaza el guardado (403) no deja el slug escrito', async () => {
+    // Sin rol de propietario/administrador (el contexto no trae roles), cambiar
+    // el Panel Principal en el mismo guardado se rechaza con 403.
+    const error = await service
+      .updateSettings({
+        general: { slug: 'tienda-nueva' },
+        home_panel: { default_panel: 'summary', enabled_panels: ['summary'] },
+      } as any)
+      .catch((e) => e);
+
+    expect(error).toMatchObject({
+      errorCode: ErrorCodes.SYS_FORBIDDEN_001.code,
+    });
+    expect(prisma.stores.update).not.toHaveBeenCalled();
+    expect(prisma.store_settings.upsert).not.toHaveBeenCalled();
+  });
+
+  it('el cambio de slug queda en la auditoría de settings con el valor anterior y el nuevo', async () => {
+    await service.updateSettings({ general: { slug: 'tienda-nueva' } });
+
+    expect(audit.logUpdate).toHaveBeenCalledWith(
+      15,
+      AuditResource.SETTINGS,
+      STORE_ID,
+      null,
+      { slug: { old: 'tienda-vieja', new: 'tienda-nueva' } },
+      expect.objectContaining({ store_id: STORE_ID }),
+    );
+  });
+
+  it('sin cambio de slug no se audita ningún cambio de slug', async () => {
+    await service.updateSettings({ general: { slug: 'tienda-vieja' } });
+
+    const slugRows = audit.logUpdate.mock.calls.filter(
+      ([, , , , newValues]) => newValues && 'slug' in newValues,
+    );
+    expect(slugRows).toHaveLength(0);
   });
 });

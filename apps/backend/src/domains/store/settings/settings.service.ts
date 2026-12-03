@@ -493,11 +493,15 @@ export class SettingsService {
   }
 
   /**
-   * QUI-1003 — cambia `stores.slug` de la tienda del contexto. No-op si el
-   * slug no cambió (el formulario General lo envía en cada guardado). La
-   * unicidad es por organización, así que se consulta sin el scope de tienda.
+   * QUI-1003 — valida el slug pedido para la tienda del contexto, sin escribir.
+   * Devuelve `null` si no cambió (el formulario General lo envía en cada
+   * guardado); si cambió, el slug normalizado y el anterior. La unicidad es por
+   * organización, así que se consulta sin el scope de tienda.
    */
-  private async updateStoreSlug(store_id: number, requested: unknown) {
+  private async validateStoreSlugChange(
+    store_id: number,
+    requested: unknown,
+  ): Promise<{ old: string; slug: string } | null> {
     const store = await this.prisma.stores.findUnique({
       where: { id: store_id },
       select: { slug: true, organization_id: true },
@@ -506,23 +510,52 @@ export class SettingsService {
       throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
     }
     if (typeof requested === 'string' && requested.trim() === store.slug) {
-      return;
+      return null;
     }
 
     const slug = await assertStoreSlugAvailable(
       this.prisma.withoutScope().stores,
       { organization_id: store.organization_id, store_id, slug: requested },
     );
+    return { old: store.slug, slug };
+  }
+
+  /**
+   * QUI-1003 — escribe en `stores.slug` el slug ya validado y lo deja en la
+   * auditoría de settings. Un P2002 (carrera con otra tienda) se traduce a
+   * `STORE_SLUG_TAKEN`. Si la auditoría falla, el guardado sigue (igual que la
+   * auditoría del resto de settings).
+   */
+  private async writeStoreSlug(
+    store_id: number,
+    user_id: number | undefined,
+    change: { old: string; slug: string },
+  ): Promise<void> {
     try {
       await this.prisma.stores.update({
         where: { id: store_id },
-        data: { slug },
+        data: { slug: change.slug },
       });
     } catch (error) {
       if (isStoreSlugUniqueViolation(error)) {
         throw new VendixHttpException(ErrorCodes.STORE_SLUG_TAKEN);
       }
       throw error;
+    }
+
+    try {
+      await this.auditService.logUpdate(
+        user_id!,
+        AuditResource.SETTINGS,
+        store_id,
+        null,
+        { slug: { old: change.old, new: change.slug } },
+        { sections_updated: ['general.slug'], store_id },
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to create audit log for store slug update: ${(error as Error).message}`,
+      );
     }
   }
 
@@ -640,15 +673,20 @@ export class SettingsService {
     }
 
     // QUI-1003 — el slug vive en `stores.slug`, no en el JSON de settings. Se
-    // valida y se escribe ANTES que el resto (y fuera del try que traga los
-    // errores de la tabla `stores` más abajo) para que un slug inválido o en
-    // uso devuelva un error claro sin guardar nada. Sólo toca `stores.slug`:
-    // no renombra, crea ni borra dominios.
+    // valida aquí (formato y unicidad) para que un slug inválido o en uso
+    // devuelva un error claro, y se escribe más abajo, después de las guardas
+    // que todavía pueden rechazar la petición (403) y antes de la primera
+    // escritura, fuera del try que traga los errores de la tabla `stores`. Sólo
+    // toca `stores.slug`: no renombra, crea ni borra dominios.
+    let slugChange: { old: string; slug: string } | null = null;
     if (dto.general && 'slug' in dto.general) {
       const requestedSlug = dto.general.slug;
       delete dto.general.slug;
       if (requestedSlug !== undefined && requestedSlug !== null) {
-        await this.updateStoreSlug(store_id, requestedSlug);
+        slugChange = await this.validateStoreSlugChange(
+          store_id,
+          requestedSlug,
+        );
       }
     }
 
@@ -698,6 +736,11 @@ export class SettingsService {
           'Solo el propietario o un administrador de la tienda pueden cambiar el Panel Principal.',
         );
       }
+    }
+
+    // QUI-1003 — todas las guardas pasaron: primera escritura de la petición.
+    if (slugChange) {
+      await this.writeStoreSlug(store_id, user_id, slugChange);
     }
 
     // Guardar valores antiguos para auditoría
