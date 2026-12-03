@@ -6,6 +6,7 @@ import {
   MaxLength,
   MinLength,
   IsInt,
+  Min,
   IsBoolean,
   IsObject,
   IsIn,
@@ -196,11 +197,15 @@ export class StoreQueryDto {
   @IsOptional()
   @Type(() => Number)
   @IsInt()
+  @Min(1)
   page?: number = 1;
 
+  // No upper bound on purpose: the frontend requests limit=200 and pages
+  // through all stores (QUI-1075).
   @IsOptional()
   @Type(() => Number)
   @IsInt()
+  @Min(1)
   limit?: number = 10;
 
   @IsOptional()
