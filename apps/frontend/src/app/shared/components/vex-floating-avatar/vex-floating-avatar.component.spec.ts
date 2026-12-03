@@ -8,10 +8,18 @@ import {
   VEX_FAB_CROSSFADE_MS,
   VEX_FAB_CYCLE_MAX_MS,
   VEX_FAB_CYCLE_MIN_MS,
+  VEX_FAB_DEFAULT_OFFSET_PX,
+  VEX_FAB_DRAG_THRESHOLD_PX,
+  VEX_FAB_EDGE_MARGIN_PX,
   VEX_FAB_FRAME_MS,
   VEX_FAB_FRAMES,
   VEX_FAB_GREETINGS,
   VEX_FAB_GREETING_FRAME,
+  VEX_FAB_POSITION_STORAGE_KEY,
+  VEX_FAB_SETTLE_MS,
+  VEX_FAB_SIZE_PX,
+  VEX_FAB_WOBBLE_LEAD_MS,
+  VEX_FAB_WOBBLE_MS,
   nextVexFabCycleDelay,
   pickVexFabGreeting,
 } from './vex-floating-avatar.constants';
@@ -90,6 +98,89 @@ describe('VexFloatingAvatarComponent', () => {
     for (let i = 1; i <= VEX_FAB_GREETING_FRAME; i++) tick(VEX_FAB_FRAME_MS);
   };
 
+  const fabLink = (): HTMLElement =>
+    host.querySelector<HTMLElement>('[data-testid="vex-floating-avatar"]')!;
+
+  const anchor = (): HTMLElement =>
+    host.querySelector<HTMLElement>('[data-testid="vex-fab-anchor"]')!;
+
+  const live = (): HTMLElement =>
+    host.querySelector<HTMLElement>('[data-testid="vex-fab-live"]')!;
+
+  /** Top-left corner of the button, read from the anchor's transform. */
+  const position = (): { x: number; y: number } => {
+    const match = /translate3d\((-?[\d.]+)px, (-?[\d.]+)px/.exec(
+      anchor().style.transform,
+    );
+    expect(match).withContext(anchor().style.transform).not.toBeNull();
+    return { x: Number(match![1]), y: Number(match![2]) };
+  };
+
+  /** Where a finger or the mouse grabs the button: its center. */
+  const center = (): { x: number; y: number } => {
+    const { x, y } = position();
+    return { x: x + VEX_FAB_SIZE_PX / 2, y: y + VEX_FAB_SIZE_PX / 2 };
+  };
+
+  interface PointerOptions {
+    pointerId?: number;
+    pointerType?: 'mouse' | 'touch' | 'pen';
+  }
+
+  const pointer = (
+    type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
+    x: number,
+    y: number,
+    { pointerId = 1, pointerType = 'mouse' }: PointerOptions = {},
+  ): void => {
+    fabLink().dispatchEvent(
+      new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        clientX: x,
+        clientY: y,
+        pointerId,
+        pointerType,
+        isPrimary: true,
+        button: 0,
+      }),
+    );
+    render();
+  };
+
+  /** Grabs the button by its center and moves it to `to`, without releasing. */
+  const grabAndMove = (
+    to: { x: number; y: number },
+    options: PointerOptions = {},
+  ): void => {
+    const from = center();
+    pointer('pointerdown', from.x, from.y, options);
+    pointer('pointermove', (from.x + to.x) / 2, (from.y + to.y) / 2, options);
+    pointer('pointermove', to.x, to.y, options);
+  };
+
+  /** A full drag of the button's center to `to`, released there. */
+  const dragTo = (
+    to: { x: number; y: number },
+    options: PointerOptions = {},
+  ): void => {
+    grabAndMove(to, options);
+    pointer('pointerup', to.x, to.y, options);
+  };
+
+  /** The click the browser fires on the link after a pointerup. */
+  const clickLink = async (): Promise<void> => {
+    fabLink().dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }),
+    );
+    await flush();
+    render();
+  };
+
+  const nextFrame = (): Promise<void> =>
+    new Promise((resolve) => requestAnimationFrame(() => resolve()));
+
   async function create(initialUrl = '/admin/dashboard'): Promise<void> {
     TestBed.configureTestingModule({
       imports: [VexFloatingAvatarComponent],
@@ -110,6 +201,7 @@ describe('VexFloatingAvatarComponent', () => {
   }
 
   beforeEach(() => {
+    localStorage.removeItem(VEX_FAB_POSITION_STORAGE_KEY);
     hidden = false;
     spyOnProperty(document, 'hidden', 'get').and.callFake(() => hidden);
     // 0 → shortest wait (5 min) and the first greeting line.
@@ -121,6 +213,7 @@ describe('VexFloatingAvatarComponent', () => {
   afterEach(() => {
     fixture?.destroy();
     jasmine.clock().uninstall();
+    localStorage.removeItem(VEX_FAB_POSITION_STORAGE_KEY);
   });
 
   it('stacks the six new frames (not the header avatar) so all are preloaded, frame 1 visible', async () => {
@@ -376,6 +469,10 @@ describe('VexFloatingAvatarComponent', () => {
       expect(css('.vex-fab__wave--greeting').animationDuration).toBe('0.65s');
       expect(css('.vex-fab__bubble').animationDuration).toBe('0.22s');
 
+      // The glide back to a side after a drag is pinned like the rest.
+      dragTo({ x: 40, y: 40 });
+      expect(css('.vex-fab__anchor--settling').transitionDuration).toBe('0.3s');
+
       await navigate('/admin/vex');
       expect(isHidden()).toBeTrue();
       expect(getComputedStyle(host).transitionDuration).toBe('0.3s, 0s');
@@ -500,6 +597,378 @@ describe('VexFloatingAvatarComponent', () => {
     });
   });
 
+  describe('dragging (same rules as the old Vexi dock)', () => {
+    const WIDTH = 1000;
+    const HEIGHT = 800;
+    let viewportWidth: number;
+    let viewportHeight: number;
+
+    const maxX = (): number =>
+      viewportWidth - VEX_FAB_SIZE_PX - VEX_FAB_EDGE_MARGIN_PX;
+    const maxY = (): number =>
+      viewportHeight - VEX_FAB_SIZE_PX - VEX_FAB_EDGE_MARGIN_PX;
+
+    const isSettling = (): boolean =>
+      anchor().classList.contains('vex-fab__anchor--settling');
+
+    const storedPosition = (): unknown => {
+      const raw = localStorage.getItem(VEX_FAB_POSITION_STORAGE_KEY);
+      return raw === null ? null : JSON.parse(raw);
+    };
+
+    beforeEach(() => {
+      viewportWidth = WIDTH;
+      viewportHeight = HEIGHT;
+      spyOnProperty(window, 'innerWidth', 'get').and.callFake(
+        () => viewportWidth,
+      );
+      spyOnProperty(window, 'innerHeight', 'get').and.callFake(
+        () => viewportHeight,
+      );
+    });
+
+    it('starts at the bottom-right spot it had while fixed, ready to be dragged', async () => {
+      await create();
+
+      expect(position()).toEqual({
+        x: WIDTH - VEX_FAB_SIZE_PX - VEX_FAB_DEFAULT_OFFSET_PX,
+        y: HEIGHT - VEX_FAB_SIZE_PX - VEX_FAB_DEFAULT_OFFSET_PX,
+      });
+      const link = getComputedStyle(fabLink());
+      // Without it a finger would scroll the page instead of moving Vex.
+      expect(link.touchAction).toBe('none');
+      expect(link.cursor).toBe('grab');
+      expect(link.userSelect).toBe('none');
+      // A link or an image would otherwise start the browser's own drag.
+      expect(fabLink().getAttribute('draggable')).toBe('false');
+      host
+        .querySelectorAll('.vex-floating-avatar__frame')
+        .forEach((img) => expect(img.getAttribute('draggable')).toBe('false'));
+      expect(storedPosition()).toBeNull();
+    });
+
+    it('follows the mouse past the threshold and glides to the nearest side on release', async () => {
+      await create();
+
+      grabAndMove({ x: 300, y: 400 });
+      expect(component().gesture()).toBe('drag');
+      expect(fabLink().classList).toContain('vex-floating-avatar--dragging');
+      // The grab point stays under the pointer: no jump to center it.
+      expect(position()).toEqual({
+        x: 300 - VEX_FAB_SIZE_PX / 2,
+        y: 400 - VEX_FAB_SIZE_PX / 2,
+      });
+      // No glide while the pointer drives the position.
+      expect(isSettling()).toBeFalse();
+
+      pointer('pointerup', 300, 400);
+      expect(component().gesture()).toBe('idle');
+      // Left half → left edge; the height is whatever the user chose.
+      expect(position()).toEqual({
+        x: VEX_FAB_EDGE_MARGIN_PX,
+        y: 400 - VEX_FAB_SIZE_PX / 2,
+      });
+      expect(isSettling()).toBeTrue();
+
+      tick(VEX_FAB_SETTLE_MS);
+      expect(isSettling()).toBeFalse();
+    });
+
+    it('moves with a finger too and snaps to the right side from the right half', async () => {
+      await create();
+
+      dragTo({ x: 700, y: 200 }, { pointerId: 7, pointerType: 'touch' });
+
+      expect(position()).toEqual({ x: maxX(), y: 200 - VEX_FAB_SIZE_PX / 2 });
+    });
+
+    it('ignores a second finger while the first one is dragging', async () => {
+      await create();
+
+      grabAndMove({ x: 300, y: 300 }, { pointerId: 7, pointerType: 'touch' });
+      pointer('pointermove', 900, 700, { pointerId: 8, pointerType: 'touch' });
+      pointer('pointerup', 900, 700, { pointerId: 8, pointerType: 'touch' });
+
+      expect(component().gesture()).toBe('drag');
+      expect(position()).toEqual({
+        x: 300 - VEX_FAB_SIZE_PX / 2,
+        y: 300 - VEX_FAB_SIZE_PX / 2,
+      });
+      pointer('pointerup', 300, 300, { pointerId: 7, pointerType: 'touch' });
+      expect(component().gesture()).toBe('idle');
+    });
+
+    it('opens Vex on a tap, also with a tremor under the threshold', async () => {
+      await create();
+      const start = position();
+      const from = center();
+
+      pointer('pointerdown', from.x, from.y);
+      pointer('pointermove', from.x + VEX_FAB_DRAG_THRESHOLD_PX, from.y);
+      expect(component().gesture()).toBe('pending');
+      pointer('pointerup', from.x + VEX_FAB_DRAG_THRESHOLD_PX, from.y);
+      await clickLink();
+
+      expect(router.url).toBe('/admin/vex');
+      expect(position()).toEqual(start);
+      expect(storedPosition()).toBeNull();
+    });
+
+    it('does not open Vex when a drag is released, and the next tap still does', async () => {
+      await create();
+
+      dragTo({ x: 300, y: 300 });
+      await clickLink();
+      expect(router.url).toBe('/admin/dashboard');
+      expect(isHidden()).toBeFalse();
+
+      tick(VEX_FAB_SETTLE_MS);
+      const from = center();
+      pointer('pointerdown', from.x, from.y);
+      pointer('pointerup', from.x, from.y);
+      await clickLink();
+      expect(router.url).toBe('/admin/vex');
+    });
+
+    it('opens Vex with the keyboard right after a drag', async () => {
+      await create();
+
+      // Released drag whose click never came (the browser skipped it).
+      dragTo({ x: 300, y: 300 });
+      // Enter on a focused link: keydown, then the browser's click.
+      fabLink().dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+      await clickLink();
+
+      expect(router.url).toBe('/admin/vex');
+    });
+
+    it('treats an interrupted drag (pointercancel) as an abort: it lands on its side', async () => {
+      await create();
+
+      grabAndMove({ x: 300, y: 300 });
+      pointer('pointercancel', 300, 300);
+
+      expect(component().gesture()).toBe('idle');
+      expect(position()).toEqual({
+        x: VEX_FAB_EDGE_MARGIN_PX,
+        y: 300 - VEX_FAB_SIZE_PX / 2,
+      });
+      expect(router.url).toBe('/admin/dashboard');
+    });
+
+    it('never leaves the screen: clamped with the 12px margin on every side', async () => {
+      await create();
+
+      grabAndMove({ x: -500, y: -500 });
+      expect(position()).toEqual({
+        x: VEX_FAB_EDGE_MARGIN_PX,
+        y: VEX_FAB_EDGE_MARGIN_PX,
+      });
+
+      pointer('pointermove', 5_000, 5_000);
+      expect(position()).toEqual({ x: maxX(), y: maxY() });
+
+      pointer('pointerup', 5_000, 5_000);
+      expect(position()).toEqual({ x: maxX(), y: maxY() });
+    });
+
+    it('remembers the snapped spot under its own key, not the Vexi one', async () => {
+      localStorage.removeItem('vendix_vexi_dock_position');
+      await create();
+
+      dragTo({ x: 300, y: 300 });
+
+      expect(storedPosition()).toEqual({
+        x: VEX_FAB_EDGE_MARGIN_PX,
+        y: 300 - VEX_FAB_SIZE_PX / 2,
+      });
+      expect(localStorage.getItem('vendix_vexi_dock_position')).toBeNull();
+    });
+
+    it('does not store anything mid-drag, only where it landed', async () => {
+      await create();
+
+      grabAndMove({ x: 300, y: 300 });
+      expect(storedPosition()).toBeNull();
+    });
+
+    it('comes back where it was left on the next visit', async () => {
+      localStorage.setItem(
+        VEX_FAB_POSITION_STORAGE_KEY,
+        JSON.stringify({ x: VEX_FAB_EDGE_MARGIN_PX, y: 120 }),
+      );
+      await create();
+
+      expect(position()).toEqual({ x: VEX_FAB_EDGE_MARGIN_PX, y: 120 });
+    });
+
+    it('pulls a remembered spot that is now off-screen back inside', async () => {
+      localStorage.setItem(
+        VEX_FAB_POSITION_STORAGE_KEY,
+        JSON.stringify({ x: 5_000, y: -300 }),
+      );
+      await create();
+
+      expect(position()).toEqual({ x: maxX(), y: VEX_FAB_EDGE_MARGIN_PX });
+    });
+
+    it('falls back to the default spot when the stored value is unreadable', async () => {
+      localStorage.setItem(VEX_FAB_POSITION_STORAGE_KEY, '{"x":"left"}');
+      await create();
+
+      expect(position()).toEqual({
+        x: WIDTH - VEX_FAB_SIZE_PX - VEX_FAB_DEFAULT_OFFSET_PX,
+        y: HEIGHT - VEX_FAB_SIZE_PX - VEX_FAB_DEFAULT_OFFSET_PX,
+      });
+    });
+
+    it('re-fits inside the screen on resize or rotation without rewriting the stored spot', async () => {
+      const stored = { x: 900, y: 700 };
+      localStorage.setItem(
+        VEX_FAB_POSITION_STORAGE_KEY,
+        JSON.stringify(stored),
+      );
+      await create();
+      expect(position()).toEqual(stored);
+
+      viewportWidth = 400;
+      viewportHeight = 500;
+      window.dispatchEvent(new Event('resize'));
+      render();
+      expect(position()).toEqual({ x: maxX(), y: maxY() });
+
+      viewportWidth = 300;
+      window.dispatchEvent(new Event('orientationchange'));
+      render();
+      expect(position()).toEqual({ x: maxX(), y: maxY() });
+
+      expect(storedPosition()).toEqual(stored);
+    });
+
+    it('opens the bubble toward the inside of the screen from the side it parked on', async () => {
+      await create();
+      // Bottom-right: grows leftward and upward.
+      expect(live().classList).not.toContain('vex-fab__live--left');
+      expect(live().classList).not.toContain('vex-fab__live--below');
+
+      dragTo({ x: 100, y: 100 });
+      tick(VEX_FAB_SETTLE_MS);
+      // Top-left: grows rightward and downward.
+      expect(live().classList).toContain('vex-fab__live--left');
+      expect(live().classList).toContain('vex-fab__live--below');
+
+      tick(VEX_FAB_CYCLE_MIN_MS);
+      playToGreeting();
+      expect(bubble()).not.toBeNull();
+      const placement = getComputedStyle(live());
+      expect(placement.left).toBe('0px');
+      expect(placement.top).toBe(`${VEX_FAB_SIZE_PX + 10}px`);
+      // The tail points up at Vex from the bubble's left side.
+      const tail = getComputedStyle(bubble()!, '::after');
+      expect(tail.left).toBe('23.2px');
+      expect(tail.borderTopColor).toBe('rgba(0, 0, 0, 0)');
+      expect(tail.borderBottomColor).toBe('rgba(0, 0, 0, 0.82)');
+    });
+
+    it('keeps the bubble side fixed while dragging and flips it once on landing', async () => {
+      await create();
+
+      grabAndMove({ x: 100, y: 100 });
+      // Crossed both middles, but the side is frozen for the whole gesture.
+      expect(live().classList).not.toContain('vex-fab__live--left');
+      expect(live().classList).not.toContain('vex-fab__live--below');
+
+      pointer('pointerup', 100, 100);
+      tick(VEX_FAB_SETTLE_MS - 1);
+      expect(live().classList).not.toContain('vex-fab__live--left');
+
+      tick(1);
+      expect(live().classList).toContain('vex-fab__live--left');
+      expect(live().classList).toContain('vex-fab__live--below');
+    });
+
+    it('shakes once on landing, starting just before the glide ends', async () => {
+      await create();
+      const shake = (): boolean =>
+        host
+          .querySelector('.vex-fab__shake')!
+          .classList.contains('vex-fab__shake--wobble');
+
+      dragTo({ x: 300, y: 300 });
+      tick(VEX_FAB_SETTLE_MS - VEX_FAB_WOBBLE_LEAD_MS - 1);
+      await nextFrame();
+      render();
+      expect(shake()).toBeFalse();
+
+      tick(1);
+      await nextFrame();
+      render();
+      expect(shake()).toBeTrue();
+
+      tick(VEX_FAB_WOBBLE_MS);
+      expect(shake()).toBeFalse();
+    });
+
+    it('drops a running greeting as soon as it is dragged, back to frame 1', async () => {
+      await create();
+      tick(VEX_FAB_CYCLE_MIN_MS);
+      playToGreeting();
+      expect(bubble()).not.toBeNull();
+      expect(isWaving()).toBeTrue();
+
+      grabAndMove({ x: 300, y: 300 });
+
+      expect(bubble()).toBeNull();
+      expect(isWaving()).toBeFalse();
+      expect(activeFrame()).toBe(0);
+    });
+
+    it('stops the frames mid-cycle when it is dragged', async () => {
+      await create();
+      tick(VEX_FAB_CYCLE_MIN_MS + VEX_FAB_FRAME_MS);
+      expect(activeFrame()).toBe(1);
+
+      grabAndMove({ x: 300, y: 300 });
+      tick(VEX_FAB_FRAME_MS * VEX_FAB_GREETING_FRAME);
+
+      expect(activeFrame()).toBe(0);
+      expect(bubble()).toBeNull();
+    });
+
+    it('does not start a greeting while it is held in a drag or still gliding', async () => {
+      await create();
+
+      grabAndMove({ x: 300, y: 300 });
+      tick(VEX_FAB_CYCLE_MIN_MS + VEX_FAB_FRAME_MS * VEX_FAB_GREETING_FRAME);
+      expect(activeFrame()).toBe(0);
+      expect(bubble()).toBeNull();
+
+      pointer('pointerup', 300, 300);
+      // The cycle waited a fresh while instead of waving under the finger.
+      tick(
+        VEX_FAB_CYCLE_MIN_MS - VEX_FAB_FRAME_MS * VEX_FAB_GREETING_FRAME - 1,
+      );
+      expect(activeFrame()).toBe(0);
+      tick(1);
+      playToGreeting();
+      expect(bubble()).not.toBeNull();
+    });
+
+    it('closes a hanging drag when Vex opens, so the button can be dragged again', async () => {
+      await create();
+      const presence = TestBed.inject(VexPanelPresenceService);
+
+      grabAndMove({ x: 300, y: 300 });
+      presence.register();
+      render();
+      expect(isHidden()).toBeTrue();
+      expect(component().gesture()).toBe('idle');
+      expect(position().x).toBe(VEX_FAB_EDGE_MARGIN_PX);
+    });
+  });
+
   describe('on destroy', () => {
     const listeners = (): {
       added: jasmine.Spy;
@@ -548,6 +1017,32 @@ describe('VexFloatingAvatarComponent', () => {
       jasmine.clock().tick(VEX_FAB_CYCLE_MAX_MS * 2);
       expect(component().frame()).toBe(1);
       expect(component().prevFrame()).toBe(0);
+    });
+
+    it('leaves no settle or landing-shake timer behind mid-glide', async () => {
+      await create();
+      dragTo({ x: 300, y: 300 });
+      expect(component().settling()).toBeTrue();
+      fixture.destroy();
+
+      jasmine.clock().tick(VEX_FAB_SETTLE_MS * 2);
+      expect(component().settling()).toBeTrue();
+      expect(component().wobbling()).toBeFalse();
+    });
+
+    it('stops swallowing clicks once destroyed (listener removed)', async () => {
+      const removed = spyOn(
+        HTMLElement.prototype,
+        'removeEventListener',
+      ).and.callThrough();
+      await create();
+      fixture.destroy();
+
+      expect(removed).toHaveBeenCalledWith(
+        'click',
+        jasmine.any(Function),
+        true,
+      );
     });
 
     it('leaves no bubble timer behind while greeting', async () => {

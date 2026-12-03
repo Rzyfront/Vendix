@@ -40,6 +40,54 @@ export const VEX_FAB_BUBBLE_MS = 7_000;
 /** Route of the dedicated Vex view the button and the bubble open. */
 export const VEX_FAB_ROUTE = '/admin/vex';
 
+// ── Dragging ───────────────────────────────────────────────────────────────
+// The button moves exactly like the old Vexi dock (`vexi-dock.component.ts` +
+// `vexi-dock-position.service.ts`): every number below is that dock's, except
+// the size, which stays the `3.5rem` box of #1524/#1525 at every breakpoint.
+
+/**
+ * Side of the button's box in CSS pixels: the `3.5rem` tap target at the app's
+ * 16px root. It is the geometry the position is clamped and snapped with, so it
+ * must stay equal to the `.vex-fab__anchor` / `.vex-floating-avatar` size.
+ */
+export const VEX_FAB_SIZE_PX = 56;
+
+/** Clearance from every viewport edge (same as the Vexi dock's `EDGE_MARGIN`). */
+export const VEX_FAB_EDGE_MARGIN_PX = 12;
+
+/**
+ * Distance from the right and bottom edges before the first drag: the `1rem`
+ * offset the button had while it was fixed, so its resting spot does not move.
+ */
+export const VEX_FAB_DEFAULT_OFFSET_PX = 16;
+
+/**
+ * Travel past this many pixels turns a press into a drag (Vexi's
+ * `DRAG_THRESHOLD_PX`). Below it the press is still a tap and opens Vex.
+ */
+export const VEX_FAB_DRAG_THRESHOLD_PX = 8;
+
+/**
+ * Glide back to the nearest side after a drag. Must match the transition on
+ * `.vex-fab__anchor--settling` (Vexi's `SETTLE_MS`).
+ */
+export const VEX_FAB_SETTLE_MS = 300;
+
+/** Landing shake. Matches the `vex-fab-wobble` keyframes (Vexi's `WOBBLE_MS`). */
+export const VEX_FAB_WOBBLE_MS = 200;
+
+/**
+ * The landing shake starts this long before the glide ends, so it reads as
+ * caused by the landing instead of appended to it (Vexi's `WOBBLE_LEAD_MS`).
+ */
+export const VEX_FAB_WOBBLE_LEAD_MS = 50;
+
+/**
+ * Own storage key for the remembered position, `{"x":number,"y":number}` in CSS
+ * pixels. Never the old dock's `vendix_vexi_dock_position`.
+ */
+export const VEX_FAB_POSITION_STORAGE_KEY = 'vendix_vex_fab_position';
+
 /**
  * Static catalogue of short help lines Vex offers when it waves — deliberately
  * not model-generated, same reasoning as the old Vexi greetings: a decorative
