@@ -36,7 +36,14 @@ import {
   lineCogsSql,
 } from '../analytics-metrics.contract';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { isServiceDepositSale } from '../../cash-registers/movements/movements.service';
+import {
+  isServiceDepositSale,
+  SERVICE_DEPOSIT_MOVEMENT_SOURCE,
+} from '../../cash-registers/movements/movements.service';
+import {
+  cashMethodLabel,
+  computeSalesByMethod,
+} from '../../cash-registers/sessions/sales-by-method.util';
 
 // Aggregated P&L tolerates 1-2 min of staleness → short TTL (ms).
 const PROFIT_LOSS_CACHE_TTL_MS = 120_000;
@@ -115,6 +122,47 @@ export interface CashSessionExportRow {
   actual_closing_amount: number;
   difference: number;
   status: string;
+  /**
+   * QUI-543 — ventas de la sesión por método de pago, con la MISMA fuente que
+   * el cierre de caja (`computeSalesByMethod`). Aditivo: la hoja «Detalle por
+   * método» del XLSX es el aplanado de este arreglo.
+   */
+  payment_methods: CashSessionPaymentMethod[];
+}
+
+/** QUI-543 — un método de pago dentro de una sesión de caja. */
+export interface CashSessionPaymentMethod {
+  method: string;
+  label: string;
+  count: number;
+  total: number;
+}
+
+/** QUI-543 — fila RAW de la hoja «Detalle por método» (sesión × método). */
+export interface CashSessionMethodRow {
+  register_name: string | null;
+  opened_at: Date;
+  closed_at: Date | null;
+  opened_by_name: string | null;
+  method: string;
+  method_count: number;
+  method_total: number;
+}
+
+/**
+ * QUI-543 — totales del rango completo para el footer de la pantalla y del
+ * XLSX (una sola fuente). `method_*` es el footer de la hoja 2: la suma de las
+ * ventas por método, que por construcción es igual a `total_sales`.
+ */
+export interface CashSessionTotals {
+  opening_amount: number;
+  total_sales: number;
+  total_expenses: number;
+  expected_closing_amount: number;
+  actual_closing_amount: number;
+  difference: number;
+  method_count: number;
+  method_total: number;
 }
 
 /**
@@ -601,6 +649,7 @@ export class FinancialAnalyticsService {
     movements: Array<{
       type: string;
       amount: Prisma.Decimal | number | null;
+      payment_method?: string | null;
       source_type?: string | null;
     }>;
   }): CashSessionExportRow {
@@ -608,8 +657,11 @@ export class FinancialAnalyticsService {
     const totalSales = s.movements
       .filter((m) => m.type === 'sale' && !isServiceDepositSale(m))
       .reduce((sum, m) => sum + Number(m.amount || 0), 0);
+    // QUI-543: «Salidas de caja». The enum has no `expense` type (the old
+    // filter always summed 0); drawer outflows are `cash_out`, the same
+    // movements the closing subtracts from the expected cash.
     const totalExpenses = s.movements
-      .filter((m) => m.type === 'expense')
+      .filter((m) => m.type === 'cash_out')
       .reduce((sum, m) => sum + Number(m.amount || 0), 0);
 
     return {
@@ -632,7 +684,110 @@ export class FinancialAnalyticsService {
       actual_closing_amount: this.round2(Number(s.actual_closing_amount || 0)),
       difference: this.round2(Number(s.difference || 0)),
       status: s.status,
+      payment_methods: computeSalesByMethod(s.movements).map((m) => ({
+        method: m.method,
+        label: cashMethodLabel(m.method),
+        count: m.count,
+        total: this.round2(m.total),
+      })),
     };
+  }
+
+  /**
+   * QUI-543 — select shared by the screen and the export (same payload →
+   * same canonical rows).
+   */
+  private readonly cashSessionSelect = {
+    status: true,
+    opened_at: true,
+    closed_at: true,
+    opening_amount: true,
+    expected_closing_amount: true,
+    actual_closing_amount: true,
+    difference: true,
+    register: { select: { name: true } },
+    opened_by_user: { select: { first_name: true, last_name: true } },
+    closed_by_user: { select: { first_name: true, last_name: true } },
+    movements: {
+      select: {
+        type: true,
+        amount: true,
+        payment_method: true,
+        source_type: true,
+      },
+    },
+  } satisfies Prisma.cash_register_sessionsSelect;
+
+  /**
+   * QUI-543 — totals of EVERY session opened in the range (not the visible
+   * page). Single source for the screen footer and the XLSX totals row.
+   * Movements go through the same store-scoped client; the deposit exclusion
+   * is null-safe (`source_type <> x` alone would drop NULL rows in SQL).
+   */
+  private async getCashSessionTotals(
+    startDate: Date,
+    endDate: Date,
+  ): Promise<CashSessionTotals> {
+    const openedInRange = { opened_at: { gte: startDate, lte: endDate } };
+    const [sessionsAgg, salesAgg, cashOutAgg] = await Promise.all([
+      this.prisma.cash_register_sessions.aggregate({
+        where: openedInRange,
+        _sum: {
+          opening_amount: true,
+          expected_closing_amount: true,
+          actual_closing_amount: true,
+          difference: true,
+        },
+      }),
+      this.prisma.cash_register_movements.aggregate({
+        where: {
+          type: 'sale',
+          session: openedInRange,
+          OR: [
+            { source_type: null },
+            { source_type: { not: SERVICE_DEPOSIT_MOVEMENT_SOURCE } },
+          ],
+        },
+        _sum: { amount: true },
+        _count: { id: true },
+      }),
+      this.prisma.cash_register_movements.aggregate({
+        where: { type: 'cash_out', session: openedInRange },
+        _sum: { amount: true },
+      }),
+    ]);
+
+    const sum = sessionsAgg._sum ?? {};
+    const totalSales = this.round2(Number(salesAgg._sum?.amount || 0));
+    return {
+      opening_amount: this.round2(Number(sum.opening_amount || 0)),
+      total_sales: totalSales,
+      total_expenses: this.round2(Number(cashOutAgg._sum?.amount || 0)),
+      expected_closing_amount: this.round2(
+        Number(sum.expected_closing_amount || 0),
+      ),
+      actual_closing_amount: this.round2(Number(sum.actual_closing_amount || 0)),
+      difference: this.round2(Number(sum.difference || 0)),
+      method_count: salesAgg._count?.id || 0,
+      method_total: totalSales,
+    };
+  }
+
+  /** QUI-543 — sheet 2 rows: one per session × payment method. */
+  private toCashSessionMethodRows(
+    sessions: CashSessionExportRow[],
+  ): CashSessionMethodRow[] {
+    return sessions.flatMap((s) =>
+      s.payment_methods.map((m) => ({
+        register_name: s.register_name,
+        opened_at: s.opened_at,
+        closed_at: s.closed_at,
+        opened_by_name: s.opened_by_name,
+        method: m.label,
+        method_count: m.count,
+        method_total: m.total,
+      })),
+    );
   }
 
   async getCashSessionsReport(query: AnalyticsQueryDto) {
@@ -650,66 +805,27 @@ export class FinancialAnalyticsService {
 
     // QUI-543: select the SAME payload as the XLSX export so the screen maps
     // through the shared canonical mapper (pantalla == archivo).
-    const sessions = await this.prisma.cash_register_sessions.findMany({
-      where: {
-        opened_at: { gte: startDate, lte: endDate },
-      },
-      select: {
-        status: true,
-        opened_at: true,
-        closed_at: true,
-        opening_amount: true,
-        expected_closing_amount: true,
-        actual_closing_amount: true,
-        difference: true,
-        register: { select: { name: true } },
-        opened_by_user: { select: { first_name: true, last_name: true } },
-        closed_by_user: { select: { first_name: true, last_name: true } },
-        movements: {
-          select: {
-            type: true,
-            amount: true,
-            source_type: true,
-          },
+    const [sessions, totals] = await Promise.all([
+      this.prisma.cash_register_sessions.findMany({
+        where: {
+          opened_at: { gte: startDate, lte: endDate },
         },
-      },
-      orderBy: { opened_at: 'desc' },
-      skip: (page - 1) * limit,
-      take: limit,
-    });
+        select: this.cashSessionSelect,
+        orderBy: { opened_at: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      this.getCashSessionTotals(startDate, endDate),
+    ]);
 
-    // Get session-level aggregates
-    const aggregates = await this.prisma.cash_register_sessions.aggregate({
-      where: {
-        opened_at: { gte: startDate, lte: endDate },
-        status: 'closed',
-      },
-      _sum: {
-        opening_amount: true,
-        expected_closing_amount: true,
-        actual_closing_amount: true,
-        difference: true,
-      },
-      _count: {
-        id: true,
-      },
-    });
-
-    // QUI-543: canonical rows via the shared mapper — the same 12 keys the
-    // XLSX export emits (movement totals come from the already-fetched
-    // `movements`, so the extra groupBy round-trip is gone).
+    // QUI-543: canonical rows via the shared mapper — the same keys the XLSX
+    // export emits, plus `payment_methods` (sheet 2 source).
     const data = sessions.map((s) => this.mapCashSessionRow(s));
 
     return {
       data,
-      summary: {
-        total_sessions: totalCount,
-        closed_sessions: aggregates._count.id || 0,
-        total_opening_amount: Number(aggregates._sum.opening_amount || 0),
-        total_expected: Number(aggregates._sum.expected_closing_amount || 0),
-        total_actual: Number(aggregates._sum.actual_closing_amount || 0),
-        total_difference: Number(aggregates._sum.difference || 0),
-      },
+      // Footer totals over the WHOLE range (same source as the XLSX totals).
+      totals,
       meta: {
         pagination: {
           total: totalCount,
@@ -2247,36 +2363,41 @@ export class FinancialAnalyticsService {
     return rows;
   }
 
-  async getCashSessionsForExport(query: AnalyticsQueryDto) {
+  /**
+   * QUI-543 — full-range dataset for the XLSX: sheet 1 «Sesiones» (canonical
+   * rows), sheet 2 «Detalle por método» (session × method) and the totals row
+   * (same source as the screen footer). Capped at 10 000 sessions per export:
+   * beyond that the rows truncate (newest first) while the totals still cover
+   * the whole range.
+   */
+  async getCashSessionsForExport(query: AnalyticsQueryDto): Promise<{
+    sessions: CashSessionExportRow[];
+    methods: CashSessionMethodRow[];
+    totals: CashSessionTotals;
+  }> {
     const tz = await this.getStoreTimezone();
     const { startDate, endDate } = parseDateRange(query, tz);
 
-    const sessions = await this.prisma.cash_register_sessions.findMany({
-      where: {
-        opened_at: { gte: startDate, lte: endDate },
-      },
-      select: {
-        status: true,
-        opened_at: true,
-        closed_at: true,
-        opening_amount: true,
-        expected_closing_amount: true,
-        actual_closing_amount: true,
-        difference: true,
-        register: { select: { name: true } },
-        opened_by_user: { select: { first_name: true, last_name: true } },
-        closed_by_user: { select: { first_name: true, last_name: true } },
-        movements: {
-          select: { type: true, amount: true, source_type: true },
+    const [rawSessions, totals] = await Promise.all([
+      this.prisma.cash_register_sessions.findMany({
+        where: {
+          opened_at: { gte: startDate, lte: endDate },
         },
-      },
-      orderBy: { opened_at: 'desc' },
-      take: 10000,
-    });
+        select: this.cashSessionSelect,
+        orderBy: { opened_at: 'desc' },
+        take: 10000,
+      }),
+      this.getCashSessionTotals(startDate, endDate),
+    ]);
 
     // QUI-543: shared canonical mapper — export rows are identical by
     // construction to the screen preview rows (pantalla == archivo).
-    return sessions.map((s) => this.mapCashSessionRow(s));
+    const sessions = rawSessions.map((s) => this.mapCashSessionRow(s));
+    return {
+      sessions,
+      methods: this.toCashSessionMethodRows(sessions),
+      totals,
+    };
   }
 
   /**

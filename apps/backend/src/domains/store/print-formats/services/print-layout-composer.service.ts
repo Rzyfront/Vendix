@@ -7,6 +7,7 @@ import { StandardPrintDataModel } from '../interfaces/standard-print-data.model'
 import { PrintTemplateCompilerService } from './print-template-compiler.service';
 import { PrintGeometry, resolvePrintGeometry } from '../lib/print-geometry';
 import { FISCAL_FORMATS } from './print-fiscal-validator.service';
+import { cashMethodLabel } from '../../cash-registers/sessions/sales-by-method.util';
 
 /**
  * CP-REFUND-FLOW-REDESIGN paso 9b — espejo estructural de
@@ -1782,20 +1783,8 @@ export class PrintLayoutComposerService {
       return esc(`${v < 0 ? '-' : ''}${symbol}${abs}`);
     };
     const num = (n: unknown): string => esc(String(Number(n ?? 0) || 0));
-    const methodLabels: Record<string, string> = {
-      cash: 'Efectivo',
-      card: 'Tarjeta',
-      bank_transfer: 'Transferencia',
-      voucher: 'Datáfono',
-      wompi: 'Wompi',
-      wallet: 'Wallet',
-      paypal: 'PayPal',
-      original_payment: 'Medio de pago original',
-      original: 'Medio de pago original',
-      store_credit: 'Saldo a favor',
-      unknown: 'Sin especificar',
-    };
-    const method = (m: string): string => methodLabels[m] ?? m;
+    // QUI-543: etiquetas compartidas con el reporte «Arqueo de caja».
+    const method = (m: string): string => cashMethodLabel(m);
     const outflowLabels: Record<string, string> = {
       refund: 'Reembolso',
       cancellation: 'Anulación',

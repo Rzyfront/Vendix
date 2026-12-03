@@ -1458,6 +1458,13 @@ describe('FinancialAnalyticsService', () => {
   });
 
   describe('getCashSessionsForExport', () => {
+    beforeEach(() => {
+      (prisma as any).cash_register_movements = {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 }, _count: { id: 0 } }),
+      };
+      prisma.cash_register_sessions.aggregate.mockResolvedValue({ _sum: {} });
+    });
+
     it('QUI-543: returns RAW Date instants (no .toISOString().split formatting)', async () => {
       const openedAt = new Date('2026-07-08T15:30:00.000Z');
       const closedAt = new Date('2026-07-08T23:45:00.000Z');
@@ -1475,13 +1482,13 @@ describe('FinancialAnalyticsService', () => {
           opened_by_user: { first_name: 'Ana', last_name: 'Ruiz' },
           closed_by_user: null,
           movements: [
-            { type: 'sale', amount: 300.11 },
-            { type: 'expense', amount: 20.22 },
+            { type: 'sale', amount: 300.11, payment_method: 'cash' },
+            { type: 'cash_out', amount: 20.22, payment_method: 'cash' },
           ],
         },
       ]);
 
-      const rows = await service.getCashSessionsForExport(QUERY as any);
+      const { sessions: rows } = await service.getCashSessionsForExport(QUERY as any);
 
       expect(rows).toHaveLength(1);
       const row = rows[0];
@@ -1503,10 +1510,67 @@ describe('FinancialAnalyticsService', () => {
       expect(row.closed_by_name).toBeNull();
       expect(row.register_name).toBe('Caja 1');
     });
+
+    it('QUI-543: «Salidas de caja» (total_expenses) suma cash_out — ya no es siempre 0', async () => {
+      prisma.cash_register_sessions.findMany.mockResolvedValue([
+        {
+          status: 'closed', opened_at: new Date('2026-07-08T15:30:00.000Z'), closed_at: null,
+          opening_amount: 0, expected_closing_amount: 0, actual_closing_amount: 0, difference: 0,
+          register: { name: 'Caja 1' }, opened_by_user: null, closed_by_user: null,
+          movements: [
+            { type: 'cash_out', amount: 15000, payment_method: 'cash', source_type: null },
+            { type: 'cash_out', amount: 5000, payment_method: 'cash', source_type: 'layaway_cancel_refund' },
+            { type: 'cash_in', amount: 9000, payment_method: 'cash', source_type: null },
+            { type: 'refund', amount: 7000, payment_method: 'cash', source_type: null },
+          ],
+        },
+      ]);
+      const { sessions: [row] } = await service.getCashSessionsForExport(QUERY as any);
+      expect(row.total_expenses).toBe(20000);
+    });
+
+    it('QUI-543: payment_methods por sesión con la fuente del cierre (excluye anticipos)', async () => {
+      prisma.cash_register_sessions.findMany.mockResolvedValue([
+        {
+          status: 'closed', opened_at: new Date('2026-07-08T15:30:00.000Z'), closed_at: null,
+          opening_amount: 0, expected_closing_amount: 0, actual_closing_amount: 0, difference: 0,
+          register: { name: 'Caja 1' }, opened_by_user: { first_name: 'Ana', last_name: 'Ruiz' }, closed_by_user: null,
+          movements: [
+            { type: 'sale', amount: 30000, payment_method: 'card', source_type: null },
+            { type: 'sale', amount: 400000, payment_method: 'card', source_type: 'service_deposit' },
+            { type: 'sale', amount: 12000, payment_method: 'cash', source_type: null },
+            { type: 'sale', amount: 8000, payment_method: 'cash', source_type: null },
+          ],
+        },
+      ]);
+
+      const { sessions: [row], methods } = await service.getCashSessionsForExport(QUERY as any);
+
+      expect(row.payment_methods).toEqual([
+        { method: 'cash', label: 'Efectivo', count: 2, total: 20000 },
+        { method: 'card', label: 'Tarjeta', count: 1, total: 30000 },
+      ]);
+      // Hoja 2 «Detalle por método»: una fila por sesión × método.
+      expect(methods).toEqual([
+        expect.objectContaining({ register_name: 'Caja 1', opened_by_name: 'Ana Ruiz', method: 'Efectivo', method_count: 2, method_total: 20000 }),
+        expect.objectContaining({ register_name: 'Caja 1', method: 'Tarjeta', method_count: 1, method_total: 30000 }),
+      ]);
+      expect(prisma.cash_register_sessions.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({
+            movements: { select: expect.objectContaining({ payment_method: true, source_type: true }) },
+          }),
+        }),
+      );
+    });
   });
 
   describe('getCashSessionsForExport — anticipos de reserva (S14)', () => {
     it('un anticipo de reserva con tarjeta queda fuera de total_sales', async () => {
+      (prisma as any).cash_register_movements = {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 }, _count: { id: 0 } }),
+      };
+      prisma.cash_register_sessions.aggregate.mockResolvedValue({ _sum: {} });
       prisma.cash_register_sessions.findMany.mockResolvedValue([
         {
           status: 'closed', opened_at: new Date('2026-07-08T15:30:00.000Z'), closed_at: null,
@@ -1518,7 +1582,7 @@ describe('FinancialAnalyticsService', () => {
           ],
         },
       ]);
-      const [row] = await service.getCashSessionsForExport(QUERY as any);
+      const { sessions: [row] } = await service.getCashSessionsForExport(QUERY as any);
       expect(row.total_sales).toBe(300);
       expect(prisma.cash_register_sessions.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1543,8 +1607,9 @@ describe('FinancialAnalyticsService', () => {
       opened_by_user: { first_name: 'Ana', last_name: 'Ruiz' },
       closed_by_user: null,
       movements: [
-        { type: 'sale', amount: 120.5 },
-        { type: 'sale', amount: 80 },
+        { type: 'sale', amount: 120.5, payment_method: 'cash' },
+        { type: 'sale', amount: 80, payment_method: 'card' },
+        { type: 'cash_out', amount: 30, payment_method: 'cash' },
       ],
     };
     const SESSION_CLOSED = {
@@ -1558,20 +1623,33 @@ describe('FinancialAnalyticsService', () => {
       register: { name: 'Caja 2' },
       opened_by_user: { first_name: 'Luis', last_name: 'Paz' },
       closed_by_user: { first_name: 'Ana', last_name: 'Ruiz' },
-      movements: [{ type: 'sale', amount: 400 }],
+      movements: [{ type: 'sale', amount: 400, payment_method: 'cash' }],
     };
+
+    let movementsAggregate: jest.Mock;
 
     beforeEach(() => {
       prisma.cash_register_sessions.count.mockResolvedValue(2);
       prisma.cash_register_sessions.aggregate.mockResolvedValue({
         _sum: {
-          opening_amount: 100,
+          opening_amount: 150,
           expected_closing_amount: 500,
           actual_closing_amount: 498.77,
           difference: -1.23,
         },
-        _count: { id: 1 },
+        _count: { id: 2 },
       });
+      // 1ª llamada: ventas (sin anticipos); 2ª: salidas de caja (cash_out).
+      movementsAggregate = jest
+        .fn()
+        .mockImplementation(({ where }) =>
+          Promise.resolve(
+            where.type === 'sale'
+              ? { _sum: { amount: 600.5 }, _count: { id: 3 } }
+              : { _sum: { amount: 30 }, _count: { id: 1 } },
+          ),
+        );
+      (prisma as any).cash_register_movements = { aggregate: movementsAggregate };
       prisma.cash_register_sessions.findMany.mockResolvedValue([
         SESSION_OPEN,
         SESSION_CLOSED,
@@ -1589,7 +1667,11 @@ describe('FinancialAnalyticsService', () => {
       expect(open.opened_by_name).toBe('Ana Ruiz');
       expect(open.closed_by_name).toBeNull();
       expect(open.total_sales).toBe(200.5);
-      expect(open.total_expenses).toBe(0);
+      expect(open.total_expenses).toBe(30);
+      expect(open.payment_methods).toEqual([
+        { method: 'cash', label: 'Efectivo', count: 1, total: 120.5 },
+        { method: 'card', label: 'Tarjeta', count: 1, total: 80 },
+      ]);
       expect(closed.register_name).toBe('Caja 2');
       expect(closed.closed_by_name).toBe('Ana Ruiz');
       expect(closed.total_sales).toBe(400);
@@ -1599,11 +1681,46 @@ describe('FinancialAnalyticsService', () => {
       expect(open).not.toHaveProperty('total_movements');
     });
 
-    it('screen rows are identical to export rows (pantalla == archivo)', async () => {
+    it('QUI-543: totales del rango completo (footer) en todas las columnas de dinero', async () => {
+      const report = await service.getCashSessionsReport(QUERY as any);
+
+      expect(report.totals).toEqual({
+        opening_amount: 150,
+        total_sales: 600.5,
+        total_expenses: 30,
+        expected_closing_amount: 500,
+        actual_closing_amount: 498.77,
+        difference: -1.23,
+        method_count: 3,
+        method_total: 600.5,
+      });
+      // Ventas sin anticipos de reserva (null-safe: un source_type NULL cuenta).
+      expect(movementsAggregate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            type: 'sale',
+            OR: [{ source_type: null }, { source_type: { not: 'service_deposit' } }],
+          }),
+        }),
+      );
+      expect(movementsAggregate).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ type: 'cash_out' }) }),
+      );
+    });
+
+    it('screen rows are identical to export rows (pantalla == archivo), hoja 2 y totales incluidos', async () => {
       const report = await service.getCashSessionsReport(QUERY as any);
       const exported = await service.getCashSessionsForExport(QUERY as any);
 
-      expect(report.data).toEqual(exported);
+      expect(report.data).toEqual(exported.sessions);
+      expect(report.totals).toEqual(exported.totals);
+      // La hoja 2 es el aplanado de `payment_methods` de las filas de pantalla.
+      const flattened = report.data.flatMap((s) =>
+        s.payment_methods.map((m) => ({ method: m.label, method_count: m.count, method_total: m.total })),
+      );
+      expect(
+        exported.methods.map((m) => ({ method: m.method, method_count: m.method_count, method_total: m.method_total })),
+      ).toEqual(flattened);
     });
   });
 

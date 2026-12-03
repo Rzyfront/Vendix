@@ -1679,11 +1679,16 @@ export class AnalyticsController {
   async getCashSessionsReport(@Query() query: AnalyticsQueryDto) {
     const result =
       await this.financial_analytics_service.getCashSessionsReport(query);
+    // QUI-543: `meta.totals` = footer of the whole range (same source as the
+    // XLSX totals row), not the sum of the visible page.
     return this.response_service.paginated(
       result.data,
       result.meta.pagination.total,
       result.meta.pagination.page,
       result.meta.pagination.limit,
+      undefined,
+      undefined,
+      { totals: result.totals },
     );
   }
 
@@ -1823,10 +1828,12 @@ export class AnalyticsController {
     @Res() res: Response,
   ): Promise<void> {
     const tz = await this.resolveReportTz();
-    const rows =
+    const { sessions, methods, totals } =
       await this.financial_analytics_service.getCashSessionsForExport(query);
 
-    const columns: ReportColumn[] = [
+    // QUI-543: same keys as the screen rows; money columns carry the totals
+    // row (footer `sum`), computed over the whole range by the service.
+    const sessionColumns: ReportColumn[] = [
       { key: 'opened_at', header: 'Apertura', type: 'date' },
       { key: 'closed_at', header: 'Cierre', type: 'date' },
       { key: 'register_name', header: 'Caja', type: 'text' },
@@ -1834,7 +1841,7 @@ export class AnalyticsController {
       { key: 'closed_by_name', header: 'Cerró', type: 'text' },
       { key: 'opening_amount', header: 'Monto Apertura', type: 'currency' },
       { key: 'total_sales', header: 'Ventas', type: 'currency' },
-      { key: 'total_expenses', header: 'Gastos', type: 'currency' },
+      { key: 'total_expenses', header: 'Salidas de caja', type: 'currency' },
       {
         key: 'expected_closing_amount',
         header: 'Cierre Esperado',
@@ -1848,9 +1855,31 @@ export class AnalyticsController {
       { key: 'difference', header: 'Diferencia', type: 'currency' },
       { key: 'status', header: 'Estado', type: 'text' },
     ];
+    const methodColumns: ReportColumn[] = [
+      { key: 'register_name', header: 'Caja', type: 'text' },
+      { key: 'opened_at', header: 'Apertura', type: 'date' },
+      { key: 'closed_at', header: 'Cierre', type: 'date' },
+      { key: 'opened_by_name', header: 'Abrió', type: 'text' },
+      { key: 'method', header: 'Método de pago', type: 'text' },
+      { key: 'method_count', header: 'Nº ventas', type: 'number' },
+      { key: 'method_total', header: 'Total método', type: 'currency' },
+    ];
 
     await this.emitReport(res, 'sesiones_caja', tz, [
-      this.toSheet('Sesiones de Caja', columns, rows, tz),
+      this.toSheet('Sesiones', sessionColumns, sessions, tz, {
+        register_name: 'TOTAL',
+        opening_amount: totals.opening_amount,
+        total_sales: totals.total_sales,
+        total_expenses: totals.total_expenses,
+        expected_closing_amount: totals.expected_closing_amount,
+        actual_closing_amount: totals.actual_closing_amount,
+        difference: totals.difference,
+      }),
+      this.toSheet('Detalle por método', methodColumns, methods, tz, {
+        register_name: 'TOTAL',
+        method_count: totals.method_count,
+        method_total: totals.method_total,
+      }),
     ]);
   }
 
