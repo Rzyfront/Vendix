@@ -246,17 +246,18 @@ export class PlanillasListComponent implements OnInit {
 
   readonly tableColumns: TableColumn[] = [
     {
-      // QUI-1025: número correlativo de la ruta (PLN…); antes decía «Ruta» igual
-      // que la columna del nombre y no se distinguían.
+      // Número correlativo de la ruta (PLN…). Distinto del código libre.
       key: 'route_number',
-      label: 'N.º ruta',
+      label: 'N° ruta',
       sortable: true,
       width: '140px',
       priority: 1,
     },
     {
+      // `route_code` es el código corto que el usuario captura como «Código de
+      // ruta» (p. ej. RI02), no el nombre.
       key: 'route_code',
-      label: 'Nombre',
+      label: 'Código',
       defaultValue: '—',
       priority: 3,
     },
