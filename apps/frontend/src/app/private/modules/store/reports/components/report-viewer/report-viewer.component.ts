@@ -21,6 +21,7 @@ import {
   ResponsiveDataViewComponent,
   IconComponent,
   StatsComponent,
+  EmptyStateComponent,
   TableColumn,
   ItemListCardConfig,
 } from '../../../../../../shared/components';
@@ -133,6 +134,8 @@ function formatStatValue(value: any, type: string): string | number {
  *
  * Layout canónico (alineado con `inventory-low-stock-by-supplier`):
  *   1. `<div class="space-y-6 w-full max-w-[1600px] mx-auto py-4">` — wrapper.
+ *      Con `isForbidden()` (403) el primer hijo es el aviso «Acceso restringido»
+ *      y se omiten stats, banners y cuerpo, que dependen de datos (QUI-699).
  *   2. `<div class="stats-container sticky top-0 z-20 bg-background md:static md:bg-transparent">`
  *      — strip de stats pegajoso en móvil, transparente en desktop.
  *   3. Banner de warning (cobertura de costo) — sibling del stats-container,
@@ -155,14 +158,36 @@ function formatStatValue(value: any, type: string): string | number {
     CardComponent,
     ResponsiveDataViewComponent,
     IconComponent,
+    EmptyStateComponent,
     RouterLink,
     OptionsDropdownComponent,
     DateRangeFilterComponent,
   ],
   template: `
     <div class="space-y-6 w-full max-w-[1600px] mx-auto py-4">
+      <!--
+        0. Sin permiso (403): el aviso es el primer bloque visible y no se
+        pintan tarjetas, avisos ni tabla que dependan de datos (QUI-699).
+      -->
+      @if (isForbidden()) {
+        <div
+          class="rounded-lg border border-border bg-surface"
+          role="alert"
+          data-testid="report-forbidden"
+        >
+          <app-empty-state
+            icon="shield-off"
+            iconColor="warning"
+            size="sm"
+            title="Acceso restringido"
+            description="No tienes permisos para ver este reporte. Pide a un administrador de la tienda que te dé acceso."
+            [showActionButton]="false"
+          />
+        </div>
+      }
+
       <!-- 1. Stats strip (sticky on mobile) -->
-      @if (statsCards().length > 0) {
+      @if (!isForbidden() && statsCards().length > 0) {
         <div class="stats-container sticky top-0 z-20 bg-background md:static md:bg-transparent">
           @for (stat of statsCards(); track stat.title) {
             <app-stats
@@ -177,7 +202,7 @@ function formatStatValue(value: any, type: string): string | number {
         </div>
       }
 
-      @if (report()?.id === 'tax-summary') {
+      @if (!isForbidden() && report()?.id === 'tax-summary') {
         <aside
           class="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
           role="note"
@@ -201,7 +226,7 @@ function formatStatValue(value: any, type: string): string | number {
         Sin padding propio: el wrapper space-y-6 ya separa bloques; los hijos
         cargan el "respiro" para que el icono y el texto no toquen los bordes.
       -->
-      @if (coverageWarning(); as warning) {
+      @if (!isForbidden() && coverageWarning(); as warning) {
         <div
           class="rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-800 flex items-start gap-2"
           role="alert"
@@ -214,7 +239,7 @@ function formatStatValue(value: any, type: string): string | number {
 
       <!-- 3. Data card — header con icono + título a la izquierda,
               controles (date-range + export) a la derecha. -->
-      <app-card shadow="none" [padding]="false" overflow="visible" customClasses="md:min-h-[400px]" [showHeader]="true">
+      <app-card shadow="none" [padding]="false" overflow="visible" [customClasses]="isForbidden() ? '' : 'md:min-h-[400px]'" [showHeader]="true">
         <div slot="header" class="results-header flex items-center justify-between gap-3 flex-wrap">
           <!-- Left: icon + heading -->
           <div class="flex items-center gap-2 min-w-0">
@@ -262,11 +287,7 @@ function formatStatValue(value: any, type: string): string | number {
         <!-- Body: data view (list / summary / nested). -->
         <div class="p-4 space-y-3">
           @if (isForbidden()) {
-            <div class="flex flex-col items-center justify-center py-20 text-text-secondary">
-              <app-icon name="shield-off" [size]="48" />
-              <p class="mt-4 text-sm font-medium">No tienes permisos para ver este reporte</p>
-              <p class="mt-1 text-xs text-text-tertiary">Contacta al administrador para obtener acceso</p>
-            </div>
+            <!-- Sin permiso no hay cuerpo: el aviso vive arriba (bloque 0). -->
           } @else if (report()?.type === 'nested') {
             <app-nested-report
               [data]="data()!"
