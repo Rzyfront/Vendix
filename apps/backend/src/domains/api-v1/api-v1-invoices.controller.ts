@@ -12,6 +12,15 @@ import {
   Res,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import {
+  ApiBearerAuth,
+  ApiBody,
+  ApiHeader,
+  ApiOperation,
+  ApiProduces,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import { ResponseService } from '@common/responses/response.service';
 import { Permissions } from '../auth/decorators/permissions.decorator';
 import { ApiKeyAuth } from '../store/integrations/api-keys/api-key-auth.decorator';
@@ -49,6 +58,17 @@ import {
 } from './fiscal/api-v1-fiscal.util';
 import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
 import { validateV1Body, validationError } from './fiscal/api-v1-validation';
+import {
+  DIAN_STATUS_EXAMPLE,
+  DIAN_STATUS_TEST_EXAMPLE,
+  ERROR_EXAMPLES,
+  INVOICE_REQUEST_EXAMPLE,
+  INVOICE_RESPONSE_EXAMPLE,
+  INVOICE_TEST_RESPONSE_EXAMPLE,
+  liveAndTest,
+  PDF_TEST_EXAMPLE,
+} from './openapi/api-v1-openapi.examples';
+import { ApiV1ErrorResponses, IDEMPOTENCY_HEADER } from './openapi/api-v1-openapi.decorators';
 
 const READ = 'invoicing:read';
 const WRITE = 'invoicing:write';
@@ -78,6 +98,9 @@ type V1Request = { apiKey?: ApiKeyPrincipal };
  * response shape, `test_` ids, and nothing stored, numbered nor sent
  * (`ApiV1TestModeService`). A live key never gets a simulation.
  */
+@ApiTags('Facturas')
+@ApiBearerAuth('api-key')
+@ApiV1ErrorResponses()
 @Controller('v1/invoices')
 @ApiKeyAuth()
 export class ApiV1InvoicesController {
@@ -109,6 +132,17 @@ export class ApiV1InvoicesController {
     });
   }
 
+  @ApiOperation({
+    summary: 'Emitir una factura electrónica de venta',
+    description:
+      'Crea la factura, la valida y la envía a la DIAN. El resultado del envío viaja en `emission`; si la DIAN la rechaza, la factura queda creada con su número. Con una llave de prueba (`vdx_test_…`) la respuesta es una simulación con la misma forma (`test: true`, número `PRUEBA-…`, CUFE `TEST…`): no se numera, no se guarda ni se envía a la DIAN. Scope: fiscal:documents:write.',
+  })
+  @ApiHeader(IDEMPOTENCY_HEADER)
+  @ApiBody({
+    schema: { type: 'object' },
+    examples: { factura: { summary: 'Factura de venta', value: INVOICE_REQUEST_EXAMPLE } },
+  })
+  @ApiResponse({ status: 201, description: 'Factura creada (y enviada a la DIAN), o simulada con llave de prueba.', content: { 'application/json': { examples: liveAndTest(INVOICE_RESPONSE_EXAMPLE, INVOICE_TEST_RESPONSE_EXAMPLE) } } })
   @Post()
   @Permissions(WRITE)
   @HttpCode(HttpStatus.CREATED)
@@ -185,6 +219,7 @@ export class ApiV1InvoicesController {
     );
   }
 
+  @ApiOperation({ summary: 'Listar facturas del comercio', description: 'Query: page, limit (máx. 100), status, date_from, date_to (YYYY-MM-DD).' })
   @Get()
   @Permissions(READ, WRITE)
   async list(@Req() req: V1Request, @Query() query: Record<string, unknown>) {
@@ -214,6 +249,8 @@ export class ApiV1InvoicesController {
     );
   }
 
+  @ApiOperation({ summary: 'Consultar una factura' })
+  @ApiResponse({ status: 200, content: { 'application/json': { examples: liveAndTest({ success: true, data: INVOICE_RESPONSE_EXAMPLE.data }, { success: true, data: INVOICE_TEST_RESPONSE_EXAMPLE.data }) } } })
   @Get(':id')
   @Permissions(READ, WRITE)
   async get(@Req() req: V1Request, @Param('id') rawId: string) {
@@ -228,6 +265,8 @@ export class ApiV1InvoicesController {
     return this.responseService.success(toV1Document(row));
   }
 
+  @ApiOperation({ summary: 'URL temporal del PDF de la factura' })
+  @ApiResponse({ status: 200, content: { 'application/json': { examples: liveAndTest({ success: true, data: { url: 'https://<almacenamiento>/factura-101.pdf?firma=<temporal>' } }, PDF_TEST_EXAMPLE) } } })
   @Get(':id/pdf')
   @Permissions(READ, WRITE)
   async getPdf(@Req() req: V1Request, @Param('id') rawId: string) {
@@ -244,6 +283,8 @@ export class ApiV1InvoicesController {
   }
 
   /** The signed UBL XML, as `application/xml`. */
+  @ApiOperation({ summary: 'XML UBL firmado de la factura', description: '409 API_V1_XML_NOT_AVAILABLE si aún no se ha enviado a la DIAN. Con llave de prueba: XML ficticio (sin firma) con un comentario de simulación.' })
+  @ApiProduces('application/xml')
   @Get(':id/xml')
   @Permissions(READ, WRITE)
   async getXml(
@@ -267,6 +308,8 @@ export class ApiV1InvoicesController {
    * DIAN); `?refresh=true` also asks the DIAN now by CUFE and adds its answer
    * in the fixed public shape `dian_response` (`V1DianResponse`).
    */
+  @ApiOperation({ summary: 'Estado DIAN (consulta periódica)', description: 'Estado guardado; con ?refresh=true también consulta la DIAN por CUFE. Con llave de prueba: estado simulado, nunca consulta la DIAN.' })
+  @ApiResponse({ status: 200, content: { 'application/json': { examples: liveAndTest(DIAN_STATUS_EXAMPLE, DIAN_STATUS_TEST_EXAMPLE) } } })
   @Get(':id/dian-status')
   @Permissions(READ, WRITE)
   async dianStatus(
@@ -295,6 +338,8 @@ export class ApiV1InvoicesController {
   }
 
   /** Sends the invoice (PDF + XML) by email to the given address. */
+  @ApiOperation({ summary: 'Enviar la factura por correo (PDF y XML)', description: 'Con llave de prueba no se envía ningún correo: respuesta simulada (`simulated: true`).' })
+  @ApiBody({ schema: { type: 'object' }, examples: { correo: { value: { email: 'facturas@cliente-ejemplo.co' } } } })
   @Post(':id/email')
   @Permissions(WRITE)
   @HttpCode(HttpStatus.OK)

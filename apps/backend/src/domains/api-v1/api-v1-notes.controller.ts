@@ -12,6 +12,15 @@ import {
   Res,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import {
+  ApiBearerAuth,
+  ApiBody,
+  ApiHeader,
+  ApiOperation,
+  ApiProduces,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import { ResponseService } from '@common/responses/response.service';
 import { Permissions } from '../auth/decorators/permissions.decorator';
 import { ApiKeyAuth } from '../store/integrations/api-keys/api-key-auth.decorator';
@@ -22,6 +31,18 @@ import { requireV1IdempotencyKey } from './fiscal/api-v1-idempotency.service';
 import { ApiV1NotesService, V1NoteKind } from './fiscal/api-v1-notes.service';
 import { parseLiveId, principalOf } from './fiscal/api-v1-fiscal.util';
 import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
+import {
+  CREDIT_NOTE_REQUEST_EXAMPLE,
+  CREDIT_NOTE_RESPONSE_EXAMPLE,
+  CREDIT_NOTE_TEST_REQUEST_EXAMPLE,
+  CREDIT_NOTE_TEST_RESPONSE_EXAMPLE,
+  DEBIT_NOTE_REQUEST_EXAMPLE,
+  DEBIT_NOTE_RESPONSE_EXAMPLE,
+  DEBIT_NOTE_TEST_REQUEST_EXAMPLE,
+  DEBIT_NOTE_TEST_RESPONSE_EXAMPLE,
+  liveAndTest,
+} from './openapi/api-v1-openapi.examples';
+import { ApiV1ErrorResponses, IDEMPOTENCY_HEADER } from './openapi/api-v1-openapi.decorators';
 
 const READ = 'invoicing:read';
 const WRITE = 'invoicing:write';
@@ -119,6 +140,9 @@ abstract class ApiV1NotesControllerBase {
  * `/api/v1/credit-notes`: credit notes of an invoice of the key's store (S8,
  * I5). Creation = create + issue (validate + send to the DIAN).
  */
+@ApiTags('Notas crédito')
+@ApiBearerAuth('api-key')
+@ApiV1ErrorResponses()
 @Controller('v1/credit-notes')
 @ApiKeyAuth()
 export class ApiV1CreditNotesController extends ApiV1NotesControllerBase {
@@ -134,6 +158,10 @@ export class ApiV1CreditNotesController extends ApiV1NotesControllerBase {
     super(notes, documents, pdf, testMode, responseService);
   }
 
+  @ApiOperation({ summary: 'Emitir una nota crédito', description: 'Sobre una factura del mismo comercio (related_invoice_id). Crea la nota, la valida y la envía a la DIAN; el resultado viaja en `emission`. Con llave de prueba se emite sobre una factura simulada (`related_invoice_id: "test_…"`) y la respuesta es una simulación (`test: true`, número `PRUEBA-…`): no se numera, no se guarda ni se envía. Scope: fiscal:documents:write.' })
+  @ApiHeader(IDEMPOTENCY_HEADER)
+  @ApiBody({ schema: { type: 'object' }, examples: { nota: { summary: 'Nota crédito', value: CREDIT_NOTE_REQUEST_EXAMPLE }, nota_prueba: { summary: 'Nota crédito con llave de prueba', value: CREDIT_NOTE_TEST_REQUEST_EXAMPLE } } })
+  @ApiResponse({ status: 201, content: { 'application/json': { examples: liveAndTest(CREDIT_NOTE_RESPONSE_EXAMPLE, CREDIT_NOTE_TEST_RESPONSE_EXAMPLE) } } })
   @Post()
   @Permissions(WRITE)
   @HttpCode(HttpStatus.CREATED)
@@ -145,24 +173,29 @@ export class ApiV1CreditNotesController extends ApiV1NotesControllerBase {
     return this.doCreate(req, body, key);
   }
 
+  @ApiOperation({ summary: 'Listar notas crédito del comercio', description: 'Query: page, limit (máx. 100), status, date_from, date_to.' })
   @Get()
   @Permissions(READ, WRITE)
   list(@Req() req: V1Request, @Query() query: Record<string, unknown>) {
     return this.doList(req, query);
   }
 
+  @ApiOperation({ summary: 'Consultar una nota crédito' })
   @Get(':id')
   @Permissions(READ, WRITE)
   get(@Req() req: V1Request, @Param('id') id: string) {
     return this.doGet(req, id);
   }
 
+  @ApiOperation({ summary: 'URL temporal del PDF de la nota crédito' })
   @Get(':id/pdf')
   @Permissions(READ, WRITE)
   getPdf(@Req() req: V1Request, @Param('id') id: string) {
     return this.doPdf(req, id);
   }
 
+  @ApiOperation({ summary: 'XML UBL firmado de la nota crédito' })
+  @ApiProduces('application/xml')
   @Get(':id/xml')
   @Permissions(READ, WRITE)
   getXml(
@@ -178,6 +211,9 @@ export class ApiV1CreditNotesController extends ApiV1NotesControllerBase {
  * `/api/v1/debit-notes`: debit notes of an invoice of the key's store (S8,
  * I5). Creation = create + issue (validate + send to the DIAN).
  */
+@ApiTags('Notas débito')
+@ApiBearerAuth('api-key')
+@ApiV1ErrorResponses()
 @Controller('v1/debit-notes')
 @ApiKeyAuth()
 export class ApiV1DebitNotesController extends ApiV1NotesControllerBase {
@@ -193,6 +229,10 @@ export class ApiV1DebitNotesController extends ApiV1NotesControllerBase {
     super(notes, documents, pdf, testMode, responseService);
   }
 
+  @ApiOperation({ summary: 'Emitir una nota débito', description: 'Sobre una factura del mismo comercio (related_invoice_id). Crea la nota, la valida y la envía a la DIAN; el resultado viaja en `emission`. Con llave de prueba se emite sobre una factura simulada (`related_invoice_id: "test_…"`) y la respuesta es una simulación (`test: true`, número `PRUEBA-…`): no se numera, no se guarda ni se envía. Scope: fiscal:documents:write.' })
+  @ApiHeader(IDEMPOTENCY_HEADER)
+  @ApiBody({ schema: { type: 'object' }, examples: { nota: { summary: 'Nota débito', value: DEBIT_NOTE_REQUEST_EXAMPLE }, nota_prueba: { summary: 'Nota débito con llave de prueba', value: DEBIT_NOTE_TEST_REQUEST_EXAMPLE } } })
+  @ApiResponse({ status: 201, content: { 'application/json': { examples: liveAndTest(DEBIT_NOTE_RESPONSE_EXAMPLE, DEBIT_NOTE_TEST_RESPONSE_EXAMPLE) } } })
   @Post()
   @Permissions(WRITE)
   @HttpCode(HttpStatus.CREATED)
@@ -204,24 +244,29 @@ export class ApiV1DebitNotesController extends ApiV1NotesControllerBase {
     return this.doCreate(req, body, key);
   }
 
+  @ApiOperation({ summary: 'Listar notas débito del comercio', description: 'Query: page, limit (máx. 100), status, date_from, date_to.' })
   @Get()
   @Permissions(READ, WRITE)
   list(@Req() req: V1Request, @Query() query: Record<string, unknown>) {
     return this.doList(req, query);
   }
 
+  @ApiOperation({ summary: 'Consultar una nota débito' })
   @Get(':id')
   @Permissions(READ, WRITE)
   get(@Req() req: V1Request, @Param('id') id: string) {
     return this.doGet(req, id);
   }
 
+  @ApiOperation({ summary: 'URL temporal del PDF de la nota débito' })
   @Get(':id/pdf')
   @Permissions(READ, WRITE)
   getPdf(@Req() req: V1Request, @Param('id') id: string) {
     return this.doPdf(req, id);
   }
 
+  @ApiOperation({ summary: 'XML UBL firmado de la nota débito' })
+  @ApiProduces('application/xml')
   @Get(':id/xml')
   @Permissions(READ, WRITE)
   getXml(
