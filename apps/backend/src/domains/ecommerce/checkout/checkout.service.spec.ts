@@ -1562,7 +1562,7 @@ describe('CheckoutService - promotions and coupons', () => {
       await expect(
         service.checkout({
           payment_method_id: 7,
-          items: [{ product_id: OPEN_SERVICE_ID, quantity: 1 }],
+          items: [{ product_id: OPEN_SERVICE_ID, quantity: 2 }],
           bookings: [openBooking, { ...openBooking, start_time: '11:00', end_time: '12:00' }],
         } as any),
       ).rejects.toMatchObject({
@@ -1794,7 +1794,7 @@ describe('CheckoutService - promotions and coupons', () => {
       });
     });
 
-    it('two bookings without station are both created and linked to the order', async () => {
+    it('two bookings without station for two cart units are both created and linked to the order', async () => {
       mockServiceProducts();
       const { reservations } = mockBookingLinking();
       reservations.create.mockResolvedValue({ id: 56 });
@@ -1808,12 +1808,111 @@ describe('CheckoutService - promotions and coupons', () => {
 
       const result: any = await service.checkout({
         payment_method_id: 7,
-        items: [{ product_id: OPEN_SERVICE_ID, quantity: 1 }],
+        items: [{ product_id: OPEN_SERVICE_ID, quantity: 2 }],
         bookings: [openBooking, openBooking],
       } as any);
 
       expect(result.order_id).toBe(1);
       expect(prisma.orders.create).toHaveBeenCalledTimes(1);
+    });
+
+    describe('release #1519 NO-GO P0-1 — every booking needs its cart unit', () => {
+      const planBooking = { product_id: OPEN_SERVICE_ID, date: '2026-11-02', pax_adults: 10, pax_children: 0, departure_id: 9 };
+
+      it('a plan booking without the plan in the cart is rejected before any seat, guest, order or payment', async () => {
+        jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined);
+        storePrisma.store_settings.findUnique.mockResolvedValue({
+          settings: { ecommerce: { checkout: { allow_guest_booking: true } } },
+        });
+        mockPlanProduct();
+        const { reservations, linkBookings } = mockBookingLinking();
+        mockOrderCreate(10000);
+        const resolveGuest = (service as any).customersService.resolveGuestCustomerForCheckout;
+
+        await expect(
+          service.checkout({
+            payment_method_id: 7,
+            items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+            bookings: [planBooking],
+            guest_customer: { first_name: 'Ana', email: 'ana@example.com' },
+          } as any),
+        ).rejects.toMatchObject({ errorCode: 'SERVICE_BOOKING_001', status: 409 });
+
+        expect(reservations.create).not.toHaveBeenCalled();
+        expect(servicePlans.resolveBooking).not.toHaveBeenCalled();
+        expect(resolveGuest).not.toHaveBeenCalled();
+        expect(prisma.orders.create).not.toHaveBeenCalled();
+        expect(prisma.payments.create).not.toHaveBeenCalled();
+        expect(linkBookings).not.toHaveBeenCalled();
+      });
+
+      it('a booking of a normal service without station that is not in the cart is rejected', async () => {
+        mockServiceProducts();
+        const { reservations } = mockBookingLinking();
+        mockOrderCreate(10000);
+
+        await expect(
+          service.checkout({
+            payment_method_id: 7,
+            items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+            bookings: [{ product_id: OPEN_SERVICE_ID, date: '2026-11-02', start_time: '09:00', end_time: '10:00' }],
+          } as any),
+        ).rejects.toMatchObject({ errorCode: 'SERVICE_BOOKING_001' });
+        expect(reservations.create).not.toHaveBeenCalled();
+        expect(prisma.orders.create).not.toHaveBeenCalled();
+      });
+
+      it('more bookings than cart units of a service without station are rejected', async () => {
+        mockServiceProducts();
+        const { reservations } = mockBookingLinking();
+        mockOrderCreate(10000);
+        const openBooking = { product_id: OPEN_SERVICE_ID, date: '2026-11-02', start_time: '09:00', end_time: '10:00' };
+
+        await expect(
+          service.checkout({
+            payment_method_id: 7,
+            items: [{ product_id: OPEN_SERVICE_ID, quantity: 1 }],
+            bookings: [openBooking, { ...openBooking, start_time: '11:00', end_time: '12:00' }],
+          } as any),
+        ).rejects.toMatchObject({ errorCode: 'SERVICE_BOOKING_001' });
+        expect(reservations.create).not.toHaveBeenCalled();
+        expect(prisma.orders.create).not.toHaveBeenCalled();
+      });
+
+      it('a booking of another variant than the cart line is rejected', async () => {
+        mockPlanProduct();
+        const { reservations } = mockBookingLinking();
+        mockOrderCreate(10000);
+
+        await expect(
+          service.checkout({
+            payment_method_id: 7,
+            items: [{ product_id: OPEN_SERVICE_ID, quantity: 1 }],
+            bookings: [{ ...planBooking, product_variant_id: 55 }],
+          } as any),
+        ).rejects.toMatchObject({ errorCode: 'SERVICE_BOOKING_001' });
+        expect(reservations.create).not.toHaveBeenCalled();
+        expect(prisma.orders.create).not.toHaveBeenCalled();
+      });
+
+      it('the plan in the cart with its booking still books and charges it', async () => {
+        mockPlanProduct();
+        const { reservations, linkBookings } = mockBookingLinking();
+        reservations.create.mockResolvedValue({ id: 71 });
+        mockOrderCreate(3400000);
+        servicePlans.resolveBooking.mockResolvedValue(planResolution);
+
+        const result: any = await service.checkout({
+          payment_method_id: 7,
+          items: [{ product_id: OPEN_SERVICE_ID, quantity: 1 }],
+          bookings: [{ product_id: OPEN_SERVICE_ID, date: '2026-11-02', pax_adults: 4, pax_children: 0 }],
+        } as any);
+
+        expect(result.order_id).toBe(1);
+        expect(reservations.create).toHaveBeenCalledTimes(1);
+        expect(Number(prisma.orders.create.mock.calls[0][0].data.order_items.create[0].total_price)).toBe(3400000);
+        expect(linkBookings).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 71, store_id: 1, order_id: null } }));
+      });
     });
 
     it('booking extra CON estación aborta con SERVICE_BOOKING_001', async () => {
