@@ -11,6 +11,7 @@ import {
 import { PosProductService } from './pos-product.service';
 import { PosApiService } from './pos-api.service';
 import { PosSaleUnitService } from './pos-sale-unit.service';
+import { isMeasurableLine } from '../utils/line-units.util';
 import { PriceResolverService } from '../../../../../shared/services/pricing';
 import { PriceTierCacheService } from '../../price-tiers/services/price-tier-cache.service';
 import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
@@ -1478,6 +1479,73 @@ describe('PosCartService — precio con impuesto incluido al repetir producto', 
         expect(state.items[0].stock_units_per_sale_unit).toBeNull();
         expect(state.items[0].price_unit_code).toBeNull();
         done();
+      });
+  });
+
+  // QUI-1080 ronda 2 (15A) — la línea anota la DIMENSIÓN de su unidad: solo
+  // las medibles (peso, longitud, volumen) usan el botón de unidad.
+  const withStockDimension = (dimension: string) => {
+    (service as any).saleUnitService = {
+      configFor: () => ({
+        priceUnitQuantity: 1,
+        unitsPerCapture: 1,
+        captureUnit: null,
+        stockUnit: { id: 1, code: 'x', name: 'x', dimension, factorToBase: 1 },
+      }),
+    };
+  };
+
+  it('15A: 300 g pesados anotan dimensión mass y la línea es medible (botón)', (done) => {
+    withStockDimension('mass');
+    service
+      .addToCart({
+        product: inclusiveProduct(),
+        quantity: 300,
+        sale_unit_override: {
+          code: 'kg',
+          stock_units_per_sale_unit: 1000,
+          price_unit_code: 'kg',
+        },
+      })
+      .subscribe((state) => {
+        expect(state.items[0].sale_unit_dimension).toBe('mass');
+        expect(isMeasurableLine(state.items[0])).toBe(true);
+        done();
+      });
+  });
+
+  it('P2: reeditar a «und» un producto con unidad adicional conserva los +/-', (done) => {
+    withStockDimension('count');
+    service
+      .addToCart({
+        product: inclusiveProduct(),
+        quantity: 12,
+        sale_unit_override: {
+          code: 'caja',
+          stock_units_per_sale_unit: 12,
+          price_unit_code: 'und',
+        },
+      })
+      .subscribe((added) => {
+        const itemId = added.items[0].id;
+        expect(isMeasurableLine(added.items[0])).toBe(false);
+        service
+          .updateCartItem({
+            itemId,
+            quantity: 5,
+            sale_unit_code: 'und',
+            stock_units_per_sale_unit: 1,
+            price_unit_code: 'und',
+          })
+          .subscribe((state) => {
+            const line = state.items[0];
+            expect(line.sale_unit_code).toBe('und');
+            expect(line.sale_unit_dimension).toBe('count');
+            expect(isMeasurableLine(line)).toBe(false);
+            // Totales sin cambio: 5 unidades al precio de siempre.
+            expect(line.totalPrice).toBe(line.finalPrice * 5);
+            done();
+          });
       });
   });
 });
