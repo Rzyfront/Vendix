@@ -4,6 +4,7 @@ import { Cache } from 'cache-manager';
 import { Request, Response, NextFunction } from 'express';
 import { PublicDomainsService } from '../../domains/public/domains/public-domains.service';
 import { redactSensitiveRoute } from '../utils/sensitive-route.util';
+import { resolveTenantHostname } from '../utils/tenant-hostname.util';
 
 /**
  * D.3 (F-042) — Entero positivo estricto: solo dígitos (sin `+`, `-`, `.`,
@@ -123,25 +124,20 @@ export class DomainResolverMiddleware implements NestMiddleware {
   }
 
   /**
-   * INVERTED precedence — known debt, tracked by QUI-569.
+   * Tenant hostname for the hostname-based fallback (priority 2).
    *
-   * The correct behaviour is `resolveTenantHostname()` from
-   * `@common/utils/tenant-hostname.util`: the viewer `Host` wins and
-   * `x-forwarded-host` is consulted ONLY when `Host` is the API's own hostname.
-   * Here it is still the other way round — the forwarded header always wins —
-   * and in production CloudFront `E1I27OYFJX7VYJ` injects a FIXED
-   * `X-Forwarded-Host: vendix.online` on the `vendix-backend-api` origin.
+   * Delegates to `resolveTenantHostname()` — the single source of truth shared
+   * with the `main.ts` handlers (QUI-564, QUI-569): the viewer `Host` wins and
+   * `x-forwarded-host` is consulted ONLY when `Host` is one of the API's own
+   * hostnames (`API_HOSTS`). This matters because the production CloudFront
+   * distribution injects a FIXED `X-Forwarded-Host: vendix.online` on the API
+   * origin; letting it win would resolve — and cache under `domain:<hostname>`
+   * for 300 s — the wrong tenant, feeding the scoped Prisma services.
    *
-   * Deliberately NOT fixed alongside QUI-564: the `domain_context` produced here
-   * feeds the scoped Prisma services, so flipping the precedence is a
-   * multi-tenant isolation change rather than an SEO one and needs its own
-   * verification pass. It does not misfire today because this middleware only
-   * runs on `/ecommerce/` routes and `api.vendix.online` resolves straight to
-   * the EC2 instance via Route53, never through CloudFront.
+   * The result is normalized (lowercase, no port, first hop) and falls back to
+   * `DomainConfigService.getBaseDomain()` when no usable header is present.
    */
   private extractHostname(req: Request): string {
-    const forwarded_host = req.headers['x-forwarded-host'] as string; // host-audit:ignore QUI-569
-    const host = req.headers['host'] as string; // host-audit:ignore QUI-569
-    return forwarded_host || host || 'localhost';
+    return resolveTenantHostname(req);
   }
 }
