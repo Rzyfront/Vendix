@@ -116,6 +116,29 @@ describe('Organization StoresService.update · slug (QUI-1003)', () => {
     );
   });
 
+  it('slug viejo fuera de formato y sin cambios: el resto del guardado pasa', async () => {
+    prisma.stores.findUnique.mockResolvedValue({
+      id: STORE_ID,
+      organization_id: ORG_ID,
+      slug: 'Tienda_Vieja',
+    });
+
+    await expect(
+      service.update(STORE_ID, {
+        slug: 'Tienda_Vieja',
+        name: 'Tienda Renombrada',
+      } as any),
+    ).resolves.toBeDefined();
+
+    expect(prisma.stores.findFirst).not.toHaveBeenCalled();
+    expect(prisma.stores.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ name: 'Tienda Renombrada' }),
+      }),
+    );
+    expect(prisma.stores.update.mock.calls[0][0].data.slug).toBeUndefined();
+  });
+
   it('cambiar el slug no toca ningún dominio', async () => {
     await service.update(STORE_ID, { slug: 'tienda-nueva' } as any);
 

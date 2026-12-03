@@ -4,6 +4,7 @@ import {
   Patch,
   Post,
   Body,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
@@ -15,6 +16,7 @@ import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { IsString } from 'class-validator';
 import { RequestContextService } from '@common/context/request-context.service';
 import { UpdateStoreFiscalDataDto } from './dto/update-store-fiscal-data.dto';
+import { StoreSlugAvailabilityQueryDto } from '@common/dto/store-slug-availability-query.dto';
 
 export class ApplyTemplateDto {
   @IsString()
@@ -71,6 +73,18 @@ export class SettingsController {
       isAdmin,
       canBypass: isAdmin,
     });
+  }
+
+  // QUI-1003 — mismo permiso que el guardado que escribe el slug. La tienda
+  // que se excluye es siempre la del contexto (`exclude_store_id` se ignora).
+  @Get('slug-availability')
+  @Permissions('store:settings:update')
+  @ApiOperation({ summary: 'Check if a store slug is available' })
+  async slugAvailability(@Query() query: StoreSlugAvailabilityQueryDto) {
+    const result = await this.settingsService.checkStoreSlugAvailability(
+      query.slug,
+    );
+    return this.responseService.success(result);
   }
 
   @Patch()

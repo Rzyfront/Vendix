@@ -129,6 +129,26 @@ describe('SettingsService.updateSettings · general.slug (QUI-1003)', () => {
     expect(prisma.stores.update).not.toHaveBeenCalled();
   });
 
+  it('slug viejo fuera de formato y sin cambios: el resto de General se guarda', async () => {
+    prisma.stores.findUnique.mockResolvedValue({
+      slug: 'Tienda_Vieja',
+      organization_id: ORG_ID,
+    });
+
+    await expect(
+      service.updateSettings({
+        general: { slug: 'Tienda_Vieja', timezone: 'America/Lima' },
+      }),
+    ).resolves.toBeDefined();
+
+    expect(scopeless.stores.findFirst).not.toHaveBeenCalled();
+    for (const [args] of prisma.stores.update.mock.calls) {
+      expect(args.data.slug).toBeUndefined();
+    }
+    const saved = prisma.store_settings.upsert.mock.calls[0][0].update.settings;
+    expect(saved.general.timezone).toBe('America/Lima');
+  });
+
   it('cambiar el slug no toca ningún dominio', async () => {
     await service.updateSettings({ general: { slug: 'tienda-nueva' } });
 
@@ -174,5 +194,80 @@ describe('SettingsService.updateSettings · general.slug (QUI-1003)', () => {
       ([, , , , newValues]) => newValues && 'slug' in newValues,
     );
     expect(slugRows).toHaveLength(0);
+  });
+});
+
+describe('SettingsService.checkStoreSlugAvailability (QUI-1003 r2)', () => {
+  const STORE_ID = 7;
+  const ORG_ID = 3;
+
+  let prisma: any;
+  let scopeless: any;
+  let service: SettingsService;
+
+  beforeEach(() => {
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ store_id: STORE_ID, user_id: 15 } as any);
+
+    scopeless = { stores: { findFirst: jest.fn().mockResolvedValue(null) } };
+    prisma = {
+      withoutScope: jest.fn(() => scopeless),
+      stores: {
+        findUnique: jest.fn().mockResolvedValue({ organization_id: ORG_ID }),
+      },
+    };
+    service = new SettingsService(
+      prisma,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('disponible: consulta la organización excluyendo la tienda del contexto', async () => {
+    await expect(
+      service.checkStoreSlugAvailability('tienda-nueva'),
+    ).resolves.toEqual({ available: true });
+
+    expect(scopeless.stores.findFirst).toHaveBeenCalledWith({
+      where: {
+        organization_id: ORG_ID,
+        slug: 'tienda-nueva',
+        id: { not: STORE_ID },
+      },
+      select: { id: true },
+    });
+  });
+
+  it('ocupado por otra tienda de la organización', async () => {
+    scopeless.stores.findFirst.mockResolvedValue({ id: 9 });
+
+    await expect(
+      service.checkStoreSlugAvailability('tienda-sur'),
+    ).resolves.toEqual({ available: false, reason: 'taken' });
+  });
+
+  it('formato inválido: no disponible sin consultar la base', async () => {
+    await expect(
+      service.checkStoreSlugAvailability('Tienda Sur'),
+    ).resolves.toEqual({ available: false, reason: 'invalid' });
+    expect(scopeless.stores.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('sin tienda en el contexto: STORE_CONTEXT_001', async () => {
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({} as any);
+
+    await expect(
+      service.checkStoreSlugAvailability('tienda-nueva'),
+    ).rejects.toMatchObject({ errorCode: ErrorCodes.STORE_CONTEXT_001.code });
   });
 });

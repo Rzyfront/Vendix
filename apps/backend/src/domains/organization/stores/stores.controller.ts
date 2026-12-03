@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { ResponseService } from '@common/responses/response.service';
 import { ErrorCodes } from '@common/errors';
+import { StoreSlugAvailabilityQueryDto } from '@common/dto/store-slug-availability-query.dto';
 import { StoresService } from './stores.service';
 import {
   CreateStoreDto,
@@ -46,6 +47,13 @@ export class StoresController {
       const store = await this.storesService.create(createStoreDto);
       return this.responseService.created(store, 'Tienda creada exitosamente');
     } catch (error) {
+      // QUI-1003 — slug inválido o en uso: llevan su `error_code` y su status.
+      if (
+        error?.errorCode === ErrorCodes.STORE_SLUG_TAKEN.code ||
+        error?.errorCode === ErrorCodes.STORE_SLUG_INVALID.code
+      ) {
+        throw error;
+      }
       if (error.code === 'P2002') {
         return this.responseService.conflict(
           'La tienda ya existe en esta organización',
@@ -86,6 +94,18 @@ export class StoresController {
         error.message,
       );
     }
+  }
+
+  // QUI-1003 — declarado antes de `:id` para que el segmento literal gane la
+  // ruta. Mismos permisos que crear o editar la tienda (basta uno).
+  @Get('slug-availability')
+  @Permissions('organization:stores:create', 'organization:stores:update')
+  async slugAvailability(@Query() query: StoreSlugAvailabilityQueryDto) {
+    const result = await this.storesService.checkSlugAvailability(
+      query.slug,
+      query.exclude_store_id,
+    );
+    return this.responseService.success(result);
   }
 
   @Get('check-code')

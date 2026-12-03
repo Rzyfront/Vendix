@@ -33,7 +33,9 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { StoreSettings } from '../../store/settings/interfaces/store-settings.interface';
 import { StoreBootstrapHelper } from '@common/helpers/store-bootstrap.helper';
 import {
+  StoreSlugAvailability,
   assertStoreSlugAvailable,
+  checkStoreSlugAvailability,
   isStoreSlugUniqueViolation,
 } from '@common/helpers/store-slug.helper';
 import { SubscriptionTrialService } from '../../store/subscriptions/services/subscription-trial.service';
@@ -71,6 +73,33 @@ export class StoresService {
     return !!store;
   }
 
+  /**
+   * QUI-1003 — disponibilidad en vivo del slug para los modales «Nueva tienda»
+   * y «Editar Tienda» de la organización. `excludeStoreId` sólo aplica a una
+   * tienda de esta organización (el cliente es scoped): un id ajeno se ignora,
+   * así que su slug cuenta como ocupado igual que el de cualquier otra tienda.
+   */
+  async checkSlugAvailability(
+    slug: string,
+    excludeStoreId?: number,
+  ): Promise<StoreSlugAvailability> {
+    const organization_id = RequestContextService.getOrganizationId();
+    if (!organization_id) {
+      throw new BadRequestException('Organization context is required');
+    }
+    const visible = excludeStoreId
+      ? await this.prisma.stores.findFirst({
+          where: { id: excludeStoreId },
+          select: { id: true },
+        })
+      : null;
+    return checkStoreSlugAvailability(this.prisma.stores, {
+      organization_id,
+      store_id: visible ? excludeStoreId : undefined,
+      slug,
+    });
+  }
+
   async create(createStoreDto: CreateStoreDto) {
     // Obtener organization_id del contexto
     const organization_id = RequestContextService.getOrganizationId();
@@ -80,18 +109,32 @@ export class StoresService {
       throw new BadRequestException('Organization context is required');
     }
 
-    const slug = slugify(createStoreDto.name, { lower: true, strict: true });
+    // QUI-1003 — el modal «Nueva tienda» pide el slug y lo verifica antes de
+    // crear; aquí se vuelve a validar (formato + unicidad por organización) y se
+    // usa ese, no uno derivado del nombre. Sin slug, se deriva del nombre.
+    let slug: string;
+    if (
+      typeof createStoreDto.slug === 'string' &&
+      createStoreDto.slug.trim() !== ''
+    ) {
+      slug = await assertStoreSlugAvailable(this.prisma.stores, {
+        organization_id,
+        slug: createStoreDto.slug,
+      });
+    } else {
+      slug = slugify(createStoreDto.name, { lower: true, strict: true });
 
-    // Pre-check for slug conflict so we surface a clear error before the
-    // transaction opens. The helper also re-checks via P2002 as a safety
-    // net inside the atomic section.
-    const existingStore = await this.prisma.stores.findFirst({
-      where: { slug },
-    });
-    if (existingStore) {
-      throw new ConflictException(
-        'Store slug already exists in this organization',
-      );
+      // Pre-check for slug conflict so we surface a clear error before the
+      // transaction opens. The helper also re-checks via P2002 as a safety
+      // net inside the atomic section.
+      const existingStore = await this.prisma.stores.findFirst({
+        where: { slug },
+      });
+      if (existingStore) {
+        throw new ConflictException(
+          'Store slug already exists in this organization',
+        );
+      }
     }
 
     // Extract settings, address and operating_hours from DTO and remove from main store data

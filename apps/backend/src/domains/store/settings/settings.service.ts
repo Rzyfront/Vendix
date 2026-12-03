@@ -23,7 +23,9 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { S3Service } from '@common/services/s3.service';
 import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import {
+  StoreSlugAvailability,
   assertStoreSlugAvailable,
+  checkStoreSlugAvailability,
   isStoreSlugUniqueViolation,
 } from '@common/helpers/store-slug.helper';
 import { PwaCacheService } from '@common/services/pwa-cache.service';
@@ -490,6 +492,34 @@ export class SettingsService {
         favicon_url: signedFaviconUrl,
       },
     };
+  }
+
+  /**
+   * QUI-1003 — disponibilidad en vivo del slug para Configuración → General.
+   * Misma regla que el guardado (`validateStoreSlugChange`): formato y
+   * unicidad por organización, excluyendo la tienda del contexto (su propio
+   * slug cuenta como disponible). La unicidad se consulta sin el scope de
+   * tienda porque el índice es `(organization_id, slug)`.
+   */
+  async checkStoreSlugAvailability(
+    slug: string,
+  ): Promise<StoreSlugAvailability> {
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (!store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    const store = await this.prisma.stores.findUnique({
+      where: { id: store_id },
+      select: { organization_id: true },
+    });
+    if (!store) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    return checkStoreSlugAvailability(this.prisma.withoutScope().stores, {
+      organization_id: store.organization_id,
+      store_id,
+      slug,
+    });
   }
 
   /**

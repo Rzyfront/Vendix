@@ -1,6 +1,7 @@
 import { ErrorCodes } from '../errors';
 import {
   assertStoreSlugAvailable,
+  checkStoreSlugAvailability,
   isStoreSlugUniqueViolation,
 } from './store-slug.helper';
 import { withoutStoreFolderSlugs } from './s3-path.helper';
@@ -9,6 +10,37 @@ import { withoutStoreFolderSlugs } from './s3-path.helper';
  * QUI-1003 — validación compartida del slug al editar una tienda (desde la
  * organización y desde Configuración → General de la tienda).
  */
+describe('checkStoreSlugAvailability (QUI-1003 r2)', () => {
+  it('sin store_id (crear) no excluye ninguna tienda', async () => {
+    const stores = { findFirst: jest.fn().mockResolvedValue(null) };
+
+    await expect(
+      checkStoreSlugAvailability(stores, { organization_id: 3, slug: 'nueva' }),
+    ).resolves.toEqual({ available: true });
+    expect(stores.findFirst).toHaveBeenCalledWith({
+      where: { organization_id: 3, slug: 'nueva' },
+      select: { id: true },
+    });
+  });
+
+  it('ocupado → reason taken; formato inválido → reason invalid', async () => {
+    const taken = { findFirst: jest.fn().mockResolvedValue({ id: 9 }) };
+    await expect(
+      checkStoreSlugAvailability(taken, {
+        organization_id: 3,
+        store_id: 7,
+        slug: 'sur',
+      }),
+    ).resolves.toEqual({ available: false, reason: 'taken' });
+
+    const unused = { findFirst: jest.fn() };
+    await expect(
+      checkStoreSlugAvailability(unused, { organization_id: 3, slug: 'Sur' }),
+    ).resolves.toEqual({ available: false, reason: 'invalid' });
+    expect(unused.findFirst).not.toHaveBeenCalled();
+  });
+});
+
 describe('assertStoreSlugAvailable (QUI-1003)', () => {
   const params = { organization_id: 3, store_id: 7 };
 

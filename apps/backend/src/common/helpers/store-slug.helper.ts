@@ -19,41 +19,77 @@ export interface StoreSlugLookup {
   }): Promise<{ id: number } | null>;
 }
 
+/** Respuesta de `GET .../slug-availability` (mismo contrato que el username). */
+export interface StoreSlugAvailability {
+  available: boolean;
+  reason?: 'taken' | 'invalid';
+}
+
+interface StoreSlugCheckParams {
+  organization_id: number;
+  /** Tienda que se edita: su propio slug no cuenta como ocupado. */
+  store_id?: number;
+  slug: unknown;
+}
+
+function normalizeStoreSlug(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function isStoreSlugFormatValid(slug: string): boolean {
+  return (
+    slug.length >= STORE_SLUG_MIN_LENGTH &&
+    slug.length <= STORE_SLUG_MAX_LENGTH &&
+    STORE_SLUG_PATTERN.test(slug)
+  );
+}
+
+/**
+ * Comprueba, sin escribir ni lanzar, si el slug tiene el formato válido y si
+ * ninguna OTRA tienda de la misma organización lo usa
+ * (`@@unique([organization_id, slug])`). La usan los endpoints de
+ * disponibilidad y el guardado (vía `assertStoreSlugAvailable`), para que lo
+ * que el formulario anuncia como «Disponible» sea exactamente lo que se acepta.
+ */
+export async function checkStoreSlugAvailability(
+  stores: StoreSlugLookup,
+  params: StoreSlugCheckParams,
+): Promise<StoreSlugAvailability> {
+  const slug = normalizeStoreSlug(params.slug);
+  if (!isStoreSlugFormatValid(slug)) {
+    return { available: false, reason: 'invalid' };
+  }
+
+  const where: Record<string, unknown> = {
+    organization_id: params.organization_id,
+    slug,
+  };
+  if (params.store_id !== undefined) {
+    where.id = { not: params.store_id };
+  }
+  const taken = await stores.findFirst({ where, select: { id: true } });
+  return taken ? { available: false, reason: 'taken' } : { available: true };
+}
+
 /**
  * Valida el formato del slug y que ninguna OTRA tienda de la misma
- * organización lo use (`@@unique([organization_id, slug])`). Devuelve el slug
- * recortado, listo para guardar.
+ * organización lo use. Devuelve el slug recortado, listo para guardar.
  *
  * Lanza `STORE_SLUG_INVALID` (400) o `STORE_SLUG_TAKEN` (409) antes de que se
  * escriba nada, para que el panel muestre un error claro en vez de un P2002.
  */
 export async function assertStoreSlugAvailable(
   stores: StoreSlugLookup,
-  params: { organization_id: number; store_id: number; slug: unknown },
+  params: StoreSlugCheckParams,
 ): Promise<string> {
-  const slug = typeof params.slug === 'string' ? params.slug.trim() : '';
-
-  if (
-    slug.length < STORE_SLUG_MIN_LENGTH ||
-    slug.length > STORE_SLUG_MAX_LENGTH ||
-    !STORE_SLUG_PATTERN.test(slug)
-  ) {
+  const result = await checkStoreSlugAvailability(stores, params);
+  if (result.reason === 'invalid') {
     throw new VendixHttpException(ErrorCodes.STORE_SLUG_INVALID);
   }
-
-  const taken = await stores.findFirst({
-    where: {
-      organization_id: params.organization_id,
-      slug,
-      id: { not: params.store_id },
-    },
-    select: { id: true },
-  });
-  if (taken) {
+  if (!result.available) {
     throw new VendixHttpException(ErrorCodes.STORE_SLUG_TAKEN);
   }
-
-  return slug;
+  return normalizeStoreSlug(params.slug);
 }
 
 /**
