@@ -1,7 +1,8 @@
-import { Component, input, output, computed, signal, effect } from '@angular/core';
+import { Component, input, output, computed, signal, effect, inject } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { ReportColumn, ReportDefinition } from '../../interfaces/report.interface';
 import { aggregateStat } from './aggregate-stat';
+import { ReportDataAdapterService } from '../../services/report-data-adapter.service';
 import { NestedReportComponent } from '../nested-report/nested-report.component';
 import { PaginationComponent } from '../../../../../../shared/components/pagination/pagination.component';
 import { CardComponent } from '../../../../../../shared/components/card/card.component';
@@ -284,6 +285,22 @@ function formatStatValue(value: any, type: string): string | number {
               emptyMessage="Sin datos disponibles para este reporte"
               emptyIcon="file-bar-chart"
             />
+            <!-- QUI-543: footer del preview = totales del rango completo (misma
+                 fuente que la fila TOTAL del XLSX), no la suma de la página. -->
+            @if (!loading() && footerTotals().length > 0) {
+              <div
+                class="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border border-border bg-surface-secondary px-4 py-3 text-sm"
+                data-testid="report-preview-footer"
+              >
+                <span class="font-semibold text-text-primary">Totales del rango</span>
+                @for (total of footerTotals(); track total.key) {
+                  <span class="text-text-secondary">
+                    {{ total.header }}:
+                    <span class="font-semibold text-text-primary">{{ total.formatted }}</span>
+                  </span>
+                }
+              </div>
+            }
           }
         </div>
 
@@ -306,6 +323,8 @@ function formatStatValue(value: any, type: string): string | number {
   styleUrls: ['./report-viewer.component.scss'],
 })
 export class ReportViewerComponent {
+  private readonly adapter = inject(ReportDataAdapterService);
+
   readonly report = input<ReportDefinition | null>(null);
   readonly data = input<any[] | null>(null);
   readonly summaryData = input<Record<string, any> | null>(null);
@@ -566,8 +585,33 @@ export class ReportViewerComponent {
     return total > 0 ? Math.max(1, Math.ceil(total / this.itemsPerPage())) : 1;
   });
 
+  /**
+   * QUI-543 — columnas de la tabla en pantalla: `previewColumns` del reporte
+   * (subconjunto) o todas. El export no usa esto: lo arma el backend.
+   */
+  private readonly screenColumns = computed<ReportColumn[]>(() => {
+    const report = this.report();
+    return report ? this.adapter.previewColumns(report) : [];
+  });
+
+  /**
+   * QUI-543 — footer del preview (solo reportes con `previewColumns`): las
+   * columnas visibles con `footer`, con los totales del rango que envía el
+   * backend. Los demás reportes no cambian.
+   */
+  readonly footerTotals = computed(() => {
+    const report = this.report();
+    if (!report?.previewColumns || !this.data()?.length) return [];
+    return this.adapter
+      .previewFooter(report, this.summaryData())
+      .map((total) => ({
+        ...total,
+        formatted: formatCellValue(total.value, total.type, total.key),
+      }));
+  });
+
   readonly tableColumns = computed<TableColumn[]>(() => {
-    const cols = this.report()?.columns;
+    const cols = this.screenColumns();
     if (cols && cols.length > 0) return toTableColumns(cols);
 
     // Auto-generate columns from data keys when none defined
@@ -578,7 +622,7 @@ export class ReportViewerComponent {
   });
 
   readonly cardConfig = computed<ItemListCardConfig>(() => {
-    const cols = this.report()?.columns || [];
+    const cols = this.screenColumns();
     const titleCol = cols.find((c) => c.type === 'text');
     const subtitleCol = cols.find((c) => c.type === 'text' && c !== titleCol);
     const badgeCol = cols.find((c) => c.key === 'status' || c.key === 'state');

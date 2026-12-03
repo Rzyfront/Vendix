@@ -47,6 +47,7 @@ import {
   getUnpaidBalanceForFinish,
 } from '../../orders/order-flow/order-action-policy.util';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
+import { computeSalesByMethod } from './sales-by-method.util';
 
 /** Dinero en céntimos enteros: evita acumular floats. */
 const toCents = (v: unknown): number => Math.round(Number(v ?? 0) * 100);
@@ -1825,8 +1826,6 @@ export class SessionsService {
     let cash_out_d = new Prisma.Decimal(0);
     let cash_refunds_d = new Prisma.Decimal(0);
 
-    const by_method = new Map<string, { count: number; total: Prisma.Decimal }>();
-
     for (const m of movements) {
       const amount = D(m.amount);
       const is_cash = m.payment_method === 'cash';
@@ -1835,12 +1834,6 @@ export class SessionsService {
         case 'sale': {
           // A non-cash booking deposit sits in the drawer for traceability (S14) but is not a sale.
           if (isServiceDepositSale(m)) break;
-          const method = m.payment_method || 'unknown';
-          const bucket = by_method.get(method) ?? { count: 0, total: new Prisma.Decimal(0) };
-          bucket.count++;
-          bucket.total = bucket.total.plus(amount);
-          by_method.set(method, bucket);
-
           sales_total_d = sales_total_d.plus(amount);
           sales_count++;
           if (is_cash) cash_sales_d = cash_sales_d.plus(amount);
@@ -1858,16 +1851,10 @@ export class SessionsService {
       }
     }
 
+    // QUI-543: fuente única compartida con el reporte «Arqueo de caja».
     // `cash` primero y el resto alfabético: la UI hace poll de este endpoint y
     // un orden inestable haría saltar las filas entre refrescos.
-    const sales_by_method = [...by_method.entries()]
-      .map(([method, val]) => ({ method, count: val.count, total: val.total.toNumber() }))
-      .sort((a, b) => {
-        if (a.method === b.method) return 0;
-        if (a.method === 'cash') return -1;
-        if (b.method === 'cash') return 1;
-        return a.method.localeCompare(b.method);
-      });
+    const sales_by_method = computeSalesByMethod(movements);
 
     const sales_total = sales_total_d.toNumber();
     const cash_sales = cash_sales_d.toNumber();
