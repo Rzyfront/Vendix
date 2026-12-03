@@ -32,6 +32,8 @@ Use this skill for full-stack store notifications: persisted notification rows, 
 
 `NotificationsService.sendToUser(store_id, user_id, ...)` is the targeted variant: stores `data.target_user_id`, pushes only to that user's SSE subject and push subscriptions. List/unread return store-wide rows plus rows targeted at the caller.
 
+Cross-process SSE (QUI-949): `NotificationsSseService.push/pushToUser` deliver to the subjects of the current process at once AND publish on `SseBusService` (`apps/backend/src/common/sse-bus/`, Redis pub/sub channel `vendix:sse:bus`), so events emitted by the worker (jobs, crons, BullMQ processors) or by the other API during blue/green reach the tabs connected to any API. Each message carries the publisher instance id and the echo is dropped (exactly once, also in `all`). Only `api`/`all` subscribe; Redis down never breaks local delivery nor throws to the emitter. `ProductionSseService` uses the same bus. A new SSE hub with emitters in the worker must `register` a channel and `publish` the same way.
+
 ## Delivery Channels
 
 | Channel | Behavior |
