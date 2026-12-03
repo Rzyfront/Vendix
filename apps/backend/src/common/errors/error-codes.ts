@@ -6696,6 +6696,20 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'Tu plan actual no incluye este módulo.',
   },
+  // S16 (Vendix Factura API): una tienda de una organización API_PARTNER emite
+  // solo con su suscripción al plan de API `active` y vigente. Sin gracia.
+  API_PLAN_SUBSCRIPTION_REQUIRED: {
+    code: 'API_PLAN_SUBSCRIPTION_REQUIRED',
+    httpStatus: 403,
+    devMessage:
+      'La emisión de este comercio requiere su suscripción al plan Vendix Factura API pagada',
+  },
+  API_PLAN_SUBSCRIPTION_EXPIRED: {
+    code: 'API_PLAN_SUBSCRIPTION_EXPIRED',
+    httpStatus: 403,
+    devMessage:
+      'La suscripción de este comercio al plan Vendix Factura API venció. Renuévala para seguir emitiendo.',
+  },
   // A store without the `hospitality` industry gets 403 even through curl:
   // the menu is UX only, LodgingIndustryGuard is the real boundary.
   LODGING_INDUSTRY_001: {

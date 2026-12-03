@@ -189,4 +189,187 @@ describe('PlanEmissionGateService', () => {
       reason: 'emission',
     });
   });
+
+  /**
+   * S16 (K5, K7, K10; P22 = B, P23 = A): una tienda de una organización
+   * `API_PARTNER` emite SOLO con su suscripción al plan de API pagada y vigente.
+   * Sin gracia, sin excepción del Súper Admin y nunca abierta si falla.
+   */
+  describe('aliado API_PARTNER (S16)', () => {
+    const NOW = new Date('2026-12-03T15:00:00.000Z');
+    const REQUIRED =
+      'La emisión de este comercio requiere su suscripción al plan Vendix Factura API pagada';
+    const EXPIRED =
+      'La suscripción de este comercio al plan Vendix Factura API venció. Renuévala para seguir emitiendo.';
+
+    const apiPlan = { id: 77, code: 'vendix-factura-api', name: 'Vendix Factura API', is_api_plan: true };
+
+    const buildPartner = (opts: {
+      accountType?: string;
+      subscription?: Record<string, unknown> | null | Error;
+      orgLookup?: Error;
+      // Lo que diría el gate de plan de hoy (switch del plan): aunque diga
+      // «emite», el aliado necesita su suscripción.
+      planEnabled?: boolean | null;
+    }) => {
+      const { gate: _unused, planAccess } = build({
+        store: { current: null, enabled: opts.planEnabled ?? true },
+      });
+      const prisma: any = {
+        organizations: {
+          findUnique: jest.fn(() =>
+            opts.orgLookup
+              ? Promise.reject(opts.orgLookup)
+              : Promise.resolve({ account_type: opts.accountType ?? 'API_PARTNER' }),
+          ),
+        },
+        store_subscriptions: {
+          findUnique: jest.fn(() =>
+            opts.subscription instanceof Error
+              ? Promise.reject(opts.subscription)
+              : Promise.resolve(opts.subscription ?? null),
+          ),
+        },
+      };
+      const gate = new PlanEmissionGateService(planAccess, prisma, () => NOW);
+      return { gate, planAccess, prisma };
+    };
+
+    const active = (overrides: Record<string, unknown> = {}) => ({
+      state: 'active',
+      current_period_end: new Date('2027-12-03T15:00:00.000Z'),
+      plan: apiPlan,
+      ...overrides,
+    });
+
+    it('sin suscripción ⇒ 403 con el texto de suscripción requerida', async () => {
+      const { gate } = buildPartner({ subscription: null });
+      const error = await catchError(
+        gate.assertIncludes('invoicing', { organization_id: 6, store_id: 10 }),
+      );
+      expect(error.getStatus()).toBe(403);
+      expect(error.errorCode).toBe('API_PLAN_SUBSCRIPTION_REQUIRED');
+      expect(error.getResponse().message).toBe(REQUIRED);
+    });
+
+    it('active, plan de API y vigente ⇒ emite', async () => {
+      const { gate } = buildPartner({ subscription: active() });
+      await expect(
+        gate.assertIncludes('invoicing', { organization_id: 6, store_id: 10 }),
+      ).resolves.toBeUndefined();
+    });
+
+    it('vencida hace 1 minuto (aunque siga en active) ⇒ 403 con el texto de vencida', async () => {
+      const { gate } = buildPartner({
+        subscription: active({ current_period_end: new Date(NOW.getTime() - 60_000) }),
+      });
+      const error = await catchError(
+        gate.assertIncludes('invoicing', { organization_id: 6, store_id: 10 }),
+      );
+      expect(error.getStatus()).toBe(403);
+      expect(error.errorCode).toBe('API_PLAN_SUBSCRIPTION_EXPIRED');
+      expect(error.getResponse().message).toBe(EXPIRED);
+    });
+
+    it('vence exactamente ahora ⇒ 403 (sin gracia, K5)', async () => {
+      const { gate } = buildPartner({ subscription: active({ current_period_end: NOW }) });
+      const error = await catchError(
+        gate.assertIncludes('invoicing', { organization_id: 6, store_id: 10 }),
+      );
+      expect(error.getResponse().message).toBe(EXPIRED);
+    });
+
+    it.each(['grace_soft', 'grace_hard', 'suspended', 'trial', 'pending_payment', 'no_plan'])(
+      'estado %s ⇒ 403, ningún estado distinto de active emite',
+      async (state) => {
+        const { gate } = buildPartner({ subscription: active({ state }) });
+        const error = await catchError(
+          gate.assertIncludes('invoicing', { organization_id: 6, store_id: 10 }),
+        );
+        expect(error.getStatus()).toBe(403);
+      },
+    );
+
+    it('grace_soft con el período ya vencido ⇒ texto de vencida', async () => {
+      const { gate } = buildPartner({
+        subscription: active({ state: 'grace_soft', current_period_end: new Date(NOW.getTime() - 86_400_000) }),
+      });
+      const error = await catchError(
+        gate.assertIncludes('invoicing', { organization_id: 6, store_id: 10 }),
+      );
+      expect(error.getResponse().message).toBe(EXPIRED);
+    });
+
+    it('active pero con un plan que NO es de API ⇒ 403', async () => {
+      const { gate } = buildPartner({
+        subscription: active({ plan: { ...apiPlan, code: 'emprendedor', is_api_plan: false } }),
+      });
+      const error = await catchError(
+        gate.assertIncludes('invoicing', { organization_id: 6, store_id: 10 }),
+      );
+      expect(error.getResponse().message).toBe(REQUIRED);
+    });
+
+    it('error al leer la suscripción ⇒ 403 (nunca abierta)', async () => {
+      const { gate } = buildPartner({ subscription: new Error('db down') });
+      const error = await catchError(
+        gate.assertIncludes('invoicing', { organization_id: 6, store_id: 10 }),
+      );
+      expect(error.getStatus()).toBe(403);
+      expect(error.getResponse().message).toBe(REQUIRED);
+    });
+
+    it('error al leer el tipo de cuenta ⇒ 403 (nunca abierta)', async () => {
+      const { gate } = buildPartner({ orgLookup: new Error('db down') });
+      const error = await catchError(
+        gate.assertIncludes('invoicing', { organization_id: 6, store_id: 10 }),
+      );
+      expect(error.getStatus()).toBe(403);
+    });
+
+    it('documentos activados por el Súper Admin y plan que «emite», sin suscripción ⇒ 403 (K7)', async () => {
+      const { gate, planAccess } = buildPartner({ subscription: null, planEnabled: true });
+      const error = await catchError(
+        gate.assertIncludes('invoicing', { organization_id: 6, store_id: 10 }),
+      );
+      expect(error.getResponse().message).toBe(REQUIRED);
+      // El switch del plan no decide al aliado.
+      expect(planAccess.emissionForStore).not.toHaveBeenCalled();
+    });
+
+    it('nómina del aliado sigue la misma regla', async () => {
+      const { gate } = buildPartner({ subscription: null });
+      const error = await catchError(
+        gate.assertIncludes('payroll', { organization_id: 6, store_id: 10 }),
+      );
+      expect(error.getResponse().message).toBe(REQUIRED);
+    });
+
+    it('emisión a nivel de organización del aliado (sin tienda) ⇒ 403', async () => {
+      const { gate } = buildPartner({ subscription: active() });
+      const error = await catchError(gate.assertIncludes('invoicing', { organization_id: 6 }));
+      expect(error.getStatus()).toBe(403);
+    });
+
+    it('cuenta normal (MULTI_STORE_ORG) ⇒ igual que hoy: sin suscripción y plan que emite, pasa', async () => {
+      const { gate, prisma, planAccess } = buildPartner({
+        accountType: 'MULTI_STORE_ORG',
+        subscription: null,
+        planEnabled: null,
+      });
+      await expect(
+        gate.assertIncludes('invoicing', { organization_id: 6, store_id: 10 }),
+      ).resolves.toBeUndefined();
+      expect(prisma.store_subscriptions.findUnique).not.toHaveBeenCalled();
+      expect(planAccess.emissionForStore).toHaveBeenCalledWith(10);
+    });
+
+    it('cuenta normal con plan que no emite ⇒ el mismo PLAN_MODULE_NOT_INCLUDED de hoy', async () => {
+      const { gate } = buildPartner({ accountType: 'SINGLE_STORE', planEnabled: false });
+      const error = await catchError(
+        gate.assertIncludes('invoicing', { organization_id: 6, store_id: 10 }),
+      );
+      expect(error.errorCode).toBe('PLAN_MODULE_NOT_INCLUDED');
+    });
+  });
 });
