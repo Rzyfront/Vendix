@@ -3,15 +3,24 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 
 import { VexFloatingAvatarComponent } from './vex-floating-avatar.component';
+import { VexFabPositionService } from './vex-fab-position.service';
 import {
   VEX_FAB_BUBBLE_MS,
   VEX_FAB_CROSSFADE_MS,
   VEX_FAB_CYCLE_MAX_MS,
   VEX_FAB_CYCLE_MIN_MS,
+  VEX_FAB_DEFAULT_OFFSET_PX,
+  VEX_FAB_DRAG_THRESHOLD_PX,
+  VEX_FAB_EDGE_MARGIN_PX,
   VEX_FAB_FRAME_MS,
   VEX_FAB_FRAMES,
   VEX_FAB_GREETINGS,
   VEX_FAB_GREETING_FRAME,
+  VEX_FAB_POSITION_STORAGE_KEY,
+  VEX_FAB_SETTLE_MS,
+  VEX_FAB_SIZE_PX,
+  VEX_FAB_WOBBLE_LEAD_MS,
+  VEX_FAB_WOBBLE_MS,
   nextVexFabCycleDelay,
   pickVexFabGreeting,
 } from './vex-floating-avatar.constants';
@@ -90,6 +99,92 @@ describe('VexFloatingAvatarComponent', () => {
     for (let i = 1; i <= VEX_FAB_GREETING_FRAME; i++) tick(VEX_FAB_FRAME_MS);
   };
 
+  const fabLink = (): HTMLElement =>
+    host.querySelector<HTMLElement>('[data-testid="vex-floating-avatar"]')!;
+
+  const anchor = (): HTMLElement =>
+    host.querySelector<HTMLElement>('[data-testid="vex-fab-anchor"]')!;
+
+  const live = (): HTMLElement =>
+    host.querySelector<HTMLElement>('[data-testid="vex-fab-live"]')!;
+
+  /** Top-left corner of the button, read from the anchor's transform. */
+  const position = (): { x: number; y: number } => {
+    const match = /translate3d\((-?[\d.]+)px, (-?[\d.]+)px/.exec(
+      anchor().style.transform,
+    );
+    expect(match).withContext(anchor().style.transform).not.toBeNull();
+    return { x: Number(match![1]), y: Number(match![2]) };
+  };
+
+  /** Where a finger or the mouse grabs the button: its center. */
+  const center = (): { x: number; y: number } => {
+    const { x, y } = position();
+    const size = TestBed.inject(VexFabPositionService).size();
+    return { x: x + size / 2, y: y + size / 2 };
+  };
+
+  interface PointerOptions {
+    pointerId?: number;
+    pointerType?: 'mouse' | 'touch' | 'pen';
+    /** 0 main, 1 middle (wheel), 2 secondary (right). */
+    button?: number;
+  }
+
+  const pointer = (
+    type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
+    x: number,
+    y: number,
+    { pointerId = 1, pointerType = 'mouse', button = 0 }: PointerOptions = {},
+  ): void => {
+    fabLink().dispatchEvent(
+      new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        clientX: x,
+        clientY: y,
+        pointerId,
+        pointerType,
+        isPrimary: true,
+        button,
+      }),
+    );
+    render();
+  };
+
+  /** Grabs the button by its center and moves it to `to`, without releasing. */
+  const grabAndMove = (
+    to: { x: number; y: number },
+    options: PointerOptions = {},
+  ): void => {
+    const from = center();
+    pointer('pointerdown', from.x, from.y, options);
+    pointer('pointermove', (from.x + to.x) / 2, (from.y + to.y) / 2, options);
+    pointer('pointermove', to.x, to.y, options);
+  };
+
+  /** A full drag of the button's center to `to`, released there. */
+  const dragTo = (
+    to: { x: number; y: number },
+    options: PointerOptions = {},
+  ): void => {
+    grabAndMove(to, options);
+    pointer('pointerup', to.x, to.y, options);
+  };
+
+  /** The click the browser fires on the link after a pointerup. */
+  const clickLink = async (): Promise<void> => {
+    fabLink().dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }),
+    );
+    await flush();
+    render();
+  };
+
+  const nextFrame = (): Promise<void> =>
+    new Promise((resolve) => requestAnimationFrame(() => resolve()));
+
   async function create(initialUrl = '/admin/dashboard'): Promise<void> {
     TestBed.configureTestingModule({
       imports: [VexFloatingAvatarComponent],
@@ -110,6 +205,7 @@ describe('VexFloatingAvatarComponent', () => {
   }
 
   beforeEach(() => {
+    localStorage.removeItem(VEX_FAB_POSITION_STORAGE_KEY);
     hidden = false;
     spyOnProperty(document, 'hidden', 'get').and.callFake(() => hidden);
     // 0 → shortest wait (5 min) and the first greeting line.
@@ -121,6 +217,7 @@ describe('VexFloatingAvatarComponent', () => {
   afterEach(() => {
     fixture?.destroy();
     jasmine.clock().uninstall();
+    localStorage.removeItem(VEX_FAB_POSITION_STORAGE_KEY);
   });
 
   it('stacks the six new frames (not the header avatar) so all are preloaded, frame 1 visible', async () => {
@@ -150,9 +247,7 @@ describe('VexFloatingAvatarComponent', () => {
     expect(link.boxShadow).toBe('none');
     // The only separation from the page is a shadow that follows the figure.
     expect(link.filter).toContain('drop-shadow');
-    // The tap target keeps its size.
-    expect(link.width).toBe('56px');
-    expect(link.height).toBe('56px');
+    // The size depends on the viewport: see "size per breakpoint" below.
   });
 
   it('plays 1 → 5 → greeting with the bubble and the wave, then crossfades back to 1', async () => {
@@ -376,6 +471,10 @@ describe('VexFloatingAvatarComponent', () => {
       expect(css('.vex-fab__wave--greeting').animationDuration).toBe('0.65s');
       expect(css('.vex-fab__bubble').animationDuration).toBe('0.22s');
 
+      // The glide back to a side after a drag is pinned like the rest.
+      dragTo({ x: 40, y: 40 });
+      expect(css('.vex-fab__anchor--settling').transitionDuration).toBe('0.3s');
+
       await navigate('/admin/vex');
       expect(isHidden()).toBeTrue();
       expect(getComputedStyle(host).transitionDuration).toBe('0.3s, 0s');
@@ -500,6 +599,819 @@ describe('VexFloatingAvatarComponent', () => {
     });
   });
 
+  describe('dragging (same rules as the old Vexi dock)', () => {
+    const WIDTH = 1000;
+    const HEIGHT = 800;
+    let viewportWidth: number;
+    let viewportHeight: number;
+
+    const maxX = (): number =>
+      viewportWidth - VEX_FAB_SIZE_PX - VEX_FAB_EDGE_MARGIN_PX;
+    const maxY = (): number =>
+      viewportHeight - VEX_FAB_SIZE_PX - VEX_FAB_EDGE_MARGIN_PX;
+
+    const isSettling = (): boolean =>
+      anchor().classList.contains('vex-fab__anchor--settling');
+
+    const storedPosition = (): unknown => {
+      const raw = localStorage.getItem(VEX_FAB_POSITION_STORAGE_KEY);
+      return raw === null ? null : JSON.parse(raw);
+    };
+
+    const store = (value: object): void =>
+      localStorage.setItem(VEX_FAB_POSITION_STORAGE_KEY, JSON.stringify(value));
+
+    /** Window resized or phone rotated to `width` x `height`. */
+    const resizeTo = (
+      width: number,
+      height: number,
+      event: 'resize' | 'orientationchange' = 'resize',
+    ): void => {
+      viewportWidth = width;
+      viewportHeight = height;
+      window.dispatchEvent(new Event(event));
+      render();
+    };
+
+    /** The browser took the pointer capture away from the button. */
+    const loseCapture = (pointerId = 1): void => {
+      fabLink().dispatchEvent(
+        new PointerEvent('lostpointercapture', { bubbles: true, pointerId }),
+      );
+      render();
+    };
+
+    /** Opens the context menu on the button; true when it was cancelled. */
+    const contextMenuCancelled = (): boolean => {
+      const event = new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+      });
+      fabLink().dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+
+    /**
+     * Drags to `to` and releases so the glide to the side starts from there.
+     * The anchor's style is computed at the release point first (the glide's
+     * "from"), and the glide is slowed down so it is still at its start when
+     * the test grabs the button again.
+     */
+    const releaseIntoSlowGlide = (to: { x: number; y: number }): void => {
+      grabAndMove(to);
+      void getComputedStyle(anchor()).transform;
+      pointer('pointerup', to.x, to.y);
+      anchor().style.setProperty('transition-duration', '1000s', 'important');
+    };
+
+    beforeEach(() => {
+      viewportWidth = WIDTH;
+      viewportHeight = HEIGHT;
+      spyOnProperty(window, 'innerWidth', 'get').and.callFake(
+        () => viewportWidth,
+      );
+      spyOnProperty(window, 'innerHeight', 'get').and.callFake(
+        () => viewportHeight,
+      );
+    });
+
+    it('starts at the bottom-right spot it had while fixed, ready to be dragged', async () => {
+      await create();
+
+      expect(position()).toEqual({
+        x: WIDTH - VEX_FAB_SIZE_PX - VEX_FAB_DEFAULT_OFFSET_PX,
+        y: HEIGHT - VEX_FAB_SIZE_PX - VEX_FAB_DEFAULT_OFFSET_PX,
+      });
+      const link = getComputedStyle(fabLink());
+      // Without it a finger would scroll the page instead of moving Vex.
+      expect(link.touchAction).toBe('none');
+      expect(link.cursor).toBe('grab');
+      expect(link.userSelect).toBe('none');
+      // A link or an image would otherwise start the browser's own drag.
+      expect(fabLink().getAttribute('draggable')).toBe('false');
+      host
+        .querySelectorAll('.vex-floating-avatar__frame')
+        .forEach((img) => expect(img.getAttribute('draggable')).toBe('false'));
+      expect(storedPosition()).toBeNull();
+    });
+
+    it('follows the mouse past the threshold and glides to the nearest side on release', async () => {
+      await create();
+
+      grabAndMove({ x: 300, y: 400 });
+      expect(component().gesture()).toBe('drag');
+      expect(fabLink().classList).toContain('vex-floating-avatar--dragging');
+      // The grab point stays under the pointer: no jump to center it.
+      expect(position()).toEqual({
+        x: 300 - VEX_FAB_SIZE_PX / 2,
+        y: 400 - VEX_FAB_SIZE_PX / 2,
+      });
+      // No glide while the pointer drives the position.
+      expect(isSettling()).toBeFalse();
+
+      pointer('pointerup', 300, 400);
+      expect(component().gesture()).toBe('idle');
+      // Left half → left edge; the height is whatever the user chose.
+      expect(position()).toEqual({
+        x: VEX_FAB_EDGE_MARGIN_PX,
+        y: 400 - VEX_FAB_SIZE_PX / 2,
+      });
+      expect(isSettling()).toBeTrue();
+
+      tick(VEX_FAB_SETTLE_MS);
+      expect(isSettling()).toBeFalse();
+    });
+
+    it('moves with a finger too and snaps to the right side from the right half', async () => {
+      await create();
+
+      dragTo({ x: 700, y: 200 }, { pointerId: 7, pointerType: 'touch' });
+
+      expect(position()).toEqual({ x: maxX(), y: 200 - VEX_FAB_SIZE_PX / 2 });
+    });
+
+    it('ignores a second finger while the first one is dragging', async () => {
+      await create();
+
+      grabAndMove({ x: 300, y: 300 }, { pointerId: 7, pointerType: 'touch' });
+      pointer('pointermove', 900, 700, { pointerId: 8, pointerType: 'touch' });
+      pointer('pointerup', 900, 700, { pointerId: 8, pointerType: 'touch' });
+
+      expect(component().gesture()).toBe('drag');
+      expect(position()).toEqual({
+        x: 300 - VEX_FAB_SIZE_PX / 2,
+        y: 300 - VEX_FAB_SIZE_PX / 2,
+      });
+      pointer('pointerup', 300, 300, { pointerId: 7, pointerType: 'touch' });
+      expect(component().gesture()).toBe('idle');
+    });
+
+    it('opens Vex on a tap, also with a tremor under the threshold', async () => {
+      await create();
+      const start = position();
+      const from = center();
+
+      pointer('pointerdown', from.x, from.y);
+      pointer('pointermove', from.x + VEX_FAB_DRAG_THRESHOLD_PX, from.y);
+      expect(component().gesture()).toBe('pending');
+      pointer('pointerup', from.x + VEX_FAB_DRAG_THRESHOLD_PX, from.y);
+      await clickLink();
+
+      expect(router.url).toBe('/admin/vex');
+      expect(position()).toEqual(start);
+      expect(storedPosition()).toBeNull();
+    });
+
+    it('turns the press into a drag one pixel past the threshold, and then does not open Vex', async () => {
+      await create();
+      const start = position();
+      const from = center();
+      const past = VEX_FAB_DRAG_THRESHOLD_PX + 1;
+
+      pointer('pointerdown', from.x, from.y);
+      pointer('pointermove', from.x - past, from.y);
+      expect(component().gesture()).toBe('drag');
+      expect(position()).toEqual({ x: start.x - past, y: start.y });
+
+      pointer('pointerup', from.x - past, from.y);
+      await clickLink();
+      expect(router.url).toBe('/admin/dashboard');
+    });
+
+    it('treats a press cancelled before the threshold as nothing: no tap, no move', async () => {
+      await create();
+      const start = position();
+      const from = center();
+      const finger = { pointerId: 7, pointerType: 'touch' } as const;
+
+      pointer('pointerdown', from.x, from.y, finger);
+      pointer('pointermove', from.x + 3, from.y, finger);
+      pointer('pointercancel', from.x + 3, from.y, finger);
+
+      expect(component().gesture()).toBe('idle');
+      expect(router.url).toBe('/admin/dashboard');
+      expect(position()).toEqual(start);
+      expect(isSettling()).toBeFalse();
+      expect(storedPosition()).toBeNull();
+
+      // Nothing is left hanging: the next tap opens Vex.
+      const next = { pointerId: 8, pointerType: 'touch' } as const;
+      pointer('pointerdown', from.x, from.y, next);
+      pointer('pointerup', from.x, from.y, next);
+      await clickLink();
+      expect(router.url).toBe('/admin/vex');
+    });
+
+    it('closes the gesture when the pointer capture is lost mid-drag, and ignores it once idle', async () => {
+      await create();
+
+      grabAndMove({ x: 300, y: 300 });
+      loseCapture(1);
+      expect(component().gesture()).toBe('idle');
+      expect(position()).toEqual({
+        x: VEX_FAB_EDGE_MARGIN_PX,
+        y: 300 - VEX_FAB_SIZE_PX / 2,
+      });
+      expect(isSettling()).toBeTrue();
+      tick(VEX_FAB_SETTLE_MS);
+
+      // Not stuck: a new pointer drags it again.
+      dragTo({ x: 700, y: 300 }, { pointerId: 2 });
+      tick(VEX_FAB_SETTLE_MS);
+      const landed = { x: maxX(), y: 300 - VEX_FAB_SIZE_PX / 2 };
+      expect(position()).toEqual(landed);
+      const stored = storedPosition();
+
+      // The capture is always lost right after a pointerup: by then the
+      // gesture is over and nothing happens.
+      loseCapture(2);
+      expect(component().gesture()).toBe('idle');
+      expect(isSettling()).toBeFalse();
+      expect(position()).toEqual(landed);
+      expect(storedPosition()).toEqual(stored);
+    });
+
+    it('is caught where it is seen when grabbed again mid-glide, without jumping', async () => {
+      await create();
+
+      releaseIntoSlowGlide({ x: 300, y: 300 });
+      expect(isSettling()).toBeTrue();
+      expect(position().x).toBe(VEX_FAB_EDGE_MARGIN_PX);
+
+      // Grabbed by the center of the button as painted (still at 300, 300).
+      pointer('pointerdown', 300, 300);
+      expect(isSettling()).toBeFalse();
+      pointer('pointermove', 320, 300);
+      expect(component().gesture()).toBe('drag');
+      // Under the pointer, not at the side plus the pointer's travel.
+      expect(position().x).toBeCloseTo(320 - VEX_FAB_SIZE_PX / 2, 0);
+      expect(position().y).toBe(300 - VEX_FAB_SIZE_PX / 2);
+
+      pointer('pointerup', 320, 300);
+      expect(position()).toEqual({
+        x: VEX_FAB_EDGE_MARGIN_PX,
+        y: 300 - VEX_FAB_SIZE_PX / 2,
+      });
+      expect(isSettling()).toBeTrue();
+    });
+
+    it('still lands on its side when a tap catches the glide, and the tap opens Vex', async () => {
+      await create();
+
+      releaseIntoSlowGlide({ x: 300, y: 300 });
+      pointer('pointerdown', 300, 300);
+      // The glide stopped where the button was painted.
+      expect(position().x).toBeCloseTo(300 - VEX_FAB_SIZE_PX / 2, 0);
+
+      pointer('pointerup', 300, 300);
+      expect(position()).toEqual({
+        x: VEX_FAB_EDGE_MARGIN_PX,
+        y: 300 - VEX_FAB_SIZE_PX / 2,
+      });
+      expect(isSettling()).toBeTrue();
+      await clickLink();
+      expect(router.url).toBe('/admin/vex');
+    });
+
+    it('drags only with the main mouse button and keeps the browser menu for the mouse', async () => {
+      await create();
+      const start = position();
+      const from = center();
+
+      for (const button of [2, 1]) {
+        pointer('pointerdown', from.x, from.y, { button });
+        pointer('pointermove', 300, 300, { button });
+        expect(component().gesture()).withContext(`${button}`).toBe('idle');
+        expect(position()).withContext(`${button}`).toEqual(start);
+        pointer('pointerup', 300, 300, { button });
+      }
+      // Right click with the mouse: the browser's menu (open in a new tab).
+      expect(contextMenuCancelled()).toBeFalse();
+
+      // A long press with a finger or a pen never opens the system menu.
+      for (const pointerType of ['touch', 'pen'] as const) {
+        pointer('pointerdown', from.x, from.y, { pointerId: 7, pointerType });
+        expect(contextMenuCancelled()).withContext(pointerType).toBeTrue();
+        pointer('pointercancel', from.x, from.y, { pointerId: 7, pointerType });
+      }
+    });
+
+    it('does not open Vex when a drag is released, and the next tap still does', async () => {
+      await create();
+
+      dragTo({ x: 300, y: 300 });
+      await clickLink();
+      expect(router.url).toBe('/admin/dashboard');
+      expect(isHidden()).toBeFalse();
+
+      tick(VEX_FAB_SETTLE_MS);
+      const from = center();
+      pointer('pointerdown', from.x, from.y);
+      pointer('pointerup', from.x, from.y);
+      await clickLink();
+      expect(router.url).toBe('/admin/vex');
+    });
+
+    it('opens Vex with the keyboard right after a drag', async () => {
+      await create();
+
+      // Released drag whose click never came (the browser skipped it).
+      dragTo({ x: 300, y: 300 });
+      // Enter on a focused link: keydown, then the browser's click.
+      fabLink().dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+      await clickLink();
+
+      expect(router.url).toBe('/admin/vex');
+    });
+
+    it('treats an interrupted drag (pointercancel) as an abort: it lands on its side', async () => {
+      await create();
+
+      grabAndMove({ x: 300, y: 300 });
+      pointer('pointercancel', 300, 300);
+
+      expect(component().gesture()).toBe('idle');
+      expect(position()).toEqual({
+        x: VEX_FAB_EDGE_MARGIN_PX,
+        y: 300 - VEX_FAB_SIZE_PX / 2,
+      });
+      expect(router.url).toBe('/admin/dashboard');
+    });
+
+    it('never leaves the screen: clamped with the 12px margin on every side', async () => {
+      await create();
+
+      grabAndMove({ x: -500, y: -500 });
+      expect(position()).toEqual({
+        x: VEX_FAB_EDGE_MARGIN_PX,
+        y: VEX_FAB_EDGE_MARGIN_PX,
+      });
+
+      pointer('pointermove', 5_000, 5_000);
+      expect(position()).toEqual({ x: maxX(), y: maxY() });
+
+      pointer('pointerup', 5_000, 5_000);
+      expect(position()).toEqual({ x: maxX(), y: maxY() });
+    });
+
+    it('remembers the snapped spot under its own key, not the Vexi one', async () => {
+      localStorage.removeItem('vendix_vexi_dock_position');
+      await create();
+
+      dragTo({ x: 300, y: 300 });
+
+      expect(storedPosition()).toEqual({
+        x: VEX_FAB_EDGE_MARGIN_PX,
+        y: 300 - VEX_FAB_SIZE_PX / 2,
+        side: 'left',
+      });
+      expect(localStorage.getItem('vendix_vexi_dock_position')).toBeNull();
+    });
+
+    it('does not store anything mid-drag, only where it landed', async () => {
+      await create();
+
+      grabAndMove({ x: 300, y: 300 });
+      expect(storedPosition()).toBeNull();
+    });
+
+    it('comes back where it was left on the next visit', async () => {
+      store({ x: VEX_FAB_EDGE_MARGIN_PX, y: 120, side: 'left' });
+      await create();
+
+      expect(position()).toEqual({ x: VEX_FAB_EDGE_MARGIN_PX, y: 120 });
+    });
+
+    it('reads a spot saved without its side by deducing the side from the center', async () => {
+      const cases = [
+        // Saved before the side was stored: right half, right edge.
+        { saved: { x: 900, y: 700 }, expected: { x: maxX(), y: 700 } },
+        // Unknown side: deduced too (left half, left edge).
+        {
+          saved: { x: 100, y: 100, side: 'top' },
+          expected: { x: VEX_FAB_EDGE_MARGIN_PX, y: 100 },
+        },
+      ];
+      for (const { saved, expected } of cases) {
+        store(saved);
+        await create();
+
+        expect(position()).withContext(JSON.stringify(saved)).toEqual(expected);
+        // Reading never rewrites what was stored.
+        expect(storedPosition()).toEqual(saved);
+
+        fixture.destroy();
+        TestBed.resetTestingModule();
+      }
+    });
+
+    it('pulls a remembered spot that is now off-screen back inside', async () => {
+      localStorage.setItem(
+        VEX_FAB_POSITION_STORAGE_KEY,
+        JSON.stringify({ x: 5_000, y: -300 }),
+      );
+      await create();
+
+      expect(position()).toEqual({ x: maxX(), y: VEX_FAB_EDGE_MARGIN_PX });
+    });
+
+    it('falls back to the default spot when the stored value is unreadable', async () => {
+      localStorage.setItem(VEX_FAB_POSITION_STORAGE_KEY, '{"x":"left"}');
+      await create();
+
+      expect(position()).toEqual({
+        x: WIDTH - VEX_FAB_SIZE_PX - VEX_FAB_DEFAULT_OFFSET_PX,
+        y: HEIGHT - VEX_FAB_SIZE_PX - VEX_FAB_DEFAULT_OFFSET_PX,
+      });
+    });
+
+    it('re-fits inside the screen on resize or rotation without rewriting the stored spot', async () => {
+      const stored = {
+        x: WIDTH - VEX_FAB_SIZE_PX - VEX_FAB_EDGE_MARGIN_PX,
+        y: 700,
+        side: 'right',
+      };
+      store(stored);
+      await create();
+      expect(position()).toEqual({ x: stored.x, y: stored.y });
+
+      viewportWidth = 400;
+      viewportHeight = 500;
+      window.dispatchEvent(new Event('resize'));
+      render();
+      expect(position()).toEqual({ x: maxX(), y: maxY() });
+
+      viewportWidth = 300;
+      window.dispatchEvent(new Event('orientationchange'));
+      render();
+      expect(position()).toEqual({ x: maxX(), y: maxY() });
+
+      expect(storedPosition()).toEqual(stored);
+    });
+
+    it('opens the bubble toward the inside of the screen from the side it parked on', async () => {
+      await create();
+      // Bottom-right: grows leftward and upward.
+      expect(live().classList).not.toContain('vex-fab__live--left');
+      expect(live().classList).not.toContain('vex-fab__live--below');
+
+      dragTo({ x: 100, y: 100 });
+      tick(VEX_FAB_SETTLE_MS);
+      // Top-left: grows rightward and downward.
+      expect(live().classList).toContain('vex-fab__live--left');
+      expect(live().classList).toContain('vex-fab__live--below');
+
+      tick(VEX_FAB_CYCLE_MIN_MS);
+      playToGreeting();
+      expect(bubble()).not.toBeNull();
+      const placement = getComputedStyle(live());
+      expect(placement.left).toBe('0px');
+      expect(placement.top).toBe(`${VEX_FAB_SIZE_PX + 10}px`);
+      // The tail points up at Vex from the bubble's left side.
+      const tail = getComputedStyle(bubble()!, '::after');
+      expect(tail.left).toBe('23.2px');
+      expect(tail.borderTopColor).toBe('rgba(0, 0, 0, 0)');
+      expect(tail.borderBottomColor).toBe('rgba(0, 0, 0, 0.82)');
+    });
+
+    describe('size per breakpoint (10 % bigger on desktop only)', () => {
+      const DESKTOP = 1440;
+      const sizeService = (): VexFabPositionService =>
+        TestBed.inject(VexFabPositionService);
+      const figure = (): CSSStyleDeclaration =>
+        getComputedStyle(
+          host.querySelector<HTMLElement>('.vex-floating-avatar__figure')!,
+        );
+      /** Painted box: the button and the anchor carrying the bubble. */
+      const box = (): { link: string; anchor: string } => {
+        const link = getComputedStyle(fabLink());
+        const anchorBox = getComputedStyle(anchor());
+        return {
+          link: `${link.width}x${link.height}`,
+          anchor: `${anchorBox.width}x${anchorBox.height}`,
+        };
+      };
+      const rightEdge = (size: number): number =>
+        viewportWidth - size - VEX_FAB_EDGE_MARGIN_PX;
+
+      it('keeps the 56px box and the 36x52 figure on phones and tablets', async () => {
+        for (const width of [390, 768, 1023]) {
+          viewportWidth = width;
+          await create();
+
+          expect(sizeService().size()).withContext(`${width}`).toBe(56);
+          expect(box())
+            .withContext(`${width}`)
+            .toEqual({ link: '56pxx56px', anchor: '56pxx56px' });
+          expect(`${figure().width}x${figure().height}`)
+            .withContext(`${width}`)
+            .toBe('36pxx52px');
+
+          fixture.destroy();
+          TestBed.resetTestingModule();
+        }
+      });
+
+      it('is 62px with a 40x57 figure from 1024px up, with no other change of look', async () => {
+        for (const width of [1024, DESKTOP]) {
+          viewportWidth = width;
+          await create();
+
+          expect(sizeService().size()).withContext(`${width}`).toBe(62);
+          expect(box())
+            .withContext(`${width}`)
+            .toEqual({ link: '62pxx62px', anchor: '62pxx62px' });
+          expect(`${figure().width}x${figure().height}`)
+            .withContext(`${width}`)
+            .toBe('40pxx57px');
+          // Still only the figure: no disc, border or box shadow appears.
+          const link = getComputedStyle(fabLink());
+          expect(link.backgroundColor).toBe('rgba(0, 0, 0, 0)');
+          expect(link.borderTopWidth).toBe('0px');
+          expect(link.boxShadow).toBe('none');
+          expect(link.filter).toContain('drop-shadow');
+
+          fixture.destroy();
+          TestBed.resetTestingModule();
+        }
+      });
+
+      it('starts, snaps and opens its bubble with the 62px box on desktop', async () => {
+        viewportWidth = DESKTOP;
+        await create();
+
+        // Default spot: same 16px offset, measured from the bigger box.
+        expect(position()).toEqual({
+          x: DESKTOP - 62 - VEX_FAB_DEFAULT_OFFSET_PX,
+          y: HEIGHT - 62 - VEX_FAB_DEFAULT_OFFSET_PX,
+        });
+
+        // Flush with the right edge: x = innerWidth - 62 - 12, no 6px gap.
+        dragTo({ x: 1100, y: 300 });
+        tick(VEX_FAB_SETTLE_MS);
+        expect(position()).toEqual({ x: DESKTOP - 62 - 12, y: 300 - 31 });
+        expect(position().x).toBe(rightEdge(62));
+        expect(storedPosition()).toEqual({
+          x: DESKTOP - 62 - 12,
+          y: 269,
+          side: 'right',
+        });
+
+        // Flush with the left edge too.
+        dragTo({ x: 200, y: 300 });
+        tick(VEX_FAB_SETTLE_MS);
+        expect(position()).toEqual({ x: VEX_FAB_EDGE_MARGIN_PX, y: 269 });
+
+        // The bubble resolves against the 62px box and its tail moves in by
+        // half the growth (3px) so it still points at the figure.
+        dragTo({ x: 1100, y: 600 });
+        tick(VEX_FAB_SETTLE_MS);
+        tick(VEX_FAB_CYCLE_MIN_MS);
+        playToGreeting();
+        expect(bubble()).not.toBeNull();
+        expect(live().classList).not.toContain('vex-fab__live--left');
+        expect(getComputedStyle(live()).bottom).toBe('72px');
+        expect(getComputedStyle(bubble()!, '::after').right).toBe('26.2px');
+      });
+
+      it('re-aligns to the same side with the new size when it crosses the breakpoint', async () => {
+        viewportWidth = DESKTOP;
+        await create();
+        dragTo({ x: 1100, y: 300 });
+        tick(VEX_FAB_SETTLE_MS);
+        const stored = { x: DESKTOP - 62 - 12, y: 269, side: 'right' };
+        expect(position()).toEqual({ x: stored.x, y: stored.y });
+        expect(storedPosition()).toEqual(stored);
+
+        // Desktop -> tablet: smaller box, still flush with the right edge.
+        viewportWidth = 1000;
+        window.dispatchEvent(new Event('resize'));
+        render();
+        expect(sizeService().size()).toBe(56);
+        expect(box().link).toBe('56pxx56px');
+        expect(position()).toEqual({ x: rightEdge(56), y: 269 });
+        expect(live().classList).not.toContain('vex-fab__live--left');
+
+        // Tablet -> desktop: bigger box, flush again instead of 6px over the
+        // edge margin.
+        viewportWidth = DESKTOP;
+        window.dispatchEvent(new Event('resize'));
+        render();
+        expect(sizeService().size()).toBe(62);
+        expect(position()).toEqual({ x: rightEdge(62), y: 269 });
+        // A resize never rewrites the remembered spot; only a drag does.
+        expect(storedPosition()).toEqual(stored);
+
+        // Parked on the left it stays on the left across the cut.
+        dragTo({ x: 200, y: 300 });
+        tick(VEX_FAB_SETTLE_MS);
+        viewportWidth = 900;
+        window.dispatchEvent(new Event('orientationchange'));
+        render();
+        expect(position()).toEqual({ x: VEX_FAB_EDGE_MARGIN_PX, y: 269 });
+        expect(live().classList).toContain('vex-fab__live--left');
+        expect(storedPosition()).toEqual({
+          x: VEX_FAB_EDGE_MARGIN_PX,
+          y: 269,
+          side: 'left',
+        });
+      });
+
+      it('stays flush with its side when a phone rotates (390x844 -> 844x390)', async () => {
+        const finger = { pointerId: 7, pointerType: 'touch' } as const;
+        viewportWidth = 390;
+        viewportHeight = 844;
+        await create();
+        dragTo({ x: 300, y: 600 }, finger);
+        tick(VEX_FAB_SETTLE_MS);
+        expect(position()).toEqual({ x: rightEdge(56), y: 572 });
+        const stored = storedPosition();
+
+        // Landscape: wider screen, still against the right edge (776, not
+        // the 322 of portrait); the height is pulled inside.
+        resizeTo(844, 390, 'orientationchange');
+        expect(sizeService().size()).toBe(56);
+        expect(position()).toEqual({ x: rightEdge(56), y: 390 - 56 - 12 });
+        expect(live().classList).not.toContain('vex-fab__live--left');
+
+        resizeTo(390, 844, 'orientationchange');
+        expect(position()).toEqual({ x: rightEdge(56), y: 322 });
+        // A rotation never rewrites the remembered spot; only a drag does.
+        expect(storedPosition()).toEqual(stored);
+
+        // Parked on the left it stays on the left.
+        dragTo({ x: 60, y: 300 }, finger);
+        tick(VEX_FAB_SETTLE_MS);
+        resizeTo(844, 390, 'orientationchange');
+        expect(position()).toEqual({ x: VEX_FAB_EDGE_MARGIN_PX, y: 272 });
+        expect(live().classList).toContain('vex-fab__live--left');
+      });
+
+      it('stays flush with its side when the window is maximized (1280 -> 1920, same size)', async () => {
+        viewportWidth = 1280;
+        viewportHeight = 720;
+        await create();
+        dragTo({ x: 1100, y: 300 });
+        tick(VEX_FAB_SETTLE_MS);
+        expect(position()).toEqual({ x: 1280 - 62 - 12, y: 269 });
+
+        resizeTo(1920, 1080);
+        expect(sizeService().size()).toBe(62);
+        expect(position()).toEqual({ x: 1920 - 62 - 12, y: 269 });
+        expect(storedPosition()).toEqual({
+          x: 1280 - 62 - 12,
+          y: 269,
+          side: 'right',
+        });
+      });
+
+      it('keeps its side when the window widens across the desktop breakpoint (960 -> 1920)', async () => {
+        viewportWidth = 960;
+        viewportHeight = 720;
+        await create();
+        dragTo({ x: 800, y: 300 });
+        tick(VEX_FAB_SETTLE_MS);
+        expect(position()).toEqual({ x: 960 - 56 - 12, y: 272 });
+
+        // 892 is left of the middle of 1920: the stored side wins, not the
+        // old x against the new width.
+        resizeTo(1920, 1080);
+        expect(sizeService().size()).toBe(62);
+        expect(position()).toEqual({ x: 1920 - 62 - 12, y: 272 });
+        expect(live().classList).not.toContain('vex-fab__live--left');
+      });
+
+      it('follows the bottom-right corner on every resize while it was never dragged', async () => {
+        const corner = (size: number): { x: number; y: number } => ({
+          x: viewportWidth - size - VEX_FAB_DEFAULT_OFFSET_PX,
+          y: viewportHeight - size - VEX_FAB_DEFAULT_OFFSET_PX,
+        });
+        viewportWidth = 1280;
+        viewportHeight = 720;
+        await create();
+        expect(position()).toEqual(corner(62));
+
+        resizeTo(1920, 1080);
+        expect(position()).toEqual({ x: 1842, y: 1002 });
+        expect(position()).toEqual(corner(62));
+
+        resizeTo(390, 844, 'orientationchange');
+        expect(position()).toEqual(corner(56));
+        resizeTo(844, 390, 'orientationchange');
+        expect(position()).toEqual(corner(56));
+
+        expect(storedPosition()).toBeNull();
+      });
+
+      it('comes back flush with its side in a window wider than the one it was saved in', async () => {
+        store({ x: 1280 - 62 - 12, y: 300, side: 'right' });
+        viewportWidth = 1920;
+        viewportHeight = 1080;
+        await create();
+
+        expect(position()).toEqual({ x: 1920 - 62 - 12, y: 300 });
+      });
+    });
+
+    it('keeps the bubble side fixed while dragging and flips it once on landing', async () => {
+      await create();
+
+      grabAndMove({ x: 100, y: 100 });
+      // Crossed both middles, but the side is frozen for the whole gesture.
+      expect(live().classList).not.toContain('vex-fab__live--left');
+      expect(live().classList).not.toContain('vex-fab__live--below');
+
+      pointer('pointerup', 100, 100);
+      tick(VEX_FAB_SETTLE_MS - 1);
+      expect(live().classList).not.toContain('vex-fab__live--left');
+
+      tick(1);
+      expect(live().classList).toContain('vex-fab__live--left');
+      expect(live().classList).toContain('vex-fab__live--below');
+    });
+
+    it('shakes once on landing, starting just before the glide ends', async () => {
+      await create();
+      const shake = (): boolean =>
+        host
+          .querySelector('.vex-fab__shake')!
+          .classList.contains('vex-fab__shake--wobble');
+
+      dragTo({ x: 300, y: 300 });
+      tick(VEX_FAB_SETTLE_MS - VEX_FAB_WOBBLE_LEAD_MS - 1);
+      await nextFrame();
+      render();
+      expect(shake()).toBeFalse();
+
+      tick(1);
+      await nextFrame();
+      render();
+      expect(shake()).toBeTrue();
+
+      tick(VEX_FAB_WOBBLE_MS);
+      expect(shake()).toBeFalse();
+    });
+
+    it('drops a running greeting as soon as it is dragged, back to frame 1', async () => {
+      await create();
+      tick(VEX_FAB_CYCLE_MIN_MS);
+      playToGreeting();
+      expect(bubble()).not.toBeNull();
+      expect(isWaving()).toBeTrue();
+
+      grabAndMove({ x: 300, y: 300 });
+
+      expect(bubble()).toBeNull();
+      expect(isWaving()).toBeFalse();
+      expect(activeFrame()).toBe(0);
+    });
+
+    it('stops the frames mid-cycle when it is dragged', async () => {
+      await create();
+      tick(VEX_FAB_CYCLE_MIN_MS + VEX_FAB_FRAME_MS);
+      expect(activeFrame()).toBe(1);
+
+      grabAndMove({ x: 300, y: 300 });
+      tick(VEX_FAB_FRAME_MS * VEX_FAB_GREETING_FRAME);
+
+      expect(activeFrame()).toBe(0);
+      expect(bubble()).toBeNull();
+    });
+
+    it('does not start a greeting while it is held in a drag or still gliding', async () => {
+      await create();
+
+      grabAndMove({ x: 300, y: 300 });
+      tick(VEX_FAB_CYCLE_MIN_MS + VEX_FAB_FRAME_MS * VEX_FAB_GREETING_FRAME);
+      expect(activeFrame()).toBe(0);
+      expect(bubble()).toBeNull();
+
+      pointer('pointerup', 300, 300);
+      // The cycle waited a fresh while instead of waving under the finger.
+      tick(
+        VEX_FAB_CYCLE_MIN_MS - VEX_FAB_FRAME_MS * VEX_FAB_GREETING_FRAME - 1,
+      );
+      expect(activeFrame()).toBe(0);
+      tick(1);
+      playToGreeting();
+      expect(bubble()).not.toBeNull();
+    });
+
+    it('closes a hanging drag when Vex opens, so the button can be dragged again', async () => {
+      await create();
+      const presence = TestBed.inject(VexPanelPresenceService);
+
+      grabAndMove({ x: 300, y: 300 });
+      presence.register();
+      render();
+      expect(isHidden()).toBeTrue();
+      expect(component().gesture()).toBe('idle');
+      expect(position().x).toBe(VEX_FAB_EDGE_MARGIN_PX);
+    });
+  });
+
   describe('on destroy', () => {
     const listeners = (): {
       added: jasmine.Spy;
@@ -548,6 +1460,32 @@ describe('VexFloatingAvatarComponent', () => {
       jasmine.clock().tick(VEX_FAB_CYCLE_MAX_MS * 2);
       expect(component().frame()).toBe(1);
       expect(component().prevFrame()).toBe(0);
+    });
+
+    it('leaves no settle or landing-shake timer behind mid-glide', async () => {
+      await create();
+      dragTo({ x: 300, y: 300 });
+      expect(component().settling()).toBeTrue();
+      fixture.destroy();
+
+      jasmine.clock().tick(VEX_FAB_SETTLE_MS * 2);
+      expect(component().settling()).toBeTrue();
+      expect(component().wobbling()).toBeFalse();
+    });
+
+    it('stops swallowing clicks once destroyed (listener removed)', async () => {
+      const removed = spyOn(
+        HTMLElement.prototype,
+        'removeEventListener',
+      ).and.callThrough();
+      await create();
+      fixture.destroy();
+
+      expect(removed).toHaveBeenCalledWith(
+        'click',
+        jasmine.any(Function),
+        true,
+      );
     });
 
     it('leaves no bubble timer behind while greeting', async () => {
