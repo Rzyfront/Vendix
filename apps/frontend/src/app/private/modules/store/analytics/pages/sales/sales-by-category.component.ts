@@ -33,6 +33,13 @@ import { EChartsOption } from 'echarts';
 import { getViewsByCategory, AnalyticsView } from '../../config/analytics-registry';
 import { AnalyticsCardComponent } from '../../components/analytics-card/analytics-card.component';
 
+/**
+ * Validated categorical palette (dataviz/palette.md), same as the payments
+ * donut. From the 8th slice on, the donut folds the tail into "Otras".
+ */
+const CATEGORICAL_PALETTE = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#4a3aa7', '#e34948'];
+const OTHERS_COLOR = '#9ca3af';
+
 @Component({
   selector: 'vendix-sales-by-category',
   standalone: true,
@@ -143,14 +150,59 @@ import { AnalyticsCardComponent } from '../../components/analytics-card/analytic
               </div>
             } @else if (chartData().length === 0) {
               <div class="h-64 flex flex-col items-center justify-center text-text-secondary">
-                <app-icon name="bar-chart-2" [size]="48" class="mb-2 opacity-50"></app-icon>
+                <app-icon name="pie-chart" [size]="48" class="mb-2 opacity-50"></app-icon>
                 <p>No hay datos para el período seleccionado</p>
               </div>
             } @else {
               <app-chart [options]="chartOptions()" size="large"></app-chart>
+
+              <div class="mt-4 overflow-x-auto">
+                <table class="w-full text-left text-sm">
+                  <thead>
+                    <tr class="border-b border-[var(--color-border)] text-xs text-text-secondary">
+                      <th class="py-2 pr-3 font-semibold">Categoría</th>
+                      <th class="py-2 px-3 font-semibold text-right">Unidades</th>
+                      <th class="py-2 px-3 font-semibold text-right">Ingreso</th>
+                      <th class="py-2 pl-3 font-semibold text-right">% participación</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (row of chartData(); track row.category_id) {
+                      <tr class="border-b border-[var(--color-border)] last:border-b-0">
+                        <td class="py-2 pr-3 text-[var(--color-text-primary)]">
+                          <span class="inline-flex items-center gap-1.5">
+                            @if (row.category_id === uncategorizedId) {
+                              <app-icon name="alert-triangle" [size]="14" class="text-amber-500 shrink-0"></app-icon>
+                            } @else if (row.attributable === false) {
+                              <app-icon name="truck" [size]="14" class="text-text-secondary shrink-0"></app-icon>
+                            }
+                            {{ row.category_name }}
+                            @if (row.attributable === false) {
+                              <span class="text-xs text-text-secondary">(no atribuible)</span>
+                            }
+                          </span>
+                        </td>
+                        <td class="py-2 px-3 text-right tabular-nums">
+                          {{ row.attributable === false ? '—' : row.units_sold }}
+                        </td>
+                        <td class="py-2 px-3 text-right tabular-nums">{{ formatCurrency(row.revenue) }}</td>
+                        <td class="py-2 pl-3 text-right tabular-nums">{{ formatPercent(row.percentage_of_total) }}</td>
+                      </tr>
+                    }
+                  </tbody>
+                  <tfoot>
+                    <tr class="border-t-2 border-[var(--color-border)] font-bold text-[var(--color-text-primary)]">
+                      <td class="py-2 pr-3">Total</td>
+                      <td class="py-2 px-3 text-right tabular-nums">{{ tableTotals().units }}</td>
+                      <td class="py-2 px-3 text-right tabular-nums">{{ formatCurrency(tableTotals().revenue) }}</td>
+                      <td class="py-2 pl-3 text-right tabular-nums">{{ formatPercent(tableTotals().percentage) }}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
             }
-            @if (attributionNote(); as note) {
-              <p class="mt-3 text-xs text-text-secondary">{{ note }}</p>
+            @if (!chartLoading()) {
+              <p class="mt-3 text-xs text-text-secondary">{{ attributionNote }}</p>
             }
           </div>
         </app-card>
@@ -190,16 +242,32 @@ export class SalesByCategoryComponent implements OnInit {
     (v) => v.key !== 'sales_by_category'
   );
 
+  /** Row of the lines without a category: always shown, it is a data alert. */
+  readonly uncategorizedId = 0;
+
   /**
    * QUI-612: footnote with the base of the shares and the attribution policy
-   * the endpoint declares, shown only while the loaded rows carry it.
+   * of the endpoint (`attribution_policy: 'primary'`).
    */
-  readonly attributionNote = computed<string | null>(() =>
-    !this.chartLoading() &&
-    this.chartData().some((row) => row.attribution_policy === 'primary')
-      ? 'Participación sobre el ingreso del período por líneas vendidas (sin IVA, antes de descuentos de la orden y sin envío). Cada venta cuenta una sola vez, en la categoría principal del producto (la de menor id si tiene varias).'
-      : null,
+  readonly attributionNote =
+    'Participación sobre el ingreso operacional del período (sin IVA, neto de descuentos, igual que Resumen de Ventas). ' +
+    'Cada venta se atribuye una sola vez a la categoría principal del producto (la de menor id). ' +
+    'El envío se muestra aparte porque no pertenece a ninguna categoría.';
+
+  /** Rows that are real categories ("Envío" is not one). */
+  readonly categoryRows = computed(() =>
+    this.chartData().filter((row) => row.attributable !== false),
   );
+
+  /** Footer of the table: Σ of EVERY row = operating revenue of the period. */
+  readonly tableTotals = computed(() => {
+    const rows = this.chartData();
+    return {
+      units: this.categoryRows().reduce((sum, r) => sum + (r.units_sold || 0), 0),
+      revenue: rows.reduce((sum, r) => sum + (r.revenue || 0), 0),
+      percentage: rows.reduce((sum, r) => sum + (r.percentage_of_total || 0), 0),
+    };
+  });
 
   ngOnInit(): void {
     this.currencyService.loadCurrency();
@@ -286,9 +354,11 @@ export class SalesByCategoryComponent implements OnInit {
   }
 
   private buildQuery(): SalesAnalyticsQueryDto {
+    // No `limit`: the categories of a store are a bounded set, and the total
+    // must be the Σ of EVERY row (= Resumen de Ventas) with "Sin categoría"
+    // never cut out of a top N.
     return {
       date_range: this.dateRange(),
-      limit: 10,
     };
   }
 
@@ -329,67 +399,59 @@ export class SalesByCategoryComponent implements OnInit {
     return [];
   }
 
+  /**
+   * Donut of the shares the endpoint returns (`percentage_of_total`, same
+   * response as the amounts). Only the donut folds the tail into "Otras" to
+   * stay readable; the table always lists every row.
+   */
   private updateChart(data: SalesByCategory[]): void {
-    const sortedData = [...data].sort((a, b) => b.revenue - a.revenue);
-    const categories = sortedData.map((item) => item.category_name);
-    const revenues = sortedData.map((item) => item.revenue);
-    const units = sortedData.map((item) => item.units_sold);
-    const colors = ['#3b82f6', '#22c55e', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4', '#ec4899'];
+    const slices = data.filter((row) => row.revenue > 0);
+    const cap = CATEGORICAL_PALETTE.length;
+    const head = slices.slice(0, slices.length > cap ? cap - 1 : cap);
+    const tail = slices.slice(head.length);
+    const items = head.map((row, i) => ({
+      name: row.category_name,
+      value: row.revenue,
+      share: row.percentage_of_total,
+      color: CATEGORICAL_PALETTE[i],
+    }));
+    if (tail.length) {
+      items.push({
+        name: 'Otras',
+        value: tail.reduce((sum, row) => sum + row.revenue, 0),
+        share: tail.reduce((sum, row) => sum + row.percentage_of_total, 0),
+        color: OTHERS_COLOR,
+      });
+    }
+    const shareByName = new Map(items.map((item) => [item.name, item.share]));
 
     this.chartOptions.set({
       tooltip: {
-        trigger: 'axis',
-        axisPointer: { type: 'shadow' },
-        formatter: (params: any) => {
-          let html = `<strong>${params[0].name}</strong><br/>`;
-          for (const p of params) {
-            if (p.value != null) html += `${p.marker} ${p.seriesName}: <b>${this.formatCurrency(p.value)}</b><br/>`;
-          }
-          return html;
-        }},
+        trigger: 'item',
+        formatter: (p: any) =>
+          `${p.name}<br/><b>${this.formatCurrency(Number(p.value) || 0)}</b> (${this.formatPercent(shareByName.get(p.name) ?? 0)})`,
+      },
       legend: {
-        data: ['Ingresos', 'Unidades'],
-        selectedMode: true,
-        bottom: 30,
+        bottom: 0,
         left: 'center',
         itemWidth: 14,
         textStyle: { color: '#6b7280' },
-      },
-      grid: {
-        left: '3%',
-        right: '4%',
-        bottom: '25%',
-        top: '3%',
-        containLabel: true},
-      xAxis: {
-        type: 'category',
-        data: categories,
-        axisLine: { lineStyle: { color: '#e5e7eb' } },
-        axisLabel: { color: '#6b7280', fontSize: 11, formatter: (val: string) => truncateLabel(val, 14) },
-        axisTick: { show: false },
-      },
-      yAxis: {
-        type: 'value',
-        min: 0,
-        axisLine: { show: false },
-        axisLabel: {
-          color: '#6b7280',
-          formatter: (v: number) => this.currencyService.formatChartAxis(v),
-        },
-        splitLine: { lineStyle: { color: '#f3f4f6' } },
+        formatter: (name: string) => truncateLabel(name, 18),
       },
       series: [
         {
-          name: 'Ingresos',
-          type: 'bar',
-          data: revenues.map((v, i) => ({ value: v, itemStyle: { color: colors[i % colors.length] } })),
-          barMaxWidth: 40,
-        },
-        {
-          name: 'Unidades',
-          type: 'bar',
-          data: units.map((v, i) => ({ value: v, itemStyle: { color: colors[(i + 3) % colors.length] } })),
-          barMaxWidth: 40,
+          name: 'Ingreso',
+          type: 'pie',
+          radius: ['45%', '70%'],
+          center: ['50%', '45%'],
+          avoidLabelOverlap: true,
+          itemStyle: { borderRadius: 4, borderColor: 'var(--color-surface)', borderWidth: 2 },
+          label: { show: false },
+          data: items.map((item) => ({
+            name: item.name,
+            value: item.value,
+            itemStyle: { color: item.color },
+          })),
         },
       ],
     });
@@ -434,24 +496,27 @@ export class SalesByCategoryComponent implements OnInit {
     return this.currencyService.format(value, 0);
   }
 
+  formatPercent(value: number): string {
+    return `${(value || 0).toFixed(2)} %`;
+  }
+
   getCategoryCount(): number {
-    return this.chartData().length;
+    return this.categoryRows().length;
   }
 
   getTotalRevenue(): string {
-    const total = this.chartData().reduce((sum, c) => sum + (c.revenue || 0), 0);
-    return this.currencyService.format(total, 0);
+    return this.currencyService.format(this.tableTotals().revenue, 0);
   }
 
   getTopCategoryName(): string {
-    if (!this.chartData().length) return '-';
-    const top = [...this.chartData()].sort((a, b) => b.revenue - a.revenue)[0];
+    const top = [...this.categoryRows()].sort((a, b) => b.revenue - a.revenue)[0];
     return top?.category_name?.substring(0, 15) || '-';
   }
 
   getAvgRevenue(): string {
-    if (!this.chartData().length) return '-';
-    const total = this.chartData().reduce((sum, c) => sum + (c.revenue || 0), 0);
-    return this.currencyService.format(total / this.chartData().length, 0);
+    const rows = this.categoryRows();
+    if (!rows.length) return '-';
+    const total = rows.reduce((sum, c) => sum + (c.revenue || 0), 0);
+    return this.currencyService.format(total / rows.length, 0);
   }
 }
