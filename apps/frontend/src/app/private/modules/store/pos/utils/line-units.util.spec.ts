@@ -4,6 +4,7 @@ import {
   formatSaleAmount,
   formatSaleQuantity,
   isCountSaleUnitLine,
+  isWholeSaleUnitCount,
   isPresentationLine,
   isMeasurableDimension,
   isMeasurableLine,
@@ -13,6 +14,7 @@ import {
   resolveLineUnits,
   resolvePriceUnitQuantity,
   resolveSaleQuantity,
+  resolveSaleUnitDimension,
   resolveSaleUnitSnapshot,
   resolveStockUnitsConsumed,
   resolvePromotionTierQuantity,
@@ -542,9 +544,14 @@ describe('resolvePromotionTierQuantity — tramos del carrito alineados con el b
       ).toBe(false);
     });
 
-    it('decide por la dimensión, no por el código: «kg» sin dimensión no es medible', () => {
+    it('decide por la dimensión, no por el código: «kg» anotado como count no es medible', () => {
       expect(
-        isMeasurableLine({ quantity: 300, sale_unit_code: 'kg', stock_units_per_sale_unit: 1 }),
+        isMeasurableLine({
+          quantity: 300,
+          sale_unit_code: 'kg',
+          stock_units_per_sale_unit: 1,
+          sale_unit_dimension: 'count',
+        }),
       ).toBe(false);
     });
 
@@ -644,6 +651,91 @@ describe('resolvePromotionTierQuantity — tramos del carrito alineados con el b
       const presentacion = { quantity: 2, is_package_unit: true, units_per_package: 12 };
       expect(isCountSaleUnitLine(presentacion)).toBe(false);
       expect(countSaleUnitsToStock(presentacion, 3)).toBe(3);
+    });
+  });
+
+  describe('docena que no es múltiplo de 12 (QUI-1080 r4, P2.1)', () => {
+    const docena = {
+      sale_unit_code: 'docena',
+      stock_units_per_sale_unit: 12,
+      sale_unit_dimension: 'count',
+    };
+
+    it('24 piezas son docenas enteras: el stepper cuenta docenas', () => {
+      expect(isWholeSaleUnitCount({ ...docena, quantity: 24 })).toBe(true);
+    });
+
+    it('30 piezas (recorte al stock) no lo son: el stepper va en piezas y no se pierde ninguna', () => {
+      const linea = { ...docena, quantity: 30 };
+      expect(isWholeSaleUnitCount(linea)).toBe(false);
+      // Sigue siendo caja/docena para el texto y «Cantidad»: 30 piezas.
+      expect(isCountSaleUnitLine(linea)).toBe(true);
+      expect(formatSaleQuantity(linea)).toBe('2,5 docena');
+      expect(countSummaryQuantity([linea])).toBe(30);
+    });
+
+    it('una unidad simple o un medible nunca entran a la regla', () => {
+      expect(isWholeSaleUnitCount({ quantity: 24 })).toBe(false);
+      expect(
+        isWholeSaleUnitCount({
+          quantity: 3000,
+          sale_unit_code: 'm',
+          stock_units_per_sale_unit: 1000,
+          sale_unit_dimension: 'length',
+        }),
+      ).toBe(false);
+    });
+  });
+
+  describe('carrito guardado antes del despliegue, sin sale_unit_dimension (QUI-1080 r4, P3.1)', () => {
+    // Tal como sale de localStorage: JSON sin la llave de la dimensión.
+    const restaurar = <T>(line: T): T => JSON.parse(JSON.stringify(line));
+    const tresMetros = restaurar({
+      quantity: 3000,
+      sale_unit_code: 'm',
+      stock_units_per_sale_unit: 1000,
+    });
+    const carne = restaurar({
+      quantity: 300,
+      sale_unit_code: 'g',
+      stock_units_per_sale_unit: 1,
+      price_unit_code: 'kg',
+    });
+    const dosDocenas = restaurar({
+      quantity: 24,
+      sale_unit_code: 'doc',
+      stock_units_per_sale_unit: 12,
+    });
+
+    it('«3 m» se infiere longitud: botón de unidad, no la rama de docena', () => {
+      expect(resolveSaleUnitDimension(tresMetros)).toBe('length');
+      expect(isMeasurableLine(tresMetros)).toBe(true);
+      expect(isCountSaleUnitLine(tresMetros)).toBe(false);
+    });
+
+    it('«300 g» con factor 1 se infiere masa: botón «300 g», no un stepper de 300', () => {
+      expect(isMeasurableLine(carne)).toBe(true);
+      expect(countSummaryQuantity([carne])).toBe(1);
+    });
+
+    it('la docena se infiere conteo: stepper en docenas y «Cantidad» = 24', () => {
+      expect(isMeasurableLine(dosDocenas)).toBe(false);
+      expect(resolveCountSaleUnitFactor(dosDocenas)).toBe(12);
+      expect(countSummaryQuantity([dosDocenas])).toBe(24);
+    });
+
+    it('un código que el catálogo no conoce usa la regla de develop (factor > 1 → botón)', () => {
+      const rollo = restaurar({ quantity: 50, sale_unit_code: 'rollo', stock_units_per_sale_unit: 25 });
+      expect(resolveSaleUnitDimension(rollo)).toBeNull();
+      expect(isMeasurableLine(rollo)).toBe(true);
+      const suelto = restaurar({ quantity: 4, sale_unit_code: 'rollo', stock_units_per_sale_unit: 1 });
+      expect(isMeasurableLine(suelto)).toBe(false);
+    });
+
+    it('la dimensión anotada siempre manda sobre el código', () => {
+      expect(
+        resolveSaleUnitDimension({ quantity: 1, sale_unit_code: 'm', sale_unit_dimension: 'count' }),
+      ).toBe('count');
     });
   });
 });

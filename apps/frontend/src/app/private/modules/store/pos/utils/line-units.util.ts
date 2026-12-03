@@ -193,7 +193,62 @@ export function isMeasurableDimension(
  */
 export function isMeasurableLine(item: LineUnitsInput): boolean {
   if (item.is_weight_product) return true;
-  return isSaleUnitLine(item) && isMeasurableDimension(item.sale_unit_dimension);
+  if (!isSaleUnitLine(item)) return false;
+  const dimension = resolveSaleUnitDimension(item);
+  if (dimension) return isMeasurableDimension(dimension);
+  // QUI-1080 ronda 4 (P3.1) — línea sin dimensión y con un código que el
+  // catálogo no conoce: la regla de develop (factor > 1 → botón de unidad).
+  return Number(item.stock_units_per_sale_unit ?? 1) > 1;
+}
+
+/**
+ * QUI-1080 ronda 4 (P3.1) — dimensión de los códigos del catálogo
+ * `units_of_measure` (migración 20260811100100). Solo sirve para inferir la
+ * dimensión de las líneas guardadas en localStorage ANTES de que el carrito
+ * anotara `sale_unit_dimension`: un carrito viejo con "3 m" o "300 g" no debe
+ * caer en la rama de caja/docena ni en el stepper de piezas.
+ */
+const LEGACY_DIMENSION_BY_CODE: Readonly<Record<string, string>> = {
+  mg: 'mass',
+  g: 'mass',
+  kg: 'mass',
+  lb: 'mass',
+  arroba: 'mass',
+  qq: 'mass',
+  ton: 'mass',
+  ml: 'volume',
+  l: 'volume',
+  m3: 'volume',
+  gal: 'volume',
+  mm: 'length',
+  cm: 'length',
+  m: 'length',
+  km: 'length',
+  in: 'length',
+  ft: 'length',
+  yd: 'length',
+  unit: 'count',
+  und: 'count',
+  par: 'count',
+  med_doc: 'count',
+  doc: 'count',
+  docena: 'count',
+  caja: 'count',
+  ciento: 'count',
+  millar: 'count',
+};
+
+/**
+ * Dimensión de la unidad de venta de la línea: la anotada al agregarla o, en
+ * un carrito restaurado sin ella, la inferida por el código. `null` cuando no
+ * se puede saber.
+ */
+export function resolveSaleUnitDimension(
+  item: LineUnitsInput,
+): string | null {
+  if (item.sale_unit_dimension) return item.sale_unit_dimension;
+  const code = (item.sale_unit_code ?? '').trim().toLowerCase();
+  return LEGACY_DIMENSION_BY_CODE[code] ?? null;
 }
 
 /**
@@ -213,6 +268,20 @@ export function resolveCountSaleUnitFactor(item: LineUnitsInput): number {
 /** `true` cuando la línea es caja/docena (ver `resolveCountSaleUnitFactor`). */
 export function isCountSaleUnitLine(item: LineUnitsInput): boolean {
   return resolveCountSaleUnitFactor(item) > 1;
+}
+
+/**
+ * QUI-1080 ronda 4 (P2.1) — `true` cuando la caja/docena lleva un número
+ * ENTERO de unidades de venta (24 piezas = 2 docenas). Una línea que quedó en
+ * 30 piezas (recorte al stock, cambio de tarifa, fracción capturada en el
+ * modal) devuelve `false`: el carrito la edita en piezas, de a 1, para no
+ * mostrar «2,5» en el stepper ni arrastrar la fracción con el +/- (3,5 → 42).
+ * Así no se pierde ni se inventa ninguna pieza y el total no cambia.
+ */
+export function isWholeSaleUnitCount(item: LineUnitsInput): boolean {
+  const factor = resolveCountSaleUnitFactor(item);
+  const quantity = Number(item.quantity ?? 0) || 0;
+  return factor > 1 && quantity > 0 && quantity % factor === 0;
 }
 
 /**
