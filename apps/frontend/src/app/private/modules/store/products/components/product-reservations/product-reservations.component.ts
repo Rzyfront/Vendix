@@ -62,6 +62,17 @@ export function resolveReservedIndicator(
   return readModelTotal ?? stockLevelsReserved;
 }
 
+/**
+ * QUI-575 (decision 12C) — the only reservation type released from the
+ * product, one by one or with «Liberar todas» (mirrors the backend
+ * PRODUCT_RELEASABLE_RESERVATION_TYPE). Layaway, transfer and dispatch-note
+ * deliveries deduct stock FROM their reservation: they are never released
+ * here.
+ */
+const RELEASABLE_TYPE: ProductReservationRefType = 'order';
+
+const KEPT_TYPES_LABEL = 'separados, transferencias o remisiones';
+
 const EMPTY_SUMMARY: ProductReservationsSummary = {
   total_quantity: 0,
   reservation_count: 0,
@@ -156,6 +167,15 @@ const EMPTY_SUMMARY: ProductReservationsSummary = {
         <span>Total reservado</span>
         <span>{{ summary().total_quantity }} {{ unitsLabel(summary().total_quantity) }}</span>
       </div>
+      @if (releaseAllHint(); as hint) {
+        <p
+          class="mt-2 text-xs text-text-secondary flex items-start gap-1.5"
+          data-testid="product-reservations-release-all-hint"
+        >
+          <app-icon name="info" size="12" class="mt-0.5 shrink-0"></app-icon>
+          <span>{{ hint }}</span>
+        </p>
+      }
 
       <div slot="footer" class="flex flex-col-reverse sm:flex-row justify-end gap-2">
         <app-button variant="outline" (clicked)="isOpen.set(false)">Cerrar</app-button>
@@ -163,7 +183,7 @@ const EMPTY_SUMMARY: ProductReservationsSummary = {
           <app-button
             variant="outline"
             [loading]="releasingAll()"
-            [disabled]="releasingId() !== null"
+            [disabled]="releasingId() !== null || releasable().count === 0"
             (clicked)="releaseAll()"
             data-testid="product-reservations-release-all"
           >
@@ -220,6 +240,42 @@ export class ProductReservationsComponent {
   private readonly timezone = computed(() => this.settings.timezone());
   private readonly referenceCell =
     viewChild<TemplateRef<unknown>>('referenceCell');
+
+  /**
+   * Sale reservations that «Liberar todas» releases (decision 12C); the rest
+   * keep their reservation.
+   */
+  readonly releasable = computed(() => {
+    const sales = this.rows().filter((r) => r.reserved_for_type === RELEASABLE_TYPE);
+    return {
+      count: sales.length,
+      quantity: sales.reduce((sum, r) => sum + r.quantity, 0),
+      order_count: new Set(sales.map((r) => r.reserved_for_id)).size,
+    };
+  });
+
+  /** Units reserved by layaways, transfers or dispatch notes (kept). */
+  private readonly keptQuantity = computed(() =>
+    this.rows()
+      .filter((r) => r.reserved_for_type !== RELEASABLE_TYPE)
+      .reduce((sum, r) => sum + r.quantity, 0),
+  );
+
+  /** Why «Liberar todas» skips some reservations (or is disabled). */
+  readonly releaseAllHint = computed<string | null>(() => {
+    if (this.rows().length === 0) return null;
+    if (this.releasable().count === 0) {
+      return (
+        'No hay reservas de ventas para liberar. Las de separados, transferencias ' +
+        'y remisiones no se liberan desde el producto: se liberan al entregar o ' +
+        'anular su documento.'
+      );
+    }
+    return this.keptQuantity() > 0
+      ? '«Liberar todas» solo libera las reservas de ventas. Las de separados, ' +
+          'transferencias y remisiones se conservan.'
+      : null;
+  });
 
   readonly summaryText = computed(() => {
     const s = this.summary();
@@ -424,24 +480,41 @@ export class ProductReservationsComponent {
       });
   }
 
+  /**
+   * «Liberar todas» (decision 12C): releases ONLY the sale reservations of the
+   * product. Also used by the page's «Liberar»/«Limpiar» indicator buttons and
+   * the save-requirements CTA, so every product entry point says the same.
+   */
   async releaseAll(): Promise<void> {
     const id = this.productId();
-    const total = this.summary().total_quantity;
-    if (!id || total === 0) return;
-    const otherDocs = this.rows().filter((r) => r.reserved_for_type !== 'order');
-    const otherUnits = otherDocs.reduce((sum, r) => sum + r.quantity, 0);
-    const otherWarning = otherDocs.length
-      ? ` Ojo: también se liberan ${otherUnits} ${this.unitsLabel(otherUnits)} de ` +
-        'otros documentos (separados, transferencias, remisiones o ajustes); un ' +
-        'separado liberado se entrega sin descontar esas unidades del inventario.'
-      : '';
+    if (!id || this.releasingAll()) return;
+    const { count, quantity, order_count } = this.releasable();
+    if (count === 0) {
+      this.toastService.warning(
+        this.releaseAllHint() ?? 'No hay reservas de ventas para liberar.',
+        undefined,
+        5000,
+      );
+      return;
+    }
+    const kept = this.keptQuantity();
+    const keptNote =
+      kept === 0
+        ? ''
+        : kept === 1
+          ? ` La unidad reservada por ${KEPT_TYPES_LABEL} se conserva: no se ` +
+            'libera desde el producto.'
+          : ` Las ${kept} unidades reservadas por ${KEPT_TYPES_LABEL} se ` +
+            'conservan: no se liberan desde el producto.';
     const confirmed = await this.dialogService.confirm({
-      title: 'Liberar todas las reservas',
+      title: 'Liberar reservas de ventas',
       message:
-        `Se liberarán las ${total} ${this.unitsLabel(total)} reservadas de este producto. ` +
+        `Se liberarán solo las reservas de ventas: ${count} ${count === 1 ? 'reserva' : 'reservas'} ` +
+        `(${quantity} ${this.unitsLabel(quantity)}) de ${order_count} ` +
+        `${order_count === 1 ? 'orden' : 'órdenes'}. ` +
         'Quedarán disponibles para otras ventas. Las órdenes NO se cancelan: si se ' +
         'culminan después, igual descontarán el stock.' +
-        otherWarning,
+        keptNote,
       confirmText: 'Liberar todas',
       cancelText: 'Cancelar',
       confirmVariant: 'danger',
@@ -455,8 +528,11 @@ export class ProductReservationsComponent {
       .subscribe({
         next: (response) => {
           this.releasingAll.set(false);
+          const released = response.data.released_count;
+          const units = response.data.total_quantity;
           this.toastService.success(
-            `${response.data.released_count} reserva(s) liberadas (${response.data.total_quantity} unidades)`,
+            `${released} ${released === 1 ? 'reserva de ventas liberada' : 'reservas de ventas liberadas'} ` +
+              `(${units} ${this.unitsLabel(units)})`,
           );
           this.reload();
           this.changed.emit();

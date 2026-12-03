@@ -89,7 +89,7 @@ describe('ProductReservationsComponent (QUI-575)', () => {
       'releaseReservationsByProduct',
     ]);
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
-    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error']);
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning']);
 
     TestBed.configureTestingModule({
       imports: [ProductReservationsComponent],
@@ -192,27 +192,73 @@ describe('ProductReservationsComponent (QUI-575)', () => {
     );
   });
 
-  it('«Liberar todas» advierte cuando incluye reservas que no son de orden', async () => {
+  // QUI-575 (decisión 12C) — «Liberar todas» libera SOLO las reservas de
+  // ventas; separados, transferencias y remisiones nunca se liberan desde el
+  // producto.
+  it('«Liberar todas» con ventas y un separado confirma solo las ventas, cuántas son, y libera por producto', async () => {
     const layaway = row({ id: 5, reserved_for_type: 'layaway', reserved_for_id: 41, quantity: 2 });
-    const fixture = await mount([A, layaway]);
-    dialog.confirm.and.resolveTo(false);
+    const fixture = await mount([A, B, layaway]);
+    const changed = jasmine.createSpy('changed');
+    fixture.componentInstance.changed.subscribe(changed);
+    dialog.confirm.and.resolveTo(true);
+    inventory.releaseReservationsByProduct.and.returnValue(
+      of({ success: true, data: { released_count: 2, total_quantity: 5 } } as any),
+    );
+    inventory.getProductReservations.and.returnValue(
+      of({ success: true, data: result([layaway]) } as any),
+    );
 
     await fixture.componentInstance.releaseAll();
+    await settle(fixture);
 
-    const message = dialog.confirm.calls.mostRecent().args[0].message;
-    expect(message).toContain('Las órdenes NO se cancelan');
-    expect(message).toContain('también se liberan 2 unidades de otros documentos');
-    expect(message).toContain('un separado liberado se entrega sin descontar');
-    expect(inventory.releaseReservationsByProduct).not.toHaveBeenCalled();
+    const confirm = dialog.confirm.calls.mostRecent().args[0];
+    expect(confirm.message).toContain(
+      'Se liberarán solo las reservas de ventas: 2 reservas (5 unidades) de 2 órdenes.',
+    );
+    expect(confirm.message).toContain('Las órdenes NO se cancelan');
+    expect(confirm.message).toContain(
+      'Las 2 unidades reservadas por separados, transferencias o remisiones se conservan',
+    );
+    expect(confirm.message).not.toContain('también se liberan');
+    expect(inventory.releaseReservationsByProduct).toHaveBeenCalledOnceWith(100);
+    expect(toast.success).toHaveBeenCalledWith(
+      '2 reservas de ventas liberadas (5 unidades)',
+    );
+    expect(changed).toHaveBeenCalledTimes(1);
   });
 
-  it('«Liberar todas» solo con órdenes no muestra la advertencia de otros documentos', async () => {
+  it('«Liberar todas» solo con ventas no menciona reservas conservadas', async () => {
     const fixture = await mount([A, B]);
     dialog.confirm.and.resolveTo(false);
 
     await fixture.componentInstance.releaseAll();
 
-    expect(dialog.confirm.calls.mostRecent().args[0].message).not.toContain('otros documentos');
+    const message = dialog.confirm.calls.mostRecent().args[0].message;
+    expect(message).toContain('2 reservas (5 unidades) de 2 órdenes');
+    expect(message).not.toContain('se conservan');
+    expect(inventory.releaseReservationsByProduct).not.toHaveBeenCalled();
+  });
+
+  it('sin reservas de ventas «Liberar todas» queda deshabilitado con su explicación y no libera', async () => {
+    const layaway = row({ id: 5, reserved_for_type: 'layaway', reserved_for_id: 41, quantity: 2 });
+    const transfer = row({ id: 6, reserved_for_type: 'transfer', reserved_for_id: 31, quantity: 1 });
+    const fixture = await mount([layaway, transfer]);
+    fixture.componentInstance.openDetail();
+    await settle(fixture);
+
+    const button = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="product-reservations-release-all"] button',
+    ) as HTMLButtonElement;
+    expect(button.disabled).toBeTrue();
+    expect(text(fixture, 'product-reservations-release-all-hint')).toContain(
+      'No hay reservas de ventas para liberar',
+    );
+
+    await fixture.componentInstance.releaseAll();
+
+    expect(dialog.confirm).not.toHaveBeenCalled();
+    expect(inventory.releaseReservationsByProduct).not.toHaveBeenCalled();
+    expect(toast.warning).toHaveBeenCalledTimes(1);
   });
 
   it('producto con variantes muestra la variante; el simple muestra «—»', async () => {

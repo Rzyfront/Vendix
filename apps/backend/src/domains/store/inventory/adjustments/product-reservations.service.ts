@@ -4,6 +4,7 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { AuditService } from '@common/audit/audit.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
+  PRODUCT_RELEASABLE_RESERVATION_TYPE,
   ReservationRefType,
   StockLevelManager,
 } from '../shared/services/stock-level-manager.service';
@@ -154,9 +155,9 @@ export class ProductReservationsService {
     // Only `order` rows: an order culmination deducts stock on its own
     // (`OrderStockCommitService`). Layaway / transfer / dispatch flows deduct
     // FROM their active reservations, so releasing one here would make that
-    // delivery skip the deduction. Those stay on "Liberar todas" or their
-    // own document until the business decides otherwise.
-    if (current.reserved_for_type !== 'order') {
+    // delivery skip the deduction. Those stay on their own document
+    // (decision 12C: never released from the product).
+    if (current.reserved_for_type !== PRODUCT_RELEASABLE_RESERVATION_TYPE) {
       throw new VendixHttpException(ErrorCodes.INV_RESERVATION_RELEASE_001);
     }
     const released =

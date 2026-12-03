@@ -41,6 +41,15 @@ export type ReservationRefType =
   | 'layaway'
   | 'dispatch_note';
 
+/**
+ * QUI-575 (decisión 12C) — único tipo de reserva que se libera desde el
+ * producto, una por una o con «Liberar todas»: la venta (`order`) descuenta
+ * stock al culminarse sin depender de su reserva. Separados, traslados y
+ * remisiones descuentan DESDE su reserva al entregarse; liberarlas desde el
+ * producto inflaría el inventario, así que nunca se sueltan ahí.
+ */
+export const PRODUCT_RELEASABLE_RESERVATION_TYPE: ReservationRefType = 'order';
+
 export interface UpdateStockParams {
   /** Optional transaction-owner queue: publish only after its commit succeeds. */
   afterCommit?: Array<() => void>;
@@ -1388,12 +1397,15 @@ export class StockLevelManager {
   }
 
   /**
-   * Libera TODAS las reservas activas de un producto (herramienta administrativa).
+   * Libera las reservas activas de un producto (herramienta administrativa).
+   * Sin `filter.reserved_for_type` libera todas; con él, solo las de ese tipo
+   * (las demás quedan activas y sus unidades siguen reservadas).
    */
   async releaseAllReservationsForProduct(
     product_id: number,
     product_variant_id?: number,
     tx?: any,
+    filter: { reserved_for_type?: ReservationRefType } = {},
   ): Promise<{ released_count: number; total_quantity: number }> {
     const execute = async (prisma: any) => {
       const where: any = {
@@ -1402,6 +1414,9 @@ export class StockLevelManager {
       };
       if (product_variant_id !== undefined) {
         where.product_variant_id = product_variant_id;
+      }
+      if (filter.reserved_for_type !== undefined) {
+        where.reserved_for_type = filter.reserved_for_type;
       }
 
       const reservations = await prisma.stock_reservations.findMany({ where });

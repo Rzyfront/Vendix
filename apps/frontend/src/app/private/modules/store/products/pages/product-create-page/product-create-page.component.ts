@@ -1704,8 +1704,20 @@ export class ProductCreatePageComponent {
   readonly imageListVersion = signal(0);
   readonly imagesTouched = signal(false);
   isStockDetailsOpen = false;
-  isReleasingReservations = false;
   private readonly reservationsPanel = viewChild(ProductReservationsComponent);
+  /** QUI-575 (12C) — the panel's «Liberar todas» is running. */
+  readonly isReleasingReservations = computed(
+    () => this.reservationsPanel()?.releasingAll() ?? false,
+  );
+  /** QUI-575 (12C) — sale reservations left to release from the product. */
+  readonly releasableSaleReservations = computed(
+    () => this.reservationsPanel()?.releasable().count ?? 0,
+  );
+  readonly releaseReservationsTitle = computed(() =>
+    this.releasableSaleReservations() === 0
+      ? 'No hay reservas de ventas para liberar: las de separados, transferencias y remisiones no se liberan desde el producto'
+      : 'Libera solo las reservas de ventas',
+  );
   /** QUI-575 — read-model reserved total (null until loaded or on error). */
   readonly reservationsReadTotal = signal<number | null>(null);
   categoryOptions: MultiSelectorOption[] = [];
@@ -4611,37 +4623,13 @@ export class ProductCreatePageComponent {
     if (this.productId) this.loadProduct(this.productId);
   }
 
-  async releaseReservations(): Promise<void> {
-    if (!this.product?.id || this.reservedIndicatorTotal === 0) return;
-
-    const confirmed = await this.dialogService.confirm({
-      title: 'Liberar Reservas',
-      message: `Se liberarán ${this.reservedIndicatorTotal} unidades reservadas de este producto. Las reservas activas serán canceladas y el stock quedará disponible nuevamente.`,
-      confirmText: 'Liberar Reservas',
-      cancelText: 'Cancelar',
-      confirmVariant: 'danger',
-    });
-
-    if (!confirmed) return;
-
-    this.isReleasingReservations = true;
-    this.inventoryService
-      .releaseReservationsByProduct(this.product.id)
-      .subscribe({
-        next: (response) => {
-          const data = response.data;
-          this.toastService.success(
-            `${data.released_count} reserva(s) liberadas (${data.total_quantity} unidades)`,
-          );
-          this.loadProduct(this.productId!);
-          this.reservationsPanel()?.reload();
-          this.isReleasingReservations = false;
-        },
-        error: (error) => {
-          this.toastService.error('Error al liberar reservas: ' + error);
-          this.isReleasingReservations = false;
-        },
-      });
+  /**
+   * QUI-575 (decisión 12C) — «Liberar»/«Limpiar» del indicador y el CTA de
+   * requisitos usan el mismo «Liberar todas» del panel de reservas: solo
+   * libera las reservas de ventas, con su confirmación y su explicación.
+   */
+  releaseReservations(): void {
+    void this.reservationsPanel()?.releaseAll();
   }
 
   private refreshImageList(): void {
