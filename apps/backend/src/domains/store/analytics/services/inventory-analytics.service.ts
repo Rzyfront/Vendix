@@ -1,5 +1,9 @@
 import { Injectable, ForbiddenException, BadRequestException, Logger } from '@nestjs/common';
-import { Prisma, movement_type_enum } from '@prisma/client';
+import {
+  Prisma,
+  movement_type_enum,
+  source_order_type_enum,
+} from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
@@ -129,6 +133,179 @@ export interface MovementExportRow {
   user_name: string | null;
   reason: string | null;
   reference_id: string | null;
+  /** Kind of document `reference_id` points to (see {@link resolveMovementReference}). */
+  reference_type: source_order_type_enum | null;
+}
+
+/**
+ * Movements export payload. `truncated` is true only when the hard ceiling
+ * ({@link MOVEMENT_EXPORT_HARD_LIMIT}) cut rows that exist: an explicit signal,
+ * never a mute cut (same contract as `getOrdersForExport`).
+ */
+export interface MovementsExportResult {
+  rows: MovementExportRow[];
+  truncated: boolean;
+}
+
+/**
+ * One row of the movements log shown on screen (`GET inventory/movements`).
+ * RAW values (QUI-618): `date` is the ISO instant (UTC) and the UI formats it
+ * in the store timezone; an absent name is `null` and the UI decides how it
+ * looks. The fields after `reference_id` are additive.
+ */
+export interface StockMovementRow {
+  id: number;
+  date: string | null;
+  product_id: number;
+  product_name: string | null;
+  sku: string | null;
+  movement_type: movement_type_enum;
+  quantity: number;
+  from_location: string | null;
+  to_location: string | null;
+  reason: string | null;
+  user_name: string | null;
+  reference_id: string | null;
+  reference_type: source_order_type_enum | null;
+  source_module: string | null;
+}
+
+/**
+ * `GET inventory/movements` result. With `page` + `limit` it is a DB page with
+ * its COUNT; without them it is the newest `limit` rows (100 by default) and
+ * `truncated` says whether older rows of the window were left out.
+ */
+export type StockMovementsResult =
+  | {
+      data: StockMovementRow[];
+      meta: {
+        pagination: {
+          total: number;
+          page: number;
+          limit: number;
+          total_pages: number;
+        };
+      };
+    }
+  | {
+      data: StockMovementRow[];
+      meta: { limit: number; truncated: boolean };
+    };
+
+/** Default cap of the non-paginated movements reader (historical value). */
+export const MOVEMENT_LOG_DEFAULT_LIMIT = 100;
+/** Rows per DB round-trip of the movements export. */
+export const MOVEMENT_EXPORT_BATCH_SIZE = 1000;
+/**
+ * Safety ceiling of the movements export (historical `take: 10000`). Kept: the
+ * workbook is built in memory, and the backend heap has little headroom.
+ */
+export const MOVEMENT_EXPORT_HARD_LIMIT = 10_000;
+
+/** Relations every movements-log reader needs (screen and export alike). */
+const MOVEMENT_LOG_INCLUDE = {
+  products: { select: { name: true, sku: true } },
+  from_location: { select: { name: true } },
+  to_location: { select: { name: true } },
+  users: { select: { username: true } },
+} satisfies Prisma.inventory_movementsInclude;
+
+/**
+ * Newest first. `id` breaks ties between movements of the same instant so a
+ * page or an export batch never repeats or skips a row.
+ */
+const MOVEMENT_LOG_ORDER: Prisma.inventory_movementsOrderByWithRelationInput[] =
+  [{ created_at: 'desc' }, { id: 'desc' }];
+
+type MovementLogRecord = Prisma.inventory_movementsGetPayload<{
+  include: typeof MOVEMENT_LOG_INCLUDE;
+}>;
+
+/**
+ * Traceable reference of a movement, read from the origin columns that EXIST
+ * on `inventory_movements` (schema.prisma): `source_order_type` (`purchase` |
+ * `sale` | `transfer` | `return`), `source_order_id` and `source_module`.
+ *
+ * Before QUI-618 only `source_order_id` was read, so a bare `"45"` did not say
+ * whether it was purchase order 45 or sale order 45. The id now travels with
+ * its kind. Nothing is inferred: without `source_order_id` the id is `null`
+ * even when the kind or the module say where the movement came from.
+ */
+export function resolveMovementReference(movement: {
+  source_order_type?: source_order_type_enum | null;
+  source_order_id?: number | null;
+  source_module?: string | null;
+}): {
+  reference_id: string | null;
+  reference_type: source_order_type_enum | null;
+  source_module: string | null;
+} {
+  return {
+    reference_id:
+      movement.source_order_id != null
+        ? String(movement.source_order_id)
+        : null,
+    reference_type: movement.source_order_type ?? null,
+    source_module: movement.source_module || null,
+  };
+}
+
+/**
+ * Spanish label of each reference kind in the movements XLSX. Same wording as
+ * the inventory movement detail (`movement-detail-modal.component.ts`).
+ */
+export const MOVEMENT_REFERENCE_LABELS: Record<source_order_type_enum, string> =
+  {
+    purchase: 'Orden de Compra',
+    sale: 'Orden de Venta',
+    transfer: 'Transferencia',
+    return: 'Devolución',
+  };
+
+/**
+ * Text of the last row of a truncated movements XLSX. The figure is
+ * {@link MOVEMENT_EXPORT_HARD_LIMIT}, written out so the text does not depend
+ * on the runtime's ICU data.
+ */
+export const MOVEMENT_EXPORT_TRUNCATION_NOTICE =
+  'AVISO: el archivo trae los 10.000 movimientos más recientes del período; hay más. Acota las fechas o el tipo de movimiento para ver el resto.';
+
+/**
+ * Rows the movements XLSX writes (emission phase): the reference kind as its
+ * label and, when the export was cut, a closing AVISO row so the warning lives
+ * inside the spreadsheet (ADR-5 pattern of the low-stock-by-supplier export).
+ */
+export function toMovementExportSheetRows(
+  result: MovementsExportResult,
+): Array<Record<string, unknown>> {
+  const rows: Array<Record<string, unknown>> = result.rows.map((row) => ({
+    ...row,
+    reference_type: row.reference_type
+      ? MOVEMENT_REFERENCE_LABELS[row.reference_type]
+      : null,
+  }));
+  if (result.truncated) {
+    rows.push({ product_name: MOVEMENT_EXPORT_TRUNCATION_NOTICE });
+  }
+  return rows;
+}
+
+/** Screen row of a movement: raw values, `null` where there is no data. */
+function toStockMovementRow(m: MovementLogRecord): StockMovementRow {
+  return {
+    id: m.id,
+    date: m.created_at ? m.created_at.toISOString() : null,
+    product_id: m.product_id,
+    product_name: m.products?.name || null,
+    sku: m.products?.sku || null,
+    movement_type: m.movement_type,
+    quantity: Number(m.quantity || 0),
+    from_location: m.from_location?.name || null,
+    to_location: m.to_location?.name || null,
+    reason: m.reason ?? null,
+    user_name: m.users?.username || null,
+    ...resolveMovementReference(m),
+  };
 }
 
 /**
@@ -1265,76 +1442,34 @@ export class InventoryAnalyticsService {
     return this.buildInventoryBySupplierRows(query);
   }
 
-  async getStockMovements(query: InventoryAnalyticsQueryDto) {
-    const tz = await this.getStoreTimezone();
+  /**
+   * Movements log (QUI-618): what moved, how much, from where to where, who,
+   * why and when. `date` is the raw instant; the UI formats it in the store
+   * timezone. Same filter as the export ({@link buildMovementLogWhere}).
+   */
+  async getStockMovements(
+    query: InventoryAnalyticsQueryDto,
+  ): Promise<StockMovementsResult> {
+    const storeId = this.requireStoreId();
+    const tz = await resolveStoreTimezone(this.prisma, storeId);
     const { startDate, endDate } = parseDateRange(query, tz);
+    const where = this.buildMovementLogWhere(query, storeId, startDate, endDate);
 
-    const where: any = {
-      created_at: {
-        gte: startDate,
-        lte: endDate,
-      },
-      ...(query.movement_type && {
-        movement_type: query.movement_type as any,
-      }),
-    };
-
-    const isPaginated = query.page !== undefined && query.limit !== undefined;
-
-    if (isPaginated) {
-      const page = query.page!;
-      const limit = query.limit!;
+    if (query.page !== undefined && query.limit !== undefined) {
+      const page = query.page;
+      const limit = query.limit;
       const totalCount = await this.prisma.inventory_movements.count({ where });
 
       const movements = await this.prisma.inventory_movements.findMany({
         where,
-        include: {
-          products: {
-            select: {
-              name: true,
-              sku: true,
-            },
-          },
-          from_location: {
-            select: {
-              name: true,
-            },
-          },
-          to_location: {
-            select: {
-              name: true,
-            },
-          },
-          users: {
-            select: {
-              username: true,
-            },
-          },
-        },
-        orderBy: {
-          created_at: 'desc',
-        },
+        include: MOVEMENT_LOG_INCLUDE,
+        orderBy: MOVEMENT_LOG_ORDER,
         skip: (page - 1) * limit,
         take: limit,
       });
 
-      const data = movements.map((m) => ({
-        id: m.id,
-        date: m.created_at.toISOString(),
-        product_id: m.product_id,
-        product_name: m.products?.name || 'Unknown',
-        sku: m.products?.sku || '',
-        movement_type: m.movement_type,
-        quantity: Number(m.quantity || 0),
-        from_location: m.from_location?.name || null,
-        to_location: m.to_location?.name || null,
-        reason: m.reason,
-        user_name: m.users?.username || null,
-        reference_id: m.source_order_id?.toString() || null,
-      }));
-
       return {
-        data,
+        data: movements.map(toStockMovementRow),
         meta: {
           pagination: {
             total: totalCount,
@@ -1346,52 +1481,70 @@ export class InventoryAnalyticsService {
       };
     }
 
-    // Non-paginated (retrocompatible)
+    // Non-paginated (retrocompatible): the newest `limit` rows. One extra row
+    // is read to tell "there is more" apart from "exactly `limit`" without a
+    // COUNT, so the cut is signalled instead of silent.
+    const limit = query.limit || MOVEMENT_LOG_DEFAULT_LIMIT;
     const movements = await this.prisma.inventory_movements.findMany({
       where,
-      include: {
-        products: {
-          select: {
-            name: true,
-            sku: true,
-          },
-        },
-        from_location: {
-          select: {
-            name: true,
-          },
-        },
-        to_location: {
-          select: {
-            name: true,
-          },
-        },
-        users: {
-          select: {
-            username: true,
-          },
-        },
-      },
-      orderBy: {
-        created_at: 'desc',
-      },
-      take: query.limit || 100,
+      include: MOVEMENT_LOG_INCLUDE,
+      orderBy: MOVEMENT_LOG_ORDER,
+      take: limit + 1,
     });
 
-    return movements.map((m) => ({
-      id: m.id,
-      date: m.created_at.toISOString(),
-      product_id: m.product_id,
-      product_name: m.products?.name || 'Unknown',
-      sku: m.products?.sku || '',
-      movement_type: m.movement_type,
-      quantity: Number(m.quantity || 0),
-      from_location: m.from_location?.name || null,
-      to_location: m.to_location?.name || null,
-      reason: m.reason,
-      user_name: m.users?.username || null,
-      reference_id: m.source_order_id?.toString() || null,
-    }));
+    return {
+      data: movements.slice(0, limit).map(toStockMovementRow),
+      meta: { limit, truncated: movements.length > limit },
+    };
+  }
+
+  /**
+   * Filter of the movements log, shared by the screen and the export so the
+   * file holds the same rows the table shows (QUI-618).
+   *  - Window: `created_at` is an INSTANT (UTC) -> `parseDateRange(query, tz)`.
+   *  - Store: the exact predicate StorePrismaService registers for
+   *    `inventory_movements`, made explicit. Having the same shape, the scope
+   *    extension sees it as equal and does not add it twice (mergeScopedWhere).
+   *  - Location: the same `from_location_id = X OR to_location_id = X` that
+   *    getMovementSummary/getMovementTrends apply. It lives inside `AND` so it
+   *    cannot collide with the store `OR`. It only narrows the store rows.
+   */
+  private buildMovementLogWhere(
+    query: InventoryAnalyticsQueryDto,
+    storeId: number,
+    startDate: Date,
+    endDate: Date,
+  ): Prisma.inventory_movementsWhereInput {
+    return {
+      created_at: { gte: startDate, lte: endDate },
+      ...(query.movement_type && {
+        movement_type: query.movement_type as movement_type_enum,
+      }),
+      OR: [
+        { products: { store_id: storeId } },
+        { from_location: { store_id: storeId } },
+        { to_location: { store_id: storeId } },
+      ],
+      ...(query.location_id != null && {
+        AND: [
+          {
+            OR: [
+              { from_location_id: query.location_id },
+              { to_location_id: query.location_id },
+            ],
+          },
+        ],
+      }),
+    };
+  }
+
+  /** Store of the request; the movements log never runs without one. */
+  private requireStoreId(): number {
+    const storeId = RequestContextService.getContext()?.store_id;
+    if (!storeId) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    return storeId;
   }
 
   /**
@@ -1863,50 +2016,46 @@ export class InventoryAnalyticsService {
     );
   }
 
+  /**
+   * Movements export (QUI-618): the same filter as the screen
+   * ({@link buildMovementLogWhere}), read in stable batches by cursor instead
+   * of one silent `take`. At {@link MOVEMENT_EXPORT_HARD_LIMIT} it stops and
+   * says so with `truncated`, the `getOrdersForExport` contract.
+   */
   async getMovementsForExport(
     query: InventoryAnalyticsQueryDto,
-  ): Promise<MovementExportRow[]> {
-    const tz = await this.getStoreTimezone();
+  ): Promise<MovementsExportResult> {
+    const storeId = this.requireStoreId();
+    const tz = await resolveStoreTimezone(this.prisma, storeId);
     const { startDate, endDate } = parseDateRange(query, tz);
+    const where = this.buildMovementLogWhere(query, storeId, startDate, endDate);
 
-    const movements = await this.prisma.inventory_movements.findMany({
-      where: {
-        created_at: {
-          gte: startDate,
-          lte: endDate,
-        },
-        ...(query.movement_type && {
-          movement_type: query.movement_type as movement_type_enum,
-        }),
-      },
-      include: {
-        products: {
-          select: {
-            name: true,
-            sku: true,
-          },
-        },
-        from_location: {
-          select: {
-            name: true,
-          },
-        },
-        to_location: {
-          select: {
-            name: true,
-          },
-        },
-        users: {
-          select: {
-            username: true,
-          },
-        },
-      },
-      orderBy: {
-        created_at: 'desc',
-      },
-      take: 10000,
-    });
+    const movements: MovementLogRecord[] = [];
+    let truncated = false;
+    let cursorId: number | undefined;
+
+    for (;;) {
+      const room = MOVEMENT_EXPORT_HARD_LIMIT - movements.length;
+      // Asking for one row past the ceiling tells "rows were left out" apart
+      // from "the window holds exactly the ceiling".
+      const take = Math.min(MOVEMENT_EXPORT_BATCH_SIZE, room + 1);
+      const batch = await this.prisma.inventory_movements.findMany({
+        where,
+        include: MOVEMENT_LOG_INCLUDE,
+        orderBy: MOVEMENT_LOG_ORDER,
+        take,
+        ...(cursorId !== undefined && { cursor: { id: cursorId }, skip: 1 }),
+      });
+
+      if (batch.length > room) {
+        movements.push(...batch.slice(0, room));
+        truncated = true;
+        break;
+      }
+      movements.push(...batch);
+      if (batch.length < take) break;
+      cursorId = batch[batch.length - 1].id;
+    }
 
     // Phase B (data correctness): emit RAW values with clear field keys.
     // No Spanish header keys, no `.toISOString().split('T')[0]`, no presentation
@@ -1920,10 +2069,11 @@ export class InventoryAnalyticsService {
       movements.map((m) => m.product_id),
     );
 
-    return movements.map((m) => {
+    const rows = movements.map((m): MovementExportRow => {
       const info =
         m.product_id != null ? saleUnits.get(Number(m.product_id)) : undefined;
       const qty = formatAggregateQuantity(Number(m.quantity ?? 0), info);
+      const reference = resolveMovementReference(m);
 
       return {
         id: m.id,
@@ -1938,9 +2088,12 @@ export class InventoryAnalyticsService {
         to_location: m.to_location?.name ?? null,
         user_name: m.users?.username ?? null,
         reason: m.reason ?? null,
-        reference_id: m.source_order_id?.toString() ?? null,
+        reference_id: reference.reference_id,
+        reference_type: reference.reference_type,
       };
     });
+
+    return { rows, truncated };
   }
 
   // ===========================================================================

@@ -312,6 +312,153 @@ export function computeGrowth(
   return ((current - previous) / Math.abs(previous)) * 100;
 }
 
+/**
+ * Participation of each part in the total of the SAME parts, as percentages
+ * with 2 decimals that add up to EXACTLY 100 (QUI-612).
+ *
+ * Rounding every share on its own with {@link round2} drifts: six equal parts
+ * give 16.67 × 6 = 100.02, and a share chart whose slices do not add up to 100
+ * reads as broken. The shares are therefore apportioned in hundredths of a
+ * percent with the largest-remainder method: every part keeps its floor, and
+ * the hundredths left over go to the parts with the largest remainder (ties
+ * by input order, so the result is deterministic). Every value still differs
+ * from its exact share by less than 0.01.
+ *
+ * The denominator is the sum of `parts` itself: pass EVERY part of the total
+ * (not one page), then paginate the result. A total that is not positive has
+ * no share to distribute: every part gets `0`, as in {@link shareOfUniverse}.
+ */
+export function sharesOfTotal(parts: readonly number[]): number[] {
+  const total = parts.reduce((sum, part) => sum + part, 0);
+  if (!(total > 0)) return parts.map(() => 0);
+
+  const HUNDREDTHS = 10_000;
+  const exact = parts.map((part) => (part / total) * HUNDREDTHS);
+  // The epsilon keeps a float artifact (2499.9999999997) on its true floor.
+  const floors = exact.map((value) => Math.floor(value + 1e-9));
+  let leftover = HUNDREDTHS - floors.reduce((sum, value) => sum + value, 0);
+
+  const byRemainder = exact
+    .map((value, index) => ({ index, remainder: value - floors[index] }))
+    .sort((a, b) => b.remainder - a.remainder || a.index - b.index);
+  for (let i = 0; leftover > 0 && i < byRemainder.length; i++, leftover--) {
+    floors[byRemainder[i].index] += 1;
+  }
+  for (let i = byRemainder.length - 1; leftover < 0 && i >= 0; i--, leftover++) {
+    floors[byRemainder[i].index] -= 1;
+  }
+
+  return floors.map((value) => round2(value / 100));
+}
+
+// =============================================================================
+// OPERATING REVENUE SPLIT BY LINE (Ventas por Categoría) — QUI-612
+// -----------------------------------------------------------------------------
+// A view that splits the period's revenue (by category, by line…) must add up
+// to the SAME operating revenue as the "Ingresos" card of Resumen de Ventas
+// (`computeOperatingRevenue` / `OPERATING_REVENUE_SQL`), which is built per
+// ORDER:
+//
+//   operating revenue = Σ goods revenue + Σ shipping revenue
+//   goods revenue     = subtotal − discounts            (ex-VAT, net of discount)
+//   shipping revenue  = shipping charged − shipping tax (ex-VAT)
+//
+// The goods revenue of an order is split across its live (non-cancelled) lines
+// in proportion to each line's net base; the shipping revenue belongs to no
+// line, so a split view shows it as its own non-attributable row.
+// =============================================================================
+
+/**
+ * SQL for the goods part of an order's operating revenue (`o.` alias):
+ * `subtotal − discount`, ex-VAT. Together with {@link ORDER_SHIPPING_REVENUE_SQL}
+ * it adds up to {@link OPERATING_REVENUE_SQL}, term by term.
+ */
+export const ORDER_GOODS_REVENUE_SQL = Prisma.raw(
+  '(o.subtotal_amount - o.discount_amount)',
+) as unknown as Prisma.Sql;
+
+/**
+ * SQL for the shipping part of an order's operating revenue (`o.` alias):
+ * freight charged minus the tax embedded in it, ex-VAT.
+ */
+export const ORDER_SHIPPING_REVENUE_SQL = Prisma.raw(
+  '(o.shipping_cost - COALESCE(o.shipping_tax_amount, 0))',
+) as unknown as Prisma.Sql;
+
+/**
+ * SQL for the weight of a line (`oi.` alias) in the split of its order's goods
+ * revenue: its net base, `total_price − discount_amount`. `total_price` is the
+ * line base BEFORE discount and ex-VAT; `discount_amount` is the line's own
+ * base discount, or NULL on the legacy contract (the discount lives only on the
+ * order), where the line weighs its `total_price` and the order discount is
+ * therefore prorated by `total_price`. Mirrors {@link lineRevenueWeight}.
+ */
+export const LINE_REVENUE_WEIGHT_SQL = Prisma.raw(
+  '(oi.total_price - COALESCE(oi.discount_amount, 0))',
+) as unknown as Prisma.Sql;
+
+/** JS mirror of {@link LINE_REVENUE_WEIGHT_SQL}. */
+export function lineRevenueWeight(line: {
+  total_price: number;
+  discount_amount?: number | null;
+}): number {
+  return line.total_price - (line.discount_amount ?? 0);
+}
+
+/**
+ * Splits the goods revenue of ONE order (`subtotal − discount`) across its live
+ * lines, in proportion to their weights ({@link lineRevenueWeight}). The parts
+ * always add up to `goodsRevenue`, so a view that sums them over every order
+ * of the period reconciles with the operating revenue of Resumen de Ventas:
+ *
+ *  - Line discount recorded → the line weighs its net base.
+ *  - Order-level (legacy) discount → it is prorated by `total_price`.
+ *  - An order whose `subtotal` drifted from its live lines (a line cancelled
+ *    without recalculating the subtotal, a legacy subtotal) → the drift is
+ *    spread proportionally, never dropped.
+ *  - All weights zero → equal parts. No lines → `[]`: the caller keeps the
+ *    goods revenue in a non-attributed bucket ("Sin categoría").
+ *
+ * The SQL of `getSalesByCategory` applies this same rule with window sums.
+ */
+export function apportionOrderRevenue(
+  goodsRevenue: number,
+  weights: readonly number[],
+): number[] {
+  if (weights.length === 0) return [];
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  if (totalWeight === 0) {
+    return weights.map(() => goodsRevenue / weights.length);
+  }
+  return weights.map((weight) => (goodsRevenue * weight) / totalWeight);
+}
+
+/**
+ * Rounds money parts to cents so that they add up EXACTLY to the rounded total
+ * (`round2(Σ parts)`), with the largest-remainder method (ties by input order).
+ * Rounding each part with {@link round2} drifts by a few cents, and a table
+ * whose total differs from Resumen de Ventas by $0,01 reads as wrong. Every
+ * value still differs from its exact part by less than 0.01.
+ */
+export function apportionCents(parts: readonly number[]): number[] {
+  const exact = parts.map((part) => part * 100);
+  const target = Math.round(round2(parts.reduce((s, p) => s + p, 0)) * 100);
+  const floors = exact.map((value) => Math.floor(value + 1e-6));
+  let leftover = target - floors.reduce((sum, value) => sum + value, 0);
+
+  const byRemainder = exact
+    .map((value, index) => ({ index, remainder: value - floors[index] }))
+    .sort((a, b) => b.remainder - a.remainder || a.index - b.index);
+  for (let i = 0; leftover > 0 && i < byRemainder.length; i++, leftover--) {
+    floors[byRemainder[i].index] += 1;
+  }
+  for (let i = byRemainder.length - 1; leftover < 0 && i >= 0; i--, leftover++) {
+    floors[byRemainder[i].index] -= 1;
+  }
+
+  return floors.map((cents) => round2(cents / 100));
+}
+
 // =============================================================================
 // CURRENT STOCK SNAPSHOT (Resumen de Inventario / Valoración) — QUI-616
 // -----------------------------------------------------------------------------

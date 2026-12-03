@@ -18,6 +18,7 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { PartialType } from '@nestjs/mapped-types';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 // Enums
 export enum TaxStatus {
@@ -175,12 +176,12 @@ export class TaxCategoryQueryDto {
   status?: TaxStatus;
 
   @IsOptional()
-  @Transform(({ value }) => value === 'true')
+  @QueryBoolean()
   @IsBoolean()
   is_inclusive?: boolean;
 
   @IsOptional()
-  @Transform(({ value }) => value === 'true')
+  @QueryBoolean()
   @IsBoolean()
   is_compound?: boolean;
 
@@ -193,7 +194,7 @@ export class TaxCategoryQueryDto {
   sort_order?: 'asc' | 'desc' = 'asc';
 
   @IsOptional()
-  @Transform(({ value }) => value === 'true')
+  @QueryBoolean()
   @IsBoolean()
   include_inactive?: boolean = false;
 }

@@ -7,6 +7,7 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export class CreateMenuDto {
   @IsString()
@@ -47,6 +48,7 @@ export class MenuQueryDto {
   search?: string;
 
   @IsOptional()
+  @QueryBoolean()
   @IsBoolean()
   is_active?: boolean;
 }

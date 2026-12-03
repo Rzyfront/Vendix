@@ -1410,6 +1410,22 @@ export class StockLevelManager {
         return { released_count: 0, total_quantity: 0 };
       }
 
+      // QUI-575 — claim condicional por fila (`status: 'active'`): si una
+      // liberación individual gana una fila en paralelo, esa fila no se
+      // vuelve a sumar a `quantity_available`. Solo cuenta lo reclamado aquí.
+      const claimed_reservations: typeof reservations = [];
+      for (const r of reservations) {
+        const claim = await prisma.stock_reservations.updateMany({
+          where: { id: r.id, status: 'active' },
+          data: { status: 'cancelled', updated_at: new Date() },
+        });
+        if (claim.count > 0) claimed_reservations.push(r);
+      }
+
+      if (claimed_reservations.length === 0) {
+        return { released_count: 0, total_quantity: 0 };
+      }
+
       // Agrupar por location para batch update
       const groups = new Map<
         string,
@@ -1421,7 +1437,7 @@ export class StockLevelManager {
       >();
 
       let total_quantity = 0;
-      for (const r of reservations) {
+      for (const r of claimed_reservations) {
         total_quantity += r.quantity;
         const key = `${r.product_variant_id ?? 'null'}-${r.location_id}`;
         const existing = groups.get(key);
@@ -1435,11 +1451,6 @@ export class StockLevelManager {
           });
         }
       }
-
-      await prisma.stock_reservations.updateMany({
-        where: { id: { in: reservations.map((r) => r.id) } },
-        data: { status: 'cancelled', updated_at: new Date() },
-      });
 
       for (const group of groups.values()) {
         const stock_level = await prisma.stock_levels.findFirst({
@@ -1469,7 +1480,103 @@ export class StockLevelManager {
 
       await this.syncProductStock(prisma, product_id, product_variant_id);
 
-      return { released_count: reservations.length, total_quantity };
+      return { released_count: claimed_reservations.length, total_quantity };
+    };
+
+    if (tx) {
+      return execute(tx);
+    }
+    return this.prisma.$transaction(async (prisma) => execute(prisma));
+  }
+
+  /**
+   * QUI-575 — Libera UNA reserva activa por su id (herramienta administrativa
+   * del detalle de producto). Quita la protección: la fila pasa a `cancelled`
+   * y sus unidades vuelven a `quantity_available` de su bodega. No toca
+   * `quantity_on_hand`, ni otras filas de la misma referencia (otra línea de
+   * la misma orden con el mismo producto conserva su reserva), ni el flujo de
+   * consumo: si la orden se culmina después, `OrderStockCommitService`
+   * descuenta igual el stock con `updateStock`.
+   *
+   * `$transaction` corre sobre el cliente base (sin scope), así que la
+   * pertenencia a la tienda se comprueba ANTES con el cliente scoped: una
+   * reserva de otra tienda u organización no se encuentra. Devuelve `null`
+   * cuando la reserva no existe en el scope o ya no está activa.
+   */
+  async releaseReservationById(
+    reservation_id: number,
+    tx?: Prisma.TransactionClient,
+  ): Promise<{
+    id: number;
+    product_id: number;
+    product_variant_id: number | null;
+    location_id: number;
+    quantity: number;
+  } | null> {
+    // Store scope check with the scoped client (the tx client is unscoped).
+    const visible = await this.prisma.stock_reservations.findFirst({
+      where: { id: reservation_id, status: 'active' },
+      select: { id: true },
+    });
+    if (!visible) return null;
+
+    const execute = async (prisma: any) => {
+      const reservation = await prisma.stock_reservations.findFirst({
+        where: { id: reservation_id, status: 'active' },
+      });
+      if (!reservation) return null;
+
+      // Claim condicional: solo una liberación concurrente gana la fila.
+      const claimed = await prisma.stock_reservations.updateMany({
+        where: { id: reservation.id, status: 'active' },
+        data: { status: 'cancelled', updated_at: new Date() },
+      });
+      if (claimed.count === 0) return null;
+
+      const stock_level = await prisma.stock_levels.findFirst({
+        where: {
+          product_id: reservation.product_id,
+          product_variant_id: reservation.product_variant_id ?? null,
+          location_id: reservation.location_id,
+        },
+      });
+      if (stock_level) {
+        await prisma.$queryRaw`
+          SELECT id FROM stock_levels WHERE id = ${stock_level.id} FOR UPDATE
+        `;
+        const locked = await prisma.stock_levels.findFirst({
+          where: { id: stock_level.id },
+        });
+        if (locked) {
+          await prisma.stock_levels.update({
+            where: { id: locked.id },
+            data: {
+              quantity_reserved: Math.max(
+                0,
+                locked.quantity_reserved - reservation.quantity,
+              ),
+              quantity_available:
+                locked.quantity_available + reservation.quantity,
+              last_updated: new Date(),
+              updated_at: new Date(),
+            },
+          });
+        }
+      }
+
+      await this.syncProductStock(
+        prisma,
+        reservation.product_id,
+        reservation.product_variant_id ?? undefined,
+      );
+
+      return {
+        id: reservation.id,
+        product_id: reservation.product_id,
+        product_variant_id: reservation.product_variant_id ?? null,
+        location_id: reservation.location_id,
+        quantity: reservation.quantity,
+      };
     };
 
     if (tx) {

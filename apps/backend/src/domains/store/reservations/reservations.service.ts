@@ -281,6 +281,16 @@ export class ReservationsService {
     // Insumo y Uso interno nunca se venden: el cobro los rechazaría (422) y la
     // reserva quedaría trabada. Se valida aquí, antes de crear orden o reserva.
     assertSaleNatureProducts([product]);
+    // QUI-1068: no booking starts before the store's local today (today is
+    // allowed even if the hour already passed, for walk-in customers). Checked
+    // before any write and regardless of skip_availability_check.
+    const storeToday = localDateString(
+      new Date(),
+      await resolveStoreTimezone(this.prisma, store_id),
+    );
+    if (dto.date.slice(0, 10) < storeToday) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_PAST_DATE_001);
+    }
     // QUI-1060: a multi-day booking never ends before it starts.
     if (dto.end_date && dto.end_date.slice(0, 10) < dto.date.slice(0, 10)) {
       throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_END_DATE_001);

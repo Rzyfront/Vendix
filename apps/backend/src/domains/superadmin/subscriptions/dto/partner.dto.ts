@@ -9,6 +9,7 @@ import {
   Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export class TogglePartnerDto {
   @IsNumber()
@@ -138,6 +139,7 @@ export class PartnerQueryDto {
   search?: string;
 
   @IsOptional()
+  @QueryBoolean()
   @IsBoolean()
   is_partner?: boolean;
 

@@ -11,6 +11,7 @@ import {
 import { Transform } from 'class-transformer';
 import { ApiPropertyOptional, ApiProperty } from '@nestjs/swagger';
 import type { RoleScope } from '@common/utils/role-scope.util';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 /**
  * QUI-72 — DTOs propios del nivel PLATAFORMA.
@@ -83,7 +84,7 @@ export class SuperadminRoleQueryDto {
     description: 'Filtra por el flag crudo `is_system_role`',
   })
   @IsOptional()
-  @Transform(toOptionalBoolean)
+  @QueryBoolean()
   @IsBoolean()
   is_system_role?: boolean;
 

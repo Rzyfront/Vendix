@@ -1,5 +1,5 @@
 import { ReportCategory, ReportCategoryId, ReportDefinition, ReportType } from '../interfaces/report.interface';
-import { formatPercentFromFraction } from './report-formatters';
+import { formatPaymentMethods, formatPercentFromFraction } from './report-formatters';
 
 /** Etiquetas ES de los estados committed de una orden de compra. */
 const PURCHASE_ORDER_STATUS_LABELS: Record<string, string> = {
@@ -1577,7 +1577,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     title: 'Arqueo de Caja',
     description: 'Sesiones de caja con apertura, cierre esperado, real y diferencia',
     detailedDescription:
-      'Detalle de cada sesión de caja: quién la abrió y cerró, monto de apertura, total de ventas y gastos, cierre esperado vs real, y la diferencia (descuadre). Útil para auditar cuadres diarios y detectar fugas.',
+      'Detalle de cada sesión de caja: quién la abrió y cerró, monto de apertura, ventas con su desglose por método de pago, salidas de caja, cierre esperado vs real, y la diferencia (descuadre). Útil para auditar cuadres diarios y detectar fugas. El archivo incluye la hoja «Detalle por método».',
     icon: 'cash',
     route: '/admin/reports/financial/cash-sessions',
     requiresDateRange: true,
@@ -1590,18 +1590,36 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'register_name', header: 'Caja', type: 'text' },
       { key: 'opened_by_name', header: 'Abrió', type: 'text' },
       { key: 'closed_by_name', header: 'Cerró', type: 'text' },
-      { key: 'opening_amount', header: 'Monto Apertura', type: 'currency' },
+      { key: 'opening_amount', header: 'Monto Apertura', type: 'currency', footer: 'sum' },
       { key: 'total_sales', header: 'Ventas', type: 'currency', footer: 'sum' },
-      { key: 'total_expenses', header: 'Gastos', type: 'currency', footer: 'sum' },
-      { key: 'expected_closing_amount', header: 'Cierre Esperado', type: 'currency' },
-      { key: 'actual_closing_amount', header: 'Cierre Real', type: 'currency' },
+      // QUI-543: desglose por método (misma fuente que el cierre de caja). En
+      // el XLSX va en la hoja «Detalle por método».
+      { key: 'payment_methods', header: 'Métodos', type: 'text', transform: formatPaymentMethods },
+      // Llave `total_expenses` conservada por contrato (Vexi / registry): suma
+      // los `cash_out` de la sesión, las salidas del cajón.
+      { key: 'total_expenses', header: 'Salidas de caja', type: 'currency', footer: 'sum' },
+      { key: 'expected_closing_amount', header: 'Cierre Esperado', type: 'currency', footer: 'sum' },
+      { key: 'actual_closing_amount', header: 'Cierre Real', type: 'currency', footer: 'sum' },
       { key: 'difference', header: 'Diferencia', type: 'currency', footer: 'sum' },
       { key: 'status', header: 'Estado', type: 'text' },
     ],
+    // QUI-543: preview reducido; el XLSX conserva todas las columnas.
+    previewColumns: [
+      'opened_at',
+      'register_name',
+      'opened_by_name',
+      'total_sales',
+      'payment_methods',
+      'expected_closing_amount',
+      'actual_closing_amount',
+      'difference',
+    ],
+    // Consulta pesada (sesiones + movimientos): 5 min de caché por página/rango.
+    cacheTtlMs: 5 * 60_000,
     exportFilename: 'arqueo_caja',
     stats: [
       { key: 'total_sales', label: 'Total Ventas', type: 'currency', icon: 'dollar-sign' },
-      { key: 'total_expenses', label: 'Total Gastos', type: 'currency', icon: 'trending-down' },
+      { key: 'total_expenses', label: 'Total Salidas de caja', type: 'currency', icon: 'trending-down' },
       { key: 'difference', label: 'Descuadre Total', type: 'currency', icon: 'alert-triangle' },
     ],
     dataEndpoint: 'store/analytics/financial/cash-sessions',

@@ -22,6 +22,7 @@ import {
   ToastService } from '../../../../../shared/components';
 import { PosPaymentService } from '../services/pos-payment.service';
 import { PosTicketService } from '../services/pos-ticket.service';
+import { formatPosDateTime } from '../utils/pos-date-time.util';
 import { RepartosService } from '../../../store-delivery/services/repartos.service';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
@@ -920,13 +921,14 @@ export class PosOrderConfirmationComponent {
         : ' guardado. Puedes volver a modificarla antes de cobrar.')
     );
   });
-  readonly derivedCurrentDate = computed(() => {
-    const d = this.orderData();
-    if (!d) return new Date().toLocaleString('es-AR');
-    return d.created_at
-      ? new Date(d.created_at).toLocaleString('es-AR')
-      : new Date().toLocaleString('es-AR');
-  });
+  // QUI-1070: mismo formato que el tiquete impreso (a. m./p. m., sin
+  // segundos) y en la zona horaria de la tienda, no la del navegador.
+  readonly derivedCurrentDate = computed(() =>
+    formatPosDateTime(
+      this.orderData()?.created_at,
+      this.settingsFacade.timezone(),
+    ),
+  );
   readonly derivedCustomerName = computed(() => {
     const d = this.orderData();
     if (!d) return 'Consumidor Final';
