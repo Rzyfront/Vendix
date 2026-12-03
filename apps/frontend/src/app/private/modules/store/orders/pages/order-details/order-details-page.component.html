@@ -397,7 +397,8 @@
 
       <!-- Celular (ronda 3): las columnas se vuelven `display: contents` y
            cada tarjeta toma su lugar con `order` (CSS .od-col / .od-o-*):
-           Cliente → Ítems → Progreso → Acciones → Resumen → Historial → resto. -->
+           Cliente → Estación/Mesa y notas/Citas/Pedido programado → Ítems →
+           Progreso → Acciones → Resumen → Historial → resto. -->
       <div class="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-3 lg:gap-5">
         <!-- ═══ COLUMNA IZQUIERDA ═══ -->
         <div class="od-col flex flex-col gap-3">
@@ -659,7 +660,7 @@
           <!-- 1.4. MESA Y NOTAS DE LA ORDEN (Sección compacta y unificada) -->
           <!-- 1.3b. ESTACIÓN DE SERVICIO (órdenes SVC-*, mismo patrón que la mesa) -->
           @if (serviceSession(); as svc) {
-            <app-card shadow="sm" [responsivePadding]="true">
+            <app-card class="od-o-ops" shadow="sm" [responsivePadding]="true">
               <div class="flex flex-col gap-3">
                 <div class="flex flex-wrap items-center justify-between gap-2.5">
                   <div class="flex items-center gap-2.5 min-w-0">
@@ -714,7 +715,7 @@
           }
 
           @if (tableSession() || cleanOrderNotes() || (cleanInternalNotes() && !flowMetadata().internal_notes_as_json)) {
-            <app-card shadow="sm" [responsivePadding]="true">
+            <app-card class="od-o-ops" shadow="sm" [responsivePadding]="true">
               <div class="flex flex-col gap-2.5">
                 <!-- Información de Mesa (si aplica) -->
                 @if (tableSession(); as session) {
@@ -803,7 +804,7 @@
 
           <!-- 1.7. CITAS AGENDADAS — CP-POS-SVC-PERF-001 / C.5 -->
           @if (orderData.bookings && orderData.bookings.length > 0) {
-            <app-card shadow="sm" [responsivePadding]="true">
+            <app-card class="od-o-ops" shadow="sm" [responsivePadding]="true">
               <div slot="header" class="flex items-center gap-2">
                 <app-icon name="calendar" [size]="18" class="text-violet-500"></app-icon>
                 <h3 class="text-base sm:text-lg font-semibold text-[var(--color-text-primary)]">
@@ -882,6 +883,7 @@
           <!-- Pedido programado: aviso con fecha/hora (zona de la tienda) y
                estado, arriba de los artículos. La programación es por orden. -->
           <app-scheduled-fulfillment-notice
+            class="od-o-ops"
             [schedule]="orderData.scheduled_fulfillment"
             [timezone]="settingsFacade.timezone()"
           />

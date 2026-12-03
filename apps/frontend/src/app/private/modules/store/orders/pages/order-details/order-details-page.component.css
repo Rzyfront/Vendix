@@ -1293,7 +1293,10 @@ span {
     display: contents;
   }
 
-  .od-o-customer { order: -6; }
+  .od-o-customer { order: -7; }
+  /* Datos para operar (ronda 4): estación/mesa y notas, citas y pedido
+     programado, justo bajo el cliente y antes de los ítems. */
+  .od-o-ops { order: -6; }
   .od-o-items { order: -5; }
   .od-o-progress { order: -4; }
   .od-o-actions { order: -3; }
