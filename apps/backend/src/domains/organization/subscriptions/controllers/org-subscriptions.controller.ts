@@ -29,6 +29,7 @@ import { SubscriptionInvoicePdfService } from '../../../store/subscriptions/serv
 import { PromotionalApplyService } from '../../../store/subscriptions/services/promotional-apply.service';
 import { SubscriptionBillingProfileService } from '../../../store/subscriptions/services/subscription-billing-profile.service';
 import { SubscriptionTermsService } from '../../../store/subscriptions/services/subscription-terms.service';
+import { SubscriptionFreshPurchaseService } from '../../../store/subscriptions/services/subscription-fresh-purchase.service';
 import { PlatformGatewayService } from '../../../superadmin/subscriptions/gateway/platform-gateway.service';
 import { resolveEffectiveTerms } from '../../../superadmin/subscriptions/utils/plan-terms.util';
 import { SkipSubscriptionGate } from '../../../store/subscriptions/decorators/skip-subscription-gate.decorator';
@@ -88,6 +89,7 @@ export class OrgSubscriptionsController {
     private readonly prisma: GlobalPrismaService,
     private readonly responseService: ResponseService,
     private readonly terms: SubscriptionTermsService,
+    private readonly freshPurchase: SubscriptionFreshPurchaseService,
   ) {}
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -620,14 +622,52 @@ export class OrgSubscriptionsController {
         couponCode = dto.coupon_code.trim();
       }
 
-      // Mid-cycle paid → paid plan change. We require an existing live
-      // subscription; ORG_ADMIN flows that need to bootstrap a fresh
-      // subscription should use the store-side checkout (until the org
-      // bootstrap flow is consolidated as part of the wider rollout).
+      // Fresh purchase: the store has no subscription yet (e.g. a partner's
+      // new merchant, which gets no trial). Reuses the store-side checkout's
+      // fresh-purchase path: `pending_payment` (or `active` if free) + first
+      // invoice + Wompi widget.
       if (!sub) {
-        throw new VendixHttpException(
-          ErrorCodes.SUBSCRIPTION_001,
-          'La tienda no tiene una suscripción activa para modificar desde el panel de organización',
+        const result = await this.freshPurchase.commitFreshPurchase({
+          storeId,
+          planId: dto.planId,
+          userId: context?.user_id ?? null,
+          couponCode,
+          acknowledgmentMetadata: {
+            no_refund_acknowledged: dto.no_refund_acknowledged === true,
+            no_refund_acknowledged_at:
+              dto.no_refund_acknowledged_at ?? new Date().toISOString(),
+            acknowledged_user_id: context?.user_id ?? null,
+            ...(termsAcceptance && {
+              terms_acceptance_id: termsAcceptance.id,
+              terms_version: termsAcceptance.terms_version,
+              ...(termsAcceptance.implicit && { terms_implicit: true }),
+            }),
+            initiated_from: 'organization',
+          },
+          redirectUrl: dto.returnUrl ?? this.defaultReturnUrl(),
+          resolveCustomerEmail: () =>
+            this.resolveCustomerEmail(context?.user_id ?? null),
+        });
+        if (result.kind === 'free_plan') {
+          return this.responseService.success(
+            { subscription: result.subscription, widget: null },
+            'Free plan activated',
+          );
+        }
+        if (result.kind === 'no_invoice') {
+          return this.responseService.success(
+            { subscription: result.subscription, widget: null },
+            'Checkout committed (no invoice issued)',
+          );
+        }
+        return this.responseService.success(
+          {
+            subscription: result.subscription,
+            widget: result.widget,
+            invoiceId: result.invoiceId,
+            mode: 'initial',
+          },
+          'Checkout committed',
         );
       }
 

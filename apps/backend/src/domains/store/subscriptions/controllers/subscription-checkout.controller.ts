@@ -25,6 +25,7 @@ import { SubscriptionStateService } from '../services/subscription-state.service
 import { PromotionalApplyService } from '../services/promotional-apply.service';
 import { SubscriptionBillingProfileService } from '../services/subscription-billing-profile.service';
 import { SubscriptionTermsService } from '../services/subscription-terms.service';
+import { SubscriptionFreshPurchaseService } from '../services/subscription-fresh-purchase.service';
 import { PlatformGatewayService } from '../../../superadmin/subscriptions/gateway/platform-gateway.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
@@ -72,6 +73,7 @@ export class SubscriptionCheckoutController {
     private readonly prisma: GlobalPrismaService,
     private readonly responseService: ResponseService,
     private readonly terms: SubscriptionTermsService,
+    private readonly freshPurchase: SubscriptionFreshPurchaseService,
   ) {}
 
   /**
@@ -658,68 +660,35 @@ export class SubscriptionCheckoutController {
     // granted here — checkout is an explicit purchase; trial bootstrapping
     // happens at onboarding only.
     if (!sub) {
-      const created = await this.createFreshSubscription(
+      const result = await this.freshPurchase.commitFreshPurchase({
         storeId,
-        dto.planId,
-        context?.user_id ?? null,
+        planId: dto.planId,
+        userId: context?.user_id ?? null,
         couponCode,
-      );
-      await this.resolver.invalidate(storeId);
+        acknowledgmentMetadata,
+        redirectUrl: dto.returnUrl ?? this.defaultReturnUrl(),
+        resolveCustomerEmail: () =>
+          this.resolveCustomerEmail(context?.user_id ?? null),
+      });
 
-      const totalDecimal = new Prisma.Decimal(created.effective_price);
-      if (totalDecimal.lessThanOrEqualTo(DECIMAL_ZERO)) {
-        // Free plan: subscription is already `active` → apply coupon
-        // synchronously so the overlay lands before the response returns.
-        if (couponCode) {
-          await this.safeApplyCoupon(
-            storeId,
-            couponCode,
-            context?.user_id ?? null,
-          );
-        }
+      if (result.kind === 'free_plan') {
         return this.responseService.success(
-          { subscription: created, widget: null },
+          { subscription: result.subscription, widget: null },
           'Free plan activated',
         );
       }
-
-      const invoice = await this.billing.issueInvoice(created.id, {
-        fromPlanId: null,
-        toPlanId: dto.planId,
-        changeKind: 'initial',
-      });
-      if (!invoice) {
+      if (result.kind === 'no_invoice') {
         return this.responseService.success(
-          { subscription: created, widget: null },
+          { subscription: result.subscription, widget: null },
           'Checkout committed (no invoice issued)',
         );
       }
-
-      // Stamp pending_* fields so confirmPendingChange can mutate plan after gateway confirms.
-      await this.prisma.store_subscriptions.update({
-        where: { id: created.id },
-        data: {
-          pending_plan_id: dto.planId,
-          pending_change_invoice_id: invoice.id,
-          pending_change_kind: 'initial',
-          pending_change_started_at: new Date(),
-          pending_revert_state: 'no_plan' as any,
-        },
-      });
-
-      // G8 — persistir aceptación de no-reembolso en metadata de la factura.
-      await this.mergeInvoiceAckMetadata(invoice.id, acknowledgmentMetadata);
-
-      const customerEmail = await this.resolveCustomerEmail(
-        context?.user_id ?? null,
-      );
-      const { widget } = await this.payment.prepareWidgetCharge(invoice.id, {
-        customerEmail,
-        redirectUrl: dto.returnUrl ?? this.defaultReturnUrl(),
-      });
-
       return this.responseService.success(
-        { subscription: created, widget, invoiceId: invoice.id },
+        {
+          subscription: result.subscription,
+          widget: result.widget,
+          invoiceId: result.invoiceId,
+        },
         'Checkout committed',
       );
     }
@@ -1705,110 +1674,6 @@ export class SubscriptionCheckoutController {
     await this.prisma.subscription_invoices.update({
       where: { id: invoiceId },
       data: { metadata: merged },
-    });
-  }
-
-  private async createFreshSubscription(
-    storeId: number,
-    planId: number,
-    userId: number | null,
-    couponCode: string | null = null,
-  ) {
-    const plan = await this.prisma.subscription_plans.findUnique({
-      where: { id: planId },
-    });
-    if (!plan) {
-      throw new VendixHttpException(
-        ErrorCodes.SUBSCRIPTION_001,
-        'Plan not found',
-      );
-    }
-    if (plan.archived_at || plan.state !== 'active') {
-      throw new VendixHttpException(
-        ErrorCodes.PLAN_001,
-        'Plan no disponible para suscripción',
-      );
-    }
-
-    const pricing = this.billing.computePricing({ plan });
-    const now = new Date();
-    const cycleMs = this.billingCycleMs(plan.billing_cycle);
-    const periodEnd = new Date(now.getTime() + cycleMs);
-
-    // Paid plans MUST land in `pending_payment` until the Wompi webhook (or
-    // POS confirm) reports the charge as APPROVED. Only the SubscriptionState
-    // Listener (subscription.payment.succeeded) is allowed to promote them
-    // to `active`. No-charge plans skip the invoice/charge cycle and go
-    // straight to `active`. The resolved effective price already includes
-    // partner surcharges/margins, so base-free plans with a surcharge still
-    // remain in the paid pipeline.
-    const isFreePlan = pricing.effective_price.lessThanOrEqualTo(DECIMAL_ZERO);
-    const initialState = isFreePlan ? 'active' : 'pending_payment';
-
-    return this.prisma.$transaction(async (tx) => {
-      const dup = await tx.store_subscriptions.findUnique({
-        where: { store_id: storeId },
-      });
-      if (dup) {
-        throw new VendixHttpException(
-          ErrorCodes.SUBSCRIPTION_010,
-          'Store already has a subscription',
-        );
-      }
-
-      // S2.1 — Persist the coupon code in metadata so the
-      // SubscriptionStateListener can apply it on transition to `active`
-      // (pending_payment → active path after the Wompi webhook).
-      const subMetadata: Record<string, unknown> | null = couponCode
-        ? { pending_coupon_code: couponCode }
-        : null;
-
-      const created = await tx.store_subscriptions.create({
-        data: {
-          store_id: storeId,
-          // Bill-against plan must be set even while pending_payment so
-          // issueInvoice() can emit the first invoice. The gate blocks by
-          // `state` (pending_payment → block) regardless of plan_id, and
-          // resolved_features stays empty until confirmPendingChange() runs,
-          // so no feature leaks before payment. Mirrors Path D (applyResubscribe).
-          plan_id: plan.id,
-          paid_plan_id: isFreePlan ? plan.id : null,
-          partner_override_id: null,
-          state: initialState,
-          effective_price: pricing.effective_price,
-          vendix_base_price: pricing.base_price,
-          partner_margin_amount: pricing.margin_amount,
-          currency: 'COP',
-          resolved_features: isFreePlan
-            ? ((plan.ai_feature_flags as Prisma.InputJsonValue) ?? Prisma.JsonNull)
-            : {},
-          trial_ends_at: null,
-          current_period_start: now,
-          current_period_end: periodEnd,
-          next_billing_at: periodEnd,
-          metadata: subMetadata as Prisma.InputJsonValue,
-        },
-        include: { plan: true },
-      });
-
-      await tx.subscription_events.create({
-        data: {
-          store_subscription_id: created.id,
-          type: 'state_transition',
-          from_state: 'draft',
-          to_state: initialState,
-          payload: {
-            reason: isFreePlan
-              ? 'checkout_fresh_purchase_free_plan'
-              : 'checkout_fresh_purchase_awaiting_payment',
-            plan_id: plan.id,
-            plan_code: plan.code,
-          } as Prisma.InputJsonValue,
-          triggered_by_user_id: userId,
-        },
-      });
-
-      return created;
     });
   }
 

@@ -1082,6 +1082,23 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Another organization is already registered with this NIT',
   },
+  // Comercios del aliado API (ODD vendix-factura-api, S4, I1, I2).
+  API_PARTNER_REQUIRED: {
+    code: 'API_PARTNER_REQUIRED',
+    httpStatus: 403,
+    devMessage: 'Esta sección es solo para cuentas de aliado.',
+  },
+  API_PARTNER_MERCHANT_OTHER_PARTNER: {
+    code: 'API_PARTNER_MERCHANT_OTHER_PARTNER',
+    httpStatus: 409,
+    devMessage:
+      'Este comercio ya está con otro aliado. El cambio lo hace soporte de Vendix.',
+  },
+  API_PARTNER_MERCHANT_DUPLICATE: {
+    code: 'API_PARTNER_MERCHANT_DUPLICATE',
+    httpStatus: 409,
+    devMessage: 'Ya tienes un comercio con este NIT.',
+  },
 
   // Store
   STORE_FIND_001: {

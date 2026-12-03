@@ -35,14 +35,16 @@ interface Harness {
   validateCoupon: jest.Mock;
   invalidate: jest.Mock;
   subUpdate: jest.Mock;
+  commitFreshPurchase: jest.Mock;
 }
 
 function buildHarness(opts: {
-  subState: string;
+  subState: string | null;
+  paidPlan?: boolean;
   trialEndsAt?: Date | null;
   couponValid?: boolean;
 }): Harness {
-  const sub = {
+  const sub = opts.subState === null ? null : {
     id: SUB_ID,
     store_id: ORG_STORE_ID,
     state: opts.subState,
@@ -62,9 +64,9 @@ function buildHarness(opts: {
     subscription_plans: {
       findUnique: jest.fn().mockResolvedValue({
         id: PLAN_ID,
-        base_price: new Prisma.Decimal(0),
+        base_price: new Prisma.Decimal(opts.paidPlan ? 499000 : 0),
         max_partner_margin_pct: null,
-        is_free: true,
+        is_free: !opts.paidPlan,
       }),
     },
     subscription_invoices: { findUnique: jest.fn(), update: jest.fn() },
@@ -98,7 +100,7 @@ function buildHarness(opts: {
       margin_pct: new Prisma.Decimal(0),
       margin_amount: new Prisma.Decimal(0),
       fixed_surcharge: new Prisma.Decimal(0),
-      effective_price: new Prisma.Decimal(0),
+      effective_price: new Prisma.Decimal(opts.paidPlan ? 499000 : 0),
       partner_org_id: null,
     }),
     issueInvoice: jest.fn(),
@@ -126,6 +128,13 @@ function buildHarness(opts: {
     success: (data: unknown, message: string) => ({ data, message }),
   };
 
+  const commitFreshPurchase = jest.fn().mockResolvedValue({
+    kind: 'pending_payment',
+    subscription: { id: 900 },
+    widget: { w: 1 },
+    invoiceId: 55,
+  });
+
   const controller = new OrgSubscriptionsController(
     orgSubs,
     { invalidate } as any,
@@ -140,6 +149,7 @@ function buildHarness(opts: {
     prisma,
     responseService,
     { assertAndRecordAcceptance: jest.fn().mockResolvedValue(null) } as any,
+    { commitFreshPurchase } as any,
   );
 
   return {
@@ -151,6 +161,7 @@ function buildHarness(opts: {
     validateCoupon,
     invalidate,
     subUpdate,
+    commitFreshPurchase,
   };
 }
 
@@ -287,5 +298,46 @@ describe('OrgSubscriptionsController.checkoutCommit — reactivation seam', () =
 
     expect(h.apply).not.toHaveBeenCalled();
     expect(h.ensureOperational).not.toHaveBeenCalled();
+  });
+});
+
+describe('OrgSubscriptionsController.checkoutCommit — compra fresca (tienda sin suscripción)', () => {
+  beforeEach(() => {
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ user_id: 42 } as any);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('sin suscripción ya no lanza SUBSCRIPTION_001: delega en la compra fresca', async () => {
+    const h = buildHarness({ subState: null, paidPlan: true });
+
+    const res: any = await h.controller.checkoutCommit(
+      commitDto({
+        no_refund_acknowledged: true,
+        returnUrl: 'https://app/volver',
+        coupon_code: undefined,
+      }),
+    );
+
+    expect(h.commitFreshPurchase).toHaveBeenCalledTimes(1);
+    const input = h.commitFreshPurchase.mock.calls[0][0];
+    expect(input.storeId).toBe(ORG_STORE_ID);
+    expect(input.planId).toBe(PLAN_ID);
+    expect(input.userId).toBe(42);
+    expect(input.redirectUrl).toBe('https://app/volver');
+    expect(input.acknowledgmentMetadata).toEqual(
+      expect.objectContaining({
+        no_refund_acknowledged: true,
+        initiated_from: 'organization',
+      }),
+    );
+    await expect(input.resolveCustomerEmail()).resolves.toBe('x@y.z');
+    expect(res.message).toBe('Checkout committed');
+    expect(res.data).toEqual(
+      expect.objectContaining({ widget: { w: 1 }, invoiceId: 55 }),
+    );
+    // No toca el camino de cambio de plan.
+    expect(h.apply).not.toHaveBeenCalled();
   });
 });

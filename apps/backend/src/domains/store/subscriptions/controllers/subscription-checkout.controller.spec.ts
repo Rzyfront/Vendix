@@ -26,6 +26,7 @@ describe('SubscriptionCheckoutController', () => {
       prismaMock,
       {} as any,
       {} as any, // terms
+      {} as any, // freshPurchase
     );
   });
 
@@ -247,6 +248,7 @@ function buildHarness(opts: {
     prisma,
     responseService,
     terms,
+    {} as any, // freshPurchase
   );
 
   return {
@@ -880,6 +882,7 @@ describe('SubscriptionCheckoutController.preview — target plan terms', () => {
       prisma,
       responseService,
       {} as any,
+      {} as any, // freshPurchase
     );
     jest.spyOn(controller as any, 'resolveTargetPricing').mockResolvedValue({
       effective_price: new Prisma.Decimal(0),

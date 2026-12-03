@@ -30,6 +30,7 @@ import { OrgIcaModule } from './taxes/org-ica.module';
 import { OrgAccountsReceivableModule } from './accounts-receivable/org-accounts-receivable.module';
 import { OrgAccountsPayableModule } from './accounts-payable/org-accounts-payable.module';
 import { OrgAccessGateModule } from './access-gate/org-access-gate.module';
+import { ApiPartnerMerchantsModule } from './api-partner/merchants/merchants.module';
 
 @Module({
   imports: [
@@ -61,6 +62,7 @@ import { OrgAccessGateModule } from './access-gate/org-access-gate.module';
     OrgAccountsReceivableModule,
     OrgAccountsPayableModule,
     OrgAccessGateModule,
+    ApiPartnerMerchantsModule,
   ],
 })
 export class OrganizationDomainModule {}
