@@ -2553,26 +2553,38 @@ export class ProductCreatePageComponent {
    * Autogen del slug desde el nombre del producto.
    *
    * Reglas:
-   *  - Solo autogenramos cuando el campo slug está vacío (override manual
-   *    = operador escribió algo y luego cambió el nombre → el slug se
-   *    preserva tal cual).
-   *  - El slug generado pasa por `ProductUtils.generateSlug` que normaliza:
-   *    lowercase, sin acentos, sin caracteres especiales, colapsa espacios
-   *    y guiones múltiples, recorta guiones de los extremos.
-   *  - Usamos `emitEvent: false` para que el valueChanges del slug no
-   *    dispare validaciones ni reactive otros listeners en cascada.
+   *  - El slug sigue al nombre mientras esté vacío o siga siendo el último
+   *    valor que generamos nosotros. Antes solo se generaba con el slug vacío,
+   *    así que con la primera tecla del nombre quedaba fijo en una letra
+   *    («C» → «c») y el backend lo rechazaba (`@MinLength(2)`).
+   *  - Si el operador escribe su propio slug, deja de coincidir con el
+   *    generado y ya no se toca (override manual).
+   *  - En edición nunca sigue al nombre (solo completa un slug vacío), para
+   *    no cambiar la URL pública de un producto existente.
+   *  - `ProductUtils.generateProductSlug` normaliza (minúsculas, sin acentos
+   *    ni caracteres especiales) y garantiza mínimo 3 caracteres
+   *    («A» → «a-producto»).
+   *  - `emitEvent: false` para que el valueChanges del slug no dispare
+   *    validaciones ni otros listeners en cascada.
    */
+  private lastAutoSlug: string | null = null;
+
   private setupAutoSlugGeneration(): void {
     this.productForm
       .get('name')
       ?.valueChanges.pipe(takeUntilDestroyed())
       .subscribe((name: string) => {
         const slugControl = this.productForm.get('slug');
-        if (name && !slugControl?.value) {
-          slugControl?.setValue(ProductUtils.generateSlug(name), {
-            emitEvent: false,
-          });
-        }
+        if (!slugControl) return;
+        const current = slugControl.value;
+        // En edición solo se completa un slug vacío (productos viejos sin slug):
+        // nunca se sigue al nombre, para no cambiar la URL pública.
+        const followsName =
+          !current || (!this.isEditMode() && current === this.lastAutoSlug);
+        if (!followsName) return;
+        const next = name?.trim() ? ProductUtils.generateProductSlug(name) : '';
+        this.lastAutoSlug = next || null;
+        slugControl.setValue(next, { emitEvent: false });
       });
   }
 
@@ -5414,7 +5426,7 @@ export class ProductCreatePageComponent {
     const typed = formSlug?.trim();
 
     if (!this.isEditMode()) {
-      return typed ? ProductUtils.generateSlug(typed) : undefined;
+      return typed ? ProductUtils.ensureMinSlugLength(ProductUtils.generateSlug(typed)) : undefined;
     }
 
     // Igual a lo que se cargó → el operador no lo tocó → no lo mandamos.
@@ -5422,7 +5434,7 @@ export class ProductCreatePageComponent {
       return undefined;
     }
 
-    return ProductUtils.generateSlug(typed);
+    return ProductUtils.ensureMinSlugLength(ProductUtils.generateSlug(typed));
   }
 
   /**
