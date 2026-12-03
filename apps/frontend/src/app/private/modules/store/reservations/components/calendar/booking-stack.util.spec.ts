@@ -6,6 +6,7 @@ import {
   bookingProviderName,
   groupBookingsBySpan,
   placeBookingGroups,
+  placedOverflowPx,
   stackRequiredPx,
 } from './booking-stack.util';
 import { bookingDaySpan, bookingDurationMinutes } from './booking-day-span.util';
@@ -200,13 +201,31 @@ describe('booking-stack.util (QUI-971)', () => {
       expect(fullyCoveredKeys(asItems(placed))).toEqual([]);
     });
 
-    it('a stack at the bottom of the column never leaves it', () => {
-      const late = Array.from({ length: 5 }, (_, i) =>
-        booking({ id: i + 1, start_time: '23:30', end_time: '00:00' }),
-      );
-      const [stack] = place(late);
-      expect(stack.top).toBe(pct(23 * 60 + 30));
-      expect(stack.top + stack.height).toBeCloseTo(100, 9);
+    // QUI-971 r5 P1-1: en la última franja nada se esconde en un scroll
+    // interno; el apilado sigue por debajo y la grilla crece lo que sobra.
+    for (const [count, rows, toggle] of [
+      [4, 4, false],
+      [5, 4, true],
+    ] as const) {
+      it(`última franja con ${count} citas: el apilado no se recorta y la grilla crece`, () => {
+        const late = Array.from({ length: count }, (_, i) =>
+          booking({ id: i + 1, start_time: '23:30', end_time: '00:00' }),
+        );
+        const placed = place(late);
+        const [stack] = placed;
+        const neededPx = stackRequiredPx(rows, toggle, METRICS);
+
+        expect(stack.top).toBe(pct(23 * 60 + 30));
+        expect(stack.height).toBe(pct(neededPx));
+        expect(stack.top + stack.height).toBeGreaterThan(100);
+        expect(placedOverflowPx(placed, COLUMN_PX)).toBe(Math.ceil(neededPx - 30));
+      });
+    }
+
+    it('placedOverflowPx is 0 when every box fits in the column', () => {
+      const placed = place([booking({ id: 1, start_time: '10:00', end_time: '11:00' })]);
+      expect(placedOverflowPx(placed, COLUMN_PX)).toBe(0);
+      expect(placedOverflowPx([], COLUMN_PX)).toBe(0);
     });
 
     it('keeps time geometry and full width when nothing overlaps', () => {

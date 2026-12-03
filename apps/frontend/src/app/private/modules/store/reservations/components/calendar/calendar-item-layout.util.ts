@@ -69,10 +69,19 @@ export function boxesOverlap(a: CalendarLayoutInput, b: CalendarLayoutInput): bo
   return a.top < bottomOf(b) - EPSILON && b.top < bottomOf(a) - EPSILON;
 }
 
-/** Longest first, then earlier, then taller, then key: deterministic bottom-to-top order. */
-function paintOrder(a: CalendarLayoutInput, b: CalendarLayoutInput): number {
+/**
+ * Longest first; among equal durations, lower lane first (`overlapLanes`),
+ * then earlier, then taller, then key: deterministic bottom-to-top order.
+ */
+function paintOrder(
+  a: CalendarLayoutInput,
+  b: CalendarLayoutInput,
+  laneA: number,
+  laneB: number,
+): number {
   return (
     b.durationMinutes - a.durationMinutes ||
+    laneA - laneB ||
     a.top - b.top ||
     b.height - a.height ||
     (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
@@ -87,7 +96,10 @@ export function layoutCalendarItems<T extends CalendarLayoutInput>(
   items: readonly T[],
   options: CalendarLayoutOptions = DEFAULT_CALENDAR_LAYOUT,
 ): Array<T & CalendarLayoutBox> {
-  const order = items.map((_, index) => index).sort((a, b) => paintOrder(items[a], items[b]));
+  const lane = overlapLanes(items);
+  const order = items
+    .map((_, index) => index)
+    .sort((a, b) => paintOrder(items[a], items[b], lane[a], lane[b]));
   const layer = new Array<number>(items.length);
   order.forEach((index, position) => (layer[index] = position + 1));
 
@@ -128,6 +140,37 @@ export function layoutCalendarItems<T extends CalendarLayoutInput>(
       overlapsBelow: overlapsBelow[index],
     };
   });
+}
+
+/**
+ * QUI-971 (ronda 5, P2-2): greedy lane of each item (earliest start first,
+ * lowest lane not taken by an overlapping item that already has one). Used
+ * only to break ties between equal durations: in a chain of crossings (60 min
+ * every 30 min) the items alternate lanes 0 / 1, so the ones in lane 0 sit at
+ * the bottom without indent and those in lane 1 get a single indent, instead
+ * of one more indent per link of the chain.
+ */
+function overlapLanes(items: readonly CalendarLayoutInput[]): number[] {
+  const lanes = new Array<number>(items.length).fill(0);
+  const byStart = items
+    .map((_, index) => index)
+    .sort(
+      (a, b) =>
+        items[a].top - items[b].top ||
+        items[b].height - items[a].height ||
+        (items[a].key < items[b].key ? -1 : items[a].key > items[b].key ? 1 : 0),
+    );
+  const placed: number[] = [];
+  for (const index of byStart) {
+    const taken = new Set(
+      placed.filter((other) => boxesOverlap(items[other], items[index])).map((other) => lanes[other]),
+    );
+    let lane = 0;
+    while (taken.has(lane)) lane++;
+    lanes[index] = lane;
+    placed.push(index);
+  }
+  return lanes;
 }
 
 /** Groups of items connected by overlaps (indices into `items`). */

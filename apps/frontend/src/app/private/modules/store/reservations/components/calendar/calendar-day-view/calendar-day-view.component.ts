@@ -23,6 +23,7 @@ import {
   bookingProviderName,
   groupBookingsBySpan,
   placeBookingGroups,
+  placedOverflowPx,
 } from '../booking-stack.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import {
@@ -310,6 +311,14 @@ export class CalendarDayViewComponent {
       visibleRows: (group) => this.visibleStackBookings(group).length,
       hasToggle: (group) => this.stackHiddenCount(group) > 0 || this.isStackExpanded(group.key),
     }),
+  );
+
+  /**
+   * QUI-971 (ronda 5, P1-1): pixels a stack in the last slot runs past the
+   * grid. The body grows by them so every row and "+N más" stays visible.
+   */
+  readonly gridOverflowPx = computed<number>(() =>
+    placedOverflowPx(this.placedGroups(), this.timeSlots().length * DAY_VIEW_ROW_PX),
   );
 
   isStackExpanded(groupKey: string): boolean {

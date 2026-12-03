@@ -247,15 +247,24 @@
 /**
  * QUI-971: stack of same-span bookings. Mirrors `.booking-block` geometry
  * and its unified yellow palette — rows only differ for
- * expired/cancelled/no-show, like the blocks do. At the bottom of the
- * column the box is capped and its rows scroll.
+ * expired/cancelled/no-show, like the blocks do. In the last slot
+ * it runs past the grid, which grows to show it (never an inner scroll).
  */
 .booking-stack {
   display: flex;
   flex-direction: column;
   gap: var(--cal-stack-gap-px, 2px);
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow-x: clip;
+  overflow-y: visible;
+  // QUI-971 (ronda 5, P2-1): the box has no background, so its empty part
+  // must not catch clicks either: they reach the booking drawn below (or the
+  // column). Rows and the toggle stay clickable.
+  pointer-events: none;
+
+  .stack-row,
+  .stack-more {
+    pointer-events: auto;
+  }
 
   &.is-overlapping .stack-row {
     box-shadow: 0 0 0 1px var(--color-surface, #fff);

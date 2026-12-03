@@ -306,4 +306,47 @@ describe('CalendarWeekViewComponent — QUI-971 r4 (nada queda tapado)', () => {
     expect(clickablePoint(olga)).withContext('el tramo de madrugada se ve').not.toBeNull();
     expectEveryBookingClickable(wednesday, clicked, [short]);
   });
+
+  // QUI-971 r5 P1-1: en la última franja nada se esconde en un scroll interno.
+  for (const count of [4, 5]) {
+    it(`última franja con ${count} citas: todas las filas${count > 4 ? ' y el «+1 más»' : ''} se ven y se pulsan`, () => {
+      const late = Array.from({ length: count }, (_, i) => booking(i + 1, `Tarde${i + 1}`, '19:30', '20:00'));
+      const { el, clicked } = setup({ [TUE]: late });
+
+      const stack = el.querySelector<HTMLElement>('.booking-stack')!;
+      expect(stack.scrollHeight).withContext('sin scroll interno').toBeLessThanOrEqual(stack.clientHeight + 1);
+      const body = el.querySelector<HTMLElement>('.week-body')!;
+      const rows = Array.from(stack.querySelectorAll<HTMLElement>('.stack-row'));
+      expect(rows.length).toBe(4);
+      const toggle = stack.querySelector<HTMLElement>('.stack-more');
+      if (count > 4) expect(toggle?.textContent?.trim()).toBe('+1 más');
+      else expect(toggle).toBeNull();
+      for (const box of [...rows, ...(toggle ? [toggle] : [])]) {
+        // Dentro de la grilla (que crece) y entero a la vista.
+        expect(box.getBoundingClientRect().bottom).toBeLessThanOrEqual(body.getBoundingClientRect().bottom + 0.5);
+        expect(clickablePoint(box)).withContext(box.textContent ?? '').not.toBeNull();
+      }
+      expectEveryBookingClickable(el, clicked, late.slice(0, 4));
+    });
+  }
+
+  it('P2-1: la zona vacía de un apilado deja pasar el clic a la reserva de 2 días que tiene debajo', () => {
+    const long = booking(1, 'Lara', '10:00', '10:00', { date: '2026-11-16', end_date: '2026-11-18' });
+    const pair = [booking(2, 'Mia', '09:00', '10:00'), booking(3, 'Noe', '09:00', '10:00')];
+    const { el, clicked } = setup({ [MON]: [long], [TUE]: [long, ...pair], [WED]: [long] });
+
+    const stack = column(el, 1).querySelector<HTMLElement>('.booking-stack')!;
+    stack.scrollIntoView({ block: 'center' });
+    const lastRow = Array.from(stack.querySelectorAll<HTMLElement>('.stack-row')).pop()!;
+    const r = stack.getBoundingClientRect();
+    // A la derecha y por debajo de las filas, dentro de la casilla: ahí se ve Lara.
+    const x = r.left + r.width * 0.8;
+    const y = (lastRow.getBoundingClientRect().bottom + r.bottom) / 2;
+    expect(y).toBeLessThan(r.bottom);
+    const hit = document.elementFromPoint(x, y) as HTMLElement;
+    expect(hit.closest('.booking-block')?.getAttribute('title') ?? '').toContain('Lara');
+    hit.click();
+    expect(clicked[clicked.length - 1]).toBe(1);
+    expectEveryBookingClickable(el, clicked, pair);
+  });
 });

@@ -8,7 +8,7 @@
   </div>
 
   <!-- Time grid body -->
-  <div class="day-view-body">
+  <div class="day-view-body" [style.padding-bottom.px]="gridOverflowPx()">
     <!-- Time labels column -->
     <div class="time-gutter">
       @for (slot of timeSlots(); track slot) {
@@ -126,7 +126,6 @@
             [style.--item-left]="placed.left + '%'"
             [style.--item-width]="placed.width + '%'"
             [style.z-index]="placed.layer + 1"
-            (click)="$event.stopPropagation()"
             [attr.aria-label]="group.bookings.length + ' citas a las ' + group.startKey">
             @for (stacked of visibleStackBookings(group); track stacked.id) {
               <button

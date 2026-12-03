@@ -22,6 +22,7 @@ import {
   bookingProviderName,
   groupBookingsBySpan,
   placeBookingGroups,
+  placedOverflowPx,
 } from '../booking-stack.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import {
@@ -265,6 +266,17 @@ export class CalendarWeekViewComponent {
       });
     }
     return result;
+  });
+
+  /**
+   * QUI-971 (ronda 5, P1-1): pixels the tallest day's stack in the last slot
+   * runs past the grid. The body grows by them so every row and "+N más"
+   * stays visible.
+   */
+  readonly gridOverflowPx = computed<number>(() => {
+    const columnPx = this.timeSlots().length * WEEK_VIEW_ROW_PX;
+    const byDate = this.placedGroupsByDate();
+    return Math.max(0, ...Object.values(byDate).map((placed) => placedOverflowPx(placed, columnPx)));
   });
 
   isStackExpanded(dateStr: string, groupKey: string): boolean {

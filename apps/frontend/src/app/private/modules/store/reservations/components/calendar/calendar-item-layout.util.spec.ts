@@ -181,6 +181,25 @@ describe('calendar-item-layout.util (QUI-971 r4)', () => {
     expect(fullyCoveredKeys(placed)).toEqual([]);
   });
 
+  it('P2-2: una cadena de cruces (60 min cada 30 min) no acumula sangría', () => {
+    // 8:00–9:00, 8:30–9:30, … 17:30–18:30: cada una solo se cruza con sus vecinas.
+    const input = Array.from({ length: 20 }, (_, i) => {
+      const start = 8 * 60 + i * 30;
+      const hhmm = (min: number) => `${Math.floor(min / 60)}:${String(min % 60).padStart(2, '0')}`;
+      return item(`c${i}`, hhmm(start), hhmm(start + 60));
+    });
+    const placed = layoutCalendarItems(input);
+
+    expect(placed.map((p) => p.top)).toEqual(input.map((x) => x.top));
+    // Alterna dos carriles: sin sangría / una sola sangría. Nunca escala.
+    for (const [i, p] of placed.entries()) {
+      if (i % 2 === 0) expect(p.left).withContext(p.key).toBe(0);
+      else expect(p.left).withContext(p.key).toBeGreaterThan(0);
+      expect(p.left).withContext(p.key).toBeLessThanOrEqual(DEFAULT_CALENDAR_LAYOUT.headerIndentPercent);
+    }
+    expect(fullyCoveredKeys(placed)).toEqual([]);
+  });
+
   it('todas visibles: 300 columnas aleatorias (reservas de varios días incluidas)', () => {
     // Deterministic PRNG (mulberry32) so a failure is reproducible.
     let seed = 971;

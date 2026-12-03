@@ -108,7 +108,10 @@ export interface PlacedBookingGroup extends CalendarLayoutBox {
   group: BookingStackGroup;
   /** Real start of the group on this day. */
   top: number;
-  /** Real span, or the stack's rows when they need more room (never past the column). */
+  /**
+   * Real span, or the stack's rows when they need more room. At the bottom of
+   * the column it may run past it (the view grows by `placedOverflowPx`).
+   */
   height: number;
 }
 
@@ -134,8 +137,10 @@ const COLUMN_PERCENT = 100;
 
 /**
  * QUI-971 (ronda 4): shared by the Day and Week views. Each group keeps its
- * real start; a stack is as tall as the larger of its span and its rows
- * (capped at the column's bottom, the rows scroll inside). Then the overlap
+ * real start; a stack is as tall as the larger of its span and its rows.
+ * QUI-971 (ronda 5, P1-1): never capped at the column's bottom, so no row and
+ * no "+N más" hides in an inner scroll; the view grows by `placedOverflowPx`
+ * so the rows that run past the last slot stay visible. Then the overlap
  * layout puts shorter groups on top of longer ones, indented to the right.
  * Result is sorted bottom to top (paint order).
  */
@@ -151,7 +156,7 @@ export function placeBookingGroups(
     const contentHeight = isStack
       ? pxToPercent(stackRequiredPx(options.visibleRows(group), options.hasToggle(group), metrics))
       : 0;
-    const height = Math.min(Math.max(box.height, contentHeight), COLUMN_PERCENT - box.top);
+    const height = Math.max(box.height, contentHeight);
     return {
       key: group.key,
       group,
@@ -172,4 +177,18 @@ export function placeBookingGroups(
       overlapsBelow,
     }))
     .sort((a, b) => a.layer - b.layer);
+}
+
+/**
+ * QUI-971 (ronda 5, P1-1): pixels the placed boxes run past the bottom of the
+ * column (0 when everything fits). The view adds them below the grid so a
+ * stack in the last slot shows all its rows and its "+N más".
+ */
+export function placedOverflowPx(
+  placed: ReadonlyArray<Pick<PlacedBookingGroup, 'top' | 'height'>>,
+  columnPx: number,
+): number {
+  if (!(columnPx > 0)) return 0;
+  const bottom = Math.max(COLUMN_PERCENT, ...placed.map((box) => box.top + Math.max(box.height, 0)));
+  return Math.ceil(((bottom - COLUMN_PERCENT) / COLUMN_PERCENT) * columnPx);
 }

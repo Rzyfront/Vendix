@@ -254,15 +254,24 @@
 /**
  * QUI-971: stack of same-span bookings, at the group's real start. Its span
  * is the floor; the box grows to fit its rows (the overlap layout indents
- * whatever it would cover). At the bottom of the column the box is capped
- * and its rows scroll.
+ * whatever it would cover). In the last slot it runs past
+ * the grid, which grows to show it (never an inner scroll).
  */
 .booking-stack {
   display: flex;
   flex-direction: column;
   gap: var(--cal-stack-gap-px, 2px);
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow-x: clip;
+  overflow-y: visible;
+  // QUI-971 (ronda 5, P2-1): the box has no background, so its empty part
+  // must not catch clicks either: they reach the booking drawn below (or the
+  // column). Rows and the toggle stay clickable.
+  pointer-events: none;
+
+  .stack-row,
+  .stack-more {
+    pointer-events: auto;
+  }
 
   &.is-overlapping .stack-row {
     box-shadow: 0 0 0 1px var(--color-surface, #fff);
