@@ -780,6 +780,7 @@ export class OrgSubscriptionsController {
         ...(termsAcceptance && {
           terms_acceptance_id: termsAcceptance.id,
           terms_version: termsAcceptance.terms_version,
+          ...(termsAcceptance.implicit && { terms_implicit: true }),
         }),
         initiated_from: 'organization',
       });

@@ -108,15 +108,28 @@ describe('resolvePendingRevert (P1)', () => {
     ).toEqual({ state: 'trial', restoreTrial: true });
   });
 
-  it('a kept trial snapshot wins over a `cancelled` stamp', () => {
+  it('a trial_conversion with the snapshot kept goes back to the trial', () => {
     expect(
       resolvePendingRevert({
         pending_revert_state: 'cancelled',
-        pending_change_kind: 'resubscribe',
+        pending_change_kind: 'trial_conversion',
         metadata: { trial_conversion_snapshot: { plan_id: 1 } },
       }),
     ).toEqual({ state: 'trial', restoreTrial: true });
   });
+
+  it.each(['resubscribe', 'upgrade', 'initial', null])(
+    'an orphan snapshot does NOT send a %p pending change back to trial',
+    (kind) => {
+      expect(
+        resolvePendingRevert({
+          pending_revert_state: 'active',
+          pending_change_kind: kind,
+          metadata: { trial_conversion_snapshot: { plan_id: 1 } },
+        }),
+      ).toEqual({ state: 'active', restoreTrial: false });
+    },
+  );
 
   it('other pending changes keep their own revert target', () => {
     expect(

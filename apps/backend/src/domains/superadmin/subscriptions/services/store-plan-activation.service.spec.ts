@@ -31,6 +31,10 @@ function build(opts: {
     store_subscriptions: {
       create: jest.fn().mockResolvedValue({ id: 55 }),
       findUniqueOrThrow: jest.fn().mockResolvedValue(opts.existingSub),
+      findUnique: jest.fn().mockResolvedValue({
+        id: opts.existingSub?.id ?? 55,
+        metadata: opts.existingSub?.metadata ?? null,
+      }),
       update: jest.fn().mockResolvedValue({}),
     },
     subscription_invoices: {
@@ -235,6 +239,28 @@ describe('StorePlanActivationService', () => {
     );
     const paidAt: Date = h.manual.recordManualPayment.mock.calls[0][1].paidAt;
     expect(paidAt.toISOString()).toBe('2026-10-05T12:00:00.000Z');
+  });
+
+  it('drops a kept trial conversion snapshot inside the activation transaction (release review P1-2)', async () => {
+    const h = build({
+      existingSub: {
+        id: 12,
+        plan_id: 3,
+        state: 'pending_payment',
+        partner_override: null,
+        metadata: { keep: 1, trial_conversion_snapshot: { plan_id: 1 } },
+      },
+    });
+    await h.svc.activatePlan(1, { plan_id: 7 }, 99);
+
+    const updates = h.tx.store_subscriptions.update.mock.calls.map(
+      (c: any[]) => c[0],
+    );
+    expect(updates[0].data.pending_change_kind).toBeNull();
+    expect(updates).toContainEqual({
+      where: { id: 12 },
+      data: { metadata: { keep: 1 } },
+    });
   });
 
   it('non-trial subscription does not call transitionInTx', async () => {

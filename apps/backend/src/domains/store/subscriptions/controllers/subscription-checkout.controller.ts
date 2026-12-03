@@ -10,6 +10,7 @@ import {
 import {
   TRIAL_CONVERSION_SNAPSHOT_KEY,
   buildTrialConversionSnapshot,
+  dropTrialConversionSnapshotInTx,
   resolvePendingRevert,
   restoreTrialConversionSnapshotInTx,
 } from '../services/trial-conversion-snapshot';
@@ -562,6 +563,7 @@ export class SubscriptionCheckoutController {
       ...(termsAcceptance && {
         terms_acceptance_id: termsAcceptance.id,
         terms_version: termsAcceptance.terms_version,
+        ...(termsAcceptance.implicit && { terms_implicit: true }),
       }),
     };
 
@@ -1368,6 +1370,11 @@ export class SubscriptionCheckoutController {
           voided_invoice_count: pendingInvoices.length,
         },
       });
+
+      // The pending trial conversion is abandoned for another plan: drop its
+      // snapshot so a later failed change cannot revert to the old trial
+      // (release review P1-2).
+      await dropTrialConversionSnapshotInTx(tx, subscriptionId);
     });
 
     // Post-commit side effects (cache invalidation only — events emitted by
