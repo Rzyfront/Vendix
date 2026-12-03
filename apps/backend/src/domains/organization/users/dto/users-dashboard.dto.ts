@@ -1,6 +1,5 @@
-import { IsOptional, IsString, IsBoolean, IsInt, Min } from 'class-validator';
+import { IsOptional, IsString, IsInt, Min } from 'class-validator';
 import { Transform } from 'class-transformer';
-import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export class UsersDashboardDto {
   @IsOptional()
@@ -27,9 +26,4 @@ export class UsersDashboardDto {
   @IsInt()
   @Min(1)
   limit?: number = 10;
-
-  @IsOptional()
-  @QueryBoolean()
-  @IsBoolean()
-  include_inactive?: boolean = false;
 }

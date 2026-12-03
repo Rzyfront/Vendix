@@ -188,8 +188,7 @@ export class UsersService {
       (dashboardQuery.search && dashboardQuery.search.trim() !== '') ||
       (dashboardQuery.role && dashboardQuery.role.trim() !== '') ||
       (dashboardQuery.page && dashboardQuery.page > 0) ||
-      (dashboardQuery.limit && dashboardQuery.limit > 0) ||
-      dashboardQuery.include_inactive !== undefined;
+      (dashboardQuery.limit && dashboardQuery.limit > 0);
 
     // Si no hay parámetros, usar caché
     if (!hasParams) {
