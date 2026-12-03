@@ -154,6 +154,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       receipts: signal({ print_dispatch_ticket_enabled: false }),
       pos: signal({ auto_print_receipt: true }),
       dispatch: signal(null),
+      timezone: signal('America/Bogota'),
     };
 
     mockStore = {
@@ -887,5 +888,48 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       'explicit',
     );
     expect(mockDispatchTicketPrint.printFromPos).not.toHaveBeenCalled();
+  });
+  // QUI-1070: «¡Venta Completada!» mostraba «27/11/2026, 02:11:48» (es-AR:
+  // 12 h sin a. m./p. m. y en la zona del navegador). Debe usar el formato del
+  // tiquete impreso (QUI-997) y la zona horaria de la tienda.
+  describe('fecha de la venta (QUI-1070)', () => {
+    const normalize = (text: string) => text.replace(/[\u00A0\u202F]/g, ' ');
+
+    it('una venta de la tarde muestra la hora con p. m., sin segundos', () => {
+      fixture.componentRef.setInput('orderData', {
+        ...sampleOrder,
+        created_at: '2026-11-27T19:11:48Z',
+      });
+
+      const date = normalize(component.derivedCurrentDate());
+      expect(date).toContain('27/11/26');
+      expect(date).toContain('2:11');
+      expect(date).toContain('p. m.');
+      expect(date).not.toContain('02:11:48');
+      expect(date).not.toContain(':48');
+    });
+
+    it('una venta de la mañana muestra la hora con a. m.', () => {
+      fixture.componentRef.setInput('orderData', {
+        ...sampleOrder,
+        created_at: '2026-11-27T13:05:00Z',
+      });
+
+      const date = normalize(component.derivedCurrentDate());
+      expect(date).toContain('8:05');
+      expect(date).toContain('a. m.');
+    });
+
+    it('usa la zona horaria de la tienda, no la del navegador', () => {
+      mockStoreSettingsFacade.timezone.set('Europe/Madrid');
+      fixture.componentRef.setInput('orderData', {
+        ...sampleOrder,
+        created_at: '2026-11-27T19:11:48Z',
+      });
+
+      const date = normalize(component.derivedCurrentDate());
+      expect(date).toContain('8:11');
+      expect(date).toContain('p. m.');
+    });
   });
 });
