@@ -91,7 +91,7 @@ function cartItem(page, name) {
 }
 
 function detailItem(page, name) {
-  return page.locator('.items-compact > div').filter({ hasText: name });
+  return page.locator('[data-testid="order-item-row"]').filter({ hasText: name });
 }
 
 async function loadedImage(row, label) {
@@ -277,7 +277,7 @@ async function main() {
       await page.locator('app-sticky-header').getByText('Borrador', { exact: true }).waitFor();
       await detailItem(page, IMAGE_PRODUCT).waitFor();
       await detailItem(page, ADDED_PRODUCT).waitFor();
-      assert.equal(await page.locator('.items-compact > div').count(), 2);
+      assert.equal(await page.locator('[data-testid="order-item-row"]').count(), 2);
       assert.equal(await loadedImage(detailItem(page, IMAGE_PRODUCT), 'Reloaded order detail'),
         draft.initialImagePath, 'Persisted order lost the original image');
       await assertSingleOrderInList(page, draft.number);
