@@ -91,6 +91,19 @@ describe('GeneralSettingsStore · slug (QUI-1003)', () => {
     );
   });
 
+  it('con el slug que no pasó la verificación, guardar no envía nada y pide revisarlo', async () => {
+    // El formulario publica las dos cosas: estado del slug y validez.
+    store.setGeneralSlugStatus('invalid');
+    store.setGeneralFormValidity(false);
+
+    await store.saveAllSettings();
+
+    expect(saveSettingsNow).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith(
+      'Revisa el slug: debe estar disponible y usar solo minúsculas, números y guiones (ej. tienda-central).',
+    );
+  });
+
   it('el slug sin cambios no viaja en el PATCH; el resto de General sí', async () => {
     store.settings.update((s) => ({
       ...s,
