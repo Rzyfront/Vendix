@@ -117,7 +117,7 @@ describe('PlanIntentReminderJob', () => {
     expect(executeRaw).not.toHaveBeenCalled();
   });
 
-  it('skips users who paid any subscription invoice after choosing (another plan or device)', async () => {
+  it('skips users who paid an invoice of the chosen plan after choosing (another device or webhook)', async () => {
     invoicesFindFirst.mockResolvedValue({ id: 70 });
 
     const result = await job.runOnce();
@@ -126,7 +126,13 @@ describe('PlanIntentReminderJob', () => {
     expect(queueAdd).not.toHaveBeenCalled();
     const where = invoicesFindFirst.mock.calls[0][0].where;
     expect(where.state).toBe('paid');
-    expect(where.updated_at.gte.toISOString()).toBe(chosenAt);
+    expect(where.created_at.gte.toISOString()).toBe(chosenAt);
+    expect(where.updated_at).toBeUndefined();
+    const planId = (await plansFindFirst.mock.results[0].value).id;
+    expect(where.OR).toEqual([
+      { to_plan_id: planId },
+      { to_plan_id: null, store_subscription: { plan_id: planId } },
+    ]);
   });
 
   it('does not send when another run already claimed the reminder', async () => {

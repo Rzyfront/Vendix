@@ -1,6 +1,7 @@
 import {
   IntendedPlanService,
   buildIntendedPlan,
+  hasPurchasedIntendedPlan,
   INTENDED_PLAN_TTL_MS,
 } from './intended-plan.service';
 
@@ -275,5 +276,89 @@ describe('IntendedPlanService', () => {
       expect(result).toEqual([]);
       expect(prisma.stores.findMany).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('hasPurchasedIntendedPlan — only invoices of the chosen plan count (P2.2)', () => {
+  const CHOSEN_PLAN = 9;
+  const OTHER_PLAN = 4;
+  const chosenAt = '2026-12-01T10:00:00.000Z';
+  const after = new Date('2026-12-01T12:00:00Z');
+  const before = new Date('2026-11-20T12:00:00Z');
+
+  interface FakeInvoice {
+    id: number;
+    state: string;
+    org: number;
+    sub_plan_id: number | null;
+    to_plan_id: number | null;
+    created_at: Date;
+    updated_at: Date;
+  }
+
+  /** Evaluates the `where` the function builds against in-memory invoices. */
+  function fakeDb(invoices: FakeInvoice[]) {
+    const matches = (inv: FakeInvoice, where: any): boolean => {
+      if (where.state && inv.state !== where.state) return false;
+      const org = where.store_subscription?.store?.organization_id;
+      if (org !== undefined && inv.org !== org) return false;
+      const subPlan = where.store_subscription?.plan_id;
+      if (subPlan !== undefined && inv.sub_plan_id !== subPlan) return false;
+      if ('to_plan_id' in where && inv.to_plan_id !== where.to_plan_id) return false;
+      if (where.created_at?.gte && inv.created_at < where.created_at.gte) return false;
+      if (where.updated_at?.gte && inv.updated_at < where.updated_at.gte) return false;
+      if (where.OR && !where.OR.some((w: any) => matches(inv, w))) return false;
+      return true;
+    };
+    return {
+      store_subscriptions: { findFirst: jest.fn().mockResolvedValue(null) },
+      subscription_invoices: {
+        findFirst: jest.fn(async ({ where }: any) => {
+          const hit = invoices.find((inv) => matches(inv, where));
+          return hit ? { id: hit.id } : null;
+        }),
+      },
+    } as any;
+  }
+
+  const invoice = (over: Partial<FakeInvoice>): FakeInvoice => ({
+    id: 1,
+    state: 'paid',
+    org: 3,
+    sub_plan_id: OTHER_PLAN,
+    to_plan_id: null,
+    created_at: after,
+    updated_at: after,
+    ...over,
+  });
+
+  it('two stores: another store paying another plan keeps the chosen plan', async () => {
+    const db = fakeDb([invoice({ id: 1, to_plan_id: OTHER_PLAN, sub_plan_id: OTHER_PLAN })]);
+    await expect(hasPurchasedIntendedPlan(db, 3, CHOSEN_PLAN, chosenAt)).resolves.toBe(false);
+  });
+
+  it('two stores: another store paying the chosen plan forgets it', async () => {
+    const db = fakeDb([
+      invoice({ id: 1, to_plan_id: OTHER_PLAN, sub_plan_id: OTHER_PLAN }),
+      invoice({ id: 2, to_plan_id: CHOSEN_PLAN, sub_plan_id: CHOSEN_PLAN }),
+    ]);
+    await expect(hasPurchasedIntendedPlan(db, 3, CHOSEN_PLAN, chosenAt)).resolves.toBe(true);
+  });
+
+  it('a renewal of another plan paid after choosing does not count', async () => {
+    const db = fakeDb([invoice({ id: 3, to_plan_id: null, sub_plan_id: OTHER_PLAN })]);
+    await expect(hasPurchasedIntendedPlan(db, 3, CHOSEN_PLAN, chosenAt)).resolves.toBe(false);
+  });
+
+  it('an older invoice of the chosen plan touched after choosing (updated_at) does not count', async () => {
+    const db = fakeDb([
+      invoice({ id: 4, to_plan_id: CHOSEN_PLAN, created_at: before, updated_at: after }),
+    ]);
+    await expect(hasPurchasedIntendedPlan(db, 3, CHOSEN_PLAN, chosenAt)).resolves.toBe(false);
+  });
+
+  it('an invoice of another organization never counts', async () => {
+    const db = fakeDb([invoice({ id: 5, org: 8, to_plan_id: CHOSEN_PLAN })]);
+    await expect(hasPurchasedIntendedPlan(db, 3, CHOSEN_PLAN, chosenAt)).resolves.toBe(false);
   });
 });

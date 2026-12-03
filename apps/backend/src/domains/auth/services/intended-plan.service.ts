@@ -68,10 +68,12 @@ export async function resolveIntendedPlanCode(
 
 /**
  * True when the chosen plan was already bought and can be forgotten: the
- * organization pays for that plan, or paid any subscription invoice after
- * choosing it (another plan, another device, or a payment confirmed later by
- * webhook). A purchase still in progress (`pending_payment`) is NOT a purchase:
- * an abandoned checkout must keep the plan (see `hasPurchaseInProgress`).
+ * organization pays for that plan, or paid an invoice FOR THAT PLAN created
+ * after choosing it (another device, or a payment confirmed later by webhook).
+ * Invoices of other plans (another store, a renewal) never count, and the
+ * invoice creation date is used because `updated_at` moves on any later write.
+ * A purchase still in progress (`pending_payment`) is NOT a purchase: an
+ * abandoned checkout must keep the plan (see `hasPurchaseInProgress`).
  */
 export async function hasPurchasedIntendedPlan(
   db: Pick<GlobalPrismaService, 'store_subscriptions' | 'subscription_invoices'>,
@@ -98,13 +100,19 @@ export async function hasPurchasedIntendedPlan(
           select: { id: true },
         });
   if (sub) return true;
+  if (planId === null) return false;
   const chosenAt = chosenAtIso ? new Date(chosenAtIso) : null;
   if (!chosenAt || Number.isNaN(chosenAt.getTime())) return false;
   const paid = await db.subscription_invoices.findFirst({
     where: {
       state: 'paid',
       store_subscription: { store: { organization_id: organizationId } },
-      updated_at: { gte: chosenAt },
+      created_at: { gte: chosenAt },
+      OR: [
+        { to_plan_id: planId },
+        // Invoices without a plan change bill the subscription's own plan.
+        { to_plan_id: null, store_subscription: { plan_id: planId } },
+      ],
     },
     select: { id: true },
   });
