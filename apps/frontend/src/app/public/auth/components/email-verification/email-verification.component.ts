@@ -205,7 +205,7 @@ export class EmailVerificationComponent implements OnInit {
     if (appConfig) {
       this.logoUrl = appConfig.branding?.logo?.url || '';
       if (!this.logoUrl && appConfig.domainConfig?.isMainVendixDomain) {
-        this.logoUrl = 'vlogo.png';
+        this.logoUrl = 'vlogo-128.png';
       }
     }
   });
