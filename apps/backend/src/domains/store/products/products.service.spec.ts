@@ -1759,6 +1759,72 @@ describe('ProductsService', () => {
       });
     });
 
+    // QUI-1069 — archivar desde Editar respondía 404 PROD_FIND_001 aunque el
+    // archivado quedaba guardado: la relectura final usaba findOne(), que
+    // oculta los archivados.
+    describe('archivar desde Editar (QUI-1069)', () => {
+      const existing = {
+        id: 1,
+        store_id: 1,
+        name: 'Tour en lancha',
+        base_price: 99.99,
+        state: ProductState.ACTIVE,
+        stock_levels: [],
+        product_variants: [],
+        product_images: [],
+        _count: { product_variants: 0, product_images: 0, reviews: 0 },
+      };
+
+      beforeEach(() => {
+        mockPrismaService.$transaction.mockImplementation((callback) =>
+          callback(mockPrismaService),
+        );
+      });
+
+      it('devuelve el producto archivado en vez de lanzar PROD_FIND_001', async () => {
+        const archived = { ...existing, state: ProductState.ARCHIVED };
+        // 1.ª lectura: guardia de existencia (no archivado). 2.ª: relectura
+        // final; la BD real ya no lo devolvería si filtrara archivados.
+        mockPrismaService.products.findFirst.mockImplementation(({ where }) =>
+          Promise.resolve(where.state ? existing : archived),
+        );
+        mockPrismaService.products.update.mockResolvedValue(archived);
+
+        const result = await service.update(1, {
+          state: ProductState.ARCHIVED,
+        } as UpdateProductDto);
+
+        expect(result).toEqual(
+          expect.objectContaining({ id: 1, state: ProductState.ARCHIVED }),
+        );
+        // La relectura no filtra por estado pero conserva el alcance de tienda.
+        expect(mockPrismaService.products.findFirst).toHaveBeenLastCalledWith({
+          where: { id: 1, store_id: 1 },
+          include: expect.any(Object),
+        });
+      });
+
+      it('un update normal sigue releyendo con findOne (oculta archivados)', async () => {
+        mockPrismaService.products.findFirst.mockResolvedValue(existing);
+        mockPrismaService.products.update.mockResolvedValue({
+          ...existing,
+          name: 'Otro nombre',
+        });
+
+        const result = await service.update(1, {
+          name: 'Otro nombre',
+        } as UpdateProductDto);
+
+        expect(result).toEqual(
+          expect.objectContaining({ id: 1, state: ProductState.ACTIVE }),
+        );
+        expect(mockPrismaService.products.findFirst).toHaveBeenLastCalledWith({
+          where: { id: 1, state: { not: ProductState.ARCHIVED }, store_id: 1 },
+          include: expect.any(Object),
+        });
+      });
+    });
+
     // QUI-754 review #1482 r3 P2-2: guardia optimista de los ajustes masivos.
     describe('expected_values (guardia optimista)', () => {
       const existing = {
