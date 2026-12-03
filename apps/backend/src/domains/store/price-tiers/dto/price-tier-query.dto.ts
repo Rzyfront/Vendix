@@ -6,7 +6,8 @@ import {
   IsString,
   Min,
 } from 'class-validator';
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export class PriceTierQueryDto {
   @IsOptional()
@@ -27,9 +28,7 @@ export class PriceTierQueryDto {
 
   @IsOptional()
   @IsBoolean()
-  @Transform(({ value }) =>
-    typeof value === 'string' ? value === 'true' : value,
-  )
+  @QueryBoolean()
   is_active?: boolean;
 
   /**

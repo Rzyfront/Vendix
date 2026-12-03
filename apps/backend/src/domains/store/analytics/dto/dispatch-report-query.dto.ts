@@ -1,7 +1,7 @@
 import { IsBoolean, IsIn, IsOptional, IsString } from 'class-validator';
-import { Type } from 'class-transformer';
 import { BaseReportQueryDto } from '@common/reports/base-report-query.dto';
 import { AnalyticsQueryDto } from './analytics-query.dto';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 /**
  * Query DTOs for the dispatch (`despachos`) analytics reports
@@ -59,7 +59,7 @@ export class DispatchVehiculosQueryDto extends BaseReportQueryDto {
    * filter the roster — documented, by design.
    */
   @IsOptional()
-  @Type(() => Boolean)
+  @QueryBoolean()
   @IsBoolean()
   is_active?: boolean;
 

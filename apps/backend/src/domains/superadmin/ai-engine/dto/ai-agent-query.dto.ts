@@ -6,7 +6,8 @@ import {
   IsIn,
   Min,
 } from 'class-validator';
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export class AIAgentQueryDto {
   @IsOptional()
@@ -30,7 +31,7 @@ export class AIAgentQueryDto {
   app_key?: string;
 
   @IsOptional()
-  @Transform(({ value }) => value === 'true')
+  @QueryBoolean()
   @IsBoolean()
   is_active?: boolean;
 

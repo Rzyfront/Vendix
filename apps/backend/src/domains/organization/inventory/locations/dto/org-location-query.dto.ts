@@ -7,6 +7,7 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { location_type_enum } from '@prisma/client';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export class OrgLocationQueryDto {
   /** Optional breakdown filter when operating_scope=ORGANIZATION; required when STORE. */
@@ -20,8 +21,8 @@ export class OrgLocationQueryDto {
   type?: location_type_enum;
 
   @IsOptional()
+  @QueryBoolean()
   @IsBoolean()
-  @Type(() => Boolean)
   is_active?: boolean;
 
   @IsOptional()

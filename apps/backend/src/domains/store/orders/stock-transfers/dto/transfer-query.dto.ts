@@ -6,7 +6,8 @@ import {
   IsDate,
   IsIn,
 } from 'class-validator';
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export class TransferQueryDto {
   @IsOptional()
@@ -90,7 +91,7 @@ export class TransferQueryDto {
    * Llega como texto en la URL (`?with_alert=true`).
    */
   @IsOptional()
-  @Transform(({ value }) => value === true || value === 'true' || value === '1')
+  @QueryBoolean()
   @IsBoolean()
   with_alert?: boolean;
 
