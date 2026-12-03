@@ -499,39 +499,6 @@ span {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* ── Order items: lista compacta ─────────────────────── */
-
-/* Ritmo vertical compacto de la lista de artículos del detalle
-   de orden. Complementa `space-y-1.5` del template. */
-.items-compact > :not([hidden]) ~ :not([hidden]) {
-  margin-top: 0.25rem;
-}
-
-/* Mini indicador de variante junto al SKU: visible sin gastar altura. */
-.variant-mini-badge {
-  display: inline-flex;
-  align-items: center;
-  margin-left: 0.25rem;
-  padding: 0 0.375rem;
-  border-radius: 999px;
-  color: rgb(var(--color-warning-rgb));
-  background: rgba(var(--color-warning-rgb), 0.12);
-  border: 1px solid rgba(var(--color-warning-rgb), 0.4);
-  font-size: 0.625rem;
-  font-weight: 800;
-  white-space: nowrap;
-  vertical-align: 1px;
-}
-
-/* Badges, etiquetas y acciones internas del ítem en ritmo denso. */
-.items-compact .mt-1 {
-  margin-top: 0.125rem;
-}
-
-.items-compact .mt-2 {
-  margin-top: 0.25rem;
-}
-
 /* ── Detalle orden: subgrid Gestión + Historial ───────── */
 
 /* Dos cards hermanas (Gestión de Envío + Historial de la Orden):
@@ -572,20 +539,27 @@ span {
   display: none;
 }
 
-/* Celular (diseño móvil de Stitch): lista limpia. Cuatro columnas fijas
-   (miniatura | nombre + SKU | precio | «…») y una línea de chips debajo a
-   todo el ancho. La fila de arriba mide lo que la miniatura (o el nombre de
-   2 líneas + SKU si es más alto) y la de chips alto fijo: el chip va justo
-   debajo, sin aire de sobra, y el precio y el «…» caen en la misma x. */
+/* Compacto (celular, o tarjeta angosta): cuatro columnas fijas (miniatura |
+   nombre + SKU | total | «…»), así el total y el «…» caen en la misma x en
+   todas las filas. Debajo, a partir de la columna del nombre, la fila crece
+   en orden con lo que develop mostraba como texto: detalle (variantes, nota
+   completa, promoción, tarifa, paquete), estados, avisos y el desglose
+   completo del total (alineado con el total). Sin detalle ni avisos, la fila
+   es la de arriba + estados + desglose. La segunda fila (1fr) absorbe el
+   alto de la miniatura: el SKU va pegado bajo el nombre. */
 .oi-row {
   display: grid;
   grid-template-columns: 3.25rem minmax(0, 1fr) 6.25rem 2rem;
-  grid-template-rows: minmax(2.75rem, auto) 1.5rem;
+  grid-template-rows: auto 1fr;
   grid-template-areas:
-    'thumb name price actions'
-    'meta meta meta meta';
+    'thumb name  price actions'
+    'thumb sku   price actions'
+    '.     desk  desk  desk'
+    '.     state state state'
+    '.     notes notes notes'
+    '.     bd    bd    .';
   column-gap: 0.5rem;
-  row-gap: 0.375rem;
+  row-gap: 0;
   align-items: start;
   padding: 0.75rem 1rem;
   border-top: 1px solid var(--color-border);
@@ -626,7 +600,9 @@ span {
   opacity: 0.6;
 }
 
-.oi-product {
+.oi-product,
+.oi-info,
+.oi-subtotal {
   display: contents;
 }
 
@@ -635,12 +611,8 @@ span {
   align-self: start;
 }
 
-.oi-info {
-  grid-area: name;
-  min-width: 0;
-}
-
 .oi-name-tip {
+  grid-area: name;
   display: block;
   min-width: 0;
 }
@@ -661,6 +633,8 @@ span {
 /* SKU + atajo de nota: una sola línea; el SKU se corta con elipsis y el
    atajo nunca se parte. */
 .oi-sku-line {
+  grid-area: sku;
+  align-self: start;
   flex-wrap: nowrap;
   min-width: 0;
   white-space: nowrap;
@@ -678,54 +652,45 @@ span {
   flex-shrink: 0;
 }
 
+/* Detalle de la línea (variantes, nota completa, promoción, tarifa y
+   paquete): visible en todos los tamaños, con su texto entero. */
 .oi-desk {
-  display: none;
+  grid-area: desk;
+  min-width: 0;
+  margin-top: 0.375rem;
 }
 
-/* Avisos de la línea en texto (orden cobrada → Reembolso, motivo de la
-   cancelación). Celular: fila propia a todo el ancho bajo los chips (fila
-   implícita: sin aviso no hay hueco). */
+.oi-desk-group + .oi-desk-group {
+  margin-top: 0.25rem;
+}
+
+.oi-desk app-tooltip,
+.oi-desk app-badge {
+  max-width: 100%;
+}
+
+.oi-desk-text {
+  display: inline;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.oi-desk-text app-icon {
+  display: inline-flex;
+  margin-right: 0.25rem;
+  vertical-align: -2px;
+}
+
+/* Avisos de la línea en texto (receta faltante, orden cobrada → Reembolso,
+   motivo de la cancelación), como develop. */
 .oi-notes {
-  grid-column: 1 / -1;
-  grid-row: 3;
+  grid-area: notes;
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
   min-width: 0;
+  margin-top: 0.375rem;
   line-height: 1.35;
-}
-
-.oi-meta {
-  grid-area: meta;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  height: 1.5rem;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-}
-
-/* Estado: tamaño natural, como mucho 2/3 de la línea (se corta con
-   elipsis dentro de la insignia). La nota ocupa lo que queda. */
-.oi-meta-badge {
-  display: block;
-  flex: 0 0 auto;
-  max-width: 66%;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.oi-meta-badge app-badge {
-  display: flex;
-  max-width: 100%;
-  min-width: 0;
-}
-
-:host ::ng-deep .oi-meta-badge app-badge > * {
-  max-width: 100%;
-  min-width: 0;
-  overflow: hidden;
 }
 
 .oi-badge-text {
@@ -741,49 +706,6 @@ span {
   vertical-align: -2px;
 }
 
-.oi-meta-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.25rem;
-  height: 1.25rem;
-  border-radius: 9999px;
-}
-
-/* Chip neutro de la línea secundaria (nota, «3 opciones»): icono + texto
-   truncado con elipsis. */
-.oi-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  max-width: 100%;
-  height: 1.375rem;
-  padding: 0 0.5rem;
-  border: 1px solid var(--color-border);
-  border-radius: 9999px;
-  background: rgba(var(--color-text-secondary-rgb), 0.05);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
-  color: var(--color-text-secondary);
-}
-
-.oi-chip-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.oi-meta-note {
-  flex: 0 1 auto;
-  max-width: none;
-  min-width: 2.5rem;
-}
-
-.oi-meta > app-tooltip:not(.oi-meta-badge) {
-  flex-shrink: 0;
-}
-
 .oi-qty-anchor {
   position: absolute;
   top: 0;
@@ -795,46 +717,67 @@ span {
   white-space: nowrap;
 }
 
+/* Estados: todos juntos en su propia fila, envolviendo si no caben. */
 .oi-state {
-  display: none;
-}
-
-.oi-subtotal {
-  grid-area: price;
+  grid-area: state;
   display: flex;
-  justify-content: flex-end;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
   min-width: 0;
-  text-align: right;
+  margin-top: 0.375rem;
 }
 
-.oi-price-m {
-  display: block;
+.oi-state > app-tooltip,
+.oi-state app-badge {
   max-width: 100%;
+  min-width: 0;
 }
 
-.oi-price-stack {
+:host ::ng-deep .oi-state app-badge > * {
+  max-width: 100%;
+  min-width: 0;
+}
+
+/* Total de la línea junto al nombre: rótulo, precio tachado y total. */
+.oi-price-m {
+  grid-area: price;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  max-width: 100%;
+  min-width: 0;
   line-height: 1.25;
+  text-align: right;
+}
+
+.oi-price-cap {
+  font-size: 0.625rem;
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-text-secondary);
+}
+
+.oi-price-before {
+  font-size: 0.6875rem;
+  color: var(--color-text-secondary);
 }
 
 .oi-price-total {
   white-space: nowrap;
 }
 
-.oi-price-sub {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.6875rem;
-  font-weight: var(--fw-semibold);
-  color: var(--color-text-secondary);
+/* Desglose completo (fila propia en compacto, alineada con el total). */
+.oi-price-d {
+  grid-area: bd;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 0;
+  margin-top: 0.375rem;
 }
 
-.oi-price-d {
+.oi-price-d-head {
   display: none;
 }
 
@@ -846,8 +789,18 @@ span {
   line-height: 1.35;
 }
 
+.oi-breakdown dt {
+  overflow-wrap: anywhere;
+}
+
 .oi-breakdown dd {
   margin: 0;
+  white-space: nowrap;
+}
+
+.oi-breakdown-total {
+  font-weight: var(--fw-semibold);
+  color: var(--color-text-primary);
 }
 
 .oi-actions {
@@ -908,16 +861,20 @@ span {
     grid-template-areas: 'product state subtotal actions';
     grid-template-rows: auto;
     align-items: center;
-    row-gap: 0;
     padding: 0.875rem 1.5rem;
   }
 
   .oi-product {
     grid-area: product;
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
     gap: 0.75rem;
     min-width: 0;
+  }
+
+  .oi-info {
+    display: block;
   }
 
   .oi-thumb-wrap {
@@ -950,31 +907,19 @@ span {
   }
 
   .oi-desk {
-    display: block;
+    margin-top: 0.25rem;
   }
 
   /* Escritorio: debajo del nombre, alineado con el texto del producto. */
-  .oi-product {
-    flex-wrap: wrap;
-  }
-
   .oi-notes {
     flex: 1 0 100%;
+    margin-top: 0;
     padding-left: 4.125rem;
   }
 
-  .oi-meta {
-    display: none;
-  }
-
   .oi-state {
-    grid-area: state;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
     justify-content: center;
-    gap: 0.375rem;
-    min-width: 0;
+    margin-top: 0;
     text-align: center;
   }
 
@@ -988,9 +933,12 @@ span {
   }
 
   .oi-price-d {
-    display: block;
+    margin-top: 0;
   }
 
+  .oi-price-d-head {
+    display: block;
+  }
 }
 
 /* Menú «…» del ítem: vive en el overlay de CDK (body), fuera de la tarjeta. */
@@ -1086,12 +1034,9 @@ span {
    Todo vive en este bloque de max-width 639.98px; escritorio y tablet no
    cambian. Las clases .od-* son nuevas y no tienen efecto fuera de él. */
 @media (max-width: 639.98px) {
-  /* Cabecera: el estado junto al número; los botones de impresión pasan a
-     la fila de ancho completo de abajo (.od-mobile-head). */
-  :host ::ng-deep .od-sticky app-button[data-action-id] {
-    display: none;
-  }
-
+  /* Cabecera: el estado junto al número. Los botones de impresión siguen
+     en la cabecera fija (como develop) y además en la fila de ancho
+     completo de abajo (.od-mobile-head). */
   :host ::ng-deep .od-sticky .sticky-header-title-stack .hidden.md\:flex {
     display: flex;
   }
@@ -1247,71 +1192,13 @@ span {
     font-weight: 600;
   }
 
-  /* Dirección de entrega: una sola línea con su acción a la derecha. */
-  .customer-address-panel:has(.od-addr-line),
-  .customer-address-panel:has(.customer-address-empty) {
-    padding: 0;
-    border: 0;
-    background: none;
-  }
-
-  .customer-address-panel:has(.od-addr-line) .customer-address-heading,
-  .customer-address-panel:has(.customer-address-empty) .customer-address-heading {
-    display: none;
-  }
-
-  .customer-address-panel:has(.od-addr-line) .customer-address-split {
-    align-items: center;
-    padding: 0.5rem 0.75rem;
-    border: 1px dashed var(--color-border);
-    border-radius: 0.75rem;
-    background: var(--color-surface);
-  }
-
-  .addr-info:has(.od-addr-line) > p:not(.od-addr-line) {
-    display: none;
-  }
-
-  .od-addr-line {
-    display: flex;
-    align-items: center;
-    gap: 0.375rem;
-    min-width: 0;
-    color: var(--color-text-primary);
-    font-weight: 600;
-  }
-
-  .od-addr-line app-icon {
-    flex: 0 0 auto;
-    color: var(--color-text-secondary);
-  }
-
-  .customer-address-panel:has(.od-addr-line) .addr-side {
-    flex-direction: row;
-    align-items: center;
-    gap: 0.5rem;
-  }
-
-  .customer-address-empty {
-    justify-content: flex-start;
-    gap: 0.5rem;
-    padding: 0.625rem 0.75rem;
-    font-weight: 500;
-    text-align: left;
-  }
-
-  .od-addr-empty-text {
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .od-addr-empty-add {
-    flex: 0 0 auto;
-    color: var(--color-primary);
-    font-weight: 700;
+  /* Dirección de entrega completa, con su título (como develop): en
+     celular las líneas pasan a varias filas en vez de cortarse. */
+  .addr-info > p.truncate {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   /* Orden de tarjetas: las columnas se disuelven en la grilla y cada tarjeta
@@ -1324,6 +1211,8 @@ span {
   /* Datos para operar (ronda 4): estación/mesa y notas, citas y pedido
      programado, justo bajo el cliente y antes de los ítems. */
   .od-o-ops { order: -6; }
+  /* Ítems y, tras ellos por orden del DOM, Gestión de envío, Plan de
+     cuotas y Despacho/Remisiones (como develop: antes del progreso). */
   .od-o-items { order: -5; }
   .od-o-progress { order: -4; }
   /* Como en develop: tras el progreso y ANTES de Acciones y Resumen va el
@@ -1343,10 +1232,5 @@ span {
     color: var(--color-text-secondary);
     font-size: 0.75rem;
     letter-spacing: 0.04em;
-  }
-
-  /* Los botones de impresión van en la cabecera. */
-  .od-hide-mobile {
-    display: none;
   }
 }

@@ -306,7 +306,6 @@
                 class="flex items-center gap-1.5 font-medium whitespace-nowrap"
                 [class.text-primary]="orderData.production_status === 'completed'"
                 [class.text-text-primary]="orderData.production_status !== 'completed'"
-                [attr.aria-label]="productionLabel"
                 data-testid="production-status"
               >
                 <app-icon
@@ -326,7 +325,6 @@
                 class="flex items-center gap-1 font-medium whitespace-nowrap"
                 [class.text-primary]="orderData.production_status === 'completed'"
                 [class.text-text-primary]="orderData.production_status !== 'completed'"
-                [attr.aria-label]="productionLabel"
                 data-testid="production-status-mobile"
               >
                 <app-icon
@@ -396,7 +394,9 @@
       <!-- Celular (ronda 3): las columnas se vuelven `display: contents` y
            cada tarjeta toma su lugar con `order` (CSS .od-col / .od-o-*):
            Cliente → Estación/Mesa y notas/Citas/Pedido programado → Ítems →
-           Progreso → Acciones → Resumen → Historial → resto. -->
+           Gestión de envío, Plan de cuotas y Despacho/Remisiones (también
+           .od-o-items, tras Ítems por orden del DOM) → Progreso → Acciones →
+           Resumen → Historial → resto. -->
       <div class="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-3 lg:gap-5">
         <!-- ═══ COLUMNA IZQUIERDA ═══ -->
         <div class="od-col flex flex-col gap-3">
@@ -536,10 +536,6 @@
                   ) {
                     <div class="customer-address-body customer-address-split">
                       <div class="addr-info">
-                        <p class="od-addr-line sm:hidden" [title]="addressOneLine(addr)">
-                          <app-icon name="map-pin" size="14"></app-icon>
-                          <span class="truncate">{{ addressOneLine(addr) }}</span>
-                        </p>
                         <p class="customer-address-main truncate" [title]="addr.address_line1">
                           {{ addr.address_line1 }}
                         </p>
@@ -576,7 +572,7 @@
                           ariaLabel="Editar dirección de entrega"
                         >
                           <app-icon slot="icon" name="edit-3" size="13"></app-icon>
-                          <span class="hidden sm:inline">Editar dirección</span><span class="sm:hidden">Editar</span>
+                          Editar dirección
                         </app-button>
                       </div>
                     </div>
@@ -592,17 +588,13 @@
                         [name]="blockedByMissingAddress() ? 'alert-triangle' : 'map-pin'"
                         size="18"
                       ></app-icon>
-                      <span class="hidden sm:inline">
+                      <span>
                         {{
                           blockedByMissingAddress()
                             ? "Dirección requerida — toca para agregar"
                             : "No especificada — toca para agregar"
                         }}
                       </span>
-                      <span class="od-addr-empty-text sm:hidden">
-                        {{ blockedByMissingAddress() ? "Dirección requerida" : "Dirección no especificada" }}
-                      </span>
-                      <span class="od-addr-empty-add sm:hidden">Agregar</span>
                     </button>
                   }
                 </section>
@@ -903,18 +895,13 @@
             <div slot="header" class="oi-header flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-2 text-left">
               <div class="oi-header-title flex min-w-0 flex-wrap items-center gap-2">
                 <h3 class="text-lg font-bold text-text-primary">Ítems de la Orden</h3>
-                <app-tooltip
-                  [content]="(orderData.order_items?.length || 0) === 1 ? '1 ítem en esta orden' : (orderData.order_items?.length || 0) + ' ítems en esta orden'"
-                  color="default"
-                  size="sm"
+                <!-- Como develop: el conteo con su palabra, en texto visible. -->
+                <span
+                  class="inline-flex h-6 items-center justify-center rounded-md bg-text-secondary/10 px-2 text-xs font-semibold text-text-secondary"
+                  data-testid="order-items-count"
                 >
-                  <span
-                    class="inline-flex h-6 min-w-6 items-center justify-center rounded-md bg-text-secondary/10 px-1.5 text-xs font-bold text-text-secondary"
-                    data-testid="order-items-count"
-                  >
-                    {{ orderData.order_items?.length || 0 }}
-                  </span>
-                </app-tooltip>
+                  {{ orderData.order_items?.length || 0 }} productos
+                </span>
                 @if (cancellationPaid()) {
                   <app-tooltip
                     content="La orden ya tiene un pago registrado: los ítems no se cancelan, se reembolsan."
@@ -986,7 +973,7 @@
                   >
                     <!-- Mismo habilitado y handler que develop. -->
                     <app-button
-                      variant="outline"
+                      variant="primary"
                       size="sm"
                       [loading]="isFiringKitchen()"
                       [disabled]="pendingKitchenItems().length === 0"
@@ -1029,7 +1016,7 @@
                   @if (deliverableKitchenItems().length > 0) {
                     <app-tooltip content="Marca como entregados todos los platos que siguen en cocina" color="default" size="sm">
                       <app-button
-                        variant="primary"
+                        variant="success"
                         size="sm"
                         [loading]="deliveringAll()"
                         [disabled]="deliveringAll()"
@@ -1074,14 +1061,15 @@
                     </span>
                   </app-tooltip>
                 </span>
-                <span role="columnheader" class="oi-head-end">Subtotal</span>
+                <span role="columnheader" class="oi-head-end">Total línea</span>
                 <span role="columnheader" class="oi-head-end">Acciones</span>
               </div>
 
               @for (item of orderData.order_items; track item.id) {
-                @let menu = itemMenu(item);
-                @let ks = managedByKitchen(item) ? kitchenStateFor(item) : null;
-                @let ri = lineRefundInfo(item);
+                <!-- Vista precalculada de la fila (itemRows): sin llamadas a
+                     métodos por fila en cada detección de cambios. -->
+                @let row = itemRows().get(item.id)!;
+                @let menu = row.menu;
                 <div
                   class="oi-row"
                   [class.oi-row--cancelled]="!!item.cancelled_at"
@@ -1104,7 +1092,7 @@
                         }
                       </div>
                       <app-tooltip
-                        [content]="'Cantidad: ' + lineQuantityLabel(item)"
+                        [content]="'Cantidad: ' + row.quantityLabel"
                         color="default"
                         size="sm"
                         class="oi-qty-anchor"
@@ -1112,7 +1100,7 @@
                         <span
                           class="oi-qty inline-flex h-5 items-center rounded-full bg-text-primary px-1.5 text-xs font-bold text-surface"
                           data-testid="order-item-qty"
-                        >{{ itemQuantityBadge(item) }}</span>
+                        >{{ row.quantityBadge }}</span>
                       </app-tooltip>
                     </div>
 
@@ -1133,7 +1121,7 @@
                       </app-tooltip>
                       <div class="oi-sku-line mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-text-secondary">
                         <span class="oi-sku font-mono break-all">SKU: {{ item.variant_sku || "N/A" }}</span>
-                        @if (canEditItemNotes(item)) {
+                        @if (row.canEditNote) {
                           <span aria-hidden="true">·</span>
                           <app-tooltip
                             [content]="item.notes ? 'Cambia la nota de este ítem' : 'Agrega una indicación para este ítem (p. ej. sin cebolla)'"
@@ -1157,214 +1145,92 @@
                           </app-tooltip>
                         }
                       </div>
-                      <div class="oi-desk">
-                      @if (parseVariantAttributes(item.variant_attributes); as attrs) {
-                        @if (attrs.length) {
-                          <div class="mt-1 flex flex-wrap gap-1">
-                            @for (attr of attrs; track attr.name + attr.value) {
-                              <span class="inline-block max-w-full rounded-xl border border-border bg-text-secondary/5 px-2 py-0.5 text-xs text-text-secondary">
-                                @if (attr.name) {<span class="font-semibold">{{ attr.name }}:&nbsp;</span>}{{ attr.value }}
-                              </span>
-                            }
-                          </div>
-                        }
-                      }
-                      @if (item.notes) {
-                        <p class="mt-1 flex items-start gap-1.5 rounded-xl border border-border bg-text-secondary/5 px-2 py-1 text-xs text-text-secondary">
-                          <app-icon name="sticky-note" [size]="12" class="mt-0.5 shrink-0" />
-                          <span class="min-w-0 break-words">{{ item.notes }}</span>
-                        </p>
-                      }
-                      @if (item.promotion_label || item.applied_price_tier_name_snapshot || hasPackageStockConsumption(item)) {
-                        <div class="mt-1 flex flex-wrap gap-1">
-                          @if (item.promotion_label) {
-                            <app-tooltip [content]="'Promoción aplicada: ' + item.promotion_label" color="default" size="sm">
-                              <span class="inline-flex rounded-full">
-                                <app-badge variant="success" size="sm">
-                                  <span class="inline-flex items-center gap-1"><app-icon name="tag" [size]="12" />{{ item.promotion_label }}</span>
-                                </app-badge>
-                              </span>
-                            </app-tooltip>
+                      <!-- Detalle visible en todos los tamaños (como develop):
+                           variantes, nota completa, promoción, tarifa y
+                           paquete. En celular la fila crece para mostrarlo. -->
+                      @if (row.hasDetails) {
+                        <div class="oi-desk" data-testid="order-item-details">
+                          @if (row.attributes.length) {
+                            <div class="oi-desk-group flex flex-wrap gap-1">
+                              @for (attr of row.attributes; track attr.name + attr.value) {
+                                <span class="inline-block max-w-full rounded-xl border border-border bg-text-secondary/5 px-2 py-0.5 text-xs text-text-secondary">
+                                  @if (attr.name) {<span class="font-semibold">{{ attr.name }}:&nbsp;</span>}{{ attr.value }}
+                                </span>
+                              }
+                            </div>
                           }
-                          @if (item.applied_price_tier_name_snapshot) {
-                            <app-tooltip content="Tarifa con la que se vendió este ítem (queda fija aunque la tarifa cambie)" color="default" size="sm">
-                              <span class="inline-flex rounded-full">
-                                <app-badge variant="warning" size="sm">Tarifa: {{ item.applied_price_tier_name_snapshot }}</app-badge>
-                              </span>
-                            </app-tooltip>
+                          @if (item.notes) {
+                            <p
+                              class="oi-desk-group flex items-start gap-1.5 rounded-xl border border-border bg-text-secondary/5 px-2 py-1 text-xs text-text-secondary"
+                              data-testid="order-item-note"
+                            >
+                              <app-icon name="sticky-note" [size]="12" class="mt-0.5 shrink-0" />
+                              <span class="min-w-0 break-words"><span class="sr-only">Nota: </span>{{ item.notes }}</span>
+                            </p>
                           }
-                          @if (hasPackageStockConsumption(item)) {
-                            <app-tooltip content="Unidades que salieron del inventario por vender en paquete" color="default" size="sm">
-                              <span class="inline-flex rounded-full">
-                                <app-badge variant="info" size="sm">
-                                  Descontó {{ item.stock_units_consumed }} unid. de stock
-                                  @if (getPackageMultiplier(item); as multiplier) {
-                                    (paquete x {{ multiplier }})
-                                  }
-                                </app-badge>
-                              </span>
-                            </app-tooltip>
+                          @if (item.promotion_label || item.applied_price_tier_name_snapshot || row.packageStock) {
+                            <div class="oi-desk-group flex flex-wrap gap-1">
+                              @if (item.promotion_label) {
+                                <app-tooltip [content]="'Promoción aplicada: ' + item.promotion_label" color="default" size="sm">
+                                  <span class="inline-flex max-w-full rounded-full">
+                                    <app-badge variant="success" size="sm">
+                                      <span class="oi-desk-text"><app-icon name="tag" [size]="12" />{{ item.promotion_label }}</span>
+                                    </app-badge>
+                                  </span>
+                                </app-tooltip>
+                              }
+                              @if (item.applied_price_tier_name_snapshot) {
+                                <app-tooltip content="Tarifa con la que se vendió este ítem (queda fija aunque la tarifa cambie)" color="default" size="sm">
+                                  <span class="inline-flex max-w-full rounded-full">
+                                    <app-badge variant="warning" size="sm">
+                                      <span class="oi-desk-text">Tarifa: {{ item.applied_price_tier_name_snapshot }}</span>
+                                    </app-badge>
+                                  </span>
+                                </app-tooltip>
+                              }
+                              @if (row.packageStock) {
+                                <app-tooltip content="Unidades que salieron del inventario por vender en paquete" color="default" size="sm">
+                                  <span class="inline-flex max-w-full rounded-full">
+                                    <app-badge variant="info" size="sm">
+                                      <span class="oi-desk-text">{{ row.packageStock }}</span>
+                                    </app-badge>
+                                  </span>
+                                </app-tooltip>
+                              }
+                            </div>
                           }
                         </div>
-                      }
-                      </div>
-                    </div>
-
-                    <!-- Celular: una sola línea secundaria (estado compacto +
-                         indicadores). El detalle va en tooltips. En escritorio
-                         se oculta: allí están la columna Cocina/Estado y los chips. -->
-                    <div class="oi-meta" data-testid="order-item-meta">
-                      @if (item.cancelled_at) {
-                        <app-tooltip
-                          [content]="'Cancelado el ' + (item.cancelled_at | date: 'short') + '. No suma al total de la orden'"
-                          color="default"
-                          size="sm"
-                          class="oi-meta-badge"
-                        >
-                          <span class="inline-flex max-w-full rounded-full">
-                            <app-badge variant="error" size="sm">
-                              <span class="oi-badge-text font-semibold"><app-icon name="x-circle" [size]="12" />Cancelado</span>
-                            </app-badge>
-                          </span>
-                        </app-tooltip>
-                      } @else if (ri.refundedQty > 0) {
-                        <app-tooltip
-                          [content]="'Reembolsado ' + ri.refundedQty + ' de ' + ri.quantity + (ri.isNcCovered ? ', cubierto por nota crédito (NC)' : '')"
-                          color="default"
-                          size="sm"
-                          class="oi-meta-badge"
-                        >
-                          <span class="inline-flex max-w-full rounded-full">
-                            <app-badge variant="warning" size="sm">
-                              <span class="oi-badge-text font-semibold">
-                                <app-icon name="rotate-ccw" [size]="12" />{{ ri.isFull ? 'Reembolsado' : 'Reembolsado parcial ' + ri.refundedQty + '/' + ri.quantity }}{{ ri.isNcCovered ? ' · NC' : '' }}
-                              </span>
-                            </app-badge>
-                          </span>
-                        </app-tooltip>
-                      } @else if (ks) {
-                        <app-tooltip
-                          [content]="(kitchenTicketPrint.isPhysicalKitchen() ? 'Estado del plato en cocina' : 'Estado del plato en la pantalla de cocina (KDS)') + (ks.kitchen_ticket_id ? ', comanda #' + ks.kitchen_ticket_id : '') + (item.delivered_at ? '. Entregado el ' + (item.delivered_at | date: 'short') : '')"
-                          color="default"
-                          size="sm"
-                          class="oi-meta-badge"
-                        >
-                          <span class="inline-flex max-w-full rounded-full">
-                            <app-badge [variant]="kitchenBadgeVariant(ks)" size="sm">
-                              <span class="oi-badge-text font-semibold">
-                                <app-icon name="chef-hat" [size]="12" />{{ kitchenTicketPrint.isPhysicalKitchen() ? 'Cocina' : 'KDS' }} · {{ kitchenStateLabel(ks) }}
-                              </span>
-                            </app-badge>
-                          </span>
-                        </app-tooltip>
-                      } @else if (item.fulfillment_destination === 'production' && item.production_order) {
-                        <app-tooltip
-                          [content]="'Se fabrica en la orden de producción ' + (item.production_order.order_number || '#' + item.production_order.id) + ': ' + productionStatusText(item.production_order)"
-                          color="default"
-                          size="sm"
-                          class="oi-meta-badge"
-                        >
-                          <span class="inline-flex max-w-full rounded-full">
-                            <app-badge [variant]="productionStatusVariant(item.production_order)" size="sm">
-                              <span class="oi-badge-text font-semibold">
-                                <app-icon name="factory" [size]="12" />{{ item.production_order.order_number || '#' + item.production_order.id }} · {{ productionStatusText(item.production_order) }}
-                              </span>
-                            </app-badge>
-                          </span>
-                        </app-tooltip>
-                      } @else if (item.delivered_at) {
-                        <app-tooltip [content]="'Entregado el ' + (item.delivered_at | date: 'short')" color="default" size="sm" class="oi-meta-badge">
-                          <span class="inline-flex max-w-full rounded-full">
-                            <app-badge variant="info" size="sm">
-                              <span class="oi-badge-text font-semibold"><app-icon name="check" [size]="12" />Entregado</span>
-                            </app-badge>
-                          </span>
-                        </app-tooltip>
-                      } @else if (item.fulfillment_destination === 'stock') {
-                        <app-tooltip content="Sale directo del inventario, sin pasar por cocina" color="default" size="sm" class="oi-meta-badge">
-                          <span class="inline-flex max-w-full rounded-full">
-                            <app-badge variant="neutral" size="sm">
-                              <span class="oi-badge-text font-semibold"><app-icon name="package" [size]="12" />Directo · Stock</span>
-                            </app-badge>
-                          </span>
-                        </app-tooltip>
-                      } @else if (item.fulfillment_destination === 'kds') {
-                        <app-tooltip content="Va a la pantalla de cocina (KDS); todavía no se ha enviado" color="default" size="sm" class="oi-meta-badge">
-                          <span class="inline-flex max-w-full rounded-full">
-                            <app-badge variant="warning" size="sm">
-                              <span class="oi-badge-text font-semibold"><app-icon name="chef-hat" [size]="12" />KDS</span>
-                            </app-badge>
-                          </span>
-                        </app-tooltip>
-                      } @else if (item.fulfillment_destination === 'production') {
-                        <app-tooltip content="Se fabrica por producción" color="default" size="sm" class="oi-meta-badge">
-                          <span class="inline-flex max-w-full rounded-full">
-                            <app-badge variant="service" size="sm">
-                              <span class="oi-badge-text font-semibold"><app-icon name="factory" [size]="12" />Producción</span>
-                            </app-badge>
-                          </span>
-                        </app-tooltip>
-                      } @else {
-                        <!-- Respaldo (ronda 3): toda fila lleva su línea de chips. -->
-                        @let fallback = itemFallbackChip(item);
-                        <app-tooltip [content]="fallback.hint" color="default" size="sm" class="oi-meta-badge">
-                          <span tabindex="0" class="oi-focus inline-flex max-w-full rounded-full" data-testid="order-item-fallback-chip">
-                            <app-badge variant="neutral" size="sm">
-                              <span class="oi-badge-text font-semibold"><app-icon [name]="fallback.icon" [size]="12" />{{ fallback.label }}</span>
-                            </app-badge>
-                          </span>
-                        </app-tooltip>
-                      }
-                      @if (hasMissingProductionRecipe(item)) {
-                        <app-tooltip
-                          content="Va a producción y no tiene receta vigente. Créala desde el menú «…»"
-                          color="default"
-                          size="sm"
-                        >
-                          <span class="oi-meta-icon text-warning" role="img" aria-label="Sin receta vigente">
-                            <app-icon name="alert-triangle" [size]="14" />
-                          </span>
-                        </app-tooltip>
-                      }
-                      @if (canFireItem(item) && isKitchenItemSelected(item.id)) {
-                        <app-tooltip content="Marcado para enviarse a cocina con «Enviar a cocina» del encabezado" color="default" size="sm">
-                          <span class="oi-meta-icon text-primary" role="img" aria-label="Seleccionado para enviar a cocina">
-                            <app-icon name="list-checks" [size]="14" />
-                          </span>
-                        </app-tooltip>
-                      }
-                      @if (item.notes) {
-                        <app-tooltip [content]="'Nota: ' + item.notes" color="default" size="sm" class="oi-meta-badge oi-meta-note">
-                          <span
-                            class="oi-chip"
-                            [attr.aria-label]="'Nota: ' + item.notes"
-                            data-testid="order-item-note-indicator"
-                          >
-                            <app-icon name="sticky-note" [size]="12" class="shrink-0" />
-                            <span class="oi-chip-text">{{ item.notes }}</span>
-                          </span>
-                        </app-tooltip>
-                      }
-                      @if (itemDetailSummary(item); as detail) {
-                        <app-tooltip [content]="detail.hint" color="default" size="sm">
-                          <span
-                            tabindex="0"
-                            class="oi-focus oi-chip"
-                            data-testid="order-item-detail-summary"
-                          >
-                            <app-icon name="list" [size]="12" class="shrink-0" />
-                            <span class="oi-chip-text">{{ detail.label }}</span>
-                          </span>
-                        </app-tooltip>
                       }
                     </div>
 
                     <!-- Avisos de la línea en texto visible (igual que develop,
-                         escritorio y celular): orden cobrada → Reembolso, y el
-                         motivo de la cancelación. -->
-                    @if (itemRefundHint(item) || (item.cancelled_at && item.cancellation_reason)) {
+                         escritorio y celular): receta faltante, orden cobrada
+                         → Reembolso, y el motivo de la cancelación. -->
+                    @if (row.hasNotices) {
                       <div class="oi-notes text-xs" data-testid="order-item-notices">
-                        @if (itemRefundHint(item)) {
+                        @if (row.missingRecipe) {
+                          <div
+                            class="oi-recipe-notice flex flex-wrap items-center gap-2 rounded-lg border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-text-primary"
+                            role="status"
+                            data-testid="order-item-missing-recipe"
+                          >
+                            <span class="inline-flex items-center gap-1.5 font-medium">
+                              <app-icon name="alert-triangle" [size]="13" class="shrink-0 text-warning" />
+                              Esta línea va a producción y no tiene receta vigente
+                            </span>
+                            @if (item.product_id) {
+                              <button
+                                type="button"
+                                class="oi-focus inline-flex items-center gap-1 rounded-md border border-warning/50 bg-surface px-2 py-0.5 font-semibold text-text-primary transition-colors hover:bg-warning/15"
+                                (click)="openCreateRecipeForItem(item)"
+                                data-testid="order-item-create-recipe"
+                              >
+                                Crear receta
+                              </button>
+                            }
+                          </div>
+                        }
+                        @if (row.refundHint) {
                           <p class="text-warning" data-testid="order-item-paid-notice">
                             Orden cobrada: no se puede cancelar este plato.
                             <button
@@ -1386,224 +1252,83 @@
                     }
                   </div>
 
-                  <!-- COCINA / ESTADO -->
-                  <div class="oi-state" role="cell">
-                    @if (ks) {
+                  <!-- COCINA / ESTADO: todos los estados de la línea juntos
+                       (como develop), en escritorio y en celular. Si no hay
+                       ninguno, el chip de respaldo (cita, «Pendiente de
+                       cocina» o «Sin estado»). -->
+                  <div class="oi-state" role="cell" data-testid="order-item-states">
+                    @for (chip of row.chips; track chip.kind) {
                       <app-tooltip
-                        [content]="(kitchenTicketPrint.isPhysicalKitchen() ? 'Estado del plato en cocina' : 'Estado del plato en la pantalla de cocina (KDS)') + (ks.kitchen_ticket_id ? ', comanda #' + ks.kitchen_ticket_id : '')"
+                        [content]="chip.hint + (chip.at ? (chip.at | date: 'short') : '') + (chip.hintEnd ?? '')"
                         color="default"
                         size="sm"
                       >
-                        <span class="inline-flex rounded-full" data-testid="order-item-kitchen-state">
-                          <app-badge [variant]="kitchenBadgeVariant(ks)" size="sm">
-                            <span class="inline-flex items-center gap-1 font-semibold">
-                              <app-icon name="chef-hat" [size]="12" />
-                              {{ kitchenTicketPrint.isPhysicalKitchen() ? 'Cocina' : 'KDS' }} · {{ kitchenStateLabel(ks) }}
-                            </span>
-                          </app-badge>
-                        </span>
-                      </app-tooltip>
-                    } @else if (item.fulfillment_destination === 'stock') {
-                      <app-tooltip content="Sale directo del inventario, sin pasar por cocina" color="default" size="sm">
-                        <span class="inline-flex rounded-full" data-testid="order-item-destination">
-                          <app-badge variant="neutral" size="sm">
-                            <span class="inline-flex items-center gap-1 font-semibold">
-                              <app-icon name="package" [size]="12" />
-                              Directo · Stock
-                            </span>
-                          </app-badge>
-                        </span>
-                      </app-tooltip>
-                    } @else if (item.fulfillment_destination === 'kds') {
-                      <app-tooltip content="Va a la pantalla de cocina (KDS); todavía no se ha enviado" color="default" size="sm">
-                        <span class="inline-flex rounded-full" data-testid="order-item-destination">
-                          <app-badge variant="warning" size="sm">
-                            <span class="inline-flex items-center gap-1 font-semibold">
-                              <app-icon name="chef-hat" [size]="12" />
-                              KDS
-                            </span>
-                          </app-badge>
-                        </span>
-                      </app-tooltip>
-                    } @else if (item.fulfillment_destination === 'production') {
-                      @if (item.production_order; as po) {
-                        <app-tooltip
-                          [content]="'Se fabrica en la orden de producción ' + (po.order_number || '#' + po.id) + ': ' + productionStatusText(po)"
-                          color="default"
-                          size="sm"
+                        <span
+                          class="oi-focus inline-flex max-w-full rounded-full"
+                          [attr.tabindex]="chip.focusable ? 0 : null"
+                          [attr.data-testid]="chip.testId"
+                          [attr.data-production-status]="chip.productionStatus ?? null"
                         >
-                          <span
-                            class="inline-flex max-w-full rounded-full"
-                            [attr.data-production-status]="po.status"
-                            data-testid="production-order-chip"
-                          >
-                            <app-badge [variant]="productionStatusVariant(po)" size="sm">
-                              <span class="inline-flex items-center gap-1 font-semibold">
-                                <app-icon name="factory" [size]="12" />
-                                {{ po.order_number || "#" + po.id }} · {{ productionStatusText(po) }}
-                              </span>
-                            </app-badge>
-                          </span>
-                        </app-tooltip>
-                      } @else {
-                        <app-tooltip content="Se fabrica por producción" color="default" size="sm">
-                          <span class="inline-flex rounded-full" data-testid="order-item-destination">
-                            <app-badge variant="service" size="sm">
-                              <span class="inline-flex items-center gap-1 font-semibold">
-                                <app-icon name="factory" [size]="12" />
-                                Producción
-                              </span>
-                            </app-badge>
-                          </span>
-                        </app-tooltip>
-                      }
-                    }
-                    @if (hasMissingProductionRecipe(item)) {
-                      <app-tooltip
-                        [content]="item.product_id ? 'Esta línea va a producción y no tiene receta vigente. Créala desde el menú «…»' : 'Esta línea va a producción y no tiene receta vigente'"
-                        color="default"
-                        size="sm"
-                      >
-                        <span class="inline-flex rounded-full" data-testid="order-item-missing-recipe">
-                          <app-badge variant="warning" size="sm">
-                            <span class="inline-flex items-center gap-1 font-semibold">
-                              <app-icon name="alert-triangle" [size]="12" />
-                              Sin receta vigente
-                            </span>
+                          <app-badge [variant]="chip.variant" size="sm">
+                            <span class="oi-badge-text font-semibold"><app-icon [name]="chip.icon" [size]="12" />{{ chip.label }}</span>
                           </app-badge>
                         </span>
                       </app-tooltip>
-                    }
-                    @if (canFireItem(item) && isKitchenItemSelected(item.id)) {
-                      <app-tooltip content="Marcado para enviarse a cocina con «Enviar a cocina» del encabezado" color="default" size="sm">
-                        <span class="inline-flex rounded-full" data-testid="order-item-fire-selected">
-                          <app-badge variant="primary" size="sm">
-                            <span class="inline-flex items-center gap-1 font-semibold">
-                              <app-icon name="list-checks" [size]="12" />
-                              Seleccionado
-                            </span>
-                          </app-badge>
-                        </span>
-                      </app-tooltip>
-                    }
-                    @if (item.delivered_at) {
-                      <app-tooltip [content]="'Entregado el ' + (item.delivered_at | date: 'short')" color="default" size="sm">
-                        <span class="inline-flex rounded-full" data-testid="order-item-delivered">
-                          <app-badge variant="info" size="sm">
-                            <span class="inline-flex items-center gap-1 font-semibold">
-                              <app-icon name="check" [size]="12" />
-                              Entregado
-                            </span>
-                          </app-badge>
-                        </span>
-                      </app-tooltip>
-                    }
-                    @if (ri.refundedQty > 0) {
-                      <app-tooltip
-                        [content]="ri.isNcCovered
-                          ? 'Reembolsado ' + ri.refundedQty + ' de ' + ri.quantity + ', cubierto por nota crédito (NC)'
-                          : 'Reembolsado ' + ri.refundedQty + ' de ' + ri.quantity"
-                        color="default"
-                        size="sm"
-                      >
-                        <span class="inline-flex rounded-full" data-testid="order-item-refunded">
-                          <app-badge variant="warning" size="sm">
-                            <span class="inline-flex items-center gap-1 font-semibold">
-                              <app-icon name="rotate-ccw" [size]="12" />
-                              @if (ri.isFull) {
-                                Reembolsado
-                              } @else {
-                                Reembolsado parcial {{ ri.refundedQty }}/{{ ri.quantity }}
-                              }
-                              @if (ri.isNcCovered) {
-                                · NC
-                              }
-                            </span>
-                          </app-badge>
-                        </span>
-                      </app-tooltip>
-                    }
-                    @if (item.cancelled_at) {
-                      <app-tooltip
-                        [content]="'Cancelado el ' + (item.cancelled_at | date: 'short') + '. No suma al total de la orden'"
-                        color="default"
-                        size="sm"
-                      >
-                        <span class="inline-flex rounded-full" data-testid="order-item-cancelled">
-                          <app-badge variant="error" size="sm">
-                            <span class="inline-flex items-center gap-1 font-semibold">
-                              <app-icon name="x-circle" [size]="12" />
-                              Cancelado
-                            </span>
-                          </app-badge>
-                        </span>
-                      </app-tooltip>
-                    }
-                    @if (!ks && !item.fulfillment_destination && !item.delivered_at && !item.cancelled_at && ri.refundedQty === 0) {
-                      <span class="text-xs text-text-secondary" aria-label="Sin estado">—</span>
                     }
                   </div>
 
-                  <!-- SUBTOTAL -->
+                  <!-- TOTAL LÍNEA (rótulos de develop: «Sin impuesto» = base,
+                       «Con impuesto» = total). -->
                   <div class="oi-subtotal" role="cell">
-                    <!-- Celular: total y un desglose corto («Sin impuesto» o
-                         «Base … / Imp. …»); el desglose completo, en el tooltip. -->
-                    <app-tooltip [content]="itemPriceHint(item)" color="default" size="sm" position="left" class="oi-price-m">
-                      <span tabindex="0" class="oi-focus oi-price-stack rounded-md" data-testid="order-item-total-mobile">
-                        <span
-                          class="oi-price-total text-sm font-bold text-text-primary tabular-nums"
-                          [class.line-through]="!!item.cancelled_at"
-                          [class.text-text-secondary]="!!item.cancelled_at"
-                        >{{ (item.line_breakdown ? item.line_breakdown.total : (item.final_total_price ?? item.total_price) || 0) | currency }}</span>
-                        @for (line of itemPriceLines(item); track $index) {
-                          <span class="oi-price-sub tabular-nums">{{ line }}</span>
-                        }
-                      </span>
-                    </app-tooltip>
+                    <!-- Celular: rótulo, precio tachado y total junto al
+                         nombre; el desglose completo va en su propia fila. -->
+                    <div class="oi-price-m" data-testid="order-item-total-mobile">
+                      <span class="oi-price-cap">Total línea</span>
+                      @if (row.price?.before; as before) {
+                        <span class="oi-price-before tabular-nums line-through" title="Precio antes de la promoción">{{ before | currency }}</span>
+                      }
+                      <span
+                        class="oi-price-total text-sm font-bold text-text-primary tabular-nums"
+                        [class.line-through]="!!item.cancelled_at"
+                        [class.text-text-secondary]="!!item.cancelled_at"
+                      >{{ row.total | currency }}</span>
+                    </div>
                     <div class="oi-price-d text-right">
-                      @if (item.line_breakdown; as line) {
-                        @if (line.discount > 0 && (line.total_before_discount ?? 0) > line.total) {
-                          <p class="text-xs text-text-secondary line-through tabular-nums" title="Precio antes de la promoción">
-                            {{ line.total_before_discount | currency }}
+                      @if (row.price; as price) {
+                        @if (price.before !== null) {
+                          <p class="oi-price-d-head text-xs text-text-secondary line-through tabular-nums" title="Precio antes de la promoción">
+                            {{ price.before | currency }}
                           </p>
                         }
-                        <p class="text-base font-bold text-text-primary tabular-nums" [class.line-through]="!!item.cancelled_at">
-                          {{ line.total | currency }}
+                        <p class="oi-price-d-head text-base font-bold text-text-primary tabular-nums" [class.line-through]="!!item.cancelled_at">
+                          {{ row.total | currency }}
                         </p>
-                        @if (line.taxes.length === 0 && !(line.discount > 0)) {
-                          <app-tooltip content="Este ítem no lleva impuesto" color="default" size="sm">
-                            <span class="rounded-md text-xs font-semibold text-text-secondary">Sin impuesto</span>
-                          </app-tooltip>
-                        } @else {
-                          <app-tooltip
-                            content="Base: valor antes de impuestos. Luego el descuento y cada impuesto que suma al total."
-                            color="default"
-                            size="sm"
-                          >
-                            <dl
-                              class="oi-breakdown rounded-md text-xs text-text-secondary"
-                              data-testid="order-item-breakdown"
+                        <dl class="oi-breakdown text-xs text-text-secondary" data-testid="order-item-breakdown">
+                          @for (r of price.rows; track $index) {
+                            <dt
+                              [class.text-success]="r.tone === 'discount'"
+                              [class.oi-breakdown-total]="r.tone === 'total'"
+                            >{{ r.label }}</dt>
+                            <dd
+                              class="tabular-nums"
+                              [class.text-success]="r.tone === 'discount'"
+                              [class.oi-breakdown-total]="r.tone === 'total'"
                             >
-                              <dt>Base</dt>
-                              <dd class="tabular-nums">{{ line.base | currency }}</dd>
-                              @if (line.discount > 0) {
-                                <dt class="text-success">Descuento</dt>
-                                <dd class="tabular-nums text-success">-{{ line.discount | currency }}</dd>
+                              @if (r.tone === 'discount') {
+                                -{{ -r.amount | currency }}
+                              } @else {
+                                {{ r.amount | currency }}
                               }
-                              @for (tax of line.taxes; track $index) {
-                                <dt>{{ tax.name }}</dt>
-                                <dd class="tabular-nums">{{ tax.amount | currency }}</dd>
-                              }
-                            </dl>
-                          </app-tooltip>
-                        }
+                            </dd>
+                          }
+                        </dl>
                       } @else {
-                        <p class="text-base font-bold text-text-primary tabular-nums" [class.line-through]="!!item.cancelled_at">
-                          {{ (item.final_total_price ?? item.total_price) || 0 | currency }}
+                        <p class="oi-price-d-head text-base font-bold text-text-primary tabular-nums" [class.line-through]="!!item.cancelled_at">
+                          {{ row.total | currency }}
                         </p>
-                        <p class="text-xs text-text-secondary tabular-nums">
-                          <span class="sr-only">Precio unitario: </span>{{ lineQuantityLabel(item) }} x
-                          {{ (item.final_unit_price ?? item.unit_price) || 0 | currency }}
+                        <p class="text-xs text-text-secondary tabular-nums" data-testid="order-item-unit-price">
+                          <span class="sr-only">Precio unitario: </span>{{ row.quantityLabel }} x
+                          {{ row.unitPrice | currency }}
                         </p>
                       }
                     </div>
@@ -1632,7 +1357,7 @@
                         (keydown.escape)="onItemMenuTriggerEscape($event, item)"
                         data-testid="order-item-menu-trigger"
                       >
-                        @if (itemBusy(item)) {
+                        @if (row.busy) {
                           <app-icon name="loader-2" [size]="16" [spin]="true" />
                         } @else {
                           <app-icon name="more-horizontal" [size]="16" />
@@ -1727,6 +1452,7 @@
             <!-- Agente C — ancla del badge pre-despacho (`focusGestionEnvio`):
                  `tabindex="-1"` la hace enfocable sin entrar al orden de tab. -->
             <app-card
+              class="od-o-items"
               shadow="sm"
               [responsivePadding]="true"
               id="gestionEnvioAnchor"
@@ -2105,6 +1831,7 @@
           <!-- PLAN DE CUOTAS (Credit Installments) -->
           @if (isInstallmentCredit() && order()?.order_installments?.length) {
             <app-card
+              class="od-o-items"
               title="Plan de Cuotas"
               shadow="sm"
               [responsivePadding]="true"
@@ -2314,6 +2041,7 @@
           <!-- 5. DESPACHO / REMISIONES (trazabilidad orden → remisión → ruta) -->
           @if (dispatchNotes().length > 0) {
             <app-card
+              class="od-o-items"
               title="Despacho / Remisiones"
               shadow="sm"
               [responsivePadding]="true"
@@ -3632,8 +3360,8 @@
               </div>
             }
 
-            <!-- Print Ticket (en celular va arriba, en la cabecera: .od-hide-mobile) -->
-            <div class="od-hide-mobile pt-4">
+            <!-- Print Ticket -->
+            <div class="pt-4">
               <app-button
                 variant="secondary"
                 [fullWidth]="true"
@@ -3646,7 +3374,7 @@
             </div>
             <!-- Imprimir despacho: tiquete del gate (`dispatch_ticket`).
                  Siempre habilitado. -->
-            <div class="od-hide-mobile pt-2">
+            <div class="pt-2">
               <app-button
                 variant="secondary"
                 [fullWidth]="true"

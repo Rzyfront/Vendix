@@ -28,13 +28,13 @@ import {
   orderItemQuantityBadge,
 } from './order-item-menu.util';
 import {
-  buildOrderItemDetailSummary,
-  buildOrderItemPriceHint,
-  buildOrderItemPriceLines,
   buildOrderItemFallbackChip,
+  buildOrderItemPriceRows,
+  buildOrderItemStateChips,
   resolveOrderItemBookings,
-  OrderItemDetailSummary,
   OrderItemFallbackChip,
+  OrderItemPriceRows,
+  OrderItemStateChip,
 } from './order-item-row-summary.util';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../../../../../environments/environment';
@@ -435,6 +435,29 @@ export const ORDER_DELIVERY_CONFIG: Record<
   dine_in: { label: 'Consumo en mesa', icon: 'store' },
   other: { label: 'Otro', icon: 'box' },
 };
+
+/** Fila de ítem precalculada por `itemRows` (P3 de la ronda r2 del PR #1539). */
+interface OrderItemRowView {
+  menu: OrderItemMenuAction[];
+  busy: boolean;
+  quantityLabel: string;
+  quantityBadge: string;
+  attributes: VariantAttribute[];
+  /** «Descontó N unid. de stock (paquete x M)» o null. */
+  packageStock: string | null;
+  /** Variantes, nota, promoción, tarifa o paquete: la fila crece para mostrarlos. */
+  hasDetails: boolean;
+  canEditNote: boolean;
+  /** Todos los estados de la línea, juntos (o solo el respaldo). */
+  chips: OrderItemStateChip[];
+  /** Desglose completo; null si la línea no trae `line_breakdown`. */
+  price: OrderItemPriceRows | null;
+  total: number;
+  unitPrice: number;
+  refundHint: boolean;
+  missingRecipe: boolean;
+  hasNotices: boolean;
+}
 
 type PaymentReceiptPreviewKind = 'image' | 'pdf';
 
@@ -5454,34 +5477,6 @@ export class OrderDetailsPageComponent {
   }
 
   /**
-   * Celular (ronda 3): la dirección en una sola línea (línea 1, línea 2,
-   * ciudad, departamento, código postal, país y teléfono); la tarjeta la
-   * recorta con elipsis y el texto completo queda en el `title`.
-   */
-  addressOneLine(addr: {
-    address_line1?: string | null;
-    address_line2?: string | null;
-    city?: string | null;
-    state_province?: string | null;
-    postal_code?: string | null;
-    country_code?: string | null;
-    phone_number?: string | null;
-  }): string {
-    return [
-      addr.address_line1,
-      addr.address_line2,
-      addr.city,
-      addr.state_province,
-      addr.postal_code,
-      addr.country_code ? this.countryName(addr.country_code) : null,
-      addr.phone_number ? `Tel. ${addr.phone_number}` : null,
-    ]
-      .map((part) => part?.trim())
-      .filter((part): part is string => !!part)
-      .join(', ');
-  }
-
-  /**
    * Nombre del país para mostrar en las mini-cards de dirección.
    * Solo presentación: persiste el `country_code` (`CO`) y resuelve el
    * nombre vía `CountryService` (fallback al código si no lo conoce).
@@ -7309,23 +7304,10 @@ export class OrderDetailsPageComponent {
     return orderItemQuantityBadge(this.lineQuantityLabel(item));
   }
 
-  /** Celular: variantes, promo, tarifa y paquete resumidos («3 opciones»). */
-  itemDetailSummary(item: OrderItem): OrderItemDetailSummary | null {
-    const multiplier = this.getPackageMultiplier(item);
-    return buildOrderItemDetailSummary({
-      attributes: this.parseVariantAttributes(item.variant_attributes),
-      promotion: item.promotion_label,
-      priceTier: item.applied_price_tier_name_snapshot,
-      packageStock: this.hasPackageStockConsumption(item)
-        ? `Descontó ${item.stock_units_consumed} unid. de stock` +
-          (multiplier ? ` (paquete x ${multiplier})` : '')
-        : null,
-    });
-  }
-
   /**
-   * Celular: chip de respaldo cuando la línea no tiene otro estado (ronda 3):
-   * su cita si es un servicio reservado en esta orden, o «Sin estado». Solo
+   * Chip de respaldo de la columna de estado cuando la línea no tiene otro
+   * estado: su cita si es un servicio reservado en esta orden, «Pendiente de
+   * cocina» si es un plato que aún puede enviarse (P2-2) o «Sin estado». Solo
    * nombra la cita cuando es inequívocamente de ESTA línea
    * (`resolveOrderItemBookings`); si el servicio se repite, lista las citas
    * sin atribuirle a la línea la de otra.
@@ -7344,31 +7326,84 @@ export class OrderDetailsPageComponent {
     if (match.kind === 'ambiguous') {
       return buildOrderItemFallbackChip(match.bookings, formatDate);
     }
-    return buildOrderItemFallbackChip(null, formatDate);
+    return buildOrderItemFallbackChip(null, formatDate, {
+      pendingKitchen: this.canFireItem(item),
+    });
   }
 
-  /** Celular: desglose del total (base, descuento, impuestos) para el tooltip. */
-  itemPriceHint(item: OrderItem): string {
-    return buildOrderItemPriceHint(
-      item.line_breakdown,
-      (amount) => this.currencyService.format(amount),
-      {
-        quantity: this.lineQuantityLabel(item),
-        unitPrice: Number((item.final_unit_price ?? item.unit_price) || 0),
-      },
-    );
-  }
+  /**
+   * Vista de cada fila de ítem, calculada una vez por cambio de estado (P3):
+   * la plantilla lee `itemRows().get(item.id)` en lugar de llamar media
+   * docena de métodos por fila en cada detección de cambios. Todo lo que
+   * lee sale de señales (`order`, selección de cocina, ítems en vuelo,
+   * reembolsos), así que el `computed` se recalcula cuando cambian.
+   */
+  readonly itemRows = computed(() => {
+    const rows = new Map<number, OrderItemRowView>();
+    for (const item of this.order()?.order_items ?? []) {
+      rows.set(item.id, this.buildItemRow(item));
+    }
+    return rows;
+  });
 
-  /** Celular: desglose corto bajo el total (máx. 2 líneas). */
-  itemPriceLines(item: OrderItem): string[] {
-    return buildOrderItemPriceLines(
-      item.line_breakdown,
-      (amount) => this.currencyService.format(amount),
-      {
-        quantity: this.lineQuantityLabel(item),
-        unitPrice: Number((item.final_unit_price ?? item.unit_price) || 0),
-      },
-    );
+  private buildItemRow(item: OrderItem): OrderItemRowView {
+    const ks = this.managedByKitchen(item) ? this.kitchenStateFor(item) : null;
+    const po = item.production_order;
+    const attributes = this.parseVariantAttributes(item.variant_attributes);
+    const multiplier = this.getPackageMultiplier(item);
+    const packageStock = this.hasPackageStockConsumption(item)
+      ? `Descontó ${item.stock_units_consumed} unid. de stock` +
+        (multiplier ? ` (paquete x ${multiplier})` : '')
+      : null;
+    const missingRecipe = this.hasMissingProductionRecipe(item);
+    const refundHint = this.itemRefundHint(item);
+    const line = item.line_breakdown ?? null;
+    return {
+      menu: this.itemMenu(item),
+      busy: this.itemBusy(item),
+      quantityLabel: this.lineQuantityLabel(item),
+      quantityBadge: this.itemQuantityBadge(item),
+      attributes,
+      packageStock,
+      hasDetails:
+        attributes.length > 0 ||
+        !!item.notes ||
+        !!item.promotion_label ||
+        !!item.applied_price_tier_name_snapshot ||
+        !!packageStock,
+      canEditNote: this.canEditItemNotes(item),
+      chips: buildOrderItemStateChips({
+        kitchen: ks
+          ? {
+              physical: this.kitchenTicketPrint.isPhysicalKitchen(),
+              label: this.kitchenStateLabel(ks),
+              variant: this.kitchenBadgeVariant(ks),
+              ticketId: ks.kitchen_ticket_id ?? null,
+            }
+          : null,
+        destination: item.fulfillment_destination,
+        production:
+          item.fulfillment_destination === 'production' && po
+            ? {
+                number: po.order_number || `#${po.id}`,
+                status: po.status,
+                statusText: this.productionStatusText(po),
+                variant: this.productionStatusVariant(po),
+              }
+            : null,
+        selectedForFire: this.canFireItem(item) && this.isKitchenItemSelected(item.id),
+        deliveredAt: item.delivered_at,
+        refund: this.lineRefundInfo(item),
+        cancelledAt: item.cancelled_at,
+        fallback: this.itemFallbackChip(item),
+      }),
+      price: line ? buildOrderItemPriceRows(line) : null,
+      total: line ? line.total : Number((item.final_total_price ?? item.total_price) || 0),
+      unitPrice: Number((item.final_unit_price ?? item.unit_price) || 0),
+      refundHint,
+      missingRecipe,
+      hasNotices: refundHint || missingRecipe || (!!item.cancelled_at && !!item.cancellation_reason),
+    };
   }
 
   /**

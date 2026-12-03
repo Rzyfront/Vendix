@@ -76,6 +76,7 @@ describe('OrderDetailsPageComponent — menú «…» por ítem (itemMenu / runI
       kitchenTicketPrint: { isPhysicalKitchen: () => o.physicalKitchen ?? false },
       coverageByLine: () => new Map(),
       refundedQtyByLine: () => new Map(Object.entries(o.refundedQty ?? {}).map(([k, v]) => [Number(k), v])),
+      orderTicketService: { hasPackageStockConsumption: () => false, packageMultiplier: () => null },
     });
     return self;
   }
@@ -304,6 +305,81 @@ describe('OrderDetailsPageComponent — menú «…» por ítem (itemMenu / runI
       const item = directItem({ available_actions: [] });
       expect(codes(page({ items: [item], state: 'cancelled' }), item)).toEqual([]);
       expect(codes(page({ items: [item], state: 'refunded' }), item)).toEqual([]);
+    });
+  });
+
+  describe('vista de la fila (itemRows / buildItemRow) — lo que develop mostraba, a la vez', () => {
+    const rowOf = (self: any, item: any) => self.buildItemRow(item);
+
+    it('P1-2: entregado y reembolsado parcial se ven juntos, sin cadena de prioridad', () => {
+      const item = directItem({
+        id: 7,
+        quantity: 2,
+        delivered_at: '2026-12-01T15:00:00Z',
+        available_actions: [],
+      });
+      const row = rowOf(page({ items: [item], refundedQty: { 7: 1 } }), item);
+      expect(row.chips.map((c: any) => c.label)).toEqual([
+        'Directo · Stock',
+        'Entregado',
+        'Reembolsado parcial 1/2',
+      ]);
+    });
+
+    it('P1-2: cancelado y reembolsado: el reembolso no queda escondido tras «Cancelado»', () => {
+      const item = directItem({
+        id: 8,
+        quantity: 1,
+        cancelled_at: '2026-12-01T16:00:00Z',
+        cancellation_reason: 'Cliente se arrepintió',
+        available_actions: [],
+      });
+      const row = rowOf(page({ items: [item], refundedQty: { 8: 1 } }), item);
+      expect(row.chips.map((c: any) => c.kind)).toEqual(['destination', 'refunded', 'cancelled']);
+      expect(row.hasNotices).toBeTrue();
+    });
+
+    it('P1-3: desglose completo con los rótulos de develop y el total de la línea', () => {
+      const item = directItem({
+        id: 9,
+        line_breakdown: {
+          base: 148148,
+          discount: 20000,
+          taxes: [{ name: 'IVA 19%', rate: 19, tax_type: 'IVA', amount: 24349 }],
+          tax_total: 24349,
+          total: 152497,
+          total_before_discount: 176297,
+        },
+      });
+      const row = rowOf(page({ items: [item] }), item);
+      expect(row.total).toBe(152497);
+      expect(row.price.before).toBe(176297);
+      expect(row.price.rows.map((r: any) => r.label)).toEqual([
+        'Sin impuesto',
+        'Descuento',
+        'IVA 19%',
+        'Con impuesto',
+      ]);
+    });
+
+    it('P1-1: variantes y nota cuentan como detalle visible de la fila', () => {
+      const item = directItem({ id: 10, notes: 'Sin cebolla, bien cocido', variant_attributes: '{"Talla":"M"}' });
+      const row = rowOf(page({ items: [item] }), item);
+      expect(row.hasDetails).toBeTrue();
+      expect(row.attributes.length).toBeGreaterThan(0);
+      expect(rowOf(page({ items: [directItem()] }), directItem()).hasDetails).toBeFalse();
+    });
+
+    it('P2-2: plato que aún puede enviarse dice «Pendiente de cocina», no «Sin estado»', () => {
+      const pendingDish = dish({ id: 11, fulfillment_destination: null });
+      const self = page({ items: [pendingDish], restaurant: true });
+      expect(self.canFireItem(pendingDish)).toBeTrue();
+      const [chip] = rowOf(self, pendingDish).chips;
+      expect(chip.label).toBe('Pendiente de cocina');
+      expect(chip.hint).not.toContain('no pasa por cocina');
+
+      const plain = directItem({ id: 12, fulfillment_destination: null });
+      expect(rowOf(page({ items: [plain] }), plain).chips[0].label).toBe('Sin estado');
     });
   });
 

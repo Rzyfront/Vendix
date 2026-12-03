@@ -1,92 +1,235 @@
+import type { BadgeVariant } from '../../../../../../shared/components/badge/badge.component';
 import type { OrderLineBreakdown } from '../../interfaces/order.interface';
 
 /**
- * Resúmenes compactos de la fila de ítem en celular (items-orden-stitch,
- * ronda 2). La fila móvil no pinta chips ni desglose: muestra un resumen
- * corto («3 opciones») y el precio total; el detalle va en el tooltip.
+ * Datos visibles de la fila de ítem del detalle de orden (items-orden-stitch).
+ * Regla de la ronda r2 del PR #1539: lo que develop mostraba como texto se
+ * sigue viendo en todos los tamaños (celular incluido); nada queda solo en un
+ * tooltip ni escondido detrás de un resumen o de una cadena de prioridad.
  */
-export interface OrderItemDetailInput {
-  attributes: ReadonlyArray<{ name?: string | null; value: string }>;
-  promotion?: string | null;
-  priceTier?: string | null;
-  /** Texto ya armado de «Descontó N unid. de stock (paquete x M)». */
-  packageStock?: string | null;
-}
 
-export interface OrderItemDetailSummary {
+// ── Desglose del total de la línea ───────────────────────────────────────
+
+export interface OrderItemPriceRow {
   label: string;
-  hint: string;
+  /** Monto con signo: el descuento llega negativo. */
+  amount: number;
+  tone: 'base' | 'discount' | 'tax' | 'total';
 }
 
-export function buildOrderItemDetailSummary(
-  input: OrderItemDetailInput,
-): OrderItemDetailSummary | null {
-  const options = input.attributes.map((a) => (a.name ? `${a.name}: ${a.value}` : a.value));
-  const others: string[] = [];
-  if (input.promotion) others.push(`Promoción: ${input.promotion}`);
-  if (input.priceTier) others.push(`Tarifa: ${input.priceTier}`);
-  if (input.packageStock) others.push(input.packageStock);
-
-  const parts = [...options, ...others];
-  if (parts.length === 0) return null;
-
-  const n = parts.length;
-  const label =
-    others.length === 0
-      ? `${n} ${n === 1 ? 'opción' : 'opciones'}`
-      : `${n} ${n === 1 ? 'detalle' : 'detalles'}`;
-  return { label, hint: parts.join(' · ') };
-}
-
-/** Desglose del total de la línea en una sola frase, para el tooltip. */
-export function buildOrderItemPriceHint(
-  line: OrderLineBreakdown | null | undefined,
-  format: (amount: number) => string,
-  fallback?: { quantity: string; unitPrice: number },
-): string {
-  if (!line) {
-    return fallback ? `${fallback.quantity} x ${format(fallback.unitPrice)}` : '';
-  }
-  const hasDiscount = line.discount > 0;
-  if (line.taxes.length === 0 && !hasDiscount) return 'Sin impuesto';
-
-  const parts: string[] = [];
-  if (hasDiscount && (line.total_before_discount ?? 0) > line.total) {
-    parts.push(`Antes: ${format(line.total_before_discount as number)}`);
-  }
-  parts.push(`Base: ${format(line.base)}`);
-  if (hasDiscount) parts.push(`Descuento: -${format(line.discount)}`);
-  for (const tax of line.taxes) parts.push(`${tax.name}: ${format(tax.amount)}`);
-  return parts.join(' · ');
+export interface OrderItemPriceRows {
+  /** Total con impuesto antes de la promo (se muestra tachado) o null. */
+  before: number | null;
+  rows: OrderItemPriceRow[];
 }
 
 /**
- * Desglose corto bajo el total en celular (diseño móvil): «Sin impuesto», o
- * «Base …» y una segunda línea con el impuesto (su nombre si es uno solo,
- * «Imp.» sumado si son varios) o el descuento si no hay impuesto. Máximo dos
- * líneas para que todas las filas midan igual; el resto va en el tooltip.
+ * Desglose persistido de la línea con los rótulos de develop (fix F-136):
+ * «Sin impuesto» es la base, luego el descuento, cada impuesto con su nombre
+ * y «Con impuesto» es el total. Siempre completo: sin resumir impuestos ni
+ * omitir el descuento.
  */
-export function buildOrderItemPriceLines(
-  line: OrderLineBreakdown | null | undefined,
-  format: (amount: number) => string,
-  fallback?: { quantity: string; unitPrice: number },
-): string[] {
-  if (!line) {
-    return fallback ? [`${fallback.quantity} x ${format(fallback.unitPrice)}`] : [];
+export function buildOrderItemPriceRows(line: OrderLineBreakdown): OrderItemPriceRows {
+  const rows: OrderItemPriceRow[] = [{ label: 'Sin impuesto', amount: line.base, tone: 'base' }];
+  if (line.discount > 0) {
+    rows.push({ label: 'Descuento', amount: -line.discount, tone: 'discount' });
   }
-  const hasDiscount = line.discount > 0;
-  if (line.taxes.length === 0 && !hasDiscount) return ['Sin impuesto'];
+  for (const tax of line.taxes) {
+    rows.push({ label: tax.name, amount: tax.amount, tone: 'tax' });
+  }
+  rows.push({ label: 'Con impuesto', amount: line.total, tone: 'total' });
 
-  const lines = [`Base ${format(line.base)}`];
-  if (line.taxes.length === 1) {
-    lines.push(`${line.taxes[0].name} ${format(line.taxes[0].amount)}`);
-  } else if (line.taxes.length > 1) {
-    lines.push(`Imp. ${format(line.tax_total)}`);
-  } else {
-    lines.push(`Desc. -${format(line.discount)}`);
-  }
-  return lines;
+  const before =
+    line.discount > 0 && (line.total_before_discount ?? 0) > line.total
+      ? (line.total_before_discount as number)
+      : null;
+  return { before, rows };
 }
+
+// ── Estados de la línea (columna «Cocina / Estado») ──────────────────────
+
+export type OrderItemStateChipKind =
+  | 'kitchen'
+  | 'destination'
+  | 'production'
+  | 'selected'
+  | 'delivered'
+  | 'refunded'
+  | 'cancelled'
+  | 'fallback';
+
+export interface OrderItemStateChip {
+  kind: OrderItemStateChipKind;
+  testId: string;
+  variant: BadgeVariant;
+  icon: string;
+  label: string;
+  /** Ayuda del tooltip. Si hay `at`, la plantilla le añade la fecha (`date: 'short'`). */
+  hint: string;
+  at?: string | null;
+  hintEnd?: string;
+  /** `data-production-status` del chip de la orden de producción. */
+  productionStatus?: string;
+  /** Solo el respaldo: su ayuda vive únicamente en el tooltip y debe recibir foco. */
+  focusable?: boolean;
+}
+
+export interface OrderItemStateInput {
+  /** Estado de cocina del plato ya disparado (null si no pasó por cocina). */
+  kitchen: {
+    physical: boolean;
+    label: string;
+    variant: BadgeVariant;
+    ticketId?: number | null;
+  } | null;
+  destination: string | null | undefined;
+  production: {
+    number: string;
+    status: string;
+    statusText: string;
+    variant: BadgeVariant;
+  } | null;
+  selectedForFire: boolean;
+  deliveredAt: string | null | undefined;
+  refund: { refundedQty: number; quantity: number; isFull: boolean; isNcCovered: boolean };
+  cancelledAt: string | null | undefined;
+  /** Chip que se muestra solo si la línea no tiene ningún otro estado. */
+  fallback: OrderItemFallbackChip;
+}
+
+/**
+ * Todos los estados de la línea, juntos (como develop): cocina o destino,
+ * orden de producción, selección para el lote, entregado, reembolsado y
+ * cancelado. No hay prioridad que esconda uno detrás de otro; el respaldo
+ * aparece solo cuando no hay ningún otro estado.
+ */
+export function buildOrderItemStateChips(input: OrderItemStateInput): OrderItemStateChip[] {
+  const chips: OrderItemStateChip[] = [];
+  const { kitchen, production } = input;
+
+  if (kitchen) {
+    chips.push({
+      kind: 'kitchen',
+      testId: 'order-item-kitchen-state',
+      variant: kitchen.variant,
+      icon: 'chef-hat',
+      label: `${kitchen.physical ? 'Cocina' : 'KDS'} · ${kitchen.label}`,
+      hint:
+        (kitchen.physical
+          ? 'Estado del plato en cocina'
+          : 'Estado del plato en la pantalla de cocina (KDS)') +
+        (kitchen.ticketId ? `, comanda #${kitchen.ticketId}` : ''),
+    });
+  } else if (input.destination === 'stock') {
+    chips.push({
+      kind: 'destination',
+      testId: 'order-item-destination',
+      variant: 'neutral',
+      icon: 'package',
+      label: 'Directo · Stock',
+      hint: 'Sale directo del inventario, sin pasar por cocina',
+    });
+  } else if (input.destination === 'kds') {
+    chips.push({
+      kind: 'destination',
+      testId: 'order-item-destination',
+      variant: 'warning',
+      icon: 'chef-hat',
+      label: 'KDS',
+      hint: 'Va a la pantalla de cocina (KDS); todavía no se ha enviado',
+    });
+  } else if (input.destination === 'production') {
+    chips.push(
+      production
+        ? {
+            kind: 'production',
+            testId: 'production-order-chip',
+            variant: production.variant,
+            icon: 'factory',
+            label: `${production.number} · ${production.statusText}`,
+            hint: `Se fabrica en la orden de producción ${production.number}: ${production.statusText}`,
+            productionStatus: production.status,
+          }
+        : {
+            kind: 'destination',
+            testId: 'order-item-destination',
+            variant: 'service',
+            icon: 'factory',
+            label: 'Producción',
+            hint: 'Se fabrica por producción',
+          },
+    );
+  }
+
+  if (input.selectedForFire) {
+    chips.push({
+      kind: 'selected',
+      testId: 'order-item-fire-selected',
+      variant: 'primary',
+      icon: 'list-checks',
+      label: 'Seleccionado',
+      hint: 'Marcado para enviarse a cocina con «Enviar a cocina» del encabezado',
+    });
+  }
+
+  if (input.deliveredAt) {
+    chips.push({
+      kind: 'delivered',
+      testId: 'order-item-delivered',
+      variant: 'info',
+      icon: 'check',
+      label: 'Entregado',
+      hint: 'Entregado el ',
+      at: input.deliveredAt,
+    });
+  }
+
+  const refund = input.refund;
+  if (refund.refundedQty > 0) {
+    chips.push({
+      kind: 'refunded',
+      testId: 'order-item-refunded',
+      variant: 'warning',
+      icon: 'rotate-ccw',
+      label:
+        (refund.isFull
+          ? 'Reembolsado'
+          : `Reembolsado parcial ${refund.refundedQty}/${refund.quantity}`) +
+        (refund.isNcCovered ? ' · NC' : ''),
+      hint:
+        `Reembolsado ${refund.refundedQty} de ${refund.quantity}` +
+        (refund.isNcCovered ? ', cubierto por nota crédito (NC)' : ''),
+    });
+  }
+
+  if (input.cancelledAt) {
+    chips.push({
+      kind: 'cancelled',
+      testId: 'order-item-cancelled',
+      variant: 'error',
+      icon: 'x-circle',
+      label: 'Cancelado',
+      hint: 'Cancelado el ',
+      at: input.cancelledAt,
+      hintEnd: '. No suma al total de la orden',
+    });
+  }
+
+  if (chips.length === 0) {
+    chips.push({
+      kind: 'fallback',
+      testId: 'order-item-fallback-chip',
+      variant: 'neutral',
+      icon: input.fallback.icon,
+      label: input.fallback.label,
+      hint: input.fallback.hint,
+      focusable: true,
+    });
+  }
+  return chips;
+}
+
+// ── Chip de respaldo (cita del servicio, plato sin enviar o sin estado) ──
 
 export interface OrderItemFallbackBooking {
   date: string;
@@ -169,19 +312,20 @@ export function resolveOrderItemBookings<B extends OrderItemBookingCandidate>(
 }
 
 /**
- * Chip de respaldo de la línea de chips en celular (ronda 3): toda fila
- * lleva su línea secundaria. Si la línea no tiene estado de cocina,
- * producción, entrega, reembolso ni anulación, muestra su cita (servicios)
- * o un chip neutro «Sin estado» (en escritorio esa celda muestra «—»).
- * Con varias citas candidatas (emparejamiento ambiguo) no atribuye ninguna:
- * cuenta las citas del servicio y las lista en la ayuda.
+ * Chip de respaldo de la columna de estado: toda fila lleva al menos un
+ * chip. Si la línea no tiene estado de cocina, producción, entrega,
+ * reembolso ni anulación, muestra su cita (servicios), «Pendiente de cocina»
+ * (plato que aún puede enviarse: `pendingKitchen`) o un chip neutro
+ * «Sin estado». Con varias citas candidatas (emparejamiento ambiguo) no
+ * atribuye ninguna: cuenta las citas del servicio y las lista en la ayuda.
  */
 export function buildOrderItemFallbackChip(
   booking: OrderItemFallbackBooking | readonly OrderItemFallbackBooking[] | null | undefined,
   formatDate: (date: string) => string,
+  options: { pendingKitchen?: boolean } = {},
 ): OrderItemFallbackChip {
   if (isBookingList(booking)) {
-    if (booking.length === 0) return buildOrderItemFallbackChip(null, formatDate);
+    if (booking.length === 0) return buildOrderItemFallbackChip(null, formatDate, options);
     const list = booking
       .map(
         (b) =>
@@ -197,6 +341,13 @@ export function buildOrderItemFallbackChip(
     };
   }
   if (!booking) {
+    if (options.pendingKitchen) {
+      return {
+        label: 'Pendiente de cocina',
+        icon: 'chef-hat',
+        hint: 'Plato aún sin enviar a cocina. Envíalo desde el menú «…» o con «Enviar a cocina» del encabezado',
+      };
+    }
     return {
       label: 'Sin estado',
       icon: 'minus-circle',

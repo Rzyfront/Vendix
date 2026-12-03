@@ -1,128 +1,169 @@
 import {
-  buildOrderItemDetailSummary,
-  buildOrderItemPriceHint,
-  buildOrderItemPriceLines,
   buildOrderItemFallbackChip,
+  buildOrderItemPriceRows,
+  buildOrderItemStateChips,
+  OrderItemStateInput,
   resolveOrderItemBookings,
 } from './order-item-row-summary.util';
 
-const fmt = (n: number) => `$${n}`;
-
-describe('buildOrderItemDetailSummary', () => {
-  it('returns null when the line has no extra detail', () => {
-    expect(buildOrderItemDetailSummary({ attributes: [] })).toBeNull();
+describe('buildOrderItemPriceRows — desglose completo de develop (P1-3, P1-4)', () => {
+  const line = (over: Record<string, unknown> = {}) => ({
+    base: 148148,
+    discount: 0,
+    taxes: [] as { name: string; rate: number | null; tax_type: string | null; amount: number }[],
+    tax_total: 0,
+    total: 148148,
+    ...over,
   });
 
-  it('counts variant options as «N opciones» and lists them in the hint', () => {
-    const summary = buildOrderItemDetailSummary({
-      attributes: [
-        { name: 'Tamaño', value: 'Familiar' },
-        { name: 'Término', value: 'Tres cuartos' },
-        { name: '', value: 'Sin hielo' },
+  it('rotula la base «Sin impuesto» y cierra con «Con impuesto» aunque no haya impuestos', () => {
+    expect(buildOrderItemPriceRows(line())).toEqual({
+      before: null,
+      rows: [
+        { label: 'Sin impuesto', amount: 148148, tone: 'base' },
+        { label: 'Con impuesto', amount: 148148, tone: 'total' },
       ],
     });
-    expect(summary).toEqual({
-      label: '3 opciones',
-      hint: 'Tamaño: Familiar · Término: Tres cuartos · Sin hielo',
-    });
   });
 
-  it('uses the singular for one option', () => {
-    expect(
-      buildOrderItemDetailSummary({ attributes: [{ name: 'Tamaño', value: 'Grande' }] })?.label,
-    ).toBe('1 opción');
-  });
-
-  it('switches to «N detalles» when promo, tariff or package join the options', () => {
-    const summary = buildOrderItemDetailSummary({
-      attributes: [{ name: 'Tamaño', value: 'Familiar' }],
-      promotion: '2x1 miércoles',
-      priceTier: 'Mayorista',
-      packageStock: 'Descontó 6 unid. de stock (paquete x 6)',
-    });
-    expect(summary).toEqual({
-      label: '4 detalles',
-      hint: 'Tamaño: Familiar · Promoción: 2x1 miércoles · Tarifa: Mayorista · Descontó 6 unid. de stock (paquete x 6)',
-    });
-  });
-
-  it('uses the singular for one non-option detail', () => {
-    expect(buildOrderItemDetailSummary({ attributes: [], priceTier: 'Mayorista' })?.label).toBe(
-      '1 detalle',
+  it('muestra el precio tachado antes de la promo, el descuento y CADA impuesto con su nombre', () => {
+    const result = buildOrderItemPriceRows(
+      line({
+        discount: 20000,
+        taxes: [
+          { name: 'IVA 19%', rate: 19, tax_type: 'IVA', amount: 24349 },
+          { name: 'Bolsa', rate: null, tax_type: 'IBUA', amount: 66 },
+        ],
+        tax_total: 24415,
+        total: 152563,
+        total_before_discount: 176363,
+      }),
     );
-  });
-});
-
-describe('buildOrderItemPriceHint', () => {
-  it('says «Sin impuesto» for a line without taxes nor discount', () => {
-    expect(
-      buildOrderItemPriceHint({ base: 6500, discount: 0, taxes: [], tax_total: 0, total: 6500 }, fmt),
-    ).toBe('Sin impuesto');
-  });
-
-  it('lists base, discount, each tax and the price before the promo', () => {
-    expect(
-      buildOrderItemPriceHint(
-        {
-          base: 148148,
-          discount: 20000,
-          taxes: [{ name: 'Imp. 8%', rate: 8, tax_type: 'INC', amount: 11852 }],
-          tax_total: 11852,
-          total: 140000,
-          total_before_discount: 180000,
-        },
-        fmt,
-      ),
-    ).toBe('Antes: $180000 · Base: $148148 · Descuento: -$20000 · Imp. 8%: $11852');
-  });
-
-  it('falls back to quantity x unit price without a breakdown', () => {
-    expect(buildOrderItemPriceHint(null, fmt, { quantity: '2', unitPrice: 5000 })).toBe('2 x $5000');
-  });
-});
-
-describe('buildOrderItemPriceLines', () => {
-  const line = (taxes: { name: string; amount: number }[], discount = 0) => ({
-    base: 200000,
-    discount,
-    taxes: taxes.map((t) => ({ ...t, rate: null, tax_type: null })),
-    tax_total: taxes.reduce((s, t) => s + t.amount, 0),
-    total: 200000 - discount + taxes.reduce((s, t) => s + t.amount, 0),
-  });
-
-  it('shows only «Sin impuesto» for a line without taxes nor discount', () => {
-    expect(buildOrderItemPriceLines(line([]), fmt)).toEqual(['Sin impuesto']);
-  });
-
-  it('shows base and the single tax with its name, as in the mobile design', () => {
-    expect(buildOrderItemPriceLines(line([{ name: 'Imp. 8%', amount: 16000 }]), fmt)).toEqual([
-      'Base $200000',
-      'Imp. 8% $16000',
+    expect(result.before).toBe(176363);
+    expect(result.rows).toEqual([
+      { label: 'Sin impuesto', amount: 148148, tone: 'base' },
+      { label: 'Descuento', amount: -20000, tone: 'discount' },
+      { label: 'IVA 19%', amount: 24349, tone: 'tax' },
+      { label: 'Bolsa', amount: 66, tone: 'tax' },
+      { label: 'Con impuesto', amount: 152563, tone: 'total' },
     ]);
   });
 
-  it('adds up several taxes into one «Imp.» line (detail stays in the tooltip)', () => {
+  it('no tacha nada si el precio antes de la promo no supera al total', () => {
     expect(
-      buildOrderItemPriceLines(
-        line([
-          { name: 'IVA 19%', amount: 38000 },
-          { name: 'Bolsa', amount: 66 },
-        ]),
-        fmt,
+      buildOrderItemPriceRows(line({ discount: 500, total_before_discount: 148148 })).before,
+    ).toBeNull();
+  });
+});
+
+describe('buildOrderItemStateChips — todos los estados a la vez (P1-2)', () => {
+  const noRefund = { refundedQty: 0, quantity: 2, isFull: false, isNcCovered: false };
+  const sinEstado = { label: 'Sin estado', icon: 'minus-circle', hint: 'Sin estado' };
+  const input = (over: Partial<OrderItemStateInput> = {}): OrderItemStateInput => ({
+    kitchen: null,
+    destination: null,
+    production: null,
+    selectedForFire: false,
+    deliveredAt: null,
+    refund: noRefund,
+    cancelledAt: null,
+    fallback: sinEstado,
+    ...over,
+  });
+  const kinds = (chips: { kind: string }[]) => chips.map((c) => c.kind);
+
+  it('plato KDS entregado y reembolsado parcial con NC: los tres estados juntos', () => {
+    const chips = buildOrderItemStateChips(
+      input({
+        kitchen: { physical: false, label: 'Entregado', variant: 'primary', ticketId: 41 },
+        destination: 'kds',
+        deliveredAt: '2026-12-01T15:00:00Z',
+        refund: { refundedQty: 1, quantity: 2, isFull: false, isNcCovered: true },
+      }),
+    );
+    expect(kinds(chips)).toEqual(['kitchen', 'delivered', 'refunded']);
+    expect(chips[0].label).toBe('KDS · Entregado');
+    expect(chips[0].hint).toBe('Estado del plato en la pantalla de cocina (KDS), comanda #41');
+    expect(chips[1]).toEqual(
+      jasmine.objectContaining({ label: 'Entregado', hint: 'Entregado el ', at: '2026-12-01T15:00:00Z' }),
+    );
+    expect(chips[2].label).toBe('Reembolsado parcial 1/2 · NC');
+    expect(chips[2].hint).toBe('Reembolsado 1 de 2, cubierto por nota crédito (NC)');
+  });
+
+  it('ítem cancelado y reembolsado: no esconde el reembolso detrás de «Cancelado»', () => {
+    const chips = buildOrderItemStateChips(
+      input({
+        destination: 'stock',
+        cancelledAt: '2026-12-01T16:00:00Z',
+        refund: { refundedQty: 2, quantity: 2, isFull: true, isNcCovered: false },
+      }),
+    );
+    expect(kinds(chips)).toEqual(['destination', 'refunded', 'cancelled']);
+    expect(chips.map((c) => c.label)).toEqual(['Directo · Stock', 'Reembolsado', 'Cancelado']);
+    expect(chips[2]).toEqual(
+      jasmine.objectContaining({
+        hint: 'Cancelado el ',
+        at: '2026-12-01T16:00:00Z',
+        hintEnd: '. No suma al total de la orden',
+      }),
+    );
+  });
+
+  it('producción con OP y entregado: chip de la OP con su estado y «Entregado»', () => {
+    const chips = buildOrderItemStateChips(
+      input({
+        destination: 'production',
+        production: {
+          number: 'OP-0042',
+          status: 'in_progress',
+          statusText: 'En producción',
+          variant: 'info',
+        },
+        deliveredAt: '2026-12-01T15:00:00Z',
+      }),
+    );
+    expect(kinds(chips)).toEqual(['production', 'delivered']);
+    expect(chips[0]).toEqual(
+      jasmine.objectContaining({
+        label: 'OP-0042 · En producción',
+        testId: 'production-order-chip',
+        productionStatus: 'in_progress',
+      }),
+    );
+  });
+
+  it('destino sin estado de cocina: «KDS» o «Producción», y la selección para el lote', () => {
+    expect(
+      buildOrderItemStateChips(input({ destination: 'kds', selectedForFire: true })).map(
+        (c) => c.label,
       ),
-    ).toEqual(['Base $200000', 'Imp. $38066']);
+    ).toEqual(['KDS', 'Seleccionado']);
+    expect(
+      buildOrderItemStateChips(input({ destination: 'production' })).map((c) => c.label),
+    ).toEqual(['Producción']);
   });
 
-  it('shows the discount when there is no tax', () => {
-    expect(buildOrderItemPriceLines(line([], 20000), fmt)).toEqual(['Base $200000', 'Desc. -$20000']);
+  it('cocina física: «Cocina · …» con su comanda', () => {
+    const [chip] = buildOrderItemStateChips(
+      input({
+        kitchen: { physical: true, label: 'En preparación', variant: 'warning', ticketId: null },
+      }),
+    );
+    expect(chip.label).toBe('Cocina · En preparación');
+    expect(chip.hint).toBe('Estado del plato en cocina');
   });
 
-  it('never returns more than two lines', () => {
-    expect(buildOrderItemPriceLines(line([{ name: 'Imp. 8%', amount: 16000 }], 20000), fmt).length).toBe(2);
-  });
-
-  it('falls back to quantity x unit price without a breakdown', () => {
-    expect(buildOrderItemPriceLines(null, fmt, { quantity: '2', unitPrice: 5000 })).toEqual(['2 x $5000']);
+  it('sin ningún estado: solo el chip de respaldo', () => {
+    const chips = buildOrderItemStateChips(input());
+    expect(kinds(chips)).toEqual(['fallback']);
+    expect(chips[0]).toEqual(
+      jasmine.objectContaining({
+        label: 'Sin estado',
+        testId: 'order-item-fallback-chip',
+        variant: 'neutral',
+      }),
+    );
   });
 });
 
@@ -154,6 +195,13 @@ describe('buildOrderItemFallbackChip', () => {
       icon: 'minus-circle',
       hint: 'Este ítem no pasa por cocina ni producción y no tiene cita',
     });
+  });
+
+  it('P2-2: un plato pendiente de enviar dice «Pendiente de cocina», no «Sin estado»', () => {
+    const chip = buildOrderItemFallbackChip(null, fmtDate, { pendingKitchen: true });
+    expect(chip.label).toBe('Pendiente de cocina');
+    expect(chip.icon).toBe('chef-hat');
+    expect(chip.hint).not.toContain('no pasa por cocina');
   });
 });
 
