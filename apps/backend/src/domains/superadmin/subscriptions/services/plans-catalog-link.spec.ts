@@ -24,6 +24,7 @@ describe('PlansService F6 catalog link (ai_feature_flags)', () => {
         delete: jest.fn(),
       },
       store_subscriptions: { count: jest.fn().mockResolvedValue(0) },
+      subscription_terms_acceptances: { count: jest.fn().mockResolvedValue(0) },
     };
     prisma = {
       subscription_plans: {

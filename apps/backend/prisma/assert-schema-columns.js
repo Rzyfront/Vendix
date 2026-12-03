@@ -379,6 +379,12 @@ const REQUIRED_COLUMNS = [
   // de subscription_plans nombra estas columnas y el gate de IA las lee.
   'subscription_plans.ai_tier',
   'subscription_plans.ai_monthly_tokens',
+  // PR A planes — impuesto, términos y plan de API (20270121100000): todo
+  // SELECT de subscription_plans nombra estas columnas.
+  'subscription_plans.tax_rate_pct',
+  'subscription_plans.terms_text',
+  'subscription_plans.terms_version',
+  'subscription_plans.is_api_plan',
 ];
 
 /** Tablas cuya ausencia completa es igual de fatal. */
@@ -410,6 +416,8 @@ const REQUIRED_TABLES = [
   'platform_push_subscriptions',
   // Cuotas de IA T7 — recarga paga de tokens (20270119100000).
   'store_ai_topups',
+  // PR A planes — aceptación de términos en el checkout (20270121100000).
+  'subscription_terms_acceptances',
 ];
 
 /** Tipos enum que el schema referencia y la base debe conocer. */

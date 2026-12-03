@@ -13086,6 +13086,21 @@ model subscription_plans {
   /// derived in code, rounded down. Defaults = Esencial. 0 = no AI.
   ai_tier                 String                          @default("esencial") @db.VarChar(16)
   ai_monthly_tokens       Int                             @default(50000000)
+  /// Tax percentage charged on top of the plan price (0-100). Default 0: every
+  /// plan was exempt when the column landed (migration 20270121100000). Not
+  /// wired into subscription invoicing yet: the billing service still emits
+  /// tax_amount 0 with the VAT-excluded line (art. 476 ET).
+  tax_rate_pct            Decimal                         @default(0) @db.Decimal(5, 2)
+  /// Terms and conditions shown and accepted at checkout. NULL/empty = the plan
+  /// has no terms and checkout asks for nothing.
+  terms_text              String?                         @db.Text
+  /// Version of terms_text; bumps by one every time the text changes. Stored
+  /// with each acceptance in subscription_terms_acceptances.
+  terms_version           Int                             @default(0)
+  /// API plan: sells API access only. The AI token pool (aiPoolLimitsFromPlan)
+  /// gives it zero tokens; the plan admin rejects saving it with AI on.
+  is_api_plan             Boolean                         @default(false)
+  terms_acceptances       subscription_terms_acceptances[]
   sort_order              Int                             @default(0)
   is_default              Boolean                         @default(false)
   plan_group_code         String?                         @db.VarChar(64)
@@ -13112,6 +13127,25 @@ model subscription_plans {
   @@index([plan_type, state])
   @@index([is_promotional, promo_priority])
   @@index([plan_group_code])
+}
+
+/// Who accepted which version of a plan's terms and when (checkout commit).
+/// Append-only audit log.
+model subscription_terms_acceptances {
+  id              Int                @id @default(autoincrement())
+  plan_id         Int
+  store_id        Int
+  organization_id Int?
+  user_id         Int?
+  terms_version   Int
+  /// SHA-256 of the exact text accepted, so a later edit cannot be confused
+  /// with what the user read.
+  terms_hash      String             @db.VarChar(64)
+  accepted_at     DateTime           @default(now()) @db.Timestamp(6)
+  plan            subscription_plans @relation(fields: [plan_id], references: [id], onDelete: Restrict)
+
+  @@index([store_id, accepted_at])
+  @@index([plan_id, terms_version])
 }
 
 /// Matriz de accesos por plan (odd/tasks/planes-matriz-accesos.md). Una fila

@@ -30,6 +30,12 @@ export interface SubscriptionPlan {
    * = plan without AI (API plan): no badge.
    */
   ai_pool?: AiPoolLimitsView | null;
+  /**
+   * Plan terms and conditions. When present the checkout shows them with a
+   * required checkbox; the commit sends `terms_version` back.
+   */
+  terms_text?: string | null;
+  terms_version?: number;
 }
 
 export interface PlanFeature {
@@ -269,6 +275,21 @@ export interface CheckoutPreviewResponse {
   free_plan: FreePlanInfo | null;
   /** S2.1 — Coupon overlay echoed by the backend when coupon_code was sent. */
   coupon?: CouponPreviewInfo | null;
+  /**
+   * PR A planes — terms of the TARGET plan the commit must accept: its own
+   * text or the platform default. The checkout reads them only from here.
+   */
+  terms?: CheckoutPlanTerms;
+}
+
+export interface CheckoutPlanTerms {
+  text: string;
+  /** Version the commit sends back as `terms_version`. */
+  version: number;
+  /** True when the plan has no own text and the platform default applies. */
+  is_default: boolean;
+  /** `v<version>` or `v1-default`. */
+  version_label: string;
 }
 
 /**

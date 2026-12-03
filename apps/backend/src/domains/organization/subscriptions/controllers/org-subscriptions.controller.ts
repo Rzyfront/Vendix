@@ -28,7 +28,9 @@ import { SubscriptionProrationService } from '../../../store/subscriptions/servi
 import { SubscriptionInvoicePdfService } from '../../../store/subscriptions/services/subscription-invoice-pdf.service';
 import { PromotionalApplyService } from '../../../store/subscriptions/services/promotional-apply.service';
 import { SubscriptionBillingProfileService } from '../../../store/subscriptions/services/subscription-billing-profile.service';
+import { SubscriptionTermsService } from '../../../store/subscriptions/services/subscription-terms.service';
 import { PlatformGatewayService } from '../../../superadmin/subscriptions/gateway/platform-gateway.service';
+import { resolveEffectiveTerms } from '../../../superadmin/subscriptions/utils/plan-terms.util';
 import { SkipSubscriptionGate } from '../../../store/subscriptions/decorators/skip-subscription-gate.decorator';
 
 import { OrgSubscriptionsService } from '../services/org-subscriptions.service';
@@ -85,6 +87,7 @@ export class OrgSubscriptionsController {
     private readonly platformGw: PlatformGatewayService,
     private readonly prisma: GlobalPrismaService,
     private readonly responseService: ResponseService,
+    private readonly terms: SubscriptionTermsService,
   ) {}
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -343,6 +346,11 @@ export class OrgSubscriptionsController {
         );
       }
 
+      // PR A planes — terms of the TARGET plan (own text or the default), so
+      // the checkout shows the box even for plans missing from the listing
+      // (promotional or redeemed ones).
+      const planTerms = resolveEffectiveTerms(targetPlan);
+
       const sub = await this.prisma.store_subscriptions.findUnique({
         where: { store_id: storeId },
         select: { id: true, partner_override_id: true },
@@ -361,6 +369,7 @@ export class OrgSubscriptionsController {
 
       if (targetPricing.effective_price.lessThanOrEqualTo(DECIMAL_ZERO)) {
         const result: CheckoutPreviewResult = {
+          terms: planTerms,
           proration: null,
           invoice: null,
           free_plan: {
@@ -423,6 +432,7 @@ export class OrgSubscriptionsController {
         };
 
         const result: CheckoutPreviewResult = {
+          terms: planTerms,
           proration: {
             kind: 'upgrade',
             days_remaining: Math.ceil(cycleMs / DAY_MS),
@@ -496,6 +506,7 @@ export class OrgSubscriptionsController {
       }
 
       const result: CheckoutPreviewResult = {
+        terms: planTerms,
         proration: prorationPreview,
         invoice: invoicePreview,
         free_plan: null,
@@ -582,6 +593,16 @@ export class OrgSubscriptionsController {
           { required: !isTrialSwap && !isFreePlan },
         );
       }
+
+      // PR A planes — same plan terms gate as the store-level checkout.
+      const termsAcceptance = await this.terms.assertAndRecordAcceptance({
+        planId: dto.planId,
+        storeId,
+        organizationId: context?.organization_id ?? null,
+        userId: context?.user_id ?? null,
+        accepted: dto.terms_accepted,
+        version: dto.terms_version,
+      });
 
       // Coupon pre-validation.
       let couponCode: string | null = null;
@@ -756,6 +777,10 @@ export class OrgSubscriptionsController {
         no_refund_acknowledged_at:
           dto.no_refund_acknowledged_at ?? new Date().toISOString(),
         acknowledged_user_id: context?.user_id ?? null,
+        ...(termsAcceptance && {
+          terms_acceptance_id: termsAcceptance.id,
+          terms_version: termsAcceptance.terms_version,
+        }),
         initiated_from: 'organization',
       });
 

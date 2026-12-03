@@ -17,6 +17,7 @@ import { SubscriptionResolverService } from '../services/subscription-resolver.s
 import { SubscriptionStateService } from '../services/subscription-state.service';
 import { PromotionalApplyService } from '../services/promotional-apply.service';
 import { SubscriptionBillingProfileService } from '../services/subscription-billing-profile.service';
+import { SubscriptionTermsService } from '../services/subscription-terms.service';
 import { PlatformGatewayService } from '../../../superadmin/subscriptions/gateway/platform-gateway.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
@@ -41,6 +42,7 @@ import {
   buildSubscriptionLineDescription,
   dianUnitCodeForBillingCycle,
 } from '../types/subscription-invoice-fiscal.contract';
+import { resolveEffectiveTerms } from '../../../superadmin/subscriptions/utils/plan-terms.util';
 import { SkipSubscriptionGate } from '../decorators/skip-subscription-gate.decorator';
 
 const DECIMAL_ZERO = new Prisma.Decimal(0);
@@ -62,6 +64,7 @@ export class SubscriptionCheckoutController {
     private readonly platformGw: PlatformGatewayService,
     private readonly prisma: GlobalPrismaService,
     private readonly responseService: ResponseService,
+    private readonly terms: SubscriptionTermsService,
   ) {}
 
   /**
@@ -109,6 +112,11 @@ export class SubscriptionCheckoutController {
       );
     }
 
+    // PR A planes — terms of the TARGET plan (own text or the default), so
+    // the checkout shows the box even for plans missing from the listing
+    // (promotional or redeemed ones).
+    const planTerms = resolveEffectiveTerms(targetPlan);
+
     const sub = await this.prisma.store_subscriptions.findUnique({
       where: { store_id: storeId },
       select: { id: true, partner_override_id: true },
@@ -133,6 +141,7 @@ export class SubscriptionCheckoutController {
     // partner surcharges still make the plan paid.
     if (targetPricing.effective_price.lessThanOrEqualTo(DECIMAL_ZERO)) {
       const result: CheckoutPreviewResult = {
+        terms: planTerms,
         proration: null,
         invoice: null,
         free_plan: {
@@ -196,6 +205,7 @@ export class SubscriptionCheckoutController {
       };
 
       const result: CheckoutPreviewResult = {
+        terms: planTerms,
         proration: {
           kind: 'upgrade',
           days_remaining: Math.ceil(cycleMs / DAY_MS),
@@ -269,6 +279,7 @@ export class SubscriptionCheckoutController {
     }
 
     const result: CheckoutPreviewResult = {
+      terms: planTerms,
       proration: prorationPreview,
       invoice: invoicePreview,
       free_plan: null,
@@ -526,11 +537,26 @@ export class SubscriptionCheckoutController {
       );
     }
 
+    // PR A planes — plan terms. Applies to every plan with terms (free ones
+    // too); records who accepted which version before any change happens.
+    const termsAcceptance = await this.terms.assertAndRecordAcceptance({
+      planId: dto.planId,
+      storeId,
+      organizationId: context?.organization_id ?? null,
+      userId: context?.user_id ?? null,
+      accepted: dto.terms_accepted,
+      version: dto.terms_version,
+    });
+
     const acknowledgmentMetadata: Record<string, unknown> = {
       no_refund_acknowledged: dto.no_refund_acknowledged === true,
       no_refund_acknowledged_at:
         dto.no_refund_acknowledged_at ?? new Date().toISOString(),
       acknowledged_user_id: context?.user_id ?? null,
+      ...(termsAcceptance && {
+        terms_acceptance_id: termsAcceptance.id,
+        terms_version: termsAcceptance.terms_version,
+      }),
     };
 
     // S2.1 — Coupon pre-validation. Re-check server-side; reject the commit

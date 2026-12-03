@@ -93,6 +93,12 @@ interface PlanFormControls {
   /** cuotas-ia-planes: AI tier + tokens per month (week/5 h derived). */
   ai_tier: FormControl<'esencial' | 'potenciada' | 'turbo'>;
   ai_monthly_tokens: FormControl<number>;
+  /** Tax percentage on the plan price (0-100). 0 = exempt. */
+  tax_rate_pct: FormControl<number>;
+  /** Terms accepted at checkout; empty = no terms. */
+  terms_text: FormControl<string>;
+  /** API plan: no AI (zero AI tokens; saving it with AI on is rejected). */
+  is_api_plan: FormControl<boolean>;
   sort_order: FormControl<number>;
   is_default: FormControl<boolean>;
 }
@@ -371,6 +377,51 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
             </div>
           </div>
 
+          <!-- Tax, terms and API plan -->
+          <div class="bg-surface rounded-card border border-border p-4 md:p-6 space-y-4">
+            <h2 class="text-sm font-semibold text-text-primary uppercase tracking-wide">
+              Impuesto, términos y API
+            </h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+              <app-input
+                label="Impuesto (%)"
+                type="number"
+                [min]="0"
+                [max]="100"
+                formControlName="tax_rate_pct"
+                [control]="form.get('tax_rate_pct')"
+                data-testid="plan-tax-rate"
+                helperText="Porcentaje de impuesto sobre el precio del plan. 0 = exento (valor actual de todos los planes)."
+              ></app-input>
+              <div class="flex items-start gap-2">
+                <app-toggle
+                  formControlName="is_api_plan"
+                  data-testid="plan-switch-api-plan"
+                ></app-toggle>
+                <div class="flex flex-col">
+                  <span class="text-sm text-text-primary">Plan de API</span>
+                  <span class="text-xs text-text-secondary">
+                    Plan para consumir Vendix por API. Este plan no incluye IA: al
+                    guardarlo, el plan de IA y todas sus capacidades quedan apagados.
+                  </span>
+                </div>
+              </div>
+            </div>
+            <app-textarea
+              label="Términos y condiciones"
+              formControlName="terms_text"
+              [control]="form.get('terms_text')"
+              [rows]="6"
+              data-testid="plan-terms-text"
+              helperText="Se muestran en el checkout y el cliente debe aceptarlos para contratar. Vacío = el plan no tiene términos. Cada cambio del texto crea una nueva versión."
+            ></app-textarea>
+            @if (isEdit() && termsVersion() > 0) {
+              <p class="text-xs text-text-secondary" data-testid="plan-terms-version">
+                Versión vigente de los términos: {{ termsVersion() }}
+              </p>
+            }
+          </div>
+
           <!-- QUI-1093: concurrent store-administration sessions -->
           <div class="bg-surface rounded-card border border-border p-4 md:p-6 space-y-4">
             <h2 class="text-sm font-semibold text-text-primary uppercase tracking-wide">
@@ -582,6 +633,8 @@ export class PlanFormComponent {
 
   readonly planId = signal<string | null>(null);
   readonly isEdit = signal(false);
+  /** Current terms version of the loaded plan (server-owned, read-only). */
+  readonly termsVersion = signal(0);
   readonly submitting = signal(false);
   readonly activeTab = signal('overview');
   readonly isFreePlan = signal(false);
@@ -720,6 +773,14 @@ export class PlanFormComponent {
       Validators.min(0),
       Validators.max(2_000_000_000),
     ]),
+    // New plans start exempt (0 %), without terms and not as an API plan.
+    tax_rate_pct: this.fb.nonNullable.control(0, [
+      Validators.required,
+      Validators.min(0),
+      Validators.max(100),
+    ]),
+    terms_text: this.fb.nonNullable.control('', [Validators.maxLength(50000)]),
+    is_api_plan: this.fb.nonNullable.control(false),
     sort_order: this.fb.nonNullable.control(0, [Validators.min(0)]),
     is_default: this.fb.nonNullable.control(false),
   });
@@ -893,6 +954,9 @@ export class PlanFormComponent {
             max_concurrent_sessions: plan.max_concurrent_sessions ?? null,
             ai_tier: plan.ai_tier ?? 'esencial',
             ai_monthly_tokens: plan.ai_monthly_tokens ?? 50_000_000,
+            tax_rate_pct: plan.tax_rate_pct ?? 0,
+            terms_text: plan.terms_text ?? '',
+            is_api_plan: plan.is_api_plan === true,
             sort_order: plan.sort_order ?? 0,
             is_default: plan.is_default,
           },
@@ -901,6 +965,7 @@ export class PlanFormComponent {
         this.aiEntitlements.set(completeAIEntitlements(plan.ai_entitlements));
         this.limitsForm.setValue(workflowLimitsToForm(plan.workflow_limits));
         this.isFreePlan.set(plan.is_free);
+        this.termsVersion.set(plan.terms_version ?? 0);
         if (plan.is_free) {
           this.form.controls.setup_fee.disable({ emitEvent: false });
         } else {
@@ -1025,7 +1090,15 @@ export class PlanFormComponent {
       redemption_code: raw.redemption_code.trim() || null,
       // The COMPLETE list (one row per catalog entry) so saving never drops a
       // capability. `ai_feature_flags` is no longer sent: the backend derives it.
-      ai_entitlements: completeAIEntitlements(this.aiEntitlements()),
+      // PR A planes (3A): an API plan carries no AI, and the backend rejects
+      // it with any AI on, so every AI switch is sent off.
+      ai_entitlements: raw.is_api_plan
+        ? completeAIEntitlements(this.aiEntitlements()).map((row) => ({
+            ...row,
+            enabled: false,
+          }))
+        : completeAIEntitlements(this.aiEntitlements()),
+      ...(raw.is_api_plan && { is_ai_plan: false }),
       // Empty section = null: clears the limits so the platform defaults apply.
       workflow_limits: buildWorkflowLimits(this.limitsForm.getRawValue()),
       feature_matrix: includedItems,

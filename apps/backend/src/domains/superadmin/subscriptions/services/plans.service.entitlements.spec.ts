@@ -87,6 +87,7 @@ describe('PlansService — ai_entitlements (T12)', () => {
         delete: jest.fn(),
       },
       store_subscriptions: { count: jest.fn().mockResolvedValue(0) },
+      subscription_terms_acceptances: { count: jest.fn().mockResolvedValue(0) },
       plan_module_rules: { deleteMany: jest.fn() },
       plan_ai_entitlements: {
         deleteMany: jest.fn(),

@@ -23,6 +23,15 @@ import {
   planAIEntitlements,
   writeAIEntitlementsToLegacyFlags,
 } from '../../../store/subscriptions/services/ai-entitlements.logic';
+import {
+  resolveTermsCreate,
+  resolveTermsUpdate,
+} from '../utils/plan-terms.util';
+import {
+  API_PLAN_AI_MESSAGE,
+  ApiPlanAIInput,
+  activeAIInputs,
+} from '../utils/api-plan-ai.util';
 import { withAIEngineDefaults } from '../../../store/subscriptions/services/ai-engine-plan-defaults';
 import {
   aiEntitlementRowData,
@@ -351,6 +360,10 @@ export class PlansService {
       sort_order: dto.sort_order ?? 0,
       parent_plan_id: dto.parent_plan_id || null,
       details_md: dto.details_md ?? null,
+      // PR A planes: omitted = 0 % (exempt), no terms, not an API plan.
+      tax_rate_pct: dto.tax_rate_pct ?? 0,
+      ...resolveTermsCreate(dto.terms_text),
+      is_api_plan: dto.is_api_plan ?? false,
     };
   }
 
@@ -410,7 +423,24 @@ export class PlansService {
     return null;
   }
 
+  /**
+   * PR A planes (3A) — an API plan carries no AI. 400 with the AI inputs that
+   * are still on, before any write. Callers pass the plan as it will be saved.
+   */
+  private assertApiPlanWithoutAI(isApiPlan: boolean, plan: ApiPlanAIInput) {
+    if (!isApiPlan) return;
+    const active = activeAIInputs(plan);
+    if (active.length > 0) {
+      throw new VendixHttpException(
+        ErrorCodes.SUBSCRIPTION_VALIDATION,
+        API_PLAN_AI_MESSAGE,
+        { field: 'is_api_plan', active_ai_inputs: active },
+      );
+    }
+  }
+
   async create(dto: CreatePlanDto) {
+    this.assertApiPlanWithoutAI(dto.is_api_plan === true, dto);
     // F6 — el plan no se persiste si declara categorías, agentes o tools que
     // no existen en el catálogo vivo (400, antes de cualquier write).
     await this.assertAIFlagsLinked(dto.ai_feature_flags);
@@ -758,17 +788,23 @@ export class PlansService {
     tx: Prisma.TransactionClient,
     planId: number,
   ) {
-    return tx.store_subscriptions.count({
-      where: {
-        OR: [
-          { plan_id: planId },
-          { paid_plan_id: planId },
-          { pending_plan_id: planId },
-          { scheduled_plan_id: planId },
-          { promotional_plan_id: planId },
-        ],
-      },
-    });
+    const [subscriptions, termsAcceptances] = await Promise.all([
+      tx.store_subscriptions.count({
+        where: {
+          OR: [
+            { plan_id: planId },
+            { paid_plan_id: planId },
+            { pending_plan_id: planId },
+            { scheduled_plan_id: planId },
+            { promotional_plan_id: planId },
+          ],
+        },
+      }),
+      // Terms acceptances are an append-only audit log (FK RESTRICT): a row
+      // someone accepted terms on is archived, never deleted.
+      tx.subscription_terms_acceptances.count({ where: { plan_id: planId } }),
+    ]);
+    return subscriptions + termsAcceptances;
   }
 
   async update(id: number, dto: UpdatePlanDto) {
@@ -791,6 +827,35 @@ export class PlansService {
     }
     // T12: unknown/repeated AI capabilities → 400 before any write.
     const parsedAI = parsePlanAIEntitlements(dto.ai_entitlements);
+
+    // PR A planes (3A) — an API plan is saved with no AI. Checked on the plan
+    // as it will be saved: the capability rows and legacy flags this save
+    // writes (same projection the transaction uses), or the stored ones when
+    // the save sends no AI field. Stored rows are re-read here: no other gate
+    // turns a plan's AI capabilities off because it is an API plan.
+    if ((dto.is_api_plan ?? existing.is_api_plan) === true) {
+      let storedAI: AIEntitlement[] | undefined;
+      const loadStoredAI = async () =>
+        (storedAI ??= await loadPlanAIEntitlements(
+          this.prisma,
+          id,
+          existing.ai_feature_flags,
+        ));
+      const aiWrite = await this.resolveAIUpdate(
+        dto,
+        parsedAI,
+        existing.ai_feature_flags,
+        loadStoredAI,
+      );
+      this.assertApiPlanWithoutAI(true, {
+        is_ai_plan: dto.is_ai_plan ?? existing.is_ai_plan,
+        ai_entitlements: aiWrite?.rows ?? (await loadStoredAI()),
+        ai_feature_flags: (aiWrite?.flags ?? existing.ai_feature_flags) as Record<
+          string,
+          unknown
+        > | null,
+      });
+    }
 
     // P7.1: `undefined` keeps the stored limits, `null` clears them.
     const workflowLimits = parseWorkflowLimits(dto.workflow_limits);
@@ -822,6 +887,7 @@ export class PlansService {
       (existing.is_promotional || existing.plan_type === 'promotional') &&
       !nextIsPromotional;
     const redemptionCode = this.normalizeRedemptionCode(dto.redemption_code);
+    const termsUpdate = resolveTermsUpdate(existing, dto.terms_text);
 
     // Fields shared by every row of a multi-cycle group. Excludes per-cycle
     // fields (code, billing_cycle, base_price, currency), the global is_default
@@ -893,6 +959,11 @@ export class PlansService {
         parent_plan_id: dto.parent_plan_id,
       }),
       ...(dto.details_md !== undefined && { details_md: dto.details_md }),
+      // PR A planes: `undefined` keeps the stored value; a changed terms text
+      // bumps terms_version once for the whole group.
+      ...(dto.tax_rate_pct !== undefined && { tax_rate_pct: dto.tax_rate_pct }),
+      ...termsUpdate,
+      ...(dto.is_api_plan !== undefined && { is_api_plan: dto.is_api_plan }),
       updated_at: new Date(),
     };
 
@@ -1049,6 +1120,14 @@ export class PlansService {
                     dto.details_md !== undefined
                       ? dto.details_md
                       : existing.details_md,
+                  tax_rate_pct: dto.tax_rate_pct ?? existing.tax_rate_pct,
+                  terms_text:
+                    termsUpdate.terms_text !== undefined
+                      ? termsUpdate.terms_text
+                      : existing.terms_text,
+                  terms_version:
+                    termsUpdate.terms_version ?? existing.terms_version,
+                  is_api_plan: dto.is_api_plan ?? existing.is_api_plan,
                   plan_group_code: groupCode,
                   is_default: false,
                   redemption_code: null,
@@ -1210,6 +1289,19 @@ export class PlansService {
 
     if (!existing) {
       throw new VendixHttpException(ErrorCodes.SYS_NOT_FOUND_001);
+    }
+
+    // Terms acceptances are audit records and are never deleted: a plan
+    // someone accepted terms on can only be archived.
+    const termsAcceptances =
+      await this.prisma.subscription_terms_acceptances.count({
+        where: { plan_id: id },
+      });
+    if (termsAcceptances > 0) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_CONFLICT_001,
+        'El plan tiene aceptaciones de términos registradas; archívalo en lugar de eliminarlo',
+      );
     }
 
     // Las reglas de la matriz y los derechos de IA (FK RESTRICT) caen antes

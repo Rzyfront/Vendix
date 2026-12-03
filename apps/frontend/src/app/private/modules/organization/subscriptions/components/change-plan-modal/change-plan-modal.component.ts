@@ -1,4 +1,4 @@
-import { Component, input, output, inject, signal, model, DestroyRef } from '@angular/core';
+import { Component, input, output, inject, signal, model, computed, DestroyRef } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
   ModalComponent,
@@ -158,6 +158,27 @@ interface ProrationPreview {
           </div>
         }
 
+        @if (preview() && selectedTerms(); as terms) {
+          <div class="space-y-2" data-testid="change-plan-terms">
+            <p class="text-sm font-semibold text-text-primary">Términos y condiciones del plan</p>
+            <div
+              class="max-h-48 overflow-y-auto rounded-lg border border-border p-3 text-xs text-text-secondary leading-relaxed whitespace-pre-line"
+            >{{ terms.text }}</div>
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                [checked]="termsAccepted()"
+                (change)="toggleTerms($event)"
+                data-testid="change-plan-terms-checkbox"
+                class="w-4 h-4 rounded border-border text-primary focus:ring-primary shrink-0"
+              />
+              <span class="text-xs text-text-secondary leading-tight">
+                Leí y acepto los términos y condiciones del plan.
+              </span>
+            </label>
+          </div>
+        }
+
         @if (error()) {
           <div class="p-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
             {{ error() }}
@@ -173,7 +194,12 @@ interface ProrationPreview {
           </app-button>
         }
         @if (preview()) {
-          <app-button variant="primary" [loading]="submitting()" (clicked)="confirmChange()">
+          <app-button
+            variant="primary"
+            [loading]="submitting()"
+            [disabled]="!!selectedTerms() && !termsAccepted()"
+            (clicked)="confirmChange()"
+          >
             Confirmar Cambio
           </app-button>
         }
@@ -203,6 +229,15 @@ export class ChangePlanModalComponent {
   readonly selectedPlanId = signal<number | null>(null);
   readonly preview = signal<ProrationPreview | null>(null);
   readonly error = signal<string | null>(null);
+  readonly termsAccepted = signal(false);
+  /** Terms the preview returned for the target plan (own text or the default). */
+  readonly previewTerms = signal<{ text: string; version: number } | null>(null);
+  /** Terms of the selected plan, or null until its preview arrives. */
+  readonly selectedTerms = computed<{ text: string; version: number } | null>(() => {
+    const terms = this.previewTerms();
+    const text = terms?.text?.trim() ?? '';
+    return text ? { text, version: terms?.version ?? 0 } : null;
+  });
 
   ngOnInit(): void {
     this.currencyService.loadCurrency();
@@ -210,8 +245,10 @@ export class ChangePlanModalComponent {
 
   open(): void {
     this.preview.set(null);
+    this.previewTerms.set(null);
     this.selectedPlanId.set(null);
     this.error.set(null);
+    this.termsAccepted.set(false);
     this.isOpen.set(true);
     this.loadPlans();
   }
@@ -219,8 +256,10 @@ export class ChangePlanModalComponent {
   close(): void {
     this.isOpen.set(false);
     this.preview.set(null);
+    this.previewTerms.set(null);
     this.selectedPlanId.set(null);
     this.error.set(null);
+    this.termsAccepted.set(false);
   }
 
   private loadPlans(): void {
@@ -249,7 +288,9 @@ export class ChangePlanModalComponent {
   selectPlan(plan: PlanOption): void {
     if (plan.is_current) return;
     this.selectedPlanId.set(plan.id);
+    this.termsAccepted.set(false);
     this.preview.set(null);
+    this.previewTerms.set(null);
     this.error.set(null);
   }
 
@@ -266,6 +307,7 @@ export class ChangePlanModalComponent {
         next: (res) => {
           this.loadingPreview.set(false);
           if (res.success && res.data?.proration) {
+            this.previewTerms.set(res.data.terms ?? null);
             this.preview.set(res.data.proration);
           } else {
             this.error.set('No se pudo generar la preview');
@@ -278,14 +320,29 @@ export class ChangePlanModalComponent {
       });
   }
 
+  toggleTerms(event: Event): void {
+    const target = event.target as HTMLInputElement | null;
+    this.termsAccepted.set(!!target?.checked);
+  }
+
   confirmChange(): void {
     const planId = this.selectedPlanId();
     if (!planId) return;
+    const terms = this.selectedTerms();
+    if (terms && !this.termsAccepted()) {
+      this.error.set('Debes aceptar los términos y condiciones del plan');
+      return;
+    }
 
     this.submitting.set(true);
     this.error.set(null);
 
-    this.orgSubsService.commitPlanChange(this.storeId(), planId)
+    this.orgSubsService
+      .commitPlanChange(
+        this.storeId(),
+        planId,
+        terms ? { terms_accepted: true, terms_version: terms.version } : undefined,
+      )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
