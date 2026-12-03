@@ -29,12 +29,15 @@ const PLANS = [
 describe('PlanStepComponent', () => {
   let fixture: ComponentFixture<PlanStepComponent>;
   let intents: PlanIntentService;
+  let authenticated = false;
   let router: jasmine.SpyObj<Router>;
 
   async function create(): Promise<HTMLElement> {
     fixture = TestBed.createComponent(PlanStepComponent);
     fixture.detectChanges();
     await fixture.whenStable();
+    // the step waits for the server copy of the plan before preselecting
+    await new Promise((resolve) => setTimeout(resolve));
     fixture.detectChanges();
     return fixture.nativeElement as HTMLElement;
   }
@@ -56,13 +59,33 @@ describe('PlanStepComponent', () => {
         provideHttpClientTesting(),
         { provide: Router, useValue: router },
         { provide: PublicPlansService, useValue: { list$: of({ success: true, data: PLANS }) } },
-        { provide: AuthFacade, useValue: { isAuthenticated: () => false } },
+        {
+          provide: AuthFacade,
+          useValue: {
+            isAuthenticated: () => authenticated,
+            getCurrentUser: () => ({ id: 7 }),
+          },
+        },
       ],
     });
     intents = TestBed.inject(PlanIntentService);
   });
 
-  afterEach(() => localStorage.removeItem(PLAN_INTENT_STORAGE_KEY));
+  afterEach(() => {
+    localStorage.removeItem(PLAN_INTENT_STORAGE_KEY);
+    authenticated = false;
+  });
+
+  it('preselects the plan chosen on another device (read from the server)', async () => {
+    authenticated = true;
+    const hydrate = spyOn(intents, 'hydrateFromServer').and.callFake(async () =>
+      intents.capture({ plan: 'emp-a', cycle: 'annual' }),
+    );
+    const el = await create();
+    expect(hydrate).toHaveBeenCalled();
+    expect(button(el, 'Pagar Emprendedor')).toBeTruthy();
+    expect(el.querySelector('[data-plan-id="3"][aria-pressed="true"]')).toBeTruthy();
+  });
 
   it('pricing source: «Pagar <plan>» is primary with the intent preselected, and the trial link is small', async () => {
     intents.capture({ plan: 'emp-a', cycle: 'annual' });

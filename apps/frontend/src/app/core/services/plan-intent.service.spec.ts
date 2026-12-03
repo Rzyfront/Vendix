@@ -17,15 +17,23 @@ describe('PlanIntentService', () => {
   let service: PlanIntentService;
   let http: HttpTestingController;
   let authenticated: boolean;
+  let currentUserId: number;
 
   beforeEach(() => {
     localStorage.removeItem(PLAN_INTENT_STORAGE_KEY);
     authenticated = true;
+    currentUserId = 7;
     TestBed.configureTestingModule({
       providers: [
         provideHttpClient(),
         provideHttpClientTesting(),
-        { provide: AuthFacade, useValue: { isAuthenticated: () => authenticated } },
+        {
+          provide: AuthFacade,
+          useValue: {
+            isAuthenticated: () => authenticated,
+            getCurrentUser: () => ({ id: currentUserId }),
+          },
+        },
       ],
     });
     service = TestBed.inject(PlanIntentService);
@@ -127,6 +135,103 @@ describe('PlanIntentService', () => {
     expect(req.request.method).toBe('DELETE');
     req.flush({ success: true });
   });
+
+  describe('hydrateFromServer (otro dispositivo, otro usuario, ya comprado)', () => {
+    const URL_RE = (u: string) => u.endsWith('/auth/intended-plan');
+
+    it('restores the plan chosen on another device (verified the e-mail elsewhere)', async () => {
+      const pending = service.hydrateFromServer();
+      http.expectOne((r) => r.method === 'GET' && URL_RE(r.url)).flush({
+        data: {
+          plan: 'emprendedor',
+          billing_cycle: 'annual',
+          source: 'pricing',
+          chosen_at: '2026-12-01T10:00:00.000Z',
+        },
+      });
+      const intent = await pending;
+      expect(intent).toEqual(
+        jasmine.objectContaining({ plan: 'emprendedor', cycle: 'annual', user_id: 7 }),
+      );
+      expect(service.read()?.plan).toBe('emprendedor');
+    });
+
+    it('drops a local intent left by another user on a shared browser', async () => {
+      service.capture({ plan: 'pro' });
+      localStorage.setItem(
+        PLAN_INTENT_STORAGE_KEY,
+        JSON.stringify({ ...service.read(), user_id: 99 }),
+      );
+      const pending = service.hydrateFromServer();
+      http.expectOne((r) => r.method === 'GET' && URL_RE(r.url)).flush({ data: null });
+      expect(await pending).toBeNull();
+      expect(service.read()).toBeNull();
+    });
+
+    it('forgets a bound local intent the server no longer has (bought or chose the trial)', async () => {
+      service.capture({ plan: 'pro' });
+      localStorage.setItem(
+        PLAN_INTENT_STORAGE_KEY,
+        JSON.stringify({ ...service.read(), user_id: 7 }),
+      );
+      const pending = service.hydrateFromServer();
+      http.expectOne((r) => r.method === 'GET' && URL_RE(r.url)).flush({ data: null });
+      expect(await pending).toBeNull();
+      expect(service.read()).toBeNull();
+    });
+
+    it('adopts and syncs a plan captured before signing in (newest choice wins)', async () => {
+      service.capture({ plan: 'pro', cycle: 'monthly' });
+      const pending = service.hydrateFromServer();
+      const put = http.expectOne((r) => r.method === 'PUT' && URL_RE(r.url));
+      expect(put.request.body.plan).toBe('pro');
+      put.flush({ data: {} });
+      const intent = await pending;
+      expect(intent?.plan).toBe('pro');
+      expect(intent?.user_id).toBe(7);
+      http.expectNone((r) => r.method === 'GET');
+    });
+
+    it('keeps the local flags when the server has the same plan', async () => {
+      service.capture({ plan: 'pro', cycle: 'monthly', loginPrompted: true });
+      localStorage.setItem(
+        PLAN_INTENT_STORAGE_KEY,
+        JSON.stringify({ ...service.read(), user_id: 7 }),
+      );
+      const pending = service.hydrateFromServer();
+      http.expectOne((r) => r.method === 'GET' && URL_RE(r.url)).flush({
+        data: {
+          plan: 'pro',
+          billing_cycle: 'monthly',
+          source: 'pricing',
+          chosen_at: '2026-12-01T10:00:00.000Z',
+        },
+      });
+      expect((await pending)?.login_prompted).toBeTrue();
+    });
+
+    it('a failed request leaves the local copy untouched', async () => {
+      service.capture({ plan: 'pro' });
+      localStorage.setItem(
+        PLAN_INTENT_STORAGE_KEY,
+        JSON.stringify({ ...service.read(), user_id: 7 }),
+      );
+      const pending = service.hydrateFromServer();
+      http
+        .expectOne((r) => r.method === 'GET' && URL_RE(r.url))
+        .flush(null, { status: 500, statusText: 'boom' });
+      expect((await pending)?.plan).toBe('pro');
+    });
+  });
+
+  it('consumeCheckoutOnEnter returns the origin only once', () => {
+    service.capture({ plan: 'pro', checkoutOnEnter: true, checkoutFrom: 'login' });
+    expect(service.consumeCheckoutOnEnter()).toBe('login');
+    expect(service.consumeCheckoutOnEnter()).toBeNull();
+    service.capture({ plan: 'pro', checkoutOnEnter: true });
+    expect(service.consumeCheckoutOnEnter()).toBe('onboarding');
+  });
+
 });
 
 describe('plan-intent.util', () => {

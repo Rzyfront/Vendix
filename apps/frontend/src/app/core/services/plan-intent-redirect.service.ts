@@ -6,6 +6,7 @@ import { ConfigFacade } from '../store/config';
 import { EnvironmentSwitchService } from './environment-switch.service';
 import { PlanIntentService } from './plan-intent.service';
 import { PlanIntentStoreChooser } from './plan-intent-store-chooser.service';
+import { ToastService } from '../../shared/components/toast/toast.service';
 import {
   IntentPlanRow,
   isApiPlan,
@@ -39,6 +40,13 @@ export class PlanIntentRedirectService {
   private readonly publicPlans = inject(PublicPlansService);
   private readonly authFacade = inject(AuthFacade);
   private readonly configFacade = inject(ConfigFacade);
+  private readonly toast = inject(ToastService);
+
+  /** Only the owner buys plans; staff must never get a checkout opened. */
+  isOwner(user: any): boolean {
+    const roles: string[] = Array.isArray(user?.roles) ? user.roles : [];
+    return roles.some((r) => String(r).toLowerCase() === 'owner');
+  }
 
   /** True when the owner already finished onboarding (so login may open checkout). */
   isOnboardingDone(user: any): boolean {
@@ -48,22 +56,44 @@ export class PlanIntentRedirectService {
     );
   }
 
-  /** After a login that did NOT land in onboarding. No-op without a plan intent. */
+  /**
+   * After a login that did NOT land in onboarding. No-op without a plan
+   * intent. The server copy is read first (the plan may have been chosen on
+   * another device), and the checkout opens by itself only once per chosen
+   * plan: after a decline or a closed checkout, later logins do not reopen it.
+   */
   async openAfterLogin(user: any): Promise<PurchaseOutcome> {
-    const roles: string[] = Array.isArray(user?.roles) ? user.roles : [];
-    // Only the owner buys plans; staff logging in must never open a checkout.
-    if (!roles.some((r) => String(r).toLowerCase() === 'owner')) return 'none';
+    if (!this.isOwner(user)) return 'none';
     if (!this.isOnboardingDone(user)) return 'none';
-    const intent = this.planIntent.read();
-    if (!intent?.plan) return 'none';
-    this.planIntent.syncToServer().subscribe();
+    const intent = await this.planIntent.hydrateFromServer();
+    if (!intent?.plan || intent.login_prompted) return 'none';
     return this.openPurchase('login');
   }
 
-  /** After the onboarding environment switch, when «Pagar» was chosen. */
+  /** After the onboarding environment switch (or a reminder link), when flagged. */
   async openAfterOnboarding(): Promise<PurchaseOutcome> {
-    if (!this.planIntent.consumeCheckoutOnEnter()) return 'none';
-    return this.openPurchase('onboarding');
+    const from = this.planIntent.consumeCheckoutOnEnter();
+    if (!from) return 'none';
+    return this.openPurchase(from);
+  }
+
+  /**
+   * Reminder e-mail link (`/auth/login?plan=&cycle=`) opened with a session
+   * already open: the login page is not shown, so the plan is captured here
+   * and the checkout opens when the admin panel loads. Returns false when it
+   * does not apply (no plan in the link, or not an owner).
+   */
+  resumeFromLink(params: { get(name: string): string | null } | null | undefined): boolean {
+    if (!params?.get('plan')) return false;
+    if (!this.isOwner(this.authFacade.getCurrentUser())) return false;
+    this.planIntent.capture({
+      plan: params.get('plan'),
+      cycle: params.get('cycle'),
+      checkoutOnEnter: true,
+      checkoutFrom: 'login',
+    });
+    this.planIntent.syncToServer().subscribe();
+    return true;
   }
 
   async openPurchase(from: PurchaseOrigin): Promise<PurchaseOutcome> {
@@ -79,6 +109,13 @@ export class PlanIntentRedirectService {
     const lastUsedId = user?.main_store_id ?? user?.store?.id ?? null;
     const currentSlug: string | null = environment === 'STORE_ADMIN' ? (user?.store?.slug ?? null) : null;
     const stores = await this.listStores(lastUsedId);
+    if (stores === null) {
+      // Never guess the store: a multi-store owner could pay for the wrong one.
+      this.toast.error(
+        'No pudimos cargar tus tiendas. Intenta de nuevo para comprar tu plan.',
+      );
+      return 'cancelled';
+    }
 
     let targetSlug: string | null = currentSlug;
     if (stores.length > 1) {
@@ -130,11 +167,13 @@ export class PlanIntentRedirectService {
       return 'already-active';
     }
 
-    // The checkout must not reopen by itself after a reload.
+    // The checkout must not reopen by itself after a reload, nor on the next
+    // login once it was opened from one.
     this.planIntent.capture({
       plan: intent.plan,
       cycle: intent.cycle,
       source: intent.source,
+      loginPrompted: from === 'login' || !!intent.login_prompted,
     });
     await this.router.navigate(['/admin/subscription/checkout', String(row.id)], {
       queryParams: { from },
@@ -142,8 +181,8 @@ export class PlanIntentRedirectService {
     return 'checkout';
   }
 
-  /** Stores of the organization, last used first. Empty when it cannot be listed. */
-  private async listStores(lastUsedId: number | null): Promise<PlanIntentStoreOption[]> {
+  /** Stores of the organization, last used first; null when they cannot be listed. */
+  private async listStores(lastUsedId: number | null): Promise<PlanIntentStoreOption[] | null> {
     try {
       const list = (await firstValueFrom(this.planIntent.listPurchaseStores())) ?? [];
       const mapped = list.map((s) => ({ id: s.id, name: s.name, slug: s.slug }));
@@ -151,7 +190,7 @@ export class PlanIntentRedirectService {
         (a, b) => Number(b.id === lastUsedId) - Number(a.id === lastUsedId),
       );
     } catch {
-      return [];
+      return null;
     }
   }
 

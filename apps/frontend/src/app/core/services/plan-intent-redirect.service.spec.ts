@@ -9,6 +9,7 @@ import { EnvironmentSwitchService } from './environment-switch.service';
 import { PlanIntentService, PLAN_INTENT_STORAGE_KEY } from './plan-intent.service';
 import { PlanIntentRedirectService } from './plan-intent-redirect.service';
 import { PlanIntentStoreChooser } from './plan-intent-store-chooser.service';
+import { ToastService } from '../../shared/components/toast/toast.service';
 import { StoreSubscriptionService } from '../../private/modules/store/subscription/services/store-subscription.service';
 import { PublicPlansService } from '../../public/pricing/services/public-plans.service';
 
@@ -21,6 +22,8 @@ describe('PlanIntentRedirectService', () => {
   let subs: jasmine.SpyObj<StoreSubscriptionService>;
   let orgStores: { getAllStores: jasmine.Spy };
   let environment: string;
+  let toast: jasmine.SpyObj<ToastService>;
+  let currentUser: any;
 
   const PLANS = [
     { id: 11, code: 'emp-m', name: 'Emprendedor', billing_cycle: 'monthly', plan_group_code: 'emp', base_price: 10 },
@@ -30,6 +33,14 @@ describe('PlanIntentRedirectService', () => {
   beforeEach(() => {
     localStorage.removeItem(PLAN_INTENT_STORAGE_KEY);
     environment = 'STORE_ADMIN';
+    toast = jasmine.createSpyObj('ToastService', ['error']);
+    currentUser = {
+      id: 7,
+      roles: ['owner'],
+      organizations: { onboarding: true },
+      main_store_id: 5,
+      store: { id: 5, slug: 'centro' },
+    };
     router = jasmine.createSpyObj('Router', ['navigate']);
     router.navigate.and.resolveTo(true);
     envSwitch = jasmine.createSpyObj('EnvironmentSwitchService', ['performEnvironmentSwitch']);
@@ -50,6 +61,7 @@ describe('PlanIntentRedirectService', () => {
         { provide: StoreSubscriptionService, useValue: subs },
         { provide: PublicPlansService, useValue: { list$: of({ success: true, data: PLANS }) } },
         { provide: PlanIntentStoreChooser, useValue: chooser },
+        { provide: ToastService, useValue: toast },
         {
           provide: ConfigFacade,
           useValue: { getCurrentConfig: () => ({ domainConfig: { environment } }) },
@@ -58,7 +70,7 @@ describe('PlanIntentRedirectService', () => {
           provide: AuthFacade,
           useValue: {
             isAuthenticated: () => true,
-            getCurrentUser: () => ({ main_store_id: 5, store: { id: 5, slug: 'centro' } }),
+            getCurrentUser: () => currentUser,
           },
         },
       ],
@@ -189,12 +201,80 @@ describe('PlanIntentRedirectService', () => {
     expect(chooser.choose).not.toHaveBeenCalled();
   });
 
-  it('store listing forbidden: continues with the current store', async () => {
-    orgStores.getAllStores.and.returnValue(throwError(() => ({ status: 403 })));
+  it('stores cannot be listed: does not guess the store, warns and keeps the plan', async () => {
+    // Before, a failed listing fell back to the current store: a multi-store
+    // owner could pay for the wrong one without being asked.
+    orgStores.getAllStores.and.returnValue(throwError(() => ({ status: 500 })));
     intents = TestBed.inject(PlanIntentService);
     service = TestBed.inject(PlanIntentRedirectService);
     intents.capture({ plan: 'emp-a', cycle: 'annual' });
-    expect(await service.openPurchase('login')).toBe('checkout');
-    expect(chooser.choose).not.toHaveBeenCalled();
+    expect(await service.openPurchase('login')).toBe('cancelled');
+    expect(toast.error).toHaveBeenCalled();
+    expect(router.navigate).not.toHaveBeenCalled();
+    expect(envSwitch.performEnvironmentSwitch).not.toHaveBeenCalled();
+    expect(intents.read()?.plan).toBe('emp-a');
+  });
+
+  it('login opens the checkout once; after a decline the next login does not reopen it', async () => {
+    intents = TestBed.inject(PlanIntentService);
+    service = TestBed.inject(PlanIntentRedirectService);
+    const hydrate = spyOn(intents, 'hydrateFromServer').and.callFake(async () => intents.read());
+    intents.capture({ plan: 'emp-a', cycle: 'annual' });
+
+    expect(await service.openAfterLogin(currentUser)).toBe('checkout');
+    expect(intents.read()?.login_prompted).toBeTrue();
+    // the person declined/closed the checkout and logs in again
+    expect(await service.openAfterLogin(currentUser)).toBe('none');
+    expect(router.navigate).toHaveBeenCalledTimes(1);
+    expect(hydrate).toHaveBeenCalledTimes(2);
+
+    // an explicit ?plan= link (reminder e-mail) offers it again
+    intents.captureFromQuery(new Map([['plan', 'emp-a'], ['cycle', 'annual']]) as any);
+    expect(await service.openAfterLogin(currentUser)).toBe('checkout');
+  });
+
+  it('login uses the plan restored from the server (chosen on another device)', async () => {
+    intents = TestBed.inject(PlanIntentService);
+    service = TestBed.inject(PlanIntentRedirectService);
+    spyOn(intents, 'hydrateFromServer').and.callFake(async () =>
+      intents.capture({ plan: 'emp-m', cycle: 'monthly' }),
+    );
+    expect(await service.openAfterLogin(currentUser)).toBe('checkout');
+    expect(router.navigate).toHaveBeenCalledWith(
+      ['/admin/subscription/checkout', '11'],
+      { queryParams: { from: 'login' } },
+    );
+  });
+
+  it('login of a non-owner never opens a checkout', async () => {
+    intents = TestBed.inject(PlanIntentService);
+    service = TestBed.inject(PlanIntentRedirectService);
+    intents.capture({ plan: 'emp-a', cycle: 'annual' });
+    expect(await service.openAfterLogin({ ...currentUser, roles: ['cashier'] })).toBe('none');
+    expect(router.navigate).not.toHaveBeenCalled();
+  });
+
+  it('reminder link with the session already open: the panel opens the checkout as a login', async () => {
+    intents = TestBed.inject(PlanIntentService);
+    service = TestBed.inject(PlanIntentRedirectService);
+    const params = new Map([['plan', 'emp-a'], ['cycle', 'annual']]);
+    expect(service.resumeFromLink(params as any)).toBeTrue();
+    expect(intents.read()?.checkout_on_enter).toBeTrue();
+
+    expect(await service.openAfterOnboarding()).toBe('checkout');
+    expect(router.navigate).toHaveBeenCalledWith(
+      ['/admin/subscription/checkout', '12'],
+      { queryParams: { from: 'login' } },
+    );
+    expect(await service.openAfterOnboarding()).toBe('none');
+  });
+
+  it('reminder link ignored for non-owners or without a plan', () => {
+    intents = TestBed.inject(PlanIntentService);
+    service = TestBed.inject(PlanIntentRedirectService);
+    expect(service.resumeFromLink(new Map() as any)).toBeFalse();
+    currentUser = { ...currentUser, roles: ['cashier'] };
+    expect(service.resumeFromLink(new Map([['plan', 'emp-a']]) as any)).toBeFalse();
+    expect(intents.read()).toBeNull();
   });
 });

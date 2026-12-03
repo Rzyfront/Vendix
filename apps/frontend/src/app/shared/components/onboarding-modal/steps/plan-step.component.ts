@@ -242,14 +242,23 @@ export class PlanStepComponent {
   );
 
   constructor() {
-    const intent = this.planIntent.read();
+    let intent = this.planIntent.read();
     this.source.set(intent?.plan ? intent.source : 'trial');
+
+    // The plan may have been chosen on another device (registered there,
+    // verified the e-mail here): read the server copy before preselecting.
+    const hydrated = this.planIntent.hydrateFromServer().then((fresh) => {
+      intent = fresh;
+      this.source.set(fresh?.plan ? fresh.source : 'trial');
+    });
 
     this.plansService.list$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (res) => {
         this.allPlans.set(res?.success && Array.isArray(res.data) ? res.data : []);
-        this.preselect(intent);
-        this.loading.set(false);
+        void hydrated.then(() => {
+          this.preselect(intent);
+          this.loading.set(false);
+        });
       },
       error: () => this.loading.set(false),
     });
