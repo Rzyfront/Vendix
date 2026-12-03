@@ -138,6 +138,23 @@ describe('VexFloatingAvatarComponent', () => {
     expect(isHidden()).toBeFalse();
   });
 
+  it('shows only the figure: no solid disc, border or box shadow behind Vex', async () => {
+    await create();
+
+    const link = getComputedStyle(
+      host.querySelector<HTMLElement>('[data-testid="vex-floating-avatar"]')!,
+    );
+    expect(link.backgroundColor).toBe('rgba(0, 0, 0, 0)');
+    expect(link.backgroundImage).toBe('none');
+    expect(link.borderTopWidth).toBe('0px');
+    expect(link.boxShadow).toBe('none');
+    // The only separation from the page is a shadow that follows the figure.
+    expect(link.filter).toContain('drop-shadow');
+    // The tap target keeps its size.
+    expect(link.width).toBe('56px');
+    expect(link.height).toBe('56px');
+  });
+
   it('plays 1 → 5 → greeting with the bubble and the wave, then crossfades back to 1', async () => {
     await create();
 

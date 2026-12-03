@@ -235,24 +235,30 @@ export function isVexRoute(url: string): boolean {
         }
       }
 
+      /* No disc behind Vex: the button is transparent and only the figure
+         shows (the WebP frames carry their own alpha). The 3.5rem box stays
+         as the tap target and as the shape of the keyboard focus ring; a
+         soft drop-shadow that follows the figure's outline (never a box)
+         keeps it readable on light and dark backgrounds. */
       .vex-floating-avatar {
         display: flex;
         align-items: center;
         justify-content: center;
         width: 3.5rem;
         height: 3.5rem;
-        border-radius: 9999px;
-        background: var(--color-surface);
-        border: 1px solid var(--color-border);
-        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
+        border-radius: 0.75rem;
+        background: transparent;
+        border: 0;
+        box-shadow: none;
+        filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.18));
         transition:
           transform 0.15s ease,
-          box-shadow 0.15s ease;
+          filter 0.15s ease;
         transition-duration: 0.15s, 0.15s !important;
       }
       .vex-floating-avatar:hover {
         transform: translateY(-2px);
-        box-shadow: 0 10px 24px rgba(0, 0, 0, 0.2);
+        filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.22));
       }
       .vex-floating-avatar:focus-visible {
         outline: 2px solid var(--color-primary);
