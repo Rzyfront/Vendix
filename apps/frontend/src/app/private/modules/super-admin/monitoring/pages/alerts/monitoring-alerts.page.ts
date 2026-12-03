@@ -82,6 +82,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   queue_stalled: 'Cola sin procesar',
   worker: 'Proceso de fondo sin latido',
   incident: 'Incidente reportado',
+  fiscal: 'Facturación de suscripciones',
   test: 'Alerta de prueba',
 };
 

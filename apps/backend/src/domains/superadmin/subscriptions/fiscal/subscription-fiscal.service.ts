@@ -7,7 +7,12 @@ import {
   redactDianConfigForHttp,
   stripNotePhase,
 } from '../../../store/invoicing/dian-config/dian-config-redaction.util';
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import {
@@ -60,6 +65,7 @@ import {
 import { createHash } from 'crypto';
 
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
+import { SubscriptionFiscalAlertsService } from './subscription-fiscal-alerts.service';
 import { EncryptionService } from '../../../../common/services/encryption.service';
 import { TechnicalKeyVaultService } from '../../../../common/services/technical-key-vault.service';
 import { S3Service } from '../../../../common/services/s3.service';
@@ -613,6 +619,12 @@ export class SubscriptionFiscalService {
     // Cartera de la factura (pagos, saldo, estado de cobro) para el detalle.
     // El servicio de pagos NO depende de este: sin ciclo de inyección.
     private readonly platformPayments: PlatformInvoicePaymentsService,
+    // Solo observabilidad: alertas en `platform_alerts` cuando una factura de
+    // suscripción se salta, falla o agota reintentos, o cuando la entidad
+    // fiscal derivada no es la configurada. Opcional para no romper los specs
+    // que construyen el servicio por posición.
+    @Optional()
+    private readonly fiscalAlerts?: SubscriptionFiscalAlertsService,
   ) {}
 
   async getStatus() {
@@ -1746,6 +1758,11 @@ export class SubscriptionFiscalService {
         source: opts.source ?? 'auto',
         manual: opts.manual ?? false,
       });
+      this.fiscalAlerts?.invoiceSkipped({
+        invoiceId,
+        reason: 'subscription_fiscal_billing_disabled',
+        source: opts.source ?? 'auto',
+      });
       return {
         skipped: true,
         reason: 'subscription_fiscal_billing_disabled',
@@ -1758,6 +1775,11 @@ export class SubscriptionFiscalService {
         subscription_invoice_id: invoiceId,
         source: opts.source ?? 'auto',
         manual: opts.manual ?? false,
+      });
+      this.fiscalAlerts?.invoiceSkipped({
+        invoiceId,
+        reason: 'subscription_fiscal_auto_issue_disabled',
+        source: opts.source ?? 'auto',
       });
       return {
         skipped: true,
@@ -1800,6 +1822,13 @@ export class SubscriptionFiscalService {
       this.logger.warn(
         `Subscription fiscal issue skipped invoice=${invoiceId} source=${opts.source ?? 'auto'}: subscription_customer_fiscal_data_incomplete (missing=${missing.join(', ')})`,
       );
+      this.fiscalAlerts?.invoiceSkipped({
+        invoiceId,
+        reason: 'subscription_customer_fiscal_data_incomplete',
+        organizationId: detail.organization_id,
+        detail: `Faltan: ${missing.join(', ')}`,
+        source: opts.source ?? 'auto',
+      });
       return {
         skipped: true,
         reason: 'subscription_customer_fiscal_data_incomplete',
@@ -1861,6 +1890,12 @@ export class SubscriptionFiscalService {
           .map((b) => b.code)
           .join(', ')})`,
       );
+      this.fiscalAlerts?.invoiceSkipped({
+        invoiceId,
+        reason: 'prevalidation_failed',
+        detail: `Bloqueos: ${readiness.blockers.map((b) => b.code).join(', ')}`,
+        source: opts.source ?? 'auto',
+      });
       return {
         skipped: true,
         reason: 'prevalidation_failed',
@@ -1926,9 +1961,23 @@ export class SubscriptionFiscalService {
       );
     }
 
-    return this.prisma.withoutScope().fiscal_transmissions.findUnique({
-      where: { id: transmission.id },
-    });
+    const finalTransmission = await this.prisma
+      .withoutScope()
+      .fiscal_transmissions.findUnique({
+        where: { id: transmission.id },
+      });
+    // Rechazo de la DIAN o error de envío: la factura sigue sin emitir.
+    const finalStatus = finalTransmission?.transmission_status;
+    if (finalStatus === 'rejected' || finalStatus === 'error') {
+      this.fiscalAlerts?.emissionFailed({
+        invoiceId,
+        reason: finalStatus,
+        error: finalTransmission?.error_message ?? null,
+        transmissionId: transmission.id,
+        source: opts.source ?? 'auto',
+      });
+    }
+    return finalTransmission;
   }
 
   /**
@@ -4205,8 +4254,17 @@ export class SubscriptionFiscalService {
             retry_count: { gte: MAX_RETRIES },
             transmission_status: { notIn: ['accepted', 'cancelled'] },
           },
-          select: { source_id: true },
+          select: { source_id: true, retry_count: true },
         });
+        // Sin reintento posible: queda pagada sin factura hasta que alguien
+        // la emita a mano. Antes solo quedaba en el log.
+        for (const t of exhausted) {
+          this.fiscalAlerts?.retryExhausted({
+            invoiceId: t.source_id,
+            retryCount: t.retry_count,
+            maxRetries: MAX_RETRIES,
+          });
+        }
         const exhaustedSet = new Set(exhausted.map((t) => t.source_id));
         const filtered = rows.filter((r) => !exhaustedSet.has(r.id));
         rows.length = 0;
@@ -4304,6 +4362,12 @@ export class SubscriptionFiscalService {
               error instanceof Error ? error.message : String(error)
             }`,
           );
+          this.fiscalAlerts?.emissionFailed({
+            invoiceId: id,
+            reason: 'exception',
+            error: error instanceof Error ? error.message : String(error),
+            source: 'sweep',
+          });
           const isVendixEx = error && typeof error === 'object' && 'code' in error;
           if (!isFailedEntryCapped) {
             result.failed.push({
@@ -5659,6 +5723,28 @@ export class SubscriptionFiscalService {
           `pero la entidad derivada es ${derived.accounting_entity_id}. Se usa la derivada: es la única que ` +
           `el cliente Prisma scopeado resuelve.`,
       );
+      // No en silencio: así quedó la plataforma el 18-nov-2026 (derivada 18,
+      // configurada 95) y la resolución de facturación «dejó de existir».
+      // Sigue operando con la derivada; solo se avisa.
+      this.fiscalAlerts?.platformEntityMismatch({
+        configuredEntityId: value.accounting_entity_id,
+        derivedEntityId: derived.accounting_entity_id,
+        platformOrganizationId: derived.platform_organization_id,
+      });
+    } else if (
+      !derived.accounting_entity_id &&
+      (value.is_enabled === true || !!value.accounting_entity_id)
+    ) {
+      // Facturación configurada pero la entidad no se deriva: tampoco en
+      // silencio. Sin configuración (entorno sin arrancar) no se alerta.
+      this.fiscalAlerts?.platformEntityMismatch({
+        configuredEntityId: value.accounting_entity_id ?? null,
+        derivedEntityId: null,
+        platformOrganizationId:
+          derived.platform_organization_id ??
+          value.platform_organization_id ??
+          null,
+      });
     }
 
     return {
