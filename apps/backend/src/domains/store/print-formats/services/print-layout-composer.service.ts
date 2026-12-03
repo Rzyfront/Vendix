@@ -1618,6 +1618,9 @@ export class PrintLayoutComposerService {
       mode === 'tokenized' || courierName
         ? `<div class="dt-dispatched-by" data-element-id="f_courier" data-section-id="sec_footer" data-token="custom_variables.courier_name">Despachado por:${courierHtml}</div>`
         : '';
+    // QUI-1022 — ruta y placa del transportador (solo dispatch_ticket las
+    // publica); sin ruta la salida queda idéntica a la histórica.
+    const routeLine = this.renderDispatchRouteLine(data, mode);
 
     // Leyenda no fiscal fija del tiquete POS (espejo `courier_name`): solo
     // `pos_sale_ticket` publica `document.non_fiscal_disclaimer`, así que
@@ -1643,10 +1646,36 @@ export class PrintLayoutComposerService {
     return `
       <div class="print-section section-footer" data-section-id="sec_footer">
         ${showMsg ? `<div class="footer-msg" data-element-id="f_msg" data-section-id="sec_footer" data-token="receipts.receipt_footer">${msgVal}</div>` : ''}
-        ${extraFooter}${courierLine ? `\n        ${courierLine}` : ''}${legendLine ? `\n        ${legendLine}` : ''}
+        ${extraFooter}${courierLine ? `\n        ${courierLine}` : ''}${routeLine ? `\n        ${routeLine}` : ''}${legendLine ? `\n        ${legendLine}` : ''}
         ${showPowered ? `<div class="powered-by" data-element-id="f_powered" data-section-id="sec_footer" data-token="system.powered_by">${poweredVal}</div>` : ''}
       </div>
     `;
+  }
+
+  /**
+   * QUI-1022 — "Ruta: <n> · Placa: <p>" del tiquete de despacho, desde
+   * `custom_variables.route_number` / `vehicle_plate` (mismo resolvedor que la
+   * remisión). Vacío cuando no llega ninguno de los dos: ningún otro formato
+   * ni tiquete sin ruta cambia un byte.
+   */
+  private renderDispatchRouteLine(
+    data: StandardPrintDataModel,
+    mode: 'dummy' | 'tokenized',
+  ): string {
+    const vars = (data.custom_variables as any) || {};
+    const clean = (v: unknown): string =>
+      typeof v === 'string' ? v.trim() : '';
+    const route = clean(vars.route_number);
+    const plate = clean(vars.vehicle_plate);
+    if (!route && !plate) return '';
+    const value = (path: string, token: string, raw: string): string =>
+      mode === 'tokenized'
+        ? `<span class="vendix-token-pill" data-token="custom_variables.${path}">{{ ${token} }}</span>`
+        : this.compiler.escapeHtml(raw);
+    const parts: string[] = [];
+    if (route) parts.push(`Ruta: ${value('route_number', 'route_number', route)}`);
+    if (plate) parts.push(`Placa: ${value('vehicle_plate', 'vehicle_plate', plate)}`);
+    return `<div class="dt-dispatch-route" data-element-id="f_route" data-section-id="sec_footer" data-token="custom_variables.route_number">${parts.join(' · ')}</div>`;
   }
 
   private renderDispatchTicketSection(
@@ -1735,9 +1764,11 @@ export class PrintLayoutComposerService {
           ? ` ${this.compiler.escapeHtml(courierName)}`
           : '';
 
+    const routeLine = this.renderDispatchRouteLine(data, mode);
+
     const footer = `
       <div class="dt-footer">
-        <div class="dt-dispatched-by">Despachado por:${courierHtml}</div>
+        <div class="dt-dispatched-by">Despachado por:${courierHtml}</div>${routeLine ? `\n        ${routeLine}` : ''}
         <div class="dt-signature"></div>
         <div class="dt-powered">Generado por Vendix</div>
       </div>

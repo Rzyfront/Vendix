@@ -6,6 +6,7 @@
 // environments (ts-node-watch, swc, tsc, esbuild). Mirrors the pattern in
 // dispatch-routes/route-flow/pdf-export.service.ts.
 import * as PDFKitNs from 'pdfkit';
+import { DispatchTransporter } from '../utils/dispatch-transporter.util';
 const PDFDocument: typeof import('pdfkit') =
   ((PDFKitNs as unknown as { default?: typeof import('pdfkit') }).default ??
     PDFKitNs) as typeof import('pdfkit');
@@ -23,11 +24,8 @@ export interface DispatchNotePdfItem {
   total_price: number;
 }
 
-export interface DispatchNoteTransporter {
-  route_number: string;
-  vehicle_plate?: string | null;
-  driver_name?: string | null;
-}
+// QUI-1022 — shape owned by the shared resolver (also used by the ticket).
+export type DispatchNoteTransporter = DispatchTransporter;
 
 export interface DispatchNotePdfData {
   // Documento
