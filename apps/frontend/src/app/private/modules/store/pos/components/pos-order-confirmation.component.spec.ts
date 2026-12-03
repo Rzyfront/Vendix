@@ -767,6 +767,53 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     expect(component.derivedOrderTax()).toBe(0);
   });
 
+  it('QUI-1080 — la línea pesada en g con precio por kg muestra «300 g x $25.000/kg»', () => {
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('orderData', {
+      id: 3003,
+      order_number: 'ORD-3003',
+      state: 'completed',
+      payment_status: 'paid',
+      grand_total: 13500,
+      subtotal: 13500,
+      items: [
+        // Lo que arma el POS al cobrar desde el carrito (`pos.component`).
+        {
+          id: 1,
+          product_name: 'Carne de res',
+          quantity: 300,
+          unit_price: 25000,
+          total_price: 7500,
+          sale_unit_code: 'g',
+          sale_quantity: 300,
+          price_unit_code: 'kg',
+        },
+        { id: 2, product_name: 'Gaseosa', quantity: 2, unit_price: 3000, total_price: 6000 },
+      ],
+    });
+    fixture.detectChanges();
+
+    const [carne, gaseosa] = component.derivedOrderItems();
+    expect(carne.saleUnitCode).toBe('g');
+    expect(carne.saleQuantity).toBe(300);
+    expect(carne.priceUnitCode).toBe('kg');
+    // El cobro no cambia: precio, cantidad y total son los mismos.
+    expect(carne.quantity).toBe(300);
+    expect(carne.unitPrice).toBe(25000);
+    expect(carne.totalPrice).toBe(7500);
+
+    const details = Array.from(
+      fixture.nativeElement.querySelectorAll('.confirm-item-detail') as NodeListOf<HTMLElement>,
+    ).map((el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim());
+    expect(details[0]).toContain('300 g x');
+    expect(details[0]).toContain('/kg');
+    expect(details[0]).not.toContain('/g');
+    // Producto por unidad: igual que antes.
+    expect(gaseosa.saleUnitCode ?? null).toBeNull();
+    expect(details[1]).toMatch(/^2x /);
+    expect(details[1]).not.toContain('/');
+  });
+
   it('QUI-844 — Despachar con todo habilitado abre el selector', () => {
     component.orderId = '1001';
     fixture.detectChanges();

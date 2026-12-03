@@ -779,7 +779,8 @@ export class PosTicketService {
       const unitSuffix = isWeightItem
         ? '/' + (item.weight_unit || 'kg')
         : isSaleUnitItem
-          ? '/' + saleUnitCode
+          ? // QUI-1080 — la unidad del precio ($25.000/kg), no la pesada (g).
+            '/' + (item.priceUnitCode || saleUnitCode)
           : '';
       const qtyDisplay = isWeightItem
         ? `${item.weight} ${item.weight_unit || 'kg'}`

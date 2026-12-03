@@ -194,6 +194,29 @@ describe('line-units.util', () => {
       expect(formatSaleQuantity(linea)).toBe('3 m');
     });
 
+    it('QUI-1080: pesado en g con stock en g (factor 1) se muestra «300 g», no «300»', () => {
+      // Principal kg ($25.000/kg), g como adicional y stock en g: la unidad
+      // elegida coincide con la de stock y el factor es 1, pero el cajero
+      // capturó gramos y el precio va por kilo.
+      const linea = {
+        quantity: 300,
+        sale_unit_code: 'g',
+        stock_units_per_sale_unit: 1,
+        price_unit_code: 'kg',
+        price_unit_quantity: 1000,
+      };
+
+      expect(isSaleUnitLine(linea)).toBe(true);
+      expect(formatSaleQuantity(linea)).toBe('300 g');
+    });
+
+    it('QUI-1080: una línea por unidad (sin unidad de venta) no cambia', () => {
+      const linea = { quantity: 2 };
+
+      expect(isSaleUnitLine(linea)).toBe(false);
+      expect(formatSaleQuantity(linea)).toBe('2');
+    });
+
     it('muestra el peso con su unidad en la línea de peso, no la cantidad', () => {
       // El separador decimal lo pone el locale del navegador que corre la
       // suite, así que se afirma la forma y no el carácter.

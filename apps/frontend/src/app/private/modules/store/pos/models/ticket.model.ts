@@ -20,6 +20,11 @@ export interface TicketItem {
    */
   saleUnitCode?: string | null;
   saleQuantity?: number | null;
+  /**
+   * QUI-1080 — unidad en la que está expresado el precio ("kg" aunque la
+   * línea se pesara en "g"). Ausente = se usa `saleUnitCode` (histórico).
+   */
+  priceUnitCode?: string | null;
   serials?: string[];
   /**
    * QUI-653 — la línea se empaca y el cliente se la lleva, aunque pertenezca al

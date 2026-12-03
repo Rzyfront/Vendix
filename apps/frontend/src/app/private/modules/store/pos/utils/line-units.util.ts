@@ -138,12 +138,20 @@ export function resolveSaleQuantity(item: LineUnitsInput): number {
   return factor > 1 ? quantity / factor : quantity;
 }
 
-/** `true` cuando la línea se capturó en una unidad de venta distinta a la mínima. */
+/**
+ * `true` cuando la línea se capturó en una unidad de venta y debe mostrarse en
+ * ella ("3 m", "300 g") en vez de como un número suelto.
+ *
+ * QUI-1080 — basta con que la línea anote su unidad: el carrito solo la anota
+ * cuando hay conversión real (`pos-cart.service`, `annotateSaleUnit`). Exigir
+ * factor > 1 dejaba fuera pesar en gramos con stock en gramos y precio por
+ * kilo (factor 1): el carrito, el cobro y el tiquete decían "300" sin unidad.
+ */
 export function isSaleUnitLine(item: LineUnitsInput): boolean {
   return (
     !item.is_weight_product &&
     !!item.sale_unit_code &&
-    Number(item.stock_units_per_sale_unit ?? 1) > 1
+    Number(item.stock_units_per_sale_unit ?? 1) > 0
   );
 }
 
