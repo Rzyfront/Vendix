@@ -418,6 +418,38 @@ describe('PlatformAlertService', () => {
     expect(send.mock.calls[1][1]).toEqual({ replyToMessageId: '555' });
   });
 
+  it('fiscal (condición persistente): no se cierra por silencio; mientras siga hay una sola alerta y un solo ticket', async () => {
+    const service = build();
+    const fiscal = () => ({
+      source: 'fiscal' as const,
+      process: 'Facturación electrónica de suscripciones',
+      errorType: 'platform_fiscal_entity_mismatch',
+      severity: 'critical' as const,
+      title: 'Entidad fiscal de plataforma inconsistente: configurada 95, derivada 18',
+      groupKey: 'fiscal|platform_entity_mismatch|95|18',
+      organizationId: 1,
+      storeId: null,
+    });
+    service.capture(fiscal());
+    await service.flush();
+    expect(report).toHaveBeenCalledTimes(1);
+
+    // 6 h sin repetirse (por encima de los 30 min del cierre por silencio).
+    await service.sweepOpenAlerts(new Date(Date.now() + 6 * 60 * 60_000));
+    expect(prisma.rows[0]).toMatchObject({ status: 'open', resolution: null });
+
+    service.capture(fiscal());
+    await service.flush();
+    expect(prisma.rows).toHaveLength(1);
+    expect(prisma.rows[0].occurrences).toBe(2);
+    expect(report).toHaveBeenCalledTimes(1);
+
+    // Se cierra cuando soporte cierra el ticket.
+    prisma.tickets.get('INC-TEST-1')!.status = 'RESOLVED';
+    await service.sweepOpenAlerts();
+    expect(prisma.rows[0]).toMatchObject({ status: 'resolved', resolution: 'ticket_closed' });
+  });
+
   it('se cierra cuando soporte resuelve su ticket, y una nueva falla abre otro episodio', async () => {
     const service = build();
     service.captureHttpFailure(http500());

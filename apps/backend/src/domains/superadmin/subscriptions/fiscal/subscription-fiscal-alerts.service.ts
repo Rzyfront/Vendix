@@ -24,15 +24,17 @@ const SKIP_REASON_LABELS: Record<SubscriptionInvoiceSkipReason, string> = {
 };
 
 /**
- * Los dos primeros son configuración (en staging se apagan a propósito): leve.
- * Los demás dejan una venta pagada sin factura y nadie la reintenta: grave
- * (ticket y correo a soporte por el bot de monitoreo).
+ * Grave (ticket y correo a soporte por el bot de monitoreo): la venta queda
+ * pagada sin factura electrónica y nadie la reintenta. Eso incluye el área
+ * fiscal de suscripciones apagada. Solo la emisión automática apagada queda
+ * leve: es el modo manual elegido por el operador (la factura se emite a mano
+ * desde Súper Admin).
  */
 const SKIP_REASON_SEVERITY: Record<
   SubscriptionInvoiceSkipReason,
   PlatformAlertSeverity
 > = {
-  subscription_fiscal_billing_disabled: 'warning',
+  subscription_fiscal_billing_disabled: 'critical',
   subscription_fiscal_auto_issue_disabled: 'warning',
   subscription_customer_fiscal_data_incomplete: 'critical',
   prevalidation_failed: 'critical',
@@ -40,11 +42,20 @@ const SKIP_REASON_SEVERITY: Record<
 
 /**
  * Misma combinación (factura+motivo, o configurada+derivada) no se vuelve a
- * capturar en este proceso antes de esta ventana. La alerta abierta ya agrupa
- * por `groupKey` en `platform_alerts`; esto evita además martillar el búfer
+ * capturar en este proceso antes de esta ventana: evita martillar el búfer
  * desde `getSettings()`, que corre en casi todas las lecturas fiscales.
+ *
+ * La deduplicación real es por condición activa: el episodio agrupa por
+ * `groupKey` y las alertas `fiscal` no se cierran por silencio
+ * (`PlatformAlertService.sweepOpenAlerts`), así que mientras la condición siga
+ * hay una sola alerta y un solo ticket; cada captura suma ocurrencias. La
+ * ventana queda además por debajo del cierre por silencio por defecto
+ * (`MONITOR_RESOLVE_AFTER_MINUTES`, 30 min).
  */
-export const FISCAL_ALERT_THROTTLE_MS = 6 * 60 * 60 * 1000;
+export const FISCAL_ALERT_THROTTLE_MS = 10 * 60 * 1000;
+
+/** Tope del mapa de última captura por proceso: purga las entradas vencidas. */
+const THROTTLE_MAP_MAX_ENTRIES = 1000;
 
 const PROCESS = 'Facturación electrónica de suscripciones';
 const MODULE = 'Súper Admin · Facturación de plataforma';
@@ -129,7 +140,11 @@ export class SubscriptionFiscalAlertsService {
     });
   }
 
-  /** La emisión lanzó, la DIAN rechazó o el envío quedó en error. */
+  /**
+   * La emisión lanzó (p. ej. «No existe la resolución…»), la DIAN rechazó o
+   * el envío quedó en error. Grave: la venta queda pagada sin factura
+   * electrónica y el barrido de reintentos es manual.
+   */
   emissionFailed(input: {
     invoiceId: number;
     reason: string;
@@ -140,7 +155,7 @@ export class SubscriptionFiscalAlertsService {
     this.capture({
       groupKey: ['fiscal', 'subscription_invoice', input.invoiceId, 'failed', input.reason].join('|'),
       errorType: `subscription_invoice_emission_failed:${input.reason}`,
-      severity: 'warning',
+      severity: 'critical',
       title: `Falló la factura electrónica de la suscripción #${input.invoiceId} (${input.reason})`,
       message: input.error ?? null,
       details: {
@@ -193,6 +208,11 @@ export class SubscriptionFiscalAlertsService {
       const now = Date.now();
       const last = this.lastCapturedAt.get(input.groupKey);
       if (last !== undefined && now - last < FISCAL_ALERT_THROTTLE_MS) return;
+      if (this.lastCapturedAt.size >= THROTTLE_MAP_MAX_ENTRIES) {
+        for (const [key, at] of this.lastCapturedAt) {
+          if (now - at >= FISCAL_ALERT_THROTTLE_MS) this.lastCapturedAt.delete(key);
+        }
+      }
       this.lastCapturedAt.set(input.groupKey, now);
       this.alerts.capture({
         source: 'fiscal',

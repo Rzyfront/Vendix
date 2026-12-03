@@ -1,4 +1,7 @@
-import { SubscriptionFiscalAlertsService } from './subscription-fiscal-alerts.service';
+import {
+  FISCAL_ALERT_THROTTLE_MS,
+  SubscriptionFiscalAlertsService,
+} from './subscription-fiscal-alerts.service';
 import { SubscriptionFiscalListener } from './subscription-fiscal.listener';
 import { SubscriptionFiscalService } from './subscription-fiscal.service';
 
@@ -82,6 +85,42 @@ describe('SubscriptionFiscalAlertsService', () => {
       'fiscal|subscription_invoice|51|failed|exception',
       'fiscal|platform_entity_mismatch|95|18',
     ]);
+  });
+
+  it('la ventana del throttle queda por debajo del cierre por silencio (30 min) y vuelve a capturar al vencer', () => {
+    jest.useFakeTimers({ now: new Date('2026-12-03T10:00:00Z') });
+    try {
+      const { service, events } = alertsWithSpy();
+      const mismatch = {
+        configuredEntityId: 95,
+        derivedEntityId: 18,
+        platformOrganizationId: 1,
+      };
+      expect(FISCAL_ALERT_THROTTLE_MS).toBeLessThan(30 * 60_000);
+
+      service.platformEntityMismatch(mismatch);
+      jest.advanceTimersByTime(FISCAL_ALERT_THROTTLE_MS - 1);
+      service.platformEntityMismatch(mismatch);
+      expect(events()).toHaveLength(1);
+
+      jest.advanceTimersByTime(1);
+      service.platformEntityMismatch(mismatch);
+      expect(events()).toHaveLength(2);
+      expect(events()[1].groupKey).toBe(events()[0].groupKey);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('emisión automática apagada sigue leve (modo manual elegido por el operador)', () => {
+    const { service, events } = alertsWithSpy();
+    service.invoiceSkipped({
+      invoiceId: 52,
+      reason: 'subscription_fiscal_auto_issue_disabled',
+    });
+    expect(events()[0]).toEqual(
+      expect.objectContaining({ severity: 'warning' }),
+    );
   });
 
   it('reintentos agotados es grave', () => {
@@ -243,7 +282,7 @@ describe('SubscriptionFiscalService · facturas de suscripción saltadas o falli
     store_subscription: { store: { organizations: { id: 7 } } },
   };
 
-  it('área fiscal apagada: devuelve el mismo skipped y deja alerta leve', async () => {
+  it('área fiscal apagada: devuelve el mismo skipped y deja alerta grave', async () => {
     const { service: fiscalAlerts, events } = alertsWithSpy();
     const service = buildFiscalService({ fiscalAlerts });
     jest
@@ -258,7 +297,7 @@ describe('SubscriptionFiscalService · facturas de suscripción saltadas o falli
     });
     expect(events()).toEqual([
       expect.objectContaining({
-        severity: 'warning',
+        severity: 'critical',
         groupKey:
           'fiscal|subscription_invoice|50|skipped|subscription_fiscal_billing_disabled',
       }),
@@ -292,7 +331,7 @@ describe('SubscriptionFiscalService · facturas de suscripción saltadas o falli
     ]);
   });
 
-  it('la DIAN rechaza: devuelve la transmisión y deja alerta de emisión fallida', async () => {
+  it('la DIAN rechaza: devuelve la transmisión y deja alerta grave de emisión fallida', async () => {
     const { service: fiscalAlerts, events } = alertsWithSpy();
     const rejected = {
       id: 77,
@@ -336,7 +375,7 @@ describe('SubscriptionFiscalService · facturas de suscripción saltadas o falli
     expect(result).toBe(rejected);
     expect(events()).toEqual([
       expect.objectContaining({
-        severity: 'warning',
+        severity: 'critical',
         errorType: 'subscription_invoice_emission_failed:rejected',
         message: 'FAD06',
         details: expect.objectContaining({ 'Transmisión (id)': 77 }),
@@ -382,7 +421,7 @@ describe('SubscriptionFiscalService · facturas de suscripción saltadas o falli
 });
 
 describe('SubscriptionFiscalListener · fallo no bloqueante con alerta', () => {
-  it('la emisión lanza: no rompe el pago y deja alerta con el error', async () => {
+  it('la emisión lanza («No existe la resolución…»): no rompe el pago y deja alerta grave con el error', async () => {
     const { service: fiscalAlerts, events } = alertsWithSpy();
     const fiscalService = {
       issueForInvoice: jest
@@ -405,6 +444,7 @@ describe('SubscriptionFiscalListener · fallo no bloqueante con alerta', () => {
     expect(events()).toEqual([
       expect.objectContaining({
         source: 'fiscal',
+        severity: 'critical',
         errorType: 'subscription_invoice_emission_failed:exception',
         groupKey: 'fiscal|subscription_invoice|50|failed|exception',
         message: expect.stringContaining('No existe la resolución 12'),
