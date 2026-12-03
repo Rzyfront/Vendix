@@ -1,0 +1,111 @@
+import { AccountingEntryFailureService } from './accounting-entry-failure.service';
+import { RequestContextService } from '../../../../common/context/request-context.service';
+import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
+
+/**
+ * FQ1 · TQ1.1 (C-04) — los fallos de asientos automáticos se leen por tenant.
+ *
+ * Dos organizaciones (10 y 20); la 10 tiene dos tiendas (1 y 2) y un fallo de
+ * la organización sin tienda. La tienda 1 solo ve los suyos y los de su
+ * organización sin tienda; nunca los de la tienda 2 ni los de la org 20.
+ */
+type Row = {
+  id: number;
+  organization_id: number;
+  store_id: number | null;
+  resolved_at: Date | null;
+  created_at: Date;
+};
+
+const ROWS: Row[] = [
+  { id: 1, organization_id: 10, store_id: 1, resolved_at: null, created_at: new Date('2026-12-01') },
+  { id: 2, organization_id: 10, store_id: 2, resolved_at: null, created_at: new Date('2026-12-01') },
+  { id: 3, organization_id: 10, store_id: null, resolved_at: null, created_at: new Date('2026-12-01') },
+  { id: 4, organization_id: 20, store_id: 5, resolved_at: null, created_at: new Date('2026-12-01') },
+  { id: 5, organization_id: 10, store_id: 1, resolved_at: new Date('2026-12-02'), created_at: new Date('2026-12-01') },
+];
+
+/** Evalúa el subconjunto de `where` que usa el servicio. */
+function matches(row: Row, where: Record<string, any>): boolean {
+  return Object.entries(where).every(([key, value]) => {
+    if (key === 'OR') return (value as any[]).some((w) => matches(row, w));
+    return (row as any)[key] === value;
+  });
+}
+
+function buildService() {
+  const table = {
+    findMany: jest.fn(async ({ where }) => ROWS.filter((r) => matches(r, where))),
+    count: jest.fn(async ({ where }) => ROWS.filter((r) => matches(r, where)).length),
+    findFirst: jest.fn(async ({ where }) => ROWS.find((r) => matches(r, where)) ?? null),
+    findUnique: jest.fn(async ({ where }) => ROWS.find((r) => r.id === where.id) ?? null),
+  };
+  const prisma = { withoutScope: () => ({ accounting_entry_failures: table }) };
+  const service = new AccountingEntryFailureService(prisma as any, { add: jest.fn() } as any);
+  return { service, table };
+}
+
+const asStore = <T>(organization_id: number, store_id: number, fn: () => Promise<T>) =>
+  RequestContextService.run(
+    { organization_id, store_id, user_id: 99, is_super_admin: false, is_owner: false },
+    fn,
+  );
+
+describe('AccountingEntryFailureService — aislamiento por tenant (FQ1 TQ1.1)', () => {
+  it('la lista de la tienda 1 trae solo sus fallos y los de su organización sin tienda', async () => {
+    const { service } = buildService();
+    const result = await asStore(10, 1, () => service.listUnresolved(1, 20));
+    expect(result.data.map((r: Row) => r.id).sort()).toEqual([1, 3]);
+    expect(result.total).toBe(2);
+  });
+
+  it('la lista de la tienda 2 no trae los de la tienda 1', async () => {
+    const { service } = buildService();
+    const result = await asStore(10, 2, () => service.listUnresolved());
+    expect(result.data.map((r: Row) => r.id).sort()).toEqual([2, 3]);
+  });
+
+  it('la lista de otra organización no trae nada de la organización 10', async () => {
+    const { service } = buildService();
+    const result = await asStore(20, 5, () => service.listUnresolved());
+    expect(result.data.map((r: Row) => r.id)).toEqual([4]);
+    expect(result.total).toBe(1);
+  });
+
+  it('sin organización en el contexto la lista sale vacía sin consultar', async () => {
+    const { service, table } = buildService();
+    const result = await RequestContextService.run(
+      { is_super_admin: false, is_owner: false },
+      () => service.listUnresolved(),
+    );
+    expect(result).toEqual({ data: [], total: 0, page: 1, limit: 20 });
+    expect(table.findMany).not.toHaveBeenCalled();
+  });
+
+  it('findOneForCurrentTenant devuelve el fallo propio', async () => {
+    const { service } = buildService();
+    const failure = await asStore(10, 1, () => service.findOneForCurrentTenant(1));
+    expect(failure.id).toBe(1);
+  });
+
+  it.each([
+    ['de otra tienda', 2],
+    ['de otra organización', 4],
+    ['inexistente', 999],
+  ])('findOneForCurrentTenant de un fallo %s → 404 en español', async (_label, id) => {
+    const { service } = buildService();
+    const error = await asStore(10, 1, () => service.findOneForCurrentTenant(id)).catch(
+      (e) => e,
+    );
+    expect(error).toBeInstanceOf(VendixHttpException);
+    expect(error.getStatus()).toBe(404);
+    expect(error.errorCode).toBe('ACC_ENTRY_FAILURE_NOT_FOUND');
+    expect(error.getResponse().message).toMatch(/^No encontramos ese asiento/);
+  });
+
+  it('findOne (worker de reintentos, fuera de una petición) conserva la lectura sin tenant', async () => {
+    const { service } = buildService();
+    const failure = await service.findOne(4);
+    expect(failure?.organization_id).toBe(20);
+  });
+});

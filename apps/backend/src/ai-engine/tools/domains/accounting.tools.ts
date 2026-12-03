@@ -2637,7 +2637,10 @@ export function createAccountingTools(
         }
         let failure: any;
         try {
-          failure = await deps.entryFailureService.findOne(failure_id);
+          // FQ1 · TQ1.1 (C-04): solo fallos del tenant de la conversación; un
+          // fallo ajeno lanza 404 y cae en «No existe el fallo».
+          failure =
+            await deps.entryFailureService.findOneForCurrentTenant(failure_id);
         } catch {
           failure = null;
         }
@@ -2681,7 +2684,10 @@ export function createAccountingTools(
         }
         let failure: any;
         try {
-          failure = await deps.entryFailureService.findOne(failure_id);
+          // FQ1 · TQ1.1 (C-04): solo fallos del tenant de la conversación; un
+          // fallo ajeno lanza 404 y cae en «No existe el fallo».
+          failure =
+            await deps.entryFailureService.findOneForCurrentTenant(failure_id);
         } catch {
           failure = null;
         }

@@ -73,6 +73,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       entryFailureService: {
         listUnresolved: jest.fn(),
         findOne: jest.fn(),
+        findOneForCurrentTenant: jest.fn(),
         enqueueRetry: jest.fn(),
       },
       ...overrides,
@@ -1416,7 +1417,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
 
     it('(b) preview + handler happy citan el fallo F-12', async () => {
       const { deps, tools } = buildTools();
-      deps.entryFailureService.findOne.mockResolvedValue(FAILURE);
+      deps.entryFailureService.findOneForCurrentTenant.mockResolvedValue(FAILURE);
       deps.entryFailureService.enqueueRetry.mockResolvedValue(undefined);
 
       const previewResult = await preview(tools, 'retry_entry_failure', {
@@ -1451,7 +1452,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
 
     it('fallo ya resuelto → preview error, enqueue intacto', async () => {
       const { deps, tools } = buildTools();
-      deps.entryFailureService.findOne.mockResolvedValue({
+      deps.entryFailureService.findOneForCurrentTenant.mockResolvedValue({
         ...FAILURE,
         resolved_at: new Date('2026-09-16'),
       });
@@ -1465,6 +1466,26 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       expect(deps.entryFailureService.enqueueRetry).not.toHaveBeenCalled();
     });
 
+    it('FQ1 TQ1.1: fallo de otra tienda u organización → no existe, nada encolado', async () => {
+      const { deps, tools } = buildTools();
+      deps.entryFailureService.findOneForCurrentTenant.mockRejectedValue(
+        new Error('ACC_ENTRY_FAILURE_NOT_FOUND'),
+      );
+
+      const previewResult = await preview(tools, 'retry_entry_failure', {
+        failure_id: 77,
+      });
+      expect(previewResult.status).toBe('error');
+      expect(previewResult.message).toContain('No existe el fallo 77');
+
+      const answer = await run(tools, 'retry_entry_failure', {
+        failure_id: 77,
+      });
+      expect(answer.error).toBe('No existe el fallo 77. No se encoló nada.');
+      expect(deps.entryFailureService.findOne).not.toHaveBeenCalled();
+      expect(deps.entryFailureService.enqueueRetry).not.toHaveBeenCalled();
+    });
+
     it('(a) sad: failure_id inválido no toca services', async () => {
       const { deps, tools } = buildTools();
 
@@ -1474,7 +1495,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
 
       expect(answer.error).toContain('failure_id inválido');
       expect(answer.next_step).toContain('F-12');
-      expect(deps.entryFailureService.findOne).not.toHaveBeenCalled();
+      expect(deps.entryFailureService.findOneForCurrentTenant).not.toHaveBeenCalled();
       expect(deps.entryFailureService.enqueueRetry).not.toHaveBeenCalled();
     });
   });
