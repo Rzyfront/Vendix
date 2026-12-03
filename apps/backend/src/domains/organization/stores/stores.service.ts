@@ -32,6 +32,10 @@ import {
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { StoreSettings } from '../../store/settings/interfaces/store-settings.interface';
 import { StoreBootstrapHelper } from '@common/helpers/store-bootstrap.helper';
+import {
+  assertStoreSlugAvailable,
+  isStoreSlugUniqueViolation,
+} from '@common/helpers/store-slug.helper';
 import { SubscriptionTrialService } from '../../store/subscriptions/services/subscription-trial.service';
 import { StaffProvisioningService } from '@common/services/staff-provisioning.service';
 import { PwaCacheService } from '@common/services/pwa-cache.service';
@@ -341,6 +345,26 @@ export class StoresService {
     const { settings, address, operating_hours, ...storeData } =
       updateStoreDto as any;
 
+    // QUI-1003 — el slug se valida ANTES de cualquier escritura (settings,
+    // dirección) para que un slug inválido o en uso no deje un guardado a
+    // medias. Cambiar el slug sólo toca `stores.slug`: los dominios no se
+    // renombran, crean ni borran (se gestionan aparte en Ajustes → Dominios).
+    let slugChanged = false;
+    if (storeData.slug !== undefined) {
+      const trimmed =
+        typeof storeData.slug === 'string' ? storeData.slug.trim() : '';
+      if (trimmed === existing.slug) {
+        delete storeData.slug;
+      } else {
+        storeData.slug = await assertStoreSlugAvailable(this.prisma.stores, {
+          organization_id: existing.organization_id,
+          store_id: id,
+          slug: storeData.slug,
+        });
+        slugChanged = true;
+      }
+    }
+
     // Update store settings if provided. Mirror `industries` into
     // `settings.general.industries` to keep the JSON mirror in sync with
     // the `stores.industries` column (same pattern as create()).
@@ -430,11 +454,20 @@ export class StoresService {
       storeData.operating_hours = operating_hours;
     }
 
-    const updated = await this.prisma.stores.update({
-      where: { id },
-      data: { ...storeData, updated_at: new Date() },
-      include: { organizations: true, addresses: true, store_settings: true },
-    });
+    let updated;
+    try {
+      updated = await this.prisma.stores.update({
+        where: { id },
+        data: { ...storeData, updated_at: new Date() },
+        include: { organizations: true, addresses: true, store_settings: true },
+      });
+    } catch (error) {
+      // Carrera: otra tienda tomó el slug entre el pre-check y la escritura.
+      if (slugChanged && isStoreSlugUniqueViolation(error)) {
+        throw new VendixHttpException(ErrorCodes.STORE_SLUG_TAKEN);
+      }
+      throw error;
+    }
 
     // `stores.logo_url` alimenta el ícono instalable y `stores.name` el nombre
     // del manifest; ambos se cachean en S3 + Redis y no se re-derivan solos.

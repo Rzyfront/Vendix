@@ -22,6 +22,10 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { RequestContextService } from '@common/context/request-context.service';
 import { S3Service } from '@common/services/s3.service';
 import { S3PathHelper } from '@common/helpers/s3-path.helper';
+import {
+  assertStoreSlugAvailable,
+  isStoreSlugUniqueViolation,
+} from '@common/helpers/store-slug.helper';
 import { PwaCacheService } from '@common/services/pwa-cache.service';
 import { extractS3KeyFromUrl } from '@common/helpers/s3-url.helper';
 import {
@@ -349,6 +353,7 @@ export class SettingsService {
       select: {
         id: true,
         name: true,
+        slug: true,
         logo_url: true,
         store_type: true,
         timezone: true,
@@ -445,6 +450,7 @@ export class SettingsService {
         general: {
           ...defaultSettings.general,
           name: store?.name,
+          slug: store?.slug,
           logo_url: signedStoreLogoUrl,
           store_type: store?.store_type,
           timezone: store?.timezone || defaultSettings.general.timezone,
@@ -468,6 +474,7 @@ export class SettingsService {
       general: {
         ...settings.general,
         name: store?.name,
+        slug: store?.slug,
         logo_url: signedStoreLogoUrl,
         store_type: store?.store_type,
         timezone: store?.timezone || settings.general?.timezone,
@@ -483,6 +490,40 @@ export class SettingsService {
         favicon_url: signedFaviconUrl,
       },
     };
+  }
+
+  /**
+   * QUI-1003 — cambia `stores.slug` de la tienda del contexto. No-op si el
+   * slug no cambió (el formulario General lo envía en cada guardado). La
+   * unicidad es por organización, así que se consulta sin el scope de tienda.
+   */
+  private async updateStoreSlug(store_id: number, requested: unknown) {
+    const store = await this.prisma.stores.findUnique({
+      where: { id: store_id },
+      select: { slug: true, organization_id: true },
+    });
+    if (!store) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    if (typeof requested === 'string' && requested.trim() === store.slug) {
+      return;
+    }
+
+    const slug = await assertStoreSlugAvailable(
+      this.prisma.withoutScope().stores,
+      { organization_id: store.organization_id, store_id, slug: requested },
+    );
+    try {
+      await this.prisma.stores.update({
+        where: { id: store_id },
+        data: { slug },
+      });
+    } catch (error) {
+      if (isStoreSlugUniqueViolation(error)) {
+        throw new VendixHttpException(ErrorCodes.STORE_SLUG_TAKEN);
+      }
+      throw error;
+    }
   }
 
   async updateSettings(
@@ -595,6 +636,19 @@ export class SettingsService {
           ErrorCodes.NOTIFICATION_SOUND_INVALID,
           'El sonido seleccionado no existe o está desactivado.',
         );
+      }
+    }
+
+    // QUI-1003 — el slug vive en `stores.slug`, no en el JSON de settings. Se
+    // valida y se escribe ANTES que el resto (y fuera del try que traga los
+    // errores de la tabla `stores` más abajo) para que un slug inválido o en
+    // uso devuelva un error claro sin guardar nada. Sólo toca `stores.slug`:
+    // no renombra, crea ni borra dominios.
+    if (dto.general && 'slug' in dto.general) {
+      const requestedSlug = dto.general.slug;
+      delete dto.general.slug;
+      if (requestedSlug !== undefined && requestedSlug !== null) {
+        await this.updateStoreSlug(store_id, requestedSlug);
       }
     }
 

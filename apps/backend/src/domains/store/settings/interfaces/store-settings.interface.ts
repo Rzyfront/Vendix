@@ -698,6 +698,8 @@ export interface GeneralSettings {
   tax_included: boolean;
   // Campos de la tabla stores (sincronizados)
   name?: string;
+  /** QUI-1003 — proyección de `stores.slug`; no se persiste en el JSON. */
+  slug?: string;
   // `null` = borrado explícito del logo; `undefined` = no vino en el payload.
   logo_url?: string | null;
   store_type?: 'physical' | 'online' | 'hybrid' | 'popup' | 'kiosko';

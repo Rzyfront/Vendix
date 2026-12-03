@@ -11,6 +11,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ResponseService } from '@common/responses/response.service';
+import { ErrorCodes } from '@common/errors';
 import { StoresService } from './stores.service';
 import {
   CreateStoreDto,
@@ -171,6 +172,14 @@ export class StoresController {
     } catch (error) {
       if (error.message.includes('Store not found')) {
         return this.responseService.notFound('Tienda no encontrada', 'Store');
+      }
+      // QUI-1003 — slug inválido o en uso: llevan su `error_code` y su status;
+      // envolverlos los convertiría en un «Error al actualizar» genérico.
+      if (
+        error?.errorCode === ErrorCodes.STORE_SLUG_TAKEN.code ||
+        error?.errorCode === ErrorCodes.STORE_SLUG_INVALID.code
+      ) {
+        throw error;
       }
       return this.responseService.error(
         'Error al actualizar la tienda',

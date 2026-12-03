@@ -1086,6 +1086,19 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'Store not found',
   },
+  // `stores` es único por (organization_id, slug). Se valida antes de guardar
+  // (pre-check y red de seguridad P2002) para no filtrar un P2002 como 500.
+  STORE_SLUG_TAKEN: {
+    code: 'STORE_SLUG_TAKEN',
+    httpStatus: 409,
+    devMessage: 'Ese slug ya está en uso en otra tienda de la organización.',
+  },
+  STORE_SLUG_INVALID: {
+    code: 'STORE_SLUG_INVALID',
+    httpStatus: 400,
+    devMessage:
+      'El slug solo admite minúsculas, números y guiones, sin guion al inicio ni al final (ej. tienda-central).',
+  },
   ORG_ROLE_001: {
     code: 'ORG_ROLE_001',
     httpStatus: 404,
