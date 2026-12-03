@@ -48,13 +48,12 @@ import {
   isFiscalStageReadFallbackUrl,
   isFiscalStageReady,
   isFiscalStageSetupUrl,
+  FISCAL_MANAGEMENT_PERMISSIONS,
   type FiscalArea,
+  type FiscalSetupRequirement,
   type FiscalStageRouteGate,
 } from '../models/fiscal-status.model';
-import {
-  FISCAL_MANAGEMENT_PERMISSIONS,
-  FISCAL_MANAGEMENT_TRUSTED_ROLES,
-} from '../guards/fiscal-management.guard';
+import { FISCAL_MANAGEMENT_TRUSTED_ROLES } from '../guards/fiscal-management.guard';
 
 /**
  * Terminal garantizado de la cadena de fallback "primer módulo activo".
@@ -764,18 +763,29 @@ export class MenuFilterService {
 
   /**
    * Fiscal setup entries (`fiscalSetupPermissions`): only the owner or a user
-   * holding one of the listed permissions may see them. An entry gated by the
-   * fiscal management permission (the wizard) also trusts the roles of
-   * `fiscalManagementGuard`, the guard of its route.
+   * meeting EVERY requirement may see them (a requirement lists equivalent
+   * alternatives). The fiscal management requirement is also met by the
+   * trusted roles of `fiscalManagementGuard`, the guard of the wizard route.
    */
   private canSeeFiscalSetup(item: MenuItem, hasPermission: (permission: string) => boolean): boolean {
-    const permissions = item.fiscalSetupPermissions;
-    if (!permissions) return true;
-    if (this.authFacade.isOwner() || permissions.some(hasPermission)) return true;
-    return (
-      permissions.some((permission) => FISCAL_MANAGEMENT_PERMISSIONS.includes(permission)) &&
-      this.authFacade.hasAnyRole(FISCAL_MANAGEMENT_TRUSTED_ROLES)
-    );
+    const requirements = item.fiscalSetupPermissions;
+    if (!requirements) return true;
+    return this.meetsFiscalSetupRequirements(requirements, hasPermission);
+  }
+
+  private meetsFiscalSetupRequirements(
+    requirements: readonly FiscalSetupRequirement[],
+    hasPermission: (permission: string) => boolean,
+  ): boolean {
+    if (this.authFacade.isOwner()) return true;
+    return requirements.every((requirement) => {
+      const alternatives: readonly string[] = typeof requirement === 'string' ? [requirement] : requirement;
+      if (alternatives.some(hasPermission)) return true;
+      return (
+        alternatives.some((permission) => FISCAL_MANAGEMENT_PERMISSIONS.includes(permission)) &&
+        this.authFacade.hasAnyRole(FISCAL_MANAGEMENT_TRUSTED_ROLES)
+      );
+    });
   }
 
   /**
@@ -786,11 +796,21 @@ export class MenuFilterService {
    * catalog item `panelUiGuard` diagnoses for `/admin/invoicing/activation`)
    * also accept the raw keys, plus the key of the module they set up: the
    * same key the sidebar entry uses, so the menu and the URL guard agree.
+   * A setup URL applies the gate's `setupPermissions`, the same list as its
+   * sidebar entry, so a user who does not see the entry cannot type its URL.
    */
   private fiscalSetupRawKeys(item: MenuItem, moduleKeys: string[]): string[] {
     if (item.fiscalSetupPermissions) return moduleKeys;
     const gate = item.route ? fiscalStageGateForUrl(item.route) : null;
     if (!gate || !isFiscalStageSetupUrl(gate, item.route!)) return [];
+    if (
+      gate.setupPermissions &&
+      !this.meetsFiscalSetupRequirements(gate.setupPermissions, (permission) =>
+        this.authFacade.hasPermission(permission),
+      )
+    ) {
+      return [];
+    }
     return [...moduleKeys, ...this.resolveKeysForRoute(gate.route)];
   }
 

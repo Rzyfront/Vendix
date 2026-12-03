@@ -3,11 +3,7 @@ import { CanActivateFn, Router } from '@angular/router';
 
 import { AuthFacade } from '../store/auth/auth.facade';
 import { ToastService } from '../../shared/components/toast/toast.service';
-
-export const FISCAL_MANAGEMENT_PERMISSIONS = [
-  'store:settings:fiscal_status:write',
-  'organization:settings:fiscal_status:write',
-];
+import { FISCAL_MANAGEMENT_PERMISSIONS } from '../models/fiscal-status.model';
 
 /**
  * Roles trusted to run the fiscal wizard without the explicit permission.
@@ -26,7 +22,7 @@ export const fiscalManagementGuard: CanActivateFn = () => {
 
   if (
     authFacade.hasAnyRole(FISCAL_MANAGEMENT_TRUSTED_ROLES) ||
-    authFacade.hasAnyPermission(FISCAL_MANAGEMENT_PERMISSIONS)
+    authFacade.hasAnyPermission([...FISCAL_MANAGEMENT_PERMISSIONS])
   ) {
     return true;
   }

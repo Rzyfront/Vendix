@@ -15,7 +15,7 @@ import { IconComponent } from '../icon/icon.component';
 import { BadgeComponent } from '../badge/badge.component';
 import { ToastService } from '../toast/toast.service';
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
-import type { FiscalArea } from '../../../core/models/fiscal-status.model';
+import type { FiscalArea, FiscalSetupRequirement } from '../../../core/models/fiscal-status.model';
 
 const DEFAULT_LOCKED_BADGE = 'ORG';
 const DEFAULT_LOCKED_TOOLTIP = 'Disponible en modo ORGANIZATION';
@@ -116,10 +116,11 @@ export interface MenuItem {
    * filter removes the fiscal keys while the area is not active, which is
    * exactly when a setup entry must show, so its key is read from the raw
    * per-app panel_ui instead (industry, store-wide and store-type ceilings
-   * still apply). Only the owner or a user holding one of these permissions
-   * sees it.
+   * still apply). Only the owner or a user meeting EVERY requirement sees it
+   * (a requirement may list equivalent alternatives); see
+   * `FISCAL_STAGE_ROUTE_GATES.setupPermissions`.
    */
-  fiscalSetupPermissions?: string[];
+  fiscalSetupPermissions?: readonly FiscalSetupRequirement[];
   /**
    * Narrow read-only route used when the fiscal owner cannot access the full
    * module yet. It never enables the emission module or changes fiscal state.

@@ -179,6 +179,22 @@ export type FiscalStageRequirement =
   | { area: FiscalArea | 'any' }
   | { step: FiscalWizardStepId };
 
+/**
+ * Permissions that let a user configure fiscal management (run the wizard,
+ * finalize an area). `fiscalManagementGuard` accepts either of them.
+ */
+export const FISCAL_MANAGEMENT_PERMISSIONS: readonly string[] = [
+  'store:settings:fiscal_status:write',
+  'organization:settings:fiscal_status:write',
+];
+
+/**
+ * One permission requirement of a fiscal setup screen: a permission, or a
+ * list of equivalent alternatives (any of them satisfies it). A screen's
+ * requirements must ALL be satisfied.
+ */
+export type FiscalSetupRequirement = string | readonly string[];
+
 export interface FiscalStageRouteGate {
   /** Route of the sidebar leaf; it also gates every URL below it. */
   route: string;
@@ -189,6 +205,12 @@ export interface FiscalStageRouteGate {
    * the screens the wizard sends the owner to).
    */
   setupRoutes?: string[];
+  /**
+   * What a non-owner needs to configure the stage: every requirement must be
+   * met. Shared by the sidebar setup entry and its URLs, so the menu and
+   * `panelUiGuard` never disagree.
+   */
+  setupPermissions?: readonly FiscalSetupRequirement[];
   /** Read-only surface a permissioned reader keeps while the stage is missing. */
   readFallback?: { permission: string; route: string };
 }
@@ -205,6 +227,8 @@ export const FISCAL_STAGE_ROUTE_GATES: readonly FiscalStageRouteGate[] = [
     route: '/admin/fiscal',
     requires: { area: 'any' },
     setupRoutes: ['/admin/fiscal/wizard', '/admin/fiscal/activation'],
+    // Same rule as `fiscalManagementGuard`, the guard of the wizard route.
+    setupPermissions: [FISCAL_MANAGEMENT_PERMISSIONS],
   },
   { route: '/admin/taxes', requires: { step: 'default_taxes' } },
   {
@@ -215,6 +239,9 @@ export const FISCAL_STAGE_ROUTE_GATES: readonly FiscalStageRouteGate[] = [
       '/admin/invoicing/dian-config',
       '/admin/invoicing/resolutions',
     ],
+    // The activation screen saves through `invoicing:write` (dian-config) and
+    // reads/finalizes the area through the fiscal status endpoints.
+    setupPermissions: ['invoicing:write', FISCAL_MANAGEMENT_PERMISSIONS],
     readFallback: {
       permission: 'invoicing:received:read',
       route: '/admin/invoicing/received-documents',
@@ -234,6 +261,11 @@ export function fiscalStageGateForRoute(
 ): FiscalStageRouteGate | null {
   if (!route) return null;
   return FISCAL_STAGE_ROUTE_GATES.find((gate) => gate.route === route) ?? null;
+}
+
+/** Setup requirements of the gate on `route` (empty when it has none). */
+export function fiscalSetupPermissionsFor(route: string): readonly FiscalSetupRequirement[] {
+  return fiscalStageGateForRoute(route)?.setupPermissions ?? [];
 }
 
 /** Gate covering a URL (query and fragment ignored), or null. */

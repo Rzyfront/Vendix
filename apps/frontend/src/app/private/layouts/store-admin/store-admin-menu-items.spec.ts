@@ -279,15 +279,51 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
       setFiscal(fiscalStatus({}));
       expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos']);
 
+      // The activation screen needs invoicing:write (dian-config) AND the
+      // fiscal status permission (wizard status, finalize): one alone 403s.
       permissions$.next(['invoicing:write']);
       setFiscal(fiscalStatus({}));
-      expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos', 'Activar facturación electrónica']);
+      expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos']);
 
-      // The activation screen calls invoicing:read/write endpoints: the fiscal
-      // status permission alone only opens the wizard.
       permissions$.next(['store:settings:fiscal_status:write']);
       setFiscal(fiscalStatus({}));
       expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos', 'Asistente fiscal']);
+
+      permissions$.next(['invoicing:write', 'store:settings:fiscal_status:write']);
+      setFiscal(fiscalStatus({}));
+      expect(childLabels(await filtered(), 'Finanzas')).toEqual([
+        'Gastos',
+        'Asistente fiscal',
+        'Activar facturación electrónica',
+      ]);
+    });
+
+    it('el permiso fiscal de organización equivale al de tienda (igual que fiscalManagementGuard)', async () => {
+      owner = false;
+      roles = [];
+      permissions$.next(['organization:settings:fiscal_status:write']);
+      setFiscal(fiscalStatus({}));
+      expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos', 'Asistente fiscal']);
+
+      permissions$.next(['invoicing:write', 'organization:settings:fiscal_status:write']);
+      setFiscal(fiscalStatus({}));
+      expect(childLabels(await filtered(), 'Finanzas')).toEqual([
+        'Gastos',
+        'Asistente fiscal',
+        'Activar facturación electrónica',
+      ]);
+    });
+
+    it('un rol de confianza con invoicing:write ve también «Activar facturación electrónica»', async () => {
+      owner = false;
+      roles = ['STORE_OWNER'];
+      permissions$.next(['invoicing:write']);
+      setFiscal(fiscalStatus({}));
+      expect(childLabels(await filtered(), 'Finanzas')).toEqual([
+        'Gastos',
+        'Asistente fiscal',
+        'Activar facturación electrónica',
+      ]);
     });
 
     it('los roles de confianza de fiscalManagementGuard ven «Asistente fiscal» sin el permiso explícito', async () => {
@@ -392,10 +428,10 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
         Promise.resolve(panelUiGuard({} as any, { url } as any) as Promise<boolean>),
       );
 
-    it('no dueño con invoicing:write y facturación INACTIVE abre /admin/invoicing/activation', async () => {
+    it('no dueño con invoicing:write y el permiso fiscal, facturación INACTIVE, abre /admin/invoicing/activation', async () => {
       owner = false;
       roles = [];
-      permissions$.next(['invoicing:write']);
+      permissions$.next(['invoicing:write', 'store:settings:fiscal_status:write']);
       setFiscal(fiscalStatus({}));
       expect(childLabels(await filtered(), 'Finanzas')).toContain('Activar facturación electrónica');
 
@@ -432,10 +468,42 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
       }
     });
 
-    it('sin la key de Facturación en su panel, la activación sigue cerrada para el no dueño', async () => {
+    it('no dueño con invoicing en su panel pero sin invoicing:write no abre las pantallas de configuración por URL', async () => {
+      owner = false;
+      roles = [];
+      permissions$.next(['store:settings:fiscal_status:write']);
+      setFiscal(fiscalStatus({}));
+      expect(childLabels(await filtered(), 'Finanzas')).not.toContain('Activar facturación electrónica');
+      for (const url of ['/admin/invoicing/activation', '/admin/invoicing/dian-config', '/admin/invoicing/resolutions']) {
+        expect(await runGuard(url)).withContext(url).toBe(false);
+      }
+    });
+
+    it('no dueño con solo invoicing:write no abre /admin/invoicing/activation (le falta el permiso fiscal)', async () => {
       owner = false;
       roles = [];
       permissions$.next(['invoicing:write']);
+      setFiscal(fiscalStatus({}));
+      expect(await runGuard('/admin/invoicing/activation')).toBe(false);
+    });
+
+    it('facturación activa (Pollo Árabe): un no dueño con invoicing apagado en su panel ya no entra por URL a /admin/invoicing', async () => {
+      owner = false;
+      roles = [];
+      permissions$.next(['invoicing:write', 'store:settings:fiscal_status:write']);
+      setUserKeys(OWNER_KEYS.filter((key) => key !== 'invoicing'));
+      setFiscal(fiscalStatus({ invoicing: { state: 'ACTIVE' } }));
+      expect(childLabels(await filtered(), 'Finanzas')).not.toContain('Facturación');
+      expect(await runGuard('/admin/invoicing')).toBe(false);
+
+      setUserKeys(OWNER_KEYS);
+      expect(await runGuard('/admin/invoicing')).toBe(true);
+    });
+
+    it('sin la key de Facturación en su panel, la activación sigue cerrada para el no dueño', async () => {
+      owner = false;
+      roles = [];
+      permissions$.next(['invoicing:write', 'store:settings:fiscal_status:write']);
       setUserKeys(OWNER_KEYS.filter((key) => key !== 'invoicing'));
       setFiscal(fiscalStatus({}));
       expect(childLabels(await filtered(), 'Finanzas')).not.toContain('Activar facturación electrónica');

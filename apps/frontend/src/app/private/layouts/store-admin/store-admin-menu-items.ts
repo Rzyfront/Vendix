@@ -1,4 +1,5 @@
 import { MenuItem } from '../../../shared/components/sidebar/sidebar.component';
+import { fiscalSetupPermissionsFor } from '../../../core/models/fiscal-status.model';
 
 /**
  * Every possible entry of the STORE_ADMIN sidebar, in render order. A plain
@@ -776,7 +777,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         panelUiKey: 'settings',
         requiredFiscalScope: 'STORE',
         hiddenWhenFiscalAreaActive: 'any',
-        fiscalSetupPermissions: ['store:settings:fiscal_status:write'],
+        fiscalSetupPermissions: fiscalSetupPermissionsFor('/admin/fiscal'),
       },
       {
         label: 'Activar facturación electrónica',
@@ -787,9 +788,9 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         panelUiKey: 'invoicing',
         requiredFiscalScope: 'STORE',
         hiddenWhenFiscalAreaActive: 'invoicing',
-        // The screen reads and saves through `invoicing:read`/`invoicing:write`
-        // endpoints (dian-config): the fiscal status permission alone would 403.
-        fiscalSetupPermissions: ['invoicing:write'],
+        // `invoicing:write` (dian-config) AND the fiscal status permission
+        // (wizard status, finalize): either one alone would 403.
+        fiscalSetupPermissions: fiscalSetupPermissionsFor('/admin/invoicing'),
       },
       {
         label: 'Facturación',
