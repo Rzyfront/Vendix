@@ -5,7 +5,6 @@ import { StoreEditModalComponent } from './store-edit-modal.component';
 import { StoreListItem, StoreType } from '../../interfaces/store.interface';
 import { ToastService } from '../../../../../../shared/components/index';
 import { ImageUploadService } from '../../../../../../shared/services/image-upload.service';
-import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 
 describe('StoreEditModalComponent (QUI-1076)', () => {
   function listItem(overrides: Partial<StoreListItem> = {}): StoreListItem {
@@ -28,7 +27,7 @@ describe('StoreEditModalComponent (QUI-1076)', () => {
           id: 3,
           store_id: 7,
           address_line1: 'Calle 1 #2-3',
-          address_line2: null,
+          address_line2: 'Apto 101',
           city: 'Bogotá',
           state_province: 'Cundinamarca',
           country_code: 'CO',
@@ -53,7 +52,6 @@ describe('StoreEditModalComponent (QUI-1076)', () => {
       imports: [StoreEditModalComponent],
       providers: [
         provideZonelessChangeDetection(),
-        { provide: CurrencyFormatService, useValue: { currencyCode: () => 'COP' } },
         { provide: ImageUploadService, useValue: {} },
         { provide: ToastService, useValue: { error: () => undefined } },
       ],
@@ -91,16 +89,35 @@ describe('StoreEditModalComponent (QUI-1076)', () => {
 
     expect(emitted.status).toBe('active');
     expect(emitted.logoUrl).toBe('stores/7/logo.jpg');
-    expect(emitted.address).toEqual(
-      jasmine.objectContaining({
-        address_line1: 'Calle 1 #2-3',
-        city: 'Bogotá',
-        state_province: 'Cundinamarca',
-        postal_code: '110111',
-        country_code: 'CO',
-        phone_number: '3001234567',
-      }),
-    );
+    expect(emitted.address).toEqual({
+      address_line1: 'Calle 1 #2-3',
+      address_line2: 'Apto 101',
+      city: 'Bogotá',
+      state_province: 'Cundinamarca',
+      postal_code: '110111',
+      country_code: 'CO',
+      phone_number: '3001234567',
+    });
     expect('store_type' in emitted).toBeFalse();
+    expect('settings' in emitted).toBeFalse();
+  });
+
+  it('does not let a phone be saved silently when the store has no street/city', () => {
+    const cmp = setup(listItem({ addresses: [] }));
+    let emitted: unknown;
+    cmp.submit.subscribe((v: unknown) => (emitted = v));
+
+    expect(cmp.editForm.valid).toBeTrue();
+    cmp.editForm.get('phone')?.setValue('3009998877');
+
+    expect(cmp.phoneNeedsAddress()).toBeTrue();
+    expect(cmp.editForm.valid).toBeFalse();
+    cmp.onSubmit();
+    expect(emitted).toBeUndefined();
+
+    cmp.editForm.get('address.street')?.setValue('Calle 9 #8-7');
+    cmp.editForm.get('address.city')?.setValue('Cali');
+    expect(cmp.phoneNeedsAddress()).toBeFalse();
+    expect(cmp.editForm.valid).toBeTrue();
   });
 });

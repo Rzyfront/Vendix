@@ -9,14 +9,15 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
+  AbstractControl,
   FormGroup,
   FormBuilder,
+  ValidationErrors,
   Validators,
   ReactiveFormsModule,
 } from '@angular/forms';
 import {
-  Store,
-  StoreSettings,
+  StoreAddressPayload,
   StoreListItem,
 } from '../../interfaces/store.interface';
 import {
@@ -31,7 +32,18 @@ import {
 import { ImageSourceModalComponent } from '../../../../../../shared/components/image-source-modal/image-source-modal.component';
 import { ImageUploadService } from '../../../../../../shared/services/image-upload.service';
 import { dataUrlToFile } from '../../../../../../shared/utils/data-url.util';
-import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+
+/**
+ * The phone is stored in the primary address, which the backend only upserts
+ * when street and city are present. Block the save instead of silently
+ * dropping the phone (QUI-1076).
+ */
+function phoneRequiresAddress(group: AbstractControl): ValidationErrors | null {
+  const phone = (group.get('phone')?.value || '').trim();
+  const street = (group.get('address.street')?.value || '').trim();
+  const city = (group.get('address.city')?.value || '').trim();
+  return phone && (!street || !city) ? { phoneNeedsAddress: true } : null;
+}
 
 @Component({
   selector: 'app-store-edit-modal',
@@ -87,6 +99,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
               formControlName="phone"
               styleVariant="modern"
               placeholder="+57 (1) 000-0000"
+              [error]="phoneNeedsAddress() ? 'Para guardar el teléfono completa Dirección y Ciudad' : ''"
             ></app-input>
 
             <!-- Status -->
@@ -164,6 +177,16 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
               ></app-input>
             </div>
 
+            <!-- Complement (address_line2) -->
+            <div class="md:col-span-2">
+              <app-input
+                [label]="'Complemento (opcional)'"
+                formControlName="address_line2"
+                styleVariant="modern"
+                placeholder="Oficina 301, Torre A"
+              ></app-input>
+            </div>
+
             <!-- City -->
             <app-input
               [label]="'Ciudad'"
@@ -215,7 +238,6 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
           (clicked)="onSubmit()"
           [disabled]="
             !editForm.valid ||
-            !settingsForm.valid ||
             isSubmitting() ||
             uploadingLogo()
           "
@@ -231,7 +253,6 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
   `,
 })
 export class StoreEditModalComponent {
-  private currencyFormatService = inject(CurrencyFormatService);
   private imageUploadService = inject(ImageUploadService);
   private toastService = inject(ToastService);
   private destroyRef = inject(DestroyRef);
@@ -245,7 +266,6 @@ export class StoreEditModalComponent {
   readonly cancel = output<void>();
 
   editForm: FormGroup;
-  settingsForm: FormGroup;
 
   // Brand assets upload state
   readonly logoModalOpen = signal(false);
@@ -269,6 +289,7 @@ export class StoreEditModalComponent {
       phone: [''],
       address: this.fb.group({
         street: [''],
+        address_line2: [''],
         city: [''],
         state: [''],
         zipCode: [''],
@@ -276,21 +297,11 @@ export class StoreEditModalComponent {
       }),
       status: ['active', Validators.required],
       logoUrl: [''],
-    });
+    }, { validators: phoneRequiresAddress });
+  }
 
-    this.settingsForm = this.fb.group({
-      allowGuestCheckout: [true],
-      requireEmailVerification: [false],
-      enableInventoryTracking: [true],
-      lowStockThreshold: [10],
-      enableTaxCalculation: [true],
-      taxRate: [0],
-      enableShipping: [true],
-      freeShippingThreshold: [0],
-      currency: [this.currencyFormatService.currencyCode() || 'USD'],
-      timezone: ['UTC'],
-      language: ['en'],
-    });
+  phoneNeedsAddress(): boolean {
+    return this.editForm.hasError('phoneNeedsAddress');
   }
 
   ngOnChanges(): void {
@@ -333,6 +344,7 @@ export class StoreEditModalComponent {
         phone: physicalAddr?.phone_number || store.phone || '',
         address: {
           street,
+          address_line2: physicalAddr?.address_line2 || '',
           city,
           state,
           zipCode,
@@ -347,10 +359,6 @@ export class StoreEditModalComponent {
       // El backend persiste keys de S3 y devuelve previews firmados en el
       // listado; aquí mostramos la URL/clave existente como preview inicial.
       this.logoPreview.set(store.logo_url || null);
-
-      if (store.settings) {
-        this.settingsForm.patchValue(store.settings);
-      }
     }
   }
 
@@ -418,17 +426,18 @@ export class StoreEditModalComponent {
   }
 
   onSubmit(): void {
-    if (this.editForm.valid && this.settingsForm.valid) {
+    if (this.editForm.valid) {
       const formVal = this.editForm.value;
       const addrVal = formVal.address;
-      const normalizedAddress = addrVal
+      // Only the keys of StoreAddressPayload, which are what the backend reads.
+      const normalizedAddress: StoreAddressPayload | undefined = addrVal
         ? {
-            ...addrVal,
-            address_line1: (addrVal.street || addrVal.address_line1 || '').trim(),
+            address_line1: (addrVal.street || '').trim(),
+            address_line2: (addrVal.address_line2 || '').trim() || null,
             city: (addrVal.city || '').trim(),
-            state_province: (addrVal.state || addrVal.state_province || '').trim() || null,
-            postal_code: (addrVal.zipCode || addrVal.postal_code || '').trim() || null,
-            country_code: (addrVal.country || addrVal.country_code || 'CO').trim(),
+            state_province: (addrVal.state || '').trim() || null,
+            postal_code: (addrVal.zipCode || '').trim() || null,
+            country_code: (addrVal.country || 'CO').trim(),
             phone_number: (formVal.phone || '').trim() || null,
           }
         : undefined;
@@ -436,7 +445,6 @@ export class StoreEditModalComponent {
       const updatedStore = {
         ...formVal,
         address: normalizedAddress,
-        settings: this.settingsForm.value,
       };
       this.submit.emit(updatedStore);
     }
@@ -444,27 +452,21 @@ export class StoreEditModalComponent {
 
   private resetForm(): void {
     this.editForm.reset();
-    this.settingsForm.reset();
   }
 
   // Getters para validación
   get f() {
     return this.editForm.controls;
   }
-  get sf() {
-    return this.settingsForm.controls;
-  }
 
   // Validación de formulario
-  isFieldInvalid(fieldName: string, formGroup: string = 'edit'): boolean {
-    const form = formGroup === 'edit' ? this.editForm : this.settingsForm;
-    const field = form.get(fieldName);
+  isFieldInvalid(fieldName: string): boolean {
+    const field = this.editForm.get(fieldName);
     return field ? field.invalid && (field.dirty || field.touched) : false;
   }
 
-  getErrorMessage(fieldName: string, formGroup: string = 'edit'): string {
-    const form = formGroup === 'edit' ? this.editForm : this.settingsForm;
-    const field = form.get(fieldName);
+  getErrorMessage(fieldName: string): string {
+    const field = this.editForm.get(fieldName);
 
     if (!field) return '';
 
