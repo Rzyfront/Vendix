@@ -101,6 +101,7 @@ import {
   UpdatePopCartItemRequest,
 } from './interfaces/pop-cart.interface';
 import { POP_USE_UNIFIED_MODAL } from './pop.config';
+import type { PurchaseOrderStatus } from '../interfaces';
 import {
   PopBulkImport,
   PopBulkImportSummary,
@@ -130,6 +131,22 @@ const PAY_OMITTED_ZERO_TOTAL_NOTICE =
   'La orden quedó con total $0: no se registró ningún pago.';
 /** Duración del aviso anterior (el `info` por defecto dura 1,5 s). */
 const PAY_OMITTED_NOTICE_DURATION_MS = 6000;
+
+/**
+ * QUI-1078 — estados de OC que el Punto de Compra no vuelve a cargar al
+ * carrito: ya movieron stock (o no lo harán) y guardar crea una OC nueva.
+ */
+const READ_ONLY_PURCHASE_ORDER_STATUSES: ReadonlySet<PurchaseOrderStatus> = new Set<PurchaseOrderStatus>([
+  'partial',
+  'received',
+  'cancelled',
+]);
+const READ_ONLY_ORDER_MESSAGE =
+  'Esta orden de compra ya fue recibida. Ábrela para consultarla.';
+
+function isReadOnlyPurchaseOrder(status: PurchaseOrderStatus | undefined): boolean {
+  return !!status && READ_ONLY_PURCHASE_ORDER_STATUSES.has(status);
+}
 
 /**
  * POP (Point of Purchase) Main Component
@@ -193,6 +210,7 @@ const PAY_OMITTED_NOTICE_DURATION_MS = 6000;
             <div class="hidden lg:block h-full min-h-0">
               <app-pop-cart
                 class="h-full block"
+                [readOnly]="readOnlyOrder()"
                 (saveDraft)="onSaveAsDraft()"
                 (submitOrder)="onSubmitOrder()"
                 (createAndReceive)="onCreateAndReceive()"
@@ -210,6 +228,7 @@ const PAY_OMITTED_NOTICE_DURATION_MS = 6000;
       <app-pop-mobile-footer
         [cartSummary]="cartSummary()"
         [itemCount]="cartItemCount()"
+        [readOnly]="readOnlyOrder()"
         (viewOrder)="onOpenCartModal()"
         (saveDraft)="onSaveAsDraft()"
         (createOrder)="onSubmitOrder()"
@@ -520,6 +539,14 @@ export class PopComponent implements OnInit, OnDestroy {
   }
 
   orderId?: number;
+
+  /**
+   * QUI-1078 — la OC abierta por `:id` ya no admite una orden nueva (recibida,
+   * recibida parcialmente o cancelada). Bloquea «Borrador», «Crear orden» y
+   * «Crear + Recibir»: guardar siempre crea una OC nueva y sumaría el stock
+   * dos veces.
+   */
+  readonly readOnlyOrder = signal(false);
 
   isMobile = signal(false);
   showCartModal = signal(false);
@@ -2034,6 +2061,7 @@ export class PopComponent implements OnInit, OnDestroy {
   // ============================================================
 
   onSaveAsDraft(): void {
+    if (this.blockIfReadOnlyOrder()) return;
     const state = this.popCartService.currentState;
 
     if (state.items.length === 0) {
@@ -2096,6 +2124,7 @@ export class PopComponent implements OnInit, OnDestroy {
   }
 
   onSubmitOrder(): void {
+    if (this.blockIfReadOnlyOrder()) return;
     const state = this.popCartService.currentState;
 
     if (state.items.length === 0) {
@@ -2114,6 +2143,7 @@ export class PopComponent implements OnInit, OnDestroy {
   }
 
   onCreateAndReceive(): void {
+    if (this.blockIfReadOnlyOrder()) return;
     const state = this.popCartService.currentState;
 
     if (state.items.length === 0) {
@@ -2231,6 +2261,7 @@ export class PopComponent implements OnInit, OnDestroy {
   }
 
   onOrderConfirmed(): void {
+    if (this.blockIfReadOnlyOrder()) return;
     // Punto de entrada real del envío. Un reintento de recepción no crea OC
     // (ya existe), así que no se bloquea.
     if (!this.pendingReceptionOrder()) {
@@ -3733,10 +3764,30 @@ export class PopComponent implements OnInit, OnDestroy {
   // Data Loading
   // ============================================================
 
+  /**
+   * QUI-1078 — avisa y corta cualquier envío mientras la OC abierta sea de
+   * solo lectura. Devuelve `true` si bloqueó.
+   */
+  private blockIfReadOnlyOrder(): boolean {
+    if (!this.readOnlyOrder()) return false;
+    this.toastService.warning(READ_ONLY_ORDER_MESSAGE);
+    return true;
+  }
+
   private loadOrder(orderId: number): void {
     this.purchaseOrdersService.getPurchaseOrderById(orderId).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (response) => {
+        if (response.success && response.data && isReadOnlyPurchaseOrder(response.data.status)) {
+          // QUI-1078 — volcarla al carrito permitía crear una OC duplicada y
+          // recibir el stock otra vez. El carrito no soporta cargar solo lo
+          // pendiente de una parcial, así que también se abre en su detalle.
+          this.readOnlyOrder.set(true);
+          this.toastService.warning(READ_ONLY_ORDER_MESSAGE);
+          this.router.navigate(['/admin/orders/purchase-orders', orderId]);
+          return;
+        }
         if (response.success && response.data) {
+          this.readOnlyOrder.set(false);
           this.popCartService.loadOrder(response.data);
           this.toastService.info('Orden cargada exitosamente');
         } else {
