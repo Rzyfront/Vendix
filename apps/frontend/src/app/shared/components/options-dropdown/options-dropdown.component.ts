@@ -103,6 +103,15 @@ export class OptionsDropdownComponent {
    */
   readonly singleActionAsMenu = input<boolean>(false);
 
+  /**
+   * Opt-in (QUI-853): below 1024 px the panel opens anchored to the left edge
+   * of the triggers. With `panelFit`, when it does not fit to the right inside
+   * the viewport it anchors to the right edge instead, and its width is capped
+   * to the space available. Desktop (>= 1024 px) is unchanged.
+   * `false` (default) keeps the previous anchoring.
+   */
+  readonly panelFit = input<boolean>(false);
+
   /** Emits when filter values change (after debounce) */
   readonly filterChange = output<FilterValues>();
 
@@ -129,6 +138,11 @@ export class OptionsDropdownComponent {
   /** Position for mobile dropdown */
   readonly dropdownTop = signal<number | null>(null);
   readonly dropdownRight = signal<number | null>(null);
+
+  /** `panelFit` result: anchor the open panel to the right edge of the triggers. */
+  readonly panelAlignEnd = signal(false);
+  /** `panelFit` result: max panel width in px, `null` = stylesheet default. */
+  readonly panelMaxWidth = signal<number | null>(null);
 
   /** Check if we're on mobile/tablet */
   get isMobileOrTablet(): boolean {
@@ -301,13 +315,44 @@ export class OptionsDropdownComponent {
   }
 
   toggleActionsDropdown(): void {
+    this.fitPanelToViewport();
     this.isActionsOpen.update((v) => !v);
     this.isFiltersOpen.set(false);
   }
 
   toggleFiltersDropdown(): void {
+    this.fitPanelToViewport();
     this.isFiltersOpen.update((v) => !v);
     this.isActionsOpen.set(false);
+  }
+
+  /**
+   * `panelFit`: measures the triggers against the viewport before opening and
+   * decides the panel anchor and max width. Only below 1024 px, where the
+   * panel is left-anchored with a 14rem minimum width (see the stylesheet).
+   */
+  private fitPanelToViewport(): void {
+    const viewport = typeof window !== 'undefined' ? window.innerWidth : 0;
+    if (!this.panelFit() || viewport === 0 || viewport >= 1024) {
+      this.panelAlignEnd.set(false);
+      this.panelMaxWidth.set(null);
+      return;
+    }
+
+    const margin = 8;
+    const rect = this.dropdownContainer().nativeElement.getBoundingClientRect();
+    const rootFontSize =
+      parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const panelWidth = Math.max(14 * rootFontSize, rect.width);
+    const spaceRight = viewport - rect.left - margin;
+    const alignEnd = spaceRight < panelWidth;
+    // <= 640 px the stylesheet already anchors the panel to the right.
+    const anchoredEnd = alignEnd || viewport <= 640;
+
+    this.panelAlignEnd.set(alignEnd);
+    this.panelMaxWidth.set(
+      Math.max(0, Math.floor(anchoredEnd ? rect.right - margin : spaceRight)),
+    );
   }
 
   closeAllDropdowns(): void {
