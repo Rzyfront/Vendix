@@ -1339,7 +1339,8 @@ Requisitos de diseno:
 - PROHIBIDO renderizar SKUs, IDs, codigos internos o cualquier cadena que parezca identificador de sistema.
 - No inventar precios, descuentos ni claims no incluidos en los datos.
 - No agregar logos de marcas externas ni informacion legal ficticia.
-- Si hay un QR seleccionado (inventario SI), no intentes dibujarlo ni recrearlo; deja una zona limpia para componerlo despues como overlay exacto.
+- Nunca dibujes codigos QR, codigos de barras ni rotulos que apunten a un QR ("escanea aqui", flechas): el unico QR valido es el overlay real que se compone despues.
+- Si hay un QR seleccionado, el inventario indica la esquina y el tamano exactos del overlay: deja esa zona como fondo limpio, sin texto, precio, logo, CTA ni producto.
 - Evitar saturacion visual; dejar margen seguro para recortes de redes.`,
     },
     {
@@ -1446,11 +1447,11 @@ REGLA CRITICA — ASPECT RATIO / FORMATO:
 REGLA CRITICA — INVENTARIO DE RECURSOS:
 - El bloque "Recursos disponibles" usa tres valores por recurso:
   * SI / SELECCIONADO: el usuario lo eligio explicitamente. Puedes pedir que aparezca en el diseño.
-  * DISPONIBLE: el recurso existe y se puede usar aunque el usuario no lo selecciono. Aplica especialmente a QR (de tienda o de productos). Puedes sugerir su uso de forma natural si encaja con el objetivo.
+  * DISPONIBLE: el recurso existe pero el usuario no lo selecciono. Aplica a QR (de tienda o de productos): no se compone en la imagen, asi que el prompt NO debe pedir el QR dentro de la imagen.
   * NO: el recurso no existe ni esta seleccionado. Prohibido mencionarlo o pedir que aparezca.
 - Reglas por recurso:
   * Logo / Slider / Recursos cargados / Imagenes de producto: inventario cerrado estricto. Solo si estan en SI.
-  * QR de la tienda / QR de productos: si estan en SELECCIONADO o DISPONIBLE puedes incorporarlos. Si estan en NO, no los menciones.
+  * QR de la tienda / QR de productos: solo si estan en SELECCIONADO se incorporan (como overlay real). Si estan en DISPONIBLE o NO, el prompt no pide QR en la imagen.
 - Ejemplos prohibidos cuando un recurso es NO:
   * "agrega el logo de la tienda" si "Logo de la tienda: NO".
   * "incluye el QR para escanear" si "QR de la tienda: NO" Y "QR de productos: NO".
@@ -1459,7 +1460,7 @@ REGLA CRITICA — INVENTARIO DE RECURSOS:
 
 OTRAS REGLAS:
 - No inventes descuentos, precios, fechas, claims, marcas externas ni beneficios no proporcionados.
-- Si hay QR (SELECCIONADO o DISPONIBLE), indica que el diseño debe dejar una zona limpia para insertarlo despues como overlay exacto; no pidas que la IA lo redibuje.
+- Si hay QR SELECCIONADO, indica que el diseño debe dejar limpia la zona exacta que describe el bloque QR (esquina inferior derecha) para insertarlo despues como overlay real; no pidas que la IA lo dibuje ni rotulos tipo "escanea aqui" o flechas.
 - Nunca incluyas codigos SKU, identificadores numericos internos ni claves tecnicas en el prompt final.`,
       prompt_template: `Crea una sugerencia de anuncio con este contexto:
 
@@ -1468,7 +1469,7 @@ Branding: {{store_branding}}
 Formato: {{format_label}} ({{size}})
 Brief humano: {{brief}}
 
-Recursos disponibles (3 estados: SI/SELECCIONADO = pedido por el usuario, DISPONIBLE = existe y se puede usar para QR, NO = no usar):
+Recursos disponibles (3 estados: SI/SELECCIONADO = pedido por el usuario, DISPONIBLE = existe pero no va dentro de la imagen, NO = no usar):
 {{available_resources_inventory}}
 
 Productos:
