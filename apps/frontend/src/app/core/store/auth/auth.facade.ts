@@ -620,6 +620,19 @@ export class AuthFacade {
     this.store.dispatch(AuthActions.updateStoreLogo({ logo_url: logoUrl }));
   }
 
+  /**
+   * QUI-1003 — refresca el slug de la tienda en el snapshot de auth tras
+   * editarlo, para que el sidebar lo muestre sin recargar. Con `storeId`, sólo
+   * aplica si es la tienda del snapshot.
+   */
+  updateStoreSlug(slug: string, storeId?: number): void {
+    this.store.dispatch(
+      AuthActions.updateStoreSlug(
+        storeId === undefined ? { slug } : { slug, store_id: storeId },
+      ),
+    );
+  }
+
   patchFiscalStatus(fiscalStatus: any): void {
     const user = this.user();
     if (

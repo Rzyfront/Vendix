@@ -124,6 +124,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   AUTH_VALIDATE_001: 'La validacion de autenticacion fallo.',
   AUTH_DUP_001: 'Ya existe un usuario con este email.',
   USER_USERNAME_TAKEN: 'Ese nombre de usuario ya está en uso.',
+  STORE_SLUG_TAKEN:
+    'Ese slug ya está en uso en otra tienda de la organización. Elige otro.',
+  STORE_SLUG_INVALID:
+    'El slug solo admite minúsculas, números y guiones, sin guion al inicio ni al final (ej. tienda-central).',
   AUTH_PERM_001: 'No tiene permisos para realizar esta accion.',
   BANK_ACCOUNT_NOT_FOUND: 'No se encontro la cuenta bancaria.',
   BANK_ACCOUNT_DUPLICATE: 'Ya existe una cuenta bancaria con ese numero.',

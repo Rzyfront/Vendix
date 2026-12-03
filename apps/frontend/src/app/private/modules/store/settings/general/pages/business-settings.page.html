@@ -28,10 +28,12 @@
       [services]="store.settings().services"
       [panelUi]="store.settings().panel_ui"
       [markTouchedRequest]="store.markTouchedRequest()"
+      [showSlug]="true"
       (settingsChange)="store.onSectionChange('general', $event)"
       (panelUiChange)="store.onSectionChange('panel_ui', $event)"
       (servicesValueChange)="store.setServicesValue($event)"
-      (formValidityChange)="store.setGeneralFormValidity($event)" />
+      (formValidityChange)="store.setGeneralFormValidity($event)"
+      (slugValidityChange)="store.setGeneralSlugValidity($event)" />
   </app-settings-section>
 
   <!-- Módulo Apps: solo el propietario lo enciende -->

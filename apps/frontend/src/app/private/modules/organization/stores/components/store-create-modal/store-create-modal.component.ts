@@ -44,6 +44,7 @@ import {
 } from '../../../../../../shared/constants/industry-modules.constant';
 import { OperatingHoursPickerComponent, OperatingHoursValue } from '../operating-hours-picker/operating-hours-picker.component';
 import { UserSelectComponent } from '../user-select/user-select.component';
+import { generateStoreSlug } from '../../../../../../shared/utils/store-slug.util';
 
 const nonEmptyArray: ValidatorFn = (control) => {
   const v = control.value;
@@ -709,12 +710,7 @@ export class StoreCreateModalComponent implements OnInit {
   }
 
   private generateSlug(name: string): string {
-    return name
-      .toLowerCase()
-      .replace(/[^a-z0-9\s-]/g, '')
-      .replace(/\s+/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-+|-+$/g, '');
+    return generateStoreSlug(name);
   }
 
   setTab(tabId: string): void {

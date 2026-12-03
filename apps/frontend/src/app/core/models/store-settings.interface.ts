@@ -405,6 +405,8 @@ export interface GeneralSettings {
   tax_included: boolean;
   // Campos de la tabla stores
   name?: string;
+  /** QUI-1003 — proyección de `stores.slug` (GET /store/settings). */
+  slug?: string;
   logo_url?: string | null;
   store_type?: 'physical' | 'online' | 'hybrid' | 'popup' | 'kiosko';
   /**

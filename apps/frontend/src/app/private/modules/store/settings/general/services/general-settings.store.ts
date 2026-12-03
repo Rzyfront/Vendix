@@ -349,6 +349,12 @@ export class GeneralSettingsStore {
           // lectura canónica (montaje, post-guardado, post-reset) resincroniza el
           // snapshot. `null` es válido: significa que la tienda quedó sin logo.
           this.authFacade.updateStoreLogo(data.general?.logo_url ?? null);
+
+          // QUI-1003 — lo mismo para el slug que pinta el sidebar: tras guardar
+          // uno nuevo, esta re-lectura lo lleva al snapshot sin recargar.
+          if (data.general?.slug) {
+            this.authFacade.updateStoreSlug(data.general.slug);
+          }
         },
         error: (error) => {
           console.error('Error loading settings:', error);
@@ -486,6 +492,16 @@ export class GeneralSettingsStore {
     this.generalFormValid.set(valid);
   }
 
+  /**
+   * QUI-1003 — validez del slug publicada por el formulario General. `true`
+   * mientras el formulario no la publique (no hay nada que objetar).
+   */
+  private readonly generalSlugValid = signal(true);
+
+  setGeneralSlugValidity(valid: boolean): void {
+    this.generalSlugValid.set(valid);
+  }
+
   async saveAllSettings(): Promise<void> {
     this.isSaving.set(true);
 
@@ -501,7 +517,11 @@ export class GeneralSettingsStore {
     if (this.generalFormValid() === false) {
       this.focusBusinessTabRequest.update((n) => n + 1);
       this.markTouchedRequest.update((n) => n + 1);
-      this.toastService.error('Ingrese la dirección en el apartado de Servicio');
+      this.toastService.error(
+        this.generalSlugValid()
+          ? 'Ingrese la dirección en el apartado de Servicio'
+          : 'Revisa el slug: solo minúsculas, números y guiones (ej. tienda-central).',
+      );
       this.isSaving.set(false);
       return;
     }

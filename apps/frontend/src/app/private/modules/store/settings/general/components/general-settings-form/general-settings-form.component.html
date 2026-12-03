@@ -6,6 +6,12 @@
       <div class="space-y-4">
         <app-input [formControl]="nameControl" type="text" label="Nombre de la Tienda" placeholder="Mi Tienda" size="sm"
         (inputChange)="onFieldChange()"></app-input>
+        @if (showSlug()) {
+          <app-input [formControl]="slugControl" type="text" label="Slug (URL)" placeholder="tienda-central" size="sm"
+          [helperText]="slugHelperText" (inputChange)="onFieldChange()">
+            <app-icon name="link" [size]="16" slot="prefix"></app-icon>
+          </app-input>
+        }
         <app-selector [formControl]="storeTypeControl" label="Tipo de Tienda" [options]="storeTypes"
         (valueChange)="onFieldChange()" size="sm"></app-selector>
       </div>

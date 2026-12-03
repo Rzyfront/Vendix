@@ -32,6 +32,10 @@ import {
 import { ImageSourceModalComponent } from '../../../../../../shared/components/image-source-modal/image-source-modal.component';
 import { ImageUploadService } from '../../../../../../shared/services/image-upload.service';
 import { dataUrlToFile } from '../../../../../../shared/utils/data-url.util';
+import {
+  STORE_SLUG_HELPER_TEXT,
+  storeSlugValidators,
+} from '../../../../../../shared/utils/store-slug.util';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 
 @Component({
@@ -81,6 +85,19 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
               [required]="true"
               [control]="editForm.get('name')"
             ></app-input>
+
+            <!-- Slug (QUI-1003): mismo formato que al crear la tienda -->
+            <app-input
+              [label]="'Slug (URL)'"
+              formControlName="slug"
+              styleVariant="modern"
+              placeholder="tienda-central"
+              [required]="true"
+              [control]="editForm.get('slug')"
+              [helperText]="slugHelperText"
+            >
+              <app-icon name="link" [size]="16" slot="prefix" />
+            </app-input>
 
             <!-- Domain -->
             <app-input
@@ -281,6 +298,8 @@ export class StoreEditModalComponent {
   editForm: FormGroup;
   settingsForm: FormGroup;
 
+  readonly slugHelperText = STORE_SLUG_HELPER_TEXT;
+
   // Brand assets upload state
   readonly logoModalOpen = signal(false);
   readonly logoPreview = signal<string | null>(null);
@@ -296,6 +315,7 @@ export class StoreEditModalComponent {
     this.editForm = this.fb.group({
       id: [''],
       name: ['', [Validators.required, Validators.minLength(2)]],
+      slug: ['', storeSlugValidators],
       description: [''],
       domain: [
         '',
@@ -369,6 +389,7 @@ export class StoreEditModalComponent {
       this.editForm.patchValue({
         id: store.id,
         name: store.name,
+        slug: store.slug || '',
         description: store.description || '',
         domain: store.domain,
         email: store.email,

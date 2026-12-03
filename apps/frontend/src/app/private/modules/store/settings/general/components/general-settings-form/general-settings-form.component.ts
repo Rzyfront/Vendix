@@ -31,6 +31,10 @@ import {
 import { PanelUiModulesEditorComponent } from '../../../../../../../shared/components/panel-ui-modules-editor/panel-ui-modules-editor.component';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import {
+  STORE_SLUG_HELPER_TEXT,
+  storeSlugValidators,
+} from '../../../../../../../shared/utils/store-slug.util';
+import {
   INDUSTRY_METADATA,
   STORE_INDUSTRIES,
   StoreIndustry,
@@ -50,6 +54,8 @@ export interface GeneralSettings {
 
   // Campos de la tabla stores
   name?: string;
+  /** QUI-1003 — `stores.slug`; sólo se edita desde Configuración → General. */
+  slug?: string;
   logo_url?: string | null;
   store_type?: 'physical' | 'online' | 'hybrid' | 'popup' | 'kiosko';
   industries?: StoreIndustry[];
@@ -109,6 +115,23 @@ export class GeneralSettingsForm implements OnInit {
   readonly formValidityChange = output<boolean>();
 
   /**
+   * QUI-1003 — muestra y envía el campo slug. OPCIONAL y apagado por defecto:
+   * el modal de configuración de la organización (`store-configuration-modal`)
+   * guarda por otro endpoint que no escribe `stores.slug`, así que allí el
+   * control queda deshabilitado y fuera de `form.value`. La organización edita
+   * el slug desde su modal de edición de tienda.
+   */
+  readonly showSlug = input(false);
+
+  /**
+   * QUI-1003 — validez del slug, para que el padre explique por qué no guarda
+   * (el aviso genérico de formulario inválido habla de la dirección).
+   */
+  readonly slugValidityChange = output<boolean>();
+
+  readonly slugHelperText = STORE_SLUG_HELPER_TEXT;
+
+  /**
    * Contador que el padre incrementa para pedir que el formulario marque todos
    * sus controles como touched+dirty y así se pinten los mensajes de error.
    *
@@ -150,6 +173,16 @@ export class GeneralSettingsForm implements OnInit {
   });
 
   constructor() {
+    // QUI-1003 — el slug sólo viaja (y valida) donde el padre lo pide.
+    effect(() => {
+      if (this.showSlug()) {
+        this.slugControl.enable({ emitEvent: false });
+      } else {
+        this.slugControl.disable({ emitEvent: false });
+      }
+      this.emitFormValidity();
+    });
+
     // Sync `panelUi()` input → `editorValue()` so the editor sees the
     // resolved store-level state (absent keys are NOT materialized here
     // — the editor treats them as `true` for its own rendering).
@@ -250,6 +283,10 @@ export class GeneralSettingsForm implements OnInit {
   form: FormGroup = new FormGroup({
     // Campos de stores
     name: new FormControl(''),
+    slug: new FormControl(
+      { value: '', disabled: true },
+      { nonNullable: true, validators: storeSlugValidators },
+    ),
     store_type: new FormControl('physical'),
     industries: new FormControl<string[]>(['retail'], { nonNullable: true, validators: [nonEmptyArray] }),
     // Campos de store_settings
@@ -325,6 +362,10 @@ export class GeneralSettingsForm implements OnInit {
     return this.form.get('name') as FormControl<string>;
   }
 
+  get slugControl(): FormControl<string> {
+    return this.form.get('slug') as FormControl<string>;
+  }
+
   get storeTypeControl(): FormControl<string> {
     return this.form.get('store_type') as FormControl<string>;
   }
@@ -387,10 +428,22 @@ export class GeneralSettingsForm implements OnInit {
 
   /** Publica `form.valid` sólo cuando cambió respecto de la última emisión. */
   private emitFormValidity(): void {
+    this.emitSlugValidity();
     const valid = this.form.valid;
     if (this.lastEmittedValidity === valid) return;
     this.lastEmittedValidity = valid;
     this.formValidityChange.emit(valid);
+  }
+
+  /** Última validez del slug emitida (QUI-1003). */
+  private lastEmittedSlugValidity: boolean | null = null;
+
+  /** Un control deshabilitado cuenta como válido: no viaja en el guardado. */
+  private emitSlugValidity(): void {
+    const valid = this.slugControl.disabled || this.slugControl.valid;
+    if (this.lastEmittedSlugValidity === valid) return;
+    this.lastEmittedSlugValidity = valid;
+    this.slugValidityChange.emit(valid);
   }
 
   /**

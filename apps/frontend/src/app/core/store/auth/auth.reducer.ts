@@ -513,6 +513,27 @@ export const authReducer = createReducer(
     return newState;
   }),
 
+  /**
+   * QUI-1003 — parche puntual del slug dentro del snapshot de la tienda, con
+   * la misma persistencia que el logo. No-op sin `user.store`, si el slug no
+   * cambió o si `store_id` apunta a otra tienda.
+   */
+  on(AuthActions.updateStoreSlug, (state, { slug, store_id }) => {
+    const store = (state.user as any)?.store;
+    if (!store || !slug || store.slug === slug) return state;
+    if (store_id !== undefined && store.id !== store_id) return state;
+
+    const newState = {
+      ...state,
+      user: {
+        ...(state.user as any),
+        store: { ...store, slug },
+      },
+    };
+    saveAuthState(newState);
+    return newState;
+  }),
+
   // Update Store Settings
   on(AuthActions.updateStoreSettings, (state, { store_settings }) => {
     const newState = {
