@@ -216,6 +216,9 @@ export class OrderDetailComponent implements OnInit, OnDestroy {
 
   readonly postPurchaseMessage = computed(() => {
     const o = this.order();
+    if (o?.bookings?.some((b) => b.awaiting_store_contact)) {
+      return 'Tu pago entró. La tienda te contactará para confirmar tu cita.';
+    }
     if (o?.bookings?.length) {
       const count = o.bookings.length;
       const suffix = count === 1 ? 'reserva confirmada' : 'reservas confirmadas';
@@ -699,8 +702,14 @@ export class OrderDetailComponent implements OnInit, OnDestroy {
     }
   }
 
+  /** Badge key: a paid booking waiting for the store reads «Por confirmar», not «Cancelada». */
+  bookingBadgeKey(booking: { status: string; awaiting_store_contact?: boolean }): string {
+    return booking.awaiting_store_contact ? 'awaiting_store_contact' : booking.status;
+  }
+
   getBookingStatusLabel(status: string): string {
     const labels: Record<string, string> = {
+      awaiting_store_contact: 'Por confirmar',
       pending: 'Pendiente',
       confirmed: 'Confirmada',
       completed: 'Completada',
@@ -717,6 +726,7 @@ export class OrderDetailComponent implements OnInit, OnDestroy {
       string,
       'warning' | 'info' | 'success' | 'error' | 'neutral'
     > = {
+      awaiting_store_contact: 'warning',
       pending: 'warning',
       confirmed: 'info',
       completed: 'success',

@@ -320,6 +320,20 @@ interface OnlinePurchaseData {
   online_purchase_generated_at: Date;
 }
 
+/**
+ * Products that are NOT a service plan (`isPlanProduct`: a booked group
+ * package, except a station-rate package). Positive form so a NULL
+ * `service_pricing_type` (any normal product or service) stays listed.
+ */
+const PRODUCT_NOT_PLAN_WHERE: Prisma.productsWhereInput = {
+  OR: [
+    { service_pricing_type: null },
+    { service_pricing_type: { not: 'package' } },
+    { requires_booking: false },
+    { requires_station: true, rental_pricing_mode: 'station_rate' },
+  ],
+};
+
 @Injectable()
 export class ProductsService {
   private readonly logger = new Logger(ProductsService.name);
@@ -2036,6 +2050,7 @@ export class ProductsService {
       is_batch_produced,
       is_ingredient,
       ids,
+      exclude_plans,
     } = query;
     const isLodging = this.resolveIsLodging(query);
 
@@ -2134,6 +2149,10 @@ export class ProductsService {
       // archivado no reaparece: el `effectiveState` por defecto lo sigue
       // excluyendo, igual que en el listado.
       ...(ids?.length && { id: { in: ids } }),
+      // POS order editor: plans cannot be added to an existing order
+      // (SERVICE_PLAN_030), so its search never lists them. In AND so it does
+      // not collide with the OR/NOT keys above.
+      ...(exclude_plans === true && { AND: [PRODUCT_NOT_PLAN_WHERE] }),
     } as Prisma.productsWhereInput;
     // Pestañas Venta · Insumos · Uso interno (naturaleza efectiva). Va en AND
     // para no chocar con las claves OR/NOT de los filtros de arriba.
@@ -2567,6 +2586,7 @@ export class ProductsService {
       (query.without_category === true ? '|wc' : '') +
       (query.without_brand === true ? '|wb' : '') +
       (query.usage_nature ? `|un:${query.usage_nature}` : '') +
+      (query.exclude_plans === true ? '|np' : '') +
       // QUI-1006 — el conjunto depende de la bodega de la caja: dos cajeros
       // de la misma tienda nunca comparten la lista rankeada.
       (registerLocationId != null ? `|rl:${registerLocationId}` : '');
@@ -2789,6 +2809,7 @@ export class ProductsService {
       isBatchProduced: query.is_batch_produced ?? null,
       isIngredient: query.is_ingredient ?? undefined,
       isLodging: this.resolveIsLodging(query) ?? null,
+      excludePlans: query.exclude_plans === true ? true : null,
       usageNature: query.pos_optimized ? 'sale' : (query.usage_nature ?? null),
       ids: query.ids ?? null,
     };

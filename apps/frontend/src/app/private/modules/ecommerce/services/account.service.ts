@@ -180,6 +180,8 @@ export interface OrderDetail extends Order {
     status: string;
     product_id: number;
     product_name: string;
+    /** Paid after the slot was released and taken: the store contacts the customer. */
+    awaiting_store_contact?: boolean;
   }[];
   // Persisted discount snapshots — read-only, never recalculated client-side.
   applied_promotions?: OrderAppliedPromotion[];
