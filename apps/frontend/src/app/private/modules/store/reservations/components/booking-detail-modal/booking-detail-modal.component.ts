@@ -43,6 +43,9 @@ const ORDER_STATE_LABELS: Record<string, string> = {
   finished: 'Finalizada',
 };
 
+/** QUI-972: why the targeted professional cannot take the rescheduled booking. */
+export type RescheduleProviderIssue = 'inactive' | 'no_schedule' | 'no_slots';
+
 @Component({
   selector: 'app-booking-detail-modal',
   standalone: true,
@@ -107,8 +110,59 @@ export class BookingDetailModalComponent {
   rescheduleProviderId = signal<number | null>(null);
   serviceProviders = signal<ServiceProvider[]>([]);
   providersLoading = signal(false);
-  // null = unknown (not loaded yet / free-booking skips provider dates).
-  providerHasSchedule = signal<boolean | null>(null);
+  // Why the targeted professional cannot take the booking; null = they can
+  // (or it is unknown yet / free-booking skips the provider path).
+  providerIssue = signal<RescheduleProviderIssue | null>(null);
+
+  /** QUI-972: other active professionals of the service the booking can move to. */
+  alternativeProviders = computed(() => {
+    const currentId = this.booking()?.provider_id ?? null;
+    return this.serviceProviders().filter((p) => p.id !== currentId);
+  });
+
+  /** The booking moves to another professional than the one it has now. */
+  switchedProvider = computed(() => {
+    const target = this.rescheduleProviderId();
+    return target != null && target !== (this.booking()?.provider_id ?? null);
+  });
+
+  /**
+   * QUI-972: show the professional picker when the current one cannot take
+   * the booking or the user already switched (so they can switch again or
+   * go back), and there is someone else to pick.
+   */
+  showProviderPicker = computed(
+    () =>
+      !this.isFreeBooking() &&
+      (this.providerIssue() !== null || this.switchedProvider()) &&
+      this.alternativeProviders().length > 0,
+  );
+
+  providerIssueMessage = computed(() => {
+    const issue = this.providerIssue();
+    const name = this.rescheduleProviderName() || 'Este profesional';
+    switch (issue) {
+      case 'inactive':
+        return `${name} está inactivo`;
+      case 'no_schedule':
+        return `${name} no tiene horario configurado`;
+      case 'no_slots':
+        return `${name} no tiene horarios disponibles para este servicio en los próximos 30 días`;
+      default:
+        return '';
+    }
+  });
+
+  /** What to do when no other professional can take the booking. */
+  providerIssueHint = computed(() => {
+    const issue = this.providerIssue();
+    if (!issue) return '';
+    if (this.showProviderPicker()) return 'Elige otro profesional para reagendar.';
+    if (issue === 'inactive') {
+      return 'Actívalo en Reservas → Profesionales o asigna otro profesional activo a este servicio.';
+    }
+    return 'Configura su horario en Reservas → Configuración de horarios o asigna otro profesional a este servicio.';
+  });
 
   isFreeBooking = computed(
     () => this.booking()?.product?.booking_mode === 'free_booking',
@@ -478,7 +532,7 @@ export class BookingDetailModalComponent {
     const b = this.booking();
     this.rescheduling.set(true);
     this.rescheduleProviderId.set(b?.provider_id ?? null);
-    this.providerHasSchedule.set(null);
+    this.providerIssue.set(null);
     this.serviceProviders.set([]);
     this.loadServiceProviders();
     if (this.isFreeBooking()) {
@@ -497,7 +551,7 @@ export class BookingDetailModalComponent {
     this.selectedSlot.set(null);
     this.slots.set([]);
     this.rescheduleProviderId.set(null);
-    this.providerHasSchedule.set(null);
+    this.providerIssue.set(null);
   }
 
   private loadServiceProviders(): void {
@@ -517,6 +571,7 @@ export class BookingDetailModalComponent {
   selectRescheduleProvider(providerId: number): void {
     if (this.rescheduleProviderId() === providerId) return;
     this.rescheduleProviderId.set(providerId);
+    this.providerIssue.set(null);
     this.selectedDate.set('');
     this.selectedSlot.set(null);
     this.slots.set([]);
@@ -529,6 +584,15 @@ export class BookingDetailModalComponent {
     const b = this.booking();
     if (!providerId) {
       this.generateFallbackDates();
+      return;
+    }
+
+    // QUI-972: an inactive professional cannot take the booking (the
+    // reschedule endpoint rejects them); say so instead of empty dates.
+    if (providerId === b?.provider_id && b?.provider?.is_active === false) {
+      this.providerIssue.set('inactive');
+      this.dates.set([]);
+      this.slots.set([]);
       return;
     }
 
@@ -546,9 +610,21 @@ export class BookingDetailModalComponent {
       .subscribe({
         next: (providerDates) => {
           const list = providerDates ?? [];
-          this.providerHasSchedule.set(list.some((d) => d.has_schedule));
-          const availableDates = list.filter((d) => d.has_schedule);
+          // `available_slot_count` (sent with product_id) counts real slots
+          // for the service duration; older APIs only report has_schedule.
+          const knowsSlots = list.some((d) => d.available_slot_count !== undefined);
+          const availableDates = list.filter(
+            (d) => d.has_schedule && (!knowsSlots || (d.available_slot_count ?? 0) > 0),
+          );
+          if (!list.some((d) => d.has_schedule)) {
+            this.providerIssue.set('no_schedule');
+          } else if (availableDates.length === 0) {
+            this.providerIssue.set('no_slots');
+          } else {
+            this.providerIssue.set(null);
+          }
           this.dates.set(availableDates);
+          this.slots.set([]);
           if (availableDates.length > 0) {
             this.selectDate(availableDates[0].date);
           }
