@@ -156,3 +156,13 @@ export interface PartnerDocumentFilters {
   page: number;
   limit: number;
 }
+
+/** «Dar de baja» state of a comercio (C6). */
+export interface MerchantOffboarding {
+  store_id: number;
+  cancel_at: string | null;
+  auto_renew: boolean | null;
+  subscription_state: string | null;
+  active_keys: number;
+  keys_revoked?: number;
+}

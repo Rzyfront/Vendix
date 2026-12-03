@@ -6,11 +6,13 @@ import {
   BadgeComponent,
   ButtonComponent,
   CardComponent,
+  DialogService,
   StickyHeaderComponent,
   ToastService,
 } from '../../../../shared/components/index';
+import { PartnerOffboardingService } from '../services/partner-offboarding.service';
 import { PartnerMerchantsService } from '../services/partner-merchants.service';
-import type { MerchantDetail } from '../interfaces/partner.interface';
+import type { MerchantDetail, MerchantOffboarding } from '../interfaces/partner.interface';
 import { PayMerchantModalComponent } from './pay-merchant-modal.component';
 import {
   expiryNotice,
@@ -127,7 +129,7 @@ const TAX_REGIME_LABEL: Record<string, string> = {
                     </app-button>
                     <app-button variant="outline" size="sm" (clicked)="load()">Actualizar</app-button>
                   </div>
-                } @else if (canPay()) {
+                } @else if (canPay() && !offboarding()?.cancel_at) {
                   <app-button
                     variant="primary"
                     size="sm"
@@ -160,6 +162,42 @@ const TAX_REGIME_LABEL: Record<string, string> = {
                 </app-button>
               </div>
             </app-card>
+
+            <app-card title="Documentos y baja">
+              <div class="space-y-3 text-sm" data-testid="merchant-offboarding">
+                @if (offboarding()?.cancel_at; as cancelAt) {
+                  <p class="font-medium text-text-primary" data-testid="merchant-offboarded">
+                    Dado de baja: no se renueva. Su periodo pagado termina el {{ formatDate(cancelAt) }}.
+                  </p>
+                }
+                <p class="text-text-secondary">
+                  Descarga el XML y el PDF de todo lo que emitió este comercio. Sus documentos se
+                  conservan aunque lo des de baja.
+                </p>
+                <div class="flex flex-wrap gap-2">
+                  <app-button
+                    variant="outline"
+                    size="sm"
+                    [loading]="zipLoading()"
+                    data-testid="merchant-zip"
+                    (clicked)="downloadZip()"
+                  >
+                    Descargar documentos (ZIP)
+                  </app-button>
+                  @if (canOffboard()) {
+                    <app-button
+                      variant="danger"
+                      size="sm"
+                      [loading]="offboardSaving()"
+                      data-testid="merchant-offboard"
+                      (clicked)="offboard()"
+                    >
+                      Dar de baja
+                    </app-button>
+                  }
+                </div>
+              </div>
+            </app-card>
           </div>
         </div>
 
@@ -178,6 +216,8 @@ export class PartnerMerchantDetailPageComponent implements OnInit {
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly merchants = inject(PartnerMerchantsService);
+  private readonly offboardingApi = inject(PartnerOffboardingService);
+  private readonly dialog = inject(DialogService);
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -186,6 +226,16 @@ export class PartnerMerchantDetailPageComponent implements OnInit {
   readonly payOpen = signal(false);
   /** Shown instead of the ficha when it cannot be loaded (404: not this partner's). */
   readonly loadError = signal<string | null>(null);
+  readonly offboarding = signal<MerchantOffboarding | null>(null);
+  readonly offboardSaving = signal(false);
+  readonly zipLoading = signal(false);
+  /** Already offboarded (cancellation scheduled and no active key) → nothing left to do. */
+  readonly canOffboard = computed(() => {
+    const o = this.offboarding();
+    if (!o) return true;
+    const renews = !!o.subscription_state && o.subscription_state !== 'cancelled' && !o.cancel_at;
+    return o.active_keys > 0 || renews;
+  });
 
   readonly status = computed(() => {
     const m = this.merchant();
@@ -237,6 +287,7 @@ export class PartnerMerchantDetailPageComponent implements OnInit {
 
   ngOnInit(): void {
     this.load();
+    this.loadOffboarding();
   }
 
   load(): void {
@@ -268,5 +319,70 @@ export class PartnerMerchantDetailPageComponent implements OnInit {
 
   openKeys(): void {
     void this.router.navigate(['/admin/keys'], { queryParams: { store: this.id } });
+  }
+
+  formatDate(value: string): string {
+    return formatCutoff(value);
+  }
+
+  /** C6: does not renew, revokes the keys, keeps the documents. */
+  async offboard(): Promise<void> {
+    const name = this.merchant()?.name ?? 'este comercio';
+    const confirmed = await this.dialog.confirm({
+      title: 'Dar de baja',
+      message:
+        `¿Dar de baja a ${name}? No se renovará su suscripción y sus llaves se revocan de inmediato: ` +
+        'deja de emitir por la API. Sus documentos se conservan y puedes descargarlos en ZIP.',
+      confirmText: 'Dar de baja',
+      cancelText: 'Cancelar',
+      confirmVariant: 'danger',
+    });
+    if (!confirmed) return;
+    this.offboardSaving.set(true);
+    this.offboardingApi
+      .offboard(this.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          this.offboardSaving.set(false);
+          this.offboarding.set(res.data ?? null);
+          this.toast.success('Comercio dado de baja. Sus documentos se conservan.');
+          this.load();
+        },
+        error: (err) => {
+          this.offboardSaving.set(false);
+          this.toast.error(err?.error?.message || 'No se pudo dar de baja el comercio');
+        },
+      });
+  }
+
+  /** P30 = A: XML + PDF of this comercio only. */
+  downloadZip(): void {
+    this.zipLoading.set(true);
+    this.offboardingApi
+      .documentsZip(this.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (blob) => {
+          this.zipLoading.set(false);
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `documentos-${this.merchant()?.slug || this.id}.zip`;
+          a.click();
+          URL.revokeObjectURL(url);
+        },
+        error: () => {
+          this.zipLoading.set(false);
+          this.toast.error('No se pudo descargar el ZIP de documentos');
+        },
+      });
+  }
+
+  private loadOffboarding(): void {
+    this.offboardingApi
+      .status(this.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({ next: (res) => this.offboarding.set(res.data ?? null), error: () => undefined });
   }
 }

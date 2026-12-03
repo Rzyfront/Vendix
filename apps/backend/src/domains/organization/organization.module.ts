@@ -33,6 +33,7 @@ import { OrgAccessGateModule } from './access-gate/org-access-gate.module';
 import { ApiPartnerMerchantsModule } from './api-partner/merchants/merchants.module';
 import { ApiPartnerFiscalModule } from './api-partner/fiscal/api-partner-fiscal.module';
 import { ApiPartnerDocumentsModule } from './api-partner/documents/documents.module';
+import { ApiPartnerOffboardingModule } from './api-partner/offboarding/offboarding.module';
 
 @Module({
   imports: [
@@ -67,6 +68,7 @@ import { ApiPartnerDocumentsModule } from './api-partner/documents/documents.mod
     ApiPartnerMerchantsModule,
     ApiPartnerFiscalModule,
     ApiPartnerDocumentsModule,
+    ApiPartnerOffboardingModule,
   ],
 })
 export class OrganizationDomainModule {}

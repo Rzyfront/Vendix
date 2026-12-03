@@ -5,7 +5,8 @@ import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angul
 import { of, throwError } from 'rxjs';
 import { PartnerMerchantDetailPageComponent } from './merchant-detail-page.component';
 import { PartnerMerchantsService } from '../services/partner-merchants.service';
-import { ToastService } from '../../../../shared/components/index';
+import { PartnerOffboardingService } from '../services/partner-offboarding.service';
+import { DialogService, ToastService } from '../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency/currency.pipe';
 import type { MerchantDetail } from '../interfaces/partner.interface';
 import { expiryNotice, merchantStatus } from './merchant-status.util';
@@ -44,8 +45,15 @@ function merchant(sub: MerchantDetail['subscription'], requires_payment: boolean
 /** S4, S6 — ficha of a comercio: fiscal data, subscription, K9 and K6. */
 describe('PartnerMerchantDetailPageComponent', () => {
   let service: jasmine.SpyObj<PartnerMerchantsService>;
+  let offboarding: jasmine.SpyObj<PartnerOffboardingService>;
+  let dialog: jasmine.SpyObj<DialogService>;
+  const ACTIVE_STATUS = { store_id: 11, cancel_at: null, auto_renew: true, subscription_state: 'active', active_keys: 2 };
 
-  function render(data: MerchantDetail | { status: number }) {
+  function render(data: MerchantDetail | { status: number }, status: any = ACTIVE_STATUS) {
+    offboarding = jasmine.createSpyObj('PartnerOffboardingService', ['status', 'offboard', 'documentsZip']);
+    offboarding.status.and.returnValue(of({ success: true, data: status }));
+    dialog = jasmine.createSpyObj('DialogService', ['confirm']);
+    dialog.confirm.and.resolveTo(true);
     service = jasmine.createSpyObj('PartnerMerchantsService', ['get']);
     service.get.and.returnValue(
       'status' in data && !('id' in data)
@@ -60,6 +68,8 @@ describe('PartnerMerchantDetailPageComponent', () => {
         provideHttpClientTesting(),
         { provide: CurrencyFormatService, useValue: currencyStub },
         { provide: PartnerMerchantsService, useValue: service },
+        { provide: PartnerOffboardingService, useValue: offboarding },
+        { provide: DialogService, useValue: dialog },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['error', 'info', 'success']) },
         {
           provide: ActivatedRoute,
@@ -179,6 +189,45 @@ describe('PartnerMerchantDetailPageComponent', () => {
     fixture.componentInstance.openKeys();
     expect(router.navigate).toHaveBeenCalledWith(['/admin/keys'], { queryParams: { store: 11 } });
     expect(q(fixture.nativeElement, 'merchant-keys-link')).not.toBeNull();
+  });
+
+  it('«Dar de baja» confirms, does not renew and revokes the keys; documents stay (C6)', async () => {
+    const end = new Date(Date.now() + 30 * DAY).toISOString();
+    const fixture = render(
+      merchant({ state: 'active', plan_id: 1, plan_name: 'Vendix Factura API', current_period_start: null, current_period_end: end } as any, false),
+    );
+    expect(q(fixture.nativeElement, 'merchant-offboard')).not.toBeNull();
+    offboarding.offboard.and.returnValue(
+      of({ success: true, data: { store_id: 11, cancel_at: end, auto_renew: false, subscription_state: 'active', active_keys: 0, keys_revoked: 2 } }),
+    );
+    await fixture.componentInstance.offboard();
+    fixture.detectChanges();
+    expect(dialog.confirm).toHaveBeenCalledWith(jasmine.objectContaining({ confirmText: 'Dar de baja' }));
+    expect((dialog.confirm.calls.mostRecent().args[0] as any).message).toContain('Sus documentos se conservan');
+    expect(offboarding.offboard).toHaveBeenCalledWith(11);
+    const el: HTMLElement = fixture.nativeElement;
+    expect(q(el, 'merchant-offboarded')?.textContent).toContain('no se renueva');
+    expect(q(el, 'merchant-offboard')).toBeNull();
+    expect(q(el, 'merchant-pay-button')).toBeNull();
+    expect(q(el, 'merchant-zip')).not.toBeNull();
+  });
+
+  it('cancelling the confirmation does nothing', async () => {
+    const fixture = render(merchant(null, true));
+    dialog.confirm.and.resolveTo(false);
+    await fixture.componentInstance.offboard();
+    expect(offboarding.offboard).not.toHaveBeenCalled();
+  });
+
+  it('downloads the ZIP of this comercio (P30 = A)', () => {
+    const fixture = render(merchant(null, true));
+    offboarding.documentsZip.and.returnValue(of(new Blob(['zip'])));
+    spyOn(URL, 'createObjectURL').and.returnValue('blob:zip');
+    spyOn(URL, 'revokeObjectURL');
+    spyOn(HTMLAnchorElement.prototype, 'click');
+    fixture.componentInstance.downloadZip();
+    expect(offboarding.documentsZip).toHaveBeenCalledWith(11);
+    expect(HTMLAnchorElement.prototype.click).toHaveBeenCalled();
   });
 
   it('shows no AI', () => {
