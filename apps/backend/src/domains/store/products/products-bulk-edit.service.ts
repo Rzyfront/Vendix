@@ -2010,7 +2010,15 @@ export class ProductsBulkEditService {
       reservedProductIds.has(product.id) &&
       findReservedInventoryChanges({
         dto: effective,
-        existing: product,
+        existing: {
+          stock_quantity: product.stock_quantity,
+          track_inventory: product.track_inventory,
+          stock_uom_id: product.stock_uom_id,
+          product_type: product.product_type,
+          requires_serial_numbers: product.requires_serial_numbers,
+          requires_batch_tracking: product.requires_batch_tracking,
+          state: product.state,
+        },
         existingVariantCount: 0,
       }).length > 0
     ) {
