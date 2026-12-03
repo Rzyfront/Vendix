@@ -9,9 +9,11 @@ import {
   Query,
   ParseIntPipe,
   UseGuards,
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
 } from '@nestjs/common';
 import { ResponseService } from '@common/responses/response.service';
-import { ErrorCodes } from '@common/errors';
 import { StoreSlugAvailabilityQueryDto } from '@common/dto/store-slug-availability-query.dto';
 import { StoresService } from './stores.service';
 import {
@@ -27,6 +29,32 @@ import { Req } from '@nestjs/common';
 import { AuthenticatedRequest } from '@common/interfaces/authenticated-request.interface';
 import { StoresDashboardService } from './stores-dashboard.service';
 import { AnalyticsQueryDto } from '../../store/analytics/dto/analytics-query.dto';
+import { VendixHttpException } from '../../../common/errors/vendix-http.exception';
+import { ErrorCodes } from '../../../common/errors/error-codes';
+
+/**
+ * QUI-1077: los errores salen como excepciones para que el filtro global
+ * responda con el status HTTP real. Antes se devolvía
+ * `responseService.notFound/conflict/error(...)` como cuerpo y Nest respondía
+ * HTTP 200 con `statusCode: 404` adentro.
+ */
+function isStoreNotFound(error: unknown): boolean {
+  if (error instanceof VendixHttpException) {
+    return error.errorCode === ErrorCodes.ORG_STORE_001.code;
+  }
+  return error instanceof Error && error.message.includes('Store not found');
+}
+
+/** Traduce «tienda no encontrada» a 404 en español; el resto se relanza tal cual. */
+function rethrowStoreError(error: unknown): never {
+  if (isStoreNotFound(error)) {
+    throw new VendixHttpException(
+      ErrorCodes.ORG_STORE_001,
+      'Tienda no encontrada',
+    );
+  }
+  throw error;
+}
 
 @Controller('organization/stores')
 @UseGuards(PermissionsGuard)
@@ -47,29 +75,16 @@ export class StoresController {
       const store = await this.storesService.create(createStoreDto);
       return this.responseService.created(store, 'Tienda creada exitosamente');
     } catch (error) {
-      // QUI-1003 — slug inválido o en uso: llevan su `error_code` y su status.
+      if (error?.code === 'P2002') {
+        throw new ConflictException('La tienda ya existe en esta organización');
+      }
       if (
-        error?.errorCode === ErrorCodes.STORE_SLUG_TAKEN.code ||
-        error?.errorCode === ErrorCodes.STORE_SLUG_INVALID.code
+        error instanceof Error &&
+        error.message.includes('Organization not found')
       ) {
-        throw error;
+        throw new NotFoundException('Organización no encontrada');
       }
-      if (error.code === 'P2002') {
-        return this.responseService.conflict(
-          'La tienda ya existe en esta organización',
-          error.meta?.target || 'Duplicate entry',
-        );
-      }
-      if (error.message.includes('Organization not found')) {
-        return this.responseService.notFound(
-          'Organización no encontrada',
-          'Organization',
-        );
-      }
-      return this.responseService.error(
-        'Error al crear la tienda',
-        error.message,
-      );
+      throw error;
     }
   }
 
@@ -89,10 +104,7 @@ export class StoresController {
         'Tiendas obtenidas exitosamente',
       );
     } catch (error) {
-      return this.responseService.error(
-        'Error al obtener las tiendas',
-        error.message,
-      );
+      rethrowStoreError(error);
     }
   }
 
@@ -110,21 +122,16 @@ export class StoresController {
 
   @Get('check-code')
   async checkCode(@Query('code') code: string) {
-    try {
-      const exists = await this.storesService.checkCode(code);
-      if (exists) {
-        return this.responseService.conflict(
-          'El código de tienda ya existe',
-          'store_code',
-        );
-      }
-      return this.responseService.success({ available: true });
-    } catch (error) {
-      return this.responseService.error(
-        'Error al verificar el código',
-        error.message,
+    // Un código ocupado es una respuesta válida (available:false), no un
+    // error: el modal de creación lee `data.available`.
+    const exists = await this.storesService.checkCode(code);
+    if (exists) {
+      return this.responseService.success(
+        { available: false },
+        'El código de tienda ya existe',
       );
     }
+    return this.responseService.success({ available: true });
   }
 
   @Get('stats')
@@ -137,10 +144,7 @@ export class StoresController {
         'Estadísticas de tiendas obtenidas exitosamente',
       );
     } catch (error) {
-      return this.responseService.error(
-        'Error al obtener las estadísticas de tiendas',
-        error.message,
-      );
+      rethrowStoreError(error);
     }
   }
 
@@ -167,13 +171,7 @@ export class StoresController {
         'Tienda obtenida exitosamente',
       );
     } catch (error) {
-      if (error.message.includes('Store not found')) {
-        return this.responseService.notFound('Tienda no encontrada', 'Store');
-      }
-      return this.responseService.error(
-        'Error al obtener la tienda',
-        error.message,
-      );
+      rethrowStoreError(error);
     }
   }
 
@@ -190,21 +188,7 @@ export class StoresController {
         'Tienda actualizada exitosamente',
       );
     } catch (error) {
-      if (error.message.includes('Store not found')) {
-        return this.responseService.notFound('Tienda no encontrada', 'Store');
-      }
-      // QUI-1003 — slug inválido o en uso: llevan su `error_code` y su status;
-      // envolverlos los convertiría en un «Error al actualizar» genérico.
-      if (
-        error?.errorCode === ErrorCodes.STORE_SLUG_TAKEN.code ||
-        error?.errorCode === ErrorCodes.STORE_SLUG_INVALID.code
-      ) {
-        throw error;
-      }
-      return this.responseService.error(
-        'Error al actualizar la tienda',
-        error.message,
-      );
+      rethrowStoreError(error);
     }
   }
 
@@ -215,19 +199,15 @@ export class StoresController {
       await this.storesService.remove(id);
       return this.responseService.deleted('Tienda eliminada exitosamente');
     } catch (error) {
-      if (error.message.includes('Store not found')) {
-        return this.responseService.notFound('Tienda no encontrada', 'Store');
-      }
-      if (error.message.includes('Cannot delete store with active orders')) {
-        return this.responseService.conflict(
+      if (
+        error instanceof BadRequestException &&
+        error.message.includes('Cannot delete store with active orders')
+      ) {
+        throw new BadRequestException(
           'No se puede eliminar la tienda porque tiene órdenes activas',
-          error.message,
         );
       }
-      return this.responseService.error(
-        'Error al eliminar la tienda',
-        error.message,
-      );
+      rethrowStoreError(error);
     }
   }
 
@@ -241,13 +221,7 @@ export class StoresController {
         'Configuración de tienda obtenida exitosamente',
       );
     } catch (error) {
-      if (error.message.includes('Store not found')) {
-        return this.responseService.notFound('Tienda no encontrada', 'Store');
-      }
-      return this.responseService.error(
-        'Error al obtener la configuración de la tienda',
-        error.message,
-      );
+      rethrowStoreError(error);
     }
   }
 
@@ -267,13 +241,7 @@ export class StoresController {
         'Configuración de tienda actualizada exitosamente',
       );
     } catch (error) {
-      if (error.message.includes('Store not found')) {
-        return this.responseService.notFound('Tienda no encontrada', 'Store');
-      }
-      return this.responseService.error(
-        'Error al actualizar la configuración de la tienda',
-        error.message,
-      );
+      rethrowStoreError(error);
     }
   }
 
@@ -287,13 +255,7 @@ export class StoresController {
         'Configuración restablecida a valores por defecto',
       );
     } catch (error) {
-      if (error.message.includes('Store not found')) {
-        return this.responseService.notFound('Tienda no encontrada', 'Store');
-      }
-      return this.responseService.error(
-        'Error al restablecer la configuración',
-        error.message,
-      );
+      rethrowStoreError(error);
     }
   }
 
@@ -310,10 +272,7 @@ export class StoresController {
         'Estadísticas de tienda obtenidas exitosamente',
       );
     } catch (error) {
-      return this.responseService.error(
-        'Error al obtener las estadísticas de tienda',
-        error.message,
-      );
+      rethrowStoreError(error);
     }
   }
 }

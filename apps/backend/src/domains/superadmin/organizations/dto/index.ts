@@ -25,6 +25,7 @@ import {
   organization_operating_scope_enum,
   fiscal_scope_enum,
 } from '@prisma/client';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 /**
  * Address-related fields that flow into `addresses` (one row per organization)
@@ -620,6 +621,7 @@ export class AdminOrganizationQueryDto {
   status?: OrganizationState;
 
   @IsOptional()
+  @QueryBoolean()
   @IsBoolean()
   is_active?: boolean;
 
@@ -636,7 +638,7 @@ export class AdminOrganizationQueryDto {
   mode?: organization_mode_enum;
 
   @IsOptional()
-  @Transform(({ value }) => value === 'true' || value === true)
+  @QueryBoolean()
   @IsBoolean()
   include_non_production?: boolean;
 }

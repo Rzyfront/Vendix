@@ -29,6 +29,7 @@ import {
 } from '../../utils/production-session.util';
 import { formatClock } from '../production-active/production-timer.util';
 import { formatProductionQty } from '../production-day-supplies/production-day-supplies.util';
+import { openDialogOnce, productionErrorMessage } from '../../utils/production-action-guard.util';
 
 /**
  * Bar of the production session of the day, mounted by the day list and the
@@ -91,7 +92,7 @@ import { formatProductionQty } from '../production-day-supplies/production-day-s
                 variant="outline"
                 size="sm"
                 [loading]="busy()"
-                [disabled]="busy()"
+                [disabled]="busy() || dialogOpen()"
                 (clicked)="finishDay()"
               >
                 <app-icon slot="icon" name="power" [size]="14" />
@@ -204,6 +205,8 @@ export class ProductionSessionBarComponent {
   readonly plants = this.sessions.plants;
   readonly startPlantId = this.sessions.startPlantId;
   readonly busy = signal(false);
+  /** The «Finalizar día» confirm is open: blocks a second one from a double click. */
+  readonly dialogOpen = signal(false);
   readonly suppliesOpen = signal(false);
   readonly now = signal(this.clock.now());
   /** The first read failed: the bar offers to start (idempotent on the server). */
@@ -317,7 +320,7 @@ export class ProductionSessionBarComponent {
       },
       error: (err: unknown) => {
         this.busy.set(false);
-        this.toast.error(typeof err === 'string' ? err : 'No se pudo iniciar la sesión de producción');
+        this.toast.error(productionErrorMessage(err, 'No se pudo iniciar la sesión de producción'));
         this.refresh();
       },
     });
@@ -325,13 +328,13 @@ export class ProductionSessionBarComponent {
 
   async finishDay(): Promise<void> {
     const s = this.session();
-    if (!s || this.busy()) return;
-    const ok = await this.dialog.confirm({
+    if (!s || this.busy() || this.dialogOpen()) return;
+    const ok = await openDialogOnce(this.dialogOpen, () => this.dialog.confirm({
       title: 'Finalizar día',
       message: `Se cerrará tu sesión de producción (${this.elapsedText()} · ${sessionSuppliesLabel(this.supplies().length)}). Para volver a producir tendrás que iniciar una nueva.`,
       confirmText: 'Finalizar día',
       cancelText: 'Volver',
-    });
+    }));
     if (!ok) return;
     this.busy.set(true);
     this.sessions.close(s.id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
@@ -343,7 +346,7 @@ export class ProductionSessionBarComponent {
       },
       error: (err: unknown) => {
         this.busy.set(false);
-        this.toast.error(typeof err === 'string' ? err : 'No se pudo finalizar el día');
+        this.toast.error(productionErrorMessage(err, 'No se pudo finalizar el día'));
         this.refresh();
       },
     });

@@ -1,4 +1,4 @@
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
 import {
   IsBoolean,
   IsDateString,
@@ -14,6 +14,7 @@ import {
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export class WorkflowSubjectDto {
   @IsString() @MaxLength(40) type!: string;
@@ -44,7 +45,7 @@ export class WorkflowInstancesQueryDto {
   @IsOptional() @IsString() @MaxLength(80) stage_key?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) assignee_user_id?: number;
   @IsOptional()
-  @Transform(({ value }) => (typeof value === 'string' ? value === 'true' : value))
+  @QueryBoolean()
   @IsBoolean()
   overdue?: boolean;
   @IsOptional() @IsDateString() from?: string;

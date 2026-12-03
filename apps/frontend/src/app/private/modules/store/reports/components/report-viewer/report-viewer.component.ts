@@ -1,7 +1,8 @@
-import { Component, input, output, computed, signal, effect } from '@angular/core';
+import { Component, input, output, computed, signal, effect, inject } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { ReportColumn, ReportDefinition } from '../../interfaces/report.interface';
 import { aggregateStat } from './aggregate-stat';
+import { ReportDataAdapterService } from '../../services/report-data-adapter.service';
 import { NestedReportComponent } from '../nested-report/nested-report.component';
 import { PaginationComponent } from '../../../../../../shared/components/pagination/pagination.component';
 import { CardComponent } from '../../../../../../shared/components/card/card.component';
@@ -21,6 +22,7 @@ import {
   ResponsiveDataViewComponent,
   IconComponent,
   StatsComponent,
+  EmptyStateComponent,
   TableColumn,
   ItemListCardConfig,
 } from '../../../../../../shared/components';
@@ -133,6 +135,8 @@ function formatStatValue(value: any, type: string): string | number {
  *
  * Layout canónico (alineado con `inventory-low-stock-by-supplier`):
  *   1. `<div class="space-y-6 w-full max-w-[1600px] mx-auto py-4">` — wrapper.
+ *      Con `isForbidden()` (403) el primer hijo es el aviso «Acceso restringido»
+ *      y se omiten stats, banners y cuerpo, que dependen de datos (QUI-699).
  *   2. `<div class="stats-container sticky top-0 z-20 bg-background md:static md:bg-transparent">`
  *      — strip de stats pegajoso en móvil, transparente en desktop.
  *   3. Banner de warning (cobertura de costo) — sibling del stats-container,
@@ -155,14 +159,36 @@ function formatStatValue(value: any, type: string): string | number {
     CardComponent,
     ResponsiveDataViewComponent,
     IconComponent,
+    EmptyStateComponent,
     RouterLink,
     OptionsDropdownComponent,
     DateRangeFilterComponent,
   ],
   template: `
     <div class="space-y-6 w-full max-w-[1600px] mx-auto py-4">
+      <!--
+        0. Sin permiso (403): el aviso es el primer bloque visible y no se
+        pintan tarjetas, avisos ni tabla que dependan de datos (QUI-699).
+      -->
+      @if (isForbidden()) {
+        <div
+          class="rounded-lg border border-border bg-surface"
+          role="alert"
+          data-testid="report-forbidden"
+        >
+          <app-empty-state
+            icon="shield-off"
+            iconColor="warning"
+            size="sm"
+            title="Acceso restringido"
+            description="No tienes permisos para ver este reporte. Pide a un administrador de la tienda que te dé acceso."
+            [showActionButton]="false"
+          />
+        </div>
+      }
+
       <!-- 1. Stats strip (sticky on mobile) -->
-      @if (statsCards().length > 0) {
+      @if (!isForbidden() && statsCards().length > 0) {
         <div class="stats-container sticky top-0 z-20 bg-background md:static md:bg-transparent">
           @for (stat of statsCards(); track stat.title) {
             <app-stats
@@ -177,7 +203,7 @@ function formatStatValue(value: any, type: string): string | number {
         </div>
       }
 
-      @if (report()?.id === 'tax-summary') {
+      @if (!isForbidden() && report()?.id === 'tax-summary') {
         <aside
           class="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
           role="note"
@@ -201,7 +227,7 @@ function formatStatValue(value: any, type: string): string | number {
         Sin padding propio: el wrapper space-y-6 ya separa bloques; los hijos
         cargan el "respiro" para que el icono y el texto no toquen los bordes.
       -->
-      @if (coverageWarning(); as warning) {
+      @if (!isForbidden() && coverageWarning(); as warning) {
         <div
           class="rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-800 flex items-start gap-2"
           role="alert"
@@ -214,7 +240,7 @@ function formatStatValue(value: any, type: string): string | number {
 
       <!-- 3. Data card — header con icono + título a la izquierda,
               controles (date-range + export) a la derecha. -->
-      <app-card shadow="none" [padding]="false" overflow="visible" customClasses="md:min-h-[400px]" [showHeader]="true">
+      <app-card shadow="none" [padding]="false" overflow="visible" [customClasses]="isForbidden() ? '' : 'md:min-h-[400px]'" [showHeader]="true">
         <div slot="header" class="results-header flex items-center justify-between gap-3 flex-wrap">
           <!-- Left: icon + heading -->
           <div class="flex items-center gap-2 min-w-0">
@@ -263,11 +289,7 @@ function formatStatValue(value: any, type: string): string | number {
         <!-- Body: data view (list / summary / nested). -->
         <div class="p-4 space-y-3">
           @if (isForbidden()) {
-            <div class="flex flex-col items-center justify-center py-20 text-text-secondary">
-              <app-icon name="shield-off" [size]="48" />
-              <p class="mt-4 text-sm font-medium">No tienes permisos para ver este reporte</p>
-              <p class="mt-1 text-xs text-text-tertiary">Contacta al administrador para obtener acceso</p>
-            </div>
+            <!-- Sin permiso no hay cuerpo: el aviso vive arriba (bloque 0). -->
           } @else if (report()?.type === 'nested') {
             <app-nested-report
               [data]="data()!"
@@ -284,6 +306,22 @@ function formatStatValue(value: any, type: string): string | number {
               emptyMessage="Sin datos disponibles para este reporte"
               emptyIcon="file-bar-chart"
             />
+            <!-- QUI-543: footer del preview = totales del rango completo (misma
+                 fuente que la fila TOTAL del XLSX), no la suma de la página. -->
+            @if (!loading() && footerTotals().length > 0) {
+              <div
+                class="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border border-border bg-surface-secondary px-4 py-3 text-sm"
+                data-testid="report-preview-footer"
+              >
+                <span class="font-semibold text-text-primary">Totales del rango</span>
+                @for (total of footerTotals(); track total.key) {
+                  <span class="text-text-secondary">
+                    {{ total.header }}:
+                    <span class="font-semibold text-text-primary">{{ total.formatted }}</span>
+                  </span>
+                }
+              </div>
+            }
           }
         </div>
 
@@ -306,6 +344,8 @@ function formatStatValue(value: any, type: string): string | number {
   styleUrls: ['./report-viewer.component.scss'],
 })
 export class ReportViewerComponent {
+  private readonly adapter = inject(ReportDataAdapterService);
+
   readonly report = input<ReportDefinition | null>(null);
   readonly data = input<any[] | null>(null);
   readonly summaryData = input<Record<string, any> | null>(null);
@@ -566,8 +606,33 @@ export class ReportViewerComponent {
     return total > 0 ? Math.max(1, Math.ceil(total / this.itemsPerPage())) : 1;
   });
 
+  /**
+   * QUI-543 — columnas de la tabla en pantalla: `previewColumns` del reporte
+   * (subconjunto) o todas. El export no usa esto: lo arma el backend.
+   */
+  private readonly screenColumns = computed<ReportColumn[]>(() => {
+    const report = this.report();
+    return report ? this.adapter.previewColumns(report) : [];
+  });
+
+  /**
+   * QUI-543 — footer del preview (solo reportes con `previewColumns`): las
+   * columnas visibles con `footer`, con los totales del rango que envía el
+   * backend. Los demás reportes no cambian.
+   */
+  readonly footerTotals = computed(() => {
+    const report = this.report();
+    if (!report?.previewColumns || !this.data()?.length) return [];
+    return this.adapter
+      .previewFooter(report, this.summaryData())
+      .map((total) => ({
+        ...total,
+        formatted: formatCellValue(total.value, total.type, total.key),
+      }));
+  });
+
   readonly tableColumns = computed<TableColumn[]>(() => {
-    const cols = this.report()?.columns;
+    const cols = this.screenColumns();
     if (cols && cols.length > 0) return toTableColumns(cols);
 
     // Auto-generate columns from data keys when none defined
@@ -578,7 +643,7 @@ export class ReportViewerComponent {
   });
 
   readonly cardConfig = computed<ItemListCardConfig>(() => {
-    const cols = this.report()?.columns || [];
+    const cols = this.screenColumns();
     const titleCol = cols.find((c) => c.type === 'text');
     const subtitleCol = cols.find((c) => c.type === 'text' && c !== titleCol);
     const badgeCol = cols.find((c) => c.key === 'status' || c.key === 'state');

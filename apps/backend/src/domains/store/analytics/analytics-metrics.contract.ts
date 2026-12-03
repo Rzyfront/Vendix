@@ -312,6 +312,153 @@ export function computeGrowth(
   return ((current - previous) / Math.abs(previous)) * 100;
 }
 
+/**
+ * Participation of each part in the total of the SAME parts, as percentages
+ * with 2 decimals that add up to EXACTLY 100 (QUI-612).
+ *
+ * Rounding every share on its own with {@link round2} drifts: six equal parts
+ * give 16.67 × 6 = 100.02, and a share chart whose slices do not add up to 100
+ * reads as broken. The shares are therefore apportioned in hundredths of a
+ * percent with the largest-remainder method: every part keeps its floor, and
+ * the hundredths left over go to the parts with the largest remainder (ties
+ * by input order, so the result is deterministic). Every value still differs
+ * from its exact share by less than 0.01.
+ *
+ * The denominator is the sum of `parts` itself: pass EVERY part of the total
+ * (not one page), then paginate the result. A total that is not positive has
+ * no share to distribute: every part gets `0`, as in {@link shareOfUniverse}.
+ */
+export function sharesOfTotal(parts: readonly number[]): number[] {
+  const total = parts.reduce((sum, part) => sum + part, 0);
+  if (!(total > 0)) return parts.map(() => 0);
+
+  const HUNDREDTHS = 10_000;
+  const exact = parts.map((part) => (part / total) * HUNDREDTHS);
+  // The epsilon keeps a float artifact (2499.9999999997) on its true floor.
+  const floors = exact.map((value) => Math.floor(value + 1e-9));
+  let leftover = HUNDREDTHS - floors.reduce((sum, value) => sum + value, 0);
+
+  const byRemainder = exact
+    .map((value, index) => ({ index, remainder: value - floors[index] }))
+    .sort((a, b) => b.remainder - a.remainder || a.index - b.index);
+  for (let i = 0; leftover > 0 && i < byRemainder.length; i++, leftover--) {
+    floors[byRemainder[i].index] += 1;
+  }
+  for (let i = byRemainder.length - 1; leftover < 0 && i >= 0; i--, leftover++) {
+    floors[byRemainder[i].index] -= 1;
+  }
+
+  return floors.map((value) => round2(value / 100));
+}
+
+// =============================================================================
+// OPERATING REVENUE SPLIT BY LINE (Ventas por Categoría) — QUI-612
+// -----------------------------------------------------------------------------
+// A view that splits the period's revenue (by category, by line…) must add up
+// to the SAME operating revenue as the "Ingresos" card of Resumen de Ventas
+// (`computeOperatingRevenue` / `OPERATING_REVENUE_SQL`), which is built per
+// ORDER:
+//
+//   operating revenue = Σ goods revenue + Σ shipping revenue
+//   goods revenue     = subtotal − discounts            (ex-VAT, net of discount)
+//   shipping revenue  = shipping charged − shipping tax (ex-VAT)
+//
+// The goods revenue of an order is split across its live (non-cancelled) lines
+// in proportion to each line's net base; the shipping revenue belongs to no
+// line, so a split view shows it as its own non-attributable row.
+// =============================================================================
+
+/**
+ * SQL for the goods part of an order's operating revenue (`o.` alias):
+ * `subtotal − discount`, ex-VAT. Together with {@link ORDER_SHIPPING_REVENUE_SQL}
+ * it adds up to {@link OPERATING_REVENUE_SQL}, term by term.
+ */
+export const ORDER_GOODS_REVENUE_SQL = Prisma.raw(
+  '(o.subtotal_amount - o.discount_amount)',
+) as unknown as Prisma.Sql;
+
+/**
+ * SQL for the shipping part of an order's operating revenue (`o.` alias):
+ * freight charged minus the tax embedded in it, ex-VAT.
+ */
+export const ORDER_SHIPPING_REVENUE_SQL = Prisma.raw(
+  '(o.shipping_cost - COALESCE(o.shipping_tax_amount, 0))',
+) as unknown as Prisma.Sql;
+
+/**
+ * SQL for the weight of a line (`oi.` alias) in the split of its order's goods
+ * revenue: its net base, `total_price − discount_amount`. `total_price` is the
+ * line base BEFORE discount and ex-VAT; `discount_amount` is the line's own
+ * base discount, or NULL on the legacy contract (the discount lives only on the
+ * order), where the line weighs its `total_price` and the order discount is
+ * therefore prorated by `total_price`. Mirrors {@link lineRevenueWeight}.
+ */
+export const LINE_REVENUE_WEIGHT_SQL = Prisma.raw(
+  '(oi.total_price - COALESCE(oi.discount_amount, 0))',
+) as unknown as Prisma.Sql;
+
+/** JS mirror of {@link LINE_REVENUE_WEIGHT_SQL}. */
+export function lineRevenueWeight(line: {
+  total_price: number;
+  discount_amount?: number | null;
+}): number {
+  return line.total_price - (line.discount_amount ?? 0);
+}
+
+/**
+ * Splits the goods revenue of ONE order (`subtotal − discount`) across its live
+ * lines, in proportion to their weights ({@link lineRevenueWeight}). The parts
+ * always add up to `goodsRevenue`, so a view that sums them over every order
+ * of the period reconciles with the operating revenue of Resumen de Ventas:
+ *
+ *  - Line discount recorded → the line weighs its net base.
+ *  - Order-level (legacy) discount → it is prorated by `total_price`.
+ *  - An order whose `subtotal` drifted from its live lines (a line cancelled
+ *    without recalculating the subtotal, a legacy subtotal) → the drift is
+ *    spread proportionally, never dropped.
+ *  - All weights zero → equal parts. No lines → `[]`: the caller keeps the
+ *    goods revenue in a non-attributed bucket ("Sin categoría").
+ *
+ * The SQL of `getSalesByCategory` applies this same rule with window sums.
+ */
+export function apportionOrderRevenue(
+  goodsRevenue: number,
+  weights: readonly number[],
+): number[] {
+  if (weights.length === 0) return [];
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  if (totalWeight === 0) {
+    return weights.map(() => goodsRevenue / weights.length);
+  }
+  return weights.map((weight) => (goodsRevenue * weight) / totalWeight);
+}
+
+/**
+ * Rounds money parts to cents so that they add up EXACTLY to the rounded total
+ * (`round2(Σ parts)`), with the largest-remainder method (ties by input order).
+ * Rounding each part with {@link round2} drifts by a few cents, and a table
+ * whose total differs from Resumen de Ventas by $0,01 reads as wrong. Every
+ * value still differs from its exact part by less than 0.01.
+ */
+export function apportionCents(parts: readonly number[]): number[] {
+  const exact = parts.map((part) => part * 100);
+  const target = Math.round(round2(parts.reduce((s, p) => s + p, 0)) * 100);
+  const floors = exact.map((value) => Math.floor(value + 1e-6));
+  let leftover = target - floors.reduce((sum, value) => sum + value, 0);
+
+  const byRemainder = exact
+    .map((value, index) => ({ index, remainder: value - floors[index] }))
+    .sort((a, b) => b.remainder - a.remainder || a.index - b.index);
+  for (let i = 0; leftover > 0 && i < byRemainder.length; i++, leftover--) {
+    floors[byRemainder[i].index] += 1;
+  }
+  for (let i = byRemainder.length - 1; leftover < 0 && i >= 0; i--, leftover++) {
+    floors[byRemainder[i].index] -= 1;
+  }
+
+  return floors.map((cents) => round2(cents / 100));
+}
+
 // =============================================================================
 // CURRENT STOCK SNAPSHOT (Resumen de Inventario / Valoración) — QUI-616
 // -----------------------------------------------------------------------------
@@ -395,6 +542,138 @@ export function round2(value: number): number {
   if (!Number.isFinite(value)) return 0;
   const sign = value < 0 ? -1 : 1;
   return (sign * Math.round((Math.abs(value) + Number.EPSILON) * 100)) / 100;
+}
+
+// =============================================================================
+// ADQUISICIÓN DE CLIENTES (Analíticas › Clientes › Adquisición) — QUI-627
+// -----------------------------------------------------------------------------
+// No existe un campo de origen capturado al vincular al cliente, así que el
+// canal de adquisición se APROXIMA con el canal de la primera venta consumada
+// del cliente en la tienda. La respuesta y la UI lo rotulan como aproximación.
+// =============================================================================
+
+/** Rótulo único de cómo se deriva el canal de adquisición. */
+export const ACQUISITION_CHANNEL_NOTE =
+  'Canal de la primera compra (aproximación): no hay campo de origen del cliente';
+
+/**
+ * Pseudo-canal de los clientes vinculados en la ventana que, al cierre de la
+ * ventana, todavía no tienen una venta consumada en la tienda. Se muestra como
+ * fila propia («Sin compra»): esconderlos inflaría el % de los canales reales.
+ */
+export const NO_PURCHASE_CHANNEL = 'no_purchase';
+
+/**
+ * Primera venta consumada de cada cliente en UNA tienda: una fila por
+ * `customer_id` con su `channel` (texto) y `created_at`.
+ *
+ *  - Venta consumada = {@link COMPLETED_SALE_STATES}.
+ *  - Sin límite de ventana: es la primera de TODA la historia del cliente en la
+ *    tienda; quien filtra por ventana lo hace sobre su `created_at`.
+ *  - Desempate determinista por `orders.id` cuando dos ventas comparten instante.
+ *
+ * `orders.created_at` es un INSTANTE (UTC): la ventana que se le aplique sale de
+ * `parseDateRange`.
+ */
+export function firstCompletedSalePerCustomerSql(storeId: number): Prisma.Sql {
+  return Prisma.sql`
+    SELECT DISTINCT ON (o.customer_id)
+      o.customer_id,
+      o.channel::text AS channel,
+      o.created_at
+    FROM orders o
+    WHERE o.store_id = ${storeId}
+      AND o.customer_id IS NOT NULL
+      AND o.state IN (${sqlStateList(COMPLETED_SALE_STATES)})
+    ORDER BY o.customer_id, o.created_at ASC, o.id ASC`;
+}
+
+/** Conteos crudos de un canal de adquisición (cohorte adquirida en la ventana). */
+export interface AcquisitionChannelCounts {
+  channel: string;
+  /** Clientes cuya primera venta consumada (por este canal) cae en la ventana. */
+  customers: number;
+  /** Ventas consumadas de esos clientes dentro de la ventana. */
+  orders: number;
+  /** Ingreso operativo (sin IVA) de esas ventas. */
+  revenue: number;
+}
+
+/**
+ * Fila de canal con cada % sobre UNA sola base, todas sobre el mismo universo
+ * de filas:
+ *  - `customers_percentage` = clientes del canal / Σ clientes de todas las filas
+ *    (incluida «Sin compra»).
+ *  - `orders_percentage`    = órdenes del canal / Σ órdenes.
+ *  - `revenue_percentage`   = ingreso del canal / Σ ingreso.
+ *  - `percentage` (clave histórica) = `customers_percentage`. Antes era el % de
+ *    órdenes del período junto a un ingreso con IVA (dos bases en una fila).
+ */
+export interface AcquisitionChannelShare extends AcquisitionChannelCounts {
+  customers_percentage: number;
+  orders_percentage: number;
+  revenue_percentage: number;
+  percentage: number;
+}
+
+/**
+ * Reparte los % de adquisición. Los totales se calculan UNA vez antes de
+ * recorrer las filas (antes era un `reduce` dentro del `map`, O(n²)). Emite
+ * montos y % redondeados con {@link round2}; el orden es por clientes
+ * descendente y «Sin compra» siempre al final.
+ */
+export function buildAcquisitionChannelShares(
+  rows: readonly AcquisitionChannelCounts[],
+): {
+  channels: AcquisitionChannelShare[];
+  totals: { customers: number; orders: number; revenue: number };
+} {
+  const totals = rows.reduce(
+    (acc, r) => ({
+      customers: acc.customers + r.customers,
+      orders: acc.orders + r.orders,
+      revenue: acc.revenue + r.revenue,
+    }),
+    { customers: 0, orders: 0, revenue: 0 },
+  );
+
+  const channels = rows
+    .map((r) => {
+      const customersPct = round2(shareOfUniverse(r.customers, totals.customers));
+      return {
+        channel: r.channel,
+        customers: r.customers,
+        orders: r.orders,
+        revenue: round2(r.revenue),
+        customers_percentage: customersPct,
+        orders_percentage: round2(shareOfUniverse(r.orders, totals.orders)),
+        revenue_percentage: round2(shareOfUniverse(r.revenue, totals.revenue)),
+        percentage: customersPct,
+      };
+    })
+    .sort((a, b) => {
+      const aLast = a.channel === NO_PURCHASE_CHANNEL ? 1 : 0;
+      const bLast = b.channel === NO_PURCHASE_CHANNEL ? 1 : 0;
+      if (aLast !== bLast) return aLast - bLast;
+      if (b.customers !== a.customers) return b.customers - a.customers;
+      return a.channel.localeCompare(b.channel);
+    });
+
+  return { channels, totals: { ...totals, revenue: round2(totals.revenue) } };
+}
+
+/**
+ * Canal dominante = el canal real con más clientes adquiridos (empate: el
+ * primero en el orden de {@link buildAcquisitionChannelShares}). «Sin compra»
+ * nunca es canal dominante; sin clientes adquiridos es `null`.
+ */
+export function pickDominantAcquisitionChannel(
+  channels: readonly AcquisitionChannelShare[],
+): string | null {
+  const top = channels.find(
+    (c) => c.channel !== NO_PURCHASE_CHANNEL && c.customers > 0,
+  );
+  return top ? top.channel : null;
 }
 
 // =============================================================================

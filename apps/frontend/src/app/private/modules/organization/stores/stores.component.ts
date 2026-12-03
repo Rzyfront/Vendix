@@ -24,6 +24,7 @@ import {
   StoreType,
   OrganizationProfitLossSummary} from './interfaces/store.interface';
 import { OrganizationStoresService } from './services/organization-stores.service';
+import { storeCardSubtitle } from './utils/store-card-subtitle.util';
 import {
   buildStoreUpdatePayload,
   StoreEditFormValue,
@@ -576,10 +577,10 @@ export class StoresComponent implements OnInit {
   cardConfig: ItemListCardConfig = {
     titleKey: 'name',
     subtitleKey: 'organizations.name',
-    subtitleTransform: (val: any) => val || 'N/A',
+    subtitleTransform: (item: StoreListItem) => storeCardSubtitle(item, (type) => this.formatStoreType(type)),
     badgeKey: 'is_active',
     badgeConfig: { type: 'status', size: 'sm' },
-    badgeTransform: (val: boolean) => (val ? 'active' : 'inactive'),
+    badgeTransform: (val: boolean) => this.formatActiveStatus(val),
     detailKeys: [
       { key: 'slug', label: 'Slug' },
       {
@@ -1097,21 +1098,21 @@ openCreateStoreModal(): void {
   }
 
   formatActiveStatus(isActive: boolean): string {
-    return isActive ? 'active' : 'inactive';
+    return isActive ? 'Activa' : 'Inactiva';
   }
 
   getEmptyStateTitle(): string {
     if (this.hasFilters()) {
-      return 'No stores match your filters';
+      return 'Ninguna tienda coincide con tus filtros';
     }
-    return 'No stores found';
+    return 'No hay tiendas';
   }
 
   getEmptyStateDescription(): string {
     if (this.hasFilters()) {
-      return 'Try adjusting your search terms or filters';
+      return 'Prueba ajustando la búsqueda o los filtros';
     }
-    return 'Get started by creating your first store.';
+    return 'Crea tu primera tienda para empezar.';
   }
 
   private async switchToStoreEnvironment(store: StoreListItem): Promise<void> {

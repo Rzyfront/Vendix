@@ -5,6 +5,7 @@ import {
   provideHttpClientTesting,
 } from '@angular/common/http/testing';
 import { PosCashRegisterService } from './pos-cash-register.service';
+import { ReportsDataService } from '../../reports/services/reports-data.service';
 
 // QUI-992 — resolveRegisterId: open session > stored value > null.
 describe('PosCashRegisterService.resolveRegisterId', () => {
@@ -17,7 +18,14 @@ describe('PosCashRegisterService.resolveRegisterId', () => {
     originalRegister = localStorage.getItem(KEY);
     localStorage.removeItem(KEY);
     TestBed.configureTestingModule({
-      providers: [provideHttpClient(), provideHttpClientTesting()],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        {
+          provide: ReportsDataService,
+          useValue: jasmine.createSpyObj('ReportsDataService', ['clearCache']),
+        },
+      ],
     });
     service = TestBed.inject(PosCashRegisterService);
     http = TestBed.inject(HttpTestingController);
@@ -61,4 +69,75 @@ describe('PosCashRegisterService.resolveRegisterId', () => {
       .flush({ data: null });
     expect(await result).toBeNull();
   });
+});
+
+// QUI-543 — the cash-sessions report keeps a 5 min cache; every successful
+// write that changes a cash session must drop it so the report is fresh.
+describe('PosCashRegisterService cash-sessions report invalidation', () => {
+  let service: PosCashRegisterService;
+  let http: HttpTestingController;
+  let reportsData: jasmine.SpyObj<ReportsDataService>;
+
+  beforeEach(() => {
+    reportsData = jasmine.createSpyObj('ReportsDataService', ['clearCache']);
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: ReportsDataService, useValue: reportsData },
+      ],
+    });
+    service = TestBed.inject(PosCashRegisterService);
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => http.verify());
+
+  const ignoreErrors = { error: () => undefined };
+
+  const cases: Array<[string, () => unknown, string]> = [
+    [
+      'openSession',
+      () => service.openSession(7, 1000).subscribe(ignoreErrors),
+      '/sessions/open',
+    ],
+    [
+      'closeSession',
+      () => service.closeSession(5, 900).subscribe(ignoreErrors),
+      '/sessions/5/close',
+    ],
+    [
+      'suspendSession',
+      () => service.suspendSession(5).subscribe(ignoreErrors),
+      '/sessions/5/suspend',
+    ],
+    [
+      'addMovement',
+      () =>
+        service
+          .addMovement(5, { type: 'cash_out', amount: 100, notes: 'retiro' })
+          .subscribe(ignoreErrors),
+      '/sessions/5/movements',
+    ],
+  ];
+
+  for (const [name, call, url] of cases) {
+    it(`${name} clears the cash-sessions report cache on success`, () => {
+      call();
+      expect(reportsData.clearCache).not.toHaveBeenCalled();
+      http.expectOne((r) => r.url.endsWith(url)).flush({ data: { id: 5 } });
+      expect(reportsData.clearCache).toHaveBeenCalledOnceWith('cash-sessions');
+    });
+
+    it(`${name} keeps the cache when the request fails`, () => {
+      call();
+      http
+        .expectOne((r) => r.url.endsWith(url))
+        .flush(
+          { message: 'boom' },
+          { status: 500, statusText: 'Server Error' },
+        );
+      expect(reportsData.clearCache).not.toHaveBeenCalled();
+    });
+  }
 });

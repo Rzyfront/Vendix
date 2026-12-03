@@ -13,7 +13,7 @@ import { IconComponent } from '../../../../shared/components/icon/icon.component
  * as the landing's main nav. The mobile menu uses a backdrop
  * overlay + slide-in panel like the landing.
  *
- * Reuses the same vlogo.png as the landing so the brand asset
+ * Reuses the same vlogo-128.png as the landing so the brand asset
  * is single-sourced.
  */
 @Component({
