@@ -1,4 +1,5 @@
 import { ErrorCodes, VendixHttpException } from '../errors';
+import { HOME_PANEL_EDITOR_ROLES } from '../access/home-panels';
 
 /**
  * Formato del slug de una tienda: el mismo que produce `slugify(name, { lower:
@@ -10,6 +11,14 @@ export const STORE_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** Mismo límite que la columna `stores.slug` (`VARCHAR(255)`) y el DTO. */
 export const STORE_SLUG_MIN_LENGTH = 2;
 export const STORE_SLUG_MAX_LENGTH = 255;
+
+/**
+ * Roles que pueden cambiar el slug desde la configuración de la tienda: los
+ * mismos que el Panel Principal (dueño o administrador). `store:settings:update`
+ * también lo tienen `manager` y `Preventista`, y el slug es la identidad con la
+ * que se entra a la tienda.
+ */
+export const STORE_SLUG_EDITOR_ROLES: readonly string[] = HOME_PANEL_EDITOR_ROLES;
 
 /** Lo único que necesita la comprobación: un `findFirst` sobre `stores`. */
 export interface StoreSlugLookup {

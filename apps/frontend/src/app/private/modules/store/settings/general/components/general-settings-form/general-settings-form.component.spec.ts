@@ -8,6 +8,7 @@ import {
   StoreSlugStatus,
 } from '../../../../../../../shared/utils/store-slug-availability.validator';
 import { StoreSettingsService } from '../../services/store-settings.service';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import {
   GeneralSettings,
   GeneralSettingsForm,
@@ -47,7 +48,11 @@ describe('GeneralSettingsForm · slug (QUI-1003)', () => {
 
   afterEach(() => jasmine.clock().uninstall());
 
-  function build(showSlug: boolean, overrides: Partial<GeneralSettings> = {}) {
+  function build(
+    showSlug: boolean,
+    overrides: Partial<GeneralSettings> = {},
+    roles: string[] = ['owner'],
+  ) {
     TestBed.configureTestingModule({
       imports: [GeneralSettingsForm],
       providers: [
@@ -57,6 +62,15 @@ describe('GeneralSettingsForm · slug (QUI-1003)', () => {
         },
         { provide: CurrencyFormatService, useValue: { currencyCode: () => 'COP' } },
         { provide: StoreSettingsService, useValue: { checkSlugAvailability } },
+        {
+          provide: AuthFacade,
+          useValue: {
+            isOwner: () => roles.includes('owner'),
+            isAdmin: () => roles.includes('admin'),
+            hasAnyRole: (wanted: string[]) =>
+              wanted.some((role) => roles.includes(role)),
+          },
+        },
       ],
     });
     const current = { ...settings, ...overrides };
@@ -154,6 +168,35 @@ describe('GeneralSettingsForm · slug (QUI-1003)', () => {
     expect(slugStatus.at(-1)).toBe('valid');
     expect(checkSlugAvailability).not.toHaveBeenCalled();
     expect(emitted.at(-1)?.name).toBe('Tienda Renombrada');
+  });
+
+  it('un gerente (manager) ve el slug de solo lectura y no lo envía', () => {
+    const { fixture, el, component, emitted, slugStatus } = build(true, {}, [
+      'manager',
+    ]);
+
+    const input = slugInput(el);
+    expect(input).not.toBeNull();
+    expect(input!.value).toBe('tienda-vieja');
+    expect(input!.disabled).toBeTrue();
+    expect(el.textContent).toContain(
+      'Solo el propietario o un administrador de la tienda pueden cambiarlo',
+    );
+
+    component.nameControl.setValue('Tienda Renombrada');
+    component.onFieldChange();
+    fixture.detectChanges();
+
+    expect(emitted.at(-1)?.name).toBe('Tienda Renombrada');
+    expect('slug' in emitted.at(-1)!).toBeFalse();
+    expect(slugStatus.at(-1)).toBe('valid');
+    expect(checkSlugAvailability).not.toHaveBeenCalled();
+  });
+
+  it('un administrador (admin) sí puede editar el slug', () => {
+    const { el } = build(true, {}, ['admin']);
+
+    expect(slugInput(el)!.disabled).toBeFalse();
   });
 
   it('sin showSlug (modal de la organización) no muestra ni envía el slug', () => {

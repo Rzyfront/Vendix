@@ -1,4 +1,5 @@
 import { AbstractControl, ValidationErrors, ValidatorFn } from '@angular/forms';
+import { HOME_PANEL_EDITOR_ROLES } from '../constants/home-panels';
 
 /**
  * Formato del slug de una tienda (QUI-1003): minúsculas, números y guiones
@@ -14,6 +15,16 @@ export const STORE_SLUG_MAX_LENGTH = 255;
 
 export const STORE_SLUG_HELPER_TEXT =
   'Minúsculas, números y guiones (ej. tienda-central)';
+
+/**
+ * Roles que cambian el slug desde Configuración → General: los mismos que el
+ * Panel Principal (dueño o administrador). El backend lo exige igual; al resto
+ * el campo se le muestra de solo lectura.
+ */
+export const STORE_SLUG_EDITOR_ROLES: readonly string[] = HOME_PANEL_EDITOR_ROLES;
+
+export const STORE_SLUG_READONLY_HELPER_TEXT =
+  'Solo el propietario o un administrador de la tienda pueden cambiarlo';
 
 /** Slug recortado; `''` si el valor no es texto. */
 export function normalizeStoreSlug(value: unknown): string {
@@ -56,20 +67,4 @@ export function storeSlugFormatValidator(
       STORE_SLUG_PATTERN.test(slug);
     return validFormat ? null : { slugFormat: true };
   };
-}
-
-/**
- * Sugiere un slug a partir del nombre (lo usa el modal de creación). Las tildes
- * y la eñe se transliteran (`Café Ñandú` → `cafe-nandu`), como hace `slugify`
- * en el backend, en vez de perder la letra.
- */
-export function generateStoreSlug(name: string): string {
-  return name
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, '')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-+|-+$/g, '');
 }

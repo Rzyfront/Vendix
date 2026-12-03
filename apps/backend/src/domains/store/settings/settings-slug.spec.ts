@@ -19,10 +19,15 @@ describe('SettingsService.updateSettings · general.slug (QUI-1003)', () => {
   let audit: { logUpdate: jest.Mock };
   let service: SettingsService;
 
-  beforeEach(() => {
+  /** Contexto de la petición con los roles del usuario (por defecto, dueño). */
+  function asRoles(roles: string[]) {
     jest
       .spyOn(RequestContextService, 'getContext')
-      .mockReturnValue({ store_id: STORE_ID, user_id: 15 } as any);
+      .mockReturnValue({ store_id: STORE_ID, user_id: 15, roles } as any);
+  }
+
+  beforeEach(() => {
+    asRoles(['owner']);
 
     scopeless = { stores: { findFirst: jest.fn().mockResolvedValue(null) } };
     prisma = {
@@ -97,7 +102,10 @@ describe('SettingsService.updateSettings · general.slug (QUI-1003)', () => {
 
     await expect(
       service.updateSettings({ general: { slug: 'tienda-sur' } }),
-    ).rejects.toMatchObject({ errorCode: ErrorCodes.STORE_SLUG_TAKEN.code });
+    ).rejects.toMatchObject({
+      errorCode: ErrorCodes.STORE_SLUG_TAKEN.code,
+      status: 409,
+    });
 
     expect(prisma.stores.update).not.toHaveBeenCalled();
     expect(prisma.store_settings.upsert).not.toHaveBeenCalled();
@@ -158,20 +166,78 @@ describe('SettingsService.updateSettings · general.slug (QUI-1003)', () => {
   });
 
   it('una guarda posterior que rechaza el guardado (403) no deja el slug escrito', async () => {
-    // Sin rol de propietario/administrador (el contexto no trae roles), cambiar
-    // el Panel Principal en el mismo guardado se rechaza con 403.
+    // Un administrador puede cambiar el slug, pero no el overbooking por
+    // defecto (sólo el dueño o quien tenga ese permiso): el mismo guardado se
+    // rechaza con 403 después de validar el slug.
+    asRoles(['admin']);
+
     const error = await service
       .updateSettings({
         general: { slug: 'tienda-nueva' },
-        home_panel: { default_panel: 'summary', enabled_panels: ['summary'] },
+        hospitality: { default_overbooking_allowance: 2 },
       } as any)
       .catch((e) => e);
 
     expect(error).toMatchObject({
-      errorCode: ErrorCodes.SYS_FORBIDDEN_001.code,
+      errorCode: ErrorCodes.LODGING_UNIT_TYPE_OVERBOOKING_001.code,
     });
+    expect(scopeless.stores.findFirst).toHaveBeenCalled();
     expect(prisma.stores.update).not.toHaveBeenCalled();
     expect(prisma.store_settings.upsert).not.toHaveBeenCalled();
+  });
+
+  /**
+   * P2.3 de la revisión r2 — `store:settings:update` también lo tienen
+   * `manager` y `Preventista`. El slug es la identidad con la que se entra a
+   * la tienda, así que, como el Panel Principal, sólo lo cambian el dueño o un
+   * administrador.
+   */
+  describe('quién puede cambiar el slug', () => {
+    it('un gerente (manager) no puede cambiarlo: 403 y no se consulta ni se guarda nada', async () => {
+      asRoles(['manager']);
+
+      await expect(
+        service.updateSettings({
+          general: { slug: 'tienda-nueva', timezone: 'America/Lima' },
+        }),
+      ).rejects.toMatchObject({
+        errorCode: ErrorCodes.SYS_FORBIDDEN_001.code,
+        status: 403,
+      });
+
+      expect(scopeless.stores.findFirst).not.toHaveBeenCalled();
+      expect(prisma.stores.update).not.toHaveBeenCalled();
+      expect(prisma.store_settings.upsert).not.toHaveBeenCalled();
+    });
+
+    it('un gerente que reenvía el slug de siempre guarda el resto de General', async () => {
+      asRoles(['manager']);
+
+      await expect(
+        service.updateSettings({
+          general: { slug: 'tienda-vieja', timezone: 'America/Lima' },
+        }),
+      ).resolves.toBeDefined();
+
+      // `general.timezone` también vive en `stores`: ninguna escritura lleva slug.
+      for (const [args] of prisma.stores.update.mock.calls) {
+        expect(args.data.slug).toBeUndefined();
+      }
+      const saved =
+        prisma.store_settings.upsert.mock.calls[0][0].update.settings;
+      expect(saved.general.timezone).toBe('America/Lima');
+    });
+
+    it('un administrador (admin) sí puede cambiarlo', async () => {
+      asRoles(['admin']);
+
+      await service.updateSettings({ general: { slug: 'tienda-nueva' } });
+
+      expect(prisma.stores.update).toHaveBeenCalledWith({
+        where: { id: STORE_ID },
+        data: { slug: 'tienda-nueva' },
+      });
+    });
   });
 
   it('el cambio de slug queda en la auditoría de settings con el valor anterior y el nuevo', async () => {

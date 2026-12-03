@@ -31,9 +31,12 @@ import {
 import { PanelUiModulesEditorComponent } from '../../../../../../../shared/components/panel-ui-modules-editor/panel-ui-modules-editor.component';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import {
+  STORE_SLUG_EDITOR_ROLES,
   STORE_SLUG_HELPER_TEXT,
+  STORE_SLUG_READONLY_HELPER_TEXT,
   storeSlugFormatValidator,
 } from '../../../../../../../shared/utils/store-slug.util';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import {
   StoreSlugStatus,
   createStoreSlugFieldState,
@@ -144,7 +147,23 @@ export class GeneralSettingsForm implements OnInit {
    */
   readonly slugStatusChange = output<StoreSlugStatus>();
 
-  readonly slugHelperText = STORE_SLUG_HELPER_TEXT;
+  private readonly auth = inject(AuthFacade);
+
+  /**
+   * QUI-1003 (P2.3 r2) — sólo el dueño o un administrador cambian el slug, como
+   * el Panel Principal: `store:settings:update` también lo tiene `manager`. Al
+   * resto se le muestra de solo lectura y no viaja en el guardado.
+   */
+  readonly canEditSlug = computed(
+    () =>
+      this.auth.isOwner() ||
+      this.auth.isAdmin() ||
+      this.auth.hasAnyRole([...STORE_SLUG_EDITOR_ROLES]),
+  );
+
+  readonly slugHelperText = computed(() =>
+    this.canEditSlug() ? STORE_SLUG_HELPER_TEXT : STORE_SLUG_READONLY_HELPER_TEXT,
+  );
 
   /**
    * Contador que el padre incrementa para pedir que el formulario marque todos
@@ -189,9 +208,10 @@ export class GeneralSettingsForm implements OnInit {
   });
 
   constructor() {
-    // QUI-1003 — el slug sólo viaja (y valida) donde el padre lo pide.
+    // QUI-1003 — el slug sólo viaja (y valida) donde el padre lo pide y si
+    // el usuario puede cambiarlo; si no, se ve de solo lectura.
     effect(() => {
-      if (this.showSlug()) {
+      if (this.showSlug() && this.canEditSlug()) {
         this.slugControl.enable({ emitEvent: false });
       } else {
         this.slugControl.disable({ emitEvent: false });

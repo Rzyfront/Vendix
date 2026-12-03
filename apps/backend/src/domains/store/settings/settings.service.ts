@@ -27,6 +27,7 @@ import {
   assertStoreSlugAvailable,
   checkStoreSlugAvailability,
   isStoreSlugUniqueViolation,
+  STORE_SLUG_EDITOR_ROLES,
 } from '@common/helpers/store-slug.helper';
 import { PwaCacheService } from '@common/services/pwa-cache.service';
 import { extractS3KeyFromUrl } from '@common/helpers/s3-url.helper';
@@ -541,6 +542,19 @@ export class SettingsService {
     }
     if (typeof requested === 'string' && requested.trim() === store.slug) {
       return null;
+    }
+
+    // Sólo dueño o administrador cambian el slug (como el Panel Principal);
+    // reenviar el de siempre no lo exige. Se decide antes de consultar la
+    // disponibilidad para no responder nada sobre otras tiendas.
+    const puedeCambiarSlug = RequestContextService.getRoles().some((role) =>
+      STORE_SLUG_EDITOR_ROLES.includes(role),
+    );
+    if (!puedeCambiarSlug) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_FORBIDDEN_001,
+        'Solo el propietario o un administrador de la tienda pueden cambiar el slug.',
+      );
     }
 
     const slug = await assertStoreSlugAvailable(
