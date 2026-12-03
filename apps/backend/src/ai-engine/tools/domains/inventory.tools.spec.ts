@@ -738,6 +738,39 @@ describe('inventory.tools · O-14 manage_stock_transfers / O-15 approve_stock_ad
       expect(preview.message).toMatch(/nada que liberar/);
     });
 
+    it('QUI-575: by_product cuenta solo reservas de ventas; all cuenta todas', async () => {
+      const getActiveReservationsSummary = jest
+        .fn()
+        .mockResolvedValue(SUMMARY);
+      const { tools } = buildTools({
+        stockLevelsService: { findAll: jest.fn().mockResolvedValue([]) } as any,
+        adjustmentsService: { getActiveReservationsSummary } as any,
+      });
+      const tool = getTool(tools, 'release_stock_reservations');
+
+      const byProduct = await tool.preview!(
+        { scope: 'by_product', product_id: 9 },
+        CONTEXT,
+      );
+      await tool.preview!({ scope: 'all' }, CONTEXT);
+
+      expect(getActiveReservationsSummary).toHaveBeenNthCalledWith(
+        1,
+        9,
+        undefined,
+        'order',
+      );
+      expect(getActiveReservationsSummary).toHaveBeenNthCalledWith(
+        2,
+        undefined,
+        undefined,
+        undefined,
+      );
+      expect(byProduct.message).toMatch(
+        /separados, traslados y remisiones conservan su reserva/,
+      );
+    });
+
     it('preview by_product sin product_id aborta sin leer reservas', async () => {
       const getActiveReservationsSummary = jest.fn();
       const { tools } = buildTools({

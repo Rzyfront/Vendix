@@ -34,6 +34,7 @@ import type {
   ProductReservationRow,
   ProductReservationsSummary,
 } from '../../../inventory/interfaces';
+import type { ReservationsPanelState } from '../../utils/reserved-inventory-change.util';
 
 const TYPE_LABELS: Record<ProductReservationRefType, string> = {
   order: 'Orden',
@@ -61,6 +62,17 @@ export function resolveReservedIndicator(
 ): number {
   return readModelTotal ?? stockLevelsReserved;
 }
+
+/**
+ * QUI-575 (decision 12C) — the only reservation type released from the
+ * product, one by one or with «Liberar todas» (mirrors the backend
+ * PRODUCT_RELEASABLE_RESERVATION_TYPE). Layaway, transfer and dispatch-note
+ * deliveries deduct stock FROM their reservation: they are never released
+ * here.
+ */
+const RELEASABLE_TYPE: ProductReservationRefType = 'order';
+
+const KEPT_TYPES_LABEL = 'separados, transferencias o remisiones';
 
 const EMPTY_SUMMARY: ProductReservationsSummary = {
   total_quantity: 0,
@@ -113,6 +125,14 @@ const EMPTY_SUMMARY: ProductReservationsSummary = {
       >
         <app-icon name="alert-circle" size="12"></app-icon>
         <span>No se pudo cargar el detalle de reservas: {{ error }}</span>
+        <button
+          type="button"
+          class="font-bold text-primary-600 hover:text-primary-700 shrink-0 cursor-pointer"
+          (click)="retryLoad()"
+          data-testid="product-reservations-retry"
+        >
+          Reintentar
+        </button>
       </p>
     }
 
@@ -131,8 +151,15 @@ const EMPTY_SUMMARY: ProductReservationsSummary = {
         que falte.
       </p>
       @if (loadError(); as error) {
-        <p class="text-xs text-destructive mb-3" data-testid="product-reservations-modal-error">
-          No se pudo cargar el detalle de reservas: {{ error }}
+        <p class="text-xs text-destructive mb-3 flex items-center gap-1.5" data-testid="product-reservations-modal-error">
+          <span>No se pudo cargar el detalle de reservas: {{ error }}</span>
+          <button
+            type="button"
+            class="font-bold text-primary-600 hover:text-primary-700 shrink-0 cursor-pointer"
+            (click)="retryLoad()"
+          >
+            Reintentar
+          </button>
         </p>
       }
 
@@ -156,6 +183,15 @@ const EMPTY_SUMMARY: ProductReservationsSummary = {
         <span>Total reservado</span>
         <span>{{ summary().total_quantity }} {{ unitsLabel(summary().total_quantity) }}</span>
       </div>
+      @if (releaseAllHint(); as hint) {
+        <p
+          class="mt-2 text-xs text-text-secondary flex items-start gap-1.5"
+          data-testid="product-reservations-release-all-hint"
+        >
+          <app-icon name="info" size="12" class="mt-0.5 shrink-0"></app-icon>
+          <span>{{ hint }}</span>
+        </p>
+      }
 
       <div slot="footer" class="flex flex-col-reverse sm:flex-row justify-end gap-2">
         <app-button variant="outline" (clicked)="isOpen.set(false)">Cerrar</app-button>
@@ -163,7 +199,7 @@ const EMPTY_SUMMARY: ProductReservationsSummary = {
           <app-button
             variant="outline"
             [loading]="releasingAll()"
-            [disabled]="releasingId() !== null"
+            [disabled]="releasingId() !== null || releasable().count === 0"
             (clicked)="releaseAll()"
             data-testid="product-reservations-release-all"
           >
@@ -216,10 +252,69 @@ export class ProductReservationsComponent {
   readonly releasingAll = signal(false);
   /** Error of the last by-product load (null when it loaded fine). */
   readonly loadError = signal<string | null>(null);
+  /** True once the per-reservation detail of the current product loaded. */
+  readonly loaded = signal(false);
 
   private readonly timezone = computed(() => this.settings.timezone());
   private readonly referenceCell =
     viewChild<TemplateRef<unknown>>('referenceCell');
+
+  /**
+   * Sale reservations that «Liberar todas» releases (decision 12C); the rest
+   * keep their reservation.
+   */
+  readonly releasable = computed(() => {
+    const sales = this.rows().filter((r) => r.reserved_for_type === RELEASABLE_TYPE);
+    return {
+      count: sales.length,
+      quantity: sales.reduce((sum, r) => sum + r.quantity, 0),
+      order_count: new Set(sales.map((r) => r.reserved_for_id)).size,
+    };
+  });
+
+  /** Types of the reservations «Liberar todas» keeps (decision 12C). */
+  readonly keptTypes = computed<ProductReservationRefType[]>(() => [
+    ...new Set(
+      this.rows()
+        .filter((r) => r.reserved_for_type !== RELEASABLE_TYPE)
+        .map((r) => r.reserved_for_type),
+    ),
+  ]);
+
+  /**
+   * QUI-575 (decision 24A) — what the product page needs to explain a blocked
+   * inventory change: which reservations can be released from the product and
+   * whether the detail is known at all.
+   */
+  readonly panelState = computed<ReservationsPanelState>(() => ({
+    error: this.loadError(),
+    loaded: this.loaded(),
+    saleCount: this.releasable().count,
+    keptTypes: this.keptTypes(),
+  }));
+
+  /** Units reserved by layaways, transfers or dispatch notes (kept). */
+  private readonly keptQuantity = computed(() =>
+    this.rows()
+      .filter((r) => r.reserved_for_type !== RELEASABLE_TYPE)
+      .reduce((sum, r) => sum + r.quantity, 0),
+  );
+
+  /** Why «Liberar todas» skips some reservations (or is disabled). */
+  readonly releaseAllHint = computed<string | null>(() => {
+    if (this.rows().length === 0) return null;
+    if (this.releasable().count === 0) {
+      return (
+        'No hay reservas de ventas para liberar. Las de separados, transferencias ' +
+        'y remisiones no se liberan desde el producto: se liberan al entregar o ' +
+        'anular su documento.'
+      );
+    }
+    return this.keptQuantity() > 0
+      ? '«Liberar todas» solo libera las reservas de ventas. Las de separados, ' +
+          'transferencias y remisiones se conservan.'
+      : null;
+  });
 
   readonly summaryText = computed(() => {
     const s = this.summary();
@@ -338,10 +433,17 @@ export class ProductReservationsComponent {
           this.summary.set(EMPTY_SUMMARY);
           this.loading.set(false);
           this.loadError.set(null);
+          this.loaded.set(false);
           this.totalChange.emit(null);
         }
       });
     });
+  }
+
+  /** Loads the detail again after a failed load. */
+  retryLoad(): void {
+    const id = this.productId();
+    if (id) this.load(id);
   }
 
   openDetail(): void {
@@ -424,24 +526,58 @@ export class ProductReservationsComponent {
       });
   }
 
+  /**
+   * «Liberar todas» (decision 12C): releases ONLY the sale reservations of the
+   * product. Also used by the page's «Liberar»/«Limpiar» indicator buttons and
+   * the save-requirements CTA, so every product entry point says the same.
+   */
   async releaseAll(): Promise<void> {
     const id = this.productId();
-    const total = this.summary().total_quantity;
-    if (!id || total === 0) return;
-    const otherDocs = this.rows().filter((r) => r.reserved_for_type !== 'order');
-    const otherUnits = otherDocs.reduce((sum, r) => sum + r.quantity, 0);
-    const otherWarning = otherDocs.length
-      ? ` Ojo: también se liberan ${otherUnits} ${this.unitsLabel(otherUnits)} de ` +
-        'otros documentos (separados, transferencias, remisiones o ajustes); un ' +
-        'separado liberado se entrega sin descontar esas unidades del inventario.'
-      : '';
+    if (!id || this.releasingAll()) return;
+    // Without the detail there is no telling which reservations are sales:
+    // say so (with the real error) and load it again instead of claiming
+    // there is nothing to release.
+    const loadError = this.loadError();
+    if (loadError !== null) {
+      this.toastService.error(
+        `No se pudo cargar el detalle de reservas: ${loadError}. Se reintenta la carga.`,
+        undefined,
+        5000,
+      );
+      this.retryLoad();
+      return;
+    }
+    if (!this.loaded()) {
+      this.toastService.info('Cargando el detalle de reservas; inténtalo en un momento.');
+      return;
+    }
+    const { count, quantity, order_count } = this.releasable();
+    if (count === 0) {
+      this.toastService.warning(
+        this.releaseAllHint() ?? 'No hay reservas de ventas para liberar.',
+        undefined,
+        5000,
+      );
+      return;
+    }
+    const kept = this.keptQuantity();
+    const keptNote =
+      kept === 0
+        ? ''
+        : kept === 1
+          ? ` La unidad reservada por ${KEPT_TYPES_LABEL} se conserva: no se ` +
+            'libera desde el producto.'
+          : ` Las ${kept} unidades reservadas por ${KEPT_TYPES_LABEL} se ` +
+            'conservan: no se liberan desde el producto.';
     const confirmed = await this.dialogService.confirm({
-      title: 'Liberar todas las reservas',
+      title: 'Liberar reservas de ventas',
       message:
-        `Se liberarán las ${total} ${this.unitsLabel(total)} reservadas de este producto. ` +
+        `Se liberarán solo las reservas de ventas: ${count} ${count === 1 ? 'reserva' : 'reservas'} ` +
+        `(${quantity} ${this.unitsLabel(quantity)}) de ${order_count} ` +
+        `${order_count === 1 ? 'orden' : 'órdenes'}. ` +
         'Quedarán disponibles para otras ventas. Las órdenes NO se cancelan: si se ' +
         'culminan después, igual descontarán el stock.' +
-        otherWarning,
+        keptNote,
       confirmText: 'Liberar todas',
       cancelText: 'Cancelar',
       confirmVariant: 'danger',
@@ -455,8 +591,11 @@ export class ProductReservationsComponent {
       .subscribe({
         next: (response) => {
           this.releasingAll.set(false);
+          const released = response.data.released_count;
+          const units = response.data.total_quantity;
           this.toastService.success(
-            `${response.data.released_count} reserva(s) liberadas (${response.data.total_quantity} unidades)`,
+            `${released} ${released === 1 ? 'reserva de ventas liberada' : 'reservas de ventas liberadas'} ` +
+              `(${units} ${this.unitsLabel(units)})`,
           );
           this.reload();
           this.changed.emit();
@@ -485,6 +624,7 @@ export class ProductReservationsComponent {
           this.rows.set(response.data?.rows ?? []);
           this.summary.set(summary);
           this.loadError.set(null);
+          this.loaded.set(true);
           this.loading.set(false);
           this.totalChange.emit(summary.total_quantity);
         },
@@ -494,6 +634,7 @@ export class ProductReservationsComponent {
           this.rows.set([]);
           this.summary.set(EMPTY_SUMMARY);
           this.loadError.set(message || 'error desconocido');
+          this.loaded.set(false);
           this.loading.set(false);
           this.totalChange.emit(null);
         },

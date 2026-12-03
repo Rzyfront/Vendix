@@ -81,6 +81,11 @@ import {
   assertVariantRemovalAllowed,
   VariantRemovalCandidate,
 } from './services/variant-removal-guard.util';
+import {
+  findReservedInventoryChanges,
+  RESERVED_INVENTORY_CHANGE_MESSAGE,
+  type ReservedInventoryChangeInput,
+} from './services/reserved-inventory-change.util';
 import { resolvePackSize } from './services/packaging.util';
 import {
   buildSaleConfigExplanation,
@@ -4604,27 +4609,16 @@ export class ProductsService {
         sanitizedDto,
       );
 
-      // BLOCK: Check for active stock reservations on the product itself
-      const hasActiveReservations =
-        await this.prisma.stock_reservations.findFirst({
-          where: {
-            product_id: id,
-            product_variant_id: null,
-            status: 'active',
-          },
-        });
-      if (hasActiveReservations) {
-        // D.7 — un mismo rechazo, un solo código y un solo estado. Este bloqueo
-        // decía `INV_STOCK_001` (400, «Stock insuficiente»), que describe otra
-        // cosa: aquí SÍ hay stock, lo que pasa es que está comprometido. El
-        // registro de errores y `product-variant.service.ts` ya usaban
-        // `PROD_HAS_RESERVATIONS_001` (409) para el mismo hecho, y el frontend
-        // no puede ramificar sobre un código que cambia según la puerta.
-        throw new VendixHttpException(
-          ErrorCodes.PROD_HAS_RESERVATIONS_001,
-          'Cannot modify product with active stock reservations. Release reservations first.',
-        );
-      }
+      // BLOCK: active stock reservations on the product itself freeze its
+      // inventory, not the whole product (QUI-575, decisión 24A): con un
+      // separado, un traslado o una remisión activa se puede cambiar el precio,
+      // el nombre o los impuestos; solo se rechaza el cambio que toca el stock
+      // o la configuración de inventario (`findReservedInventoryChanges`).
+      await this.assertReservedInventoryUnchanged(
+        id,
+        sanitizedDto,
+        existingProduct,
+      );
 
       // Si se actualiza el slug, verificar que sea único dentro de la tienda
       if (sanitizedDto.slug) {
@@ -5866,6 +5860,63 @@ export class ProductsService {
   }
 
   /**
+   * QUI-575 (decisión 24A) — `update()` con reservas activas del propio
+   * producto (`product_variant_id: null`) solo se rechaza si el cambio toca su
+   * inventario. D.7: el rechazo sigue siendo `PROD_HAS_RESERVATIONS_001` (409),
+   * el mismo código de las demás puertas, para que el frontend ramifique sobre
+   * un solo código.
+   */
+  private async assertReservedInventoryUnchanged(
+    productId: number,
+    dto: UpdateProductDto,
+    existingProduct: ReservedInventoryChangeInput['existing'],
+  ): Promise<void> {
+    const reservation = await this.prisma.stock_reservations.findFirst({
+      where: {
+        product_id: productId,
+        product_variant_id: null,
+        status: 'active',
+      },
+      select: { id: true },
+    });
+    if (!reservation) return;
+
+    const byLocation = dto.stock_by_location ?? [];
+    const [existingVariantCount, baseLevels] = await Promise.all([
+      this.prisma.product_variants.count({
+        where: { product_id: productId },
+      }),
+      byLocation.length > 0
+        ? this.prisma.stock_levels.findMany({
+            where: { product_id: productId, product_variant_id: null },
+            select: { location_id: true, quantity_available: true },
+          })
+        : Promise.resolve(
+            [] as Array<{ location_id: number; quantity_available: number }>,
+          ),
+    ]);
+
+    const changes = findReservedInventoryChanges({
+      dto,
+      existing: existingProduct,
+      existingVariantCount,
+      baseAvailableByLocation: new Map(
+        baseLevels.map((level) => [
+          level.location_id,
+          level.quantity_available,
+        ]),
+      ),
+    });
+    if (changes.length === 0) return;
+
+    throw new VendixHttpException(
+      ErrorCodes.PROD_HAS_RESERVATIONS_001,
+      RESERVED_INVENTORY_CHANGE_MESSAGE,
+      { reserved_inventory_fields: changes },
+    );
+  }
+
+  /**
    * Reservas activas del producto, variantes INCLUIDAS.
    *
    * Superconjunto deliberado del predicado de `update()` (que sí filtra
@@ -5886,7 +5937,7 @@ export class ProductsService {
     if (reservation) {
       throw new VendixHttpException(
         ErrorCodes.PROD_HAS_RESERVATIONS_001,
-        'El producto tiene reservas de stock activas. Libera las reservas antes de archivarlo.',
+        'El producto tiene reservas de stock activas. Libera las reservas de ventas, o entrega o anula el separado, traslado o remisión que lo reserva, antes de archivarlo.',
       );
     }
   }
