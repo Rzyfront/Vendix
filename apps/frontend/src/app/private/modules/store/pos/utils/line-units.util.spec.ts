@@ -3,6 +3,8 @@ import {
   formatSaleAmount,
   formatSaleQuantity,
   isPresentationLine,
+  isMeasurableDimension,
+  isMeasurableLine,
   isSaleUnitLine,
   resolveLinePackSize,
   resolveLineUnits,
@@ -212,14 +214,20 @@ describe('line-units.util', () => {
       expect(formatSaleQuantity(linea)).toBe('300 g');
     });
 
-    it('QUI-1080: producto no pesado con unidad adicional reeditado a la unidad base queda como línea de unidad de venta', () => {
-      // Principal "caja", stock "und": reeditar la cantidad en el carrito o su
-      // modal anota la unidad elegida aunque sea la de stock (factor 1). La
-      // línea se muestra "5 und" (botón que abre el modal) y no con el
-      // stepper +/-. Comportamiento documentado, no un error.
-      const linea = { quantity: 5, sale_unit_code: 'und', stock_units_per_sale_unit: 1 };
+    it('QUI-1080 r2 (P2): producto no pesado con unidad adicional reeditado a «und» conserva los +/-', () => {
+      // Principal "caja", stock "und" (dimensión count): reeditar la cantidad
+      // anota la unidad elegida aunque sea la de stock (factor 1). El texto
+      // sigue diciendo "5 und", pero la línea NO es medible: el carrito
+      // muestra el stepper +/- y no el botón que abre el modal.
+      const linea = {
+        quantity: 5,
+        sale_unit_code: 'und',
+        stock_units_per_sale_unit: 1,
+        sale_unit_dimension: 'count',
+      };
 
       expect(isSaleUnitLine(linea)).toBe(true);
+      expect(isMeasurableLine(linea)).toBe(false);
       expect(formatSaleQuantity(linea)).toBe('5 und');
       // El cobro no cambia: 5 unidades.
       expect(resolveLineUnits(linea)).toBe(5);
@@ -414,8 +422,49 @@ describe('resolvePromotionTierQuantity — tramos del carrito alineados con el b
       sale_unit_code: 'g',
       stock_units_per_sale_unit: 1,
       price_unit_code: 'kg',
+      sale_unit_dimension: 'mass',
     };
     const gaseosas = { quantity: 2 };
+    // Huevos: stock en "und", vendidos por docena (dimensión count, factor 12).
+    const dosDocenas = {
+      quantity: 24,
+      sale_unit_code: 'docena',
+      stock_units_per_sale_unit: 12,
+      sale_unit_dimension: 'count',
+    };
+
+    it('16A: un producto medible (300 g) cuenta 1', () => {
+      expect(countSummaryQuantity([carne])).toBe(1);
+    });
+
+    it('15A/16A: 2 docenas suman sus unidades reales = 24', () => {
+      expect(countSummaryQuantity([dosDocenas])).toBe(24);
+    });
+
+    it('15A/16A: 2 docenas como presentación (empaque 12) también = 24', () => {
+      expect(
+        countSummaryQuantity([
+          { quantity: 2, is_package_unit: true, units_per_package: 12 },
+        ]),
+      ).toBe(24);
+    });
+
+    it('16A: 300 g + 2 gaseosas + 2 docenas = 27', () => {
+      expect(countSummaryQuantity([carne, gaseosas, dosDocenas])).toBe(27);
+    });
+
+    it('la unidad «und» reeditada (count, factor 1) suma su cantidad', () => {
+      expect(
+        countSummaryQuantity([
+          {
+            quantity: 5,
+            sale_unit_code: 'und',
+            stock_units_per_sale_unit: 1,
+            sale_unit_dimension: 'count',
+          },
+        ]),
+      ).toBe(5);
+    });
 
     it('300 g de carne + 2 gaseosas = 3, no 302', () => {
       expect(countSummaryQuantity([carne, gaseosas])).toBe(3);
@@ -437,6 +486,70 @@ describe('resolvePromotionTierQuantity — tramos del carrito alineados con el b
     it('carrito vacío o nulo = 0', () => {
       expect(countSummaryQuantity([])).toBe(0);
       expect(countSummaryQuantity(null)).toBe(0);
+    });
+  });
+
+  describe('isMeasurableLine (QUI-1080 r2, decisión 15A)', () => {
+    it('peso, longitud y volumen son medibles; count no', () => {
+      expect(isMeasurableDimension('mass')).toBe(true);
+      expect(isMeasurableDimension('length')).toBe(true);
+      expect(isMeasurableDimension('volume')).toBe(true);
+      expect(isMeasurableDimension('count')).toBe(false);
+      expect(isMeasurableDimension(null)).toBe(false);
+    });
+
+    it('300 g (mass) es medible: el carrito muestra el botón con la unidad', () => {
+      expect(
+        isMeasurableLine({
+          quantity: 300,
+          sale_unit_code: 'g',
+          stock_units_per_sale_unit: 1,
+          sale_unit_dimension: 'mass',
+        }),
+      ).toBe(true);
+    });
+
+    it('3 m (length) y 2 l (volume) son medibles', () => {
+      expect(
+        isMeasurableLine({
+          quantity: 3000,
+          sale_unit_code: 'm',
+          stock_units_per_sale_unit: 1000,
+          sale_unit_dimension: 'length',
+        }),
+      ).toBe(true);
+      expect(
+        isMeasurableLine({
+          quantity: 2000,
+          sale_unit_code: 'l',
+          stock_units_per_sale_unit: 1000,
+          sale_unit_dimension: 'volume',
+        }),
+      ).toBe(true);
+    });
+
+    it('una docena (count) no es medible: vuelve a los botones +/-', () => {
+      expect(
+        isMeasurableLine({
+          quantity: 24,
+          sale_unit_code: 'docena',
+          stock_units_per_sale_unit: 12,
+          sale_unit_dimension: 'count',
+        }),
+      ).toBe(false);
+    });
+
+    it('decide por la dimensión, no por el código: «kg» sin dimensión no es medible', () => {
+      expect(
+        isMeasurableLine({ quantity: 300, sale_unit_code: 'kg', stock_units_per_sale_unit: 1 }),
+      ).toBe(false);
+    });
+
+    it('la balanza antigua siempre es medible; una pieza sin unidad no', () => {
+      expect(
+        isMeasurableLine({ quantity: 1, is_weight_product: true, weight: 0.3 }),
+      ).toBe(true);
+      expect(isMeasurableLine({ quantity: 2 })).toBe(false);
     });
   });
 

@@ -66,6 +66,12 @@ export interface LineUnitsInput {
   sale_unit_code?: string | null;
   stock_units_per_sale_unit?: number | null;
   /**
+   * QUI-1080 ronda 2 — dimensión (`units_of_measure.dimension`) de la unidad
+   * anotada en `sale_unit_code`: `mass`, `length`, `volume` o `count`. Decide
+   * si la línea es MEDIBLE (ver `isMeasurableLine`).
+   */
+  sale_unit_dimension?: string | null;
+  /**
    * PR #1062 ronda 4 (punto 2) — línea de peso legado: unidad y cantidad que
    * ELIGIÓ el cajero ("300 g"). Solo para el tiquete; el cobro sigue con
    * `weight` en la principal.
@@ -139,23 +145,15 @@ export function resolveSaleQuantity(item: LineUnitsInput): number {
 }
 
 /**
- * `true` cuando la línea se capturó en una unidad de venta y debe mostrarse en
- * ella ("3 m", "300 g") en vez de como un número suelto.
+ * `true` cuando la línea anota una unidad de venta y debe MOSTRARSE en ella
+ * ("3 m", "300 g", "2 docena") en vez de como un número suelto. Solo decide el
+ * texto (cobro, pre-cuenta); el control de cantidad y el conteo de «Cantidad»
+ * los decide `isMeasurableLine`.
  *
  * QUI-1080 — basta con que la línea anote su unidad (`sale_unit_code`); el
  * `> 0` solo descarta factores inválidos (0, NaN, negativos). Exigir factor > 1
  * dejaba fuera pesar en gramos con stock en gramos y precio por kilo
  * (factor 1): el carrito, el cobro y el tiquete decían "300" sin unidad.
- *
- * Quién anota la unidad: `addToCart` y el cambio de tarifa
- * (`pos-cart.service`, `annotateSaleUnit`) solo cuando hay unidad de venta
- * real; pero REEDITAR la cantidad en el carrito o en su modal
- * (`pos-cart.component` / `pos-cart-modal.component`, `editSaleQuantity`)
- * anota CUALQUIER unidad elegida, también la de stock con factor 1. Así, un
- * producto no pesado con unidad adicional (principal "caja", stock "und")
- * reeditado a "und" queda como línea de unidad de venta: el carrito muestra el
- * botón "5 und" (la cantidad se edita por el modal) en vez del stepper +/-.
- * Los productos por unidad pura nunca pasan por aquí y no cambian.
  */
 export function isSaleUnitLine(item: LineUnitsInput): boolean {
   return (
@@ -163,6 +161,37 @@ export function isSaleUnitLine(item: LineUnitsInput): boolean {
     !!item.sale_unit_code &&
     Number(item.stock_units_per_sale_unit ?? 1) > 0
   );
+}
+
+/** Dimensiones de unidad que se MIDEN (peso, longitud, volumen); `count` no. */
+const MEASURABLE_DIMENSIONS: ReadonlySet<string> = new Set([
+  'mass',
+  'length',
+  'volume',
+]);
+
+/** `true` cuando la dimensión de la unidad es peso, longitud o volumen. */
+export function isMeasurableDimension(
+  dimension: string | null | undefined,
+): boolean {
+  return !!dimension && MEASURABLE_DIMENSIONS.has(dimension);
+}
+
+/**
+ * QUI-1080 ronda 2 (decisiones 15A/16A) — `true` cuando la línea se vendió en
+ * una unidad MEDIBLE: peso legado (balanza antigua) o una unidad de venta cuya
+ * dimensión es peso, longitud o volumen. Decide por la DIMENSIÓN del catálogo
+ * de unidades, nunca por el código en texto.
+ *
+ *  - Medible ("300 g", "3 m"): el carrito muestra el botón con la unidad (la
+ *    cantidad se edita en el modal) y la fila «Cantidad» cuenta 1.
+ *  - Por unidad (`count`: caja, docena, par, und): botones +/- y la fila
+ *    «Cantidad» suma sus unidades reales (2 docenas = 24). Cubre el producto
+ *    con unidad adicional reeditado a "und", que perdía los +/-.
+ */
+export function isMeasurableLine(item: LineUnitsInput): boolean {
+  if (item.is_weight_product) return true;
+  return isSaleUnitLine(item) && isMeasurableDimension(item.sale_unit_dimension);
 }
 
 /**
@@ -266,20 +295,16 @@ export function resolvePromotionTierQuantity(item: LineUnitsInput): number {
  * presentación: `summary.totalItems` (suma de `quantity`) no cambia.
  *
  * Sumar `quantity` mezcla gramos con piezas (300 g de carne + 2 gaseosas =
- * "302"). Regla conservadora, pendiente de confirmar por producto: una línea
- * vendida por peso (balanza antigua) o en una unidad de venta cuenta como 1
- * artículo; las demás suman su cantidad como siempre (carne + 2 gaseosas = 3).
- * Sin líneas por peso ni unidad de venta el número es idéntico a `totalItems`.
+ * "302"). Decisión 16A: cada línea MEDIBLE (`isMeasurableLine`) cuenta 1
+ * artículo; las demás suman sus unidades reales — `quantity`, o paquetes ×
+ * empaque en una presentación (2 docenas = 24). Carne + 2 gaseosas = 3.
  */
 export function countSummaryQuantity(
   items: readonly LineUnitsInput[] | null | undefined,
 ): number {
   return (items ?? []).reduce(
     (sum, item) =>
-      sum +
-      (item.is_weight_product || isSaleUnitLine(item)
-        ? 1
-        : Number(item.quantity ?? 0) || 0),
+      sum + (isMeasurableLine(item) ? 1 : resolvePromotionTierQuantity(item)),
     0,
   );
 }
