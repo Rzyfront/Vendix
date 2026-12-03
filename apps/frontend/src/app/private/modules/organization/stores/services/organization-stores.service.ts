@@ -157,8 +157,16 @@ export class OrganizationStoresService {
    */
   getOrganizationProfitLoss(
     datePreset = 'today',
+    customRange?: { date_from: string; date_to: string },
   ): Observable<ApiResponse<OrganizationProfitLossSummary>> {
-    const params = new HttpParams().set('date_preset', datePreset);
+    // Same contract as the store dashboard: the backend resolves every preset
+    // in each store's timezone; only 'custom' travels with explicit dates.
+    let params = new HttpParams().set('date_preset', datePreset);
+    if (datePreset === 'custom' && customRange) {
+      params = params
+        .set('date_from', customRange.date_from)
+        .set('date_to', customRange.date_to);
+    }
     return this.http.get<ApiResponse<OrganizationProfitLossSummary>>(
       `${this.apiUrl}/organization/stores/dashboard/profit-loss`,
       { params },

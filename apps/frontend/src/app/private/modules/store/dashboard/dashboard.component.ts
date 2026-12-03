@@ -32,6 +32,10 @@ import {
   hasIncompleteCost as hasIncompleteCostFn,
 } from './utils/profit-loss-cards.util';
 import { StoreDashboardService } from './services/store-dashboard.service';
+import {
+  PERIOD_PRESET_OPTIONS,
+  getPeriodComparisonLabel,
+} from './utils/dashboard-period.util';
 import { ChannelsLogCardComponent } from './components/channels-log-card/channels-log-card.component';
 import { IncompleteCostNoticeComponent } from './components/incomplete-cost-notice/incomplete-cost-notice.component';
 
@@ -323,17 +327,7 @@ export class DashboardComponent {
   readonly periodPin: HeaderPinConfig = { key: FIXED_PERIOD_FILTER_KEY, label: 'Fijar' };
 
   // Preset options for the date filter
-  private readonly presetOptions = [
-    { value: 'today', label: 'Hoy' },
-    { value: 'yesterday', label: 'Ayer' },
-    { value: 'thisWeek', label: 'Esta Semana' },
-    { value: 'lastWeek', label: 'Semana Pasada' },
-    { value: 'thisMonth', label: 'Este Mes' },
-    { value: 'lastMonth', label: 'Mes Pasado' },
-    { value: 'thisYear', label: 'Este Año' },
-    { value: 'lastYear', label: 'Año Pasado' },
-    { value: 'custom', label: 'Personalizado' },
-  ];
+  private readonly presetOptions = [...PERIOD_PRESET_OPTIONS];
 
   // Store — derived from facade signal (userStore$ converted once)
   private readonly userStore = toSignal(this.authFacade.userStore$, { initialValue: null });
@@ -885,23 +879,7 @@ export class DashboardComponent {
 
   /** What the previous equivalent period is called, per selected preset. */
   private comparisonLabel(): string {
-    switch (this.selectedPreset()) {
-      case 'today':
-        return 'ayer';
-      case 'yesterday':
-        return 'día ant.';
-      case 'thisWeek':
-      case 'lastWeek':
-        return 'semana ant.';
-      case 'thisMonth':
-      case 'lastMonth':
-        return 'mes ant.';
-      case 'thisYear':
-      case 'lastYear':
-        return 'año ant.';
-      default:
-        return 'período ant.';
-    }
+    return getPeriodComparisonLabel(this.selectedPreset());
   }
 
   getMarginText(margin?: number | null): string {
