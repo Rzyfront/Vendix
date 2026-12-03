@@ -1,9 +1,8 @@
 import { Component, computed, inject } from '@angular/core';
-import { RouterLink, type Routes } from '@angular/router';
+import type { Routes } from '@angular/router';
 
 import {
   BadgeComponent,
-  ButtonComponent,
   CardComponent,
   IconComponent,
 } from '../../../../shared/components';
@@ -156,48 +155,6 @@ export class TenantSubscriptionComponent {
   }
 }
 
-/**
- * Pestaña Tiendas — sólo para fichas de organización.
- *
- * El rail de tenants no expone hoy un listado de las tiendas de una
- * organización: `getProfile` sólo devuelve `scope.stores_count`. Hasta que ese
- * endpoint exista, la pestaña reporta el conteo y remite al directorio.
- */
-@Component({
-  selector: 'app-tenant-stores-pending',
-  standalone: true,
-  imports: [CardComponent, IconComponent, ButtonComponent, RouterLink],
-  template: `
-    <app-card [responsive]="true">
-      <div class="flex flex-col items-center gap-3 py-10 text-center">
-        <div
-          class="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-50"
-        >
-          <app-icon name="store" [size]="22" class="text-emerald-600"></app-icon>
-        </div>
-        <h2 class="text-base font-semibold text-text-primary">
-          {{ storesCount() }} tienda(s) activa(s)
-        </h2>
-        <p class="max-w-md text-sm text-text-secondary">
-          El listado por organización todavía no lo expone la consola de
-          tenants: el perfil sólo devuelve el conteo. Mientras tanto, el
-          directorio general permite buscarlas por el nombre de la organización.
-        </p>
-        <app-button variant="outline" size="sm" routerLink="/super-admin/stores">
-          <app-icon name="store" [size]="16" slot="icon"></app-icon>
-          Ir al directorio de tiendas
-        </app-button>
-      </div>
-    </app-card>
-  `,
-})
-export class TenantStoresPendingComponent {
-  private readonly store = inject(TenantContextStore);
-  protected readonly storesCount = computed(
-    () => this.store.profile()?.scope.stores_count ?? 0,
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Árbol de rutas
 // ---------------------------------------------------------------------------
@@ -314,7 +271,9 @@ export function tenantProfileRoutes(
               {
                 path: 'stores',
                 loadComponent: () =>
-                  Promise.resolve(TenantStoresPendingComponent),
+                  import('./pages/stores/tenant-stores.component').then(
+                    (c) => c.TenantStoresComponent,
+                  ),
               },
             ]
           : []),

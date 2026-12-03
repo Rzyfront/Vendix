@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { OrganizationsService } from './organizations.service';
+import { OrganizationStoresService } from './organization-stores.service';
 import {
   CreateOrganizationDto,
   UpdateOrganizationDto,
@@ -31,6 +32,7 @@ export class OrganizationsController {
   constructor(
     private readonly adminOrganizationsService: OrganizationsService,
     private readonly responseService: ResponseService,
+    private readonly organizationStores: OrganizationStoresService,
   ) {}
 
   @Post()
@@ -147,6 +149,18 @@ export class OrganizationsController {
   async remove(@Param('id', ParseIntPipe) id: number) {
     await this.adminOrganizationsService.remove(id);
     return this.responseService.deleted('Organization deleted successfully');
+  }
+
+  /** «Tiendas» of the organization profile (S19): NIT, subscription, DIAN per type. */
+  @Get(':id/stores')
+  @ApiOperation({ summary: 'List the stores of an organization' })
+  @ApiResponse({ status: 200, description: 'Stores retrieved successfully' })
+  @ApiResponse({ status: 404, description: 'Organization not found' })
+  async getStores(@Param('id', ParseIntPipe) id: number) {
+    return this.responseService.success(
+      await this.organizationStores.list(id),
+      'Stores retrieved successfully',
+    );
   }
 
   @Get(':id/stats')
