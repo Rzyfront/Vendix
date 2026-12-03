@@ -52,6 +52,15 @@ export const apiPartnerRoutes: Routes = [
       // Link of the expiry alert e-mails (A7): renewal of that comercio.
       { path: 'subscriptions/stores/:id', redirectTo: 'merchants/:id' },
       {
+        // «Configurar DIAN» (C2b): the super admin DIAN console, scoped to
+        // the partner's own merchants. The partner never enters the store.
+        path: 'fiscal',
+        loadChildren: () =>
+          import(
+            '../../private/modules/api-partner/fiscal/partner-fiscal.routes'
+          ).then((m) => m.PARTNER_FISCAL_ROUTES),
+      },
+      {
         path: 'keys',
         loadComponent: () =>
           import(
