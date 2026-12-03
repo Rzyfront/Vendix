@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { app_type_enum, domain_type_enum } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { S3Service } from '@common/services/s3.service';
+import { isApiPartnerOrg } from '../../auth/helpers/api-partner-scope.helper';
 import { computeNextOpenMessage } from '../../store/settings/utils/next-open-time.util';
 
 /**
@@ -45,6 +46,7 @@ export class PublicDomainsService {
             id: true,
             name: true,
             slug: true,
+            account_type: true,
           },
         },
         store: {
@@ -59,6 +61,13 @@ export class PublicDomainsService {
     });
 
     if (!domain) {
+      throw new NotFoundException(`Domain ${hostname} not found`);
+    }
+
+    // S14 (K1): las tiendas de una organización API_PARTNER no se publican
+    // (tienda online, landing ni apps de tienda): responden como un dominio
+    // inexistente. Los dominios de la organización (sin tienda) no cambian.
+    if (domain.store_id && isApiPartnerOrg(domain.organization)) {
       throw new NotFoundException(`Domain ${hostname} not found`);
     }
 
@@ -378,10 +387,15 @@ export class PublicDomainsService {
     // Only active stores can be selected through `x-store-id` / `?store_id=`.
     const store = await this.globalPrisma.stores.findFirst({
       where: { id: storeId, is_active: true },
-      select: { id: true, organization_id: true },
+      select: {
+        id: true,
+        organization_id: true,
+        organizations: { select: { account_type: true } },
+      },
     });
 
-    if (!store) {
+    // S14 (K1): una tienda de aliado API no se elige por `x-store-id`.
+    if (!store || isApiPartnerOrg(store.organizations)) {
       throw new NotFoundException(`Store ${storeId} not found`);
     }
 

@@ -28,6 +28,13 @@ import { signUserAvatar } from './helpers/sign-user-avatar.helper';
 import { isSessionBlockedState } from './constants/account-state.constants';
 import { VendixHttpException, ErrorCodes } from '../../common/errors';
 import {
+  API_PARTNER_APP_ONLY_MESSAGE,
+  API_PARTNER_APP_TYPE,
+  API_PARTNER_BLOCKED_APP_TYPES,
+  API_PARTNER_STORE_BLOCKED_MESSAGE,
+  isApiPartnerOrg,
+} from './helpers/api-partner-scope.helper';
+import {
   ConcurrentSessionsService,
   SessionsDb,
   STORE_ADMIN_APP_TYPE,
@@ -47,7 +54,11 @@ export class EnvironmentSwitchService {
 
   async switchEnvironment(
     userId: number,
-    targetEnvironment: 'STORE_ADMIN' | 'ORG_ADMIN',
+    targetEnvironment:
+      | 'STORE_ADMIN'
+      | 'ORG_ADMIN'
+      | 'STORE_DELIVERY'
+      | 'API_PARTNER_ADMIN',
     storeSlug?: string,
     client_info?: { ip_address?: string; user_agent?: string },
     session_options?: {
@@ -81,6 +92,23 @@ export class EnvironmentSwitchService {
     // entorno con un access token que todavía no venció.
     if (!user || isSessionBlockedState(user.state)) {
       throw new UnauthorizedException('Usuario no encontrado');
+    }
+
+    // S14 (K1, K2): la cuenta aliado (`API_PARTNER`) y sus comercios solo se
+    // administran desde la app del aliado; ninguna otra cuenta entra a ella.
+    const organization = await this.prismaService.organizations.findUnique({
+      where: { id: user.organization_id },
+      select: { account_type: true },
+    });
+    const is_api_partner = isApiPartnerOrg(organization);
+    if (
+      is_api_partner &&
+      API_PARTNER_BLOCKED_APP_TYPES.includes(targetEnvironment)
+    ) {
+      throw new ForbiddenException(API_PARTNER_STORE_BLOCKED_MESSAGE);
+    }
+    if (targetEnvironment === API_PARTNER_APP_TYPE && !is_api_partner) {
+      throw new ForbiddenException(API_PARTNER_APP_ONLY_MESSAGE);
     }
 
     // Validar el entorno objetivo
@@ -273,6 +301,20 @@ export class EnvironmentSwitchService {
       );
     }
 
+    if (targetEnvironment === API_PARTNER_APP_TYPE) {
+      // Misma puerta que ORG_ADMIN: el aliado no tiene tienda activa.
+      const has_partner_role =
+        user_role_names.includes('org_admin') ||
+        user_role_names.includes('owner') ||
+        user_role_names.includes('super_admin');
+
+      if (!has_partner_role) {
+        throw new UnauthorizedException(
+          'No tienes permisos para acceder a la app de aliado',
+        );
+      }
+    }
+
     if (targetEnvironment === 'ORG_ADMIN') {
       const has_org_role =
         user_role_names.includes('org_admin') ||
@@ -286,11 +328,6 @@ export class EnvironmentSwitchService {
       }
 
       // Validate organization account_type allows ORG_ADMIN access
-      const organization = await this.prismaService.organizations.findUnique({
-        where: { id: user.organization_id },
-        select: { account_type: true },
-      });
-
       if (organization?.account_type === 'SINGLE_STORE') {
         throw new ForbiddenException(
           'Tu cuenta está configurada como tienda única. Para acceder al entorno de organización, actualiza tu tipo de cuenta desde la configuración.',
