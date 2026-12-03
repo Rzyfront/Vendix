@@ -499,39 +499,6 @@ span {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* ── Order items: lista compacta ─────────────────────── */
-
-/* Ritmo vertical compacto de la lista de artículos del detalle
-   de orden. Complementa `space-y-1.5` del template. */
-.items-compact > :not([hidden]) ~ :not([hidden]) {
-  margin-top: 0.25rem;
-}
-
-/* Mini indicador de variante junto al SKU: visible sin gastar altura. */
-.variant-mini-badge {
-  display: inline-flex;
-  align-items: center;
-  margin-left: 0.25rem;
-  padding: 0 0.375rem;
-  border-radius: 999px;
-  color: rgb(var(--color-warning-rgb));
-  background: rgba(var(--color-warning-rgb), 0.12);
-  border: 1px solid rgba(var(--color-warning-rgb), 0.4);
-  font-size: 0.625rem;
-  font-weight: 800;
-  white-space: nowrap;
-  vertical-align: 1px;
-}
-
-/* Badges, etiquetas y acciones internas del ítem en ritmo denso. */
-.items-compact .mt-1 {
-  margin-top: 0.125rem;
-}
-
-.items-compact .mt-2 {
-  margin-top: 0.25rem;
-}
-
 /* ── Detalle orden: subgrid Gestión + Historial ───────── */
 
 /* Dos cards hermanas (Gestión de Envío + Historial de la Orden):
@@ -557,5 +524,720 @@ span {
   .shipping-history-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: start;
+  }
+}
+
+/* ── Ítems de la Orden (items-orden-stitch) ─────────────────────────────
+   Tabla Producto | Cocina/Estado | Subtotal | Acciones. Mobile first: cada
+   fila es una tarjeta; desde 640px de ancho de la tarjeta (container query,
+   no viewport: la columna izquierda se angosta con el sidebar) es tabla. */
+.oi-table {
+  container-type: inline-size;
+}
+
+.oi-head {
+  display: none;
+}
+
+/* Compacto (celular, o tarjeta angosta): cuatro columnas fijas (miniatura |
+   nombre + SKU | total | «…»), así el total y el «…» caen en la misma x en
+   todas las filas. Debajo, a partir de la columna del nombre, la fila crece
+   en orden con lo que develop mostraba como texto: detalle (variantes, nota
+   completa, promoción, tarifa, paquete), estados, avisos y el desglose
+   completo del total (alineado con el total). Sin detalle ni avisos, la fila
+   es la de arriba + estados + desglose. La segunda fila (1fr) absorbe el
+   alto de la miniatura: el SKU va pegado bajo el nombre. */
+.oi-row {
+  display: grid;
+  grid-template-columns: 3.25rem minmax(0, 1fr) 6.25rem 2rem;
+  grid-template-rows: auto 1fr;
+  grid-template-areas:
+    'thumb name  price actions'
+    'thumb sku   price actions'
+    '.     desk  desk  desk'
+    '.     state state state'
+    '.     notes notes notes'
+    '.     bd    bd    .';
+  column-gap: 0.5rem;
+  row-gap: 0;
+  align-items: start;
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--color-border);
+}
+
+.oi-row .oi-thumb {
+  width: 2.75rem;
+  min-width: 2.75rem;
+  height: 2.75rem;
+}
+
+.oi-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 3rem;
+  min-width: 3rem;
+  height: 3rem;
+  flex-shrink: 0;
+  background: var(--color-surface);
+}
+
+.oi-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.oi-more {
+  width: 2rem;
+  min-width: 2rem;
+  height: 2rem;
+  background: var(--color-surface);
+}
+
+.oi-row--cancelled .oi-thumb,
+.oi-row--cancelled .oi-name {
+  opacity: 0.6;
+}
+
+.oi-product,
+.oi-info,
+.oi-subtotal {
+  display: contents;
+}
+
+.oi-thumb-wrap {
+  grid-area: thumb;
+  align-self: start;
+}
+
+.oi-name-tip {
+  grid-area: name;
+  display: block;
+  min-width: 0;
+}
+
+.oi-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  /* 1.4 deja sitio a los trazos de «p», «g», «z» de la 2.ª línea, y sin
+     esquinas redondeadas: con overflow hidden, el radio recortaba el trazo
+     de una «p» al inicio de la 2.ª línea. */
+  line-height: 1.4;
+  border-radius: 0;
+}
+
+/* SKU + atajo de nota: una sola línea; el SKU se corta con elipsis y el
+   atajo nunca se parte. */
+.oi-sku-line {
+  grid-area: sku;
+  align-self: start;
+  flex-wrap: nowrap;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.oi-sku {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: normal;
+}
+
+.oi-sku-line > app-tooltip,
+.oi-sku-line > span[aria-hidden] {
+  flex-shrink: 0;
+}
+
+/* Detalle de la línea (variantes, nota completa, promoción, tarifa y
+   paquete): visible en todos los tamaños, con su texto entero. */
+.oi-desk {
+  grid-area: desk;
+  min-width: 0;
+  margin-top: 0.375rem;
+}
+
+.oi-desk-group + .oi-desk-group {
+  margin-top: 0.25rem;
+}
+
+.oi-desk app-tooltip,
+.oi-desk app-badge {
+  max-width: 100%;
+}
+
+.oi-desk-text {
+  display: inline;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.oi-desk-text app-icon {
+  display: inline-flex;
+  margin-right: 0.25rem;
+  vertical-align: -2px;
+}
+
+/* Avisos de la línea en texto (receta faltante, orden cobrada → Reembolso,
+   motivo de la cancelación), como develop. */
+.oi-notes {
+  grid-area: notes;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+  margin-top: 0.375rem;
+  line-height: 1.35;
+}
+
+.oi-badge-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oi-badge-text app-icon {
+  display: inline-flex;
+  margin-right: 0.25rem;
+  vertical-align: -2px;
+}
+
+.oi-qty-anchor {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.oi-qty {
+  box-shadow: 0 0 0 2px var(--color-surface);
+  white-space: nowrap;
+}
+
+/* Estados: todos juntos en su propia fila, envolviendo si no caben. */
+.oi-state {
+  grid-area: state;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+  margin-top: 0.375rem;
+}
+
+.oi-state > app-tooltip,
+.oi-state app-badge {
+  max-width: 100%;
+  min-width: 0;
+}
+
+:host ::ng-deep .oi-state app-badge > * {
+  max-width: 100%;
+  min-width: 0;
+}
+
+/* Total de la línea junto al nombre: rótulo, precio tachado y total. */
+.oi-price-m {
+  grid-area: price;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 0;
+  line-height: 1.25;
+  text-align: right;
+}
+
+.oi-price-cap {
+  font-size: 0.625rem;
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-text-secondary);
+}
+
+.oi-price-before {
+  font-size: 0.6875rem;
+  color: var(--color-text-secondary);
+}
+
+.oi-price-total {
+  white-space: nowrap;
+}
+
+/* Desglose completo (fila propia en compacto, alineada con el total). */
+.oi-price-d {
+  grid-area: bd;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 0;
+  margin-top: 0.375rem;
+}
+
+.oi-price-d-head {
+  display: none;
+}
+
+.oi-breakdown {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: end;
+  column-gap: 0.5rem;
+  line-height: 1.35;
+}
+
+.oi-breakdown dt {
+  overflow-wrap: anywhere;
+}
+
+.oi-breakdown dd {
+  margin: 0;
+  white-space: nowrap;
+}
+
+.oi-breakdown-total {
+  font-weight: var(--fw-semibold);
+  color: var(--color-text-primary);
+}
+
+.oi-actions {
+  grid-area: actions;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.oi-more--open {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.oi-more--empty {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.oi-focus:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.oi-disabled-wrap app-button {
+  pointer-events: none;
+}
+
+/* Escritorio (tarjeta >= 640px): tabla de 4 columnas. */
+@container (min-width: 640px) {
+  .oi-head,
+  .oi-row {
+    grid-template-columns: minmax(0, 1fr) 12.5rem 9.5rem 4.5rem;
+    column-gap: 1rem;
+  }
+
+  .oi-head {
+    display: grid;
+    align-items: center;
+    padding: 0.625rem 1.5rem;
+    background: rgba(var(--color-text-secondary-rgb), 0.05);
+    border-top: 1px solid var(--color-border);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-semibold);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--color-text-secondary);
+  }
+
+  .oi-head-center {
+    text-align: center;
+  }
+
+  .oi-head-end {
+    text-align: right;
+  }
+
+  .oi-row {
+    grid-template-areas: 'product state subtotal actions';
+    grid-template-rows: auto;
+    align-items: center;
+    padding: 0.875rem 1.5rem;
+  }
+
+  .oi-product {
+    grid-area: product;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 0.75rem;
+    min-width: 0;
+  }
+
+  .oi-info {
+    display: block;
+  }
+
+  .oi-thumb-wrap {
+    align-self: flex-start;
+  }
+
+  .oi-row .oi-thumb {
+    width: 3rem;
+    min-width: 3rem;
+    height: 3rem;
+  }
+
+  .oi-sku-line {
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+
+  .oi-sku {
+    overflow: visible;
+    word-break: break-all;
+  }
+
+  .oi-name {
+    display: block;
+    -webkit-line-clamp: unset;
+    min-height: 0;
+    overflow: visible;
+    line-height: 1.3;
+    border-radius: 0.375rem;
+  }
+
+  .oi-desk {
+    margin-top: 0.25rem;
+  }
+
+  /* Escritorio: debajo del nombre, alineado con el texto del producto. */
+  .oi-notes {
+    flex: 1 0 100%;
+    margin-top: 0;
+    padding-left: 4.125rem;
+  }
+
+  .oi-state {
+    justify-content: center;
+    margin-top: 0;
+    text-align: center;
+  }
+
+  .oi-subtotal {
+    grid-area: subtotal;
+    display: block;
+  }
+
+  .oi-price-m {
+    display: none;
+  }
+
+  .oi-price-d {
+    margin-top: 0;
+  }
+
+  .oi-price-d-head {
+    display: block;
+  }
+}
+
+/* Menú «…» del ítem: vive en el overlay de CDK (body), fuera de la tarjeta. */
+.oi-menu {
+  width: 16rem;
+  background: var(--color-surface);
+  max-width: calc(100vw - 1rem);
+}
+
+.oi-menu-item {
+  display: flex;
+  width: 100%;
+  align-items: flex-start;
+  gap: 0.625rem;
+  padding: 0.5rem 0.875rem;
+  min-height: 2.5rem;
+  text-align: left;
+  color: var(--color-text-primary);
+  transition: background-color 160ms;
+}
+
+.oi-menu-item:hover,
+.oi-menu-item:focus {
+  background: rgba(var(--color-text-secondary-rgb), 0.1);
+  outline: none;
+}
+
+.oi-menu-item--success {
+  color: rgb(var(--color-success-rgb));
+}
+
+.oi-menu-item--warning {
+  color: rgb(var(--color-warning-rgb));
+}
+
+.oi-menu-item--danger {
+  color: rgb(var(--color-error-rgb));
+}
+
+.oi-menu-item--disabled {
+  cursor: not-allowed;
+  color: var(--color-text-secondary);
+}
+
+.oi-menu-item--disabled:hover {
+  background: transparent;
+}
+
+/* Encabezado: tooltips como flex para que botones con y sin envoltorio
+   compartan línea base y altura. */
+.oi-header-actions app-tooltip {
+  display: flex;
+}
+
+/* Encabezado en celular (diseño móvil): título + contador a la izquierda,
+   «Cobrada» a la derecha y, debajo, los botones de toda la orden en una
+   fila de columnas de igual ancho. */
+@media (max-width: 639.98px) {
+  .oi-header-title {
+    width: 100%;
+    flex-wrap: nowrap;
+  }
+
+  .oi-header-title > app-tooltip:has(.oi-paid) {
+    margin-left: auto;
+  }
+
+  .oi-header-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .oi-kitchen-count {
+    grid-column: 1 / -1;
+  }
+
+  .oi-header-actions > app-tooltip,
+  .oi-header-actions > app-tooltip > span,
+  .oi-header-actions app-button {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+  }
+
+  :host ::ng-deep .oi-header-actions app-button button {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+/* ── Ronda 3 (opción B): vista completa en celular según Stitch móvil ─────
+   Todo vive en este bloque de max-width 639.98px; escritorio y tablet no
+   cambian. Las clases .od-* son nuevas y no tienen efecto fuera de él. */
+@media (max-width: 639.98px) {
+  /* Cabecera: el estado junto al número. Los botones de impresión siguen
+     en la cabecera fija (como develop) y además en la fila de ancho
+     completo de abajo (.od-mobile-head). */
+
+  /* En celular los botones de impresión viven en la cabecera fija y en la
+     fila de ancho completo; los del Resumen de pago se ocultan para no
+     repetirlos tres veces (S14). */
+  .od-print-summary {
+    display: none;
+  }
+  :host ::ng-deep .od-sticky .sticky-header-title-stack .hidden.md\:flex {
+    display: flex;
+  }
+
+  .od-mobile-head {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin: 0 0 0.75rem;
+    padding: 0 0.25rem;
+  }
+
+  /* Alineada bajo el número de orden (botón volver de 28 px + márgenes). */
+  .od-mobile-head-meta {
+    margin: 0;
+    padding-left: 2.375rem;
+    color: var(--color-text-secondary);
+    font-size: 0.8125rem;
+    line-height: 1.3;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .od-mobile-head-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+
+  .od-mobile-head-actions app-button {
+    display: block;
+    min-width: 0;
+  }
+
+  /* Franja: una sola línea (Canal · Entrega · En producción), con iconos. */
+  .od-strip {
+    padding: 0.5rem 0.75rem;
+    margin-bottom: 0.75rem;
+  }
+
+  /* Una sola línea: la entrega se recorta con elipsis. Si la orden trae
+     además mesa o crédito, la franja se desliza en horizontal dentro de sí
+     misma (nunca la página). */
+  .od-strip-row {
+    flex-wrap: nowrap;
+    column-gap: 0.5rem;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .od-strip-label,
+  .od-strip-key {
+    display: none;
+  }
+
+  .od-strip-row > div,
+  .od-strip-row > app-tooltip {
+    flex-shrink: 0;
+  }
+
+  .od-strip-delivery {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .od-strip-value {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Cliente compacto. */
+  .customer-card-header {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .customer-card-title {
+    gap: 0.625rem;
+  }
+
+  .customer-card-title-icon {
+    width: 2rem;
+    height: 2rem;
+    border-radius: 999px;
+  }
+
+  .customer-card-header-actions {
+    flex: 0 0 auto;
+  }
+
+  .customer-card-content {
+    gap: 0.625rem;
+  }
+
+  .customer-hero-panel {
+    gap: 0.625rem;
+    padding: 0.75rem;
+    border-color: var(--color-border);
+    background: var(--color-background);
+  }
+
+  .customer-identity {
+    align-items: center;
+    gap: 0.625rem;
+  }
+
+  .customer-avatar {
+    width: 2rem;
+    height: 2rem;
+    border-radius: 999px;
+    font-size: 0.9375rem;
+    background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.12);
+  }
+
+  .customer-name-block h2 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 800;
+  }
+
+  .customer-contact-line {
+    gap: 0.375rem;
+    min-height: 2rem;
+    padding: 0.25rem 0.625rem;
+    border: 1px solid var(--color-border);
+    border-radius: 999px;
+    background: var(--color-surface);
+  }
+
+  .customer-contact-line.is-muted {
+    background: var(--color-surface);
+    border-style: solid;
+  }
+
+  .customer-contact-line:hover {
+    transform: none;
+  }
+
+  .customer-contact-icon {
+    width: auto;
+    height: auto;
+    color: var(--color-text-secondary);
+    background: none;
+  }
+
+  .customer-contact-copy strong {
+    font-weight: 600;
+  }
+
+  /* Dirección de entrega completa, con su título (como develop): en
+     celular las líneas pasan a varias filas en vez de cortarse. */
+  .addr-info > p.truncate {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* Orden de tarjetas: las columnas se disuelven en la grilla y cada tarjeta
+     toma su lugar. Lo que no está en Stitch queda después (order 0). */
+  .od-col {
+    display: contents;
+  }
+
+  .od-o-customer { order: -7; }
+  /* Datos para operar (ronda 4): estación/mesa y notas, citas y pedido
+     programado, justo bajo el cliente y antes de los ítems. */
+  .od-o-ops { order: -6; }
+  /* Ítems y, tras ellos por orden del DOM, Gestión de envío, Plan de
+     cuotas y Despacho/Remisiones (como develop: antes del progreso). */
+  .od-o-items { order: -5; }
+  .od-o-progress { order: -4; }
+  /* Como en develop: tras el progreso y ANTES de Acciones y Resumen va el
+     bloque contiguo de la columna derecha (experiencia, factura electrónica,
+     envío, entrega, cancelación, reembolso, aviso FE→NC e historial de
+     reembolsos). Mismo order que el progreso: el DOM conserva su secuencia de
+     develop, así el aviso FE→NC y los reembolsos quedan en su posición
+     relativa de siempre. */
+  .od-o-flow { order: -4; }
+  .od-o-actions { order: -3; }
+  .od-o-payment { order: -2; }
+  .od-o-history { order: -1; }
+
+  /* Progreso, Acciones y Resumen: mismo título que Stitch (gris, versalitas). */
+  h2.od-card-title {
+    margin-bottom: 0.75rem;
+    color: var(--color-text-secondary);
+    font-size: 0.75rem;
+    letter-spacing: 0.04em;
   }
 }
