@@ -166,6 +166,31 @@ describe('booking-stack.util (QUI-971)', () => {
       expect(boxes[2]).toEqual({ top: 32.5, height: 5, displaced: true });
     });
 
+    it('a displaced single booking does not drag every later booking (P1-A r2)', () => {
+      // Día 07:00–19:00 (720 min), en porcentaje:
+      // 3 a las 09:00 (40 min) que necesitan el doble de alto para sus filas,
+      // A 09:30–13:30 (240 min) empujada justo debajo del apilado,
+      // B 10:00–10:30 (30 min) que NO debe irse al final de A.
+      const pct = (min: number) => (min / 720) * 100;
+      const boxes = layoutGroupColumn(
+        [
+          { top: pct(120), height: pct(40), requiredHeight: pct(80) },
+          { top: pct(150), height: pct(240), requiredHeight: 0 },
+          { top: pct(180), height: pct(30), requiredHeight: 0 },
+        ],
+        0.5,
+      );
+      const stackBottom = pct(120) + pct(80);
+      expect(boxes[0].height).toBeCloseTo(pct(80), 4);
+      // A baja justo debajo del apilado…
+      expect(boxes[1].top).toBeCloseTo(stackBottom + 0.5, 4);
+      expect(boxes[1].displaced).toBeTrue();
+      // …y B queda debajo del apilado, nunca al final de A (que es lo que pasaba
+      // cuando el grupo desplazado propagaba toda su duración).
+      expect(boxes[2].top).toBeCloseTo(stackBottom + 0.5, 4);
+      expect(boxes[2].top).toBeLessThan(boxes[1].top + boxes[1].height);
+    });
+
     it('lays out by computed top, whatever the input order (P1-2)', () => {
       // Overnight tail drawn 00:00–02:00 listed AFTER an 08:00 booking.
       const boxes = layoutGroupColumn([
