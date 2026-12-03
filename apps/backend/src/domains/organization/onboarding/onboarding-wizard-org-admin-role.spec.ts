@@ -84,10 +84,14 @@ describe('OnboardingWizardService.createDefaultOrgAdminRole · sin platform:*', 
 
     expect(granted.map((g) => g.permission_id).sort()).toEqual([1, 2]);
     expect(granted.every((g) => g.role_id === 900)).toBe(true);
-    expect(userRoleAssignment.ensureAssignmentUnchecked).toHaveBeenCalledWith({
-      user_id: 7,
-      role_id: 900,
-      store_id: null,
-    });
+    // Sin `tx` (organización normal) la asignación usa el cliente global.
+    expect(userRoleAssignment.ensureAssignmentUnchecked).toHaveBeenCalledWith(
+      {
+        user_id: 7,
+        role_id: 900,
+        store_id: null,
+      },
+      undefined,
+    );
   });
 });
