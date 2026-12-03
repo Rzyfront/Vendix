@@ -16,6 +16,7 @@ describe('SettingsService.updateSettings · general.slug (QUI-1003)', () => {
 
   let prisma: any;
   let scopeless: any;
+  let tx: any;
   let audit: { logUpdate: jest.Mock };
   let service: SettingsService;
 
@@ -56,7 +57,19 @@ describe('SettingsService.updateSettings · general.slug (QUI-1003)', () => {
         delete: jest.fn(),
         deleteMany: jest.fn(),
       },
+      addresses: { findFirst: jest.fn().mockResolvedValue(null) },
     };
+    // r4 — con cambio de slug, el slug y el JSON se escriben en una
+    // transacción. El `tx` comparte los mocks: lo escrito ahí se ve en
+    // `prisma.*`, y la re-validación usa la misma consulta de unicidad.
+    tx = {
+      stores: {
+        findFirst: scopeless.stores.findFirst,
+        update: prisma.stores.update,
+      },
+      store_settings: prisma.store_settings,
+    };
+    prisma.$transaction = jest.fn((fn: (t: any) => unknown) => fn(tx));
 
     audit = { logUpdate: jest.fn().mockResolvedValue(undefined) };
 
@@ -64,10 +77,12 @@ describe('SettingsService.updateSettings · general.slug (QUI-1003)', () => {
       prisma,
       {} as any, // organizationPrisma
       {} as any, // globalPrisma
-      {} as any, // s3Service
+      { signUrl: jest.fn(async (url: unknown) => url) } as any, // s3Service
       {} as any, // s3PathHelper
       audit as any,
-      {} as any, // migrator
+      {
+        migrate: jest.fn((raw: unknown) => ({ migrated: raw, changed: false })),
+      } as any, // migrator
       {} as any, // fiscalScope
       {} as any, // sessionsService
       { invalidateStore: jest.fn() } as any, // pwaCache
@@ -250,6 +265,123 @@ describe('SettingsService.updateSettings · general.slug (QUI-1003)', () => {
       null,
       { slug: { old: 'tienda-vieja', new: 'tienda-nueva' } },
       expect.objectContaining({ store_id: STORE_ID }),
+    );
+  });
+
+  /**
+   * P2-3 de la revisión r3 — el slug era la primera escritura: si algo fallaba
+   * después, quedaba cambiado. Ahora va último y en la misma transacción que
+   * el JSON de settings.
+   */
+  describe('escritura atómica (r4)', () => {
+    it('el slug y el JSON de settings se escriben en la misma transacción', async () => {
+      await service.updateSettings({
+        general: { slug: 'tienda-nueva', timezone: 'America/Bogota' },
+      });
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      const slugWrite = prisma.stores.update.mock.invocationCallOrder.at(-1);
+      const jsonWrite = prisma.store_settings.upsert.mock.invocationCallOrder[0];
+      expect(slugWrite).toBeLessThan(jsonWrite);
+    });
+
+    it('sin cambio de slug no se abre ninguna transacción', async () => {
+      await service.updateSettings({
+        general: { slug: 'tienda-vieja', timezone: 'America/Bogota' },
+      });
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.store_settings.upsert).toHaveBeenCalled();
+    });
+
+    it('se re-valida dentro de la transacción: si otra tienda lo tomó, 409 y no se escribe nada', async () => {
+      // Primera consulta (pre-check): libre. Segunda (dentro): ocupado.
+      scopeless.stores.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 9 });
+
+      await expect(
+        service.updateSettings({ general: { slug: 'tienda-nueva' } }),
+      ).rejects.toMatchObject({
+        errorCode: ErrorCodes.STORE_SLUG_TAKEN.code,
+        status: 409,
+      });
+
+      expect(scopeless.stores.findFirst).toHaveBeenCalledTimes(2);
+      expect(prisma.stores.update).not.toHaveBeenCalled();
+      expect(prisma.store_settings.upsert).not.toHaveBeenCalled();
+      expect(audit.logUpdate).not.toHaveBeenCalled();
+    });
+
+    it('si falla el guardado del JSON, la transacción falla entera y el slug no se audita', async () => {
+      prisma.store_settings.upsert.mockRejectedValue(new Error('db caída'));
+      let rolledBack = false;
+      prisma.$transaction = jest.fn(async (fn: (t: any) => unknown) => {
+        try {
+          return await fn(tx);
+        } catch (error) {
+          rolledBack = true;
+          throw error;
+        }
+      });
+
+      await expect(
+        service.updateSettings({ general: { slug: 'tienda-nueva' } }),
+      ).rejects.toThrow('db caída');
+
+      expect(rolledBack).toBe(true);
+      expect(audit.logUpdate).not.toHaveBeenCalled();
+    });
+  });
+
+  /**
+   * P2-1 de la revisión r3 — la app móvil (no se puede actualizar) reenvía la
+   * sección `general` completa tal como la leyó del GET. Si el slug viajara
+   * en `general`, un slug viejo revertiría el que se cambió desde la web, o un
+   * gerente recibiría 403 por editar otro campo.
+   */
+  describe('la app móvil reenvía General (r4)', () => {
+    it('el GET expone el slug en `store_slug`, fuera de `general`', async () => {
+      jest.spyOn(service, 'ensureDefaults').mockResolvedValue(undefined);
+
+      const settings = await service.getSettings();
+
+      expect(settings.store_slug).toBe('tienda-vieja');
+      expect(settings.general).not.toHaveProperty('slug');
+    });
+
+    it.each([['owner'], ['manager']])(
+      'como %s: reenviar General leído antes de que la web cambiara el slug no lo revierte ni bloquea',
+      async (role) => {
+        // La app leyó la configuración cuando el slug era `tienda-vieja`.
+        jest.spyOn(service, 'ensureDefaults').mockResolvedValue(undefined);
+        const leidoPorLaApp = await service.getSettings();
+
+        // Desde la web se cambia el slug a `tienda-nueva`.
+        prisma.stores.findUnique.mockResolvedValue({
+          slug: 'tienda-nueva',
+          organization_id: ORG_ID,
+        });
+        prisma.stores.update.mockClear();
+
+        // La app guarda otro campo de General y reenvía la sección completa.
+        asRoles([role]);
+        await expect(
+          service.updateSettings({
+            general: { ...leidoPorLaApp.general, timezone: 'America/Lima' },
+          } as any),
+        ).resolves.toBeDefined();
+
+        expect(scopeless.stores.findFirst).not.toHaveBeenCalled();
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+        for (const [args] of prisma.stores.update.mock.calls) {
+          expect(args.data.slug).toBeUndefined();
+        }
+        const saved =
+          prisma.store_settings.upsert.mock.calls[0][0].update.settings;
+        expect(saved.general.timezone).toBe('America/Lima');
+        expect(saved.general.slug).toBeUndefined();
+      },
     );
   });
 

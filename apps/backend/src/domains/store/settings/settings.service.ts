@@ -62,6 +62,13 @@ import {
   type SettingsTransitionGuardDeps,
 } from './guards/settings-transition-guards';
 
+/** QUI-1003 — cambio de slug ya validado (anterior, nuevo y organización). */
+interface StoreSlugChange {
+  old: string;
+  slug: string;
+  organization_id: number;
+}
+
 /**
  * Top-level keys retained when sanitizing an incoming settings payload.
  * Anything else is dropped and logged. Order does not matter.
@@ -447,13 +454,21 @@ export class SettingsService {
     );
     const signedFaviconUrl = await this.s3Service.signUrl(branding.favicon_url);
 
+    // QUI-1003 r4 — el slug va FUERA de `general`, en `store_slug` (sólo
+    // lectura). La app móvil (que no se puede actualizar) reenvía la sección
+    // `general` completa tal como la leyó: si el slug viajara ahí, un slug
+    // viejo revertiría el cambio hecho desde la web, o un gerente recibiría un
+    // 403 por editar otro campo. La web lo lee de `store_slug` y sólo envía
+    // `general.slug` cuando el usuario lo cambia.
+    const store_slug = store?.slug;
+
     if (!storeSettings || !storeSettings.settings) {
       return {
         ...defaultSettings,
+        store_slug,
         general: {
           ...defaultSettings.general,
           name: store?.name,
-          slug: store?.slug,
           logo_url: signedStoreLogoUrl,
           store_type: store?.store_type,
           timezone: store?.timezone || defaultSettings.general.timezone,
@@ -474,10 +489,10 @@ export class SettingsService {
     // Use branding as the single source of truth for colors (same as onboarding)
     return {
       ...settings,
+      store_slug,
       general: {
         ...settings.general,
         name: store?.name,
-        slug: store?.slug,
         logo_url: signedStoreLogoUrl,
         store_type: store?.store_type,
         timezone: store?.timezone || settings.general?.timezone,
@@ -532,7 +547,7 @@ export class SettingsService {
   private async validateStoreSlugChange(
     store_id: number,
     requested: unknown,
-  ): Promise<{ old: string; slug: string } | null> {
+  ): Promise<StoreSlugChange | null> {
     const store = await this.prisma.stores.findUnique({
       where: { id: store_id },
       select: { slug: true, organization_id: true },
@@ -561,24 +576,38 @@ export class SettingsService {
       this.prisma.withoutScope().stores,
       { organization_id: store.organization_id, store_id, slug: requested },
     );
-    return { old: store.slug, slug };
+    return { old: store.slug, slug, organization_id: store.organization_id };
   }
 
   /**
-   * QUI-1003 — escribe en `stores.slug` el slug ya validado y lo deja en la
-   * auditoría de settings. Un P2002 (carrera con otra tienda) se traduce a
-   * `STORE_SLUG_TAKEN`. Si la auditoría falla, el guardado sigue (igual que la
-   * auditoría del resto de settings).
+   * QUI-1003 — guarda el JSON de settings y, si cambió, `stores.slug` en UNA
+   * transacción (r4): un 409 por el slug revierte también el JSON, y si algo
+   * falla antes no se llega a escribir el slug. El slug se vuelve a validar
+   * dentro, justo antes de escribirlo; el índice único `(organization_id,
+   * slug)` cierra la ventana restante y su P2002 se traduce a
+   * `STORE_SLUG_TAKEN`. Ambas escrituras filtran por la tienda del contexto.
    */
-  private async writeStoreSlug(
+  private async persistSettingsWithSlug(
     store_id: number,
-    user_id: number | undefined,
-    change: { old: string; slug: string },
-  ): Promise<void> {
+    settings: StoreSettings,
+    change: StoreSlugChange,
+  ) {
     try {
-      await this.prisma.stores.update({
-        where: { id: store_id },
-        data: { slug: change.slug },
+      return await this.prisma.$transaction(async (tx: any) => {
+        await assertStoreSlugAvailable(tx.stores, {
+          organization_id: change.organization_id,
+          store_id,
+          slug: change.slug,
+        });
+        await tx.stores.update({
+          where: { id: store_id },
+          data: { slug: change.slug },
+        });
+        return tx.store_settings.upsert({
+          where: { store_id },
+          update: { settings, updated_at: new Date() },
+          create: { store_id, settings },
+        });
       });
     } catch (error) {
       if (isStoreSlugUniqueViolation(error)) {
@@ -586,7 +615,14 @@ export class SettingsService {
       }
       throw error;
     }
+  }
 
+  /** QUI-1003 — deja el cambio de slug en la auditoría de settings. */
+  private async auditStoreSlugChange(
+    store_id: number,
+    user_id: number | undefined,
+    change: StoreSlugChange,
+  ): Promise<void> {
     try {
       await this.auditService.logUpdate(
         user_id!,
@@ -717,12 +753,12 @@ export class SettingsService {
     }
 
     // QUI-1003 — el slug vive en `stores.slug`, no en el JSON de settings. Se
-    // valida aquí (formato y unicidad) para que un slug inválido o en uso
-    // devuelva un error claro, y se escribe más abajo, después de las guardas
-    // que todavía pueden rechazar la petición (403) y antes de la primera
-    // escritura, fuera del try que traga los errores de la tabla `stores`. Sólo
-    // toca `stores.slug`: no renombra, crea ni borra dominios.
-    let slugChange: { old: string; slug: string } | null = null;
+    // valida aquí (formato y unicidad), antes de cualquier escritura, para que
+    // un slug inválido o en uso devuelva un error claro sin guardar nada. Se
+    // escribe al final, en la misma transacción que el JSON de settings (ver
+    // `persistSettingsWithSlug`). Sólo toca `stores.slug`: no renombra, crea ni
+    // borra dominios.
+    let slugChange: StoreSlugChange | null = null;
     if (dto.general && 'slug' in dto.general) {
       const requestedSlug = dto.general.slug;
       delete dto.general.slug;
@@ -780,11 +816,6 @@ export class SettingsService {
           'Solo el propietario o un administrador de la tienda pueden cambiar el Panel Principal.',
         );
       }
-    }
-
-    // QUI-1003 — todas las guardas pasaron: primera escritura de la petición.
-    if (slugChange) {
-      await this.writeStoreSlug(store_id, user_id, slugChange);
     }
 
     // Guardar valores antiguos para auditoría
@@ -1167,17 +1198,24 @@ export class SettingsService {
     // entrada, no el fragmento que mandó el cliente.
     await this.assertSettingsTransitionAllowed(currentSettings, updatedSettings);
 
-    const result = await this.prisma.store_settings.upsert({
-      where: { store_id },
-      update: {
-        settings: updatedSettings,
-        updated_at: new Date(),
-      },
-      create: {
-        store_id,
-        settings: updatedSettings,
-      },
-    });
+    // QUI-1003 r4 — con cambio de slug, el slug va último y en la misma
+    // transacción que el JSON: un 409 no deja el guardado a medias.
+    const result = slugChange
+      ? await this.persistSettingsWithSlug(store_id, updatedSettings, slugChange)
+      : await this.prisma.store_settings.upsert({
+          where: { store_id },
+          update: {
+            settings: updatedSettings,
+            updated_at: new Date(),
+          },
+          create: {
+            store_id,
+            settings: updatedSettings,
+          },
+        });
+    if (slugChange) {
+      await this.auditStoreSlugChange(store_id, user_id, slugChange);
+    }
 
     // El manifest y el ícono instalable se derivan de dos tablas: el nombre y
     // el logo viven en `stores`, los colores y el favicon en este branding.

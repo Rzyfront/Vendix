@@ -19,11 +19,13 @@ import { StoreSettings } from '../../../../../../core/models/store-settings.inte
 describe('GeneralSettingsStore · slug (QUI-1003)', () => {
   let saveSettingsNow: jasmine.Spy;
   let toastError: jasmine.Spy;
+  let updateStoreSlug: jasmine.Spy;
   let store: GeneralSettingsStore;
 
   beforeEach(() => {
     saveSettingsNow = jasmine.createSpy('saveSettingsNow').and.returnValue(of({}));
     toastError = jasmine.createSpy('error');
+    updateStoreSlug = jasmine.createSpy('updateStoreSlug');
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -33,8 +35,10 @@ describe('GeneralSettingsStore · slug (QUI-1003)', () => {
           useValue: {
             getSettings: () =>
               of({
+                // r4 — el slug llega en `store_slug`, fuera de `general`.
                 data: {
-                  general: { name: 'Tienda Vieja', slug: 'tienda-vieja' },
+                  store_slug: 'tienda-vieja',
+                  general: { name: 'Tienda Vieja' },
                 },
               }),
             saveSettingsNow,
@@ -49,7 +53,7 @@ describe('GeneralSettingsStore · slug (QUI-1003)', () => {
             isHospitality: signal(false),
             isGym: signal(false),
             updateStoreLogo: () => undefined,
-            updateStoreSlug: () => undefined,
+            updateStoreSlug,
           },
         },
         { provide: InvoicingService, useValue: {} },
@@ -126,5 +130,11 @@ describe('GeneralSettingsStore · slug (QUI-1003)', () => {
     await store.saveAllSettings();
 
     expect(sentGeneral()?.slug).toBe('tienda-nueva');
+  });
+
+  it('lee el slug de `store_slug` para el formulario y el sidebar', () => {
+    expect(store.settings().general.slug).toBe('tienda-vieja');
+    expect('store_slug' in store.settings()).toBeFalse();
+    expect(updateStoreSlug).toHaveBeenCalledWith('tienda-vieja');
   });
 });

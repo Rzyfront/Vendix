@@ -338,9 +338,14 @@ export class GeneralSettingsStore {
           if ((data as any).shipping) {
             delete (data as any).shipping;
           }
-          // QUI-1003 r2 — el slug guardado: sólo uno distinto se verifica y
-          // se envía.
-          this.persistedSlug.set(data.general?.slug ?? null);
+          // QUI-1003 r4 — el backend manda el slug en `store_slug`, fuera de
+          // `general` (la app móvil reenvía `general` completo y no debe
+          // reenviar el slug). Aquí se copia a `general.slug` para el
+          // formulario; sólo uno distinto al guardado se verifica y se envía.
+          const storeSlug = data.store_slug ?? null;
+          delete data.store_slug;
+          data.general = { ...data.general, slug: storeSlug ?? undefined };
+          this.persistedSlug.set(storeSlug);
           this.settings.set(data);
           this.isLoading.set(false);
           this.hasUnsavedChanges.set(false);
@@ -362,8 +367,8 @@ export class GeneralSettingsStore {
 
           // QUI-1003 — lo mismo para el slug que pinta el sidebar: tras guardar
           // uno nuevo, esta re-lectura lo lleva al snapshot sin recargar.
-          if (data.general?.slug) {
-            this.authFacade.updateStoreSlug(data.general.slug);
+          if (storeSlug) {
+            this.authFacade.updateStoreSlug(storeSlug);
           }
         },
         error: (error) => {
