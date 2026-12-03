@@ -1,3 +1,4 @@
+import { SubscriptionFreshPurchaseService } from './services/subscription-fresh-purchase.service';
 import { Global, Module, OnModuleInit, forwardRef } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
@@ -113,6 +114,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
     SubscriptionFraudService,
     SubscriptionManualPaymentService,
     SubscriptionRedemptionService,
+    SubscriptionFreshPurchaseService,
     // Listener: auto-promotes pending_payment / grace_* / blocked subs to
     // `active` on `subscription.payment.succeeded`. Registered as a provider
     // so NestJS instantiates it; the @OnEvent decorator wires the
@@ -167,6 +169,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
     SubscriptionFraudService,
     SubscriptionManualPaymentService,
     SubscriptionRedemptionService,
+    SubscriptionFreshPurchaseService,
   ],
 })
 export class SubscriptionsModule implements OnModuleInit {
