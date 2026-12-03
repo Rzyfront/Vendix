@@ -244,6 +244,7 @@ function formatStatValue(value: any, type: string): string | number {
               ></vendix-date-range-filter>
             }
             <app-options-dropdown
+              [panelFit]="true"
               [filters]="filterConfigs()"
               [filterValues]="dropdownFilterValues()"
               [actions]="exportActions()"

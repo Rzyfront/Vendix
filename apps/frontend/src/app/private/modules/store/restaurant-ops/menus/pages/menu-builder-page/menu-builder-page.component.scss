@@ -244,6 +244,17 @@
   color: #b45309;
 }
 
+/* QUI-862 — Precio del plato: discreto, sin encogerse ni partirse, para que el
+ * que se trunque en pantallas estrechas sea el nombre y no la cifra. */
+.mb-item__price {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+
 /* F1 — Ítem agotado: opacidad reducida + texto gris para reflejar el estado
  * "visible pero NO comprable" del plato en la carta. Reusa el mismo lenguaje
  * visual del showcase `.dish-card--off` (opacidad) sin depender de él. */

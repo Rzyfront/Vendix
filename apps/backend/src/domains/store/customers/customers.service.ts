@@ -5,6 +5,7 @@ import {
   address_type_enum,
   user_state_enum,
   persona_type_enum,
+  order_state_enum,
 } from '@prisma/client';
 
 // Local alias mirroring `create-customer.dto.ts`'s own PascalCase alias for
@@ -55,6 +56,18 @@ const CUSTOMER_PRIVATE_COLUMNS = {
   failed_login_attempts: true,
   locked_until: true,
 } as const;
+
+/**
+ * Estados de orden que NO cuentan como compra del cliente (QUI-808): una
+ * orden cancelada, reembolsada o en borrador no es dinero que el cliente
+ * gastó. Lo usan el resumen de la ficha (`findOne`: Pedidos, Gasto total,
+ * Última compra) y el saldo abierto del agente (`getOpenBalanceForAgent`).
+ */
+const NON_PURCHASE_ORDER_STATES: order_state_enum[] = [
+  order_state_enum.cancelled,
+  order_state_enum.refunded,
+  order_state_enum.draft,
+];
 
 /**
  * Dirección FISCAL (type `billing`) expuesta junto a la ficha del cliente.
@@ -2269,28 +2282,31 @@ export class CustomersService {
       throw new VendixHttpException(ErrorCodes.CUST_FIND_001);
     }
 
-    // QUI-808 — el card de resumen del cliente (Última compra / Pedidos /
-    // Gasto total / Ticket promedio) leía siempre undefined porque
-    // findOne() no agregaba las stats de orders. La fuente de verdad
-    // histórica es /api/orders escopada por cliente; hacemos aquí un
-    // único round-trip con `groupBy` (mismo patrón que
-    // customers-analytics.service.ts) en vez de N+1.
-    //
-    // Estados contados: el cliente puede tener órdenes en cualquier
-    // estado; el card de "Pedidos" cuenta TODO lo registrado (incluye
-    // canceladas) porque refleja actividad histórica, no revenue. Si el
-    // equipo quiere un "Pedidos completados" separado, lo agregamos en
-    // un campo adicional en una iteración posterior.
-    const stats = await this.prisma.orders.groupBy({
-      by: ['customer_id'],
-      where: {
-        store_id: storeId,
-        customer_id: id,
-      },
-      _count: { id: true },
-      _sum: { grand_total: true },
-      _max: { created_at: true },
-    });
+    // QUI-808 — card de resumen del cliente (Última compra / Pedidos /
+    // Gasto total / Ticket promedio). Solo cuentan las compras: toda orden
+    // del cliente en la tienda salvo las de `NON_PURCHASE_ORDER_STATES`
+    // (canceladas, reembolsadas y borradores). Dos consultas en paralelo y
+    // sin N+1: `groupBy` para Pedidos y Gasto total, y `findFirst` para la
+    // última compra válida, de la que salen su fecha y su total.
+    // El ticket promedio lo calcula el front como gasto ÷ pedidos.
+    const purchaseWhere = {
+      store_id: storeId,
+      customer_id: id,
+      state: { notIn: NON_PURCHASE_ORDER_STATES },
+    };
+    const [stats, lastPurchase] = await Promise.all([
+      this.prisma.orders.groupBy({
+        by: ['customer_id'],
+        where: purchaseWhere,
+        _count: { id: true },
+        _sum: { grand_total: true },
+      }),
+      this.prisma.orders.findFirst({
+        where: purchaseWhere,
+        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+        select: { created_at: true, grand_total: true },
+      }),
+    ]);
 
     const row = stats[0];
     // `avatar_url` persists the S3 key; the detail card renders it as <img>,
@@ -2303,7 +2319,10 @@ export class CustomersService {
       avatar_url,
       total_orders: row?._count?.id ?? 0,
       total_spend: row?._sum?.grand_total ? Number(row._sum.grand_total) : 0,
-      last_order_date: row?._max?.created_at ?? null,
+      last_order_date: lastPurchase?.created_at ?? null,
+      last_order_total: lastPurchase
+        ? Number(lastPurchase.grand_total ?? 0)
+        : null,
     };
   }
 
@@ -2419,7 +2438,7 @@ export class CustomersService {
     return this.prisma.orders.aggregate({
       where: {
         customer_id: customerId,
-        state: { notIn: ['cancelled', 'refunded', 'draft'] },
+        state: { notIn: NON_PURCHASE_ORDER_STATES },
         remaining_balance: { gt: 0 },
       },
       _count: { _all: true },

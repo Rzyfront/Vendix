@@ -512,6 +512,46 @@
   padding: 20px;
 }
 
+// QUI-972: the targeted professional cannot take the booking. Distinct
+// from the muted empty states so the receptionist sees what to do.
+.provider-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 16px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--color-warning) 45%, var(--color-border));
+  background: color-mix(in srgb, var(--color-warning) 12%, transparent);
+  color: var(--color-text-primary);
+  font-size: 13px;
+}
+
+.provider-notice__icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--color-warning);
+}
+
+.provider-notice__title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.provider-notice__hint {
+  margin: 2px 0 0;
+  color: var(--color-text-secondary);
+}
+
+.provider-target {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--color-text-primary);
+}
+
 .empty-slots {
   text-align: center;
   color: var(--color-text-muted);

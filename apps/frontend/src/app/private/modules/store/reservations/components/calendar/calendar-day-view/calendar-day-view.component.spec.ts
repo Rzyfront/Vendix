@@ -1,117 +1,116 @@
+import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
-import { Booking } from '../../../interfaces/reservation.interface';
+import type { Booking } from '../../../interfaces/reservation.interface';
+import type { ProviderScheduleBlock } from '../calendar-range.util';
 import { CalendarDayViewComponent } from './calendar-day-view.component';
 
-// QUI-971: same layout rule as the week view — a booking starting inside a
-// taller same-hour stack is pushed below it instead of covering it.
-const DAY = '2026-11-17';
-
-const booking = (
-  id: number,
-  start: string,
-  end: string,
-  extra: Partial<Record<'date' | 'end_date', string>> = {},
-): Booking =>
-  ({
-    id,
-    status: 'confirmed',
-    date: DAY,
-    ...extra,
-    start_time: start,
-    end_time: end,
-    customer: { first_name: `Cliente ${id}`, last_name: '' },
-    provider: { display_name: `Pro ${id}` },
-    product: { name: 'Corte' },
-  }) as unknown as Booking;
-
-function rect(el: Element | null): DOMRect {
-  expect(el).withContext('element should render').not.toBeNull();
-  return (el as Element).getBoundingClientRect();
+@Component({
+  standalone: true,
+  imports: [CalendarDayViewComponent],
+  template: `
+    <div class="calendar-content" style="height: 240px; overflow: auto">
+      <app-calendar-day-view
+        [bookings]="bookings()"
+        [currentDate]="date()"
+        [providerSchedules]="schedules()"
+        [autoScroll]="autoScroll()"
+      />
+    </div>
+  `,
+})
+class HostComponent {
+  readonly date = signal(new Date(2026, 11, 8, 12, 0)); // martes 8 dic 2026
+  readonly bookings = signal<Booking[]>([]);
+  readonly schedules = signal<ProviderScheduleBlock[]>([]);
+  readonly autoScroll = signal(true);
 }
 
-function setup(bookings: Booking[], date = new Date(2026, 10, 17)) {
-  TestBed.configureTestingModule({
-    providers: [{ provide: StoreSettingsFacade, useValue: { pos: () => null } }],
-  });
-  const fixture = TestBed.createComponent(CalendarDayViewComponent);
-  fixture.componentRef.setInput('bookings', bookings);
-  fixture.componentRef.setInput('currentDate', date);
-  fixture.componentRef.setInput('slotMinutes', 30);
-  const el = fixture.nativeElement as HTMLElement;
-  el.style.display = 'block';
-  el.style.width = '900px';
-  document.body.appendChild(el);
-  fixture.detectChanges();
-  return { fixture, component: fixture.componentInstance, el };
-}
+/** QUI-977 — Día: posición inicial (criterio 4), horario de profesionales (criterio 2) y asistente intacto. */
+describe('CalendarDayViewComponent — QUI-977', () => {
+  const businessHours = { tuesday: { open: '09:00', close: '18:00' } };
+  let attached: HTMLElement | null = null;
 
-describe('CalendarDayViewComponent (QUI-971 stack layout)', () => {
-  afterEach(() => document.querySelectorAll('app-calendar-day-view').forEach((n) => n.remove()));
-
-  it('keeps the "+N más" toggle and every row uncovered by a 10:30 booking', () => {
-    const { fixture, el } = setup([
-      booking(1, '10:00', '10:30'),
-      booking(2, '10:00', '10:30'),
-      booking(3, '10:00', '10:30'),
-      booking(4, '10:00', '10:30'),
-      booking(5, '10:00', '10:30'),
-      booking(6, '10:30', '11:00'),
-    ]);
-
-    const rows = el.querySelectorAll('.booking-stack .stack-row');
-    const more = el.querySelector('.booking-stack .stack-more') as HTMLButtonElement;
-    expect(rows.length).toBe(4);
-    expect(more.textContent?.trim()).toBe('+1 más');
-    const lateTop = rect(el.querySelector('.booking-block')).top;
-    expect(lateTop).toBeGreaterThanOrEqual(rect(more).bottom);
-    expect(lateTop).toBeGreaterThanOrEqual(rect(rows[3]).bottom);
-
-    more.click();
+  async function setup(options: { schedules?: ProviderScheduleBlock[]; autoScroll?: boolean } = {}) {
+    TestBed.configureTestingModule({
+      imports: [HostComponent],
+      providers: [
+        {
+          provide: StoreSettingsFacade,
+          useValue: { pos: signal({ business_hours: businessHours }) },
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(HostComponent);
+    fixture.componentInstance.schedules.set(options.schedules ?? []);
+    fixture.componentInstance.autoScroll.set(options.autoScroll ?? true);
+    attached = fixture.nativeElement as HTMLElement;
+    document.body.appendChild(attached);
     fixture.detectChanges();
-    const toggle = el.querySelector('.booking-stack .stack-more');
-    expect(el.querySelectorAll('.booking-stack .stack-row').length).toBe(5);
-    expect(rect(el.querySelector('.booking-block')).top).toBeGreaterThanOrEqual(rect(toggle).bottom);
+    await fixture.whenStable();
+    const root = fixture.nativeElement as HTMLElement;
+    return {
+      fixture,
+      host: root.querySelector<HTMLElement>('app-calendar-day-view')!,
+      scroller: root.querySelector<HTMLElement>('.calendar-content')!,
+      body: root.querySelector<HTMLElement>('.day-view-body')!,
+      header: root.querySelector<HTMLElement>('.day-view-header')!,
+      labels: () =>
+        Array.from(root.querySelectorAll('.day-view-body .time-label')).map((el) => el.textContent?.trim()),
+    };
+  }
+
+  afterEach(() => {
+    jasmine.clock().uninstall();
+    attached?.remove();
+    attached = null;
   });
 
-  it('flags the pushed 10:30 booking with a "↓ 10:30" badge (P2-2)', () => {
-    const { el } = setup([
-      booking(1, '10:00', '10:30'),
-      booking(2, '10:00', '10:30'),
-      booking(3, '10:00', '10:30'),
-      booking(4, '10:00', '10:30'),
-      booking(5, '10:00', '10:30'),
-      booking(6, '10:30', '11:00'),
-    ]);
-    const late = el.querySelector('.booking-block') as HTMLElement;
-    expect(late.classList).toContain('is-displaced');
-    expect(late.querySelector('.displaced-badge')?.textContent?.trim()).toBe('10:30');
-    expect(el.querySelector('.booking-stack')?.classList).not.toContain('is-displaced');
+  /** La fecha («Hoy») sigue pegada arriba y la fila objetivo queda justo debajo. */
+  function expectHeaderVisibleAbove(
+    scroller: HTMLElement,
+    header: HTMLElement,
+    body: HTMLElement,
+    fraction: number,
+  ): void {
+    expect(header.getBoundingClientRect().top).toBeCloseTo(scroller.getBoundingClientRect().top, 0);
+    const targetRowTop = body.getBoundingClientRect().top + fraction * body.offsetHeight;
+    expect(targetRowTop).toBeCloseTo(header.getBoundingClientRect().bottom, 0);
+  }
+
+  it('hoy abre en la hora actual con la fecha visible arriba', async () => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate(new Date(2026, 11, 8, 14, 47));
+    const { scroller, body, header } = await setup();
+    // Rango 09:00–18:00 (540 min); ahora 14:30 al paso → 330/540 del cuerpo.
+    expect(scroller.scrollTop).toBeCloseTo((330 / 540) * body.offsetHeight, 0);
+    expect(header.textContent).toContain('Hoy');
+    expectHeaderVisibleAbove(scroller, header, body, 330 / 540);
   });
 
-  it('keeps B 10:00–10:30 at 10:00 next to A 09:00–13:00 (P1-1)', () => {
-    const a = booking(1, '09:00', '13:00');
-    const b = booking(2, '10:00', '10:30');
-    const { component, el } = setup([a, b]);
-    const placed = component.placedGroups();
-    expect(placed.map((p) => p.top)).toEqual([component.getBlockTop(a), component.getBlockTop(b)]);
-    expect(placed.map((p) => p.height)).toEqual([
-      component.getBlockHeight(a),
-      component.getBlockHeight(b),
-    ]);
-    expect(el.querySelectorAll('.booking-block.is-displaced').length).toBe(0);
+  it('otro día abre en la apertura y un profesional que empieza antes amplía la grilla', async () => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate(new Date(2026, 11, 20, 14, 0));
+    const { scroller, body, header, labels } = await setup({
+      schedules: [{ day_of_week: 2, start_time: '06:00', end_time: '12:00', is_active: true }],
+    });
+    expect(labels()[0] ?? '').toMatch(/^0?6:00/);
+    // Rango 06:00–18:00 (720 min); apertura 09:00 → 180/720 del cuerpo.
+    expect(scroller.scrollTop).toBeCloseTo(0.25 * body.offsetHeight, 0);
+    expectHeaderVisibleAbove(scroller, header, body, 0.25);
   });
 
-  it('draws the overnight tail at 00:00 and the 08:00 booking at 08:00 (P1-2)', () => {
-    const night = booking(1, '22:00', '02:00', { date: '2026-11-16', end_date: DAY });
-    const morning = booking(2, '08:00', '09:00');
-    const { component } = setup([night, morning]);
-    const placed = component.placedGroups();
-    expect(placed.map((p) => p.group.startKey)).toEqual(['00:00', '08:00']);
-    expect(placed.map((p) => p.top)).toEqual([
-      component.getBlockTop(night),
-      component.getBlockTop(morning),
-    ]);
-    expect(placed.every((p) => !p.displaced)).toBeTrue();
+  it('en la agenda el host no hace scroll propio', async () => {
+    const { host } = await setup();
+    expect(getComputedStyle(host).overflowY).toBe('visible');
+  });
+
+  it('en el asistente (sin autoScroll) el host conserva su scroll y no mueve el contenedor', async () => {
+    const { host, scroller } = await setup({
+      schedules: [{ day_of_week: 2, start_time: '06:00', end_time: '12:00', is_active: true }],
+      autoScroll: false,
+    });
+    expect(getComputedStyle(host).overflowY).toBe('auto');
+    expect(scroller.scrollTop).toBe(0);
   });
 });

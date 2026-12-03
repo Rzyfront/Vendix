@@ -60,6 +60,8 @@
     <div
       class="options-dropdown-content actions-dropdown"
       [class.mobile-fixed]="isMobileOrTablet"
+      [class.panel-align-end]="panelAlignEnd()"
+      [style.max-width.px]="panelMaxWidth()"
       (click)="$event.stopPropagation()"
       >
       <div class="dropdown-header">
@@ -88,6 +90,8 @@
     <div
       class="options-dropdown-content filters-dropdown"
       [class.mobile-fixed]="isMobileOrTablet"
+      [class.panel-align-end]="panelAlignEnd()"
+      [style.max-width.px]="panelMaxWidth()"
       (click)="$event.stopPropagation()"
       >
       <div class="dropdown-header">

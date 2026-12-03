@@ -2212,6 +2212,10 @@ export class PosComponent {
         unit_price: it.unitPrice,
         total_price: it.totalPrice,
         variant_id: it.variant_id,
+        // QUI-994 — adiciones y sus notas para la vista previa del recibo.
+        option_ids: it.option_ids,
+        option_labels: it.option_labels,
+        option_notes: it.option_notes,
       })) ?? [],
     });
     this.showOrderConfirmation.set(true);
@@ -3134,6 +3138,10 @@ export class PosComponent {
             // la unidad mínima, que es lo que el backend persistió.
             sale_unit_code: item.sale_unit_code || undefined,
             sale_quantity: resolveSaleQuantity(item),
+            // QUI-994 — adiciones y sus notas para la vista previa del recibo.
+            option_ids: item.option_ids,
+            option_labels: item.option_labels,
+            option_notes: item.option_notes,
           })),
         subtotal: paymentData.order?.subtotal || csm.subtotal,
         tax_amount: paymentData.order?.tax_amount || csm.taxAmount,
@@ -4157,6 +4165,10 @@ export class PosComponent {
             // la unidad mínima, que es lo que el backend persistió.
             sale_unit_code: item.sale_unit_code || undefined,
             sale_quantity: resolveSaleQuantity(item),
+            // QUI-994 — adiciones y sus notas para la vista previa del recibo.
+            option_ids: item.option_ids,
+            option_labels: item.option_labels,
+            option_notes: item.option_notes,
           })),
         subtotal: shippingData.order?.subtotal || csm.subtotal,
         tax_amount: shippingData.order?.tax_amount || csm.taxAmount,

@@ -194,17 +194,19 @@ export interface MenuItem {
         </div>
         <div class="logo-text-container">
           <h2 class="org-name">{{ title() }}</h2>
-          <div class="vlink-container">
-            <a
-              [href]="vlinkUrl"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="vlink"
-            >
-              <span class="truncate">{{ vlink() }}</span>
-              <app-icon name="link-2" [size]="12"></app-icon>
-            </a>
-          </div>
+          @if (showVlink()) {
+            <div class="vlink-container">
+              <a
+                [href]="vlinkUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="vlink"
+              >
+                <span class="truncate">{{ vlink() }}</span>
+                <app-icon name="link-2" [size]="12"></app-icon>
+              </a>
+            </div>
+          }
         </div>
       </div>
 
@@ -359,6 +361,8 @@ export class SidebarComponent implements AfterViewInit {
   readonly menuItems = input<MenuItem[]>([]);
   readonly title = input<string>('Vendix Corp');
   readonly vlink = input<string>('vlink-slug');
+  /** False hides the public-page link (apps without a public page). */
+  readonly showVlink = input<boolean>(true);
   readonly domainHostname = input<string | null>(null);
   readonly logoUrl = input<string | null>(null);
   readonly collapsed = input<boolean>(false);

@@ -1,16 +1,18 @@
 :host {
+  // QUI-977 P1-1 — no overflow here: any `overflow` on the host makes it a
+  // scroll container (`visible` computes to `auto` when the other axis
+  // scrolls) and the sticky `.week-header` would pin to the host instead of
+  // the container's `.calendar-content`, scrolling the day names out of
+  // view. `.calendar-content` (`overflow: auto`) is the only scroller, in
+  // both axes.
   display: block;
-  overflow-x: auto;
-  overflow-y: visible;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: thin;
 }
 
 .week-view {
-  // Mobile (<768px): the calendar needs ~700px to remain readable. We
-  // let the host scroll horizontally (overflow-x: auto above) so the user
-  // can pan through days without breaking the page layout.
-  // Desktop (≥768px): the calendar fits the viewport without scrolling.
+  // Mobile (<1024px): the calendar needs ~700px to remain readable. The
+  // container's `.calendar-content` scrolls it horizontally so the user can
+  // pan through days without breaking the page layout.
+  // Desktop (≥1024px): the calendar fits the viewport without scrolling.
   min-width: 700px;
   width: 100%;
 

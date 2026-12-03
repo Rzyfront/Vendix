@@ -188,6 +188,11 @@ import {
                 <span class="text-sm font-semibold text-text-primary">
                   {{ customer().last_order_date ? formatDate(customer().last_order_date) : 'Sin compras' }}
                 </span>
+                @if (lastPurchaseTotal() !== null) {
+                  <span class="text-xs text-text-secondary">
+                    {{ lastPurchaseTotal() | currency }}
+                  </span>
+                }
               </div>
               <div class="flex flex-col gap-1">
                 <span class="text-xs text-text-secondary">Pedidos</span>
@@ -793,6 +798,17 @@ export class CustomerDetailsComponent {
     });
   }
   customer = signal<any>(null);
+  /**
+   * Total de la última compra válida para «Última compra» del resumen
+   * (QUI-808); `null` cuando el cliente no tiene compras.
+   */
+  readonly lastPurchaseTotal = computed<number | null>(() => {
+    const customer = this.customer();
+    if (!customer?.last_order_date || customer.last_order_total == null) {
+      return null;
+    }
+    return Number(customer.last_order_total);
+  });
   wallet = signal<any>(null);
   walletHistory = signal<any[]>([]);
   loadingCustomer = signal(true);

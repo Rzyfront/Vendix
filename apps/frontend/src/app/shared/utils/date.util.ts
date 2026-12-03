@@ -61,6 +61,26 @@ export function getDefaultEndDate(): string {
 }
 
 /**
+ * Same text the backend answers for an inverted range (`IsNotAfterDate`,
+ * QUI-1018), so the inline message and the API reason never disagree.
+ */
+export const INVERTED_DATE_RANGE_MESSAGE =
+  'La fecha de inicio no puede ser posterior a la fecha de fin.';
+
+/**
+ * True when both ends are present and the start calendar day falls after the
+ * end one. Compares the `YYYY-MM-DD` prefix like the backend does; the same
+ * day on both ends is a valid one-day range and a missing end is not judged.
+ */
+export function isInvertedDateRange(
+  start: string | null | undefined,
+  end: string | null | undefined,
+): boolean {
+  if (!start || !end) return false;
+  return start.slice(0, 10) > end.slice(0, 10);
+}
+
+/**
  * Formats a period string from the backend for chart axis labels.
  * Uses timeZone: 'UTC' to prevent the day-shift bug where
  * "2026-04-12" (UTC midnight) displays as "11 abr" in UTC-5 timezones.
