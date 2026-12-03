@@ -9,12 +9,18 @@ import { ChartComponent } from '../../../../shared/components/chart/chart.compon
 import { IconComponent } from '../../../../shared/components/icon/icon.component';
 import { EmptyStateComponent } from '../../../../shared/components/empty-state/empty-state.component';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
-import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { OptionsDropdownComponent } from '../../../../shared/components/options-dropdown/options-dropdown.component';
 import { FilterConfig, FilterValues, HeaderPinConfig } from '../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 
-import { toLocalDateString, getDefaultEndDate, formatChartPeriod } from '../../../../shared/utils/date.util';
+import {
+  toLocalDateString,
+  getDefaultEndDate,
+  formatChartPeriod,
+  isInvertedDateRange,
+  INVERTED_DATE_RANGE_MESSAGE,
+} from '../../../../shared/utils/date.util';
+import { describeAnalyticsLoadError } from '../shared/utils/analytics-load-error.util';
 import { AnalyticsService, ProfitLossSummary } from '../analytics/services/analytics.service';
 import { DateRangeFilter } from '../analytics/interfaces/analytics.interface';
 import {
@@ -408,8 +414,15 @@ export class DashboardComponent {
   // del bootstrap cuando la hidratación del período fijado cambia el preset.
   private lastLoadedRangeSignature: string | null = null;
 
+  /**
+   * QUI-1018: range of the figures on screen. A range that is never fetched
+   * (inverted) or that the API rejects keeps the previous figures, so the
+   * label keeps naming the period they belong to.
+   */
+  private readonly shownRange = signal<DateRangeFilter | null>(null);
+
   dateRangeLabel = computed(() => {
-    const range = this.dateRange();
+    const range = this.shownRange() ?? this.dateRange();
     if (!range.start_date || !range.end_date) {
       return 'Selecciona un rango';
     }
@@ -576,6 +589,9 @@ export class DashboardComponent {
 
     if (preset === 'custom') {
       if (!saved?.start_date || !saved?.end_date) return;
+      // QUI-1018: an inverted range fixed before the guard would toast on
+      // every opening; it is ignored like any other unrestorable value.
+      if (isInvertedDateRange(saved.start_date, saved.end_date)) return;
       this.customRange.set({
         start_date: saved.start_date,
         end_date: saved.end_date,
@@ -599,7 +615,9 @@ export class DashboardComponent {
   /**
    * Persiste el período actual solo si el pin "Fijar" está marcado. Al
    * desmarcarlo se borra la key: la próxima apertura vuelve al default "Hoy".
-   * Un rango custom incompleto no se persiste porque no es restaurable.
+   * Un rango custom incompleto no se persiste porque no es restaurable. Uno
+   * invertido tampoco (QUI-1018): se conserva el último período fijado válido,
+   * que es el que sigue en pantalla.
    */
   private persistFixedPeriod(fixed: boolean): void {
     if (typeof localStorage === 'undefined') return;
@@ -622,6 +640,7 @@ export class DashboardComponent {
           localStorage.removeItem(key);
           return;
         }
+        if (isInvertedDateRange(range.start_date, range.end_date)) return;
         state.start_date = range.start_date;
         state.end_date = range.end_date;
       }
@@ -637,7 +656,22 @@ export class DashboardComponent {
     const storeId = this.storeId();
     if (!storeId) return;
 
-    const query: SalesAnalyticsQueryDto = { date_range: this.dateRange() };
+    const range = this.dateRange();
+
+    // QUI-1018: the API rejects an inverted custom range (400) on all three
+    // range queries. Skip them: the figures and the label stay on the last
+    // valid range and the toast says why.
+    if (
+      range.preset === 'custom' &&
+      isInvertedDateRange(range.start_date, range.end_date)
+    ) {
+      this.toastService.error(INVERTED_DATE_RANGE_MESSAGE);
+      return;
+    }
+
+    const previousRange = this.shownRange();
+    this.shownRange.set(range);
+    const query: SalesAnalyticsQueryDto = { date_range: range };
 
     // Reset loading states
     this.loading.set(true);
@@ -657,16 +691,16 @@ export class DashboardComponent {
           this.loading.set(false);
         },
         error: (err: unknown) => {
-          // QUI-1018: un 400 de validación (p. ej. rango invertido) trae su
-          // motivo en `details.validationErrors`; se muestra ese texto en vez
-          // del genérico para que el dueño sepa qué corregir.
-          const parsed = parseApiError(err);
-          const [reason] =
-            parsed.errorCode === 'SYS_VALIDATION_001' &&
-            Array.isArray(parsed.details?.validationErrors)
-              ? (parsed.details.validationErrors as string[])
-              : [];
-          this.toastService.error(reason || 'Error al cargar el resumen');
+          // QUI-1018: a 400 validation error shows its reason when it is
+          // presentable Spanish copy, the generic text otherwise.
+          const { message, rejectedQuery } = describeAnalyticsLoadError(
+            err,
+            'Error al cargar el resumen',
+          );
+          this.toastService.error(message);
+          // The range itself was rejected: trends and channels share it, so
+          // all three keep the previous figures and the label goes back too.
+          if (rejectedQuery) this.shownRange.set(previousRange);
           this.loading.set(false);
         },
       });

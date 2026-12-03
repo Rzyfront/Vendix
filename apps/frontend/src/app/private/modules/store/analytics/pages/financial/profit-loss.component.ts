@@ -15,6 +15,8 @@ import { getViewsByCategory, AnalyticsView } from '../../config/analytics-regist
 import { DateRangeFilter } from '../../interfaces/analytics.interface';
 import { getDefaultStartDate, getDefaultEndDate } from '../../../../../../shared/utils/date.util';
 import { queryParamsToDateRange } from '../../../shared/utils/date-range-params.util';
+import { describeAnalyticsLoadError } from '../../../shared/utils/analytics-load-error.util';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { truncateLabel, compactCountAxis } from '../../../../../../shared/utils/chart-labels.util';
 
 import {
@@ -199,6 +201,13 @@ export class ProfitLossComponent implements OnInit, Refreshable {
   private analyticsRefresh = inject(AnalyticsRefreshService);
   private currencyService = inject(CurrencyFormatService);
   private readonly route = inject(ActivatedRoute);
+  private readonly toastService = inject(ToastService);
+
+  /**
+   * QUI-1018: range the figures on screen belong to. A failed load for another
+   * range must not leave them under that range's label.
+   */
+  private shownRange: DateRangeFilter | null = null;
 
   constructor() {
     effect(() => {
@@ -236,23 +245,48 @@ export class ProfitLossComponent implements OnInit, Refreshable {
   }
 
   loadData(): void {
+    const range = this.dateRange();
     this.loading.set(true);
 
     this.analyticsService
-      .getProfitLossSummary({ date_range: this.dateRange() })
+      .getProfitLossSummary({ date_range: range })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
       next: (response) => {
         if (response?.data) {
           this.data.set(response.data);
+          this.shownRange = range;
           this.updateCharts();
         }
         this.loading.set(false);
       },
-      error: () => {
+      error: (err: unknown) => {
+        // QUI-1018: say why (e.g. an inverted range answers 400) instead of
+        // failing in silence, and drop figures that belong to another range.
+        this.toastService.error(
+          describeAnalyticsLoadError(err, 'Error al cargar el estado de resultados').message,
+        );
+        if (!this.isShownRange(range)) this.clearFigures();
         this.loading.set(false);
       },
     });
+  }
+
+  private isShownRange(range: DateRangeFilter): boolean {
+    const shown = this.shownRange;
+    return (
+      !!shown &&
+      shown.start_date === range.start_date &&
+      shown.end_date === range.end_date &&
+      shown.preset === range.preset
+    );
+  }
+
+  private clearFigures(): void {
+    this.shownRange = null;
+    this.data.set(null);
+    this.revenueCostsChartOptions.set({});
+    this.profitSummaryChartOptions.set({});
   }
 
   exportReport(): void {
