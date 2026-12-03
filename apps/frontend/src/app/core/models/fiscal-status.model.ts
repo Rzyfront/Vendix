@@ -83,6 +83,17 @@ export const FISCAL_STEP_LABELS: Record<FiscalWizardStepId, string> = {
   validation: 'Validación',
 };
 
+/**
+ * Human label of a wizard step. Unknown keys (a newer backend) are humanized
+ * (`tax_review` → «Tax review») so the raw snake_case key never reaches the UI.
+ */
+export function fiscalStepLabel(step: string): string {
+  const known = FISCAL_STEP_LABELS[step as FiscalWizardStepId];
+  if (known) return known;
+  const words = step.replace(/[_-]+/g, ' ').trim().toLowerCase();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : '';
+}
+
 export const REQUIRED_STEPS_BY_AREA: Record<FiscalArea, FiscalWizardStepId[]> =
   {
     invoicing: ['legal_data', 'dian_config', 'default_taxes', 'validation'],
