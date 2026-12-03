@@ -997,6 +997,8 @@ jobs:
           --include='**/routes/private/api_partner.routes.spec.ts'
           --include='**/stores/components/store-edit-modal/store-edit-modal.component.spec.ts'
           --include='**/general/components/general-settings-form/general-settings-form.component.spec.ts'
+          --include='**/shared/utils/store-slug-availability.validator.spec.ts'
+          --include='**/stores/utils/store-update-payload.util.spec.ts'
 
   mobile:
     name: Mobile
