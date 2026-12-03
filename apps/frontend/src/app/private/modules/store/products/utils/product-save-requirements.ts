@@ -25,10 +25,13 @@ export const PRODUCT_SAVE_ERROR_MAP: Record<string, ProductSaveErrorInfo> = {
     actionKind: 'release-reservations',
     actionLabel: 'Liberar reservas',
   },
+  // QUI-575 (decisión 24A): el bloqueo solo cae sobre cambios de inventario.
+  // Los separados, traslados y remisiones no se liberan desde el producto:
+  // la página quita el CTA cuando no hay reservas de ventas que liberar.
   PROD_HAS_RESERVATIONS_001: {
-    label: 'Variante con reservas',
+    label: 'Stock reservado',
     reason:
-      'Una variante tiene stock reservado. Libera las reservas antes de eliminarla o cambiar su stock.',
+      'Este producto o una de sus variantes tiene reservas activas: no se puede cambiar su inventario (stock, unidad, control de inventario, variantes) ni archivarlo. Libera las reservas de ventas, o entrega o anula el separado, traslado o remisión que lo reserva. El precio, el nombre y los demás datos sí se pueden guardar.',
     actionKind: 'release-reservations',
     actionLabel: 'Liberar reservas',
   },

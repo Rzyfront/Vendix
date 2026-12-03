@@ -565,6 +565,7 @@ jobs:
           src/domains/store/inventory/shared/services/stock-level-manager-release-all-claim.spec.ts
           src/domains/store/inventory/shared/services/order-stock-commit.service.spec.ts
           src/domains/store/inventory/adjustments/product-reservations.service.spec.ts
+          src/domains/store/inventory/adjustments/inventory-adjustments.release-by-product.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.b1-partial-kernel.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.recalculation.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.service.createnote.spec.ts
@@ -820,6 +821,8 @@ jobs:
           --include='**/reviews/review-summary.component.spec.ts'
           --include='**/products/utils/product.utils.spec.ts'
           --include='**/products/components/product-reservations/product-reservations.component.spec.ts'
+          --include='**/products/utils/reserved-inventory-change.util.spec.ts'
+          --include='**/products/pages/product-create-page/product-create-page.reserved-inventory.spec.ts'
           --include='**/products/utils/variant-stock-requirements.util.spec.ts'
           --include='**/products/utils/variant-price-inheritance.util.spec.ts'
           --include='**/products/utils/sale-uom-principal.util.spec.ts'
@@ -967,6 +970,9 @@ jobs:
           --include='**/store/reservations/components/schedule-management/schedule-management.component.spec.ts'
           --include='**/store/reservations/components/calendar/calendar-range.util.spec.ts'
           --include='**/store/reservations/components/calendar/calendar-scroll.util.spec.ts'
+          --include='**/store/reservations/components/calendar/calendar-item-layout.util.spec.ts'
+          --include='**/store/reservations/components/calendar/booking-stack.util.spec.ts'
+          --include='**/store/reservations/components/calendar/booking-day-span.util.spec.ts'
           --include='**/store/reservations/components/calendar/calendar-week-view/calendar-week-view.component.spec.ts'
           --include='**/store/reservations/components/calendar/calendar-day-view/calendar-day-view.component.spec.ts'
           --include='**/store/reservations/components/calendar/calendar-container/calendar-container.component.spec.ts'

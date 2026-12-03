@@ -64,6 +64,10 @@ import {
 } from './services/bulk-price-adjustment.util';
 import { Prisma } from '@prisma/client';
 import { assertProductSaleValid } from './services/product-sale.util';
+import {
+  findReservedInventoryChanges,
+  RESERVED_INVENTORY_CHANGE_MESSAGE,
+} from './services/reserved-inventory-change.util';
 
 /** Etiqueta humana de cada campo con ajuste relativo (QUI-754). */
 const ADJUSTABLE_FIELD_LABELS: Record<BulkAdjustablePriceField, string> = {
@@ -1484,7 +1488,7 @@ export class ProductsBulkEditService {
       return {
         code: ErrorCodes.PROD_HAS_RESERVATIONS_001.code,
         message:
-          'El producto tiene reservas de stock activas. Libera las reservas antes de archivarlo.',
+          'El producto tiene reservas de stock activas. Libera las reservas de ventas, o entrega o anula el separado, traslado o remisión que lo reserva, antes de archivarlo.',
       };
     }
 
@@ -1997,14 +2001,31 @@ export class ProductsBulkEditService {
       throw error;
     }
 
-    // 1. `products.service.ts:1917-1931` — reservas de stock activas del propio
-    //    producto (`product_variant_id: null`, `status: 'active'`).
-    if (reservedProductIds.has(product.id)) {
+    // 1. `products.service.ts` `assertReservedInventoryUnchanged` — reservas
+    //    de stock activas del propio producto (`product_variant_id: null`,
+    //    `status: 'active'`). QUI-575 (decisión 24A): solo bloquean si el
+    //    cambio toca el inventario; precio, estado, marca o impuestos pasan.
+    //    El lote no trae `stock_quantity` ni `variants` (fuera del contrato).
+    if (
+      reservedProductIds.has(product.id) &&
+      findReservedInventoryChanges({
+        dto: effective,
+        existing: {
+          stock_quantity: product.stock_quantity,
+          track_inventory: product.track_inventory,
+          stock_uom_id: product.stock_uom_id,
+          product_type: product.product_type,
+          requires_serial_numbers: product.requires_serial_numbers,
+          requires_batch_tracking: product.requires_batch_tracking,
+          state: product.state,
+        },
+        existingVariantCount: 0,
+      }).length > 0
+    ) {
       // D.7 — espejo exacto del bloqueo individual de `update()`.
       return {
         code: ErrorCodes.PROD_HAS_RESERVATIONS_001.code,
-        message:
-          'Cannot modify product with active stock reservations. Release reservations first.',
+        message: RESERVED_INVENTORY_CHANGE_MESSAGE,
       };
     }
 

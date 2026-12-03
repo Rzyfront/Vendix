@@ -1,6 +1,7 @@
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import type { Booking } from '../../../interfaces/reservation.interface';
 import type { ProviderScheduleBlock } from '../calendar-range.util';
 import { CalendarWeekViewComponent } from './calendar-week-view.component';
 
@@ -127,5 +128,225 @@ describe('CalendarWeekViewComponent — QUI-977', () => {
       autoScroll: false,
     });
     expect(scroller.scrollTop).toBe(0);
+  });
+});
+
+/**
+ * QUI-971 ronda 4 — regla del 3-dic: en el calendario todo se ve; cada cita a
+ * su hora real y la más corta encima de la más larga, desplazada a la derecha.
+ * Se comprueba como lo vive el recepcionista: cada cita tiene un punto donde
+ * es lo que está encima, y al hacer clic ahí se abre esa cita.
+ */
+describe('CalendarWeekViewComponent — QUI-971 r4 (nada queda tapado)', () => {
+  const MON = '2026-11-16';
+  const TUE = '2026-11-17';
+  const WED = '2026-11-18';
+
+  const booking = (
+    id: number,
+    name: string,
+    start: string,
+    end: string,
+    extra: Partial<Record<'date' | 'end_date', string>> = {},
+  ): Booking =>
+    ({
+      id,
+      status: 'confirmed',
+      date: TUE,
+      ...extra,
+      start_time: start,
+      end_time: end,
+      customer: { first_name: name, last_name: 'Prueba' },
+      provider: { display_name: `Pro ${id}` },
+      product: { name: 'Corte' },
+    }) as unknown as Booking;
+
+  let attached: HTMLElement | null = null;
+
+  function setup(bookingsByDate: Record<string, Booking[]>) {
+    TestBed.configureTestingModule({
+      providers: [{ provide: StoreSettingsFacade, useValue: { pos: () => null } }],
+    });
+    const fixture = TestBed.createComponent(CalendarWeekViewComponent);
+    fixture.componentRef.setInput('bookingsByDate', bookingsByDate);
+    fixture.componentRef.setInput('currentDate', new Date(2026, 10, 17));
+    fixture.componentRef.setInput('slotMinutes', 30);
+    const clicked: number[] = [];
+    fixture.componentInstance.bookingClicked.subscribe((b) => clicked.push(b.id));
+    attached = fixture.nativeElement as HTMLElement;
+    attached.style.display = 'block';
+    attached.style.width = '1200px';
+    document.body.appendChild(attached);
+    fixture.detectChanges();
+    return { fixture, component: fixture.componentInstance, el: attached, clicked };
+  }
+
+  afterEach(() => {
+    attached?.remove();
+    attached = null;
+  });
+
+  /** Day column of the week (Monday = 0). */
+  const column = (root: HTMLElement, index: number) =>
+    root.querySelectorAll<HTMLElement>('.week-body .day-column')[index];
+
+  /** The box of a booking (single block or stack row), found by its hover text. */
+  function boxOf(root: HTMLElement, name: string): HTMLElement {
+    const box = Array.from(root.querySelectorAll<HTMLElement>('.booking-block, .stack-row')).find((e) =>
+      (e.getAttribute('title') ?? '').includes(name),
+    );
+    expect(box).withContext(`${name} se dibuja`).toBeDefined();
+    return box!;
+  }
+
+  /** A point of `el` where it is the topmost element, i.e. what a click hits. */
+  function clickablePoint(el: HTMLElement): { x: number; y: number } | null {
+    el.scrollIntoView({ block: 'center', inline: 'center' });
+    const r = el.getBoundingClientRect();
+    const x1 = Math.max(r.left, 0);
+    const x2 = Math.min(r.right, window.innerWidth);
+    const y1 = Math.max(r.top, 0);
+    const y2 = Math.min(r.bottom, window.innerHeight);
+    const steps = 24;
+    for (let j = 0; j < steps; j++) {
+      for (let i = 0; i < steps; i++) {
+        const x = x1 + ((x2 - x1) * (i + 0.5)) / steps;
+        const y = y1 + ((y2 - y1) * (j + 0.5)) / steps;
+        const hit = document.elementFromPoint(x, y);
+        if (hit && (hit === el || el.contains(hit))) return { x, y };
+      }
+    }
+    return null;
+  }
+
+  /** Clicks each booking where it is visible and checks that it opens. */
+  function expectEveryBookingClickable(root: HTMLElement, clicked: number[], bookings: Booking[]): void {
+    for (const b of bookings) {
+      const name = b.customer!.first_name;
+      const point = clickablePoint(boxOf(root, name));
+      expect(point).withContext(`${name} queda visible en algún punto`).not.toBeNull();
+      if (!point) continue;
+      (document.elementFromPoint(point.x, point.y) as HTMLElement).click();
+      expect(clicked[clicked.length - 1]).withContext(`clic sobre ${name}`).toBe(b.id);
+    }
+  }
+
+  it('P1: 3 a las 9:00, una a las 9:15 y otra a las 9:30 — cada una a su hora y todas clicables', () => {
+    const bookings = [
+      booking(1, 'Ana', '09:00', '10:00'),
+      booking(2, 'Beto', '09:00', '10:00'),
+      booking(3, 'Caro', '09:00', '10:00'),
+      booking(4, 'Dani', '09:15', '10:15'),
+      booking(5, 'Eva', '09:30', '10:30'),
+    ];
+    const { el, component, clicked } = setup({ [TUE]: bookings });
+
+    expect(el.querySelectorAll('.booking-stack .stack-row').length).toBe(3);
+    const dani = boxOf(el, 'Dani');
+    const eva = boxOf(el, 'Eva');
+    // The browser serializes inline % values to ~6 significant digits.
+    expect(parseFloat(dani.style.top)).toBeCloseTo(component.getBlockTop(bookings[3], TUE), 3);
+    expect(parseFloat(eva.style.top)).toBeCloseTo(component.getBlockTop(bookings[4], TUE), 3);
+    expect(dani.style.top).not.toBe(eva.style.top);
+    expectEveryBookingClickable(el, clicked, bookings);
+  });
+
+  it('el «+N más» y todas las filas siguen clicables con una cita a las 10:30, también al expandir', () => {
+    const stacked = [1, 2, 3, 4, 5].map((id) => booking(id, `Fila${id}`, '10:00', '10:30'));
+    const late = booking(6, 'Tardio', '10:30', '11:00');
+    const { el, fixture, clicked } = setup({ [TUE]: [...stacked, late] });
+
+    const more = el.querySelector<HTMLButtonElement>('.booking-stack .stack-more')!;
+    expect(more.textContent?.trim()).toBe('+1 más');
+    expect(clickablePoint(more)).withContext('el «+1 más» se puede pulsar').not.toBeNull();
+    expectEveryBookingClickable(el, clicked, [...stacked.slice(0, 4), late]);
+
+    more.click();
+    fixture.detectChanges();
+    expect(el.querySelectorAll('.booking-stack .stack-row').length).toBe(5);
+    expect(el.querySelector('.booking-stack .stack-more')?.textContent?.trim()).toBe('Ver menos');
+    expectEveryBookingClickable(el, clicked, [...stacked, late]);
+  });
+
+  it('una reserva de 2 días queda debajo y las cortas encima, todas clicables', () => {
+    const long = booking(1, 'Lara', '10:00', '10:00', { date: MON, end_date: WED });
+    const shorts = [booking(2, 'Mia', '09:00', '10:00'), booking(3, 'Noe', '15:00', '15:30')];
+    const { el, clicked } = setup({ [MON]: [long], [TUE]: [long, ...shorts], [WED]: [long] });
+
+    const tuesday = column(el, 1);
+    const longBox = Array.from(tuesday.querySelectorAll<HTMLElement>('.booking-block')).find((e) =>
+      e.title.includes('Lara'),
+    )!;
+    expect(parseFloat(longBox.style.top)).toBe(0);
+    expect(parseFloat(longBox.style.height)).toBe(100);
+    for (const s of shorts) {
+      const box = boxOf(el, s.customer!.first_name);
+      expect(Number(box.style.zIndex)).toBeGreaterThan(Number(longBox.style.zIndex));
+    }
+    const point = clickablePoint(longBox);
+    expect(point).withContext('la reserva larga se ve el martes').not.toBeNull();
+    expectEveryBookingClickable(tuesday, clicked, shorts);
+    // También se ve el lunes (desde las 10:00) y el miércoles (hasta las 10:00).
+    expect(column(el, 0).querySelectorAll('.booking-block').length).toBe(1);
+    expect(column(el, 2).querySelectorAll('.booking-block').length).toBe(1);
+  });
+
+  it('nocturna que cruza la medianoche: el miércoles se ve con una cita corta encima', () => {
+    const overnight = booking(1, 'Olga', '22:00', '02:00', { date: TUE, end_date: WED });
+    const short = booking(2, 'Pia', '01:00', '01:30', { date: WED });
+    const { el, clicked } = setup({ [TUE]: [overnight], [WED]: [overnight, short] });
+
+    const wednesday = column(el, 2);
+    const olga = Array.from(wednesday.querySelectorAll<HTMLElement>('.booking-block')).find((e) =>
+      e.title.includes('Olga'),
+    )!;
+    const pia = boxOf(wednesday, 'Pia');
+    expect(parseFloat(olga.style.top)).toBe(0);
+    expect(Number(pia.style.zIndex)).toBeGreaterThan(Number(olga.style.zIndex));
+    expect(clickablePoint(olga)).withContext('el tramo de madrugada se ve').not.toBeNull();
+    expectEveryBookingClickable(wednesday, clicked, [short]);
+  });
+
+  // QUI-971 r5 P1-1: en la última franja nada se esconde en un scroll interno.
+  for (const count of [4, 5]) {
+    it(`última franja con ${count} citas: todas las filas${count > 4 ? ' y el «+1 más»' : ''} se ven y se pulsan`, () => {
+      const late = Array.from({ length: count }, (_, i) => booking(i + 1, `Tarde${i + 1}`, '19:30', '20:00'));
+      const { el, clicked } = setup({ [TUE]: late });
+
+      const stack = el.querySelector<HTMLElement>('.booking-stack')!;
+      expect(stack.scrollHeight).withContext('sin scroll interno').toBeLessThanOrEqual(stack.clientHeight + 1);
+      const body = el.querySelector<HTMLElement>('.week-body')!;
+      const rows = Array.from(stack.querySelectorAll<HTMLElement>('.stack-row'));
+      expect(rows.length).toBe(4);
+      const toggle = stack.querySelector<HTMLElement>('.stack-more');
+      if (count > 4) expect(toggle?.textContent?.trim()).toBe('+1 más');
+      else expect(toggle).toBeNull();
+      for (const box of [...rows, ...(toggle ? [toggle] : [])]) {
+        // Dentro de la grilla (que crece) y entero a la vista.
+        expect(box.getBoundingClientRect().bottom).toBeLessThanOrEqual(body.getBoundingClientRect().bottom + 0.5);
+        expect(clickablePoint(box)).withContext(box.textContent ?? '').not.toBeNull();
+      }
+      expectEveryBookingClickable(el, clicked, late.slice(0, 4));
+    });
+  }
+
+  it('P2-1: la zona vacía de un apilado deja pasar el clic a la reserva de 2 días que tiene debajo', () => {
+    const long = booking(1, 'Lara', '10:00', '10:00', { date: '2026-11-16', end_date: '2026-11-18' });
+    const pair = [booking(2, 'Mia', '09:00', '10:00'), booking(3, 'Noe', '09:00', '10:00')];
+    const { el, clicked } = setup({ [MON]: [long], [TUE]: [long, ...pair], [WED]: [long] });
+
+    const stack = column(el, 1).querySelector<HTMLElement>('.booking-stack')!;
+    stack.scrollIntoView({ block: 'center' });
+    const lastRow = Array.from(stack.querySelectorAll<HTMLElement>('.stack-row')).pop()!;
+    const r = stack.getBoundingClientRect();
+    // A la derecha y por debajo de las filas, dentro de la casilla: ahí se ve Lara.
+    const x = r.left + r.width * 0.8;
+    const y = (lastRow.getBoundingClientRect().bottom + r.bottom) / 2;
+    expect(y).toBeLessThan(r.bottom);
+    const hit = document.elementFromPoint(x, y) as HTMLElement;
+    expect(hit.closest('.booking-block')?.getAttribute('title') ?? '').toContain('Lara');
+    hit.click();
+    expect(clicked[clicked.length - 1]).toBe(1);
+    expectEveryBookingClickable(el, clicked, pair);
   });
 });
