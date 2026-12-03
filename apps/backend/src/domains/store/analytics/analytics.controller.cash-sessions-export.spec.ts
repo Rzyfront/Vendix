@@ -52,6 +52,7 @@ describe('AnalyticsController cash-sessions XLSX export (QUI-543)', () => {
         { register_name: 'Caja 1', opened_at: OPENED, closed_at: null, opened_by_name: 'Ana Ruiz', method: 'Tarjeta', method_count: 1, method_total: 80 },
       ],
       totals: TOTALS,
+      truncated: false,
     });
 
     await controller.exportCashSessions({} as any, res);
@@ -83,6 +84,28 @@ describe('AnalyticsController cash-sessions XLSX export (QUI-543)', () => {
     expect(detail.getRow(3).getCell(5).value).toBe('Tarjeta');
     expect(detail.getRow(4).getCell(1).value).toBe('TOTAL');
     expect(detail.getRow(4).getCell(7).value).toBe(200.5);
+  });
+
+  it('rotula «TOTAL (rango completo)» en ambas hojas cuando el archivo alcanza el tope', async () => {
+    financial.getCashSessionsForExport.mockResolvedValue({
+      sessions: [SESSION],
+      methods: [
+        { register_name: 'Caja 1', opened_at: OPENED, closed_at: null, opened_by_name: 'Ana Ruiz', method: 'Efectivo', method_count: 1, method_total: 120.5 },
+      ],
+      totals: TOTALS,
+      truncated: true,
+    });
+
+    await controller.exportCashSessions({} as any, res);
+
+    const wb = new Workbook();
+    await wb.xlsx.load(body! as unknown as ArrayBuffer);
+    const sessions = wb.getWorksheet('Sesiones')!;
+    const headerRow = sessions.getRow(1).values as unknown[];
+    expect(sessions.getRow(3).getCell(headerRow.indexOf('Caja')).value).toBe('TOTAL (rango completo)');
+    expect(sessions.getRow(3).getCell(headerRow.indexOf('Ventas')).value).toBe(200.5);
+    const detail = wb.getWorksheet('Detalle por método')!;
+    expect(detail.getRow(3).getCell(1).value).toBe('TOTAL (rango completo)');
   });
 
   it('la pantalla expone meta.totals del rango completo (mismo origen que el XLSX)', async () => {

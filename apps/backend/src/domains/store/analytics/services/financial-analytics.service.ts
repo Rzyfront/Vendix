@@ -52,6 +52,8 @@ const PROFIT_LOSS_CACHE_TTL_MS = 120_000;
 const REFUNDS_LIST_DEFAULT_LIMIT = 20;
 const REFUNDS_LIST_MAX_LIMIT = 100;
 const REFUNDS_LIST_MAX_PAGE = 100_000;
+/** QUI-543: max sessions per cash-sessions XLSX export (totals cover the whole range). */
+export const CASH_SESSIONS_EXPORT_CAP = 10_000;
 
 /** Grouping key for a financial-summary export row (the ReportBuilder lays out by section). */
 export type FinancialExportSection =
@@ -2366,14 +2368,16 @@ export class FinancialAnalyticsService {
   /**
    * QUI-543 — full-range dataset for the XLSX: sheet 1 «Sesiones» (canonical
    * rows), sheet 2 «Detalle por método» (session × method) and the totals row
-   * (same source as the screen footer). Capped at 10 000 sessions per export:
-   * beyond that the rows truncate (newest first) while the totals still cover
-   * the whole range.
+   * (same source as the screen footer). Capped at `CASH_SESSIONS_EXPORT_CAP`
+   * sessions per export: beyond that the rows truncate (newest first) while the
+   * totals still cover the whole range; `truncated` tells the caller so the
+   * totals row can say so.
    */
   async getCashSessionsForExport(query: AnalyticsQueryDto): Promise<{
     sessions: CashSessionExportRow[];
     methods: CashSessionMethodRow[];
     totals: CashSessionTotals;
+    truncated: boolean;
   }> {
     const tz = await this.getStoreTimezone();
     const { startDate, endDate } = parseDateRange(query, tz);
@@ -2385,7 +2389,7 @@ export class FinancialAnalyticsService {
         },
         select: this.cashSessionSelect,
         orderBy: { opened_at: 'desc' },
-        take: 10000,
+        take: CASH_SESSIONS_EXPORT_CAP,
       }),
       this.getCashSessionTotals(startDate, endDate),
     ]);
@@ -2397,6 +2401,7 @@ export class FinancialAnalyticsService {
       sessions,
       methods: this.toCashSessionMethodRows(sessions),
       totals,
+      truncated: rawSessions.length >= CASH_SESSIONS_EXPORT_CAP,
     };
   }
 

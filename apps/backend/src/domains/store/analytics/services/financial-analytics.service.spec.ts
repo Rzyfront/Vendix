@@ -1,4 +1,7 @@
-import { FinancialAnalyticsService } from './financial-analytics.service';
+import {
+  CASH_SESSIONS_EXPORT_CAP,
+  FinancialAnalyticsService,
+} from './financial-analytics.service';
 import { Logger } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -1463,6 +1466,36 @@ describe('FinancialAnalyticsService', () => {
         aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 }, _count: { id: 0 } }),
       };
       prisma.cash_register_sessions.aggregate.mockResolvedValue({ _sum: {} });
+    });
+
+    it('QUI-543: flags truncated only when the export reaches the session cap', async () => {
+      const session = {
+        status: 'closed',
+        opened_at: new Date('2026-07-08T15:30:00.000Z'),
+        closed_at: null,
+        opening_amount: 0,
+        expected_closing_amount: 0,
+        actual_closing_amount: 0,
+        difference: 0,
+        register: { name: 'Caja 1' },
+        opened_by_user: null,
+        closed_by_user: null,
+        movements: [],
+      };
+
+      prisma.cash_register_sessions.findMany.mockResolvedValue([session]);
+      const small = await service.getCashSessionsForExport(QUERY as any);
+      expect(small.truncated).toBe(false);
+      expect(prisma.cash_register_sessions.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ take: CASH_SESSIONS_EXPORT_CAP }),
+      );
+
+      prisma.cash_register_sessions.findMany.mockResolvedValue(
+        Array.from({ length: CASH_SESSIONS_EXPORT_CAP }, () => session),
+      );
+      const capped = await service.getCashSessionsForExport(QUERY as any);
+      expect(capped.truncated).toBe(true);
+      expect(capped.sessions).toHaveLength(CASH_SESSIONS_EXPORT_CAP);
     });
 
     it('QUI-543: returns RAW Date instants (no .toISOString().split formatting)', async () => {

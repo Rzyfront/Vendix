@@ -1828,8 +1828,11 @@ export class AnalyticsController {
     @Res() res: Response,
   ): Promise<void> {
     const tz = await this.resolveReportTz();
-    const { sessions, methods, totals } =
+    const { sessions, methods, totals, truncated } =
       await this.financial_analytics_service.getCashSessionsForExport(query);
+    // QUI-543: past the export cap the rows are cut but the totals still cover
+    // the whole range, so the label says it instead of looking like a sum.
+    const totalLabel = truncated ? 'TOTAL (rango completo)' : 'TOTAL';
 
     // QUI-543: same keys as the screen rows; money columns carry the totals
     // row (footer `sum`), computed over the whole range by the service.
@@ -1867,7 +1870,7 @@ export class AnalyticsController {
 
     await this.emitReport(res, 'sesiones_caja', tz, [
       this.toSheet('Sesiones', sessionColumns, sessions, tz, {
-        register_name: 'TOTAL',
+        register_name: totalLabel,
         opening_amount: totals.opening_amount,
         total_sales: totals.total_sales,
         total_expenses: totals.total_expenses,
@@ -1876,7 +1879,7 @@ export class AnalyticsController {
         difference: totals.difference,
       }),
       this.toSheet('Detalle por método', methodColumns, methods, tz, {
-        register_name: 'TOTAL',
+        register_name: totalLabel,
         method_count: totals.method_count,
         method_total: totals.method_total,
       }),
