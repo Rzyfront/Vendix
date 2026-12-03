@@ -2095,6 +2095,22 @@ export class CustomersService {
           },
         },
       ];
+
+      // Nombre completo ("Sebastián Torres", "Torres Sebastián"): con 2+
+      // palabras también coincide quien tenga CADA palabra en su nombre o
+      // apellido. Se agrega al OR (superconjunto de lo de hoy); el scope
+      // tenant de arriba sigue intacto. Mismo patrón que `CrmTasksService.staff`.
+      const words = search.trim().split(/\s+/).filter(Boolean);
+      if (words.length > 1) {
+        where.OR.push({
+          AND: words.map((word) => ({
+            OR: [
+              { first_name: { contains: word, mode: 'insensitive' } },
+              { last_name: { contains: word, mode: 'insensitive' } },
+            ],
+          })),
+        });
+      }
     }
 
     // Etiqueta del CRM: relacion directa (`crm_customer_tags`), asi que el
