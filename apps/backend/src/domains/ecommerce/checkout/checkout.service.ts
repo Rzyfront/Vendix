@@ -2087,10 +2087,10 @@ export class CheckoutService {
       submittedBookingUnits.set(key, (submittedBookingUnits.get(key) ?? 0) + 1);
     }
     for (const [key, count] of submittedBookingUnits) {
-      // Solo las reservas de estación abortan el checkout; fuera de estación
-      // se mantiene el contrato anterior (se intentan post-orden y el fallo
-      // solo se registra).
-      if (stationRequiredKeys.has(key) && count > (cartUnits.get(key) ?? 0)) {
+      // Every booking (plan, normal service, with or without station) must match a cart
+      // unit of the same product/variant: a booking without its charged line would take
+      // slots or seats for free (release #1519 NO-GO P0-1). Checked before any write.
+      if (count > (cartUnits.get(key) ?? 0)) {
         throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_001, 'La reserva no corresponde a una unidad del carrito.');
       }
     }
