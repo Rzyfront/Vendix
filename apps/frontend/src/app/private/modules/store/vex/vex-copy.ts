@@ -15,8 +15,6 @@ export const VEX_COPY = {
     silent: 'En silencio',
     stop_reading: 'Detener',
     stop_reading_aria: 'Detener la lectura en voz alta',
-    reading_aloud: 'Vex está leyendo este mensaje',
-    still_writing: 'Vex sigue escribiendo',
   },
   followup: {
     region_label: 'Seguimiento sugerido por Vex',
@@ -121,7 +119,6 @@ export const VEX_COPY = {
     summary_title: 'Resumen de la conversación anterior',
     summary_close: 'Cerrar',
     loading: 'Abriendo conversación…',
-    writing: 'Vex está escribiendo',
     retry: 'Reintentar',
     stop: 'Detener',
     stop_aria: 'Detener respuesta',

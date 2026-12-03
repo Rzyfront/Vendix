@@ -25,6 +25,7 @@ import {
 import { VexApiService } from '../../services/vex-api.service';
 import { VexChatStore } from '../../state/vex-chat.store';
 import { VexPresenceStore } from '../../state/vex-presence.store';
+import { vexAvatarEndsThread } from '../../state/vex-presence.state';
 import { VEX_COPY } from '../../vex-copy';
 import { VexPresenceComponent } from '../vex-presence/vex-presence.component';
 
@@ -57,8 +58,61 @@ interface StagedFile {
   imports: [ButtonComponent, IconComponent, VexPresenceComponent],
   template: `
     <div class="w-full">
-      <div class="mb-2 px-2 min-h-8 flex items-center">
-        <vendix-vex-presence variant="chip" [live]="true" />
+      <!-- ONE status line: what Vex is doing on the left, context use on the
+           right. The Vex avatar is drawn here only when the thread does not
+           already end with it (one avatar on screen, never two). -->
+      <div
+        class="mb-2 px-2 min-h-8 flex items-center justify-between gap-3"
+        data-testid="vex-composer-status"
+      >
+        <div class="flex-1 min-w-0 flex items-center">
+          <vendix-vex-presence
+            variant="chip"
+            [live]="true"
+            [mark]="!avatar_in_thread()"
+          />
+        </div>
+        @let pct = store.context_percent();
+        @if (pct !== null) {
+          <div
+            class="shrink-0 flex items-center gap-2 text-xs"
+            data-testid="vex-composer-context"
+          >
+            @if (store.context_warning()) {
+              <!-- Phones keep the line to one row: the warning colour and the
+                   tooltip carry it; the text is for wider screens and readers. -->
+              <span class="text-warning sr-only sm:not-sr-only" role="status">{{
+                copy.context_warning
+              }}</span>
+            }
+            <span
+              role="meter"
+              class="inline-flex items-center gap-1.5 whitespace-nowrap"
+              [class]="store.context_warning() ? 'text-warning' : 'text-text-secondary'"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              [attr.aria-valuenow]="pct"
+              [attr.aria-label]="copy.context_label(pct)"
+              [attr.title]="contextTitle()"
+            >
+              <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
+                <circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" stroke-opacity="0.25" stroke-width="2.5" />
+                <circle
+                  cx="10"
+                  cy="10"
+                  r="8"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.5"
+                  stroke-linecap="round"
+                  transform="rotate(-90 10 10)"
+                  [attr.stroke-dasharray]="ringDash(pct)"
+                />
+              </svg>
+              {{ copy.context_label(pct) }}
+            </span>
+          </div>
+        }
       </div>
       @if (staged().length > 0) {
         <div class="flex flex-wrap gap-2 mb-2" [attr.aria-label]="copy.attachments_label">
@@ -97,44 +151,10 @@ interface StagedFile {
           }
         </div>
       }
-      @let pct = store.context_percent();
-      @if (pct !== null) {
-        <div class="mb-2 px-2 flex items-center gap-2 text-xs">
-          <span
-            role="meter"
-            class="inline-flex items-center gap-1.5"
-            [class]="store.context_warning() ? 'text-warning' : 'text-text-secondary'"
-            aria-valuemin="0"
-            aria-valuemax="100"
-            [attr.aria-valuenow]="pct"
-            [attr.aria-label]="copy.context_label(pct)"
-            [attr.title]="contextTitle()"
-          >
-            <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-              <circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" stroke-opacity="0.25" stroke-width="2.5" />
-              <circle
-                cx="10"
-                cy="10"
-                r="8"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.5"
-                stroke-linecap="round"
-                transform="rotate(-90 10 10)"
-                [attr.stroke-dasharray]="ringDash(pct)"
-              />
-            </svg>
-            {{ copy.context_label(pct) }}
-          </span>
-          @if (store.context_warning()) {
-            <span class="text-warning" role="status">{{ copy.context_warning }}</span>
-          }
-        </div>
-      }
       <!-- Voice mode needs no extra banner: the waves button is filled and the
-           box gets the primary ring; «Vex hablando» + «Detener» live in the
-           presence chip above. Nothing below the box appears or hides, so the
-           buttons never move under the finger. -->
+           box gets the primary ring; «Hablando» lives in the status line above
+           and «Detener» on the message being read. Nothing below the box
+           appears or hides, so the buttons never move under the finger. -->
       <div class="relative">
       @if (notice(); as message) {
         <div
@@ -220,14 +240,12 @@ interface StagedFile {
             (keydown.enter)="voiceDown($event)"
             (keyup.enter)="voiceUp($event)"
           >
-            @if (pipeline.state() === 'transcribing') {
-              <app-icon name="loader-2" [size]="18" [spin]="true" />
-            } @else {
-              <app-icon
-                [name]="pipeline.recording() ? 'square' : 'mic'"
-                [size]="19"
-              />
-            }
+            <!-- Transcribing: the button is disabled and the status line says
+                 «Pensando»; no second loader here. -->
+            <app-icon
+              [name]="pipeline.recording() ? 'square' : 'mic'"
+              [size]="19"
+            />
           </button>
         } @else {
           <button
@@ -432,6 +450,10 @@ export class VexComposerComponent {
 
   readonly store = inject(VexChatStore);
   private readonly presence = inject(VexPresenceStore);
+  /** The thread ends with a Vex message: its avatar is already on screen. */
+  protected readonly avatar_in_thread = computed(() =>
+    vexAvatarEndsThread(this.store.active_conversation()?.messages ?? []),
+  );
   private readonly api = inject(VexApiService);
   private readonly toast = inject(ToastService);
   private readonly input =

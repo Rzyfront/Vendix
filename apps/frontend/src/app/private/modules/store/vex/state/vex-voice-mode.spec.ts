@@ -256,6 +256,15 @@ describe('VexChatStore voice mode, mic input and on-demand listen', () => {
     expect(voice.enqueue).toHaveBeenCalledTimes(2);
   });
 
+  it('«Escuchar» marks the clicked message as the one being read (presence highlights it, not an older one)', async () => {
+    const msg: VexMessage = store.active_conversation()!.messages[0];
+    store.toggleListenMessage(msg);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(store.spoken_message_id()).toBe(msg.id);
+  });
+
   it('a streamed turn that lost segments is not reused: «Escuchar» synthesizes the full text again', async () => {
     store.toggleVoiceMode();
     store.sendMessage('Resumen del día');
