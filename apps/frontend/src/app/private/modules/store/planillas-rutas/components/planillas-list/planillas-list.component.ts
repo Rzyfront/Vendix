@@ -246,15 +246,17 @@ export class PlanillasListComponent implements OnInit {
 
   readonly tableColumns: TableColumn[] = [
     {
+      // QUI-1025: número correlativo de la ruta (PLN…); antes decía «Ruta» igual
+      // que la columna del nombre y no se distinguían.
       key: 'route_number',
-      label: 'Ruta',
+      label: 'N.º ruta',
       sortable: true,
       width: '140px',
       priority: 1,
     },
     {
       key: 'route_code',
-      label: 'Ruta',
+      label: 'Nombre',
       defaultValue: '—',
       priority: 3,
     },
