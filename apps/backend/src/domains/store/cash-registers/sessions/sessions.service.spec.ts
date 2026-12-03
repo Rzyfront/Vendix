@@ -349,6 +349,7 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
           where: {
             store_id: STORE_ID,
             origin_cash_session_id: SESSION_ID,
+            state: { notIn: ['cancelled', 'refunded'] },
             OR: [
               {
                 state: {
@@ -518,6 +519,64 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       expect(first.fingerprint).not.toBe(second.fingerprint);
     });
 
+    it('excluye canceladas y reembolsadas de las ramas de saldo (QUI-920 H1)', async () => {
+      const cancelled_unpaid = {
+        id: 301,
+        order_number: 'POS-2026-0034',
+        state: 'cancelled',
+        remaining_balance: '8000.00',
+        grand_total: '8000.00',
+        payment_form: '1',
+        payments: [],
+        order_items: [],
+        updated_at,
+      };
+      const finished_unpaid = {
+        id: 302,
+        order_number: 'POS-2026-0035',
+        state: 'finished',
+        remaining_balance: '4000.00',
+        grand_total: '4000.00',
+        payment_form: '1',
+        payments: [],
+        order_items: [],
+        updated_at,
+      };
+      prismaMock.orders.count
+        .mockReset()
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(0);
+      // Aunque una fila anulada llegara a la consulta, no suma saldo.
+      prismaMock.orders.findMany
+        .mockReset()
+        .mockResolvedValueOnce([finished_unpaid])
+        .mockResolvedValueOnce([finished_unpaid, cancelled_unpaid]);
+
+      const result = await service.getPendingOrders(SESSION_ID);
+
+      const [count_where, rows_where, snapshot_where] = [
+        prismaMock.orders.count.mock.calls[0][0].where,
+        prismaMock.orders.findMany.mock.calls[0][0].where,
+        prismaMock.orders.findMany.mock.calls[1][0].where,
+      ];
+      for (const where of [count_where, rows_where, snapshot_where]) {
+        expect(where.state).toEqual({ notIn: ['cancelled', 'refunded'] });
+      }
+      expect(result).toMatchObject({
+        count: 1,
+        balance_count: 1,
+        balance_total: 4000,
+        data: [
+          {
+            order_number: 'POS-2026-0035',
+            state: 'finished',
+            payment_amount_due: 4000,
+            reasons: ['balance'],
+          },
+        ],
+      });
+    });
+
     it('no consulta órdenes cuando la sesión pertenece a otra tienda', async () => {
       prismaMock.cash_register_sessions.findFirst.mockResolvedValue(null);
 
@@ -680,6 +739,52 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
         }),
       );
       expect(prismaMock.cash_register_movements.create).not.toHaveBeenCalled();
+      expect(prismaMock.cash_register_sessions.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('cierra sin override si la única orden de la sesión está cancelada (QUI-920 H1)', async () => {
+      stubCloseFlow({});
+      // La consulta excluye las anuladas: Prisma no devuelve la cancelada.
+      prismaMock.orders.findMany.mockResolvedValue([]);
+
+      const closed = await service.closeSession(SESSION_ID, {
+        actual_closing_amount: EXPECTED_FRESH,
+        expected_closing_amount_seen: EXPECTED_FRESH,
+      } as any);
+
+      expect(closed.status).toBe('closed');
+      expect(prismaMock.orders.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            store_id: STORE_ID,
+            origin_cash_session_id: SESSION_ID,
+            state: { notIn: ['cancelled', 'refunded'] },
+          }),
+        }),
+      );
+      const data = prismaMock.cash_register_sessions.updateMany.mock.calls.at(-1)[0].data;
+      expect(data.summary.pending_orders_snapshot).toMatchObject({
+        rows: [],
+        decision: 'none',
+      });
+    });
+
+    it('una orden finalizada con saldo sigue bloqueando el cierre directo (QUI-920)', async () => {
+      stubCloseFlow({});
+      prismaMock.orders.findMany.mockResolvedValue([
+        { ...pending_order, state: 'finished' },
+      ]);
+
+      await expect(
+        service.closeSession(SESSION_ID, {
+          actual_closing_amount: EXPECTED_FRESH,
+          expected_closing_amount_seen: EXPECTED_FRESH,
+        } as any),
+      ).rejects.toMatchObject({ errorCode: 'CASH_SESSION_PENDING_001' });
+      const where = prismaMock.orders.findMany.mock.calls.at(-1)[0].where;
+      expect(where.OR).toEqual(
+        expect.arrayContaining([{ remaining_balance: { gt: 0 } }]),
+      );
       expect(prismaMock.cash_register_sessions.updateMany).not.toHaveBeenCalled();
     });
 

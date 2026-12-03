@@ -56,6 +56,7 @@
             helpText="El insumo o sub-receta que vas a producir en lote. Solo son producibles los productos marcados como «producido por lote»."
             [options]="productOptions()"
             [required]="true"
+            [errorText]="productError()"
             [formControl]="productIdControl"
           />
 
@@ -92,6 +93,7 @@
           helpText="Define qué insumos y en qué cantidad se consumen. Se carga automáticamente según el producto elegido."
           [options]="recipeOptions()"
           [required]="true"
+          [errorText]="recipeError()"
           [formControl]="recipeIdControl"
         />
 
@@ -103,6 +105,7 @@
           [min]="1"
           [helperText]="batchesHelperText()"
           [required]="true"
+          [error]="plannedQtyError()"
           [formControl]="plannedQtyControl"
         />
 

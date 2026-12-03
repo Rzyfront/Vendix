@@ -2628,19 +2628,20 @@
                     <div class="flex items-center gap-2">
                       <span
                         class="text-xl font-bold"
-                        [class.text-amber-600]="totalStockReserved > 0"
-                        [class.text-text-muted]="totalStockReserved === 0"
+                        [class.text-amber-600]="reservedIndicatorTotal > 0"
+                        [class.text-text-muted]="reservedIndicatorTotal === 0"
                       >
-                        {{ totalStockReserved }}
+                        {{ reservedIndicatorTotal }}
                       </span>
-                      @if (totalStockReserved > 0) {
+                      @if (reservedIndicatorTotal > 0) {
                         <button
                           type="button"
                           (click)="releaseReservations()"
-                          [disabled]="isReleasingReservations"
+                          [disabled]="!canReleaseReservations()"
+                          [title]="releaseReservationsTitle()"
                           class="text-[10px] font-bold text-white bg-destructive hover:bg-destructive/90 px-2.5 py-1 rounded-lg shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
                         >
-                          @if (isReleasingReservations) {
+                          @if (isReleasingReservations()) {
                             <app-icon
                               name="loader-2"
                               size="10"
@@ -2672,6 +2673,12 @@
                     >
                   </div>
                 </div>
+                <!-- QUI-575: reservas activas por orden (mini sección + modal) -->
+                <app-product-reservations
+                  [productId]="product?.id ?? null"
+                  (changed)="onReservationsChanged()"
+                  (totalChange)="reservationsReadTotal.set($event)"
+                />
                 @if (!isService) {
                 <div class="mt-2 p-2.5 bg-surface rounded-lg border border-border flex items-center justify-between text-xs">
                   <div class="flex items-center gap-1.5 text-text-muted">
@@ -4135,16 +4142,17 @@
         </p>
         <div class="flex items-center justify-between">
           <p class="text-2xl font-bold text-text-primary">
-            {{ totalStockReserved }}
+            {{ reservedIndicatorTotal }}
           </p>
-          @if (totalStockReserved > 0) {
+          @if (reservedIndicatorTotal > 0) {
             <button
               type="button"
               (click)="releaseReservations()"
-              [disabled]="isReleasingReservations"
+              [disabled]="!canReleaseReservations()"
+              [title]="releaseReservationsTitle()"
               class="text-[10px] font-bold text-destructive hover:text-destructive/80 bg-destructive/10 hover:bg-destructive/20 px-2 py-1 rounded-lg transition-colors disabled:opacity-50"
             >
-              @if (isReleasingReservations) {
+              @if (isReleasingReservations()) {
                 <app-icon
                   name="loader-2"
                   size="12"

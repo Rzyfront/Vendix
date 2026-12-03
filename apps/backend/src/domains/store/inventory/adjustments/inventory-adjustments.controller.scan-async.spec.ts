@@ -28,6 +28,7 @@ describe('InventoryAdjustmentsController.scanCountAsync', () => {
       jobs,
       response,
       {} as any,
+      {} as any,
     );
   });
 
@@ -94,6 +95,7 @@ describe('InventoryAdjustmentsController.uploadBulkAdjustments (QUI-1004)', () =
       {} as any,
       { success: jest.fn((d) => ({ success: true, data: d })) } as any,
       logs as any,
+      {} as any,
     );
     const file = { buffer: Buffer.from('x'), originalname: 'ajustes.xlsx' };
     await controller.uploadBulkAdjustments(file, {} as any);

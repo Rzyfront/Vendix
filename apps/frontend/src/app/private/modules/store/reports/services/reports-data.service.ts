@@ -14,6 +14,8 @@ import { ReportDefinition, ReportAdaptedData } from '../interfaces/report.interf
 interface CacheEntry<T> {
   observable: T;
   lastFetch: number;
+  /** TTL de esta entrada (QUI-543: por reporte, `cacheTtlMs`). */
+  ttl: number;
 }
 
 const reportsCache = new Map<string, CacheEntry<Observable<any>>>();
@@ -56,31 +58,43 @@ export class ReportsDataService {
    *      and memory-cached without re-querying the backend.
    *   2. Freshness: natural navigation between modules guarantees fresh data within 30s.
    *   3. Complementary invalidation: `clearCache()` is actively called by `ReportsEffects` on
-   *      report selection/filter change, by `ExpensesEffects` on any expense mutation, and by
-   *      the "Actualizar" sticky-header action for immediate on-demand synchronization.
+   *      report selection/filter change, by `ExpensesEffects` on any expense mutation, by
+   *      `PosCashRegisterService` on cash session writes (open/close/suspend/manual movement,
+   *      `cash-sessions` only), and by the "Actualizar" sticky-header action for immediate
+   *      on-demand synchronization.
    *   4. Memory safety: expired entries are automatically pruned on each fetch cycle below.
    */
   private readonly CACHE_TTL = 30_000;
 
-  private withCache<T>(key: string, factory: () => Observable<T>): Observable<T> {
+  /**
+   * @param ttl TTL de la entrada; por defecto el global. QUI-543: un reporte
+   * pesado declara `cacheTtlMs` (p. ej. arqueo de caja = 5 min) y cada entrada
+   * expira con su propio TTL, así la poda de las entradas de 30 s no se lleva
+   * las de TTL largo.
+   */
+  private withCache<T>(
+    key: string,
+    factory: () => Observable<T>,
+    ttl: number = this.CACHE_TTL,
+  ): Observable<T> {
     const now = Date.now();
 
     // Prune expired entries to keep cache clean and memory-bounded
     for (const [k, v] of reportsCache.entries()) {
-      if (now - v.lastFetch >= this.CACHE_TTL) {
+      if (now - v.lastFetch >= v.ttl) {
         reportsCache.delete(k);
       }
     }
 
     const cached = reportsCache.get(key);
-    if (cached && now - cached.lastFetch < this.CACHE_TTL) {
+    if (cached && now - cached.lastFetch < cached.ttl) {
       return cached.observable as Observable<T>;
     }
     const obs$ = factory().pipe(
       // Preserve completed replay, but cancel obsolete in-flight HTTP on switchMap.
       shareReplay({ bufferSize: 1, refCount: true }),
     );
-    reportsCache.set(key, { observable: obs$, lastFetch: now });
+    reportsCache.set(key, { observable: obs$, lastFetch: now, ttl });
     return obs$;
   }
 
@@ -156,11 +170,16 @@ export class ReportsDataService {
     }
     lastRangePerReport.set(report.id, rangeSignature);
 
+    // Key = report + endpoint + options (range, fiscal period, page, limit and
+    // extra filters): each page/range is its own entry.
     const cacheKey = `${report.id}-${dataEndpoint}-${JSON.stringify(options)}`;
-    return this.withCache(cacheKey, () =>
-      this.http.get<any>(url, { params }).pipe(
-        map((response) => this.adapter.adapt(response, report)),
-      ),
+    return this.withCache(
+      cacheKey,
+      () =>
+        this.http.get<any>(url, { params }).pipe(
+          map((response) => this.adapter.adapt(response, report)),
+        ),
+      report.cacheTtlMs ?? this.CACHE_TTL,
     );
   }
 

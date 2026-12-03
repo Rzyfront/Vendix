@@ -185,6 +185,8 @@ export class OnboardingWizardService {
       throw new BadRequestException('User not found');
     }
 
+    await this.assertNotPlatformOrganization(user.organization_id);
+
     // Map app_type to organization account_type
     const accountType =
       selectAppTypeDto.app_type === 'ORG_ADMIN'
@@ -423,6 +425,8 @@ export class OnboardingWizardService {
     if (!user?.organization_id) {
       throw new BadRequestException('User has no organization');
     }
+
+    await this.assertNotPlatformOrganization(user.organization_id);
 
     const organization = await this.prismaService.organizations.findUnique({
       where: { id: user.organization_id },
@@ -770,6 +774,8 @@ export class OnboardingWizardService {
     }
 
     const organization_id = user.organization_id;
+
+    await this.assertNotPlatformOrganization(organization_id);
 
     // Check if store already exists for this organization
     const existingStore = await this.prismaService.stores.findFirst({
@@ -1146,6 +1152,8 @@ export class OnboardingWizardService {
     if (!user?.organization_id) {
       throw new BadRequestException('User has no organization');
     }
+
+    await this.assertNotPlatformOrganization(user.organization_id);
 
     // Get the store to create its domain with branding config
     const store = await this.prismaService.stores.findFirst({
@@ -1725,6 +1733,12 @@ export class OnboardingWizardService {
    * Complete wizard and activate all entities
    */
   async completeWizard(userId: number) {
+    const owner = await this.prismaService.users.findUnique({
+      where: { id: userId },
+      select: { organization_id: true },
+    });
+    await this.assertNotPlatformOrganization(owner?.organization_id);
+
     // Verificar términos OBLIGATORIOS de la plataforma antes de completar
     await this.assertPlatformLegalAccepted(userId);
 
@@ -1801,6 +1815,34 @@ export class OnboardingWizardService {
   }
 
   /**
+   * Guarda dura: la organización plataforma (`is_platform`) nunca pasa por el
+   * onboarding. Cada paso del wizard reescribe la organización del usuario
+   * (`account_type`, `operating_scope`, `fiscal_scope`, `onboarding`, tienda,
+   * dominio, marca); sobre la plataforma eso cambia la entidad fiscal que emite
+   * las facturas de suscripción. El 18-nov-2026 la cuenta de ventas recién
+   * creada entró al wizard, eligió «una tienda» y dejó la plataforma en
+   * STORE/STORE/SINGLE_STORE: la resolución de facturación dejó de resolverse
+   * y una venta de suscripción quedó sin factura electrónica.
+   *
+   * Va en el servicio (el punto de escritura), no solo en la UI: rechaza antes
+   * de cualquier escritura.
+   */
+  private async assertNotPlatformOrganization(
+    organizationId: number | null | undefined,
+  ): Promise<void> {
+    if (!organizationId) return;
+    const organization = await this.prismaService.organizations.findUnique({
+      where: { id: organizationId },
+      select: { is_platform: true },
+    });
+    if (organization?.is_platform === true) {
+      throw new VendixHttpException(
+        ErrorCodes.ONBOARDING_PLATFORM_ORG_FORBIDDEN,
+      );
+    }
+  }
+
+  /**
    * Exige que el usuario haya aceptado los documentos legales OBLIGATORIOS de la
    * plataforma (términos de servicio y política de privacidad vigentes). Lo usan
    * `completeWizard` y `setupApiPartner`: una sola verificación para ambos.
@@ -1868,6 +1910,8 @@ export class OnboardingWizardService {
       throw new BadRequestException('User has no organization');
     }
     const organizationId = user.organization_id;
+
+    await this.assertNotPlatformOrganization(organizationId);
 
     // Solo el dueño que creó una organización aún en onboarding y sin tiendas.
     // Sin esto, cualquier usuario de un comercio activo podría convertirlo en

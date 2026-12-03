@@ -22,6 +22,8 @@ import {
   ToastService } from '../../../../../shared/components';
 import { PosPaymentService } from '../services/pos-payment.service';
 import { PosTicketService } from '../services/pos-ticket.service';
+import { formatSaleAmount } from '../utils/line-units.util';
+import { formatPosDateTime } from '../utils/pos-date-time.util';
 import { RepartosService } from '../../../store-delivery/services/repartos.service';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
@@ -64,6 +66,7 @@ import {
   UpdateAddressPayload,
 } from '../../orders/services/store-orders.service';
 import { ShippingAddressModalComponent } from '../../orders/components/shipping-address-modal/shipping-address-modal.component';
+import { cartOptionLines } from '../models/cart.model';
 
 @Component({
   selector: 'app-pos-order-confirmation',
@@ -144,11 +147,24 @@ import { ShippingAddressModalComponent } from '../../orders/components/shipping-
 	                        {{ item.weight }} {{ item.weight_unit }} x {{ formatCurrency(item.unitPrice) }}/{{ item.weight_unit }}
 	                      } @else if (item.saleUnitCode && item.saleQuantity != null) {
 	                        <!-- QUI-648: la misma escala que capturó el cajero. -->
-	                        {{ item.saleQuantity }} {{ item.saleUnitCode }} x {{ formatCurrency(item.unitPrice) }}@if (item.priceUnitCode) {/{{ item.priceUnitCode }}}
+	                        {{ formatSaleAmount(item.saleQuantity) }} {{ item.saleUnitCode }} x {{ formatCurrency(item.unitPrice) }}@if (item.priceUnitCode) {/{{ item.priceUnitCode }}}
 	                      } @else {
 	                        {{ item.quantity }}x {{ formatCurrency(item.unitPrice) }}
 	                      }
 	                    </span>
+	                    <!-- QUI-994: adiciones con su nota, mismo formato del carrito. -->
+	                    @if (item.optionLines.length) {
+	                      <ul class="mt-0.5 flex flex-col gap-0.5" aria-label="Adiciones de la línea">
+	                        @for (opt of item.optionLines; track $index) {
+	                          <li class="text-xs leading-tight text-text-secondary">
+	                            <span class="font-semibold text-text-primary">+ {{ opt.label }}</span>
+	                            @if (opt.note) {
+	                              <span class="italic"> — {{ opt.note }}</span>
+	                            }
+	                          </li>
+	                        }
+	                      </ul>
+	                    }
 	                    @if (item.appliedPriceTierName) {
 	                      <app-badge variant="warning" size="xs" class="confirm-item-badge">
 	                        Tarifa: {{ item.appliedPriceTierName }}
@@ -906,13 +922,14 @@ export class PosOrderConfirmationComponent {
         : ' guardado. Puedes volver a modificarla antes de cobrar.')
     );
   });
-  readonly derivedCurrentDate = computed(() => {
-    const d = this.orderData();
-    if (!d) return new Date().toLocaleString('es-AR');
-    return d.created_at
-      ? new Date(d.created_at).toLocaleString('es-AR')
-      : new Date().toLocaleString('es-AR');
-  });
+  // QUI-1070: mismo formato que el tiquete impreso (a. m./p. m., sin
+  // segundos) y en la zona horaria de la tienda, no la del navegador.
+  readonly derivedCurrentDate = computed(() =>
+    formatPosDateTime(
+      this.orderData()?.created_at,
+      this.settingsFacade.timezone(),
+    ),
+  );
   readonly derivedCustomerName = computed(() => {
     const d = this.orderData();
     if (!d) return 'Consumidor Final';
@@ -977,11 +994,11 @@ export class PosOrderConfirmationComponent {
         item.sale_quantity_snapshot ??
         null;
       // Unidad del PRECIO ("/kg"). Con 1 lb de algo que vale $24.000 el kg,
-      // poner "/lb" mentiría. Solo la línea del carrito (QUI-648) la conoce;
-      // desde el snapshot no se sabe y el sufijo se omite.
+      // poner "/lb" mentiría. QUI-1080 — una sola regla con el tiquete: sin
+      // `price_unit_code` explícito no hay sufijo (nunca se cae a la unidad
+      // de venta). El carrito siempre la anota junto a `sale_unit_code`.
       const priceUnitCode: string | null =
-        item.price_unit_code ||
-        (item.sale_unit_code || item.saleUnitCode ? saleUnitCode : null);
+        item.price_unit_code || item.priceUnitCode || null;
       const saleQuantity =
         rawSaleQuantity != null && Number.isFinite(Number(rawSaleQuantity))
           ? Number(rawSaleQuantity)
@@ -1002,7 +1019,14 @@ export class PosOrderConfirmationComponent {
         isPackageUnit: !!item.is_package_unit || !!unitsPerPackage,
         unitsPerPackage,
         priceUnitCode,
+        // QUI-1080 — se calculaban pero no salían del mapeo: el resumen de
+        // cobro y el tiquete caían a "300x $25.000" sin unidad.
+        saleUnitCode,
+        saleQuantity,
         isTakeaway: !!item.is_takeaway,
+        // QUI-994 — adiciones de la línea del carrito (nombre + nota). Las
+        // líneas sin `option_labels` (orden del servidor) devuelven [].
+        optionLines: cartOptionLines(item),
         serials: (() => {
           const raw = item.serial_numbers_snapshot ?? item.serials ?? item.serial_numbers ?? null;
           if (Array.isArray(raw)) return raw.map((s: any) => String(s).trim()).filter((s: string) => s.length > 0);
@@ -1519,6 +1543,8 @@ private authFacade = inject(AuthFacade);
 	        // QUI-648 — el tiquete imprime "3 m", no "3000".
 	        saleUnitCode: item.saleUnitCode,
 	        saleQuantity: item.saleQuantity,
+	        // QUI-1080 — "/kg" del precio, no la unidad pesada.
+	        priceUnitCode: item.priceUnitCode,
 	        // QUI-653 — se propaga en este camino también: si solo lo llevara el
 	        // mapeo desde la orden persistida, el tiquete que se imprime justo tras
 	        // cobrar saldría sin la marca y el de una reimpresión sí, con la misma
@@ -2148,6 +2174,11 @@ private authFacade = inject(AuthFacade);
 
   formatCurrency(amount: number): string {
     return this.currencyService.format(amount);
+  }
+
+  /** QUI-1080 — "300", "0,3": mismo formato que el carrito y el tiquete. */
+  formatSaleAmount(value: number | null | undefined): string {
+    return formatSaleAmount(value);
   }
 
   // ── CP-DTLP Phase E.1/E.2 — Helpers del disparador POS del tiquete de despacho ─

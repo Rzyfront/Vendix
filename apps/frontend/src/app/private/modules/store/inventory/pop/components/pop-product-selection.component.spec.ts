@@ -1,6 +1,6 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { Subject, of } from 'rxjs';
 
 import { PopProductSelectionComponent } from './pop-product-selection.component';
 import { PopCartService } from '../services/pop-cart.service';
@@ -109,5 +109,99 @@ describe('PopProductSelectionComponent — variantes en masa (QUI-978)', () => {
         unit_cost: 16500,
       }),
     );
+  });
+});
+
+describe('PopProductSelectionComponent — contador de productos disponibles (QUI-947)', () => {
+  type ProductsPage = { data: any[]; pagination: { total: number } };
+  let pending: Map<string, Subject<ProductsPage>>;
+  let component: PopProductSelectionComponent;
+
+  const respond = (search: string, total: number) => {
+    const response$ = pending.get(search)!;
+    response$.next({ data: [{ id: total, name: search || 'todos' }], pagination: { total } });
+    response$.complete();
+  };
+
+  const search = (term: string) => {
+    component.onSearch(term);
+    jasmine.clock().tick(301);
+  };
+
+  beforeEach(() => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate(new Date(2026, 0, 1));
+    pending = new Map();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: PopCartService, useValue: { addToCart: () => of(null) } },
+        {
+          provide: ProductsService,
+          useValue: {
+            getProducts: (filters: { search?: string }) => {
+              const response$ = new Subject<ProductsPage>();
+              pending.set(filters.search ?? '', response$);
+              return response$;
+            },
+          },
+        },
+        {
+          provide: ToastService,
+          useValue: { success: () => undefined, error: () => undefined },
+        },
+        { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
+      ],
+    });
+    TestBed.overrideComponent(PopProductSelectionComponent, {
+      set: { template: '', imports: [] },
+    });
+    component = TestBed.createComponent(
+      PopProductSelectionComponent,
+    ).componentInstance;
+  });
+
+  afterEach(() => jasmine.clock().uninstall());
+
+  it('la carga inicial muestra el total de pagination.total', () => {
+    respond('', 85);
+
+    expect(component.totalProducts()).toBe(85);
+    expect(component.filteredProducts().length).toBe(1);
+    expect(component.loading()).toBeFalse();
+  });
+
+  it('una respuesta vieja que llega tarde no pisa el contador ni la grilla del último término', () => {
+    respond('', 85);
+    search('ca');
+    search('tornillo');
+
+    respond('tornillo', 3);
+    respond('ca', 22);
+
+    expect(component.totalProducts()).toBe(3);
+    expect(component.filteredProducts()).toEqual([
+      jasmine.objectContaining({ name: 'tornillo' }),
+    ]);
+  });
+
+  it('limpiar la búsqueda vuelve a cargar el total completo', () => {
+    respond('', 85);
+    search('tornillo');
+    respond('tornillo', 3);
+    search('');
+    respond('', 85);
+
+    expect(component.totalProducts()).toBe(85);
+  });
+
+  it('el contador separa miles en formato es-CO', () => {
+    respond('', 1000000);
+    expect(component.totalProductsLabel()).toBe('1.000.000');
+
+    component.totalProducts.set(12345);
+    expect(component.totalProductsLabel()).toBe('12.345');
+
+    component.totalProducts.set(85);
+    expect(component.totalProductsLabel()).toBe('85');
   });
 });

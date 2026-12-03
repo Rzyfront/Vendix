@@ -6,6 +6,7 @@ import { VendixHttpException } from '../../../common/errors';
 import { StockLevelsService } from '../../../domains/store/inventory/stock-levels/stock-levels.service';
 import { InventoryIntegrationService } from '../../../domains/store/inventory/shared/services/inventory-integration.service';
 import { InventoryAdjustmentsService } from '../../../domains/store/inventory/adjustments/inventory-adjustments.service';
+import { PRODUCT_RELEASABLE_RESERVATION_TYPE } from '../../../domains/store/inventory/shared/services/stock-level-manager.service';
 import { MovementsService } from '../../../domains/store/inventory/movements/movements.service';
 import { LocationsService } from '../../../domains/store/inventory/locations/locations.service';
 import { StockTransfersService } from '../../../domains/store/orders/stock-transfers/stock-transfers.service';
@@ -1627,7 +1628,7 @@ export function createInventoryTools(
       version: '1',
       domain: 'inventory',
       description:
-        'CUARENTENA: libera reservas activas de stock (apartados de órdenes, transferencias o layaway) marcándolas canceladas: el disponible se restaura. scope by_product exige product_id; scope all libera TODAS las reservas (emergencia administrativa). EXIGE frase de consecuencia: llama una vez sin consequence_ack para recibir la frase exacta, pídele al usuario que la confirme, y repite incluyéndola.',
+        'CUARENTENA: libera reservas activas de stock (apartados de órdenes, transferencias o layaway) marcándolas canceladas: el disponible se restaura. scope by_product exige product_id y libera SOLO las reservas de ventas (órdenes) del producto: separados, traslados y remisiones conservan su reserva; scope all libera TODAS las reservas (emergencia administrativa). EXIGE frase de consecuencia: llama una vez sin consequence_ack para recibir la frase exacta, pídele al usuario que la confirme, y repite incluyéndola.',
       parameters: {
         type: 'object',
         properties: {
@@ -1635,7 +1636,7 @@ export function createInventoryTools(
             type: 'string',
             enum: ['by_product', 'all'],
             description:
-              'by_product: solo un producto (variante opcional). all: TODAS las reservas activas.',
+              'by_product: solo las reservas de ventas de un producto (variante opcional). all: TODAS las reservas activas.',
           },
           product_id: {
             type: 'number',
@@ -1689,17 +1690,22 @@ export function createInventoryTools(
           }
           const variantId = toPositiveInt(args.product_variant_id);
 
+          // by_product libera solo ventas (QUI-575, decisión 12C): el
+          // conteo usa el mismo alcance para no prometer separados.
           const summary =
             await services.adjustmentsService.getActiveReservationsSummary(
               productId ?? undefined,
               variantId ?? undefined,
+              scope === 'by_product'
+                ? PRODUCT_RELEASABLE_RESERVATION_TYPE
+                : undefined,
             );
           if (!summary.active_count) {
             return previewError(
               'Liberación de reservas',
               scope === 'all'
                 ? 'No hay reservas activas en la tienda: nada que liberar.'
-                : `El producto ${productId} no tiene reservas activas: nada que liberar.`,
+                : `El producto ${productId} no tiene reservas activas de ventas: nada que liberar. Separados, traslados y remisiones no se liberan desde el producto.`,
             );
           }
 
@@ -1722,7 +1728,7 @@ export function createInventoryTools(
           const consequence =
             scope === 'all'
               ? `Se liberan las ${summary.active_count} reservas activas de TODA la tienda (${summary.total_quantity} unidades apartadas vuelven a disponible). Las órdenes, transferencias y layaways afectados pierden su stock apartado y pueden quedar sin existencias al cobrar o despachar.`
-              : `Se liberan las ${summary.active_count} reservas activas de ${subject} (${summary.total_quantity} unidades apartadas vuelven a disponible). Las órdenes y transferencias afectadas pierden su apartado sobre este producto.`;
+              : `Se liberan las ${summary.active_count} reservas activas de ${subject} hechas por ventas (${summary.total_quantity} unidades apartadas vuelven a disponible). Las órdenes afectadas pierden su apartado sobre este producto; separados, traslados y remisiones conservan su reserva.`;
 
           if (args.consequence_ack !== requiredPhrase) {
             return previewError(
@@ -1790,10 +1796,15 @@ export function createInventoryTools(
             await services.adjustmentsService.getActiveReservationsSummary(
               productId ?? undefined,
               variantId ?? undefined,
+              scope === 'by_product'
+                ? PRODUCT_RELEASABLE_RESERVATION_TYPE
+                : undefined,
             );
           if (!fresh.active_count) {
             return toolError(
-              'Ya no hay reservas activas en este alcance: otro proceso las liberó después del preview.',
+              scope === 'by_product'
+                ? 'Ya no hay reservas activas de ventas en este producto: otro proceso las liberó después del preview.'
+                : 'Ya no hay reservas activas en este alcance: otro proceso las liberó después del preview.',
               'Verifica el disponible con get_stock_levels.',
             );
           }
@@ -1809,7 +1820,7 @@ export function createInventoryTools(
             resumen:
               scope === 'all'
                 ? `Liberadas ${result.released_count} reservas de toda la tienda (${result.total_quantity}u devueltas a disponible)`
-                : `Liberadas ${result.released_count} reservas del producto ${productId} (${result.total_quantity}u devueltas a disponible)`,
+                : `Liberadas ${result.released_count} reservas de ventas del producto ${productId} (${result.total_quantity}u devueltas a disponible)`,
             released_count: result.released_count,
             total_quantity: result.total_quantity,
             siguiente_paso:

@@ -1,7 +1,69 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Subject } from 'rxjs';
 import { SseNotificationPayload } from './interfaces/notification-events.interface';
+import { SseBusService } from '../../../common/sse-bus/sse-bus.service';
 
+/** Logical channel of the store notifications hub on the cross-process bus. */
+export const NOTIFICATIONS_SSE_BUS_CHANNEL = 'notifications';
+
+/** What `push` / `pushToUser` send to the other processes (QUI-949). */
+export type NotificationsBusMessage =
+  | { scope: 'store'; store_id: number; payload: SseNotificationPayload }
+  | {
+      scope: 'user';
+      store_id: number;
+      user_id: number;
+      payload: SseNotificationPayload;
+    };
+
+const isId = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value > 0;
+
+/**
+ * Validates a message received from another process. The store and user ids
+ * are the isolation key (same as the local maps), so anything that is not a
+ * positive integer is dropped. The payload shape is free-form today (KDS,
+ * tables, Vexi… multiplex on this hub), so only "is an object" is required.
+ */
+export function parseNotificationsBusMessage(
+  data: unknown,
+): NotificationsBusMessage | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const o = data as Record<string, unknown>;
+  const payload = o.payload;
+  if (
+    typeof payload !== 'object' ||
+    payload === null ||
+    Array.isArray(payload)
+  ) {
+    return null;
+  }
+  if (!isId(o.store_id)) return null;
+  if (o.scope === 'store') {
+    return {
+      scope: 'store',
+      store_id: o.store_id,
+      payload: payload as SseNotificationPayload,
+    };
+  }
+  if (o.scope === 'user' && isId(o.user_id)) {
+    return {
+      scope: 'user',
+      store_id: o.store_id,
+      user_id: o.user_id,
+      payload: payload as SseNotificationPayload,
+    };
+  }
+  return null;
+}
+
+/**
+ * Store SSE hub. Every `push` / `pushToUser` is delivered to the subjects of
+ * this process at once and also published on the cross-process bus, so a job
+ * running in the worker (or the other API during a blue/green deploy) reaches
+ * the tabs connected here (QUI-949). See `SseBusService` for the no-duplicate
+ * and Redis-down rules. Without the bus (unit tests) it is local-only, as before.
+ */
 @Injectable()
 export class NotificationsSseService {
   private readonly logger = new Logger(NotificationsSseService.name);
@@ -22,6 +84,18 @@ export class NotificationsSseService {
   // targeted events for that same user's other still-open connections.
   private userSubscriberCounts = new Map<number, Map<number, number>>();
 
+  constructor(@Optional() private readonly bus?: SseBusService) {
+    this.bus?.register(NOTIFICATIONS_SSE_BUS_CHANNEL, (data) => {
+      const message = parseNotificationsBusMessage(data);
+      if (!message) return;
+      if (message.scope === 'user') {
+        this.deliverToUser(message.store_id, message.user_id, message.payload);
+      } else {
+        this.deliverToStore(message.store_id, message.payload);
+      }
+    });
+  }
+
   getOrCreate(store_id: number): Subject<SseNotificationPayload> {
     if (!this.subjects.has(store_id)) {
       this.subjects.set(store_id, new Subject());
@@ -35,10 +109,12 @@ export class NotificationsSseService {
   }
 
   push(store_id: number, payload: SseNotificationPayload) {
-    const subject = this.subjects.get(store_id);
-    if (subject && !subject.closed) {
-      subject.next(payload);
-    }
+    this.deliverToStore(store_id, payload);
+    this.bus?.publish(NOTIFICATIONS_SSE_BUS_CHANNEL, {
+      scope: 'store',
+      store_id,
+      payload,
+    } satisfies NotificationsBusMessage);
   }
 
   /**
@@ -47,6 +123,32 @@ export class NotificationsSseService {
    * separately by `NotificationsPushService.sendToUser`.
    */
   pushToUser(
+    store_id: number,
+    user_id: number,
+    payload: SseNotificationPayload,
+  ): void {
+    this.deliverToUser(store_id, user_id, payload);
+    this.bus?.publish(NOTIFICATIONS_SSE_BUS_CHANNEL, {
+      scope: 'user',
+      store_id,
+      user_id,
+      payload,
+    } satisfies NotificationsBusMessage);
+  }
+
+  /** Local fan-out only: the tabs of this process subscribed to the store. */
+  private deliverToStore(
+    store_id: number,
+    payload: SseNotificationPayload,
+  ): void {
+    const subject = this.subjects.get(store_id);
+    if (subject && !subject.closed) {
+      subject.next(payload);
+    }
+  }
+
+  /** Local fan-out only: the tabs of this process of that (store, user). */
+  private deliverToUser(
     store_id: number,
     user_id: number,
     payload: SseNotificationPayload,

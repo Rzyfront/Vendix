@@ -65,6 +65,12 @@ export interface CartItem {
   /** Unidades mínimas que consume UNA unidad de venta (1000 mm por metro). */
   stock_units_per_sale_unit?: number | null;
   /**
+   * QUI-1080 ronda 2 — dimensión de la unidad de venta (`mass`, `length`,
+   * `volume`, `count`), del catálogo de unidades. Solo las medibles muestran
+   * el botón de unidad y cuentan 1 en «Cantidad» (`isMeasurableLine`).
+   */
+  sale_unit_dimension?: string | null;
+  /**
    * QUI-978 — unidad en la que está expresado el precio publicado (la de
    * captura automática). Cuando se pesa en otra, "Base: $X/…" usa esta para
    * no mentir. Ausente = se usa `sale_unit_code` (comportamiento histórico).

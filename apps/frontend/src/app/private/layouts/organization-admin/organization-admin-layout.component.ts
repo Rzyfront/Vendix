@@ -25,6 +25,8 @@ import { MenuFilterService } from '../../../core/services/menu-filter.service';
 
 import { map } from 'rxjs/operators';
 import { toSignal } from '@angular/core/rxjs-interop';
+import { Actions, ofType } from '@ngrx/effects';
+import * as AuthActions from '../../../core/store/auth/auth.actions';
 
 import { ConfigFacade } from '../../../core/store/config';
 
@@ -164,7 +166,7 @@ export class OrganizationAdminLayoutComponent {
     this.authFacade.userOrganization$.pipe(
       map((org) => {
         const domainConfig = this.configFacade.getCurrentConfig()?.domainConfig;
-        if (domainConfig?.isMainVendixDomain) return 'vlogo.png';
+        if (domainConfig?.isMainVendixDomain) return 'vlogo-128.png';
         return org?.logo_url || null;
       }),
     ),
@@ -500,6 +502,7 @@ export class OrganizationAdminLayoutComponent {
   );
 
   private destroyRef = inject(DestroyRef);
+  private readonly actions$ = inject(Actions);
 
   constructor() {
     // S2: si el onboarding terminó con «Pagar» y el cambio de entorno recargó
@@ -516,7 +519,34 @@ export class OrganizationAdminLayoutComponent {
     );
     // Load stores for sidebar (org panel only: a route-provided menu has no
     // store switcher)
-    if (!this.layoutConfig) this.loadStores();
+    if (!this.layoutConfig) {
+      this.loadStores();
+      this.syncEditedStoreSlugs();
+    }
+  }
+
+  /**
+   * QUI-1003 — el submenú «Tiendas» cambia de entorno por slug y su lista se
+   * carga una sola vez. Al editar el slug en Organización → Tiendas se despacha
+   * `updateStoreSlug` con el id de la tienda; se parcha aquí para que entrar a
+   * esa tienda use el slug nuevo sin recargar.
+   */
+  private syncEditedStoreSlugs(): void {
+    this.actions$
+      .pipe(
+        ofType(AuthActions.updateStoreSlug),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(({ slug, store_id }) => {
+        if (store_id === undefined || !slug) return;
+        this.stores.update((list) =>
+          list.some((store) => store.id === store_id && store.slug !== slug)
+            ? list.map((store) =>
+                store.id === store_id ? { ...store, slug } : store,
+              )
+            : list,
+        );
+      });
   }
 
   loadStores(): void {

@@ -60,7 +60,9 @@ export type DomainResolutionErrorKind = 'not_found' | 'transient';
         >
           <!-- Vendix logo -->
           <img
-            src="/vlogo.png"
+            src="/vlogo-128.png"
+            width="32"
+            height="32"
             alt="Vendix"
             class="mx-auto mb-6 h-8 w-auto opacity-95"
           />

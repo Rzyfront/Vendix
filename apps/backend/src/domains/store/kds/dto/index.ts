@@ -8,6 +8,7 @@ import {
   Min,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 /**
  * DTOs de estaciones de preparación (KDS) — QUI-651.
@@ -111,7 +112,7 @@ export class CloseKdsSessionDto {
  */
 export class DeleteKdsQueryDto {
   @IsOptional()
-  @Transform(({ value }) => value === 'true' || value === true)
+  @QueryBoolean()
   @IsBoolean()
   hard?: boolean;
 }

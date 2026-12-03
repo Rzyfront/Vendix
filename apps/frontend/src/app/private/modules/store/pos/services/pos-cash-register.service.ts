@@ -7,6 +7,10 @@ import { toObservable } from '@angular/core/rxjs-interop';
 import { environment } from '../../../../../../environments/environment';
 import { StreamTicketService } from '../../../../../core/services/stream-ticket.service';
 import { AssignShippingMethodDto } from '../../orders/interfaces/order.interface';
+import { ReportsDataService } from '../../reports/services/reports-data.service';
+
+/** Report whose long-lived cache depends on cash session writes (QUI-543). */
+const CASH_SESSIONS_REPORT_ID = 'cash-sessions';
 
 export interface AIStreamEvent {
   type: 'text' | 'done' | 'error';
@@ -293,11 +297,21 @@ export interface CashReportInflow {
 export class PosCashRegisterService {
   private readonly baseUrl = `${environment.apiUrl}/store/cash-registers`;
   private readonly streamTicket = inject(StreamTicketService);
+  private readonly reportsDataService = inject(ReportsDataService);
   readonly activeSession = signal<CashRegisterSession | null>(null);
   readonly activeSession$ = toObservable(this.activeSession);
   private featureEnabled = false;
 
   constructor(private http: HttpClient) {}
+
+  /**
+   * QUI-543: the cash-sessions report keeps a 5 min cache so coming back to it
+   * does not re-hit the database. Opening, closing or suspending a session and
+   * manual cash movements change its rows, so a successful write drops it.
+   */
+  private invalidateCashSessionsReport(): void {
+    this.reportsDataService.clearCache(CASH_SESSIONS_REPORT_ID);
+  }
 
   /** Whether the cash register feature is enabled */
   get isEnabled(): boolean {
@@ -394,6 +408,7 @@ export class PosCashRegisterService {
       .pipe(
         map((res) => res.data),
         tap((session) => this.activeSession.set(session)),
+        tap(() => this.invalidateCashSessionsReport()),
       );
   }
 
@@ -445,6 +460,7 @@ export class PosCashRegisterService {
             this.activeSession.set(null);
           }
         }),
+        tap(() => this.invalidateCashSessionsReport()),
       );
   }
 
@@ -549,6 +565,7 @@ export class PosCashRegisterService {
       .pipe(
         map((res) => res.data),
         tap(() => this.activeSession.set(null)),
+        tap(() => this.invalidateCashSessionsReport()),
       );
   }
 
@@ -587,7 +604,10 @@ export class PosCashRegisterService {
   ): Observable<CashRegisterMovement> {
     return this.http
       .post<any>(`${this.baseUrl}/sessions/${session_id}/movements`, data)
-      .pipe(map((res) => res.data));
+      .pipe(
+        map((res) => res.data),
+        tap(() => this.invalidateCashSessionsReport()),
+      );
   }
 
   /** Get movements for a session */

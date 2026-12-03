@@ -14,6 +14,7 @@ import { DocumentPrintService } from '../../../../../shared/services/print';
 import { PrintGatewayClientService } from '../../../../../shared/services/print/print-gateway-client.service';
 import type { PrintTrigger } from '../../../../../shared/services/print';
 import { normalizeFiscalResponsibilityCode } from '../../../../../shared/constants/fiscal-responsibilities.constants';
+import { POS_DATE_TIME_FORMAT } from '../utils/pos-date-time.util';
 
 /**
  * Ticket-specific CSS handed to `DocumentPrintService`. The `@page` rule is NOT
@@ -221,10 +222,7 @@ interface ClientTicketCreditSection {
 }
 
 /** Fecha corta + hora con a. m./p. m., sin segundos (QUI-997). */
-const TICKET_DATE_TIME_FORMAT: Intl.DateTimeFormatOptions = {
-  dateStyle: 'short',
-  timeStyle: 'short',
-};
+const TICKET_DATE_TIME_FORMAT = POS_DATE_TIME_FORMAT;
 
 @Injectable({
   providedIn: 'root',
@@ -778,8 +776,12 @@ export class PosTicketService {
       const isSaleUnitItem = !isWeightItem && !!saleUnitCode && saleQuantity != null;
       const unitSuffix = isWeightItem
         ? '/' + (item.weight_unit || 'kg')
-        : isSaleUnitItem
-          ? '/' + saleUnitCode
+        : isSaleUnitItem && item.priceUnitCode
+          ? // QUI-1080 — la unidad del PRECIO ($25.000/kg), no la pesada (g).
+            // Sin `priceUnitCode` explícito no hay sufijo: caer a la unidad
+            // de venta diría "$25.000/g", que es falso. Misma regla que la
+            // confirmación (`derivedOrderItems`).
+            '/' + item.priceUnitCode
           : '';
       const qtyDisplay = isWeightItem
         ? `${item.weight} ${item.weight_unit || 'kg'}`

@@ -66,11 +66,11 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
     roles: {
       findFirst: jest.fn(),
     },
-    // QUI-808 — findOne() aggregates order stats with a single groupBy
-    // round-trip. Needed once the previously-orphaned describe block below
-    // is nested back inside this scope.
+    // QUI-808 — findOne() agrega las stats del card de resumen: `groupBy`
+    // para Pedidos/Gasto y `findFirst` para la última compra válida.
     orders: {
       groupBy: jest.fn(),
+      findFirst: jest.fn(),
     },
     // QUI-1052 — la búsqueda de homónimos por nombre usa SQL crudo para
     // comparar con `public.immutable_unaccent` (pliega tildes, preserva ñ).
@@ -1017,22 +1017,120 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
       ...overrides,
     });
 
-    it('agrega total_orders, total_spend y last_order_date del cliente', async () => {
-      mockPrismaService.users.findFirst.mockResolvedValue(makeUser());
-      mockPrismaService.orders.groupBy.mockResolvedValue([
-        {
-          customer_id: CUSTOMER_ID,
-          _count: { id: 3 },
-          _sum: { grand_total: 750000 },
-          _max: { created_at: new Date('2026-08-15T10:00:00Z') },
+    // El `mockImplementation` de un test sobrevive a `clearAllMocks`: se
+    // limpia aquí para que el doble de órdenes no se filtre a otros bloques.
+    afterEach(() => {
+      mockPrismaService.orders.groupBy.mockReset();
+      mockPrismaService.orders.findFirst.mockReset();
+    });
+
+    /**
+     * Doble de `orders` que interpreta el `where` (store, cliente y estado) y
+     * el `orderBy` como lo haría Postgres. Así los números esperados salen de
+     * las órdenes del cliente y no de un `mockResolvedValue` escrito a mano.
+     */
+    type FakeOrder = {
+      id: number;
+      store_id: number;
+      customer_id: number;
+      state: string;
+      grand_total: number | null;
+      created_at: Date;
+    };
+
+    const matchesWhere = (order: FakeOrder, where: any): boolean => {
+      if (where?.store_id !== undefined && order.store_id !== where.store_id) {
+        return false;
+      }
+      if (
+        where?.customer_id !== undefined &&
+        order.customer_id !== where.customer_id
+      ) {
+        return false;
+      }
+      const state = where?.state;
+      if (typeof state === 'string') return order.state === state;
+      if (state?.notIn && state.notIn.includes(order.state)) return false;
+      if (state?.in && !state.in.includes(order.state)) return false;
+      return true;
+    };
+
+    const sortByOrderBy = (rows: FakeOrder[], orderBy: any): FakeOrder[] => {
+      const keys: Array<Record<string, 'asc' | 'desc'>> = orderBy
+        ? [].concat(orderBy)
+        : [];
+      return [...rows].sort((a: any, b: any) => {
+        for (const key of keys) {
+          const [field, dir] = Object.entries(key)[0];
+          const diff = Number(a[field]) - Number(b[field]);
+          if (diff !== 0) return dir === 'desc' ? -diff : diff;
+        }
+        return 0;
+      });
+    };
+
+    const useFakeOrders = (orders: FakeOrder[]) => {
+      mockPrismaService.orders.groupBy.mockImplementation(async (args: any) => {
+        const rows = orders.filter((o) => matchesWhere(o, args.where));
+        if (rows.length === 0) return [];
+        const totals = rows
+          .map((o) => o.grand_total)
+          .filter((v): v is number => v !== null);
+        return [
+          {
+            customer_id: CUSTOMER_ID,
+            _count: { id: rows.length },
+            _sum: {
+              grand_total: totals.length
+                ? totals.reduce((acc, v) => acc + v, 0)
+                : null,
+            },
+            _max: {
+              created_at: new Date(
+                Math.max(...rows.map((o) => o.created_at.getTime())),
+              ),
+            },
+          },
+        ];
+      });
+      mockPrismaService.orders.findFirst.mockImplementation(
+        async (args: any) => {
+          const rows = orders.filter((o) => matchesWhere(o, args.where));
+          return sortByOrderBy(rows, args.orderBy)[0] ?? null;
         },
+      );
+    };
+
+    let nextOrderId = 0;
+    const order = (
+      state: string,
+      grand_total: number | null,
+      created_at: Date,
+    ): FakeOrder => ({
+      id: ++nextOrderId,
+      store_id: STORE_ID,
+      customer_id: CUSTOMER_ID,
+      state,
+      grand_total,
+      created_at,
+    });
+
+    const EXCLUDED_STATES = ['cancelled', 'draft', 'refunded'];
+
+    it('agrega total_orders, total_spend, last_order_date y last_order_total', async () => {
+      mockPrismaService.users.findFirst.mockResolvedValue(makeUser());
+      useFakeOrders([
+        order('finished', 200000, new Date('2026-07-01T10:00:00Z')),
+        order('finished', 250000, new Date('2026-08-15T10:00:00Z')),
+        order('shipped', 300000, new Date('2026-08-01T10:00:00Z')),
       ]);
 
-      const result = await service.findOne(STORE_ID, CUSTOMER_ID);
+      const result: any = await service.findOne(STORE_ID, CUSTOMER_ID);
 
       expect(result.total_orders).toBe(3);
       expect(result.total_spend).toBe(750000);
       expect(result.last_order_date).toEqual(new Date('2026-08-15T10:00:00Z'));
+      expect(result.last_order_total).toBe(250000);
       expect(result.id).toBe(CUSTOMER_ID);
       // La query debe estar escopada por store + customer.
       expect(mockPrismaService.orders.groupBy).toHaveBeenCalledWith(
@@ -1045,15 +1143,159 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
       );
     });
 
-    it('cliente sin órdenes devuelve 0 / null sin NaN', async () => {
+    it('el where de las stats excluye cancelled, refunded y draft', async () => {
       mockPrismaService.users.findFirst.mockResolvedValue(makeUser());
-      mockPrismaService.orders.groupBy.mockResolvedValue([]);
+      useFakeOrders([]);
 
-      const result = await service.findOne(STORE_ID, CUSTOMER_ID);
+      await service.findOne(STORE_ID, CUSTOMER_ID);
+
+      expect(mockPrismaService.orders.groupBy).toHaveBeenCalledTimes(1);
+      const groupByWhere =
+        mockPrismaService.orders.groupBy.mock.calls[0][0].where;
+      expect(groupByWhere).toMatchObject({
+        store_id: STORE_ID,
+        customer_id: CUSTOMER_ID,
+      });
+      expect([...groupByWhere.state.notIn].sort()).toEqual(EXCLUDED_STATES);
+
+      // La última compra sale del mismo universo de órdenes válidas.
+      expect(mockPrismaService.orders.findFirst).toHaveBeenCalledTimes(1);
+      const lastOrderWhere =
+        mockPrismaService.orders.findFirst.mock.calls[0][0].where;
+      expect(lastOrderWhere).toMatchObject({
+        store_id: STORE_ID,
+        customer_id: CUSTOMER_ID,
+      });
+      expect([...lastOrderWhere.state.notIn].sort()).toEqual(EXCLUDED_STATES);
+    });
+
+    it('cliente con solo órdenes canceladas, reembolsadas o borrador da 0 · 0 · Sin compras', async () => {
+      mockPrismaService.users.findFirst.mockResolvedValue(makeUser());
+      useFakeOrders([
+        order('cancelled', 1_500_000, new Date('2026-10-01T10:00:00Z')),
+        order('cancelled', 800_000, new Date('2026-10-05T10:00:00Z')),
+        order('refunded', 450_000, new Date('2026-10-10T10:00:00Z')),
+        order('draft', 90_000, new Date('2026-10-20T10:00:00Z')),
+      ]);
+
+      const result: any = await service.findOne(STORE_ID, CUSTOMER_ID);
 
       expect(result.total_orders).toBe(0);
       expect(result.total_spend).toBe(0);
       expect(result.last_order_date).toBeNull();
+      expect(result.last_order_total).toBeNull();
+    });
+
+    /**
+     * Clientes reales del reporte de QA (12-nov, Vendix Electronics). Cada
+     * caso reparte el gasto entre sus órdenes; la orden más reciente de todas
+     * es una excluida, y la última válida es la última de `valid`.
+     *
+     * Camila Rojas: la columna de QA «sin canceladas / reembolsadas» deja su
+     * borrador dentro (16 · $58.367.960). La regla también excluye `draft`,
+     * así que son 15 pedidos y el gasto baja en el total del borrador, que el
+     * reporte no trae: se asume $1.250.000.
+     */
+    const CAMILA_DRAFT_TOTAL = 1_250_000;
+    type QaCase = {
+      name: string;
+      /** Órdenes por estado que sí cuentan como compra. */
+      valid: Record<string, number>;
+      /** Órdenes por estado excluido (cancelled / refunded / draft). */
+      excluded: Record<string, number>;
+      grossSpend: number;
+      validSpend: number;
+      expectedOrders: number;
+    };
+    const QA_CASES: QaCase[] = [
+      {
+        name: 'Edwin Amnin (315)',
+        valid: { finished: 29, processing: 2, pending_payment: 2, shipped: 1 },
+        excluded: { cancelled: 15 },
+        grossSpend: 152_238_137,
+        validSpend: 109_520_144,
+        expectedOrders: 34,
+      },
+      {
+        name: 'jose lopez (325)',
+        valid: { finished: 8, pending_payment: 2, shipped: 1 },
+        excluded: { refunded: 3, cancelled: 2 },
+        grossSpend: 46_131_041,
+        validSpend: 32_463_873,
+        expectedOrders: 11,
+      },
+      {
+        name: 'Camila Rojas (302)',
+        valid: { finished: 14, shipped: 1 },
+        excluded: { cancelled: 1, draft: 1 },
+        grossSpend: 61_365_960,
+        validSpend: 58_367_960 - CAMILA_DRAFT_TOTAL,
+        expectedOrders: 15,
+      },
+    ];
+
+    /** Reparte `total` en `n` montos enteros: n-1 iguales y el resto al final. */
+    const splitAmount = (total: number, n: number): number[] => {
+      const base = Math.floor(total / n);
+      return Array.from({ length: n }, (_, i) =>
+        i === n - 1 ? total - base * (n - 1) : base,
+      );
+    };
+
+    const buildOrders = (
+      byState: Record<string, number>,
+      spend: number,
+      startUtc: number,
+    ): FakeOrder[] => {
+      const states = Object.entries(byState).flatMap(([state, n]) =>
+        Array.from({ length: n }, () => state),
+      );
+      const amounts = splitAmount(spend, states.length);
+      const DAY = 24 * 60 * 60 * 1000;
+      return states.map((state, i) =>
+        order(state, amounts[i], new Date(startUtc + i * DAY)),
+      );
+    };
+
+    it.each(QA_CASES)(
+      'caso mixto de QA $name: cuenta solo las órdenes válidas',
+      async ({ valid, excluded, grossSpend, validSpend, expectedOrders }) => {
+        const validOrders = buildOrders(
+          valid,
+          validSpend,
+          Date.UTC(2026, 0, 1),
+        );
+        // Las excluidas empiezan después de la última válida: la orden más
+        // reciente del cliente es una cancelada/reembolsada/borrador.
+        const excludedOrders = buildOrders(
+          excluded,
+          grossSpend - validSpend,
+          Date.UTC(2026, 10, 1),
+        );
+        const lastValid = validOrders[validOrders.length - 1];
+
+        mockPrismaService.users.findFirst.mockResolvedValue(makeUser());
+        useFakeOrders([...validOrders, ...excludedOrders]);
+
+        const result: any = await service.findOne(STORE_ID, CUSTOMER_ID);
+
+        expect(result.total_orders).toBe(expectedOrders);
+        expect(result.total_spend).toBe(validSpend);
+        expect(result.last_order_date).toEqual(lastValid.created_at);
+        expect(result.last_order_total).toBe(lastValid.grand_total);
+      },
+    );
+
+    it('cliente sin órdenes devuelve 0 / null sin NaN', async () => {
+      mockPrismaService.users.findFirst.mockResolvedValue(makeUser());
+      useFakeOrders([]);
+
+      const result: any = await service.findOne(STORE_ID, CUSTOMER_ID);
+
+      expect(result.total_orders).toBe(0);
+      expect(result.total_spend).toBe(0);
+      expect(result.last_order_date).toBeNull();
+      expect(result.last_order_total).toBeNull();
     });
 
     it('SQL devuelve null en _sum → total_spend queda en 0, no null', async () => {
@@ -1062,20 +1304,17 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
       // NULL, así que el resultado es null, no 0. El fallback `?? 0` lo
       // convierte a 0 para que el frontend no reciba null.
       mockPrismaService.users.findFirst.mockResolvedValue(makeUser());
-      mockPrismaService.orders.groupBy.mockResolvedValue([
-        {
-          customer_id: CUSTOMER_ID,
-          _count: { id: 2 },
-          _sum: { grand_total: null },
-          _max: { created_at: null },
-        },
+      useFakeOrders([
+        order('finished', null, new Date('2026-08-01T10:00:00Z')),
+        order('finished', null, new Date('2026-08-02T10:00:00Z')),
       ]);
 
-      const result = await service.findOne(STORE_ID, CUSTOMER_ID);
+      const result: any = await service.findOne(STORE_ID, CUSTOMER_ID);
 
       expect(result.total_orders).toBe(2);
       expect(result.total_spend).toBe(0); // null → 0, no null
-      expect(result.last_order_date).toBeNull();
+      expect(result.last_order_date).toEqual(new Date('2026-08-02T10:00:00Z'));
+      expect(result.last_order_total).toBe(0);
     });
 
     it('devuelve avatar_url firmado para que la ficha muestre la foto', async () => {

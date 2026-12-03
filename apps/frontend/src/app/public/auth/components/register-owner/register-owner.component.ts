@@ -282,7 +282,7 @@ export class RegisterOwnerComponent implements OnInit {
     if (appConfig) {
       this.logoUrl.set(
         appConfig.branding?.logo?.url ||
-        (appConfig.domainConfig?.isMainVendixDomain ? 'vlogo.png' : '')
+        (appConfig.domainConfig?.isMainVendixDomain ? 'vlogo-128.png' : '')
       );
     }
   });

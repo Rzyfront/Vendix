@@ -34,6 +34,7 @@ import {
   zonedWallClockToUtc,
 } from '@common/utils/store-timezone.util';
 import { S3Service } from '@common/services/s3.service';
+import { assertNotPlatformOrganizationScopeChange } from '@common/services/platform-org-scope.guard';
 import { DefaultPanelUIService } from '../../../common/services/default-panel-ui.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -275,12 +276,16 @@ export class OrganizationsService {
         id: true,
         account_type: true,
         operating_scope: true,
+        is_platform: true,
       },
     });
 
     if (!organization) {
       throw new VendixHttpException(ErrorCodes.ORG_FIND_001);
     }
+
+    // La organización plataforma nunca cambia su alcance desde aquí.
+    assertNotPlatformOrganizationScopeChange(organization);
 
     const currentScope =
       organization.operating_scope as OrganizationOperatingScope;
@@ -800,6 +805,9 @@ export class OrganizationsService {
     if (!isOwner) {
       throw new VendixHttpException(ErrorCodes.ORG_PERM_001);
     }
+
+    // La organización plataforma nunca cambia su tipo de cuenta desde aquí.
+    assertNotPlatformOrganizationScopeChange(user.organizations);
 
     // Validate that organization is not already MULTI_STORE_ORG
     if (user.organizations?.account_type === 'MULTI_STORE_ORG') {

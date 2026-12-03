@@ -13,6 +13,7 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { PartialType } from '@nestjs/mapped-types';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export enum ReviewState {
   PENDING = 'pending',
@@ -69,7 +70,7 @@ export class ReviewQueryDto {
   user_id?: number;
 
   @IsOptional()
-  @Transform(({ value }) => value === 'true' || value === true)
+  @QueryBoolean()
   @IsBoolean()
   verified_purchase?: boolean;
 }

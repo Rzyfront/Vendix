@@ -1,23 +1,40 @@
 import { ProviderNamePipe } from '../../../../../../../shared/pipes/provider-name/provider-name.pipe';
-import { Component, input, output, computed, signal, DestroyRef, inject } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  ElementRef,
+  afterRenderEffect,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 
 import { IconComponent } from '../../../../../../../shared/components';
 import { Booking, BookingStatus } from '../../../interfaces/reservation.interface';
 import { isBookingExpired as checkBookingExpired } from '../booking-expired.util';
-import { bookingDaySpan, localDayKey } from '../booking-day-span.util';
+import { bookingDaySpan, bookingDurationMinutes, localDayKey } from '../booking-day-span.util';
 import {
   BookingStackGroup,
+  PlacedBookingGroup,
+  StackMetrics,
   bookingCustomerName,
   bookingProviderName,
-  groupBookingsByStart,
+  groupBookingsBySpan,
+  placeBookingGroups,
+  placedOverflowPx,
 } from '../booking-stack.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import {
   clampBlockHeight,
   clampBlockTop,
   generateTimeSlots,
+  providerSpansForDates,
+  ProviderScheduleBlock,
   resolveCalendarRange,
 } from '../calendar-range.util';
+import { CalendarGridAutoScroll } from '../calendar-scroll.util';
 
 /**
  * A free slot = a time range where the provider has capacity and no booking.
@@ -31,16 +48,38 @@ export interface FreeSlot {
   end: string;
 }
 
+/**
+ * QUI-971: single source of the Day view's pixel metrics. The component
+ * binds the row and stack sizes to the host as CSS custom properties
+ * (`--cal-*`), read by the SCSS, so the TS layout and the rendered rows
+ * never drift. `blockHeaderPx` is the status + time + service band of a
+ * block (readability only).
+ */
+const DAY_VIEW_ROW_PX = 60;
+const DAY_VIEW_STACK_METRICS: StackMetrics = { rowPx: 24, togglePx: 20, gapPx: 2, blockHeaderPx: 56 };
+
 @Component({
   selector: 'app-calendar-day-view',
   standalone: true,
   imports: [ProviderNamePipe, IconComponent],
   templateUrl: './calendar-day-view.component.html',
   styleUrls: ['./calendar-day-view.component.scss'],
+  host: {
+    '[style.--cal-row-px]': 'cssVars.rowPx',
+    '[style.--cal-stack-row-px]': 'cssVars.stackRowPx',
+    '[style.--cal-stack-toggle-px]': 'cssVars.stackTogglePx',
+    '[style.--cal-stack-gap-px]': 'cssVars.stackGapPx',
+    // QUI-977 P1-1 — in the agenda the host must not scroll: the container's
+    // `.calendar-content` is the only scroller, so the sticky date header
+    // stays in view. The booking wizard (no autoScroll) keeps its own scroll.
+    '[class.agenda-scroll]': 'autoScroll()',
+  },
 })
 export class CalendarDayViewComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly settings = inject(StoreSettingsFacade);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly gridScroll = new CalendarGridAutoScroll();
 
   readonly bookings = input.required<Booking[]>();
   /**
@@ -58,6 +97,18 @@ export class CalendarDayViewComponent {
    */
   readonly unavailableSlots = input<FreeSlot[]>([]);
   readonly currentDate = input.required<Date>();
+  /**
+   * QUI-977 — weekly blocks of providers with their own schedule. A block
+   * outside the store hours widens the grid. Default `[]` keeps callers
+   * that don't pass it unchanged.
+   */
+  readonly providerSchedules = input<ProviderScheduleBlock[]>([]);
+  /**
+   * QUI-977 — when true (agenda calendar), the grid opens at the current
+   * time or the store opening. Off by default so embedded uses (booking
+   * wizard) keep their scroll untouched.
+   */
+  readonly autoScroll = input(false);
 
   /**
    * Duration of one slot in minutes. Drives the grid's time-divider lines
@@ -83,7 +134,10 @@ export class CalendarDayViewComponent {
     resolveCalendarRange(
       this.settings.pos()?.business_hours,
       [this.currentDate()],
-      this.bookings().map((b) => bookingDaySpan(b, localDayKey(this.currentDate()))),
+      [
+        ...this.bookings().map((b) => bookingDaySpan(b, localDayKey(this.currentDate()))),
+        ...providerSpansForDates(this.providerSchedules(), [this.currentDate()]),
+      ],
       this.slotMinutes(),
     ),
   );
@@ -102,7 +156,15 @@ export class CalendarDayViewComponent {
 
   private currentTimeSignal = signal(new Date());
 
-  /** QUI-971: expanded stack keys (`${start}`) showing all rows. */
+  /** QUI-971: pixel metrics exposed to the SCSS (see `DAY_VIEW_*`). */
+  protected readonly cssVars = {
+    rowPx: `${DAY_VIEW_ROW_PX}px`,
+    stackRowPx: `${DAY_VIEW_STACK_METRICS.rowPx}px`,
+    stackTogglePx: `${DAY_VIEW_STACK_METRICS.togglePx}px`,
+    stackGapPx: `${DAY_VIEW_STACK_METRICS.gapPx}px`,
+  };
+
+  /** QUI-971: expanded stack keys (`HH:mm-HH:mm`) showing all rows. */
   private readonly expandedStacks = signal<Set<string>>(new Set());
   private readonly STACK_VISIBLE_ROWS = 4;
 
@@ -115,6 +177,22 @@ export class CalendarDayViewComponent {
       this.currentTimeSignal.set(new Date());
     }, 60_000);
     this.destroyRef.onDestroy(() => clearInterval(interval));
+
+    // QUI-977 — open the day at the current time (when it is today and
+    // inside the range) or at the store opening, once per day shown.
+    afterRenderEffect(() => {
+      if (!this.autoScroll()) return;
+      const date = this.currentDate();
+      this.gridScroll.anchor(this.host.nativeElement, {
+        key: localDayKey(date),
+        range: this.viewRange(),
+        dates: [date],
+        businessHours: this.settings.pos()?.business_hours,
+        stepMinutes: this.slotMinutes(),
+        bodySelector: '.day-view-body',
+        headerSelector: '.day-view-header',
+      });
+    });
   }
 
   readonly statusLabels: Record<string, string> = {
@@ -210,43 +288,72 @@ export class CalendarDayViewComponent {
   });
 
   /**
-   * QUI-971: bookings grouped by start time so same-hour appointments
-   * render stacked instead of overlapped.
+   * QUI-971: bookings grouped by the span drawn today (start AND end), so
+   * same-span appointments render as one stack with "+N más".
    */
-  readonly bookingGroups = computed<BookingStackGroup[]>(() =>
-    groupBookingsByStart(this.bookings()),
+  readonly bookingGroups = computed<BookingStackGroup[]>(() => {
+    const day = localDayKey(this.currentDate());
+    // The span drawn today (00:00 start on an overnight booking's end day).
+    return groupBookingsBySpan(this.bookings(), (b) => bookingDaySpan(b, day));
+  });
+
+  /**
+   * QUI-971 (ronda 4): every group at its real time; when groups overlap the
+   * shorter one is painted on top of the longer one and indented to the
+   * right, so nothing is fully covered (`placeBookingGroups`). Bottom to top.
+   */
+  readonly placedGroups = computed<PlacedBookingGroup[]>(() =>
+    placeBookingGroups(this.bookingGroups(), {
+      columnPx: this.timeSlots().length * DAY_VIEW_ROW_PX,
+      metrics: DAY_VIEW_STACK_METRICS,
+      boxOf: (booking) => ({ top: this.getBlockTop(booking), height: this.getBlockHeight(booking) }),
+      durationOf: (booking) => bookingDurationMinutes(booking),
+      visibleRows: (group) => this.visibleStackBookings(group).length,
+      hasToggle: (group) => this.stackHiddenCount(group) > 0 || this.isStackExpanded(group.key),
+    }),
   );
 
-  getGroupTop(group: BookingStackGroup): number {
-    return this.getBlockTop(group.bookings[0]);
+  /**
+   * QUI-971 (ronda 5, P1-1): pixels a stack in the last slot runs past the
+   * grid. The body grows by them so every row and "+N más" stays visible.
+   */
+  readonly gridOverflowPx = computed<number>(() =>
+    placedOverflowPx(this.placedGroups(), this.timeSlots().length * DAY_VIEW_ROW_PX),
+  );
+
+  isStackExpanded(groupKey: string): boolean {
+    return this.expandedStacks().has(groupKey);
   }
 
-  getGroupMinHeight(group: BookingStackGroup): number {
-    return Math.max(...group.bookings.map((b) => this.getBlockHeight(b)));
-  }
-
-  isStackExpanded(startKey: string): boolean {
-    return this.expandedStacks().has(startKey);
-  }
-
-  toggleStackExpanded(startKey: string, event: MouseEvent): void {
+  toggleStackExpanded(groupKey: string, event: MouseEvent): void {
     event.stopPropagation();
     this.expandedStacks.update((prev) => {
       const next = new Set(prev);
-      if (next.has(startKey)) next.delete(startKey);
-      else next.add(startKey);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
       return next;
     });
   }
 
   visibleStackBookings(group: BookingStackGroup): Booking[] {
-    if (this.isStackExpanded(group.startKey)) return group.bookings;
+    if (this.isStackExpanded(group.key)) return group.bookings;
     return group.bookings.slice(0, this.STACK_VISIBLE_ROWS);
   }
 
   stackHiddenCount(group: BookingStackGroup): number {
-    if (this.isStackExpanded(group.startKey)) return 0;
+    if (this.isStackExpanded(group.key)) return 0;
     return Math.max(group.bookings.length - this.STACK_VISIBLE_ROWS, 0);
+  }
+
+  /** Hover text of a booking: time range · customer · provider. */
+  bookingTitle(booking: Booking): string {
+    const provider = this.providerName(booking);
+    return (
+      this.formatTimeRange(booking.start_time, booking.end_time) +
+      ' · ' +
+      this.customerName(booking) +
+      (provider ? ' · ' + provider : '')
+    );
   }
 
   customerName(booking: Booking): string {
@@ -330,7 +437,7 @@ export class CalendarDayViewComponent {
 
   formatTime(time: string): string {
     const [hours, minutes] = time.split(':').map(Number);
-    const ampm = hours >= 12 ? 'PM' : 'AM';
+    const ampm = hours % 24 >= 12 ? 'PM' : 'AM'; // "24:00" (end of day) = 12:00 AM
     const h = hours % 12 || 12;
     return `${h}:${minutes.toString().padStart(2, '0')} ${ampm}`;
   }

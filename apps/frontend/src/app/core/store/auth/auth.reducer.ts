@@ -513,6 +513,52 @@ export const authReducer = createReducer(
     return newState;
   }),
 
+  /**
+   * QUI-1003 — parche puntual del slug en el snapshot de sesión, con la misma
+   * persistencia que el logo. Toca los dos sitios que lo leen: `user.store`
+   * (sidebar del panel de tienda) y la entrada con ese id en `user.stores`
+   * («Cambiar a tienda» del menú de usuario, que cambia de entorno por slug).
+   * Sin `store_id`, la tienda es la de la sesión. No-op si el slug no cambia en
+   * ninguno de los dos o si `store_id` no está en el snapshot.
+   */
+  on(AuthActions.updateStoreSlug, (state, { slug, store_id }) => {
+    const user = state.user as any;
+    if (!user || !slug) return state;
+
+    const store = user.store;
+    const targetId = store_id ?? store?.id;
+    const patchStore =
+      !!store &&
+      store.slug !== slug &&
+      (store_id === undefined || store.id === store_id);
+
+    const stores: any[] | undefined = Array.isArray(user.stores)
+      ? user.stores
+      : undefined;
+    const patchStores =
+      targetId !== undefined &&
+      !!stores?.some((entry) => entry?.id === targetId && entry.slug !== slug);
+
+    if (!patchStore && !patchStores) return state;
+
+    const newState = {
+      ...state,
+      user: {
+        ...user,
+        ...(patchStore ? { store: { ...store, slug } } : {}),
+        ...(patchStores
+          ? {
+              stores: stores!.map((entry) =>
+                entry?.id === targetId ? { ...entry, slug } : entry,
+              ),
+            }
+          : {}),
+      },
+    };
+    saveAuthState(newState);
+    return newState;
+  }),
+
   // Update Store Settings
   on(AuthActions.updateStoreSettings, (state, { store_settings }) => {
     const newState = {

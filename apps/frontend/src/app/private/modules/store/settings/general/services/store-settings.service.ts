@@ -1,5 +1,5 @@
 import { Injectable, inject } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, of, throwError } from 'rxjs';
 import { map, catchError, tap, finalize, shareReplay } from 'rxjs/operators';
 import { environment } from '../../../../../../../environments/environment';
@@ -10,6 +10,7 @@ import {
 } from '../../../../../../core/models/store-settings.interface';
 import * as AuthActions from '../../../../../../core/store/auth/auth.actions';
 import { CurrencyFormatService } from '../../../../../../shared/pipes';
+import { StoreSlugAvailability } from '../../../../../../shared/utils/store-slug-availability.validator';
 
 export type StoreFiscalNitType =
   | 'NIT'
@@ -93,6 +94,19 @@ export class StoreSettingsService {
     settings: Partial<StoreSettings>,
   ): Observable<ApiResponse<StoreSettings>> {
     return this.update_settings_api(settings);
+  }
+
+  /**
+   * QUI-1003 — live slug availability for Configuración → General. The backend
+   * excludes the current store, so its own slug answers available.
+   */
+  checkSlugAvailability(slug: string): Observable<StoreSlugAvailability> {
+    return this.http
+      .get<ApiResponse<StoreSlugAvailability>>(
+        `${this.api_base_url}/settings/slug-availability`,
+        { params: new HttpParams().set('slug', slug) },
+      )
+      .pipe(map((res) => res.data));
   }
 
   resetToDefault(): Observable<ApiResponse<StoreSettings>> {

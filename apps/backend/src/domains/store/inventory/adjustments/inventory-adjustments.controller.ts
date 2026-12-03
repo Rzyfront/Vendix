@@ -17,6 +17,7 @@ import {
   MaxFileSizeValidator,
   Req,
   Optional,
+  ParseIntPipe,
 } from '@nestjs/common';
 import { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -46,7 +47,11 @@ import {
   BulkAdjustmentUploadDto,
   BulkAdjustmentUploadSessionDto,
 } from './dto/bulk-adjustment-upload.dto';
-import { ReleaseReservationsByProductDto } from './dto/release-reservations.dto';
+import {
+  ProductReservationsQueryDto,
+  ReleaseReservationsByProductDto,
+} from './dto/release-reservations.dto';
+import { ProductReservationsService } from './product-reservations.service';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { RequirePermissions } from '../../../auth/decorators/permissions.decorator';
 import { ResponseService } from '@common/responses/response.service';
@@ -64,6 +69,7 @@ export class InventoryAdjustmentsController {
     private readonly aiScanJobs: AiScanJobService,
     private readonly responseService: ResponseService,
     private readonly bulkUploadLogs: BulkUploadLogsService,
+    private readonly productReservations: ProductReservationsService,
     @Optional() private readonly bulkJobs?: BulkUploadJobsService,
     @Optional()
     private readonly jobHandler?: InventoryAdjustmentsBulkJobHandler,
@@ -351,6 +357,34 @@ export class InventoryAdjustmentsController {
       { location_id: locationId },
     );
     return this.responseService.success({ job_id }, 'Escaneo encolado');
+  }
+
+  @Get('reservations/by-product')
+  @ApiOperation({
+    summary: 'Active reservations of a product, resolved per order (QUI-575)',
+  })
+  @ApiResponse({ status: 200, description: 'Reservations retrieved' })
+  @RequirePermissions('store:inventory:adjustments:read')
+  async getReservationsByProduct(@Query() query: ProductReservationsQueryDto) {
+    const result =
+      await this.productReservations.getActiveReservationsByProduct(
+        query.product_id,
+        query.product_variant_id,
+      );
+    return this.responseService.success(result, 'Reservations retrieved');
+  }
+
+  @Post('reservations/:reservationId/release')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Release ONE active reservation (QUI-575)' })
+  @ApiResponse({ status: 200, description: 'Reservation released' })
+  @RequirePermissions('store:inventory:adjustments:create')
+  async releaseReservation(
+    @Param('reservationId', ParseIntPipe) reservationId: number,
+  ) {
+    const result =
+      await this.productReservations.releaseReservation(reservationId);
+    return this.responseService.success(result, 'Reservation released');
   }
 
   @Post('reservations/release-by-product')

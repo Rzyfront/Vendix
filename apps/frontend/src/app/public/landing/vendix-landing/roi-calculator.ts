@@ -46,3 +46,15 @@ export function estimateAnnualSavings(
     a.webPluginMonthly * 12;
   return Math.max(0, annualLegacy - vendixAnnualPrice);
 }
+
+/** Estado de la tarjeta de resultado de la calculadora. */
+export type RoiCardState = 'loading' | 'unavailable' | 'ready';
+
+/**
+ * «Cargando» solo mientras los planes se piden; si ya cargaron y no hay precio
+ * de referencia, la tarjeta queda en un estado legible en vez de cargar sin fin.
+ */
+export function roiCardState(loadingPlans: boolean, savings: number | null): RoiCardState {
+  if (savings !== null) return 'ready';
+  return loadingPlans ? 'loading' : 'unavailable';
+}

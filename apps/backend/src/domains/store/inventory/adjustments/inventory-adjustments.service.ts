@@ -16,7 +16,11 @@ import {
   AdjustmentType,
 } from './interfaces/inventory-adjustment.interface';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { StockLevelManager } from '../shared/services/stock-level-manager.service';
+import {
+  PRODUCT_RELEASABLE_RESERVATION_TYPE,
+  ReservationRefType,
+  StockLevelManager,
+} from '../shared/services/stock-level-manager.service';
 import {
   buildTokenAndFieldOr,
   isSearchAccentFolded,
@@ -1235,7 +1239,10 @@ export class InventoryAdjustmentsService {
   }
 
   /**
-   * Libera todas las reservas activas de un producto
+   * «Liberar todas» del producto (QUI-575, decisión 12C): libera solo las
+   * reservas activas de ventas del producto, con el mismo criterio que la
+   * liberación individual. Separados, traslados y remisiones quedan activos:
+   * su entrega descuenta desde la reserva y liberarlos inflaría el inventario.
    */
   async releaseReservationsByProduct(
     product_id: number,
@@ -1244,6 +1251,8 @@ export class InventoryAdjustmentsService {
     return this.stockLevelManager.releaseAllReservationsForProduct(
       product_id,
       product_variant_id,
+      undefined,
+      { reserved_for_type: PRODUCT_RELEASABLE_RESERVATION_TYPE },
     );
   }
 
@@ -1261,11 +1270,13 @@ export class InventoryAdjustmentsService {
    * Resumen de reservas activas para el preview de `release_stock_reservations`
    * (O-17). Solo lectura: cuenta y agrupa por referencia sin mutar nada, para
    * que la confirmación fuerte cite qué órdenes/transferencias se verán
-   * afectadas antes de liberar.
+   * afectadas antes de liberar. `reserved_for_type` acota el conteo al mismo
+   * alcance que libera la acción (por producto: solo ventas).
    */
   async getActiveReservationsSummary(
     product_id?: number,
     product_variant_id?: number,
+    reserved_for_type?: ReservationRefType,
   ): Promise<{
     active_count: number;
     total_quantity: number;
@@ -1281,6 +1292,7 @@ export class InventoryAdjustmentsService {
         status: 'active',
         ...(product_id !== undefined ? { product_id } : {}),
         ...(product_variant_id !== undefined ? { product_variant_id } : {}),
+        ...(reserved_for_type !== undefined ? { reserved_for_type } : {}),
       },
       select: {
         reserved_for_type: true,

@@ -66,6 +66,12 @@ export interface LineUnitsInput {
   sale_unit_code?: string | null;
   stock_units_per_sale_unit?: number | null;
   /**
+   * QUI-1080 ronda 2 — dimensión (`units_of_measure.dimension`) de la unidad
+   * anotada en `sale_unit_code`: `mass`, `length`, `volume` o `count`. Decide
+   * si la línea es MEDIBLE (ver `isMeasurableLine`).
+   */
+  sale_unit_dimension?: string | null;
+  /**
    * PR #1062 ronda 4 (punto 2) — línea de peso legado: unidad y cantidad que
    * ELIGIÓ el cajero ("300 g"). Solo para el tiquete; el cobro sigue con
    * `weight` en la principal.
@@ -138,13 +144,158 @@ export function resolveSaleQuantity(item: LineUnitsInput): number {
   return factor > 1 ? quantity / factor : quantity;
 }
 
-/** `true` cuando la línea se capturó en una unidad de venta distinta a la mínima. */
+/**
+ * `true` cuando la línea anota una unidad de venta y debe MOSTRARSE en ella
+ * ("3 m", "300 g", "2 docena") en vez de como un número suelto. Solo decide el
+ * texto (cobro, pre-cuenta); el control de cantidad y el conteo de «Cantidad»
+ * los decide `isMeasurableLine`.
+ *
+ * QUI-1080 — basta con que la línea anote su unidad (`sale_unit_code`); el
+ * `> 0` solo descarta factores inválidos (0, NaN, negativos). Exigir factor > 1
+ * dejaba fuera pesar en gramos con stock en gramos y precio por kilo
+ * (factor 1): el carrito, el cobro y el tiquete decían "300" sin unidad.
+ */
 export function isSaleUnitLine(item: LineUnitsInput): boolean {
   return (
     !item.is_weight_product &&
     !!item.sale_unit_code &&
-    Number(item.stock_units_per_sale_unit ?? 1) > 1
+    Number(item.stock_units_per_sale_unit ?? 1) > 0
   );
+}
+
+/** Dimensiones de unidad que se MIDEN (peso, longitud, volumen); `count` no. */
+const MEASURABLE_DIMENSIONS: ReadonlySet<string> = new Set([
+  'mass',
+  'length',
+  'volume',
+]);
+
+/** `true` cuando la dimensión de la unidad es peso, longitud o volumen. */
+export function isMeasurableDimension(
+  dimension: string | null | undefined,
+): boolean {
+  return !!dimension && MEASURABLE_DIMENSIONS.has(dimension);
+}
+
+/**
+ * QUI-1080 ronda 2 (decisiones 15A/16A) — `true` cuando la línea se vendió en
+ * una unidad MEDIBLE: peso legado (balanza antigua) o una unidad de venta cuya
+ * dimensión es peso, longitud o volumen. Decide por la DIMENSIÓN del catálogo
+ * de unidades, nunca por el código en texto.
+ *
+ *  - Medible ("300 g", "3 m"): el carrito muestra el botón con la unidad (la
+ *    cantidad se edita en el modal) y la fila «Cantidad» cuenta 1.
+ *  - Por unidad (`count`: caja, docena, par, und): botones +/- y la fila
+ *    «Cantidad» suma sus unidades reales (2 docenas = 24). Cubre el producto
+ *    con unidad adicional reeditado a "und", que perdía los +/-. Caja y
+ *    docena (factor > 1) van en su unidad de venta: ver
+ *    `resolveCountSaleUnitFactor` (decisión 28A).
+ */
+export function isMeasurableLine(item: LineUnitsInput): boolean {
+  if (item.is_weight_product) return true;
+  if (!isSaleUnitLine(item)) return false;
+  const dimension = resolveSaleUnitDimension(item);
+  if (dimension) return isMeasurableDimension(dimension);
+  // QUI-1080 ronda 4 (P3.1) — línea sin dimensión y con un código que el
+  // catálogo no conoce: la regla de develop (factor > 1 → botón de unidad).
+  return Number(item.stock_units_per_sale_unit ?? 1) > 1;
+}
+
+/**
+ * QUI-1080 ronda 4 (P3.1) — dimensión de los códigos del catálogo
+ * `units_of_measure` (migración 20260811100100). Solo sirve para inferir la
+ * dimensión de las líneas guardadas en localStorage ANTES de que el carrito
+ * anotara `sale_unit_dimension`: un carrito viejo con "3 m" o "300 g" no debe
+ * caer en la rama de caja/docena ni en el stepper de piezas.
+ */
+const LEGACY_DIMENSION_BY_CODE: Readonly<Record<string, string>> = {
+  mg: 'mass',
+  g: 'mass',
+  kg: 'mass',
+  lb: 'mass',
+  arroba: 'mass',
+  qq: 'mass',
+  ton: 'mass',
+  ml: 'volume',
+  l: 'volume',
+  m3: 'volume',
+  gal: 'volume',
+  mm: 'length',
+  cm: 'length',
+  m: 'length',
+  km: 'length',
+  in: 'length',
+  ft: 'length',
+  yd: 'length',
+  unit: 'count',
+  und: 'count',
+  par: 'count',
+  med_doc: 'count',
+  doc: 'count',
+  docena: 'count',
+  caja: 'count',
+  ciento: 'count',
+  millar: 'count',
+};
+
+/**
+ * Dimensión de la unidad de venta de la línea: la anotada al agregarla o, en
+ * un carrito restaurado sin ella, la inferida por el código. `null` cuando no
+ * se puede saber.
+ */
+export function resolveSaleUnitDimension(
+  item: LineUnitsInput,
+): string | null {
+  if (item.sale_unit_dimension) return item.sale_unit_dimension;
+  const code = (item.sale_unit_code ?? '').trim().toLowerCase();
+  return LEGACY_DIMENSION_BY_CODE[code] ?? null;
+}
+
+/**
+ * QUI-1080 ronda 3 (decisión 28A) — factor de la unidad de venta "por unidad"
+ * (caja, docena): la línea anota una unidad de venta con factor > 1 que NO es
+ * medible. Esas líneas se muestran y se editan SIEMPRE en su unidad de venta:
+ * el +/- del carrito suma o resta UNA (12 piezas por docena) y todo el flujo
+ * dice "2 docena". Devuelve 1 en el resto —medibles, unidad simple, "und"
+ * reeditada con factor 1, presentaciones—, donde el +/- sigue de a 1.
+ */
+export function resolveCountSaleUnitFactor(item: LineUnitsInput): number {
+  if (!isSaleUnitLine(item) || isMeasurableLine(item)) return 1;
+  const factor = Number(item.stock_units_per_sale_unit ?? 1);
+  return Number.isFinite(factor) && factor > 1 ? factor : 1;
+}
+
+/** `true` cuando la línea es caja/docena (ver `resolveCountSaleUnitFactor`). */
+export function isCountSaleUnitLine(item: LineUnitsInput): boolean {
+  return resolveCountSaleUnitFactor(item) > 1;
+}
+
+/**
+ * QUI-1080 ronda 4 (P2.1) — `true` cuando la caja/docena lleva un número
+ * ENTERO de unidades de venta (24 piezas = 2 docenas). Una línea que quedó en
+ * 30 piezas (recorte al stock, cambio de tarifa, fracción capturada en el
+ * modal) devuelve `false`: el carrito la edita en piezas, de a 1, para no
+ * mostrar «2,5» en el stepper ni arrastrar la fracción con el +/- (3,5 → 42).
+ * Así no se pierde ni se inventa ninguna pieza y el total no cambia.
+ */
+export function isWholeSaleUnitCount(item: LineUnitsInput): boolean {
+  const factor = resolveCountSaleUnitFactor(item);
+  const quantity = Number(item.quantity ?? 0) || 0;
+  return factor > 1 && quantity > 0 && quantity % factor === 0;
+}
+
+/**
+ * QUI-1080 ronda 3 (28A) — lo que marca el stepper (docenas) a la unidad
+ * mínima que guarda `quantity` (piezas): 3 docenas = 36. Es lo único que
+ * cambia; el carrito recalcula totales e inventario con `quantity`, igual que
+ * siempre. Con factor 1 devuelve el mismo número.
+ */
+export function countSaleUnitsToStock(
+  item: LineUnitsInput,
+  saleUnits: number,
+): number {
+  const factor = resolveCountSaleUnitFactor(item);
+  return Math.round(Number((saleUnits * factor).toFixed(6)));
 }
 
 /**
@@ -178,12 +329,17 @@ export function resolveSaleUnitSnapshot(
   return { sale_unit_code: code, sale_quantity: saleQuantity };
 }
 
+/** "300", "2,35": separadores es-CO, hasta 3 decimales, sin ceros de relleno. */
+export function formatSaleAmount(value: number | null | undefined): string {
+  const n = Number(value ?? 0) || 0;
+  return Number.isInteger(n)
+    ? n.toLocaleString('es-CO')
+    : n.toLocaleString('es-CO', { maximumFractionDigits: 3 });
+}
+
 /** "3 m", "2,35 kg", "4". Hasta 3 decimales, sin ceros de relleno. */
 export function formatSaleQuantity(item: LineUnitsInput): string {
-  const value = resolveSaleQuantity(item);
-  const text = Number.isInteger(value)
-    ? value.toLocaleString('es-CO')
-    : value.toLocaleString('es-CO', { maximumFractionDigits: 3 });
+  const text = formatSaleAmount(resolveSaleQuantity(item));
   const unit = item.is_weight_product
     ? item.weight_unit || 'kg'
     : item.sale_unit_code;
@@ -236,4 +392,23 @@ export function resolvePromotionTierQuantity(item: LineUnitsInput): number {
   const quantity = Number(item.quantity ?? 0) || 0;
   const packSize = resolveLinePackSize(item);
   return packSize > 1 ? quantity * packSize : quantity;
+}
+
+/**
+ * QUI-1080 — número de la fila «Cantidad» del resumen de cobro. SOLO
+ * presentación: `summary.totalItems` (suma de `quantity`) no cambia.
+ *
+ * Sumar `quantity` mezcla gramos con piezas (300 g de carne + 2 gaseosas =
+ * "302"). Decisión 16A: cada línea MEDIBLE (`isMeasurableLine`) cuenta 1
+ * artículo; las demás suman sus unidades reales — `quantity`, o paquetes ×
+ * empaque en una presentación (2 docenas = 24). Carne + 2 gaseosas = 3.
+ */
+export function countSummaryQuantity(
+  items: readonly LineUnitsInput[] | null | undefined,
+): number {
+  return (items ?? []).reduce(
+    (sum, item) =>
+      sum + (isMeasurableLine(item) ? 1 : resolvePromotionTierQuantity(item)),
+    0,
+  );
 }
