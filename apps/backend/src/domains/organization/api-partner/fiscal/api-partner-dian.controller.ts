@@ -196,12 +196,17 @@ export class ApiPartnerDianController {
 
   @Get('invoicing/dian-config/:configId/run-test-set/:jobId')
   @Permissions(P.dianRead)
-  getTestSetJobStatus(
+  async getTestSetJobStatus(
     @Req() req: PartnerRequest,
     @Param('merchantId', ParseIntPipe) id: number,
     @Param('configId', ParseIntPipe) configId: number,
     @Param('jobId') jobId: string,
   ) {
+    // La cola `dian-test-set` es compartida por todos los tenants y el
+    // servicio solo compara el `config_id` del job. Super admin ve todo; el
+    // aliado no: la configuración debe ser de ESTA tienda (404 si no), igual
+    // que hace el rail de tienda antes de leer el job.
+    await this.rail.getConfigById(req, STORES, id, configId);
     return this.rail.getTestSetJobStatus(req, STORES, id, configId, jobId);
   }
 

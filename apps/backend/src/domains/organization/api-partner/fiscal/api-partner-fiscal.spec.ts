@@ -1,4 +1,4 @@
-import type { INestApplication } from '@nestjs/common';
+import { NotFoundException, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
 
@@ -84,6 +84,7 @@ describe('Aliado · Configurar DIAN (rail organization/api-partner)', () => {
   let fiscalScopeOverride: string | null;
   let storeDian: Record<string, jest.Mock>;
   let resolutions: Record<string, jest.Mock>;
+  let dianTest: Record<string, jest.Mock>;
   let seenContexts: Array<RequestContext | undefined>;
   let directory: TenantDirectoryService;
 
@@ -137,6 +138,21 @@ describe('Aliado · Configurar DIAN (rail organization/api-partner)', () => {
       getFiscalReadiness: recordContext({ fiscal_scope: 'STORE', axes: [] }),
       getConfigs: recordContext([]),
       create: recordContext({ id: 1 }),
+      // Dentro del contexto forjado, solo la configuración 41 es de la tienda.
+      getConfigById: jest.fn(async (configId: number) => {
+        if (configId !== 41) throw new NotFoundException('DIAN configuration not found');
+        return { id: 41 };
+      }),
+    };
+
+    // La cola es compartida por todos los tenants: el servicio solo compara
+    // `config_id` del job, así que devolvería el job de cualquier tienda.
+    dianTest = {
+      getTestSetJobStatus: jest.fn(async (jobId: string, configId: number) => ({
+        job: jobId,
+        config_id: configId,
+        zip_key: 'ZIP-DE-OTRO-CONTRIBUYENTE',
+      })),
     };
 
     resolutions = {
@@ -154,7 +170,7 @@ describe('Aliado · Configurar DIAN (rail organization/api-partner)', () => {
         { provide: FiscalScopeService, useValue: fiscalScope },
         { provide: DianConfigService, useValue: storeDian },
         { provide: OrgDianConfigService, useValue: {} },
-        { provide: DianTestService, useValue: {} },
+        { provide: DianTestService, useValue: dianTest },
         { provide: ManualCertificateIssuerAdapter, useValue: {} },
         { provide: StorePrismaService, useValue: {} },
         { provide: S3Service, useValue: {} },
@@ -335,6 +351,21 @@ describe('Aliado · Configurar DIAN (rail organization/api-partner)', () => {
         .get(`${base(101)}/invoicing/dian-config/fiscal-readiness`)
         .expect(200);
       expect(storeDian.create).not.toHaveBeenCalled();
+    });
+
+    it('configId de otra tienda en el estado del job del set de pruebas → 404 sin leer la cola', async () => {
+      const res = await request(app.getHttpServer())
+        .get(`${base(101)}/invoicing/dian-config/999/run-test-set/5`)
+        .expect(404);
+      expect(JSON.stringify(res.body)).not.toContain('ZIP-DE-OTRO-CONTRIBUYENTE');
+      expect(dianTest.getTestSetJobStatus).not.toHaveBeenCalled();
+    });
+
+    it('configId propio en el estado del job → 200', async () => {
+      await request(app.getHttpServer())
+        .get(`${base(101)}/invoicing/dian-config/41/run-test-set/5`)
+        .expect(200);
+      expect(dianTest.getTestSetJobStatus).toHaveBeenCalledWith('5', 41);
     });
 
     it('organización con NIT único (fiscal_scope ORGANIZATION) → 409', async () => {
