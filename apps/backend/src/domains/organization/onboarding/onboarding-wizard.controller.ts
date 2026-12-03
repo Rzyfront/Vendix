@@ -21,6 +21,7 @@ import { SetupStoreWizardDto } from './dto/setup-store-wizard.dto';
 import { SetupAppConfigWizardDto } from './dto/setup-app-config-wizard.dto';
 import { SelectAppTypeDto } from './dto/select-app-type.dto';
 import { SetupApiPartnerWizardDto } from './dto/setup-api-partner-wizard.dto';
+import { VendixHttpException } from '@common/errors';
 import { ResponseService } from '@common/responses/response.service';
 import { AuthenticatedRequest } from '@common/interfaces/authenticated-request.interface';
 import { AllowCrossDomain } from '@common/decorators/allow-cross-domain.decorator';
@@ -217,6 +218,8 @@ export class OnboardingWizardController {
         'API partner onboarding completed successfully',
       );
     } catch (error) {
+      // Conserva el `error_code` estable de las guardias del aliado.
+      if (error instanceof VendixHttpException) throw error;
       return this.responseService.error(
         error.message || 'Error setting up API partner',
         error.response?.message || error.message,

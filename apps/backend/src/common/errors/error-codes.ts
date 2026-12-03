@@ -1037,6 +1037,32 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Invalid user state for this operation',
   },
+  // Onboarding del aliado (plan Vendix Factura API): solo el dueño de una
+  // organización recién registrada, aún en onboarding y sin tiendas.
+  API_PARTNER_ONBOARDING_NOT_OWNER: {
+    code: 'API_PARTNER_ONBOARDING_NOT_OWNER',
+    httpStatus: 403,
+    devMessage:
+      'Solo el dueño que creó la organización puede configurarla como aliado',
+  },
+  API_PARTNER_ONBOARDING_ORG_COMPLETED: {
+    code: 'API_PARTNER_ONBOARDING_ORG_COMPLETED',
+    httpStatus: 409,
+    devMessage:
+      'La organización ya terminó su configuración inicial y no puede convertirse en aliado',
+  },
+  API_PARTNER_ONBOARDING_ORG_HAS_STORES: {
+    code: 'API_PARTNER_ONBOARDING_ORG_HAS_STORES',
+    httpStatus: 409,
+    devMessage:
+      'La organización ya tiene tiendas y no puede convertirse en aliado',
+  },
+  API_PARTNER_ONBOARDING_INVALID_TAX_ID: {
+    code: 'API_PARTNER_ONBOARDING_INVALID_TAX_ID',
+    httpStatus: 400,
+    devMessage:
+      'El NIT no es válido. Escríbelo solo con números (por ejemplo 900123456 o 900123456-8)',
+  },
   // `users.username` is globally @unique. Surfaced explicitly (pre-check and
   // P2002 safety net) so panels never leak a Prisma P2002 as a 500.
   USER_USERNAME_TAKEN: {

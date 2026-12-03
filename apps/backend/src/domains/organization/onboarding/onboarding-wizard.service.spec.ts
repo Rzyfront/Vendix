@@ -3,6 +3,8 @@
 jest.mock('../../../email/email.service', () => ({ EmailService: class {} }));
 
 import { BadRequestException, ConflictException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { VendixHttpException } from '@common/errors';
 import {
   API_PARTNER_PANEL_REDIRECT,
   OnboardingWizardService,
@@ -41,19 +43,34 @@ describe('OnboardingWizardService · onboarding de aliado y registro normal', ()
     legalDocs?: any[];
     acceptances?: Record<number, boolean>;
     taxIdTaken?: boolean;
+    roleName?: string;
+    creatorId?: number;
+    orgOnboarding?: boolean;
+    storeCount?: number;
+    updatedCount?: number;
   } = {}) {
     const prisma: any = {
       users: {
         findUnique: jest.fn().mockResolvedValue({
           organization_id: ORG_ID,
           email_verified: opts.emailVerified ?? true,
+          user_roles: [{ roles: { name: opts.roleName ?? 'owner' } }],
         }),
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ id: opts.creatorId ?? USER_ID }),
       },
       organizations: {
         findFirst: jest
           .fn()
           .mockResolvedValue(opts.taxIdTaken ? { id: 99 } : null),
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ onboarding: opts.orgOnboarding ?? false }),
         update: jest.fn().mockResolvedValue({}),
+        updateMany: jest
+          .fn()
+          .mockResolvedValue({ count: opts.updatedCount ?? 1 }),
       },
       organization_settings: {
         findFirst: jest.fn().mockResolvedValue(null),
@@ -66,8 +83,16 @@ describe('OnboardingWizardService · onboarding de aliado y registro normal', ()
           .mockResolvedValue({ config: { selected_app_type: 'ORG_ADMIN' } }),
         upsert: jest.fn().mockResolvedValue({}),
       },
-      stores: { create: jest.fn(), findFirst: jest.fn() },
+      stores: {
+        create: jest.fn(),
+        findFirst: jest.fn(),
+        count: jest.fn().mockResolvedValue(opts.storeCount ?? 0),
+      },
     };
+    // La transacción recibe el mismo mock como `tx`.
+    prisma.$transaction = jest.fn(async (fn: (tx: any) => unknown) =>
+      fn(prisma),
+    );
     const globalPrisma: any = {
       subscription_plans: {
         findUnique: jest
@@ -107,11 +132,36 @@ describe('OnboardingWizardService · onboarding de aliado y registro normal', ()
 
   const dto = {
     legal_name: 'Aliado S.A.S.',
-    tax_id: '900123456-7',
+    tax_id: '900123456-8',
     plan_id: 9,
     terms_accepted: true,
     terms_version: 3,
   };
+
+  /** Ninguna escritura: ni ajustes, ni organización, ni rol, ni user_settings. */
+  function expectNoWrites(prisma: any, roleSpy?: jest.SpyInstance) {
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.organization_settings.create).not.toHaveBeenCalled();
+    expect(prisma.organization_settings.update).not.toHaveBeenCalled();
+    expect(prisma.organizations.update).not.toHaveBeenCalled();
+    expect(prisma.organizations.updateMany).not.toHaveBeenCalled();
+    expect(prisma.user_settings.upsert).not.toHaveBeenCalled();
+    if (roleSpy) expect(roleSpy).not.toHaveBeenCalled();
+  }
+
+  async function expectRejectedWithCode(
+    promise: Promise<unknown>,
+    code: string,
+    status: number,
+  ) {
+    const error = await promise.then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(VendixHttpException);
+    expect((error as VendixHttpException).errorCode).toBe(code);
+    expect((error as VendixHttpException).getStatus()).toBe(status);
+  }
 
   describe('setupApiPartner', () => {
     it('deja la organización API_PARTNER/STORE, app API_PARTNER_ADMIN, sin tienda ni prueba', async () => {
@@ -119,8 +169,9 @@ describe('OnboardingWizardService · onboarding de aliado y registro normal', ()
 
       const res = await service.setupApiPartner(USER_ID, dto);
 
-      const orgUpdate = prisma.organizations.update.mock.calls[0][0];
-      expect(orgUpdate.where).toEqual({ id: ORG_ID });
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      const orgUpdate = prisma.organizations.updateMany.mock.calls[0][0];
+      expect(orgUpdate.where).toEqual({ id: ORG_ID, onboarding: false });
       expect(orgUpdate.data).toMatchObject({
         account_type: 'API_PARTNER',
         fiscal_scope: 'STORE',
@@ -132,7 +183,7 @@ describe('OnboardingWizardService · onboarding de aliado y registro normal', ()
         tax_id: '900123456',
         verification_digit: '8',
       });
-      expect(roleSpy).toHaveBeenCalledWith(ORG_ID, USER_ID);
+      expect(roleSpy).toHaveBeenCalledWith(ORG_ID, USER_ID, prisma);
 
       const settings = prisma.user_settings.upsert.mock.calls[0][0];
       expect(settings.update.app_type).toBe('API_PARTNER_ADMIN');
@@ -163,7 +214,7 @@ describe('OnboardingWizardService · onboarding de aliado y registro normal', ()
 
       const created = prisma.organization_settings.create.mock.calls[0][0];
       expect(created.data.settings.fiscal_data).toMatchObject({
-        nit: '900123456-7',
+        nit: '900123456-8',
         legal_name: 'Aliado S.A.S.',
       });
     });
@@ -176,7 +227,7 @@ describe('OnboardingWizardService · onboarding de aliado y registro normal', ()
       await expect(service.setupApiPartner(USER_ID, dto)).rejects.toThrow(
         BadRequestException,
       );
-      expect(prisma.organizations.update).not.toHaveBeenCalled();
+      expectNoWrites(prisma);
     });
 
     it('plan inexistente o inactivo -> 400', async () => {
@@ -197,7 +248,7 @@ describe('OnboardingWizardService · onboarding de aliado y registro normal', ()
       await expect(
         service.setupApiPartner(USER_ID, { ...dto, terms_version: 2 }),
       ).rejects.toThrow(BadRequestException);
-      expect(prisma.organizations.update).not.toHaveBeenCalled();
+      expectNoWrites(prisma);
     });
 
     it('términos sin aceptar -> 400', async () => {
@@ -224,7 +275,7 @@ describe('OnboardingWizardService · onboarding de aliado y registro normal', ()
       await expect(service.setupApiPartner(USER_ID, dto)).rejects.toThrow(
         /Debe aceptar los Términos de servicio/,
       );
-      expect(prisma.organizations.update).not.toHaveBeenCalled();
+      expectNoWrites(prisma);
     });
 
     it('NIT ya usado por otra organización -> 409', async () => {
@@ -233,7 +284,137 @@ describe('OnboardingWizardService · onboarding de aliado y registro normal', ()
       await expect(service.setupApiPartner(USER_ID, dto)).rejects.toThrow(
         ConflictException,
       );
-      expect(prisma.organizations.update).not.toHaveBeenCalled();
+      expectNoWrites(prisma);
+    });
+
+    describe('guardias: solo el dueño de una organización nueva', () => {
+      it('organización que ya terminó el onboarding -> 409 sin escrituras', async () => {
+        const { service, prisma, roleSpy } = build({ orgOnboarding: true });
+
+        await expectRejectedWithCode(
+          service.setupApiPartner(USER_ID, dto),
+          'API_PARTNER_ONBOARDING_ORG_COMPLETED',
+          409,
+        );
+        expectNoWrites(prisma, roleSpy);
+      });
+
+      it('organización con tiendas -> 409 sin escrituras', async () => {
+        const { service, prisma, roleSpy } = build({ storeCount: 1 });
+
+        await expectRejectedWithCode(
+          service.setupApiPartner(USER_ID, dto),
+          'API_PARTNER_ONBOARDING_ORG_HAS_STORES',
+          409,
+        );
+        expect(prisma.stores.count).toHaveBeenCalledWith({
+          where: { organization_id: ORG_ID },
+        });
+        expectNoWrites(prisma, roleSpy);
+      });
+
+      it('empleado sin rol owner -> 403 sin escrituras', async () => {
+        const { service, prisma, roleSpy } = build({ roleName: 'cashier' });
+
+        await expectRejectedWithCode(
+          service.setupApiPartner(USER_ID, dto),
+          'API_PARTNER_ONBOARDING_NOT_OWNER',
+          403,
+        );
+        expectNoWrites(prisma, roleSpy);
+      });
+
+      it('owner que no creó la organización -> 403 sin escrituras', async () => {
+        const { service, prisma, roleSpy } = build({ creatorId: 1 });
+
+        await expectRejectedWithCode(
+          service.setupApiPartner(USER_ID, dto),
+          'API_PARTNER_ONBOARDING_NOT_OWNER',
+          403,
+        );
+        expectNoWrites(prisma, roleSpy);
+      });
+
+      it('otra petición terminó el onboarding en medio -> 409 y la transacción se revierte', async () => {
+        const { service, prisma, roleSpy } = build({ updatedCount: 0 });
+
+        await expectRejectedWithCode(
+          service.setupApiPartner(USER_ID, dto),
+          'API_PARTNER_ONBOARDING_ORG_COMPLETED',
+          409,
+        );
+        expect(roleSpy).not.toHaveBeenCalled();
+        expect(prisma.user_settings.upsert).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('NIT', () => {
+      it.each([
+        ['letras', 'ABC123456'],
+        ['solo separadores', '...--'],
+        ['muy corto', '1234'],
+        ['dígito de verificación que no coincide', '900123456-7'],
+      ])('%s -> 400 sin escrituras', async (_label, taxId) => {
+        const { service, prisma, roleSpy } = build();
+
+        await expectRejectedWithCode(
+          service.setupApiPartner(USER_ID, { ...dto, tax_id: taxId }),
+          'API_PARTNER_ONBOARDING_INVALID_TAX_ID',
+          400,
+        );
+        expectNoWrites(prisma, roleSpy);
+      });
+
+      it('acepta el NIT con puntos y sin DV', async () => {
+        const { service, prisma } = build();
+
+        await service.setupApiPartner(USER_ID, {
+          ...dto,
+          tax_id: '900.123.456',
+        });
+
+        expect(prisma.organizations.findFirst).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: { tax_id: '900123456', id: { not: ORG_ID } },
+          }),
+        );
+        expect(prisma.organizations.updateMany).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('plan sin texto de términos -> registra igual la aceptación con su versión', async () => {
+      const { service, prisma } = build({
+        plan: apiPlan({ terms_text: null, terms_version: 1 }),
+      });
+
+      await service.setupApiPartner(USER_ID, {
+        ...dto,
+        terms_accepted: undefined,
+        terms_version: undefined,
+      });
+
+      const settings = prisma.user_settings.upsert.mock.calls[0][0];
+      expect(settings.update.config.api_plan_terms_acceptance).toMatchObject({
+        plan_id: 9,
+        terms_version: 1,
+        terms_hash: null,
+        user_id: USER_ID,
+      });
+    });
+
+    it('NIT tomado en carrera (P2002) -> 409', async () => {
+      const { service, prisma } = build();
+      prisma.organizations.updateMany.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError('dup', {
+          code: 'P2002',
+          clientVersion: 'test',
+        }),
+      );
+
+      await expect(service.setupApiPartner(USER_ID, dto)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(prisma.user_settings.upsert).not.toHaveBeenCalled();
     });
   });
 
