@@ -27,6 +27,12 @@ import {
   OrderItemMenuAction,
   orderItemQuantityBadge,
 } from './order-item-menu.util';
+import {
+  buildOrderItemDetailSummary,
+  buildOrderItemPriceHint,
+  buildOrderItemPriceLines,
+  OrderItemDetailSummary,
+} from './order-item-row-summary.util';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../../../../../environments/environment';
 import {
@@ -7142,6 +7148,44 @@ export class OrderDetailsPageComponent {
 
   itemQuantityBadge(item: OrderItem): string {
     return orderItemQuantityBadge(this.lineQuantityLabel(item));
+  }
+
+  /** Celular: variantes, promo, tarifa y paquete resumidos («3 opciones»). */
+  itemDetailSummary(item: OrderItem): OrderItemDetailSummary | null {
+    const multiplier = this.getPackageMultiplier(item);
+    return buildOrderItemDetailSummary({
+      attributes: this.parseVariantAttributes(item.variant_attributes),
+      promotion: item.promotion_label,
+      priceTier: item.applied_price_tier_name_snapshot,
+      packageStock: this.hasPackageStockConsumption(item)
+        ? `Descontó ${item.stock_units_consumed} unid. de stock` +
+          (multiplier ? ` (paquete x ${multiplier})` : '')
+        : null,
+    });
+  }
+
+  /** Celular: desglose del total (base, descuento, impuestos) para el tooltip. */
+  itemPriceHint(item: OrderItem): string {
+    return buildOrderItemPriceHint(
+      item.line_breakdown,
+      (amount) => this.currencyService.format(amount),
+      {
+        quantity: this.lineQuantityLabel(item),
+        unitPrice: Number((item.final_unit_price ?? item.unit_price) || 0),
+      },
+    );
+  }
+
+  /** Celular: desglose corto bajo el total (máx. 2 líneas). */
+  itemPriceLines(item: OrderItem): string[] {
+    return buildOrderItemPriceLines(
+      item.line_breakdown,
+      (amount) => this.currencyService.format(amount),
+      {
+        quantity: this.lineQuantityLabel(item),
+        unitPrice: Number((item.final_unit_price ?? item.unit_price) || 0),
+      },
+    );
   }
 
   runItemMenuAction(action: OrderItemMenuAction, item: OrderItem): void {

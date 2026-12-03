@@ -572,17 +572,29 @@ span {
   display: none;
 }
 
+/* Celular (diseño móvil de Stitch): lista limpia. Cuatro columnas fijas
+   (miniatura | nombre + SKU | precio | «…») y una línea de chips debajo a
+   todo el ancho. La fila de arriba tiene alto mínimo común (nombre de 2
+   líneas + SKU) y la de chips alto fijo: todas las filas miden lo mismo y
+   el precio y el «…» caen en la misma x. */
 .oi-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 2.5rem;
+  grid-template-columns: 3.25rem minmax(0, 1fr) 6.25rem 2rem;
+  grid-template-rows: minmax(3.5rem, auto) 1.5rem;
   grid-template-areas:
-    'product actions'
-    'state state'
-    'subtotal subtotal';
-  column-gap: 0.75rem;
+    'thumb name price actions'
+    'meta meta meta meta';
+  column-gap: 0.5rem;
   row-gap: 0.5rem;
-  padding: 0.875rem 1rem;
+  align-items: start;
+  padding: 0.75rem 1rem;
   border-top: 1px solid var(--color-border);
+}
+
+.oi-row .oi-thumb {
+  width: 2.75rem;
+  min-width: 2.75rem;
+  height: 2.75rem;
 }
 
 .oi-thumb {
@@ -615,16 +627,144 @@ span {
 }
 
 .oi-product {
-  grid-area: product;
-  display: flex;
-  align-items: flex-start;
-  gap: 0.75rem;
+  display: contents;
+}
+
+.oi-thumb-wrap {
+  grid-area: thumb;
+  align-self: start;
+}
+
+.oi-info {
+  grid-area: name;
+  min-width: 0;
+}
+
+.oi-name-tip {
+  display: block;
   min-width: 0;
 }
 
 .oi-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   overflow-wrap: anywhere;
   line-height: 1.3;
+}
+
+/* SKU + atajo de nota: una sola línea; el SKU se corta con elipsis y el
+   atajo nunca se parte. */
+.oi-sku-line {
+  flex-wrap: nowrap;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.oi-sku {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: normal;
+}
+
+.oi-sku-line > app-tooltip,
+.oi-sku-line > span[aria-hidden] {
+  flex-shrink: 0;
+}
+
+.oi-desk {
+  display: none;
+}
+
+.oi-meta {
+  grid-area: meta;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  height: 1.5rem;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+/* Estado: tamaño natural, como mucho 2/3 de la línea (se corta con
+   elipsis dentro de la insignia). La nota ocupa lo que queda. */
+.oi-meta-badge {
+  display: block;
+  flex: 0 0 auto;
+  max-width: 66%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.oi-meta-badge app-badge {
+  display: flex;
+  max-width: 100%;
+  min-width: 0;
+}
+
+:host ::ng-deep .oi-meta-badge app-badge > * {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.oi-badge-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oi-badge-text app-icon {
+  display: inline-flex;
+  margin-right: 0.25rem;
+  vertical-align: -2px;
+}
+
+.oi-meta-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 9999px;
+}
+
+/* Chip neutro de la línea secundaria (nota, «3 opciones»): icono + texto
+   truncado con elipsis. */
+.oi-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  max-width: 100%;
+  height: 1.375rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--color-border);
+  border-radius: 9999px;
+  background: rgba(var(--color-text-secondary-rgb), 0.05);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  color: var(--color-text-secondary);
+}
+
+.oi-chip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oi-meta-note {
+  flex: 0 1 auto;
+  max-width: none;
+  min-width: 2.5rem;
+}
+
+.oi-meta > app-tooltip:not(.oi-meta-badge) {
+  flex-shrink: 0;
 }
 
 .oi-qty-anchor {
@@ -639,26 +779,46 @@ span {
 }
 
 .oi-state {
-  grid-area: state;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.375rem;
-  min-width: 0;
-}
-
-.oi-reason {
-  flex-basis: 100%;
+  display: none;
 }
 
 .oi-subtotal {
-  grid-area: subtotal;
+  grid-area: price;
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding-top: 0.5rem;
-  border-top: 1px dashed var(--color-border);
+  justify-content: flex-end;
+  min-width: 0;
+  text-align: right;
+}
+
+.oi-price-m {
+  display: block;
+  max-width: 100%;
+}
+
+.oi-price-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: 100%;
+  line-height: 1.25;
+}
+
+.oi-price-total {
+  white-space: nowrap;
+}
+
+.oi-price-sub {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.6875rem;
+  font-weight: var(--fw-semibold);
+  color: var(--color-text-secondary);
+}
+
+.oi-price-d {
+  display: none;
 }
 
 .oi-breakdown {
@@ -698,6 +858,7 @@ span {
   pointer-events: none;
 }
 
+/* Escritorio (tarjeta >= 640px): tabla de 4 columnas. */
 @container (min-width: 640px) {
   .oi-head,
   .oi-row {
@@ -728,24 +889,79 @@ span {
 
   .oi-row {
     grid-template-areas: 'product state subtotal actions';
+    grid-template-rows: auto;
     align-items: center;
+    row-gap: 0;
     padding: 0.875rem 1.5rem;
   }
 
+  .oi-product {
+    grid-area: product;
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    min-width: 0;
+  }
+
+  .oi-thumb-wrap {
+    align-self: flex-start;
+  }
+
+  .oi-row .oi-thumb {
+    width: 3rem;
+    min-width: 3rem;
+    height: 3rem;
+  }
+
+  .oi-sku-line {
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+
+  .oi-sku {
+    overflow: visible;
+    word-break: break-all;
+  }
+
+  .oi-name {
+    display: block;
+    -webkit-line-clamp: unset;
+    min-height: 0;
+    overflow: visible;
+  }
+
+  .oi-desk {
+    display: block;
+  }
+
+  .oi-meta {
+    display: none;
+  }
+
   .oi-state {
+    grid-area: state;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     justify-content: center;
+    gap: 0.375rem;
+    min-width: 0;
     text-align: center;
   }
 
   .oi-subtotal {
+    grid-area: subtotal;
     display: block;
-    padding-top: 0;
-    border-top: 0;
   }
 
-  .oi-subtotal-label {
+  .oi-price-m {
     display: none;
   }
+
+  .oi-price-d {
+    display: block;
+  }
+
 }
 
 /* Menú «…» del ítem: vive en el overlay de CDK (body), fuera de la tarjeta. */
@@ -798,4 +1014,37 @@ span {
    compartan línea base y altura. */
 .oi-header-actions app-tooltip {
   display: flex;
+}
+
+/* Encabezado en celular (diseño móvil): título + contador a la izquierda,
+   «Cobrada» a la derecha y, debajo, los botones de toda la orden en una
+   fila de columnas de igual ancho. */
+@media (max-width: 639.98px) {
+  .oi-header-title {
+    width: 100%;
+    flex-wrap: nowrap;
+  }
+
+  .oi-header-title > app-tooltip:has(.oi-paid) {
+    margin-left: auto;
+  }
+
+  .oi-header-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .oi-header-actions > app-tooltip,
+  .oi-header-actions > app-tooltip > span,
+  .oi-header-actions app-button {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+  }
+
+  :host ::ng-deep .oi-header-actions app-button button {
+    width: 100%;
+    justify-content: center;
+  }
 }
