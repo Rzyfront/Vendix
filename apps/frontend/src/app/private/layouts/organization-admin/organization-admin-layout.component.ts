@@ -38,6 +38,7 @@ import { EnvironmentSwitchService } from '../../../core/services/environment-swi
 import { DialogService } from '../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import { PullToRefreshDirective } from '../../../shared/directives/pull-to-refresh.directive';
+import { PlanIntentRedirectService } from '../../../core/services/plan-intent-redirect.service';
 
 @Component({
   selector: 'app-organization-admin-layout',
@@ -455,6 +456,10 @@ export class OrganizationAdminLayoutComponent {
   private destroyRef = inject(DestroyRef);
 
   constructor() {
+    // S2: si el onboarding terminó con «Pagar» y el cambio de entorno recargó
+    // la página, el checkout del plan elegido se abre aquí (una sola vez).
+    void inject(PlanIntentRedirectService).openAfterOnboarding();
+
     // El shell admin scrollea solo en su contenedor interno: se bloquea el
     // scroll de html/body mientras este layout vive (las paginas publicas no
     // pasan por aqui y conservan su scroll de body).

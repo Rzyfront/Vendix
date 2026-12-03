@@ -1,4 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
+import {
+  resolvePendingRevert,
+  restoreTrialConversionSnapshotInTx,
+} from '../services/trial-conversion-snapshot';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
@@ -168,6 +172,13 @@ export class ReconcileStuckPendingJob {
       }
     }
 
+    // Read before the branches below null the pending_* columns.
+    const revert = resolvePendingRevert({
+      pending_revert_state: sub.pending_revert_state,
+      pending_change_kind: sub.pending_change_kind ?? invoice.change_kind,
+      metadata: sub.metadata,
+    });
+
     await this.prisma.withoutScope().$transaction(
       async (tx: Prisma.TransactionClient) => {
         if (invoice.state === 'issued') {
@@ -191,7 +202,7 @@ export class ReconcileStuckPendingJob {
             },
           });
 
-          const revertState = sub.pending_revert_state ?? 'cancelled';
+          const revertState = (revert.state ?? 'cancelled') as any;
 
           await this.stateService.transitionInTx(
             tx,
@@ -206,6 +217,12 @@ export class ReconcileStuckPendingJob {
               },
             },
           );
+
+          // A trial conversion that never confirmed puts the original trial
+          // (plan, prices, period, features) back.
+          if (revert.restoreTrial) {
+            await restoreTrialConversionSnapshotInTx(tx, sub.id);
+          }
 
           this.logger.warn(
             JSON.stringify({
@@ -244,16 +261,20 @@ export class ReconcileStuckPendingJob {
             },
           });
 
-          if (sub.state === 'pending_payment' && sub.pending_revert_state) {
+          if (sub.state === 'pending_payment' && revert.state) {
             await this.stateService.transitionInTx(
               tx,
               sub.store_id,
-              sub.pending_revert_state,
+              revert.state as any,
               {
                 reason: 'reconcile_cleanup_orphaned_pending',
                 triggeredByJob: 'reconcile-stuck-pending',
               },
             );
+
+            if (revert.restoreTrial) {
+              await restoreTrialConversionSnapshotInTx(tx, sub.id);
+            }
           }
 
           this.logger.warn(

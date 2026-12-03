@@ -8,7 +8,7 @@ import {
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 
-import { RouterModule, Router } from '@angular/router';
+import { RouterModule, Router, ActivatedRoute } from '@angular/router';
 import {
   FormBuilder,
   FormGroup,
@@ -23,6 +23,7 @@ import { ToastService } from '../../../../shared/components/toast/toast.service'
 import { extractApiErrorMessage } from '../../../../core/utils/api-error-handler';
 import { readOwnerSessionPrompt } from '../../../../core/utils/session-limit';
 import { SessionLimitPromptService } from '../../../../core/services/session-limit-prompt.service';
+import { PlanIntentService } from '../../../../core/services/plan-intent.service';
 import { consumeSessionNotice } from '../../../../core/services/session.service';
 import { toTitleCase } from '../../../../core/utils/format.utils';
 import {
@@ -628,6 +629,8 @@ export class ContextualLoginComponent {
   private toast = inject(ToastService);
   private appConfigFacade = inject(ConfigFacade);
   private sessionLimitPrompt = inject(SessionLimitPromptService);
+  private planIntent = inject(PlanIntentService);
+  private activatedRoute = inject(ActivatedRoute);
   /** QUI-1093: destino del último intento, para reintentar tras cerrar sesiones. */
   private lastLoginTarget: { store_slug?: string; organization_slug?: string } = {};
 
@@ -655,6 +658,10 @@ export class ContextualLoginComponent {
     if (sessionNotice) {
       this.toast.warning(sessionNotice, 'Sesión cerrada', 8000);
     }
+
+    // S5: the register page links here with ?plan=&cycle=; remember the choice
+    // so the purchase opens after login.
+    this.planIntent.captureFromQuery(this.activatedRoute.snapshot.queryParamMap);
 
     effect(() => {
       if (this.authFacade.authLoading()) {

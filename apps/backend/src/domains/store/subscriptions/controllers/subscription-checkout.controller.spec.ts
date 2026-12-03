@@ -113,6 +113,7 @@ interface Harness {
   issueInvoice: jest.Mock;
   applyCoupon: jest.Mock;
   subUpdate: jest.Mock;
+  prisma: any;
   terms: { assertAndRecordAcceptance: jest.Mock };
 }
 
@@ -122,6 +123,10 @@ function buildHarness(opts: {
   invoice?: { id: number } | null;
   previewKind?: string;
   couponValid?: boolean;
+  /** In-window trial converting to a paid plan (RNC-15). */
+  trialToPaid?: boolean;
+  pendingKind?: string;
+  pendingRevertState?: string;
 }): Harness {
   const sub = {
     id: SUB_ID,
@@ -129,9 +134,27 @@ function buildHarness(opts: {
     state: opts.subState,
     plan_id: 3,
     paid_plan_id: 3,
-    trial_ends_at: null,
-    metadata: null,
+    trial_ends_at: null as Date | null,
+    metadata: null as any,
     partner_override_id: null,
+    ...(opts.trialToPaid
+      ? {
+          plan_id: 1,
+          paid_plan_id: null,
+          trial_ends_at: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000),
+          effective_price: new Prisma.Decimal(0),
+          vendix_base_price: new Prisma.Decimal(0),
+          partner_margin_amount: new Prisma.Decimal(0),
+          current_period_start: new Date('2026-12-01T00:00:00Z'),
+          current_period_end: new Date('2026-12-15T00:00:00Z'),
+          next_billing_at: new Date('2026-12-15T00:00:00Z'),
+          resolved_features: { ai: { limit: 5 } },
+          pending_plan_id: opts.pendingKind ? PLAN_ID : null,
+          pending_change_kind: opts.pendingKind ?? null,
+          pending_change_invoice_id: opts.pendingKind ? 55 : null,
+          pending_revert_state: opts.pendingRevertState ?? null,
+        }
+      : {}),
   };
 
   const subUpdate = jest.fn().mockResolvedValue(sub);
@@ -148,7 +171,10 @@ function buildHarness(opts: {
         is_free: true,
       }),
     },
-    subscription_invoices: { findUnique: jest.fn() },
+    subscription_invoices: {
+      findUnique: jest.fn(),
+      update: jest.fn().mockResolvedValue({}),
+    },
     users: {
       findUnique: jest.fn().mockResolvedValue({ email: 'owner@store.com' }),
     },
@@ -176,7 +202,9 @@ function buildHarness(opts: {
     issueInvoice,
     computePricing: jest
       .fn()
-      .mockReturnValue({ effective_price: new Prisma.Decimal(0) }),
+      .mockReturnValue({
+        effective_price: new Prisma.Decimal(opts.trialToPaid ? 100 : 0),
+      }),
   };
   const payment: any = {
     prepareWidgetCharge: jest.fn().mockResolvedValue({ widget: {} }),
@@ -231,6 +259,7 @@ function buildHarness(opts: {
     issueInvoice,
     applyCoupon,
     subUpdate,
+    prisma,
   };
 }
 
@@ -499,6 +528,259 @@ describe('SubscriptionCheckoutController.commit — reactivation seam', () => {
 
       await expect(h.controller.payDue({ invoiceId: 19 })).rejects.toThrow();
     });
+  });
+});
+
+describe('SubscriptionCheckoutController — trial conversion snapshot (S7)', () => {
+  beforeEach(() => {
+    jest
+      .spyOn(RequestContextService, 'getStoreId')
+      .mockReturnValue(STORE_ID as any);
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ user_id: 9 } as any);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('stores the original trial snapshot in metadata (keeping the coupon) before applyResubscribe', async () => {
+    const h = buildHarness({
+      subState: 'trial',
+      trialToPaid: true,
+      invoice: { id: 55 },
+    });
+    const order: string[] = [];
+    h.applyResubscribe.mockImplementation(async () => {
+      order.push('applyResubscribe');
+      return { id: SUB_ID, metadata: null };
+    });
+
+    const res: any = await h.controller.commit({
+      planId: PLAN_ID,
+      no_refund_acknowledged: true,
+      coupon_code: 'PROMO10',
+    } as any);
+
+    expect(res.data.mode).toBe('trial_to_paid');
+    const metaWrite = h.subUpdate.mock.calls.find(
+      ([arg]: any[]) => arg?.data?.metadata,
+    );
+    const meta = metaWrite[0].data.metadata;
+    expect(meta.pending_coupon_code).toBe('PROMO10');
+    expect(meta.trial_conversion_snapshot).toMatchObject({
+      plan_id: 1,
+      effective_price: '0',
+      trial_ends_at: expect.any(String),
+      current_period_end: '2026-12-15T00:00:00.000Z',
+      resolved_features: { ai: { limit: 5 } },
+    });
+  });
+
+  it('cancelPendingChange restores the trial snapshot for a trial_conversion', async () => {
+    const h = buildHarness({
+      subState: 'pending_payment',
+      trialToPaid: true,
+      pendingKind: 'trial_conversion',
+      pendingRevertState: 'trial',
+    });
+    const tx: any = {
+      store_subscriptions: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: SUB_ID,
+          metadata: {
+            trial_conversion_snapshot: {
+              plan_id: 1,
+              effective_price: '0',
+              vendix_base_price: '0',
+              partner_margin_amount: '0',
+              current_period_start: '2026-12-01T00:00:00.000Z',
+              current_period_end: '2026-12-15T00:00:00.000Z',
+              next_billing_at: '2026-12-15T00:00:00.000Z',
+              trial_ends_at: '2026-12-15T00:00:00.000Z',
+              resolved_features: { ai: { limit: 5 } },
+            },
+          },
+        }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+    };
+    h.prisma.$transaction = jest.fn(async (cb: any) => cb(tx));
+    (h.controller as any).voidPendingChange = jest.fn();
+    (h.controller as any).stateService.transitionInTx = jest
+      .fn()
+      .mockResolvedValue(undefined);
+
+    const res: any = await h.controller.cancelPendingChange();
+
+    expect(res.data.reverted_to_state).toBe('trial');
+    const restore = tx.store_subscriptions.update.mock.calls[0][0];
+    expect(restore.data.plan_id).toBe(1);
+    expect(restore.data.trial_ends_at).toEqual(
+      new Date('2026-12-15T00:00:00.000Z'),
+    );
+    expect(restore.data.metadata).toEqual({});
+  });
+
+  it('cancelPendingChange leaves plan fields alone for a non trial_conversion revert', async () => {
+    const h = buildHarness({
+      subState: 'pending_payment',
+      trialToPaid: true,
+      pendingKind: 'upgrade',
+      pendingRevertState: 'active',
+    });
+    const tx: any = {
+      store_subscriptions: { findUnique: jest.fn(), update: jest.fn() },
+    };
+    h.prisma.$transaction = jest.fn(async (cb: any) => cb(tx));
+    (h.controller as any).voidPendingChange = jest.fn();
+    (h.controller as any).stateService.transitionInTx = jest
+      .fn()
+      .mockResolvedValue(undefined);
+
+    const res: any = await h.controller.cancelPendingChange();
+
+    expect(res.data.reverted_to_state).toBe('active');
+    expect(tx.store_subscriptions.findUnique).not.toHaveBeenCalled();
+    expect(tx.store_subscriptions.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('SubscriptionCheckoutController — retrying a trial conversion (P1)', () => {
+  const SNAPSHOT = {
+    plan_id: 1,
+    effective_price: '0',
+    vendix_base_price: '0',
+    partner_margin_amount: '0',
+    current_period_start: '2026-12-01T00:00:00.000Z',
+    current_period_end: '2026-12-15T00:00:00.000Z',
+    next_billing_at: '2026-12-15T00:00:00.000Z',
+    trial_ends_at: '2026-12-15T00:00:00.000Z',
+    resolved_features: { ai: { limit: 5 } },
+  };
+
+  beforeEach(() => {
+    jest
+      .spyOn(RequestContextService, 'getStoreId')
+      .mockReturnValue(STORE_ID as any);
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ user_id: 9 } as any);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('a retry from the login while the PSE payment is pending keeps the trial as the revert target', async () => {
+    const h = buildHarness({
+      subState: 'pending_payment',
+      trialToPaid: true,
+      pendingKind: 'trial_conversion',
+      pendingRevertState: 'trial',
+      invoice: { id: 77 },
+    });
+    // The pending sub already points at the paid plan and keeps the snapshot.
+    h.prisma.store_subscriptions.findUnique.mockResolvedValue({
+      ...(await h.prisma.store_subscriptions.findUnique()),
+      plan_id: PLAN_ID,
+      metadata: { trial_conversion_snapshot: SNAPSHOT },
+    });
+
+    const res: any = await h.controller.commit({
+      planId: PLAN_ID,
+      no_refund_acknowledged: true,
+    } as any);
+
+    expect(res.data.mode).toBe('pending_payment_resume');
+    const stamp = h.subUpdate.mock.calls
+      .map(([arg]: any[]) => arg)
+      .find((arg: any) => arg?.data?.pending_change_invoice_id === 77);
+    expect(stamp.data.pending_change_kind).toBe('trial_conversion');
+    expect(stamp.data.pending_revert_state).toBe('trial');
+  });
+
+  it('a retry that switches plans still bills it as a trial conversion', async () => {
+    const h = buildHarness({
+      subState: 'pending_payment',
+      trialToPaid: true,
+      pendingKind: 'trial_conversion',
+      pendingRevertState: 'trial',
+      invoice: { id: 78 },
+    });
+
+    await h.controller.commit({
+      planId: PLAN_ID,
+      no_refund_acknowledged: true,
+    } as any);
+
+    expect(h.issueInvoice).toHaveBeenCalledWith(
+      SUB_ID,
+      expect.objectContaining({ changeKind: 'trial_conversion' }),
+    );
+    const stamp = h.subUpdate.mock.calls
+      .map(([arg]: any[]) => arg)
+      .find((arg: any) => arg?.data?.pending_change_invoice_id === 78);
+    expect(stamp.data.pending_revert_state).toBe('trial');
+  });
+
+  it('a pending_payment retry that is not a trial conversion keeps reverting to cancelled', async () => {
+    const h = buildHarness({
+      subState: 'pending_payment',
+      trialToPaid: true,
+      pendingKind: 'initial',
+      pendingRevertState: 'cancelled',
+      invoice: { id: 79 },
+    });
+
+    await h.controller.commit({
+      planId: PLAN_ID,
+      no_refund_acknowledged: true,
+    } as any);
+
+    const stamp = h.subUpdate.mock.calls
+      .map(([arg]: any[]) => arg)
+      .find((arg: any) => arg?.data?.pending_change_invoice_id === 79);
+    expect(stamp.data.pending_revert_state).toBe('cancelled');
+    expect(stamp.data.pending_change_kind).not.toBe('trial_conversion');
+  });
+
+  it('cancelPendingChange on a row already stamped `cancelled` but holding the trial snapshot goes back to the trial', async () => {
+    const h = buildHarness({
+      subState: 'pending_payment',
+      trialToPaid: true,
+      pendingKind: 'resubscribe',
+      pendingRevertState: 'cancelled',
+    });
+    h.prisma.store_subscriptions.findUnique.mockResolvedValue({
+      ...(await h.prisma.store_subscriptions.findUnique()),
+      metadata: { trial_conversion_snapshot: SNAPSHOT },
+    });
+    const tx: any = {
+      store_subscriptions: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: SUB_ID,
+          metadata: { trial_conversion_snapshot: SNAPSHOT },
+        }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+    };
+    h.prisma.$transaction = jest.fn(async (cb: any) => cb(tx));
+    (h.controller as any).voidPendingChange = jest.fn();
+    const transitionInTx = jest.fn().mockResolvedValue(undefined);
+    (h.controller as any).stateService.transitionInTx = transitionInTx;
+
+    const res: any = await h.controller.cancelPendingChange();
+
+    expect(res.data.reverted_to_state).toBe('trial');
+    expect(transitionInTx).toHaveBeenCalledWith(
+      tx,
+      STORE_ID,
+      'trial',
+      expect.anything(),
+    );
+    expect(tx.store_subscriptions.update.mock.calls[0][0].data.plan_id).toBe(1);
   });
 });
 

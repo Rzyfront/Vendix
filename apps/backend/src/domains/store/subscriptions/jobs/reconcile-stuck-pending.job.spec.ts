@@ -137,6 +137,7 @@ describe('ReconcileStuckPendingJob — ADR-2 scenario A (webhook never arrived)'
       status: 'pending',
       reason: 'no_transaction_for_reference',
     }),
+    opts: { kind?: string; metadata?: any } = {},
   ) => {
     const startedAt = new Date(Date.now() - 11 * 24 * 60 * 60 * 1000);
 
@@ -145,7 +146,7 @@ describe('ReconcileStuckPendingJob — ADR-2 scenario A (webhook never arrived)'
       store_id: STORE_ID,
       state: 'pending_payment',
       pending_revert_state: revertState,
-      pending_change_kind: 'trial_conversion',
+      pending_change_kind: opts.kind ?? 'trial_conversion',
       pending_change_invoice_id: INVOICE_ID,
       pending_change_started_at: startedAt,
       pending_change_invoice: {
@@ -165,6 +166,9 @@ describe('ReconcileStuckPendingJob — ADR-2 scenario A (webhook never arrived)'
         .fn()
         .mockResolvedValue([{ id: SUB_ID, state: 'pending_payment' }]),
       store_subscriptions: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ id: SUB_ID, metadata: opts.metadata ?? {} }),
         update: jest.fn().mockResolvedValue({ id: SUB_ID, state: revertState }),
         findUniqueOrThrow: jest
           .fn()
@@ -255,6 +259,54 @@ describe('ReconcileStuckPendingJob — ADR-2 scenario A (webhook never arrived)'
     // The per-subscription catch must not have fired: an "Illegal transition"
     // here is exactly the silent failure this ticket is about.
     expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  const TRIAL_SNAPSHOT = {
+    plan_id: 1,
+    effective_price: '0',
+    vendix_base_price: '0',
+    partner_margin_amount: '0',
+    current_period_start: '2026-12-01T00:00:00.000Z',
+    current_period_end: '2026-12-15T00:00:00.000Z',
+    next_billing_at: '2026-12-15T00:00:00.000Z',
+    trial_ends_at: '2026-12-15T00:00:00.000Z',
+    resolved_features: { ai: { limit: 5 } },
+  };
+
+  it('restores the original trial snapshot when a trial conversion is reverted', async () => {
+    const { job, tx } = buildScenarioA('trial', undefined, {
+      metadata: {
+        pending_coupon_code: 'X',
+        trial_conversion_snapshot: TRIAL_SNAPSHOT,
+      },
+    });
+
+    await job.reconcile();
+
+    const restore = tx.store_subscriptions.update.mock.calls.find(
+      ([arg]: any[]) => arg?.data?.plan_id === 1,
+    );
+    expect(restore).toBeDefined();
+    expect(restore[0].data.trial_ends_at).toEqual(
+      new Date('2026-12-15T00:00:00.000Z'),
+    );
+    expect(restore[0].data.resolved_features).toEqual({ ai: { limit: 5 } });
+    expect(restore[0].data.metadata).toEqual({ pending_coupon_code: 'X' });
+  });
+
+  it('does not touch plan fields when a non trial_conversion change is reverted', async () => {
+    const { job, tx } = buildScenarioA('grace_soft', undefined, {
+      kind: 'upgrade',
+      metadata: { trial_conversion_snapshot: TRIAL_SNAPSHOT },
+    });
+
+    await job.reconcile();
+
+    expect(tx.store_subscriptions.findUnique).not.toHaveBeenCalled();
+    const planWrite = tx.store_subscriptions.update.mock.calls.find(
+      ([arg]: any[]) => arg?.data?.plan_id !== undefined,
+    );
+    expect(planWrite).toBeUndefined();
   });
 
   it('reverts a stuck first purchase back to draft', async () => {

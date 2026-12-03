@@ -32,6 +32,7 @@ import { StoreSetupStepComponent } from './steps/store-setup-step.component';
 import { AppConfigStepComponent } from './steps/app-config-step.component';
 import { CompletionStepComponent } from './steps/completion-step.component';
 import { TermsStepComponent } from './steps/terms-step.component';
+import { PlanStepComponent } from './steps/plan-step.component';
 import {
   OnboardingWizardService,
   OnboardingFiscalData,
@@ -39,6 +40,7 @@ import {
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { ToastService } from '../toast/toast.service';
 import { EnvironmentSwitchService } from '../../../core/services/environment-switch.service';
+import { PlanIntentRedirectService } from '../../../core/services/plan-intent-redirect.service';
 import { parseApiError } from '../../../core/utils/parse-api-error';
 import { OnboardingFiscalValue } from './components/onboarding-fiscal-section/onboarding-fiscal-section.component';
 
@@ -65,7 +67,8 @@ interface WizardStep {
     StoreSetupStepComponent,
     AppConfigStepComponent,
     CompletionStepComponent,
-    TermsStepComponent
+    TermsStepComponent,
+    PlanStepComponent,
 ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -152,8 +155,12 @@ interface WizardStep {
                   (back)="previousStep()"
                 ></app-terms-step>
               }
-              <!-- Step 7: Completion -->
+              <!-- Step 7: Choose your plan (frontend only, S2) -->
               @if (currentStep() === 7) {
+                <app-plan-step (continued)="nextStepFromPlan()"></app-plan-step>
+              }
+              <!-- Step 8: Completion -->
+              @if (currentStep() === 8) {
                 <app-completion-step
                   [wizardData]="wizardData()"
                   [isCompleting]="isSubmitting()"
@@ -199,8 +206,12 @@ interface WizardStep {
                   (back)="previousStep()"
                 ></app-terms-step>
               }
-              <!-- Step 8: Completion -->
+              <!-- Step 8: Choose your plan (frontend only, S2) -->
               @if (currentStep() === 8) {
+                <app-plan-step (continued)="nextStepFromPlan()"></app-plan-step>
+              }
+              <!-- Step 9: Completion -->
+              @if (currentStep() === 9) {
                 <app-completion-step
                   [wizardData]="wizardData()"
                   [isCompleting]="isSubmitting()"
@@ -270,7 +281,7 @@ interface WizardStep {
                   </app-button>
                 }
                 <!-- Regular next button (not on completion or terms) -->
-                @if (!isCompletionStep() && !isTermsStep()) {
+                @if (!isCompletionStep() && !isTermsStep() && !isPlanStep()) {
                   <app-button
                     variant="primary"
                     size="xsm"
@@ -350,6 +361,7 @@ export class OnboardingModalComponent {
   private readonly actions$ = inject(Actions);
   private readonly toastService = inject(ToastService);
   private readonly envSwitchService = inject(EnvironmentSwitchService);
+  private readonly planIntentRedirect = inject(PlanIntentRedirectService);
 
 
   // --- State signals ---
@@ -419,6 +431,12 @@ export class OnboardingModalComponent {
     },
     {
       id: 7,
+      title: 'Elige tu plan',
+      description: 'Empieza con la prueba gratis o activa un plan',
+      icon: 'credit-card',
+    },
+    {
+      id: 8,
       title: '¡Todo listo!',
       description: 'Tu comercio está configurado',
       icon: 'check-circle',
@@ -471,6 +489,12 @@ export class OnboardingModalComponent {
     },
     {
       id: 8,
+      title: 'Elige tu plan',
+      description: 'Empieza con la prueba gratis o activa un plan',
+      icon: 'credit-card',
+    },
+    {
+      id: 9,
       title: '¡Todo listo!',
       description: 'Tu organización está configurada',
       icon: 'check-circle',
@@ -893,6 +917,13 @@ export class OnboardingModalComponent {
 
   readonly isCompletionStep = computed<boolean>(
     () =>
+      (this.businessType() === 'STORE' && this.currentStep() === 8) ||
+      (this.businessType() === 'ORGANIZATION' && this.currentStep() === 9),
+  );
+
+  /** «Elige tu plan»: frontend-only step with its own CTAs (no footer «Siguiente»). */
+  readonly isPlanStep = computed<boolean>(
+    () =>
       (this.businessType() === 'STORE' && this.currentStep() === 7) ||
       (this.businessType() === 'ORGANIZATION' && this.currentStep() === 8),
   );
@@ -958,11 +989,9 @@ export class OnboardingModalComponent {
           this.submitAppConfig();
         }
         break;
-      case 7: // Terms (Org flow) or Completion (Store flow)
+      case 7: // Terms (Org flow) or Plan (Store flow)
         if (this.businessType() === 'STORE') {
-          // Store flow: step 7 is completion
-          this.isProcessing.set(true);
-          this.wizardService.nextStep();
+          // Store flow: step 7 is the plan step, handled by its own CTAs
           this.isProcessing.set(false);
         } else {
           // Org flow: step 7 is Terms, handled by component
@@ -1028,6 +1057,11 @@ export class OnboardingModalComponent {
   }
 
   onTermsAccepted(): void {
+    this.wizardService.nextStep();
+  }
+
+  /** The plan step recorded its choice: move on to the completion step. */
+  nextStepFromPlan(): void {
     this.wizardService.nextStep();
   }
 
@@ -1284,6 +1318,9 @@ export class OnboardingModalComponent {
                 'STORE_ADMIN',
                 store_slug,
               );
+              // S2: «Pagar» was chosen in the plan step → open the checkout now
+              // that the store context exists (not awaited: the modal closes).
+              void this.planIntentRedirect.openAfterOnboarding();
             } catch (switchError) {
               console.error('Error switching environment:', switchError);
               this.toastService.error('Error al cambiar al entorno de comercio');
@@ -1306,6 +1343,7 @@ export class OnboardingModalComponent {
           // Para ORG_ADMIN, hacer switch a entorno de organización
           try {
             await this.envSwitchService.performEnvironmentSwitch('ORG_ADMIN');
+            void this.planIntentRedirect.openAfterOnboarding();
           } catch (switchError) {
             console.error(
               'Error switching to organization environment:',

@@ -1,4 +1,7 @@
 export const environment = {
+  // Panel del aliado (plan API). Vacío: aún no existe y el paso «Elige tu plan»
+  // muestra «Tu panel de aliado estará disponible pronto».
+  partnerPanelUrl: '',
   production: false,
   // apiUrl points to local backend for development
   apiUrl: 'https://api.vendix.com/api',

@@ -44,6 +44,7 @@ interface DunningJobPayload {
  *   - subscription.reactivation.email        (G3)
  *   - payment.confirmed.email                (post-payment listener)
  *   - trial.ending.email                     (G2 trial notifier — buckets 3d/1d/today)
+ *   - plan.intent.reminder.email             (plan chosen on the landing, not purchased)
  *   - subscription.archived-plan-ending.email (archived-plan notifier — buckets 3d/1d/today)
  *   - subscription.payment-method-expiring.email (G11 expiry notifier, 14d window)
  *   - subscription.payment-method-expired.email  (S2.2 post-expiry pass)
@@ -111,6 +112,8 @@ export class EmailNotificationsProcessor extends WorkerHost {
           return await this.handlePaymentConfirmed(job);
         case 'trial.ending.email':
           return await this.handleTrialEnding(job);
+        case 'plan.intent.reminder.email':
+          return await this.handlePlanIntentReminder(job);
         case 'subscription.archived-plan-ending.email':
           return await this.handleArchivedPlanEnding(job);
         case 'subscription.payment-method-expiring.email':
@@ -270,6 +273,41 @@ export class EmailNotificationsProcessor extends WorkerHost {
     });
 
     return this.dispatch(recipient, tpl, job);
+  }
+
+  /**
+   * `plan.intent.reminder.email` — sent to the user who picked a plan and did
+   * not complete the purchase. The payload already carries everything the
+   * template needs (the recipient is the user, not a store).
+   */
+  private async handlePlanIntentReminder(
+    job: Job<{
+      email: string;
+      first_name?: string;
+      plan_name: string;
+      billing_cycle?: string | null;
+      expires_at?: string;
+      cta_url: string;
+    }>,
+  ): Promise<{ success: boolean; sentTo?: string }> {
+    const { email, first_name, plan_name, billing_cycle, expires_at, cta_url } =
+      job.data;
+    if (!email || !plan_name || !cta_url) {
+      this.logger.warn(
+        `EMAIL_SKIP name=plan.intent.reminder.email jobId=${job.id} reason=missing_payload`,
+      );
+      return { success: false };
+    }
+    const tpl = SubscriptionEmailTemplates.planIntentReminder({
+      firstName: first_name,
+      planName: plan_name,
+      billingCycle: billing_cycle,
+      expiresAt: expires_at
+        ? new Date(expires_at).toLocaleDateString('es-CO')
+        : undefined,
+      ctaUrl: cta_url,
+    });
+    return this.dispatch(email, tpl, job);
   }
 
   private async handleTrialEnding(

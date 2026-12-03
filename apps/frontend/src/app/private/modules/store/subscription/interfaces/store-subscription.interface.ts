@@ -19,6 +19,8 @@ export interface SubscriptionPlan {
    */
   is_free?: boolean;
   sort_order: number;
+  /** Plan group shared by the cycles (monthly/annual…) of one plan, when served. */
+  plan_group_code?: string | null;
   /**
    * Rich plan details authored in Markdown by super-admin. Rendered as
    * sanitized HTML in the store checkout below the plan details section.
