@@ -24,6 +24,8 @@ describe('DeliverModalComponent (QUI-1023 domiciliario)', () => {
     fixture.componentRef.setInput('dispatchNote', {
       id: 5,
       dispatch_number: 'REM-5',
+      subtype: 'customer_delivery',
+      order: { id: 7, delivery_type: 'home_delivery' },
       ...note,
     } as DispatchNote);
     const emitted: DeliverDispatchNotePayload[] = [];
@@ -53,13 +55,31 @@ describe('DeliverModalComponent (QUI-1023 domiciliario)', () => {
     expect('courier_name' in emitted[0]).toBeFalse();
   });
 
-  it('con ruta activa avisa que prevalece el conductor de la ruta', () => {
+  it('remisión de envío: muestra el campo domiciliario', () => {
+    const { cmp } = setup();
+    expect(cmp.isShipping()).toBeTrue();
+  });
+
+  it('recoger en tienda: sin campo domiciliario y la entrega queda como hoy', () => {
+    const { cmp, emitted } = setup({
+      order: { id: 7, delivery_type: 'pickup' },
+      customer_address: null,
+    });
+    expect(cmp.isShipping()).toBeFalse();
+    cmp.form.patchValue({ actual_delivery_date: '2026-12-03', courier_name: 'Juan' });
+
+    cmp.onConfirm();
+
+    expect(emitted).toEqual([{ actual_delivery_date: '2026-12-03' }]);
+  });
+
+  it('con ruta activa avisa que el tiquete y los reportes muestran al conductor de la ruta', () => {
     const { cmp } = setup({
       dispatch_route_stops: [
         { status: 'pending', route: { id: 1, route_number: 'PLN1' } },
       ] as any,
     });
-    expect(cmp.courierHint()).toContain('prevalece el conductor de la ruta');
+    expect(cmp.courierHint()).toContain('el tiquete y los reportes muestran al conductor de la ruta');
   });
 
   it('sin ruta no muestra la pista del conductor', () => {

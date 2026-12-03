@@ -58,6 +58,7 @@ import {
   DispatchNoteStatus,
   DispatchNoteSubtype,
 } from '../interfaces/dispatch-note.interface';
+import { isShippingDispatchNote } from '../utils/dispatch-shipping.util';
 import { DispatchNotePrintService } from '../services/dispatch-note-print.service';
 import { DispatchNotesService } from '../services/dispatch-notes.service';
 
@@ -256,6 +257,14 @@ export class DispatchNotesBulkPageComponent {
     }
     return { eligible, skipped };
   });
+
+  /**
+   * QUI-1023 (34B): the courier field only shows when at least one eligible
+   * remisión is a shipment; it is only sent to the shipment ones.
+   */
+  readonly hasShippingEligible = computed(() =>
+    this.plan().eligible.some((note) => isShippingDispatchNote(note)),
+  );
 
   readonly voidReasonValid = computed(() => {
     const len = this.voidReason().trim().length;
@@ -562,7 +571,14 @@ export class DispatchNotesBulkPageComponent {
     for (const note of eligible) {
       let row: BulkRowResult;
       try {
-        await firstValueFrom(this.call(action.id, note.id, reason, courier));
+        await firstValueFrom(
+          this.call(
+            action.id,
+            note.id,
+            reason,
+            isShippingDispatchNote(note) ? courier : '',
+          ),
+        );
         row = {
           id: note.id,
           number: note.dispatch_number,

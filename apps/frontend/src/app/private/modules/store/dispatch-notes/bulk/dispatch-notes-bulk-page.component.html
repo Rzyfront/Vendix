@@ -150,12 +150,12 @@
           ></app-textarea>
         }
 
-        @if (action.id === 'deliver') {
+        @if (action.id === 'deliver' && hasShippingEligible()) {
           <app-input
             label="Domiciliario (opcional)"
             placeholder="Ej. Juan Pérez"
             [maxlength]="255"
-            helperText="Se aplica a todas las remisiones entregadas. En las que van en ruta, prevalece el conductor de la ruta en los reportes."
+            helperText="Se aplica solo a las remisiones de envío. En las que van en ruta, el tiquete y los reportes muestran al conductor de la ruta."
             (inputChange)="courierName.set($event)"
           ></app-input>
         }

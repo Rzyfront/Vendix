@@ -13,12 +13,16 @@ describe('DispatchNotesService.updateCourierName (QUI-1023)', () => {
   let prismaMock: any;
   let service: DispatchNotesService;
 
-  const noteWith = (status: string) => ({
+  const noteWith = (status: string, extra: Record<string, unknown> = {}) => ({
     id: 5,
     status,
+    subtype: 'customer_delivery',
+    order: { id: 9, delivery_type: 'home_delivery' },
+    customer_address: null,
     courier_name: 'Viejo',
     customer_name: 'Ana',
     customer: null,
+    ...extra,
   });
 
   beforeEach(() => {
@@ -100,6 +104,39 @@ describe('DispatchNotesService.updateCourierName (QUI-1023)', () => {
       expect(prismaMock.dispatch_notes.update).not.toHaveBeenCalled();
     },
   );
+
+  // QUI-1023 (34B): solo remisiones de envío llevan domiciliario.
+  const NOT_SHIPPING = /no es de envío/;
+
+  it.each([
+    ['recoger en tienda (pickup)', { order: { id: 9, delivery_type: 'pickup' } }],
+    ['consumo en el local (dine_in)', { order: { id: 9, delivery_type: 'dine_in' } }],
+    ['sin orden ni dirección', { order: null, customer_address: null }],
+    ['traslado (transfer_out)', { subtype: 'transfer_out', order: null }],
+  ])('remisión que no es de envío — %s: 400 y no escribe', async (_label, extra) => {
+    prismaMock.dispatch_notes.findFirst.mockResolvedValue(noteWith('delivered', extra));
+
+    const error = await service
+      .updateCourierName(5, { courier_name: 'Juan' })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BadRequestException);
+    expect((error as Error).message).toMatch(NOT_SHIPPING);
+    expect(prismaMock.dispatch_notes.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['envío con método asignado (other)', { order: { id: 9, delivery_type: 'other' } }],
+    [
+      'remisión manual con dirección',
+      { order: null, customer_address: { address_line1: 'Cra 1 # 2-3', city: 'Bogotá' } },
+    ],
+  ])('remisión de envío — %s: guarda', async (_label, extra) => {
+    prismaMock.dispatch_notes.findFirst.mockResolvedValue(noteWith('invoiced', extra));
+
+    await service.updateCourierName(5, { courier_name: 'Juan' });
+
+    expect(prismaMock.dispatch_notes.update.mock.calls[0][0].data.courier_name).toBe('Juan');
+  });
 
   it('remisión de otra tienda (no visible en el scope): no encontrada', async () => {
     prismaMock.dispatch_notes.findFirst.mockResolvedValue(null);

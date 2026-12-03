@@ -33,6 +33,7 @@ import {
   UpdateDispatchNoteAddressDto,
   UpdateDispatchNoteCourierDto,
 } from './dto';
+import { isShippingDispatchNote } from './utils/dispatch-shipping.util';
 import {
   ScanReceiptResult,
   ScannedReceiptItem,
@@ -120,6 +121,8 @@ const DISPATCH_NOTE_INCLUDE = {
       id: true,
       order_number: true,
       state: true,
+      // QUI-1023: decides if the remisión is a shipment (courier field).
+      delivery_type: true,
       shipping_tax_amount: true,
       shipping_tax_name: true,
     },
@@ -3009,6 +3012,8 @@ export class DispatchNotesService {
               email: true,
             },
           },
+          // QUI-1023: the list decides if «Entregar» asks for the courier.
+          order: { select: { id: true, delivery_type: true } },
           // Reverse relation so the list view can show which planilla
           // the remisión is currently assigned to (or '—' if unassigned).
           dispatch_route_stops: {
@@ -3296,6 +3301,13 @@ export class DispatchNotesService {
         dispatch_note.status === dispatch_note_status_enum.voided
           ? 'No se puede cambiar el domiciliario de una remisión anulada'
           : 'Solo se puede corregir el domiciliario de una remisión entregada; regístralo al entregarla',
+      );
+    }
+
+    // QUI-1023 (34B): el domiciliario solo aplica a remisiones de envío.
+    if (!isShippingDispatchNote(dispatch_note)) {
+      throw new BadRequestException(
+        'Esta remisión no es de envío (el cliente la recoge o no tiene dirección de entrega): no lleva domiciliario',
       );
     }
 

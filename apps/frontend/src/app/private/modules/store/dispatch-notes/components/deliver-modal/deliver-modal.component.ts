@@ -17,6 +17,10 @@ import {
 } from '../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { DispatchNote } from '../../interfaces/dispatch-note.interface';
+import {
+  isShippingDispatchNote,
+  ROUTE_DRIVER_PREVAILS_HINT,
+} from '../../utils/dispatch-shipping.util';
 
 /** Body of `POST /store/dispatch-notes/:id/deliver` built by this modal. */
 export interface DeliverDispatchNotePayload {
@@ -104,14 +108,16 @@ export interface DeliverDispatchNotePayload {
             [control]="form.get('actual_delivery_date')"
           ></app-input>
 
-          <app-input
-            label="Domiciliario (opcional)"
-            formControlName="courier_name"
-            placeholder="Ej. Juan Pérez"
-            [control]="form.get('courier_name')"
-            [maxlength]="255"
-            [helperText]="courierHint()"
-          ></app-input>
+          @if (isShipping()) {
+            <app-input
+              label="Domiciliario (opcional)"
+              formControlName="courier_name"
+              placeholder="Ej. Juan Pérez"
+              [control]="form.get('courier_name')"
+              [maxlength]="255"
+              [helperText]="courierHint()"
+            ></app-input>
+          }
 
           <app-textarea
             label="Notas de entrega"
@@ -173,8 +179,16 @@ export class DeliverModalComponent {
    */
   readonly courierHint = computed<string>(() =>
     this.hasActiveRoute()
-      ? 'Esta remisión va en ruta: en los reportes prevalece el conductor de la ruta.'
+      ? ROUTE_DRIVER_PREVAILS_HINT
       : 'Quién lleva el despacho. Se imprime en el tiquete y en la remisión.',
+  );
+
+  /**
+   * QUI-1023 (34B): the courier field only exists for shipment remisiones
+   * (envío/domicilio). Pickup or no-shipping remisiones deliver as before.
+   */
+  readonly isShipping = computed<boolean>(() =>
+    isShippingDispatchNote(this.dispatchNote()),
   );
 
   form: FormGroup = this.fb.group({
@@ -203,9 +217,10 @@ export class DeliverModalComponent {
     if (notes?.trim()) {
       payload.notes = notes.trim();
     }
-    // QUI-1023: empty courier = not sent (the backend keeps whatever it had).
+    // QUI-1023: empty courier = not sent (the backend keeps whatever it had);
+    // never sent for a remisión that is not a shipment.
     const courier = (courier_name ?? '').trim();
-    if (courier) {
+    if (courier && this.isShipping()) {
       payload.courier_name = courier;
     }
     this.delivered.emit(payload);

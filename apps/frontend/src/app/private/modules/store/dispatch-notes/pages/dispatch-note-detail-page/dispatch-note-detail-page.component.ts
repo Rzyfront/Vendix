@@ -5,6 +5,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
+import { ROUTE_DRIVER_PREVAILS_HINT } from '../../utils/dispatch-shipping.util';
 import { DispatchNoteDetailComponent } from '../../components/dispatch-note-detail/dispatch-note-detail.component';
 import { DispatchNotePdfViewerComponent } from '../../components/dispatch-note-pdf-viewer/dispatch-note-pdf-viewer.component';
 import {
@@ -144,11 +145,11 @@ export class DispatchNoteDetailPageComponent {
   /** QUI-1023: modal para corregir el domiciliario. */
   showCourierModal = signal(false);
 
-  /** Con ruta, el conductor de la ruta prevalece en los reportes (ADR-01). */
+  /** Con ruta, el tiquete (#1572) y los reportes (ADR-01) muestran al conductor de la ruta. */
   readonly courierHint = computed<string>(() => {
     const stops = this.dispatch_note()?.dispatch_route_stops ?? [];
     return stops.some((s) => s.status !== 'released' && !!s.route)
-      ? 'Esta remisión va en ruta: en los reportes prevalece el conductor de la ruta.'
+      ? ROUTE_DRIVER_PREVAILS_HINT
       : 'Déjalo vacío para borrar el nombre.';
   });
   showAssignModal = signal(false);

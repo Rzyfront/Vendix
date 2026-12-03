@@ -239,7 +239,7 @@
               @if (activeRoute()) {
                 <p class="flex items-start gap-1.5 text-[var(--fs-xs)] text-[var(--color-text-secondary)]">
                   <app-icon name="info" [size]="14" class="mt-0.5 flex-shrink-0 text-[var(--color-text-muted)]"></app-icon>
-                  <span>Va en ruta: en los reportes prevalece el conductor de la ruta.</span>
+                  <span>{{ routeDriverHint }}</span>
                 </p>
               }
             } @else if (hasCourierName()) {

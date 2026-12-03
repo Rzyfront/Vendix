@@ -84,9 +84,17 @@ describe('DispatchNoteDetailComponent.canEditCourier (QUI-1023)', () => {
     });
   });
 
-  function editable(status: DispatchNote['status']): boolean {
+  const SHIPPING = {
+    subtype: 'customer_delivery',
+    order: { id: 7, delivery_type: 'home_delivery' },
+  } as Partial<DispatchNote>;
+
+  function editable(
+    status: DispatchNote['status'],
+    extra: Partial<DispatchNote> = SHIPPING,
+  ): boolean {
     const fixture = TestBed.createComponent(DispatchNoteDetailComponent);
-    fixture.componentRef.setInput('dispatch_note', { id: 5, status } as DispatchNote);
+    fixture.componentRef.setInput('dispatch_note', { id: 5, status, ...extra } as DispatchNote);
     return fixture.componentInstance.canEditCourier();
   }
 
@@ -99,6 +107,25 @@ describe('DispatchNoteDetailComponent.canEditCourier (QUI-1023)', () => {
     expect(editable('draft')).toBeFalse();
     expect(editable('confirmed')).toBeFalse();
     expect(editable('voided')).toBeFalse();
+  });
+
+  it('recoger en tienda o sin envío: no ofrece la corrección del domiciliario', () => {
+    const pickup = {
+      subtype: 'customer_delivery',
+      customer_address: null,
+      order: { id: 7, delivery_type: 'pickup' },
+    } as Partial<DispatchNote>;
+    expect(editable('delivered', pickup)).toBeFalse();
+    expect(editable('invoiced', pickup)).toBeFalse();
+    expect(editable('delivered', { subtype: 'customer_delivery', customer_address: null })).toBeFalse();
+    expect(editable('delivered', { subtype: 'transfer_out' })).toBeFalse();
+  });
+
+  it('pista de ruta: el tiquete y los reportes muestran al conductor de la ruta', () => {
+    const fixture = TestBed.createComponent(DispatchNoteDetailComponent);
+    expect(fixture.componentInstance.routeDriverHint).toContain(
+      'el tiquete y los reportes muestran al conductor de la ruta',
+    );
   });
 
   it('editar emite la remisión al padre', () => {

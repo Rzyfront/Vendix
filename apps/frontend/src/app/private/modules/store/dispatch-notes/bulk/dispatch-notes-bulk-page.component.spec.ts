@@ -13,8 +13,31 @@ import { DispatchNotesBulkPageComponent } from './dispatch-notes-bulk-page.compo
 /** QUI-1023 — entrega en lote con domiciliario opcional aplicado a todas. */
 describe('DispatchNotesBulkPageComponent entrega (QUI-1023)', () => {
   const notes = [
-    { id: 1, dispatch_number: 'REM-1', status: 'confirmed', direction: 'outbound' },
-    { id: 2, dispatch_number: 'REM-2', status: 'confirmed', direction: 'outbound' },
+    {
+      id: 1,
+      dispatch_number: 'REM-1',
+      status: 'confirmed',
+      direction: 'outbound',
+      subtype: 'customer_delivery',
+      order: { id: 11, delivery_type: 'home_delivery' },
+    },
+    {
+      id: 2,
+      dispatch_number: 'REM-2',
+      status: 'confirmed',
+      direction: 'outbound',
+      subtype: 'customer_delivery',
+      customer_address: { address_line1: 'Cra 1 # 2-3', city: 'Bogotá' },
+    },
+    {
+      id: 3,
+      dispatch_number: 'REM-3',
+      status: 'confirmed',
+      direction: 'outbound',
+      subtype: 'customer_delivery',
+      customer_address: null,
+      order: { id: 13, delivery_type: 'pickup' },
+    },
   ] as DispatchNote[];
   let service: jasmine.SpyObj<DispatchNotesService>;
 
@@ -26,7 +49,7 @@ describe('DispatchNotesBulkPageComponent entrega (QUI-1023)', () => {
     ]);
     service.deliver.and.callFake((id: number) => of(notes.find((n) => n.id === id)!));
     service.getDispatchNotes.and.returnValue(
-      of({ data: notes, pagination: { total: 2 } } as any),
+      of({ data: notes, pagination: { total: 3 } } as any),
     );
 
     TestBed.configureTestingModule({
@@ -46,9 +69,9 @@ describe('DispatchNotesBulkPageComponent entrega (QUI-1023)', () => {
     });
   });
 
-  function pageWithSelection() {
+  function pageWithSelection(ids: number[] = [1, 2]) {
     const page = TestBed.createComponent(DispatchNotesBulkPageComponent).componentInstance;
-    page.selectedIds.set(new Set([1, 2]));
+    page.selectedIds.set(new Set(ids));
     page.openAction('deliver');
     return page;
   }
@@ -74,6 +97,24 @@ describe('DispatchNotesBulkPageComponent entrega (QUI-1023)', () => {
       [1, undefined],
       [2, undefined],
     ]);
+  });
+
+  it('selección mixta: el domiciliario solo va a las de envío, la de recoger en tienda se entrega sin él', async () => {
+    const page = pageWithSelection([1, 3]);
+    expect(page.hasShippingEligible()).toBeTrue();
+    page.courierName.set('Juan');
+
+    await page.runAction();
+
+    expect(service.deliver.calls.allArgs()).toEqual([
+      [1, { courier_name: 'Juan' }],
+      [3, undefined],
+    ]);
+  });
+
+  it('solo remisiones de recoger en tienda: no muestra el campo domiciliario', () => {
+    const page = pageWithSelection([3]);
+    expect(page.hasShippingEligible()).toBeFalse();
   });
 
   it('abrir la acción limpia el nombre anterior', () => {

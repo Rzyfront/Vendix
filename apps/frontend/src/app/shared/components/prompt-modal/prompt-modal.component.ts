@@ -23,6 +23,10 @@ export class PromptModalComponent implements OnInit {
   readonly showCloseButton = input(true);
   readonly customClasses = input('');
   readonly inputType = input<'text' | 'number'>('text');
+  readonly label = input('');
+  readonly helperText = input('');
+  readonly maxLength = input<number | null>(null);
+  readonly confirmVariant = input<'primary' | 'danger'>('primary');
   readonly isOpen = model(true);
 
   readonly confirm = output<string>();

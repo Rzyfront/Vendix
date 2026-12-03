@@ -26,6 +26,10 @@ import { DispatchNoteAddressEditorComponent } from '../../../../../../shared/com
 import type { AddressPayload } from '../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { DispatchNote, DispatchNoteStatus } from '../../interfaces/dispatch-note.interface';
+import {
+  isShippingDispatchNote,
+  ROUTE_DRIVER_PREVAILS_HINT,
+} from '../../utils/dispatch-shipping.util';
 
 const STATUS_LABELS: Record<DispatchNoteStatus, string> = {
   draft: 'Borrador',
@@ -221,9 +225,14 @@ export class DispatchNoteDetailComponent {
    * (entregada o facturada; es dato operativo, no fiscal). Antes se registra
    * en el modal de entrega; anulada no aplica.
    */
-  readonly canEditCourier = computed<boolean>(() =>
-    ['delivered', 'invoiced'].includes(this.dispatch_note().status),
+  readonly canEditCourier = computed<boolean>(
+    () =>
+      ['delivered', 'invoiced'].includes(this.dispatch_note().status) &&
+      // 34B: only shipment remisiones carry a courier.
+      isShippingDispatchNote(this.dispatch_note()),
   );
+
+  readonly routeDriverHint = ROUTE_DRIVER_PREVAILS_HINT;
 
   onEditCourier(): void {
     this.editCourierAction.emit(this.dispatch_note());
