@@ -379,7 +379,7 @@ const REQUIRED_COLUMNS = [
   // de subscription_plans nombra estas columnas y el gate de IA las lee.
   'subscription_plans.ai_tier',
   'subscription_plans.ai_monthly_tokens',
-  // PR A planes — impuesto, términos y plan de API (20270121090000): todo
+  // PR A planes — impuesto, términos y plan de API (20270121100000): todo
   // SELECT de subscription_plans nombra estas columnas.
   'subscription_plans.tax_rate_pct',
   'subscription_plans.terms_text',
@@ -416,7 +416,7 @@ const REQUIRED_TABLES = [
   'platform_push_subscriptions',
   // Cuotas de IA T7 — recarga paga de tokens (20270119100000).
   'store_ai_topups',
-  // PR A planes — aceptación de términos en el checkout (20270121090000).
+  // PR A planes — aceptación de términos en el checkout (20270121100000).
   'subscription_terms_acceptances',
 ];
 

@@ -13087,7 +13087,7 @@ model subscription_plans {
   ai_tier                 String                          @default("esencial") @db.VarChar(16)
   ai_monthly_tokens       Int                             @default(50000000)
   /// Tax percentage charged on top of the plan price (0-100). Default 0: every
-  /// plan was exempt when the column landed (migration 20270121090000). Not
+  /// plan was exempt when the column landed (migration 20270121100000). Not
   /// wired into subscription invoicing yet: the billing service still emits
   /// tax_amount 0 with the VAT-excluded line (art. 476 ET).
   tax_rate_pct            Decimal                         @default(0) @db.Decimal(5, 2)
