@@ -72,6 +72,15 @@ const REQUIRED_COLUMNS = [
   'production_sessions.business_date',
   'production_sessions.plant_id',
   'manufacturing_plants.is_default',
+  // --- QUI-1013 fase 2: personas con acceso a una planta (20270123090000) ---
+  // Cada lectura de Planta (órdenes, día, sesión, reportes) consulta las
+  // plantas del usuario: sin la tabla, toda la pantalla de Planta da 500.
+  'manufacturing_plant_users.user_id',
+  'manufacturing_plant_users.plant_id',
+  // --- QUI-1013 fase 2: entregas de producción con fecha (20270124090000) ---
+  // Cada `complete()` de una orden escribe aquí: sin la tabla, producir da 500.
+  'production_order_outputs.produced_at',
+  'production_order_output_lines.produced_at',
   // --- Promociones por días de la semana (20261216090000) ---
   // Prisma nombra todas las columnas del modelo en cada SELECT: sin la
   // migración, cotizar, cobrar en POS o abrir el carrito ecommerce da 500.
@@ -402,6 +411,11 @@ const REQUIRED_TABLES = [
   'store_sequences',
   // QUI-1013 — varias plantas (migración 20261208090000_manufacturing_plants).
   'manufacturing_plants',
+  // QUI-1013 fase 2 — acceso por planta (migración 20270123090000).
+  'manufacturing_plant_users',
+  // QUI-1013 fase 2 — entregas de producción (migración 20270124090000).
+  'production_order_outputs',
+  'production_order_output_lines',
   // QUI-1010 — bot de monitoreo (migración 20261205100000_platform_alerts): el
   // filtro global de errores y el barrido de colas escriben aquí en caliente.
   'platform_alerts',

@@ -243,6 +243,11 @@ export class StorePrismaService extends BasePrismaService {
     'store_sequences',
     // QUI-1013: production plants (direct store_id).
     'manufacturing_plants',
+    // QUI-1013 fase 2: people with access to a plant (direct store_id).
+    'manufacturing_plant_users',
+    // QUI-1013 fase 2: dated production deliveries (direct store_id).
+    'production_order_outputs',
+    'production_order_output_lines',
     // ===== Membership core (generalized) =====
     // Las 5 tablas de membresía llevan store_id directo → scoping directo por
     // tienda. membership_access_logs también scopea por store_id (bitácora).
@@ -2462,6 +2467,18 @@ export class StorePrismaService extends BasePrismaService {
 
   get manufacturing_plants() {
     return this.scoped_client.manufacturing_plants;
+  }
+
+  get manufacturing_plant_users() {
+    return this.scoped_client.manufacturing_plant_users;
+  }
+
+  get production_order_outputs() {
+    return this.scoped_client.production_order_outputs;
+  }
+
+  get production_order_output_lines() {
+    return this.scoped_client.production_order_output_lines;
   }
 
   // ===== Pedidos programados + adiciones =====

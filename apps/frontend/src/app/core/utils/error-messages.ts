@@ -1300,6 +1300,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
   MFG_PLANT_DEFAULT_LOCKED:
     'Esta es la planta por defecto. Marca otra planta como «Planta por defecto» antes de desactivarla.',
   MFG_PLANT_INACTIVE: 'La planta está desactivada. Elige una planta activa.',
+  MFG_PLANT_REQUIRED: 'Hay varias plantas activas. Elige la planta.',
+  MFG_PLANT_ACCESS_DENIED: 'No tienes acceso a esta planta. Pide que te asignen a ella.',
+  MFG_PLANT_USERS_FORBIDDEN:
+    'Solo el dueño o un administrador pueden asignar personas a una planta.',
+  MFG_PLANT_INVALID_USER:
+    'Solo puedes dar acceso a la planta a personas activas del equipo de la tienda.',
 
   // Kitchen tickets (Restaurant Suite Fase K audit jun-2026)
   KDS_STATION_LOCKED:

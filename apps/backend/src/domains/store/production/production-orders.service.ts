@@ -30,6 +30,12 @@ import {
 } from './production-recipe-state.util';
 import { type ProductionSite, productionSiteWhere } from './production-site.util';
 import {
+  assertPlantAccess,
+  plantAccessWhere,
+  type PlantAccessReader,
+  resolvePlantAccess,
+} from '../manufacturing/plants/plant-access.util';
+import {
   RECIPE_REQUIREMENT_SELECT,
   computeComponentRequirements as computeRequirements,
   computeConsumedQty as computeQty,
@@ -47,6 +53,11 @@ import {
   attributionFields,
   sessionAttribution,
 } from './sessions/production-attribution.util';
+import {
+  recordProductionOutput,
+  type OutputOrderSnapshot,
+  type OutputWriter,
+} from './production-order-outputs.util';
 import {
   VendixHttpException,
   ErrorCodes,
@@ -596,6 +607,11 @@ export class ProductionOrdersService {
     };
   }
 
+  /** Cast: checking the scoped delegate against the minimal shape is very slow for tsc. */
+  private get plantAccessReader(): PlantAccessReader {
+    return this.prisma as unknown as PlantAccessReader;
+  }
+
   async findOne(id: number) {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
@@ -645,6 +661,12 @@ export class ProductionOrdersService {
 
     if (!order) {
       throw new VendixHttpException(ErrorCodes.PRODUCTION_ORDER_NOT_FOUND);
+    }
+    // QUI-1013 fase 2: a Planta order (with plant) is only reachable by the
+    // users of that plant. Kitchen orders (no plant) are not affected.
+    const orderPlantId = (order as { plant_id?: number | null }).plant_id ?? null;
+    if (orderPlantId != null) {
+      assertPlantAccess(await resolvePlantAccess(this.plantAccessReader), orderPlantId);
     }
 
     return this.withEstimate(order);
@@ -1143,6 +1165,15 @@ export class ProductionOrdersService {
             consumptions,
           })
         : undefined;
+
+      // 1b'''. QUI-1013: this delivery with its date (plant reports add these
+      // rows by period). Before the lines accumulate it: an order produced
+      // before the table existed carries its previous totals over first.
+      await recordProductionOutput(tx as unknown as OutputWriter, order as unknown as OutputOrderSnapshot, {
+        producedQty,
+        actualCost: totalConsumedCost,
+        consumptions: lineConsumptions,
+      });
 
       // 1b''. Planned vs consumed per supply, for every source (restaurant,
       // sale, Planta). An order with no lines yet is planned from its recipe.
@@ -1931,10 +1962,19 @@ export class ProductionOrdersService {
     const local = resolveLocalDateRange(range, timezone);
     const naive = resolveLocalDateOnlyRange(range, timezone);
 
+    // QUI-1013 fase 2: on Planta, a user assigned to plants only sees those
+    // plants; asking for another plant is a 403, not an empty day.
+    let accessWhere: Prisma.production_ordersWhereInput = {};
+    if (site === 'plant') {
+      const access = await resolvePlantAccess(this.plantAccessReader);
+      if (plant_id != null) assertPlantAccess(access, plant_id);
+      else accessWhere = plantAccessWhere(access);
+    }
+
     const dayWhere: Prisma.production_ordersWhereInput = {
       status: { not: 'cancelled' },
       // QUI-1013: a plant's production session only sees that plant's orders.
-      ...(plant_id != null && { plant_id }),
+      ...(plant_id != null ? { plant_id } : accessWhere),
       // Each screen sees only its own orders (Producción `kitchen`, Planta `plant`).
       ...(site && { AND: [productionSiteWhere(site)] }),
       OR: [

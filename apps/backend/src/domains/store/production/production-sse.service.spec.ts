@@ -54,6 +54,35 @@ describe('ProductionSseService (QUI-1002)', () => {
     expect(seen).toHaveLength(1);
   });
 
+  it('QUI-1013 r1: with a filter the stream only sends the accepted events (Planta, restricted user)', async () => {
+    const service = new ProductionSseService();
+    const req = { on: jest.fn() };
+    const seen: string[] = [];
+    const sub = service
+      .stream(1, req, Promise.resolve((p) => p.plant_id === 2))
+      .subscribe((e) => seen.push(e.data));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    service.onProductionOrderUpdated({ ...payload(1, 10), plant_id: 1 });
+    service.onProductionOrderUpdated({ ...payload(1, 11), plant_id: 2 });
+    service.onProductionOrderUpdated({ ...payload(1, 12), plant_id: null });
+
+    expect(seen.map((d) => JSON.parse(d).id)).toEqual([11]);
+    expect(req.on).toHaveBeenCalledWith('close', expect.any(Function));
+    sub.unsubscribe();
+  });
+
+  it('without a filter the stream sends every event of the store (Producción)', () => {
+    const service = new ProductionSseService();
+    const seen: string[] = [];
+    const sub = service.stream(1, { on: jest.fn() }).subscribe((e) => seen.push(e.data));
+    service.onProductionOrderUpdated({ ...payload(1, 10), plant_id: 1 });
+    service.onProductionOrderUpdated(payload(1, 11));
+    expect(seen).toHaveLength(2);
+    sub.unsubscribe();
+  });
+
   // QUI-949 — `payment-timeout-cleanup` (a cron of the worker) cancels the
   // production orders of an unpaid sale; the Producción / Planta tabs live in
   // the API process.
@@ -142,7 +171,28 @@ describe('ProductionSseService (QUI-1002)', () => {
       send({ store_id: '1', payload: payload(1, 12) });
       send({ store_id: 1, payload: null });
 
+      send({ store_id: 1, payload: { ...payload(1, 12), plant_id: '2' } });
+      send({ store_id: 1, payload: { ...payload(1, 12), plant_id: 0 } });
+
       expect(seen).toEqual([]);
+    });
+
+    it('QUI-1013 r1: the plant of an update survives the bus, so the Planta filter still applies', async () => {
+      const api = await startProcess('api');
+      const worker = await startProcess('worker');
+      const seen: unknown[] = [];
+      api.getOrCreate(1).subscribe((e) => seen.push(e));
+
+      worker.onProductionOrderUpdated({ ...payload(1, 13), plant_id: 2 });
+      worker.onProductionOrderUpdated({ ...payload(1, 14), plant_id: null });
+      worker.onProductionOrderUpdated(payload(1, 15));
+      await flushPromises();
+
+      expect(seen).toEqual([
+        { ...payload(1, 13), plant_id: 2 },
+        { ...payload(1, 14), plant_id: null },
+        payload(1, 15),
+      ]);
     });
   });
 });

@@ -8045,6 +8045,23 @@ export const ErrorCodes = {
     devMessage:
       'Es la planta por defecto: marca otra planta como «Planta por defecto» antes de desactivarla',
   },
+  // QUI-1013 fase 2 — personas con acceso a una planta.
+  MFG_PLANT_ACCESS_DENIED: {
+    code: 'MFG_PLANT_ACCESS_DENIED',
+    httpStatus: 403,
+    devMessage: 'No tienes acceso a esta planta: pide que te asignen a ella',
+  },
+  // QUI-1013 r1 — solo dueño/administrador asignan personas a una planta.
+  MFG_PLANT_USERS_FORBIDDEN: {
+    code: 'MFG_PLANT_USERS_FORBIDDEN',
+    httpStatus: 403,
+    devMessage: 'Solo el dueño o un administrador pueden asignar personas a una planta',
+  },
+  MFG_PLANT_INVALID_USER: {
+    code: 'MFG_PLANT_INVALID_USER',
+    httpStatus: 422,
+    devMessage: 'Solo puedes dar acceso a la planta a usuarios activos del equipo de la tienda',
+  },
 
   // ── Kitchen Fire (Restaurant Suite Fase D) ─────────────────────────
   KITCHEN_FIRE_ORDER_NOT_FOUND: {

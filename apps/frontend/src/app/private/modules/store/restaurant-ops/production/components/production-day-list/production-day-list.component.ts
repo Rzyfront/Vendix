@@ -567,6 +567,8 @@ export class ProductionDayListComponent {
   }
 
   constructor() {
+    // QUI-1013 r1: only Planta makes the operator choose the plant to start.
+    this.productionSession.useSite(this.apiScope === 'manufacturing' ? 'plant' : 'kitchen');
     this.destroyRef.onDestroy(() => this.pager.cancel());
     effect(() => {
       const date = this.date();

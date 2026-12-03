@@ -472,6 +472,7 @@ export class ScheduledOrderProductionService implements OnModuleInit {
           started_at: true,
           produced_at: true,
           estimated_minutes: true,
+          plant_id: true,
         },
         orderBy: { id: 'asc' },
       });

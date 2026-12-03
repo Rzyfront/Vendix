@@ -193,6 +193,13 @@ export const analyticsRoutes: Routes = [
                 (c) => c.IngredientConsumptionComponent,
               ),
           },
+          {
+            path: 'production-by-plant',
+            loadComponent: () =>
+              import('./pages/inventory/production-by-plant.component').then(
+                (c) => c.ProductionByPlantComponent,
+              ),
+          },
         ],
       },
       // Products Analytics (shell)

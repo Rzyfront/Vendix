@@ -205,6 +205,7 @@ model users {
   layaway_payments_received layaway_payments[] @relation("layaway_payment_received_by")
   // QUI-1013: plants this user is the manager of (optional).
   manufacturing_plants_managed manufacturing_plants[] @relation("manufacturing_plants_manager")
+  manufacturing_plant_access   manufacturing_plant_users[] @relation("manufacturing_plant_users_user")
 
   // Bank Reconciliation & Advanced Accounting
   bank_reconciliations_created      bank_reconciliations[]        @relation("bank_reconciliations_created_by")
@@ -1144,6 +1145,9 @@ model stores {
   cash_register_sessions  cash_register_sessions[]  @relation("cash_register_sessions_store")
   kds                     kds[]
   kds_sessions            kds_sessions[]            @relation("kds_sessions_store")
+  manufacturing_plant_users manufacturing_plant_users[] @relation("manufacturing_plant_users_store")
+  production_order_outputs  production_order_outputs[] @relation("production_order_outputs_store")
+  production_order_output_lines production_order_output_lines[] @relation("production_order_output_lines_store")
   production_sessions     production_sessions[]     @relation("production_sessions_store")
   cash_register_movements cash_register_movements[]
 
@@ -2585,6 +2589,7 @@ model products {
   recipe_items_as_component recipe_items[]         @relation("recipe_items_component_product")
   production_orders         production_orders[]
   production_order_lines    production_order_lines[] @relation("production_order_lines_component_product")
+  production_order_output_lines production_order_output_lines[] @relation("production_order_output_lines_component_product")
   menu_section_items        menu_section_items[]
   kitchen_ticket_items      kitchen_ticket_items[]
 
@@ -13926,6 +13931,7 @@ model production_orders {
   plant      manufacturing_plants? @relation(fields: [plant_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   production_session production_sessions? @relation(fields: [production_session_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   lines      production_order_lines[]
+  outputs    production_order_outputs[]
 
   @@unique([store_id, order_number])
   /// OJO: la unicidad REAL la impone un indice PARCIAL (`WHERE order_id IS NOT NULL`)
@@ -14017,9 +14023,81 @@ model manufacturing_plants {
   products_produced products[]           @relation("products_production_plant")
   production_sessions production_sessions[]
   pending_production_consumption inventory_transactions[] @relation("inventory_transactions_production_plant")
+  assigned_users     manufacturing_plant_users[]
+  production_outputs production_order_outputs[]
 
   @@unique([store_id, name])
   @@index([store_id, is_active])
+}
+
+/// QUI-1013 fase 2 — personas con acceso a una planta. Un usuario con al menos
+/// una fila solo ve y trabaja las órdenes y sesiones de SUS plantas; sin filas
+/// ve todas (comportamiento anterior). Dueño/administrador ve todas siempre.
+/// Se reemplaza el conjunto completo al guardar la planta; nunca se edita fila a fila.
+model manufacturing_plant_users {
+  id         Int       @id @default(autoincrement())
+  store_id   Int
+  plant_id   Int
+  user_id    Int
+  created_by Int?
+  created_at DateTime? @default(now()) @db.Timestamp(6)
+
+  store stores               @relation("manufacturing_plant_users_store", fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  plant manufacturing_plants @relation(fields: [plant_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  user  users                @relation("manufacturing_plant_users_user", fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([plant_id, user_id])
+  @@index([store_id, user_id])
+}
+
+/// QUI-1013 fase 2 — una fila por ENTREGA de una orden de producción (cada
+/// llamada a `complete()`, parcial o total), con su fecha real. Los reportes por
+/// planta suman estas filas por `produced_at`: una orden producida en noviembre
+/// y terminada en diciembre reparte su cantidad, costo y consumo en cada mes.
+/// Solo se insertan; nunca se editan. Órdenes producidas antes de que existiera
+/// la tabla no tienen filas: los reportes las imputan a su `produced_at`.
+model production_order_outputs {
+  id                  Int       @id @default(autoincrement())
+  store_id            Int
+  production_order_id Int
+  /// Planta de la orden al producir (NULL = orden sin planta).
+  plant_id            Int?
+  produced_qty        Decimal   @db.Decimal(12, 4)
+  /// Costo planificado de lo producido en esta entrega (planned_cost × qty / planned_qty).
+  standard_cost       Decimal?  @db.Decimal(14, 4)
+  /// Costo real consumido en esta entrega.
+  actual_cost         Decimal   @default(0) @db.Decimal(14, 4)
+  produced_at         DateTime  @db.Timestamp(6)
+  created_at          DateTime? @default(now()) @db.Timestamp(6)
+
+  store stores                @relation("production_order_outputs_store", fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  order production_orders     @relation(fields: [production_order_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  plant manufacturing_plants? @relation(fields: [plant_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  lines production_order_output_lines[]
+
+  @@index([store_id, produced_at])
+  @@index([production_order_id])
+}
+
+/// QUI-1013 fase 2 — insumo consumido en una entrega (`production_order_outputs`).
+/// Repite planta y fecha de la entrega para agrupar por planta e insumo en SQL.
+model production_order_output_lines {
+  id                   Int       @id @default(autoincrement())
+  store_id             Int
+  output_id            Int
+  plant_id             Int?
+  component_product_id Int
+  consumed_qty         Decimal   @db.Decimal(12, 4)
+  total_cost           Decimal   @default(0) @db.Decimal(14, 4)
+  produced_at          DateTime  @db.Timestamp(6)
+  created_at           DateTime? @default(now()) @db.Timestamp(6)
+
+  store             stores                   @relation("production_order_output_lines_store", fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  output            production_order_outputs @relation(fields: [output_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  component_product products                 @relation("production_order_output_lines_component_product", fields: [component_product_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([store_id, produced_at])
+  @@index([output_id])
 }
 
 enum production_session_status_enum {

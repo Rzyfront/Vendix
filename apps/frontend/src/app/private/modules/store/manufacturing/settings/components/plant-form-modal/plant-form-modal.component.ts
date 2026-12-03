@@ -18,16 +18,20 @@ import {
   IconComponent,
   InputComponent,
   ModalComponent,
+  MultiSelectorComponent,
+  MultiSelectorOption,
   SelectorComponent,
   SelectorOption,
   ToastService,
 } from '../../../../../../../shared/components/index';
 
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { ManufacturingPlant, ManufacturingPlantManager } from '../../../interfaces';
 import { ManufacturingPlantsService } from '../../../services';
 import {
   createPlantPayload,
   managerName,
+  PLANT_USER_ADMIN_ROLES,
   plantFormError,
   plantFormValue,
   PlantFormValue,
@@ -36,12 +40,21 @@ import {
 
 /**
  * QUI-1013 — create or edit a production plant: name, input location,
- * finished-goods location and an optional manager.
+ * finished-goods location, an optional manager and (QUI-1013 fase 2) the
+ * people with access to the plant.
  */
 @Component({
   selector: 'app-plant-form-modal',
   standalone: true,
-  imports: [ReactiveFormsModule, ModalComponent, InputComponent, SelectorComponent, ButtonComponent, IconComponent],
+  imports: [
+    ReactiveFormsModule,
+    ModalComponent,
+    InputComponent,
+    SelectorComponent,
+    MultiSelectorComponent,
+    ButtonComponent,
+    IconComponent,
+  ],
   template: `
     <app-modal
       [(isOpen)]="isOpen"
@@ -81,6 +94,19 @@ import {
           [options]="managerOptions()"
           [searchable]="true"
         />
+        @if (canAssignUsers()) {
+          <app-multi-selector
+            formControlName="user_ids"
+            label="Personas con acceso (opcional)"
+            placeholder="Todo el equipo"
+            helpText="Quien tenga plantas asignadas solo ve y trabaja las órdenes y sesiones de esas plantas. Sin asignar, ve todas. Dueño y administradores ven todas."
+            [options]="userOptions()"
+          />
+        } @else {
+          <p class="text-xs text-[var(--color-text-secondary)]">
+            Solo el dueño o un administrador pueden asignar personas a una planta.
+          </p>
+        }
       </form>
 
       <div slot="footer" class="flex flex-col-reverse md:flex-row md:justify-end gap-2">
@@ -105,6 +131,10 @@ export class PlantFormModalComponent {
   private readonly plantsService = inject(ManufacturingPlantsService);
   private readonly toastService = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly auth = inject(AuthFacade);
+
+  /** QUI-1013 r1: only owner/admin assign people (the backend enforces it too). */
+  readonly canAssignUsers = computed(() => this.auth.hasAnyRole([...PLANT_USER_ADMIN_ROLES]));
 
   readonly isOpen = model<boolean>(false);
   /** Plant to edit; `null` creates a new one. */
@@ -130,11 +160,24 @@ export class PlantFormModalComponent {
     return options;
   });
 
+  /** Team members for «Personas con acceso»; current ones stay listed beyond the first 50. */
+  readonly userOptions = computed<MultiSelectorOption[]>(() => {
+    const options: MultiSelectorOption[] = [];
+    const seen = new Set<number>();
+    for (const u of [...(this.plant()?.users ?? []), ...(this.managers() ?? [])]) {
+      if (seen.has(u.id)) continue;
+      seen.add(u.id);
+      options.push({ value: u.id, label: managerName(u) ?? `Usuario #${u.id}` });
+    }
+    return options;
+  });
+
   readonly form = this.fb.nonNullable.group({
     name: this.fb.nonNullable.control(''),
     input_location_id: this.fb.nonNullable.control<number | string | null>(null),
     output_location_id: this.fb.nonNullable.control<number | string | null>(null),
     manager_user_id: this.fb.nonNullable.control<number | string | null>(null),
+    user_ids: this.fb.nonNullable.control<(number | string)[]>([]),
   });
 
   constructor() {

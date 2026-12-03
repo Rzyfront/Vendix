@@ -7,6 +7,7 @@ import {
   sessionElapsedSeconds,
   sessionHeadline,
   sessionPlantPrefix,
+  sessionNeedsPlantPick,
   sessionStartPlantId,
   sessionSuppliesLabel,
 } from './production-session.util';
@@ -91,17 +92,40 @@ describe('production-session.util', () => {
     );
   });
 
-  it('the session starts in the picked plant, else the default plant; one plant needs no pick', () => {
+  it('QUI-1013 fase 2: with 2+ plants nothing is preselected; the pick wins; one plant needs no pick', () => {
     const plants = [
       { id: 1, name: 'Cocina', is_default: false },
       { id: 2, name: 'Panadería', is_default: true },
     ];
-    expect(sessionStartPlantId(plants, 2, null)).toBe(2);
-    expect(sessionStartPlantId(plants, 2, 1)).toBe(1);
-    // A pick that is no longer an active plant falls back to the default.
-    expect(sessionStartPlantId(plants, 2, 9)).toBe(2);
-    expect(sessionStartPlantId([{ id: 4, name: 'Única', is_default: true }], 4, null)).toBe(4);
-    expect(sessionStartPlantId([], null, null)).toBeNull();
+    expect(sessionStartPlantId(plants, null)).toBeNull();
+    expect(sessionNeedsPlantPick(plants, null)).toBe(true);
+    expect(sessionStartPlantId(plants, 1)).toBe(1);
+    expect(sessionNeedsPlantPick(plants, 1)).toBe(false);
+    // A pick that is no longer an active plant must be chosen again.
+    expect(sessionStartPlantId(plants, 9)).toBeNull();
+    const single = [{ id: 4, name: 'Única', is_default: true }];
+    expect(sessionStartPlantId(single, null)).toBe(4);
+    expect(sessionNeedsPlantPick(single, 4)).toBe(false);
+    expect(sessionStartPlantId([], null)).toBeNull();
+    expect(sessionNeedsPlantPick([], null)).toBe(false);
+  });
+
+  it('QUI-1013 r1: Producción de cocina never asks for the plant: default plant, as before', () => {
+    const plants = [
+      { id: 1, name: 'Cocina', is_default: false },
+      { id: 2, name: 'Panadería', is_default: true },
+    ];
+    expect(sessionStartPlantId(plants, null, 'kitchen', 2)).toBe(2);
+    expect(sessionNeedsPlantPick(plants, 2, 'kitchen')).toBe(false);
+    // The pick still wins in the kitchen.
+    expect(sessionStartPlantId(plants, 1, 'kitchen', 2)).toBe(1);
+    // Without a known default (or an inactive one), the first active plant.
+    expect(sessionStartPlantId(plants, null, 'kitchen', null)).toBe(1);
+    expect(sessionStartPlantId(plants, null, 'kitchen', 9)).toBe(1);
+    expect(sessionNeedsPlantPick(plants, null, 'kitchen')).toBe(false);
+    expect(sessionStartPlantId([], null, 'kitchen', null)).toBeNull();
+    // Planta, same plants: must choose.
+    expect(sessionNeedsPlantPick(plants, sessionStartPlantId(plants, null, 'plant', 2), 'plant')).toBe(true);
   });
 
   it('the active bar names the plant of the session', () => {
