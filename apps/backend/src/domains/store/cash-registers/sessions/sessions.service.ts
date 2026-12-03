@@ -56,6 +56,55 @@ const fromCents = (c: number): number => Math.round(c) / 100;
 const CASH_PAYMENT_METHOD = 'cash';
 
 /**
+ * QUI-920 — Órdenes pendientes de una sesión de caja.
+ *
+ * Una orden es pendiente si su ciclo operativo no terminó, o si terminó
+ * (`finished`/`delivered`) con saldo sin cobrar. Las anuladas
+ * (`cancelled`/`refunded`) nunca son pendientes, ni por saldo: cancelar es una
+ * forma válida de resolver una pendiente. El listado, el conteo y el cierre usan
+ * esta única definición para que la huella del cliente cuadre con la del cierre.
+ */
+const PENDING_TERMINAL_STATES: order_state_enum[] = [
+  order_state_enum.finished,
+  order_state_enum.delivered,
+  order_state_enum.cancelled,
+  order_state_enum.refunded,
+];
+const PENDING_VOID_STATES: order_state_enum[] = [
+  order_state_enum.cancelled,
+  order_state_enum.refunded,
+];
+
+const isVoidOrderState = (state: unknown): boolean =>
+  PENDING_VOID_STATES.includes(state as order_state_enum);
+
+function buildSessionPendingOrdersWhere(
+  store_id: number | undefined,
+  session_id: number,
+) {
+  return {
+    store_id,
+    origin_cash_session_id: session_id,
+    state: { notIn: PENDING_VOID_STATES },
+    OR: [
+      { state: { notIn: PENDING_TERMINAL_STATES } },
+      { remaining_balance: { gt: 0 } },
+      {
+        grand_total: { gt: 0 },
+        OR: [{ payment_form: { not: '2' } }, { payment_form: null }],
+        payments: {
+          none: {
+            state: {
+              in: ['succeeded', 'captured', 'partially_refunded', 'refunded'],
+            },
+          },
+        },
+      },
+    ],
+  };
+}
+
+/**
  * Referencia escrita por el cajero. Devuelve null si está vacía o es una
  * referencia interna del sistema (`refund:<id>`, `payment_cancelled`,
  * `order_cancelled`, `dispatch_route:...`).
@@ -537,34 +586,9 @@ export class SessionsService {
         );
       }
 
-      const terminal_states: order_state_enum[] = [
-        order_state_enum.finished,
-        order_state_enum.delivered,
-        order_state_enum.cancelled,
-        order_state_enum.refunded,
-      ];
-      const missing_payment_where = {
-        grand_total: { gt: 0 },
-        OR: [{ payment_form: { not: '2' } }, { payment_form: null }],
-        payments: {
-          none: {
-            state: {
-              in: ['succeeded', 'captured', 'partially_refunded', 'refunded'],
-            },
-          },
-        },
-      };
       const pending_orders = session.pending_orders_tracking_enabled
         ? await tx.orders.findMany({
-            where: {
-              store_id: context.store_id,
-              origin_cash_session_id: session_id,
-              OR: [
-                { state: { notIn: terminal_states } },
-                { remaining_balance: { gt: 0 } },
-                missing_payment_where,
-              ],
-            },
+            where: buildSessionPendingOrdersWhere(context.store_id, session_id),
             select: {
               id: true,
               order_number: true,
@@ -857,35 +881,11 @@ export class SessionsService {
       store_id: session.store_id,
       origin_cash_session_id: session.id,
     };
-    const terminal_states: order_state_enum[] = [
-      order_state_enum.finished,
-      order_state_enum.delivered,
-      order_state_enum.cancelled,
-      order_state_enum.refunded,
-    ];
     const operational_where = {
       ...ownership_where,
-      state: { notIn: terminal_states },
+      state: { notIn: PENDING_TERMINAL_STATES },
     };
-    const missing_payment_where = {
-      grand_total: { gt: 0 },
-      OR: [{ payment_form: { not: '2' } }, { payment_form: null }],
-      payments: {
-        none: {
-          state: {
-            in: ['succeeded', 'captured', 'partially_refunded', 'refunded'],
-          },
-        },
-      },
-    };
-    const where = {
-      ...ownership_where,
-      OR: [
-        { state: { notIn: terminal_states } },
-        { remaining_balance: { gt: 0 } },
-        missing_payment_where,
-      ],
-    };
+    const where = buildSessionPendingOrdersWhere(session.store_id, session.id);
     const [total, operational_count, rows, pending_snapshot_rows] = await Promise.all([
       this.prisma.orders.count({ where }),
       this.prisma.orders.count({ where: operational_where }),
@@ -931,10 +931,12 @@ export class SessionsService {
 
     const fingerprint = computePendingSessionFingerprint(pending_snapshot_rows);
     const effectiveBalance = (order: any) =>
-      Math.max(
-        Number(order.remaining_balance ?? 0),
-        getUnpaidBalanceForFinish(order),
-      );
+      isVoidOrderState(order.state)
+        ? 0
+        : Math.max(
+            Number(order.remaining_balance ?? 0),
+            getUnpaidBalanceForFinish(order),
+          );
     const balance_count = pending_snapshot_rows.filter(
       (order) => effectiveBalance(order) > 0.01,
     ).length;
@@ -946,7 +948,7 @@ export class SessionsService {
     const data = rows.map((order) => {
       const balance = Number(order.remaining_balance ?? 0);
       const payment_amount_due = effectiveBalance(order);
-      const operational = !terminal_states.includes(order.state);
+      const operational = !PENDING_TERMINAL_STATES.includes(order.state);
       const all_items_delivered = this.allOrderItemsDelivered(order.order_items);
       const version = order.updated_at?.toISOString?.() ?? null;
       const fingerprint = computePendingOrderFingerprint(order, version);
@@ -1402,6 +1404,7 @@ export class SessionsService {
               where: {
                 store_id: session.store_id,
                 origin_cash_session_id: session.id,
+                state: { notIn: PENDING_VOID_STATES },
                 remaining_balance: { gt: 0.01 },
               },
               select: { remaining_balance: true },
