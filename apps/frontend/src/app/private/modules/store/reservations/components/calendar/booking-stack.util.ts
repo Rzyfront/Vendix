@@ -131,13 +131,13 @@ export function layoutGroupColumn(items: GroupLayoutInput[], gap = 0): GroupLayo
     const wantedTop = pushed ? pushBottom + gap : item.top;
     const top = Math.max(Math.min(wantedTop, COLUMN_PERCENT - height), 0);
     boxes[index] = { top, height, displaced: top > item.top + LAYOUT_EPSILON };
-    // Un grupo desplazado no propaga toda su duración: solo el espacio que
-    // necesita para que su contenido se lea. Si no necesita más alto que su
-    // duración (una cita sencilla), no empuja a la siguiente — así un apilado
-    // al principio de la cadena no arrastra a todas las citas del día.
-    const overflows = item.requiredHeight > item.height + LAYOUT_EPSILON;
-    const propagates = overflows || item.requiredHeight > 0;
-    if (propagates) pushBottom = Math.max(pushBottom, top + height);
+    // Solo un apilado empuja a la siguiente cita, y lo hace hasta el fondo de
+    // sus filas, no hasta el final de su duración: una cita que empieza después
+    // de las filas no queda tapada y conserva su hora. Una cita sencilla
+    // (requiredHeight 0), aunque haya sido desplazada, no arrastra a nadie.
+    if (item.requiredHeight > 0) {
+      pushBottom = Math.max(pushBottom, top + Math.min(height, item.requiredHeight));
+    }
   }
   return boxes;
 }

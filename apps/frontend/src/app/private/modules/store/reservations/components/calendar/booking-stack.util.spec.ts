@@ -166,6 +166,22 @@ describe('booking-stack.util (QUI-971)', () => {
       expect(boxes[2]).toEqual({ top: 32.5, height: 5, displaced: true });
     });
 
+    it('a stack whose rows fit its duration does not drag a later booking', () => {
+      // 2 citas a las 09:00 (1 h) con filas que caben en su bloque, y una a las
+      // 09:30: las filas terminan antes, así que la de 09:30 no se mueve.
+      // Apilado de 09:00–10:00 cuyo contenido (filas) mide menos que su bloque:
+      // el fondo de las filas queda por encima de la cita de 09:30.
+      const boxes = layoutGroupColumn(
+        [
+          { top: 10, height: 20, requiredHeight: 6 },
+          { top: 18, height: 5, requiredHeight: 0 },
+        ],
+        0.5,
+      );
+      expect(boxes[0]).toEqual({ top: 10, height: 20, displaced: false });
+      expect(boxes[1]).toEqual({ top: 18, height: 5, displaced: false });
+    });
+
     it('a displaced single booking does not drag every later booking (P1-A r2)', () => {
       // Día 07:00–19:00 (720 min), en porcentaje:
       // 3 a las 09:00 (40 min) que necesitan el doble de alto para sus filas,
