@@ -1,0 +1,271 @@
+import { Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { FormsModule } from '@angular/forms';
+import { Router } from '@angular/router';
+import {
+  CardComponent,
+  EmptyStateComponent,
+  InputComponent,
+  ItemListCardConfig,
+  PaginationComponent,
+  ResponsiveDataViewComponent,
+  SelectorComponent,
+  StickyHeaderComponent,
+  TableAction,
+  TableColumn,
+  ToastService,
+} from '../../../../shared/components/index';
+import type { SelectorOption } from '../../../../shared/components/selector/selector.component';
+import { CurrencyFormatService } from '../../../../shared/pipes/currency';
+import { PartnerDocumentsService } from '../services/partner-documents.service';
+import { PartnerMerchantsService } from '../services/partner-merchants.service';
+import type {
+  MerchantListItem,
+  PartnerDocument,
+  PartnerDocumentFilters,
+} from '../interfaces/partner.interface';
+import { formatCutoff } from '../merchants/merchant-status.util';
+import {
+  DIAN_STATUS_BADGE,
+  DIAN_STATUS_LABEL,
+  DIAN_STATUS_OPTIONS,
+  DOCUMENT_TYPE_LABEL,
+  DOCUMENT_TYPE_OPTIONS,
+} from './document-labels.util';
+
+export type DocumentRow = PartnerDocument & {
+  type_text: string;
+  dian_key: string;
+  dian_text: string;
+  date_text: string;
+  total_text: string;
+  number_text: string;
+};
+
+const ALL: SelectorOption = { value: '', label: 'Todos' };
+
+/**
+ * «Documentos» (S17, H12): what every comercio emitted through the API, with
+ * filters by comercio, type, DIAN status and dates. Read only: no counter
+ * (H1) and no accounting (H12). Test-key documents are simulated and never
+ * stored, so this list is production only (P26 = A).
+ */
+@Component({
+  selector: 'app-partner-documents-page',
+  standalone: true,
+  imports: [
+    FormsModule,
+    StickyHeaderComponent,
+    CardComponent,
+    SelectorComponent,
+    InputComponent,
+    ResponsiveDataViewComponent,
+    PaginationComponent,
+    EmptyStateComponent,
+  ],
+  template: `
+    <div class="w-full overflow-x-hidden">
+      <app-sticky-header
+        title="Documentos"
+        subtitle="Lo que tus comercios emitieron ante la DIAN"
+        icon="file-text"
+      />
+
+      <div class="space-y-4 p-2 md:p-4">
+        <app-card [responsive]="true" overflow="visible">
+          <div class="grid gap-3 md:grid-cols-5" data-testid="documents-filters">
+            <app-selector
+              label="Comercio"
+              [options]="merchantOptions()"
+              [value]="filters().store_id ?? ''"
+              [searchable]="true"
+              (valueChange)="setFilter('store_id', $event ? +$event : null)"
+            />
+            <app-selector
+              label="Tipo"
+              [options]="typeOptions"
+              [value]="filters().invoice_type ?? ''"
+              (valueChange)="setFilter('invoice_type', $event ? '' + $event : null)"
+            />
+            <app-selector
+              label="Estado DIAN"
+              [options]="dianOptions"
+              [value]="filters().dian_status ?? ''"
+              (valueChange)="setFilter('dian_status', $event ? '' + $event : null)"
+            />
+            <app-input
+              type="date"
+              label="Desde"
+              [ngModel]="filters().date_from ?? ''"
+              (ngModelChange)="setFilter('date_from', $event || null)"
+            />
+            <app-input
+              type="date"
+              label="Hasta"
+              [ngModel]="filters().date_to ?? ''"
+              (ngModelChange)="setFilter('date_to', $event || null)"
+            />
+          </div>
+        </app-card>
+
+        <app-card [responsive]="true" [padding]="false">
+          @if (!loading() && rows().length === 0) {
+            <app-empty-state
+              icon="file-text"
+              title="Sin documentos"
+              description="Cuando tus comercios emitan por la API, sus documentos aparecen aquí."
+              [showActionButton]="false"
+            />
+          } @else {
+            <div class="px-2 pb-2 pt-3 md:p-4">
+              <app-responsive-data-view
+                [data]="rows()"
+                [columns]="columns"
+                [cardConfig]="cardConfig"
+                [actions]="actions"
+                [loading]="loading()"
+                emptyMessage="Sin documentos"
+                emptyIcon="file-text"
+                (rowClick)="open($event)"
+              />
+              <app-pagination
+                [currentPage]="filters().page"
+                [totalPages]="totalPages()"
+                [total]="totalItems()"
+                [limit]="filters().limit"
+                (pageChange)="onPageChange($event)"
+              />
+            </div>
+          }
+        </app-card>
+      </div>
+    </div>
+  `,
+})
+export class PartnerDocumentsPageComponent implements OnInit {
+  private readonly documents = inject(PartnerDocumentsService);
+  private readonly merchants = inject(PartnerMerchantsService);
+  private readonly currency = inject(CurrencyFormatService);
+  private readonly router = inject(Router);
+  private readonly toast = inject(ToastService);
+  private readonly destroyRef = inject(DestroyRef);
+
+  readonly items = signal<PartnerDocument[]>([]);
+  readonly merchantList = signal<MerchantListItem[]>([]);
+  readonly loading = signal(false);
+  readonly totalItems = signal(0);
+  readonly filters = signal<PartnerDocumentFilters>({ page: 1, limit: 10 });
+
+  readonly typeOptions = [ALL, ...DOCUMENT_TYPE_OPTIONS];
+  readonly dianOptions = [ALL, ...DIAN_STATUS_OPTIONS];
+  readonly merchantOptions = computed<SelectorOption[]>(() => [
+    ALL,
+    ...this.merchantList().map((m) => ({ value: m.id, label: m.name })),
+  ]);
+  readonly totalPages = computed(() => Math.ceil(this.totalItems() / this.filters().limit) || 1);
+
+  readonly rows = computed<DocumentRow[]>(() =>
+    this.items().map((d) => ({
+      ...d,
+      type_text: DOCUMENT_TYPE_LABEL[d.invoice_type] ?? d.invoice_type,
+      dian_key: DIAN_STATUS_BADGE[d.dian_status] ?? 'inactive',
+      dian_text: DIAN_STATUS_LABEL[d.dian_status] ?? d.dian_status,
+      date_text: formatCutoff(d.issue_date),
+      total_text: this.currency.format(d.total_amount),
+      number_text: d.number || '—',
+    })),
+  );
+
+  readonly columns: TableColumn[] = [
+    { key: 'date_text', label: 'Fecha', priority: 2, width: '160px' },
+    { key: 'store_name', label: 'Comercio', priority: 1, defaultValue: '—' },
+    { key: 'type_text', label: 'Tipo', priority: 2 },
+    { key: 'number_text', label: 'Número', priority: 1, width: '140px' },
+    {
+      key: 'dian_key',
+      label: 'Estado DIAN',
+      priority: 1,
+      width: '130px',
+      badge: true,
+      badgeConfig: { type: 'status' },
+      transform: (_v: unknown, row?: DocumentRow) => row?.dian_text ?? '',
+    },
+    { key: 'total_text', label: 'Total', priority: 1, width: '140px' },
+  ];
+
+  readonly cardConfig: ItemListCardConfig = {
+    titleKey: 'number_text',
+    subtitleKey: 'store_name',
+    avatarFallbackIcon: 'file-text',
+    avatarShape: 'square',
+    badgeKey: 'dian_status',
+    badgeConfig: {
+      type: 'custom',
+      size: 'sm',
+      colorMap: {
+        pending: '#d97706',
+        accepted: '#16a34a',
+        rejected: '#dc2626',
+        error: '#dc2626',
+        not_applicable: '#6b7280',
+      },
+    },
+    badgeTransform: (value: string) => DIAN_STATUS_LABEL[value] ?? value,
+    detailKeys: [
+      { key: 'type_text', label: 'Tipo', icon: 'file' },
+      { key: 'date_text', label: 'Fecha', icon: 'calendar' },
+      { key: 'total_text', label: 'Total', icon: 'banknote' },
+    ],
+  };
+
+  readonly actions: TableAction[] = [
+    { label: 'Ver detalle', icon: 'eye', variant: 'info', action: (row: DocumentRow) => this.open(row) },
+  ];
+
+  ngOnInit(): void {
+    this.currency.loadCurrency();
+    this.merchants
+      .list({ q: '', page: 1, limit: 100 })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({ next: (res) => this.merchantList.set(res.data ?? []), error: () => undefined });
+    this.load();
+  }
+
+  setFilter<K extends 'store_id' | 'invoice_type' | 'dian_status' | 'date_from' | 'date_to'>(
+    key: K,
+    value: PartnerDocumentFilters[K] | null,
+  ): void {
+    if ((this.filters()[key] ?? null) === (value ?? null)) return;
+    this.filters.update((f) => ({ ...f, [key]: value, page: 1 }));
+    this.load();
+  }
+
+  onPageChange(page: number): void {
+    this.filters.update((f) => ({ ...f, page }));
+    this.load();
+  }
+
+  open(row: PartnerDocument): void {
+    void this.router.navigate(['/admin/documents', row.id]);
+  }
+
+  load(): void {
+    this.loading.set(true);
+    this.documents
+      .list(this.filters())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          this.items.set(res.data ?? []);
+          this.totalItems.set(res.meta?.total ?? res.data?.length ?? 0);
+          this.loading.set(false);
+        },
+        error: (err) => {
+          this.items.set([]);
+          this.totalItems.set(0);
+          this.loading.set(false);
+          this.toast.error(err?.error?.message || 'No se pudieron cargar los documentos');
+        },
+      });
+  }
+}
