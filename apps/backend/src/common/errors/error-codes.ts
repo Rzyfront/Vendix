@@ -57,6 +57,7 @@ export const ErrorCodes = {
   API_KEY_ACTING_USER_INVALID: { code: 'API_KEY_ACTING_USER_INVALID', httpStatus: 400, devMessage: 'El usuario con el que actúa la API key no pertenece a esta tienda.' },
   API_KEY_RATE_LIMITED: { code: 'API_KEY_RATE_LIMITED', httpStatus: 429, devMessage: 'Demasiadas solicitudes con esta API key. Intenta de nuevo en un minuto.' },
   API_KEY_ENVIRONMENT_INVALID: { code: 'API_KEY_ENVIRONMENT_INVALID', httpStatus: 400, devMessage: 'El ambiente de la API key debe ser test o live.' },
+  API_KEY_STORE_OFFBOARDED: { code: 'API_KEY_STORE_OFFBOARDED', httpStatus: 409, devMessage: 'Este comercio fue dado de baja: ya no se le pueden crear llaves.' },
   API_KEY_PARTNER_PANEL_ONLY: { code: 'API_KEY_PARTNER_PANEL_ONLY', httpStatus: 403, devMessage: 'Las llaves fiscales y las llaves de prueba solo se administran desde el panel de aliado.' },
   // API pública de facturación /api/v1 (factura y notas, F-B). Códigos estables: el contrato es público.
   API_V1_VALIDATION: { code: 'API_V1_VALIDATION', httpStatus: 422, devMessage: 'La solicitud tiene campos inválidos. Revisa details.fields.' },

@@ -161,6 +161,8 @@ export interface PartnerDocumentFilters {
 export interface MerchantOffboarding {
   store_id: number;
   cancel_at: string | null;
+  /** Set once the partner offboarded the comercio: it no longer emits nor gets new keys. */
+  offboarded_at: string | null;
   auto_renew: boolean | null;
   subscription_state: string | null;
   active_keys: number;

@@ -79,6 +79,12 @@ const TAX_REGIME_LABEL: Record<string, string> = {
 
       @if (merchant(); as m) {
         <div class="space-y-4 p-2 md:p-4">
+          @if (offboarded()) {
+            <app-alert-banner variant="info" icon="archive" data-testid="merchant-offboarded-notice">
+              Comercio dado de baja: ya no emite, sus llaves están revocadas y no se renueva.
+              Sus documentos se conservan y puedes descargarlos en ZIP.
+            </app-alert-banner>
+          }
           @if (payNotice()) {
             <app-alert-banner variant="warning" icon="alert-triangle" data-testid="merchant-pay-notice">
               {{ payNotice() }}
@@ -114,7 +120,11 @@ const TAX_REGIME_LABEL: Record<string, string> = {
                   <p class="font-medium text-text-primary" data-testid="merchant-cutoff">{{ cutoff() }}</p>
                 </div>
                 <p class="text-text-secondary">Emisión ilimitada: sin tope de documentos.</p>
-                @if (status().tone === 'warning') {
+                @if (offboarded()) {
+                  <p class="text-text-secondary" data-testid="merchant-subscription-offboarded">
+                    Dado de baja: la suscripción no se renueva y no hay pagos pendientes por hacer.
+                  </p>
+                } @else if (status().tone === 'warning') {
                   <p class="text-text-secondary">
                     Estamos esperando la confirmación del pago. Actualiza en unos minutos; si no lo terminaste, reintenta el pago.
                   </p>
@@ -129,7 +139,7 @@ const TAX_REGIME_LABEL: Record<string, string> = {
                     </app-button>
                     <app-button variant="outline" size="sm" (clicked)="load()">Actualizar</app-button>
                   </div>
-                } @else if (canPay() && !offboarding()?.cancel_at) {
+                } @else if (canPay()) {
                   <app-button
                     variant="primary"
                     size="sm"
@@ -152,22 +162,31 @@ const TAX_REGIME_LABEL: Record<string, string> = {
                   Las llaves con las que el sistema del comercio emite por la API. Las de prueba
                   solo devuelven documentos simulados, sin validez fiscal.
                 </p>
-                <app-button
-                  variant="outline"
-                  size="sm"
-                  data-testid="merchant-keys-link"
-                  (clicked)="openKeys()"
-                >
-                  Ver llaves
-                </app-button>
+                @if (offboarded()) {
+                  <p class="font-medium text-text-primary" data-testid="merchant-keys-offboarded">
+                    Comercio dado de baja: sus llaves quedaron revocadas y no se pueden crear nuevas.
+                  </p>
+                } @else {
+                  <app-button
+                    variant="outline"
+                    size="sm"
+                    data-testid="merchant-keys-link"
+                    (clicked)="openKeys()"
+                  >
+                    Ver llaves
+                  </app-button>
+                }
               </div>
             </app-card>
 
             <app-card title="Documentos y baja">
               <div class="space-y-3 text-sm" data-testid="merchant-offboarding">
-                @if (offboarding()?.cancel_at; as cancelAt) {
+                @if (offboarded()) {
                   <p class="font-medium text-text-primary" data-testid="merchant-offboarded">
-                    Dado de baja: no se renueva. Su periodo pagado termina el {{ formatDate(cancelAt) }}.
+                    Dado de baja el {{ formatDate(offboarding()!.offboarded_at!) }}: no se renueva y ya no emite.
+                    @if (offboarding()?.cancel_at; as cancelAt) {
+                      Su periodo pagado termina el {{ formatDate(cancelAt) }}.
+                    }
                   </p>
                 }
                 <p class="text-text-secondary">
@@ -229,13 +248,13 @@ export class PartnerMerchantDetailPageComponent implements OnInit {
   readonly offboarding = signal<MerchantOffboarding | null>(null);
   readonly offboardSaving = signal(false);
   readonly zipLoading = signal(false);
-  /** Already offboarded (cancellation scheduled and no active key) → nothing left to do. */
-  readonly canOffboard = computed(() => {
-    const o = this.offboarding();
-    if (!o) return true;
-    const renews = !!o.subscription_state && o.subscription_state !== 'cancelled' && !o.cancel_at;
-    return o.active_keys > 0 || renews;
-  });
+  /**
+   * The partner offboarded this comercio (C6, S19): it no longer emits, so the
+   * ficha drops every pay/renew action and the keys link, and says so.
+   */
+  readonly offboarded = computed(() => !!this.offboarding()?.offboarded_at);
+  /** Already offboarded → nothing left to do. */
+  readonly canOffboard = computed(() => !this.offboarded());
 
   readonly status = computed(() => {
     const m = this.merchant();
@@ -257,12 +276,13 @@ export class PartnerMerchantDetailPageComponent implements OnInit {
   /** K9: not paid → it cannot emit yet. */
   readonly payNotice = computed(() => {
     const m = this.merchant();
-    if (!m || !m.requires_payment) return null;
+    if (!m || !m.requires_payment || this.offboarded()) return null;
     const tone = this.status().tone;
     return tone === 'pending' || tone === 'warning' ? PAY_TO_EMIT_NOTICE : null;
   });
   /** K6: 7 days or less to the cut-off (or already past it). */
   readonly expiry = computed(() => {
+    if (this.offboarded()) return null;
     const sub = this.merchant()?.subscription;
     return expiryNotice(sub?.state, sub?.current_period_end);
   });
@@ -275,6 +295,7 @@ export class PartnerMerchantDetailPageComponent implements OnInit {
    * paid comercio gets no pay action until its cut-off (DECISIONES.md).
    */
   readonly canPay = computed(() => {
+    if (this.offboarded()) return false;
     const tone = this.status().tone;
     return tone === 'pending' || tone === 'error';
   });
@@ -370,7 +391,8 @@ export class PartnerMerchantDetailPageComponent implements OnInit {
           a.href = url;
           a.download = `documentos-${this.merchant()?.slug || this.id}.zip`;
           a.click();
-          URL.revokeObjectURL(url);
+          // Revoking right after click() can cut the download in Safari/Firefox.
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
         },
         error: () => {
           this.zipLoading.set(false);

@@ -55,11 +55,19 @@ function fakeStore() {
     }),
   };
   const order: string[] = [];
+  /** Stores offboarded by their API partner (`api_partner_store_offboardings`). */
+  const offboarded = new Set<number>();
   const prisma: any = { store_api_keys: table };
-  prisma.$queryRaw = jest.fn(async (strings: TemplateStringsArray) => {
-    order.push(`lock:${strings.join('?')}`);
-    return [{ id: 10 }];
-  });
+  prisma.$queryRaw = jest.fn(
+    async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const sql = strings.join('?');
+      order.push(`lock:${sql}`);
+      if (sql.includes('api_partner_store_offboardings')) {
+        return offboarded.has(values[0] as number) ? [{ '?column?': 1 }] : [];
+      }
+      return [{ id: 10 }];
+    },
+  );
   prisma.$transaction = jest.fn(async (fn: any) => {
     order.push('tx:begin');
     const r = await fn(prisma);
@@ -83,7 +91,7 @@ function fakeStore() {
     rows.push(r);
     return pick(r, select);
   });
-  return { rows, order, prisma };
+  return { rows, order, prisma, offboarded };
 }
 
 function build() {
@@ -194,10 +202,36 @@ describe('StoreApiKeysService', () => {
       expect.stringMatching(
         /^lock:.*FROM stores WHERE id = \? FOR NO KEY UPDATE/s,
       ),
+      expect.stringMatching(/^lock:.*FROM api_partner_store_offboardings/s),
       'count',
       'insert',
       'tx:commit',
     ]);
+  });
+
+  it('a comercio offboarded by its API partner gets no new key (C6, S19)', async () => {
+    const { svc, rows, offboarded, order } = build();
+    offboarded.add(10);
+    const err = await failure(
+      svc.createFor(
+        { store_id: 10, organization_id: 1, user_id: 3 },
+        { name: 'nueva', scopes: ['fiscal:documents:write'] } as any,
+        NOW,
+      ),
+    );
+    expect(err.getResponse()).toMatchObject({
+      error_code: 'API_KEY_STORE_OFFBOARDED',
+    });
+    expect(err.getStatus()).toBe(409);
+    expect(order).not.toContain('insert');
+    expect(rows).toHaveLength(0);
+  });
+
+  it('a store that was not offboarded still creates keys, even if another one was', async () => {
+    const { svc, rows, offboarded } = build();
+    offboarded.add(99);
+    await svc.create({ name: 'a', scopes: ['workflows:read'] }, NOW);
+    expect(rows).toHaveLength(1);
   });
 
   it('at the cap nothing is inserted (the refusal happens inside the locked transaction)', async () => {

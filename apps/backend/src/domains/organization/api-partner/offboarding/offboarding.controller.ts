@@ -2,6 +2,7 @@ import {
   Controller,
   Get,
   HttpCode,
+  Logger,
   Param,
   ParseIntPipe,
   Post,
@@ -22,6 +23,8 @@ import { ApiPartnerOffboardingService } from './offboarding.service';
 @Controller('organization/api-partner/merchants/:storeId')
 @UseGuards(PermissionsGuard)
 export class ApiPartnerOffboardingController {
+  private readonly logger = new Logger(ApiPartnerOffboardingController.name);
+
   constructor(
     private readonly offboarding: ApiPartnerOffboardingService,
     private readonly responseService: ResponseService,
@@ -44,15 +47,25 @@ export class ApiPartnerOffboardingController {
     );
   }
 
+  /**
+   * Streams the ZIP straight to the response (never built in memory). The
+   * ownership check runs first, so a 403/404 is still a normal JSON error.
+   */
   @Get('documents.zip')
   @Permissions('organization:invoicing:read')
   async documentsZip(
     @Param('storeId', ParseIntPipe) storeId: number,
     @Res() res: Response,
   ): Promise<void> {
-    const zip = await this.offboarding.documentsZip(storeId);
+    const target = await this.offboarding.documentsZipTarget(storeId);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', `attachment; filename="${zip.filename}"`);
-    res.send(zip.buffer);
+    res.setHeader('Content-Disposition', `attachment; filename="${target.filename}"`);
+    try {
+      await this.offboarding.writeDocumentsZip(target, res);
+    } catch (err) {
+      // Headers and part of the ZIP may already be out: the response was
+      // destroyed, so the client sees a cut download instead of a bad file.
+      this.logger.error(`ZIP del comercio ${storeId} interrumpido: ${(err as Error)?.message ?? err}`);
+    }
   }
 }

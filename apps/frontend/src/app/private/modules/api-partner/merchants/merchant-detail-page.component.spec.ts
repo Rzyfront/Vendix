@@ -47,7 +47,7 @@ describe('PartnerMerchantDetailPageComponent', () => {
   let service: jasmine.SpyObj<PartnerMerchantsService>;
   let offboarding: jasmine.SpyObj<PartnerOffboardingService>;
   let dialog: jasmine.SpyObj<DialogService>;
-  const ACTIVE_STATUS = { store_id: 11, cancel_at: null, auto_renew: true, subscription_state: 'active', active_keys: 2 };
+  const ACTIVE_STATUS = { store_id: 11, cancel_at: null, offboarded_at: null, auto_renew: true, subscription_state: 'active', active_keys: 2 };
 
   function render(data: MerchantDetail | { status: number }, status: any = ACTIVE_STATUS) {
     offboarding = jasmine.createSpyObj('PartnerOffboardingService', ['status', 'offboard', 'documentsZip']);
@@ -198,7 +198,7 @@ describe('PartnerMerchantDetailPageComponent', () => {
     );
     expect(q(fixture.nativeElement, 'merchant-offboard')).not.toBeNull();
     offboarding.offboard.and.returnValue(
-      of({ success: true, data: { store_id: 11, cancel_at: end, auto_renew: false, subscription_state: 'active', active_keys: 0, keys_revoked: 2 } }),
+      of({ success: true, data: { store_id: 11, cancel_at: end, offboarded_at: new Date().toISOString(), auto_renew: false, subscription_state: 'active', active_keys: 0, keys_revoked: 2 } }),
     );
     await fixture.componentInstance.offboard();
     fixture.detectChanges();
@@ -210,6 +210,42 @@ describe('PartnerMerchantDetailPageComponent', () => {
     expect(q(el, 'merchant-offboard')).toBeNull();
     expect(q(el, 'merchant-pay-button')).toBeNull();
     expect(q(el, 'merchant-zip')).not.toBeNull();
+    // Coherent notice: no «sigue pagado y emitiendo», no keys link.
+    expect(q(el, 'merchant-offboarded-notice')?.textContent).toContain('ya no emite');
+    expect(q(el, 'merchant-renew-later')).toBeNull();
+    expect(el.textContent).not.toContain('sigue pagado y emitiendo');
+    expect(q(el, 'merchant-keys-link')).toBeNull();
+    expect(q(el, 'merchant-keys-offboarded')?.textContent).toContain('no se pueden crear nuevas');
+  });
+
+  it('offboarded without a paid period (pending payment): no «Dar de baja», no «Pagar», baja notice', () => {
+    const fixture = render(merchant(sub('pending_payment', null), true), {
+      store_id: 11,
+      cancel_at: null,
+      offboarded_at: '2026-12-03T15:00:00Z',
+      auto_renew: true,
+      subscription_state: 'pending_payment',
+      active_keys: 0,
+    });
+    const el: HTMLElement = fixture.nativeElement;
+    expect(q(el, 'merchant-offboard')).toBeNull();
+    expect(q(el, 'merchant-pay-button')).toBeNull();
+    expect(q(el, 'merchant-retry-pay-button')).toBeNull();
+    expect(q(el, 'merchant-pay-notice')).toBeNull();
+    expect(q(el, 'merchant-offboarded-notice')).not.toBeNull();
+    expect(q(el, 'merchant-offboarded')?.textContent).toContain('Dado de baja');
+    expect(q(el, 'merchant-subscription-offboarded')).not.toBeNull();
+    expect(q(el, 'merchant-keys-link')).toBeNull();
+  });
+
+  it('a comercio that was not offboarded keeps «Ver llaves», «Dar de baja» and no baja notice', () => {
+    const end = new Date(Date.now() + 30 * DAY).toISOString();
+    const fixture = render(merchant(sub('active', end), false));
+    const el: HTMLElement = fixture.nativeElement;
+    expect(q(el, 'merchant-keys-link')).not.toBeNull();
+    expect(q(el, 'merchant-offboard')).not.toBeNull();
+    expect(q(el, 'merchant-offboarded-notice')).toBeNull();
+    expect(q(el, 'merchant-renew-later')).not.toBeNull();
   });
 
   it('cancelling the confirmation does nothing', async () => {
@@ -225,9 +261,18 @@ describe('PartnerMerchantDetailPageComponent', () => {
     spyOn(URL, 'createObjectURL').and.returnValue('blob:zip');
     spyOn(URL, 'revokeObjectURL');
     spyOn(HTMLAnchorElement.prototype, 'click');
-    fixture.componentInstance.downloadZip();
-    expect(offboarding.documentsZip).toHaveBeenCalledWith(11);
-    expect(HTMLAnchorElement.prototype.click).toHaveBeenCalled();
+    jasmine.clock().install();
+    try {
+      fixture.componentInstance.downloadZip();
+      expect(offboarding.documentsZip).toHaveBeenCalledWith(11);
+      expect(HTMLAnchorElement.prototype.click).toHaveBeenCalled();
+      // Revoked later, not right after click() (Safari/Firefox cut the download).
+      expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+      jasmine.clock().tick(1000);
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:zip');
+    } finally {
+      jasmine.clock().uninstall();
+    }
   });
 
   it('shows no AI', () => {
