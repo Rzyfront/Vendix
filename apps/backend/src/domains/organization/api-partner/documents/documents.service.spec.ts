@@ -16,7 +16,15 @@ describe('ApiPartnerDocumentsService', () => {
     { id: 1, organization_id: PARTNER_ORG, store_id: 5, status: 'accepted', invoice_type: 'sales_invoice', dian_status: 'accepted', invoice_number: 'SETP-1', total_amount: '119000', issue_date: new Date('2027-12-01T15:00:00Z'), pdf_url: 'org/10/invoices/1.pdf', xml_document: '<Invoice/>', store: { id: 5, name: 'Panadería Sol' } },
     { id: 2, organization_id: PARTNER_ORG, store_id: 6, status: 'sent', invoice_type: 'credit_note', dian_status: 'pending', invoice_number: 'NC-1', total_amount: '50000', issue_date: new Date('2027-12-02T15:00:00Z'), pdf_url: null, xml_document: null, store: { id: 6, name: 'Ferretería Luna' } },
     { id: 3, organization_id: PARTNER_ORG, store_id: 5, status: 'draft', invoice_type: 'sales_invoice', dian_status: 'not_applicable', invoice_number: null, total_amount: '1', issue_date: new Date('2027-12-02T15:00:00Z'), store: { id: 5, name: 'Panadería Sol' } },
+    // 23:00 of Dec 1 in Bogotá (04:00Z of Dec 2): edge of the civil day.
+    { id: 5, organization_id: PARTNER_ORG, store_id: 8, status: 'accepted', invoice_type: 'sales_invoice', dian_status: 'accepted', invoice_number: 'SETP-9', total_amount: '1000', issue_date: new Date('2027-12-02T04:00:00Z'), store: { id: 8, name: 'Tienda Madrid' } },
     { id: 4, organization_id: OTHER_ORG, store_id: 7, status: 'accepted', invoice_type: 'sales_invoice', dian_status: 'accepted', invoice_number: 'X-1', total_amount: '1000', issue_date: new Date('2027-12-01T15:00:00Z'), pdf_url: 'org/99/x.pdf', xml_document: '<Invoice/>', store: { id: 7, name: 'Ajeno' } },
+  ];
+
+  const stores = [
+    { id: 5, organization_id: PARTNER_ORG, timezone: 'America/Bogota' },
+    { id: 6, organization_id: PARTNER_ORG, timezone: null },
+    { id: 8, organization_id: PARTNER_ORG, timezone: 'Europe/Madrid' },
   ];
 
   /** Tiny in-memory evaluator of the `where` clauses this service builds. */
@@ -51,6 +59,9 @@ describe('ApiPartnerDocumentsService', () => {
         count: jest.fn(async ({ where }: any) => invoices.filter((r) => matches(r, where)).length),
         findFirst: jest.fn(async ({ where }: any) => invoices.find((r) => matches(r, where)) ?? null),
       },
+      stores: {
+        findFirst: jest.fn(async ({ where }: any) => stores.find((r) => matches(r, where)) ?? null),
+      },
     };
     const prisma: any = {
       organizations: {
@@ -66,8 +77,8 @@ describe('ApiPartnerDocumentsService', () => {
 
   it('lists the emitted documents of every comercio of the organization, drafts excluded', async () => {
     const result = await service.list({});
-    expect(result.data.map((d) => d.id)).toEqual([1, 2]);
-    expect(result.total).toBe(2);
+    expect(result.data.map((d) => d.id)).toEqual([1, 2, 5]);
+    expect(result.total).toBe(3);
     expect(result.data[0]).toEqual(
       expect.objectContaining({ store_name: 'Panadería Sol', number: 'SETP-1', total_amount: 119000 }),
     );
@@ -87,8 +98,28 @@ describe('ApiPartnerDocumentsService', () => {
   it('filters by comercio, type, DIAN status and dates (Colombia days)', async () => {
     expect((await service.list({ store_id: 6 })).data.map((d) => d.id)).toEqual([2]);
     expect((await service.list({ invoice_type: 'credit_note' })).data.map((d) => d.id)).toEqual([2]);
-    expect((await service.list({ dian_status: 'accepted' })).data.map((d) => d.id)).toEqual([1]);
+    expect((await service.list({ dian_status: 'accepted' })).data.map((d) => d.id)).toEqual([1, 5]);
     expect((await service.list({ date_from: '2027-12-02', date_to: '2027-12-02' })).data.map((d) => d.id)).toEqual([2]);
+  });
+
+  it('date bounds are whole civil days, inclusive, in America/Bogota across comercios', async () => {
+    // 04:00Z of Dec 2 is still Dec 1 in Bogotá.
+    expect((await service.list({ date_to: '2027-12-01' })).data.map((d) => d.id)).toEqual([1, 5]);
+    expect((await service.list({ date_from: '2027-12-02' })).data.map((d) => d.id)).toEqual([2]);
+    const where = db.invoices.findMany.mock.calls.at(-1)[0].where;
+    expect(where.issue_date.gte.toISOString()).toBe('2027-12-02T05:00:00.000Z');
+    await service.list({ date_to: '2027-12-02' });
+    expect(db.invoices.findMany.mock.calls.at(-1)[0].where.issue_date.lte.toISOString()).toBe('2027-12-03T04:59:59.999Z');
+  });
+
+  it('filtered to one comercio, the dates follow that store timezone', async () => {
+    // 04:00Z of Dec 2 is 05:00 of Dec 2 in Madrid.
+    expect((await service.list({ store_id: 8, date_from: '2027-12-02', date_to: '2027-12-02' })).data.map((d) => d.id)).toEqual([5]);
+    expect(db.stores.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 8, organization_id: PARTNER_ORG } }),
+    );
+    // A store without its own timezone falls back to America/Bogota.
+    expect((await service.list({ store_id: 6, date_from: '2027-12-02', date_to: '2027-12-02' })).data.map((d) => d.id)).toEqual([2]);
   });
 
   it('detail with DIAN response flags, PDF signed URL and raw XML', async () => {

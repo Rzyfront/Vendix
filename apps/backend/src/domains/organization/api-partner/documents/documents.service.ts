@@ -3,14 +3,16 @@ import { OrganizationPrismaService } from '../../../../prisma/services/organizat
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { S3Service } from '@common/services/s3.service';
+import {
+  DEFAULT_STORE_TIMEZONE,
+  resolveTimezoneCascade,
+  zonedWallClockToUtc,
+} from '@common/utils/store-timezone.util';
 import { ListPartnerDocumentsQueryDto } from './dto/documents.dto';
 
 // Same literal as the merchants service: the generated client may not carry
 // the `API_PARTNER` enum value yet.
 const API_PARTNER = 'API_PARTNER';
-
-/** Comercios are Colombian: date filters are whole days in Colombia time. */
-const COLOMBIA_OFFSET = '-05:00';
 
 const LIST_SELECT = {
   id: true,
@@ -67,16 +69,16 @@ export class ApiPartnerDocumentsService {
     if (query.store_id) where.store_id = query.store_id;
     if (query.invoice_type) where.invoice_type = query.invoice_type;
     if (query.dian_status) where.dian_status = query.dian_status;
+    const db = this.prisma.withoutScope() as any;
     const issueDate: Record<string, Date> = {};
-    if (query.date_from) {
-      issueDate.gte = new Date(`${query.date_from}T00:00:00.000${COLOMBIA_OFFSET}`);
-    }
-    if (query.date_to) {
-      issueDate.lte = new Date(`${query.date_to}T23:59:59.999${COLOMBIA_OFFSET}`);
+    if (query.date_from || query.date_to) {
+      const tz = await this.filterTimezone(db, organizationId, query.store_id);
+      // Whole civil days, both ends inclusive, in the comercio's timezone.
+      if (query.date_from) issueDate.gte = civilDayBound(query.date_from, tz, 'start');
+      if (query.date_to) issueDate.lte = civilDayBound(query.date_to, tz, 'end');
     }
     if (Object.keys(issueDate).length) where.issue_date = issueDate;
 
-    const db = this.prisma.withoutScope() as any;
     const [rows, total] = await Promise.all([
       db.invoices.findMany({
         where,
@@ -161,6 +163,25 @@ export class ApiPartnerDocumentsService {
     return (row.invoice_number ?? '').replace(/[^A-Za-z0-9_-]/g, '') || `documento-${row.id}`;
   }
 
+  /**
+   * Timezone of the date filter. Filtered to one comercio: that store's
+   * timezone (column, via the shared cascade). Across several comercios there
+   * is no single store timezone, so the platform default applies: the partner's
+   * comercios are Colombian (`America/Bogota`).
+   */
+  private async filterTimezone(
+    db: any,
+    organizationId: number,
+    storeId?: number,
+  ): Promise<string> {
+    if (!storeId) return DEFAULT_STORE_TIMEZONE;
+    const store = await db.stores.findFirst({
+      where: { id: storeId, organization_id: organizationId },
+      select: { timezone: true },
+    });
+    return resolveTimezoneCascade(store?.timezone);
+  }
+
   private async requirePartnerOrganization(): Promise<number> {
     const organizationId = RequestContextService.getOrganizationId();
     if (!organizationId) {
@@ -175,4 +196,12 @@ export class ApiPartnerDocumentsService {
     }
     return organizationId;
   }
+}
+
+/** UTC instant of the first or last millisecond of a `YYYY-MM-DD` civil day in `tz`. */
+function civilDayBound(date: string, tz: string, edge: 'start' | 'end'): Date {
+  const [year, month, day] = date.split('-').map(Number);
+  return edge === 'start'
+    ? zonedWallClockToUtc(year, month, day, 0, 0, 0, 0, tz)
+    : zonedWallClockToUtc(year, month, day, 23, 59, 59, 999, tz);
 }

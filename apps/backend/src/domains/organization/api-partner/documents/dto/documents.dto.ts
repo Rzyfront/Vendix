@@ -38,12 +38,12 @@ export class ListPartnerDocumentsQueryDto {
   @IsIn(PARTNER_DIAN_STATUSES as unknown as string[])
   dian_status?: (typeof PARTNER_DIAN_STATUSES)[number];
 
-  /** `YYYY-MM-DD`, Colombia time, inclusive. */
+  /** `YYYY-MM-DD`, inclusive civil day in the comercio timezone (America/Bogota across comercios). */
   @IsOptional()
   @Matches(DATE)
   date_from?: string;
 
-  /** `YYYY-MM-DD`, Colombia time, inclusive. */
+  /** `YYYY-MM-DD`, inclusive civil day in the comercio timezone (America/Bogota across comercios). */
   @IsOptional()
   @Matches(DATE)
   date_to?: string;
