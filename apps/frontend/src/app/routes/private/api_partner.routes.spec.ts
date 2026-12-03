@@ -6,6 +6,7 @@ import { onboardingGuard } from '../../core/guards/onboarding.guard';
 import { ADMIN_LAYOUT_CONFIG_KEY } from '../../private/layouts/organization-admin/organization-admin-layout.component';
 import { API_PARTNER_LAYOUT } from '../../private/modules/api-partner/api-partner-layout.config';
 import { AuthFacade } from '../../core/store/auth/auth.facade';
+import { PartnerKeysPageComponent } from '../../private/modules/api-partner/partner-keys/keys-page.component';
 
 /** S18 — the partner app (API_PARTNER_ADMIN) on the organization layout. */
 describe('apiPartnerRoutes', () => {
@@ -34,6 +35,11 @@ describe('apiPartnerRoutes', () => {
   it('the ficha of a comercio and the link of the expiry e-mail (A7)', () => {
     expect(child('merchants/:id')?.loadComponent).toBeDefined();
     expect(child('subscriptions/stores/:id')?.redirectTo).toBe('merchants/:id');
+  });
+
+  it('«Llaves» loads the keys page', async () => {
+    const component: any = await child('keys')!.loadComponent!();
+    expect(component).toBe(PartnerKeysPageComponent);
   });
 
   it('«Cuenta» shows the account without AI', async () => {

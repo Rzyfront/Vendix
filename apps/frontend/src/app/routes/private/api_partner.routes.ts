@@ -55,8 +55,8 @@ export const apiPartnerRoutes: Routes = [
         path: 'keys',
         loadComponent: () =>
           import(
-            '../../shared/components/under-construction/under-construction.component'
-          ).then((c) => c.UnderConstructionComponent),
+            '../../private/modules/api-partner/partner-keys/keys-page.component'
+          ).then((c) => c.PartnerKeysPageComponent),
       },
       {
         path: 'documents',
