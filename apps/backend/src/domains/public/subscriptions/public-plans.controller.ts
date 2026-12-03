@@ -1,8 +1,20 @@
-import { Controller, Get, HttpCode, HttpStatus, Logger } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Logger,
+  Param,
+  ParseIntPipe,
+} from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { Public } from '../../../common/decorators/public.decorator';
 import { ResponseService, SuccessResponse } from '@common/responses';
-import { PublicPlansService, PublicPlanDto } from './public-plans.service';
+import {
+  PublicPlansService,
+  PublicPlanDto,
+  PublicPlanTermsDto,
+} from './public-plans.service';
 
 /**
  * 📦 PublicPlansController
@@ -44,6 +56,26 @@ export class PublicPlansController {
     return this.responseService.success(
       plans,
       'Subscription plans retrieved successfully',
+    );
+  }
+
+  /**
+   * GET /api/public/plans/:id/terms
+   *
+   * Términos y versión de un plan activo y público (solo lectura). Los usa el
+   * onboarding del aliado para mostrarlos antes de aceptarlos.
+   */
+  @Public()
+  @Throttle({ default: { limit: 100, ttl: 60000 } })
+  @Get(':id/terms')
+  @HttpCode(HttpStatus.OK)
+  async findTerms(
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<SuccessResponse<PublicPlanTermsDto>> {
+    const terms = await this.publicPlansService.findTerms(id);
+    return this.responseService.success(
+      terms,
+      'Plan terms retrieved successfully',
     );
   }
 }

@@ -1,3 +1,4 @@
+import { NotFoundException } from '@nestjs/common';
 import { PublicPlansService } from './public-plans.service';
 
 describe('PublicPlansService', () => {
@@ -297,6 +298,53 @@ describe('PublicPlansService', () => {
     it('returns [] for null / undefined feature_matrix', async () => {
       expect(await featuresOf(null)).toEqual([]);
       expect(await featuresOf(undefined)).toEqual([]);
+    });
+  });
+
+  describe('findTerms (términos del plan para el onboarding del aliado)', () => {
+    beforeEach(() => {
+      prisma.subscription_plans.findFirst = jest.fn();
+    });
+
+    it('devuelve texto y versión de un plan activo y público', async () => {
+      prisma.subscription_plans.findFirst.mockResolvedValue({
+        terms_text: 'Texto del plan',
+        terms_version: 4,
+      });
+
+      await expect(service.findTerms(9)).resolves.toEqual({
+        terms_text: 'Texto del plan',
+        terms_version: 4,
+      });
+      expect(prisma.subscription_plans.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            id: 9,
+            state: 'active',
+            archived_at: null,
+            resellable: true,
+            is_promotional: false,
+          }),
+        }),
+      );
+    });
+
+    it('plan sin texto -> terms_text null', async () => {
+      prisma.subscription_plans.findFirst.mockResolvedValue({
+        terms_text: '   ',
+        terms_version: 0,
+      });
+
+      await expect(service.findTerms(9)).resolves.toEqual({
+        terms_text: null,
+        terms_version: 0,
+      });
+    });
+
+    it('plan inexistente o no público -> 404', async () => {
+      prisma.subscription_plans.findFirst.mockResolvedValue(null);
+
+      await expect(service.findTerms(9)).rejects.toThrow(NotFoundException);
     });
   });
 });
