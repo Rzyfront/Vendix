@@ -86,7 +86,10 @@ import { ProductImageSourceModalComponent } from '../../components/product-image
 import { ProductImageAiEnhanceModalComponent } from '../../components/product-image-ai-enhance-modal.component';
 import { AdjustmentCreateModalComponent } from '../../../inventory/operations/components/adjustment-create-modal.component';
 import { InventoryService } from '../../../inventory/services/inventory.service';
-import { ProductReservationsComponent } from '../../components/product-reservations/product-reservations.component';
+import {
+  ProductReservationsComponent,
+  resolveReservedIndicator,
+} from '../../components/product-reservations/product-reservations.component';
 import {
   BatchCreateAdjustmentsRequest,
   PreselectedProduct,
@@ -1703,6 +1706,8 @@ export class ProductCreatePageComponent {
   isStockDetailsOpen = false;
   isReleasingReservations = false;
   private readonly reservationsPanel = viewChild(ProductReservationsComponent);
+  /** QUI-575 — read-model reserved total (null until loaded or on error). */
+  readonly reservationsReadTotal = signal<number | null>(null);
   categoryOptions: MultiSelectorOption[] = [];
   brandOptions: SelectorOption[] = [];
   // F4 — Gate "no responsable de IVA". Fuente cruda de categorías (para
@@ -4466,6 +4471,18 @@ export class ProductCreatePageComponent {
     );
   }
 
+  /**
+   * QUI-575 — número del indicador «Reservado»: el mismo total del read model
+   * que muestran la mini sección y el modal de reservas; mientras carga o si
+   * falla, cae al total de stock_levels.
+   */
+  get reservedIndicatorTotal(): number {
+    return resolveReservedIndicator(
+      this.reservationsReadTotal(),
+      this.totalStockReserved,
+    );
+  }
+
   /** Ubicaciones con stock activo (al menos 1 unidad) */
   get activeLocationCount(): number {
     return (this.product?.stock_levels || []).filter(
@@ -4595,11 +4612,11 @@ export class ProductCreatePageComponent {
   }
 
   async releaseReservations(): Promise<void> {
-    if (!this.product?.id || this.totalStockReserved === 0) return;
+    if (!this.product?.id || this.reservedIndicatorTotal === 0) return;
 
     const confirmed = await this.dialogService.confirm({
       title: 'Liberar Reservas',
-      message: `Se liberarán ${this.totalStockReserved} unidades reservadas de este producto. Las reservas activas serán canceladas y el stock quedará disponible nuevamente.`,
+      message: `Se liberarán ${this.reservedIndicatorTotal} unidades reservadas de este producto. Las reservas activas serán canceladas y el stock quedará disponible nuevamente.`,
       confirmText: 'Liberar Reservas',
       cancelText: 'Cancelar',
       confirmVariant: 'danger',

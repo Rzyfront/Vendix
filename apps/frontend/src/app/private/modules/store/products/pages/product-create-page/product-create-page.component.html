@@ -2628,12 +2628,12 @@
                     <div class="flex items-center gap-2">
                       <span
                         class="text-xl font-bold"
-                        [class.text-amber-600]="totalStockReserved > 0"
-                        [class.text-text-muted]="totalStockReserved === 0"
+                        [class.text-amber-600]="reservedIndicatorTotal > 0"
+                        [class.text-text-muted]="reservedIndicatorTotal === 0"
                       >
-                        {{ totalStockReserved }}
+                        {{ reservedIndicatorTotal }}
                       </span>
-                      @if (totalStockReserved > 0) {
+                      @if (reservedIndicatorTotal > 0) {
                         <button
                           type="button"
                           (click)="releaseReservations()"
@@ -2676,6 +2676,7 @@
                 <app-product-reservations
                   [productId]="product?.id ?? null"
                   (changed)="onReservationsChanged()"
+                  (totalChange)="reservationsReadTotal.set($event)"
                 />
                 @if (!isService) {
                 <div class="mt-2 p-2.5 bg-surface rounded-lg border border-border flex items-center justify-between text-xs">
@@ -4140,9 +4141,9 @@
         </p>
         <div class="flex items-center justify-between">
           <p class="text-2xl font-bold text-text-primary">
-            {{ totalStockReserved }}
+            {{ reservedIndicatorTotal }}
           </p>
-          @if (totalStockReserved > 0) {
+          @if (reservedIndicatorTotal > 0) {
             <button
               type="button"
               (click)="releaseReservations()"

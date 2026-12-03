@@ -12,7 +12,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import {
   ButtonComponent,
   DialogService,
@@ -42,6 +42,25 @@ const TYPE_LABELS: Record<ProductReservationRefType, string> = {
   layaway: 'Separado',
   dispatch_note: 'Remisión',
 };
+
+/** Detail route per reservation type (verified in store_admin.routes.ts). */
+const REFERENCE_ROUTES: Partial<Record<ProductReservationRefType, string>> = {
+  order: '/admin/orders',
+  layaway: '/admin/orders/layaway',
+  dispatch_note: '/admin/orders/dispatch-notes',
+};
+
+/**
+ * QUI-575 — single source for the product "Reservado" indicator: the
+ * read-model total (same number as the mini section and the modal footer)
+ * when it is loaded, otherwise the stock_levels fallback.
+ */
+export function resolveReservedIndicator(
+  readModelTotal: number | null,
+  stockLevelsReserved: number,
+): number {
+  return readModelTotal ?? stockLevelsReserved;
+}
 
 const EMPTY_SUMMARY: ProductReservationsSummary = {
   total_quantity: 0,
@@ -87,6 +106,16 @@ const EMPTY_SUMMARY: ProductReservationsSummary = {
       </div>
     }
 
+    @if (loadError(); as error) {
+      <p
+        class="mt-2 text-xs text-text-muted flex items-center gap-1.5"
+        data-testid="product-reservations-error"
+      >
+        <app-icon name="alert-circle" size="12"></app-icon>
+        <span>No se pudo cargar el detalle de reservas: {{ error }}</span>
+      </p>
+    }
+
     <app-modal
       [(isOpen)]="isOpen"
       title="Reservas activas"
@@ -97,14 +126,22 @@ const EMPTY_SUMMARY: ProductReservationsSummary = {
       <p class="text-xs text-text-secondary mb-3">
         Liberar una reserva quita su protección: las unidades vuelven a estar
         disponibles para otra venta. La orden no se cancela; si se culmina
-        después, igual descontará el stock.
+        después, igual descontará el stock. Si la orden aún es borrador o no
+        está pagada, al promoverla o cobrarla el sistema vuelve a reservar lo
+        que falte.
       </p>
+      @if (loadError(); as error) {
+        <p class="text-xs text-destructive mb-3" data-testid="product-reservations-modal-error">
+          No se pudo cargar el detalle de reservas: {{ error }}
+        </p>
+      }
 
       <app-responsive-data-view
         [data]="rows()"
         [columns]="columns()"
         [cardConfig]="cardConfig"
         [actions]="actions"
+        [mobileActions]="mobileActions"
         [loading]="loading()"
         emptyMessage="Este producto no tiene reservas activas"
         emptyIcon="inbox"
@@ -137,10 +174,10 @@ const EMPTY_SUMMARY: ProductReservationsSummary = {
     </app-modal>
 
     <ng-template #referenceCell let-row>
-      @if (row.reserved_for_type === 'order') {
+      @if (referenceRoute(row); as route) {
         <a
           class="font-semibold text-primary-600 hover:underline"
-          [routerLink]="['/admin/orders', row.reserved_for_id]"
+          [routerLink]="route"
         >
           {{ referenceLabel(row) }}
         </a>
@@ -156,11 +193,20 @@ export class ProductReservationsComponent {
   private readonly toastService = inject(ToastService);
   private readonly settings = inject(StoreSettingsFacade);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly router = inject(Router);
+  /** Monotonic id of the latest load; older answers are ignored. */
+  private loadSeq = 0;
 
   /** Product whose reservations (all variants included) are listed. */
   readonly productId = input<number | null>(null);
   /** Emitted after any release so the parent refreshes its stock numbers. */
   readonly changed = output<void>();
+  /**
+   * Read-model total (summary.total_quantity) so the parent's "Reservado"
+   * indicator shows the same number as this section and the modal.
+   * Emits null when it is unknown (no product or the load failed).
+   */
+  readonly totalChange = output<number | null>();
 
   readonly isOpen = signal(false);
   readonly loading = signal(false);
@@ -168,6 +214,8 @@ export class ProductReservationsComponent {
   readonly summary = signal<ProductReservationsSummary>(EMPTY_SUMMARY);
   readonly releasingId = signal<number | null>(null);
   readonly releasingAll = signal(false);
+  /** Error of the last by-product load (null when it loaded fine). */
+  readonly loadError = signal<string | null>(null);
 
   private readonly timezone = computed(() => this.settings.timezone());
   private readonly referenceCell =
@@ -252,16 +300,28 @@ export class ProductReservationsComponent {
     ],
   };
 
-  readonly actions: TableAction[] = [
+  private readonly releaseAction: TableAction = {
+    label: 'Liberar reserva',
+    icon: 'unlock',
+    variant: 'danger',
+    action: (row: ProductReservationRow) => void this.releaseOne(row),
+    // Only order reservations are released one by one (see backend).
+    show: (row: ProductReservationRow) => row.reserved_for_type === 'order',
+    disabled: () => this.releasingId() !== null || this.releasingAll(),
+  };
+
+  readonly actions: TableAction[] = [this.releaseAction];
+
+  /** Mobile cards cannot render the reference link, so they get an action. */
+  readonly mobileActions: TableAction[] = [
     {
-      label: 'Liberar reserva',
-      icon: 'unlock',
-      variant: 'danger',
-      action: (row: ProductReservationRow) => void this.releaseOne(row),
-      // Only order reservations are released one by one (see backend).
-      show: (row: ProductReservationRow) => row.reserved_for_type === 'order',
-      disabled: () => this.releasingId() !== null || this.releasingAll(),
+      label: 'Ver documento',
+      icon: 'external-link',
+      variant: 'secondary',
+      action: (row: ProductReservationRow) => this.openReference(row),
+      show: (row: ProductReservationRow) => this.referenceRoute(row) !== null,
     },
+    this.releaseAction,
   ];
 
   constructor() {
@@ -269,10 +329,16 @@ export class ProductReservationsComponent {
       const id = this.productId();
       untracked(() => {
         if (id) {
+          // New product: the parent falls back to stock_levels until loaded.
+          this.totalChange.emit(null);
           this.load(id);
         } else {
+          this.loadSeq++;
           this.rows.set([]);
           this.summary.set(EMPTY_SUMMARY);
+          this.loading.set(false);
+          this.loadError.set(null);
+          this.totalChange.emit(null);
         }
       });
     });
@@ -288,6 +354,17 @@ export class ProductReservationsComponent {
   reload(): void {
     const id = this.productId();
     if (id) this.load(id);
+  }
+
+  /** Detail route of the reservation's document, or null when it has none. */
+  referenceRoute(row: ProductReservationRow): (string | number)[] | null {
+    const base = REFERENCE_ROUTES[row.reserved_for_type];
+    return base ? [base, row.reserved_for_id] : null;
+  }
+
+  openReference(row: ProductReservationRow): void {
+    const route = this.referenceRoute(row);
+    if (route) void this.router.navigate(route);
   }
 
   referenceLabel(row: ProductReservationRow): string {
@@ -318,7 +395,10 @@ export class ProductReservationsComponent {
         'Quedarán disponibles para otras ventas. La orden NO se cancela: si se ' +
         'culmina después, igual descontará estas unidades del inventario. Si para ' +
         'entonces no hay stock suficiente, la entrega se bloqueará por falta de ' +
-        'stock o, si la tienda permite sobreventa, el inventario quedará en negativo.',
+        'stock o, si la tienda permite sobreventa, el inventario quedará en negativo. ' +
+        'Si la orden aún es borrador o no está pagada, al promoverla o cobrarla el ' +
+        'sistema vuelve a reservar lo que falte; si ya no hay stock, ese paso ' +
+        'puede fallar.',
       confirmText: 'Liberar reserva',
       cancelText: 'Cancelar',
       confirmVariant: 'danger',
@@ -389,20 +469,33 @@ export class ProductReservationsComponent {
   }
 
   private load(productId: number): void {
+    const seq = ++this.loadSeq;
     this.loading.set(true);
+    // A late answer of an older load (or another product) is ignored; the
+    // newest load, or the productId reset, owns `loading`.
+    const isStale = () =>
+      seq !== this.loadSeq || this.productId() !== productId;
     this.inventoryService
       .getProductReservations(productId)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => {
-          // Ignore a late answer for a product the input already moved away from.
-          if (this.productId() !== productId) return;
+          if (isStale()) return;
+          const summary = response.data?.summary ?? EMPTY_SUMMARY;
           this.rows.set(response.data?.rows ?? []);
-          this.summary.set(response.data?.summary ?? EMPTY_SUMMARY);
+          this.summary.set(summary);
+          this.loadError.set(null);
           this.loading.set(false);
+          this.totalChange.emit(summary.total_quantity);
         },
-        error: () => {
+        error: (message: string) => {
+          if (isStale()) return;
+          // Drop stale rows so the modal never shows outdated reservations.
+          this.rows.set([]);
+          this.summary.set(EMPTY_SUMMARY);
+          this.loadError.set(message || 'error desconocido');
           this.loading.set(false);
+          this.totalChange.emit(null);
         },
       });
   }

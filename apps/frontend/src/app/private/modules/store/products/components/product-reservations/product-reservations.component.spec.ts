@@ -1,9 +1,13 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { Router } from '@angular/router';
+import { Subject, of, throwError } from 'rxjs';
 
-import { ProductReservationsComponent } from './product-reservations.component';
+import {
+  ProductReservationsComponent,
+  resolveReservedIndicator,
+} from './product-reservations.component';
 import { InventoryService } from '../../../inventory/services/inventory.service';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { DialogService, ToastService } from '../../../../../../shared/components';
@@ -150,6 +154,9 @@ describe('ProductReservationsComponent (QUI-575)', () => {
     expect(message).toContain('La orden NO se cancela');
     expect(message).toContain('igual descontará estas unidades del inventario');
     expect(message).not.toContain('no se consumirá');
+    expect(message).toContain(
+      'Si la orden aún es borrador o no está pagada, al promoverla o cobrarla el sistema vuelve a reservar lo que falte',
+    );
     expect(inventory.releaseReservation).toHaveBeenCalledOnceWith(1);
     expect(fixture.componentInstance.summary().total_quantity).toBe(7);
     expect(text(fixture, 'product-reservations-summary')).toContain(
@@ -221,5 +228,83 @@ describe('ProductReservationsComponent (QUI-575)', () => {
       .columns()
       .find((c) => c.key === 'expires_at')!;
     expect(expiresColumn.transform!(null, A)).toBe('Sin vencimiento');
+  });
+  it('el indicador «Reservado» de la página muestra el mismo total que la mini sección y el modal', async () => {
+    inventory.getProductReservations.and.returnValue(
+      of({ success: true, data: result([A, B, C]) } as any),
+    );
+    const fixture = TestBed.createComponent(ProductReservationsComponent);
+    const totals: (number | null)[] = [];
+    fixture.componentInstance.totalChange.subscribe((t) => totals.push(t));
+    fixture.componentRef.setInput('productId', 100);
+    await settle(fixture);
+    fixture.componentInstance.openDetail();
+    await settle(fixture);
+
+    // stock_levels.quantity_reserved desfasado (7) frente a las filas reales (9).
+    const indicator = resolveReservedIndicator(totals[totals.length - 1], 7);
+    expect(indicator).toBe(9);
+    expect(text(fixture, 'product-reservations-summary')).toContain(`Tienes ${indicator} unidades`);
+    expect(text(fixture, 'product-reservations-total')).toContain(`${indicator} unidades`);
+    // Mientras carga (null) el indicador conserva el respaldo de stock_levels.
+    expect(resolveReservedIndicator(null, 7)).toBe(7);
+  });
+
+  it('links por tipo: orden, separado y remisión enlazan su detalle; la tarjeta móvil también', async () => {
+    const layaway = row({ id: 5, reserved_for_type: 'layaway', reserved_for_id: 41 });
+    const dispatch = row({ id: 6, reserved_for_type: 'dispatch_note', reserved_for_id: 51 });
+    const transfer = row({ id: 7, reserved_for_type: 'transfer', reserved_for_id: 61 });
+    const fixture = await mount([A, layaway, dispatch, transfer]);
+    const cmp = fixture.componentInstance;
+
+    expect(cmp.referenceRoute(A)).toEqual(['/admin/orders', 11]);
+    expect(cmp.referenceRoute(layaway)).toEqual(['/admin/orders/layaway', 41]);
+    expect(cmp.referenceRoute(dispatch)).toEqual(['/admin/orders/dispatch-notes', 51]);
+    expect(cmp.referenceRoute(transfer)).toBeNull();
+
+    const view = cmp.mobileActions.find((a) => a.label === 'Ver documento')!;
+    expect(view.show!(layaway)).toBeTrue();
+    expect(view.show!(transfer)).toBeFalse();
+    const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+    view.action(dispatch);
+    expect(navigate).toHaveBeenCalledWith(['/admin/orders/dispatch-notes', 51]);
+    expect(cmp.mobileActions.some((a) => a.label === 'Liberar reserva')).toBeTrue();
+  });
+
+  it('si by-product falla, avisa en línea, limpia las filas viejas y el indicador vuelve al respaldo', async () => {
+    const fixture = await mount([A, B]);
+    const totals: (number | null)[] = [];
+    fixture.componentInstance.totalChange.subscribe((t) => totals.push(t));
+    inventory.getProductReservations.and.returnValue(
+      throwError(() => 'No tienes permisos'),
+    );
+
+    fixture.componentInstance.openDetail();
+    await settle(fixture);
+
+    const cmp = fixture.componentInstance;
+    expect(cmp.rows()).toEqual([]);
+    expect(cmp.loading()).toBeFalse();
+    expect(text(fixture, 'product-reservations-error')).toContain(
+      'No se pudo cargar el detalle de reservas: No tienes permisos',
+    );
+    expect(totals).toEqual([null]);
+  });
+
+  it('una respuesta tardía de otro producto no deja «loading» en true ni pisa las filas', async () => {
+    const late = new Subject<any>();
+    inventory.getProductReservations.and.returnValue(late.asObservable());
+    const fixture = TestBed.createComponent(ProductReservationsComponent);
+    fixture.componentRef.setInput('productId', 100);
+    await settle(fixture);
+    expect(fixture.componentInstance.loading()).toBeTrue();
+
+    fixture.componentRef.setInput('productId', null);
+    await settle(fixture);
+    late.next({ success: true, data: result([A]) });
+    await settle(fixture);
+
+    expect(fixture.componentInstance.loading()).toBeFalse();
+    expect(fixture.componentInstance.rows()).toEqual([]);
   });
 });
