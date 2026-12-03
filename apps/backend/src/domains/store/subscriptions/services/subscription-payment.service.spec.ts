@@ -2005,15 +2005,23 @@ describe('SubscriptionPaymentService', () => {
       expect((service as any).legacyInlineTokenAllowed()).toBe(false);
     });
 
-    it("chargeInvoice with legacy PM + WOMPI_RECURRENT_ENFORCE='true' throws PAYMENT_METHOD_NOT_MIGRATED", async () => {
+    // Since the renewal-eligibility contract (develop), enforce mode filters
+    // legacy PMs out before charge() sees them: the inline token is never
+    // sent and charge() takes the no-PM path (the caller uses the widget).
+    // The old expectation (a PAYMENT_METHOD_NOT_MIGRATED throw) is no longer
+    // reachable through the env flag; the gate itself is still covered by
+    // "legacy PM under flag=false → throws PAYMENT_METHOD_NOT_MIGRATED".
+    it("chargeInvoice with legacy PM + WOMPI_RECURRENT_ENFORCE='true' never charges the legacy token", async () => {
       process.env.WOMPI_RECURRENT_ENFORCE = 'true';
 
       const legacyPm = {
         id: 4242,
         store_subscription_id: 200,
+        type: 'card',
         provider: 'wompi',
         provider_token: 'tok_legacy',
         provider_payment_source_id: null,
+        cof_registered_at: null,
         state: 'active',
         is_default: true,
         consecutive_failures: 0,
@@ -2027,13 +2035,23 @@ describe('SubscriptionPaymentService', () => {
       prismaMock.subscription_payment_methods.findFirst.mockResolvedValue(
         legacyPm,
       );
+      prismaMock.subscription_payments.create.mockResolvedValue({ id: 970 });
+      prismaMock.subscription_payments.update.mockResolvedValue({
+        id: 970,
+        state: 'failed',
+      });
+      wompiProcessorMock.processPayment.mockResolvedValue({
+        success: false,
+        message: 'paymentMethod required',
+      });
 
-      await expect(service.charge(500)).rejects.toBeInstanceOf(
-        VendixHttpException,
-      );
-      // Pre-create throw — no payment row, no processor call.
-      expect(wompiProcessorMock.processPayment).not.toHaveBeenCalled();
-      expect(prismaMock.subscription_payments.create).not.toHaveBeenCalled();
+      await service.charge(500);
+
+      for (const [arg] of wompiProcessorMock.processPayment.mock.calls) {
+        expect(arg.metadata.paymentMethod).toBeUndefined();
+        expect(arg.metadata.use_legacy_inline_token).toBeUndefined();
+        expect(arg.metadata.saved_payment_method_id).toBeUndefined();
+      }
     });
   });
 

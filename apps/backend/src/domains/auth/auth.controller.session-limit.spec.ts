@@ -47,6 +47,7 @@ describe('AuthController — tope de sesiones (QUI-1093)', () => {
     {} as any,
     {} as any,
     responseService as any,
+    {} as any,
   );
   const request = {
     get: () => 'Mozilla/5.0 Chrome/120',

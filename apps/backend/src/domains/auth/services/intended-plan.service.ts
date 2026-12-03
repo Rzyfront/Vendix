@@ -1,5 +1,5 @@
-import { Injectable } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { BadRequestException, Injectable } from '@nestjs/common';
+import { Prisma, store_subscription_state_enum } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 
 /** The plan chosen on the landing is remembered for 7 days. */
@@ -42,6 +42,80 @@ export function buildIntendedPlan(
   };
 }
 
+/** Looks up one plan matching `where` (a bound `subscription_plans.findFirst`). */
+export type PlanLookup = (
+  where: Prisma.subscription_plansWhereInput,
+) => Promise<{ code: string } | null>;
+
+/**
+ * Resolves the plan the browser sent (code or numeric id) to an ACTIVE plan
+ * and returns its canonical code. The frontend is never trusted: an unknown,
+ * draft or archived plan resolves to null.
+ */
+export async function resolveIntendedPlanCode(
+  findPlan: PlanLookup,
+  ref: string | null | undefined,
+): Promise<string | null> {
+  const value = String(ref ?? '').trim();
+  if (!value) return null;
+  const asId = /^\d+$/.test(value) ? Number(value) : undefined;
+  const plan = await findPlan({
+    state: 'active',
+    OR: [{ code: value }, ...(asId !== undefined ? [{ id: asId }] : [])],
+  });
+  return plan?.code ?? null;
+}
+
+/**
+ * True when the chosen plan should no longer be offered: the organization
+ * already pays for that plan, has a purchase in progress, or paid any
+ * subscription invoice after choosing it (another plan, another device, or a
+ * payment confirmed later by webhook).
+ */
+export async function hasPurchasedIntendedPlan(
+  db: Pick<GlobalPrismaService, 'store_subscriptions' | 'subscription_invoices'>,
+  organizationId: number | null | undefined,
+  planId: number | null,
+  chosenAtIso: string | null | undefined,
+): Promise<boolean> {
+  if (!organizationId) return false;
+  const sub = await db.store_subscriptions.findFirst({
+    where: {
+      store: { organization_id: organizationId },
+      OR: [
+        ...(planId !== null
+          ? [
+              {
+                plan_id: planId,
+                state: {
+                  in: [
+                    store_subscription_state_enum.active,
+                    store_subscription_state_enum.grace_soft,
+                    store_subscription_state_enum.grace_hard,
+                  ],
+                },
+              },
+            ]
+          : []),
+        { state: store_subscription_state_enum.pending_payment },
+      ],
+    },
+    select: { id: true },
+  });
+  if (sub) return true;
+  const chosenAt = chosenAtIso ? new Date(chosenAtIso) : null;
+  if (!chosenAt || Number.isNaN(chosenAt.getTime())) return false;
+  const paid = await db.subscription_invoices.findFirst({
+    where: {
+      state: 'paid',
+      store_subscription: { store: { organization_id: organizationId } },
+      updated_at: { gte: chosenAt },
+    },
+    select: { id: true },
+  });
+  return !!paid;
+}
+
 function isFresh(intent: any, now: Date): boolean {
   const chosen = intent?.chosen_at ? new Date(intent.chosen_at).getTime() : NaN;
   return (
@@ -57,6 +131,18 @@ export class IntendedPlanService {
   constructor(private readonly prisma: GlobalPrismaService) {}
 
   async save(userId: number, input: IntendedPlanInput): Promise<IntendedPlan> {
+    const code = await resolveIntendedPlanCode(
+      (where) =>
+        this.prisma.subscription_plans.findFirst({
+          where,
+          select: { code: true },
+        }),
+      input.plan,
+    );
+    if (!code) {
+      throw new BadRequestException('El plan elegido no está disponible');
+    }
+    input = { ...input, plan: code };
     const row = await this.prisma.user_settings.findUnique({
       where: { user_id: userId },
     });
@@ -75,7 +161,10 @@ export class IntendedPlanService {
       next.chosen_at = prev.chosen_at;
       next.reminder_sent_at = prev.reminder_sent_at ?? null;
     }
-    const merged = { ...config, intended_plan: next } as Prisma.InputJsonValue;
+    const merged = {
+      ...config,
+      intended_plan: next,
+    } as unknown as Prisma.InputJsonValue;
     if (row) {
       await this.prisma.user_settings.update({
         where: { user_id: userId },
@@ -89,12 +178,36 @@ export class IntendedPlanService {
     return next;
   }
 
+  /**
+   * The remembered plan, or null when it expired or was already bought (then
+   * it is also forgotten, so no device offers it again).
+   */
   async get(userId: number): Promise<IntendedPlan | null> {
     const row = await this.prisma.user_settings.findUnique({
       where: { user_id: userId },
     });
     const intent = (row?.config as any)?.intended_plan;
-    return isFresh(intent, new Date()) ? (intent as IntendedPlan) : null;
+    if (!isFresh(intent, new Date())) return null;
+    const user = await this.prisma.users.findUnique({
+      where: { id: userId },
+      select: { organization_id: true },
+    });
+    const plan = await this.prisma.subscription_plans.findFirst({
+      where: { code: String(intent.plan) },
+      select: { id: true },
+    });
+    if (
+      await hasPurchasedIntendedPlan(
+        this.prisma,
+        user?.organization_id,
+        plan?.id ?? null,
+        intent.chosen_at,
+      )
+    ) {
+      await this.clear(userId);
+      return null;
+    }
+    return intent as IntendedPlan;
   }
 
   async clear(userId: number): Promise<void> {

@@ -5,7 +5,10 @@ import { Queue } from 'bullmq';
 import { Prisma } from '@prisma/client';
 import { jobOrigin } from '../common/queue/job-origin';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
-import { INTENDED_PLAN_TTL_MS } from '../domains/auth/services/intended-plan.service';
+import {
+  INTENDED_PLAN_TTL_MS,
+  hasPurchasedIntendedPlan,
+} from '../domains/auth/services/intended-plan.service';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const REMINDER_AFTER_MS = 5 * DAY_MS;
@@ -15,7 +18,9 @@ const REMINDER_AFTER_MS = 5 * DAY_MS;
  * but did not complete the purchase. The intent lives in
  * `user_settings.config.intended_plan` and is forgotten after 7 days; the
  * reminder goes out between day 5 and day 7, once (`reminder_sent_at`).
- * Users whose organization already has that plan `active` are skipped.
+ * Users whose organization already bought are skipped (see
+ * `hasPurchasedIntendedPlan`); the reminder is claimed atomically before it
+ * is enqueued so it never goes out twice.
  */
 @Injectable()
 export class PlanIntentReminderJob {
@@ -99,12 +104,14 @@ export class PlanIntentReminderJob {
     });
     if (!user?.email) return false;
 
-    // The intent stores a plan code or a numeric id.
+    // The intent stores a plan code or a numeric id; only an active plan is
+    // offered again.
     const asId = /^\d+$/.test(String(intent.plan))
       ? Number(intent.plan)
       : undefined;
     const plan = await db.subscription_plans.findFirst({
       where: {
+        state: 'active',
         OR: [
           { code: String(intent.plan) },
           ...(asId !== undefined ? [{ id: asId }] : []),
@@ -114,15 +121,33 @@ export class PlanIntentReminderJob {
     });
     if (!plan) return false;
 
-    const alreadyActive = await db.store_subscriptions.findFirst({
-      where: {
-        state: 'active',
-        plan_id: plan.id,
-        store: { organization_id: user.organization_id },
-      },
-      select: { id: true },
-    });
-    if (alreadyActive) return false;
+    if (
+      await hasPurchasedIntendedPlan(
+        this.prisma,
+        user.organization_id,
+        plan.id,
+        intent.chosen_at,
+      )
+    ) {
+      return false;
+    }
+
+    // Claim the reminder BEFORE enqueueing: only the run whose conditional
+    // update flips `reminder_sent_at` from null sends the email, so two
+    // overlapping runs (or instances) never send it twice.
+    const sentAt = new Date().toISOString();
+    const claimed = await db.$executeRaw(Prisma.sql`
+      UPDATE user_settings
+      SET config = jsonb_set(
+        config::jsonb,
+        '{intended_plan,reminder_sent_at}',
+        to_jsonb(${sentAt}::text)
+      )
+      WHERE user_id = ${userId}
+        AND config->'intended_plan'->>'reminder_sent_at' IS NULL
+        AND config->'intended_plan'->>'chosen_at' = ${String(intent.chosen_at)}
+    `);
+    if (!claimed) return false;
 
     const baseUrl = process.env.FRONTEND_URL || 'https://vendix.com';
     const params = new URLSearchParams({ plan: plan.code });
@@ -131,37 +156,43 @@ export class PlanIntentReminderJob {
       new Date(intent.chosen_at).getTime() + INTENDED_PLAN_TTL_MS,
     ).toISOString();
 
-    await this.emailQueue.add(
-      'plan.intent.reminder.email',
-      {
-        email: user.email,
-        first_name: user.first_name,
-        plan_name: plan.name,
-        billing_cycle: intent.billing_cycle ?? null,
-        expires_at: expiresAt,
-        cta_url: `${baseUrl}/auth/login?${params.toString()}`,
-        ...jobOrigin('cron:plan-intent-reminder'),
-      },
-      {
-        attempts: 3,
-        backoff: { type: 'exponential', delay: 5000 },
-        removeOnComplete: { count: 50 },
-        removeOnFail: { count: 50 },
-      },
-    );
+    try {
+      await this.emailQueue.add(
+        'plan.intent.reminder.email',
+        {
+          email: user.email,
+          first_name: user.first_name,
+          plan_name: plan.name,
+          billing_cycle: intent.billing_cycle ?? null,
+          expires_at: expiresAt,
+          cta_url: `${baseUrl}/auth/login?${params.toString()}`,
+          ...jobOrigin('cron:plan-intent-reminder'),
+        },
+        {
+          // One reminder per chosen plan: BullMQ drops a second add with the
+          // same id.
+          jobId: `plan-intent-reminder-${userId}-${new Date(intent.chosen_at).getTime()}`,
+          attempts: 3,
+          backoff: { type: 'exponential', delay: 5000 },
+          removeOnComplete: { count: 50 },
+          removeOnFail: { count: 50 },
+        },
+      );
+    } catch (err) {
+      // Release the claim so the next daily run can try again.
+      await db.$executeRaw(Prisma.sql`
+        UPDATE user_settings
+        SET config = jsonb_set(
+          config::jsonb,
+          '{intended_plan,reminder_sent_at}',
+          'null'::jsonb
+        )
+        WHERE user_id = ${userId}
+          AND config->'intended_plan'->>'reminder_sent_at' = ${sentAt}
+      `);
+      throw err;
+    }
 
-    await db.user_settings.update({
-      where: { user_id: userId },
-      data: {
-        config: {
-          ...config,
-          intended_plan: {
-            ...intent,
-            reminder_sent_at: new Date().toISOString(),
-          },
-        } as Prisma.InputJsonValue,
-      },
-    });
     this.logger.log(`PLAN_INTENT_REMINDER_ENQUEUED user=${userId} plan=${plan.code}`);
     return true;
   }

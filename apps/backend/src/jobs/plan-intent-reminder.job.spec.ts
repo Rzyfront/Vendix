@@ -11,6 +11,8 @@ describe('PlanIntentReminderJob', () => {
   let settingsFindUnique: jest.Mock;
   let settingsUpdate: jest.Mock;
   let queueAdd: jest.Mock;
+  let executeRaw: jest.Mock;
+  let invoicesFindFirst: jest.Mock;
 
   const chosenAt = '2026-12-01T10:00:00.000Z';
   const candidate = { user_id: 5 };
@@ -42,10 +44,15 @@ describe('PlanIntentReminderJob', () => {
     });
     settingsUpdate = jest.fn().mockResolvedValue({});
     queueAdd = jest.fn().mockResolvedValue(undefined);
+    executeRaw = jest.fn().mockResolvedValue(1);
+    invoicesFindFirst = jest.fn().mockResolvedValue(null);
 
     const prisma = {
+      store_subscriptions: { findFirst: subsFindFirst },
+      subscription_invoices: { findFirst: invoicesFindFirst },
       withoutScope: () => ({
         $queryRaw: queryRaw,
+        $executeRaw: executeRaw,
         users: { findUnique: usersFindUnique },
         subscription_plans: { findFirst: plansFindFirst },
         store_subscriptions: { findFirst: subsFindFirst },
@@ -73,11 +80,14 @@ describe('PlanIntentReminderJob', () => {
       expires_at: '2026-12-08T10:00:00.000Z',
       cta_url: 'https://vendix.com/auth/login?plan=emprendedor&cycle=annual',
     });
-    const saved = settingsUpdate.mock.calls[0][0];
-    expect(saved.where).toEqual({ user_id: 5 });
-    expect(saved.data.config.panel_ui).toEqual({ a: 1 });
-    expect(typeof saved.data.config.intended_plan.reminder_sent_at).toBe(
-      'string',
+    // The reminder is claimed with a conditional update (reminder_sent_at IS
+    // NULL) before enqueueing, and the job id dedupes it in the queue.
+    expect(executeRaw).toHaveBeenCalledTimes(1);
+    const claimSql = executeRaw.mock.calls[0][0];
+    expect(claimSql.sql).toContain("->>'reminder_sent_at' IS NULL");
+    expect(claimSql.values).toContain(5);
+    expect(queueAdd.mock.calls[0][2].jobId).toBe(
+      `plan-intent-reminder-5-${new Date(chosenAt).getTime()}`,
     );
   });
 
@@ -88,10 +98,48 @@ describe('PlanIntentReminderJob', () => {
 
     expect(result).toEqual({ enqueued: 0, skipped: 1 });
     expect(queueAdd).not.toHaveBeenCalled();
-    expect(settingsUpdate).not.toHaveBeenCalled();
+    expect(executeRaw).not.toHaveBeenCalled();
     const where = subsFindFirst.mock.calls[0][0].where;
-    expect(where.state).toBe('active');
     expect(where.store.organization_id).toBe(3);
+    expect(where.OR[0]).toMatchObject({ plan_id: 8 });
+    expect(where.OR[0].state.in).toEqual(['active', 'grace_soft', 'grace_hard']);
+    expect(where.OR[1]).toEqual({ state: 'pending_payment' });
+  });
+
+  it('skips users who paid any subscription invoice after choosing (another plan or device)', async () => {
+    invoicesFindFirst.mockResolvedValue({ id: 70 });
+
+    const result = await job.runOnce();
+
+    expect(result).toEqual({ enqueued: 0, skipped: 1 });
+    expect(queueAdd).not.toHaveBeenCalled();
+    const where = invoicesFindFirst.mock.calls[0][0].where;
+    expect(where.state).toBe('paid');
+    expect(where.updated_at.gte.toISOString()).toBe(chosenAt);
+  });
+
+  it('does not send when another run already claimed the reminder', async () => {
+    executeRaw.mockResolvedValue(0);
+
+    const result = await job.runOnce();
+
+    expect(result).toEqual({ enqueued: 0, skipped: 1 });
+    expect(queueAdd).not.toHaveBeenCalled();
+  });
+
+  it('releases the claim when enqueueing fails so the next run retries', async () => {
+    queueAdd.mockRejectedValue(new Error('redis down'));
+
+    const result = await job.runOnce();
+
+    expect(result).toEqual({ enqueued: 0, skipped: 0 });
+    expect(executeRaw).toHaveBeenCalledTimes(2);
+    expect(executeRaw.mock.calls[1][0].sql).toContain("'null'::jsonb");
+  });
+
+  it('only offers active plans', async () => {
+    await job.runOnce();
+    expect(plansFindFirst.mock.calls[0][0].where.state).toBe('active');
   });
 
   it('does nothing when no intent is in the reminder window', async () => {
@@ -104,7 +152,7 @@ describe('PlanIntentReminderJob', () => {
     plansFindFirst.mockResolvedValue(null);
     const result = await job.runOnce();
     expect(result).toEqual({ enqueued: 0, skipped: 1 });
-    expect(settingsUpdate).not.toHaveBeenCalled();
+    expect(executeRaw).not.toHaveBeenCalled();
   });
 
   it('keeps going when one user fails', async () => {

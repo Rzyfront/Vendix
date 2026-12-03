@@ -15,6 +15,9 @@ describe('IntendedPlanService', () => {
     },
     users: { findUnique: jest.fn() },
     stores: { findMany: jest.fn() },
+    subscription_plans: { findFirst: jest.fn() },
+    store_subscriptions: { findFirst: jest.fn() },
+    subscription_invoices: { findFirst: jest.fn() },
   };
   let service: IntendedPlanService;
 
@@ -23,6 +26,17 @@ describe('IntendedPlanService', () => {
     prisma.user_settings.update.mockImplementation(async ({ data }: any) => ({
       config: data.config,
     }));
+    // Any active plan resolves to its own code; ids resolve to 'emprendedor'.
+    prisma.subscription_plans.findFirst.mockImplementation(
+      async ({ where }: any) => {
+        const code = where?.OR?.[0]?.code ?? where?.code;
+        if (where?.OR?.[1]?.id) return { id: where.OR[1].id, code: 'emprendedor' };
+        return code && code !== 'ghost' ? { id: 9, code } : null;
+      },
+    );
+    prisma.users.findUnique.mockResolvedValue({ organization_id: 3 });
+    prisma.store_subscriptions.findFirst.mockResolvedValue(null);
+    prisma.subscription_invoices.findFirst.mockResolvedValue(null);
     service = new IntendedPlanService(prisma);
   });
 
@@ -112,6 +126,63 @@ describe('IntendedPlanService', () => {
       prisma.user_settings.create.mock.calls[0][0].data.config.intended_plan
         .plan,
     ).toBe('pro');
+  });
+
+  it('save rejects a plan that is unknown or not active (backend validates, never trusts the browser)', async () => {
+    prisma.user_settings.findUnique.mockResolvedValue({ config: {} });
+    await expect(service.save(7, { plan: 'ghost' })).rejects.toThrow(
+      'El plan elegido no está disponible',
+    );
+    expect(prisma.subscription_plans.findFirst.mock.calls[0][0].where.state).toBe(
+      'active',
+    );
+    expect(prisma.user_settings.update).not.toHaveBeenCalled();
+    expect(prisma.user_settings.create).not.toHaveBeenCalled();
+  });
+
+  it('save stores the canonical plan code when the browser sends a plan id', async () => {
+    prisma.user_settings.findUnique.mockResolvedValue({ config: {} });
+    const res = await service.save(7, { plan: '12' });
+    expect(res.plan).toBe('emprendedor');
+    expect(
+      prisma.user_settings.update.mock.calls[0][0].data.config.intended_plan.plan,
+    ).toBe('emprendedor');
+  });
+
+  it('get forgets the plan once the organization paid after choosing it (other device / webhook)', async () => {
+    prisma.user_settings.findUnique.mockResolvedValue({
+      config: {
+        panel_ui: { a: 1 },
+        intended_plan: {
+          plan: 'pro',
+          chosen_at: new Date(Date.now() - DAY).toISOString(),
+        },
+      },
+    });
+    prisma.subscription_invoices.findFirst.mockResolvedValue({ id: 44 });
+
+    await expect(service.get(7)).resolves.toBeNull();
+    const invoiceWhere = prisma.subscription_invoices.findFirst.mock.calls[0][0].where;
+    expect(invoiceWhere.state).toBe('paid');
+    expect(invoiceWhere.store_subscription.store.organization_id).toBe(3);
+    expect(prisma.user_settings.update.mock.calls[0][0].data.config).toEqual({
+      panel_ui: { a: 1 },
+    });
+  });
+
+  it('get forgets the plan when that plan is already active for the organization', async () => {
+    prisma.user_settings.findUnique.mockResolvedValue({
+      config: {
+        intended_plan: {
+          plan: 'pro',
+          chosen_at: new Date(Date.now() - DAY).toISOString(),
+        },
+      },
+    });
+    prisma.store_subscriptions.findFirst.mockResolvedValue({ id: 1 });
+    await expect(service.get(7)).resolves.toBeNull();
+    const where = prisma.store_subscriptions.findFirst.mock.calls[0][0].where;
+    expect(where.OR[0]).toMatchObject({ plan_id: 9 });
   });
 
   it('get returns the intent when younger than 7 days', async () => {

@@ -7,7 +7,10 @@ import {
   NotFoundException,
   HttpException,
 } from '@nestjs/common';
-import { buildIntendedPlan } from './services/intended-plan.service';
+import {
+  buildIntendedPlan,
+  resolveIntendedPlanCode,
+} from './services/intended-plan.service';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
@@ -905,8 +908,26 @@ export class AuthService {
         await this.defaultPanelUIService.generatePanelUI('ORG_ADMIN');
       // S1: the plan picked on the landing travels with the signup and is
       // remembered (7 days) next to the panel config.
-      const ownerSettingsConfig = intended_plan?.plan
-        ? { ...ownerConfig, intended_plan: buildIntendedPlan(intended_plan) }
+      // The plan is re-resolved here (never trusted from the browser): an
+      // unknown or inactive plan is dropped instead of failing the signup.
+      const intendedPlanCode = intended_plan?.plan
+        ? await resolveIntendedPlanCode(
+            (where) =>
+              tx.subscription_plans.findFirst({
+                where,
+                select: { code: true },
+              }),
+            intended_plan.plan,
+          )
+        : null;
+      const ownerSettingsConfig = intendedPlanCode
+        ? {
+            ...ownerConfig,
+            intended_plan: buildIntendedPlan({
+              ...intended_plan,
+              plan: intendedPlanCode,
+            }),
+          }
         : ownerConfig;
       await tx.user_settings.create({
         data: {
