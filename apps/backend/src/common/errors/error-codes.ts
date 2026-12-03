@@ -57,6 +57,7 @@ export const ErrorCodes = {
   API_KEY_ACTING_USER_INVALID: { code: 'API_KEY_ACTING_USER_INVALID', httpStatus: 400, devMessage: 'El usuario con el que actúa la API key no pertenece a esta tienda.' },
   API_KEY_RATE_LIMITED: { code: 'API_KEY_RATE_LIMITED', httpStatus: 429, devMessage: 'Demasiadas solicitudes con esta API key. Intenta de nuevo en un minuto.' },
   API_KEY_ENVIRONMENT_INVALID: { code: 'API_KEY_ENVIRONMENT_INVALID', httpStatus: 400, devMessage: 'El ambiente de la API key debe ser test o live.' },
+  API_KEY_PARTNER_PANEL_ONLY: { code: 'API_KEY_PARTNER_PANEL_ONLY', httpStatus: 403, devMessage: 'Las llaves fiscales y las llaves de prueba solo se administran desde el panel de aliado.' },
   // Webhooks salientes de Flujos
   WEBHOOK_NOT_FOUND: { code: 'WEBHOOK_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró el webhook.' },
   WEBHOOK_URL_INVALID: { code: 'WEBHOOK_URL_INVALID', httpStatus: 400, devMessage: 'La URL del webhook no es válida o no está permitida (solo https público).' },

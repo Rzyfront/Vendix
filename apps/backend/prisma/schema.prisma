@@ -17201,7 +17201,7 @@ model store_api_keys {
   expires_at         DateTime? @db.Timestamp(6)
   revoked_at         DateTime? @db.Timestamp(6)
   created_at         DateTime  @default(now()) @db.Timestamp(6)
-  /// test = DIAN habilitación only (`vdx_test_`); live = DIAN production only (`vdx_live_`).
+  /// live = production key (`vdx_live_`); test = simulated documents only, never DIAN (`vdx_test_`, P26).
   environment        api_key_environment_enum @default(live)
 
   organization organizations @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -17220,7 +17220,8 @@ enum api_key_environment_enum {
 }
 
 /// Idempotencia de `/api/v1` (factura y notas): la misma `Idempotency-Key` con
-/// el mismo cuerpo devuelve el mismo documento; con otro cuerpo, 409.
+/// el mismo cuerpo devuelve el mismo documento; con otro cuerpo, 409 (guarda el
+/// hash del cuerpo). La consume B2; se crea en B1 porque solo B1 migra (F-B).
 model api_v1_idempotency_keys {
   id              Int                      @id @default(autoincrement())
   store_id        Int

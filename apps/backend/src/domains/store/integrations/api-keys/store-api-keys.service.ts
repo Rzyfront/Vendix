@@ -83,9 +83,9 @@ export class StoreApiKeysService {
   }
 
   /**
-   * `environment` (I12): `live` (default, `vdx_live_`) emits only against the
-   * store's DIAN production configuration; `test` (`vdx_test_`) only against
-   * habilitación. It is fixed at creation and cannot be changed afterwards.
+   * `environment` (I12): `live` (default, `vdx_live_`) is the production key;
+   * `test` (`vdx_test_`) only gets simulated documents, never the DIAN (P26,
+   * B2). It is fixed at creation and cannot be changed afterwards.
    */
   async createFor(
     { store_id, organization_id, user_id }: ApiKeyOwnerScope,

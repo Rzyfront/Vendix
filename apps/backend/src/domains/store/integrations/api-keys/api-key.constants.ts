@@ -1,4 +1,7 @@
-/** Environment of a key (I12): `test` = DIAN habilitación, `live` = DIAN production. */
+/**
+ * Environment of a key (I12): `live` = production key; `test` = simulated
+ * documents only, never sent to the DIAN (P26, implemented by `/v1` in B2).
+ */
 export const API_KEY_ENVIRONMENTS = ['test', 'live'] as const;
 export type ApiKeyEnvironment = (typeof API_KEY_ENVIRONMENTS)[number];
 

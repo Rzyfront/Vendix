@@ -13,6 +13,7 @@ import {
   effectivePermissions,
   hashApiKey,
   hashesEqual,
+  isApiKeyEnvironment,
 } from './api-key.util';
 
 /** What the guard attaches to the request once a key is accepted. */
@@ -23,7 +24,7 @@ export interface ApiKeyPrincipal {
   /** The store user the key acts as. */
   user_id: number;
   /**
-   * `test` = DIAN habilitación only; `live` = DIAN production only (I12).
+   * `live` = production key; `test` = simulated documents only (I12, P26).
    * Always the stored value, never derived from the request.
    */
   environment: ApiKeyEnvironment;
@@ -59,10 +60,13 @@ export class ApiKeyAuthService {
     const row = await this.prisma.store_api_keys.findUnique({
       where: { key_hash: hash },
     });
-    // NOT NULL DEFAULT 'live' in the DB; a row without it is a pre-I12 key.
-    const environment: ApiKeyEnvironment = row?.environment ?? 'live';
+    // The column is NOT NULL DEFAULT 'live' (pre-I12 keys got `live` from the
+    // migration). A row without a valid environment is inconsistent: it fails
+    // as an invalid key instead of being assumed `live`.
+    const environment: unknown = row?.environment;
     if (
       !row ||
+      !isApiKeyEnvironment(environment) ||
       !hashesEqual(row.key_hash, hash) ||
       row.revoked_at ||
       (row.expires_at && row.expires_at.getTime() <= now.getTime()) ||

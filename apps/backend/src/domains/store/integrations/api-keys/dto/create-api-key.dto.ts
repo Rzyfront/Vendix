@@ -26,7 +26,10 @@ export class CreateApiKeyDto {
   @IsIn(API_KEY_SCOPES as unknown as string[], { each: true })
   scopes!: string[];
 
-  /** `live` (default) = DIAN production; `test` = DIAN habilitación (I12). */
+  /**
+   * `live` (default) = production key; `test` = simulated documents (I12, P26).
+   * `test` and fiscal scopes are accepted only from the partner app (H11).
+   */
   @IsOptional()
   @IsIn(API_KEY_ENVIRONMENTS as unknown as string[])
   environment?: ApiKeyEnvironment;

@@ -87,6 +87,35 @@ describe('OrganizationStoreApiKeysController (partner app «Llaves»)', () => {
     expect(keys.revokeFor).not.toHaveBeenCalled();
   });
 
+  it('creating without environment leaves the key live', async () => {
+    const { ctrl, keys } = build();
+    const res: any = await inOrg(() =>
+      ctrl.create(10, { name: 'Prod', scopes: ['fiscal:documents:write'] }),
+    );
+    const dto = keys.createFor.mock.calls[0][1];
+    expect(dto.environment).toBeUndefined();
+    expect(res.data.environment).toBe('live');
+  });
+
+  it('revokes a key inside the right store (owner and context of that store)', async () => {
+    const { ctrl, keys } = build([10, 11]);
+    keys.revokeFor.mockImplementation(async (owner: any, id: number) => ({
+      id,
+      store_id: RequestContextService.getContext()?.store_id,
+      owner,
+      revoked_at: new Date('2026-12-03T00:00:00Z'),
+    }));
+    const res: any = await inOrg(() => ctrl.revoke(11, 5));
+    expect(keys.revokeFor).toHaveBeenCalledTimes(1);
+    expect(keys.revokeFor).toHaveBeenCalledWith(
+      { store_id: 11, organization_id: 1, user_id: 7 },
+      5,
+    );
+    expect(res.ok).toBe(true);
+    expect(res.data).toMatchObject({ id: 5, store_id: 11 });
+    expect(res.data.revoked_at).toBeInstanceOf(Date);
+  });
+
   it('Flujos scopes cannot be created from the organization level', async () => {
     const { ctrl, keys } = build();
     const e = await failure(

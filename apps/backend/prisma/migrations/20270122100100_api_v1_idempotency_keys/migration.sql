@@ -8,8 +8,11 @@
 --   ON DELETE RESTRICT (no cascade). No existing FK is touched.
 -- Idempotency: CREATE TABLE IF NOT EXISTS / CREATE (UNIQUE) INDEX IF NOT EXISTS /
 --   guarded ADD CONSTRAINT.
--- Approval: Rafael, 2026-12-02 (encargo F-B: idempotencia de /v1 con 409 si la
---   misma Idempotency-Key llega con otro cuerpo).
+-- Scope: plan odd/tasks/vendix-factura-api.md, F-B «Migraciones: solo B1».
+--   B2 (`/v1` invoices and notes) is the consumer of this table; it lives in
+--   B1 because B1 is the only PR of F-B allowed to migrate (DECISIONES.md,
+--   2026-12-03 · F-B · idempotencia). Additive and empty: nothing reads or
+--   writes it until B2 is merged.
 --
 -- WHY
 -- `/api/v1` creates invoices and credit/debit notes with an `Idempotency-Key`.
