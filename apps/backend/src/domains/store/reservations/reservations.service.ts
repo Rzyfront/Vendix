@@ -170,6 +170,8 @@ export class ReservationsService {
         id: true,
         display_name: true,
         avatar_url: true,
+        // QUI-972: the reschedule modal warns when the professional is inactive.
+        is_active: true,
         employee: { select: { first_name: true, last_name: true } },
         user: { select: { first_name: true, last_name: true } },
       },
