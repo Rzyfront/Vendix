@@ -25,6 +25,10 @@ import {
   OrganizationProfitLossSummary} from './interfaces/store.interface';
 import { OrganizationStoresService } from './services/organization-stores.service';
 import {
+  buildStoreUpdatePayload,
+  StoreEditFormValue,
+} from './utils/store-update-payload.util';
+import {
   buildBalanceSubText,
   buildGananciasSubText,
   buildGastosSubText,
@@ -757,28 +761,14 @@ openCreateStoreModal(): void {
     this.isEditModalOpen.set(false);
   }
 
-  updateStore(storeData: any): void {
+  updateStore(storeData: StoreEditFormValue): void {
     if (!this.selectedStore()) return;
 
     this.isUpdatingStore.set(true);
 
-    const updateData = {
-      name: storeData.name,
-      slug: storeData.slug,
-      description: storeData.description,
-      email: storeData.email,
-      phone: storeData.phone,
-      website: storeData.website,
-      address: storeData.address,
-      city: storeData.address?.city ?? storeData.city,
-      country: storeData.address?.country_code ?? storeData.address?.country ?? storeData.country,
-      is_active: storeData.status === 'active' || storeData.state === 'active' ? true : false,
-      store_type: storeData.store_type || StoreType.PHYSICAL,
-      // Brand assets: the modal stores the S3 key returned by the upload
-      // endpoint in `logoUrl`. Persist it as `logo_url` so the store actually
-      // keeps the uploaded logo.
-      logo_url: storeData.logoUrl,
-    };
+    // QUI-1076: send only what the modal edits; store_type, slug, etc. are
+    // never in the form, so they must not be overwritten here.
+    const updateData = buildStoreUpdatePayload(storeData, this.selectedStore()!);
 
     this.storesService
       .updateStore(this.selectedStore()!.id, updateData)
