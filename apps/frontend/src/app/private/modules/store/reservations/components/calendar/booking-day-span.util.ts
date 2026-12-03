@@ -1,4 +1,8 @@
-import { clipBookingToDay } from '../../../../../../shared/utils/schedule-window.util';
+import {
+  bookingEndDateFor,
+  clipBookingToDay,
+  toMinutes,
+} from '../../../../../../shared/utils/schedule-window.util';
 
 type DaySpanBooking = {
   date: string;
@@ -35,4 +39,23 @@ export function bookingDaySpan(
     start: hhmm(clipped.startMin),
     end: clipped.endMin >= 1440 ? '24:00' : hhmm(clipped.endMin),
   };
+}
+
+/**
+ * Full duration of a booking in minutes, across days: an overnight booking
+ * or a multi-day plan counts every minute from its start to its end. Used to
+ * paint shorter items on top of longer ones (QUI-971). 0 when unreadable.
+ */
+export function bookingDurationMinutes(booking: DaySpanBooking): number {
+  const startDay = String(booking.date).slice(0, 10);
+  const start = String(booking.start_time).slice(0, 5);
+  const end = String(booking.end_time).slice(0, 5);
+  const endDay = booking.end_date
+    ? String(booking.end_date).slice(0, 10)
+    : (bookingEndDateFor(startDay, start, end) ?? startDay);
+  const days = Math.round(
+    (Date.parse(`${endDay}T00:00:00Z`) - Date.parse(`${startDay}T00:00:00Z`)) / 86_400_000,
+  );
+  const minutes = days * 1440 + toMinutes(end) - toMinutes(start);
+  return Number.isFinite(minutes) && minutes > 0 ? minutes : 0;
 }
