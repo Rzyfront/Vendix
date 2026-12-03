@@ -527,7 +527,7 @@ export class EcommerceReservationsController {
       pax_adults: dto.pax_adults,
       pax_children: dto.pax_children,
       departure_id: dto.departure_id,
-    });
+    }, { storefrontDirect: true });
 
     return {
       success: true,

@@ -2441,6 +2441,32 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     expect(servicePlans.reserveSeatsInTx).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['plan sin estación', 200],
+    ['plan con estación', 300],
+  ])('POST /ecommerce/bookings rechaza un %s con SERVICE_PLAN_029: sin reserva, orden ni cupos (NO-GO #1519 P1-1)', async (_label, productId) => {
+    const { service, bookings, servicePlans, ordersService } = build();
+    await expect(
+      service.create({ ...planDto, product_id: productId, channel: 'ecommerce' }, { storefrontDirect: true }),
+    ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_029', message: 'Este plan se reserva desde el carrito de la tienda.' });
+
+    expect(bookings).toHaveLength(0);
+    expect(ordersService.create).not.toHaveBeenCalled();
+    expect(servicePlans.resolveBooking).not.toHaveBeenCalled();
+    expect(servicePlans.reserveSeatsInTx).not.toHaveBeenCalled();
+  });
+
+  it('POST /ecommerce/bookings sigue creando la reserva de un servicio normal (NO-GO #1519 P1-1)', async () => {
+    const { service, bookings, ordersService } = build();
+    await service.create(
+      { customer_id: 1, product_id: 100, date: '2099-02-10', start_time: '10:00', end_time: '11:00', channel: 'ecommerce' } as any,
+      { storefrontDirect: true },
+    );
+
+    expect(bookings).toHaveLength(1);
+    expect(ordersService.create).toHaveBeenCalledTimes(1);
+  });
+
   it('un paquete por horas con salida con hora empieza a esa hora, termina al cumplir la duración y no es de varios días', async () => {
     const { service, bookings, servicePlans } = build();
     // Pasa Día de 8 horas: paquete sin días, duración en horas.

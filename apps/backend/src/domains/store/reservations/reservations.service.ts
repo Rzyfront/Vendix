@@ -231,7 +231,10 @@ export class ReservationsService {
    * plan bookings join (`order_id`) or are linked to (`skip_order_creation`) an order line the
    * checkout already priced as a plan. Any other caller books a plan with its own order.
    */
-  async create(dto: CreateBookingDto, options: { checkoutPlanLine?: boolean } = {}) {
+  async create(
+    dto: CreateBookingDto,
+    options: { checkoutPlanLine?: boolean; storefrontDirect?: boolean } = {},
+  ) {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
     if (!store_id) {
@@ -313,6 +316,12 @@ export class ReservationsService {
 
     let planBooking: PlanBookingResolution | null = null;
     if (isPlanSale(product, selectedVariant)) {
+      // Release #1519 NO-GO P1-1: the storefront's direct booking (`POST /ecommerce/bookings`)
+      // has no payment step, so its order would keep the seats unpaid and no job releases it.
+      // Online, a plan is booked through the cart + checkout (or a hold with its payment page).
+      if (options.storefrontDirect) {
+        throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_029);
+      }
       // r2 P3-2: a plan's seats are paid by its own server-priced line. Without an order
       // (`skip_order_creation`) or on an order whose line was not quoted as this plan
       // (`order_id`), seats would be taken with nothing charged for them.
