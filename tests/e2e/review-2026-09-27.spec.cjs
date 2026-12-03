@@ -19,6 +19,42 @@ const group = process.argv.includes('--all')
 const results = [];
 const adminBase = process.env.QA_BASE_URL || 'https://vendix.com';
 
+/** Fila de un ítem en «Ítems de la Orden» (mismo nodo en escritorio y celular). */
+function orderItemRow(page, name) {
+  return page.locator('[data-testid="order-item-row"]').filter({ hasText: name });
+}
+
+/** Chip de estado de cocina de la fila («KDS · X» o, en cocina física, «Cocina · X»). */
+function kitchenStateChip(row, state) {
+  return row.locator('[data-testid="order-item-kitchen-state"]')
+    .filter({ hasText: new RegExp(`(Cocina|KDS) · ${state}`) });
+}
+
+/**
+ * Entradas del menú «…» de una fila: [{ code, disabled }]. Exige primero que la
+ * fila exista una sola vez, para que ninguna aserción negativa pase en vacío.
+ * Un «…» sin acciones (aria-disabled) devuelve []. Cierra el menú al terminar.
+ */
+async function orderItemMenuActions(page, row) {
+  await row.waitFor();
+  assert.equal(await row.count(), 1, 'La fila del ítem debe existir una sola vez');
+  const trigger = row.locator('[data-testid="order-item-menu-trigger"]');
+  await trigger.waitFor();
+  if ((await trigger.getAttribute('aria-disabled')) === 'true') return [];
+  await trigger.click();
+  const itemId = await row.getAttribute('data-item-id');
+  const menu = page.locator(`[data-testid="order-item-menu"][data-item-id="${itemId}"]`);
+  await menu.waitFor();
+  const actions = await menu.locator('[role="menuitem"]').evaluateAll((els) =>
+    els.map((el) => ({
+      code: el.getAttribute('data-action'),
+      disabled: el.getAttribute('aria-disabled') === 'true',
+    })));
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'detached' });
+  return actions;
+}
+
 async function runScenario(name, reviewIds, fn) {
   const started = Date.now();
   try {
@@ -673,11 +709,14 @@ async function main() {
         const heading = page.getByRole('heading', { name: 'Orden #POS-2026-0427' });
         await openUiView(page, `${adminBase}/admin/orders/1375`, heading,
           'La orden COD con plato cancelado en pendiente');
-        const dish = page.locator('.items-compact > div').filter({ hasText: 'Pollo Árabe E2E' });
-        await dish.getByText('Cocina: Cancelado').waitFor();
-        assert.equal(await dish.getByRole('button', { name: 'Cancelar' }).count(), 0);
-        const coke = page.locator('.items-compact > div').filter({ hasText: 'Coca-Cola 400ml' });
-        assert.equal(await coke.getByRole('button', { name: 'Entregar' }).count(), 1);
+        const dish = orderItemRow(page, 'Pollo Árabe E2E');
+        await kitchenStateChip(dish, 'Cancelado').waitFor();
+        assert(!(await orderItemMenuActions(page, dish)).some((a) => a.code === 'cancel'),
+          'El plato ya cancelado no debe ofrecer «Cancelar ítem»');
+        const coke = orderItemRow(page, 'Coca-Cola 400ml');
+        assert.equal((await orderItemMenuActions(page, coke))
+          .filter((a) => a.code === 'deliver' && !a.disabled).length, 1,
+        'El producto directo debe ofrecer «Entregar ítem» habilitado');
         const summary = page.locator('app-card').filter({
           has: page.getByRole('heading', { name: 'Resumen de Pago' }),
         });
@@ -688,7 +727,8 @@ async function main() {
         await openUiView(page, `${adminBase}/admin/orders/1375`, heading,
           'El plato cancelado tras recarga');
         assert.match(await summary.innerText(), /Subtotal[\s\S]*\$38\.000[\s\S]*Total[\s\S]*\$43\.000/i);
-        assert.equal(await dish.getByRole('button', { name: 'Cancelar' }).count(), 0);
+        assert(!(await orderItemMenuActions(page, dish)).some((a) => a.code === 'cancel'),
+          'Tras recargar, el plato cancelado sigue sin ofrecer «Cancelar ítem»');
       });
 
       await runScenario('R18/R20: whole-order cancellation restores history without collectable debt', ['R18', 'R20'], async () => {
@@ -696,8 +736,8 @@ async function main() {
         await openUiView(page, `${adminBase}/admin/orders/1376`, heading,
           'La orden con cocina pendiente cancelada');
         await page.locator('app-sticky-header').getByText('Cancelada', { exact: true }).waitFor();
-        const dish = page.locator('.items-compact > div').filter({ hasText: 'Pollo Árabe E2E' });
-        await dish.getByText('Cocina: Cancelado').waitFor();
+        const dish = orderItemRow(page, 'Pollo Árabe E2E');
+        await kitchenStateChip(dish, 'Cancelado').waitFor();
         const summary = page.locator('app-card').filter({
           has: page.getByRole('heading', { name: 'Resumen de Pago' }),
         });
@@ -742,17 +782,13 @@ async function main() {
         const heading = page.getByRole('heading', { name: 'Orden #T-1790520816706-805' });
         await openUiView(page, `${adminBase}/admin/orders/1377`, heading,
           'La orden de mesa con entrega reversada');
-        const item = page.locator('.items-compact > div').filter({
-          hasText: 'QA R18 entrega sin cobro reutilizar',
-        });
-        await item.getByText('Cancelado', { exact: true }).waitFor();
-        const wasted = page.locator('.items-compact > div').filter({
-          hasText: 'QA R18 entrega sin cobro desechar',
-        });
-        await wasted.getByText('Cancelado', { exact: true }).waitFor();
-        assert.equal(await item.getByRole('button', { name: 'Reversar' }).count(), 0,
+        const item = orderItemRow(page, 'QA R18 entrega sin cobro reutilizar');
+        await item.locator('[data-testid="order-item-cancelled"]').waitFor();
+        const wasted = orderItemRow(page, 'QA R18 entrega sin cobro desechar');
+        await wasted.locator('[data-testid="order-item-cancelled"]').waitFor();
+        assert(!(await orderItemMenuActions(page, item)).some((a) => a.code === 'reverse_delivered'),
           'La reversa ya aplicada no debe ofrecer un segundo reintegro');
-        assert.equal(await wasted.getByRole('button', { name: 'Reversar' }).count(), 0,
+        assert(!(await orderItemMenuActions(page, wasted)).some((a) => a.code === 'reverse_delivered'),
           'La merma ya registrada no debe ofrecer una segunda reversa');
         const summary = page.locator('app-card').filter({
           has: page.getByRole('heading', { name: 'Resumen de Pago' }),
@@ -804,12 +840,16 @@ async function main() {
         const heading = page.getByRole('heading', { name: 'Orden #POS-2026-0413' });
         await openUiView(page, `${adminBase}/admin/orders/1361`, heading,
           'La orden pagada con plato entregado');
-        const dish = page.locator('.items-compact > div').filter({ hasText: 'Pollo Árabe E2E' });
-        await dish.getByText('Entregado', { exact: true }).first().waitFor();
-        assert.equal(await dish.getByRole('button', { name: 'Reversar' }).count(), 0,
+        const dish = orderItemRow(page, 'Pollo Árabe E2E');
+        await dish.locator('[data-testid="order-item-delivered"]').waitFor();
+        const dishActions = await orderItemMenuActions(page, dish);
+        assert(!dishActions.some((a) => a.code === 'reverse_delivered'),
           'Una venta pagada no debe ofrecer reversa directa de inventario');
-        await dish.getByText('Orden cobrada: no se puede cancelar este plato.').waitFor();
-        const refund = dish.getByRole('button', { name: 'Abrir Reembolso' });
+        assert(dishActions.some((a) => a.code === 'refund' && !a.disabled),
+          'El menú «…» del plato cobrado debe ofrecer «Procesar reembolso»');
+        await dish.locator('[data-testid="order-item-paid-notice"]')
+          .filter({ hasText: 'Orden cobrada: no se puede cancelar este plato.' }).waitFor();
+        const refund = dish.locator('[data-testid="order-item-open-refund"]');
         await refund.click();
         await page.getByText('Procesar Reembolso', { exact: true }).first().waitFor();
         // Read-only test: opening the refund form must not create a refund.
