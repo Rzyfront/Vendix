@@ -101,9 +101,20 @@ describe('PlanIntentReminderJob', () => {
     expect(executeRaw).not.toHaveBeenCalled();
     const where = subsFindFirst.mock.calls[0][0].where;
     expect(where.store.organization_id).toBe(3);
-    expect(where.OR[0]).toMatchObject({ plan_id: 8 });
-    expect(where.OR[0].state.in).toEqual(['active', 'grace_soft', 'grace_hard']);
-    expect(where.OR[1]).toEqual({ state: 'pending_payment' });
+    expect(where.plan_id).toBe(8);
+    expect(where.state.in).toEqual(['active', 'grace_soft', 'grace_hard']);
+  });
+
+  it('a pending payment skips today without consuming the reminder', async () => {
+    subsFindFirst.mockImplementation(async ({ where }) =>
+      where.state === 'pending_payment' ? { id: 2 } : null,
+    );
+
+    const result = await job.runOnce();
+
+    expect(result).toEqual({ enqueued: 0, skipped: 1 });
+    expect(queueAdd).not.toHaveBeenCalled();
+    expect(executeRaw).not.toHaveBeenCalled();
   });
 
   it('skips users who paid any subscription invoice after choosing (another plan or device)', async () => {

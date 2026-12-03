@@ -191,6 +191,16 @@ describe('PlanIntentRedirectService', () => {
     });
   });
 
+  it('archived plan after a login: the catalog opens once, not on every login', async () => {
+    intents = TestBed.inject(PlanIntentService);
+    service = TestBed.inject(PlanIntentRedirectService);
+    spyOn(intents, 'hydrateFromServer').and.callFake(async () => intents.read());
+    intents.capture({ plan: 'gone', cycle: 'annual' });
+    expect(await service.openAfterLogin(currentUser)).toBe('plans-fallback');
+    expect(await service.openAfterLogin(currentUser)).toBe('none');
+    expect(router.navigate).toHaveBeenCalledTimes(1);
+  });
+
   it('org admin with a single store: switches to it before opening checkout', async () => {
     environment = 'ORG_ADMIN';
     intents = TestBed.inject(PlanIntentService);

@@ -7,6 +7,7 @@ import { jobOrigin } from '../common/queue/job-origin';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import {
   INTENDED_PLAN_TTL_MS,
+  hasPurchaseInProgress,
   hasPurchasedIntendedPlan,
 } from '../domains/auth/services/intended-plan.service';
 
@@ -129,6 +130,11 @@ export class PlanIntentReminderJob {
         intent.chosen_at,
       )
     ) {
+      return false;
+    }
+    // A payment waiting for confirmation: skip today without consuming the
+    // reminder (if it is declined, a later run can still remind).
+    if (await hasPurchaseInProgress(this.prisma, user.organization_id)) {
       return false;
     }
 

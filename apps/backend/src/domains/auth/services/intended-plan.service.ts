@@ -67,10 +67,11 @@ export async function resolveIntendedPlanCode(
 }
 
 /**
- * True when the chosen plan should no longer be offered: the organization
- * already pays for that plan, has a purchase in progress, or paid any
- * subscription invoice after choosing it (another plan, another device, or a
- * payment confirmed later by webhook).
+ * True when the chosen plan was already bought and can be forgotten: the
+ * organization pays for that plan, or paid any subscription invoice after
+ * choosing it (another plan, another device, or a payment confirmed later by
+ * webhook). A purchase still in progress (`pending_payment`) is NOT a purchase:
+ * an abandoned checkout must keep the plan (see `hasPurchaseInProgress`).
  */
 export async function hasPurchasedIntendedPlan(
   db: Pick<GlobalPrismaService, 'store_subscriptions' | 'subscription_invoices'>,
@@ -79,29 +80,23 @@ export async function hasPurchasedIntendedPlan(
   chosenAtIso: string | null | undefined,
 ): Promise<boolean> {
   if (!organizationId) return false;
-  const sub = await db.store_subscriptions.findFirst({
-    where: {
-      store: { organization_id: organizationId },
-      OR: [
-        ...(planId !== null
-          ? [
-              {
-                plan_id: planId,
-                state: {
-                  in: [
-                    store_subscription_state_enum.active,
-                    store_subscription_state_enum.grace_soft,
-                    store_subscription_state_enum.grace_hard,
-                  ],
-                },
-              },
-            ]
-          : []),
-        { state: store_subscription_state_enum.pending_payment },
-      ],
-    },
-    select: { id: true },
-  });
+  const sub =
+    planId === null
+      ? null
+      : await db.store_subscriptions.findFirst({
+          where: {
+            store: { organization_id: organizationId },
+            plan_id: planId,
+            state: {
+              in: [
+                store_subscription_state_enum.active,
+                store_subscription_state_enum.grace_soft,
+                store_subscription_state_enum.grace_hard,
+              ],
+            },
+          },
+          select: { id: true },
+        });
   if (sub) return true;
   const chosenAt = chosenAtIso ? new Date(chosenAtIso) : null;
   if (!chosenAt || Number.isNaN(chosenAt.getTime())) return false;
@@ -114,6 +109,22 @@ export async function hasPurchasedIntendedPlan(
     select: { id: true },
   });
   return !!paid;
+}
+
+/** True while a store of the organization waits for a payment confirmation. */
+export async function hasPurchaseInProgress(
+  db: Pick<GlobalPrismaService, 'store_subscriptions'>,
+  organizationId: number | null | undefined,
+): Promise<boolean> {
+  if (!organizationId) return false;
+  const sub = await db.store_subscriptions.findFirst({
+    where: {
+      store: { organization_id: organizationId },
+      state: store_subscription_state_enum.pending_payment,
+    },
+    select: { id: true },
+  });
+  return !!sub;
 }
 
 function isFresh(intent: any, now: Date): boolean {

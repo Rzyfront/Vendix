@@ -150,6 +150,16 @@ export class PlanIntentRedirectService {
       resolveIntendedPlan(storePlans, intent);
 
     if (!row) {
+      // Shown once per login too: an archived plan must not send the owner to
+      // the catalog on every login for 7 days.
+      if (from === 'login') {
+        this.planIntent.capture({
+          plan: intent.plan,
+          cycle: intent.cycle,
+          source: intent.source,
+          loginPrompted: true,
+        });
+      }
       await this.router.navigate(['/admin/subscription/plans'], {
         queryParams: {
           plan: intent.plan,

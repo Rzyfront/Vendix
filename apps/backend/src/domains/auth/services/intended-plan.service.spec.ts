@@ -182,7 +182,28 @@ describe('IntendedPlanService', () => {
     prisma.store_subscriptions.findFirst.mockResolvedValue({ id: 1 });
     await expect(service.get(7)).resolves.toBeNull();
     const where = prisma.store_subscriptions.findFirst.mock.calls[0][0].where;
-    expect(where.OR[0]).toMatchObject({ plan_id: 9 });
+    expect(where).toMatchObject({ plan_id: 9 });
+    expect(where.state.in).toEqual(['active', 'grace_soft', 'grace_hard']);
+  });
+
+  it('get keeps the plan while a checkout is pending or was abandoned (pending_payment is not a purchase)', async () => {
+    const intent = {
+      plan: 'pro',
+      billing_cycle: null,
+      source: 'pricing',
+      chosen_at: new Date(Date.now() - DAY).toISOString(),
+      reminder_sent_at: null,
+    };
+    prisma.user_settings.findUnique.mockResolvedValue({
+      config: { intended_plan: intent },
+    });
+    // the only subscription row is a pending_payment one: it never matches
+    // the "already bought" query (active/grace on that plan)
+    prisma.store_subscriptions.findFirst.mockImplementation(async ({ where }: any) =>
+      where.state === 'pending_payment' ? { id: 1 } : null,
+    );
+    await expect(service.get(7)).resolves.toEqual(intent);
+    expect(prisma.user_settings.update).not.toHaveBeenCalled();
   });
 
   it('get returns the intent when younger than 7 days', async () => {
