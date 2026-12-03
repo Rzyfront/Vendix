@@ -107,12 +107,16 @@ export async function seedVendixPlatformOrg(
   }
 
   // 2. Ensure the org is configured as ORGANIZATION/ORGANIZATION scope
-  //    (the SaaS fiscal entity is consolidated, not per-store).
+  //    (the SaaS fiscal entity is consolidated, not per-store), with its
+  //    onboarding already done: `onboarding = true` keeps any platform
+  //    account out of the welcome wizard, which would rewrite this scope
+  //    (incident 2026-11-18; the backend also rejects it now).
   await client.organizations.update({
     where: { id: vendixOrg.id },
     data: {
       operating_scope: 'ORGANIZATION',
       fiscal_scope: 'ORGANIZATION',
+      onboarding: true,
     },
   });
 

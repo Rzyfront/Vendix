@@ -11,12 +11,32 @@ import {
   CompleteStoreOnboardingDto,
 } from './dto/onboarding-status.dto';
 import { BASE_SYSTEM_PAYMENT_METHOD_NAMES } from './base-payment-methods.const';
+import { VendixHttpException, ErrorCodes } from '@common/errors';
 
 @Injectable()
 export class OnboardingService {
   constructor(private readonly prismaService: OrganizationPrismaService) {}
 
   // ===== ORGANIZATION ONBOARDING METHODS =====
+
+  /**
+   * La organización plataforma (`is_platform`) nunca entra ni sale del
+   * onboarding: reabrirlo la mandaría de vuelta al wizard, que reescribe su
+   * alcance fiscal (ver `OnboardingWizardService.assertNotPlatformOrganization`).
+   */
+  private async assertNotPlatformOrganization(
+    organizationId: number,
+  ): Promise<void> {
+    const organization = await this.prismaService.organizations.findUnique({
+      where: { id: organizationId },
+      select: { is_platform: true },
+    });
+    if (organization?.is_platform === true) {
+      throw new VendixHttpException(
+        ErrorCodes.ONBOARDING_PLATFORM_ORG_FORBIDDEN,
+      );
+    }
+  }
 
   async getOrganizationOnboardingStatus(
     organizationId: number,
@@ -59,6 +79,8 @@ export class OnboardingService {
     organizationId: number,
     completeDto: CompleteOrganizationOnboardingDto = {},
   ): Promise<OrganizationOnboardingStatusDto> {
+    await this.assertNotPlatformOrganization(organizationId);
+
     const requirements = await this.validateOrganizationRequirements(
       organizationId,
       completeDto.skip_store_validation,
@@ -92,6 +114,8 @@ export class OnboardingService {
   async resetOrganizationOnboarding(
     organizationId: number,
   ): Promise<OrganizationOnboardingStatusDto> {
+    await this.assertNotPlatformOrganization(organizationId);
+
     const updatedOrganization = await this.prismaService.organizations.update({
       where: { id: organizationId },
       data: {

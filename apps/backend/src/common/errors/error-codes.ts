@@ -1056,6 +1056,24 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Invalid user state for this operation',
   },
+  // La organización plataforma (`is_platform`) no pasa por el onboarding: el
+  // wizard reescribe su alcance y con él la entidad fiscal que emite las
+  // facturas de suscripción (incidente del 18-nov-2026).
+  ONBOARDING_PLATFORM_ORG_FORBIDDEN: {
+    code: 'ONBOARDING_PLATFORM_ORG_FORBIDDEN',
+    httpStatus: 403,
+    devMessage:
+      'La organización plataforma de Vendix no pasa por el onboarding: su configuración (alcance fiscal, operación y tipo de cuenta) solo se cambia desde Súper Admin.',
+  },
+  // La organización plataforma tampoco cambia su alcance desde los ajustes de
+  // la organización (fiscal-scope/apply, operating-scope/apply, PATCH
+  // operating-scope, upgrade de tipo de cuenta, tool del agente).
+  ORG_PLATFORM_SCOPE_FORBIDDEN: {
+    code: 'ORG_PLATFORM_SCOPE_FORBIDDEN',
+    httpStatus: 403,
+    devMessage:
+      'El alcance de la organización plataforma de Vendix (alcance fiscal, operación y tipo de cuenta) no se puede cambiar desde los ajustes de la organización: emite las facturas de suscripción y debe quedar en ORGANIZATION / ORGANIZATION / MULTI_STORE_ORG.',
+  },
   // Onboarding del aliado (plan Vendix Factura API): solo el dueño de una
   // organización recién registrada, aún en onboarding y sin tiendas.
   API_PARTNER_ONBOARDING_NOT_OWNER: {
