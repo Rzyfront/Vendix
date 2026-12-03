@@ -19,10 +19,20 @@ import {
   localBucketSql,
 } from '@common/utils/store-timezone.util';
 import {
+  ACQUISITION_CHANNEL_NOTE,
+  AcquisitionChannelCounts,
+  COMPLETED_SALE_STATES,
+  NO_PURCHASE_CHANNEL,
+  OPERATING_REVENUE_SQL,
+  buildAcquisitionChannelShares,
   computeGrowth,
+  firstCompletedSalePerCustomerSql,
+  pickDominantAcquisitionChannel,
   round2,
+  sqlStateList,
 } from '../analytics-metrics.contract';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { Prisma } from '@prisma/client';
 
 @Injectable()
 export class CustomersAnalyticsService {
@@ -54,6 +64,28 @@ export class CustomersAnalyticsService {
       return DEFAULT_STORE_TIMEZONE;
     }
     return resolveStoreTimezone(this.prisma, context.store_id);
+  }
+
+  /**
+   * QUI-627 — clientes VINCULADOS a una tienda: una fila por cliente (rol
+   * customer) con su `linked_at` = `store_users."createdAt"` (único por
+   * `(store_id, user_id)`). Es la fecha en que el cliente entró a ESTA tienda,
+   * no su alta global (`users.created_at`), que puede ser de otra tienda.
+   *
+   * `store_users."createdAt"` es un INSTANTE (`TIMESTAMP(3)` con
+   * `DEFAULT CURRENT_TIMESTAMP`, hora UTC): ventana con `parseDateRange`,
+   * bucket con `localPeriodSql`. Definición única para Tendencias y Canales.
+   */
+  private linkedCustomersSql(storeId: number): Prisma.Sql {
+    return Prisma.sql`
+      SELECT su.user_id, su."createdAt" AS linked_at
+      FROM store_users su
+      WHERE su.store_id = ${storeId}
+        AND EXISTS (
+          SELECT 1 FROM user_roles ur
+          JOIN roles r ON r.id = ur.role_id
+          WHERE ur.user_id = su.user_id AND r.name = ${UserRole.CUSTOMER}
+        )`;
   }
 
   async getCustomersSummary(query: AnalyticsQueryDto) {
@@ -181,10 +213,11 @@ export class CustomersAnalyticsService {
     const tz = await resolveStoreTimezone(this.prisma, storeId);
     const { startDate, endDate } = parseDateRange(query, tz);
 
-    // Bucket by the store's LOCAL calendar via the authoritative TEXT label.
-    const periodSql = localPeriodSql('u.created_at', tz, granularity);
+    // QUI-627: nuevos por VINCULACIÓN a esta tienda (store_users."createdAt"),
+    // bucket en el calendario LOCAL de la tienda (etiqueta TEXT del SQL).
+    const linked = this.linkedCustomersSql(storeId);
+    const periodSql = localPeriodSql('lc.linked_at', tz, granularity);
 
-    // New customers by period (using users.created_at with customer role)
     const results = await (this.prisma.withoutScope() as any).$queryRaw<
       Array<{
         period: string;
@@ -193,44 +226,25 @@ export class CustomersAnalyticsService {
     >`
       SELECT
         ${periodSql} AS period,
-        COUNT(DISTINCT u.id) AS new_customers
-      FROM users u
-      WHERE EXISTS (
-        SELECT 1 FROM store_users su2
-        WHERE su2.user_id = u.id AND su2.store_id = ${storeId}
-      )
-      AND EXISTS (
-        SELECT 1 FROM user_roles ur
-        JOIN roles r ON r.id = ur.role_id
-        WHERE ur.user_id = u.id AND r.name = ${UserRole.CUSTOMER}
-      )
-      AND u.created_at >= ${startDate}
-      AND u.created_at <= ${endDate}
+        COUNT(*) AS new_customers
+      FROM (${linked}) lc
+      WHERE lc.linked_at >= ${startDate}
+        AND lc.linked_at <= ${endDate}
       GROUP BY 1
       ORDER BY 1 ASC
     `;
 
-    // Get cumulative total before start date
+    // Base del acumulado: vinculados ANTES del inicio de la ventana.
     const cumulativeBefore = await (this.prisma.withoutScope() as any)
       .$queryRaw<Array<{ count: bigint }>>`
-      SELECT COUNT(DISTINCT u.id) AS count
-      FROM users u
-      WHERE EXISTS (
-        SELECT 1 FROM store_users su2
-        WHERE su2.user_id = u.id AND su2.store_id = ${storeId}
-      )
-      AND EXISTS (
-        SELECT 1 FROM user_roles ur
-        JOIN roles r ON r.id = ur.role_id
-        WHERE ur.user_id = u.id AND r.name = ${UserRole.CUSTOMER}
-      )
-      AND u.created_at < ${startDate}
+      SELECT COUNT(*) AS count
+      FROM (${linked}) lc
+      WHERE lc.linked_at < ${startDate}
     `;
 
-    // Cumulative running total at the END of the window (used below as the
-    // seed for fillTimeSeries). The fill is responsible for the per-bucket
-    // running total — see the post-fill pass below.
-    const cumulativeAfterWindow = Number(cumulativeBefore[0]?.count || 0);
+    // Clientes vinculados al INICIO de la ventana: semilla del acumulado que
+    // se recorre bucket a bucket después del relleno (ver abajo).
+    const cumulativeBase = Number(cumulativeBefore[0]?.count || 0);
 
     const mapped = results.map((r) => ({
       // period is already the authoritative local label from SQL.
@@ -253,7 +267,7 @@ export class CustomersAnalyticsService {
       tz,
     );
 
-    let running = cumulativeAfterWindow;
+    let running = cumulativeBase;
     const withCumulative = filled.map((b) => {
       running += (b as any).new_customers;
       return {
@@ -440,58 +454,171 @@ export class CustomersAnalyticsService {
     });
   }
 
+  /**
+   * QUI-627 — Adquisición de clientes por canal.
+   *
+   * - Canal de adquisición = canal de la PRIMERA venta consumada del cliente en
+   *   la tienda (aproximación rotulada con {@link ACQUISITION_CHANNEL_NOTE}: no
+   *   hay campo de origen del cliente).
+   * - `channels[]`: una fila por canal con la cohorte de clientes (rol customer,
+   *   vinculados a la tienda) cuya primera venta consumada cae en la ventana.
+   *   `orders` y `revenue` son las ventas consumadas de ESA cohorte dentro de la
+   *   ventana; `revenue` es ingreso operativo (sin IVA). La fila
+   *   {@link NO_PURCHASE_CHANNEL} reúne a los vinculados en la ventana sin venta
+   *   consumada al cierre.
+   * - Cada % tiene una sola base (ver `buildAcquisitionChannelShares`);
+   *   `percentage` = `customers_percentage`.
+   * - `summary` conserva sus claves históricas y separa `balances` (saldo al
+   *   cierre de la ventana) de `flows` (movimiento dentro de la ventana).
+   */
   async getCustomersChannels(query: AnalyticsQueryDto) {
-    const tz = await this.getStoreTimezone();
-    const { startDate, endDate } = parseDateRange(query, tz);
     const context = RequestContextService.getContext();
-
     if (!context?.store_id) {
       throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
     }
     const storeId = context.store_id;
 
-    const customerRoleFilter = {
-      store_users: { some: { store_id: storeId } },
-      user_roles: { some: { roles: { name: UserRole.CUSTOMER } } },
-    };
+    const tz = await resolveStoreTimezone(this.prisma, storeId);
+    const { startDate, endDate } = parseDateRange(query, tz);
+    const { previousStartDate, previousEndDate } = getPreviousPeriod(
+      startDate,
+      endDate,
+    );
+    const completed = sqlStateList(COMPLETED_SALE_STATES);
+    const linked = this.linkedCustomersSql(storeId);
+    const db = this.prisma.withoutScope() as any;
 
-    const totalCustomers = await this.prisma.users.count({
-      where: customerRoleFilter,
-    });
+    // Saldos y flujos de VINCULACIÓN (mismo criterio que Tendencias).
+    const [linkage] = await db.$queryRaw<
+      Array<{
+        total_at_close: bigint;
+        new_in_window: bigint;
+        new_in_previous: bigint;
+        new_without_purchase: bigint;
+      }>
+    >`
+      SELECT
+        COUNT(*) FILTER (WHERE lc.linked_at <= ${endDate}) AS total_at_close,
+        COUNT(*) FILTER (
+          WHERE lc.linked_at >= ${startDate} AND lc.linked_at <= ${endDate}
+        ) AS new_in_window,
+        COUNT(*) FILTER (
+          WHERE lc.linked_at >= ${previousStartDate}
+            AND lc.linked_at <= ${previousEndDate}
+        ) AS new_in_previous,
+        COUNT(*) FILTER (
+          WHERE lc.linked_at >= ${startDate}
+            AND lc.linked_at <= ${endDate}
+            AND NOT EXISTS (
+              SELECT 1 FROM orders o
+              WHERE o.store_id = ${storeId}
+                AND o.customer_id = lc.user_id
+                AND o.state IN (${completed})
+                AND o.created_at <= ${endDate}
+            )
+        ) AS new_without_purchase
+      FROM (${linked}) lc
+    `;
 
-    const newCustomers = await this.prisma.users.count({
-      where: {
-        ...customerRoleFilter,
-        created_at: { gte: startDate, lte: endDate },
-      },
-    });
+    // Cohorte adquirida en la ventana, agrupada por el canal de su primera
+    // venta consumada. Las ventas de la cohorte se pre-agregan por cliente.
+    const acquisitionRows = await db.$queryRaw<
+      Array<{
+        channel: string;
+        customers: bigint;
+        orders: bigint;
+        revenue: unknown;
+      }>
+    >`
+      WITH first_sale AS (${firstCompletedSalePerCustomerSql(storeId)}),
+      acquired AS (
+        SELECT fs.customer_id, fs.channel
+        FROM first_sale fs
+        JOIN (${linked}) lc ON lc.user_id = fs.customer_id
+        WHERE fs.created_at >= ${startDate}
+          AND fs.created_at <= ${endDate}
+      ),
+      cohort_sales AS (
+        SELECT o.customer_id,
+          COUNT(*) AS orders,
+          SUM(${OPERATING_REVENUE_SQL}) AS revenue
+        FROM orders o
+        JOIN acquired a ON a.customer_id = o.customer_id
+        WHERE o.store_id = ${storeId}
+          AND o.state IN (${completed})
+          AND o.created_at >= ${startDate}
+          AND o.created_at <= ${endDate}
+        GROUP BY o.customer_id
+      )
+      SELECT
+        a.channel,
+        COUNT(*) AS customers,
+        COALESCE(SUM(cs.orders), 0) AS orders,
+        COALESCE(SUM(cs.revenue), 0) AS revenue
+      FROM acquired a
+      LEFT JOIN cohort_sales cs ON cs.customer_id = a.customer_id
+      GROUP BY a.channel
+    `;
 
-    const channelStats = await this.prisma.orders.groupBy({
-      by: ['channel'],
-      where: {
-        store_id: storeId,
-        state: { in: this.COMPLETED_STATES },
-        created_at: { gte: startDate, lte: endDate },
-      },
-      _count: { id: true },
-      _sum: { grand_total: true },
-    });
+    const totalAtClose = Number(linkage?.total_at_close ?? 0);
+    const newInWindow = Number(linkage?.new_in_window ?? 0);
+    const previousNew = Number(linkage?.new_in_previous ?? 0);
+    const withoutPurchase = Number(linkage?.new_without_purchase ?? 0);
 
-    const channels = channelStats.map((ch) => ({
-      channel: ch.channel,
-      orders: ch._count.id,
-      revenue: Number(ch._sum.grand_total || 0),
-      percentage: ch._count.id > 0 ? (ch._count.id / (channelStats.reduce((a, b) => a + b._count.id, 0))) * 100 : 0,
+    const counts: AcquisitionChannelCounts[] = acquisitionRows.map((r) => ({
+      channel: r.channel,
+      customers: Number(r.customers),
+      orders: Number(r.orders),
+      revenue: Number(r.revenue ?? 0),
     }));
+    const acquiredCustomers = counts.reduce((acc, r) => acc + r.customers, 0);
+    if (withoutPurchase > 0) {
+      counts.push({
+        channel: NO_PURCHASE_CHANNEL,
+        customers: withoutPurchase,
+        orders: 0,
+        revenue: 0,
+      });
+    }
+
+    const { channels, totals } = buildAcquisitionChannelShares(counts);
+    const growth = computeGrowth(newInWindow, previousNew);
 
     return {
       summary: {
-        total_customers: totalCustomers,
-        total_new_customers: newCustomers,
-        total_orders: channelStats.reduce((a, b) => a + b._count.id, 0),
-        total_revenue: channelStats.reduce((a, b) => a + Number(b._sum.grand_total || 0), 0),
+        // Claves históricas (Vexi, reporte): mismo criterio que `balances`/`flows`.
+        total_customers: totalAtClose,
+        total_new_customers: newInWindow,
+        total_orders: totals.orders,
+        total_revenue: totals.revenue,
+        balances: {
+          /** Clientes vinculados a la tienda al cierre de la ventana. */
+          total_customers: totalAtClose,
+        },
+        flows: {
+          /** Vinculados a la tienda dentro de la ventana. */
+          new_customers: newInWindow,
+          /** Vinculados en el período anterior de igual duración. */
+          previous_new_customers: previousNew,
+          /** `null` = sin base de comparación, nunca 0 %. */
+          new_customers_growth: growth === null ? null : round2(growth),
+          /** Clientes con primera venta consumada dentro de la ventana. */
+          acquired_customers: acquiredCustomers,
+          /** Vinculados en la ventana sin venta consumada al cierre. */
+          linked_without_purchase: withoutPurchase,
+          /** Ventas consumadas de la cohorte adquirida, dentro de la ventana. */
+          orders: totals.orders,
+          /** Ingreso operativo (sin IVA) de esas ventas. */
+          revenue: totals.revenue,
+        },
+        dominant_channel: pickDominantAcquisitionChannel(channels),
       },
       channels,
+      acquisition_basis: {
+        method: 'first_completed_sale' as const,
+        approximation: true,
+        note: ACQUISITION_CHANNEL_NOTE,
+      },
     };
   }
 
