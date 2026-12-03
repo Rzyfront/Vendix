@@ -58,7 +58,7 @@ import {
 import { PosSaleUnitService } from '../services/pos-sale-unit.service';
 import {
   formatSaleQuantity,
-  isSaleUnitLine as isLineCapturedInSaleUnit,
+  isMeasurableLine as isMeasurableUnitLine,
   WeighedAs,
 } from '../utils/line-units.util';
 import { scheduledLineTimeLabel } from '../../reservations/utils/service-duration.util';
@@ -662,7 +662,7 @@ import {
                           class="text-blue-400"
                         ></app-icon>
                       </button>
-                    } @else if (isSaleUnitLine(item)) {
+                    } @else if (isMeasurableLine(item)) {
                       <!-- QUI-648: la línea se muestra en la unidad que el
                            cajero capturó ("3 m"), nunca en milímetros. -->
                       <button
@@ -2112,9 +2112,13 @@ private cartService = inject(PosCartService);
     return priced ? '/' + priced : '';
   }
 
-  /** `true` cuando la línea se capturó en una unidad de venta ≠ unidad mínima. */
-  isSaleUnitLine(item: CartItem): boolean {
-    return isLineCapturedInSaleUnit(item);
+  /**
+   * QUI-1080 ronda 2 (15A) — solo las líneas medibles (peso, longitud,
+   * volumen) muestran el botón con la unidad; las de unidad (caja, docena,
+   * und) conservan los botones +/-.
+   */
+  isMeasurableLine(item: CartItem): boolean {
+    return isMeasurableUnitLine(item);
   }
 
   /** "3 m" / "2,35 kg": la cantidad tal como la capturó el cajero. */

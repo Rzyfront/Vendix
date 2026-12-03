@@ -801,8 +801,9 @@ export class PosCheckoutShellComponent {
   }
 
   /**
-   * QUI-1080 — fila «Cantidad» del resumen. Solo presentación: una línea por
-   * peso o unidad de venta cuenta 1 (no "302" con 300 g + 2 piezas).
+   * QUI-1080 — fila «Cantidad» del resumen. Solo presentación: una línea
+   * medible (peso, longitud, volumen) cuenta 1 y las demás suman sus
+   * unidades (300 g + 2 piezas = 3, no "302").
    * `summary.totalItems` no cambia.
    */
   readonly summaryQuantity = computed<number>(() =>
