@@ -152,17 +152,14 @@ describe('Filtros booleanos de query, ronda 2 (QUI-742, ValidationPipe real)', (
   > = [
     [ArticleSearchQueryDto, 'include_content', { q: 'x' }, undefined],
     [OrgAddressQueryDto, 'is_primary', {}, undefined],
-    [OrgAddressQueryDto, 'include_inactive', {}, false],
     [OrgTransferQueryDto, 'with_alert', {}, undefined],
     [UserQueryDto, 'include_non_production', {}, undefined],
-    [UsersDashboardDto, 'include_inactive', {}, false],
     [QueryBankTransactionDto, 'is_reconciled', { bank_account_id: '1' }, undefined],
     [StoreQueryAccountDto, 'accepts_entries', {}, undefined],
     [StoreQueryAccountDto, 'is_active', {}, undefined],
     [StoreQueryAccountDto, 'tree', {}, undefined],
     [QueryTransactionsDto, 'eliminated', {}, undefined],
     [StoreAddressQueryDto, 'is_primary', {}, undefined],
-    [StoreAddressQueryDto, 'include_inactive', {}, false],
     [LowStockBySupplierQueryDto, 'without_supplier', {}, undefined],
     [BrandQueryDto, 'is_featured', {}, undefined],
     [RouteHistoryQueryDto, 'active', {}, undefined],
@@ -184,9 +181,6 @@ describe('Filtros booleanos de query, ronda 2 (QUI-742, ValidationPipe real)', (
     [RecipeQueryDto, 'is_active', {}, undefined],
     [ReviewQueryDto, 'verified_purchase', {}, undefined],
     [AdminStoreQueryDto, 'include_non_production', {}, undefined],
-    [TaxCategoryQueryDto, 'is_inclusive', {}, undefined],
-    [TaxCategoryQueryDto, 'is_compound', {}, undefined],
-    [TaxCategoryQueryDto, 'include_inactive', {}, false],
     [WorkflowInstancesQueryDto, 'overdue', {}, undefined],
     [SuperadminQueryAccountDto, 'accepts_entries', {}, undefined],
     [SuperadminQueryAccountDto, 'is_active', {}, undefined],
@@ -198,7 +192,6 @@ describe('Filtros booleanos de query, ronda 2 (QUI-742, ValidationPipe real)', (
     [AdminOrganizationQueryDto, 'include_non_production', {}, undefined],
     [SuperadminRoleQueryDto, 'is_system_role', {}, undefined],
     [StoreActivityQueryDto, 'is_active', {}, undefined],
-    [PartnerQueryDto, 'is_partner', {}, undefined],
     [TemplateQueryDto, 'is_active', {}, undefined],
     [TemplateQueryDto, 'is_system', {}, undefined],
     [TenantDirectoryQueryDto, 'is_active', {}, undefined],
@@ -235,6 +228,64 @@ describe('Filtros booleanos de query, ronda 2 (QUI-742, ValidationPipe real)', (
       await expect(transform({ [field]: 'quizas' })).rejects.toMatchObject({
         status: 400,
       });
+    });
+  });
+});
+
+/**
+ * QUI-742, decisión 23C — campos de query que la API aceptaba y ningún
+ * servicio leía: quien los enviaba creía filtrar y recibía la lista completa.
+ * Se quitan del DTO, así que con `forbidNonWhitelisted` ahora responden 400.
+ * Ningún llamador web ni la app móvil los enviaba (verificado con grep), y el
+ * catálogo de API de Vexi se arma desde la metadata de class-validator, por lo
+ * que deja de publicarlos solo.
+ */
+describe('Filtros de query que no filtraban nada, quitados (QUI-742 23C)', () => {
+  const pipe = new ValidationPipe({
+    transform: true,
+    whitelist: true,
+    forbidNonWhitelisted: true,
+    transformOptions: { enableImplicitConversion: true },
+  });
+
+  // [endpoint, clase, campo quitado]
+  const removed: Array<[string, new () => object, string]> = [
+    ['GET organization/addresses', OrgAddressQueryDto, 'include_inactive'],
+    ['GET store/addresses', StoreAddressQueryDto, 'include_inactive'],
+    ['GET organization/users/stats', UsersDashboardDto, 'include_inactive'],
+    ['GET store|organization/taxes', TaxCategoryQueryDto, 'is_inclusive'],
+    ['GET store|organization/taxes', TaxCategoryQueryDto, 'is_compound'],
+    ['GET store|organization/taxes', TaxCategoryQueryDto, 'include_inactive'],
+    ['GET superadmin/subscriptions/partners', PartnerQueryDto, 'is_partner'],
+  ];
+
+  describe.each(removed)('%s → %p.%s', (_endpoint, metatype, field) => {
+    const transform = (payload: Record<string, unknown>) =>
+      pipe.transform(payload, { type: 'query', metatype }) as Promise<
+        Record<string, unknown>
+      >;
+
+    it.each(['true', 'false'])(
+      '?%s responde 400 nombrando el campo',
+      async (value) => {
+        let caught: unknown;
+        try {
+          await transform({ [field]: value });
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught).toMatchObject({ status: 400 });
+        const messages = (
+          caught as { getResponse(): { message: string[] } }
+        ).getResponse().message;
+        expect(messages).toContain(`property ${field} should not exist`);
+      },
+    );
+
+    it('el resto de la query sigue igual', async () => {
+      const result = await transform({ page: '2', limit: '5', search: 'x' });
+      expect(result).toMatchObject({ page: 2, limit: 5, search: 'x' });
+      expect(result).not.toHaveProperty(field);
     });
   });
 });
