@@ -5,6 +5,7 @@ import type { WorkflowDefinitionV1 } from '../../../../../../shared/workflows/co
 import { WorkflowAiPlanService } from '../../services/workflow-ai-plan.service';
 import { VexFlowDesignService, VexFlowStreamChunk } from '../../services/vex-flow-design.service';
 import { VexFlowChatPanelComponent } from './vex-flow-chat-panel.component';
+import { VexPanelPresenceService } from '../../../../../../shared/components/vex-floating-avatar/vex-panel-presence.service';
 
 function flow(stages: number): WorkflowDefinitionV1 {
   return {
@@ -95,6 +96,15 @@ describe('VexFlowChatPanelComponent (QUI-1094 Diseñar con Vex)', () => {
     );
     expect(el().querySelector('[data-testid="vex-flow-undo"]')).toBeTruthy();
     expect(fixture.componentInstance.streaming()).toBeFalse();
+  });
+
+  it('oculta el botón flotante de Vex mientras el panel está montado y lo vuelve a mostrar al cerrarse', async () => {
+    await setup(true);
+    const presence = TestBed.inject(VexPanelPresenceService);
+    expect(presence.anyOpen()).toBeTrue();
+
+    fixture.destroy();
+    expect(presence.anyOpen()).toBeFalse();
   });
 
   it('ignora un borrador de otro flujo', async () => {
