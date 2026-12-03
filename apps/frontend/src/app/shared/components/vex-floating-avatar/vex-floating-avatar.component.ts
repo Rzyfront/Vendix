@@ -83,6 +83,9 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
     '(window:resize)': 'onViewportChange()',
     '(window:orientationchange)': 'onViewportChange()',
     '[style.--vex-fab-crossfade]': "crossfadeMs + 'ms'",
+    '[style.--vex-fab-size]': 'sizeVar()',
+    '[style.--vex-fab-figure-width]': 'figureWidthVar()',
+    '[style.--vex-fab-figure-height]': 'figureHeightVar()',
     '[class.vex-fab--hidden]': 'vexOpen()',
     '[attr.aria-hidden]': "vexOpen() ? 'true' : null",
     '[attr.inert]': "vexOpen() ? '' : null",
@@ -244,14 +247,18 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
       }
 
       /* Carries the position: translate3d(x, y) from VexFabPositionService.
-         Sized like the button (VEX_FAB_SIZE_PX) so the bubble keeps resolving
-         against the same box. */
+         Sized like the button so the bubble keeps resolving against the same
+         box. Every size below reads the custom properties the host publishes
+         from VexFabPositionService (vexFabSizeFor / vexFabFigureFor): no media
+         query here, so the painted box can never differ from the one the
+         position is clamped and snapped with. The fallbacks are the phone and
+         tablet size, only for the frame before the viewport is measured. */
       .vex-fab__anchor {
         position: absolute;
         top: 0;
         left: 0;
-        width: 3.5rem;
-        height: 3.5rem;
+        width: var(--vex-fab-size, 3.5rem);
+        height: var(--vex-fab-size, 3.5rem);
         will-change: transform;
       }
       /* Only while gliding back to a side after a drag. Never permanent: the
@@ -334,7 +341,7 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
       }
 
       /* No disc behind Vex: the button is transparent and only the figure
-         shows (the WebP frames carry their own alpha). The 3.5rem box stays
+         shows (the WebP frames carry their own alpha). The box stays
          as the tap target and as the shape of the keyboard focus ring; a
          soft drop-shadow that follows the figure's outline (never a box)
          keeps it readable on light and dark backgrounds. */
@@ -342,8 +349,8 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
         display: flex;
         align-items: center;
         justify-content: center;
-        width: 3.5rem;
-        height: 3.5rem;
+        width: var(--vex-fab-size, 3.5rem);
+        height: var(--vex-fab-size, 3.5rem);
         border-radius: 0.75rem;
         background: transparent;
         border: 0;
@@ -382,8 +389,8 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
       .vex-floating-avatar__figure {
         position: relative;
         display: block;
-        width: 2.25rem;
-        height: 3.25rem;
+        width: var(--vex-fab-figure-width, 2.25rem);
+        height: var(--vex-fab-figure-height, 3.25rem);
       }
       .vex-floating-avatar__frame {
         position: absolute;
@@ -440,10 +447,13 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
         animation-duration: 220ms !important;
         animation-iteration-count: 1 !important;
       }
+      /* The tail sits 1.45rem in on the 3.5rem box; on a bigger box it moves
+         in by half the difference so it keeps pointing at the same spot of
+         the figure. */
       .vex-fab__bubble::after {
         content: '';
         position: absolute;
-        right: 1.45rem;
+        right: calc(1.45rem + (var(--vex-fab-size, 3.5rem) - 3.5rem) / 2);
         top: 100%;
         border: 6px solid transparent;
         border-top-color: rgb(0 0 0 / 0.82);
@@ -451,7 +461,7 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
       /* The tail keeps pointing at Vex from whichever side the bubble opens. */
       .vex-fab__live--left .vex-fab__bubble::after {
         right: auto;
-        left: 1.45rem;
+        left: calc(1.45rem + (var(--vex-fab-size, 3.5rem) - 3.5rem) / 2);
       }
       .vex-fab__live--below .vex-fab__bubble::after {
         top: auto;
@@ -535,6 +545,21 @@ export class VexFloatingAvatarComponent {
   readonly crossfadeMs = VEX_FAB_CROSSFADE_MS;
   readonly frames = VEX_FAB_FRAMES;
 
+  /**
+   * Painted size of the box and of the figure, published as custom properties
+   * on the host. They come from the same signals the position is clamped and
+   * snapped with, so the styles carry no breakpoint of their own and the box
+   * on screen is always the box the magnet reserves (56px on phones and
+   * tablets, 62px on desktop).
+   */
+  readonly sizeVar = computed(() => `${this.positionService.size()}px`);
+  readonly figureWidthVar = computed(
+    () => `${this.positionService.figure().width}px`,
+  );
+  readonly figureHeightVar = computed(
+    () => `${this.positionService.figure().height}px`,
+  );
+
   /** Index of the visible frame in `VEX_FAB_FRAMES`; 0 is the resting pose. */
   readonly frame = signal(0);
 
@@ -606,7 +631,8 @@ export class VexFloatingAvatarComponent {
     if (frozen) return frozen.left;
     if (!this.isBrowser) return false;
     return (
-      this.position().x + this.positionService.size / 2 < window.innerWidth / 2
+      this.position().x + this.positionService.size() / 2 <
+      window.innerWidth / 2
     );
   });
 
@@ -616,7 +642,8 @@ export class VexFloatingAvatarComponent {
     if (frozen) return frozen.top;
     if (!this.isBrowser) return false;
     return (
-      this.position().y + this.positionService.size / 2 < window.innerHeight / 2
+      this.position().y + this.positionService.size() / 2 <
+      window.innerHeight / 2
     );
   });
 

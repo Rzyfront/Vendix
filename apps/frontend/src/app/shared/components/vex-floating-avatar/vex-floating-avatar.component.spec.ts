@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 
 import { VexFloatingAvatarComponent } from './vex-floating-avatar.component';
+import { VexFabPositionService } from './vex-fab-position.service';
 import {
   VEX_FAB_BUBBLE_MS,
   VEX_FAB_CROSSFADE_MS,
@@ -119,7 +120,8 @@ describe('VexFloatingAvatarComponent', () => {
   /** Where a finger or the mouse grabs the button: its center. */
   const center = (): { x: number; y: number } => {
     const { x, y } = position();
-    return { x: x + VEX_FAB_SIZE_PX / 2, y: y + VEX_FAB_SIZE_PX / 2 };
+    const size = TestBed.inject(VexFabPositionService).size();
+    return { x: x + size / 2, y: y + size / 2 };
   };
 
   interface PointerOptions {
@@ -243,9 +245,7 @@ describe('VexFloatingAvatarComponent', () => {
     expect(link.boxShadow).toBe('none');
     // The only separation from the page is a shadow that follows the figure.
     expect(link.filter).toContain('drop-shadow');
-    // The tap target keeps its size.
-    expect(link.width).toBe('56px');
-    expect(link.height).toBe('56px');
+    // The size depends on the viewport: see "size per breakpoint" below.
   });
 
   it('plays 1 → 5 → greeting with the bubble and the wave, then crossfades back to 1', async () => {
@@ -870,6 +870,180 @@ describe('VexFloatingAvatarComponent', () => {
       expect(tail.left).toBe('23.2px');
       expect(tail.borderTopColor).toBe('rgba(0, 0, 0, 0)');
       expect(tail.borderBottomColor).toBe('rgba(0, 0, 0, 0.82)');
+    });
+
+    describe('size per breakpoint (10 % bigger on desktop only)', () => {
+      const DESKTOP = 1440;
+      const sizeService = (): VexFabPositionService =>
+        TestBed.inject(VexFabPositionService);
+      const figure = (): CSSStyleDeclaration =>
+        getComputedStyle(
+          host.querySelector<HTMLElement>('.vex-floating-avatar__figure')!,
+        );
+      /** Painted box: the button and the anchor carrying the bubble. */
+      const box = (): { link: string; anchor: string } => {
+        const link = getComputedStyle(fabLink());
+        const anchorBox = getComputedStyle(anchor());
+        return {
+          link: `${link.width}x${link.height}`,
+          anchor: `${anchorBox.width}x${anchorBox.height}`,
+        };
+      };
+      const rightEdge = (size: number): number =>
+        viewportWidth - size - VEX_FAB_EDGE_MARGIN_PX;
+
+      it('keeps the 56px box and the 36x52 figure on phones and tablets', async () => {
+        for (const width of [390, 768, 1023]) {
+          viewportWidth = width;
+          await create();
+
+          expect(sizeService().size()).withContext(`${width}`).toBe(56);
+          expect(box())
+            .withContext(`${width}`)
+            .toEqual({ link: '56pxx56px', anchor: '56pxx56px' });
+          expect(`${figure().width}x${figure().height}`)
+            .withContext(`${width}`)
+            .toBe('36pxx52px');
+
+          fixture.destroy();
+          TestBed.resetTestingModule();
+        }
+      });
+
+      it('is 62px with a 40x57 figure from 1024px up, with no other change of look', async () => {
+        for (const width of [1024, DESKTOP]) {
+          viewportWidth = width;
+          await create();
+
+          expect(sizeService().size()).withContext(`${width}`).toBe(62);
+          expect(box())
+            .withContext(`${width}`)
+            .toEqual({ link: '62pxx62px', anchor: '62pxx62px' });
+          expect(`${figure().width}x${figure().height}`)
+            .withContext(`${width}`)
+            .toBe('40pxx57px');
+          // Still only the figure: no disc, border or box shadow appears.
+          const link = getComputedStyle(fabLink());
+          expect(link.backgroundColor).toBe('rgba(0, 0, 0, 0)');
+          expect(link.borderTopWidth).toBe('0px');
+          expect(link.boxShadow).toBe('none');
+          expect(link.filter).toContain('drop-shadow');
+
+          fixture.destroy();
+          TestBed.resetTestingModule();
+        }
+      });
+
+      it('starts, snaps and opens its bubble with the 62px box on desktop', async () => {
+        viewportWidth = DESKTOP;
+        await create();
+
+        // Default spot: same 16px offset, measured from the bigger box.
+        expect(position()).toEqual({
+          x: DESKTOP - 62 - VEX_FAB_DEFAULT_OFFSET_PX,
+          y: HEIGHT - 62 - VEX_FAB_DEFAULT_OFFSET_PX,
+        });
+
+        // Flush with the right edge: x = innerWidth - 62 - 12, no 6px gap.
+        dragTo({ x: 1100, y: 300 });
+        tick(VEX_FAB_SETTLE_MS);
+        expect(position()).toEqual({ x: DESKTOP - 62 - 12, y: 300 - 31 });
+        expect(position().x).toBe(rightEdge(62));
+        expect(storedPosition()).toEqual({ x: DESKTOP - 62 - 12, y: 269 });
+
+        // Flush with the left edge too.
+        dragTo({ x: 200, y: 300 });
+        tick(VEX_FAB_SETTLE_MS);
+        expect(position()).toEqual({ x: VEX_FAB_EDGE_MARGIN_PX, y: 269 });
+
+        // The bubble resolves against the 62px box and its tail moves in by
+        // half the growth (3px) so it still points at the figure.
+        dragTo({ x: 1100, y: 600 });
+        tick(VEX_FAB_SETTLE_MS);
+        tick(VEX_FAB_CYCLE_MIN_MS);
+        playToGreeting();
+        expect(bubble()).not.toBeNull();
+        expect(live().classList).not.toContain('vex-fab__live--left');
+        expect(getComputedStyle(live()).bottom).toBe('72px');
+        expect(getComputedStyle(bubble()!, '::after').right).toBe('26.2px');
+      });
+
+      it('re-aligns to the same side with the new size when it crosses the breakpoint', async () => {
+        viewportWidth = DESKTOP;
+        await create();
+        dragTo({ x: 1100, y: 300 });
+        tick(VEX_FAB_SETTLE_MS);
+        const stored = { x: DESKTOP - 62 - 12, y: 269 };
+        expect(position()).toEqual(stored);
+        expect(storedPosition()).toEqual(stored);
+
+        // Desktop -> tablet: smaller box, still flush with the right edge.
+        viewportWidth = 1000;
+        window.dispatchEvent(new Event('resize'));
+        render();
+        expect(sizeService().size()).toBe(56);
+        expect(box().link).toBe('56pxx56px');
+        expect(position()).toEqual({ x: rightEdge(56), y: 269 });
+        expect(live().classList).not.toContain('vex-fab__live--left');
+
+        // Tablet -> desktop: bigger box, flush again instead of 6px over the
+        // edge margin.
+        viewportWidth = DESKTOP;
+        window.dispatchEvent(new Event('resize'));
+        render();
+        expect(sizeService().size()).toBe(62);
+        expect(position()).toEqual({ x: rightEdge(62), y: 269 });
+        // A resize never rewrites the remembered spot; only a drag does.
+        expect(storedPosition()).toEqual(stored);
+
+        // Parked on the left it stays on the left across the cut.
+        dragTo({ x: 200, y: 300 });
+        tick(VEX_FAB_SETTLE_MS);
+        viewportWidth = 900;
+        window.dispatchEvent(new Event('orientationchange'));
+        render();
+        expect(position()).toEqual({ x: VEX_FAB_EDGE_MARGIN_PX, y: 269 });
+        expect(live().classList).toContain('vex-fab__live--left');
+        expect(storedPosition()).toEqual({ x: VEX_FAB_EDGE_MARGIN_PX, y: 269 });
+      });
+
+      it('only clamps on a resize that keeps the size', async () => {
+        const stored = { x: 1300, y: 300 };
+        localStorage.setItem(
+          VEX_FAB_POSITION_STORAGE_KEY,
+          JSON.stringify(stored),
+        );
+        viewportWidth = DESKTOP;
+        await create();
+        expect(position()).toEqual(stored);
+
+        // Still desktop: pushed inside, not magnetised to the edge.
+        viewportWidth = 1200;
+        window.dispatchEvent(new Event('resize'));
+        render();
+        expect(sizeService().size()).toBe(62);
+        expect(position()).toEqual({ x: rightEdge(62), y: 300 });
+
+        // Widening again leaves it where the clamp put it.
+        viewportWidth = DESKTOP;
+        window.dispatchEvent(new Event('resize'));
+        render();
+        expect(position()).toEqual({ x: 1200 - 62 - 12, y: 300 });
+
+        // A spot away from the edges does not move at all.
+        localStorage.setItem(
+          VEX_FAB_POSITION_STORAGE_KEY,
+          JSON.stringify({ x: 600, y: 300 }),
+        );
+        fixture.destroy();
+        TestBed.resetTestingModule();
+        await create();
+        viewportWidth = 1300;
+        window.dispatchEvent(new Event('resize'));
+        render();
+        expect(position()).toEqual({ x: 600, y: 300 });
+        expect(storedPosition()).toEqual({ x: 600, y: 300 });
+      });
     });
 
     it('keeps the bubble side fixed while dragging and flips it once on landing', async () => {
