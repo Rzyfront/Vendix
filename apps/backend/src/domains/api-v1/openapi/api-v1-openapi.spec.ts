@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import type { ConfigService } from '@nestjs/config';
 import { CreateInvoiceDto } from '../../store/invoicing/dto/create-invoice.dto';
 import {
   CreateCreditNoteDto,
@@ -92,7 +93,8 @@ describe('Vendix Factura API OpenAPI (P13)', () => {
     expect(text).not.toMatch(/eyJ[A-Za-z0-9_-]{10,}/); // JWT-looking
   });
   it('documents the test-key simulation (P26) with the same keys the simulator returns', async () => {
-    const sim = new ApiV1TestModeService().invoice(
+    const config = { get: (k: string) => (k === 'JWT_SECRET' ? 'openapi-spec-secret' : undefined) } as unknown as ConfigService;
+    const sim = new ApiV1TestModeService(config).invoice(
       { store_id: 1 },
       'k',
       examples.INVOICE_REQUEST_EXAMPLE,
