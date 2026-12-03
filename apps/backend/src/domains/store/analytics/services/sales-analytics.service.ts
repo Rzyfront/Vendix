@@ -31,6 +31,8 @@ import {
   computeGrowth,
   OPERATING_REVENUE_SQL,
   round2,
+  sharesOfTotal,
+  sqlStateList,
 } from '../analytics-metrics.contract';
 import {
   ORDER_PAYMENT_MEANS_INCLUDE,
@@ -47,6 +49,13 @@ const SALES_SUMMARY_CACHE_TTL_MS = 120_000;
 // mute cut) via `OrdersExportResult.truncated`.
 const ORDER_EXPORT_BATCH_SIZE = 1000;
 const ORDER_EXPORT_HARD_LIMIT = 100_000;
+
+// Ventas por Categoría (QUI-612): row for the lines without a category in the
+// store, and the attribution policy every row declares ("primary": each sold
+// line counts once, in the product's primary category).
+const UNCATEGORIZED_CATEGORY_ID = 0;
+const UNCATEGORIZED_CATEGORY_NAME = 'Sin categoría';
+const CATEGORY_ATTRIBUTION_POLICY = 'primary' as const;
 
 /**
  * Instante del pago MÁS RECIENTE de la orden, o `null` si no hay ninguno
@@ -554,108 +563,91 @@ export class SalesAnalyticsService {
     });
   }
 
+  /**
+   * Ventas por Categoría (QUI-612): how the period's sales split across
+   * categories, so the parts add up to the whole.
+   *
+   * Attribution policy A, `primary`: every sold line counts ONCE, in the
+   * product's primary category. `product_categories` has no `is_primary`
+   * flag, so the primary category is the lowest `category_id` of the product
+   * within this store (the deterministic tie-break of PR #644). A product with
+   * no category in this store, and a line without a product, go to
+   * "Sin categoría" (`category_id` 0), which is never hidden: it is a data
+   * alert. Adding the full revenue of a product to EACH of its categories
+   * (what this endpoint did after the regression) makes the shares add up to
+   * more than 100 %.
+   *
+   * Columns, over the non-cancelled lines of completed sales
+   * (`COMPLETED_SALE_STATES`) of the store whose `orders.created_at` (an
+   * instant) falls in the store-local window, optionally of one channel:
+   *  - `units_sold` = Σ `order_items.quantity`.
+   *  - `revenue` = Σ `order_items.total_price`: the line base, ex-VAT and
+   *    before order-level discounts, without shipping. Same base as "Por
+   *    producto" (`getSalesByProduct`), so both views reconcile line by line.
+   *  - `percentage_of_total` = `revenue` over the Σ `revenue` of ALL the
+   *    categories of the period (not just the returned page), apportioned with
+   *    `sharesOfTotal` so the shares add up to exactly 100.
+   *
+   * The aggregation runs in SQL: one row per category, whatever the size of
+   * the catalog or of the period.
+   */
   async getSalesByCategory(query: SalesAnalyticsQueryDto) {
-    const tz = await this.getStoreTimezone();
+    const context = RequestContextService.getContext();
+    if (!context?.store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    const storeId = context.store_id;
+    const tz = await resolveStoreTimezone(this.prisma, storeId);
     const { startDate, endDate } = parseDateRange(query, tz);
 
-    // Step 1: Aggregate order_items by product_id at DB level
-    const productAggregates = await this.prisma.order_items.groupBy({
-      by: ['product_id'],
-      where: {
-        // [resid-fiscal] — Mismo criterio que arriba: productos
-        // "vendidos" no deben incluir cancelados en revenue ni unidades.
-        cancelled_at: null,
-        orders: {
-          state: { in: this.COMPLETED_STATES },
-          created_at: {
-            gte: startDate,
-            lte: endDate,
-          },
-        },
-      },
-      _sum: {
-        quantity: true,
-        total_price: true,
-      },
-    });
+    // Raw SQL bypasses the scoped client, so the tenant goes explicitly into
+    // the query AND into the category subquery: a category of another store
+    // never names this store's sales.
+    const rows = await this.prisma.withoutScope().$queryRaw<
+      Array<{
+        category_id: number | null;
+        category_name: string | null;
+        units_sold: bigint | number | null;
+        revenue: Prisma.Decimal | number | null;
+      }>
+    >`
+      SELECT
+        primary_category.id AS category_id,
+        primary_category.name AS category_name,
+        COALESCE(SUM(oi.quantity), 0) AS units_sold,
+        COALESCE(SUM(oi.total_price), 0) AS revenue
+      FROM order_items oi
+      JOIN orders o ON o.id = oi.order_id
+      LEFT JOIN LATERAL (
+        SELECT cat.id, cat.name
+        FROM product_categories pc
+        JOIN categories cat ON cat.id = pc.category_id
+        WHERE pc.product_id = oi.product_id
+          AND cat.store_id = ${storeId}
+        ORDER BY pc.category_id ASC
+        LIMIT 1
+      ) primary_category ON TRUE
+      WHERE o.store_id = ${storeId}
+        AND o.state IN (${sqlStateList(COMPLETED_SALE_STATES)})
+        AND o.created_at >= ${startDate}
+        AND o.created_at <= ${endDate}
+        -- [resid-fiscal] A cancelled line is not a sale: no units, no revenue.
+        AND oi.cancelled_at IS NULL
+        ${query.channel ? Prisma.sql`AND o.channel = ${query.channel}::order_channel_enum` : Prisma.empty}
+      GROUP BY primary_category.id, primary_category.name
+      ORDER BY revenue DESC, primary_category.id ASC NULLS FIRST
+    `;
 
-    const productIds = productAggregates
-      .map((r) => r.product_id)
-      .filter(Boolean) as number[];
-
-    // Step 2: Get product->category mappings with a lightweight select
-    const productCategories = await this.prisma.product_categories.findMany({
-      where: {
-        product_id: { in: productIds },
-      },
-      select: {
-        product_id: true,
-        category_id: true,
-        categories: {
-          select: { id: true, name: true },
-        },
-      },
-    });
-
-    // Build product -> categories map
-    const productCategoryMap = new Map<
-      number,
-      { id: number; name: string }[]
-    >();
-    for (const pc of productCategories) {
-      const cats = productCategoryMap.get(pc.product_id) || [];
-      if (pc.categories) {
-        cats.push({ id: pc.categories.id, name: pc.categories.name });
-      }
-      productCategoryMap.set(pc.product_id, cats);
-    }
-
-    // Step 3: Aggregate by category in memory (iterating over product aggregates, not all order_items)
-    const categoryMap = new Map<
-      number,
-      { name: string; units: number; revenue: number }
-    >();
-    let totalRevenue = 0;
-
-    for (const agg of productAggregates) {
-      const revenue = Number(agg._sum.total_price || 0);
-      const units = Number(agg._sum.quantity || 0);
-      totalRevenue += revenue;
-
-      const categories = productCategoryMap.get(agg.product_id as number) || [];
-      if (categories.length > 0) {
-        for (const cat of categories) {
-          const existing = categoryMap.get(cat.id) || {
-            name: cat.name,
-            units: 0,
-            revenue: 0,
-          };
-          existing.units += units;
-          existing.revenue += revenue;
-          categoryMap.set(cat.id, existing);
-        }
-      } else {
-        const existing = categoryMap.get(0) || {
-          name: 'Sin categoría',
-          units: 0,
-          revenue: 0,
-        };
-        existing.units += units;
-        existing.revenue += revenue;
-        categoryMap.set(0, existing);
-      }
-    }
-
-    const allResults = Array.from(categoryMap.entries())
-      .map(([id, data]) => ({
-        category_id: id,
-        category_name: data.name,
-        units_sold: data.units,
-        revenue: data.revenue,
-        percentage_of_total:
-          totalRevenue > 0 ? (data.revenue / totalRevenue) * 100 : 0,
-      }))
-      .sort((a, b) => b.revenue - a.revenue);
+    const revenues = rows.map((row) => Number(row.revenue ?? 0));
+    const shares = sharesOfTotal(revenues);
+    const allResults = rows.map((row, index) => ({
+      category_id: row.category_id ?? UNCATEGORIZED_CATEGORY_ID,
+      category_name: row.category_name ?? UNCATEGORIZED_CATEGORY_NAME,
+      units_sold: Number(row.units_sold ?? 0),
+      revenue: round2(revenues[index]),
+      percentage_of_total: shares[index],
+      attribution_policy: CATEGORY_ATTRIBUTION_POLICY,
+    }));
 
     const isPaginated = query.page !== undefined && query.limit !== undefined;
     if (isPaginated) {

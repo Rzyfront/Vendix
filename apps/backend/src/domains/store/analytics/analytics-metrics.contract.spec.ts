@@ -6,6 +6,7 @@ import {
   computeNetVatPosition,
   OPERATING_REVENUE_SQL,
   computeGrowth,
+  sharesOfTotal,
   round2,
   sqlStateList,
   CostCoverage,
@@ -240,6 +241,31 @@ describe('Analytics-metrics contract (Anchor regression)', () => {
 
     it('returns the negative percent change', () => {
       expect(computeGrowth(50, 100)).toBe(-50);
+    });
+  });
+
+  describe('sharesOfTotal — shares of the same parts that add up to exactly 100 (QUI-612)', () => {
+    const sum = (values: number[]) => values.reduce((acc, v) => acc + v, 0);
+
+    it('keeps exact shares untouched', () => {
+      expect(sharesOfTotal([60000, 30000, 10000])).toEqual([60, 30, 10]);
+    });
+
+    it('adds up to 100 where per-part round2 drifts (6 equal parts → 100.02)', () => {
+      const shares = sharesOfTotal([1, 1, 1, 1, 1, 1]);
+      expect(Math.round(sum(shares) * 100)).toBe(10000);
+      for (const share of shares) {
+        expect(Math.abs(share - 100 / 6)).toBeLessThan(0.01);
+      }
+    });
+
+    it('gives the leftover hundredth to the first part on a tie (deterministic)', () => {
+      expect(sharesOfTotal([1, 1, 1])).toEqual([33.34, 33.33, 33.33]);
+    });
+
+    it('has no share to distribute when the total is not positive: every part is 0', () => {
+      expect(sharesOfTotal([0, 0])).toEqual([0, 0]);
+      expect(sharesOfTotal([])).toEqual([]);
     });
   });
 

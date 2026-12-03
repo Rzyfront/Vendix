@@ -312,6 +312,45 @@ export function computeGrowth(
   return ((current - previous) / Math.abs(previous)) * 100;
 }
 
+/**
+ * Participation of each part in the total of the SAME parts, as percentages
+ * with 2 decimals that add up to EXACTLY 100 (QUI-612).
+ *
+ * Rounding every share on its own with {@link round2} drifts: six equal parts
+ * give 16.67 × 6 = 100.02, and a share chart whose slices do not add up to 100
+ * reads as broken. The shares are therefore apportioned in hundredths of a
+ * percent with the largest-remainder method: every part keeps its floor, and
+ * the hundredths left over go to the parts with the largest remainder (ties
+ * by input order, so the result is deterministic). Every value still differs
+ * from its exact share by less than 0.01.
+ *
+ * The denominator is the sum of `parts` itself: pass EVERY part of the total
+ * (not one page), then paginate the result. A total that is not positive has
+ * no share to distribute: every part gets `0`, as in {@link shareOfUniverse}.
+ */
+export function sharesOfTotal(parts: readonly number[]): number[] {
+  const total = parts.reduce((sum, part) => sum + part, 0);
+  if (!(total > 0)) return parts.map(() => 0);
+
+  const HUNDREDTHS = 10_000;
+  const exact = parts.map((part) => (part / total) * HUNDREDTHS);
+  // The epsilon keeps a float artifact (2499.9999999997) on its true floor.
+  const floors = exact.map((value) => Math.floor(value + 1e-9));
+  let leftover = HUNDREDTHS - floors.reduce((sum, value) => sum + value, 0);
+
+  const byRemainder = exact
+    .map((value, index) => ({ index, remainder: value - floors[index] }))
+    .sort((a, b) => b.remainder - a.remainder || a.index - b.index);
+  for (let i = 0; leftover > 0 && i < byRemainder.length; i++, leftover--) {
+    floors[byRemainder[i].index] += 1;
+  }
+  for (let i = byRemainder.length - 1; leftover < 0 && i >= 0; i--, leftover++) {
+    floors[byRemainder[i].index] -= 1;
+  }
+
+  return floors.map((value) => round2(value / 100));
+}
+
 // =============================================================================
 // CURRENT STOCK SNAPSHOT (Resumen de Inventario / Valoración) — QUI-616
 // -----------------------------------------------------------------------------

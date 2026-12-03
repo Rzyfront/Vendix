@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { SalesAnalyticsService } from './sales-analytics.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -386,6 +387,193 @@ describe('SalesAnalyticsService', () => {
       expect(Array.isArray(rows)).toBe(true);
       expect(rows).toHaveLength(0);
       expect((rows as any).data).toBeUndefined();
+    });
+  });
+
+  describe('getSalesByCategory (QUI-612: categoría primaria, una sola vez)', () => {
+    let queryRaw: jest.Mock;
+
+    /** The captured $queryRaw, flattened (`.sql` uses `?` placeholders). */
+    const capturedSql = (): { text: string; values: unknown[] } => {
+      const call = queryRaw.mock.calls[0];
+      const sql = Prisma.sql(call[0] as TemplateStringsArray, ...call.slice(1));
+      return { text: sql.sql, values: sql.values };
+    };
+
+    /** Rows as Postgres returns them: SUM(int) → bigint, SUM(numeric) → Decimal. */
+    const sqlRow = (
+      category_id: number | null,
+      category_name: string | null,
+      units: number,
+      revenue: string,
+    ) => ({
+      category_id,
+      category_name,
+      units_sold: BigInt(units),
+      revenue: new Prisma.Decimal(revenue),
+    });
+
+    const percentageSum = (rows: Array<{ percentage_of_total: number }>) =>
+      rows.reduce((sum, row) => sum + row.percentage_of_total, 0);
+
+    beforeEach(() => {
+      queryRaw = jest.fn().mockResolvedValue([]);
+      prisma.withoutScope.mockReturnValue({ $queryRaw: queryRaw });
+    });
+
+    it('asigna cada línea a UNA categoría: la de menor id de la tienda (LATERAL … LIMIT 1), nunca a todas', async () => {
+      await service.getSalesByCategory(QUERY as any);
+
+      const { text, values } = capturedSql();
+      // Política A: el producto aporta su línea a una sola categoría, la
+      // primaria = menor category_id (desempate determinista de PR #644).
+      expect(text).toMatch(
+        /LEFT JOIN LATERAL \([\s\S]*FROM product_categories pc[\s\S]*WHERE pc\.product_id = oi\.product_id[\s\S]*AND cat\.store_id = \?[\s\S]*ORDER BY pc\.category_id ASC\s+LIMIT 1\s*\) primary_category ON TRUE/,
+      );
+      // Se agrupa por la categoría primaria, no por producto × categoría.
+      expect(text).toContain(
+        'GROUP BY primary_category.id, primary_category.name',
+      );
+      // Tenant explícito en la consulta y en la subconsulta de categoría.
+      expect(text).toContain('WHERE o.store_id = ?');
+      expect(values.filter((v) => v === 1)).toHaveLength(2);
+      // Estados desde el contrato, líneas canceladas fuera, ingreso por línea.
+      expect(text).toContain("o.state IN ('delivered', 'finished')");
+      expect(text).toContain('oi.cancelled_at IS NULL');
+      expect(text).toContain('SUM(oi.total_price)');
+      expect(text).toContain('SUM(oi.quantity)');
+    });
+
+    it('cuenta un producto de 2 categorías una sola vez: las partes suman el total y los % suman 100', async () => {
+      // Período: Gaseosa (categorías 3 «Bebidas» y 7 «Snacks») vende 60.000;
+      // Papas (solo «Snacks») 30.000; una línea sin categoría 10.000. Total del
+      // período = 100.000. Con la regresión «Bebidas» y «Snacks» recibían la
+      // gaseosa completa: 60 % + 90 % + 10 % = 160 %.
+      queryRaw.mockResolvedValue([
+        sqlRow(3, 'Bebidas', 6, '60000.00'),
+        sqlRow(7, 'Snacks', 3, '30000.00'),
+        sqlRow(null, null, 1, '10000.00'),
+      ]);
+
+      const rows = (await service.getSalesByCategory(QUERY as any)) as any[];
+
+      expect(rows).toEqual([
+        {
+          category_id: 3,
+          category_name: 'Bebidas',
+          units_sold: 6,
+          revenue: 60000,
+          percentage_of_total: 60,
+          attribution_policy: 'primary',
+        },
+        {
+          category_id: 7,
+          category_name: 'Snacks',
+          units_sold: 3,
+          revenue: 30000,
+          percentage_of_total: 30,
+          attribution_policy: 'primary',
+        },
+        {
+          category_id: 0,
+          category_name: 'Sin categoría',
+          units_sold: 1,
+          revenue: 10000,
+          percentage_of_total: 10,
+          attribution_policy: 'primary',
+        },
+      ]);
+      expect(rows.reduce((sum, row) => sum + row.revenue, 0)).toBe(100000);
+      expect(percentageSum(rows)).toBe(100);
+    });
+
+    it('los % suman 100 (±0,01) aunque el redondeo individual se desvíe (6 categorías iguales)', async () => {
+      queryRaw.mockResolvedValue(
+        [1, 2, 3, 4, 5, 6].map((id) => sqlRow(id, `Cat ${id}`, 1, '1000.00')),
+      );
+
+      const rows = (await service.getSalesByCategory(QUERY as any)) as any[];
+
+      // round2 fila a fila daría 16.67 × 6 = 100.02.
+      expect(Math.abs(percentageSum(rows) - 100)).toBeLessThanOrEqual(0.01);
+      for (const row of rows) {
+        expect(Math.abs(row.percentage_of_total - 100 / 6)).toBeLessThan(0.01);
+      }
+    });
+
+    it('aplica el canal en la consulta cuando viene, y no filtra canal cuando no viene', async () => {
+      await service.getSalesByCategory({ ...QUERY, channel: 'pos' } as any);
+      const withChannel = capturedSql();
+      expect(withChannel.text).toContain('AND o.channel = ?::order_channel_enum');
+      expect(withChannel.values).toContain('pos');
+
+      queryRaw.mockClear();
+      await service.getSalesByCategory(QUERY as any);
+      expect(capturedSql().text).not.toContain('o.channel');
+    });
+
+    it('ventana en hora de la tienda: el día local de Bogotá va de 05:00Z a 04:59:59.999Z', async () => {
+      await service.getSalesByCategory(QUERY as any);
+
+      const { text, values } = capturedSql();
+      expect(text).toContain('o.created_at >= ?');
+      expect(text).toContain('o.created_at <= ?');
+      const dates = values.filter((v): v is Date => v instanceof Date);
+      expect(dates.map((d) => d.toISOString())).toEqual([
+        '2026-07-08T05:00:00.000Z',
+        '2026-07-09T04:59:59.999Z',
+      ]);
+    });
+
+    it('pagina igual que antes y calcula el % sobre TODAS las categorías, no sobre la página', async () => {
+      queryRaw.mockResolvedValue([
+        sqlRow(1, 'A', 5, '50000.00'),
+        sqlRow(2, 'B', 2, '20000.00'),
+        sqlRow(3, 'C', 2, '15000.00'),
+        sqlRow(null, null, 1, '10000.00'),
+        sqlRow(4, 'D', 1, '5000.00'),
+      ]);
+
+      const result = (await service.getSalesByCategory({
+        ...QUERY,
+        page: 2,
+        limit: 2,
+      } as any)) as any;
+
+      expect(result.meta).toEqual({
+        pagination: { total: 5, page: 2, limit: 2, total_pages: 3 },
+      });
+      expect(result.data.map((r: any) => r.category_id)).toEqual([3, 0]);
+      expect(result.data.map((r: any) => r.percentage_of_total)).toEqual([15, 10]);
+      expect(result.data.every((r: any) => r.attribution_policy === 'primary')).toBe(true);
+    });
+
+    it('sin paginación devuelve el arreglo plano recortado por limit', async () => {
+      queryRaw.mockResolvedValue([
+        sqlRow(1, 'A', 5, '50000.00'),
+        sqlRow(2, 'B', 2, '30000.00'),
+        sqlRow(3, 'C', 2, '20000.00'),
+      ]);
+
+      const rows = (await service.getSalesByCategory({
+        ...QUERY,
+        limit: 2,
+      } as any)) as any[];
+
+      expect(Array.isArray(rows)).toBe(true);
+      expect(rows.map((r) => r.category_id)).toEqual([1, 2]);
+      // El % sigue siendo sobre el total del período (100.000).
+      expect(rows.map((r) => r.percentage_of_total)).toEqual([50, 30]);
+    });
+
+    it('sin ventas devuelve un arreglo vacío; con ingreso cero no inventa porcentajes (0, no NaN)', async () => {
+      const empty = await service.getSalesByCategory(QUERY as any);
+      expect(empty).toEqual([]);
+
+      queryRaw.mockResolvedValue([sqlRow(1, 'Cortesías', 2, '0.00')]);
+      const [row] = (await service.getSalesByCategory(QUERY as any)) as any[];
+      expect(row.revenue).toBe(0);
+      expect(row.percentage_of_total).toBe(0);
     });
   });
 
