@@ -157,4 +157,104 @@ describe('ReportDataAdapterService summary adaptation', () => {
 
     expect(result.data).toEqual(breakdown);
   });
+  // QUI-627 — «Ver reporte» de Adquisición: el endpoint responde
+  // `{ summary, channels, acquisition_basis }`. La tabla sale de `channels` y
+  // las tarjetas de `summary` del MISMO endpoint.
+  const acquisitionPayload = () => ({
+    success: true,
+    data: {
+      summary: {
+        total_customers: 120,
+        total_new_customers: 7,
+        total_orders: 8,
+        total_revenue: 400000,
+        balances: { total_customers: 120 },
+        flows: {
+          new_customers: 7,
+          previous_new_customers: 4,
+          new_customers_growth: 75,
+          acquired_customers: 4,
+          linked_without_purchase: 4,
+          orders: 8,
+          revenue: 400000,
+        },
+        dominant_channel: 'ecommerce',
+      },
+      channels: [
+        { channel: 'ecommerce', customers: 3, orders: 5, revenue: 300000, customers_percentage: 37.5, orders_percentage: 62.5, revenue_percentage: 75, percentage: 37.5 },
+        { channel: 'pos', customers: 1, orders: 3, revenue: 100000, customers_percentage: 12.5, orders_percentage: 37.5, revenue_percentage: 25, percentage: 12.5 },
+        { channel: 'no_purchase', customers: 4, orders: 0, revenue: 0, customers_percentage: 50, orders_percentage: 0, revenue_percentage: 0, percentage: 50 },
+      ],
+      acquisition_basis: {
+        method: 'first_completed_sale',
+        approximation: true,
+        note: 'Canal de la primera compra (aproximación): no hay campo de origen del cliente',
+      },
+    },
+  });
+
+  it('QUI-627: customer-acquisition pinta una fila por canal y las stats del summary del mismo endpoint', () => {
+    const report = getReportById('customer-acquisition')!;
+    const result = adapter.adapt(acquisitionPayload(), report);
+
+    expect(result.data.map((r) => r['channel'])).toEqual([
+      'ecommerce',
+      'pos',
+      'no_purchase',
+    ]);
+    for (const col of report.columns) {
+      expect(result.data[0][col.key]).withContext(col.key).toBeDefined();
+    }
+    expect(result.summaryData?.['total_new_customers']).toBe(7);
+    expect(result.summaryData?.['total_customers']).toBe(120);
+    expect(result.summaryData?.['total_orders']).toBe(8);
+    expect(result.summaryData?.['total_revenue']).toBe(400000);
+    for (const stat of report.stats ?? []) {
+      expect(result.summaryData?.[stat.key]).withContext(stat.key).toBeDefined();
+    }
+  });
+
+  it('QUI-627: customer-acquisition sin clientes rinde tabla vacía y stats en cero', () => {
+    const report = getReportById('customer-acquisition')!;
+    const payload = acquisitionPayload();
+    payload.data.channels = [];
+    payload.data.summary = {
+      ...payload.data.summary,
+      total_customers: 0,
+      total_new_customers: 0,
+      total_orders: 0,
+      total_revenue: 0,
+    };
+
+    const result = adapter.adapt(payload, report);
+
+    expect(result.data).toEqual([]);
+    expect(result.summaryData?.['total_new_customers']).toBe(0);
+    expect(result.summaryData?.['total_revenue']).toBe(0);
+  });
+
+  it('reviews-trend: rowsPath sigue tomando las filas de `series`', () => {
+    const report = getReportById('reviews-trend')!;
+    const series = [
+      { period: '2026-07-01', product_count: 2, product_avg: 4.5, experience_count: 1, experience_avg: 5 },
+      { period: '2026-07-02', product_count: 0, product_avg: null, experience_count: 0, experience_avg: null },
+    ];
+    const result = adapter.adapt(
+      {
+        success: true,
+        data: {
+          series,
+          totals: { product: { count: 2 }, experience: { count: 1 } },
+          rating_distribution: { product: [], experience: [] },
+        },
+      },
+      report,
+    );
+
+    expect(result.data.map((r) => r['period'])).toEqual([
+      '2026-07-01',
+      '2026-07-02',
+    ]);
+    expect(result.data[0]['product_count']).toBe(2);
+  });
 });
