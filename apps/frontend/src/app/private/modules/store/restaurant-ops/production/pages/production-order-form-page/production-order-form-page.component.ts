@@ -15,6 +15,7 @@ import {
   Validators,
 } from '@angular/forms';
 import { Router } from '@angular/router';
+import { merge } from 'rxjs';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 
 import {
@@ -201,6 +202,41 @@ export class ProductionOrderFormPageComponent implements OnInit {
 
   get plannedQtyControl(): FormControl<number | null> {
     return this.form.controls.planned_qty;
+  }
+
+  /**
+   * Bridges each field's touched/value/validity events into a signal
+   * (zoneless): the per-field messages show once a field is touched or after
+   * «Crear». The fields' own streams, not the form's: a group only emits
+   * «touched» the first time, so a later blur would not refresh the message.
+   */
+  private readonly formEvents = toSignal(
+    merge(
+      this.form.controls.product_id.events,
+      this.form.controls.recipe_id.events,
+      this.form.controls.planned_qty.events,
+    ),
+    { initialValue: null },
+  );
+
+  readonly productError = computed(() =>
+    this.fieldError(this.productIdControl, 'Selecciona el producto que vas a producir'),
+  );
+
+  readonly recipeError = computed(() =>
+    this.fieldError(this.recipeIdControl, 'Selecciona la receta que vas a usar'),
+  );
+
+  readonly plannedQtyError = computed(() =>
+    this.fieldError(
+      this.plannedQtyControl,
+      'Las tandas deben ser un número entero mayor o igual a 1',
+    ),
+  );
+
+  private fieldError(control: FormControl<number | null>, message: string): string {
+    this.formEvents();
+    return control.invalid && control.touched ? message : '';
   }
 
   get notesControl(): FormControl<string> {

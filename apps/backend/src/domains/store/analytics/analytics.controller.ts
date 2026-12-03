@@ -2045,7 +2045,7 @@ export class AnalyticsController {
     ];
 
     await this.emitReport(res, 'rutas_despacho', tz, [
-      this.toSheet('Planillas', columns, rows, tz),
+      this.toSheet('Rutas', columns, rows, tz),
     ]);
   }
 

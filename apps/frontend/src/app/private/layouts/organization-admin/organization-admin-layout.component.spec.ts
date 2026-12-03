@@ -25,7 +25,10 @@ describe('OrganizationAdminLayoutComponent', () => {
   let menuFilter: { filterMenuItems: jasmine.Spy };
   let stores: { getAllStores: jasmine.Spy };
 
-  function create(routeData: Record<string, unknown> | null) {
+  function create(
+    routeData: Record<string, unknown> | null,
+    isMainVendixDomain = false,
+  ) {
     menuFilter = {
       // The org menu goes through the panel_ui filter; it echoes it here.
       filterMenuItems: jasmine
@@ -53,7 +56,13 @@ describe('OrganizationAdminLayoutComponent', () => {
         { provide: DialogService, useValue: {} },
         { provide: ToastService, useValue: {} },
         { provide: MenuFilterService, useValue: menuFilter },
-        { provide: ConfigFacade, useValue: { getCurrentConfig: () => null } },
+        {
+          provide: ConfigFacade,
+          useValue: {
+            getCurrentConfig: () =>
+              isMainVendixDomain ? { domainConfig: { isMainVendixDomain } } : null,
+          },
+        },
         {
           provide: PlanIntentRedirectService,
           useValue: { openAfterOnboarding: () => Promise.resolve('none') },
@@ -126,5 +135,12 @@ describe('OrganizationAdminLayoutComponent', () => {
     const layout = create({ [ADMIN_LAYOUT_CONFIG_KEY]: API_PARTNER_LAYOUT });
     const text = JSON.stringify(layout.filteredMenuItems()).toLowerCase();
     expect(text).not.toMatch(/\bvex|vexi|\bia\b|inteligencia artificial|ai-/);
+  });
+
+  it('on the main Vendix domain the sidebar uses the lightweight 128px logo (QUI-963)', () => {
+    expect(create(null, true).logoUrl()).toBe('vlogo-128.png');
+
+    TestBed.resetTestingModule();
+    expect(create(null).logoUrl()).toBeNull();
   });
 });

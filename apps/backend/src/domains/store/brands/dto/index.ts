@@ -16,6 +16,7 @@ import {
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import { PartialType } from '@nestjs/mapped-types';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 // Enums - matching the Prisma schema (brand_state_enum)
 export enum BrandState {
@@ -121,7 +122,7 @@ export class BrandQueryDto {
     description: 'Filtra marcas destacadas o no destacadas',
   })
   @IsOptional()
-  @Transform(({ value }) => value === true || value === 'true')
+  @QueryBoolean()
   @IsBoolean()
   is_featured?: boolean;
 

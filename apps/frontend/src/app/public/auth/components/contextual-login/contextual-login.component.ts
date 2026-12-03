@@ -764,7 +764,7 @@ export class ContextualLoginComponent {
 
     let logo = appConfig.branding?.logo?.url || '';
     if (!logo && domainConfig.isMainVendixDomain) {
-      logo = 'vlogo.png';
+      logo = 'vlogo-128.png';
     }
     // Store-context fallback: use the mono brand only for a store login with
     // no tenant logo. Never for vendix/organization contexts.

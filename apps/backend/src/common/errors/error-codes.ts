@@ -1056,6 +1056,24 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Invalid user state for this operation',
   },
+  // La organización plataforma (`is_platform`) no pasa por el onboarding: el
+  // wizard reescribe su alcance y con él la entidad fiscal que emite las
+  // facturas de suscripción (incidente del 18-nov-2026).
+  ONBOARDING_PLATFORM_ORG_FORBIDDEN: {
+    code: 'ONBOARDING_PLATFORM_ORG_FORBIDDEN',
+    httpStatus: 403,
+    devMessage:
+      'La organización plataforma de Vendix no pasa por el onboarding: su configuración (alcance fiscal, operación y tipo de cuenta) solo se cambia desde Súper Admin.',
+  },
+  // La organización plataforma tampoco cambia su alcance desde los ajustes de
+  // la organización (fiscal-scope/apply, operating-scope/apply, PATCH
+  // operating-scope, upgrade de tipo de cuenta, tool del agente).
+  ORG_PLATFORM_SCOPE_FORBIDDEN: {
+    code: 'ORG_PLATFORM_SCOPE_FORBIDDEN',
+    httpStatus: 403,
+    devMessage:
+      'El alcance de la organización plataforma de Vendix (alcance fiscal, operación y tipo de cuenta) no se puede cambiar desde los ajustes de la organización: emite las facturas de suscripción y debe quedar en ORGANIZATION / ORGANIZATION / MULTI_STORE_ORG.',
+  },
   // Onboarding del aliado (plan Vendix Factura API): solo el dueño de una
   // organización recién registrada, aún en onboarding y sin tiendas.
   API_PARTNER_ONBOARDING_NOT_OWNER: {
@@ -6992,6 +7010,7 @@ export const ErrorCodes = {
   SERVICE_PLAN_031: { code: 'SERVICE_PLAN_031', httpStatus: 400, devMessage: 'Los tramos de precio por tamaño de grupo se retiraron: el precio del plan es el del servicio, por persona o por paquete completo. Solo se puede enviar una lista vacía para borrar tramos viejos.' },
   SERVICE_PLAN_032: { code: 'SERVICE_PLAN_032', httpStatus: 400, devMessage: 'Este plan se paga en el checkout de la tienda con sus personas y fecha, no por el pedido de WhatsApp.' },
   SERVICE_BOOKING_END_DATE_001: { code: 'SERVICE_BOOKING_END_DATE_001', httpStatus: 400, devMessage: 'La fecha de fin no puede ser anterior a la fecha de inicio.' },
+  SERVICE_BOOKING_PAST_DATE_001: { code: 'SERVICE_BOOKING_PAST_DATE_001', httpStatus: 400, devMessage: 'La fecha de la reserva no puede ser anterior a hoy.' },
   // QUI-1090 (P2-6): un servicio que no se reserva por fecha necesita la hora de inicio.
   SERVICE_BOOKING_START_TIME_001: { code: 'SERVICE_BOOKING_START_TIME_001', httpStatus: 400, devMessage: 'Elige la hora de inicio.' },
   STATION_BOOKING_010: { code: 'STATION_BOOKING_010', httpStatus: 409, devMessage: 'Esta estación cobra anticipo: reserva desde el flujo de reservas, no desde el carrito.' },

@@ -697,6 +697,7 @@ jobs:
           --include='**/pos/components/pos-manual-weight-modal.component.spec.ts'
           --include='**/pos/utils/manual-weigh.util.spec.ts'
           --include='**/pos/utils/line-units.util.spec.ts'
+          --include='**/pos/utils/pos-date-time.util.spec.ts'
           --include='**/pos/services/pos-payment.service.spec.ts'
           --include='**/pos/services/pos-scheduled-order.service.spec.ts'
           --include='**/pos/components/pos-scheduled-order-picker/pos-scheduled-order-picker.component.spec.ts'
@@ -705,6 +706,7 @@ jobs:
           --include='**/pos/components/pos-order-confirmation.component.spec.ts'
           --include='**/shared/services/print/document-print.service.spec.ts'
           --include='**/analytics/config/analytics-registry.spec.ts'
+          --include='**/analytics/pages/customers/state/customer-acquisition.effects.spec.ts'
           --include='**/orders/pages/order-details/can-resend.spec.ts'
           --include='**/orders/components/order-payment-modal/order-payment-modal.component.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.component.spec.ts'
@@ -1004,6 +1006,7 @@ jobs:
           --include='**/core/guards/auth.guard.spec.ts'
           --include='**/layouts/organization-admin/organization-admin-layout.component.spec.ts'
           --include='**/routes/private/api_partner.routes.spec.ts'
+          --include='**/organization/stores/utils/store-card-subtitle.util.spec.ts'
 
   mobile:
     name: Mobile

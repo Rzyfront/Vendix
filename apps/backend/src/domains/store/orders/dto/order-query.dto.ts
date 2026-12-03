@@ -14,6 +14,7 @@ import {
   order_channel_enum,
 } from '@prisma/client';
 import { Transform } from 'class-transformer';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export const ORDER_INVOICE_STATUS_FILTERS = ['none', 'invoiced', 'rejected'] as const;
 export type OrderInvoiceStatusFilter = (typeof ORDER_INVOICE_STATUS_FILTERS)[number];
@@ -125,16 +126,12 @@ export class OrderQueryDto {
 
   /** `true`: orders with a customer; `false`: orders without one. */
   @IsOptional()
-  @Transform(({ value }) =>
-    value === undefined || value === null || value === ''
-      ? undefined
-      : value === 'true' || value === true,
-  )
+  @QueryBoolean()
   @IsBoolean()
   has_customer?: boolean;
 
   @IsOptional()
-  @Transform(({ value }) => value === 'true' || value === true)
+  @QueryBoolean()
   @IsBoolean()
   missing_shipping_method?: boolean;
 
@@ -151,7 +148,7 @@ export class OrderQueryDto {
    * en frontend vía getByOrder(orderId) hasta una V2 con subquery SQL.
    */
   @IsOptional()
-  @Transform(({ value }) => value === 'true' || value === true)
+  @QueryBoolean()
   @IsBoolean()
   dispatchable?: boolean;
 }

@@ -4,24 +4,9 @@ import { CustomerAcquisitionState } from './customer-acquisition.state';
 export const selectCustomerAcquisitionState =
   createFeatureSelector<CustomerAcquisitionState>('customerAcquisition');
 
-export const selectNewCustomers = createSelector(
+export const selectSummary = createSelector(
   selectCustomerAcquisitionState,
-  (state) => state.newCustomers,
-);
-
-export const selectConversionRate = createSelector(
-  selectCustomerAcquisitionState,
-  (state) => state.conversionRate,
-);
-
-export const selectAcquisitionCost = createSelector(
-  selectCustomerAcquisitionState,
-  (state) => state.acquisitionCost,
-);
-
-export const selectBestChannel = createSelector(
-  selectCustomerAcquisitionState,
-  (state) => state.bestChannel,
+  (state) => state.summary,
 );
 
 export const selectTrends = createSelector(
@@ -34,9 +19,9 @@ export const selectChannels = createSelector(
   (state) => state.channels,
 );
 
-export const selectLoading = createSelector(
+export const selectChannelsNote = createSelector(
   selectCustomerAcquisitionState,
-  (state) => state.loading,
+  (state) => state.channelsNote,
 );
 
 export const selectLoadingTrends = createSelector(

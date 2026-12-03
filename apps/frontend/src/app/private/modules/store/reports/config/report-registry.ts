@@ -1,5 +1,6 @@
 import { ReportCategory, ReportCategoryId, ReportDefinition, ReportType } from '../interfaces/report.interface';
 import { formatPaymentMethods, formatPercentFromFraction } from './report-formatters';
+import { acquisitionChannelLabel } from '../../analytics/utils/acquisition-channel.util';
 
 /** Etiquetas ES de los estados committed de una orden de compra. */
 const PURCHASE_ORDER_STATUS_LABELS: Record<string, string> = {
@@ -1233,27 +1234,40 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
   {
     id: 'customer-acquisition',
     category: 'customers',
-    title: 'Adquisicion',
-    description: 'Nuevos clientes y canales de adquisicion',
-    detailedDescription: 'Rastrea nuevos clientes e identifica cuales canales estan trayendo mas conversiones.',
+    title: 'Adquisición',
+    description: 'Nuevos clientes y canal de su primera compra',
+    // QUI-627: filas = `channels` del endpoint; stats = su `summary`.
+    detailedDescription:
+      'Clientes nuevos por vinculación a la tienda y canal de su primera compra consumada. ' +
+      'Canal de la primera compra (aproximación): no hay campo de origen del cliente. ' +
+      '«Sin compra» agrupa a los vinculados en el período que aún no compran.',
     icon: 'user-plus',
     route: '/admin/reports/customers/customer-acquisition',
     requiresDateRange: true,
     requiresFiscalPeriod: false,
     type: 'list' as ReportType,
     trackKey: 'channel',
+    rowsPath: 'channels',
     columns: [
-      { key: 'channel', header: 'Canal', type: 'text' },
-      { key: 'orders', header: 'Ordenes', type: 'number', footer: 'sum' },
+      {
+        key: 'channel',
+        header: 'Canal',
+        type: 'text',
+        transform: (value: string) => acquisitionChannelLabel(value),
+      },
+      { key: 'customers', header: 'Clientes', type: 'number', footer: 'sum' },
+      { key: 'customers_percentage', header: '% clientes', type: 'percentage' },
+      { key: 'orders', header: 'Órdenes', type: 'number', footer: 'sum' },
+      { key: 'orders_percentage', header: '% órdenes', type: 'percentage' },
       { key: 'revenue', header: 'Ingreso', type: 'currency', footer: 'sum' },
-      { key: 'percentage', header: 'Participacion', type: 'percentage' },
+      { key: 'revenue_percentage', header: '% ingreso', type: 'percentage' },
     ],
     exportFilename: 'adquisicion-clientes',
     stats: [
-      { key: 'total_new_customers', label: 'Clientes Nuevos', type: 'number', icon: 'user-plus' },
-      { key: 'total_revenue', label: 'Ingreso Total', type: 'currency', icon: 'dollar-sign' },
-      { key: 'total_orders', label: 'Total Ordenes', type: 'number', icon: 'shopping-cart' },
-      { key: '_count', label: 'Canales', type: 'number', icon: 'share-2' },
+      { key: 'total_new_customers', label: 'Clientes nuevos', type: 'number', icon: 'user-plus' },
+      { key: 'total_customers', label: 'Acumulado al cierre', type: 'number', icon: 'users' },
+      { key: 'total_orders', label: 'Órdenes de la cohorte', type: 'number', icon: 'shopping-cart' },
+      { key: 'total_revenue', label: 'Ingreso de la cohorte', type: 'currency', icon: 'dollar-sign' },
     ],
     dataEndpoint: 'store/analytics/customers/channels',
   },
