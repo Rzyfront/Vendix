@@ -87,7 +87,7 @@ describe('PartnerMerchantDetailPageComponent', () => {
     expect(q(el, 'merchant-cutoff')?.textContent?.trim()).toBe('—');
   });
 
-  it('paid with 3 days left: cut-off date and time, expiry notice, «Renovar» (K6, P31)', () => {
+  it('paid with 3 days left: cut-off date and time, expiry notice, no pay action (K6, P31)', () => {
     const end = new Date(Date.now() + 2.5 * DAY).toISOString();
     const fixture = render(
       merchant(
@@ -99,7 +99,30 @@ describe('PartnerMerchantDetailPageComponent', () => {
     expect(q(el, 'merchant-pay-notice')).toBeNull();
     expect(q(el, 'merchant-expiry-notice')?.textContent).toContain('La suscripción vence en 3 días');
     expect(q(el, 'merchant-cutoff')?.textContent?.trim()).toMatch(/^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}$/);
-    expect(q(el, 'merchant-pay-button')?.textContent).toContain('Renovar suscripción');
+    expect(q(el, 'merchant-pay-button')).toBeNull();
+    expect(q(el, 'merchant-renew-later')?.textContent).toContain('La renovación se habilita aquí al llegar el corte');
+  });
+
+  it('active and paid: no action moves the subscription to pending_payment', () => {
+    const end = new Date(Date.now() + 30 * DAY).toISOString();
+    const fixture = render(
+      merchant({ state: 'active', plan_id: 1, plan_name: 'Vendix Factura API', current_period_start: null, current_period_end: end } as any, false),
+    );
+    const el: HTMLElement = fixture.nativeElement;
+    expect(q(el, 'merchant-pay-button')).toBeNull();
+    expect(q(el, 'merchant-retry-pay-button')).toBeNull();
+    expect(fixture.componentInstance.canPay()).toBeFalse();
+    const buttons = Array.from(q(el, 'merchant-subscription')?.querySelectorAll('button') ?? []);
+    expect(buttons.length).toBe(0);
+    expect(fixture.componentInstance.payOpen()).toBeFalse();
+  });
+
+  it('active past its cut-off reads «Vencido» and can renew', () => {
+    const end = new Date(Date.now() - DAY).toISOString();
+    const fixture = render(
+      merchant({ state: 'active', plan_id: 1, plan_name: 'Vendix Factura API', current_period_start: null, current_period_end: end } as any, false),
+    );
+    expect(q(fixture.nativeElement, 'merchant-pay-button')?.textContent).toContain('Renovar suscripción');
   });
 
   it('paid with more than 7 days left shows no expiry notice', () => {

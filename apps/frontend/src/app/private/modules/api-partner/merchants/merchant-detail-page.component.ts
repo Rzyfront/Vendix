@@ -127,7 +127,7 @@ const TAX_REGIME_LABEL: Record<string, string> = {
                     </app-button>
                     <app-button variant="outline" size="sm" (clicked)="load()">Actualizar</app-button>
                   </div>
-                } @else if (status().tone !== 'inactive') {
+                } @else if (canPay()) {
                   <app-button
                     variant="primary"
                     size="sm"
@@ -136,6 +136,10 @@ const TAX_REGIME_LABEL: Record<string, string> = {
                   >
                     {{ isRenewal() ? 'Renovar suscripción' : 'Pagar suscripción' }}
                   </app-button>
+                } @else if (status().tone === 'active') {
+                  <p class="text-text-secondary" data-testid="merchant-renew-later">
+                    La renovación se habilita aquí al llegar el corte. Mientras tanto el comercio sigue pagado y emitiendo.
+                  </p>
                 }
               </div>
             </app-card>
@@ -194,11 +198,20 @@ export class PartnerMerchantDetailPageComponent implements OnInit {
     const sub = this.merchant()?.subscription;
     return expiryNotice(sub?.state, sub?.current_period_end);
   });
-  /** A paid period existed (active, expired or in grace) → «Renovar». */
-  readonly isRenewal = computed(() => {
+  /**
+   * Pay or renew only when the comercio is not inside a paid period: without
+   * a plan or lapsed (grace, `expired`, `suspended`, or `active` past its
+   * cut-off). `organization/subscriptions` has no early renewal: its commit
+   * on an `active` subscription is a plan change that moves it to
+   * `pending_payment`, which stops a paid comercio from emitting (A5). So a
+   * paid comercio gets no pay action until its cut-off (DECISIONES.md).
+   */
+  readonly canPay = computed(() => {
     const tone = this.status().tone;
-    return tone === 'active' || tone === 'error';
+    return tone === 'pending' || tone === 'error';
   });
+  /** A paid period existed and lapsed → «Renovar». */
+  readonly isRenewal = computed(() => this.status().tone === 'error');
 
   private get id(): number {
     return Number(this.route.snapshot.paramMap.get('id'));
