@@ -270,6 +270,10 @@ export interface AiPoolStatusView {
   paused_until: string | null;
   warning: string | null;
   paused_message?: string;
+  /** `topup`: the plan is full and the paid top-up keeps the AI on (r2 P2-1). */
+  source?: 'plan' | 'topup';
+  /** Live top-up balance; > 0 only when `source` is `topup`. */
+  topup_tokens?: number;
 }
 
 /** Un medidor de consumo de un agente (cupo del plan vs usado). */

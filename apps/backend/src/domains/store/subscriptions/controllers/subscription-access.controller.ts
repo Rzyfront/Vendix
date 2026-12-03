@@ -4,7 +4,10 @@ import { ResponseService } from '../../../../common/responses/response.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { SubscriptionResolverService } from '../services/subscription-resolver.service';
 import { SubscriptionAccessService } from '../services/subscription-access.service';
-import { AiPoolService } from '../services/ai-pool.service';
+import {
+  AiPoolService,
+  type AiPoolSource,
+} from '../services/ai-pool.service';
 import type { AiPoolStatus } from '../types/ai-pool';
 import {
   AgentQuotaService,
@@ -207,7 +210,15 @@ export class SubscriptionAccessController {
     // cuotas-ia-planes (S5): 5 h, week and month of the store's AI pool,
     // with %, approximate messages, when each one renews, 80 % notice and
     // 100 % pause. Read-only; a failure leaves the meter out.
-    let ai_pool: (AiPoolStatus & { warning: string | null }) | null = null;
+    // `source: 'topup'`: the plan is full but the paid top-up keeps the AI on
+    // (review r2 P2-1), so the meter must not show the pause.
+    let ai_pool:
+      | (AiPoolStatus & {
+          warning: string | null;
+          source: AiPoolSource;
+          topup_tokens: number;
+        })
+      | null = null;
     if (this.aiPool) {
       try {
         const decision = await this.aiPool.check(storeId);
@@ -215,6 +226,9 @@ export class SubscriptionAccessController {
           ai_pool = {
             ...decision.status,
             warning: decision.warning,
+            source: decision.source ?? 'plan',
+            topup_tokens:
+              decision.source === 'topup' ? (decision.topupTokens ?? 0) : 0,
             ...(decision.message && { paused_message: decision.message }),
           };
         }

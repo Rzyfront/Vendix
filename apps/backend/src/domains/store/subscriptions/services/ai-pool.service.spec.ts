@@ -205,7 +205,11 @@ describe('AiPoolService', () => {
       topups.push({ purchased: 100_000_000, used: 0, expires: new Date(now.getTime() + 20 * DAY) });
       const service = buildWithTopup();
 
-      expect(await service.check(STORE, now)).toMatchObject({ allowed: true, source: 'topup' });
+      expect(await service.check(STORE, now)).toMatchObject({
+        allowed: true,
+        source: 'topup',
+        topupTokens: 100_000_000, // r2 P2-1: the meter shows the balance
+      });
       await service.consume(STORE, 300, 'req-2:pool', now);
 
       expect(topupService.consume).toHaveBeenCalledWith(STORE, 300, now);

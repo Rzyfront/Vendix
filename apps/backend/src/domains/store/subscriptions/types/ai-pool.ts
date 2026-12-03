@@ -360,9 +360,11 @@ export function aiPoolPausedMessage(
   const when = window.resets_at
     ? formatWait(new Date(window.resets_at).getTime() - now.getTime())
     : null;
+  // The plan has AI (cap > 0): a paid top-up keeps it running (R23).
+  const topup = 'o compra una recarga en Suscripción';
   return when
-    ? `Tu tienda alcanzó el tope de IA ${label} de su plan. La IA se reactiva en ${when}.`
-    : `Tu tienda alcanzó el tope de IA ${label} de su plan.`;
+    ? `Tu tienda alcanzó el tope de IA ${label} de su plan. La IA se reactiva en ${when}, ${topup}.`
+    : `Tu tienda alcanzó el tope de IA ${label} de su plan. Espera a que se renueve ${topup}.`;
 }
 
 /** Customer-facing 80 % notice (R8). */

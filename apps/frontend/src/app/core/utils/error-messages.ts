@@ -686,7 +686,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   SUBSCRIPTION_006: 'Se agoto la cuota de IA para este periodo de facturacion.',
   // cuotas-ia-planes: the backend message names the window and when it is back.
   AI_POOL_001:
-    'Tu tienda alcanzó el tope de IA de su plan. La IA se reactiva cuando se renueve esa ventana.',
+    'Tu tienda alcanzó el tope de IA de su plan. La IA se reactiva cuando se renueve esa ventana, o compra una recarga en Suscripción.',
   SUBSCRIPTION_007:
     'Tu suscripcion esta vencida; algunas funciones de IA estan limitadas.',
   SUBSCRIPTION_008: 'Suscripcion suspendida por falta de pago.',

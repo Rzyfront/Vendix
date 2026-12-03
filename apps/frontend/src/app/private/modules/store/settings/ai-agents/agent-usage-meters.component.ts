@@ -33,7 +33,11 @@ import { AiPoolMeterComponent } from '../../../../../shared/components/ai-tier-b
           Lo que tu tienda ha usado frente al cupo de IA de tu plan.
         </p>
         @if (pool()?.tier) {
-          <app-ai-pool-meter class="mb-6" [status]="pool()" />
+          <app-ai-pool-meter
+            class="mb-6"
+            [status]="pool()"
+            (topupPurchased)="reload()"
+          />
         }
         <ul class="space-y-4">
           @for (meter of meters(); track meter.capability_key) {
@@ -95,6 +99,10 @@ export class AgentUsageMetersComponent {
   readonly meters = computed(() => this.all()?.[this.agent()]?.meters ?? []);
 
   constructor() {
+    void this.load();
+  }
+
+  reload(): void {
     void this.load();
   }
 

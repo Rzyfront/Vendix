@@ -80,6 +80,8 @@ export interface AiPoolDecision {
   message: string | null;
   /** 80 % notice of the most used window (R8), when any. */
   warning: string | null;
+  /** Live top-up balance, only when `source` is `topup` (review r2 P2-1). */
+  topupTokens?: number;
 }
 
 /**
@@ -182,7 +184,7 @@ export class AiPoolService {
       if (blockedBy.tokens_cap > 0) {
         const topup = await this.topupBalance(storeId, now);
         if (topup.tokens > 0) {
-          return { ...open, source: 'topup', status };
+          return { ...open, source: 'topup', status, topupTokens: topup.tokens };
         }
       }
       return {

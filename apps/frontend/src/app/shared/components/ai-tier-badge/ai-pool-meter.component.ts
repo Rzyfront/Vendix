@@ -1,9 +1,18 @@
-import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 import type {
   AiPoolStatusView,
   AiPoolWindowView,
 } from '../../../core/services/subscription-access.service';
 import { AiTierBadgeComponent, formatAiTokens } from './ai-tier-badge.component';
+import { ButtonComponent } from '../button/button.component';
+import { AiTopupModalComponent } from '../../../private/modules/store/subscription/components/ai-topup/ai-topup-modal.component';
 
 const WINDOW_LABELS: Record<AiPoolWindowView['key'], string> = {
   window: 'Últimas 5 horas',
@@ -18,12 +27,15 @@ const ORDER: AiPoolWindowView['key'][] = ['window', 'week', 'month'];
  * cuotas-ia-planes (S5) — the store's AI pool meter: 5 h, week and month in
  * tokens with their approximate messages, percent and when each one renews;
  * 80 % notice and the 100 % pause with its message (R8, R9, R16, R26, R29).
- * Renders nothing for a plan without AI (R33).
+ * At the pause it offers the paid top-up («Recargar tokens», R18); when the
+ * plan is full but a top-up is paying (`source: 'topup'`) it says so instead
+ * of the pause (review r2 P2-1, P2-2). Renders nothing for a plan without AI
+ * (R33).
  */
 @Component({
   selector: 'app-ai-pool-meter',
   standalone: true,
-  imports: [AiTierBadgeComponent],
+  imports: [AiTierBadgeComponent, ButtonComponent, AiTopupModalComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (status(); as s) {
@@ -39,13 +51,31 @@ const ORDER: AiPoolWindowView['key'][] = ['window', 'week', 'month'];
             Lo comparten Vex, Vexi, los flujos y las herramientas de IA.
           </p>
 
-          @if (s.level === 'paused') {
+          @if (s.source === 'topup') {
             <div
-              class="rounded-md border border-[var(--color-error)] bg-[var(--color-error-light,rgba(239,68,68,0.08))] p-3 text-sm text-[var(--color-text-primary)]"
+              class="rounded-md border border-[var(--color-warning)] bg-[var(--color-warning-light,rgba(251,146,60,0.1))] p-3 text-sm text-[var(--color-text-primary)]"
+              role="status"
+              data-testid="ai-pool-topup"
+            >
+              Tu plan llegó al tope; la IA sigue con tu recarga ({{ tokens(s.topup_tokens ?? 0) }} tokens)
+            </div>
+          } @else if (s.level === 'paused') {
+            <div
+              class="flex flex-col gap-3 rounded-md border border-[var(--color-error)] bg-[var(--color-error-light,rgba(239,68,68,0.08))] p-3 text-sm text-[var(--color-text-primary)] sm:flex-row sm:items-center sm:justify-between"
               role="alert"
               data-testid="ai-pool-paused"
             >
-              {{ s.paused_message || 'La IA de tu tienda está en pausa.' }}
+              <span>{{ s.paused_message || 'La IA de tu tienda está en pausa.' }}</span>
+              @if (canTopup()) {
+                <app-button
+                  variant="ai"
+                  size="sm"
+                  data-testid="ai-pool-topup-button"
+                  (clicked)="topupOpen.set(true)"
+                >
+                  Recargar tokens
+                </app-button>
+              }
             </div>
           } @else if (s.warning) {
             <div
@@ -92,11 +122,22 @@ const ORDER: AiPoolWindowView['key'][] = ['window', 'week', 'month'];
         </div>
       }
     }
+    @if (topupOpen()) {
+      <app-ai-topup-modal [(isOpen)]="topupOpen" (purchased)="topupPurchased.emit()" />
+    }
   `,
   styles: [':host { display: block; width: 100%; }'],
 })
 export class AiPoolMeterComponent {
   readonly status = input<AiPoolStatusView | null | undefined>(null);
+  /** A top-up was credited: the host reloads the meter. */
+  readonly topupPurchased = output<void>();
+  readonly topupOpen = signal(false);
+
+  /** A plan with AI (some cap > 0) can buy a top-up; the API plan cannot. */
+  readonly canTopup = computed(() =>
+    (this.status()?.windows ?? []).some((w) => w.tokens_cap > 0),
+  );
 
   readonly windows = computed(() => {
     const all = this.status()?.windows ?? [];

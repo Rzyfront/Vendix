@@ -109,7 +109,27 @@ describe('SubscriptionAccessController.getUsage — agent_usage (T14)', () => {
       expect(body.ai_pool).toEqual({
         ...status,
         warning: 'Tu tienda lleva el 80 % del tope de IA de la semana de su plan.',
+        source: 'plan',
+        topup_tokens: 0,
       });
+    });
+
+    it('plan en tope con recarga: fuente topup y saldo, sin mensaje de pausa (r2 P2-1)', async () => {
+      const check = jest.fn().mockResolvedValue({
+        allowed: true,
+        source: 'topup',
+        topupTokens: 1_500_000,
+        status: { ...status, level: 'paused' },
+        warning: null,
+        message: null,
+      });
+      const body = await run(fixture(undefined, { check }));
+      expect(body.ai_pool).toMatchObject({
+        level: 'paused',
+        source: 'topup',
+        topup_tokens: 1_500_000,
+      });
+      expect(body.ai_pool).not.toHaveProperty('paused_message');
     });
 
     it('en pausa incluye el mensaje claro', async () => {

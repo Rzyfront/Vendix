@@ -229,12 +229,14 @@ describe('ai-pool', () => {
       const msg = aiPoolPausedMessage(aiPoolBlockingWindow(full)!, now);
       expect(msg).toContain('de la semana');
       expect(msg).toMatch(/se reactiva en/);
+      // r2 P2-2: a plan with AI offers the paid top-up.
+      expect(msg).toMatch(/o compra una recarga en Suscripción\.$/);
       expect(
         aiPoolPausedMessage(
           evaluateAiPool(AI_POOL_NONE, empty(), periods).windows[0],
           now,
         ),
-      ).toBe('Tu plan no incluye uso de IA.');
+      ).toBe('Tu plan no incluye uso de IA.'); // cap 0: no top-up offer
     });
   });
 });
