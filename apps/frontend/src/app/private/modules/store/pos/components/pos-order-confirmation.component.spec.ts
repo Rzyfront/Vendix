@@ -814,6 +814,53 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     expect(details[1]).not.toContain('/');
   });
 
+  it('QUI-1080 — línea en metros muestra «3 m x $5.000/m»; sin price_unit_code no hay sufijo', () => {
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('orderData', {
+      id: 3004,
+      order_number: 'ORD-3004',
+      state: 'completed',
+      payment_status: 'paid',
+      grand_total: 22500,
+      subtotal: 22500,
+      items: [
+        {
+          id: 1,
+          product_name: 'Cable',
+          quantity: 3000,
+          unit_price: 5000,
+          total_price: 15000,
+          sale_unit_code: 'm',
+          sale_quantity: 3,
+          price_unit_code: 'm',
+        },
+        // Línea con unidad de venta pero sin unidad de precio explícita.
+        {
+          id: 2,
+          product_name: 'Carne de res',
+          quantity: 300,
+          unit_price: 25000,
+          total_price: 7500,
+          sale_unit_code: 'g',
+          sale_quantity: 300,
+        },
+      ],
+    });
+    fixture.detectChanges();
+
+    const [cable, carne] = component.derivedOrderItems();
+    expect(cable.priceUnitCode).toBe('m');
+    expect(carne.priceUnitCode).toBeNull();
+
+    const details = Array.from(
+      fixture.nativeElement.querySelectorAll('.confirm-item-detail') as NodeListOf<HTMLElement>,
+    ).map((el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim());
+    expect(details[0]).toContain('3 m x');
+    expect(details[0]).toMatch(/3 m x \$5\.?000\/m$/);
+    expect(details[1]).toContain('300 g x');
+    expect(details[1]).not.toContain('/');
+  });
+
   it('QUI-844 — Despachar con todo habilitado abre el selector', () => {
     component.orderId = '1001';
     fixture.detectChanges();

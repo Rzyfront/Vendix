@@ -598,6 +598,28 @@ describe('PosTicketService — sección Crédito legacy (QUI-979)', () => {
     expect(html).toContain('$7.500');
   });
 
+  it('QUI-1080: sin priceUnitCode explícito no hay sufijo (no cae a la unidad de venta)', async () => {
+    const html = await createRenderService().generateTicketHTML(
+      baseTicket({
+        items: [
+          {
+            id: 1,
+            name: 'Carne de res',
+            quantity: 300,
+            unitPrice: 25000,
+            totalPrice: 7500,
+            saleUnitCode: 'g',
+            saleQuantity: 300,
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain('>300 g<');
+    expect(html).toContain('>$25.000</td>');
+    expect(html).not.toContain('/g');
+  });
+
   it('QUI-1080: la línea por unidad sale igual que antes (solo el número, sin sufijo)', async () => {
     const html = await createRenderService().generateTicketHTML(
       baseTicket({

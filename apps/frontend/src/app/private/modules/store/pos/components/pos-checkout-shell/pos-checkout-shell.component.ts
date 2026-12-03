@@ -46,7 +46,12 @@ import { PosOrderCreateResult } from '../../models/order.model';
 // (`orders.service.ts` `updateOrderFromEditor`) trata `tax_amount_item` como
 // POR-UNIDAD para líneas sin `product_id`. Mismo `resolveLineUnits` +
 // división que `pos-payment.service.ts`/`pos-order.service.ts` ya usan.
-import { resolveLineUnits } from '../../utils/line-units.util';
+import {
+  countSummaryQuantity,
+  formatSaleQuantity,
+  isSaleUnitLine as isLineCapturedInSaleUnit,
+  resolveLineUnits,
+} from '../../utils/line-units.util';
 import {
   applyPosWithholding,
   resolvePosSaleWithholding,
@@ -784,6 +789,25 @@ export class PosCheckoutShellComponent {
   toggleSummary(): void {
     this.summaryExpanded.update((v) => !v);
   }
+
+  /** QUI-1080 — misma rama que el carrito: la línea se ve en su unidad ("300 g"). */
+  isSaleUnitLine(item: CartItem): boolean {
+    return isLineCapturedInSaleUnit(item);
+  }
+
+  /** "300 g" / "3 m": la cantidad tal como la capturó el cajero. */
+  saleQuantityLabel(item: CartItem): string {
+    return formatSaleQuantity(item);
+  }
+
+  /**
+   * QUI-1080 — fila «Cantidad» del resumen. Solo presentación: una línea por
+   * peso o unidad de venta cuenta 1 (no "302" con 300 g + 2 piezas).
+   * `summary.totalItems` no cambia.
+   */
+  readonly summaryQuantity = computed<number>(() =>
+    countSummaryQuantity(this.cartState()?.items),
+  );
 
   // ── Footer projections (read from the Cobro + Envío steps) ───────────────
   readonly footerProcessing = computed<boolean>(

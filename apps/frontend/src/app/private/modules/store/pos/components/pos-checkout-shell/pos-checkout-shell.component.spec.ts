@@ -1101,6 +1101,57 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     expect(fixture.debugElement.queryAll(By.directive(ShippingStub)).length).toBe(1);
   });
 
+  describe('QUI-1080 — resumen de cobro con productos por peso', () => {
+    const line = (overrides: Record<string, unknown>) => ({
+      product: { id: '1', name: 'Producto' },
+      quantity: 1, unitPrice: 0, finalPrice: 0, totalPrice: 0, taxAmount: 0,
+      ...overrides,
+    });
+    const meat = () =>
+      line({
+        product: { id: '1', name: 'Carne' },
+        quantity: 300,
+        sale_unit_code: 'g',
+        stock_units_per_sale_unit: 1,
+        price_unit_code: 'kg',
+        price_unit_quantity: 1000,
+      });
+    const soda = () => line({ product: { id: '2', name: 'Gaseosa' }, quantity: 2 });
+    const render = (items: unknown[], totalItems: number) => {
+      fixture.componentRef.setInput('cartState', {
+        items, customer: null, summary: { total: 10, itemCount: items.length, totalItems },
+      });
+      fixture.detectChanges();
+    };
+    const qtyTexts = (): string[] =>
+      Array.from(fixture.nativeElement.querySelectorAll('.product-qty') as NodeListOf<HTMLElement>)
+        .map((el) => el.textContent!.trim());
+    const cantidad = (): string => {
+      const rows = Array.from(
+        fixture.nativeElement.querySelectorAll('.summary-row') as NodeListOf<HTMLElement>,
+      );
+      const row = rows.find((r) => r.textContent!.includes('Cantidad'))!;
+      return row.querySelector('.summary-value')!.textContent!.trim();
+    };
+
+    it('la línea pesada en gramos se ve "300 g", no "x300"', () => {
+      render([meat()], 300);
+      expect(qtyTexts()).toEqual(['300 g']);
+    });
+
+    it('carrito mixto (300 g de carne + 2 gaseosas): Cantidad 3, no 302', () => {
+      render([meat(), soda()], 302);
+      expect(qtyTexts()).toEqual(['300 g', 'x2']);
+      expect(cantidad()).toBe('3');
+    });
+
+    it('solo productos por unidad: igual que antes ("x2", Cantidad = totalItems)', () => {
+      render([soda(), line({ product: { id: '3', name: 'Pan' }, quantity: 3 })], 5);
+      expect(qtyTexts()).toEqual(['x2', 'x3']);
+      expect(cantidad()).toBe('5');
+    });
+  });
+
   describe('chip compacto de cliente', () => {
     const withCustomer = () => {
       fixture.componentRef.setInput('cartState', {

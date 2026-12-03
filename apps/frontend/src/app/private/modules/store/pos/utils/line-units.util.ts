@@ -142,10 +142,20 @@ export function resolveSaleQuantity(item: LineUnitsInput): number {
  * `true` cuando la línea se capturó en una unidad de venta y debe mostrarse en
  * ella ("3 m", "300 g") en vez de como un número suelto.
  *
- * QUI-1080 — basta con que la línea anote su unidad: el carrito solo la anota
- * cuando hay conversión real (`pos-cart.service`, `annotateSaleUnit`). Exigir
- * factor > 1 dejaba fuera pesar en gramos con stock en gramos y precio por
- * kilo (factor 1): el carrito, el cobro y el tiquete decían "300" sin unidad.
+ * QUI-1080 — basta con que la línea anote su unidad (`sale_unit_code`); el
+ * `> 0` solo descarta factores inválidos (0, NaN, negativos). Exigir factor > 1
+ * dejaba fuera pesar en gramos con stock en gramos y precio por kilo
+ * (factor 1): el carrito, el cobro y el tiquete decían "300" sin unidad.
+ *
+ * Quién anota la unidad: `addToCart` y el cambio de tarifa
+ * (`pos-cart.service`, `annotateSaleUnit`) solo cuando hay unidad de venta
+ * real; pero REEDITAR la cantidad en el carrito o en su modal
+ * (`pos-cart.component` / `pos-cart-modal.component`, `editSaleQuantity`)
+ * anota CUALQUIER unidad elegida, también la de stock con factor 1. Así, un
+ * producto no pesado con unidad adicional (principal "caja", stock "und")
+ * reeditado a "und" queda como línea de unidad de venta: el carrito muestra el
+ * botón "5 und" (la cantidad se edita por el modal) en vez del stepper +/-.
+ * Los productos por unidad pura nunca pasan por aquí y no cambian.
  */
 export function isSaleUnitLine(item: LineUnitsInput): boolean {
   return (
@@ -186,12 +196,17 @@ export function resolveSaleUnitSnapshot(
   return { sale_unit_code: code, sale_quantity: saleQuantity };
 }
 
+/** "300", "2,35": separadores es-CO, hasta 3 decimales, sin ceros de relleno. */
+export function formatSaleAmount(value: number | null | undefined): string {
+  const n = Number(value ?? 0) || 0;
+  return Number.isInteger(n)
+    ? n.toLocaleString('es-CO')
+    : n.toLocaleString('es-CO', { maximumFractionDigits: 3 });
+}
+
 /** "3 m", "2,35 kg", "4". Hasta 3 decimales, sin ceros de relleno. */
 export function formatSaleQuantity(item: LineUnitsInput): string {
-  const value = resolveSaleQuantity(item);
-  const text = Number.isInteger(value)
-    ? value.toLocaleString('es-CO')
-    : value.toLocaleString('es-CO', { maximumFractionDigits: 3 });
+  const text = formatSaleAmount(resolveSaleQuantity(item));
   const unit = item.is_weight_product
     ? item.weight_unit || 'kg'
     : item.sale_unit_code;
@@ -244,4 +259,27 @@ export function resolvePromotionTierQuantity(item: LineUnitsInput): number {
   const quantity = Number(item.quantity ?? 0) || 0;
   const packSize = resolveLinePackSize(item);
   return packSize > 1 ? quantity * packSize : quantity;
+}
+
+/**
+ * QUI-1080 — número de la fila «Cantidad» del resumen de cobro. SOLO
+ * presentación: `summary.totalItems` (suma de `quantity`) no cambia.
+ *
+ * Sumar `quantity` mezcla gramos con piezas (300 g de carne + 2 gaseosas =
+ * "302"). Regla conservadora, pendiente de confirmar por producto: una línea
+ * vendida por peso (balanza antigua) o en una unidad de venta cuenta como 1
+ * artículo; las demás suman su cantidad como siempre (carne + 2 gaseosas = 3).
+ * Sin líneas por peso ni unidad de venta el número es idéntico a `totalItems`.
+ */
+export function countSummaryQuantity(
+  items: readonly LineUnitsInput[] | null | undefined,
+): number {
+  return (items ?? []).reduce(
+    (sum, item) =>
+      sum +
+      (item.is_weight_product || isSaleUnitLine(item)
+        ? 1
+        : Number(item.quantity ?? 0) || 0),
+    0,
+  );
 }

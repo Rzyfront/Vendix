@@ -22,6 +22,7 @@ import {
   ToastService } from '../../../../../shared/components';
 import { PosPaymentService } from '../services/pos-payment.service';
 import { PosTicketService } from '../services/pos-ticket.service';
+import { formatSaleAmount } from '../utils/line-units.util';
 import { RepartosService } from '../../../store-delivery/services/repartos.service';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
@@ -977,11 +978,11 @@ export class PosOrderConfirmationComponent {
         item.sale_quantity_snapshot ??
         null;
       // Unidad del PRECIO ("/kg"). Con 1 lb de algo que vale $24.000 el kg,
-      // poner "/lb" mentiría. Solo la línea del carrito (QUI-648) la conoce;
-      // desde el snapshot no se sabe y el sufijo se omite.
+      // poner "/lb" mentiría. QUI-1080 — una sola regla con el tiquete: sin
+      // `price_unit_code` explícito no hay sufijo (nunca se cae a la unidad
+      // de venta). El carrito siempre la anota junto a `sale_unit_code`.
       const priceUnitCode: string | null =
-        item.price_unit_code ||
-        (item.sale_unit_code || item.saleUnitCode ? saleUnitCode : null);
+        item.price_unit_code || item.priceUnitCode || null;
       const saleQuantity =
         rawSaleQuantity != null && Number.isFinite(Number(rawSaleQuantity))
           ? Number(rawSaleQuantity)
@@ -2156,9 +2157,9 @@ private authFacade = inject(AuthFacade);
     return this.currencyService.format(amount);
   }
 
-  /** QUI-1080 — "300", "0,3": separadores es-CO, hasta 3 decimales. */
+  /** QUI-1080 — "300", "0,3": mismo formato que el carrito y el tiquete. */
   formatSaleAmount(value: number | null | undefined): string {
-    return Number(value ?? 0).toLocaleString('es-CO', { maximumFractionDigits: 3 });
+    return formatSaleAmount(value);
   }
 
   // ── CP-DTLP Phase E.1/E.2 — Helpers del disparador POS del tiquete de despacho ─

@@ -1,4 +1,6 @@
 import {
+  countSummaryQuantity,
+  formatSaleAmount,
   formatSaleQuantity,
   isPresentationLine,
   isSaleUnitLine,
@@ -210,6 +212,19 @@ describe('line-units.util', () => {
       expect(formatSaleQuantity(linea)).toBe('300 g');
     });
 
+    it('QUI-1080: producto no pesado con unidad adicional reeditado a la unidad base queda como línea de unidad de venta', () => {
+      // Principal "caja", stock "und": reeditar la cantidad en el carrito o su
+      // modal anota la unidad elegida aunque sea la de stock (factor 1). La
+      // línea se muestra "5 und" (botón que abre el modal) y no con el
+      // stepper +/-. Comportamiento documentado, no un error.
+      const linea = { quantity: 5, sale_unit_code: 'und', stock_units_per_sale_unit: 1 };
+
+      expect(isSaleUnitLine(linea)).toBe(true);
+      expect(formatSaleQuantity(linea)).toBe('5 und');
+      // El cobro no cambia: 5 unidades.
+      expect(resolveLineUnits(linea)).toBe(5);
+    });
+
     it('QUI-1080: una línea por unidad (sin unidad de venta) no cambia', () => {
       const linea = { quantity: 2 };
 
@@ -392,5 +407,44 @@ describe('resolvePromotionTierQuantity — tramos del carrito alineados con el b
         stock_units_per_weight_unit: 1000,
       }),
     ).toBe(1);
+  });
+  describe('countSummaryQuantity (QUI-1080, fila «Cantidad» del resumen de cobro)', () => {
+    const carne = {
+      quantity: 300,
+      sale_unit_code: 'g',
+      stock_units_per_sale_unit: 1,
+      price_unit_code: 'kg',
+    };
+    const gaseosas = { quantity: 2 };
+
+    it('300 g de carne + 2 gaseosas = 3, no 302', () => {
+      expect(countSummaryQuantity([carne, gaseosas])).toBe(3);
+    });
+
+    it('solo productos por unidad: la suma de cantidades de siempre', () => {
+      expect(countSummaryQuantity([gaseosas, { quantity: 3 }])).toBe(5);
+    });
+
+    it('la balanza antigua cuenta 1 por línea, como hoy (quantity 1)', () => {
+      expect(
+        countSummaryQuantity([
+          { quantity: 1, is_weight_product: true, weight: 0.3, weight_unit: 'kg' },
+          gaseosas,
+        ]),
+      ).toBe(3);
+    });
+
+    it('carrito vacío o nulo = 0', () => {
+      expect(countSummaryQuantity([])).toBe(0);
+      expect(countSummaryQuantity(null)).toBe(0);
+    });
+  });
+
+  describe('formatSaleAmount (QUI-1080)', () => {
+    it('separadores es-CO y hasta 3 decimales', () => {
+      expect(formatSaleAmount(300)).toBe('300');
+      expect(formatSaleAmount(1250)).toMatch(/^1\D?250$/);
+      expect(formatSaleAmount(null)).toBe('0');
+    });
   });
 });
