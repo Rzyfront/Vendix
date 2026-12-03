@@ -379,7 +379,7 @@ export class SubscriptionBillingService {
 
         const planLabel = this.planDisplayName(sub.plan);
 
-        const lineItems: InvoiceLineItem[] =
+        const baseLineItems: InvoiceLineItem[] =
           opts.invoicePreview?.line_items ?? [
             {
               // Descripción canónica en español, con plan, ciclo y PERÍODO
@@ -415,6 +415,20 @@ export class SubscriptionBillingService {
               },
             },
           ];
+
+        // S13 (H3, K3, K4): el impuesto sale del plan (`tax_rate_pct`). En 0 —el
+        // valor de todos los planes hoy— la línea sigue EXCLUIDA del IVA y la
+        // factura sale con `tax_amount` 0, exactamente como antes. Con una tarifa
+        // mayor la línea pasa a gravada y el impuesto se suma al total.
+        // Copia, no mutación: las líneas pueden venir del preview del llamador.
+        const taxRatePct = this.planTaxRatePct(sub.plan);
+        const lineItems: InvoiceLineItem[] = taxRatePct.greaterThan(DECIMAL_ZERO)
+          ? baseLineItems.map((item) => ({
+              ...item,
+              vat_excluded: false,
+              tax_rate_pct: taxRatePct.toFixed(2),
+            }))
+          : baseLineItems;
 
         // EL CRÉDITO POR CAMBIO A PLAN INFERIOR ES UN DESCUENTO DE DOCUMENTO,
         // NO UNA LÍNEA NEGATIVA.
@@ -476,6 +490,14 @@ export class SubscriptionBillingService {
 
         const dueAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000); // +7d
 
+        // Base gravable = subtotal neto del crédito. El descuento de documento se
+        // calculó arriba contra `total` SIN impuesto, así que el impuesto solo se
+        // suma aquí, al total que se cobra.
+        const taxAmount = this.round2(
+          subtotal.times(taxRatePct).dividedBy(100),
+        );
+        const totalWithTax = this.round2(total.plus(taxAmount));
+
         const invoice = await tx.subscription_invoices.create({
           data: {
             store_subscription_id: sub.id,
@@ -488,8 +510,8 @@ export class SubscriptionBillingService {
             period_start: basePeriodStart,
             period_end: basePeriodEnd,
             subtotal: subtotal,
-            tax_amount: DECIMAL_ZERO,
-            total: total,
+            tax_amount: taxAmount,
+            total: totalWithTax,
             amount_paid: DECIMAL_ZERO,
             currency: sub.currency,
             line_items: lineItems as unknown as Prisma.InputJsonValue,
@@ -618,6 +640,13 @@ export class SubscriptionBillingService {
         billing_cycle: sub.plan.billing_cycle,
       },
     };
+    // S13: misma regla que `issueInvoice`. El `total` del preview sigue SIN
+    // impuesto porque `issueInvoice` lo usa como precio de la línea.
+    const previewTaxRate = this.planTaxRatePct(sub.plan);
+    if (previewTaxRate.greaterThan(DECIMAL_ZERO)) {
+      lineItem.vat_excluded = false;
+      lineItem.tax_rate_pct = previewTaxRate.toFixed(2);
+    }
 
     const split: InvoiceSplitBreakdown = {
       vendix_share: this.round2(pricing.base_price).toFixed(2),
@@ -636,6 +665,24 @@ export class SubscriptionBillingService {
       // preview nunca lo conoce. Declararlo en cero es lo honesto.
       document_discount: '0.00',
     };
+  }
+
+  /**
+   * Tarifa de impuesto del plan en porcentaje (`subscription_plans.tax_rate_pct`,
+   * #1515). Ausente, ilegible o negativa ⇒ 0: la línea queda excluida del IVA,
+   * que es como se facturaba antes de que el campo existiera.
+   */
+  private planTaxRatePct(plan: { tax_rate_pct?: unknown } | null): Prisma.Decimal {
+    const raw = plan?.tax_rate_pct;
+    if (raw === null || raw === undefined) return DECIMAL_ZERO;
+    try {
+      const rate = new Prisma.Decimal(raw as Prisma.Decimal.Value);
+      return rate.isFinite() && rate.greaterThan(DECIMAL_ZERO)
+        ? rate
+        : DECIMAL_ZERO;
+    } catch {
+      return DECIMAL_ZERO;
+    }
   }
 
   async markInvoiceIssued(invoiceId: number): Promise<void> {

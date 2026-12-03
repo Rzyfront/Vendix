@@ -41,6 +41,11 @@ export interface InvoiceLineItem {
    * accidente.
    */
   vat_excluded?: boolean;
+  /**
+   * S13: tarifa de IVA del plan en porcentaje (`'19.00'`), solo cuando la línea
+   * está gravada (`vat_excluded: false`). Ausente ⇒ excluida, como siempre.
+   */
+  tax_rate_pct?: string;
   meta: {
     plan_id: number;
     plan_code: string;
