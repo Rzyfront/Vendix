@@ -698,7 +698,15 @@ openCreateStoreModal(): void {
         },
         error: (error) => {
           console.error('Error creating store:', error);
-          this.toastService.error('Error al crear la tienda');
+          // QUI-1003 — slug inválido o tomado entre la verificación y el
+          // guardado: el mensaje dice qué corregir.
+          const parsed = parseApiError(error);
+          this.toastService.error(
+            parsed.errorCode === 'STORE_SLUG_TAKEN' ||
+              parsed.errorCode === 'STORE_SLUG_INVALID'
+              ? parsed.userMessage
+              : 'Error al crear la tienda',
+          );
           this.isCreatingStore.set(false);
         }});
   }

@@ -260,6 +260,7 @@ export interface StoreAddressPayload {
 
 export interface UpdateStoreDto {
   name?: string;
+  slug?: string;
   is_active?: boolean;
   store_type?: StoreType;
   status?: StoreState | 'active' | 'inactive' | 'maintenance';

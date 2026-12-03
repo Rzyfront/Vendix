@@ -32,8 +32,15 @@ import { PanelUiModulesEditorComponent } from '../../../../../../../shared/compo
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import {
   STORE_SLUG_HELPER_TEXT,
-  storeSlugValidators,
+  storeSlugFormatValidator,
 } from '../../../../../../../shared/utils/store-slug.util';
+import {
+  StoreSlugStatus,
+  createStoreSlugFieldState,
+  storeSlugAvailabilityValidator,
+  storeSlugStatusOf,
+} from '../../../../../../../shared/utils/store-slug-availability.validator';
+import { StoreSettingsService } from '../../services/store-settings.service';
 import {
   INDUSTRY_METADATA,
   STORE_INDUSTRIES,
@@ -124,10 +131,18 @@ export class GeneralSettingsForm implements OnInit {
   readonly showSlug = input(false);
 
   /**
-   * QUI-1003 — validez del slug, para que el padre explique por qué no guarda
-   * (el aviso genérico de formulario inválido habla de la dirección).
+   * QUI-1003 r2 — slug que la tienda tiene guardado. Sólo un slug distinto se
+   * verifica (formato + único en la organización); el guardado no bloquea por
+   * un slug viejo fuera de formato que el usuario no tocó.
    */
-  readonly slugValidityChange = output<boolean>();
+  readonly originalSlug = input<string | null | undefined>(undefined);
+
+  /**
+   * QUI-1003 — estado del slug para que el padre bloquee «Guardar» mientras se
+   * verifica o si no pasó la verificación, y explique por qué no guarda (el
+   * aviso genérico de formulario inválido habla de la dirección).
+   */
+  readonly slugStatusChange = output<StoreSlugStatus>();
 
   readonly slugHelperText = STORE_SLUG_HELPER_TEXT;
 
@@ -142,6 +157,7 @@ export class GeneralSettingsForm implements OnInit {
   readonly markTouchedRequest = input<number>(0);
 
   private currencyService = inject(CurrencyService);
+  private storeSettingsService = inject(StoreSettingsService);
   private currencyFormatService = inject(CurrencyFormatService);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -285,7 +301,16 @@ export class GeneralSettingsForm implements OnInit {
     name: new FormControl(''),
     slug: new FormControl(
       { value: '', disabled: true },
-      { nonNullable: true, validators: storeSlugValidators },
+      {
+        nonNullable: true,
+        validators: [storeSlugFormatValidator(() => this.originalSlug())],
+        asyncValidators: [
+          storeSlugAvailabilityValidator(
+            (slug) => this.storeSettingsService.checkSlugAvailability(slug),
+            { originalValue: () => this.originalSlug() },
+          ),
+        ],
+      },
     ),
     store_type: new FormControl('physical'),
     industries: new FormControl<string[]>(['retail'], { nonNullable: true, validators: [nonEmptyArray] }),
@@ -315,6 +340,12 @@ export class GeneralSettingsForm implements OnInit {
       }),
     }),
   });
+
+  /** QUI-1003 — «Verificando…» / «Disponible» / error del slug. */
+  readonly slugState = createStoreSlugFieldState(
+    this.form.get('slug')!,
+    () => this.originalSlug(),
+  );
 
   /** Expose the services sub-form so the parent can pass it to the
    * standalone ServicesSettingsForm card. */
@@ -421,29 +452,42 @@ export class GeneralSettingsForm implements OnInit {
     this.emitFormValidity();
     this.form.statusChanges
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe(() => this.emitFormValidity());
+      .subscribe(() => {
+        const slugWasPending = this.lastEmittedSlugStatus === 'pending';
+        this.emitFormValidity();
+        // QUI-1003 r2 — mientras el slug se verifica el formulario está
+        // PENDING y `onFieldChange` no emite; al terminar con éxito se publica
+        // el valor para que «Guardar» lleve el slug verificado.
+        if (
+          slugWasPending &&
+          this.lastEmittedSlugStatus === 'valid' &&
+          this.form.valid
+        ) {
+          this.settingsChange.emit(this.form.value);
+        }
+      });
 
     await this.loadCurrencies();
   }
 
   /** Publica `form.valid` sólo cuando cambió respecto de la última emisión. */
   private emitFormValidity(): void {
-    this.emitSlugValidity();
+    this.emitSlugStatus();
     const valid = this.form.valid;
     if (this.lastEmittedValidity === valid) return;
     this.lastEmittedValidity = valid;
     this.formValidityChange.emit(valid);
   }
 
-  /** Última validez del slug emitida (QUI-1003). */
-  private lastEmittedSlugValidity: boolean | null = null;
+  /** Último estado del slug emitido (QUI-1003). */
+  private lastEmittedSlugStatus: StoreSlugStatus | null = null;
 
   /** Un control deshabilitado cuenta como válido: no viaja en el guardado. */
-  private emitSlugValidity(): void {
-    const valid = this.slugControl.disabled || this.slugControl.valid;
-    if (this.lastEmittedSlugValidity === valid) return;
-    this.lastEmittedSlugValidity = valid;
-    this.slugValidityChange.emit(valid);
+  private emitSlugStatus(): void {
+    const status = storeSlugStatusOf(this.slugControl);
+    if (this.lastEmittedSlugStatus === status) return;
+    this.lastEmittedSlugStatus = status;
+    this.slugStatusChange.emit(status);
   }
 
   /**

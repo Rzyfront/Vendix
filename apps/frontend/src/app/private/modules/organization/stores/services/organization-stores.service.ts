@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable } from 'rxjs';
+import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import { CurrencyService } from '../../../../../services/currency.service';
 
@@ -21,6 +21,7 @@ import {
   OrganizationProfitLossSummary,
 } from '../interfaces/store.interface';
 import { collectAllPages } from '../utils/collect-all-pages.util';
+import { StoreSlugAvailability } from '../../../../../shared/utils/store-slug-availability.validator';
 
 // All interfaces now available locally
 
@@ -102,6 +103,26 @@ export class OrganizationStoresService {
       `${this.apiUrl}/organization/stores`,
       storeData,
     );
+  }
+
+  /**
+   * QUI-1003 — live slug availability for «Nueva tienda» / «Editar Tienda».
+   * `excludeStoreId` is the store being edited (its own slug is available).
+   */
+  checkSlugAvailability(
+    slug: string,
+    excludeStoreId?: number,
+  ): Observable<StoreSlugAvailability> {
+    let params = new HttpParams().set('slug', slug);
+    if (excludeStoreId !== undefined) {
+      params = params.set('exclude_store_id', String(excludeStoreId));
+    }
+    return this.http
+      .get<ApiResponse<StoreSlugAvailability>>(
+        `${this.apiUrl}/organization/stores/slug-availability`,
+        { params },
+      )
+      .pipe(map((res) => res.data));
   }
 
   /**

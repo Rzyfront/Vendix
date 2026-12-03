@@ -17,6 +17,8 @@ import { InvoicingService } from '../../../invoicing/services/invoicing.service'
 import type { DianEmissionStatus } from '../../../invoicing/interfaces/invoice.interface';
 import type { EmissionStage } from '../components/receipts-settings-form/receipts-settings-form.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { StoreSlugStatus } from '../../../../../../shared/utils/store-slug-availability.validator';
+import { isUnchangedStoreSlug } from '../../../../../../shared/utils/store-slug.util';
 import type {
   StickyHeaderActionButton,
   StickyHeaderBadgeColor,
@@ -281,7 +283,11 @@ export class GeneralSettingsStore {
       variant: 'primary',
       icon: 'save',
       loading: this.isSaving(),
-      disabled: !this.hasUnsavedChanges() && !this.isSaving(),
+      // QUI-1003 r2 — tampoco se guarda mientras el slug se verifica o si
+      // no pasó la verificación (formato o único en la organización).
+      disabled:
+        (!this.hasUnsavedChanges() && !this.isSaving()) ||
+        this.generalSlugStatus() !== 'valid',
     },
   ]);
 
@@ -312,6 +318,7 @@ export class GeneralSettingsStore {
     // Validez desconocida hasta que el formulario de Identidad se monte y la
     // publique — igual que un componente recién creado.
     this.generalFormValid.set(null);
+    this.generalSlugStatus.set('valid');
 
     // forceRefresh: true también en el montaje — la cache de 60s devolvería la
     // respuesta rancia previa al guardado tras navegar, y el formulario se
@@ -331,6 +338,9 @@ export class GeneralSettingsStore {
           if ((data as any).shipping) {
             delete (data as any).shipping;
           }
+          // QUI-1003 r2 — el slug guardado: sólo uno distinto se verifica y
+          // se envía.
+          this.persistedSlug.set(data.general?.slug ?? null);
           this.settings.set(data);
           this.isLoading.set(false);
           this.hasUnsavedChanges.set(false);
@@ -493,13 +503,16 @@ export class GeneralSettingsStore {
   }
 
   /**
-   * QUI-1003 — validez del slug publicada por el formulario General. `true`
-   * mientras el formulario no la publique (no hay nada que objetar).
+   * QUI-1003 — estado del slug publicado por el formulario General. `valid`
+   * mientras el formulario no lo publique (no hay nada que objetar).
    */
-  private readonly generalSlugValid = signal(true);
+  readonly generalSlugStatus = signal<StoreSlugStatus>('valid');
 
-  setGeneralSlugValidity(valid: boolean): void {
-    this.generalSlugValid.set(valid);
+  /** QUI-1003 r2 — slug que la tienda tiene guardado (última lectura). */
+  readonly persistedSlug = signal<string | null>(null);
+
+  setGeneralSlugStatus(status: StoreSlugStatus): void {
+    this.generalSlugStatus.set(status);
   }
 
   async saveAllSettings(): Promise<void> {
@@ -514,13 +527,22 @@ export class GeneralSettingsStore {
     // saltea la validación, igual que cuando el `viewChild` del padre devolvía
     // `undefined`. `false` = está inválido de verdad, así que hay que llevar al
     // usuario a la pestaña donde vive el error y pintarlo.
+    // QUI-1003 r2 — un slug cambiado se guarda sólo si se verificó y pasó.
+    if (this.generalSlugStatus() === 'pending') {
+      this.toastService.error(
+        'Espera a que termine la verificación del slug antes de guardar.',
+      );
+      this.isSaving.set(false);
+      return;
+    }
+
     if (this.generalFormValid() === false) {
       this.focusBusinessTabRequest.update((n) => n + 1);
       this.markTouchedRequest.update((n) => n + 1);
       this.toastService.error(
-        this.generalSlugValid()
+        this.generalSlugStatus() === 'valid'
           ? 'Ingrese la dirección en el apartado de Servicio'
-          : 'Revisa el slug: solo minúsculas, números y guiones (ej. tienda-central).',
+          : 'Revisa el slug: debe estar disponible y usar solo minúsculas, números y guiones (ej. tienda-central).',
       );
       this.isSaving.set(false);
       return;
@@ -621,6 +643,19 @@ export class GeneralSettingsStore {
       const servicesValue = this.servicesValue();
       if (servicesValue) {
         (sanitizedSettings as any).services = servicesValue;
+      }
+
+      // QUI-1003 r2 — el slug sin cambios no se envía (ni se valida): un slug
+      // viejo fuera de formato no debe bloquear el resto de General.
+      const general = sanitizedSettings.general;
+      if (
+        general &&
+        'slug' in general &&
+        isUnchangedStoreSlug(general.slug, this.persistedSlug())
+      ) {
+        const withoutSlug = { ...general };
+        delete withoutSlug.slug;
+        sanitizedSettings.general = withoutSlug;
       }
 
       // Guardar todo. Tras el éxito, re-leer los settings del backend para que

@@ -5,8 +5,19 @@ import { StoreEditModalComponent } from './store-edit-modal.component';
 import { StoreListItem, StoreType } from '../../interfaces/store.interface';
 import { ToastService } from '../../../../../../shared/components/index';
 import { ImageUploadService } from '../../../../../../shared/services/image-upload.service';
+import { OrganizationStoresService } from '../../services/organization-stores.service';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { of } from 'rxjs';
 
 describe('StoreEditModalComponent (QUI-1076)', () => {
+  let checkSlugAvailability: jasmine.Spy;
+
+  beforeEach(() => {
+    checkSlugAvailability = jasmine
+      .createSpy('checkSlugAvailability')
+      .and.returnValue(of({ available: true }));
+  });
+
   function listItem(overrides: Partial<StoreListItem> = {}): StoreListItem {
     return {
       id: 7,
@@ -52,8 +63,18 @@ describe('StoreEditModalComponent (QUI-1076)', () => {
       imports: [StoreEditModalComponent],
       providers: [
         provideZonelessChangeDetection(),
+        // El reloj simulado deja correr el render diferido del modal; sus
+        // `app-input` inyectan el formato de moneda.
+        {
+          provide: CurrencyFormatService,
+          useValue: { currencyCode: () => 'COP', currencyFormatStyle: () => 'default' },
+        },
         { provide: ImageUploadService, useValue: {} },
         { provide: ToastService, useValue: { error: () => undefined } },
+        {
+          provide: OrganizationStoresService,
+          useValue: { checkSlugAvailability },
+        },
       ],
     });
     const fixture = TestBed.createComponent(StoreEditModalComponent);
@@ -139,16 +160,74 @@ describe('StoreEditModalComponent (QUI-1076)', () => {
     }
 
     expect(submitted.length).toBe(0);
+    expect(checkSlugAvailability).not.toHaveBeenCalled();
   });
 
-  it('envía el slug editado al guardar', () => {
-    const cmp = setup(listItem());
-    let emitted: { slug?: string } | undefined;
-    cmp.submit.subscribe((v: { slug?: string }) => (emitted = v));
+  // QUI-1003 r2 — el slug cambiado se verifica antes de poder guardarlo.
+  describe('verificación del slug (QUI-1003 r2)', () => {
+    const tick = (ms: number) => jasmine.clock().tick(ms);
 
-    cmp.editForm.get('slug')!.setValue('tienda-nueva');
-    cmp.onSubmit();
+    beforeEach(() => {
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date(2026, 11, 3));
+    });
 
-    expect(emitted?.slug).toBe('tienda-nueva');
+    afterEach(() => jasmine.clock().uninstall());
+
+    /** Abre el modal y deja correr su primer render, como en la app. */
+    function open(store: StoreListItem): StoreEditModalComponent {
+      const cmp = setup(store);
+      tick(1);
+      return cmp;
+    }
+
+    it('verifica el slug nuevo (excluyendo la tienda) y sólo entonces lo envía', () => {
+      const cmp = open(listItem());
+      let emitted: { slug?: string } | undefined;
+      cmp.submit.subscribe((v: { slug?: string }) => (emitted = v));
+
+      cmp.editForm.get('slug')!.setValue('tienda-nueva');
+      expect(cmp.slugState.pending()).toBeTrue();
+      cmp.onSubmit();
+      expect(emitted).toBeUndefined(); // sin verificar no se guarda
+
+      tick(400);
+      expect(checkSlugAvailability).toHaveBeenCalledOnceWith('tienda-nueva', 7);
+      expect(cmp.slugState.available()).toBeTrue();
+
+      cmp.onSubmit();
+      expect(emitted?.slug).toBe('tienda-nueva');
+    });
+
+    it('slug ocupado: «No disponible» y no se envía', () => {
+      checkSlugAvailability.and.returnValue(
+        of({ available: false, reason: 'taken' }),
+      );
+      const cmp = open(listItem());
+      let emitted: unknown;
+      cmp.submit.subscribe((v: unknown) => (emitted = v));
+
+      cmp.editForm.get('slug')!.setValue('tienda-sur');
+      tick(400);
+
+      expect(cmp.editForm.valid).toBeFalse();
+      expect(cmp.slugState.error()).toContain('No disponible');
+      cmp.onSubmit();
+      expect(emitted).toBeUndefined();
+    });
+
+    it('slug viejo fuera de formato y sin cambios: no se verifica ni bloquea el guardado', () => {
+      const cmp = open(listItem({ slug: 'Tienda_Hibrida' }));
+      let emitted: unknown;
+      cmp.submit.subscribe((v: unknown) => (emitted = v));
+
+      cmp.editForm.get('name')!.setValue('Tienda Renombrada');
+      tick(1000);
+
+      expect(cmp.editForm.valid).toBeTrue();
+      expect(checkSlugAvailability).not.toHaveBeenCalled();
+      cmp.onSubmit();
+      expect(emitted).toBeDefined();
+    });
   });
 });
