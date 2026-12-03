@@ -58,8 +58,10 @@ export class ReportsDataService {
    *      and memory-cached without re-querying the backend.
    *   2. Freshness: natural navigation between modules guarantees fresh data within 30s.
    *   3. Complementary invalidation: `clearCache()` is actively called by `ReportsEffects` on
-   *      report selection/filter change, by `ExpensesEffects` on any expense mutation, and by
-   *      the "Actualizar" sticky-header action for immediate on-demand synchronization.
+   *      report selection/filter change, by `ExpensesEffects` on any expense mutation, by
+   *      `PosCashRegisterService` on cash session writes (open/close/suspend/manual movement,
+   *      `cash-sessions` only), and by the "Actualizar" sticky-header action for immediate
+   *      on-demand synchronization.
    *   4. Memory safety: expired entries are automatically pruned on each fetch cycle below.
    */
   private readonly CACHE_TTL = 30_000;
