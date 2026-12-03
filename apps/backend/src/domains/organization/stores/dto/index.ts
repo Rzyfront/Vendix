@@ -15,6 +15,7 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { StoreIndustry } from '../../../store/stores/dto';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export enum StoreType {
   PHYSICAL = 'physical',
@@ -212,8 +213,8 @@ export class StoreQueryDto {
   store_type?: StoreType;
 
   @IsOptional()
+  @QueryBoolean()
   @IsBoolean()
-  @Type(() => Boolean)
   is_active?: boolean;
 }
 
@@ -272,8 +273,8 @@ export class AdminStoreQueryDto {
   store_type?: StoreType;
 
   @IsOptional()
+  @QueryBoolean()
   @IsBoolean()
-  @Type(() => Boolean)
   is_active?: boolean;
 
   @IsOptional()

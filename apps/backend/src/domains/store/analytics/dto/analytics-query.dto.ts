@@ -10,6 +10,7 @@ import {
 import { Type } from 'class-transformer';
 import { order_channel_enum } from '@prisma/client';
 import { BaseReportQueryDto } from '@common/reports/base-report-query.dto';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export enum DatePreset {
   TODAY = 'today',
@@ -114,7 +115,7 @@ export class PurchasesBySupplierQueryDto extends AnalyticsQueryDto {
    * `true` only when the caller genuinely wants the full supplier roster.
    */
   @IsOptional()
-  @Type(() => Boolean)
+  @QueryBoolean()
   @IsBoolean()
   include_zero?: boolean;
 }
