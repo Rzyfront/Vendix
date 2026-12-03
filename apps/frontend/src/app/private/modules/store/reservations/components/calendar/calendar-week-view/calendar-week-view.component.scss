@@ -251,6 +251,12 @@
     width: 100%;
     text-align: left;
     border-radius: 6px;
+    // QUI-971: fixed height so the TS column layout (STACK_METRICS) knows
+    // exactly how tall a stack is and never lets the next group cover it.
+    flex: none;
+    box-sizing: border-box;
+    height: 20px;
+    overflow: hidden;
     padding: 3px 6px;
     font-size: 10px;
     line-height: 1.35;
@@ -324,6 +330,10 @@
 
   .stack-more {
     align-self: flex-start;
+    flex: none;
+    box-sizing: border-box;
+    height: 18px;
+    line-height: 1;
     border: 0;
     background: var(--color-surface, #fff);
     color: var(--color-primary);

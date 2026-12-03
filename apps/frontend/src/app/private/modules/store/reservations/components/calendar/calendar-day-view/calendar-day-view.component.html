@@ -73,16 +73,18 @@
 
       <!-- Booking blocks, grouped by start time (QUI-971).
            Single bookings keep the legacy block; same-hour bookings
-           stack vertically so none hides behind another. -->
-      @for (group of bookingGroups(); track group.startKey) {
+           stack vertically so none hides behind another. Boxes come from
+           a column layout that pushes a group below a taller stack. -->
+      @for (placed of placedGroups(); track placed.group.startKey) {
+        @let group = placed.group;
         @if (group.bookings.length === 1) {
           @let booking = group.bookings[0];
         <div
           class="booking-block"
           [class]="'status-' + booking.status"
           [class.expired-pending]="isBookingExpired(booking)"
-          [style.top.%]="getBlockTop(booking)"
-          [style.height.%]="getBlockHeight(booking)"
+          [style.top.%]="placed.top"
+          [style.height.%]="placed.height"
           (click)="onBookingClick($event, booking)">
           <!-- Status label centered at the top, mirroring the DISPONIBLE /
                NO DISPONIBLE labels in the other overlay blocks so the
@@ -113,8 +115,8 @@
         } @else {
           <div
             class="booking-stack"
-            [style.top.%]="getGroupTop(group)"
-            [style.min-height.%]="getGroupMinHeight(group)"
+            [style.top.%]="placed.top"
+            [style.height.%]="placed.height"
             (click)="$event.stopPropagation()"
             [attr.aria-label]="group.bookings.length + ' citas a las ' + group.startKey">
             @for (stacked of visibleStackBookings(group); track stacked.id) {

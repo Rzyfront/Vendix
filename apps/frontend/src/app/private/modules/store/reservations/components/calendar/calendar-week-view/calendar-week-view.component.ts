@@ -6,9 +6,12 @@ import { isBookingExpired as checkBookingExpired } from '../booking-expired.util
 import { bookingDaySpan } from '../booking-day-span.util';
 import {
   BookingStackGroup,
+  StackMetrics,
   bookingCustomerName,
   bookingProviderName,
   groupBookingsByStart,
+  layoutGroupColumn,
+  stackRequiredPx,
 } from '../booking-stack.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import {
@@ -28,6 +31,13 @@ export interface FreeSlot {
   start: string;
   /** "HH:mm" */
   end: string;
+}
+
+/** A booking group with its final, non-overlapping box (percent). */
+interface PlacedBookingGroup {
+  group: BookingStackGroup;
+  top: number;
+  height: number;
 }
 
 interface WeekDay {
@@ -104,6 +114,9 @@ export class CalendarWeekViewComponent {
   /** QUI-971: expanded stack keys (`${date}|${start}`) showing all rows. */
   private readonly expandedStacks = signal<Set<string>>(new Set());
   private readonly STACK_VISIBLE_ROWS = 4;
+  /** Must match `.time-row` and the `.booking-stack` metrics in the SCSS. */
+  private readonly ROW_PX = 48;
+  private readonly STACK_METRICS: StackMetrics = { rowPx: 20, togglePx: 18, gapPx: 2 };
 
   readonly timeSlots = computed<string[]>(() =>
     generateTimeSlots(this.viewRange().start, this.viewRange().end, this.slotMinutes()),
@@ -170,13 +183,39 @@ export class CalendarWeekViewComponent {
     return groupBookingsByStart(this.getBookingsForDate(dateStr));
   }
 
-  getGroupTop(group: BookingStackGroup, day: string): number {
-    return this.getBlockTop(group.bookings[0], day);
-  }
-
-  getGroupMinHeight(group: BookingStackGroup, day: string): number {
-    return Math.max(...group.bookings.map((b) => this.getBlockHeight(b, day)));
-  }
+  /**
+   * QUI-971: per-day column layout in time order. A stack grows to fit its
+   * rows and "+N más"; the next group is pushed below it when they would
+   * overlap, so nothing covers the stack. Non-overlapping groups keep the
+   * time/duration geometry.
+   */
+  readonly placedGroupsByDate = computed<Record<string, PlacedBookingGroup[]>>(() => {
+    const columnPx = this.timeSlots().length * this.ROW_PX;
+    const pxToPercent = (px: number) => (columnPx > 0 ? (px / columnPx) * 100 : 0);
+    const result: Record<string, PlacedBookingGroup[]> = {};
+    for (const { date } of this.weekDays()) {
+      const groups = this.getBookingGroupsForDate(date);
+      const boxes = layoutGroupColumn(
+        groups.map((group) => ({
+          top: this.getBlockTop(group.bookings[0], date),
+          height: Math.max(...group.bookings.map((b) => this.getBlockHeight(b, date))),
+          requiredHeight:
+            group.bookings.length > 1
+              ? pxToPercent(
+                  stackRequiredPx(
+                    this.visibleStackBookings(date, group).length,
+                    this.stackHiddenCount(date, group) > 0 || this.isStackExpanded(date, group.startKey),
+                    this.STACK_METRICS,
+                  ),
+                )
+              : 0,
+        })),
+        pxToPercent(this.STACK_METRICS.gapPx),
+      );
+      result[date] = groups.map((group, i) => ({ group, ...boxes[i] }));
+    }
+    return result;
+  });
 
   isStackExpanded(dateStr: string, startKey: string): boolean {
     return this.expandedStacks().has(`${dateStr}|${startKey}`);
