@@ -1,0 +1,438 @@
+import {
+  OrderDetailsPageComponent,
+  isOrderItemCancellationPaid,
+  isOrderSplitLocked,
+} from './order-details-page.component';
+import { OrderItemMenuAction, OrderItemMenuCode } from './order-item-menu.util';
+import { Subject } from 'rxjs';
+
+/**
+ * Puente componente → menú «…» (PR #1539). Corre los predicados REALES del
+ * componente (`canDeliver`, `canResend`, `canCancelItem`, `itemRefundHint`,
+ * `canFireItem`, `managedByKitchen`, `kitchenStateFor`, `lineHasRefundableBalance`…)
+ * desde el prototipo; solo se sustituyen las señales de estado de la página
+ * (orden, permisos, cocina física, selección). Así se fija qué entradas ve
+ * cada ítem y que cada entrada llame al MISMO handler que el botón de develop.
+ */
+describe('OrderDetailsPageComponent — menú «…» por ítem (itemMenu / runItemMenuAction)', () => {
+  const proto = OrderDetailsPageComponent.prototype as any;
+
+  const enabled = (...codes: string[]) => codes.map((code) => ({ code, enabled: true }));
+
+  interface PageOptions {
+    items: any[];
+    paid?: boolean;
+    split?: boolean;
+    restaurant?: boolean;
+    physicalKitchen?: boolean;
+    canResend?: boolean;
+    canReverse?: boolean;
+    production?: boolean;
+    refundedQty?: Record<number, number>;
+    selected?: number[];
+    state?: string;
+    bookings?: any[];
+  }
+
+  function page(o: PageOptions): any {
+    const order = {
+      id: 900,
+      state: o.state ?? 'processing',
+      order_items: o.items,
+      payments: o.paid ? [{ state: 'succeeded' }] : [],
+      active_financial_split_id: o.split ? 7 : null,
+      bookings: o.bookings ?? [],
+    };
+    const self = Object.create(proto);
+    const pending = () =>
+      o.items.filter(
+        (it) =>
+          it.product_id != null &&
+          it.skip_kds !== true &&
+          it.inventory_consumed_at_fire !== true &&
+          it.cancelled_at == null &&
+          (it.kitchen_ticket_items?.length ?? 0) === 0 &&
+          it.products?.product_type === 'prepared',
+      );
+    Object.assign(self, {
+      order: () => order,
+      splitLocked: () => isOrderSplitLocked(order),
+      cancellationPaid: () => isOrderItemCancellationPaid(order as any),
+      canUseKitchenResend: () => o.canResend ?? true,
+      canUseReverseDelivered: () => o.canReverse ?? true,
+      // Mismos textos que el componente (campos de instancia, no del prototipo).
+      resendDisabledReason: 'Solo un encargado puede reenviar platos a cocina',
+      reverseDisabledReason: 'Solo un encargado puede reversar entregas',
+      splitLockedReason:
+        'Cuenta dividida: los productos y montos están fijados. Para cambiarlos, quita la división.',
+      deliveringItemId: () => null,
+      cancellingItemId: () => null,
+      reversingItemId: () => null,
+      isFiringKitchen: () => false,
+      selectedKitchenItemIds: () => new Set<number>(o.selected ?? []),
+      pendingKitchenItems: pending,
+      canShowKitchenDispatch: () => (o.restaurant ?? false) && pending().length > 0,
+      productionDetailTarget: () => (o.production ? 'modal' : null),
+      kitchenTicketPrint: { isPhysicalKitchen: () => o.physicalKitchen ?? false },
+      coverageByLine: () => new Map(),
+      refundedQtyByLine: () => new Map(Object.entries(o.refundedQty ?? {}).map(([k, v]) => [Number(k), v])),
+    });
+    return self;
+  }
+
+  const menuOf = (self: any, item: any): OrderItemMenuAction[] => self.itemMenu(item);
+  const codes = (self: any, item: any) => menuOf(self, item).map((a) => a.code);
+  const entry = (self: any, item: any, code: OrderItemMenuCode) =>
+    menuOf(self, item).find((a) => a.code === code);
+
+  const directItem = (over: any = {}) => ({
+    id: 1,
+    product_id: 10,
+    product_name: 'Coca-Cola 400ml',
+    quantity: 1,
+    products: { product_type: 'physical' },
+    fulfillment_destination: 'stock',
+    available_actions: enabled('deliver', 'cancel'),
+    ...over,
+  });
+  const dish = (over: any = {}) => ({
+    id: 2,
+    product_id: 20,
+    product_name: 'Pollo Árabe',
+    quantity: 1,
+    products: { product_type: 'prepared' },
+    fulfillment_destination: 'kds',
+    available_actions: enabled('cancel'),
+    ...over,
+  });
+
+  describe('itemMenu — entradas por estado del ítem', () => {
+    it('pendiente (directo, sin entregar): Entregar, nota y Cancelar habilitados', () => {
+      const item = directItem();
+      const self = page({ items: [item] });
+      expect(codes(self, item)).toEqual(['deliver', 'note', 'cancel']);
+      expect(menuOf(self, item).every((a) => !a.disabled)).toBeTrue();
+    });
+
+    it('plato sin enviar (restaurante): Enviar a cocina por plato y la selección del lote', () => {
+      const item = dish();
+      const self = page({ items: [item], restaurant: true });
+      expect(codes(self, item)).toEqual(['fire', 'toggle_fire_selection', 'note', 'cancel']);
+      expect(entry(self, item, 'toggle_fire_selection')!.label).toBe('Seleccionar para enviar');
+      const selected = page({ items: [item], restaurant: true, selected: [2] });
+      expect(entry(selected, item, 'toggle_fire_selection')!.label).toBe('Quitar de la selección');
+    });
+
+    it('fuera de restaurante el plato no ofrece cocina (igual que la casilla de develop)', () => {
+      const item = dish();
+      const self = page({ items: [item], restaurant: false });
+      expect(codes(self, item)).toEqual(['note', 'cancel']);
+    });
+
+    it('en cocina (KDS) con ticket: reenviar y ver en el KDS habilitados', () => {
+      const item = dish({
+        kitchen_ticket_items: [{ status: 'in_preparation', kitchen_ticket_id: 55 }],
+        available_actions: enabled('resend'),
+      });
+      const self = page({ items: [item], restaurant: true });
+      expect(codes(self, item)).toEqual(['resend', 'note', 'view_kds']);
+      expect(entry(self, item, 'view_kds')!.disabled).toBeFalse();
+    });
+
+    it('en cocina sin ticket aún: «Ver en el KDS» deshabilitado (como el chip de develop)', () => {
+      const item = dish({ kitchen_ticket_items: [{ status: 'pending' }], available_actions: enabled('cancel') });
+      const self = page({ items: [item], restaurant: true });
+      expect(entry(self, item, 'view_kds')!.disabled).toBeTrue();
+      expect(codes(self, item)).toContain('cancel');
+    });
+
+    it('cocina física: sin enlace al KDS', () => {
+      const item = dish({ kitchen_ticket_items: [{ status: 'pending', kitchen_ticket_id: 9 }] });
+      const self = page({ items: [item], restaurant: true, physicalKitchen: true });
+      expect(codes(self, item)).not.toContain('view_kds');
+    });
+
+    it('sin permiso de reenvío: visible pero deshabilitado con el motivo', () => {
+      const item = dish({
+        kitchen_ticket_items: [{ status: 'pending', kitchen_ticket_id: 9 }],
+        available_actions: enabled('resend'),
+      });
+      const resend = entry(page({ items: [item], canResend: false }), item, 'resend')!;
+      expect(resend.disabled).toBeTrue();
+      expect(resend.reason).toBe('Solo un encargado puede reenviar platos a cocina');
+    });
+
+    it('listo en cocina: Entregar habilitado', () => {
+      const item = dish({
+        kitchen_ticket_items: [{ status: 'ready', kitchen_ticket_id: 9 }],
+        available_actions: enabled('deliver'),
+      });
+      const self = page({ items: [item], restaurant: true });
+      expect(entry(self, item, 'deliver')!.disabled).toBeFalse();
+    });
+
+    it('entregado: sin Entregar; Reversar entrega; sin permiso queda deshabilitado con motivo', () => {
+      const item = directItem({
+        delivered_at: '2026-12-01T10:00:00Z',
+        available_actions: enabled('deliver', 'reverse_delivered'),
+      });
+      expect(codes(page({ items: [item] }), item)).toEqual(['note', 'reverse_delivered']);
+      const rev = entry(page({ items: [item], canReverse: false }), item, 'reverse_delivered')!;
+      expect(rev.disabled).toBeTrue();
+      expect(rev.reason).toBe('Solo un encargado puede reversar entregas');
+    });
+
+    it('orden cobrada (develop): Reembolso y Cancelar HABILITADO (cancelItem desvía a Reembolso)', () => {
+      const item = directItem();
+      const self = page({ items: [item], paid: true });
+      expect(codes(self, item)).toEqual(['deliver', 'note', 'refund', 'cancel']);
+      expect(entry(self, item, 'cancel')!.disabled).toBeFalse();
+      expect(self.itemRefundHint(item)).toBeTrue();
+    });
+
+    it('cobrada y entregada sin canCancel: Reembolso sí, Cancelar no (develop no lo mostraba)', () => {
+      const item = directItem({
+        delivered_at: '2026-12-01T10:00:00Z',
+        available_actions: enabled('reverse_delivered'),
+      });
+      const self = page({ items: [item], paid: true });
+      expect(codes(self, item)).toEqual(['note', 'refund', 'reverse_delivered']);
+    });
+
+    it('reembolsada por completo: ya no ofrece Reembolso', () => {
+      const item = directItem({ delivered_at: '2026-12-01T10:00:00Z', available_actions: [] });
+      const self = page({ items: [item], paid: true, refundedQty: { 1: 1 } });
+      expect(self.itemRefundHint(item)).toBeFalse();
+      expect(codes(self, item)).not.toContain('refund');
+    });
+
+    it('anulada (cancelada): sin acciones (ni nota, ni cancelar, ni reembolso)', () => {
+      // El backend no habilita acciones en una línea cancelada.
+      const item = directItem({
+        cancelled_at: '2026-12-01T10:00:00Z',
+        cancellation_reason: 'Cliente se fue',
+        available_actions: [],
+      });
+      const self = page({ items: [item], paid: true });
+      expect(codes(self, item)).toEqual([]);
+    });
+
+    it('cuenta dividida: Cancelar y Reversar deshabilitados con el motivo; sin Reembolso por línea', () => {
+      const delivered = directItem({
+        delivered_at: '2026-12-01T10:00:00Z',
+        available_actions: enabled('reverse_delivered', 'cancel'),
+      });
+      const self = page({ items: [delivered], split: true, paid: true });
+      const menu = menuOf(self, delivered);
+      expect(menu.map((a) => a.code)).toEqual(['note', 'reverse_delivered', 'cancel']);
+      for (const code of ['reverse_delivered', 'cancel'] as const) {
+        const action = menu.find((a) => a.code === code)!;
+        expect(action.disabled).toBeTrue();
+        expect(action.reason).toBe(self.splitLockedReason);
+      }
+    });
+
+    it('producción con orden: «Ver orden de producción» solo si la industria lo permite', () => {
+      const item = directItem({
+        fulfillment_destination: 'production',
+        production_order: { id: 3, order_number: 'OP-3', status: 'in_progress' },
+        production_recipe_state: 'ok',
+        available_actions: [],
+      });
+      expect(codes(page({ items: [item], production: true }), item)).toEqual(['note', 'view_production']);
+      expect(codes(page({ items: [item], production: false }), item)).toEqual(['note']);
+    });
+
+    it('producción sin receta: «Crear receta» (requiere producto)', () => {
+      const item = directItem({
+        fulfillment_destination: 'production',
+        production_recipe_state: 'missing',
+        available_actions: [],
+      });
+      expect(codes(page({ items: [item] }), item)).toEqual(['note', 'create_recipe']);
+      const orphan = { ...item, product_id: null };
+      expect(codes(page({ items: [orphan] }), orphan)).toEqual(['note']);
+    });
+
+    it('cita (servicio): sus acciones y el chip con la cita de ESA línea', () => {
+      const corte = directItem({ id: 5, product_id: 70, product_name: 'Corte', available_actions: enabled('cancel') });
+      const booking = {
+        id: 1,
+        product_id: 70,
+        date: '2026-12-05',
+        start_time: '10:00',
+        end_time: '11:00',
+        status: 'confirmed',
+      };
+      const self = page({ items: [corte], bookings: [booking] });
+      self.formatBookingDate = (d: string) => d;
+      expect(codes(self, corte)).toEqual(['note', 'cancel']);
+      expect(self.itemFallbackChip(corte).label).toBe('Cita · 2026-12-05 10:00');
+    });
+
+    it('cita: dos líneas del mismo servicio con variantes distintas, cada una con SU cita', () => {
+      const a = directItem({ id: 5, product_id: 70, product_variant_id: 1, available_actions: [] });
+      const b = directItem({ id: 6, product_id: 70, product_variant_id: 2, available_actions: [] });
+      const bookings = [
+        { id: 1, product_id: 70, product_variant_id: 1, date: '2026-12-05', start_time: '10:00', end_time: '11:00', status: 'confirmed' },
+        { id: 2, product_id: 70, product_variant_id: 2, date: '2026-12-05', start_time: '15:00', end_time: '16:00', status: 'confirmed' },
+      ];
+      const self = page({ items: [a, b], bookings });
+      self.formatBookingDate = (d: string) => d;
+      expect(self.itemFallbackChip(a).label).toBe('Cita · 2026-12-05 10:00');
+      expect(self.itemFallbackChip(b).label).toBe('Cita · 2026-12-05 15:00');
+    });
+
+    it('cita: sin forma de saber cuál es de cada línea, no atribuye la de otra (lista las citas)', () => {
+      const a = directItem({ id: 5, product_id: 70, available_actions: [] });
+      const b = directItem({ id: 6, product_id: 70, available_actions: [] });
+      const bookings = [
+        { id: 1, product_id: 70, date: '2026-12-05', start_time: '10:00', end_time: '11:00', status: 'confirmed' },
+        { id: 2, product_id: 70, date: '2026-12-05', start_time: '15:00', end_time: '16:00', status: 'confirmed' },
+      ];
+      const self = page({ items: [a, b], bookings });
+      self.formatBookingDate = (d: string) => d;
+      for (const line of [a, b]) {
+        const chip = self.itemFallbackChip(line);
+        expect(chip.label).toBe('2 citas del servicio');
+        expect(chip.hint).toContain('10:00');
+        expect(chip.hint).toContain('15:00');
+      }
+    });
+
+    it('orden cancelada o reembolsada: sin nota', () => {
+      const item = directItem({ available_actions: [] });
+      expect(codes(page({ items: [item], state: 'cancelled' }), item)).toEqual([]);
+      expect(codes(page({ items: [item], state: 'refunded' }), item)).toEqual([]);
+    });
+  });
+
+  describe('runItemMenuAction — cada entrada llama al handler de develop', () => {
+    const handlers = [
+      'deliverItem',
+      'fireItemToKitchen',
+      'toggleKitchenItem',
+      'openResendModal',
+      'openItemNoteEditor',
+      'openKdsTicket',
+      'openProductionDetail',
+      'openCreateRecipeForItem',
+      'openRefundModal',
+      'reverseDeliveredItem',
+      'cancelItem',
+    ];
+
+    function spied(item: any) {
+      const self = page({ items: [item] });
+      for (const h of handlers) self[h] = jasmine.createSpy(h);
+      self.closeItemMenu = jasmine.createSpy('closeItemMenu');
+      return self;
+    }
+
+    const action = (code: OrderItemMenuCode, disabled = false): OrderItemMenuAction => ({
+      code,
+      label: code,
+      icon: 'check',
+      tone: 'default',
+      destructive: false,
+      disabled,
+    });
+
+    const po = { id: 3, order_number: 'OP-3', status: 'in_progress' };
+    const item = dish({
+      production_order: po,
+      kitchen_ticket_items: [{ status: 'ready', kitchen_ticket_id: 77 }],
+    });
+
+    const cases: Array<[OrderItemMenuCode, string, (self: any) => unknown[]]> = [
+      ['deliver', 'deliverItem', () => [item]],
+      ['fire', 'fireItemToKitchen', () => [item]],
+      ['toggle_fire_selection', 'toggleKitchenItem', () => [item.id]],
+      ['resend', 'openResendModal', () => [item]],
+      ['note', 'openItemNoteEditor', () => [item]],
+      ['view_kds', 'openKdsTicket', () => [{ status: 'ready', kitchen_ticket_id: 77 }]],
+      ['view_production', 'openProductionDetail', () => [po]],
+      ['create_recipe', 'openCreateRecipeForItem', () => [item]],
+      ['refund', 'openRefundModal', () => []],
+      ['reverse_delivered', 'reverseDeliveredItem', () => [item]],
+      ['cancel', 'cancelItem', () => [item]],
+    ];
+
+    for (const [code, handler, args] of cases) {
+      it(`«${code}» cierra el menú y llama ${handler} y ningún otro`, () => {
+        const self = spied(item);
+        self.runItemMenuAction(action(code), item);
+        expect(self.closeItemMenu).toHaveBeenCalledTimes(1);
+        expect(self[handler]).toHaveBeenCalledOnceWith(...args(self));
+        for (const other of handlers.filter((h) => h !== handler)) {
+          expect(self[other]).not.toHaveBeenCalled();
+        }
+      });
+    }
+
+    it('una entrada deshabilitada no hace nada (ni cierra el menú)', () => {
+      const self = spied(item);
+      self.runItemMenuAction(action('cancel', true), item);
+      expect(self.closeItemMenu).not.toHaveBeenCalled();
+      for (const h of handlers) expect(self[h]).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('envío a cocina — lote igual que develop, por plato solo ese plato', () => {
+    function firing(selected: number[]) {
+      const a = dish({ id: 2 });
+      const b = dish({ id: 3, product_name: 'Shawarma' });
+      const self = page({ items: [a, b], restaurant: true, selected });
+      let sel = new Set<number>(selected);
+      const fired$ = new Subject<{ kitchen_ticket_ids: number[] }>();
+      Object.assign(self, {
+        selectedKitchenItemIds: Object.assign(() => sel, {
+          set: (v: Set<number>) => (sel = v),
+          update: (fn: (s: Set<number>) => Set<number>) => (sel = fn(sel)),
+        }),
+        isFiringKitchen: Object.assign(() => false, { set: () => undefined }),
+        kitchenTicketsService: {
+          fireOrderItems: jasmine.createSpy('fireOrderItems').and.returnValue(fired$),
+        },
+        destroyRef: { destroyed: false, onDestroy: () => () => undefined },
+        toastService: jasmine.createSpyObj('ToastService', ['success', 'warning', 'error']),
+        kitchenTicketPrint: { isPhysicalKitchen: () => true, printAfterFire: jasmine.createSpy('printAfterFire') },
+        refreshOrder: jasmine.createSpy('refreshOrder'),
+      });
+      return { self, a, b, sel: () => sel, respond: () => fired$.next({ kitchen_ticket_ids: [41] }) };
+    }
+
+    it('lote con selección: envía solo lo seleccionado y luego limpia TODA la selección', () => {
+      const t = firing([2]);
+      t.self.fireSelectedToKitchen();
+      expect(t.self.kitchenTicketsService.fireOrderItems).toHaveBeenCalledOnceWith({
+        order_id: 900,
+        order_item_ids: [2],
+      });
+      t.respond();
+      expect(t.sel().size).toBe(0);
+      expect(t.self.kitchenTicketPrint.printAfterFire).toHaveBeenCalledOnceWith([41]);
+    });
+
+    it('lote sin selección: envía todos los pendientes', () => {
+      const t = firing([]);
+      t.self.fireSelectedToKitchen();
+      expect(t.self.kitchenTicketsService.fireOrderItems).toHaveBeenCalledOnceWith({
+        order_id: 900,
+        order_item_ids: [2, 3],
+      });
+    });
+
+    it('por plato (acción nueva): envía ese plato, imprime su comanda y conserva el resto de la selección', () => {
+      const t = firing([2, 3]);
+      t.self.fireItemToKitchen(t.a);
+      expect(t.self.kitchenTicketsService.fireOrderItems).toHaveBeenCalledOnceWith({
+        order_id: 900,
+        order_item_ids: [2],
+      });
+      t.respond();
+      expect([...t.sel()]).toEqual([3]);
+      expect(t.self.kitchenTicketPrint.printAfterFire).toHaveBeenCalledOnceWith([41]);
+    });
+  });
+});

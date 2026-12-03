@@ -12,6 +12,7 @@ function ctx(overrides: Partial<OrderItemMenuContext> = {}): OrderItemMenuContex
     canDeliver: false,
     delivering: false,
     canFire: false,
+    canFireNow: false,
     selectedForFire: false,
     firing: false,
     canResend: false,
@@ -25,7 +26,8 @@ function ctx(overrides: Partial<OrderItemMenuContext> = {}): OrderItemMenuContex
     canUseReverse: true,
     reverseDisabledReason: 'Solo un encargado puede reversar entregas',
     canCancel: false,
-    cancelBlockedByPayment: false,
+    cancelling: false,
+    reversing: false,
     splitLocked: false,
     splitLockedReason: 'Cuenta dividida',
     ...overrides,
@@ -56,11 +58,21 @@ describe('buildOrderItemMenu', () => {
   });
 
   it('offers fire + selection toggle for an unfired prepared dish', () => {
-    expect(codes(ctx({ canFire: true }))).toEqual(['fire', 'toggle_fire_selection']);
-    const toggle = buildOrderItemMenu(ctx({ canFire: true, selectedForFire: true }))[1];
+    expect(codes(ctx({ canFire: true, canFireNow: true }))).toEqual([
+      'fire',
+      'toggle_fire_selection',
+    ]);
+    const toggle = buildOrderItemMenu(
+      ctx({ canFire: true, canFireNow: true, selectedForFire: true }),
+    )[1];
     expect(toggle.label).toBe('Quitar de la selección');
-    const firing = buildOrderItemMenu(ctx({ canFire: true, firing: true }));
+    const firing = buildOrderItemMenu(ctx({ canFire: true, canFireNow: true, firing: true }));
     expect(firing.every((a) => a.disabled)).toBeTrue();
+  });
+
+  it('keeps only the selection toggle (develop checkbox) when the dish is not fireable now', () => {
+    expect(codes(ctx({ canFire: true, canFireNow: false }))).toEqual(['toggle_fire_selection']);
+    expect(codes(ctx({ canFire: false, canFireNow: true }))).toEqual([]);
   });
 
   it('keeps resend visible but disabled with the permission reason', () => {
@@ -98,12 +110,26 @@ describe('buildOrderItemMenu', () => {
     expect(menu.find((a) => a.code === 'cancel')!.tone).toBe('danger');
   });
 
-  it('shows cancel disabled with the paid reason when the order is already charged', () => {
-    const menu = buildOrderItemMenu(ctx({ showRefund: true, cancelBlockedByPayment: true }));
+  it('paid order (develop parity): cancel stays enabled when canCancel, refund sits beside it', () => {
+    const menu = buildOrderItemMenu(ctx({ showRefund: true, canCancel: true }));
+    expect(menu.map((a) => a.code)).toEqual(['refund', 'cancel']);
     const cancel = menu.find((a) => a.code === 'cancel')!;
-    expect(cancel.label).toBe('Cancelar (cobrada)');
-    expect(cancel.disabled).toBeTrue();
-    expect(cancel.reason).toContain('ya está cobrada');
+    expect(cancel.label).toBe('Cancelar ítem');
+    expect(cancel.disabled).toBeFalse();
+  });
+
+  it('paid order without canCancel (e.g. delivered line): no cancel entry at all', () => {
+    expect(codes(ctx({ showRefund: true, canCancel: false }))).toEqual(['refund']);
+  });
+
+  it('disables cancel and reverse while their request is in flight', () => {
+    const menu = buildOrderItemMenu(
+      ctx({ canCancel: true, cancelling: true, canReverse: true, reversing: true }),
+    );
+    expect(menu.map((a) => [a.code, a.disabled])).toEqual([
+      ['reverse_delivered', true],
+      ['cancel', true],
+    ]);
   });
 
   it('disables cancel and reverse with the split reason when the account is split', () => {
@@ -120,7 +146,7 @@ describe('buildOrderItemMenu', () => {
   });
 
   it('offers nothing to cancel on an already cancelled line', () => {
-    expect(codes(ctx({ cancelled: true, canCancel: true, cancelBlockedByPayment: true }))).toEqual([]);
+    expect(codes(ctx({ cancelled: true, canCancel: true }))).toEqual([]);
   });
 });
 

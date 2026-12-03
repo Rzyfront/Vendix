@@ -3,6 +3,7 @@ import {
   buildOrderItemPriceHint,
   buildOrderItemPriceLines,
   buildOrderItemFallbackChip,
+  resolveOrderItemBookings,
 } from './order-item-row-summary.util';
 
 const fmt = (n: number) => `$${n}`;
@@ -153,5 +154,84 @@ describe('buildOrderItemFallbackChip', () => {
       icon: 'minus-circle',
       hint: 'Este ítem no pasa por cocina ni producción y no tiene cita',
     });
+  });
+});
+
+describe('resolveOrderItemBookings — la cita de ESA línea', () => {
+  const booking = (id: number, product_id: number, product_variant_id: number | null = null) => ({
+    id,
+    product_id,
+    product_variant_id,
+    date: '2026-12-05',
+    start_time: `${10 + id}:00`,
+    end_time: `${11 + id}:00`,
+    status: 'confirmed',
+  });
+
+  it('names the booking when one line and one booking of the service match', () => {
+    const line = { id: 1, product_id: 7 };
+    const lines = [line, { id: 2, product_id: 8 }];
+    const b = booking(1, 7);
+    expect(resolveOrderItemBookings(line, lines, [b, booking(2, 9)])).toEqual({
+      kind: 'single',
+      booking: b,
+    });
+  });
+
+  it('pairs each line with its own booking when the variants tell them apart', () => {
+    const corte = { id: 1, product_id: 7, product_variant_id: 70 };
+    const barba = { id: 2, product_id: 7, product_variant_id: 71 };
+    const bookings = [booking(1, 7, 71), booking(2, 7, 70)];
+    const forCorte = resolveOrderItemBookings(corte, [corte, barba], bookings);
+    const forBarba = resolveOrderItemBookings(barba, [corte, barba], bookings);
+    expect(forCorte).toEqual({ kind: 'single', booking: bookings[1] });
+    expect(forBarba).toEqual({ kind: 'single', booking: bookings[0] });
+  });
+
+  it('never assigns a specific booking when two lines share the same service', () => {
+    const a = { id: 1, product_id: 7 };
+    const b = { id: 2, product_id: 7 };
+    const bookings = [booking(1, 7), booking(2, 7)];
+    expect(resolveOrderItemBookings(a, [a, b], bookings)).toEqual({
+      kind: 'ambiguous',
+      bookings,
+    });
+    // Una sola cita y dos líneas del servicio: tampoco se le atribuye a una.
+    expect(resolveOrderItemBookings(a, [a, b], [bookings[0]])).toEqual({
+      kind: 'ambiguous',
+      bookings: [bookings[0]],
+    });
+  });
+
+  it('returns none for a line without product or without bookings of its service', () => {
+    expect(resolveOrderItemBookings({ id: 1, product_id: null }, [], [booking(1, 7)])).toEqual({
+      kind: 'none',
+    });
+    expect(resolveOrderItemBookings({ id: 1, product_id: 8 }, [], [booking(1, 7)])).toEqual({
+      kind: 'none',
+    });
+  });
+});
+
+describe('buildOrderItemFallbackChip — citas ambiguas', () => {
+  const fmtDate = (d: string) => `D(${d})`;
+
+  it('counts the service bookings and lists them without naming one as the line\'s', () => {
+    const chip = buildOrderItemFallbackChip(
+      [
+        { date: '2026-12-05', start_time: '10:00', end_time: '11:00', status: 'confirmed' },
+        { date: '2026-12-06', start_time: '15:00', end_time: '16:00', status: 'pending' },
+      ],
+      fmtDate,
+    );
+    expect(chip.label).toBe('2 citas del servicio');
+    expect(chip.icon).toBe('calendar');
+    expect(chip.hint).toContain('no guarda cuál cita es de cada línea');
+    expect(chip.hint).toContain('D(2026-12-05) de 10:00 a 11:00 (Confirmada)');
+    expect(chip.hint).toContain('D(2026-12-06) de 15:00 a 16:00 (Pendiente)');
+  });
+
+  it('falls back to «Sin estado» for an empty list', () => {
+    expect(buildOrderItemFallbackChip([], fmtDate).label).toBe('Sin estado');
   });
 });

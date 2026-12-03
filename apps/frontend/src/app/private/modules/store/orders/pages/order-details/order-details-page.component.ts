@@ -32,6 +32,7 @@ import {
   buildOrderItemPriceHint,
   buildOrderItemPriceLines,
   buildOrderItemFallbackChip,
+  resolveOrderItemBookings,
   OrderItemDetailSummary,
   OrderItemFallbackChip,
 } from './order-item-row-summary.util';
@@ -1948,6 +1949,26 @@ export class OrderDetailsPageComponent {
     if (terminalStates.includes(order.state as OrderState)) return false;
     return true;
   });
+  /**
+   * Platos seleccionados que siguen pendientes (intersección con
+   * `pendingKitchenItems()`): el conteo y el rótulo del botón no cuentan
+   * selecciones rancias (plato enviado o cancelado desde otro lugar).
+   */
+  readonly selectedPendingKitchenCount = computed<number>(() => {
+    const selected = this.selectedKitchenItemIds();
+    if (selected.size === 0) return 0;
+    return this.pendingKitchenItems().filter((it) => selected.has(it.id)).length;
+  });
+  /**
+   * Hay selección pero ninguno sigue pendiente: `fireSelectedToKitchen`
+   * (igual que develop) no enviaría nada. El botón conserva el habilitado de
+   * develop; el rótulo («Enviar 0 a cocina») y el tooltip lo dicen.
+   */
+  readonly kitchenSelectionStale = computed<boolean>(
+    () =>
+      this.selectedKitchenItemIds().size > 0 &&
+      this.selectedPendingKitchenCount() === 0,
+  );
   isLoadingPaymentReceipt = signal(false);
   loadingPaymentReceiptId = signal<number | null>(null);
   paymentReceiptPreview = signal<PaymentReceiptPreview | null>(null);
@@ -5433,12 +5454,6 @@ export class OrderDetailsPageComponent {
   }
 
   /**
-   * Lleva al operador a la card "Gestión de Envío"
-   * (`#gestionEnvioAnchor`): scroll suave + foco para teclado/lector de
-   * pantalla. Respeta `prefers-reduced-motion`. Lo invoca el indicador
-   * de entrega del strip de resumen.
-   */
-  /**
    * Celular (ronda 3): la dirección en una sola línea (línea 1, línea 2,
    * ciudad, departamento, código postal, país y teléfono); la tarjeta la
    * recorta con elipsis y el texto completo queda en el `title`.
@@ -5476,6 +5491,12 @@ export class OrderDetailsPageComponent {
     return this.countryService.getCountryName(code);
   }
 
+  /**
+   * Lleva al operador a la card "Gestión de Envío"
+   * (`#gestionEnvioAnchor`): scroll suave + foco para teclado/lector de
+   * pantalla. Respeta `prefers-reduced-motion`. Lo invoca el indicador
+   * de entrega del strip de resumen.
+   */
   focusGestionEnvio(): void {
     const el = document.getElementById('gestionEnvioAnchor');
     if (!el) return;
@@ -6342,16 +6363,19 @@ export class OrderDetailsPageComponent {
           .filter((it) => selected.has(it.id))
           .map((it) => it.id)
       : this.pendingKitchenItems().map((it) => it.id);
-    this.fireKitchenItems(ids);
+    this.fireKitchenItems(ids, 'batch');
   }
 
-  /** Menú «…» del ítem: envía solo ese plato (mismo endpoint del lote). */
+  /**
+   * Menú «…» del ítem (acción nueva): envía solo ese plato con el mismo
+   * endpoint del lote; en cocina física imprime su comanda igual que el lote.
+   */
   fireItemToKitchen(item: OrderItem): void {
     if (!this.pendingKitchenItems().some((it) => it.id === item.id)) return;
-    this.fireKitchenItems([item.id]);
+    this.fireKitchenItems([item.id], 'single');
   }
 
-  private fireKitchenItems(ids: number[]): void {
+  private fireKitchenItems(ids: number[], mode: 'batch' | 'single'): void {
     const order = this.order();
     if (!order?.id) return;
     if (ids.length === 0) return;
@@ -6362,12 +6386,18 @@ export class OrderDetailsPageComponent {
       .subscribe({
         next: (res) => {
           this.isFiringKitchen.set(false);
-          // Quita de la selección solo lo enviado (lote = toda la selección).
-          this.selectedKitchenItemIds.update((sel) => {
-            const next = new Set(sel);
-            for (const id of ids) next.delete(id);
-            return next;
-          });
+          if (mode === 'batch') {
+            // Igual que develop: tras el lote se limpia toda la selección.
+            this.clearKitchenSelection();
+          } else {
+            // Por plato: solo ese plato sale de la selección; el resto del
+            // lote que el operador armó se conserva.
+            this.selectedKitchenItemIds.update((sel) => {
+              const next = new Set(sel);
+              for (const id of ids) next.delete(id);
+              return next;
+            });
+          }
           this.toastService.success('Enviado a cocina');
           // No-op en cocina virtual; en fisica imprime la comanda.
           this.kitchenTicketPrint.printAfterFire(
@@ -7112,12 +7142,102 @@ export class OrderDetailsPageComponent {
     { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'bottom', offsetY: -4 },
   ];
 
-  toggleItemMenu(item: OrderItem): void {
-    this.openItemMenuId.update((id) => (id === item.id ? null : item.id));
+  /** Botón «…» que abrió el menú: recibe el foco al cerrarlo. */
+  private itemMenuTrigger: HTMLElement | null = null;
+
+  toggleItemMenu(item: OrderItem, event?: Event): void {
+    if (this.openItemMenuId() === item.id) {
+      this.closeItemMenu();
+      return;
+    }
+    const trigger = event?.currentTarget;
+    this.itemMenuTrigger = trigger instanceof HTMLElement ? trigger : null;
+    this.openItemMenuId.set(item.id);
   }
 
-  closeItemMenu(): void {
+  /**
+   * Cierra el menú abierto y, salvo `restoreFocus = false` (el overlay se
+   * desmontó solo), devuelve el foco al botón «…» que lo abrió.
+   */
+  closeItemMenu(restoreFocus = true): void {
+    const wasOpen = this.openItemMenuId() !== null;
     this.openItemMenuId.set(null);
+    const trigger = this.itemMenuTrigger;
+    this.itemMenuTrigger = null;
+    if (restoreFocus && wasOpen && trigger?.isConnected) trigger.focus();
+  }
+
+  /** Al abrir, el foco entra al primer `menuitem` habilitado. */
+  onItemMenuAttached(item: OrderItem): void {
+    setTimeout(() => {
+      if (this.openItemMenuId() !== item.id) return;
+      const items = this.itemMenuElements(item.id);
+      const first =
+        items.find((el) => el.getAttribute('aria-disabled') !== 'true') ??
+        items[0];
+      first?.focus();
+    });
+  }
+
+  /**
+   * Teclado dentro del menú: flechas arriba/abajo, Inicio/Fin entre
+   * `menuitem`; Escape y Tab cierran (Tab sigue desde el botón «…»).
+   */
+  onItemMenuKeydown(event: KeyboardEvent, item: OrderItem): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.closeItemMenu();
+      return;
+    }
+    if (event.key === 'Tab') {
+      // Sin preventDefault: con el foco ya en «…», el Tab avanza desde ahí.
+      this.closeItemMenu();
+      return;
+    }
+    const items = this.itemMenuElements(item.id);
+    if (items.length === 0) return;
+    const current = items.indexOf(document.activeElement as HTMLElement);
+    let next: number;
+    switch (event.key) {
+      case 'ArrowDown':
+        next = current < 0 ? 0 : (current + 1) % items.length;
+        break;
+      case 'ArrowUp':
+        next = current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length;
+        break;
+      case 'Home':
+        next = 0;
+        break;
+      case 'End':
+        next = items.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    items[next].focus();
+  }
+
+  /**
+   * Escape con el foco en «…» y el menú abierto: un solo golpe lo cierra
+   * (el `app-tooltip` que envuelve el botón detiene la propagación del
+   * Escape y el `overlayKeydown` del CDK nunca lo recibiría).
+   */
+  onItemMenuTriggerEscape(event: Event, item: OrderItem): void {
+    if (this.openItemMenuId() !== item.id) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.closeItemMenu();
+  }
+
+  private itemMenuElements(itemId: number): HTMLElement[] {
+    const menu = document.querySelector<HTMLElement>(
+      `[data-testid="order-item-menu"][data-item-id="${itemId}"]`,
+    );
+    return menu
+      ? Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+      : [];
   }
 
   /** «Orden cobrada: no se puede cancelar este plato … Abrir Reembolso». */
@@ -7145,7 +7265,6 @@ export class OrderDetailsPageComponent {
   itemMenu(item: OrderItem): OrderItemMenuAction[] {
     const ks = this.managedByKitchen(item) ? this.kitchenStateFor(item) : null;
     const virtualKds = !!ks && !this.kitchenTicketPrint.isPhysicalKitchen();
-    const refundHint = this.itemRefundHint(item);
     return buildOrderItemMenu({
       cancelled: !!item.cancelled_at,
       hasNote: !!item.notes,
@@ -7153,6 +7272,7 @@ export class OrderDetailsPageComponent {
       canDeliver: !item.delivered_at && this.canDeliver(item),
       delivering: this.deliveringItemId() === item.id,
       canFire: this.canFireItem(item),
+      canFireNow: this.pendingKitchenItems().some((it) => it.id === item.id),
       selectedForFire: this.isKitchenItemSelected(item.id),
       firing: this.isFiringKitchen(),
       canResend: !!ks && this.canResend(item),
@@ -7164,12 +7284,13 @@ export class OrderDetailsPageComponent {
         !!item.production_order &&
         !!this.productionDetailTarget(),
       canCreateRecipe: this.hasMissingProductionRecipe(item) && !!item.product_id,
-      showRefund: refundHint,
+      showRefund: this.itemRefundHint(item),
       canReverse: this.canReverseDeliveredItem(item),
       canUseReverse: this.canUseReverseDelivered(),
       reverseDisabledReason: this.reverseDisabledReason,
       canCancel: this.canCancelItem(item),
-      cancelBlockedByPayment: refundHint,
+      cancelling: this.cancellingItemId() === item.id,
+      reversing: this.reversingItemId() === item.id,
       splitLocked: this.splitLocked(),
       splitLockedReason: this.splitLockedReason,
     });
@@ -7204,17 +7325,26 @@ export class OrderDetailsPageComponent {
 
   /**
    * Celular: chip de respaldo cuando la línea no tiene otro estado (ronda 3):
-   * su cita si es un servicio reservado en esta orden, o «Sin estado».
+   * su cita si es un servicio reservado en esta orden, o «Sin estado». Solo
+   * nombra la cita cuando es inequívocamente de ESTA línea
+   * (`resolveOrderItemBookings`); si el servicio se repite, lista las citas
+   * sin atribuirle a la línea la de otra.
    */
   itemFallbackChip(item: OrderItem): OrderItemFallbackChip {
-    const bookings = this.order()?.bookings ?? [];
-    const booking =
-      bookings.find(
-        (b) =>
-          b.product_id === item.product_id &&
-          (!item.product_variant_id || !b.product_variant_id || b.product_variant_id === item.product_variant_id),
-      ) ?? null;
-    return buildOrderItemFallbackChip(booking, (date) => this.formatBookingDate(date));
+    const order = this.order();
+    const match = resolveOrderItemBookings(
+      item,
+      order?.order_items ?? [],
+      order?.bookings ?? [],
+    );
+    const formatDate = (date: string) => this.formatBookingDate(date);
+    if (match.kind === 'single') {
+      return buildOrderItemFallbackChip(match.booking, formatDate);
+    }
+    if (match.kind === 'ambiguous') {
+      return buildOrderItemFallbackChip(match.bookings, formatDate);
+    }
+    return buildOrderItemFallbackChip(null, formatDate);
   }
 
   /** Celular: desglose del total (base, descuento, impuestos) para el tooltip. */
@@ -7241,6 +7371,10 @@ export class OrderDetailsPageComponent {
     );
   }
 
+  /**
+   * Ejecuta la entrada elegida con el MISMO handler que usaba el botón de la
+   * fila en develop (cada handler conserva sus propias guardas).
+   */
   runItemMenuAction(action: OrderItemMenuAction, item: OrderItem): void {
     if (action.disabled) return;
     this.closeItemMenu();

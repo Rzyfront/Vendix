@@ -911,8 +911,7 @@
                   size="sm"
                 >
                   <span
-                    tabindex="0"
-                    class="oi-focus inline-flex h-6 min-w-6 items-center justify-center rounded-md bg-text-secondary/10 px-1.5 text-xs font-bold text-text-secondary"
+                    class="inline-flex h-6 min-w-6 items-center justify-center rounded-md bg-text-secondary/10 px-1.5 text-xs font-bold text-text-secondary"
                     data-testid="order-items-count"
                   >
                     {{ orderData.order_items?.length || 0 }}
@@ -924,7 +923,7 @@
                     color="default"
                     size="sm"
                   >
-                    <span tabindex="0" class="oi-focus oi-paid inline-flex rounded-full" data-testid="order-items-paid">
+                    <span class="oi-paid inline-flex rounded-full" data-testid="order-items-paid">
                       <app-badge variant="warning" size="sm">
                         <span class="inline-flex items-center gap-1 font-semibold">
                           <app-icon name="lock" [size]="12" />
@@ -951,25 +950,43 @@
                     </app-button>
                   </app-tooltip>
                 }
+                <!-- Plan KDS fire-flows (F3), igual que develop: «Seleccionar
+                     todo», «Limpiar» y el contador viven con el envío por lote.
+                     La selección se arma con «Seleccionar para enviar» del
+                     menú «…» de cada plato; sin selección se envían todos. -->
                 @if (canShowKitchenDispatch()) {
-                  @if (selectedKitchenItemIds().size > 0) {
-                    <app-button
-                      variant="ghost"
-                      size="sm"
-                      [disabled]="isFiringKitchen()"
-                      (clicked)="clearKitchenSelection()"
-                      data-testid="kitchen-clear-selection"
-                    >
-                      Limpiar selección
-                    </app-button>
-                  }
+                  <p class="oi-kitchen-count text-xs text-text-secondary" data-testid="kitchen-selection-count">
+                    {{ selectedPendingKitchenCount() }} de
+                    {{ pendingKitchenItems().length }} plato(s) seleccionado(s)
+                  </p>
+                  <app-button
+                    variant="ghost"
+                    size="sm"
+                    [disabled]="isFiringKitchen()"
+                    (clicked)="selectAllPendingKitchen()"
+                    data-testid="kitchen-select-all"
+                  >
+                    Seleccionar todo
+                  </app-button>
+                  <app-button
+                    variant="ghost"
+                    size="sm"
+                    [disabled]="isFiringKitchen() || selectedKitchenItemIds().size === 0"
+                    (clicked)="clearKitchenSelection()"
+                    data-testid="kitchen-clear-selection"
+                  >
+                    Limpiar selección
+                  </app-button>
                   <app-tooltip
-                    [content]="selectedKitchenItemIds().size > 0
-                      ? 'Envía a cocina solo los platos seleccionados, en una sola comanda'
-                      : 'Envía a cocina los ' + pendingKitchenItems().length + ' plato(s) que aún no se han enviado'"
+                    [content]="kitchenSelectionStale()
+                      ? 'Los platos seleccionados ya no están pendientes: no se enviará nada. Limpia la selección o usa «Seleccionar todo»'
+                      : selectedPendingKitchenCount() > 0
+                        ? 'Envía a cocina solo los platos seleccionados, en una sola comanda'
+                        : 'Envía a cocina los ' + pendingKitchenItems().length + ' plato(s) que aún no se han enviado'"
                     color="default"
                     size="sm"
                   >
+                    <!-- Mismo habilitado y handler que develop. -->
                     <app-button
                       variant="outline"
                       size="sm"
@@ -980,7 +997,7 @@
                     >
                       <app-icon slot="icon" name="chef-hat" [size]="14" />
                       @if (selectedKitchenItemIds().size > 0) {
-                        Enviar {{ selectedKitchenItemIds().size }} a cocina
+                        Enviar {{ selectedPendingKitchenCount() }} a cocina
                       } @else {
                         Enviar a cocina ({{ pendingKitchenItems().length }})
                       }
@@ -1095,8 +1112,7 @@
                         class="oi-qty-anchor"
                       >
                         <span
-                          tabindex="0"
-                          class="oi-focus oi-qty inline-flex h-5 items-center rounded-full bg-text-primary px-1.5 text-xs font-bold text-surface"
+                          class="oi-qty inline-flex h-5 items-center rounded-full bg-text-primary px-1.5 text-xs font-bold text-surface"
                           data-testid="order-item-qty"
                         >{{ itemQuantityBadge(item) }}</span>
                       </app-tooltip>
@@ -1110,8 +1126,7 @@
                         class="oi-name-tip"
                       >
                         <p
-                          tabindex="0"
-                          class="oi-focus oi-name rounded-md text-sm font-bold text-text-primary"
+                          class="oi-name rounded-md text-sm font-bold text-text-primary"
                           [class.line-through]="!!item.cancelled_at"
                           data-testid="order-item-name"
                         >
@@ -1166,7 +1181,7 @@
                         <div class="mt-1 flex flex-wrap gap-1">
                           @if (item.promotion_label) {
                             <app-tooltip [content]="'Promoción aplicada: ' + item.promotion_label" color="default" size="sm">
-                              <span tabindex="0" class="oi-focus inline-flex rounded-full">
+                              <span class="inline-flex rounded-full">
                                 <app-badge variant="success" size="sm">
                                   <span class="inline-flex items-center gap-1"><app-icon name="tag" [size]="12" />{{ item.promotion_label }}</span>
                                 </app-badge>
@@ -1175,14 +1190,14 @@
                           }
                           @if (item.applied_price_tier_name_snapshot) {
                             <app-tooltip content="Tarifa con la que se vendió este ítem (queda fija aunque la tarifa cambie)" color="default" size="sm">
-                              <span tabindex="0" class="oi-focus inline-flex rounded-full">
+                              <span class="inline-flex rounded-full">
                                 <app-badge variant="warning" size="sm">Tarifa: {{ item.applied_price_tier_name_snapshot }}</app-badge>
                               </span>
                             </app-tooltip>
                           }
                           @if (hasPackageStockConsumption(item)) {
                             <app-tooltip content="Unidades que salieron del inventario por vender en paquete" color="default" size="sm">
-                              <span tabindex="0" class="oi-focus inline-flex rounded-full">
+                              <span class="inline-flex rounded-full">
                                 <app-badge variant="info" size="sm">
                                   Descontó {{ item.stock_units_consumed }} unid. de stock
                                   @if (getPackageMultiplier(item); as multiplier) {
@@ -1203,14 +1218,14 @@
                     <div class="oi-meta" data-testid="order-item-meta">
                       @if (item.cancelled_at) {
                         <app-tooltip
-                          [content]="'Anulado el ' + (item.cancelled_at | date: 'short') + (item.cancellation_reason ? '. Motivo: ' + item.cancellation_reason : '') + '. No suma al total de la orden'"
+                          [content]="'Cancelado el ' + (item.cancelled_at | date: 'short') + '. No suma al total de la orden'"
                           color="default"
                           size="sm"
                           class="oi-meta-badge"
                         >
-                          <span tabindex="0" class="oi-focus inline-flex max-w-full rounded-full">
+                          <span class="inline-flex max-w-full rounded-full">
                             <app-badge variant="error" size="sm">
-                              <span class="oi-badge-text font-semibold"><app-icon name="x-circle" [size]="12" />Anulado</span>
+                              <span class="oi-badge-text font-semibold"><app-icon name="x-circle" [size]="12" />Cancelado</span>
                             </app-badge>
                           </span>
                         </app-tooltip>
@@ -1221,10 +1236,10 @@
                           size="sm"
                           class="oi-meta-badge"
                         >
-                          <span tabindex="0" class="oi-focus inline-flex max-w-full rounded-full">
+                          <span class="inline-flex max-w-full rounded-full">
                             <app-badge variant="warning" size="sm">
                               <span class="oi-badge-text font-semibold">
-                                <app-icon name="rotate-ccw" [size]="12" />{{ ri.isFull ? 'Reembolsado' : 'Reembolsado ' + ri.refundedQty + '/' + ri.quantity }}{{ ri.isNcCovered ? ' · NC' : '' }}
+                                <app-icon name="rotate-ccw" [size]="12" />{{ ri.isFull ? 'Reembolsado' : 'Reembolsado parcial ' + ri.refundedQty + '/' + ri.quantity }}{{ ri.isNcCovered ? ' · NC' : '' }}
                               </span>
                             </app-badge>
                           </span>
@@ -1236,7 +1251,7 @@
                           size="sm"
                           class="oi-meta-badge"
                         >
-                          <span tabindex="0" class="oi-focus inline-flex max-w-full rounded-full">
+                          <span class="inline-flex max-w-full rounded-full">
                             <app-badge [variant]="kitchenBadgeVariant(ks)" size="sm">
                               <span class="oi-badge-text font-semibold">
                                 <app-icon name="chef-hat" [size]="12" />{{ kitchenTicketPrint.isPhysicalKitchen() ? 'Cocina' : 'KDS' }} · {{ kitchenStateLabel(ks) }}
@@ -1251,7 +1266,7 @@
                           size="sm"
                           class="oi-meta-badge"
                         >
-                          <span tabindex="0" class="oi-focus inline-flex max-w-full rounded-full">
+                          <span class="inline-flex max-w-full rounded-full">
                             <app-badge [variant]="productionStatusVariant(item.production_order)" size="sm">
                               <span class="oi-badge-text font-semibold">
                                 <app-icon name="factory" [size]="12" />{{ item.production_order.order_number || '#' + item.production_order.id }} · {{ productionStatusText(item.production_order) }}
@@ -1261,7 +1276,7 @@
                         </app-tooltip>
                       } @else if (item.delivered_at) {
                         <app-tooltip [content]="'Entregado el ' + (item.delivered_at | date: 'short')" color="default" size="sm" class="oi-meta-badge">
-                          <span tabindex="0" class="oi-focus inline-flex max-w-full rounded-full">
+                          <span class="inline-flex max-w-full rounded-full">
                             <app-badge variant="info" size="sm">
                               <span class="oi-badge-text font-semibold"><app-icon name="check" [size]="12" />Entregado</span>
                             </app-badge>
@@ -1269,7 +1284,7 @@
                         </app-tooltip>
                       } @else if (item.fulfillment_destination === 'stock') {
                         <app-tooltip content="Sale directo del inventario, sin pasar por cocina" color="default" size="sm" class="oi-meta-badge">
-                          <span tabindex="0" class="oi-focus inline-flex max-w-full rounded-full">
+                          <span class="inline-flex max-w-full rounded-full">
                             <app-badge variant="neutral" size="sm">
                               <span class="oi-badge-text font-semibold"><app-icon name="package" [size]="12" />Directo · Stock</span>
                             </app-badge>
@@ -1277,7 +1292,7 @@
                         </app-tooltip>
                       } @else if (item.fulfillment_destination === 'kds') {
                         <app-tooltip content="Va a la pantalla de cocina (KDS); todavía no se ha enviado" color="default" size="sm" class="oi-meta-badge">
-                          <span tabindex="0" class="oi-focus inline-flex max-w-full rounded-full">
+                          <span class="inline-flex max-w-full rounded-full">
                             <app-badge variant="warning" size="sm">
                               <span class="oi-badge-text font-semibold"><app-icon name="chef-hat" [size]="12" />KDS</span>
                             </app-badge>
@@ -1285,7 +1300,7 @@
                         </app-tooltip>
                       } @else if (item.fulfillment_destination === 'production') {
                         <app-tooltip content="Se fabrica por producción" color="default" size="sm" class="oi-meta-badge">
-                          <span tabindex="0" class="oi-focus inline-flex max-w-full rounded-full">
+                          <span class="inline-flex max-w-full rounded-full">
                             <app-badge variant="service" size="sm">
                               <span class="oi-badge-text font-semibold"><app-icon name="factory" [size]="12" />Producción</span>
                             </app-badge>
@@ -1308,14 +1323,14 @@
                           color="default"
                           size="sm"
                         >
-                          <span tabindex="0" class="oi-focus oi-meta-icon text-warning" aria-label="Sin receta vigente">
+                          <span class="oi-meta-icon text-warning" role="img" aria-label="Sin receta vigente">
                             <app-icon name="alert-triangle" [size]="14" />
                           </span>
                         </app-tooltip>
                       }
                       @if (canFireItem(item) && isKitchenItemSelected(item.id)) {
                         <app-tooltip content="Marcado para enviarse a cocina con «Enviar a cocina» del encabezado" color="default" size="sm">
-                          <span tabindex="0" class="oi-focus oi-meta-icon text-primary" aria-label="Seleccionado para enviar a cocina">
+                          <span class="oi-meta-icon text-primary" role="img" aria-label="Seleccionado para enviar a cocina">
                             <app-icon name="list-checks" [size]="14" />
                           </span>
                         </app-tooltip>
@@ -1323,8 +1338,7 @@
                       @if (item.notes) {
                         <app-tooltip [content]="'Nota: ' + item.notes" color="default" size="sm" class="oi-meta-badge oi-meta-note">
                           <span
-                            tabindex="0"
-                            class="oi-focus oi-chip"
+                            class="oi-chip"
                             [attr.aria-label]="'Nota: ' + item.notes"
                             data-testid="order-item-note-indicator"
                           >
@@ -1346,6 +1360,32 @@
                         </app-tooltip>
                       }
                     </div>
+
+                    <!-- Avisos de la línea en texto visible (igual que develop,
+                         escritorio y celular): orden cobrada → Reembolso, y el
+                         motivo de la cancelación. -->
+                    @if (itemRefundHint(item) || (item.cancelled_at && item.cancellation_reason)) {
+                      <div class="oi-notes text-xs" data-testid="order-item-notices">
+                        @if (itemRefundHint(item)) {
+                          <p class="text-warning" data-testid="order-item-paid-notice">
+                            Orden cobrada: no se puede cancelar este plato.
+                            <button
+                              type="button"
+                              class="oi-focus rounded-sm font-semibold underline"
+                              (click)="openRefundModal()"
+                              data-testid="order-item-open-refund"
+                            >
+                              Abrir Reembolso
+                            </button>
+                          </p>
+                        }
+                        @if (item.cancelled_at && item.cancellation_reason) {
+                          <p class="break-words text-error" data-testid="order-item-cancel-reason">
+                            Motivo: {{ item.cancellation_reason }}
+                          </p>
+                        }
+                      </div>
+                    }
                   </div>
 
                   <!-- COCINA / ESTADO -->
@@ -1356,7 +1396,7 @@
                         color="default"
                         size="sm"
                       >
-                        <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-item-kitchen-state">
+                        <span class="inline-flex rounded-full" data-testid="order-item-kitchen-state">
                           <app-badge [variant]="kitchenBadgeVariant(ks)" size="sm">
                             <span class="inline-flex items-center gap-1 font-semibold">
                               <app-icon name="chef-hat" [size]="12" />
@@ -1367,7 +1407,7 @@
                       </app-tooltip>
                     } @else if (item.fulfillment_destination === 'stock') {
                       <app-tooltip content="Sale directo del inventario, sin pasar por cocina" color="default" size="sm">
-                        <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-item-destination">
+                        <span class="inline-flex rounded-full" data-testid="order-item-destination">
                           <app-badge variant="neutral" size="sm">
                             <span class="inline-flex items-center gap-1 font-semibold">
                               <app-icon name="package" [size]="12" />
@@ -1378,7 +1418,7 @@
                       </app-tooltip>
                     } @else if (item.fulfillment_destination === 'kds') {
                       <app-tooltip content="Va a la pantalla de cocina (KDS); todavía no se ha enviado" color="default" size="sm">
-                        <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-item-destination">
+                        <span class="inline-flex rounded-full" data-testid="order-item-destination">
                           <app-badge variant="warning" size="sm">
                             <span class="inline-flex items-center gap-1 font-semibold">
                               <app-icon name="chef-hat" [size]="12" />
@@ -1395,8 +1435,7 @@
                           size="sm"
                         >
                           <span
-                            tabindex="0"
-                            class="oi-focus inline-flex max-w-full rounded-full"
+                            class="inline-flex max-w-full rounded-full"
                             [attr.data-production-status]="po.status"
                             data-testid="production-order-chip"
                           >
@@ -1410,7 +1449,7 @@
                         </app-tooltip>
                       } @else {
                         <app-tooltip content="Se fabrica por producción" color="default" size="sm">
-                          <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-item-destination">
+                          <span class="inline-flex rounded-full" data-testid="order-item-destination">
                             <app-badge variant="service" size="sm">
                               <span class="inline-flex items-center gap-1 font-semibold">
                                 <app-icon name="factory" [size]="12" />
@@ -1427,7 +1466,7 @@
                         color="default"
                         size="sm"
                       >
-                        <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-item-missing-recipe">
+                        <span class="inline-flex rounded-full" data-testid="order-item-missing-recipe">
                           <app-badge variant="warning" size="sm">
                             <span class="inline-flex items-center gap-1 font-semibold">
                               <app-icon name="alert-triangle" [size]="12" />
@@ -1439,7 +1478,7 @@
                     }
                     @if (canFireItem(item) && isKitchenItemSelected(item.id)) {
                       <app-tooltip content="Marcado para enviarse a cocina con «Enviar a cocina» del encabezado" color="default" size="sm">
-                        <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-item-fire-selected">
+                        <span class="inline-flex rounded-full" data-testid="order-item-fire-selected">
                           <app-badge variant="primary" size="sm">
                             <span class="inline-flex items-center gap-1 font-semibold">
                               <app-icon name="list-checks" [size]="12" />
@@ -1451,7 +1490,7 @@
                     }
                     @if (item.delivered_at) {
                       <app-tooltip [content]="'Entregado el ' + (item.delivered_at | date: 'short')" color="default" size="sm">
-                        <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-item-delivered">
+                        <span class="inline-flex rounded-full" data-testid="order-item-delivered">
                           <app-badge variant="info" size="sm">
                             <span class="inline-flex items-center gap-1 font-semibold">
                               <app-icon name="check" [size]="12" />
@@ -1469,14 +1508,14 @@
                         color="default"
                         size="sm"
                       >
-                        <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-item-refunded">
+                        <span class="inline-flex rounded-full" data-testid="order-item-refunded">
                           <app-badge variant="warning" size="sm">
                             <span class="inline-flex items-center gap-1 font-semibold">
                               <app-icon name="rotate-ccw" [size]="12" />
                               @if (ri.isFull) {
                                 Reembolsado
                               } @else {
-                                Reembolsado {{ ri.refundedQty }}/{{ ri.quantity }}
+                                Reembolsado parcial {{ ri.refundedQty }}/{{ ri.quantity }}
                               }
                               @if (ri.isNcCovered) {
                                 · NC
@@ -1488,15 +1527,15 @@
                     }
                     @if (item.cancelled_at) {
                       <app-tooltip
-                        [content]="'Anulado el ' + (item.cancelled_at | date: 'short') + (item.cancellation_reason ? '. Motivo: ' + item.cancellation_reason : '') + '. No suma al total de la orden'"
+                        [content]="'Cancelado el ' + (item.cancelled_at | date: 'short') + '. No suma al total de la orden'"
                         color="default"
                         size="sm"
                       >
-                        <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-item-cancelled">
+                        <span class="inline-flex rounded-full" data-testid="order-item-cancelled">
                           <app-badge variant="error" size="sm">
                             <span class="inline-flex items-center gap-1 font-semibold">
                               <app-icon name="x-circle" [size]="12" />
-                              Anulado
+                              Cancelado
                             </span>
                           </app-badge>
                         </span>
@@ -1535,7 +1574,7 @@
                         </p>
                         @if (line.taxes.length === 0 && !(line.discount > 0)) {
                           <app-tooltip content="Este ítem no lleva impuesto" color="default" size="sm">
-                            <span tabindex="0" class="oi-focus rounded-md text-xs font-semibold text-text-secondary">Sin impuesto</span>
+                            <span class="rounded-md text-xs font-semibold text-text-secondary">Sin impuesto</span>
                           </app-tooltip>
                         } @else {
                           <app-tooltip
@@ -1544,8 +1583,7 @@
                             size="sm"
                           >
                             <dl
-                              tabindex="0"
-                              class="oi-focus oi-breakdown rounded-md text-xs text-text-secondary"
+                              class="oi-breakdown rounded-md text-xs text-text-secondary"
                               data-testid="order-item-breakdown"
                             >
                               <dt>Base</dt>
@@ -1592,7 +1630,8 @@
                         aria-haspopup="menu"
                         [attr.aria-expanded]="openItemMenuId() === item.id"
                         [attr.aria-label]="'Acciones de ' + item.product_name"
-                        (click)="menu.length && toggleItemMenu(item)"
+                        (click)="menu.length && toggleItemMenu(item, $event)"
+                        (keydown.escape)="onItemMenuTriggerEscape($event, item)"
                         data-testid="order-item-menu-trigger"
                       >
                         @if (itemBusy(item)) {
@@ -1611,14 +1650,20 @@
                       cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
                       [cdkConnectedOverlayPush]="true"
                       [cdkConnectedOverlayViewportMargin]="8"
+                      (attach)="onItemMenuAttached(item)"
                       (backdropClick)="closeItemMenu()"
-                      (detach)="closeItemMenu()"
+                      (detach)="closeItemMenu(false)"
                       (overlayKeydown)="$event.key === 'Escape' && closeItemMenu()"
                     >
+                      <!-- Teclado: el foco entra al primer ítem habilitado,
+                           flechas/Inicio/Fin navegan, Escape y Tab cierran y
+                           el foco vuelve a «…». -->
                       <div
                         role="menu"
                         class="oi-menu overflow-hidden rounded-2xl border border-border py-1.5 shadow-md"
                         [attr.aria-label]="'Acciones de ' + item.product_name"
+                        [attr.data-item-id]="item.id"
+                        (keydown)="onItemMenuKeydown($event, item)"
                         data-testid="order-item-menu"
                       >
                         @for (action of menu; track action.code) {
@@ -1628,6 +1673,7 @@
                           <button
                             type="button"
                             role="menuitem"
+                            tabindex="-1"
                             class="oi-menu-item"
                             [class.oi-menu-item--success]="action.tone === 'success'"
                             [class.oi-menu-item--warning]="action.tone === 'warning'"
@@ -2348,7 +2394,7 @@
 
           <!-- EXPERIENCIA DE COMPRA (solo lectura; solo si el cliente ya calificó) -->
           @if (orderReview(); as review) {
-          <app-card shadow="sm" [responsivePadding]="true">
+          <app-card class="od-o-flow" shadow="sm" [responsivePadding]="true">
             <h2
               class="text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-2 sm:mb-3"
             >
@@ -2403,7 +2449,7 @@
                configuración DIAN y sin factura aceptada: la tarjeta no
                existe. -->
           @if (showElectronicInvoiceCard()) {
-            <app-card shadow="sm" [responsivePadding]="true">
+            <app-card class="od-o-flow" shadow="sm" [responsivePadding]="true">
               <h2
                 class="text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-2 sm:mb-3"
               >
@@ -2483,7 +2529,7 @@
             flowMetadata().shipping_notes
           ) {
             <div
-              class="bg-blue-50 rounded-xl border border-blue-200 p-4 shadow-sm"
+              class="od-o-flow bg-blue-50 rounded-xl border border-blue-200 p-4 shadow-sm"
             >
               <h3
                 class="text-xs font-bold text-blue-800 uppercase tracking-wider mb-3 flex items-center gap-2"
@@ -2526,7 +2572,7 @@
           <!-- Delivery Info Card -->
           @if (flowMetadata().delivered_to || flowMetadata().delivery_notes) {
             <div
-              class="bg-green-50 rounded-xl border border-green-200 p-4 shadow-sm"
+              class="od-o-flow bg-green-50 rounded-xl border border-green-200 p-4 shadow-sm"
             >
               <h3
                 class="text-xs font-bold text-green-800 uppercase tracking-wider mb-3 flex items-center gap-2"
@@ -2564,7 +2610,7 @@
             flowMetadata().cancellation_reason
           ) {
             <div
-              class="bg-red-50 rounded-xl border border-red-200 p-4 shadow-sm"
+              class="od-o-flow bg-red-50 rounded-xl border border-red-200 p-4 shadow-sm"
             >
               <h3
                 class="text-xs font-bold text-red-800 uppercase tracking-wider mb-3 flex items-center gap-2"
@@ -2588,7 +2634,8 @@
             (flowMetadata().refund_reason || flowMetadata().refund_amount)
           ) {
             <div
-              class="bg-orange-50 rounded-xl border border-orange-200 p-4 shadow-sm"
+              class="od-o-flow bg-orange-50 rounded-xl border border-orange-200 p-4 shadow-sm"
+              data-testid="refund-info-card"
             >
               <h3
                 class="text-xs font-bold text-orange-800 uppercase tracking-wider mb-3 flex items-center gap-2"
@@ -2625,7 +2672,8 @@
           @if (feNotice(); as notice) {
             <div
               role="alert"
-              class="bg-amber-50 rounded-xl border border-amber-200 p-4 shadow-sm flex items-start gap-3"
+              class="od-o-flow bg-amber-50 rounded-xl border border-amber-200 p-4 shadow-sm flex items-start gap-3"
+              data-testid="fe-nc-notice"
             >
               <app-icon
                 name="alert-triangle"
@@ -2656,7 +2704,7 @@
 
           <!-- Refund History (for partial refunds or detailed view) -->
           @if (orderRefunds() && orderRefunds().length > 0) {
-            <app-card shadow="sm" [responsivePadding]="true">
+            <app-card class="od-o-flow" shadow="sm" [responsivePadding]="true" data-testid="refund-history-card">
               <h2
                 class="text-xs font-bold text-gray-900 uppercase tracking-wider mb-3 flex items-center gap-2"
               >

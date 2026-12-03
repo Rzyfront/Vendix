@@ -41,8 +41,16 @@ export interface OrderItemMenuContext {
   canEditNote: boolean;
   canDeliver: boolean;
   delivering: boolean;
-  /** Plato `prepared` aún no disparado con el envío por plato disponible. */
+  /**
+   * Plato `prepared` aún no disparado: MISMO predicado que pintaba la casilla
+   * «Enviar a cocina» de la fila en develop (selección para el lote).
+   */
   canFire: boolean;
+  /**
+   * El plato está en `pendingKitchenItems()` (lo que el endpoint de disparo
+   * acepta): solo entonces se ofrece «Enviar a cocina» por plato.
+   */
+  canFireNow: boolean;
   selectedForFire: boolean;
   firing: boolean;
   canResend: boolean;
@@ -58,14 +66,13 @@ export interface OrderItemMenuContext {
   canUseReverse: boolean;
   reverseDisabledReason: string;
   canCancel: boolean;
-  /** Orden cobrada: cancelar no aplica, se reembolsa (antes era texto). */
-  cancelBlockedByPayment: boolean;
+  /** Cancelación en vuelo de este ítem (antes `[loading]` del botón). */
+  cancelling: boolean;
+  /** Reversa en vuelo de este ítem (antes `[loading]` del botón). */
+  reversing: boolean;
   splitLocked: boolean;
   splitLockedReason: string;
 }
-
-export const PAID_CANCEL_REASON =
-  'No se puede cancelar: la orden ya está cobrada. Usa «Procesar reembolso».';
 
 export function buildOrderItemMenu(
   c: OrderItemMenuContext,
@@ -88,13 +95,15 @@ export function buildOrderItemMenu(
     });
   }
   if (c.canFire) {
-    main({
-      code: 'fire',
-      label: 'Enviar a cocina',
-      icon: 'chef-hat',
-      disabled: c.firing,
-      reason: 'Envía solo este plato a cocina ahora',
-    });
+    if (c.canFireNow) {
+      main({
+        code: 'fire',
+        label: 'Enviar a cocina',
+        icon: 'chef-hat',
+        disabled: c.firing,
+        reason: 'Envía solo este plato a cocina ahora',
+      });
+    }
     main({
       code: 'toggle_fire_selection',
       label: c.selectedForFire ? 'Quitar de la selección' : 'Seleccionar para enviar',
@@ -164,7 +173,7 @@ export function buildOrderItemMenu(
     });
   }
   if (c.canReverse) {
-    const disabled = c.splitLocked || !c.canUseReverse;
+    const disabled = c.splitLocked || !c.canUseReverse || c.reversing;
     danger({
       code: 'reverse_delivered',
       label: 'Reversar entrega',
@@ -173,33 +182,29 @@ export function buildOrderItemMenu(
       disabled,
       reason: c.splitLocked
         ? c.splitLockedReason
-        : c.canUseReverse
-          ? 'Deshace la entrega (pide motivo y si vuelve al stock o es merma)'
-          : c.reverseDisabledReason,
+        : c.reversing
+          ? 'Reversa en curso…'
+          : c.canUseReverse
+            ? 'Reversar la entrega de este ítem (pide motivo y destino)'
+            : c.reverseDisabledReason,
     });
   }
-  if (!c.cancelled) {
-    if (c.cancelBlockedByPayment) {
-      danger({
-        code: 'cancel',
-        label: 'Cancelar (cobrada)',
-        icon: 'x-circle',
-        tone: 'danger',
-        disabled: true,
-        reason: PAID_CANCEL_REASON,
-      });
-    } else if (c.canCancel) {
-      danger({
-        code: 'cancel',
-        label: 'Cancelar ítem',
-        icon: 'x-circle',
-        tone: 'danger',
-        disabled: c.splitLocked,
-        reason: c.splitLocked
-          ? c.splitLockedReason
-          : 'Queda visible como cancelado y se excluye del total',
-      });
-    }
+  // Igual que develop: «Cancelar» solo con `canCancelItem` y habilitado salvo
+  // cuenta dividida. En una orden cobrada sigue habilitado: `cancelItem`
+  // avisa y abre Reembolso (`cancellationBlockedByPayment`).
+  if (!c.cancelled && c.canCancel) {
+    danger({
+      code: 'cancel',
+      label: 'Cancelar ítem',
+      icon: 'x-circle',
+      tone: 'danger',
+      disabled: c.splitLocked || c.cancelling,
+      reason: c.splitLocked
+        ? c.splitLockedReason
+        : c.cancelling
+          ? 'Cancelación en curso…'
+          : 'Cancelar este ítem del pedido (queda visible, se excluye del total)',
+    });
   }
   return out;
 }

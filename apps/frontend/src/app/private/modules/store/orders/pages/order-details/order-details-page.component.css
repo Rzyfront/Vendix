@@ -682,6 +682,19 @@ span {
   display: none;
 }
 
+/* Avisos de la línea en texto (orden cobrada → Reembolso, motivo de la
+   cancelación). Celular: fila propia a todo el ancho bajo los chips (fila
+   implícita: sin aviso no hay hueco). */
+.oi-notes {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+  line-height: 1.35;
+}
+
 .oi-meta {
   grid-area: meta;
   display: flex;
@@ -940,6 +953,16 @@ span {
     display: block;
   }
 
+  /* Escritorio: debajo del nombre, alineado con el texto del producto. */
+  .oi-product {
+    flex-wrap: wrap;
+  }
+
+  .oi-notes {
+    flex: 1 0 100%;
+    padding-left: 4.125rem;
+  }
+
   .oi-meta {
     display: none;
   }
@@ -990,7 +1013,7 @@ span {
 }
 
 .oi-menu-item:hover,
-.oi-menu-item:focus-visible {
+.oi-menu-item:focus {
   background: rgba(var(--color-text-secondary-rgb), 0.1);
   outline: none;
 }
@@ -1039,6 +1062,10 @@ span {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     width: 100%;
+  }
+
+  .oi-kitchen-count {
+    grid-column: 1 / -1;
   }
 
   .oi-header-actions > app-tooltip,
@@ -1299,6 +1326,13 @@ span {
   .od-o-ops { order: -6; }
   .od-o-items { order: -5; }
   .od-o-progress { order: -4; }
+  /* Como en develop: tras el progreso y ANTES de Acciones y Resumen va el
+     bloque contiguo de la columna derecha (experiencia, factura electrónica,
+     envío, entrega, cancelación, reembolso, aviso FE→NC e historial de
+     reembolsos). Mismo order que el progreso: el DOM conserva su secuencia de
+     develop, así el aviso FE→NC y los reembolsos quedan en su posición
+     relativa de siempre. */
+  .od-o-flow { order: -4; }
   .od-o-actions { order: -3; }
   .od-o-payment { order: -2; }
   .od-o-history { order: -1; }
