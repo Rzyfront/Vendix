@@ -3,7 +3,11 @@ import { Response } from 'express';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { SalesAnalyticsService } from './services/sales-analytics.service';
-import { InventoryAnalyticsService, calculateLowStockTotals } from './services/inventory-analytics.service';
+import {
+  InventoryAnalyticsService,
+  calculateLowStockTotals,
+  toMovementExportSheetRows,
+} from './services/inventory-analytics.service';
 import { ProductsAnalyticsService } from './services/products-analytics.service';
 import { OverviewAnalyticsService } from './services/overview-analytics.service';
 import { CustomersAnalyticsService } from './services/customers-analytics.service';
@@ -742,14 +746,20 @@ export class AnalyticsController {
   async getStockMovements(@Query() query: InventoryAnalyticsQueryDto) {
     const result =
       await this.inventory_analytics_service.getStockMovements(query);
-    if (Array.isArray(result)) {
-      return this.response_service.success(result);
+    if ('pagination' in result.meta) {
+      return this.response_service.paginated(
+        result.data,
+        result.meta.pagination.total,
+        result.meta.pagination.page,
+        result.meta.pagination.limit,
+      );
     }
-    return this.response_service.paginated(
+    // Sin page/limit: las filas más recientes hasta `limit`, y `meta.truncated`
+    // dice si quedaron movimientos del período por fuera (QUI-618).
+    return this.response_service.success(
       result.data,
-      result.meta.pagination.total,
-      result.meta.pagination.page,
-      result.meta.pagination.limit,
+      'Operation completed successfully',
+      result.meta,
     );
   }
 
@@ -813,12 +823,14 @@ export class AnalyticsController {
     @Res() res: Response,
   ): Promise<void> {
     const tz = await this.resolveReportTz();
-    const rows =
+    const result =
       await this.inventory_analytics_service.getMovementsForExport(query);
 
+    // QUI-618: bitácora de auditoría → fecha Y hora en la TZ de la tienda, como
+    // la pantalla. Si el export llegó al tope, la última fila es un AVISO.
     const columns: ReportColumn[] = [
       { key: 'id', header: 'ID', type: 'number' },
-      { key: 'created_at', header: 'Fecha', type: 'date' },
+      { key: 'created_at', header: 'Fecha', type: 'datetime' },
       { key: 'movement_type', header: 'Tipo', type: 'text' },
       { key: 'product_id', header: 'ID Producto', type: 'number' },
       { key: 'product_name', header: 'Producto', type: 'text' },
@@ -829,11 +841,17 @@ export class AnalyticsController {
       { key: 'to_location', header: 'Destino', type: 'text' },
       { key: 'user_name', header: 'Usuario', type: 'text' },
       { key: 'reason', header: 'Motivo', type: 'text' },
+      { key: 'reference_type', header: 'Tipo Referencia', type: 'text' },
       { key: 'reference_id', header: 'Referencia', type: 'text' },
     ];
 
     await this.emitReport(res, 'movimientos_inventario', tz, [
-      this.toSheet('Movimientos', columns, rows, tz),
+      this.toSheet(
+        'Movimientos',
+        columns,
+        toMovementExportSheetRows(result),
+        tz,
+      ),
     ]);
   }
 

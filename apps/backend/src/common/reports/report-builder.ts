@@ -41,6 +41,7 @@ const DEFAULT_NUM_FMT: Record<
   currency: '#,##0.00',
   percent: '0.00%',
   date: 'dd/mm/yyyy',
+  datetime: 'dd/mm/yyyy hh:mm',
   'date-only': 'dd/mm/yyyy',
 };
 
@@ -50,6 +51,7 @@ const DEFAULT_WIDTH: Record<ReportColumnType, number> = {
   number: 14,
   currency: 16,
   date: 14,
+  datetime: 18,
   percent: 12,
   'date-only': 14,
 };
@@ -60,6 +62,7 @@ const DEFAULT_ALIGN: Record<ReportColumnType, ReportColumnAlign> = {
   number: 'right',
   currency: 'right',
   date: 'center',
+  datetime: 'center',
   percent: 'right',
   'date-only': 'center',
 };
@@ -124,6 +127,27 @@ function toCellDate(utc: Date | string | number, tz: string): Date {
   const date = utc instanceof Date ? utc : new Date(utc);
   const parts = localCivil(date, tz);
   return new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
+}
+
+/**
+ * Builds a `Date` whose UTC components ARE the store-LOCAL wall clock of `utc`.
+ * Same anchoring trick as {@link toCellDate}, keeping hour/minute/second: Excel
+ * has no timezone, so the serial written must already be the local clock for
+ * a 20:00 Bogotá movement (01:00Z next day) to read `20:00` of ITS day.
+ */
+export function toCellDateTime(utc: Date | string | number, tz: string): Date {
+  const date = utc instanceof Date ? utc : new Date(utc);
+  const parts = localCivil(date, tz);
+  return new Date(
+    Date.UTC(
+      parts.year,
+      parts.month - 1,
+      parts.day,
+      parts.hour,
+      parts.minute,
+      parts.second,
+    ),
+  );
 }
 
 /**
@@ -196,6 +220,15 @@ function applyTypedCell(
         cell.value = toCellDate(value as Date | string | number, tz);
       }
       cell.numFmt = column.numFmt ?? DEFAULT_NUM_FMT.date;
+      break;
+    }
+    case 'datetime': {
+      if (value === null || value === undefined || value === '') {
+        cell.value = null;
+      } else {
+        cell.value = toCellDateTime(value as Date | string | number, tz);
+      }
+      cell.numFmt = column.numFmt ?? DEFAULT_NUM_FMT.datetime;
       break;
     }
     case 'date-only': {

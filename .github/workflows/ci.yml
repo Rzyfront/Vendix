@@ -977,6 +977,7 @@ jobs:
           --include='**/reports/hotel-night-audit-access.spec.ts'
           --include='**/payment-requests/payment-requests-access.spec.ts'
           --include='**/analytics/components/analytics-shell/analytics-shell.component.spec.ts'
+          --include='**/analytics/utils/stock-movement-format.util.spec.ts'
           --include='**/reservations/utils/plan-pricing.util.spec.ts'
           --include='**/reservations/utils/plan-receipt.util.spec.ts'
           --include='**/reservations/utils/plan-tasks.util.spec.ts'
