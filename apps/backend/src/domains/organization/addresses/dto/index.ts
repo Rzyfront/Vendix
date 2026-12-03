@@ -284,15 +284,6 @@ export class AddressQueryDto {
   @IsOptional()
   @IsString()
   sort_order?: 'asc' | 'desc' = 'desc';
-
-  @ApiPropertyOptional({
-    example: false,
-    description: 'Incluir direcciones inactivas (opcional)',
-  })
-  @IsOptional()
-  @QueryBoolean()
-  @IsBoolean()
-  include_inactive?: boolean = false;
 }
 
 // GPS Coordinates DTO
