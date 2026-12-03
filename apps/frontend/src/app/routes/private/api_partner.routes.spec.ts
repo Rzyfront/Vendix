@@ -42,6 +42,11 @@ describe('apiPartnerRoutes', () => {
     expect(component).toBe(PartnerKeysPageComponent);
   });
 
+  it('«Documentos» has its list and the detail of a document', () => {
+    expect(child('documents')?.loadComponent).toBeDefined();
+    expect(child('documents/:id')?.loadComponent).toBeDefined();
+  });
+
   it('«Cuenta» shows the account without AI', async () => {
     const component = await child('account')!.loadComponent!();
     TestBed.configureTestingModule({

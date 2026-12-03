@@ -71,8 +71,15 @@ export const apiPartnerRoutes: Routes = [
         path: 'documents',
         loadComponent: () =>
           import(
-            '../../shared/components/under-construction/under-construction.component'
-          ).then((c) => c.UnderConstructionComponent),
+            '../../private/modules/api-partner/documents/documents-page.component'
+          ).then((c) => c.PartnerDocumentsPageComponent),
+      },
+      {
+        path: 'documents/:id',
+        loadComponent: () =>
+          import(
+            '../../private/modules/api-partner/documents/document-detail-page.component'
+          ).then((c) => c.PartnerDocumentDetailPageComponent),
       },
       {
         path: 'account',

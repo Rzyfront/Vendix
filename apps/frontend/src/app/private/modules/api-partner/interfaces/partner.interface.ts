@@ -118,3 +118,41 @@ export interface CreatePartnerKeyPayload {
   environment: PartnerKeyEnvironment;
   scopes: string[];
 }
+
+/** Row of «Documentos» (C4: `organization/api-partner/documents`). */
+export interface PartnerDocument {
+  id: number;
+  store_id: number;
+  store_name: string | null;
+  number: string | null;
+  invoice_type: string;
+  status: string;
+  dian_status: string;
+  cufe: string | null;
+  total_amount: number;
+  currency: string;
+  issue_date: string;
+  customer_name: string | null;
+  customer_tax_id: string | null;
+}
+
+export interface PartnerDocumentDetail extends PartnerDocument {
+  subtotal_amount: number;
+  tax_amount: number;
+  sent_at: string | null;
+  accepted_at: string | null;
+  dian_response: unknown;
+  related_document: { id: number; invoice_number: string | null } | null;
+  has_pdf: boolean;
+  has_xml: boolean;
+}
+
+export interface PartnerDocumentFilters {
+  store_id?: number | null;
+  invoice_type?: string | null;
+  dian_status?: string | null;
+  date_from?: string | null;
+  date_to?: string | null;
+  page: number;
+  limit: number;
+}
