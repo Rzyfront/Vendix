@@ -87,3 +87,51 @@ export function buildOrderItemPriceLines(
   }
   return lines;
 }
+
+export interface OrderItemFallbackBooking {
+  date: string;
+  start_time: string;
+  end_time: string;
+  status: string;
+}
+
+export interface OrderItemFallbackChip {
+  label: string;
+  hint: string;
+  icon: string;
+}
+
+const BOOKING_STATUS_LABELS: Record<string, string> = {
+  pending: 'Pendiente',
+  confirmed: 'Confirmada',
+  in_progress: 'En curso',
+  completed: 'Completada',
+  cancelled: 'Cancelada',
+  no_show: 'No asistió',
+};
+
+/**
+ * Chip de respaldo de la línea de chips en celular (ronda 3): toda fila
+ * lleva su línea secundaria. Si la línea no tiene estado de cocina,
+ * producción, entrega, reembolso ni anulación, muestra su cita (servicios)
+ * o un chip neutro «Sin estado» (en escritorio esa celda muestra «—»).
+ */
+export function buildOrderItemFallbackChip(
+  booking: OrderItemFallbackBooking | null | undefined,
+  formatDate: (date: string) => string,
+): OrderItemFallbackChip {
+  if (!booking) {
+    return {
+      label: 'Sin estado',
+      icon: 'minus-circle',
+      hint: 'Este ítem no pasa por cocina ni producción y no tiene cita',
+    };
+  }
+  const date = formatDate(booking.date);
+  const status = BOOKING_STATUS_LABELS[booking.status] ?? booking.status;
+  return {
+    label: `Cita · ${date} ${booking.start_time}`,
+    icon: 'calendar',
+    hint: `Servicio con cita el ${date}, de ${booking.start_time} a ${booking.end_time}. Estado: ${status}`,
+  };
+}

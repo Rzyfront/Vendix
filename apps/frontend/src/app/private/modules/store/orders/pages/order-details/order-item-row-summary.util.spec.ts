@@ -2,6 +2,7 @@ import {
   buildOrderItemDetailSummary,
   buildOrderItemPriceHint,
   buildOrderItemPriceLines,
+  buildOrderItemFallbackChip,
 } from './order-item-row-summary.util';
 
 const fmt = (n: number) => `$${n}`;
@@ -121,5 +122,36 @@ describe('buildOrderItemPriceLines', () => {
 
   it('falls back to quantity x unit price without a breakdown', () => {
     expect(buildOrderItemPriceLines(null, fmt, { quantity: '2', unitPrice: 5000 })).toEqual(['2 x $5000']);
+  });
+});
+
+describe('buildOrderItemFallbackChip', () => {
+  const fmtDate = (d: string) => `D(${d})`;
+
+  it('shows the appointment date and time when the line has a booking', () => {
+    const chip = buildOrderItemFallbackChip(
+      { date: '2026-12-05', start_time: '10:00', end_time: '11:00', status: 'confirmed' },
+      fmtDate,
+    );
+    expect(chip.label).toBe('Cita · D(2026-12-05) 10:00');
+    expect(chip.icon).toBe('calendar');
+    expect(chip.hint).toBe('Servicio con cita el D(2026-12-05), de 10:00 a 11:00. Estado: Confirmada');
+  });
+
+  it('keeps an unknown booking status as is', () => {
+    const chip = buildOrderItemFallbackChip(
+      { date: '2026-12-05', start_time: '10:00', end_time: '11:00', status: 'rescheduled' },
+      fmtDate,
+    );
+    expect(chip.hint).toContain('Estado: rescheduled');
+  });
+
+  it('shows a neutral chip when the line has no state and no booking', () => {
+    const chip = buildOrderItemFallbackChip(null, fmtDate);
+    expect(chip).toEqual({
+      label: 'Sin estado',
+      icon: 'minus-circle',
+      hint: 'Este ítem no pasa por cocina ni producción y no tiene cita',
+    });
   });
 });

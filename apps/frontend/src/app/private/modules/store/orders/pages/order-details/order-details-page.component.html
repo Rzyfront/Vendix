@@ -1247,6 +1247,16 @@
                             </app-badge>
                           </span>
                         </app-tooltip>
+                      } @else {
+                        <!-- Respaldo (ronda 3): toda fila lleva su línea de chips. -->
+                        @let fallback = itemFallbackChip(item);
+                        <app-tooltip [content]="fallback.hint" color="default" size="sm" class="oi-meta-badge">
+                          <span tabindex="0" class="oi-focus inline-flex max-w-full rounded-full" data-testid="order-item-fallback-chip">
+                            <app-badge variant="neutral" size="sm">
+                              <span class="oi-badge-text font-semibold"><app-icon [name]="fallback.icon" [size]="12" />{{ fallback.label }}</span>
+                            </app-badge>
+                          </span>
+                        </app-tooltip>
                       }
                       @if (hasMissingProductionRecipe(item)) {
                         <app-tooltip

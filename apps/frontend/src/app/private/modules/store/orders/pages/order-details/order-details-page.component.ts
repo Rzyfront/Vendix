@@ -31,7 +31,9 @@ import {
   buildOrderItemDetailSummary,
   buildOrderItemPriceHint,
   buildOrderItemPriceLines,
+  buildOrderItemFallbackChip,
   OrderItemDetailSummary,
+  OrderItemFallbackChip,
 } from './order-item-row-summary.util';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../../../../../environments/environment';
@@ -7162,6 +7164,21 @@ export class OrderDetailsPageComponent {
           (multiplier ? ` (paquete x ${multiplier})` : '')
         : null,
     });
+  }
+
+  /**
+   * Celular: chip de respaldo cuando la línea no tiene otro estado (ronda 3):
+   * su cita si es un servicio reservado en esta orden, o «Sin estado».
+   */
+  itemFallbackChip(item: OrderItem): OrderItemFallbackChip {
+    const bookings = this.order()?.bookings ?? [];
+    const booking =
+      bookings.find(
+        (b) =>
+          b.product_id === item.product_id &&
+          (!item.product_variant_id || !b.product_variant_id || b.product_variant_id === item.product_variant_id),
+      ) ?? null;
+    return buildOrderItemFallbackChip(booking, (date) => this.formatBookingDate(date));
   }
 
   /** Celular: desglose del total (base, descuento, impuestos) para el tooltip. */
