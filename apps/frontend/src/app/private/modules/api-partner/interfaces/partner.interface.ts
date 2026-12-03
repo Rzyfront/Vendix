@@ -91,3 +91,30 @@ export interface PartnerPlan {
   is_api_plan?: boolean;
   is_current?: boolean;
 }
+
+/** Environment of a key (I12): `live` = production; `test` = simulated documents only. */
+export type PartnerKeyEnvironment = 'live' | 'test';
+
+/** Public fields of a store API key (B1; the secret is never listed). */
+export interface PartnerApiKey {
+  id: number;
+  name: string;
+  prefix: string;
+  environment: PartnerKeyEnvironment;
+  scopes: string[];
+  last_used_at: string | null;
+  expires_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+/** Response of the creation: the only time the secret is returned. */
+export interface PartnerApiKeyCreated extends PartnerApiKey {
+  secret: string;
+}
+
+export interface CreatePartnerKeyPayload {
+  name: string;
+  environment: PartnerKeyEnvironment;
+  scopes: string[];
+}

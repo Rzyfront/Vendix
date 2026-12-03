@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
-import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
+import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
 import { of, throwError } from 'rxjs';
 import { PartnerMerchantDetailPageComponent } from './merchant-detail-page.component';
 import { PartnerMerchantsService } from '../services/partner-merchants.service';
@@ -170,6 +170,15 @@ describe('PartnerMerchantDetailPageComponent', () => {
     );
     expect(q(el, 'merchant-back-link')?.getAttribute('href')).toBe('/admin/merchants');
     expect(q(el, 'merchant-subscription')).toBeNull();
+  });
+
+  it('«Ver llaves» opens the keys of this comercio (S5)', () => {
+    const fixture = render(merchant(null, true));
+    const router = TestBed.inject(Router);
+    spyOn(router, 'navigate').and.resolveTo(true);
+    fixture.componentInstance.openKeys();
+    expect(router.navigate).toHaveBeenCalledWith(['/admin/keys'], { queryParams: { store: 11 } });
+    expect(q(fixture.nativeElement, 'merchant-keys-link')).not.toBeNull();
   });
 
   it('shows no AI', () => {

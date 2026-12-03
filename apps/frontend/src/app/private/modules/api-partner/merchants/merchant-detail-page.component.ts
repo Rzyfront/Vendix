@@ -1,6 +1,6 @@
 import { Component, DestroyRef, computed, inject, OnInit, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
   AlertBannerComponent,
   BadgeComponent,
@@ -143,6 +143,23 @@ const TAX_REGIME_LABEL: Record<string, string> = {
                 }
               </div>
             </app-card>
+
+            <app-card title="Llaves">
+              <div class="space-y-3 text-sm" data-testid="merchant-keys">
+                <p class="text-text-secondary">
+                  Las llaves con las que el sistema del comercio emite por la API. Las de prueba
+                  solo devuelven documentos simulados, sin validez fiscal.
+                </p>
+                <app-button
+                  variant="outline"
+                  size="sm"
+                  data-testid="merchant-keys-link"
+                  (clicked)="openKeys()"
+                >
+                  Ver llaves
+                </app-button>
+              </div>
+            </app-card>
           </div>
         </div>
 
@@ -159,6 +176,7 @@ const TAX_REGIME_LABEL: Record<string, string> = {
 })
 export class PartnerMerchantDetailPageComponent implements OnInit {
   private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
   private readonly merchants = inject(PartnerMerchantsService);
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
@@ -246,5 +264,9 @@ export class PartnerMerchantDetailPageComponent implements OnInit {
 
   onSettled(): void {
     this.load();
+  }
+
+  openKeys(): void {
+    void this.router.navigate(['/admin/keys'], { queryParams: { store: this.id } });
   }
 }
