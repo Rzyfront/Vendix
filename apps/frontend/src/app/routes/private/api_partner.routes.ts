@@ -39,9 +39,18 @@ export const apiPartnerRoutes: Routes = [
         path: 'merchants',
         loadComponent: () =>
           import(
-            '../../shared/components/under-construction/under-construction.component'
-          ).then((c) => c.UnderConstructionComponent),
+            '../../private/modules/api-partner/merchants/merchants-page.component'
+          ).then((c) => c.PartnerMerchantsPageComponent),
       },
+      {
+        path: 'merchants/:id',
+        loadComponent: () =>
+          import(
+            '../../private/modules/api-partner/merchants/merchant-detail-page.component'
+          ).then((c) => c.PartnerMerchantDetailPageComponent),
+      },
+      // Link of the expiry alert e-mails (A7): renewal of that comercio.
+      { path: 'subscriptions/stores/:id', redirectTo: 'merchants/:id' },
       {
         path: 'keys',
         loadComponent: () =>

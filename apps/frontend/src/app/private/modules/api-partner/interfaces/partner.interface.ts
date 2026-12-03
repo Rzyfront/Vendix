@@ -1,0 +1,93 @@
+/** Shapes of the partner app endpoints (organization/api-partner/*, A4). */
+
+export interface PartnerListMeta {
+  total: number;
+  page: number;
+  limit: number;
+  totalPages?: number;
+}
+
+export interface PartnerPage<T> {
+  success: boolean;
+  message?: string;
+  data: T[];
+  meta: PartnerListMeta;
+}
+
+export interface PartnerResponse<T> {
+  success: boolean;
+  message?: string;
+  data: T;
+}
+
+export type MerchantTaxRegime = 'COMUN' | 'SIMPLIFICADO' | 'GRAN_CONTRIBUYENTE';
+
+/** Row of «Comercios» (GET organization/api-partner/merchants). */
+export interface MerchantListItem {
+  id: number;
+  name: string;
+  legal_name: string | null;
+  nit: string | null;
+  dv: string | null;
+  /** Subscription state, or «sin plan». */
+  status_label: string;
+  plan_name: string | null;
+  current_period_end: string | null;
+  requires_payment: boolean;
+}
+
+/** Ficha of one comercio (GET organization/api-partner/merchants/:id). */
+export interface MerchantDetail {
+  id: number;
+  name: string;
+  slug: string;
+  is_active: boolean;
+  fiscal: {
+    nit: string | null;
+    dv: string | null;
+    nit_type: string | null;
+    legal_name: string | null;
+    tax_regime: MerchantTaxRegime | string | null;
+    email: string | null;
+    phone: string | null;
+    municipality_code: string | null;
+    ciiu_code: string | null;
+  };
+  subscription: {
+    state: string;
+    plan_id: number | null;
+    plan_name: string | null;
+    current_period_start: string | null;
+    current_period_end: string | null;
+  } | null;
+  status_label: string;
+  requires_payment: boolean;
+}
+
+export interface CreateMerchantPayload {
+  nit: string;
+  legal_name: string;
+  tax_regime: MerchantTaxRegime;
+  email: string;
+  phone: string;
+}
+
+export interface CreatedMerchant {
+  id: number;
+  name: string;
+  slug: string;
+  nit: string;
+  requires_payment: boolean;
+}
+
+/** Plan row of GET organization/subscriptions/plans (only API plans are used). */
+export interface PartnerPlan {
+  id: number;
+  name: string;
+  code: string;
+  base_price: number | string;
+  billing_cycle: string;
+  tax_rate_pct?: number | string | null;
+  is_api_plan?: boolean;
+  is_current?: boolean;
+}
