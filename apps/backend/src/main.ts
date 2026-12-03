@@ -46,7 +46,6 @@ import {
 } from '@common/validators/bulk-validation.util';
 import { json, urlencoded } from 'express';
 import { requestIdMiddleware } from '@common/middleware/request-id.middleware';
-import * as v8 from 'v8';
 import { Server } from 'http';
 
 /**
