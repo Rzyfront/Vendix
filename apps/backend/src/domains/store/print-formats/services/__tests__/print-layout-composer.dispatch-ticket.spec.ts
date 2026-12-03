@@ -126,9 +126,11 @@ describe('PrintLayoutComposerService — dispatch ticket courier_name', () => {
   });
 
   // QUI-1022 — ruta y placa del transportador bajo "Despachado por".
+  // El pie genérico solo pinta la línea cuando el tiquete publicó
+  // `courier_name` (la planilla de ruta también publica `vehicle_plate`).
   const withRoute = (vars: Record<string, string>): any => ({
-    ...baseData(),
-    custom_variables: vars,
+    ...baseData('Rafael Martinez'),
+    custom_variables: { courier_name: 'Rafael Martinez', ...vars },
   });
 
   it('10. footer con ruta y placa → "Ruta: <n> · Placa: <p>"', () => {

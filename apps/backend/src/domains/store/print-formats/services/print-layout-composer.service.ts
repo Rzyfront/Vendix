@@ -1620,7 +1620,7 @@ export class PrintLayoutComposerService {
         : '';
     // QUI-1022 — ruta y placa del transportador (solo dispatch_ticket las
     // publica); sin ruta la salida queda idéntica a la histórica.
-    const routeLine = this.renderDispatchRouteLine(data, mode);
+    const routeLine = this.renderDispatchRouteLine(data, mode, { requireCourierSignal: true });
 
     // Leyenda no fiscal fija del tiquete POS (espejo `courier_name`): solo
     // `pos_sale_ticket` publica `document.non_fiscal_disclaimer`, así que
@@ -1661,8 +1661,14 @@ export class PrintLayoutComposerService {
   private renderDispatchRouteLine(
     data: StandardPrintDataModel,
     mode: 'dummy' | 'tokenized',
+    options: { requireCourierSignal?: boolean } = {},
   ): string {
     const vars = (data.custom_variables as any) || {};
+    // En el pie genérico la línea solo puede venir del tiquete: `courier_name`
+    // lo publica únicamente él (la remisión usa `shipping_carrier` y la planilla
+    // de ruta publica `vehicle_plate`), así que sin esa señal se colaría en el
+    // pie de la planilla de ruta.
+    if (options.requireCourierSignal && typeof vars.courier_name !== 'string') return '';
     const clean = (v: unknown): string =>
       typeof v === 'string' ? v.trim() : '';
     const route = clean(vars.route_number);
