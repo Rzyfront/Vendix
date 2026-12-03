@@ -31,6 +31,12 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.store_api_keys;
   }
 
+  // `/api/v1` idempotency rows carry their own store_id and are always queried
+  // with it explicitly (store of the API key).
+  get api_v1_idempotency_keys() {
+    return this.baseClient.api_v1_idempotency_keys;
+  }
+
   get suppliers() {
     return this.baseClient.suppliers;
   }
