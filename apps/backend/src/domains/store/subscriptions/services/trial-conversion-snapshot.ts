@@ -98,11 +98,12 @@ export function hasTrialConversionSnapshot(metadata: unknown): boolean {
 }
 
 /**
- * Where a reverted pending change must land. A trial conversion — stamped as
- * such, or any pending change while the pre-checkout trial snapshot is still
- * kept (e.g. a retry that overwrote the pending_* columns) — always goes back
- * to `trial` with the snapshot restored, never to `cancelled`: a failed or
- * abandoned payment keeps the 14-day trial.
+ * Where a reverted pending change must land. Only a pending change stamped as
+ * `trial_conversion` (retries keep that stamp) goes back to `trial` with the
+ * snapshot restored, never to `cancelled`: a failed or abandoned payment keeps
+ * the 14-day trial. A snapshot left behind by another path (release review
+ * P1-2) must not send a paying store back to an expired trial, so any other
+ * kind keeps its own revert target even if the snapshot is still there.
  */
 export function resolvePendingRevert(sub: {
   pending_revert_state?: string | null;
@@ -110,8 +111,8 @@ export function resolvePendingRevert(sub: {
   metadata?: unknown;
 }): { state: string | null; restoreTrial: boolean } {
   const isTrialConversion =
-    hasTrialConversionSnapshot(sub.metadata) ||
-    (sub.pending_change_kind === 'trial_conversion' &&
+    sub.pending_change_kind === 'trial_conversion' &&
+    (hasTrialConversionSnapshot(sub.metadata) ||
       sub.pending_revert_state === 'trial');
   if (isTrialConversion) return { state: 'trial', restoreTrial: true };
   return { state: sub.pending_revert_state ?? null, restoreTrial: false };

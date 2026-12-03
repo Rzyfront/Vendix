@@ -1375,7 +1375,7 @@ describe('SubscriptionPaymentService', () => {
       expect(calls[0].data.plan_id).toBeUndefined();
     });
 
-    it('a webhook rejection of a retried trial conversion (stamped `cancelled`) returns the store to the trial (P1)', async () => {
+    it('a webhook rejection of a trial conversion stamped `cancelled` but holding the snapshot returns the store to the trial (P1)', async () => {
       prismaMock.subscription_payments.findUnique = jest
         .fn()
         .mockResolvedValue({ id: 92, state: 'pending', metadata: null });
@@ -1383,13 +1383,13 @@ describe('SubscriptionPaymentService', () => {
         id: 92,
         state: 'failed',
       });
-      // A retry from the login before this fix overwrote the revert target.
+      // The revert target was overwritten, but the kind is still a trial conversion.
       prismaMock.store_subscriptions.findFirst = jest.fn().mockResolvedValue({
         id: 203,
         store_id: 13,
         state: 'pending_payment',
         pending_revert_state: 'cancelled',
-        pending_change_kind: 'resubscribe',
+        pending_change_kind: 'trial_conversion',
         metadata: {
           trial_conversion_snapshot: {
             plan_id: 1,

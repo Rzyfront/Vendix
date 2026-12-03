@@ -746,11 +746,11 @@ describe('SubscriptionCheckoutController — retrying a trial conversion (P1)', 
     expect(stamp.data.pending_change_kind).not.toBe('trial_conversion');
   });
 
-  it('cancelPendingChange on a row already stamped `cancelled` but holding the trial snapshot goes back to the trial', async () => {
+  it('cancelPendingChange on a trial_conversion stamped `cancelled` but holding the trial snapshot goes back to the trial', async () => {
     const h = buildHarness({
       subState: 'pending_payment',
       trialToPaid: true,
-      pendingKind: 'resubscribe',
+      pendingKind: 'trial_conversion',
       pendingRevertState: 'cancelled',
     });
     h.prisma.store_subscriptions.findUnique.mockResolvedValue({
@@ -782,7 +782,80 @@ describe('SubscriptionCheckoutController — retrying a trial conversion (P1)', 
     );
     expect(tx.store_subscriptions.update.mock.calls[0][0].data.plan_id).toBe(1);
   });
+  it('cancelPendingChange on a NON trial_conversion with an orphan snapshot keeps its own revert target (release review P1-2)', async () => {
+    const h = buildHarness({
+      subState: 'pending_payment',
+      trialToPaid: true,
+      pendingKind: 'resubscribe',
+      pendingRevertState: 'cancelled',
+    });
+    h.prisma.store_subscriptions.findUnique.mockResolvedValue({
+      ...(await h.prisma.store_subscriptions.findUnique()),
+      metadata: { trial_conversion_snapshot: SNAPSHOT },
+    });
+    const tx: any = {
+      store_subscriptions: { findUnique: jest.fn(), update: jest.fn() },
+    };
+    h.prisma.$transaction = jest.fn(async (cb: any) => cb(tx));
+    (h.controller as any).voidPendingChange = jest.fn();
+    const transitionInTx = jest.fn().mockResolvedValue(undefined);
+    (h.controller as any).stateService.transitionInTx = transitionInTx;
+
+    const res: any = await h.controller.cancelPendingChange();
+
+    expect(res.data.reverted_to_state).toBe('cancelled');
+    expect(transitionInTx).not.toHaveBeenCalledWith(
+      tx,
+      STORE_ID,
+      'trial',
+      expect.anything(),
+    );
+    expect(tx.store_subscriptions.update).not.toHaveBeenCalled();
+  });
 });
+
+describe('SubscriptionCheckoutController — cancelStrandedPendingSubscription (release review P1-2)', () => {
+  it('drops the trial conversion snapshot inside the same transaction', async () => {
+    const h = buildHarness({ subState: 'pending_payment' });
+    const tx: any = {
+      subscription_invoices: {
+        findMany: jest.fn().mockResolvedValue([]),
+        update: jest.fn(),
+      },
+      subscription_payments: { findMany: jest.fn(), update: jest.fn() },
+      partner_commissions: { updateMany: jest.fn() },
+      store_subscriptions: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: SUB_ID,
+          metadata: { keep: 1, trial_conversion_snapshot: { plan_id: 1 } },
+        }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+    };
+    h.prisma.$transaction = jest.fn(async (cb: any) => cb(tx));
+    const transitionInTx = jest.fn().mockResolvedValue(undefined);
+    (h.controller as any).stateService.transitionInTx = transitionInTx;
+
+    await (h.controller as any).cancelStrandedPendingSubscription(
+      SUB_ID,
+      STORE_ID,
+      9,
+      'free_plan_replacement',
+    );
+
+    expect(transitionInTx).toHaveBeenCalledWith(
+      tx,
+      STORE_ID,
+      'cancelled',
+      expect.anything(),
+    );
+    expect(tx.store_subscriptions.update).toHaveBeenCalledWith({
+      where: { id: SUB_ID },
+      data: { metadata: { keep: 1 } },
+    });
+  });
+});
+
 
 // PR A planes — the checkout reads the TARGET plan's terms from the preview,
 // so a promotional/redeemed plan missing from the listing still gets its box.
