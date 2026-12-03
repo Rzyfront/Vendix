@@ -1,4 +1,5 @@
 import {
+  isDateString,
   registerDecorator,
   ValidationArguments,
   ValidationOptions,
@@ -13,8 +14,11 @@ const CALENDAR_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}/;
  *
  * Compares the `YYYY-MM-DD` prefix of both values, the same way
  * `resolveLocalDateRange` reads them, so an ISO datetime is judged by its
- * calendar day. It only runs when both values are present; a missing or
- * malformed value is left to the field's own validators (`@IsDateString`).
+ * calendar day. Offsets are not reconciled: `…T01:00+05:00` and
+ * `…T23:00-05:00` are judged by the day as written, not by the instant.
+ * It only runs when both values are present; a missing or malformed value
+ * (anything `@IsDateString` rejects, such as `2026-13-45`) is left to the
+ * field's own validators, so it yields only the format message.
  */
 export function IsNotAfterDate(
   endField: string,
@@ -32,6 +36,7 @@ export function IsNotAfterDate(
           const [field] = args.constraints as [string];
           const end = (args.object as Record<string, unknown>)[field];
           if (typeof value !== 'string' || typeof end !== 'string') return true;
+          if (!isDateString(value) || !isDateString(end)) return true;
           if (!CALENDAR_DATE_PREFIX.test(value) || !CALENDAR_DATE_PREFIX.test(end)) {
             return true;
           }

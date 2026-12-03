@@ -82,6 +82,16 @@ describe('BaseReportQueryDto date range order (QUI-1018)', () => {
     expect(messages).toHaveLength(1);
   });
 
+  it('reports an impossible date (valid prefix) as a format error only', async () => {
+    // `2026-13-45` matches the YYYY-MM-DD prefix and sorts after date_to, but
+    // it is not a date: only @IsDateString speaks, never the range rule.
+    const messages = await messagesFor(BaseReportQueryDto, {
+      date_from: '2026-13-45',
+      date_to: '2026-11-01',
+    });
+    expect(messages).toEqual(['date_from must be a valid ISO 8601 date string']);
+  });
+
   describe('AnalyticsQueryDto (profit-loss endpoints)', () => {
     it('inherits the rule for date_preset=custom with an inverted range', async () => {
       const messages = await messagesFor(AnalyticsQueryDto, {
