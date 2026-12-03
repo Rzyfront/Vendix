@@ -13,10 +13,7 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
 import { mergeStoreSettingsWithDefaults } from '../../../settings/defaults/default-store-settings';
 import type { StoreSettings } from '../../../settings/interfaces/store-settings.interface';
-import {
-  resolveProductLowStockThreshold,
-  resolveStockLevelLowStockThreshold,
-} from '../helpers/low-stock-threshold.helper';
+import { resolveStockLevelRowLowStockThreshold } from '../helpers/low-stock-threshold.helper';
 import { sellableLocationsWhere } from '../helpers/pos-stock-scope.helper';
 import { syncDenormalizedProductStock } from '../helpers/sync-product-stock.helper';
 import { CostingService } from './costing.service';
@@ -454,12 +451,10 @@ export class StockLevelManager {
       prisma,
       productForTracking.store_id,
     );
-    const low_threshold = resolveProductLowStockThreshold(
+    const low_threshold = resolveStockLevelRowLowStockThreshold(
       settings,
-      {
-        reorder_point: existing_stock_level?.reorder_point ?? productForTracking.reorder_point,
-        min_stock_level: productForTracking.min_stock_level,
-      },
+      existing_stock_level,
+      productForTracking,
     );
     if (
       updated_stock.quantity_available <= low_threshold &&
@@ -2017,12 +2012,10 @@ export class StockLevelManager {
       product?.store_id,
     );
     return stock_levels.filter((stockLevel) => {
-      const threshold = resolveProductLowStockThreshold(
+      const threshold = resolveStockLevelRowLowStockThreshold(
         settings,
-        {
-          reorder_point: stockLevel.reorder_point ?? product?.reorder_point,
-          min_stock_level: product?.min_stock_level,
-        },
+        stockLevel,
+        product,
       );
       return Number(stockLevel.quantity_available ?? 0) <= threshold;
     });

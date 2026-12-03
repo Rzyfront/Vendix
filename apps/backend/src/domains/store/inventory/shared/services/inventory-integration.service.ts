@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { mergeStoreSettingsWithDefaults } from '../../../settings/defaults/default-store-settings';
 import type { StoreSettings } from '../../../settings/interfaces/store-settings.interface';
-import { resolveStockLevelLowStockThreshold } from '../helpers/low-stock-threshold.helper';
+import { resolveStockLevelRowLowStockThreshold } from '../helpers/low-stock-threshold.helper';
 
 /**
  * Servicio de SÓLO LECTURA sobre inventario, consumido por las herramientas de
@@ -184,6 +184,8 @@ export class InventoryIntegrationService {
           select: {
             id: true,
             name: true,
+            reorder_point: true,
+            min_stock_level: true,
           },
         },
         inventory_locations: {
@@ -196,18 +198,26 @@ export class InventoryIntegrationService {
     });
 
     // Filter in memory since Prisma doesn't support field-to-field comparison
-    const lowStockItems = stockItems.filter((item) => {
-      const threshold = resolveStockLevelLowStockThreshold(settings, item);
-      return Number(item.quantity_available ?? 0) <= threshold;
-    });
+    const lowStockItems = stockItems
+      .map((item) => ({
+        item,
+        threshold: resolveStockLevelRowLowStockThreshold(
+          settings,
+          item,
+          item.products,
+        ),
+      }))
+      .filter(
+        ({ item, threshold }) => Number(item.quantity_available ?? 0) <= threshold,
+      );
 
-    return lowStockItems.map((item) => ({
+    return lowStockItems.map(({ item, threshold }) => ({
       productId: item.product_id,
       productName: item.products.name,
       locationId: item.location_id,
       locationName: item.inventory_locations.name,
       currentStock: item.quantity_available,
-      reorderPoint: resolveStockLevelLowStockThreshold(settings, item),
+      reorderPoint: threshold,
     }));
   }
 
