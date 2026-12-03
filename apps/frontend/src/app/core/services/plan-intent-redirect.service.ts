@@ -223,7 +223,7 @@ export class PlanIntentRedirectService {
       current?.state === 'active' &&
       (String(current.plan_id) === String(row.id) || current.plan_code === row.code)
     ) {
-      this.planIntent.clearEverywhere();
+      this.notifyAlreadyActive();
       return 'already-active';
     }
 
@@ -239,6 +239,26 @@ export class PlanIntentRedirectService {
       queryParams: { from },
     });
     return 'checkout';
+  }
+
+  /**
+   * P6 = A — the store already has the remembered plan: say so with a button to
+   * the panel, and forget the plan (no checkout, no reminder for it).
+   */
+  private notifyAlreadyActive(): void {
+    this.planIntent.clearEverywhere();
+    this.toast.show({
+      title: 'Ya tienes este plan',
+      description: 'Tu tienda ya tiene activo el plan que elegiste.',
+      variant: 'info',
+      duration: 10000,
+      action: {
+        label: 'Ir al panel',
+        onClick: () => {
+          void this.router.navigate(['/admin/dashboard']);
+        },
+      },
+    });
   }
 
   /** Stores of the organization, last used first; null when they cannot be listed. */

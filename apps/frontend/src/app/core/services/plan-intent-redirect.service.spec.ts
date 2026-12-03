@@ -36,7 +36,7 @@ describe('PlanIntentRedirectService', () => {
   beforeEach(() => {
     localStorage.removeItem(PLAN_INTENT_STORAGE_KEY);
     environment = 'STORE_ADMIN';
-    toast = jasmine.createSpyObj('ToastService', ['error', 'info']);
+    toast = jasmine.createSpyObj('ToastService', ['error', 'info', 'show']);
     sessionStorage.removeItem(PARTNER_PANEL_ON_ENTER_KEY);
     currentUser = {
       id: 7,
@@ -118,7 +118,7 @@ describe('PlanIntentRedirectService', () => {
     expect(router.navigate).not.toHaveBeenCalled();
   });
 
-  it('active on the same plan: clears the intent and does not open checkout', async () => {
+  it('active on the same plan: shows «Ya tienes este plan» with a button to the panel, forgets the plan and does not open checkout (P6)', async () => {
     intents = TestBed.inject(PlanIntentService);
     service = TestBed.inject(PlanIntentRedirectService);
     subs.getCurrent.and.returnValue(
@@ -128,6 +128,12 @@ describe('PlanIntentRedirectService', () => {
     expect(await service.openPurchase('login')).toBe('already-active');
     expect(intents.read()).toBeNull();
     expect(router.navigate).not.toHaveBeenCalled();
+    expect(toast.show).toHaveBeenCalledTimes(1);
+    const shown = toast.show.calls.mostRecent().args[0];
+    expect(shown.title).toBe('Ya tienes este plan');
+    expect(shown.action?.label).toBe('Ir al panel');
+    shown.action!.onClick();
+    expect(router.navigate).toHaveBeenCalledWith(['/admin/dashboard']);
   });
 
   it('different plan: navigates to the checkout of the resolved plan row', async () => {
