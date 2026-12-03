@@ -16,6 +16,17 @@ import {
   untracked,
 } from '@angular/core';
 import { NgClass, DatePipe } from '@angular/common';
+import {
+  CdkConnectedOverlay,
+  CdkOverlayOrigin,
+  ConnectedPosition,
+} from '@angular/cdk/overlay';
+import { TooltipComponent } from '../../../../../../shared/components/tooltip/tooltip.component';
+import {
+  buildOrderItemMenu,
+  OrderItemMenuAction,
+  orderItemQuantityBadge,
+} from './order-item-menu.util';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../../../../../environments/environment';
 import {
@@ -1229,6 +1240,9 @@ import { OrderWithholdingCertificateComponent } from '../../components/order-wit
     ProductionOrderDetailModalComponent,
     BadgeComponent,
     ScheduledFulfillmentNoticeComponent,
+    TooltipComponent,
+    CdkConnectedOverlay,
+    CdkOverlayOrigin,
   ],
   templateUrl: './order-details-page.component.html',
   styleUrls: ['./order-details-page.component.css'],
@@ -6278,14 +6292,24 @@ export class OrderDetailsPageComponent {
    * stream is not always live on this page).
    */
   fireSelectedToKitchen(): void {
-    const order = this.order();
-    if (!order?.id) return;
     const selected = this.selectedKitchenItemIds();
     const ids = selected.size
       ? this.pendingKitchenItems()
           .filter((it) => selected.has(it.id))
           .map((it) => it.id)
       : this.pendingKitchenItems().map((it) => it.id);
+    this.fireKitchenItems(ids);
+  }
+
+  /** Menú «…» del ítem: envía solo ese plato (mismo endpoint del lote). */
+  fireItemToKitchen(item: OrderItem): void {
+    if (!this.pendingKitchenItems().some((it) => it.id === item.id)) return;
+    this.fireKitchenItems([item.id]);
+  }
+
+  private fireKitchenItems(ids: number[]): void {
+    const order = this.order();
+    if (!order?.id) return;
     if (ids.length === 0) return;
     this.isFiringKitchen.set(true);
     this.kitchenTicketsService
@@ -6294,7 +6318,12 @@ export class OrderDetailsPageComponent {
       .subscribe({
         next: (res) => {
           this.isFiringKitchen.set(false);
-          this.clearKitchenSelection();
+          // Quita de la selección solo lo enviado (lote = toda la selección).
+          this.selectedKitchenItemIds.update((sel) => {
+            const next = new Set(sel);
+            for (const id of ids) next.delete(id);
+            return next;
+          });
           this.toastService.success('Enviado a cocina');
           // No-op en cocina virtual; en fisica imprime la comanda.
           this.kitchenTicketPrint.printAfterFire(
@@ -7027,6 +7056,122 @@ export class OrderDetailsPageComponent {
   /** Boton "Imprimir comanda" (solo cocina fisica). */
   printKitchenTickets(): void {
     this.kitchenTicketPrint.printTickets(this.printableTicketIds());
+  }
+
+  // ─── items-orden-stitch — menú «…» por ítem ─────────────────────────
+  /** Ítem cuyo menú «…» está abierto (uno a la vez). */
+  readonly openItemMenuId = signal<number | null>(null);
+
+  /** Abre arriba si no cabe abajo (última fila), alineado al borde derecho. */
+  readonly itemMenuPositions: ConnectedPosition[] = [
+    { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'top', offsetY: 4 },
+    { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'bottom', offsetY: -4 },
+  ];
+
+  toggleItemMenu(item: OrderItem): void {
+    this.openItemMenuId.update((id) => (id === item.id ? null : item.id));
+  }
+
+  closeItemMenu(): void {
+    this.openItemMenuId.set(null);
+  }
+
+  /** «Orden cobrada: no se puede cancelar este plato … Abrir Reembolso». */
+  itemRefundHint(item: OrderItem): boolean {
+    return (
+      (!!item.delivered_at || !item.cancelled_at) &&
+      !this.splitLocked() &&
+      this.cancellationPaid() &&
+      this.lineHasRefundableBalance(item)
+    );
+  }
+
+  /** Plato `prepared` aún no disparado: mismo gate que la casilla anterior. */
+  canFireItem(item: OrderItem): boolean {
+    return (
+      this.canShowKitchenDispatch() &&
+      item.products?.product_type === 'prepared' &&
+      !item.skip_kds &&
+      !item.cancelled_at &&
+      !item.inventory_consumed_at_fire &&
+      !(this.managedByKitchen(item) && this.kitchenStateFor(item))
+    );
+  }
+
+  itemMenu(item: OrderItem): OrderItemMenuAction[] {
+    const ks = this.managedByKitchen(item) ? this.kitchenStateFor(item) : null;
+    const virtualKds = !!ks && !this.kitchenTicketPrint.isPhysicalKitchen();
+    const refundHint = this.itemRefundHint(item);
+    return buildOrderItemMenu({
+      cancelled: !!item.cancelled_at,
+      hasNote: !!item.notes,
+      canEditNote: this.canEditItemNotes(item),
+      canDeliver: !item.delivered_at && this.canDeliver(item),
+      delivering: this.deliveringItemId() === item.id,
+      canFire: this.canFireItem(item),
+      selectedForFire: this.isKitchenItemSelected(item.id),
+      firing: this.isFiringKitchen(),
+      canResend: !!ks && this.canResend(item),
+      canUseResend: this.canUseKitchenResend(),
+      resendDisabledReason: this.resendDisabledReason,
+      kdsTicket: !virtualKds ? 'none' : ks?.kitchen_ticket_id ? 'linked' : 'missing',
+      canViewProduction:
+        item.fulfillment_destination === 'production' &&
+        !!item.production_order &&
+        !!this.productionDetailTarget(),
+      canCreateRecipe: this.hasMissingProductionRecipe(item) && !!item.product_id,
+      showRefund: refundHint,
+      canReverse: this.canReverseDeliveredItem(item),
+      canUseReverse: this.canUseReverseDelivered(),
+      reverseDisabledReason: this.reverseDisabledReason,
+      canCancel: this.canCancelItem(item),
+      cancelBlockedByPayment: refundHint,
+      splitLocked: this.splitLocked(),
+      splitLockedReason: this.splitLockedReason,
+    });
+  }
+
+  /** Algo del ítem en vuelo (entrega/cancelación/reversa): spinner en «…». */
+  itemBusy(item: OrderItem): boolean {
+    return (
+      this.deliveringItemId() === item.id ||
+      this.cancellingItemId() === item.id ||
+      this.reversingItemId() === item.id
+    );
+  }
+
+  itemQuantityBadge(item: OrderItem): string {
+    return orderItemQuantityBadge(this.lineQuantityLabel(item));
+  }
+
+  runItemMenuAction(action: OrderItemMenuAction, item: OrderItem): void {
+    if (action.disabled) return;
+    this.closeItemMenu();
+    switch (action.code) {
+      case 'deliver':
+        return this.deliverItem(item);
+      case 'fire':
+        return this.fireItemToKitchen(item);
+      case 'toggle_fire_selection':
+        return this.toggleKitchenItem(item.id);
+      case 'resend':
+        return this.openResendModal(item);
+      case 'note':
+        return this.openItemNoteEditor(item);
+      case 'view_kds':
+        return this.openKdsTicket(this.kitchenStateFor(item));
+      case 'view_production':
+        if (item.production_order) this.openProductionDetail(item.production_order);
+        return;
+      case 'create_recipe':
+        return this.openCreateRecipeForItem(item);
+      case 'refund':
+        return this.openRefundModal();
+      case 'reverse_delivered':
+        return this.reverseDeliveredItem(item);
+      case 'cancel':
+        return this.cancelItem(item);
+    }
   }
 
   /** Keep every short line visible and offer the first product's inventory settings. */
