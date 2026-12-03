@@ -3123,6 +3123,14 @@ export class OrderDetailsPageComponent {
     return `${date} • Tienda: ${store}`;
   });
 
+  /** Celular (ronda 3): «fecha · tienda» bajo la barra fija. */
+  readonly mobileHeaderMeta = computed(() => {
+    const order = this.order();
+    if (!order) return '';
+    const store = order.stores?.name || order.store_id;
+    return `${this.formatDate(order.created_at)} · ${store}`;
+  });
+
   readonly headerBadgeText = computed(() => {
     const order = this.order();
     return order ? this.formatStatus(order.state) : '';
@@ -5430,6 +5438,34 @@ export class OrderDetailsPageComponent {
    * pantalla. Respeta `prefers-reduced-motion`. Lo invoca el indicador
    * de entrega del strip de resumen.
    */
+  /**
+   * Celular (ronda 3): la dirección en una sola línea (línea 1, línea 2,
+   * ciudad, departamento, código postal, país y teléfono); la tarjeta la
+   * recorta con elipsis y el texto completo queda en el `title`.
+   */
+  addressOneLine(addr: {
+    address_line1?: string | null;
+    address_line2?: string | null;
+    city?: string | null;
+    state_province?: string | null;
+    postal_code?: string | null;
+    country_code?: string | null;
+    phone_number?: string | null;
+  }): string {
+    return [
+      addr.address_line1,
+      addr.address_line2,
+      addr.city,
+      addr.state_province,
+      addr.postal_code,
+      addr.country_code ? this.countryName(addr.country_code) : null,
+      addr.phone_number ? `Tel. ${addr.phone_number}` : null,
+    ]
+      .map((part) => part?.trim())
+      .filter((part): part is string => !!part)
+      .join(', ');
+  }
+
   /**
    * Nombre del país para mostrar en las mini-cards de dirección.
    * Solo presentación: persiste el `country_code` (`CO`) y resuelve el

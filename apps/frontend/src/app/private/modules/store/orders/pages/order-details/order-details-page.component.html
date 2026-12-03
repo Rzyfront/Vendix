@@ -39,6 +39,7 @@
    <div class="relative" [attr.aria-busy]="isLoading()">
     <!-- Sticky Header Component -->
     <app-sticky-header
+      class="od-sticky"
       [title]="headerTitle()"
       [subtitle]="headerSubtitle()"
       icon="shopping-cart"
@@ -50,6 +51,34 @@
       [actions]="headerActions()"
       (actionClicked)="onHeaderAction($event)"
     ></app-sticky-header>
+
+    <!-- Celular (ronda 3, diseño móvil): fecha · tienda y los botones de
+         impresión de la cabecera a ancho completo, con los mismos handlers.
+         En la barra fija se ocultan (CSS) para no duplicarlos. -->
+    <div class="od-mobile-head sm:hidden" data-testid="order-mobile-head">
+      <p class="od-mobile-head-meta">{{ mobileHeaderMeta() }}</p>
+      <div class="od-mobile-head-actions">
+        @for (action of headerActions(); track action.id) {
+          @if (action.visible !== false) {
+            <app-button
+              variant="outline"
+              size="sm"
+              [fullWidth]="true"
+              [loading]="!!action.loading"
+              [disabled]="!!action.disabled"
+              [ariaLabel]="action.label"
+              (clicked)="onHeaderAction(action.id)"
+              [attr.data-mobile-action-id]="action.id"
+            >
+              @if (action.icon) {
+                <app-icon slot="icon" [name]="action.icon" size="14"></app-icon>
+              }
+              {{ action.label }}
+            </app-button>
+          }
+        }
+      </div>
+    </div>
 
     <!-- Avisos de la orden: DEBAJO del sticky header y dentro del contenido,
          para que al aparecer/desaparecer no empujen el encabezado. -->
@@ -227,13 +256,13 @@
     <!-- Main Grid: Two columns -->
     <div class="max-w-[1600px] mx-auto">
       <!-- Order summary strip: channel + delivery + credit (ultra-thin) -->
-      <div class="bg-surface border border-border rounded-lg px-3 py-1 mb-2">
-        <div class="flex items-center gap-2.5 text-[11px]">
+      <div class="od-strip bg-surface border border-border rounded-lg px-3 py-1 mb-2">
+        <div class="od-strip-row flex items-center gap-2.5 text-[11px]">
           <span
-            class="text-[10px] font-black uppercase tracking-wider text-text-secondary whitespace-nowrap"
+            class="od-strip-label text-[10px] font-black uppercase tracking-wider text-text-secondary whitespace-nowrap"
             >Resumen de compra</span
           >
-          <span class="w-px h-3.5 bg-border"></span>
+          <span class="od-strip-label w-px h-3.5 bg-border"></span>
           <div class="flex items-center gap-1.5 text-text-primary font-medium">
             <app-icon
               [name]="channelConfig().icon"
@@ -252,15 +281,15 @@
             [disabled]="orderData.delivery_type === 'dine_in'"
             [title]="orderData.delivery_type === 'dine_in' ? 'Consumo en mesa: no requiere envío' : 'Editar envío: ir a Gestión de Envío'"
             [attr.aria-label]="orderData.delivery_type === 'dine_in' ? 'Consumo en mesa: no requiere envío' : 'Editar envío: ir a Gestión de Envío'"
-            class="flex items-center gap-1.5 text-text-primary font-medium enabled:cursor-pointer enabled:hover:underline underline-offset-2"
+            class="od-strip-delivery flex items-center gap-1.5 text-text-primary font-medium enabled:cursor-pointer enabled:hover:underline underline-offset-2"
           >
             <app-icon
               [name]="deliveryConfig().icon"
               size="14"
               class="text-text-secondary"
             ></app-icon>
-            <span>Entrega:</span>
-            <span class="text-text-secondary font-normal">{{
+            <span class="od-strip-key">Entrega:</span>
+            <span class="od-strip-value text-text-secondary font-normal">{{
               deliveryConfig().label
             }}</span>
             @if (orderData.delivery_type !== 'dine_in') {
@@ -280,6 +309,27 @@
                 [class.text-text-primary]="orderData.production_status !== 'completed'"
                 [attr.aria-label]="productionLabel"
                 data-testid="production-status"
+              >
+                <app-icon
+                  [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
+                  size="14"
+                  [class.text-text-secondary]="orderData.production_status !== 'completed'"
+                ></app-icon>
+                <span>{{ productionLabel }}</span>
+              </span>
+            </app-tooltip>
+          }
+          <!-- Celular (ronda 3): en la misma línea, solo icono + estado. -->
+          @if (productionStatusLabel(); as productionLabel) {
+            <span class="sm:hidden w-px h-3.5 bg-border shrink-0"></span>
+            <app-tooltip [content]="'Producción de la orden: ' + productionLabel" color="default" size="sm" class="sm:hidden shrink-0">
+              <span
+                tabindex="0"
+                class="flex items-center gap-1 font-medium whitespace-nowrap"
+                [class.text-primary]="orderData.production_status === 'completed'"
+                [class.text-text-primary]="orderData.production_status !== 'completed'"
+                [attr.aria-label]="productionLabel"
+                data-testid="production-status-mobile"
               >
                 <app-icon
                   [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
@@ -343,34 +393,17 @@
             </div>
           }
         </div>
-        <!-- Celular: el estado de producción, como segunda línea de la franja. -->
-        @if (productionStatusLabel(); as productionLabel) {
-          <div class="sm:hidden flex items-center gap-2.5 mt-1 pt-1 border-t border-border text-[11px]">
-            <app-tooltip [content]="'Producción de la orden: ' + productionLabel" color="default" size="sm">
-              <span
-                tabindex="0"
-                class="flex items-center gap-1.5 font-medium whitespace-nowrap"
-                [class.text-primary]="orderData.production_status === 'completed'"
-                [class.text-text-primary]="orderData.production_status !== 'completed'"
-                data-testid="production-status-mobile"
-              >
-                <app-icon
-                  [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
-                  size="14"
-                  [class.text-text-secondary]="orderData.production_status !== 'completed'"
-                ></app-icon>
-                <span>{{ productionLabel }}</span>
-              </span>
-            </app-tooltip>
-          </div>
-        }
       </div>
 
+      <!-- Celular (ronda 3): las columnas se vuelven `display: contents` y
+           cada tarjeta toma su lugar con `order` (CSS .od-col / .od-o-*):
+           Cliente → Ítems → Progreso → Acciones → Resumen → Historial → resto. -->
       <div class="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-3 lg:gap-5">
         <!-- ═══ COLUMNA IZQUIERDA ═══ -->
-        <div class="flex flex-col gap-3">
+        <div class="od-col flex flex-col gap-3">
           <!-- 1. INFORMACION DEL CLIENTE -->
           <app-card
+            class="od-o-customer"
             shadow="sm"
             [responsivePadding]="true"
             [showHeader]="true"
@@ -381,8 +414,8 @@
                   <app-icon name="user-check" size="18"></app-icon>
                 </span>
                 <div class="min-w-0">
-                  <h3>Informacion del Cliente</h3>
-                  <p>Contacto, entrega y facturacion de esta orden</p>
+                  <h3><span class="hidden sm:inline">Informacion del Cliente</span><span class="sm:hidden">Información del Cliente</span></h3>
+                  <p><span class="hidden sm:inline">Contacto, entrega y facturacion de esta orden</span><span class="sm:hidden">Contacto y entrega</span></p>
                 </div>
               </div>
               <div class="customer-card-header-actions">
@@ -394,7 +427,7 @@
                   ariaLabel="Cambiar titular de la orden"
                 >
                   <app-icon slot="icon" name="repeat" size="13"></app-icon>
-                  Cambiar cliente
+                  <span class="hidden sm:inline">Cambiar cliente</span><span class="sm:hidden">Cambiar</span>
                 </app-button>
               </div>
             </div>
@@ -504,6 +537,10 @@
                   ) {
                     <div class="customer-address-body customer-address-split">
                       <div class="addr-info">
+                        <p class="od-addr-line sm:hidden" [title]="addressOneLine(addr)">
+                          <app-icon name="map-pin" size="14"></app-icon>
+                          <span class="truncate">{{ addressOneLine(addr) }}</span>
+                        </p>
                         <p class="customer-address-main truncate" [title]="addr.address_line1">
                           {{ addr.address_line1 }}
                         </p>
@@ -540,7 +577,7 @@
                           ariaLabel="Editar dirección de entrega"
                         >
                           <app-icon slot="icon" name="edit-3" size="13"></app-icon>
-                          Editar dirección
+                          <span class="hidden sm:inline">Editar dirección</span><span class="sm:hidden">Editar</span>
                         </app-button>
                       </div>
                     </div>
@@ -556,13 +593,17 @@
                         [name]="blockedByMissingAddress() ? 'alert-triangle' : 'map-pin'"
                         size="18"
                       ></app-icon>
-                      <span>
+                      <span class="hidden sm:inline">
                         {{
                           blockedByMissingAddress()
                             ? "Dirección requerida — toca para agregar"
                             : "No especificada — toca para agregar"
                         }}
                       </span>
+                      <span class="od-addr-empty-text sm:hidden">
+                        {{ blockedByMissingAddress() ? "Dirección requerida" : "Dirección no especificada" }}
+                      </span>
+                      <span class="od-addr-empty-add sm:hidden">Agregar</span>
                     </button>
                   }
                 </section>
@@ -856,6 +897,7 @@
             [responsivePadding]="true"
             [padding]="false"
             [showHeader]="true"
+            class="od-o-items"
             data-testid="order-items-card"
           >
             <div slot="header" class="oi-header flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-2 text-left">
@@ -1628,7 +1670,7 @@
             }
           </app-card>
 
-          <div class="shipping-history-grid">
+          <div class="od-col shipping-history-grid">
           <!-- 3. GESTIÓN DE ENVÍO (asignación + info + seguimiento, integral) -->
           @if (
             showShippingAssignment() ||
@@ -1916,6 +1958,7 @@
 
           <!-- 4. HISTORIAL DE LA ORDEN (cronológico ascendente) -->
           <app-card
+            class="od-o-history"
             title="Historial de la Orden"
             shadow="sm"
             [responsivePadding]="true"
@@ -2282,13 +2325,13 @@
         </div>
 
         <!-- ═══ COLUMNA DERECHA (SIDEBAR) ═══ -->
-        <div class="flex flex-col gap-3 lg:pt-0 pt-1">
+        <div class="od-col flex flex-col gap-3 lg:pt-0 pt-1">
           <!-- Gestión de envío consolidada en la card "Gestión de Envío" (columna izquierda). -->
 
           <!-- 4. PROGRESO DE LA ORDEN -->
-          <app-card shadow="sm" [responsivePadding]="true">
+          <app-card class="od-o-progress" shadow="sm" [responsivePadding]="true">
             <h2
-              class="text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-3 sm:mb-4"
+              class="od-card-title text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-3 sm:mb-4"
             >
               Progreso de la Orden
             </h2>
@@ -2792,9 +2835,9 @@
           }
 
           <!-- 6. ACCIONES DE FLUJO -->
-          <app-card shadow="sm" [responsivePadding]="true">
+          <app-card class="od-o-actions" shadow="sm" [responsivePadding]="true">
             <h2
-              class="text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-3 sm:mb-4"
+              class="od-card-title text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-3 sm:mb-4"
             >
               Acciones
             </h2>
@@ -2939,9 +2982,9 @@
           </app-card>
 
           <!-- 8. RESUMEN DE PAGO -->
-          <app-card shadow="sm" [responsivePadding]="true">
+          <app-card class="od-o-payment" shadow="sm" [responsivePadding]="true">
             <h2
-              class="text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-3 sm:mb-4"
+              class="od-card-title text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-3 sm:mb-4"
             >
               Resumen de Pago
             </h2>
@@ -3541,8 +3584,8 @@
               </div>
             }
 
-            <!-- Print Ticket -->
-            <div class="pt-4">
+            <!-- Print Ticket (en celular va arriba, en la cabecera: .od-hide-mobile) -->
+            <div class="od-hide-mobile pt-4">
               <app-button
                 variant="secondary"
                 [fullWidth]="true"
@@ -3555,7 +3598,7 @@
             </div>
             <!-- Imprimir despacho: tiquete del gate (`dispatch_ticket`).
                  Siempre habilitado. -->
-            <div class="pt-2">
+            <div class="od-hide-mobile pt-2">
               <app-button
                 variant="secondary"
                 [fullWidth]="true"
