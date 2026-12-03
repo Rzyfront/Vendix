@@ -53,6 +53,8 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
 
 /** Intervalo de refresco del resumen mientras el modal está abierto (QUI-572). */
 const SUMMARY_POLL_MS = 10_000;
+/** QUI-920: estados anulados; nunca son pendientes ni se pueden completar. */
+const VOID_ORDER_STATES = ['cancelled', 'refunded'];
 
 /** Tolerancia de comparación de montos: hasta 1 centavo de diferencia no cuenta como cambio. */
 const AMOUNT_TOLERANCE_CENTS = 2;
@@ -178,7 +180,7 @@ function staleExpectedNow(err: unknown): number | null {
               <div>
                 <h3 id="sc-pending-title">Órdenes pendientes de esta sesión</h3>
                 <p aria-live="polite" aria-atomic="true">
-                  {{ pending.count }} {{ pending.count === 1 ? 'orden' : 'órdenes' }} pendientes
+                  {{ pluralOrders(pending.count, 'orden pendiente', 'órdenes pendientes') }}
                   @if (pending.balance_count > 0) {
                     · falta cobrar {{ pending.balance_total | currency: 0 }}
                   }
@@ -229,7 +231,7 @@ function staleExpectedNow(err: unknown): number | null {
                         <input
                           type="checkbox"
                           [checked]="isPendingOrderSelected(order.id)"
-                          [disabled]="order.version === null || pendingActionBusy()"
+                          [disabled]="!isPendingOrderSelectable(order) || pendingActionBusy()"
                           [attr.aria-label]="'Seleccionar orden ' + order.order_number"
                           (change)="onPendingSelectionChange($event, order)"
                         />
@@ -271,7 +273,7 @@ function staleExpectedNow(err: unknown): number | null {
                 }
                 @if (selectedPendingOrders().length > 0) {
                   <p class="sc-pending-selected" aria-live="polite">
-                    {{ selectedPendingOrders().length }} órdenes seleccionadas
+                    {{ pluralOrders(selectedPendingOrders().length, 'orden seleccionada', 'órdenes seleccionadas') }}
                   </p>
                   <app-button
                     variant="secondary"
@@ -279,7 +281,7 @@ function staleExpectedNow(err: unknown): number | null {
                     [disabled]="pendingActionBusy()"
                     (clicked)="finalizeSelectedOrders()"
                   >
-                    Completar {{ selectedPendingOrders().length }} órdenes
+                    Completar {{ pluralOrders(selectedPendingOrders().length, 'orden', 'órdenes') }}
                   </app-button>
                 }
               }
@@ -1224,6 +1226,15 @@ export class PosSessionCloseModalComponent {
       });
   }
 
+  /** QUI-920: una orden anulada no se completa ni se cobra desde el cierre. */
+  isPendingOrderSelectable(order: CashSessionPendingOrder): boolean {
+    return order.version !== null && !VOID_ORDER_STATES.includes(order.state.toLowerCase());
+  }
+
+  pluralOrders(count: number, singular: string, plural: string): string {
+    return `${count} ${count === 1 ? singular : plural}`;
+  }
+
   isPendingOrderSelected(order_id: number): boolean {
     return Object.hasOwn(this.selectedPending(), order_id);
   }
@@ -1272,7 +1283,9 @@ export class PosSessionCloseModalComponent {
             return;
           }
           this.selectedPending.set(
-            Object.fromEntries(result.data.filter((order) => order.version !== null).map((order) => [order.id, order])),
+            Object.fromEntries(
+              result.data.filter((order) => this.isPendingOrderSelectable(order)).map((order) => [order.id, order]),
+            ),
           );
           if (pending.count > result.data.length) {
             this.toastService.warning(
@@ -1290,6 +1303,10 @@ export class PosSessionCloseModalComponent {
 
   onPendingSelectionChange(event: Event, order: CashSessionPendingOrder): void {
     const checked = (event.currentTarget as HTMLInputElement).checked;
+    if (checked && !this.isPendingOrderSelectable(order)) {
+      (event.currentTarget as HTMLInputElement).checked = false;
+      return;
+    }
     if (checked && !this.isPendingOrderSelected(order.id) && this.selectedPendingOrders().length >= 100) {
       (event.currentTarget as HTMLInputElement).checked = false;
       this.toastService.warning('Puedes finalizar hasta 100 órdenes por vez.');
@@ -1306,7 +1323,7 @@ export class PosSessionCloseModalComponent {
   finalizeSelectedOrders(): void {
     const orders = this.selectedPendingOrders();
     if (!this.pendingOrders() || !this.session() || orders.length === 0 || this.pendingActionBusy()) return;
-    if (orders.some((order) => order.version === null)) {
+    if (orders.some((order) => !this.isPendingOrderSelectable(order))) {
       this.toastService.warning('No pudimos verificar una orden. Actualiza la lista e inténtalo de nuevo.');
       this.refreshCloseState();
       return;
@@ -1433,7 +1450,10 @@ export class PosSessionCloseModalComponent {
       this.selectedPending.set({});
       this.refreshCloseState({ afterPendingOrderProcessing: true });
       const failed = this.finishWorkflowFailures();
-      if (failed.length) this.toastService.warning(`${this.finishWorkflowCompleted()} órdenes procesadas; ${failed.length} quedaron pendientes.`);
+      if (failed.length) {
+        const processed = this.pluralOrders(this.finishWorkflowCompleted(), 'orden procesada', 'órdenes procesadas');
+        this.toastService.warning(`${processed}; ${failed.length} ${failed.length === 1 ? 'quedó pendiente' : 'quedaron pendientes'}.`);
+      }
     }
   }
 
