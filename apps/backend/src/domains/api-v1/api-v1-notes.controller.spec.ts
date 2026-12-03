@@ -29,10 +29,11 @@ describe('/api/v1/credit-notes and /api/v1/debit-notes', () => {
       kit.documents,
       kit.environment,
       kit.idempotency,
+      kit.testMode,
       kit.responses,
     );
-    credit = new ApiV1CreditNotesController(kit.notes, kit.documents, kit.pdf, kit.responses);
-    debit = new ApiV1DebitNotesController(kit.notes, kit.documents, kit.pdf, kit.responses);
+    credit = new ApiV1CreditNotesController(kit.notes, kit.documents, kit.pdf, kit.testMode, kit.responses);
+    debit = new ApiV1DebitNotesController(kit.notes, kit.documents, kit.pdf, kit.testMode, kit.responses);
   });
   afterEach(() => jest.restoreAllMocks());
 
@@ -49,7 +50,7 @@ describe('/api/v1/credit-notes and /api/v1/debit-notes', () => {
     return out.id as number;
   }
 
-  const noteBody = (related_invoice_id: number, extra: Record<string, unknown> = {}) => ({
+  const noteBody = (related_invoice_id: number | string, extra: Record<string, unknown> = {}) => ({
     related_invoice_id,
     reason: 'Devolución parcial',
     items: [{ source_invoice_item_id: 1, quantity: 1, unit_price: 500 }],
@@ -171,15 +172,62 @@ describe('/api/v1/credit-notes and /api/v1/debit-notes', () => {
     });
   });
 
-  it('a test key cannot emit notes (409) and sees no notes', async () => {
-    const inv = await invoiceIn(1);
-    const test = kit.principal({ environment: 'test' });
-    kit.db.dian[1] = ['test'];
-    const e = await failure(postNote(credit, ApiV1CreditNotesController, test, noteBody(inv)));
-    expect(e.getStatus()).toBe(409);
-    expect(errorCode(e)).toBe('API_V1_TEST_EMISSION_UNAVAILABLE');
-    const list = await kit.call(credit, ApiV1CreditNotesController, 'list', test, (req) => [req, {}]);
-    expect(list).toEqual({ data: [], total: 0 });
+  describe('test key = simulated notes (P26)', () => {
+    const test = () => kit.principal({ environment: 'test' });
+    const testInvoice = async (p = test()) =>
+      (await kit.call(invoices, ApiV1InvoicesController, 'create', p, (req) => [req, INVOICE_BODY, 'inv-t'], 'POST')).id as string;
+
+    it('credit and debit notes on a simulated invoice: 201 simulated, deterministic, readable by id; the core is never touched', async () => {
+      const inv = await testInvoice();
+      const cn = await postNote(credit, ApiV1CreditNotesController, test(), noteBody(inv));
+      expect(cn).toMatchObject({ kind: 'credit_note', environment: 'test', test: true, related_invoice_id: inv, dian_status: 'accepted', emission: { success: true } });
+      expect(cn.id).toMatch(/^test_/);
+      expect(cn.number).toMatch(/^PRUEBA-NC-\d{8}$/);
+      expect(cn.cufe).toMatch(/^TEST/);
+      const again = await postNote(credit, ApiV1CreditNotesController, test(), noteBody(inv));
+      expect(again).toEqual(cn);
+      const { emission: _e, ...doc } = cn;
+      await expect(kit.call(credit, ApiV1CreditNotesController, 'get', test(), (req) => [req, cn.id])).resolves.toEqual(doc);
+
+      const dn = await postNote(debit, ApiV1DebitNotesController, test(), noteBody(inv));
+      expect(dn.number).toMatch(/^PRUEBA-ND-\d{8}$/);
+      // A credit note id is not a debit note.
+      const e = await failure(kit.call(debit, ApiV1DebitNotesController, 'get', test(), (req) => [req, cn.id]));
+      expect(e.getStatus()).toBe(404);
+
+      expect(kit.touchedCore()).toEqual([]);
+      expect(kit.db.invoices).toHaveLength(0);
+      expect(kit.db.idem).toHaveLength(0);
+      const list = await kit.call(credit, ApiV1CreditNotesController, 'list', test(), (req) => [req, {}]);
+      expect(list).toEqual({ data: [], total: 0 });
+    });
+
+    it('a note on a stored invoice or on a simulated invoice of another store is 404, without the core', async () => {
+      const otherStore = await testInvoice(kit.principal({ environment: 'test', store_id: 2 }));
+      for (const related of [5, otherStore]) {
+        const e = await failure(postNote(credit, ApiV1CreditNotesController, test(), noteBody(related)));
+        expect(e.getStatus()).toBe(404);
+        expect(errorCode(e)).toBe('API_V1_DOCUMENT_NOT_FOUND');
+      }
+      expect(kit.touchedCore()).toEqual([]);
+    });
+
+    it('an invalid note body is the same 422 for a test key as for a live key', async () => {
+      const inv = await testInvoice();
+      const bodies = [
+        { reason: 'x', items: [] },
+        { ...noteBody(1), note_concept_code: 'ZZ' },
+        { ...noteBody(1), store_id: 2 },
+      ];
+      for (const body of bodies) {
+        const live = await failure(postNote(credit, ApiV1CreditNotesController, kit.principal(), body));
+        const sim = await failure(
+          postNote(credit, ApiV1CreditNotesController, test(), { ...body, ...('related_invoice_id' in body ? { related_invoice_id: inv } : {}) }),
+        );
+        expect(sim.getStatus()).toBe(422);
+        expect(sim.getResponse()).toEqual(live.getResponse());
+      }
+    });
   });
 
   it('validation is a 422 by field (related_invoice_id required)', async () => {

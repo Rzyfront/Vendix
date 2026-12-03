@@ -12,6 +12,7 @@ import { ApiV1DocumentsService } from '../../domains/api-v1/fiscal/api-v1-docume
 import { ApiV1FiscalEnvironmentService } from '../../domains/api-v1/fiscal/api-v1-fiscal-environment.service';
 import { ApiV1IdempotencyService } from '../../domains/api-v1/fiscal/api-v1-idempotency.service';
 import { ApiV1NotesService } from '../../domains/api-v1/fiscal/api-v1-notes.service';
+import { ApiV1TestModeService } from '../../domains/api-v1/fiscal/api-v1-test-mode.service';
 
 /**
  * In-memory kit for the `/api/v1` fiscal surface: two stores (1 and 2) of the
@@ -183,13 +184,42 @@ export function buildFiscalKit() {
   const documents = new ApiV1DocumentsService(storePrisma);
   const environment = new ApiV1FiscalEnvironmentService(globalPrisma, fiscalScope);
   const idempotency = new ApiV1IdempotencyService(globalPrisma);
+  const testMode = new ApiV1TestModeService();
   const notes = new ApiV1NotesService(
     creditNotes,
     invoicing,
     documents,
     environment,
     idempotency,
+    testMode,
   );
+
+  /**
+   * Every fake that reaches the invoicing core, the data or the outside
+   * (numbering lives inside `createIdempotently` / `createCreditNote` /
+   * `createDebitNote`). A simulated (test key) request must call none.
+   */
+  const coreSpies = () => ({
+    'invoicing.createIdempotently': invoicing.createIdempotently,
+    'invoicing.findAll': invoicing.findAll,
+    'emission.emitCreated': emission.emitCreated,
+    'creditNotes.createCreditNote': creditNotes.createCreditNote,
+    'creditNotes.createDebitNote': creditNotes.createDebitNote,
+    'creditNotes.issueNote': creditNotes.issueNote,
+    'storePrisma.invoices.findFirst': storePrisma.invoices.findFirst,
+    'idempotency.create': idemTable.create,
+    'idempotency.update': idemTable.update,
+    'dian_configurations.findMany': globalPrisma.dian_configurations.findMany,
+    'fiscalScope.resolve': fiscalScope.resolveAccountingEntityForFiscal,
+    'pdf.getPdf': pdf.getPdf,
+    'delivery.deliver': delivery.deliver,
+    'flow.getDianStatus': flow.getDianStatus,
+  });
+  /** Names of the core fakes that were called (empty = nothing touched). */
+  const touchedCore = () =>
+    Object.entries(coreSpies())
+      .filter(([, fn]) => (fn as jest.Mock).mock.calls.length > 0)
+      .map(([name]) => name);
 
   const reflector = new Reflector();
   const permissionsGuard = new PermissionsGuard(reflector);
@@ -273,6 +303,8 @@ export function buildFiscalKit() {
     environment,
     idempotency,
     notes,
+    testMode,
+    touchedCore,
     principal,
     call,
   };

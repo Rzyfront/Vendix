@@ -65,8 +65,6 @@ export const ErrorCodes = {
   API_V1_IDEMPOTENCY_IN_PROGRESS: { code: 'API_V1_IDEMPOTENCY_IN_PROGRESS', httpStatus: 409, devMessage: 'Ya hay una solicitud en curso con esta Idempotency-Key. Consulta el documento en unos segundos.' },
   API_V1_DOCUMENT_NOT_FOUND: { code: 'API_V1_DOCUMENT_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró el documento.' },
   API_V1_XML_NOT_AVAILABLE: { code: 'API_V1_XML_NOT_AVAILABLE', httpStatus: 409, devMessage: 'Este documento todavía no tiene XML: aún no se ha enviado a la DIAN.' },
-  API_V1_TEST_KEY_PRODUCTION_CONFIG: { code: 'API_V1_TEST_KEY_PRODUCTION_CONFIG', httpStatus: 409, devMessage: 'Esta es una llave de prueba (vdx_test_) y la configuración DIAN de este comercio está en producción. Una llave de prueba nunca emite en producción.' },
-  API_V1_TEST_EMISSION_UNAVAILABLE: { code: 'API_V1_TEST_EMISSION_UNAVAILABLE', httpStatus: 409, devMessage: 'Las llaves de prueba (vdx_test_) todavía no emiten documentos: la emisión contra el ambiente de habilitación DIAN aún no está disponible por API.' },
   API_V1_LIVE_KEY_NO_PRODUCTION_CONFIG: { code: 'API_V1_LIVE_KEY_NO_PRODUCTION_CONFIG', httpStatus: 409, devMessage: 'Esta es una llave de producción (vdx_live_) y este comercio no tiene configuración DIAN de producción. Una llave de producción nunca emite contra habilitación.' },
   // Webhooks salientes de Flujos
   WEBHOOK_NOT_FOUND: { code: 'WEBHOOK_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró el webhook.' },

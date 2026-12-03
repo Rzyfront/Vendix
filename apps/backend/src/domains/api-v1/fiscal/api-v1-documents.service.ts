@@ -26,10 +26,13 @@ const iso = (v: unknown): string | null =>
  * row (provider responses, XML, storage keys).
  */
 export interface V1Document {
-  id: number;
+  /** Integer for real documents; `test_…` string for simulated ones. */
+  id: number | string;
   kind: V1DocumentKind;
-  /** Key environment the document belongs to (today every document is `live`). */
+  /** `live` = real document; `test` = simulation of a test key (P26). */
   environment: ApiKeyEnvironment;
+  /** `true` only on simulations: no fiscal validity, never sent to the DIAN. */
+  test: boolean;
   number: string | null;
   status: string | null;
   dian_status: string | null;
@@ -42,7 +45,7 @@ export interface V1Document {
   tax_total: number | null;
   total: number | null;
   customer: { name: string | null; tax_id: string | null; email: string | null };
-  related_invoice_id: number | null;
+  related_invoice_id: number | string | null;
   note_concept_code: string | null;
   sent_at: string | null;
   accepted_at: string | null;
@@ -54,6 +57,7 @@ export function toV1Document(row: Record<string, any>): V1Document {
     id: row.id,
     kind: KIND_BY_TYPE[row.invoice_type] ?? 'invoice',
     environment: 'live',
+    test: false,
     number: row.invoice_number ?? null,
     status: row.status ?? null,
     dian_status: row.dian_status ?? null,
@@ -82,9 +86,10 @@ export function toV1Document(row: Record<string, any>): V1Document {
  * Store-scoped reads of `/v1` documents (the request context carries the
  * key's store, so a document of another store is simply not found).
  *
- * Environment isolation (I12): `invoices` has no environment column and test
- * keys cannot emit (BLOQUEO P26), so every existing document is `live`. A
- * `test` key therefore sees no documents: lists are empty and any id is 404.
+ * Environment isolation (I12): every stored document is `live`. Test keys
+ * only get simulations (`ApiV1TestModeService`, P26) that are never stored,
+ * so a `test` key sees no stored document: lists are empty and any integer
+ * id is 404.
  */
 @Injectable()
 export class ApiV1DocumentsService {

@@ -24,6 +24,7 @@ import {
   V1Emission,
 } from './api-v1-fiscal.util';
 import { validateV1Body, validationError } from './api-v1-validation';
+import { ApiV1TestModeService, TEST_ID_PREFIX } from './api-v1-test-mode.service';
 
 export type V1NoteKind = 'credit_note' | 'debit_note';
 
@@ -35,6 +36,10 @@ const RESERVED_NOTE_FIELDS = ['store_id', 'organization_id'] as const;
  * existing `CreditNotesService` creates (and numbers) them and `issueNote`
  * validates and sends them to the DIAN. The related invoice must be visible
  * to the key (same store, same environment): otherwise 404.
+ *
+ * Test keys only get simulations (P26): the body is validated exactly as for
+ * a live key, the related invoice must be a simulated `test_` invoice of the
+ * same store, and nothing is stored, numbered nor sent.
  */
 @Injectable()
 export class ApiV1NotesService {
@@ -44,6 +49,7 @@ export class ApiV1NotesService {
     private readonly documents: ApiV1DocumentsService,
     private readonly environment: ApiV1FiscalEnvironmentService,
     private readonly idempotency: ApiV1IdempotencyService,
+    private readonly testMode: ApiV1TestModeService,
   ) {}
 
   async create(
@@ -54,6 +60,9 @@ export class ApiV1NotesService {
   ): Promise<{ document: V1Document & { emission?: V1Emission }; replayed: boolean }> {
     const reserved = rejectReservedFields(body ?? {}, RESERVED_NOTE_FIELDS);
     if (Object.keys(reserved).length) throw validationError(reserved);
+    if (principal.environment === 'test') {
+      return this.simulate(kind, principal, key, body);
+    }
     const dto =
       kind === 'credit_note'
         ? await validateV1Body(CreateCreditNoteDto, body)
@@ -114,6 +123,33 @@ export class ApiV1NotesService {
       kind,
     ]);
     return { document: { ...toV1Document(row), emission }, replayed: false };
+  }
+
+  /**
+   * Test key: the same validation as live. A `test_` related invoice is
+   * validated with an integer stand-in (the DTO types it as an integer), so
+   * every other rule answers exactly the same 422.
+   */
+  private async simulate(
+    kind: V1NoteKind,
+    principal: ApiKeyPrincipal,
+    key: string,
+    body: Record<string, unknown>,
+  ) {
+    const related = body?.related_invoice_id;
+    const simulated =
+      typeof related === 'string' && related.startsWith(TEST_ID_PREFIX);
+    const input = simulated ? { ...body, related_invoice_id: 1 } : body;
+    const dto =
+      kind === 'credit_note'
+        ? await validateV1Body(CreateCreditNoteDto, input)
+        : await validateV1Body(CreateDebitNoteDto, input);
+    // An integer id is a stored (live) invoice: a test key never sees it.
+    if (!simulated) throw this.documents.notFound();
+    return {
+      document: this.testMode.note(kind, principal, key, body, dto, related),
+      replayed: false,
+    };
   }
 
   async list(kind: V1NoteKind, principal: ApiKeyPrincipal, query: unknown) {

@@ -25,6 +25,7 @@ describe('/api/v1/invoices', () => {
       kit.documents,
       kit.environment,
       kit.idempotency,
+      kit.testMode,
       kit.responses,
     );
   });
@@ -36,7 +37,7 @@ describe('/api/v1/invoices', () => {
     key: string | null = 'idem-1',
   ) =>
     kit.call(ctrl, ApiV1InvoicesController, 'create', p, (req) => [req, body, key ?? undefined], 'POST');
-  const get = (p: ReturnType<typeof kit.principal>, id: number, handler = 'get') =>
+  const get = (p: ReturnType<typeof kit.principal>, id: number | string, handler = 'get') =>
     kit.call(ctrl, ApiV1InvoicesController, handler, p, (req) => [req, id]);
 
   it('is an API-key surface (@Public + ApiKeyGuard) under v1/invoices', () => {
@@ -199,12 +200,10 @@ describe('/api/v1/invoices', () => {
     expect(e.getStatus()).toBe(422);
   });
 
-  describe('environment rule (P26 contract; test emission blocked, see BLOQUEO P26)', () => {
-    const cases: Array<[string, 'test' | 'live', string[], string | null]> = [
+  describe('environment rule of live keys (I12)', () => {
+    const cases: Array<[string, 'live', string[], string | null]> = [
       ['live key + production config → emits', 'live', ['production'], null],
       ['live key + test config → 409, never against habilitación', 'live', ['test'], 'API_V1_LIVE_KEY_NO_PRODUCTION_CONFIG'],
-      ['test key + production config → 409, never rerouted', 'test', ['production'], 'API_V1_TEST_KEY_PRODUCTION_CONFIG'],
-      ['test key + test config → 409 (test emission not available yet)', 'test', ['test'], 'API_V1_TEST_EMISSION_UNAVAILABLE'],
     ];
     it.each(cases)('%s', async (_name, env, config, code) => {
       kit.db.dian[1] = config;
@@ -231,6 +230,145 @@ describe('/api/v1/invoices', () => {
       await expect(create(kit.principal())).rejects.toBe(unpaid);
       expect(kit.db.idem).toHaveLength(0);
       await expect(create(kit.principal())).resolves.toMatchObject({ status: 'accepted' });
+    });
+  });
+  describe('test key = simulated documents (P26, decision of 3-dic)', () => {
+    const test = () => kit.principal({ environment: 'test' });
+
+    it('POST → 201 simulated with the shape of the real one and test marks; the core is never touched', async () => {
+      const real = await create(kit.principal(), INVOICE_BODY, 'real-1');
+      kit = buildFiscalKit();
+      ctrl = new ApiV1InvoicesController(
+        kit.invoicing, kit.flow, kit.pdf, kit.emission, kit.delivery,
+        kit.documents, kit.environment, kit.idempotency, kit.testMode, kit.responses,
+      );
+
+      const out = await create(test(), {
+        ...INVOICE_BODY,
+        customer_tax_id: '900123456',
+        customer_email: 'cliente@example.com',
+        items: [{ description: 'Servicio', quantity: 2, unit_price: 1000, taxes: [{ tax_name: 'IVA', tax_rate: 19 }] }],
+      });
+      expect(Object.keys(out).sort()).toEqual(Object.keys(real).sort());
+      expect(out).toMatchObject({
+        kind: 'invoice',
+        environment: 'test',
+        test: true,
+        status: 'accepted',
+        dian_status: 'accepted',
+        subtotal: 2000,
+        tax_total: 380,
+        total: 2380,
+        currency: 'COP',
+        customer: { name: 'Cliente Uno', tax_id: '900123456', email: 'cliente@example.com' },
+        emission: { attempted: true, success: true, phase: null, error_code: null },
+      });
+      expect(out.id).toMatch(/^test_/);
+      expect(out.number).toMatch(/^PRUEBA-\d{8}$/);
+      expect(out.cufe).toMatch(/^TEST[0-9a-f]{92}$/);
+      expect(real.test).toBe(false);
+
+      expect(kit.touchedCore()).toEqual([]);
+      expect(kit.db.invoices).toHaveLength(0);
+      expect(kit.db.idem).toHaveLength(0);
+    });
+
+    it('the same Idempotency-Key and body → the same simulation; another key → another document', async () => {
+      const a = await create(test());
+      const b = await create(test(), { ...INVOICE_BODY });
+      const c = await create(test(), INVOICE_BODY, 'idem-2');
+      expect(b).toEqual(a);
+      expect(c.id).not.toBe(a.id);
+      expect(c.number).not.toBe(a.number);
+      expect(kit.touchedCore()).toEqual([]);
+    });
+
+    it('GET, pdf, xml and dian-status of the test id regenerate the same document, without the core', async () => {
+      const created = await create(test());
+      const { emission: _e, ...doc } = created;
+      await expect(get(test(), created.id)).resolves.toEqual(doc);
+
+      const pdf = await get(test(), created.id, 'getPdf');
+      expect(pdf.test).toBe(true);
+      expect(pdf.url).toMatch(/^data:application\/pdf;base64,/);
+      const bytes = Buffer.from(pdf.url.split(',')[1], 'base64').toString('latin1');
+      expect(bytes.startsWith('%PDF-1.4')).toBe(true);
+      expect(bytes).toContain('PRUEBA \\267 SIN VALIDEZ FISCAL');
+      expect(bytes).toContain(created.number);
+
+      const res: any = { status: jest.fn(() => res), type: jest.fn(() => res), send: jest.fn() };
+      await kit.call(ctrl, ApiV1InvoicesController, 'getXml', test(), (req) => [req, created.id, res]);
+      expect(res.type).toHaveBeenCalledWith('application/xml');
+      const xml: string = res.send.mock.calls[0][0];
+      expect(xml).toContain('<!-- SIMULACIÓN');
+      expect(xml).toContain(`<cbc:ID>${created.number}</cbc:ID>`);
+      expect(xml).toContain(created.cufe);
+
+      const state = await kit.call(ctrl, ApiV1InvoicesController, 'dianStatus', test(), (req) => [req, created.id, {}]);
+      expect(state).toMatchObject({ id: created.id, test: true, dian_status: 'accepted', cufe: created.cufe });
+      const fresh = await kit.call(ctrl, ApiV1InvoicesController, 'dianStatus', test(), (req) => [req, created.id, { refresh: 'true' }]);
+      expect(fresh.dian_response).toMatchObject({ simulated: true });
+
+      expect(kit.touchedCore()).toEqual([]);
+    });
+
+    it('email with a test key → simulated answer, nothing sent', async () => {
+      const created = await create(test());
+      const out = await kit.call(ctrl, ApiV1InvoicesController, 'email', test(), (req) => [req, created.id, { email: 'cliente@example.com' }], 'POST');
+      expect(out).toMatchObject({ invoice_id: created.id, recipient: 'cliente@example.com', simulated: true, test: true });
+      const e = await failure(
+        kit.call(ctrl, ApiV1InvoicesController, 'email', test(), (req) => [req, created.id, { email: 'no' }], 'POST'),
+      );
+      expect(e.getStatus()).toBe(422);
+      expect(kit.touchedCore()).toEqual([]);
+    });
+
+    it('a test id of another store, a tampered id or a stored (integer) id is 404; lists stay empty', async () => {
+      const created = await create(test());
+      for (const [p, id] of [
+        [kit.principal({ environment: 'test', store_id: 2 }), created.id],
+        [test(), `${created.id.slice(0, -1)}${created.id.endsWith('0') ? '1' : '0'}`],
+        [test(), 'test_nope'],
+        [test(), 5],
+      ] as const) {
+        const e = await failure(get(p, id));
+        expect(e.getStatus()).toBe(404);
+        expect(errorCode(e)).toBe('API_V1_DOCUMENT_NOT_FOUND');
+      }
+      const list = await kit.call(ctrl, ApiV1InvoicesController, 'list', test(), (req) => [req, {}]);
+      expect(list).toEqual({ data: [], total: 0 });
+      expect(kit.touchedCore()).toEqual([]);
+    });
+
+    it('a live key never gets a simulation: a test id is the same 400 as any non-integer id', async () => {
+      const created = await create(test());
+      const e = await failure(get(kit.principal(), created.id));
+      expect(e.getStatus()).toBe(400);
+      expect(kit.storePrisma.invoices.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('an invalid body is the same 422 for a test key as for a live key', async () => {
+      const bodies: Array<[Record<string, unknown>, string | null]> = [
+        [{ issue_date: 'ayer', items: [{ description: 'x' }] }, 'idem-1'],
+        [{ ...INVOICE_BODY, store_id: 2, client_request_id: 'x' }, 'k2'],
+        [{ ...INVOICE_BODY, invoice_type: 'pos_equivalent_document' }, 'k3'],
+        [INVOICE_BODY, null],
+      ];
+      for (const [body, key] of bodies) {
+        const live = await failure(create(kit.principal(), body, key));
+        const sim = await failure(create(test(), body, key));
+        expect(sim.getStatus()).toBe(live.getStatus());
+        expect(sim.getResponse()).toEqual(live.getResponse());
+      }
+      expect(kit.db.invoices).toHaveLength(0);
+    });
+
+    it('the acquirer-email rule of a real emission also applies to a simulation (same 4xx)', async () => {
+      const body = { ...INVOICE_BODY, customer_tax_id: '900123456' };
+      const e = await failure(create(test(), body));
+      expect(e.getStatus()).toBeGreaterThanOrEqual(400);
+      expect(e.getStatus()).toBeLessThan(500);
+      expect(kit.touchedCore()).toEqual([]);
     });
   });
 });

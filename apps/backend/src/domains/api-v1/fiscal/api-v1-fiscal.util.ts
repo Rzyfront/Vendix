@@ -1,3 +1,4 @@
+import { ParseIntPipe } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import type { ApiKeyPrincipal } from '../../store/integrations/api-keys/api-key-auth.service';
 
@@ -64,4 +65,16 @@ export function rejectReservedFields(
     }
   }
   return fields;
+}
+
+/**
+ * `:id` of a live key: exactly the 400 `ParseIntPipe` gave before simulated
+ * `test_` ids existed (a live key never gets a simulation).
+ */
+export function parseLiveId(raw: string): Promise<number> {
+  return new ParseIntPipe().transform(raw, {
+    type: 'param',
+    data: 'id',
+    metatype: Number,
+  });
 }

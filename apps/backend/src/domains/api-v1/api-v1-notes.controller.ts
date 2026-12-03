@@ -6,7 +6,6 @@ import {
   HttpCode,
   HttpStatus,
   Param,
-  ParseIntPipe,
   Post,
   Query,
   Req,
@@ -21,7 +20,8 @@ import { InvoicePdfService } from '../store/invoicing/services/invoice-pdf.servi
 import { ApiV1DocumentsService, toV1Document } from './fiscal/api-v1-documents.service';
 import { requireV1IdempotencyKey } from './fiscal/api-v1-idempotency.service';
 import { ApiV1NotesService, V1NoteKind } from './fiscal/api-v1-notes.service';
-import { principalOf } from './fiscal/api-v1-fiscal.util';
+import { parseLiveId, principalOf } from './fiscal/api-v1-fiscal.util';
+import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
 
 const READ = 'invoicing:read';
 const WRITE = 'invoicing:write';
@@ -36,6 +36,7 @@ abstract class ApiV1NotesControllerBase {
     protected readonly notes: ApiV1NotesService,
     protected readonly documents: ApiV1DocumentsService,
     protected readonly pdf: InvoicePdfService,
+    protected readonly testMode: ApiV1TestModeService,
     protected readonly responseService: ResponseService,
   ) {}
 
@@ -60,7 +61,9 @@ abstract class ApiV1NotesControllerBase {
     }
     return this.responseService.created(
       document,
-      document.emission?.success
+      document.test
+        ? 'Nota de prueba simulada: sin validez fiscal, no se envió a la DIAN.'
+        : document.emission?.success
         ? 'Nota creada y enviada a la DIAN.'
         : 'Nota creada; el envío a la DIAN falló (ver emission).',
     );
@@ -71,20 +74,41 @@ abstract class ApiV1NotesControllerBase {
     return this.responseService.paginated(r.data, r.total, r.page, r.limit);
   }
 
-  protected async doGet(req: V1Request, id: number) {
-    const row = await this.documents.findRow(principalOf(req).environment, id, [
+  protected async doGet(req: V1Request, rawId: string) {
+    const principal = principalOf(req);
+    if (principal.environment === 'test') {
+      return this.responseService.success(
+        this.testMode.find(principal, rawId, [this.kind]),
+      );
+    }
+    const id = await parseLiveId(rawId);
+    const row = await this.documents.findRow(principal.environment, id, [
       this.kind,
     ]);
     return this.responseService.success(toV1Document(row));
   }
 
-  protected async doPdf(req: V1Request, id: number) {
-    await this.documents.findRow(principalOf(req).environment, id, [this.kind]);
+  protected async doPdf(req: V1Request, rawId: string) {
+    const principal = principalOf(req);
+    if (principal.environment === 'test') {
+      return this.responseService.success(
+        this.testMode.pdf(principal, rawId, [this.kind]),
+      );
+    }
+    const id = await parseLiveId(rawId);
+    await this.documents.findRow(principal.environment, id, [this.kind]);
     return this.responseService.success({ url: await this.pdf.getPdf(id) });
   }
 
-  protected async doXml(req: V1Request, id: number, res: Response) {
-    const xml = await this.documents.findXml(principalOf(req).environment, id, [
+  protected async doXml(req: V1Request, rawId: string, res: Response) {
+    const principal = principalOf(req);
+    if (principal.environment === 'test') {
+      const fake = this.testMode.xml(principal, rawId, [this.kind]);
+      res.status(200).type('application/xml').send(fake);
+      return;
+    }
+    const id = await parseLiveId(rawId);
+    const xml = await this.documents.findXml(principal.environment, id, [
       this.kind,
     ]);
     res.status(200).type('application/xml').send(xml);
@@ -104,9 +128,10 @@ export class ApiV1CreditNotesController extends ApiV1NotesControllerBase {
     notes: ApiV1NotesService,
     documents: ApiV1DocumentsService,
     pdf: InvoicePdfService,
+    testMode: ApiV1TestModeService,
     responseService: ResponseService,
   ) {
-    super(notes, documents, pdf, responseService);
+    super(notes, documents, pdf, testMode, responseService);
   }
 
   @Post()
@@ -128,13 +153,13 @@ export class ApiV1CreditNotesController extends ApiV1NotesControllerBase {
 
   @Get(':id')
   @Permissions(READ, WRITE)
-  get(@Req() req: V1Request, @Param('id', ParseIntPipe) id: number) {
+  get(@Req() req: V1Request, @Param('id') id: string) {
     return this.doGet(req, id);
   }
 
   @Get(':id/pdf')
   @Permissions(READ, WRITE)
-  getPdf(@Req() req: V1Request, @Param('id', ParseIntPipe) id: number) {
+  getPdf(@Req() req: V1Request, @Param('id') id: string) {
     return this.doPdf(req, id);
   }
 
@@ -142,7 +167,7 @@ export class ApiV1CreditNotesController extends ApiV1NotesControllerBase {
   @Permissions(READ, WRITE)
   getXml(
     @Req() req: V1Request,
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id') id: string,
     @Res() res: Response,
   ) {
     return this.doXml(req, id, res);
@@ -162,9 +187,10 @@ export class ApiV1DebitNotesController extends ApiV1NotesControllerBase {
     notes: ApiV1NotesService,
     documents: ApiV1DocumentsService,
     pdf: InvoicePdfService,
+    testMode: ApiV1TestModeService,
     responseService: ResponseService,
   ) {
-    super(notes, documents, pdf, responseService);
+    super(notes, documents, pdf, testMode, responseService);
   }
 
   @Post()
@@ -186,13 +212,13 @@ export class ApiV1DebitNotesController extends ApiV1NotesControllerBase {
 
   @Get(':id')
   @Permissions(READ, WRITE)
-  get(@Req() req: V1Request, @Param('id', ParseIntPipe) id: number) {
+  get(@Req() req: V1Request, @Param('id') id: string) {
     return this.doGet(req, id);
   }
 
   @Get(':id/pdf')
   @Permissions(READ, WRITE)
-  getPdf(@Req() req: V1Request, @Param('id', ParseIntPipe) id: number) {
+  getPdf(@Req() req: V1Request, @Param('id') id: string) {
     return this.doPdf(req, id);
   }
 
@@ -200,7 +226,7 @@ export class ApiV1DebitNotesController extends ApiV1NotesControllerBase {
   @Permissions(READ, WRITE)
   getXml(
     @Req() req: V1Request,
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id') id: string,
     @Res() res: Response,
   ) {
     return this.doXml(req, id, res);

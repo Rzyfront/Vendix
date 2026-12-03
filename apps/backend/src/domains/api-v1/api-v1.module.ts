@@ -16,12 +16,14 @@ import { ApiV1DocumentsService } from './fiscal/api-v1-documents.service';
 import { ApiV1FiscalEnvironmentService } from './fiscal/api-v1-fiscal-environment.service';
 import { ApiV1IdempotencyService } from './fiscal/api-v1-idempotency.service';
 import { ApiV1NotesService } from './fiscal/api-v1-notes.service';
+import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
 
 /**
  * `/api/v1/*`: public API authenticated with store API keys.
  *  - `v1/workflows`: Flujos.
  *  - `v1/invoices`, `v1/credit-notes`, `v1/debit-notes`: electronic invoicing
- *    (Vendix Factura API pilot, S8), thin over the existing invoicing services.
+ *    (Vendix Factura API pilot, S8), thin over the existing invoicing services;
+ *    test keys only get stateless simulations (P26).
  */
 @Module({
   imports: [
@@ -44,6 +46,7 @@ import { ApiV1NotesService } from './fiscal/api-v1-notes.service';
     ApiV1FiscalEnvironmentService,
     ApiV1IdempotencyService,
     ApiV1NotesService,
+    ApiV1TestModeService,
   ],
 })
 export class ApiV1Module {}

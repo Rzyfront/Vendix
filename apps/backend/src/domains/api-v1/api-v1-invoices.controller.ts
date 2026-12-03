@@ -6,7 +6,6 @@ import {
   HttpCode,
   HttpStatus,
   Param,
-  ParseIntPipe,
   Post,
   Query,
   Req,
@@ -37,10 +36,12 @@ import {
   requireV1IdempotencyKey,
 } from './fiscal/api-v1-idempotency.service';
 import {
+  parseLiveId,
   principalOf,
   rejectReservedFields,
   toV1Emission,
 } from './fiscal/api-v1-fiscal.util';
+import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
 import { validateV1Body, validationError } from './fiscal/api-v1-validation';
 
 const READ = 'invoicing:read';
@@ -66,6 +67,10 @@ type V1Request = { apiKey?: ApiKeyPrincipal };
  * «emitir de una vez»). The DIAN outcome travels in `emission`; the document
  * exists (and keeps its number) even when the DIAN rejects it. State by
  * polling (`GET …/dian-status`); no webhooks in the pilot (I13).
+ *
+ * Test keys (`vdx_test_`) only get simulations (P26): same validation, same
+ * response shape, `test_` ids, and nothing stored, numbered nor sent
+ * (`ApiV1TestModeService`). A live key never gets a simulation.
  */
 @Controller('v1/invoices')
 @ApiKeyAuth()
@@ -79,6 +84,7 @@ export class ApiV1InvoicesController {
     private readonly documents: ApiV1DocumentsService,
     private readonly environment: ApiV1FiscalEnvironmentService,
     private readonly idempotency: ApiV1IdempotencyService,
+    private readonly testMode: ApiV1TestModeService,
     private readonly responseService: ResponseService,
   ) {}
 
@@ -108,6 +114,13 @@ export class ApiV1InvoicesController {
     const principal = principalOf(req);
     const key = requireV1IdempotencyKey(rawKey);
     const dto = await this.parseInvoice(body);
+    if (principal.environment === 'test') {
+      this.testMode.assertInvoiceRules(dto);
+      return this.responseService.created(
+        this.testMode.invoice(principal, key, body, dto),
+        'Factura de prueba simulada: sin validez fiscal, no se envió a la DIAN.',
+      );
+    }
     await this.environment.assertCanEmit(principal);
 
     const scope = {
@@ -189,16 +202,28 @@ export class ApiV1InvoicesController {
 
   @Get(':id')
   @Permissions(READ, WRITE)
-  async get(@Req() req: V1Request, @Param('id', ParseIntPipe) id: number) {
+  async get(@Req() req: V1Request, @Param('id') rawId: string) {
     const principal = principalOf(req);
+    if (principal.environment === 'test') {
+      return this.responseService.success(
+        this.testMode.find(principal, rawId, ['invoice']),
+      );
+    }
+    const id = await parseLiveId(rawId);
     const row = await this.documents.findRow(principal.environment, id, ['invoice']);
     return this.responseService.success(toV1Document(row));
   }
 
   @Get(':id/pdf')
   @Permissions(READ, WRITE)
-  async getPdf(@Req() req: V1Request, @Param('id', ParseIntPipe) id: number) {
+  async getPdf(@Req() req: V1Request, @Param('id') rawId: string) {
     const principal = principalOf(req);
+    if (principal.environment === 'test') {
+      return this.responseService.success(
+        this.testMode.pdf(principal, rawId, ['invoice']),
+      );
+    }
+    const id = await parseLiveId(rawId);
     await this.documents.findRow(principal.environment, id, ['invoice']);
     const url = await this.pdf.getPdf(id);
     return this.responseService.success({ url });
@@ -209,10 +234,16 @@ export class ApiV1InvoicesController {
   @Permissions(READ, WRITE)
   async getXml(
     @Req() req: V1Request,
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id') rawId: string,
     @Res() res: Response,
   ) {
     const principal = principalOf(req);
+    if (principal.environment === 'test') {
+      const fake = this.testMode.xml(principal, rawId, ['invoice']);
+      res.status(200).type('application/xml').send(fake);
+      return;
+    }
+    const id = await parseLiveId(rawId);
     const xml = await this.documents.findXml(principal.environment, id, ['invoice']);
     res.status(200).type('application/xml').send(xml);
   }
@@ -225,11 +256,17 @@ export class ApiV1InvoicesController {
   @Permissions(READ, WRITE)
   async dianStatus(
     @Req() req: V1Request,
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id') rawId: string,
     @Query() query: Record<string, unknown>,
   ) {
     const principal = principalOf(req);
     const q = await validateV1Body(V1DianStatusQueryDto, query ?? {});
+    if (principal.environment === 'test') {
+      return this.responseService.success(
+        this.testMode.dianState(principal, rawId, ['invoice'], q.refresh === 'true'),
+      );
+    }
+    const id = await parseLiveId(rawId);
     const row = await this.documents.findRow(principal.environment, id, ['invoice']);
     const state = this.documents.dianState(row);
     if (q.refresh === 'true' && row.cufe) {
@@ -245,11 +282,18 @@ export class ApiV1InvoicesController {
   @HttpCode(HttpStatus.OK)
   async email(
     @Req() req: V1Request,
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id') rawId: string,
     @Body() body: Record<string, unknown>,
   ) {
     const principal = principalOf(req);
     const dto = await validateV1Body(V1SendEmailDto, body);
+    if (principal.environment === 'test') {
+      return this.responseService.success(
+        this.testMode.email(principal, rawId, dto.email),
+        'Envío simulado: con una llave de prueba no se envía ningún correo.',
+      );
+    }
+    const id = await parseLiveId(rawId);
     await this.documents.findRow(principal.environment, id, ['invoice']);
     const result = await this.delivery.deliver(id, dto);
     return this.responseService.success(result, 'Factura enviada por correo.');
