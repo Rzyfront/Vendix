@@ -202,6 +202,57 @@ describe('PopComponent — QUI-855 puntos de entrada', () => {
   });
 
   /**
+   * QUI-845 (devolución QA, punto 3) — el proveedor recién creado desde el
+   * quick-create del escáner debe aparecer con su nombre en el selector del
+   * POP sin recargar; uno que el header ya conoce no se duplica.
+   */
+  describe('QUI-845 — proveedor del escáner en el header del POP', () => {
+    let header: {
+      suppliers: jasmine.Spy;
+      addSupplier: jasmine.Spy;
+      refreshSuppliers: jasmine.Spy;
+    };
+    const confirmWith = (supplierId: number | null, supplier?: { id: number; name: string; code?: string } | null) =>
+      component.onInvoiceScanConfirmed({
+        scanResult: { line_items: [] } as unknown as InvoiceScanResult,
+        matchResult: {} as InvoiceMatchResult,
+        editedItems: [],
+        supplierId,
+        supplier,
+      });
+
+    beforeEach(() => {
+      header = {
+        suppliers: jasmine.createSpy('suppliers').and.returnValue([{ id: 7, name: 'Existente' }]),
+        addSupplier: jasmine.createSpy('addSupplier'),
+        refreshSuppliers: jasmine.createSpy('refreshSuppliers').and.returnValue(of(undefined)),
+      };
+      spyOnProperty(component, 'header', 'get').and.returnValue(header as any);
+    });
+
+    it('proveedor recién creado en el escáner: el header lo agrega y refresca, y el carrito queda con él', () => {
+      confirmWith(131, { id: 131, name: 'QA845 SAS', code: 'QA845' });
+      expect(header.addSupplier).toHaveBeenCalledOnceWith({ id: 131, name: 'QA845 SAS', code: 'QA845' });
+      expect(header.refreshSuppliers).toHaveBeenCalledTimes(1);
+      expect(cart.setSupplier).toHaveBeenCalledOnceWith(131);
+    });
+
+    it('proveedor existente en el header: no se agrega ni se duplica', () => {
+      confirmWith(7, { id: 7, name: 'Existente' });
+      expect(header.addSupplier).not.toHaveBeenCalled();
+      expect(header.refreshSuppliers).not.toHaveBeenCalled();
+      expect(cart.setSupplier).toHaveBeenCalledOnceWith(7);
+    });
+
+    it('sin proveedor (quick-create cancelado): no toca el header ni el carrito', () => {
+      confirmWith(null, null);
+      expect(header.addSupplier).not.toHaveBeenCalled();
+      expect(header.refreshSuppliers).not.toHaveBeenCalled();
+      expect(cart.setSupplier).not.toHaveBeenCalled();
+    });
+  });
+
+  /**
    * QUI-942 — carga masiva con costos en 0: la OC sale con total 0 y el pago
    * inmediato se enviaba con `amount: 0` (400). El fallo dejaba el modal en
    * blanco con «Confirmar» habilitado y el carrito vacío, y el segundo clic

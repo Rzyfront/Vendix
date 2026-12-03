@@ -6,8 +6,11 @@ import {
   DispatchNotePdfBuilder,
   DispatchNotePdfData,
   DispatchNotePdfItem,
-  DispatchNoteTransporter,
 } from './dispatch-note-pdf.builder';
+import {
+  DISPATCH_TRANSPORTER_STOPS_SELECT,
+  resolveDispatchTransporter,
+} from '../utils/dispatch-transporter.util';
 // F-101 (CP-pos-exclusive-tax-double-charge, unificación 2026-09-14) — este
 // PDF (riel B, `POST /store/dispatch-notes/:id/pdf`) imprimía la fila "IVA:"
 // sin ningún gate fiscal, mientras el otro riel de la remisión
@@ -96,23 +99,7 @@ const DISPATCH_NOTE_PDF_INCLUDE = {
     },
   },
   // Transportador: route stops history -> route + vehicle + driver.
-  dispatch_route_stops: {
-    orderBy: { id: 'desc' as const },
-    select: {
-      id: true,
-      status: true,
-      route: {
-        select: {
-          id: true,
-          route_number: true,
-          status: true,
-          vehicle: { select: { plate: true } },
-          driver_user: { select: { first_name: true, last_name: true } },
-          external_driver_name: true,
-        },
-      },
-    },
-  },
+  dispatch_route_stops: DISPATCH_TRANSPORTER_STOPS_SELECT,
 };
 
 @Injectable()
@@ -204,7 +191,7 @@ export class DispatchNotePdfService {
       },
     );
 
-    const transporter = this.resolveTransporter(note.dispatch_route_stops);
+    const transporter = resolveDispatchTransporter(note.dispatch_route_stops);
 
     // Domiciliario: texto libre registrado en deliver(). Trim; ausente si vacío.
     // DISPATCH_NOTE_PDF_INCLUDE no restringe escalares, así que la columna
@@ -322,46 +309,5 @@ export class DispatchNotePdfService {
     ].filter((p): p is string => !!p);
 
     return parts.length > 0 ? parts.join(', ') : undefined;
-  }
-
-  /**
-   * Resolves the transportador section from the dispatch_route_stops history.
-   * A dispatch note can have multiple stops over its lifetime (released stops
-   * from prior routes), so we pick the first stop whose own status is not
-   * `released` and whose route is not `voided`.
-   */
-  private resolveTransporter(
-    stops: Array<{
-      status: string;
-      route: {
-        route_number: string;
-        status: string;
-        vehicle: { plate: string } | null;
-        driver_user: { first_name: string | null; last_name: string | null } | null;
-        external_driver_name: string | null;
-      } | null;
-    }>,
-  ): DispatchNoteTransporter | undefined {
-    if (!stops || stops.length === 0) return undefined;
-
-    const active = stops.find(
-      (s) =>
-        s.status !== 'released' &&
-        s.route &&
-        s.route.status !== 'voided',
-    );
-    if (!active || !active.route) return undefined;
-
-    const route = active.route;
-    const driver_name =
-      route.driver_user
-        ? `${route.driver_user.first_name || ''} ${route.driver_user.last_name || ''}`.trim()
-        : route.external_driver_name || null;
-
-    return {
-      route_number: route.route_number,
-      vehicle_plate: route.vehicle?.plate ?? null,
-      driver_name: driver_name && driver_name.length > 0 ? driver_name : null,
-    };
   }
 }

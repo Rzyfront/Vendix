@@ -45,10 +45,6 @@ import {
   sendXlsxReport,
   buildReportFilename,
 } from '@common/reports/report-response.util';
-import type {
-  ReportColumn,
-  ReportSheet,
-} from '@common/reports/report-column.types';
 import {
   resolveStoreTimezone,
   DEFAULT_STORE_TIMEZONE,
@@ -61,27 +57,6 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { BookingConfirmationService } from './booking-confirmation.service';
 import { AppointmentQueueService } from './appointment-queue/appointment-queue.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
-
-/** QUI-975 — Spanish labels for the export (matches the UI labels). */
-const BOOKING_STATUS_LABELS: Record<string, string> = {
-  pending: 'Pendiente',
-  confirmed: 'Confirmada',
-  arriving: 'En sala',
-  attending: 'Atendiendo',
-  in_progress: 'En progreso',
-  completed: 'Completada',
-  cancelled: 'Cancelada',
-  no_show: 'No asistió',
-};
-
-/** QUI-975 — Spanish labels for the export channels. */
-const BOOKING_CHANNEL_LABELS: Record<string, string> = {
-  pos: 'POS',
-  ecommerce: 'Ecommerce',
-  whatsapp: 'WhatsApp',
-  agent: 'Agente AI',
-  marketplace: 'Marketplace',
-};
 
 @Controller('store/reservations')
 @UseGuards(PermissionsGuard)
@@ -160,33 +135,7 @@ export class ReservationsController {
         'No hay reservas para exportar en este rango',
       );
     }
-    const columns: ReportColumn[] = [
-      { key: 'booking_number', header: 'Número', type: 'text', width: 22 },
-      { key: 'date', header: 'Fecha', type: 'date-only', width: 13 },
-      { key: 'start_time', header: 'Inicio', type: 'text', width: 9 },
-      { key: 'end_time', header: 'Fin', type: 'text', width: 9 },
-      { key: 'service_name', header: 'Servicio', type: 'text', width: 28 },
-      { key: 'provider_name', header: 'Profesional', type: 'text', width: 22 },
-      { key: 'customer_name', header: 'Cliente', type: 'text', width: 26 },
-      { key: 'customer_phone', header: 'Teléfono', type: 'text', width: 16 },
-      { key: 'status', header: 'Estado', type: 'text', width: 14 },
-      { key: 'channel', header: 'Canal', type: 'text', width: 12 },
-      { key: 'order_number', header: 'Orden', type: 'text', width: 16 },
-      { key: 'total', header: 'Valor', type: 'currency', width: 14 },
-    ];
-    const sheet: ReportSheet = {
-      name: 'Reservas',
-      columns,
-      rows: rows.map((r) => ({
-        ...r,
-        customer_name:
-          `${r.customer_first_name} ${r.customer_last_name}`.trim() ||
-          'Sin cliente',
-        status: BOOKING_STATUS_LABELS[r.status] ?? r.status,
-        channel: BOOKING_CHANNEL_LABELS[r.channel] ?? r.channel,
-      })),
-      tz,
-    };
+    const sheet = this.reservationsExportService.toSheet(rows, tz);
     const buffer = await buildReportBuffer({ sheets: [sheet] });
     sendXlsxReport(res, buffer, buildReportFilename('reservas', { tz }));
   }

@@ -558,19 +558,14 @@ export class AuthController {
   @Post('reset-owner-password')
   @HttpCode(HttpStatus.OK)
   async resetOwnerPassword(@Body() resetDto: ResetPasswordDto) {
-    try {
-      const result = await this.authService.resetPassword(
-        resetDto.token,
-        resetDto.new_password,
-      );
-      return this.responseService.success(result, result.message);
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Error al restablecer la contraseña',
-        error.response?.message || error.message,
-        error.status || 400,
-      );
-    }
+    // QUI-1044: no try/catch. An invalid, expired or used link must reach the
+    // global filter as a real 4xx; `responseService.error` answered 200 and
+    // the frontend showed "success" while the password never changed.
+    const result = await this.authService.resetPassword(
+      resetDto.token,
+      resetDto.new_password,
+    );
+    return this.responseService.success(result, result.message);
   }
 
   @Public()
@@ -596,20 +591,13 @@ export class AuthController {
   @Post('reset-customer-password')
   @HttpCode(HttpStatus.OK)
   async resetCustomerPassword(@Body() resetDto: ResetPasswordDto) {
-    try {
-      const result = await this.authService.resetCustomerPassword(
-        resetDto.token,
-        resetDto.new_password,
-        resetDto.store_id,
-      );
-      return this.responseService.success(result, result.message);
-    } catch (error) {
-      return this.responseService.error(
-        error.message || 'Error al restablecer la contraseña',
-        error.response?.message || error.message,
-        error.status || 400,
-      );
-    }
+    // QUI-1044: same as reset-owner-password, errors reach the global filter.
+    const result = await this.authService.resetCustomerPassword(
+      resetDto.token,
+      resetDto.new_password,
+      resetDto.store_id,
+    );
+    return this.responseService.success(result, result.message);
   }
 
   @Post('change-password')

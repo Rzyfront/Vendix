@@ -59,13 +59,17 @@ export class ReportExportModalComponent {
   private readonly toastService = inject(ToastService);
 
   readonly isOpen = model<boolean>(false);
-  /** Visible calendar range — the default export range. */
+  /**
+   * Default export range: the visible calendar range in the calendar view,
+   * the list date filters in the list view. Empty falls back to today.
+   */
   readonly defaultDateFrom = input<string>('');
   readonly defaultDateTo = input<string>('');
 
   readonly dateFrom = signal('');
   readonly dateTo = signal('');
-  readonly status = signal('');
+  /** `null` shows the selector placeholder «Todos los estados» (H5). */
+  readonly status = signal<string | null>(null);
   readonly providerId = signal<number | null>(null);
   readonly productId = signal<number | null>(null);
   readonly providers = signal<SelectorOption[]>([]);
@@ -82,7 +86,7 @@ export class ReportExportModalComponent {
         this.defaultDateFrom() || toLocalDateString(new Date()),
       );
       this.dateTo.set(this.defaultDateTo() || toLocalDateString(new Date()));
-      this.status.set('');
+      this.status.set(null);
       this.providerId.set(null);
       this.productId.set(null);
       if (!this.listsLoaded) {
@@ -101,6 +105,9 @@ export class ReportExportModalComponent {
   }
 
   onDownload(): void {
+    // Two clicks in the same frame land before the button re-renders as
+    // disabled: the in-flight request is the only guard (H4).
+    if (this.exporting()) return;
     const from = this.dateFrom();
     const to = this.dateTo();
     if (!from || !to) {

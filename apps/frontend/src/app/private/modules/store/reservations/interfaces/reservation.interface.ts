@@ -33,7 +33,7 @@ export interface Booking {
   order?: BookingOrderSummary;
   provider_id?: number;
   station_id?: number;
-  provider?: { id: number; display_name?: string; avatar_url?: string; user?: { first_name: string | null; last_name: string | null } | null; employee?: { first_name: string; last_name: string } | null };
+  provider?: { id: number; display_name?: string; avatar_url?: string; is_active?: boolean; user?: { first_name: string | null; last_name: string | null } | null; employee?: { first_name: string; last_name: string } | null };
   checked_in_at?: string;
   confirmation_requested_at?: string;
   confirmation_deadline?: string;
@@ -228,6 +228,8 @@ export interface ProviderDateInfo {
   date: string;
   day_of_week: number;
   has_schedule: boolean;
+  /** QUI-972: free slots for the service on that day (present when product_id is sent). */
+  available_slot_count?: number;
   booking_count: number;
   bookings: Array<{
     id: number;

@@ -1,5 +1,15 @@
 import { ProviderNamePipe } from '../../../../../../../shared/pipes/provider-name/provider-name.pipe';
-import { Component, input, output, computed, signal, DestroyRef, inject } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  ElementRef,
+  afterRenderEffect,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 
 import { IconComponent } from '../../../../../../../shared/components';
 import { Booking, BookingStatus } from '../../../interfaces/reservation.interface';
@@ -16,8 +26,11 @@ import {
   clampBlockHeight,
   clampBlockTop,
   generateTimeSlots,
+  providerSpansForDates,
+  ProviderScheduleBlock,
   resolveCalendarRange,
 } from '../calendar-range.util';
+import { CalendarGridAutoScroll } from '../calendar-scroll.util';
 
 /**
  * A free slot = a time range where the provider has capacity and no booking.
@@ -37,10 +50,18 @@ export interface FreeSlot {
   imports: [ProviderNamePipe, IconComponent],
   templateUrl: './calendar-day-view.component.html',
   styleUrls: ['./calendar-day-view.component.scss'],
+  host: {
+    // QUI-977 P1-1 — in the agenda the host must not scroll: the container's
+    // `.calendar-content` is the only scroller, so the sticky date header
+    // stays in view. The booking wizard (no autoScroll) keeps its own scroll.
+    '[class.agenda-scroll]': 'autoScroll()',
+  },
 })
 export class CalendarDayViewComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly settings = inject(StoreSettingsFacade);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly gridScroll = new CalendarGridAutoScroll();
 
   readonly bookings = input.required<Booking[]>();
   /**
@@ -58,6 +79,18 @@ export class CalendarDayViewComponent {
    */
   readonly unavailableSlots = input<FreeSlot[]>([]);
   readonly currentDate = input.required<Date>();
+  /**
+   * QUI-977 — weekly blocks of providers with their own schedule. A block
+   * outside the store hours widens the grid. Default `[]` keeps callers
+   * that don't pass it unchanged.
+   */
+  readonly providerSchedules = input<ProviderScheduleBlock[]>([]);
+  /**
+   * QUI-977 — when true (agenda calendar), the grid opens at the current
+   * time or the store opening. Off by default so embedded uses (booking
+   * wizard) keep their scroll untouched.
+   */
+  readonly autoScroll = input(false);
 
   /**
    * Duration of one slot in minutes. Drives the grid's time-divider lines
@@ -83,7 +116,10 @@ export class CalendarDayViewComponent {
     resolveCalendarRange(
       this.settings.pos()?.business_hours,
       [this.currentDate()],
-      this.bookings().map((b) => bookingDaySpan(b, localDayKey(this.currentDate()))),
+      [
+        ...this.bookings().map((b) => bookingDaySpan(b, localDayKey(this.currentDate()))),
+        ...providerSpansForDates(this.providerSchedules(), [this.currentDate()]),
+      ],
       this.slotMinutes(),
     ),
   );
@@ -115,6 +151,22 @@ export class CalendarDayViewComponent {
       this.currentTimeSignal.set(new Date());
     }, 60_000);
     this.destroyRef.onDestroy(() => clearInterval(interval));
+
+    // QUI-977 — open the day at the current time (when it is today and
+    // inside the range) or at the store opening, once per day shown.
+    afterRenderEffect(() => {
+      if (!this.autoScroll()) return;
+      const date = this.currentDate();
+      this.gridScroll.anchor(this.host.nativeElement, {
+        key: localDayKey(date),
+        range: this.viewRange(),
+        dates: [date],
+        businessHours: this.settings.pos()?.business_hours,
+        stepMinutes: this.slotMinutes(),
+        bodySelector: '.day-view-body',
+        headerSelector: '.day-view-header',
+      });
+    });
   }
 
   readonly statusLabels: Record<string, string> = {
@@ -330,7 +382,7 @@ export class CalendarDayViewComponent {
 
   formatTime(time: string): string {
     const [hours, minutes] = time.split(':').map(Number);
-    const ampm = hours >= 12 ? 'PM' : 'AM';
+    const ampm = hours % 24 >= 12 ? 'PM' : 'AM'; // "24:00" (end of day) = 12:00 AM
     const h = hours % 12 || 12;
     return `${h}:${minutes.toString().padStart(2, '0')} ${ampm}`;
   }
