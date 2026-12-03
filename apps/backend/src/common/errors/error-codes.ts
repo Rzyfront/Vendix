@@ -1175,6 +1175,14 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Ya tienes un comercio con este NIT.',
   },
+  // Configurar DIAN del aliado (C2b): el rail solo administra tiendas que
+  // facturan con su propio NIT (`organizations.fiscal_scope = STORE`).
+  API_PARTNER_FISCAL_SCOPE_STORE_REQUIRED: {
+    code: 'API_PARTNER_FISCAL_SCOPE_STORE_REQUIRED',
+    httpStatus: 409,
+    devMessage:
+      'Tu organización factura con un NIT único: la configuración DIAN por comercio solo aplica a la operación fiscal por tienda.',
+  },
 
   // Store
   STORE_FIND_001: {
