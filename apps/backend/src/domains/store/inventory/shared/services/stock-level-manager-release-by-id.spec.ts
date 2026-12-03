@@ -101,6 +101,8 @@ describe('StockLevelManager.releaseReservationById (QUI-575)', () => {
 
     expect(released).toBeNull();
     expect(reservations.find((r) => r.id === 9).status).toBe('active');
+    // The scope check runs before the (unscoped) transaction is opened.
+    expect(prismaMock.$transaction).not.toHaveBeenCalled();
     expect(prismaMock.stock_levels.update).not.toHaveBeenCalled();
   });
 

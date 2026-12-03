@@ -1492,9 +1492,10 @@ export class StockLevelManager {
    * consumo: si la orden se culmina después, `OrderStockCommitService`
    * descuenta igual el stock con `updateStock`.
    *
-   * La lectura pasa por el cliente scoped por tienda, así que una reserva de
-   * otra tienda u organización no se encuentra. Devuelve `null` cuando la
-   * reserva no existe en el scope o ya no está activa.
+   * `$transaction` corre sobre el cliente base (sin scope), así que la
+   * pertenencia a la tienda se comprueba ANTES con el cliente scoped: una
+   * reserva de otra tienda u organización no se encuentra. Devuelve `null`
+   * cuando la reserva no existe en el scope o ya no está activa.
    */
   async releaseReservationById(
     reservation_id: number,
@@ -1506,6 +1507,13 @@ export class StockLevelManager {
     location_id: number;
     quantity: number;
   } | null> {
+    // Store scope check with the scoped client (the tx client is unscoped).
+    const visible = await this.prisma.stock_reservations.findFirst({
+      where: { id: reservation_id, status: 'active' },
+      select: { id: true },
+    });
+    if (!visible) return null;
+
     const execute = async (prisma: any) => {
       const reservation = await prisma.stock_reservations.findFirst({
         where: { id: reservation_id, status: 'active' },

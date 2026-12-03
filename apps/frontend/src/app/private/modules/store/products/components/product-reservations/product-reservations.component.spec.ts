@@ -185,6 +185,29 @@ describe('ProductReservationsComponent (QUI-575)', () => {
     );
   });
 
+  it('«Liberar todas» advierte cuando incluye reservas que no son de orden', async () => {
+    const layaway = row({ id: 5, reserved_for_type: 'layaway', reserved_for_id: 41, quantity: 2 });
+    const fixture = await mount([A, layaway]);
+    dialog.confirm.and.resolveTo(false);
+
+    await fixture.componentInstance.releaseAll();
+
+    const message = dialog.confirm.calls.mostRecent().args[0].message;
+    expect(message).toContain('Las órdenes NO se cancelan');
+    expect(message).toContain('también se liberan 2 unidades de otros documentos');
+    expect(message).toContain('un separado liberado se entrega sin descontar');
+    expect(inventory.releaseReservationsByProduct).not.toHaveBeenCalled();
+  });
+
+  it('«Liberar todas» solo con órdenes no muestra la advertencia de otros documentos', async () => {
+    const fixture = await mount([A, B]);
+    dialog.confirm.and.resolveTo(false);
+
+    await fixture.componentInstance.releaseAll();
+
+    expect(dialog.confirm.calls.mostRecent().args[0].message).not.toContain('otros documentos');
+  });
+
   it('producto con variantes muestra la variante; el simple muestra «—»', async () => {
     const variantRow = row({ id: 6, product_variant_id: 7, variant_name: 'Talla M' });
     const fixture = await mount([A, variantRow]);

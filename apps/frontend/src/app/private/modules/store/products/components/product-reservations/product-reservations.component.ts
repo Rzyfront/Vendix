@@ -348,12 +348,20 @@ export class ProductReservationsComponent {
     const id = this.productId();
     const total = this.summary().total_quantity;
     if (!id || total === 0) return;
+    const otherDocs = this.rows().filter((r) => r.reserved_for_type !== 'order');
+    const otherUnits = otherDocs.reduce((sum, r) => sum + r.quantity, 0);
+    const otherWarning = otherDocs.length
+      ? ` Ojo: también se liberan ${otherUnits} ${this.unitsLabel(otherUnits)} de ` +
+        'otros documentos (separados, transferencias, remisiones o ajustes); un ' +
+        'separado liberado se entrega sin descontar esas unidades del inventario.'
+      : '';
     const confirmed = await this.dialogService.confirm({
       title: 'Liberar todas las reservas',
       message:
         `Se liberarán las ${total} ${this.unitsLabel(total)} reservadas de este producto. ` +
         'Quedarán disponibles para otras ventas. Las órdenes NO se cancelan: si se ' +
-        'culminan después, igual descontarán el stock.',
+        'culminan después, igual descontarán el stock.' +
+        otherWarning,
       confirmText: 'Liberar todas',
       cancelText: 'Cancelar',
       confirmVariant: 'danger',
