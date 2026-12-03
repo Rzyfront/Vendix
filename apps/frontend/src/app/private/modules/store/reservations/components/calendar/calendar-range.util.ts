@@ -93,12 +93,16 @@ export function storeRangeForDates(
   return { start, end };
 }
 
+/** Midnight as a span end (`"24:00"`), the end of the start day of an overnight span. */
+const END_OF_DAY = '24:00';
+
 /**
  * Expands the range so every span fits inside it — no booking is ever
  * hidden outside the grid, even when it was forced outside store hours
  * (staff override) or the store has no hours configured. Spans with an
  * unparseable start are ignored; a missing/degenerate end still pulls the
- * start into view.
+ * start into view. An end of `"24:00"` (overnight booking or provider block
+ * cut at midnight) reaches the end of the day.
  */
 export function expandRangeToSpans(
   range: CalendarRange,
@@ -108,7 +112,7 @@ export function expandRangeToSpans(
   for (const span of spans) {
     const spanStart = parseClockToMinutes(span.start);
     if (spanStart == null) continue;
-    const spanEnd = parseClockToMinutes(span.end);
+    const spanEnd = span.end?.trim() === END_OF_DAY ? 24 * 60 : parseClockToMinutes(span.end);
     const effectiveEnd = spanEnd != null && spanEnd > spanStart ? spanEnd : spanStart;
     if (spanStart < start) start = spanStart;
     if (effectiveEnd > end) end = effectiveEnd;
@@ -157,6 +161,10 @@ export interface ProviderScheduleBlock {
  * QUI-977 — active provider schedule blocks that fall on the visible dates,
  * as spans for `resolveCalendarRange`, so a provider who works earlier or
  * later than the store widens the grid (same treatment as bookings).
+ *
+ * A block that crosses midnight (end ≤ start, e.g. 20:00–02:00 or
+ * 14:00–00:00) widens its own day until 24:00 and the next day from 00:00
+ * to its end, when that day is visible (Sunday's tail falls on Monday).
  */
 export function providerSpansForDates(
   schedules: ReadonlyArray<ProviderScheduleBlock> | null | undefined,
@@ -164,9 +172,20 @@ export function providerSpansForDates(
 ): Array<{ start: string; end: string }> {
   if (!schedules?.length) return [];
   const visibleDays = new Set(dates.map((date) => date.getDay()));
-  return schedules
-    .filter((block) => block.is_active && visibleDays.has(block.day_of_week))
-    .map((block) => ({ start: block.start_time, end: block.end_time }));
+  const spans: Array<{ start: string; end: string }> = [];
+  for (const block of schedules) {
+    if (!block.is_active) continue;
+    const start = parseClockToMinutes(block.start_time);
+    const end = parseClockToMinutes(block.end_time);
+    const overnight = start != null && end != null && end <= start;
+    if (visibleDays.has(block.day_of_week)) {
+      spans.push({ start: block.start_time, end: overnight ? END_OF_DAY : block.end_time });
+    }
+    if (overnight && end > 0 && visibleDays.has((block.day_of_week + 1) % 7)) {
+      spans.push({ start: '00:00', end: block.end_time });
+    }
+  }
+  return spans;
 }
 
 /**

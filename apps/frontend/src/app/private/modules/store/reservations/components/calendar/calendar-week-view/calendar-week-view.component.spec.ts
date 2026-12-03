@@ -8,7 +8,7 @@ import { CalendarWeekViewComponent } from './calendar-week-view.component';
   standalone: true,
   imports: [CalendarWeekViewComponent],
   template: `
-    <div class="scroller" style="height: 240px; overflow: auto">
+    <div class="calendar-content" style="height: 240px; overflow: auto">
       <app-calendar-week-view
         [bookingsByDate]="{}"
         [currentDate]="date()"
@@ -31,6 +31,8 @@ describe('CalendarWeekViewComponent — QUI-977', () => {
     tuesday: { open: '09:00', close: '18:00' },
   };
 
+  let attached: HTMLElement | null = null;
+
   async function setup(options: { schedules?: ProviderScheduleBlock[]; autoScroll?: boolean } = {}) {
     TestBed.configureTestingModule({
       imports: [HostComponent],
@@ -44,13 +46,14 @@ describe('CalendarWeekViewComponent — QUI-977', () => {
     const fixture = TestBed.createComponent(HostComponent);
     fixture.componentInstance.schedules.set(options.schedules ?? []);
     fixture.componentInstance.autoScroll.set(options.autoScroll ?? true);
-    document.body.appendChild(fixture.nativeElement);
+    attached = fixture.nativeElement as HTMLElement;
+    document.body.appendChild(attached);
     fixture.detectChanges();
     await fixture.whenStable();
     const root = fixture.nativeElement as HTMLElement;
     return {
       fixture,
-      scroller: root.querySelector<HTMLElement>('.scroller')!,
+      scroller: root.querySelector<HTMLElement>('.calendar-content')!,
       body: root.querySelector<HTMLElement>('.week-body')!,
       header: root.querySelector<HTMLElement>('.week-header')!,
       labels: () =>
@@ -58,7 +61,23 @@ describe('CalendarWeekViewComponent — QUI-977', () => {
     };
   }
 
-  afterEach(() => jasmine.clock().uninstall());
+  afterEach(() => {
+    jasmine.clock().uninstall();
+    attached?.remove();
+    attached = null;
+  });
+
+  /** El encabezado de días sigue pegado arriba y la fila objetivo queda justo debajo. */
+  function expectHeaderVisibleAbove(
+    scroller: HTMLElement,
+    header: HTMLElement,
+    body: HTMLElement,
+    fraction: number,
+  ): void {
+    expect(header.getBoundingClientRect().top).toBeCloseTo(scroller.getBoundingClientRect().top, 0);
+    const targetRowTop = body.getBoundingClientRect().top + fraction * body.offsetHeight;
+    expect(targetRowTop).toBeCloseTo(header.getBoundingClientRect().bottom, 0);
+  }
 
   it('un profesional que empieza antes que la tienda amplía la grilla', async () => {
     const { labels } = await setup({
@@ -66,6 +85,16 @@ describe('CalendarWeekViewComponent — QUI-977', () => {
     });
     const first = labels()[0] ?? '';
     expect(first).toMatch(/^0?6:00/);
+  });
+
+  it('un turno que cruza medianoche amplía la grilla hasta las 24:00 y su cola desde las 00:00', async () => {
+    const { labels } = await setup({
+      schedules: [{ day_of_week: 1, start_time: '20:00', end_time: '02:00', is_active: true }],
+    });
+    const all = labels();
+    expect(all[0]).toBe('12:00 AM'); // cola del lunes en el martes
+    expect(all).toContain('11:30 PM');
+    expect(all[all.length - 1]).toBe('12:00 AM'); // fin del día, no «12:00 PM»
   });
 
   it('una semana que no es la actual abre en la apertura de la tienda', async () => {
@@ -78,6 +107,7 @@ describe('CalendarWeekViewComponent — QUI-977', () => {
     const expected = header.offsetHeight + 0.25 * body.offsetHeight - header.offsetHeight;
     expect(scroller.scrollTop).toBeCloseTo(expected, 0);
     expect(scroller.scrollTop).toBeGreaterThan(0);
+    expectHeaderVisibleAbove(scroller, header, body, 0.25);
   });
 
   it('la semana actual abre en la hora actual cuando está dentro del rango', async () => {
@@ -87,6 +117,8 @@ describe('CalendarWeekViewComponent — QUI-977', () => {
     // Rango 09:00–18:00 (540 min); ahora 14:30 al paso → 330/540 del cuerpo.
     const expected = header.offsetHeight + (330 / 540) * body.offsetHeight - header.offsetHeight;
     expect(scroller.scrollTop).toBeCloseTo(expected, 0);
+    // P1-1: las fechas de las columnas («Lun 7 … Dom 13») siguen a la vista.
+    expectHeaderVisibleAbove(scroller, header, body, 330 / 540);
   });
 
   it('sin autoScroll (asistente de reserva) no mueve el scroll', async () => {

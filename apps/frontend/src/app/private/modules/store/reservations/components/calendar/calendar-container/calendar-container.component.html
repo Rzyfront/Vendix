@@ -8,7 +8,7 @@
     (createNew)="createNew.emit()"
   />
 
-  <div class="calendar-content" [class.loading]="loading()">
+  <div #calendarContent class="calendar-content" [class.loading]="loading()">
     @if (loading()) {
       <div class="loading-overlay">
         <app-spinner size="md" color="primary"></app-spinner>

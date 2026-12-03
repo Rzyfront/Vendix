@@ -1,4 +1,4 @@
-import {Component, signal, computed, effect, inject, input, output, untracked, DestroyRef} from '@angular/core';
+import {Component, ElementRef, signal, computed, effect, inject, input, output, untracked, viewChild, DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { ReservationsService } from '../../../services/reservations.service';
@@ -42,6 +42,9 @@ export class CalendarContainerComponent {
   private toastService = inject(ToastService);
 
   readonly refreshTrigger = input(0);
+
+  /** Shared scroll container of the three views (week/day auto-scroll it). */
+  private readonly calendarContent = viewChild<ElementRef<HTMLElement>>('calendarContent');
 
   viewMode = signal<CalendarViewMode>('week');
   currentDate = signal<Date>(new Date());
@@ -219,6 +222,12 @@ export class CalendarContainerComponent {
   }
 
   onViewModeChange(mode: CalendarViewMode): void {
+    // QUI-977 N-1 — the month grid opens at the top, not at the position the
+    // week/day auto-scroll left in the shared `.calendar-content`.
+    if (mode === 'month' && this.viewMode() !== 'month') {
+      const content = this.calendarContent()?.nativeElement;
+      if (content) content.scrollTop = 0;
+    }
     this.viewMode.set(mode);
   }
 

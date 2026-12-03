@@ -1,3 +1,11 @@
+import type { BusinessHours } from '../../../../../../core/models/store-settings.interface';
+import {
+  CalendarRange,
+  DEFAULT_CALENDAR_RANGE,
+  initialScrollMinute,
+  storeRangeForDates,
+} from './calendar-range.util';
+
 /**
  * QUI-977 — initial vertical position of the week/day grids.
  *
@@ -10,22 +18,59 @@
  * only if the user has not scrolled since the last automatic scroll.
  */
 
-/** Nearest element (the start one included) that actually scrolls vertically. */
-export function findVerticalScroller(start: HTMLElement | null): HTMLElement | null {
-  let node = start;
-  while (node) {
-    const overflowY = getComputedStyle(node).overflowY;
-    if ((overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight > node.clientHeight) {
-      return node;
-    }
-    node = node.parentElement;
-  }
-  return null;
+/**
+ * The agenda's only vertical scroll container. The week/day views must not
+ * scroll themselves in the agenda: their sticky headers pin to it.
+ */
+export const CALENDAR_SCROLLER_SELECTOR = '.calendar-content';
+
+/**
+ * The `.calendar-content` around `host`, only when it actually overflows
+ * vertically. The search never goes past it, so neither the page (`main`)
+ * nor the view's own host is ever scrolled; when the whole range fits,
+ * there is nothing to do.
+ */
+export function findVerticalScroller(host: HTMLElement | null): HTMLElement | null {
+  const scroller = host?.closest<HTMLElement>(CALENDAR_SCROLLER_SELECTOR) ?? null;
+  return scroller && scroller.scrollHeight > scroller.clientHeight ? scroller : null;
+}
+
+/** Inputs to place a week/day grid at its opening position. */
+export interface CalendarGridAnchor {
+  /** Identity of the visible period (week start or day). */
+  key: string;
+  range: CalendarRange;
+  dates: Date[];
+  businessHours: Record<string, BusinessHours> | null | undefined;
+  stepMinutes: number;
+  /** Grid body whose height maps the time range. */
+  bodySelector: string;
+  /** Sticky header that covers the top of the scroller. */
+  headerSelector: string;
+  now?: Date;
 }
 
 export class CalendarGridAutoScroll {
   private anchoredKey: string | null = null;
   private lastAutoTop: number | null = null;
+
+  /**
+   * Shared by the week and day views: the current time (when the period
+   * includes today and the time is inside the range) or the store opening.
+   */
+  anchor(host: HTMLElement, grid: CalendarGridAnchor): void {
+    const { range, dates } = grid;
+    const opening =
+      storeRangeForDates(grid.businessHours, dates)?.start ?? DEFAULT_CALENDAR_RANGE.start;
+    const minute = initialScrollMinute(range, opening, dates, grid.now ?? new Date(), grid.stepMinutes);
+    this.apply(
+      host,
+      grid.key,
+      (minute - range.start) / (range.end - range.start),
+      grid.bodySelector,
+      grid.headerSelector,
+    );
+  }
 
   /**
    * @param host     the view's host element.
@@ -46,17 +91,35 @@ export class CalendarGridAutoScroll {
     const scroller = findVerticalScroller(host);
     if (!body || !scroller) return;
 
-    const sameKey = key === this.anchoredKey;
-    if (sameKey && scroller.scrollTop !== this.lastAutoTop) return; // user scrolled
-
+    // Content offset of the body inside the scroller. The header stays
+    // pinned at the scroller's top (sticky), so the target row goes right
+    // below it: content y of the row minus the header height.
     const header = host.querySelector<HTMLElement>(headerSelector);
-    const bodyTop =
-      body.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    const scrollerTop = scroller.getBoundingClientRect().top + scroller.clientTop;
+    const bodyTop = body.getBoundingClientRect().top - scrollerTop + scroller.scrollTop;
     const clamped = Math.min(Math.max(fraction, 0), 1);
-    const target = bodyTop + clamped * body.offsetHeight - (header?.offsetHeight ?? 0);
+    const target = Math.max(0, bodyTop + clamped * body.offsetHeight - (header?.offsetHeight ?? 0));
 
-    scroller.scrollTop = Math.max(0, target);
+    if (key === this.anchoredKey && this.userScrolled(scroller, target)) return;
+
+    scroller.scrollTop = target;
     this.anchoredKey = key;
     this.lastAutoTop = scroller.scrollTop;
+  }
+
+  /**
+   * True when the user moved the scroller since the last automatic scroll.
+   * Two browser corrections are not the user: the clamp when the grid
+   * shrinks (fewer rows → `scrollTop` cut to the new maximum) and scroll
+   * anchoring, which keeps the visible row in place when rows are inserted
+   * above it (the position then already equals the new target).
+   */
+  private userScrolled(scroller: HTMLElement, target: number): boolean {
+    const top = scroller.scrollTop;
+    if (this.lastAutoTop == null || Math.abs(top - this.lastAutoTop) < 1) return false;
+    const maxTop = scroller.scrollHeight - scroller.clientHeight;
+    const clampedByShrink = top < this.lastAutoTop && top >= maxTop - 1;
+    const keptByAnchoring = Math.abs(top - Math.min(target, maxTop)) < 1;
+    return !clampedByShrink && !keptByAnchoring;
   }
 }

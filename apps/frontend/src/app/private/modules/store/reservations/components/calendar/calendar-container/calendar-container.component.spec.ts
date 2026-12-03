@@ -18,7 +18,11 @@ describe('CalendarContainerComponent — horarios de profesionales (QUI-977)', (
     is_active: true,
   });
 
-  function setup(providers: Partial<ServiceProvider>[], failFor: number[] = []) {
+  function setup(
+    providers: Partial<ServiceProvider>[],
+    failFor: number[] = [],
+    beforeFirstRender?: (host: HTMLElement) => void,
+  ) {
     const service = {
       getCalendar: jasmine.createSpy('getCalendar').and.returnValue(of({})),
       getAvailability: jasmine.createSpy('getAvailability').and.returnValue(of([])),
@@ -39,6 +43,7 @@ describe('CalendarContainerComponent — horarios de profesionales (QUI-977)', (
       ],
     });
     const fixture = TestBed.createComponent(CalendarContainerComponent);
+    beforeFirstRender?.(fixture.nativeElement as HTMLElement);
     fixture.detectChanges();
     return { fixture, component: fixture.componentInstance, service };
   }
@@ -73,5 +78,63 @@ describe('CalendarContainerComponent — horarios de profesionales (QUI-977)', (
       .querySelector('.week-body .time-label')
       ?.textContent?.trim();
     expect(first).toMatch(/^0?6:00/);
+  });
+
+  /** QUI-977 P1-1 · N-1 — un solo contenedor de scroll (`.calendar-content`). */
+  describe('scroll de la agenda', () => {
+    let wrapper: HTMLElement | null = null;
+
+    afterEach(() => {
+      jasmine.clock().uninstall();
+      wrapper?.remove();
+      wrapper = null;
+    });
+
+    /** Martes 8-dic-2026 14:47; `page` imita la columna de la página (min-width auto). */
+    async function renderWeek(page: { width?: string; contentHeight?: string } = {}) {
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date(2026, 11, 8, 14, 47));
+      // Antes del primer render: mover un nodo en el DOM reinicia su scroll.
+      const ctx = setup([{ id: 1, is_active: true, uses_store_hours: false }], [], (host) => {
+        wrapper = document.createElement('div');
+        wrapper.style.cssText = `display:grid;grid-template-columns:minmax(0,1fr);overflow:auto;width:${page.width ?? '900px'};`;
+        host.before(wrapper);
+        wrapper.append(host);
+      });
+      const host = ctx.fixture.nativeElement as HTMLElement;
+      const content = host.querySelector<HTMLElement>('.calendar-content')!;
+      // Alto fijo (55dvh depende del iframe de Karma); un `currentDate` nuevo
+      // de la misma semana vuelve a correr el efecto con el alto definitivo.
+      content.style.minHeight = '0';
+      content.style.maxHeight = page.contentHeight ?? '240px';
+      ctx.component.currentDate.set(new Date(2026, 11, 8, 14, 47));
+      ctx.fixture.detectChanges();
+      await ctx.fixture.whenStable();
+      return { ...ctx, host, content };
+    }
+
+    it('tras el scroll inicial, el encabezado de días sigue visible arriba', async () => {
+      const { host, content } = await renderWeek();
+      expect(content.scrollTop).toBeGreaterThan(0);
+      const header = host.querySelector<HTMLElement>('.week-header')!;
+      expect(header.getBoundingClientRect().top).toBeCloseTo(content.getBoundingClientRect().top, 0);
+    });
+
+    it('al pasar a Mes, la grilla abre arriba', async () => {
+      const { fixture, component, content } = await renderWeek({ contentHeight: '120px' });
+      expect(content.scrollTop).toBeGreaterThan(0);
+      component.onViewModeChange('month');
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(content.scrollHeight).toBeGreaterThan(content.clientHeight); // el mes desborda
+      expect(content.scrollTop).toBe(0);
+    });
+
+    it('en móvil (390 px) la semana se desplaza dentro del calendario sin desbordar la página', async () => {
+      const { content } = await renderWeek({ width: '390px' });
+      // `.week-view` pide 700 px por debajo de 1024 px de viewport (d94427939).
+      if (window.innerWidth < 1024) expect(content.scrollWidth).toBeGreaterThan(content.clientWidth);
+      expect(wrapper!.scrollWidth).toBeLessThanOrEqual(wrapper!.clientWidth);
+    });
   });
 });

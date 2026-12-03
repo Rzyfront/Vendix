@@ -25,13 +25,10 @@ import { StoreSettingsFacade } from '../../../../../../../core/store/store-setti
 import {
   clampBlockHeight,
   clampBlockTop,
-  DEFAULT_CALENDAR_RANGE,
   generateTimeSlots,
-  initialScrollMinute,
   providerSpansForDates,
   ProviderScheduleBlock,
   resolveCalendarRange,
-  storeRangeForDates,
 } from '../calendar-range.util';
 import { CalendarGridAutoScroll } from '../calendar-scroll.util';
 
@@ -53,6 +50,12 @@ export interface FreeSlot {
   imports: [ProviderNamePipe, IconComponent],
   templateUrl: './calendar-day-view.component.html',
   styleUrls: ['./calendar-day-view.component.scss'],
+  host: {
+    // QUI-977 P1-1 — in the agenda the host must not scroll: the container's
+    // `.calendar-content` is the only scroller, so the sticky date header
+    // stays in view. The booking wizard (no autoScroll) keeps its own scroll.
+    '[class.agenda-scroll]': 'autoScroll()',
+  },
 })
 export class CalendarDayViewComponent {
   private readonly destroyRef = inject(DestroyRef);
@@ -153,19 +156,16 @@ export class CalendarDayViewComponent {
     // inside the range) or at the store opening, once per day shown.
     afterRenderEffect(() => {
       if (!this.autoScroll()) return;
-      const range = this.viewRange();
       const date = this.currentDate();
-      const opening =
-        storeRangeForDates(this.settings.pos()?.business_hours, [date])?.start ??
-        DEFAULT_CALENDAR_RANGE.start;
-      const minute = initialScrollMinute(range, opening, [date], new Date(), this.slotMinutes());
-      this.gridScroll.apply(
-        this.host.nativeElement,
-        localDayKey(date),
-        (minute - range.start) / (range.end - range.start),
-        '.day-view-body',
-        '.day-view-header',
-      );
+      this.gridScroll.anchor(this.host.nativeElement, {
+        key: localDayKey(date),
+        range: this.viewRange(),
+        dates: [date],
+        businessHours: this.settings.pos()?.business_hours,
+        stepMinutes: this.slotMinutes(),
+        bodySelector: '.day-view-body',
+        headerSelector: '.day-view-header',
+      });
     });
   }
 
@@ -382,7 +382,7 @@ export class CalendarDayViewComponent {
 
   formatTime(time: string): string {
     const [hours, minutes] = time.split(':').map(Number);
-    const ampm = hours >= 12 ? 'PM' : 'AM';
+    const ampm = hours % 24 >= 12 ? 'PM' : 'AM'; // "24:00" (end of day) = 12:00 AM
     const h = hours % 12 || 12;
     return `${h}:${minutes.toString().padStart(2, '0')} ${ampm}`;
   }

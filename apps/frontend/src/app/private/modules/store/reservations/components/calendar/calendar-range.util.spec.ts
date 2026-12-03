@@ -93,6 +93,13 @@ describe('calendar-range.util (QUI-977)', () => {
       });
     });
 
+    it('un fin en 24:00 (cita o turno nocturno recortado al día) llega hasta medianoche', () => {
+      expect(expandRangeToSpans({ start: 540, end: 1080 }, [{ start: '22:00', end: '24:00' }])).toEqual({
+        start: 540,
+        end: 1440,
+      });
+    });
+
     it('deja igual el rango si la cita ya cabe', () => {
       expect(expandRangeToSpans({ start: 540, end: 1080 }, [{ start: '10:00', end: '11:00' }])).toEqual({
         start: 540,
@@ -198,6 +205,31 @@ describe('calendar-range.util (QUI-977)', () => {
     it('sin horarios de profesionales no cambia nada', () => {
       expect(providerSpansForDates([], [monday])).toEqual([]);
       expect(providerSpansForDates(null, [monday])).toEqual([]);
+    });
+
+    describe('bloque que cruza medianoche (P3-1)', () => {
+      const tuesday = new Date(2026, 11, 8);
+      const overnight = [{ day_of_week: 1, start_time: '20:00', end_time: '02:00', is_active: true }];
+      const hours = { monday: { open: '09:00', close: '18:00' }, tuesday: { open: '09:00', close: '18:00' } };
+
+      it('amplía su día hasta las 24:00', () => {
+        expect(providerSpansForDates(overnight, [monday])).toEqual([{ start: '20:00', end: '24:00' }]);
+        const range = resolveCalendarRange(hours, [monday], providerSpansForDates(overnight, [monday]), 30);
+        expect(range).toEqual({ start: 540, end: 1440 });
+      });
+
+      it('la cola amplía el día siguiente desde las 00:00 cuando ese día es visible', () => {
+        expect(providerSpansForDates(overnight, [tuesday])).toEqual([{ start: '00:00', end: '02:00' }]);
+        const range = resolveCalendarRange(hours, [tuesday], providerSpansForDates(overnight, [tuesday]), 30);
+        expect(range).toEqual({ start: 0, end: 1080 });
+      });
+
+      it('el domingo pasa su cola al lunes y un fin en 00:00 no deja cola', () => {
+        const sundayNight = [{ day_of_week: 0, start_time: '22:00', end_time: '01:00', is_active: true }];
+        expect(providerSpansForDates(sundayNight, [monday])).toEqual([{ start: '00:00', end: '01:00' }]);
+        const toMidnight = [{ day_of_week: 1, start_time: '14:00', end_time: '00:00', is_active: true }];
+        expect(providerSpansForDates(toMidnight, [monday, tuesday])).toEqual([{ start: '14:00', end: '24:00' }]);
+      });
     });
   });
 

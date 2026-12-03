@@ -24,13 +24,10 @@ import { StoreSettingsFacade } from '../../../../../../../core/store/store-setti
 import {
   clampBlockHeight,
   clampBlockTop,
-  DEFAULT_CALENDAR_RANGE,
   generateTimeSlots,
-  initialScrollMinute,
   providerSpansForDates,
   ProviderScheduleBlock,
   resolveCalendarRange,
-  storeRangeForDates,
 } from '../calendar-range.util';
 import { CalendarGridAutoScroll } from '../calendar-scroll.util';
 
@@ -152,19 +149,16 @@ export class CalendarWeekViewComponent {
     // and inside the range) or at the store opening, once per week.
     afterRenderEffect(() => {
       if (!this.autoScroll()) return;
-      const range = this.viewRange();
       const dates = this.weekDates();
-      const opening =
-        storeRangeForDates(this.settings.pos()?.business_hours, dates)?.start ??
-        DEFAULT_CALENDAR_RANGE.start;
-      const minute = initialScrollMinute(range, opening, dates, new Date(), this.slotMinutes());
-      this.gridScroll.apply(
-        this.host.nativeElement,
-        this.formatDateStr(dates[0]),
-        (minute - range.start) / (range.end - range.start),
-        '.week-body',
-        '.week-header',
-      );
+      this.gridScroll.anchor(this.host.nativeElement, {
+        key: this.formatDateStr(dates[0]),
+        range: this.viewRange(),
+        dates,
+        businessHours: this.settings.pos()?.business_hours,
+        stepMinutes: this.slotMinutes(),
+        bodySelector: '.week-body',
+        headerSelector: '.week-header',
+      });
     });
   }
 
@@ -343,7 +337,7 @@ export class CalendarWeekViewComponent {
 
   formatTime(time: string): string {
     const [hours, minutes] = time.split(':').map(Number);
-    const ampm = hours >= 12 ? 'PM' : 'AM';
+    const ampm = hours % 24 >= 12 ? 'PM' : 'AM'; // "24:00" (end of day) = 12:00 AM
     const h = hours % 12 || 12;
     return `${h}:${minutes.toString().padStart(2, '0')} ${ampm}`;
   }
