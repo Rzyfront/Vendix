@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { planModuleFamily } from '../../../../common/access/plan-modules';
 import {
@@ -45,12 +46,26 @@ export interface PlanEmissionContext {
  * Fail-open: when the plan cannot be resolved (no plan, internal DB/Redis
  * error) the emission goes through, like the rest of the plan layer; the
  * subscription gate owns "no plan / unpaid".
+ *
+ * EXCEPTION — Vendix Factura API partners (S16; K5, K7, K10): a store of an
+ * organization with `account_type = 'API_PARTNER'` emits ONLY with its own
+ * subscription `active`, on a plan with `is_api_plan = true` and with
+ * `current_period_end` strictly in the future. No grace state emits, a
+ * super-admin activation does not bypass it, and that branch is FAIL-CLOSED:
+ * any read error denies. Every other account keeps the rule above unchanged.
+ * Configuring (DIAN, test set, keys, data) never passes through here.
  */
 @Injectable()
 export class PlanEmissionGateService {
   private readonly logger = new Logger(PlanEmissionGateService.name);
 
-  constructor(private readonly planAccess: PlanAccessService) {}
+  constructor(
+    private readonly planAccess: PlanAccessService,
+    // Optional so the specs that build the gate with `new` (and contexts
+    // without Prisma) keep the pre-S16 behaviour. In the app it is always set.
+    @Optional() private readonly prisma?: GlobalPrismaService,
+    @Optional() private readonly now: () => Date = () => new Date(),
+  ) {}
 
   /**
    * Throws `PLAN_MODULE_NOT_INCLUDED` (403) when the plan in force is
@@ -65,6 +80,11 @@ export class PlanEmissionGateService {
     const organization_id =
       context.organization_id != null ? Number(context.organization_id) : null;
     if (!store_id && !organization_id) return;
+
+    if (await this.isApiPartner(store_id, organization_id)) {
+      await this.assertApiPartnerPaid(family, store_id, organization_id);
+      return;
+    }
 
     // Only the plan resolution is fail-open: the denial below must propagate.
     let current: CurrentPlan | null = null;
@@ -108,6 +128,107 @@ export class PlanEmissionGateService {
       ...denial,
       reason: 'emission',
     });
+  }
+
+  /**
+   * `true` when the emitting tenant belongs to an `API_PARTNER` organization.
+   * Fail-closed: if the account type cannot be read we cannot prove the tenant
+   * is NOT a partner, so the emission is denied (S16: never open on failure).
+   */
+  private async isApiPartner(
+    store_id: number | null,
+    organization_id: number | null,
+  ): Promise<boolean> {
+    if (!this.prisma) return false;
+    try {
+      let accountType: string | null | undefined;
+      if (organization_id) {
+        const org = await this.prisma.organizations.findUnique({
+          where: { id: organization_id },
+          select: { account_type: true },
+        });
+        accountType = org?.account_type;
+      } else if (store_id) {
+        const store = await this.prisma.stores.findUnique({
+          where: { id: store_id },
+          select: { organizations: { select: { account_type: true } } },
+        });
+        accountType = store?.organizations?.account_type;
+      }
+      return (accountType as string | null | undefined) === 'API_PARTNER';
+    } catch (error) {
+      this.logger.warn(
+        `API_PARTNER emission gate fail-closed (account type unreadable) store=${store_id} org=${organization_id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      throw new VendixHttpException(ErrorCodes.API_PLAN_SUBSCRIPTION_REQUIRED);
+    }
+  }
+
+  /**
+   * S16: the partner's store emits only with its API-plan subscription paid
+   * and in force. `current_period_end` is compared against the clock, so the
+   * cut happens at the exact due instant even if the state machine has not
+   * run yet (K5). Any read error denies (fail-closed).
+   */
+  private async assertApiPartnerPaid(
+    family: PlanEmissionFamily,
+    store_id: number | null,
+    organization_id: number | null,
+  ): Promise<void> {
+    const deny = (
+      code:
+        | typeof ErrorCodes.API_PLAN_SUBSCRIPTION_REQUIRED
+        | typeof ErrorCodes.API_PLAN_SUBSCRIPTION_EXPIRED,
+      why: string,
+    ): never => {
+      this.logger.log(
+        `API_PARTNER_EMISSION_BLOCKED family=${family} store=${store_id} org=${organization_id} reason=${why}`,
+      );
+      throw new VendixHttpException(code);
+    };
+
+    // A partner emits per merchant (store); nothing is emitted at organization
+    // level on its behalf.
+    if (!store_id) {
+      return deny(ErrorCodes.API_PLAN_SUBSCRIPTION_REQUIRED, 'no_store');
+    }
+
+    let sub: {
+      state: string;
+      current_period_end: Date | null;
+      plan: { is_api_plan: boolean } | null;
+    } | null;
+    try {
+      sub = await this.prisma!.store_subscriptions.findUnique({
+        where: { store_id },
+        select: {
+          state: true,
+          current_period_end: true,
+          plan: { select: { is_api_plan: true } },
+        },
+      });
+    } catch (error) {
+      this.logger.warn(
+        `API_PARTNER emission gate fail-closed store=${store_id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return deny(ErrorCodes.API_PLAN_SUBSCRIPTION_REQUIRED, 'read_error');
+    }
+
+    if (!sub || sub.plan?.is_api_plan !== true) {
+      return deny(ErrorCodes.API_PLAN_SUBSCRIPTION_REQUIRED, 'no_api_plan');
+    }
+    const end = sub.current_period_end ? new Date(sub.current_period_end) : null;
+    const inForce = !!end && end.getTime() > this.now().getTime();
+    if (!inForce) {
+      return deny(ErrorCodes.API_PLAN_SUBSCRIPTION_EXPIRED, `expired:${sub.state}`);
+    }
+    if (sub.state !== 'active') {
+      return deny(ErrorCodes.API_PLAN_SUBSCRIPTION_REQUIRED, `state:${sub.state}`);
+    }
   }
 
   /**

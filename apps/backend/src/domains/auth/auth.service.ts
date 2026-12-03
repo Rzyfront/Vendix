@@ -606,6 +606,7 @@ export class AuthService {
       'ORG_ADMIN',
       'STORE_ECOMMERCE',
       'STORE_DELIVERY',
+      'API_PARTNER_ADMIN',
       'VENDIX_LANDING',
       'VENDIX_ADMIN',
     ];
@@ -3780,7 +3781,8 @@ export class AuthService {
         | 'STORE_LANDING'
         | 'STORE_ADMIN'
         | 'STORE_ECOMMERCE'
-        | 'STORE_DELIVERY';
+        | 'STORE_DELIVERY'
+        | 'API_PARTNER_ADMIN';
       /** QUI-1093: device session key, carried as `sid`. */
       session_key?: string | null;
     },

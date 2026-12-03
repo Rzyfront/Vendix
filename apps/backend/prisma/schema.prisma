@@ -5911,6 +5911,7 @@ enum organization_state_enum {
 enum organization_account_type_enum {
   SINGLE_STORE
   MULTI_STORE_ORG
+  API_PARTNER // Aliado de Vendix Factura API: organización con comercios (tiendas) que emiten por API
 }
 
 enum organization_operating_scope_enum {
@@ -6275,6 +6276,7 @@ enum app_type_enum {
   STORE_PRODUCT_PAGE // Apps: página de producto
   STORE_SERVICE_PAGE // Apps: página de servicios
   STORE_BOOKING // Apps: reservas / check-in hotel
+  API_PARTNER_ADMIN // App del aliado de Vendix Factura API (panel de aliado)
 }
 
 // Apps — tipo de aplicación web publicable por tienda.

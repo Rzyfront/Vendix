@@ -9,6 +9,8 @@ export class UserConfigDto {
       'STORE_ADMIN',
       'STORE_ECOMMERCE',
       'STORE_DELIVERY',
+    'API_PARTNER_ADMIN',
+      'API_PARTNER_ADMIN',
       'VENDIX_LANDING',
     ],
     description: 'Application assigned to the user',
@@ -25,6 +27,7 @@ export class UserConfigDto {
     | 'STORE_ADMIN'
     | 'STORE_ECOMMERCE'
     | 'STORE_DELIVERY'
+    | 'API_PARTNER_ADMIN'
     | 'VENDIX_LANDING';
 
   @ApiPropertyOptional({
