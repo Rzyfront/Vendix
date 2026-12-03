@@ -16,6 +16,18 @@ import {
 import { Transform, Type } from 'class-transformer';
 import { StoreIndustry } from '../../../store/stores/dto';
 
+
+/**
+ * QUI-1071: `true`/`false` de la query como booleano real. El pipe global
+ * convierte antes cualquier texto no vacío en `true`, así que hay que leer el
+ * valor crudo (`obj[key]`) en el `@Transform`.
+ */
+function toOptionalBoolean(raw: unknown): unknown {
+  if (raw === true || raw === 'true' || raw === '1') return true;
+  if (raw === false || raw === 'false' || raw === '0') return false;
+  return raw;
+}
+
 export enum StoreType {
   PHYSICAL = 'physical',
   ONLINE = 'online',
@@ -213,18 +225,10 @@ export class StoreQueryDto {
 
   @IsOptional()
   @IsBoolean()
-  // `@Type(() => Boolean)` convertía el texto "false" en `true` (el constructor
-  // Boolean de cualquier cadena no vacía es `true`), así que el filtro
-  // «Inactiva» no filtraba. Se interpreta el texto explícitamente.
-  @Transform(({ value }) => {
-    if (typeof value === 'boolean') return value;
-    if (typeof value === 'string') {
-      const normalized = value.trim().toLowerCase();
-      if (['true', '1', 'si', 'sí'].includes(normalized)) return true;
-      if (['false', '0', 'no'].includes(normalized)) return false;
-    }
-    return value;
-  })
+  // El pipe global usa `enableImplicitConversion`, que convierte "false" en
+  // `true` (Boolean de un texto no vacío) ANTES de llamar al `@Transform`. Por
+  // eso se lee el valor crudo de la query, como en `subscription-fiscal.dto`.
+  @Transform(({ obj, key }) => toOptionalBoolean(obj[key]))
   is_active?: boolean;
 }
 
@@ -284,17 +288,8 @@ export class AdminStoreQueryDto {
 
   @IsOptional()
   @IsBoolean()
-  // Mismo caso que arriba: "false" llegaba como `true` y el filtro «Inactiva»
-  // del listado de tiendas de la organización no filtraba.
-  @Transform(({ value }) => {
-    if (typeof value === 'boolean') return value;
-    if (typeof value === 'string') {
-      const normalized = value.trim().toLowerCase();
-      if (['true', '1', 'si', 'sí'].includes(normalized)) return true;
-      if (['false', '0', 'no'].includes(normalized)) return false;
-    }
-    return value;
-  })
+  // Mismo caso: el valor crudo, no el ya convertido por el pipe.
+  @Transform(({ obj, key }) => toOptionalBoolean(obj[key]))
   is_active?: boolean;
 
   @IsOptional()

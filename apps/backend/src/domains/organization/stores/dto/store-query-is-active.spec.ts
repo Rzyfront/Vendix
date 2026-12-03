@@ -8,8 +8,10 @@ import { AdminStoreQueryDto, StoreQueryDto } from './index';
  * listado de tiendas no filtraba y devolvía todas.
  */
 describe('Query DTO de tiendas · is_active (QUI-1071)', () => {
+  // Mismas opciones que el ValidationPipe global (`main.ts`): la conversión
+  // implícita ocurre ANTES del `@Transform`, y es justo lo que provocaba el bug.
   const toInstance = <T>(cls: new () => T, query: Record<string, unknown>) =>
-    plainToInstance(cls, query);
+    plainToInstance(cls, query, { enableImplicitConversion: true });
 
   describe.each([
     ['StoreQueryDto', StoreQueryDto],
