@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { AuditService } from '@common/audit/audit.service';
+import { RequestContextService } from '@common/context/request-context.service';
 import {
   ReservationRefType,
   StockLevelManager,
@@ -53,13 +55,15 @@ export class ProductReservationsService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly stockLevelManager: StockLevelManager,
+    private readonly auditService: AuditService,
   ) {}
 
   async getActiveReservationsByProduct(
     product_id: number,
     product_variant_id?: number,
   ): Promise<ProductReservationsResult> {
-    // Explicit store ownership: a product of another store answers 404.
+    // Store scope is implicit: StorePrismaService filters `products` by the
+    // context store, so a product of another store is not found → 404.
     const product = await this.prisma.products.findFirst({
       where: { id: product_id },
       select: { id: true },
@@ -142,7 +146,7 @@ export class ProductReservationsService {
   async releaseReservation(reservation_id: number) {
     const current = await this.prisma.stock_reservations.findFirst({
       where: { id: reservation_id, status: 'active' },
-      select: { reserved_for_type: true },
+      select: { reserved_for_type: true, reserved_for_id: true },
     });
     if (!current) {
       throw new VendixHttpException(ErrorCodes.INV_RESERVATION_FIND_001);
@@ -160,6 +164,26 @@ export class ProductReservationsService {
     if (!released) {
       throw new VendixHttpException(ErrorCodes.INV_RESERVATION_FIND_001);
     }
+    // Who released which order's protection, and when (audit_logs row;
+    // AuditService.log never throws).
+    const context = RequestContextService.getContext();
+    await this.auditService.log({
+      userId: context?.user_id,
+      storeId: context?.store_id,
+      action: 'inventory.reservation.released',
+      resource: 'stock_reservations',
+      resourceId: released.id,
+      oldValues: { status: 'active' },
+      newValues: { status: 'cancelled' },
+      metadata: {
+        reserved_for_type: current.reserved_for_type,
+        reserved_for_id: current.reserved_for_id,
+        product_id: released.product_id,
+        product_variant_id: released.product_variant_id,
+        location_id: released.location_id,
+        quantity: released.quantity,
+      },
+    });
     return released;
   }
 

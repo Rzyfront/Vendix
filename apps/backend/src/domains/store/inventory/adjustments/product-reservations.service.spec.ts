@@ -1,5 +1,6 @@
 import { ProductReservationsService } from './product-reservations.service';
 import { VendixHttpException } from 'src/common/errors';
+import { RequestContextService } from '@common/context/request-context.service';
 jest.mock('../../workflows/engine/workflow-trigger.outbox', () => ({
   recordTriggerEvent: jest.fn().mockResolvedValue(false),
 }));
@@ -12,6 +13,7 @@ jest.mock('../../workflows/engine/workflow-trigger.outbox', () => ({
 describe('ProductReservationsService (QUI-575)', () => {
   let prisma: any;
   let stockLevelManager: any;
+  let auditService: any;
   let service: ProductReservationsService;
 
   const reservation = (over: Record<string, any>) => ({
@@ -39,8 +41,11 @@ describe('ProductReservationsService (QUI-575)', () => {
       dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
     };
     stockLevelManager = { releaseReservationById: jest.fn() };
-    service = new ProductReservationsService(prisma, stockLevelManager);
+    auditService = { log: jest.fn().mockResolvedValue(undefined) };
+    service = new ProductReservationsService(prisma, stockLevelManager, auditService);
   });
+
+  afterEach(() => jest.restoreAllMocks());
 
   it('sin reservas activas devuelve cero filas y totales en cero', async () => {
     const result = await service.getActiveReservationsByProduct(100);
@@ -158,6 +163,38 @@ describe('ProductReservationsService (QUI-575)', () => {
     expect(stockLevelManager.releaseReservationById).toHaveBeenCalledWith(1);
   });
 
+  it('liberar una reserva deja auditoría de quién, qué orden y cuánto', async () => {
+    prisma.stock_reservations.findFirst = jest
+      .fn()
+      .mockResolvedValue({ reserved_for_type: 'order', reserved_for_id: 11 });
+    stockLevelManager.releaseReservationById.mockResolvedValue({
+      id: 1, product_id: 100, product_variant_id: null, location_id: 5, quantity: 2,
+    });
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ user_id: 42, store_id: 7 } as any);
+
+    await service.releaseReservation(1);
+
+    expect(auditService.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 42,
+        storeId: 7,
+        action: 'inventory.reservation.released',
+        resource: 'stock_reservations',
+        resourceId: 1,
+        oldValues: { status: 'active' },
+        newValues: { status: 'cancelled' },
+        metadata: expect.objectContaining({
+          reserved_for_type: 'order',
+          reserved_for_id: 11,
+          quantity: 2,
+          location_id: 5,
+        }),
+      }),
+    );
+  });
+
   it('liberar una reserva de otra tienda o ya inactiva → 404 INV_RESERVATION_FIND_001', async () => {
     // El cliente scoped no ve la fila de otra tienda.
     prisma.stock_reservations.findFirst = jest.fn().mockResolvedValue(null);
@@ -177,6 +214,7 @@ describe('ProductReservationsService (QUI-575)', () => {
     await expect(service.releaseReservation(1)).rejects.toMatchObject({
       errorCode: 'INV_RESERVATION_FIND_001',
     });
+    expect(auditService.log).not.toHaveBeenCalled();
   });
 
   it.each(['layaway', 'transfer', 'dispatch_note', 'adjustment'])(

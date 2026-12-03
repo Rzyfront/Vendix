@@ -562,6 +562,7 @@ jobs:
           src/domains/store/inventory/shared/services/stock-level-manager-negative-available.spec.ts
           src/domains/store/inventory/shared/services/stock-level-manager.service.spec.ts
           src/domains/store/inventory/shared/services/stock-level-manager-release-by-id.spec.ts
+          src/domains/store/inventory/shared/services/stock-level-manager-release-all-claim.spec.ts
           src/domains/store/inventory/shared/services/order-stock-commit.service.spec.ts
           src/domains/store/inventory/adjustments/product-reservations.service.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.b1-partial-kernel.spec.ts
