@@ -225,7 +225,9 @@ describe('ProductsBulkEditService', () => {
   });
 
   describe('preview()', () => {
-    it('marca error PROD_HAS_RESERVATIONS_001 cuando el producto tiene reservas de stock activas', async () => {
+    // QUI-575 (decisión 24A): con reservas activas solo se bloquea el cambio
+    // que toca el inventario del producto.
+    it('con reservas activas, cambiar el estado (no el inventario) queda ok', async () => {
       prisma.products.findMany.mockResolvedValue([makeProduct({ id: 1 })]);
       prisma.stock_reservations.findMany.mockResolvedValue([{ product_id: 1 }]);
 
@@ -233,12 +235,26 @@ describe('ProductsBulkEditService', () => {
         makeDto([1], { state: ProductState.INACTIVE }),
       );
 
+      expect(result.errors).toBe(0);
+      expect(result.items[0].status).toBe('ok');
+    });
+
+    it('marca error PROD_HAS_RESERVATIONS_001 cuando el cambio toca el inventario de un producto con reservas activas', async () => {
+      prisma.products.findMany.mockResolvedValue([makeProduct({ id: 1 })]);
+      prisma.stock_reservations.findMany.mockResolvedValue([{ product_id: 1 }]);
+
+      const result = await service.preview(
+        makeDto([1], { requires_serial_numbers: true }),
+      );
+
       expect(result.total).toBe(1);
       expect(result.errors).toBe(1);
       expect(result.ok).toBe(0);
       expect(result.items[0].status).toBe('error');
       expect(result.items[0].code).toBe('PROD_HAS_RESERVATIONS_001');
-      expect(result.items[0].message).toContain('active stock reservations');
+      expect(result.items[0].message).toContain(
+        'entrega o anula el separado, traslado o remisión',
+      );
       // La consulta replica el bloqueo del servicio individual: reservas del
       // propio producto (product_variant_id null) en estado activo.
       expect(prisma.stock_reservations.findMany).toHaveBeenCalledWith(

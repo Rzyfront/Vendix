@@ -1825,6 +1825,134 @@ describe('ProductsService', () => {
       });
     });
 
+    // QUI-575 (decisión 24A): con un separado, un traslado o una remisión
+    // activa el producto se guarda si el cambio no toca su inventario.
+    describe('reservas activas del producto (QUI-575, decisión 24A)', () => {
+      const existing = {
+        id: 1,
+        store_id: 1,
+        name: 'Bicicleta',
+        base_price: 100,
+        state: ProductState.ACTIVE,
+        product_type: 'physical',
+        stock_quantity: 5,
+        track_inventory: true,
+        stock_uom_id: null,
+        requires_serial_numbers: false,
+        requires_batch_tracking: false,
+        stock_levels: [],
+        product_variants: [],
+        product_images: [],
+        _count: { product_variants: 0, product_images: 0, reviews: 0 },
+      };
+
+      beforeEach(() => {
+        mockPrismaService.$transaction.mockImplementation((callback) =>
+          callback(mockPrismaService),
+        );
+        mockPrismaService.products.findFirst.mockResolvedValue(existing);
+        mockPrismaService.products.update.mockResolvedValue(existing);
+        // Un separado activo sobre la fila base del producto.
+        mockPrismaService.stock_reservations.findFirst.mockResolvedValue({
+          id: 77,
+        });
+        mockPrismaService.product_variants.count.mockResolvedValue(0);
+      });
+
+      afterEach(() => {
+        mockPrismaService.stock_reservations.findFirst.mockReset();
+        mockPrismaService.product_variants.count.mockReset();
+      });
+
+      const rejection = async (dto: UpdateProductDto) => {
+        let thrown: any;
+        await service.update(1, dto).catch((error) => {
+          thrown = error;
+        });
+        return thrown;
+      };
+
+      it('guardar el precio con un separado activo: pasa', async () => {
+        await service.update(1, {
+          base_price: 120,
+          // El editor reenvía el formulario entero: el eco del inventario no
+          // cuenta como cambio.
+          stock_quantity: 5,
+          track_inventory: true,
+          product_type: 'physical',
+          requires_serial_numbers: false,
+        } as unknown as UpdateProductDto);
+
+        expect(mockPrismaService.products.update).toHaveBeenCalledWith({
+          where: { id: 1 },
+          data: expect.objectContaining({ base_price: 120 }),
+        });
+        expect(mockStockLevelManager.updateStock).not.toHaveBeenCalled();
+      });
+
+      it('cambiar el stock con un separado: 409 PROD_HAS_RESERVATIONS_001 y nada se escribe', async () => {
+        const thrown = await rejection({
+          base_price: 120,
+          stock_quantity: 8,
+        } as UpdateProductDto);
+
+        expect(thrown).toBeInstanceOf(VendixHttpException);
+        expect(thrown.errorCode).toBe(
+          ErrorCodes.PROD_HAS_RESERVATIONS_001.code,
+        );
+        expect(thrown.getStatus()).toBe(409);
+        expect(thrown.getResponse()).toEqual(
+          expect.objectContaining({
+            message: expect.stringContaining(
+              'entrega o anula el separado, traslado o remisión',
+            ),
+            details: { reserved_inventory_fields: ['stock_quantity'] },
+          }),
+        );
+        expect(mockPrismaService.products.update).not.toHaveBeenCalled();
+        expect(mockStockLevelManager.updateStock).not.toHaveBeenCalled();
+      });
+
+      it('apagar el control de inventario con reservas: bloquea', async () => {
+        const thrown = await rejection({
+          track_inventory: false,
+        } as UpdateProductDto);
+
+        expect(thrown.errorCode).toBe(
+          ErrorCodes.PROD_HAS_RESERVATIONS_001.code,
+        );
+        expect(thrown.getResponse().details).toEqual({
+          reserved_inventory_fields: ['track_inventory'],
+        });
+        expect(mockPrismaService.products.update).not.toHaveBeenCalled();
+      });
+
+      it('archivar desde Editar con reservas: sigue bloqueado', async () => {
+        const thrown = await rejection({
+          state: ProductState.ARCHIVED,
+        } as UpdateProductDto);
+
+        expect(thrown.errorCode).toBe(
+          ErrorCodes.PROD_HAS_RESERVATIONS_001.code,
+        );
+        expect(mockPrismaService.products.update).not.toHaveBeenCalled();
+      });
+
+      it('sin reservas activas el guardado sigue igual', async () => {
+        mockPrismaService.stock_reservations.findFirst.mockResolvedValue(null);
+
+        await service.update(1, { track_inventory: false } as UpdateProductDto);
+
+        // Solo cuentan las reservas activas de la fila base del producto.
+        expect(mockPrismaService.stock_reservations.findFirst).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: { product_id: 1, product_variant_id: null, status: 'active' },
+          }),
+        );
+        expect(mockPrismaService.products.update).toHaveBeenCalled();
+      });
+    });
+
     // QUI-754 review #1482 r3 P2-2: guardia optimista de los ajustes masivos.
     describe('expected_values (guardia optimista)', () => {
       const existing = {
