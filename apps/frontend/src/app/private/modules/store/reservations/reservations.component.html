@@ -204,6 +204,7 @@
             (bookingClicked)="onBookingClicked($event)"
             (bookingDropped)="onBookingDropped($event)"
             (createNew)="onCreateNew()"
+            (visibleRangeChange)="onCalendarVisibleRangeChange($event)"
           />
           <!-- Calendar Legend -->
           <div
@@ -347,8 +348,8 @@
   @defer (when isExportModalOpen()) {
     <app-report-export-modal
       [(isOpen)]="isExportModalOpen"
-      [defaultDateFrom]="dateFrom()"
-      [defaultDateTo]="dateTo()"
+      [defaultDateFrom]="exportDefaultRange().from"
+      [defaultDateTo]="exportDefaultRange().to"
     />
   }
 </div>

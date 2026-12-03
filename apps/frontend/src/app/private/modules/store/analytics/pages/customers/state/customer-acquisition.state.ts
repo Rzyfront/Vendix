@@ -1,37 +1,35 @@
 import { DateRangeFilter } from '../../../interfaces/analytics.interface';
 import { CustomerTrend } from '../../../interfaces/customers-analytics.interface';
 import { getDefaultStartDate, getDefaultEndDate } from '../../../../../../../shared/utils/date.util';
-import { AcquisitionChannel } from './customer-acquisition.actions';
+import {
+  AcquisitionChannelView,
+  AcquisitionSummaryView,
+} from './customer-acquisition.actions';
 
 export interface CustomerAcquisitionState {
-  newCustomers: number;
-  conversionRate: number;
-  acquisitionCost: number;
-  bestChannel: string;
+  summary: AcquisitionSummaryView | null;
   trends: CustomerTrend[];
-  channels: AcquisitionChannel[];
+  channels: AcquisitionChannelView[];
+  /** Cómo se derivó el canal (rótulo de aproximación que manda el backend). */
+  channelsNote: string;
   dateRange: DateRangeFilter;
   granularity: string;
-  loading: boolean;
   loadingTrends: boolean;
   loadingChannels: boolean;
   error: string | null;
 }
 
 export const initialCustomerAcquisitionState: CustomerAcquisitionState = {
-  newCustomers: 0,
-  conversionRate: 0,
-  acquisitionCost: 0,
-  bestChannel: 'Directo',
+  summary: null,
   trends: [],
   channels: [],
+  channelsNote: '',
   dateRange: {
     start_date: getDefaultStartDate(),
     end_date: getDefaultEndDate(),
     preset: 'thisMonth',
   },
   granularity: 'day',
-  loading: false,
   loadingTrends: false,
   loadingChannels: false,
   error: null,

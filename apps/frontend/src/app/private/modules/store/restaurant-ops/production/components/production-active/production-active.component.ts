@@ -33,6 +33,7 @@ import {
 import { formatStoreDateTime, storeToday } from '../../../../../../../shared/utils/date.util';
 import { ManufacturingOrdersService, injectPlantSession } from '../../../../manufacturing/services';
 import { groupCardsByPlant, plantOrderCountLabel } from '../../utils/production-plant-groups.util';
+import { openDialogOnce, productionErrorMessage } from '../../utils/production-action-guard.util';
 import { addDays, fullDate } from '../../../../scheduled-orders/utils/ymd.util';
 import {
   ProductionDayCard,
@@ -99,7 +100,10 @@ const NO_TIME_KEY = 'no-time';
     ProductionSessionBarComponent,
   ],
   template: `
-    <div class="w-full overflow-x-hidden">
+    <!-- pb-28: room under the last card for the floating Vex/Vexi button
+         (bottom-right, up to ~106px with its edge margin), so it never covers
+         the timer or the actions of the last card. -->
+    <div class="w-full overflow-x-hidden pb-28">
       <app-sticky-header
         title="Producción activa"
         subtitle="Inicia, cronometra y finaliza la producción del día"
@@ -296,7 +300,7 @@ const NO_TIME_KEY = 'no-time';
                               <app-button
                                 variant="primary"
                                 size="sm"
-                                [disabled]="busyKey() !== null"
+                                [disabled]="busyKey() !== null || dialogOpen()"
                                 [loading]="busyKey() === saleKey(card)"
                                 (clicked)="startCard(card)"
                               >
@@ -308,7 +312,7 @@ const NO_TIME_KEY = 'no-time';
                               <app-button
                                 variant="primary"
                                 size="sm"
-                                [disabled]="busyKey() !== null"
+                                [disabled]="busyKey() !== null || dialogOpen()"
                                 [loading]="busyKey() === saleKey(card)"
                                 (clicked)="completeCard(card)"
                               >
@@ -380,7 +384,7 @@ const NO_TIME_KEY = 'no-time';
                                   <button
                                     type="button"
                                     class="inline-flex h-8 items-center gap-1 rounded-[10px] px-2 text-xs font-medium text-primary hover:bg-primary/10 disabled:opacity-50"
-                                    [disabled]="busyKey() !== null"
+                                    [disabled]="busyKey() !== null || dialogOpen()"
                                     (click)="editEstimate(po)"
                                   >
                                     <app-icon name="edit-2" [size]="14"></app-icon>
@@ -399,7 +403,7 @@ const NO_TIME_KEY = 'no-time';
                                   <app-button
                                     variant="primary"
                                     size="sm"
-                                    [disabled]="busyKey() !== null"
+                                    [disabled]="busyKey() !== null || dialogOpen()"
                                     [loading]="busyKey() === orderKey(po)"
                                     (clicked)="startOrder(po)"
                                   >
@@ -411,7 +415,7 @@ const NO_TIME_KEY = 'no-time';
                                   <app-button
                                     variant="primary"
                                     size="sm"
-                                    [disabled]="busyKey() !== null"
+                                    [disabled]="busyKey() !== null || dialogOpen()"
                                     [loading]="busyKey() === orderKey(po)"
                                     (clicked)="startReleased(po)"
                                   >
@@ -423,7 +427,7 @@ const NO_TIME_KEY = 'no-time';
                                   <app-button
                                     variant="primary"
                                     size="sm"
-                                    [disabled]="busyKey() !== null"
+                                    [disabled]="busyKey() !== null || dialogOpen()"
                                     [loading]="busyKey() === orderKey(po)"
                                     (clicked)="completeOrder(po)"
                                   >
@@ -540,6 +544,8 @@ export class ProductionActiveComponent {
   readonly errorMessage = signal<string | null>(null);
   /** Key of the action in flight: `o-<orderId>` or `s-<saleOrderId>`. */
   readonly busyKey = signal<string | null>(null);
+  /** A confirm/prompt dialog is open: blocks a second one from a double click. */
+  readonly dialogOpen = signal(false);
 
   readonly detailId = signal<number | null>(null);
   readonly detailOpen = signal(false);
@@ -709,8 +715,8 @@ export class ProductionActiveComponent {
 
   // --- actions ---------------------------------------------------------------------
   async startOrder(po: ProductionDayOrder): Promise<void> {
-    if (this.busyKey() !== null) return;
-    const ok = await this.dialog.confirm({
+    if (this.isBlocked()) return;
+    const ok = await this.confirm({
       title: 'Iniciar producción',
       message: `¿Iniciar la producción de "${this.orderTitle(po)}"?`,
       confirmText: 'Iniciar',
@@ -722,8 +728,8 @@ export class ProductionActiveComponent {
 
   /** Planta: a `released` manufacturing order starts with the manufacturing endpoint. */
   async startReleased(po: ProductionDayOrder): Promise<void> {
-    if (this.busyKey() !== null) return;
-    const ok = await this.dialog.confirm({
+    if (this.isBlocked()) return;
+    const ok = await this.confirm({
       title: 'Iniciar producción',
       message: `¿Iniciar la producción de "${this.orderTitle(po)}"?`,
       confirmText: 'Iniciar',
@@ -734,7 +740,7 @@ export class ProductionActiveComponent {
   }
 
   async completeOrder(po: ProductionDayOrder): Promise<void> {
-    if (this.busyKey() !== null) return;
+    if (this.isBlocked()) return;
     if (finishesInPlanta(po.status)) {
       void this.router.navigate([PLANTA_ORDER_DETAIL_BASE, po.id]);
       return;
@@ -745,7 +751,7 @@ export class ProductionActiveComponent {
       this.openDetail(po);
       return;
     }
-    const ok = await this.dialog.confirm({
+    const ok = await this.confirm({
       title: `Finalizar producción de ${this.orderTitle(po)}`,
       message: `Se registrará lo producido (${this.qty(po.planned_qty)}) y quedará reservado para el pedido.`,
       confirmText: 'Finalizar',
@@ -761,8 +767,8 @@ export class ProductionActiveComponent {
   }
 
   async startCard(card: ProductionDayCard): Promise<void> {
-    if (this.busyKey() !== null || card.order_id == null) return;
-    const ok = await this.dialog.confirm({
+    if (this.isBlocked() || card.order_id == null) return;
+    const ok = await this.confirm({
       title: 'Iniciar el pedido',
       message: `¿Iniciar la producción de todos los productos del ${this.cardTitle(card).toLowerCase()}?`,
       confirmText: 'Iniciar todo',
@@ -773,8 +779,8 @@ export class ProductionActiveComponent {
   }
 
   async completeCard(card: ProductionDayCard): Promise<void> {
-    if (this.busyKey() !== null || card.order_id == null) return;
-    const ok = await this.dialog.confirm({
+    if (this.isBlocked() || card.order_id == null) return;
+    const ok = await this.confirm({
       title: 'Finalizar el pedido',
       message: `Se registrará lo producido de todos los productos en curso del ${this.cardTitle(card).toLowerCase()} y quedará reservado para el pedido.`,
       confirmText: 'Finalizar todo',
@@ -804,8 +810,8 @@ export class ProductionActiveComponent {
   }
 
   async editEstimate(po: ProductionDayOrder): Promise<void> {
-    if (this.busyKey() !== null) return;
-    const value = await this.dialog.prompt({
+    if (this.isBlocked()) return;
+    const value = await openDialogOnce(this.dialogOpen, () => this.dialog.prompt({
       title: `Tiempo estimado de ${this.orderTitle(po)}`,
       message:
         'Minutos que debería tardar esta orden. Déjalo vacío para usar el tiempo de preparación del producto.',
@@ -814,7 +820,7 @@ export class ProductionActiveComponent {
       confirmText: 'Guardar',
       cancelText: 'Cancelar',
       inputType: 'number',
-    });
+    }));
     if (value === undefined || value === null) return;
     const text = String(value).trim();
     let minutes: number | null = null;
@@ -834,9 +840,17 @@ export class ProductionActiveComponent {
       },
       error: (err: unknown) => {
         this.busyKey.set(null);
-        this.toast.error(typeof err === 'string' ? err : 'Error al guardar el tiempo estimado');
+        this.toast.error(productionErrorMessage(err, 'Error al guardar el tiempo estimado'));
       },
     });
+  }
+
+  private isBlocked(): boolean {
+    return this.busyKey() !== null || this.dialogOpen();
+  }
+
+  private confirm(options: Parameters<DialogService['confirm']>[0]): Promise<boolean | null> {
+    return openDialogOnce(this.dialogOpen, () => this.dialog.confirm(options));
   }
 
   private run(
@@ -856,7 +870,7 @@ export class ProductionActiveComponent {
       },
       error: (err: unknown) => {
         this.busyKey.set(null);
-        this.toast.error(typeof err === 'string' ? err : errorMessage);
+        this.toast.error(productionErrorMessage(err, errorMessage));
         this.reload();
       },
     });
@@ -885,7 +899,7 @@ export class ProductionActiveComponent {
       },
       error: (err: unknown) => {
         this.busyKey.set(null);
-        this.toast.error(typeof err === 'string' ? err : 'Error al mover las órdenes del pedido');
+        this.toast.error(productionErrorMessage(err, 'Error al mover las órdenes del pedido'));
         this.reload();
       },
     });

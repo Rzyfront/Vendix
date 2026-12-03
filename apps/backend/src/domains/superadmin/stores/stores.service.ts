@@ -150,6 +150,7 @@ export class StoresService {
       store_type,
       industries,
       include_non_production,
+      is_active,
     } = query;
     const skip = (page - 1) * Number(limit);
 
@@ -168,6 +169,11 @@ export class StoresService {
 
     if (store_type) {
       where.store_type = store_type;
+    }
+
+    // QUI-742: «Activo»/«Inactivo» del listado. Omitido (= «Todos») no filtra.
+    if (is_active !== undefined) {
+      where.is_active = is_active;
     }
 
     // OR semantics: a store matches if it has at least one of the

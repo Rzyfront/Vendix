@@ -53,8 +53,13 @@ import {
 import { PosSaleUnitService } from '../services/pos-sale-unit.service';
 import { scheduledLineTimeLabel } from '../../reservations/utils/service-duration.util';
 import {
+  countSaleUnitsToStock,
   formatSaleQuantity,
-  isSaleUnitLine as isLineCapturedInSaleUnit,
+  isCountSaleUnitLine as isCountSaleUnitCartLine,
+  isWholeSaleUnitCount as isWholeSaleUnitCountLine,
+  isMeasurableLine as isMeasurableUnitLine,
+  resolveCountSaleUnitFactor,
+  resolveSaleQuantity,
   WeighedAs,
 } from '../utils/line-units.util';
 import {
@@ -564,7 +569,7 @@ import {
                             class="text-blue-400"
                           ></app-icon>
                         </button>
-                      } @else if (isSaleUnitLine(item)) {
+                      } @else if (isMeasurableLine(item)) {
                         <button
                           type="button"
                           (click)="editSaleQuantity(item)"
@@ -584,6 +589,60 @@ import {
                             saleQuantityLabel(item)
                           }}</span>
                         </button>
+                      } @else if (isCountSaleUnitLine(item)) {
+                        <!-- QUI-1080 r3 (28A): caja/docena SIEMPRE en su unidad de venta.
+                             El +/- suma o resta UNA (una docena = 12 piezas); la línea
+                             dice "2 docena" como el cobro, la pre-cuenta y el tiquete. -->
+                        <div class="flex flex-col gap-0.5">
+                          <!-- QUI-1080 r4 (29A): al lado del +/- vuelve el botón que reedita la
+                               línea (cantidad exacta o cambio de unidad, docena → und). -->
+                          <div class="flex items-center gap-1.5">
+                            <div class="cart-stepper-sm">
+                              @if (isWholeSaleUnitCount(item)) {
+                                <app-quantity-control
+                                  [value]="saleUnitCount(item)"
+                                  [min]="1"
+                                  [max]="getSaleUnitMax(item)"
+                                  [editable]="true"
+                                  [size]="'sm'"
+                                  (valueChange)="updateSaleUnitCount(item, $event)"
+                                  (valueClamped)="onSaleUnitClamped(item, $event)"
+                                ></app-quantity-control>
+                              } @else {
+                                <!-- QUI-1080 r4 (P2.1): 30 piezas no son docenas enteras; el
+                                     stepper va en piezas, de a 1, sin decimales ni fracción
+                                     arrastrada. Al llegar a 36 vuelve a contar docenas. -->
+                                <app-quantity-control
+                                  [value]="item.quantity"
+                                  [min]="1"
+                                  [max]="getQuantityMax(item)"
+                                  [editable]="true"
+                                  [size]="'sm'"
+                                  (valueChange)="updateQuantity(item.id, $event)"
+                                  (valueClamped)="onQuantityClamped(item, $event)"
+                                ></app-quantity-control>
+                              }
+                            </div>
+                            <button
+                              type="button"
+                              (click)="editSaleQuantity(item)"
+                              class="flex h-7 w-7 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 transition-colors hover:border-blue-300 hover:bg-blue-100 cursor-pointer"
+                              title="Cambiar cantidad o unidad"
+                              aria-label="Cambiar cantidad o unidad"
+                              data-testid="cart-sale-unit-edit"
+                            >
+                              <app-icon name="edit" [size]="14" class="text-blue-600"></app-icon>
+                            </button>
+                          </div>
+                          <span
+                            class="text-[10px] font-medium text-blue-700 leading-none"
+                            data-testid="cart-sale-unit-quantity"
+                            >{{ saleQuantityLabel(item) }}</span
+                          >
+                          @if (getOversellWarning(item); as warning) {
+                            <span class="text-[10px] font-medium text-amber-700" role="status">{{ warning }}</span>
+                          }
+                        </div>
                       } @else if (isBookedLine(item)) {
                         <!-- A booked service is one reservation: fixed quantity, no +/- -->
                         <span
@@ -2128,9 +2187,52 @@ export class PosCartModalComponent {
     return priced ? '/' + priced : '';
   }
 
-  /** `true` cuando la línea se capturó en una unidad de venta ≠ unidad mínima. */
-  isSaleUnitLine(item: CartItem): boolean {
-    return isLineCapturedInSaleUnit(item);
+  /**
+   * QUI-1080 ronda 2 (15A) — solo las líneas medibles (peso, longitud,
+   * volumen) muestran el botón con la unidad; las de unidad (caja, docena,
+   * und) conservan los botones +/-.
+   */
+  isMeasurableLine(item: CartItem): boolean {
+    return isMeasurableUnitLine(item);
+  }
+
+  /**
+   * QUI-1080 ronda 3 (28A) — caja/docena: el stepper cuenta unidades de
+   * venta (docenas), no piezas. `quantity` sigue en piezas.
+   */
+  isCountSaleUnitLine(item: CartItem): boolean {
+    return isCountSaleUnitCartLine(item);
+  }
+
+  /** QUI-1080 r4 (P2.1) — `false` con 30 piezas: el stepper va en piezas. */
+  isWholeSaleUnitCount(item: CartItem): boolean {
+    return isWholeSaleUnitCountLine(item);
+  }
+
+  /** Lo que marca el stepper de una caja/docena: 24 piezas = 2 docenas. */
+  saleUnitCount(item: CartItem): number {
+    return resolveSaleQuantity(item);
+  }
+
+  /** Tope del stepper en unidades de venta: el de piezas dividido por el factor. */
+  getSaleUnitMax(item: CartItem): number | null {
+    const max = this.getQuantityMax(item);
+    return max == null
+      ? null
+      : Math.floor(max / resolveCountSaleUnitFactor(item));
+  }
+
+  /** +/- o digitado en docenas → piezas, que es lo que guarda `quantity`. */
+  updateSaleUnitCount(item: CartItem, saleUnits: number): void {
+    this.updateQuantity(item.id, countSaleUnitsToStock(item, saleUnits));
+  }
+
+  /** El aviso de tope habla en piezas, como el inventario. */
+  onSaleUnitClamped(item: CartItem, event: QuantityClampEvent): void {
+    this.onQuantityClamped(item, {
+      ...event,
+      limit: event.limit * resolveCountSaleUnitFactor(item),
+    });
   }
 
   /** "3 m" / "2,35 kg": la cantidad tal como la capturó el cajero. */

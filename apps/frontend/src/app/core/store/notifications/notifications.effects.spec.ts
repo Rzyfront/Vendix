@@ -143,6 +143,22 @@ describe('NotificationsEffects (demo hotel/canchas S14, S15)', () => {
     }
   });
 
+  it('does not request nor poll store notifications in the partner app', () => {
+    appType = 'API_PARTNER_ADMIN';
+    expect(afterLogin()).toEqual([NotificationsActions.disconnectSse()]);
+
+    jasmine.clock().install();
+    try {
+      const emitted: Action[] = [];
+      const sub = effects.poll$.subscribe((a) => emitted.push(a));
+      jasmine.clock().tick(35_000);
+      expect(emitted).toEqual([]);
+      sub.unsubscribe();
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
   it('keeps loading notifications and the stream in the admin and the ecommerce', () => {
     for (const app of ['STORE_ADMIN', 'STORE_ECOMMERCE']) {
       appType = app;

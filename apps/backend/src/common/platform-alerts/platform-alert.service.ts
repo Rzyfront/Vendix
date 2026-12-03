@@ -79,6 +79,15 @@ const PLAN_LIMIT_NOTIFIED_KEY_PREFIX = 'monitor:plan-limit:notified:';
 const PLAN_LIMIT_NOTIFIED_TTL_SECONDS = 40 * 24 * 60 * 60;
 const SWEEP_BATCH = 100;
 const PLAN_LIMIT_ERROR_TYPES = Object.keys(PLAN_LIMIT_CODES);
+/**
+ * Fuentes de condición persistente: el episodio no se cierra por silencio
+ * (`auto_quiet`). La facturación de suscripciones de la plataforma (`fiscal`)
+ * avisa de una venta pagada sin factura o de una entidad fiscal inconsistente;
+ * eso no se arregla solo porque deje de repetirse. Mientras siga la condición
+ * queda una sola alerta y un solo ticket; se cierra a mano o al cerrar el
+ * ticket.
+ */
+const PERSISTENT_CONDITION_SOURCES = ['fiscal'];
 
 const SEVERITY_RANK: Record<PlatformAlertSeverity, number> = {
   info: 0,
@@ -494,6 +503,7 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
         status: 'open',
         last_seen_at: { lt: cutoff },
         error_type: { notIn: PLAN_LIMIT_ERROR_TYPES },
+        source: { notIn: PERSISTENT_CONDITION_SOURCES },
       },
       select: { id: true },
       orderBy: { last_seen_at: 'asc' },

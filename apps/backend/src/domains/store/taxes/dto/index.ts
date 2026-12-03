@@ -175,27 +175,12 @@ export class TaxCategoryQueryDto {
   status?: TaxStatus;
 
   @IsOptional()
-  @Transform(({ value }) => value === 'true')
-  @IsBoolean()
-  is_inclusive?: boolean;
-
-  @IsOptional()
-  @Transform(({ value }) => value === 'true')
-  @IsBoolean()
-  is_compound?: boolean;
-
-  @IsOptional()
   @IsString()
   sort_by?: string = 'sort_order';
 
   @IsOptional()
   @IsString()
   sort_order?: 'asc' | 'desc' = 'asc';
-
-  @IsOptional()
-  @Transform(({ value }) => value === 'true')
-  @IsBoolean()
-  include_inactive?: boolean = false;
 }
 
 // Seed Default Taxes DTO

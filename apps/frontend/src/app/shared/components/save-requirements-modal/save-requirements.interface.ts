@@ -5,6 +5,8 @@ export type SaveRequirementSeverity = 'required' | 'blocker';
  * - `focus` / `scroll`: enfocar o desplazar hasta un campo del formulario de
  *   producto (`target` = control name o id del elemento).
  * - `release-reservations`: accion especifica de productos (liberar reservas).
+ * - `retry-reservations`: accion especifica de productos (reintentar la carga
+ *   del detalle de reservas cuando fallo).
  * - `navigate`: navegar a un paso del wizard fiscal (o a una ruta). `target` es
  *   el id del paso o la ruta destino.
  */
@@ -12,6 +14,7 @@ export type SaveRequirementActionKind =
   | 'focus'
   | 'scroll'
   | 'release-reservations'
+  | 'retry-reservations'
   | 'navigate';
 
 export interface SaveRequirementAction {

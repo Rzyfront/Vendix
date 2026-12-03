@@ -18,6 +18,7 @@ import {
   resolveVendixProcessRole,
 } from './app.module';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { setupApiV1FiscalDocs } from './domains/api-v1/openapi/api-v1-openapi';
 import { AllExceptionsFilter } from '@common/filters/http-exception.filter';
 import { PlatformAlertService } from './common/platform-alerts/platform-alert.service';
 import { DomainConfigService } from '@common/config/domain.config';
@@ -31,6 +32,7 @@ import {
 } from './domains/public/pwa/public-pwa.service';
 import { isPwaIconVariant } from '@common/config/image-presets';
 import { resolveTenantHostname } from '@common/utils/tenant-hostname.util';
+import { buildHealthPayload } from './common/health/health-payload.util';
 import {
   extractClientIp,
   resolveTrustProxySetting,
@@ -44,7 +46,6 @@ import {
 } from '@common/validators/bulk-validation.util';
 import { json, urlencoded } from 'express';
 import { requestIdMiddleware } from '@common/middleware/request-id.middleware';
-import * as v8 from 'v8';
 import { Server } from 'http';
 
 /**
@@ -481,6 +482,9 @@ async function bootstrapApi(role: VendixProcessRole) {
       .build();
     const document = SwaggerModule.createDocument(app, config);
     SwaggerModule.setup('api-docs', app, document);
+    // Public reference of the invoicing API for partners' developers (P13):
+    // separate document, only /v1 invoices and notes.
+    setupApiV1FiscalDocs(app);
   }
 
   // SEO routes (must be registered before global prefix)
@@ -650,31 +654,25 @@ async function bootstrapApi(role: VendixProcessRole) {
     });
   });
 
-  // Health check endpoint
+  // Health check endpoint (QUI-1050).
+  //
+  // Público: solo `status`. Antes devolvía memoria, uptime, versión e IP del
+  // cliente sin autenticación, así que cualquiera podía sondear la carga del
+  // servidor. Los health checks de despliegue solo miran el 200, de modo que
+  // este cuerpo mínimo no los afecta.
+  //
+  // Detalle: mismo endpoint con `?detail=1` y la cabecera `x-health-token`
+  // igual a `HEALTH_DETAILS_TOKEN` (variable de entorno). Sin la variable o con
+  // un token distinto se responde el cuerpo mínimo, nunca un 401 que revele que
+  // existe un modo detallado.
   app.getHttpAdapter().get('/api/health', (req, res) => {
-    const mem = process.memoryUsage();
-    const heapStats = v8.getHeapStatistics();
-    res.status(200).json({
-      status: 'ok',
-      timestamp: new Date().toISOString(),
-      uptime: process.uptime(),
-      memory: {
-        rss: mem.rss,
-        heapTotal: heapStats.heap_size_limit,
-        heapUsed: mem.heapUsed,
-        external: mem.external,
-        arrayBuffers: mem.arrayBuffers,
-      },
-      version: process.env.npm_package_version || '1.0.0',
-      // Sonda de `TRUST_PROXY_HOPS`. Un `curl https://api.vendix.com/api/health`
-      // desde fuera debe devolver la IP pública de quien llama; si devuelve una
-      // IP privada (10.x, 172.x) el número de saltos se quedó corto y los rate
-      // limits están agrupando clientes, y si devuelve algo que el llamante
-      // pueda elegir vía cabecera, se pasó y son falsificables. Sólo se ve la
-      // propia IP, así que no filtra nada de terceros.
-      client_ip: extractClientIp(req as any),
-      trust_proxy_hops: trustProxyHops,
-    });
+    res.status(200).json(
+      buildHealthPayload(req as any, {
+        token: process.env.HEALTH_DETAILS_TOKEN,
+        clientIp: extractClientIp(req as any),
+        trustProxyHops,
+      }),
+    );
   });
 
   const prismaService = app.get(GlobalPrismaService);

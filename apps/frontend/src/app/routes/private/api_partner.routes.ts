@@ -1,0 +1,69 @@
+import { Routes } from '@angular/router';
+import { AuthGuard } from '../../core/guards/auth.guard';
+import { onboardingGuard } from '../../core/guards/onboarding.guard';
+import { ADMIN_LAYOUT_CONFIG_KEY } from '../../private/layouts/organization-admin/organization-admin-layout.component';
+import { API_PARTNER_LAYOUT } from '../../private/modules/api-partner/api-partner-layout.config';
+
+/**
+ * Partner app of Vendix Factura API (app_type API_PARTNER_ADMIN, S18).
+ * Referenced by `AppConfigService.resolvePrivateRoutes`.
+ *
+ * Built on the organization panel (I4): same `OrganizationAdminLayoutComponent`
+ * and guards, with the partner menu passed through the route `data`. Lives on
+ * `/admin` in vendix.com like the other panels (P24 = A): the app is chosen by
+ * the user environment, not by the domain. The backend only grants this app
+ * to `API_PARTNER` organizations and keeps them out of every other app (S14).
+ */
+export const apiPartnerRoutes: Routes = [
+  {
+    path: 'admin',
+    loadComponent: () =>
+      import(
+        '../../private/layouts/organization-admin/organization-admin-layout.component'
+      ).then((c) => c.OrganizationAdminLayoutComponent),
+    data: { [ADMIN_LAYOUT_CONFIG_KEY]: API_PARTNER_LAYOUT },
+    canActivate: [AuthGuard, onboardingGuard],
+    canActivateChild: [onboardingGuard],
+    children: [
+      { path: '', pathMatch: 'full', redirectTo: 'merchants' },
+      // Shared landing of every admin app (env switch, auth guard fallback).
+      { path: 'dashboard', redirectTo: 'merchants' },
+      {
+        path: 'onboarding',
+        loadComponent: () =>
+          import('../../private/pages/onboarding/onboarding-page.component').then(
+            (m) => m.OnboardingPageComponent,
+          ),
+      },
+      {
+        path: 'merchants',
+        loadComponent: () =>
+          import(
+            '../../shared/components/under-construction/under-construction.component'
+          ).then((c) => c.UnderConstructionComponent),
+      },
+      {
+        path: 'keys',
+        loadComponent: () =>
+          import(
+            '../../shared/components/under-construction/under-construction.component'
+          ).then((c) => c.UnderConstructionComponent),
+      },
+      {
+        path: 'documents',
+        loadComponent: () =>
+          import(
+            '../../shared/components/under-construction/under-construction.component'
+          ).then((c) => c.UnderConstructionComponent),
+      },
+      {
+        path: 'account',
+        loadComponent: () =>
+          import(
+            '../../private/modules/api-partner/account/partner-account.component'
+          ).then((c) => c.PartnerAccountComponent),
+      },
+      { path: '**', redirectTo: 'merchants' },
+    ],
+  },
+];

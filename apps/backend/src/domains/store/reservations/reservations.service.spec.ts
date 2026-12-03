@@ -315,6 +315,8 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
     const txBookings: any[] = [];
 
     const prisma: any = {
+      // QUI-1068: create() reads the store timezone; null falls back to the default.
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn(async (callback: any) => {
         // Run the callback with a `tx` proxy that re-uses the same prisma
         // methods. When the callback throws, we leave `txBookings` empty
@@ -512,7 +514,7 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
   const baseDto: any = {
     customer_id: 1,
     product_id: 100,
-    date: '2026-09-01',
+    date: '2099-09-01',
     start_time: '10:00',
     end_time: '11:00',
     channel: 'pos' as const,
@@ -607,7 +609,7 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
       const result: any = await ctx.service.create({ ...dtoWithoutTime });
       expect(ctx.bookings).toHaveLength(1);
       expect(ctx.bookings[0]).toMatchObject({ start_time: '08:00', end_time: '08:00' });
-      expect(new Date(ctx.bookings[0].end_date).toISOString().slice(0, 10)).toBe('2026-09-03');
+      expect(new Date(ctx.bookings[0].end_date).toISOString().slice(0, 10)).toBe('2099-09-03');
       expect(result.product.service_arrival_time).toBe('08:00');
     });
 
@@ -616,7 +618,7 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
       ctx.products[0] = { ...twoDays, service_arrival_time: null };
       await ctx.service.create({ ...dtoWithoutTime });
       expect(ctx.bookings[0]).toMatchObject({ start_time: '00:00', end_time: '00:00' });
-      expect(new Date(ctx.bookings[0].end_date).toISOString().slice(0, 10)).toBe('2026-09-03');
+      expect(new Date(ctx.bookings[0].end_date).toISOString().slice(0, 10)).toBe('2099-09-03');
     });
 
     it('T1: en el canal online la hora recibida (00:00–23:59) se normaliza a días completos', async () => {
@@ -624,7 +626,7 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
       ctx.products[0] = { ...twoDays, service_arrival_time: null };
       await ctx.service.create({ ...baseDto, start_time: '00:00', end_time: '23:59', channel: 'ecommerce' as any });
       expect(ctx.bookings[0]).toMatchObject({ start_time: '00:00', end_time: '00:00' });
-      expect(new Date(ctx.bookings[0].end_date).toISOString().slice(0, 10)).toBe('2026-09-03');
+      expect(new Date(ctx.bookings[0].end_date).toISOString().slice(0, 10)).toBe('2099-09-03');
     });
 
     it('T1: en POS/panel la hora que se manda se respeta (B6 sin cambios)', async () => {
@@ -652,7 +654,7 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
       };
       await ctx.service.create({ ...baseDto, provider_id: 5, start_time: '09:00', end_time: '09:00' });
       expect(ctx.availabilityService.isSlotAvailable).toHaveBeenCalled();
-      expect(ctx.availabilityService.isSlotAvailable.mock.calls[0].slice(1, 3)).toEqual(['2026-09-01', '09:00']);
+      expect(ctx.availabilityService.isSlotAvailable.mock.calls[0].slice(1, 3)).toEqual(['2099-09-01', '09:00']);
       expect(ctx.bookings[0]).toMatchObject({ start_time: '09:00' });
     });
 
@@ -718,7 +720,7 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
       return {
         resolveBooking: jest.fn(async (_product: any, input: any) => ({
           date: input.date,
-          endDate: '2026-09-02',
+          endDate: '2099-09-02',
           departureId: input.departure_id,
           paxAdults: input.pax_adults ?? 1,
           paxChildren: 0,
@@ -756,7 +758,7 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
     await ctx.service.create({ ...baseDto, start_time: '23:00', end_time: '01:00' });
 
     expect(ctx.bookings[0].end_time).toBe('01:00');
-    expect(ctx.bookings[0].end_date).toEqual(new Date('2026-09-02'));
+    expect(ctx.bookings[0].end_date).toEqual(new Date('2099-09-02'));
     expect(ctx.bookings[0].is_open_ended).toBe(false);
   });
 
@@ -1423,6 +1425,8 @@ describe('ReservationsService — station deposits', () => {
       ...options.booking,
     };
     const prisma: any = {
+      // QUI-1068: create() reads the store timezone; null falls back to the default.
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       products: { findFirst: jest.fn().mockResolvedValue(options.product ?? stationProduct) },
       bookings: {
         findFirst: jest.fn(({ where }: any) => Promise.resolve(where?.booking_number ? null : { ...row })),
@@ -2103,7 +2107,10 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
       bookings: bookingsDelegate,
       products: { findFirst: jest.fn(({ where }: any) => Promise.resolve(products.find((p) => p.id === where.id) ?? null)) },
       tables: { updateMany: jest.fn() },
-      store_settings: { findUnique: jest.fn().mockResolvedValue(null) },
+      store_settings: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }),
+      },
       booking_reschedule_requests: {
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn(({ data }: any) => Promise.resolve({ id: 1, ...data })),
@@ -2202,6 +2209,53 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
       errorCode: 'SERVICE_BOOKING_END_DATE_001',
     });
     expect(bookings).toHaveLength(0);
+  });
+
+  describe('QUI-1068: no se reserva en una fecha anterior a hoy en la zona de la tienda', () => {
+    afterEach(() => jest.useRealTimers());
+    // 2026-11-26 21:00 in America/Bogota (UTC-5) = 2026-11-27 02:00 UTC.
+    const bogotaNight = new Date('2026-11-27T02:00:00Z');
+
+    it('rechaza una fecha de ayer y no crea orden ni reserva', async () => {
+      jest.useFakeTimers({ now: new Date('2026-11-26T15:00:00Z'), doNotFake: ['nextTick', 'setImmediate'] });
+      const { service, bookings, ordersService } = build();
+      await expect(service.create({ ...hourlyDto, date: '2026-11-25' })).rejects.toMatchObject({
+        errorCode: 'SERVICE_BOOKING_PAST_DATE_001',
+      });
+      expect(ordersService.create).not.toHaveBeenCalled();
+      expect(bookings).toHaveLength(0);
+    });
+
+    it('acepta la fecha de hoy aunque la hora ya haya pasado', async () => {
+      jest.useFakeTimers({ now: new Date('2026-11-26T15:00:00Z'), doNotFake: ['nextTick', 'setImmediate'] });
+      const { service, bookings } = build();
+      await service.create({ ...hourlyDto, date: '2026-11-26', start_time: '08:00', end_time: '09:00' });
+      expect(bookings).toHaveLength(1);
+    });
+
+    it('el borde es el día de la tienda, no el de UTC', async () => {
+      jest.useFakeTimers({ now: bogotaNight, doNotFake: ['nextTick', 'setImmediate'] });
+      const { service, bookings } = build();
+      await service.create({ ...hourlyDto, date: '2026-11-26T00:00:00.000Z' });
+      expect(bookings).toHaveLength(1);
+      await expect(service.create({ ...hourlyDto, date: '2026-11-25' })).rejects.toMatchObject({
+        errorCode: 'SERVICE_BOOKING_PAST_DATE_001',
+      });
+    });
+
+    it('rechaza también con skip_availability_check y en un plan de varios días', async () => {
+      jest.useFakeTimers({ now: bogotaNight, doNotFake: ['nextTick', 'setImmediate'] });
+      const { service, bookings, ordersService, servicePlans } = build();
+      await expect(
+        service.create({ ...hourlyDto, date: '2026-11-25', skip_availability_check: true }),
+      ).rejects.toMatchObject({ errorCode: 'SERVICE_BOOKING_PAST_DATE_001' });
+      await expect(
+        service.create({ ...planDto, date: '2026-11-20', end_date: '2026-11-22', skip_availability_check: true }),
+      ).rejects.toMatchObject({ errorCode: 'SERVICE_BOOKING_PAST_DATE_001' });
+      expect(servicePlans.reserveSeatsInTx).not.toHaveBeenCalled();
+      expect(ordersService.create).not.toHaveBeenCalled();
+      expect(bookings).toHaveLength(0);
+    });
   });
 
   it('un plan guarda regreso, salida y grupo, toma cupos en la transacción y cobra el precio del paquete', async () => {

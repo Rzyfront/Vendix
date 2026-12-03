@@ -493,6 +493,9 @@
                   <span class="product-qty"
                     >{{ item.weight }} {{ item.weight_unit || 'kg' }}</span
                   >
+                } @else if (isSaleUnitLine(item)) {
+                  <!-- QUI-1080: la misma unidad que el carrito ("300 g"). -->
+                  <span class="product-qty">{{ saleQuantityLabel(item) }}</span>
                 } @else if (item.is_package_unit && (item.units_per_package ?? 0) > 1) {
                   <span class="product-qty"
                     >{{ item.quantity }} {{ item.quantity === 1 ? 'paq.' : 'paqs.' }} =
@@ -523,7 +526,7 @@
             </div>
             <div class="summary-row">
               <span>Cantidad</span>
-              <span class="summary-value">{{ cartState()?.summary?.totalItems || 0 }}</span>
+              <span class="summary-value">{{ summaryQuantity() }}</span>
             </div>
             <div class="summary-row">
               <span>Subtotal</span>

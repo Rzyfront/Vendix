@@ -5,6 +5,7 @@ import { Observable } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import type { TenantAgentStatus } from '../pages/agents/tenant-agent-status.interface';
 import type {
+  OrganizationStores,
   TenantApiResponse,
   TenantDirectoryQuery,
   TenantDirectoryRow,
@@ -63,6 +64,18 @@ export class SuperadminTenantApiService {
   ): Observable<TenantApiResponse<TenantProfile>> {
     return this.http.get<TenantApiResponse<TenantProfile>>(
       `${this.base}/${scope}/${tenantId}/profile`,
+    );
+  }
+
+  /**
+   * Tiendas de una organización (pestaña «Tiendas»): NIT, suscripción y DIAN
+   * por tipo de documento, y si la organización es «Aliado API».
+   */
+  getOrganizationStores(
+    organizationId: number,
+  ): Observable<TenantApiResponse<OrganizationStores>> {
+    return this.http.get<TenantApiResponse<OrganizationStores>>(
+      `${environment.apiUrl}/superadmin/organizations/${organizationId}/stores`,
     );
   }
 

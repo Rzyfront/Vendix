@@ -66,6 +66,25 @@ export interface ReportDefinition {
   stats?: ReportStatField[];
   serverPagination?: boolean;
   dataFilters?: ReportDataFilter[];
+  /**
+   * Subconjunto (y orden) de `columns` para la tabla en pantalla. El XLSX lo
+   * genera el backend con TODAS sus columnas; esto solo reduce el preview.
+   * Si no se declara, la pantalla muestra todas las columnas.
+   */
+  previewColumns?: string[];
+  /**
+   * TTL de la caché de datos del reporte en ms. Para consultas pesadas
+   * (p. ej. arqueo de caja). Si no se declara, aplica el TTL global (30 s).
+   */
+  cacheTtlMs?: number;
+}
+
+/** Total del footer del preview: una columna con `footer` y su valor del rango. */
+export interface ReportFooterTotal {
+  key: string;
+  header: string;
+  type: ReportColumn['type'];
+  value: number;
 }
 
 export interface ReportAdaptedData {

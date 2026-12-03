@@ -572,4 +572,94 @@ describe('PosTicketService — sección Crédito legacy (QUI-979)', () => {
     expect(html).not.toContain('CRÉDITO');
     expect(html).toContain('TOTAL:');
   });
+  // QUI-1080 — una carne de $25.000/kg pesada en gramos salía «300 | $25.000»:
+  // la cantidad en g y el precio por kg sin decir ninguna de las dos unidades.
+  it('QUI-1080: línea pesada en g con precio por kg dice «300 g» y «/kg»', async () => {
+    const html = await createRenderService().generateTicketHTML(
+      baseTicket({
+        items: [
+          {
+            id: 1,
+            name: 'Carne de res',
+            quantity: 300,
+            unitPrice: 25000,
+            totalPrice: 7500,
+            saleUnitCode: 'g',
+            saleQuantity: 300,
+            priceUnitCode: 'kg',
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain('>300 g<');
+    expect(html).toContain('$25.000/kg');
+    expect(html).not.toContain('$25.000/g');
+    expect(html).toContain('$7.500');
+  });
+
+  it('QUI-1080: sin priceUnitCode explícito no hay sufijo (no cae a la unidad de venta)', async () => {
+    const html = await createRenderService().generateTicketHTML(
+      baseTicket({
+        items: [
+          {
+            id: 1,
+            name: 'Carne de res',
+            quantity: 300,
+            unitPrice: 25000,
+            totalPrice: 7500,
+            saleUnitCode: 'g',
+            saleQuantity: 300,
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain('>300 g<');
+    expect(html).toContain('>$25.000</td>');
+    expect(html).not.toContain('/g');
+  });
+
+  it('QUI-1080 r3 (28A): 2 docenas se imprimen «2 docena», con el total de 24 piezas', async () => {
+    const html = await createRenderService().generateTicketHTML(
+      baseTicket({
+        items: [
+          {
+            id: 3,
+            name: 'Huevos',
+            quantity: 24,
+            unitPrice: 500,
+            totalPrice: 12000,
+            saleUnitCode: 'docena',
+            saleQuantity: 2,
+            priceUnitCode: 'und',
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain('>2 docena<');
+    expect(html).not.toContain('>24<');
+    expect(html).toContain('$12.000');
+  });
+
+  it('QUI-1080: la línea por unidad sale igual que antes (solo el número, sin sufijo)', async () => {
+    const html = await createRenderService().generateTicketHTML(
+      baseTicket({
+        items: [
+          {
+            id: 2,
+            name: 'Gaseosa',
+            quantity: 2,
+            unitPrice: 3000,
+            totalPrice: 6000,
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain('>2</td>');
+    expect(html).toContain('>$3.000</td>');
+    expect(html).toContain('>$6.000</td>');
+  });
 });

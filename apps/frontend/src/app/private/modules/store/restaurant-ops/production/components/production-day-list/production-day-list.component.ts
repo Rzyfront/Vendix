@@ -53,6 +53,7 @@ import { groupCardsByPlant, plantOrderCountLabel } from '../../utils/production-
 import { ProductionOrderDetailModalComponent } from '../production-order-detail/production-order-detail-modal.component';
 import { ProductionDaySuppliesComponent } from '../production-day-supplies/production-day-supplies.component';
 import { ProductionSessionBarComponent } from '../production-session-bar/production-session-bar.component';
+import { openDialogOnce, productionErrorMessage } from '../../utils/production-action-guard.util';
 
 /** One hour block of the vertical timeline. */
 interface HourGroup {
@@ -320,7 +321,7 @@ const NO_TIME_KEY = 'no-time';
                                     <app-button
                                       variant="primary"
                                       size="sm"
-                                      [disabled]="processingId() !== null"
+                                      [disabled]="processingId() !== null || dialogOpen()"
                                       [loading]="processingId() === po.id"
                                       (clicked)="startOrder(po)"
                                     >
@@ -332,7 +333,7 @@ const NO_TIME_KEY = 'no-time';
                                     <app-button
                                       variant="primary"
                                       size="sm"
-                                      [disabled]="processingId() !== null"
+                                      [disabled]="processingId() !== null || dialogOpen()"
                                       [loading]="processingId() === po.id"
                                       (clicked)="completeOrder(po)"
                                     >
@@ -344,7 +345,7 @@ const NO_TIME_KEY = 'no-time';
                                     <app-button
                                       variant="outline-danger"
                                       size="sm"
-                                      [disabled]="processingId() !== null"
+                                      [disabled]="processingId() !== null || dialogOpen()"
                                       (clicked)="cancelOrder(po)"
                                     >
                                       Cancelar
@@ -525,6 +526,8 @@ export class ProductionDayListComponent {
   private readonly moreSentinel = viewChild<ElementRef<HTMLElement>>('moreSentinel');
   /** Id of the production order whose action is in flight. */
   readonly processingId = signal<number | null>(null);
+  /** A confirm dialog is open: blocks a second one from a double click. */
+  readonly dialogOpen = signal(false);
 
   readonly detailId = signal<number | null>(null);
   readonly detailOpen = signal(false);
@@ -662,7 +665,7 @@ export class ProductionDayListComponent {
       },
       error: (err: unknown) =>
         this.toast.error(
-          typeof err === 'string' ? err : 'No se pudo iniciar la sesión de producción',
+          productionErrorMessage(err, 'No se pudo iniciar la sesión de producción'),
         ),
     });
   }
@@ -697,8 +700,8 @@ export class ProductionDayListComponent {
 
   // --- actions (existing service methods) -------------------------------
   async startOrder(po: ProductionDayOrder): Promise<void> {
-    if (this.processingId() !== null) return;
-    const ok = await this.dialog.confirm({
+    if (this.processingId() !== null || this.dialogOpen()) return;
+    const ok = await this.confirm({
       title: 'Iniciar producción',
       message: `¿Iniciar la producción de "${this.orderTitle(po)}"?`,
       confirmText: 'Iniciar',
@@ -709,7 +712,7 @@ export class ProductionDayListComponent {
   }
 
   async completeOrder(po: ProductionDayOrder): Promise<void> {
-    if (this.processingId() !== null) return;
+    if (this.processingId() !== null || this.dialogOpen()) return;
     if (finishesInPlanta(po.status)) {
       void this.router.navigate([PLANTA_ORDER_DETAIL_BASE, po.id]);
       return;
@@ -720,7 +723,7 @@ export class ProductionDayListComponent {
       this.openDetail(po);
       return;
     }
-    const ok = await this.dialog.confirm({
+    const ok = await this.confirm({
       title: `Finalizar producción de ${this.orderTitle(po)}`,
       message: `Se registrará lo producido (${this.qty(po.planned_qty)}) y quedará reservado para el pedido.`,
       confirmText: 'Finalizar',
@@ -736,8 +739,8 @@ export class ProductionDayListComponent {
   }
 
   async cancelOrder(po: ProductionDayOrder): Promise<void> {
-    if (this.processingId() !== null) return;
-    const ok = await this.dialog.confirm({
+    if (this.processingId() !== null || this.dialogOpen()) return;
+    const ok = await this.confirm({
       title: 'Cancelar producción',
       message: `¿Cancelar la producción de "${this.orderTitle(po)}"? Esta acción no se puede deshacer.`,
       confirmText: 'Cancelar producción',
@@ -746,6 +749,10 @@ export class ProductionDayListComponent {
     });
     if (!ok) return;
     this.run(po, this.service.cancel(po.id), 'Producción cancelada', 'Error al cancelar la producción');
+  }
+
+  private confirm(options: Parameters<DialogService['confirm']>[0]): Promise<boolean | null> {
+    return openDialogOnce(this.dialogOpen, () => this.dialog.confirm(options));
   }
 
   private run(
@@ -766,7 +773,7 @@ export class ProductionDayListComponent {
       },
       error: (err: unknown) => {
         this.processingId.set(null);
-        this.toast.error(typeof err === 'string' ? err : errorMessage);
+        this.toast.error(productionErrorMessage(err, errorMessage));
         this.reload();
       },
     });

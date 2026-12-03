@@ -1,0 +1,60 @@
+import type { INestApplication } from '@nestjs/common';
+import { DocumentBuilder, OpenAPIObject, SwaggerModule } from '@nestjs/swagger';
+import { ApiV1Module } from '../api-v1.module';
+import { filterFiscalDocument } from './api-v1-openapi.filter';
+
+export {
+  API_V1_FISCAL_PATH_PREFIXES,
+  API_V1_FISCAL_TAGS,
+  filterFiscalDocument,
+} from './api-v1-openapi.filter';
+
+/** Where the public invoicing reference is served (P13 = A). */
+export const API_V1_FISCAL_DOCS_PATH = 'api-docs/factura-api';
+
+const DESCRIPTION = [
+  'API REST de Vendix Factura API: factura electrónica y notas crédito y débito de cada comercio, emitidas ante la DIAN desde el software del aliado.',
+  '',
+  '**Autenticación:** `Authorization: Bearer <llave del comercio>` (o `X-Api-Key`). Cada llave pertenece a un comercio: el comercio sale de la llave, nunca del cuerpo. Llaves de producción `vdx_live_…` y de prueba `vdx_test_…`.',
+  '',
+  '**Scopes:** `fiscal:documents:read` (consultar) y `fiscal:documents:write` (emitir y enviar por correo).',
+  '',
+  '**Idempotencia:** `POST` de documentos exige `Idempotency-Key` (1 a 80 caracteres). La misma llave con el mismo cuerpo devuelve el mismo documento; con otro cuerpo responde 409 (con llave de prueba, otro cuerpo da otro documento simulado).',
+  '',
+  '**Estado DIAN:** por consulta (`GET …/dian-status`). No hay webhooks en esta versión.',
+  '',
+  '**Límites:** 120 peticiones por minuto por llave (429 al pasarse); hasta 20 llaves activas por comercio.',
+  '',
+  '**Errores:** cuerpo `{ error_code, message, details? }` con códigos estables. 401 llave inválida o revocada; 403 sin scope o sin suscripción pagada; 404 documento de otro comercio o ambiente; 409 idempotencia, o llave de producción sin configuración DIAN de producción; 422 validación con `details.fields`; 429 límite.',
+  '',
+  '**Llaves de prueba (`vdx_test_…`): solo simulaciones.** Sirven para probar la integración sin tocar la DIAN. Facturas y notas responden con la misma forma y la misma validación (400/422) que en producción, pero el documento es ficticio y viene marcado: `test: true`, `environment: "test"`, id `test_…`, número `PRUEBA-…` (`PRUEBA-NC-…`, `PRUEBA-ND-…`), CUFE `TEST…`, XML con un comentario de simulación y PDF (URL `data:`) con la marca de agua «PRUEBA · SIN VALIDEZ FISCAL». No consume numeración ni resoluciones, no se guarda, no se envía a la DIAN ni por correo (el envío por correo responde `simulated: true`). La misma `Idempotency-Key` con el mismo cuerpo da el mismo documento, y `GET` sobre su id `test_…` (y `/pdf`, `/xml`, `/dian-status`) lo regenera igual. Las notas de prueba se emiten sobre una factura simulada (`related_invoice_id: "test_…"`). Las listas con llave de prueba vienen vacías, y una llave de prueba no ve documentos de producción (404). Una llave de producción nunca recibe una simulación.',
+].join('\n');
+
+export function buildApiV1FiscalDocument(app: INestApplication): OpenAPIObject {
+  const config = new DocumentBuilder()
+    .setTitle('Vendix Factura API')
+    .setDescription(DESCRIPTION)
+    .setVersion('1.0')
+    .addServer('/api')
+    .addBearerAuth(
+      {
+        type: 'http',
+        scheme: 'bearer',
+        description: 'Llave de API del comercio (vdx_live_… o vdx_test_…).',
+      },
+      'api-key',
+    )
+    .build();
+  const doc = SwaggerModule.createDocument(app, config, {
+    include: [ApiV1Module],
+  });
+  return filterFiscalDocument(doc);
+}
+
+/**
+ * Separate from the internal `api-docs`: only `/v1` invoicing, so a partner's
+ * developer sees nothing else. Called where the internal docs are set up.
+ */
+export function setupApiV1FiscalDocs(app: INestApplication): void {
+  SwaggerModule.setup(API_V1_FISCAL_DOCS_PATH, app, buildApiV1FiscalDocument(app));
+}

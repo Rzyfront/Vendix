@@ -605,3 +605,16 @@
 .clear-filter-btn:focus-visible {
   box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.2);
 }
+
+// QUI-853 — opt-in `panelFit`: when the panel does not fit to the right of the
+// triggers, anchor it to their right edge (it grows to the left). Declared last so,
+// at equal specificity, it beats the earlier `left: 0 !important` tablet rules.
+@media (max-width: 1023px) {
+  .options-dropdown-content.panel-align-end {
+    &.actions-dropdown,
+    &.filters-dropdown {
+      left: auto !important;
+      right: 0 !important;
+    }
+  }
+}

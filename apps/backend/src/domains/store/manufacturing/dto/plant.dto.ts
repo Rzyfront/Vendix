@@ -14,6 +14,7 @@ import {
   ValidateIf,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 const trim = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
@@ -115,9 +116,7 @@ export class ManufacturingPlantQueryDto {
   /** Include deactivated plants (settings screen). Default: only active ones. */
   @IsOptional()
   @IsBoolean()
-  @Transform(({ value }) =>
-    typeof value === 'string' ? value === 'true' : value,
-  )
+  @QueryBoolean()
   include_inactive?: boolean;
 }
 

@@ -20,6 +20,7 @@ import { Transform, Type } from 'class-transformer';
 import { persona_type_enum, tax_regime_enum } from '@prisma/client';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { FiscalResponsibilityInCatalogRule } from '../../../../common/validators/fiscal-responsibility.validator';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 // Alias locales, igual que `create-customer.dto.ts`: el DTO habla PascalCase y
 // los enums de Prisma siguen en snake_case en el borde.
@@ -297,9 +298,7 @@ export class BulkCustomerFilterDto {
   /** Solo clientes SIN tarifa. El complemento de `price_tier_id`. */
   @ApiPropertyOptional()
   @IsOptional()
-  @Transform(({ value }) =>
-    value === true || value === 'true' || value === '1' || value === 1,
-  )
+  @QueryBoolean()
   @IsBoolean()
   without_price_tier?: boolean;
 

@@ -51,19 +51,43 @@ export interface StockLevelReport {
 }
 
 // Stock Movement Report
+/** `movement_type_enum` of `inventory_movements`. */
+export type StockMovementType =
+  | 'stock_in'
+  | 'stock_out'
+  | 'transfer'
+  | 'adjustment'
+  | 'sale'
+  | 'return'
+  | 'damage'
+  | 'expiration'
+  | 'production'
+  | 'consumption';
+
+/** `source_order_type_enum`: which document `reference_id` points to. */
+export type StockMovementReferenceType = 'purchase' | 'sale' | 'transfer' | 'return';
+
+/**
+ * One row of `GET store/analytics/inventory/movements`.
+ * `date` is the raw UTC instant (ISO); format it in the STORE timezone.
+ * Missing values come as `null` (never `'Unknown'` or `''`).
+ */
 export interface StockMovementReport {
   id: number;
-  date: string;
+  date: string | null;
   product_id: number;
-  product_name: string;
-  sku: string;
-  movement_type: 'in' | 'out' | 'transfer' | 'adjustment';
+  product_name: string | null;
+  sku: string | null;
+  movement_type: StockMovementType;
   quantity: number;
-  from_location?: string;
-  to_location?: string;
-  reason?: string;
-  user_name?: string;
-  reference_id?: string;
+  from_location: string | null;
+  to_location: string | null;
+  reason: string | null;
+  user_name: string | null;
+  /** Id of the source document; `null` when the movement did not record it. */
+  reference_id: string | null;
+  reference_type: StockMovementReferenceType | null;
+  source_module: string | null;
 }
 
 // Inventory Valuation

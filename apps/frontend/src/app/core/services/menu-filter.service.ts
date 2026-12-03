@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { Injectable, computed, inject, isDevMode, signal } from '@angular/core';
 import { toObservable } from '@angular/core/rxjs-interop';
 import { Observable, combineLatest } from 'rxjs';
 import { map } from 'rxjs/operators';
@@ -261,6 +261,9 @@ export class MenuFilterService {
 
   /** Caché del árbol reconstruido del catálogo. */
   private catalogTreeCache: MenuItem[] | null = null;
+
+  /** QUI-773: divergencias ya advertidas (`sidebar→catálogo`), para no repetir. */
+  private readonly warnedMenuOrderDivergences = new Set<string>();
 
   /** Caché del índice ruta → keys panel_ui. */
   private routeKeysIndexCache: Record<string, string[]> | null = null;
@@ -1539,14 +1542,54 @@ export class MenuFilterService {
    * catálogo). Usado por `panelUiGuard`, `storeDashboardGuard` y el redirect
    * de B.1, que corren antes de que el layout se monte — por eso el default
    * es el catálogo y no un array vacío.
+   *
+   * QUI-773: el orden vive en dos fuentes que se sincronizan a mano:
+   * el catálogo (`APP_MODULES.STORE_ADMIN` → `STORE_MODULE_CATALOG`), que usa
+   * una carga en frío antes de montar el layout, y el sidebar
+   * (`STORE_ADMIN_MENU_ITEMS`), que gana una vez registrado. Hoy su orden de
+   * primer nivel ya difiere; `registerMenuTree` advierte en desarrollo cuando
+   * eso cambia el primer módulo visible.
    */
   currentMenuTree(): MenuItem[] {
     return this.menuTree ?? this.catalogMenuTree();
   }
 
-  /** El layout registra su árbol real (con ítems audit-only, badges, etc.). */
+  /**
+   * El layout registra su árbol real (con ítems audit-only, badges, etc.).
+   * En desarrollo advierte si su primer módulo visible difiere del catálogo
+   * (QUI-773, diagnóstico: no cambia ningún orden ni redirect).
+   */
   registerMenuTree(items: MenuItem[]): void {
     this.menuTree = items;
+    if (isDevMode()) this.warnIfMenuOrderDiverges(items);
+  }
+
+  /**
+   * QUI-773: primer destino visible del árbol registrado frente al del
+   * catálogo, con la misma noción de visible que `firstActiveModuleRoute`.
+   * Devuelve `null` si coinciden.
+   */
+  menuOrderDivergence(
+    items: MenuItem[],
+  ): { sidebar: string; catalog: string } | null {
+    const sidebar = this.firstActiveModuleRoute(items);
+    const catalog = this.firstActiveModuleRoute(this.catalogMenuTree());
+    return sidebar === catalog ? null : { sidebar, catalog };
+  }
+
+  private warnIfMenuOrderDiverges(items: MenuItem[]): void {
+    const divergence = this.menuOrderDivergence(items);
+    if (!divergence) return;
+    const key = `${divergence.sidebar}→${divergence.catalog}`;
+    if (this.warnedMenuOrderDivergences.has(key)) return;
+    this.warnedMenuOrderDivergences.add(key);
+    console.warn(
+      `[MenuFilterService] QUI-773: el primer módulo visible del sidebar ` +
+        `(${divergence.sidebar}) difiere del del catálogo (${divergence.catalog}). ` +
+        `Una carga en frío de /admin redirige con el orden del catálogo ` +
+        `(APP_MODULES.STORE_ADMIN) antes de montar el layout, y después manda ` +
+        `el orden del sidebar (STORE_ADMIN_MENU_ITEMS).`,
+    );
   }
 
   /**

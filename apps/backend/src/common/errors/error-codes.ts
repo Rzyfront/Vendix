@@ -58,6 +58,15 @@ export const ErrorCodes = {
   API_KEY_RATE_LIMITED: { code: 'API_KEY_RATE_LIMITED', httpStatus: 429, devMessage: 'Demasiadas solicitudes con esta API key. Intenta de nuevo en un minuto.' },
   API_KEY_ENVIRONMENT_INVALID: { code: 'API_KEY_ENVIRONMENT_INVALID', httpStatus: 400, devMessage: 'El ambiente de la API key debe ser test o live.' },
   API_KEY_PARTNER_PANEL_ONLY: { code: 'API_KEY_PARTNER_PANEL_ONLY', httpStatus: 403, devMessage: 'Las llaves fiscales y las llaves de prueba solo se administran desde el panel de aliado.' },
+  // API pública de facturación /api/v1 (factura y notas, F-B). Códigos estables: el contrato es público.
+  API_V1_VALIDATION: { code: 'API_V1_VALIDATION', httpStatus: 422, devMessage: 'La solicitud tiene campos inválidos. Revisa details.fields.' },
+  API_V1_IDEMPOTENCY_KEY_REQUIRED: { code: 'API_V1_IDEMPOTENCY_KEY_REQUIRED', httpStatus: 422, devMessage: 'Envía el header Idempotency-Key (1 a 80 caracteres) para crear documentos.' },
+  API_V1_IDEMPOTENCY_CONFLICT: { code: 'API_V1_IDEMPOTENCY_CONFLICT', httpStatus: 409, devMessage: 'Esta Idempotency-Key ya se usó con otro cuerpo. Usa una llave nueva para un documento distinto.' },
+  API_V1_IDEMPOTENCY_IN_PROGRESS: { code: 'API_V1_IDEMPOTENCY_IN_PROGRESS', httpStatus: 409, devMessage: 'Ya hay una solicitud en curso con esta Idempotency-Key. Consulta el documento en unos segundos.' },
+  API_V1_DOCUMENT_NOT_FOUND: { code: 'API_V1_DOCUMENT_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró el documento.' },
+  API_V1_XML_NOT_AVAILABLE: { code: 'API_V1_XML_NOT_AVAILABLE', httpStatus: 409, devMessage: 'Este documento todavía no tiene XML: aún no se ha enviado a la DIAN.' },
+  API_V1_LIVE_KEY_NO_PRODUCTION_CONFIG: { code: 'API_V1_LIVE_KEY_NO_PRODUCTION_CONFIG', httpStatus: 409, devMessage: 'Esta es una llave de producción (vdx_live_) y este comercio no tiene configuración DIAN de producción. Una llave de producción nunca emite contra habilitación.' },
+  API_V1_LIVE_KEY_TEST_CONFIG_IN_USE: { code: 'API_V1_LIVE_KEY_TEST_CONFIG_IN_USE', httpStatus: 409, devMessage: 'Esta es una llave de producción (vdx_live_) y la configuración DIAN que usaría la emisión de este comercio es la de habilitación. Marca como predeterminada la configuración de producción: una llave de producción nunca emite contra habilitación.' },
   // Webhooks salientes de Flujos
   WEBHOOK_NOT_FOUND: { code: 'WEBHOOK_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró el webhook.' },
   WEBHOOK_URL_INVALID: { code: 'WEBHOOK_URL_INVALID', httpStatus: 400, devMessage: 'La URL del webhook no es válida o no está permitida (solo https público).' },
@@ -753,6 +762,14 @@ export const ErrorCodes = {
     httpStatus: 401,
     devMessage: 'Invalid or expired token',
   },
+  // QUI-1044: password-reset link that does not exist, was already used or
+  // expired. 400 (not 401) so the frontend auth interceptor does not treat it
+  // as an expired session and sign out whoever opened the link.
+  AUTH_RESET_TOKEN_001: {
+    code: 'AUTH_RESET_TOKEN_001',
+    httpStatus: 400,
+    devMessage: 'El enlace no es válido o caducó. Pide uno nuevo.',
+  },
   AUTH_STREAM_TICKET_UNAVAILABLE: {
     code: 'AUTH_STREAM_TICKET_UNAVAILABLE',
     httpStatus: 503,
@@ -1039,6 +1056,24 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Invalid user state for this operation',
   },
+  // La organización plataforma (`is_platform`) no pasa por el onboarding: el
+  // wizard reescribe su alcance y con él la entidad fiscal que emite las
+  // facturas de suscripción (incidente del 18-nov-2026).
+  ONBOARDING_PLATFORM_ORG_FORBIDDEN: {
+    code: 'ONBOARDING_PLATFORM_ORG_FORBIDDEN',
+    httpStatus: 403,
+    devMessage:
+      'La organización plataforma de Vendix no pasa por el onboarding: su configuración (alcance fiscal, operación y tipo de cuenta) solo se cambia desde Súper Admin.',
+  },
+  // La organización plataforma tampoco cambia su alcance desde los ajustes de
+  // la organización (fiscal-scope/apply, operating-scope/apply, PATCH
+  // operating-scope, upgrade de tipo de cuenta, tool del agente).
+  ORG_PLATFORM_SCOPE_FORBIDDEN: {
+    code: 'ORG_PLATFORM_SCOPE_FORBIDDEN',
+    httpStatus: 403,
+    devMessage:
+      'El alcance de la organización plataforma de Vendix (alcance fiscal, operación y tipo de cuenta) no se puede cambiar desde los ajustes de la organización: emite las facturas de suscripción y debe quedar en ORGANIZATION / ORGANIZATION / MULTI_STORE_ORG.',
+  },
   // Onboarding del aliado (plan Vendix Factura API): solo el dueño de una
   // organización recién registrada, aún en onboarding y sin tiendas.
   API_PARTNER_ONBOARDING_NOT_OWNER: {
@@ -1076,6 +1111,19 @@ export const ErrorCodes = {
     code: 'ORG_STORE_001',
     httpStatus: 404,
     devMessage: 'Store not found',
+  },
+  // `stores` es único por (organization_id, slug). Se valida antes de guardar
+  // (pre-check y red de seguridad P2002) para no filtrar un P2002 como 500.
+  STORE_SLUG_TAKEN: {
+    code: 'STORE_SLUG_TAKEN',
+    httpStatus: 409,
+    devMessage: 'Ese slug ya está en uso en otra tienda de la organización.',
+  },
+  STORE_SLUG_INVALID: {
+    code: 'STORE_SLUG_INVALID',
+    httpStatus: 400,
+    devMessage:
+      'El slug solo admite minúsculas, números y guiones, sin guion al inicio ni al final (ej. tienda-central).',
   },
   ORG_ROLE_001: {
     code: 'ORG_ROLE_001',
@@ -1754,6 +1802,18 @@ export const ErrorCodes = {
     code: 'INV_CONTEXT_001',
     httpStatus: 400,
     devMessage: 'Organization context required',
+  },
+  // QUI-575: release of a single reservation by id (product detail).
+  INV_RESERVATION_FIND_001: {
+    code: 'INV_RESERVATION_FIND_001',
+    httpStatus: 404,
+    devMessage: 'Reservation not found in this store or no longer active',
+  },
+  INV_RESERVATION_RELEASE_001: {
+    code: 'INV_RESERVATION_RELEASE_001',
+    httpStatus: 409,
+    devMessage:
+      'Only order reservations can be released one by one; manage the others from their document',
   },
   INV_STOCK_001: {
     code: 'INV_STOCK_001',
@@ -6963,6 +7023,7 @@ export const ErrorCodes = {
   SERVICE_PLAN_031: { code: 'SERVICE_PLAN_031', httpStatus: 400, devMessage: 'Los tramos de precio por tamaño de grupo se retiraron: el precio del plan es el del servicio, por persona o por paquete completo. Solo se puede enviar una lista vacía para borrar tramos viejos.' },
   SERVICE_PLAN_032: { code: 'SERVICE_PLAN_032', httpStatus: 400, devMessage: 'Este plan se paga en el checkout de la tienda con sus personas y fecha, no por el pedido de WhatsApp.' },
   SERVICE_BOOKING_END_DATE_001: { code: 'SERVICE_BOOKING_END_DATE_001', httpStatus: 400, devMessage: 'La fecha de fin no puede ser anterior a la fecha de inicio.' },
+  SERVICE_BOOKING_PAST_DATE_001: { code: 'SERVICE_BOOKING_PAST_DATE_001', httpStatus: 400, devMessage: 'La fecha de la reserva no puede ser anterior a hoy.' },
   // QUI-1090 (P2-6): un servicio que no se reserva por fecha necesita la hora de inicio.
   SERVICE_BOOKING_START_TIME_001: { code: 'SERVICE_BOOKING_START_TIME_001', httpStatus: 400, devMessage: 'Elige la hora de inicio.' },
   STATION_BOOKING_010: { code: 'STATION_BOOKING_010', httpStatus: 409, devMessage: 'Esta estación cobra anticipo: reserva desde el flujo de reservas, no desde el carrito.' },

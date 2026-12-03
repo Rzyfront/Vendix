@@ -6,6 +6,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { finalize, Observable } from 'rxjs';
 import { QuotationsService } from '../../services/quotations.service';
 import { QuotationPrintService } from '../../services/quotation-print.service';
+import { OrderPrintService } from '../../../orders/services/order-print.service';
 import { Quotation, QuotationStatus } from '../../interfaces/quotation.interface';
 import { StickyHeaderComponent } from '../../../../../../shared/components/sticky-header/sticky-header.component';
 import type { StickyHeaderActionButton, StickyHeaderBadgeColor } from '../../../../../../shared/components/sticky-header/sticky-header.component';
@@ -447,9 +448,9 @@ interface ContractEconomicLineDisplay {
               </div>
               <!-- Print button -->
               <div class="pt-4 space-y-2">
-                <app-button variant="secondary" [fullWidth]="true" (clicked)="printQuotation()" customClasses="!bg-gray-900 hover:!bg-[var(--color-neutral-800)] !text-[var(--color-neutral-50)] !shadow-md">
+                <app-button variant="secondary" [fullWidth]="true" (clicked)="printDocument()" customClasses="!bg-gray-900 hover:!bg-[var(--color-neutral-800)] !text-[var(--color-neutral-50)] !shadow-md">
                   <app-icon slot="icon" name="printer" size="16"></app-icon>
-                  Imprimir Cotización
+                  {{ printLabel() }}
                 </app-button>
               </div>
             </app-card>
@@ -474,6 +475,7 @@ export class QuotationDetailComponent {
   private readonly dialogService = inject(DialogService);
   private readonly toastService = inject(ToastService);
   private readonly printService = inject(QuotationPrintService);
+  private readonly orderPrintService = inject(OrderPrintService);
   private readonly authFacade = inject(AuthFacade);
   private readonly contractsService = inject(ContractsService);
 
@@ -786,6 +788,26 @@ export class QuotationDetailComponent {
     const id = Number(this.route.snapshot.paramMap.get('id'));
     if (id) {
       this.loadQuotation(id);
+    }
+  }
+
+  /** QUI-703: once converted, the summary print button prints the generated sales order. */
+  readonly printLabel = computed(() =>
+    this.quotation()?.converted_order ? 'Imprimir orden de venta' : 'Imprimir Cotización',
+  );
+
+  async printDocument(): Promise<void> {
+    const order = this.quotation()?.converted_order;
+    if (!order) {
+      this.printQuotation();
+      return;
+    }
+    try {
+      await this.orderPrintService.printOrder(order);
+    } catch {
+      this.toastService.error(
+        'No se pudo imprimir la orden de venta: reintenta; si persiste, revisa el Hub de formatos de impresión.',
+      );
     }
   }
 

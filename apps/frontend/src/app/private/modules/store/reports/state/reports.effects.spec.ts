@@ -198,4 +198,26 @@ describe('ReportsEffects snapshot filters and cancellation', () => {
     subscriptions.unsubscribe();
     expect(loads[0].observed).toBeFalse(); expect(exports[0].observed).toBeFalse();
   });
+
+  describe('QUI-543 caché larga de reportes con cacheTtlMs', () => {
+    it('paginar y volver al arqueo no limpia su caché (la clave ya distingue página y rango)', () => {
+      subscriptions.add(effects.selectReportAndLoad$.subscribe());
+      subscriptions.add(effects.reloadOnFilterChange$.subscribe());
+      send(ReportsActions.selectReport({ reportId: 'cash-sessions' }));
+      send(ReportsActions.setPage({ page: 2 }));
+      send(ReportsActions.setItemsPerPage({ itemsPerPage: 25 }));
+      // El shell re-despacha el rango al volver a Reportes.
+      send(ReportsActions.setDateRange({ dateRange: range }));
+      expect(data.clearCache).not.toHaveBeenCalled();
+    });
+
+    it('los reportes sin cacheTtlMs conservan la invalidación de siempre', () => {
+      subscriptions.add(effects.selectReportAndLoad$.subscribe());
+      subscriptions.add(effects.reloadOnFilterChange$.subscribe());
+      send(ReportsActions.selectReport({ reportId: 'inventory-low-stock' }));
+      expect(data.clearCache).toHaveBeenCalledWith('inventory-low-stock');
+      send(ReportsActions.setPage({ page: 3 }));
+      expect(data.clearCache).toHaveBeenCalledTimes(2);
+    });
+  });
 });

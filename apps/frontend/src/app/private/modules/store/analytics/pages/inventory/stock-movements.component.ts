@@ -1,5 +1,13 @@
-import { Component, OnInit, inject, computed, signal,
-  DestroyRef } from '@angular/core';
+import {
+  Component,
+  OnInit,
+  inject,
+  computed,
+  signal,
+  DestroyRef,
+  TemplateRef,
+  viewChild,
+} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, RouterModule } from '@angular/router';
 import { FormsModule } from '@angular/forms';
@@ -14,7 +22,17 @@ import { IconComponent } from '../../../../../../shared/components/icon/icon.com
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { AnalyticsService } from '../../services/analytics.service';
 import { DateRangeFilter } from '../../interfaces/analytics.interface';
-import { getDefaultStartDate, getDefaultEndDate } from '../../../../../../shared/utils/date.util';
+import {
+  getDefaultStartDate,
+  getDefaultEndDate,
+  storeToday,
+} from '../../../../../../shared/utils/date.util';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import {
+  formatMovementDateTime,
+  formatMovementReference,
+  formatMovementUtc,
+} from '../../utils/stock-movement-format.util';
 import {
   StockMovementReport,
   InventoryAnalyticsQueryDto} from '../../interfaces/inventory-analytics.interface';
@@ -130,16 +148,25 @@ imports: [
             <span
               class="text-xs text-text-secondary font-normal ml-2"
             >
-              ({{ data().length }} registros)
+              @if (totalRecords() > data().length) {
+                ({{ data().length }} de {{ totalRecords() }} registros)
+              } @else {
+                ({{ data().length }} registros)
+              }
             </span>
           </span>
         </div>
 
+        <!-- QUI-618: date AND time on the store clock; the UTC instant on hover. -->
+        <ng-template #dateCell let-row>
+          <span [title]="utcTooltip(row.date)">{{ storeDateTime(row.date) || '—' }}</span>
+        </ng-template>
+
         <div class="p-4">
           <app-responsive-data-view
             [data]="data()"
-            [columns]="columns"
-            [cardConfig]="cardConfig"
+            [columns]="columns()"
+            [cardConfig]="cardConfig()"
             [loading]="tableLoading()"
             emptyMessage="No hay movimientos registrados"
             emptyIcon="activity"
@@ -167,9 +194,13 @@ export class StockMovementsComponent implements OnInit {
   private analyticsService = inject(AnalyticsService);
   private toastService = inject(ToastService);
   private readonly route = inject(ActivatedRoute);
+  private readonly settingsFacade = inject(StoreSettingsFacade);
+  private readonly dateCell = viewChild<TemplateRef<unknown>>('dateCell');
   tableLoading = signal(false);
   exporting = signal(false);
   data = signal<StockMovementReport[]>([]);
+  /** Movements in the period on the server; the table shows the first page. */
+  totalRecords = signal(0);
   typeFilter = signal<string>('');
   dateRange = signal<DateRangeFilter>({
     start_date: getDefaultStartDate(),
@@ -190,14 +221,15 @@ export class StockMovementsComponent implements OnInit {
     (v) => v.key !== 'inventory_movements'
   );
 
-  columns: TableColumn[] = [
+  readonly columns = computed<TableColumn[]>(() => [
     {
       key: 'date',
       label: 'Fecha',
       sortable: true,
       priority: 1,
-      width: '120px',
-      transform: (val) => new Date(val).toLocaleDateString('es-CO')},
+      width: '140px',
+      template: this.dateCell(),
+      transform: (val) => this.storeDateTime(val)},
     { key: 'product_name', label: 'Producto', sortable: true, priority: 1 },
     { key: 'sku', label: 'SKU', sortable: true, priority: 2, width: '100px' },
     {
@@ -242,9 +274,15 @@ export class StockMovementsComponent implements OnInit {
       priority: 2,
       width: '120px',
       transform: (val) => val || '-'},
-  ];
+    {
+      key: 'reference_id',
+      label: 'Referencia',
+      priority: 3,
+      width: '160px',
+      transform: (_val, row) => formatMovementReference(row)},
+  ]);
 
-  cardConfig: ItemListCardConfig = {
+  readonly cardConfig = computed<ItemListCardConfig>(() => ({
     titleKey: 'product_name',
     subtitleKey: 'sku',
     badgeKey: 'movement_type',
@@ -267,8 +305,17 @@ export class StockMovementsComponent implements OnInit {
         key: 'date',
         label: 'Fecha',
         icon: 'calendar',
-        transform: (val: any) => new Date(val).toLocaleDateString('es-CO')},
-    ]};
+        transform: (val: any) => this.storeDateTime(val)},
+    ]}));
+
+  /** Store-local `DD/MM/YYYY HH:mm` of a movement instant. */
+  storeDateTime(value: string | null | undefined): string {
+    return formatMovementDateTime(value, this.settingsFacade.timezone());
+  }
+
+  utcTooltip(value: string | null | undefined): string {
+    return formatMovementUtc(value);
+  }
 
   ngOnInit(): void {
     const urlRange = queryParamsToDateRange(this.route.snapshot.queryParamMap);
@@ -307,7 +354,9 @@ onDateRangeChange(range: DateRangeFilter): void {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => {
-          this.data.set(this.extractRows(response));
+          const rows = this.extractRows(response);
+          this.data.set(rows);
+          this.totalRecords.set(Number(response?.meta?.total ?? rows.length));
           this.tableLoading.set(false);
         },
         error: () => {
@@ -324,17 +373,17 @@ onDateRangeChange(range: DateRangeFilter): void {
 
   exportReport(): void {
     this.exporting.set(true);
+    // QUI-618: the movements export (XLSX, store-local date and time), not the
+    // stock-levels export this action used to download.
     this.analyticsService
-      .exportInventoryAnalytics({
-        date_range: this.dateRange(),
-        movement_type: this.typeFilter() || undefined})
+      .exportMovementsXlsx(this.buildQuery())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (blob) => {
           const url = window.URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = url;
-          a.download = `movimientos_stock_${new Date().toISOString().split('T')[0]}.csv`;
+          a.download = `movimientos_inventario_${storeToday(this.settingsFacade.timezone())}.xlsx`;
           a.click();
           window.URL.revokeObjectURL(url);
           this.exporting.set(false);

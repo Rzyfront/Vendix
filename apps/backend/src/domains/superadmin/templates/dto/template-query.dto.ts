@@ -7,8 +7,9 @@ import {
   IsString,
   Min,
 } from 'class-validator';
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
 import { template_config_type_enum } from '@prisma/client';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export class TemplateQueryDto {
   @IsOptional()
@@ -32,12 +33,12 @@ export class TemplateQueryDto {
   configuration_type?: template_config_type_enum;
 
   @IsOptional()
-  @Transform(({ value }) => value === 'true')
+  @QueryBoolean()
   @IsBoolean()
   is_active?: boolean;
 
   @IsOptional()
-  @Transform(({ value }) => value === 'true')
+  @QueryBoolean()
   @IsBoolean()
   is_system?: boolean;
 

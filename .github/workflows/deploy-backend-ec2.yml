@@ -152,6 +152,7 @@ jobs:
           # el deploy). Agregar la clave una vez hace que todo deploy futuro la
           # inyecte solo.
           TRUST_PROXY_HOPS=\$(echo "\$APP_SECRETS" | python3 -c "import sys, json; data=json.load(sys.stdin); print(data.get('TRUST_PROXY_HOPS', ''))")
+          HEALTH_DETAILS_TOKEN=\$(echo "\$APP_SECRETS" | python3 -c "import sys, json; data=json.load(sys.stdin); print(data.get('HEALTH_DETAILS_TOKEN', ''))")
           # Google Geocoding fallback (ecommerce/geocoding forward cascade).
           # .get(...,'') tolerante igual que TRUST_PROXY_HOPS: si la clave aún
           # no está en el secreto, llega vacía y el backend cae a su default
@@ -335,6 +336,7 @@ jobs:
               -e CORS_ORIGIN="\$CORS_ORIGIN" \\
               -e ADDITIONAL_CORS_ORIGINS="\$ADDITIONAL_CORS_ORIGINS" \\
               -e TRUST_PROXY_HOPS="\$TRUST_PROXY_HOPS" \\
+              -e HEALTH_DETAILS_TOKEN="\$HEALTH_DETAILS_TOKEN" \\
               -e GOOGLE_GEOCODING_API_KEY="\$GOOGLE_GEOCODING_API_KEY" \\
               -e GOOGLE_GEOCODING_MONTHLY_CAP="\$GOOGLE_GEOCODING_MONTHLY_CAP" \\
               -e MONITOR_TELEGRAM_BOT_TOKEN="\$MONITOR_TELEGRAM_BOT_TOKEN" \\

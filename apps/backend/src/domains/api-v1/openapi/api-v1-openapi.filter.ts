@@ -1,0 +1,29 @@
+import type { OpenAPIObject } from '@nestjs/swagger';
+
+/** Only these `/v1` routes are documented; Flujos and internal routes are not. */
+export const API_V1_FISCAL_PATH_PREFIXES = [
+  '/v1/invoices',
+  '/v1/credit-notes',
+  '/v1/debit-notes',
+] as const;
+
+export const API_V1_FISCAL_TAGS = [
+  'Facturas',
+  'Notas crédito',
+  'Notas débito',
+] as const;
+
+/** Keeps only the invoicing routes and their tags. */
+export function filterFiscalDocument(doc: OpenAPIObject): OpenAPIObject {
+  const paths = Object.fromEntries(
+    Object.entries(doc.paths ?? {}).filter(([path]) =>
+      API_V1_FISCAL_PATH_PREFIXES.some(
+        (prefix) => path === prefix || path.startsWith(`${prefix}/`),
+      ),
+    ),
+  );
+  const tags = (doc.tags ?? []).filter((t) =>
+    (API_V1_FISCAL_TAGS as readonly string[]).includes(t.name),
+  );
+  return { ...doc, paths, tags };
+}

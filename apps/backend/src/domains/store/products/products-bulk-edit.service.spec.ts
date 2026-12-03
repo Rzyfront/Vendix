@@ -225,7 +225,9 @@ describe('ProductsBulkEditService', () => {
   });
 
   describe('preview()', () => {
-    it('marca error PROD_HAS_RESERVATIONS_001 cuando el producto tiene reservas de stock activas', async () => {
+    // QUI-575 (decisión 24A): con reservas activas solo se bloquea el cambio
+    // que toca el inventario del producto.
+    it('con reservas activas, cambiar el estado (no el inventario) queda ok', async () => {
       prisma.products.findMany.mockResolvedValue([makeProduct({ id: 1 })]);
       prisma.stock_reservations.findMany.mockResolvedValue([{ product_id: 1 }]);
 
@@ -233,12 +235,26 @@ describe('ProductsBulkEditService', () => {
         makeDto([1], { state: ProductState.INACTIVE }),
       );
 
+      expect(result.errors).toBe(0);
+      expect(result.items[0].status).toBe('ok');
+    });
+
+    it('marca error PROD_HAS_RESERVATIONS_001 cuando el cambio toca el inventario de un producto con reservas activas', async () => {
+      prisma.products.findMany.mockResolvedValue([makeProduct({ id: 1 })]);
+      prisma.stock_reservations.findMany.mockResolvedValue([{ product_id: 1 }]);
+
+      const result = await service.preview(
+        makeDto([1], { requires_serial_numbers: true }),
+      );
+
       expect(result.total).toBe(1);
       expect(result.errors).toBe(1);
       expect(result.ok).toBe(0);
       expect(result.items[0].status).toBe('error');
       expect(result.items[0].code).toBe('PROD_HAS_RESERVATIONS_001');
-      expect(result.items[0].message).toContain('active stock reservations');
+      expect(result.items[0].message).toContain(
+        'entrega o anula el separado, traslado o remisión',
+      );
       // La consulta replica el bloqueo del servicio individual: reservas del
       // propio producto (product_variant_id null) en estado activo.
       expect(prisma.stock_reservations.findMany).toHaveBeenCalledWith(
@@ -843,6 +859,106 @@ describe('ProductsBulkEditService', () => {
 
       expect(productsService.update).toHaveBeenCalledTimes(1);
       expect(result.total).toBe(1);
+    });
+  });
+
+  // QUI-911 — agregar/quitar/reemplazar impuestos en lote NO toca la oferta:
+  // el preview no la anuncia como cambio y el apply no la envía a `update()`.
+  describe('QUI-911 — impuestos en lote conservan la oferta activa', () => {
+    const onSale = () =>
+      makeProduct({
+        id: 1,
+        store_id: 10,
+        base_price: 20000,
+        is_on_sale: true,
+        sale_price: 15000,
+      });
+
+    beforeEach(() => {
+      (prisma as any).tax_categories = {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 3,
+            name: 'IVA 19%',
+            is_inclusive: false,
+            tax_type: 'iva',
+            tax_rates: [{ is_inclusive: false, store_id: 10 }],
+          },
+        ]),
+      };
+      (prisma as any).product_tax_assignments = {
+        findMany: jest.fn().mockResolvedValue([]),
+      };
+    });
+
+    const actions: Array<[string, Record<string, unknown>]> = [
+      ['ADD sin tax_inclusive', { mode: 'add', ids: [3] }],
+      [
+        'ADD con tax_inclusive',
+        { mode: 'add', ids: [3], tax_inclusive_map: { '3': true } },
+      ],
+      [
+        'REPLACE con tax_inclusive',
+        { mode: 'replace', ids: [3], tax_inclusive_map: { '3': true } },
+      ],
+    ];
+
+    it.each(actions)(
+      '%s: el preview no anuncia cambios de oferta ni de precio',
+      async (_label, action) => {
+        prisma.products.findMany.mockResolvedValue([onSale()]);
+
+        const result = await service.preview(
+          makeDto([1], { tax_category_action: action }),
+        );
+
+        expect(result.items[0].status).not.toBe('error');
+        const fields = (result.items[0].changes ?? []).map((c) => c.field);
+        expect(fields).not.toEqual(
+          expect.arrayContaining(['is_on_sale']),
+        );
+        expect(fields).not.toEqual(expect.arrayContaining(['sale_price']));
+        expect(fields).not.toEqual(expect.arrayContaining(['base_price']));
+      },
+    );
+
+    it.each(actions)(
+      '%s: el apply solo envía los impuestos a update()',
+      async (_label, action) => {
+        prisma.products.findMany.mockResolvedValue([onSale()]);
+        productsService.update.mockResolvedValue({ id: 1, name: 'X' });
+
+        const result = await service.apply(
+          makeDto([1], { tax_category_action: action }),
+        );
+
+        expect(result.successful).toBe(1);
+        expect(productsService.update).toHaveBeenCalledTimes(1);
+        const payload = productsService.update.mock.calls[0][1];
+        // Semántica PATCH: solo viaja lo que el operador activó.
+        for (const key of Object.keys(payload)) {
+          expect(['tax_category_ids', 'tax_inclusive_map']).toContain(key);
+        }
+        expect(payload.tax_category_ids).toEqual([3]);
+        expect(payload).not.toHaveProperty('is_on_sale');
+        expect(payload).not.toHaveProperty('sale_price');
+        expect(payload).not.toHaveProperty('base_price');
+      },
+    );
+
+    it('REMOVE del IVA tampoco envía campos de oferta', async () => {
+      prisma.products.findMany.mockResolvedValue([onSale()]);
+      (prisma as any).product_tax_assignments.findMany.mockResolvedValue([
+        { product_id: 1, tax_category_id: 3, is_inclusive: false },
+      ]);
+      productsService.update.mockResolvedValue({ id: 1, name: 'X' });
+
+      await service.apply(
+        makeDto([1], { tax_category_action: { mode: 'remove', ids: [3] } }),
+      );
+
+      const payload = productsService.update.mock.calls[0][1];
+      expect(payload).toEqual({ tax_category_ids: [] });
     });
   });
 

@@ -52,7 +52,6 @@ const nonEmptyArray: ValidatorFn = (control) => {
 
 export interface StoreCreateModalData {
   name: string;
-  slug?: string;
   store_code?: string;
   store_type?: StoreType;
   industries?: StoreIndustry[];
@@ -165,6 +164,7 @@ interface Tab {
                   [required]="true"
                   [control]="nameControl"
                   [error]="getErrorMessage(nameControl)"
+                  helperText="El slug (URL) se genera desde el nombre; podrás cambiarlo en Editar Tienda"
                   size="md"
                 >
                   <app-icon name="building" [size]="16" slot="prefix" />
@@ -189,17 +189,6 @@ interface Tab {
               </div>
 
               <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <app-input
-                  formControlName="slug"
-                  label="Slug (URL)"
-                  placeholder="tienda-central"
-                  [control]="slugControl"
-                  helperText="Generado automáticamente desde el nombre"
-                  size="md"
-                >
-                  <app-icon name="link" [size]="16" slot="prefix" />
-                </app-input>
-
                 <app-selector
                   formControlName="store_type"
                   label="Tipo de Tienda"
@@ -590,7 +579,6 @@ export class StoreCreateModalComponent implements OnInit {
 
   // Typed getters
   get nameControl(): FormControl<string> { return this.storeForm.get('name') as FormControl<string>; }
-  get slugControl(): FormControl<string> { return this.storeForm.get('slug') as FormControl<string>; }
   get storeCodeControl(): FormControl<string> { return this.storeForm.get('store_code') as FormControl<string>; }
   get storeTypeControl(): FormControl<string> { return this.storeForm.get('store_type') as FormControl<string>; }
   get websiteControl(): FormControl<string> { return this.storeForm.get('website') as FormControl<string>; }
@@ -615,7 +603,6 @@ export class StoreCreateModalComponent implements OnInit {
   ngOnInit(): void {
     this.initializeForm();
     this.loadOptions();
-    this.setupAutoSlugGeneration();
     this.setupStoreCodeValidation();
   }
 
@@ -623,7 +610,8 @@ export class StoreCreateModalComponent implements OnInit {
     this.storeForm = this.fb.group({
       // Basic
       name: ['', [Validators.required, Validators.minLength(2), Validators.maxLength(255)]],
-      slug: [''],
+      // QUI-1003 · decisión 25A — sin campo slug: el backend lo deriva del
+      // nombre al crear. Se cambia después en «Editar Tienda».
       store_code: ['', [Validators.maxLength(20)]],
       store_type: [StoreType.PHYSICAL, [Validators.required]],
       industries: [['retail'], { validators: [nonEmptyArray] }],
@@ -656,17 +644,6 @@ export class StoreCreateModalComponent implements OnInit {
     this.storeTypeOptions = this.storesService.getStoreTypeOptions();
     this.timezoneOptions = this.storesService.getTimezoneOptions();
     this.currencyOptions = await this.storesService.getCurrencyOptions();
-  }
-
-  private setupAutoSlugGeneration(): void {
-    this.storeForm.get('name')?.valueChanges
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((name: string) => {
-        const slugControl = this.storeForm.get('slug');
-        if (name && !slugControl?.value) {
-          slugControl?.setValue(this.generateSlug(name), { emitEvent: false });
-        }
-      });
   }
 
   private setupStoreCodeValidation(): void {
@@ -706,15 +683,6 @@ export class StoreCreateModalComponent implements OnInit {
           this.checkingCode.set(false);
         }
       });
-  }
-
-  private generateSlug(name: string): string {
-    return name
-      .toLowerCase()
-      .replace(/[^a-z0-9\s-]/g, '')
-      .replace(/\s+/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-+|-+$/g, '');
   }
 
   setTab(tabId: string): void {
@@ -763,7 +731,6 @@ export class StoreCreateModalComponent implements OnInit {
 
     const storeData: StoreCreateModalData = {
       name: v.name,
-      slug: v.slug || undefined,
       store_code: v.store_code || undefined,
       store_type: v.store_type,
       industries: Array.isArray(v.industries) && v.industries.length > 0
@@ -787,7 +754,6 @@ export class StoreCreateModalComponent implements OnInit {
   private resetForm(): void {
     this.storeForm.reset({
       name: '',
-      slug: '',
       store_code: '',
       store_type: StoreType.PHYSICAL,
       industries: ['retail'],

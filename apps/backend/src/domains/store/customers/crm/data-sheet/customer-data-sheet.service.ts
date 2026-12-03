@@ -2,7 +2,10 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { S3Service } from '@common/services/s3.service';
-import { S3PathHelper } from '@common/helpers/s3-path.helper';
+import {
+  S3PathHelper,
+  withoutStoreFolderSlugs,
+} from '@common/helpers/s3-path.helper';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { TemplatesService } from '../../../data-collection/templates.service';
@@ -307,7 +310,14 @@ export class CustomerDataSheetService {
    * turn into a download link.
    */
   private isSignable(key: string, signablePrefix: string): boolean {
-    return key.startsWith(signablePrefix) && !key.includes('..');
+    // Por ids, no por slugs: un documento subido antes de cambiar el slug de
+    // la tienda (QUI-1003) sigue siendo suyo y conserva su enlace.
+    return (
+      withoutStoreFolderSlugs(key).startsWith(
+        withoutStoreFolderSlugs(signablePrefix),
+      ) &&
+      !key.includes('..')
+    );
   }
 
   private async build(customerId: number) {
@@ -471,10 +481,13 @@ export class CustomerDataSheetService {
   }
 
   private isOwnFileKey(key: string, prefix: string): boolean {
+    // Comparado por ids (QUI-1003): ver `withoutStoreFolderSlugs`.
+    const normalizedKey = withoutStoreFolderSlugs(key);
+    const normalizedPrefix = withoutStoreFolderSlugs(`${prefix}/`);
     return (
-      key.startsWith(`${prefix}/`) &&
+      normalizedKey.startsWith(normalizedPrefix) &&
       !key.includes('..') &&
-      !key.slice(prefix.length + 1).includes('/')
+      !normalizedKey.slice(normalizedPrefix.length).includes('/')
     );
   }
 

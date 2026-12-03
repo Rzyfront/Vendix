@@ -64,6 +64,14 @@ export class GeneralSettingsDto {
   @IsString()
   name?: string;
 
+  // QUI-1003 — se escribe en `stores.slug` (no en el JSON de settings). El
+  // formato y la unicidad por organización los valida el servicio, para
+  // devolver STORE_SLUG_INVALID / STORE_SLUG_TAKEN con un mensaje claro.
+  @ApiProperty({ example: 'tienda-central', required: false })
+  @IsOptional()
+  @IsString()
+  slug?: string;
+
   // `null` es un valor de negocio, no ausencia: significa "borrá el logo".
   // `@IsOptional()` de class-validator salta la validación tanto para
   // `undefined` como para `null`, así que el borrado no rebota contra
