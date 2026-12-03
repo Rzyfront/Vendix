@@ -114,3 +114,141 @@ describe('CalendarDayViewComponent — QUI-977', () => {
     expect(scroller.scrollTop).toBe(0);
   });
 });
+
+/**
+ * QUI-971 ronda 4 — regla del 3-dic: en el calendario todo se ve; cada cita a
+ * su hora real y la más corta encima de la más larga, desplazada a la derecha.
+ * Se comprueba como lo vive el recepcionista: cada cita tiene un punto donde
+ * es lo que está encima, y al hacer clic ahí se abre esa cita.
+ */
+describe('CalendarDayViewComponent — QUI-971 r4 (nada queda tapado)', () => {
+  const DAY = '2026-11-17';
+
+  const booking = (
+    id: number,
+    name: string,
+    start: string,
+    end: string,
+    extra: Partial<Record<'date' | 'end_date', string>> = {},
+  ): Booking =>
+    ({
+      id,
+      status: 'confirmed',
+      date: DAY,
+      ...extra,
+      start_time: start,
+      end_time: end,
+      customer: { first_name: name, last_name: 'Prueba' },
+      provider: { display_name: `Pro ${id}` },
+      product: { name: 'Corte' },
+    }) as unknown as Booking;
+
+  let attached: HTMLElement | null = null;
+
+  function setup(bookings: Booking[]) {
+    TestBed.configureTestingModule({
+      providers: [{ provide: StoreSettingsFacade, useValue: { pos: () => null } }],
+    });
+    const fixture = TestBed.createComponent(CalendarDayViewComponent);
+    fixture.componentRef.setInput('bookings', bookings);
+    fixture.componentRef.setInput('currentDate', new Date(2026, 10, 17));
+    fixture.componentRef.setInput('slotMinutes', 30);
+    const clicked: number[] = [];
+    fixture.componentInstance.bookingClicked.subscribe((b) => clicked.push(b.id));
+    attached = fixture.nativeElement as HTMLElement;
+    attached.style.display = 'block';
+    attached.style.width = '900px';
+    document.body.appendChild(attached);
+    fixture.detectChanges();
+    return { fixture, component: fixture.componentInstance, el: attached, clicked };
+  }
+
+  afterEach(() => {
+    attached?.remove();
+    attached = null;
+  });
+
+  /** The box of a booking (single block or stack row), found by its hover text. */
+  function boxOf(root: HTMLElement, name: string): HTMLElement {
+    const box = Array.from(root.querySelectorAll<HTMLElement>('.booking-block, .stack-row')).find((e) =>
+      (e.getAttribute('title') ?? '').includes(name),
+    );
+    expect(box).withContext(`${name} se dibuja`).toBeDefined();
+    return box!;
+  }
+
+  /** A point of `el` where it is the topmost element, i.e. what a click hits. */
+  function clickablePoint(el: HTMLElement): { x: number; y: number } | null {
+    el.scrollIntoView({ block: 'center', inline: 'center' });
+    const r = el.getBoundingClientRect();
+    const x1 = Math.max(r.left, 0);
+    const x2 = Math.min(r.right, window.innerWidth);
+    const y1 = Math.max(r.top, 0);
+    const y2 = Math.min(r.bottom, window.innerHeight);
+    const steps = 24;
+    for (let j = 0; j < steps; j++) {
+      for (let i = 0; i < steps; i++) {
+        const x = x1 + ((x2 - x1) * (i + 0.5)) / steps;
+        const y = y1 + ((y2 - y1) * (j + 0.5)) / steps;
+        const hit = document.elementFromPoint(x, y);
+        if (hit && (hit === el || el.contains(hit))) return { x, y };
+      }
+    }
+    return null;
+  }
+
+  /** Clicks each booking where it is visible and checks that it opens. */
+  function expectEveryBookingClickable(root: HTMLElement, clicked: number[], bookings: Booking[]): void {
+    for (const b of bookings) {
+      const name = b.customer!.first_name;
+      const point = clickablePoint(boxOf(root, name));
+      expect(point).withContext(`${name} queda visible en algún punto`).not.toBeNull();
+      if (!point) continue;
+      (document.elementFromPoint(point.x, point.y) as HTMLElement).click();
+      expect(clicked[clicked.length - 1]).withContext(`clic sobre ${name}`).toBe(b.id);
+    }
+  }
+
+  it('P1: 3 a las 9:00, una a las 9:15 y otra a las 9:30 — cada una a su hora y todas clicables', () => {
+    const bookings = [
+      booking(1, 'Ana', '09:00', '10:00'),
+      booking(2, 'Beto', '09:00', '10:00'),
+      booking(3, 'Caro', '09:00', '10:00'),
+      booking(4, 'Dani', '09:15', '10:15'),
+      booking(5, 'Eva', '09:30', '10:30'),
+    ];
+    const { el, component, clicked } = setup(bookings);
+
+    expect(el.querySelectorAll('.booking-stack .stack-row').length).toBe(3);
+    const dani = boxOf(el, 'Dani');
+    const eva = boxOf(el, 'Eva');
+    // The browser serializes inline % values to ~6 significant digits.
+    expect(parseFloat(dani.style.top)).toBeCloseTo(component.getBlockTop(bookings[3]), 3);
+    expect(parseFloat(eva.style.top)).toBeCloseTo(component.getBlockTop(bookings[4]), 3);
+    expect(dani.style.top).not.toBe(eva.style.top);
+    expectEveryBookingClickable(el, clicked, bookings);
+  });
+
+  it('una reserva de 2 días queda debajo y las cortas encima, todas clicables', () => {
+    const long = booking(1, 'Lara', '10:00', '10:00', { date: '2026-11-16', end_date: '2026-11-18' });
+    const shorts = [booking(2, 'Mia', '09:00', '10:00'), booking(3, 'Noe', '15:00', '15:30')];
+    const { el, clicked } = setup([long, ...shorts]);
+
+    const longBox = boxOf(el, 'Lara');
+    expect(parseFloat(longBox.style.top)).toBe(0);
+    expect(parseFloat(longBox.style.height)).toBe(100);
+    for (const s of shorts) {
+      expect(Number(boxOf(el, s.customer!.first_name).style.zIndex)).toBeGreaterThan(Number(longBox.style.zIndex));
+    }
+    expectEveryBookingClickable(el, clicked, [long, ...shorts]);
+  });
+
+  it('nocturna: el tramo de madrugada y una cita corta que lo cruza se ven las dos', () => {
+    const overnight = booking(1, 'Olga', '22:00', '02:00', { date: '2026-11-16', end_date: DAY });
+    const short = booking(2, 'Pia', '01:00', '01:30');
+    const { el, clicked } = setup([overnight, short]);
+
+    expect(Number(boxOf(el, 'Pia').style.zIndex)).toBeGreaterThan(Number(boxOf(el, 'Olga').style.zIndex));
+    expectEveryBookingClickable(el, clicked, [overnight, short]);
+  });
+});

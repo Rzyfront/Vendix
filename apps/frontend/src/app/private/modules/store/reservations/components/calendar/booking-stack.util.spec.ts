@@ -1,309 +1,236 @@
+import { Booking } from '../../interfaces/reservation.interface';
 import {
+  BookingStackGroup,
+  PlacedBookingGroup,
   bookingCustomerName,
   bookingProviderName,
-  groupBookingsByStart,
-  layoutGroupColumn,
-  placeGroups,
+  groupBookingsBySpan,
+  placeBookingGroups,
   stackRequiredPx,
 } from './booking-stack.util';
-import { bookingDaySpan } from './booking-day-span.util';
+import { bookingDaySpan, bookingDurationMinutes } from './booking-day-span.util';
+import { DEFAULT_CALENDAR_LAYOUT, fullyCoveredKeys } from './calendar-item-layout.util';
 
-// QUI-971: same-hour stacking helpers. Pure functions — no TestBed.
-describe('booking-stack.util (QUI-971)', () => {
-  const booking = (overrides: any = {}) => ({
+// QUI-971: helpers del calendario de reservas. Funciones puras, sin TestBed.
+const DAY = '2026-11-17';
+
+const booking = (overrides: Partial<Record<keyof Booking, unknown>> = {}): Booking =>
+  ({
     id: 1,
+    date: DAY,
     start_time: '08:00',
     end_time: '08:30',
     ...overrides,
-  });
+  }) as unknown as Booking;
 
-  it('groups bookings sharing the same start time, sorted by start', () => {
-    const groups = groupBookingsByStart([
-      booking({ id: 3, start_time: '09:00' }),
-      booking({ id: 1, start_time: '08:00' }),
-      booking({ id: 2, start_time: '08:00' }),
-    ]);
-    expect(groups.map((g) => g.startKey)).toEqual(['08:00', '09:00']);
-    expect(groups[0].bookings.map((b) => b.id)).toEqual([1, 2]);
-    expect(groups[1].bookings.map((b) => b.id)).toEqual([3]);
-  });
+const minutes = (hhmm: string) => {
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 60 + m;
+};
 
-  it('normalizes HH:mm:ss starts to the same group', () => {
-    const groups = groupBookingsByStart([
-      booking({ id: 1, start_time: '08:00' }),
-      booking({ id: 2, start_time: '08:00:00' }),
-    ]);
-    expect(groups.length).toBe(1);
-    expect(groups[0].bookings.map((b) => b.id)).toEqual([1, 2]);
-  });
+// 24 h column of 1440 px: 1 px per minute, so px metrics read as minutes.
+const COLUMN_PX = 1440;
+const METRICS = { rowPx: 20, togglePx: 18, gapPx: 2, blockHeaderPx: 30 };
+const pct = (min: number) => (min / COLUMN_PX) * 100;
 
-  it('groups by the start drawn on the day when given (overnight end day)', () => {
-    const DAY = '2026-11-18';
-    const groups = groupBookingsByStart(
-      [
-        booking({ id: 1, date: '2026-11-17', end_date: DAY, start_time: '22:00', end_time: '02:00' }),
-        booking({ id: 2, date: DAY, start_time: '08:00', end_time: '09:00' }),
-      ] as any,
-      (b) => bookingDaySpan(b as any, DAY).start,
-    );
-    expect(groups.map((g) => g.startKey)).toEqual(['00:00', '08:00']);
-    expect(groups[0].bookings.map((b) => b.id)).toEqual([1]);
+function place(bookings: Booking[], day = DAY, visibleRows = 4): PlacedBookingGroup[] {
+  const groups = groupBookingsBySpan(bookings, (b) => bookingDaySpan(b, day));
+  return placeBookingGroups(groups, {
+    columnPx: COLUMN_PX,
+    metrics: METRICS,
+    boxOf: (b) => {
+      const span = bookingDaySpan(b, day);
+      return { top: pct(minutes(span.start)), height: pct(minutes(span.end) - minutes(span.start)) };
+    },
+    durationOf: (b) => bookingDurationMinutes(b),
+    visibleRows: (group) => Math.min(group.bookings.length, visibleRows),
+    hasToggle: (group) => group.bookings.length > visibleRows,
   });
+}
 
-  it('returns [] for null/undefined input', () => {
-    expect(groupBookingsByStart(null)).toEqual([]);
-    expect(groupBookingsByStart(undefined)).toEqual([]);
+/** The placed groups as layout items, for the geometric "nothing hidden" check. */
+const asItems = (placed: PlacedBookingGroup[]) =>
+  placed.map((p) => ({ ...p, key: p.group.key, durationMinutes: 0, headerHeight: 0 }));
+
+const groupOf = (placed: PlacedBookingGroup[], id: number) =>
+  placed.find((p) => p.group.bookings.some((b) => b.id === id))!;
+
+describe('booking-stack.util (QUI-971)', () => {
+  describe('groupBookingsBySpan', () => {
+    it('groups bookings with the same start AND end; other spans stay apart', () => {
+      const groups = groupBookingsBySpan([
+        booking({ id: 3, start_time: '09:00', end_time: '10:00' }),
+        booking({ id: 1, start_time: '08:00', end_time: '08:30' }),
+        booking({ id: 4, start_time: '08:00', end_time: '09:00' }),
+        booking({ id: 2, start_time: '08:00', end_time: '08:30' }),
+      ]);
+      expect(groups.map((g) => g.key)).toEqual(['08:00-08:30', '08:00-09:00', '09:00-10:00']);
+      expect(groups.map((g) => g.bookings.map((b) => b.id))).toEqual([[1, 2], [4], [3]]);
+      expect(groups[0].startKey).toBe('08:00');
+      expect(groups[0].endKey).toBe('08:30');
+    });
+
+    it('normalizes HH:mm:ss times to the same group', () => {
+      const groups = groupBookingsBySpan([
+        booking({ id: 1, start_time: '08:00', end_time: '08:30' }),
+        booking({ id: 2, start_time: '08:00:00', end_time: '08:30:00' }),
+      ]);
+      expect(groups.length).toBe(1);
+      expect(groups[0].bookings.map((b) => b.id)).toEqual([1, 2]);
+    });
+
+    it('groups by the span drawn on the day (overnight end day)', () => {
+      const END_DAY = '2026-11-18';
+      const groups = groupBookingsBySpan(
+        [
+          booking({ id: 1, date: DAY, end_date: END_DAY, start_time: '22:00', end_time: '02:00' }),
+          booking({ id: 2, date: END_DAY, start_time: '08:00', end_time: '09:00' }),
+        ],
+        (b) => bookingDaySpan(b, END_DAY),
+      );
+      expect(groups.map((g) => g.key)).toEqual(['00:00-02:00', '08:00-09:00']);
+    });
+
+    it('returns [] for null/undefined input', () => {
+      expect(groupBookingsBySpan(null)).toEqual([]);
+      expect(groupBookingsBySpan(undefined)).toEqual([]);
+    });
   });
 
   it('resolves customer name with Sin cliente fallback', () => {
-    expect(
-      bookingCustomerName(booking({ customer: { first_name: 'Ana', last_name: 'Ruiz' } })),
-    ).toBe('Ana Ruiz');
+    expect(bookingCustomerName(booking({ customer: { first_name: 'Ana', last_name: 'Ruiz' } }))).toBe(
+      'Ana Ruiz',
+    );
     expect(bookingCustomerName(booking({ customer: undefined }))).toBe('Sin cliente');
     expect(bookingCustomerName(booking({ customer: {} }))).toBe('Sin cliente');
     expect(bookingCustomerName(null)).toBe('Sin cliente');
   });
 
   it('resolves provider name with empty fallback', () => {
-    expect(
-      bookingProviderName(booking({ provider: { display_name: 'Juan Perez' } })),
-    ).toBe('Juan Perez');
-    expect(
-      bookingProviderName(booking({ provider: { employee: { first_name: 'Juan' } } })),
-    ).toBe('Juan');
+    expect(bookingProviderName(booking({ provider: { display_name: 'Juan Perez' } }))).toBe('Juan Perez');
+    expect(bookingProviderName(booking({ provider: { employee: { first_name: 'Juan' } } }))).toBe('Juan');
     expect(bookingProviderName(booking({ provider: undefined }))).toBe('');
     expect(bookingProviderName(null)).toBe('');
   });
 
-  describe('stackRequiredPx', () => {
-    const metrics = { rowPx: 20, togglePx: 18, gapPx: 2 };
-
-    it('sums rows, gaps and the toggle', () => {
-      // 4 rows (80) + 3 gaps (6) + gap before toggle (2) + toggle (18)
-      expect(stackRequiredPx(4, true, metrics)).toBe(106);
-      expect(stackRequiredPx(3, false, metrics)).toBe(64);
-      expect(stackRequiredPx(0, false, metrics)).toBe(0);
-    });
+  it('stackRequiredPx sums rows, gaps and the toggle', () => {
+    // 4 rows (80) + 3 gaps (6) + gap before toggle (2) + toggle (18)
+    expect(stackRequiredPx(4, true, METRICS)).toBe(106);
+    expect(stackRequiredPx(3, false, METRICS)).toBe(64);
+    expect(stackRequiredPx(0, false, METRICS)).toBe(0);
   });
 
-  describe('layoutGroupColumn', () => {
-    it('keeps time-based geometry when groups do not overlap (spec 2)', () => {
-      const boxes = layoutGroupColumn(
-        [
-          { top: 10, height: 5, requiredHeight: 0 },
-          { top: 15, height: 5, requiredHeight: 0 },
-          { top: 40, height: 10, requiredHeight: 8 },
-        ],
-        0.5,
-      );
-      expect(boxes).toEqual([
-        { top: 10, height: 5, displaced: false },
-        { top: 15, height: 5, displaced: false },
-        { top: 40, height: 10, displaced: false },
-      ]);
-    });
+  describe('placeBookingGroups', () => {
+    it('una reserva de 2 días con cortas encima: la larga abajo, las cortas a su hora', () => {
+      const long = booking({ id: 1, date: '2026-11-16', end_date: '2026-11-18', start_time: '10:00', end_time: '10:00' });
+      const morning = booking({ id: 2, start_time: '09:00', end_time: '10:00' });
+      const afternoon = booking({ id: 3, start_time: '15:00', end_time: '15:30' });
+      const placed = place([long, morning, afternoon]);
 
-    it('pushes a later booking below a stack taller than its duration (spec 1)', () => {
-      // 3 bookings at 10:00 (30 min = 5%) need 12% of rows + "+N más";
-      // the 10:30 booking (top 15%) used to paint over the third row.
-      const boxes = layoutGroupColumn(
-        [
-          { top: 10, height: 5, requiredHeight: 12 },
-          { top: 15, height: 5, requiredHeight: 0 },
-        ],
-        0.5,
-      );
-      expect(boxes[0]).toEqual({ top: 10, height: 12, displaced: false });
-      expect(boxes[1]).toEqual({ top: 22.5, height: 5, displaced: true });
-      expect(boxes[1].top).toBeGreaterThanOrEqual(boxes[0].top + boxes[0].height);
-    });
-
-    it('cascades so an expanded stack never gets covered (spec 3)', () => {
-      const boxes = layoutGroupColumn([
-        { top: 10, height: 5, requiredHeight: 30 },
-        { top: 15, height: 5, requiredHeight: 12 },
-        { top: 20, height: 5, requiredHeight: 0 },
-      ]);
-      expect(boxes).toEqual([
-        { top: 10, height: 30, displaced: false },
-        { top: 40, height: 12, displaced: true },
-        { top: 52, height: 5, displaced: true },
-      ]);
-    });
-
-    it('does not move back-to-back groups that only touch', () => {
-      const boxes = layoutGroupColumn(
-        [
-          { top: 10, height: 5 + 1e-9, requiredHeight: 0 },
-          { top: 15, height: 5, requiredHeight: 0 },
-        ],
-        0.5,
-      );
-      expect(boxes[1].top).toBe(15);
-    });
-
-    it('never moves a single booking that only overlaps by duration (P1-1)', () => {
-      // Range 07:00–19:00 (720 min): A 09:00–13:00, B 10:00–10:30.
-      const a = { top: (120 / 720) * 100, height: (240 / 720) * 100, requiredHeight: 0 };
-      const b = { top: (180 / 720) * 100, height: (30 / 720) * 100, requiredHeight: 0 };
-      const boxes = layoutGroupColumn([a, b], 0.5);
-      expect(boxes[0]).toEqual({ top: a.top, height: a.height, displaced: false });
-      expect(boxes[1]).toEqual({ top: b.top, height: b.height, displaced: false });
-    });
-
-    it('does not let a long single push a stack, nor the stack push past its content', () => {
-      // A 09:00–13:00 single, then 3 at 10:00 (+N más), then 10:30 single.
-      const boxes = layoutGroupColumn(
-        [
-          { top: 10, height: 40, requiredHeight: 0 },
-          { top: 20, height: 5, requiredHeight: 12 },
-          { top: 25, height: 5, requiredHeight: 0 },
-        ],
-        0.5,
-      );
-      expect(boxes[0]).toEqual({ top: 10, height: 40, displaced: false });
-      expect(boxes[1]).toEqual({ top: 20, height: 12, displaced: false });
-      expect(boxes[2]).toEqual({ top: 32.5, height: 5, displaced: true });
-    });
-
-    it('a stack whose rows fit its duration does not drag a later booking', () => {
-      // 2 citas a las 09:00 (1 h) con filas que caben en su bloque, y una a las
-      // 09:30: las filas terminan antes, así que la de 09:30 no se mueve.
-      // Apilado de 09:00–10:00 cuyo contenido (filas) mide menos que su bloque:
-      // el fondo de las filas queda por encima de la cita de 09:30.
-      const boxes = layoutGroupColumn(
-        [
-          { top: 10, height: 20, requiredHeight: 6 },
-          { top: 18, height: 5, requiredHeight: 0 },
-        ],
-        0.5,
-      );
-      expect(boxes[0]).toEqual({ top: 10, height: 20, displaced: false });
-      expect(boxes[1]).toEqual({ top: 18, height: 5, displaced: false });
-    });
-
-    it('a displaced single booking does not drag every later booking (P1-A r2)', () => {
-      // Día 07:00–19:00 (720 min), en porcentaje:
-      // 3 a las 09:00 (40 min) que necesitan el doble de alto para sus filas,
-      // A 09:30–13:30 (240 min) empujada justo debajo del apilado,
-      // B 10:00–10:30 (30 min) que NO debe irse al final de A.
-      const pct = (min: number) => (min / 720) * 100;
-      const boxes = layoutGroupColumn(
-        [
-          { top: pct(120), height: pct(40), requiredHeight: pct(80) },
-          { top: pct(150), height: pct(240), requiredHeight: 0 },
-          { top: pct(180), height: pct(30), requiredHeight: 0 },
-        ],
-        0.5,
-      );
-      const stackBottom = pct(120) + pct(80);
-      expect(boxes[0].height).toBeCloseTo(pct(80), 4);
-      // A baja justo debajo del apilado…
-      expect(boxes[1].top).toBeCloseTo(stackBottom + 0.5, 4);
-      expect(boxes[1].displaced).toBeTrue();
-      // …y B queda debajo del apilado, nunca al final de A (que es lo que pasaba
-      // cuando el grupo desplazado propagaba toda su duración).
-      expect(boxes[2].top).toBeCloseTo(stackBottom + 0.5, 4);
-      expect(boxes[2].top).toBeLessThan(boxes[1].top + boxes[1].height);
-    });
-
-    it('lays out by computed top, whatever the input order (P1-2)', () => {
-      // Overnight tail drawn 00:00–02:00 listed AFTER an 08:00 booking.
-      const boxes = layoutGroupColumn([
-        { top: 33, height: 4, requiredHeight: 0 },
-        { top: 0, height: 8, requiredHeight: 0 },
-      ]);
-      expect(boxes).toEqual([
-        { top: 33, height: 4, displaced: false },
-        { top: 0, height: 8, displaced: false },
-      ]);
-    });
-
-    it('keeps other bookings in place next to a full-day multi-day segment (P1-2)', () => {
-      const boxes = layoutGroupColumn([
-        { top: 20, height: 5, requiredHeight: 0 },
-        { top: 0, height: 100, requiredHeight: 0 },
-        { top: 50, height: 5, requiredHeight: 0 },
-      ]);
-      expect(boxes).toEqual([
-        { top: 20, height: 5, displaced: false },
-        { top: 0, height: 100, displaced: false },
-        { top: 50, height: 5, displaced: false },
-      ]);
-    });
-
-    it('keeps a booking pushed by a late stack inside the column (P2-1)', () => {
-      // Range 07:00–24:00 (1020 min): 5 at 23:00 (+1 más) and one at 23:30.
-      const slot = (30 / 1020) * 100;
-      const boxes = layoutGroupColumn(
-        [
-          { top: (960 / 1020) * 100, height: slot, requiredHeight: 6 },
-          { top: (990 / 1020) * 100, height: slot, requiredHeight: 0 },
-        ],
-        0.1,
-      );
-      for (const box of boxes) {
-        expect(box.top).toBeGreaterThanOrEqual(0);
-        expect(box.top + box.height).toBeLessThanOrEqual(100 + 1e-9);
+      const longBox = groupOf(placed, 1);
+      expect(longBox.top).toBe(0);
+      expect(longBox.height).toBe(100);
+      expect(longBox.layer).toBe(1);
+      expect(longBox.left).toBe(0);
+      for (const id of [2, 3]) {
+        const box = groupOf(placed, id);
+        expect(box.layer).toBeGreaterThan(longBox.layer);
+        expect(box.left).toBeGreaterThan(0);
       }
-      expect(boxes[0].top + boxes[0].height).toBeCloseTo(100, 6);
-      expect(boxes[1].top + boxes[1].height).toBeCloseTo(100, 6);
+      expect(groupOf(placed, 2).top).toBe(pct(9 * 60));
+      expect(groupOf(placed, 3).top).toBe(pct(15 * 60));
+      expect(fullyCoveredKeys(asItems(placed))).toEqual([]);
     });
 
-    it('caps a stack taller than the column at 100%', () => {
-      const [box] = layoutGroupColumn([{ top: 90, height: 5, requiredHeight: 140 }]);
-      expect(box).toEqual({ top: 0, height: 100, displaced: false });
+    it('on the start day of the 2-day booking a short one at its start leaves its text readable', () => {
+      const long = booking({ id: 1, date: DAY, end_date: '2026-11-18', start_time: '10:00', end_time: '10:00' });
+      const sameStart = booking({ id: 2, start_time: '10:00', end_time: '10:30' });
+      const placed = place([long, sameStart]);
+
+      expect(groupOf(placed, 1).top).toBe(pct(10 * 60));
+      expect(groupOf(placed, 2).left).toBe(DEFAULT_CALENDAR_LAYOUT.headerIndentPercent);
+      expect(fullyCoveredKeys(asItems(placed))).toEqual([]);
     });
-  });
 
-  describe('placeGroups', () => {
-    const metrics = { rowPx: 20, togglePx: 18, gapPx: 2 };
-    // Column of 1000px; 1 minute = 0.1% for easy numbers (range 1000 min).
-    const boxOf = (b: any) => {
-      const [sh, sm] = String(b.start_time).split(':').map(Number);
-      const [eh, em] = String(b.end_time).split(':').map(Number);
-      const s = sh * 60 + sm - 420;
-      return { top: s / 10, height: (eh * 60 + em - 420 - s) / 10 };
-    };
-    const place = (bookings: any[]) =>
-      placeGroups(groupBookingsByStart(bookings), {
-        columnPx: 1000,
-        metrics,
-        boxOf,
-        visibleRows: (g) => Math.min(g.bookings.length, 4),
-        hasToggle: (g) => g.bookings.length > 4,
-      });
+    it('P1: 3 a las 9:00 + 9:15 + 9:30 — cada una a su hora, ninguna tapada', () => {
+      const placed = place([
+        booking({ id: 1, start_time: '09:00', end_time: '10:00' }),
+        booking({ id: 2, start_time: '09:00', end_time: '10:00' }),
+        booking({ id: 3, start_time: '09:00', end_time: '10:00' }),
+        booking({ id: 4, start_time: '09:15', end_time: '10:15' }),
+        booking({ id: 5, start_time: '09:30', end_time: '10:30' }),
+      ]);
+      const stack = groupOf(placed, 1);
+      const at0915 = groupOf(placed, 4);
+      const at0930 = groupOf(placed, 5);
 
-    it('pushes the 10:30 booking below a 10:00 stack with "+N más" (ticket case)', () => {
+      expect(stack.group.bookings.map((b) => b.id)).toEqual([1, 2, 3]);
+      expect(stack.top).toBe(pct(9 * 60));
+      // The stack's 3 rows (64 px) need more than its 60 min: it grows, it is not moved.
+      expect(stack.height).toBe(pct(64));
+      expect(at0915.top).toBe(pct(9 * 60 + 15));
+      expect(at0930.top).toBe(pct(9 * 60 + 30));
+      expect(at0915.top).not.toBe(at0930.top);
+      expect(at0915.left).toBeGreaterThan(stack.left);
+      expect(at0930.left).toBeGreaterThan(at0915.left);
+      expect(fullyCoveredKeys(asItems(placed))).toEqual([]);
+    });
+
+    it('cruces parciales: la más corta queda encima y todas se ven', () => {
+      const placed = place([
+        booking({ id: 1, start_time: '09:00', end_time: '11:00' }),
+        booking({ id: 2, start_time: '10:00', end_time: '10:30' }),
+        booking({ id: 3, start_time: '10:15', end_time: '12:00' }),
+      ]);
+      expect(placed.map((p) => p.group.bookings[0].id)).toEqual([1, 3, 2]); // bottom to top
+      expect(placed.map((p) => p.top)).toEqual([pct(540), pct(615), pct(600)]);
+      expect(fullyCoveredKeys(asItems(placed))).toEqual([]);
+    });
+
+    it('nocturna: el tramo de madrugada queda abajo de una cita corta que la cruza', () => {
+      const END_DAY = '2026-11-18';
+      const overnight = booking({ id: 1, date: DAY, end_date: END_DAY, start_time: '22:00', end_time: '02:00' });
+      const short = booking({ id: 2, date: END_DAY, start_time: '01:00', end_time: '01:30' });
+      const placed = place([overnight, short], END_DAY);
+
+      expect(groupOf(placed, 1).top).toBe(0);
+      expect(groupOf(placed, 1).height).toBe(pct(120));
+      expect(groupOf(placed, 2).layer).toBeGreaterThan(groupOf(placed, 1).layer);
+      expect(groupOf(placed, 2).left).toBeGreaterThan(0);
+      expect(fullyCoveredKeys(asItems(placed))).toEqual([]);
+    });
+
+    it('a stack at the bottom of the column never leaves it', () => {
+      const late = Array.from({ length: 5 }, (_, i) =>
+        booking({ id: i + 1, start_time: '23:30', end_time: '00:00' }),
+      );
+      const [stack] = place(late);
+      expect(stack.top).toBe(pct(23 * 60 + 30));
+      expect(stack.top + stack.height).toBeCloseTo(100, 9);
+    });
+
+    it('keeps time geometry and full width when nothing overlaps', () => {
       const placed = place([
         booking({ id: 1, start_time: '10:00', end_time: '10:30' }),
-        booking({ id: 2, start_time: '10:00', end_time: '10:30' }),
-        booking({ id: 3, start_time: '10:00', end_time: '10:30' }),
-        booking({ id: 4, start_time: '10:00', end_time: '10:30' }),
-        booking({ id: 5, start_time: '10:00', end_time: '10:30' }),
-        booking({ id: 6, start_time: '10:30', end_time: '11:00' }),
+        booking({ id: 2, start_time: '11:00', end_time: '12:00' }),
       ]);
-      const [stack, late] = placed;
-      // 4 rows (80) + 3 gaps (6) + gap (2) + toggle (18) = 106px = 10.6%.
-      expect(stack.group.startKey).toBe('10:00');
-      expect(stack.height).toBeCloseTo(10.6, 6);
-      expect(late.top).toBeCloseTo(stack.top + stack.height + 0.2, 6);
-      expect(late.displaced).toBeTrue();
-    });
-
-    it('leaves A 09:00–13:00 and B 10:00–10:30 at their own hours (P1-1)', () => {
-      const placed = place([
-        booking({ id: 1, start_time: '09:00', end_time: '13:00' }),
-        booking({ id: 2, start_time: '10:00', end_time: '10:30' }),
-      ]);
-      expect(placed.map((p) => [p.group.startKey, p.top, p.displaced])).toEqual([
-        ['09:00', 12, false],
-        ['10:00', 18, false],
+      // Output is in paint order (longest at the bottom), so look up by id.
+      expect([1, 2].map((id) => groupOf(placed, id)).map((p) => [p.top, p.height, p.left, p.width])).toEqual([
+        [pct(600), pct(30), 0, 100],
+        [pct(660), pct(60), 0, 100],
       ]);
     });
 
-    it('returns [] when there are no groups', () => {
-      expect(place([])).toEqual([]);
+    it('a stack box is as tall as its visible rows plus the "+N más" toggle', () => {
+      const five = Array.from({ length: 5 }, (_, i) =>
+        booking({ id: i + 1, start_time: '10:00', end_time: '10:30' }),
+      );
+      const collapsed = place(five);
+      const expanded = place(five, DAY, 5);
+      expect(collapsed[0].height).toBe(pct(stackRequiredPx(4, true, METRICS)));
+      expect(expanded[0].height).toBe(pct(stackRequiredPx(5, false, METRICS)));
+      const group: BookingStackGroup = collapsed[0].group;
+      expect(group.bookings.length).toBe(5);
     });
   });
 });

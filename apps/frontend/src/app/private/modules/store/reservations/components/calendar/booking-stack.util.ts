@@ -1,43 +1,65 @@
 import { providerDisplayName } from '../../../../../../shared/utils/provider-display-name';
 import { Booking } from '../../interfaces/reservation.interface';
+import {
+  CalendarLayoutBox,
+  CalendarLayoutOptions,
+  DEFAULT_CALENDAR_LAYOUT,
+  layoutCalendarItems,
+} from './calendar-item-layout.util';
 
 /**
- * One "casilla" of the calendar grid: all bookings sharing the same
- * start time on a day. QUI-971 renders multi-booking groups as a
- * vertical stack so same-hour appointments never hide each other.
+ * One "casilla" of the calendar grid: the bookings drawn with the same start
+ * AND end on a day. Same-span bookings render as one stack of rows with the
+ * "+N más" toggle; bookings with other spans are separate items of the
+ * overlap layout (`calendar-item-layout.util.ts`).
  */
 export interface BookingStackGroup {
+  /** `HH:mm-HH:mm`: unique per day column. */
+  key: string;
   /** Normalized "HH:mm" start shared by the group. */
   startKey: string;
+  /** Normalized "HH:mm" end shared by the group ("24:00" = end of day). */
+  endKey: string;
   /** Group members, oldest first. */
   bookings: Booking[];
 }
 
+/** Part of a booking drawn on the day ("HH:mm"). */
+export type BookingSpanOf = (booking: Booking) => { start: string; end: string };
+
+const rawSpan: BookingSpanOf = (booking) => ({
+  start: String(booking?.start_time ?? ''),
+  end: String(booking?.end_time ?? ''),
+});
+
 /**
- * Groups bookings by start time ("HH:mm"), groups sorted by start.
- *
- * `startOf` returns the start actually drawn on the day (e.g. "00:00" for
- * the end day of an overnight booking clipped by `bookingDaySpan`); it
- * defaults to the raw `start_time`.
+ * Groups bookings by the span drawn on the day, groups sorted by start then
+ * end. `spanOf` returns that span (e.g. "00:00" start on the end day of an
+ * overnight booking, from `bookingDaySpan`); it defaults to the raw times.
  */
-export function groupBookingsByStart(
+export function groupBookingsBySpan(
   bookings: Booking[] | null | undefined,
-  startOf: (booking: Booking) => string = (booking) => String(booking?.start_time ?? ''),
+  spanOf: BookingSpanOf = rawSpan,
 ): BookingStackGroup[] {
   const list = Array.isArray(bookings) ? bookings : [];
-  const byStart = new Map<string, Booking[]>();
+  const bySpan = new Map<string, { startKey: string; endKey: string; bookings: Booking[] }>();
   for (const booking of list) {
-    const key = String(startOf(booking) ?? '').slice(0, 5);
-    const group = byStart.get(key);
-    if (group) group.push(booking);
-    else byStart.set(key, [booking]);
+    const span = spanOf(booking);
+    const startKey = String(span?.start ?? '').slice(0, 5);
+    const endKey = String(span?.end ?? '').slice(0, 5);
+    const key = `${startKey}-${endKey}`;
+    const group = bySpan.get(key);
+    if (group) group.bookings.push(booking);
+    else bySpan.set(key, { startKey, endKey, bookings: [booking] });
   }
-  return [...byStart.entries()]
-    .map(([startKey, group]) => ({
-      startKey,
-      bookings: [...group].sort((a, b) => (a?.id ?? 0) - (b?.id ?? 0)),
+  return [...bySpan.entries()]
+    .map(([key, group]) => ({
+      key,
+      startKey: group.startKey,
+      endKey: group.endKey,
+      bookings: [...group.bookings].sort((a, b) => (a?.id ?? 0) - (b?.id ?? 0)),
     }))
-    .sort((a, b) => (a.startKey < b.startKey ? -1 : a.startKey > b.startKey ? 1 : 0));
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
 /** "First Last" or 'Sin cliente' when the booking has no customer. */
@@ -53,12 +75,7 @@ export function bookingProviderName(booking: Booking | null | undefined): string
   return providerDisplayName(booking?.provider);
 }
 
-/** Tooltip of the "↓ HH:mm" badge on a group pushed below its start. */
-export function displacedGroupTitle(startKey: string): string {
-  return `Empieza a las ${startKey}; se muestra más abajo para no tapar el apilado anterior`;
-}
-
-/** Fixed pixel metrics of a rendered stack (must match the view's SCSS). */
+/** Fixed pixel metrics of a view's booking boxes (must match its SCSS). */
 export interface StackMetrics {
   /** Height of one `.stack-row`. */
   rowPx: number;
@@ -66,13 +83,19 @@ export interface StackMetrics {
   togglePx: number;
   /** Flex gap between rows and the toggle. */
   gapPx: number;
+  /**
+   * Text band of a single `.booking-block` (status, time, service). Only
+   * decides how far an item on top is indented to keep that text readable;
+   * the "nothing fully covered" guarantee does not depend on it.
+   */
+  blockHeaderPx: number;
 }
 
 /** Pixels a stack needs to show `visibleRows` rows plus its optional toggle. */
 export function stackRequiredPx(
   visibleRows: number,
   hasToggle: boolean,
-  metrics: StackMetrics,
+  metrics: Pick<StackMetrics, 'rowPx' | 'togglePx' | 'gapPx'>,
 ): number {
   const rows = Math.max(visibleRows, 0);
   const rowsPx = rows * metrics.rowPx + Math.max(rows - 1, 0) * metrics.gapPx;
@@ -80,112 +103,73 @@ export function stackRequiredPx(
   return rowsPx + (rows > 0 ? metrics.gapPx : 0) + metrics.togglePx;
 }
 
-/** One group's natural geometry (percent of the column) before layout. */
-export interface GroupLayoutInput {
-  /** Top from the group's start time. */
-  top: number;
-  /** Height from the group's longest booking. */
-  height: number;
-  /** Height its content needs (rows + toggle); 0 for single bookings. */
-  requiredHeight: number;
-}
-
-/** Final box of a group (percent of the column). */
-export interface GroupLayoutBox {
-  top: number;
-  height: number;
-  /** True when the group is drawn below its start, pushed by a stack above it. */
-  displaced: boolean;
-}
-
-const LAYOUT_EPSILON = 1e-6;
-const COLUMN_PERCENT = 100;
-
-/**
- * QUI-971: lays out one day column so a stack's rows and "+N más" are never
- * covered by the group that follows it.
- *
- * - A group is as tall as the larger of its duration and its content
- *   (stacked rows + toggle; `requiredHeight` is 0 for single bookings).
- * - Only a group that needs more room than its duration (a stack taller
- *   than its time span), or one that was already pushed, pushes the next
- *   one. Bookings that merely overlap by duration (provider A 09:00–13:00,
- *   provider B 10:00–10:30) keep their time-based position, as before.
- * - A pushed group goes just below the pusher (plus `gap`) and is flagged
- *   `displaced`.
- * - No box leaves the column: a box that would end past 100% is moved up
- *   so it ends at 100% (and is at most 100% tall).
- *
- * Groups are processed in order of their computed `top` (stable), so the
- * caller's order never matters; the result keeps the input order.
- */
-export function layoutGroupColumn(items: GroupLayoutInput[], gap = 0): GroupLayoutBox[] {
-  const order = items
-    .map((item, index) => ({ item, index }))
-    .sort((a, b) => a.item.top - b.item.top || a.index - b.index);
-  const boxes: GroupLayoutBox[] = new Array(items.length);
-  let pushBottom = Number.NEGATIVE_INFINITY;
-  for (const { item, index } of order) {
-    const height = Math.min(Math.max(item.height, item.requiredHeight), COLUMN_PERCENT);
-    const pushed = item.top < pushBottom - LAYOUT_EPSILON;
-    const wantedTop = pushed ? pushBottom + gap : item.top;
-    const top = Math.max(Math.min(wantedTop, COLUMN_PERCENT - height), 0);
-    boxes[index] = { top, height, displaced: top > item.top + LAYOUT_EPSILON };
-    // Solo un apilado empuja a la siguiente cita, y lo hace hasta el fondo de
-    // sus filas, no hasta el final de su duración: una cita que empieza después
-    // de las filas no queda tapada y conserva su hora. Una cita sencilla
-    // (requiredHeight 0), aunque haya sido desplazada, no arrastra a nadie.
-    if (item.requiredHeight > 0) {
-      pushBottom = Math.max(pushBottom, top + Math.min(height, item.requiredHeight));
-    }
-  }
-  return boxes;
-}
-
-/** A booking group with its final box in the column (percent). */
-export interface PlacedBookingGroup extends GroupLayoutBox {
+/** A booking group with its final box in the day column (% of the column). */
+export interface PlacedBookingGroup extends CalendarLayoutBox {
   group: BookingStackGroup;
+  /** Real start of the group on this day. */
+  top: number;
+  /** Real span, or the stack's rows when they need more room (never past the column). */
+  height: number;
 }
 
-/** What `placeGroups` needs to know about one view's day column. */
-export interface PlaceGroupsOptions {
+/** What `placeBookingGroups` needs to know about one view's day column. */
+export interface PlaceBookingGroupsOptions {
   /** Rendered column height in pixels (rows × row height). */
   columnPx: number;
-  /** Pixel metrics of the view's stack (rows, toggle, gap). */
+  /** Pixel metrics of the view's boxes. */
   metrics: StackMetrics;
-  /** Time-based box (percent) of one booking on this day. */
+  /** Time-based box (%) of one booking on this day. */
   boxOf: (booking: Booking) => { top: number; height: number };
+  /** Full duration of one booking in minutes (multi-day aware). */
+  durationOf: (booking: Booking) => number;
   /** Rows the stack currently shows (collapsed or expanded). */
   visibleRows: (group: BookingStackGroup) => number;
   /** Whether the stack shows its "+N más" / "Ver menos" toggle. */
   hasToggle: (group: BookingStackGroup) => boolean;
+  /** Indents of the overlap layout (defaults to `DEFAULT_CALENDAR_LAYOUT`). */
+  layout?: CalendarLayoutOptions;
 }
 
+const COLUMN_PERCENT = 100;
+
 /**
- * QUI-971: shared by the Day and Week views. Turns the groups of one day
- * into final, non-covering boxes: natural geometry from the earliest
- * member's start and the longest member's span, content height for stacks,
- * then `layoutGroupColumn`. Result is sorted by final top.
+ * QUI-971 (ronda 4): shared by the Day and Week views. Each group keeps its
+ * real start; a stack is as tall as the larger of its span and its rows
+ * (capped at the column's bottom, the rows scroll inside). Then the overlap
+ * layout puts shorter groups on top of longer ones, indented to the right.
+ * Result is sorted bottom to top (paint order).
  */
-export function placeGroups(
+export function placeBookingGroups(
   groups: BookingStackGroup[],
-  options: PlaceGroupsOptions,
+  options: PlaceBookingGroupsOptions,
 ): PlacedBookingGroup[] {
   const { columnPx, metrics } = options;
   const pxToPercent = (px: number) => (columnPx > 0 ? (px / columnPx) * COLUMN_PERCENT : 0);
   const inputs = groups.map((group) => {
-    const memberBoxes = group.bookings.map((booking) => options.boxOf(booking));
+    const box = options.boxOf(group.bookings[0]);
+    const isStack = group.bookings.length > 1;
+    const contentHeight = isStack
+      ? pxToPercent(stackRequiredPx(options.visibleRows(group), options.hasToggle(group), metrics))
+      : 0;
+    const height = Math.min(Math.max(box.height, contentHeight), COLUMN_PERCENT - box.top);
     return {
-      top: Math.min(...memberBoxes.map((box) => box.top)),
-      height: Math.max(...memberBoxes.map((box) => box.height)),
-      requiredHeight:
-        group.bookings.length > 1
-          ? pxToPercent(stackRequiredPx(options.visibleRows(group), options.hasToggle(group), metrics))
-          : 0,
+      key: group.key,
+      group,
+      top: box.top,
+      height: Math.max(height, 0),
+      durationMinutes: Math.max(...group.bookings.map((booking) => options.durationOf(booking) || 0)),
+      headerHeight: isStack ? contentHeight : pxToPercent(metrics.blockHeaderPx),
     };
   });
-  const boxes = layoutGroupColumn(inputs, pxToPercent(metrics.gapPx));
-  return groups
-    .map((group, i) => ({ group, ...boxes[i] }))
-    .sort((a, b) => a.top - b.top);
+  return layoutCalendarItems(inputs, options.layout ?? DEFAULT_CALENDAR_LAYOUT)
+    .map(({ group, top, height, left, width, layer, overlapsBelow }) => ({
+      group,
+      top,
+      height,
+      left,
+      width,
+      layer,
+      overlapsBelow,
+    }))
+    .sort((a, b) => a.layer - b.layer);
 }

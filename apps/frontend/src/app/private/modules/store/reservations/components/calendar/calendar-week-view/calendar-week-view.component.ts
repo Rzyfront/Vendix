@@ -11,19 +11,17 @@ import {
   signal,
 } from '@angular/core';
 
-import { IconComponent } from '../../../../../../../shared/components';
 import { Booking } from '../../../interfaces/reservation.interface';
 import { isBookingExpired as checkBookingExpired } from '../booking-expired.util';
-import { bookingDaySpan } from '../booking-day-span.util';
+import { bookingDaySpan, bookingDurationMinutes } from '../booking-day-span.util';
 import {
   BookingStackGroup,
   PlacedBookingGroup,
   StackMetrics,
   bookingCustomerName,
   bookingProviderName,
-  displacedGroupTitle,
-  groupBookingsByStart,
-  placeGroups,
+  groupBookingsBySpan,
+  placeBookingGroups,
 } from '../booking-stack.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import {
@@ -50,11 +48,12 @@ export interface FreeSlot {
 
 /**
  * QUI-971: single source of the Week view's pixel metrics. The host binds
- * them as CSS custom properties (`--cal-*`), which the SCSS reads, so the
- * TS stack layout and the rendered rows never drift.
+ * the row and stack sizes as CSS custom properties (`--cal-*`), which the
+ * SCSS reads, so the TS layout and the rendered rows never drift.
+ * `blockHeaderPx` is the time + service band of a block (readability only).
  */
 const WEEK_VIEW_ROW_PX = 48;
-const WEEK_VIEW_STACK_METRICS: StackMetrics = { rowPx: 20, togglePx: 18, gapPx: 2 };
+const WEEK_VIEW_STACK_METRICS: StackMetrics = { rowPx: 20, togglePx: 18, gapPx: 2, blockHeaderPx: 32 };
 
 interface WeekDay {
   date: string;
@@ -66,7 +65,7 @@ interface WeekDay {
 @Component({
   selector: 'app-calendar-week-view',
   standalone: true,
-  imports: [ProviderNamePipe, IconComponent],
+  imports: [ProviderNamePipe],
   templateUrl: './calendar-week-view.component.html',
   styleUrls: ['./calendar-week-view.component.scss'],
   host: {
@@ -150,7 +149,7 @@ export class CalendarWeekViewComponent {
 
   private currentTimeSignal = signal(new Date());
 
-  /** QUI-971: expanded stack keys (`${date}|${start}`) showing all rows. */
+  /** QUI-971: expanded stack keys (`${date}|HH:mm-HH:mm`) showing all rows. */
   private readonly expandedStacks = signal<Set<string>>(new Set());
   private readonly STACK_VISIBLE_ROWS = 4;
   /** QUI-971: pixel metrics exposed to the SCSS (see `WEEK_VIEW_*`). */
@@ -235,52 +234,46 @@ export class CalendarWeekViewComponent {
   }
 
   /**
-   * QUI-971: bookings grouped by start time so same-hour appointments
-   * render stacked instead of overlapped.
+   * QUI-971: bookings grouped by the span drawn that day (start AND end),
+   * so same-span appointments render as one stack with "+N más".
    */
   getBookingGroupsForDate(dateStr: string): BookingStackGroup[] {
-    // Key by the start drawn that day (00:00 on an overnight booking's end day).
-    return groupBookingsByStart(
-      this.getBookingsForDate(dateStr),
-      (b) => bookingDaySpan(b, dateStr).start,
-    );
+    // The span drawn that day (00:00 start on an overnight booking's end day).
+    return groupBookingsBySpan(this.getBookingsForDate(dateStr), (b) => bookingDaySpan(b, dateStr));
   }
 
   /**
-   * QUI-971: per-day column layout (`placeGroups`). Only a stack taller
-   * than its duration pushes the next group below it; plain overlaps keep
-   * their time-based geometry, and no box leaves the column.
+   * QUI-971 (ronda 4): per-day overlap layout. Every group at its real time;
+   * when groups overlap the shorter one is painted on top of the longer one
+   * and indented to the right, so nothing is fully covered. Bottom to top.
    */
   readonly placedGroupsByDate = computed<Record<string, PlacedBookingGroup[]>>(() => {
     const columnPx = this.timeSlots().length * WEEK_VIEW_ROW_PX;
     const result: Record<string, PlacedBookingGroup[]> = {};
     for (const { date } of this.weekDays()) {
-      result[date] = placeGroups(this.getBookingGroupsForDate(date), {
+      result[date] = placeBookingGroups(this.getBookingGroupsForDate(date), {
         columnPx,
         metrics: WEEK_VIEW_STACK_METRICS,
         boxOf: (booking) => ({
           top: this.getBlockTop(booking, date),
           height: this.getBlockHeight(booking, date),
         }),
+        durationOf: (booking) => bookingDurationMinutes(booking),
         visibleRows: (group) => this.visibleStackBookings(date, group).length,
         hasToggle: (group) =>
-          this.stackHiddenCount(date, group) > 0 || this.isStackExpanded(date, group.startKey),
+          this.stackHiddenCount(date, group) > 0 || this.isStackExpanded(date, group.key),
       });
     }
     return result;
   });
 
-  displacedTitle(startKey: string): string {
-    return displacedGroupTitle(startKey);
+  isStackExpanded(dateStr: string, groupKey: string): boolean {
+    return this.expandedStacks().has(`${dateStr}|${groupKey}`);
   }
 
-  isStackExpanded(dateStr: string, startKey: string): boolean {
-    return this.expandedStacks().has(`${dateStr}|${startKey}`);
-  }
-
-  toggleStackExpanded(dateStr: string, startKey: string, event: MouseEvent): void {
+  toggleStackExpanded(dateStr: string, groupKey: string, event: MouseEvent): void {
     event.stopPropagation();
-    const key = `${dateStr}|${startKey}`;
+    const key = `${dateStr}|${groupKey}`;
     this.expandedStacks.update((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
@@ -290,13 +283,24 @@ export class CalendarWeekViewComponent {
   }
 
   visibleStackBookings(dateStr: string, group: BookingStackGroup): Booking[] {
-    if (this.isStackExpanded(dateStr, group.startKey)) return group.bookings;
+    if (this.isStackExpanded(dateStr, group.key)) return group.bookings;
     return group.bookings.slice(0, this.STACK_VISIBLE_ROWS);
   }
 
   stackHiddenCount(dateStr: string, group: BookingStackGroup): number {
-    if (this.isStackExpanded(dateStr, group.startKey)) return 0;
+    if (this.isStackExpanded(dateStr, group.key)) return 0;
     return Math.max(group.bookings.length - this.STACK_VISIBLE_ROWS, 0);
+  }
+
+  /** Hover text of a booking: time range · customer · provider. */
+  bookingTitle(booking: Booking): string {
+    const provider = this.providerName(booking);
+    return (
+      `${this.formatTime(booking.start_time)} - ${this.formatTime(booking.end_time)}` +
+      ' · ' +
+      this.customerName(booking) +
+      (provider ? ' · ' + provider : '')
+    );
   }
 
   customerName(booking: Booking): string {

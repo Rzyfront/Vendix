@@ -94,6 +94,10 @@
   position: relative;
   border-left: 1px solid var(--color-border);
   cursor: pointer;
+  // QUI-971: bookings get a z-index per paint order (shorter on top); each
+  // column is its own stacking context so they never paint over the sticky
+  // `.week-header`.
+  isolation: isolate;
 
   .time-row {
     height: var(--cal-row-px, 48px);
@@ -105,16 +109,24 @@
   }
 }
 
-.booking-block {
+/**
+ * QUI-971: horizontal box of a booking from the overlap layout. `--item-left`
+ * / `--item-width` (% of the column) indent a booking drawn over another one;
+ * z-index comes inline (paint order: shorter on top).
+ */
+.booking-block,
+.booking-stack {
   position: absolute;
-  left: 2px;
-  right: 2px;
+  left: calc(var(--item-left, 0%) + 2px);
+  width: calc(var(--item-width, 100%) - 4px);
+}
+
+.booking-block {
   border-radius: 6px;
   padding: 4px 6px;
   font-size: 11px;
   overflow: hidden;
   cursor: pointer;
-  z-index: 2;
   transition: box-shadow 0.15s ease;
   display: flex;
   flex-direction: column;
@@ -122,7 +134,15 @@
 
   &:hover {
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
-    z-index: 3;
+  }
+
+  // Drawn over another booking: a thin surface outline separates the two.
+  &.is-overlapping {
+    box-shadow: 0 0 0 1px var(--color-surface, #fff);
+
+    &:hover {
+      box-shadow: 0 0 0 1px var(--color-surface, #fff), 0 2px 8px rgba(0, 0, 0, 0.15);
+    }
   }
 
   .booking-time {
@@ -232,19 +252,21 @@
 }
 
 /**
- * QUI-971: stack of same-hour bookings. Absolutely positioned at the
- * group's start like a regular block, with the longest member's span
- * as a floor — the column of compact rows grows past it when needed
- * so no appointment hides behind another.
+ * QUI-971: stack of same-span bookings, at the group's real start. Its span
+ * is the floor; the box grows to fit its rows (the overlap layout indents
+ * whatever it would cover). At the bottom of the column the box is capped
+ * and its rows scroll.
  */
 .booking-stack {
-  position: absolute;
-  left: 2px;
-  right: 2px;
-  z-index: 2;
   display: flex;
   flex-direction: column;
   gap: var(--cal-stack-gap-px, 2px);
+  overflow-x: hidden;
+  overflow-y: auto;
+
+  &.is-overlapping .stack-row {
+    box-shadow: 0 0 0 1px var(--color-surface, #fff);
+  }
 
   .stack-row {
     display: flex;
@@ -358,7 +380,8 @@
   right: 0;
   height: 2px;
   background: #ef4444;
-  z-index: 4;
+  // Above every booking layer (z-index = paint order, local to the column).
+  z-index: 10000;
 
   &::before {
     content: '';
@@ -406,42 +429,4 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-}
-
-/**
- * QUI-971: a group pushed below its start by the stack above it. Dashed
- * top edge plus a small "↓ HH:mm" badge, so it never reads as a booking of
- * the hour where it is drawn.
- */
-.booking-block.is-displaced::before,
-.booking-stack.is-displaced::before {
-  // Drawn over the box (not a border) so the stack keeps the exact height
-  // the TS layout computed.
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 1;
-  border-top: 2px dashed var(--color-text-muted, #9ca3af);
-  pointer-events: none;
-}
-
-.displaced-badge {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--color-surface, #fff);
-  color: var(--color-text-muted, #6b7280);
-  font-size: 9px;
-  font-weight: 700;
-  line-height: 14px;
-  pointer-events: auto;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
 }

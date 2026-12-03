@@ -40,11 +40,12 @@
           </div>
         }
 
-        <!-- Booking blocks, grouped by start time (QUI-971).
-             Single bookings keep the legacy block; same-hour bookings
-             stack vertically so none hides behind another. Boxes come from
-             a per-day layout that pushes a group below a taller stack. -->
-        @for (placed of placedGroupsByDate()[day.date] ?? []; track placed.group.startKey) {
+        <!-- Booking blocks (QUI-971). Same-span bookings render as one
+             stack with "+N más"; every box sits at its real time.
+             Overlapping boxes: the shorter one is painted on top (z by
+             duration) and indented to the right, so the longer one keeps a
+             visible, clickable strip. -->
+        @for (placed of placedGroupsByDate()[day.date] ?? []; track placed.group.key) {
           @let group = placed.group;
           @if (group.bookings.length === 1) {
             @let booking = group.bookings[0];
@@ -52,15 +53,14 @@
               class="booking-block"
               [class]="'status-' + booking.status"
               [class.expired-pending]="isBookingExpired(booking)"
-              [class.is-displaced]="placed.displaced"
+              [class.is-overlapping]="placed.overlapsBelow"
               [style.top.%]="placed.top"
               [style.height.%]="placed.height"
+              [style.--item-left]="placed.left + '%'"
+              [style.--item-width]="placed.width + '%'"
+              [style.z-index]="placed.layer + 1"
+              [title]="bookingTitle(booking)"
               (click)="onBookingClick($event, booking)">
-              @if (placed.displaced) {
-                <span class="displaced-badge" [title]="displacedTitle(group.startKey)">
-                  <app-icon name="arrow-down" [size]="10"></app-icon>{{ group.startKey }}
-                </span>
-              }
               <span class="booking-time">{{ formatTime(booking.start_time) }}</span>
               <span class="booking-title">{{ booking.product?.name }}</span>
               <span class="booking-customer">{{ booking.customer?.first_name }}</span>
@@ -78,16 +78,14 @@
           } @else {
             <div
               class="booking-stack"
-              [class.is-displaced]="placed.displaced"
+              [class.is-overlapping]="placed.overlapsBelow"
               [style.top.%]="placed.top"
               [style.height.%]="placed.height"
+              [style.--item-left]="placed.left + '%'"
+              [style.--item-width]="placed.width + '%'"
+              [style.z-index]="placed.layer + 1"
               (click)="$event.stopPropagation()"
               [attr.aria-label]="group.bookings.length + ' citas a las ' + group.startKey">
-              @if (placed.displaced) {
-                <span class="displaced-badge" [title]="displacedTitle(group.startKey)">
-                  <app-icon name="arrow-down" [size]="10"></app-icon>{{ group.startKey }}
-                </span>
-              }
               @for (stacked of visibleStackBookings(day.date, group); track stacked.id) {
                 <button
                   type="button"
@@ -95,7 +93,7 @@
                   [class]="'status-' + stacked.status"
                   [class.expired-pending]="isBookingExpired(stacked)"
                   (click)="onBookingClick($event, stacked)"
-                  [title]="formatTime(stacked.start_time) + ' · ' + customerName(stacked) + (providerName(stacked) ? ' · ' + providerName(stacked) : '')">
+                  [title]="bookingTitle(stacked)">
                   <span class="stack-time">{{ formatTime(stacked.start_time) }}</span>
                   <span class="stack-customer">{{ customerName(stacked) }}</span>
                   @if (providerName(stacked)) {
@@ -107,14 +105,14 @@
                 <button
                   type="button"
                   class="stack-more"
-                  (click)="toggleStackExpanded(day.date, group.startKey, $event)">
+                  (click)="toggleStackExpanded(day.date, group.key, $event)">
                   +{{ stackHiddenCount(day.date, group) }} más
                 </button>
-              } @else if (isStackExpanded(day.date, group.startKey)) {
+              } @else if (isStackExpanded(day.date, group.key)) {
                 <button
                   type="button"
                   class="stack-more"
-                  (click)="toggleStackExpanded(day.date, group.startKey, $event)">
+                  (click)="toggleStackExpanded(day.date, group.key, $event)">
                   Ver menos
                 </button>
               }
