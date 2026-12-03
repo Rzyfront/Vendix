@@ -31,6 +31,11 @@ describe('apiPartnerRoutes', () => {
     expect(child('**')?.redirectTo).toBe('merchants');
   });
 
+  it('the ficha of a comercio and the link of the expiry e-mail (A7)', () => {
+    expect(child('merchants/:id')?.loadComponent).toBeDefined();
+    expect(child('subscriptions/stores/:id')?.redirectTo).toBe('merchants/:id');
+  });
+
   it('«Cuenta» shows the account without AI', async () => {
     const component = await child('account')!.loadComponent!();
     TestBed.configureTestingModule({
