@@ -150,6 +150,16 @@
           ></app-textarea>
         }
 
+        @if (action.id === 'deliver') {
+          <app-input
+            label="Domiciliario (opcional)"
+            placeholder="Ej. Juan Pérez"
+            [maxlength]="255"
+            helperText="Se aplica a todas las remisiones entregadas. En las que van en ruta, prevalece el conductor de la ruta en los reportes."
+            (inputChange)="courierName.set($event)"
+          ></app-input>
+        }
+
         @if (plan().skipped.length > 0) {
           <div>
             <p class="mb-1 text-xs font-semibold text-text-secondary">Omitidas</p>

@@ -579,8 +579,26 @@ export class DispatchNoteListComponent {
         });
     if (!confirmed) return;
 
+    // QUI-1023: domiciliario opcional. Vacío = entregar sin nombre (igual que
+    // antes); cancelar aborta la entrega.
+    const courier = await this.dialogService.prompt({
+      title: '¿Quién lleva el despacho?',
+      message: hasRoute
+        ? 'Opcional. Esta remisión va en ruta: en los reportes prevalece el conductor de la ruta.'
+        : 'Opcional. Se guarda en la remisión y aparece en el tiquete. Déjalo vacío si no aplica.',
+      placeholder: 'Nombre del domiciliario (opcional)',
+      confirmText: 'Entregar',
+      cancelText: 'Cancelar',
+    });
+    if (courier === undefined) return;
+    const courierName = courier.trim();
+    if (courierName.length > 255) {
+      this.toastService.error('El nombre del domiciliario admite máximo 255 caracteres');
+      return;
+    }
+
     this.dispatchNotesService
-      .deliver(dn.id)
+      .deliver(dn.id, courierName ? { courier_name: courierName } : undefined)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {

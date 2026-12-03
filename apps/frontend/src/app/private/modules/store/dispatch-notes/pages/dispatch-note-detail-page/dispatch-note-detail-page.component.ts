@@ -1,4 +1,4 @@
-import { Component, DestroyRef, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { ActivatedRoute } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
@@ -7,7 +7,11 @@ import { extractApiError } from '../../../../../../shared/utils/http-error.util'
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
 import { DispatchNoteDetailComponent } from '../../components/dispatch-note-detail/dispatch-note-detail.component';
 import { DispatchNotePdfViewerComponent } from '../../components/dispatch-note-pdf-viewer/dispatch-note-pdf-viewer.component';
-import { DeliverModalComponent } from '../../components/deliver-modal/deliver-modal.component';
+import {
+  DeliverModalComponent,
+  DeliverDispatchNotePayload,
+} from '../../components/deliver-modal/deliver-modal.component';
+import { CourierNameModalComponent } from '../../../orders/components/courier-name-modal/courier-name-modal.component';
 import { AssignRouteModalComponent } from '../../components/assign-route-modal/assign-route-modal.component';
 import { VoidModalComponent } from '../../components/void-modal/void-modal.component';
 import { InvoiceModalComponent } from '../../components/invoice-modal/invoice-modal.component';
@@ -27,6 +31,7 @@ import {
     DispatchNoteDetailComponent,
     DispatchNotePdfViewerComponent,
     DeliverModalComponent,
+    CourierNameModalComponent,
     AssignRouteModalComponent,
     VoidModalComponent,
     InvoiceModalComponent,
@@ -53,6 +58,7 @@ import {
           (invoiceAction)="openInvoiceModal($event)"
           (printAction)="handlePrint($event)"
           (addressSaved)="onAddressSaved()"
+          (editCourierAction)="openCourierModal()"
         ></app-dispatch-note-detail>
       }
 
@@ -94,6 +100,20 @@ import {
         ></app-invoice-modal>
       }
 
+      <!-- QUI-1023: corregir el domiciliario de una remisión entregada -->
+      @if (dispatch_note(); as dn) {
+        <app-courier-name-modal
+          [isOpen]="showCourierModal()"
+          (isOpenChange)="showCourierModal.set($event)"
+          [required]="false"
+          [initialName]="dn.courier_name ?? ''"
+          title="Editar domiciliario"
+          confirmLabel="Guardar"
+          [hint]="courierHint()"
+          (confirmed)="handleCourierUpdate($event)"
+        ></app-courier-name-modal>
+      }
+
       <!-- Serial Selection Modal (QUI-431) -->
       <app-dispatch-note-serials-modal
         [(isOpen)]="showSerialsModal"
@@ -121,6 +141,16 @@ export class DispatchNoteDetailPageComponent {
   dispatch_note = signal<DispatchNote | null>(null);
   is_loading = signal(false);
   showDeliverModal = signal(false);
+  /** QUI-1023: modal para corregir el domiciliario. */
+  showCourierModal = signal(false);
+
+  /** Con ruta, el conductor de la ruta prevalece en los reportes (ADR-01). */
+  readonly courierHint = computed<string>(() => {
+    const stops = this.dispatch_note()?.dispatch_route_stops ?? [];
+    return stops.some((s) => s.status !== 'released' && !!s.route)
+      ? 'Esta remisión va en ruta: en los reportes prevalece el conductor de la ruta.'
+      : 'Déjalo vacío para borrar el nombre.';
+  });
   showAssignModal = signal(false);
   showVoidModal = signal(false);
   showInvoiceModal = signal(false);
@@ -241,7 +271,7 @@ export class DispatchNoteDetailPageComponent {
     this.showInvoiceModal.set(true);
   }
 
-  handleDeliver(payload: { actual_delivery_date: string; notes?: string }): void {
+  handleDeliver(payload: DeliverDispatchNotePayload): void {
     const dn = this.dispatch_note();
     if (!dn) return;
 
@@ -254,6 +284,31 @@ export class DispatchNoteDetailPageComponent {
           this.loadDispatchNote(dn.id);
         },
         error: () => this.toastService.error('Error al entregar la remision'),
+      });
+  }
+
+  openCourierModal(): void {
+    this.showCourierModal.set(true);
+  }
+
+  /** QUI-1023: vacío → `null` (borra el domiciliario). */
+  handleCourierUpdate(name: string): void {
+    const dn = this.dispatch_note();
+    if (!dn) return;
+
+    this.showCourierModal.set(false);
+    this.dispatchNotesService
+      .updateCourier(dn.id, name.trim() || null)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.toastService.success('Domiciliario actualizado');
+          this.loadDispatchNote(dn.id);
+        },
+        error: (err) =>
+          this.toastService.error(
+            extractApiError(err).message || 'Error al actualizar el domiciliario',
+          ),
       });
   }
 

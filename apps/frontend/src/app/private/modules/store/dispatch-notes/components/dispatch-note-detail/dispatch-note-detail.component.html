@@ -215,7 +215,34 @@
                 <span class="text-[var(--color-text-primary)] font-medium">{{ formatDate(dispatch_note().actual_delivery_date) }}</span>
               </div>
             }
-            @if (hasCourierName()) {
+            @if (canEditCourier()) {
+              <div class="flex justify-between items-center gap-2 text-sm">
+                <span class="text-[var(--color-text-secondary)]">Domiciliario</span>
+                <span class="inline-flex items-center gap-2 min-w-0">
+                  @if (hasCourierName()) {
+                    <span class="text-[var(--color-text-primary)] font-medium truncate">{{ courierName() }}</span>
+                  } @else {
+                    <span class="text-[var(--color-text-muted)]">Sin registrar</span>
+                  }
+                  <button
+                    type="button"
+                    (click)="onEditCourier()"
+                    class="inline-flex items-center gap-1 font-medium text-primary-600 hover:text-primary-700 hover:underline flex-shrink-0"
+                    aria-label="Editar domiciliario"
+                    data-testid="edit-courier"
+                  >
+                    <app-icon name="edit" [size]="14"></app-icon>
+                    Editar
+                  </button>
+                </span>
+              </div>
+              @if (activeRoute()) {
+                <p class="flex items-start gap-1.5 text-[var(--fs-xs)] text-[var(--color-text-secondary)]">
+                  <app-icon name="info" [size]="14" class="mt-0.5 flex-shrink-0 text-[var(--color-text-muted)]"></app-icon>
+                  <span>Va en ruta: en los reportes prevalece el conductor de la ruta.</span>
+                </p>
+              }
+            } @else if (hasCourierName()) {
               <div class="flex justify-between text-sm">
                 <span class="text-[var(--color-text-secondary)]">Domiciliario</span>
                 <span class="text-[var(--color-text-primary)] font-medium">{{ courierName() }}</span>

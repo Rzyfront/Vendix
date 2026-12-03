@@ -30,6 +30,7 @@ import {
   ButtonComponent,
   CardComponent,
   IconComponent,
+  InputComponent,
   InputsearchComponent,
   ItemListCardConfig,
   ModalComponent,
@@ -156,6 +157,7 @@ type ModalStage = 'confirm' | 'running' | 'done';
     ButtonComponent,
     CardComponent,
     IconComponent,
+    InputComponent,
     InputsearchComponent,
     ModalComponent,
     PaginationComponent,
@@ -228,6 +230,8 @@ export class DispatchNotesBulkPageComponent {
   readonly modalStage = signal<ModalStage>('confirm');
   readonly activeAction = signal<MutatingActionDef | null>(null);
   readonly voidReason = signal('');
+  /** QUI-1023: domiciliario opcional aplicado a todas las remisiones entregadas. */
+  readonly courierName = signal('');
   readonly results = signal<BulkRowResult[]>([]);
   readonly progressDone = signal(0);
 
@@ -524,6 +528,7 @@ export class DispatchNotesBulkPageComponent {
     }
     this.activeAction.set(MUTATING_ACTIONS[id]);
     this.voidReason.set('');
+    this.courierName.set('');
     this.results.set([]);
     this.progressDone.set(0);
     this.modalStage.set('confirm');
@@ -548,6 +553,7 @@ export class DispatchNotesBulkPageComponent {
 
     const { eligible, skipped } = this.plan();
     const reason = this.voidReason().trim();
+    const courier = this.courierName().trim();
     this.running.set(true);
     this.modalStage.set('running');
     this.progressDone.set(0);
@@ -556,7 +562,7 @@ export class DispatchNotesBulkPageComponent {
     for (const note of eligible) {
       let row: BulkRowResult;
       try {
-        await firstValueFrom(this.call(action.id, note.id, reason));
+        await firstValueFrom(this.call(action.id, note.id, reason, courier));
         row = {
           id: note.id,
           number: note.dispatch_number,
@@ -598,12 +604,17 @@ export class DispatchNotesBulkPageComponent {
     id: MutatingActionId,
     noteId: number,
     reason: string,
+    courier: string,
   ): Observable<DispatchNote> {
     switch (id) {
       case 'confirm':
         return this.notesService.confirm(noteId);
       case 'deliver':
-        return this.notesService.deliver(noteId);
+        // QUI-1023: vacío = no se envía (igual que antes).
+        return this.notesService.deliver(
+          noteId,
+          courier ? { courier_name: courier } : undefined,
+        );
       case 'void':
         return this.notesService.void(noteId, { void_reason: reason });
     }

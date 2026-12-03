@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, output } from '@angular/core';
+import { Component, computed, effect, inject, input, output } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { startWith } from 'rxjs';
 import {
@@ -12,10 +12,12 @@ import { InputComponent } from '../../../../../../shared/components/input/input.
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 
 /**
- * Asks for the courier name ("domiciliario") before a direct full delivery.
- * Used ONLY by the rapid-dispatch path ("Entrega completa"): the operator
- * types the free-text name, confirms, and the parent passes it to
- * `POST /store/dispatch-notes/:id/deliver { courier_name }`.
+ * Asks for the courier name ("domiciliario").
+ * Default mode (rapid-dispatch "Entrega completa"): the name is required and
+ * the parent passes it to `POST /store/dispatch-notes/:id/deliver`.
+ * QUI-1023: with `[required]="false"` the name is optional (an empty confirm
+ * emits `''`), and `initialName` / `title` / `confirmLabel` / `hint` let the
+ * remisión detail reuse it to correct the courier of a delivered note.
  *
  * Zoneless-clean: signal input + signal outputs only. Form validity is NOT
  * read inside a `computed()` (plain property, never re-evaluates) — it is
@@ -37,7 +39,7 @@ import { ButtonComponent } from '../../../../../../shared/components/button/butt
       (isOpenChange)="isOpenChange.emit($event)"
       (cancel)="onClose()"
       (closed)="onClose()"
-      title="¿Quién lleva el despacho?"
+      [title]="title()"
       subtitle="Se guardará en la remisión y aparecerá en el tiquete"
       size="sm"
     >
@@ -47,13 +49,19 @@ import { ButtonComponent } from '../../../../../../shared/components/button/butt
 
       <form [formGroup]="form" (ngSubmit)="onConfirm()" class="space-y-4">
         <app-input
-          label="Nombre del domiciliario"
+          [label]="required() ? 'Nombre del domiciliario' : 'Nombre del domiciliario (opcional)'"
           formControlName="courier_name"
           placeholder="Ej. Juan Pérez"
           [control]="form.get('courier_name')"
           [maxlength]="255"
           [error]="courierError()"
         ></app-input>
+        @if (hint()) {
+          <p class="flex items-start gap-1.5 text-[var(--fs-xs)] text-[var(--color-text-secondary)]">
+            <app-icon name="info" [size]="14" class="mt-0.5 flex-shrink-0 text-[var(--color-text-muted)]"></app-icon>
+            <span>{{ hint() }}</span>
+          </p>
+        }
       </form>
 
       <div slot="footer">
@@ -66,7 +74,7 @@ import { ButtonComponent } from '../../../../../../shared/components/button/butt
             [disabled]="!canConfirm()"
             (clicked)="onConfirm()"
           >
-            Confirmar entrega
+            {{ confirmLabel() }}
           </app-button>
         </div>
       </div>
@@ -79,6 +87,14 @@ export class CourierNameModalComponent {
   /** Controls modal visibility from the parent. */
   readonly isOpen = input<boolean>(false);
   readonly isOpenChange = output<boolean>();
+  /** QUI-1023: false = the name may be left empty (confirm emits `''`). */
+  readonly required = input<boolean>(true);
+  /** QUI-1023: value pre-filled every time the modal opens (correction flow). */
+  readonly initialName = input<string>('');
+  readonly title = input<string>('¿Quién lleva el despacho?');
+  readonly confirmLabel = input<string>('Confirmar entrega');
+  /** Optional helper line under the field (e.g. route driver prevails). */
+  readonly hint = input<string>('');
   /** Emitted with the trimmed courier name when the operator confirms. */
   readonly confirmed = output<string>();
   /** Emitted when the operator dismisses the modal (cancel = abort). */
@@ -100,6 +116,22 @@ export class CourierNameModalComponent {
 
   readonly canConfirm = computed(() => this.formStatus() === 'VALID');
 
+  constructor() {
+    // Keep the validators in sync with `required` and pre-fill on open.
+    effect(() => {
+      const control = this.form.controls.courier_name;
+      control.setValidators(
+        this.required()
+          ? [Validators.required, Validators.maxLength(255)]
+          : [Validators.maxLength(255)],
+      );
+      if (this.isOpen()) {
+        control.reset(this.initialName() ?? '');
+      }
+      control.updateValueAndValidity();
+    });
+  }
+
   /** Plain method (not computed): reads control state fresh on each CD run. */
   courierError(): string | undefined {
     const control = this.form.get('courier_name');
@@ -111,7 +143,7 @@ export class CourierNameModalComponent {
 
   onConfirm(): void {
     const name = (this.form.value.courier_name || '').trim();
-    if (!name || this.form.invalid) {
+    if ((this.required() && !name) || this.form.invalid) {
       this.form.markAllAsTouched();
       return;
     }
