@@ -25,6 +25,7 @@ import {
   ApiResponse,
   PaginatedResponse,
   PaginatedApiResponse,
+  ProductReservationsResult,
 } from '../interfaces';
 
 // Caché estático global (persiste entre instancias del servicio)
@@ -441,6 +442,29 @@ export class InventoryService {
   // ============================================================
   // RESERVATIONS
   // ============================================================
+
+  /** QUI-575 — active reservations of a product, resolved per order. */
+  getProductReservations(
+    product_id: number,
+  ): Observable<ApiResponse<ProductReservationsResult>> {
+    const params = new HttpParams().set('product_id', String(product_id));
+    return this.http
+      .get<ApiResponse<ProductReservationsResult>>(
+        `${this.base_url}/adjustments/reservations/by-product`,
+        { params },
+      )
+      .pipe(catchError(this.handleError));
+  }
+
+  /** QUI-575 — releases ONE reservation (stock goes back to available). */
+  releaseReservation(reservation_id: number): Observable<ApiResponse<unknown>> {
+    return this.http
+      .post<ApiResponse<unknown>>(
+        `${this.base_url}/adjustments/reservations/${reservation_id}/release`,
+        {},
+      )
+      .pipe(catchError(this.handleError));
+  }
 
   releaseReservationsByProduct(
     product_id: number,

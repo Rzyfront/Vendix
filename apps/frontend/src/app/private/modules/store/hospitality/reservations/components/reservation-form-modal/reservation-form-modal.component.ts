@@ -729,6 +729,13 @@ export class ReservationFormModalComponent {
 
   onSubmit(): void {
     if (this.saving()) return;
+    // QUI-1066 — datos tipeados en el selector («Crear nuevo» o búsqueda) y sin
+    // huésped elegido: primero se resuelve (find-or-create del selector).
+    const selector = this.customerSelector();
+    if (!this.customer() && selector?.hasFormIdentifiers()) {
+      this.resolveCustomerThenSubmit(selector);
+      return;
+    }
     const request = this.quoteRequest();
     const customer = this.customer();
     if (request && customer && !this.datesError() && this.quoteState().kind === 'loading') {
@@ -785,6 +792,35 @@ export class ReservationFormModalComponent {
           this.quoteState.set({ kind: 'error', message: text });
           this.toastService.error(text);
         },
+      });
+  }
+
+  /**
+   * QUI-1066 — crea o encuentra el huésped con lo tipeado en el selector y
+   * sigue con la reserva. `saving` bloquea un segundo clic mientras resuelve.
+   * Si no se pudo resolver, el selector ya avisó con su toast y la reserva no
+   * se crea. El titular cambia la cotización (H2.5: cupos de agencia), así que
+   * se recotiza y la reserva se envía al terminar (`pendingSubmit`).
+   */
+  private resolveCustomerThenSubmit(selector: PosCustomerSelectorComponent): void {
+    this.saving.set(true);
+    selector
+      .resolveIfNeeded()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((resolved) => {
+        this.saving.set(false);
+        if (resolved && this.customer() && this.quoteRequest() && !this.datesError()) {
+          this.quoteState.set({ kind: 'loading' });
+          this.pendingSubmit.set(true);
+          return;
+        }
+        if (resolved) {
+          // Falta otro dato (fechas, habitación): se marca como en cualquier envío.
+          this.onSubmit();
+          return;
+        }
+        this.submitted.set(true);
+        this.form.markAllAsTouched();
       });
   }
 

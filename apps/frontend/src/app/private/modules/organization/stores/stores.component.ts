@@ -24,6 +24,11 @@ import {
   StoreType,
   OrganizationProfitLossSummary} from './interfaces/store.interface';
 import { OrganizationStoresService } from './services/organization-stores.service';
+import { storeCardSubtitle } from './utils/store-card-subtitle.util';
+import {
+  buildStoreUpdatePayload,
+  StoreEditFormValue,
+} from './utils/store-update-payload.util';
 import {
   buildBalanceSubText,
   buildGananciasSubText,
@@ -31,6 +36,11 @@ import {
   buildIncompleteCostText,
   buildIngresosSubText,
   hasIncompleteCost as hasIncompleteCostFn} from '../../store/dashboard/utils/profit-loss-cards.util';
+import {
+  PERIOD_PRESET_OPTIONS,
+  getPeriodComparisonLabel,
+  getPeriodPresetLabel,
+  validateCustomRange} from '../../store/dashboard/utils/dashboard-period.util';
 
 // Import new components
 import {
@@ -62,6 +72,30 @@ import {
   IconComponent,
   PaginationComponent} from '../../../../shared/components/index';
 
+/** Period the organization cards are loaded with (QUI-1035). */
+export interface OrganizationPeriod {
+  preset: string;
+  date_from?: string;
+  date_to?: string;
+}
+
+function formatShortDate(isoDate: string): string {
+  return new Date(isoDate + 'T12:00:00').toLocaleDateString('es-CO', {
+    day: '2-digit',
+    month: 'short',
+  });
+}
+
+/** Human name of a period: the preset label, or the custom date range. */
+function describePeriod(period: OrganizationPeriod): string {
+  if (period.preset === 'custom' && period.date_from && period.date_to) {
+    return period.date_from === period.date_to
+      ? formatShortDate(period.date_from)
+      : `${formatShortDate(period.date_from)} - ${formatShortDate(period.date_to)}`;
+  }
+  return getPeriodPresetLabel(period.preset) || 'Hoy';
+}
+
 @Component({
   selector: 'app-stores',
   standalone: true,
@@ -82,6 +116,46 @@ import {
   ],
   template: `
     <div class="space-y-4">
+      <!-- Period selector (QUI-1035): same presets and previous-period
+           comparison as the store dashboard. Default "Hoy". -->
+      <div class="flex items-center justify-between gap-3">
+        <div class="min-w-0">
+          <h2 class="text-sm font-semibold text-text-primary">
+            Resumen de todas las tiendas
+          </h2>
+          <p class="text-xs text-text-secondary" data-testid="org-period-label">
+            {{ periodLabel() }}
+          </p>
+        </div>
+        <app-options-dropdown
+          [filters]="periodFilters()"
+          [filterValues]="periodFilterValues()"
+          title="Período"
+          triggerLabel="Período"
+          triggerIcon="calendar"
+          [debounceMs]="300"
+          (filterChange)="onPeriodChange($event)"
+          (clearAllFilters)="onClearPeriod()"
+        />
+      </div>
+
+      @if (periodError()) {
+        <div
+          class="flex items-start gap-3 p-3 rounded-lg bg-warning-light border border-warning/30"
+          role="alert"
+        >
+          <app-icon
+            name="alert-triangle"
+            [size]="16"
+            class="text-warning shrink-0 mt-0.5"
+          ></app-icon>
+          <p class="text-xs text-text-secondary leading-relaxed">
+            {{ periodError() }} Las cifras siguen mostrando el período
+            «{{ periodLabel() }}».
+          </p>
+        </div>
+      }
+
       <!-- Stats Cards -->
       <div class="stats-container">
         <app-stats
@@ -310,9 +384,49 @@ export class StoresComponent implements OnInit {
   readonly balanceSubText = computed(() =>
     buildBalanceSubText(this.profitLoss(), (v) => this.formatCurrency(v)),
   );
+  // ── Period selector (QUI-1035) ────────────────────────────
+  // `selectedPreset` is what the dropdown shows; `appliedPeriod` is what the
+  // cards were loaded with. They only differ while a "Personalizado" range is
+  // incomplete or inverted: that range is never sent, and the cards (and their
+  // comparison label) keep describing the last valid period.
+  private readonly presetOptions = [...PERIOD_PRESET_OPTIONS];
+  readonly selectedPreset = signal<string>('today');
+  readonly appliedPeriod = signal<OrganizationPeriod>({ preset: 'today' });
+  readonly periodError = signal('');
+  readonly periodFilters = computed<FilterConfig[]>(() => {
+    const filters: FilterConfig[] = [
+      {
+        key: 'preset',
+        label: 'Período',
+        type: 'select',
+        options: this.presetOptions,
+        placeholder: 'Seleccionar período',
+      },
+    ];
+    if (this.selectedPreset() === 'custom') {
+      filters.push(
+        { key: 'start_date', label: 'Fecha inicio', type: 'date' },
+        { key: 'end_date', label: 'Fecha fin', type: 'date' },
+      );
+    }
+    return filters;
+  });
+  // Writable signal set with the EXACT shape the dropdown emitted, so its
+  // sync effect's shallowEqual round-trip holds (same reason as QUI-744 in
+  // the store dashboard).
+  private readonly _periodFilterValues = signal<FilterValues>({ preset: 'today' });
+  readonly periodFilterValues = this._periodFilterValues.asReadonly();
+  /** Name of the period the cards show (preset label or custom range). */
+  readonly periodLabel = computed(() => describePeriod(this.appliedPeriod()));
+  /** Guards against a slow earlier response overwriting a newer period. */
+  private statsRequestId = 0;
+
   readonly gastosSubText = computed(() =>
-    // Preset fijo 'today' en la vista de organización: el periodo previo es 'ayer'.
-    buildGastosSubText(this.profitLoss(), (v) => this.formatCurrency(v), 'ayer'),
+    buildGastosSubText(
+      this.profitLoss(),
+      (v) => this.formatCurrency(v),
+      getPeriodComparisonLabel(this.appliedPeriod().preset),
+    ),
   );
   readonly hasIncompleteCost = computed(() =>
     hasIncompleteCostFn(this.profitLoss()),
@@ -460,7 +574,7 @@ export class StoresComponent implements OnInit {
   cardConfig: ItemListCardConfig = {
     titleKey: 'name',
     subtitleKey: 'organizations.name',
-    subtitleTransform: (val: any) => val || 'N/A',
+    subtitleTransform: (item: StoreListItem) => storeCardSubtitle(item, (type) => this.formatStoreType(type)),
     badgeKey: 'is_active',
     badgeConfig: { type: 'status', size: 'sm' },
     badgeTransform: (val: boolean) => this.formatActiveStatus(val),
@@ -661,20 +775,83 @@ openCreateStoreModal(): void {
   }
 
   loadStats(): void {
+    const requestId = ++this.statsRequestId;
+    const period = this.appliedPeriod();
+    const range =
+      period.preset === 'custom' && period.date_from && period.date_to
+        ? { date_from: period.date_from, date_to: period.date_to }
+        : undefined;
     this.statsLoading.set(true);
     this.storesService
-      .getOrganizationProfitLoss('today')
+      .getOrganizationProfitLoss(period.preset, range)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => {
+          if (requestId !== this.statsRequestId) return;
           this.profitLoss.set(response.data ?? null);
           this.statsLoading.set(false);
         },
         error: (error) => {
+          if (requestId !== this.statsRequestId) return;
           console.error('Error loading stats:', error);
           this.statsLoading.set(false);
           this.toastService.error('Error al cargar estadísticas');
         }});
+  }
+
+  onPeriodChange(values: FilterValues): void {
+    const preset = values['preset'] as string;
+    if (!preset) return;
+
+    this.selectedPreset.set(preset);
+    const next: FilterValues = { preset };
+
+    if (preset !== 'custom') {
+      this._periodFilterValues.set(next);
+      this.periodError.set('');
+      this.applyPeriod({ preset });
+      return;
+    }
+
+    const start = (values['start_date'] as string) || '';
+    const end = (values['end_date'] as string) || '';
+    if (start) next['start_date'] = start;
+    if (end) next['end_date'] = end;
+    this._periodFilterValues.set(next);
+
+    const result = validateCustomRange(start, end);
+    if (!result.valid) {
+      // Just picked "Personalizado" with no dates yet: nothing to warn about.
+      this.periodError.set(start || end ? result.error : '');
+      return;
+    }
+    this.periodError.set('');
+    this.applyPeriod({
+      preset: 'custom',
+      date_from: result.date_from,
+      date_to: result.date_to,
+    });
+  }
+
+  /** "Limpiar" in the period dropdown: back to the default "Hoy". */
+  onClearPeriod(): void {
+    this.selectedPreset.set('today');
+    this._periodFilterValues.set({ preset: 'today' });
+    this.periodError.set('');
+    this.applyPeriod({ preset: 'today' });
+  }
+
+  private applyPeriod(period: OrganizationPeriod): void {
+    const current = this.appliedPeriod();
+    if (
+      current.preset === period.preset &&
+      current.date_from === period.date_from &&
+      current.date_to === period.date_to
+    ) {
+      return;
+    }
+    this.appliedPeriod.set(period);
+    this.loadStats();
   }
 
   // Mismo formateador compacto que el dashboard de tienda
@@ -757,28 +934,14 @@ openCreateStoreModal(): void {
     this.isEditModalOpen.set(false);
   }
 
-  updateStore(storeData: any): void {
+  updateStore(storeData: StoreEditFormValue): void {
     if (!this.selectedStore()) return;
 
     this.isUpdatingStore.set(true);
 
-    const updateData = {
-      name: storeData.name,
-      slug: storeData.slug,
-      description: storeData.description,
-      email: storeData.email,
-      phone: storeData.phone,
-      website: storeData.website,
-      address: storeData.address,
-      city: storeData.address?.city ?? storeData.city,
-      country: storeData.address?.country_code ?? storeData.address?.country ?? storeData.country,
-      is_active: storeData.status === 'active' || storeData.state === 'active' ? true : false,
-      store_type: storeData.store_type || StoreType.PHYSICAL,
-      // Brand assets: the modal stores the S3 key returned by the upload
-      // endpoint in `logoUrl`. Persist it as `logo_url` so the store actually
-      // keeps the uploaded logo.
-      logo_url: storeData.logoUrl,
-    };
+    // QUI-1076: send only what the modal edits; store_type, slug, etc. are
+    // never in the form, so they must not be overwritten here.
+    const updateData = buildStoreUpdatePayload(storeData, this.selectedStore()!);
 
     this.storesService
       .updateStore(this.selectedStore()!.id, updateData)

@@ -6,7 +6,6 @@ import {
   OnInit,
   signal,
 } from '@angular/core';
-import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -44,6 +43,7 @@ import {
   ProductPickerModalComponent,
   ProductPickerOption,
 } from '../../../../../../../shared/components/product-picker-modal';
+import { CurrencyPipe } from '../../../../../../../shared/pipes/currency';
 import {
   MenuWindowModalComponent,
   MenuWindowValue,
@@ -74,8 +74,9 @@ interface ProductOption {
 @Component({
   selector: 'app-menu-builder-page',
   standalone: true,
+  // QUI-862: sin CommonModule. La plantilla solo usa control flow nativo y su
+  // `currency` competía con el pipe de moneda de Vendix (NG0313).
   imports: [
-    CommonModule,
     FormsModule,
     DragDropModule,
     StickyHeaderComponent,
@@ -87,6 +88,8 @@ interface ProductOption {
     BadgeComponent,
     ProductPickerModalComponent,
     MenuWindowModalComponent,
+    // Pipe de moneda de Vendix (formato monetario del negocio).
+    CurrencyPipe,
   ],
   templateUrl: './menu-builder-page.component.html',
   styleUrl: './menu-builder-page.component.scss',
@@ -788,5 +791,17 @@ export class MenuBuilderPageComponent implements OnInit {
       this.productOptions().find((p) => p.id === item.product_id)?.imageUrl ??
       null
     );
+  }
+
+  /** QUI-862 — Precio del plato tal como lo ve el cliente en la carta pública:
+   * `final_price` del snapshot de `getFull` (impuestos y oferta vigente, mismo
+   * resolver que la vitrina). Sin ese dato devuelve null y la fila no pinta
+   * precio: NO cae a `base_price`, que es la cifra antes de impuestos y no la
+   * que ve el cliente. Un 0 es un precio válido y se devuelve tal cual. */
+  itemPrice(item: MenuSectionItem): number | null {
+    const raw = item.product?.final_price;
+    if (raw === null || raw === undefined || raw === '') return null;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : null;
   }
 }

@@ -3368,15 +3368,15 @@ export class AuthService {
       });
 
     if (!resetToken) {
-      throw new VendixHttpException(ErrorCodes.AUTH_TOKEN_001);
+      throw new VendixHttpException(ErrorCodes.AUTH_RESET_TOKEN_001);
     }
 
     if (resetToken.used) {
-      throw new VendixHttpException(ErrorCodes.AUTH_TOKEN_001);
+      throw new VendixHttpException(ErrorCodes.AUTH_RESET_TOKEN_001);
     }
 
     if (new Date() > resetToken.expires_at) {
-      throw new VendixHttpException(ErrorCodes.AUTH_TOKEN_001);
+      throw new VendixHttpException(ErrorCodes.AUTH_RESET_TOKEN_001);
     }
 
     // Verificar que el usuario aún existe y puede recuperar su clave.
@@ -3466,7 +3466,7 @@ export class AuthService {
       });
 
     if (!resetToken || resetToken.used || new Date() > resetToken.expires_at) {
-      throw new VendixHttpException(ErrorCodes.AUTH_TOKEN_001);
+      throw new VendixHttpException(ErrorCodes.AUTH_RESET_TOKEN_001);
     }
 
     if (!resetToken.users) {
@@ -3530,7 +3530,7 @@ export class AuthService {
       this.logger.warn(
         `resetCustomerPassword: user ${resetToken.users.id} is ${resetToken.users.state} — reset rejected`,
       );
-      throw new VendixHttpException(ErrorCodes.AUTH_TOKEN_001);
+      throw new VendixHttpException(ErrorCodes.AUTH_RESET_TOKEN_001);
     }
 
     // Activate the account if it was left in pending_verification. The

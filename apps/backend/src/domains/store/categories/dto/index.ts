@@ -16,6 +16,7 @@ import {
 import { Transform } from 'class-transformer';
 import { PartialType } from '@nestjs/mapped-types';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 // Enums - matching the Prisma schema
 export enum CategoryState {
@@ -128,7 +129,7 @@ export class CategoryQueryDto {
     description: 'Filtra categorías destacadas o no destacadas',
   })
   @IsOptional()
-  @Transform(({ value }) => value === true || value === 'true')
+  @QueryBoolean()
   @IsBoolean()
   is_featured?: boolean;
 

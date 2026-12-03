@@ -22,6 +22,7 @@ import { PrismaModule } from '../../../prisma/prisma.module';
 import { EmailModule } from '../../../email/email.module';
 import { S3Module } from '../../../common/services/s3.module';
 import { AppointmentQueueModule } from '../reservations/appointment-queue/appointment-queue.module';
+import { SseBusModule } from '../../../common/sse-bus/sse-bus.module';
 // La entrega PRIMARIA de facturas (`@OnEvent('invoice.pdf.generated')` en
 // `notifications-events.listener.ts`) delega en `InvoiceDeliveryService` para
 // armar el `.zip` con `AttachedDocument` que exige el Anexo Técnico 1.9 §9.1,
@@ -41,6 +42,8 @@ import { InvoiceDeliveryModule } from '../invoicing/delivery/invoice-delivery.mo
     EmailModule,
     S3Module,
     InvoiceDeliveryModule,
+    // QUI-949: lleva push/pushToUser a las pestañas SSE de otros procesos.
+    SseBusModule,
     forwardRef(() => AppointmentQueueModule),
   ],
   controllers: [NotificationsController, NotificationSoundsCatalogController],

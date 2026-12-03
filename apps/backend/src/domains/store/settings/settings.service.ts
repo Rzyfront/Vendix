@@ -702,25 +702,13 @@ export class SettingsService {
         });
       }
 
-      // Sincronizar nombre simultáneamente en stores y organizations
+      // Sincronizar nombre en stores. The organization name is its own value
+      // (QUI-1072): a store rename must never overwrite organizations.name.
       if (dto.app.name !== undefined) {
         await this.prisma.stores.update({
           where: { id: store_id },
           data: { name: dto.app.name },
         });
-
-        // Sincronizar con organizations table
-        const store = await this.prisma.stores.findUnique({
-          where: { id: store_id },
-          select: { organization_id: true },
-        });
-
-        if (store?.organization_id) {
-          await this.organizationPrisma.organizations.update({
-            where: { id: store.organization_id },
-            data: { name: dto.app.name },
-          });
-        }
       }
 
       // Update branding in store_settings.settings.branding (source of truth)
@@ -1390,27 +1378,7 @@ export class SettingsService {
 
     this.logger.log(`Branding updated in store_settings for store ${storeId}`);
 
-    // Sync organization name if it changed
-    if (appSettings.name) {
-      try {
-        const store = await this.prisma.stores.findUnique({
-          where: { id: storeId },
-          select: { organization_id: true },
-        });
-
-        if (store?.organization_id) {
-          await this.organizationPrisma.organizations.update({
-            where: { id: store.organization_id },
-            data: { name: appSettings.name },
-          });
-          this.logger.log(
-            `Organization ${store.organization_id} name updated to ${appSettings.name}`,
-          );
-        }
-      } catch (error) {
-        this.logger.warn(`Failed to sync organization name: ${error.message}`);
-      }
-    }
+    // QUI-1072: store branding never renames the organization.
   }
 
   async create(data: any) {

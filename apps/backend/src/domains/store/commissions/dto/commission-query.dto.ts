@@ -8,8 +8,9 @@ import {
   Max,
   IsEnum,
 } from 'class-validator';
-import { Type, Transform } from 'class-transformer';
+import { Type } from 'class-transformer';
 import { CommissionRuleType } from './create-commission-rule.dto';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export class CommissionRuleQueryDto {
   @IsOptional()
@@ -30,7 +31,7 @@ export class CommissionRuleQueryDto {
   rule_type?: CommissionRuleType;
 
   @IsOptional()
-  @Transform(({ value }) => value === 'true' || value === true)
+  @QueryBoolean()
   @IsBoolean()
   is_active?: boolean;
 

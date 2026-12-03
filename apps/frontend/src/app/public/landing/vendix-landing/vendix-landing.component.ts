@@ -45,6 +45,7 @@ import {
   ROI_ASSUMPTIONS,
   estimateAnnualSavings,
   referenceAnnualPrice,
+  roiCardState,
 } from './roi-calculator';
 import {
   StoreIndustry,
@@ -818,6 +819,9 @@ export class VendixLandingComponent implements OnInit {
       this.roiVendixAnnualPrice(),
     ),
   );
+  readonly roiCardState = computed(() =>
+    roiCardState(this.loadingPlans(), this.annualSavings()),
+  );
 
   ngOnInit(): void {
     // GA4 solo se carga tras «Aceptar» (SEO-TECH-06); fuera de la portada no mide.
@@ -938,6 +942,7 @@ export class VendixLandingComponent implements OnInit {
       cycles.map((cycle, j) => ({
         id: `${plan.code}-${cycle}`,
         code: cycle === 'monthly' ? plan.code : `${plan.code}-${cycle}`,
+        plan_group_code: plan.code,
         name: plan.name,
         description: plan.description,
         base_price: plan.prices[cycle],

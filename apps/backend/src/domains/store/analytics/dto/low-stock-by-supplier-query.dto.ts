@@ -1,6 +1,7 @@
 import { IsBoolean, IsEnum, IsInt, IsOptional, IsPositive } from 'class-validator';
-import { Type, Transform } from 'class-transformer';
+import { Type } from 'class-transformer';
 import { InventoryAnalyticsQueryDto } from './analytics-query.dto';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 /**
  * Stock status filter for the low-stock-by-supplier report.
@@ -50,9 +51,7 @@ export class LowStockBySupplierQueryDto extends InventoryAnalyticsQueryDto {
    * present, `supplier_id` wins (a positive int beats the null bucket).
    */
   @IsOptional()
-  @Transform(({ value }) =>
-    value === true || value === 'true' || value === 1 || value === '1',
-  )
+  @QueryBoolean()
   @IsBoolean()
   without_supplier?: boolean;
 

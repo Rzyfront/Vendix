@@ -1,4 +1,13 @@
+import { Logger } from '@nestjs/common';
 import { ProductionSseService } from './production-sse.service';
+import {
+  SSE_BUS_REDIS_CHANNEL,
+  SseBusService,
+} from '../../../common/sse-bus/sse-bus.service';
+import {
+  FakeRedisPubSub,
+  flushPromises,
+} from '../../../testing/fake-redis-pubsub';
 
 describe('ProductionSseService (QUI-1002)', () => {
   const payload = (store_id: number, id = 1) =>
@@ -43,5 +52,97 @@ describe('ProductionSseService (QUI-1002)', () => {
     service.unsubscribe(1);
     service.onProductionOrderUpdated(payload(1, 4));
     expect(seen).toHaveLength(1);
+  });
+
+  // QUI-949 — `payment-timeout-cleanup` (a cron of the worker) cancels the
+  // production orders of an unpaid sale; the Producción / Planta tabs live in
+  // the API process.
+  describe('cross-process delivery through the SSE bus (QUI-949)', () => {
+    const originalRole = process.env.VENDIX_PROCESS_ROLE;
+    let hub: FakeRedisPubSub;
+    let buses: SseBusService[];
+    let warn: jest.SpyInstance;
+
+    const startProcess = async (
+      role: 'api' | 'worker',
+    ): Promise<ProductionSseService> => {
+      process.env.VENDIX_PROCESS_ROLE = role;
+      const bus = new SseBusService(hub.client());
+      bus.onModuleInit();
+      buses.push(bus);
+      await flushPromises();
+      return new ProductionSseService(bus);
+    };
+
+    beforeEach(() => {
+      hub = new FakeRedisPubSub();
+      buses = [];
+      warn = jest
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+    });
+
+    afterEach(async () => {
+      for (const bus of buses) await bus.onModuleDestroy();
+      warn.mockRestore();
+      if (originalRole === undefined) delete process.env.VENDIX_PROCESS_ROLE;
+      else process.env.VENDIX_PROCESS_ROLE = originalRole;
+    });
+
+    it('an update emitted in the worker reaches the store tabs of the API once, and no other store', async () => {
+      const api = await startProcess('api');
+      const worker = await startProcess('worker');
+      const a: unknown[] = [];
+      const b: unknown[] = [];
+      api.getOrCreate(1).subscribe((e) => a.push(e));
+      api.getOrCreate(2).subscribe((e) => b.push(e));
+
+      worker.onProductionOrderUpdated({
+        ...payload(1, 10),
+        status: 'cancelled',
+      });
+      await flushPromises();
+
+      expect(a).toEqual([{ ...payload(1, 10), status: 'cancelled' }]);
+      expect(b).toEqual([]);
+    });
+
+    it('keeps the local delivery and never throws when Redis is down', async () => {
+      const api = await startProcess('api');
+      const seen: unknown[] = [];
+      api.getOrCreate(1).subscribe((e) => seen.push(e));
+      hub.publishError = new Error('ECONNREFUSED');
+
+      expect(() => api.onProductionOrderUpdated(payload(1, 11))).not.toThrow();
+      await flushPromises();
+
+      expect(seen).toEqual([payload(1, 11)]);
+    });
+
+    it('drops bus messages that are not a valid production update', async () => {
+      const api = await startProcess('api');
+      const seen: unknown[] = [];
+      api.getOrCreate(1).subscribe((e) => seen.push(e));
+      const send = (data: unknown) =>
+        hub.inject(
+          SSE_BUS_REDIS_CHANNEL,
+          JSON.stringify({
+            v: 1,
+            src: 'other-process',
+            ch: 'production',
+            data,
+          }),
+        );
+
+      send({ store_id: 1, payload: { ...payload(1, 12), type: 'other' } });
+      send({ store_id: 1, payload: { ...payload(1, 12), id: '12' } });
+      send({ store_id: 1, payload: { ...payload(1, 12), status: 3 } });
+      send({ store_id: 1, payload: { ...payload(1, 12), order_id: -1 } });
+      send({ store_id: 1, payload: { ...payload(1, 12), started_at: 5 } });
+      send({ store_id: '1', payload: payload(1, 12) });
+      send({ store_id: 1, payload: null });
+
+      expect(seen).toEqual([]);
+    });
   });
 });
