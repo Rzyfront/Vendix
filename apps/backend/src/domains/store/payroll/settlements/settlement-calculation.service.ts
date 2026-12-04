@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PayrollRules } from '../calculation/interfaces/payroll-rules.interface';
+import { commercialDaysInclusive } from '../calculation/colombian-rules';
 import { SettlementCalculation } from './interfaces/settlement-calculation.interface';
 
 interface SettlementCalculationParams {
@@ -10,6 +11,11 @@ interface SettlementCalculationParams {
   contract_type: string;
   rules: PayrollRules;
   pending_salary_days?: number;
+  /**
+   * Vacation days already ENJOYED (paid as salary, so they are social-security
+   * base). Kept apart from the proportional vacation compensated in money.
+   */
+  enjoyed_vacation_days?: number;
   contract_end_date?: Date;
 }
 
@@ -37,6 +43,7 @@ export class SettlementCalculationService {
       contract_type,
       rules,
       pending_salary_days = 0,
+      enjoyed_vacation_days = 0,
       contract_end_date,
     } = params;
 
@@ -45,17 +52,22 @@ export class SettlementCalculationService {
       termination_date,
     );
 
-    // Cesantias = (salario x dias_trabajados) / 360
-    const severance = this.round((base_salary * days_worked) / 360);
-
-    // Intereses de cesantias = (cesantias x 0.12 x dias_en_anio) / 360
-    // dias_en_anio = days from Jan 1 (or hire_date if hired this year) to termination_date
-    const year_start = new Date(termination_date.getFullYear(), 0, 1);
-    const interest_start = hire_date > year_start ? hire_date : year_start;
+    // Cesantias = (salario x dias del periodo vigente) / 360.
+    // The current period starts after the last 31-Dec consignment (Jan 1 of
+    // the termination year) or on the hire date when it is later: earlier
+    // years were already consigned to the fund, never re-paid here.
+    const year_start = new Date(
+      Date.UTC(termination_date.getUTCFullYear(), 0, 1),
+    );
+    const severance_start = hire_date > year_start ? hire_date : year_start;
     const days_in_year = this.calculateWorkedDays360(
-      interest_start,
+      severance_start,
       termination_date,
     );
+    const severance = this.round((base_salary * days_in_year) / 360);
+
+    // Intereses de cesantias = (cesantias x dias x 12%) / 360, over the same
+    // period as the cesantias.
     const severance_interest = this.round(
       (severance * rules.severance_interest_rate * days_in_year) / 360,
     );
@@ -68,8 +80,13 @@ export class SettlementCalculationService {
     );
     const bonus = this.round((base_salary * days_in_semester) / 360);
 
-    // Vacaciones proporcionales = (salario_base x dias_trabajados) / 720
+    // Vacaciones compensadas en dinero = (salario_base x dias_trabajados) / 720
     const vacation = this.round((base_salary * days_worked) / 720);
+
+    // Vacaciones disfrutadas pendientes de pago: salary, so SS base.
+    const vacation_enjoyed = this.round(
+      (base_salary / 30) * enjoyed_vacation_days,
+    );
 
     // Pending salary = (salario / 30) x pending_salary_days
     const pending_salary = this.round((base_salary / 30) * pending_salary_days);
@@ -90,14 +107,15 @@ export class SettlementCalculationService {
         severance_interest +
         bonus +
         vacation +
+        vacation_enjoyed +
         pending_salary +
         indemnification,
     );
 
-    // Deductions on gross (excluding indemnification for social security)
-    const deductible_base = this.round(
-      severance + severance_interest + bonus + vacation + pending_salary,
-    );
+    // Health/pension (employee 4% + 4%) apply ONLY on the salary base: salary
+    // worked and vacation enjoyed. Cesantias, their interest, prima,
+    // vacation compensated in money and indemnification are not salary.
+    const deductible_base = this.round(pending_salary + vacation_enjoyed);
     const health_deduction = this.round(
       deductible_base * rules.health_employee_rate,
     );
@@ -115,6 +133,7 @@ export class SettlementCalculationService {
       severance_interest,
       bonus,
       vacation,
+      vacation_enjoyed,
       pending_salary,
       indemnification,
       gross_settlement,
@@ -131,6 +150,7 @@ export class SettlementCalculationService {
         days_in_year,
         days_in_semester,
         pending_salary_days,
+        enjoyed_vacation_days,
         deductible_base,
         health_rate: rules.health_employee_rate,
         pension_rate: rules.pension_employee_rate,
@@ -262,12 +282,12 @@ export class SettlementCalculationService {
     hire_date: Date,
     termination_date: Date,
   ): number {
-    const month = termination_date.getMonth();
-    const year = termination_date.getFullYear();
+    const month = termination_date.getUTCMonth();
+    const year = termination_date.getUTCFullYear();
     const semester_start =
       month < 6
-        ? new Date(year, 0, 1) // Jan 1
-        : new Date(year, 6, 1); // Jul 1
+        ? new Date(Date.UTC(year, 0, 1)) // Jan 1
+        : new Date(Date.UTC(year, 6, 1)); // Jul 1
 
     const effective_start =
       hire_date > semester_start ? hire_date : semester_start;
@@ -278,24 +298,7 @@ export class SettlementCalculationService {
    * Calculate worked days between two dates using Colombian 30/360 standard.
    */
   private calculateWorkedDays360(start: Date, end: Date): number {
-    const s = new Date(start);
-    const e = new Date(end);
-
-    const start_year = s.getFullYear();
-    const start_month = s.getMonth();
-    const start_day = Math.min(s.getDate(), 30);
-
-    const end_year = e.getFullYear();
-    const end_month = e.getMonth();
-    const end_day = Math.min(e.getDate(), 30);
-
-    const days =
-      (end_year - start_year) * 360 +
-      (end_month - start_month) * 30 +
-      (end_day - start_day) +
-      1; // inclusive
-
-    return Math.max(days, 1);
+    return Math.max(commercialDaysInclusive(new Date(start), new Date(end)), 1);
   }
 
   private round(value: number): number {

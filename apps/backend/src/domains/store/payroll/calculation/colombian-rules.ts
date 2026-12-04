@@ -162,3 +162,32 @@ export function getDefaultPayrollRules(year: number): PayrollRules {
 
   return defaults[year] || COLOMBIAN_PAYROLL_DEFAULTS_2026;
 }
+
+/**
+ * Commercial-month day count (30/360, inclusive of both ends) between two
+ * date-only values, read in UTC so a `YYYY-MM-DD` input never shifts a day.
+ *
+ * - Day 31 counts as 30 (a full 31-day month pays 30 days).
+ * - The last day of February counts as 30, so a full February (28/29 days)
+ *   pays 30 days.
+ *
+ * The result is NOT clamped: callers cap it (a payroll period caps at 30).
+ */
+export function commercialDaysInclusive(start: Date, end: Date): number {
+  const commercialDay = (date: Date): number => {
+    const day = date.getUTCDate();
+    const month = date.getUTCMonth();
+    const days_in_month = new Date(
+      Date.UTC(date.getUTCFullYear(), month + 1, 0),
+    ).getUTCDate();
+    if (month === 1 && day === days_in_month) return 30;
+    return Math.min(day, 30);
+  };
+
+  return (
+    (end.getUTCFullYear() - start.getUTCFullYear()) * 360 +
+    (end.getUTCMonth() - start.getUTCMonth()) * 30 +
+    (commercialDay(end) - commercialDay(start)) +
+    1
+  );
+}
