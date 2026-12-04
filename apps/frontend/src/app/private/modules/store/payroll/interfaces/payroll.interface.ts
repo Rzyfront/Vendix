@@ -69,6 +69,12 @@ export interface PayrollRun {
    * list rows; the detail and every state change carry it.
    */
   can_transmit?: boolean;
+  /**
+   * QUI-1125 · DT-88: approved before Vendix booked the labor withholding and
+   * not regularized yet: it cannot be marked as paid until the accountant
+   * uses «Regularizar retención». Absent on list rows.
+   */
+  withholdings_regularization_required?: boolean;
   /** Accounting side effects that did not complete (e.g. labor withholding). */
   accounting_warnings?: string[];
   items?: PayrollItem[];

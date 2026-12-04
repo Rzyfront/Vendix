@@ -4558,6 +4558,20 @@ export const ErrorCodes = {
     devMessage:
       'Esta nómina ya no se puede revertir: solo se revierte una nómina aprobada que no se ha pagado ni transmitido a la DIAN.',
   },
+  /** QUI-1125 · DT-88: run approved before withholding tracking, not regularized. */
+  PAYROLL_WHT_REG_001: {
+    code: 'PAYROLL_WHT_REG_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta nómina se aprobó antes de que Vendix registrara la retención en la fuente de la nómina. Antes de marcarla como pagada, tu contador debe usar «Regularizar retención» en el detalle de la nómina.',
+  },
+  /** QUI-1125 · DT-88: regularization requested on a run that does not need it. */
+  PAYROLL_WHT_REG_002: {
+    code: 'PAYROLL_WHT_REG_002',
+    httpStatus: 409,
+    devMessage:
+      'Esta nómina no necesita regularizar su retención: ya está registrada o se aprobó después del cambio.',
+  },
   PAYROLL_CALC_001: {
     code: 'PAYROLL_CALC_001',
     httpStatus: 400,

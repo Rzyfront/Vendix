@@ -56,6 +56,8 @@ Always validate through `validateTransition()` (throws `VendixHttpException(PAYR
 
 Retention idempotency: `persistAcceptedRunWithholdings()` only writes `withholding_calculations` (concept `RTE_SALARIOS`) when `previous_dian_status !== 'accepted'`.
 
+Runs approved before withholding tracking (QUI-1125 · DT-88): `pay()` refuses (`PAYROLL_WHT_REG_001`) a payable run with retention, no `applied_rules.withholdings_booked` marker, no DIAN acceptance and `approved_at` before the cutoff sealed in `platform_settings` key `payroll_withholdings_tracking_from` (`value.sealed_at`, inserted once by migration `20270126090000_payroll_withholdings_tracking_cutoff` at deploy; no row → nothing blocked). `PATCH runs/:id/regularize-withholdings` (`regularizeWithholdings`) books them once under a per-run advisory lock, stamps `withholdings_regularized` and logs `payroll_run.withholdings_regularized`. Run detail carries `withholdings_regularization_required`.
+
 ## Calculation Engine
 
 Rules/constants: `calculation/colombian-rules.ts`. Engine: `calculation/payroll-calculation.service.ts` (`PayrollCalculationService.calculateForRun` → pure `calculateEmployeePayroll()`).

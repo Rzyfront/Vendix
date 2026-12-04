@@ -50,6 +50,25 @@ const WITHHOLDINGS_BOOKED_KEY = 'withholdings_booked';
  * «Revertir aprobación» removes exactly those (the rows carry no run link).
  */
 const WITHHOLDINGS_BOOKED_IDS_KEY = 'withholdings_booked_ids';
+/**
+ * QUI-1125 · DT-88: trail in `applied_rules` of the accountant's
+ * «Regularizar retención» (who, when, cutoff, note).
+ */
+const WITHHOLDINGS_REGULARIZED_KEY = 'withholdings_regularized';
+
+/**
+ * QUI-1125 · DT-88: `platform_settings` row sealed ONCE by migration
+ * `20270126090000_payroll_withholdings_tracking_cutoff` at deploy time
+ * (`value.sealed_at` = now() of `migrate deploy`, ON CONFLICT DO NOTHING).
+ * Runs approved before it were never booked their labor withholding.
+ */
+const PAYROLL_WITHHOLDINGS_CUTOFF_KEY = 'payroll_withholdings_tracking_from';
+
+/** QUI-1125: advisory-lock key (with the run id) serializing regularizations. */
+const PAYROLL_WITHHOLDINGS_REGULARIZE_LOCK_KEY = 471209;
+
+/** Statuses from which a run can still be marked as paid. */
+const PAYROLL_PAYABLE_STATUSES: PayrollStatus[] = ['approved', 'sent', 'accepted'];
 
 /**
  * FQ3 r2 · P2-5: advisory-lock key (with the accounting entity id) that
@@ -95,6 +114,9 @@ const STATUS_LABELS_ES: Record<string, string> = {
  */
 const PAYROLL_WITHHOLDINGS_PENDING_WARNING =
   'La nómina quedó aprobada, pero su retención en la fuente no llegó a la declaración de retenciones. Revisa que exista el concepto «Salarios y pagos laborales» en Contabilidad → Retenciones; se vuelve a intentar al marcar la nómina como pagada.';
+/** QUI-1125 · DT-88: the labor withholding concept is missing. */
+const PAYROLL_WITHHOLDINGS_CONCEPT_MISSING_ES =
+  'No se pudo registrar la retención: falta el concepto «Salarios y pagos laborales» en Contabilidad → Retenciones. Créalo y vuelve a intentar.';
 const PAYROLL_WITHHOLDINGS_FAILED_ON_PAY_WARNING =
   'La nómina quedó pagada, pero su retención en la fuente sigue sin llegar a la declaración de retenciones. Revisa que exista el concepto «Salarios y pagos laborales» en Contabilidad → Retenciones y pide a tu contador que la registre.';
 
@@ -369,8 +391,78 @@ export class PayrollFlowService {
       store_id: number | null;
       accounting_entity_id?: number | null;
     },
-  >(run: T): Promise<T & { can_transmit: boolean }> {
-    return { ...run, can_transmit: await this.canTransmitPayroll(run) };
+  >(
+    run: T,
+  ): Promise<
+    T & { can_transmit: boolean; withholdings_regularization_required?: boolean }
+  > {
+    const can_transmit = await this.canTransmitPayroll(run);
+    // QUI-1125: only runs with their items (detail) can be judged.
+    const items = (run as any).payroll_items;
+    if (!Array.isArray(items)) return { ...run, can_transmit };
+    return {
+      ...run,
+      can_transmit,
+      withholdings_regularization_required:
+        await this.requiresWithholdingsRegularization(run as any),
+    };
+  }
+
+  /**
+   * QUI-1125 · DT-88: the sealed withholding tracking cutoff, or null when the
+   * migration has not run (no cutoff → nothing is blocked). Cached once read.
+   */
+  private withholdings_cutoff?: Date;
+  private async getWithholdingsTrackingFrom(): Promise<Date | null> {
+    if (this.withholdings_cutoff) return this.withholdings_cutoff;
+    try {
+      const row = await this.prisma
+        .withoutScope()
+        .platform_settings.findUnique({
+          where: { key: PAYROLL_WITHHOLDINGS_CUTOFF_KEY },
+          select: { value: true },
+        });
+      const raw = (row?.value as Record<string, unknown> | null)?.sealed_at;
+      const sealed_at = typeof raw === 'string' ? new Date(raw) : null;
+      if (!sealed_at || Number.isNaN(sealed_at.getTime())) return null;
+      this.withholdings_cutoff = sealed_at;
+      return sealed_at;
+    } catch (error) {
+      this.logger.warn(
+        `Payroll withholding cutoff could not be read; no run is blocked. ${(error as Error).message}`,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * QUI-1125 · DT-88 (Q2 = A): a run approved before the withholding tracking
+   * cutoff whose labor withholding was never booked must be regularized by
+   * the accountant before it is paid. Not affected: runs approved after the
+   * cutoff, runs already booked (marker), runs DIAN accepted (booked on
+   * acceptance), runs without retention and runs no longer payable.
+   */
+  async requiresWithholdingsRegularization(run: {
+    status: string;
+    approved_at?: Date | string | null;
+    dian_status?: string | null;
+    applied_rules?: unknown;
+    payroll_items?: any[];
+  }): Promise<boolean> {
+    if (!PAYROLL_PAYABLE_STATUSES.includes(run.status as PayrollStatus)) {
+      return false;
+    }
+    const rules = (run.applied_rules as Record<string, unknown> | null) ?? {};
+    if (rules[WITHHOLDINGS_BOOKED_KEY]) return false;
+    if (run.dian_status === 'accepted') return false;
+    const has_retention = (run.payroll_items ?? []).some(
+      (item: any) => Number(item?.deductions?.retention || 0) > 0,
+    );
+    if (!has_retention) return false;
+    const cutoff = await this.getWithholdingsTrackingFrom();
+    if (!cutoff) return false;
+    if (!run.approved_at) return true;
+    return new Date(run.approved_at).getTime() < cutoff.getTime();
   }
 
   private emitPayrollDianAcceptedAccounting(run: any, user_id?: number) {
@@ -437,102 +529,8 @@ export class PayrollFlowService {
     if (run.applied_rules?.[WITHHOLDINGS_BOOKED_KEY]) return true;
 
     try {
-      const items = (run.payroll_items || []).filter(
-        (item: any) => Number(item.deductions?.retention || 0) > 0,
-      );
-      if (items.length === 0) return true;
-
-      const year = new Date(run.period_start).getFullYear();
-
-      // Labor concept: prefer the entity-specific concept, fall back to the
-      // organization-level default (accounting_entity_id=null, seeded).
-      const concept =
-        (await this.prisma.withholding_concepts.findFirst({
-          where: {
-            organization_id: run.organization_id,
-            accounting_entity_id: run.accounting_entity_id,
-            code: LABOR_WITHHOLDING_CONCEPT_CODE,
-            is_active: true,
-          },
-        })) ??
-        (await this.prisma.withholding_concepts.findFirst({
-          where: {
-            organization_id: run.organization_id,
-            accounting_entity_id: null,
-            code: LABOR_WITHHOLDING_CONCEPT_CODE,
-            is_active: true,
-          },
-        }));
-
-      if (!concept) {
-        throw new VendixHttpException(
-          ErrorCodes.WHT_CONCEPT_NOT_FOUND,
-          `Labor withholding concept '${LABOR_WITHHOLDING_CONCEPT_CODE}' not found for organization #${run.organization_id}. ` +
-            'Run the withholding-tax seed to create it.',
-        );
-      }
-
-      // UVT for the period year: PayrollRules carry no UVT, so resolve from
-      // uvt_values (entity-specific first, org-level default fallback).
-      const uvt =
-        (await this.prisma.uvt_values.findFirst({
-          where: {
-            organization_id: run.organization_id,
-            accounting_entity_id: run.accounting_entity_id,
-            year,
-          },
-        })) ??
-        (await this.prisma.uvt_values.findFirst({
-          where: {
-            organization_id: run.organization_id,
-            accounting_entity_id: null,
-            year,
-          },
-        }));
-
-      const booked_ids: number[] = [];
-      for (const item of items) {
-        const retention = Number(item.deductions.retention);
-        // Preferred source: the art. 383 ET detail persisted with the item
-        // (progressive procedure 1) — base is the depurated taxable base and
-        // the rate is the marginal rate of the applied bracket.
-        const retention_details = item.deductions?.retention_details;
-        let base: number;
-        let rate: number;
-        if (retention_details && Number(retention_details.base_depurada) > 0) {
-          base = Number(retention_details.base_depurada);
-          rate = Number(retention_details.marginal_rate);
-        } else {
-          // Legacy/historical runs (flat 1%): same base the retention was
-          // computed on — the proportional salary (earnings.base_salary).
-          base = Number(item.earnings?.base_salary || 0);
-          rate =
-            base > 0
-              ? Math.round((retention / base) * 10000) / 10000
-              : Number(concept.rate);
-        }
-
-        const created = await this.prisma.withholding_calculations.create({
-          data: {
-            organization_id: run.organization_id,
-            store_id: run.store_id ?? null,
-            accounting_entity_id: run.accounting_entity_id ?? null,
-            invoice_id: null,
-            supplier_id: null,
-            customer_id: null,
-            concept_id: concept.id,
-            role: 'practiced',
-            counterparty_type: 'employee',
-            withholding_type: 'retefuente',
-            base_amount: new Prisma.Decimal(base),
-            withholding_rate: new Prisma.Decimal(rate),
-            withholding_amount: new Prisma.Decimal(retention),
-            uvt_value_used: uvt ? uvt.value_cop : new Prisma.Decimal(0),
-            year,
-          },
-        });
-        if (created?.id) booked_ids.push(created.id);
-      }
+      const booked_ids = await this.bookRunWithholdings(this.prisma, run);
+      if (booked_ids === null) return true;
 
       await this.prisma.payroll_runs.update({
         where: { id: run.id },
@@ -544,10 +542,6 @@ export class PayrollFlowService {
           } as any,
         },
       });
-
-      this.logger.log(
-        `Payroll run #${run.id}: persisted ${items.length} labor withholding calculation(s) for year ${year}`,
-      );
       return true;
     } catch (error) {
       // Never revert the DIAN acceptance because of this side effect.
@@ -558,6 +552,118 @@ export class PayrollFlowService {
       );
       return false;
     }
+  }
+
+  /**
+   * Creates the run's `withholding_calculations` rows through `client` (the
+   * service or a transaction) and returns their ids; null when no item has
+   * retention. Throws on failure; the caller stamps the run's marker.
+   */
+  private async bookRunWithholdings(
+    client: any,
+    run: any,
+  ): Promise<number[] | null> {
+    const items = (run.payroll_items || []).filter(
+      (item: any) => Number(item.deductions?.retention || 0) > 0,
+    );
+    if (items.length === 0) return null;
+
+    const year = new Date(run.period_start).getFullYear();
+
+    // Labor concept: prefer the entity-specific concept, fall back to the
+    // organization-level default (accounting_entity_id=null, seeded).
+    const concept =
+      (await client.withholding_concepts.findFirst({
+        where: {
+          organization_id: run.organization_id,
+          accounting_entity_id: run.accounting_entity_id,
+          code: LABOR_WITHHOLDING_CONCEPT_CODE,
+          is_active: true,
+        },
+      })) ??
+      (await client.withholding_concepts.findFirst({
+        where: {
+          organization_id: run.organization_id,
+          accounting_entity_id: null,
+          code: LABOR_WITHHOLDING_CONCEPT_CODE,
+          is_active: true,
+        },
+      }));
+
+    if (!concept) {
+      throw new VendixHttpException(
+        ErrorCodes.WHT_CONCEPT_NOT_FOUND,
+        `Labor withholding concept '${LABOR_WITHHOLDING_CONCEPT_CODE}' not found for organization #${run.organization_id}. ` +
+          'Run the withholding-tax seed to create it.',
+      );
+    }
+
+    // UVT for the period year: PayrollRules carry no UVT, so resolve from
+    // uvt_values (entity-specific first, org-level default fallback).
+    const uvt =
+      (await client.uvt_values.findFirst({
+        where: {
+          organization_id: run.organization_id,
+          accounting_entity_id: run.accounting_entity_id,
+          year,
+        },
+      })) ??
+      (await client.uvt_values.findFirst({
+        where: {
+          organization_id: run.organization_id,
+          accounting_entity_id: null,
+          year,
+        },
+      }));
+
+    const booked_ids: number[] = [];
+    for (const item of items) {
+      const retention = Number(item.deductions.retention);
+      // Preferred source: the art. 383 ET detail persisted with the item
+      // (progressive procedure 1) — base is the depurated taxable base and
+      // the rate is the marginal rate of the applied bracket.
+      const retention_details = item.deductions?.retention_details;
+      let base: number;
+      let rate: number;
+      if (retention_details && Number(retention_details.base_depurada) > 0) {
+        base = Number(retention_details.base_depurada);
+        rate = Number(retention_details.marginal_rate);
+      } else {
+        // Legacy/historical runs (flat 1%): same base the retention was
+        // computed on — the proportional salary (earnings.base_salary).
+        base = Number(item.earnings?.base_salary || 0);
+        rate =
+          base > 0
+            ? Math.round((retention / base) * 10000) / 10000
+            : Number(concept.rate);
+      }
+
+      const created = await client.withholding_calculations.create({
+        data: {
+          organization_id: run.organization_id,
+          store_id: run.store_id ?? null,
+          accounting_entity_id: run.accounting_entity_id ?? null,
+          invoice_id: null,
+          supplier_id: null,
+          customer_id: null,
+          concept_id: concept.id,
+          role: 'practiced',
+          counterparty_type: 'employee',
+          withholding_type: 'retefuente',
+          base_amount: new Prisma.Decimal(base),
+          withholding_rate: new Prisma.Decimal(rate),
+          withholding_amount: new Prisma.Decimal(retention),
+          uvt_value_used: uvt ? uvt.value_cop : new Prisma.Decimal(0),
+          year,
+        },
+      });
+      if (created?.id) booked_ids.push(created.id);
+    }
+
+    this.logger.log(
+      `Payroll run #${run.id}: persisted ${items.length} labor withholding calculation(s) for year ${year}`,
+    );
+    return booked_ids;
   }
 
   /**
@@ -787,6 +893,12 @@ export class PayrollFlowService {
 
     this.validateTransition(run.status, 'paid');
 
+    // QUI-1125 · DT-88 (Q2 = A): approved before the withholding tracking
+    // cutoff and never booked → the accountant regularizes it first.
+    if (await this.requiresWithholdingsRegularization(run)) {
+      throw new VendixHttpException(ErrorCodes.PAYROLL_WHT_REG_001);
+    }
+
     // FQ3 r1 · P2-1: a store that does not transmit retries the withholdings
     // its approval could not book (or an approval from before this release).
     // The marker keeps it idempotent; the DIAN path books on acceptance.
@@ -845,6 +957,125 @@ export class PayrollFlowService {
       ...(!withholdings_booked && {
         accounting_warnings: [PAYROLL_WITHHOLDINGS_FAILED_ON_PAY_WARNING],
       }),
+    };
+  }
+
+  /**
+   * QUI-1125 · DT-88 (Q2 = A): «Regularizar retención». Books, once, the labor
+   * withholding of a run approved before the withholding tracking cutoff, so
+   * it reaches the withholding declaration and the run can be paid. Does not
+   * change the run's status, its calculation or its accounting entries.
+   *
+   * Idempotent: the bookings and the run's marker are written in one
+   * transaction under a per-run advisory lock; a repeated call (or two at the
+   * same time) finds the marker and books nothing more. Leaves an audit trail
+   * (`payroll_run.withholdings_regularized`) and the who/when in the run.
+   */
+  async regularizeWithholdings(id: number, note?: string) {
+    const run = await this.getPayrollRun(id);
+    const context = this.getContext();
+    const applied_rules = (run.applied_rules as Record<string, any>) ?? {};
+
+    if (!(await this.requiresWithholdingsRegularization(run))) {
+      // Already regularized: answer the same result, nothing is booked again.
+      if (applied_rules[WITHHOLDINGS_REGULARIZED_KEY]) {
+        return {
+          ...(await this.withTransmission(run)),
+          withholdings_regularized_now: false,
+        };
+      }
+      throw new VendixHttpException(ErrorCodes.PAYROLL_WHT_REG_002);
+    }
+
+    const cutoff = await this.getWithholdingsTrackingFrom();
+    const regularized = {
+      at: new Date().toISOString(),
+      by_user_id: context.user_id ?? null,
+      tracking_from: cutoff?.toISOString() ?? null,
+      note: note?.trim() || null,
+    };
+
+    let result: { booked_ids: number[]; booked_now: boolean };
+    try {
+      result = await this.prisma.$transaction(async (tx: any) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_WITHHOLDINGS_REGULARIZE_LOCK_KEY}::integer, ${run.id}::integer)`;
+        const current = await tx.payroll_runs.findFirst({
+          where: { id: run.id },
+          select: { applied_rules: true, status: true },
+        });
+        const current_rules =
+          (current?.applied_rules as Record<string, any>) ?? {};
+        // Another request booked it first (or the run is no longer payable).
+        if (
+          !current ||
+          current_rules[WITHHOLDINGS_BOOKED_KEY] ||
+          !PAYROLL_PAYABLE_STATUSES.includes(current.status as PayrollStatus)
+        ) {
+          return { booked_ids: [], booked_now: false };
+        }
+        const booked_ids =
+          (await this.bookRunWithholdings(tx, {
+            ...run,
+            applied_rules: current_rules,
+          })) ?? [];
+        await tx.payroll_runs.update({
+          where: { id: run.id },
+          data: {
+            applied_rules: {
+              ...current_rules,
+              [WITHHOLDINGS_BOOKED_KEY]: true,
+              [WITHHOLDINGS_BOOKED_IDS_KEY]: booked_ids,
+              [WITHHOLDINGS_REGULARIZED_KEY]: regularized,
+            } as any,
+          },
+        });
+        return { booked_ids, booked_now: true };
+      });
+    } catch (error) {
+      if (
+        error instanceof VendixHttpException &&
+        error.errorCode === ErrorCodes.WHT_CONCEPT_NOT_FOUND.code
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.WHT_CONCEPT_NOT_FOUND,
+          PAYROLL_WITHHOLDINGS_CONCEPT_MISSING_ES,
+        );
+      }
+      throw error;
+    }
+
+    if (result.booked_now) {
+      const total_retention = (run.payroll_items ?? []).reduce(
+        (sum: number, item: any) =>
+          sum + Number(item?.deductions?.retention || 0),
+        0,
+      );
+      await this.audit_service?.logCustom(
+        context.user_id!,
+        'payroll_run.withholdings_regularized',
+        AuditResource.CUSTOM,
+        {
+          payroll_run_id: run.id,
+          payroll_number: run.payroll_number,
+          store_id: run.store_id,
+          approved_at: run.approved_at,
+          tracking_from: regularized.tracking_from,
+          note: regularized.note,
+          withholding_calculation_ids: result.booked_ids,
+          total_retention,
+        },
+        run.id,
+      );
+      this.logger.log(
+        `Payroll run #${id}: labor withholding regularized by user #${context.user_id} ` +
+          `(${result.booked_ids.length} withholding(s))`,
+      );
+    }
+
+    const updated = await this.getPayrollRun(id);
+    return {
+      ...(await this.withTransmission(updated)),
+      withholdings_regularized_now: result.booked_now,
     };
   }
 

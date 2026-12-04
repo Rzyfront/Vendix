@@ -27,6 +27,7 @@ const EXPECTED: Record<string, string[]> = {
   'POST :id/calculate': ['store:payroll:runs:manage'],
   'PATCH :id/approve': ['store:payroll:runs:manage'],
   'PATCH :id/revert-approval': ['store:payroll:runs:manage'],
+  'PATCH :id/regularize-withholdings': ['store:payroll:runs:manage'],
   'PATCH :id/send': ['store:payroll:runs:manage'],
   'PATCH :id/pay': ['store:payroll:runs:manage'],
   'PATCH :id/cancel': ['store:payroll:runs:manage'],
