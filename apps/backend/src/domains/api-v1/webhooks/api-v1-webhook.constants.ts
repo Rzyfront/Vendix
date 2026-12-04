@@ -31,8 +31,12 @@ export const API_V1_WEBHOOK_BACKOFF_MINUTES = [1, 5, 30, 120, 720] as const;
 export const API_V1_WEBHOOK_ATTEMPT_LOG_MAX = 10;
 /** Deliveries claimed per batch. */
 export const API_V1_WEBHOOK_BATCH = 20;
-/** A claimed delivery is reclaimable after this long (crashed worker). */
-export const API_V1_WEBHOOK_LOCK_MS = 2 * 60_000;
+/**
+ * A claimed delivery is reclaimable after this long (crashed worker). Longer
+ * than a whole batch at the transport deadline (20 × 10 s), so another worker
+ * never reclaims a delivery of a batch still being sent.
+ */
+export const API_V1_WEBHOOK_LOCK_MS = 5 * 60_000;
 /** A dispatch cycle stops claiming new batches after this long. */
 export const API_V1_WEBHOOK_CYCLE_BUDGET_MS = 25_000;
 /** Error / response text stored on a delivery is cut to this. */

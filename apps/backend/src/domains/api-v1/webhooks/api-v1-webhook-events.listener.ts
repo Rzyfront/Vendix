@@ -17,6 +17,8 @@ export const INVOICE_RADIAN_EVENT = 'invoice.radian_event';
 export interface InvoiceSignal {
   invoice_id: number;
   store_id: number;
+  /** SaaS invoices of the platform: `invoice_id` is a fiscal transmission. */
+  platform_transmission?: boolean;
 }
 
 export interface RadianSignal extends InvoiceSignal {
@@ -49,6 +51,9 @@ export class ApiV1WebhookEventsListener {
 
   @OnEvent('invoice.accepted')
   async onAccepted(signal: InvoiceSignal): Promise<void> {
+    // The platform's own SaaS invoices also emit `invoice.accepted`, with a
+    // fiscal transmission id as `invoice_id`: never a store document.
+    if (signal?.platform_transmission) return;
     await this.publish(signal, ['document.issued', 'document.accepted']);
   }
 

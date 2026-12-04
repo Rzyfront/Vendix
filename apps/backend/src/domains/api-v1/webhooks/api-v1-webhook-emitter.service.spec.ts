@@ -61,6 +61,12 @@ describe('ApiV1 webhook events (isolation and duplicates)', () => {
     });
   });
 
+  it('platform SaaS invoices (fiscal transmission ids) publish nothing', async () => {
+    const t = setup();
+    await t.listener.onAccepted({ invoice_id: 100, store_id: 10, platform_transmission: true });
+    expect(t.deliveries()).toHaveLength(0);
+  });
+
   it('a signal naming a document of another store publishes nothing', async () => {
     const t = setup();
     await t.listener.onAccepted({ invoice_id: 200, store_id: 10 });
