@@ -965,6 +965,51 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'muéstrame la fecha y el monto de ese gasto',
     'necesito ver ese gasto completo antes de aprobarlo',
   ],
+  // FV4 · TV4 — Vex en cartera (sin cupo de crédito).
+  get_receivables_aging: [
+    'cómo está la cartera por edades',
+    'cuánta cartera tengo vencida a más de 90 días',
+    'muéstrame la antigüedad de la cartera',
+    'qué clientes me deben más y desde hace cuánto',
+    'cuánto tengo por cobrar al día y cuánto vencido',
+    'resumen de cuentas por cobrar por rango de días',
+  ],
+  get_customer_statement: [
+    'estado de cuenta del cliente Ana Ruiz',
+    'cuánto me debe ese cliente y de qué facturas',
+    'muéstrame los abonos y saldos de ese cliente',
+    'qué acuerdos de pago tiene ese cliente',
+    'extracto de cartera de un cliente',
+    'facturas pendientes de cobro de ese cliente',
+  ],
+  export_receivables_report: [
+    'exporta la cartera por edades a Excel',
+    'descárgame el reporte de cuentas por cobrar',
+    'pásame en Excel la cartera vencida',
+    'exporta la cartera de ese cliente',
+    'quiero el archivo de antigüedad de cartera',
+  ],
+  update_customer_collection_profile: [
+    'cambia el correo de cobro de ese cliente',
+    'actualiza el teléfono para cobrarle a ese cliente',
+    'los recordatorios de cuota que lleguen a este otro correo',
+    'el cliente cambió de número, actualízalo para cobranza',
+    'pon este correo para la cartera de ese cliente',
+  ],
+  create_payment_agreement: [
+    'hazle un acuerdo de pago a ese cliente en 6 cuotas',
+    'divide la deuda de esa cuenta en cuotas mensuales',
+    'crea un acuerdo de pago que empiece el 15 del próximo mes',
+    'financia el saldo de esa factura en 3 cuotas con interés',
+    'el cliente quiere pagar por cuotas, arma el acuerdo',
+  ],
+  write_off_receivable: [
+    'castiga la cartera de ese cliente que no va a pagar',
+    'da de baja esa cuenta por cobrar incobrable',
+    'esa deuda ya no se va a cobrar, castígala',
+    'pasa a pérdida esa factura que nunca pagaron',
+    'castigar cartera de la cuenta vencida hace un año',
+  ],
   // FV1 · TV1 — Vex en obligaciones, impuestos y el asistente fiscal.
   get_fiscal_wizard_pending_items: [
     'qué me falta para facturar',

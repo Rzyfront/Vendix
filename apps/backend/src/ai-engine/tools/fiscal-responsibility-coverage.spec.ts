@@ -66,6 +66,8 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   // FV3 · TV3: Vex en nómina.
   'ai-engine/tools/domains/payroll-vex.tools.ts': 'fiscal',
   'ai-engine/tools/domains/receivables-payables.tools.ts': 'fiscal',
+  // FV4 · TV4: cartera (edades, estado de cuenta, acuerdo y castigo).
+  'ai-engine/tools/domains/receivables-vex.tools.ts': 'fiscal',
   'ai-engine/tools/domains/withholding.tools.ts': 'fiscal',
   // Datos fiscales de la tienda junto a roles y permisos
   'ai-engine/tools/domains/settings-admin.tools.ts': 'mixed',
@@ -138,6 +140,10 @@ const INVENTORY: Record<string, 'standard' | 'strict'> = {
   // Cartera y cuentas por pagar
   collect_receivable: 'standard',
   pay_payable: 'standard',
+  // FV4 · TV4: cartera
+  update_customer_collection_profile: 'standard',
+  create_payment_agreement: 'standard',
+  write_off_receivable: 'standard',
   // Nómina
   calculate_payroll: 'standard',
   approve_payroll: 'standard',
@@ -599,5 +605,39 @@ describe('fiscal-responsibility-coverage · FV5 (TV5) en el catálogo real', () 
     expect(tool?.fiscalResponsibility).toBe('strict');
     expect(tool?.irreversible).toBeUndefined();
     expect(tool?.requiredPermissions).toEqual(['store:exogenous:config:write']);
+  })
+});
+
+describe('fiscal-responsibility-coverage · FV4 (TV4) en el catálogo real', () => {
+  const registry = buildRegistry();
+
+  it('las seis herramientas de cartera están en el catálogo con su contrato, sin cupo de crédito', () => {
+    // Consultas y exportación (N0): sin confirmación ni aviso (R8).
+    for (const name of [
+      'get_receivables_aging',
+      'get_customer_statement',
+      'export_receivables_report',
+    ]) {
+      const read = registry.get(name);
+      expect(read?.readOnly).toBe(true);
+      expect(read?.requiresConfirmation).toBeUndefined();
+      expect(read?.fiscalResponsibility).toBeUndefined();
+    }
+    // Perfil de cobro (N1): contable y reversible.
+    const profile = registry.get('update_customer_collection_profile');
+    expect(profile?.requiresConfirmation).toBe(true);
+    expect(profile?.fiscalResponsibility).toBe('standard');
+    expect(profile?.irreversible).toBeUndefined();
+    // Acuerdo de pago y castigo: de a uno, nunca en un lote.
+    for (const name of ['create_payment_agreement', 'write_off_receivable']) {
+      const write = registry.get(name);
+      expect(write?.requiresConfirmation).toBe(true);
+      expect(write?.fiscalResponsibility).toBe('standard');
+      expect(write?.irreversible).toBe(true);
+    }
+    // R14: ninguna herramienta de cupo de crédito en el catálogo.
+    expect(
+      registry.getAll().map((tool) => tool.name).filter((name) => /credit_limit|cupo/.test(name)),
+    ).toEqual([]);
   });
 });
