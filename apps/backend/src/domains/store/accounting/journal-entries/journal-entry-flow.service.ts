@@ -125,6 +125,8 @@ export async function voidEntryWithReversal(
     entry_date: Date;
     description_suffix?: string;
   },
+  /** FV2 · TV2: motivo de la anulación (Vex lo exige); queda en la reversión. */
+  reason?: string | null,
 ) {
   // Void the original entry
   const voided_entry = await tx.accounting_entries.update({
@@ -168,7 +170,8 @@ export async function voidEntryWithReversal(
       entry_date: placement?.entry_date ?? new Date(),
       description: (
         `Reversal of ${entry.entry_number}: ${entry.description || ''}`.trim() +
-        (placement?.description_suffix ? ` ${placement.description_suffix}` : '')
+        (placement?.description_suffix ? ` ${placement.description_suffix}` : '') +
+        (reason?.trim() ? ` Motivo: ${reason.trim()}` : '')
       ).slice(0, 500),
       source_type: 'reversal',
       source_id: entry.id,
@@ -313,7 +316,7 @@ export class JournalEntryFlowService {
     return updated;
   }
 
-  async void(id: number) {
+  async void(id: number, options?: { reason?: string | null }) {
     const entry = await this.getEntry(id);
     const context = this.getContext();
 
@@ -331,6 +334,7 @@ export class JournalEntryFlowService {
           user_id: context.user_id,
         },
         placement ?? undefined,
+        options?.reason ?? null,
       ),
     );
 
