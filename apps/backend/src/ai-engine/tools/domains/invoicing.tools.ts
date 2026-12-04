@@ -1235,7 +1235,7 @@ export function createInvoicingTools(
       requiredPermissions: ['invoicing:write'],
       requiresConfirmation: true,
       fiscalResponsibility: 'strict',
-      preview: async (args, _context): Promise<ToolPreview> => {
+      preview: async (args, context): Promise<ToolPreview> => {
         const orderId = toPositiveInt(args.order_id);
         if (!orderId) {
           return {
@@ -1246,6 +1246,15 @@ export function createInvoicingTools(
               'order_id inválido: debe ser un entero positivo. Obténlo con find_order y revisa la orden con get_order.',
           };
         }
+        // FV1 · TV1 (R5, R10 · RV0.7): facturar una orden es emitir; sin plan
+        // con emisión, el mismo aviso de la pantalla (F2) y sin token.
+        const locked = await emissionLockPreview(planEmissionGate, {
+          family: 'invoicing',
+          document: 'invoice',
+          context,
+          target: 'Facturar orden',
+        });
+        if (locked) return locked;
         return {
           status: 'ok',
           target: `Factura borrador desde la orden #${orderId}`,
@@ -1268,12 +1277,25 @@ export function createInvoicingTools(
           domain: 'invoicing',
         };
       },
-      handler: async (args, _context: ToolExecutionContext) => {
+      handler: async (args, context: ToolExecutionContext) => {
         const orderId = toPositiveInt(args.order_id);
         if (!orderId) {
           return writeToolError(
             'order_id inválido: debe ser un entero positivo.',
             'Obtén el id con find_order.',
+          );
+        }
+        // FV1 · RV0.7: la vista previa es proyección; el plan se re-verifica.
+        const locked = await emissionLockPreview(planEmissionGate, {
+          family: 'invoicing',
+          document: 'invoice',
+          context,
+          target: 'Facturar orden',
+        });
+        if (locked) {
+          return writeToolError(
+            locked.message ?? 'Tu plan no incluye facturación electrónica.',
+            'Mejora el plan para emitir desde Vex.',
           );
         }
         let created: any;
