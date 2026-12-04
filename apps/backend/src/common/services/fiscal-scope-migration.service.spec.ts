@@ -1,4 +1,7 @@
-import { FiscalScopeMigrationService } from './fiscal-scope-migration.service';
+import {
+  FiscalScopeMigrationService,
+  startOfCurrentMonthBogota,
+} from './fiscal-scope-migration.service';
 
 describe('FiscalScopeMigrationService', () => {
   const createService = (client: any) =>
@@ -19,6 +22,9 @@ describe('FiscalScopeMigrationService', () => {
         }),
       },
       dian_configurations: { count: jest.fn().mockResolvedValue(0) },
+      invoices: { count: jest.fn().mockResolvedValue(0) },
+      fiscal_periods: { count: jest.fn().mockResolvedValue(0) },
+      accounting_entry_failures: { count: jest.fn().mockResolvedValue(0) },
       payroll_runs: { count: jest.fn().mockResolvedValue(0) },
       payroll_settlements: { count: jest.fn().mockResolvedValue(0) },
       $queryRawUnsafe: jest.fn().mockResolvedValue([{ count: 0 }]),
@@ -62,6 +68,8 @@ describe('FiscalScopeMigrationService', () => {
       dian_configurations: {
         findMany: jest.fn().mockResolvedValue([{ store_id: 10 }]),
       },
+      accounting_entry_failures: { count: jest.fn().mockResolvedValue(0) },
+      invoice_resolutions: { findMany: jest.fn().mockResolvedValue([]) },
       consolidation_sessions: { count: jest.fn().mockResolvedValue(0) },
       intercompany_transactions: { count: jest.fn().mockResolvedValue(0) },
       payroll_runs: { count: jest.fn().mockResolvedValue(0) },
@@ -82,5 +90,139 @@ describe('FiscalScopeMigrationService', () => {
         'FISCAL_SCOPE_MISSING_TAX_ID',
       ]),
     );
+  });
+
+  describe('F8 · DT-79 (Q42): cambio solo al inicio de un periodo', () => {
+    const upClient = (overrides: Record<string, any> = {}) => ({
+      organizations: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 1,
+          fiscal_scope: 'STORE',
+          operating_scope: 'ORGANIZATION',
+          account_type: 'MULTI_STORE_ORG',
+        }),
+      },
+      dian_configurations: { count: jest.fn().mockResolvedValue(0) },
+      invoices: { count: jest.fn().mockResolvedValue(0) },
+      fiscal_periods: { count: jest.fn().mockResolvedValue(0) },
+      accounting_entry_failures: { count: jest.fn().mockResolvedValue(0) },
+      payroll_runs: { count: jest.fn().mockResolvedValue(0) },
+      payroll_settlements: { count: jest.fn().mockResolvedValue(0) },
+      $queryRawUnsafe: jest.fn().mockResolvedValue([{ count: 0 }]),
+      ...overrides,
+    });
+
+    it('al inicio del periodo y sin pendientes, de tienda a organización se puede, con aviso de asignar resoluciones', async () => {
+      const client = upClient();
+      const preview = await createService(client).proposeChange(1, 'ORGANIZATION', 10);
+
+      expect(preview.blockers).toEqual([]);
+      expect(preview.can_apply).toBe(true);
+      expect(preview.warnings).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining(
+            'cada tienda factura solo con la resolución que la organización le asigne',
+          ),
+        ]),
+      );
+      const where = client.invoices.count.mock.calls[0][0].where;
+      expect(where).toEqual({
+        organization_id: 1,
+        status: { not: 'draft' },
+        issue_date: { gte: startOfCurrentMonthBogota(new Date()) },
+      });
+    });
+
+    it('con documentos emitidos este mes, meses anteriores abiertos y asientos pendientes, bloquea con cada motivo', async () => {
+      const client = upClient({
+        invoices: { count: jest.fn().mockResolvedValue(3) },
+        fiscal_periods: { count: jest.fn().mockResolvedValue(2) },
+        accounting_entry_failures: { count: jest.fn().mockResolvedValue(4) },
+      });
+      const preview = await createService(client).proposeChange(1, 'ORGANIZATION', 10);
+
+      expect(preview.can_apply).toBe(false);
+      expect(preview.blockers.map((b) => b.code)).toEqual([
+        'FISCAL_SCOPE_NOT_PERIOD_START',
+        'FISCAL_SCOPE_PREVIOUS_PERIODS_OPEN',
+        'FISCAL_SCOPE_PENDING_ACCOUNTING_ENTRIES',
+      ]);
+      expect(preview.blockers[0].message).toContain(
+        'solo se cambia al inicio de un periodo',
+      );
+      expect(client.fiscal_periods.count.mock.calls[0][0].where).toEqual({
+        organization_id: 1,
+        status: { in: ['open', 'closing'] },
+        end_date: { lt: startOfCurrentMonthBogota(new Date()) },
+      });
+    });
+
+    const downClient = (resolutions: any[]) => ({
+      organizations: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 1,
+          fiscal_scope: 'ORGANIZATION',
+          operating_scope: 'ORGANIZATION',
+          account_type: 'MULTI_STORE_ORG',
+        }),
+      },
+      invoices: { count: jest.fn().mockResolvedValue(0) },
+      fiscal_periods: { count: jest.fn().mockResolvedValue(0) },
+      accounting_entry_failures: { count: jest.fn().mockResolvedValue(0) },
+      invoice_resolutions: { findMany: jest.fn().mockResolvedValue(resolutions) },
+      stores: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([{ id: 10, name: 'Norte', tax_id: '900123456' }]),
+      },
+      dian_configurations: {
+        findMany: jest.fn().mockResolvedValue([{ store_id: 10 }]),
+      },
+      consolidation_sessions: { count: jest.fn().mockResolvedValue(0) },
+      intercompany_transactions: { count: jest.fn().mockResolvedValue(0) },
+      payroll_runs: { count: jest.fn().mockResolvedValue(0) },
+      payroll_settlements: { count: jest.fn().mockResolvedValue(0) },
+      $queryRawUnsafe: jest.fn().mockResolvedValue([{ count: 0 }]),
+    });
+
+    it('de organización a tienda bloquea si hay resoluciones asignadas con numeración usada', async () => {
+      const client = downClient([
+        { prefix: 'FE', current_number: 37, range_from: 1 },
+        { prefix: 'TB', current_number: 0, range_from: 1 },
+      ]);
+      const preview = await createService(client).proposeChange(1, 'STORE', 10);
+
+      const blocker = preview.blockers.find(
+        (b) => b.code === 'FISCAL_SCOPE_ASSIGNED_RESOLUTIONS_IN_USE',
+      )!;
+      expect(blocker.message).toBe(
+        'Tienes 1 resoluciones asignadas a establecimientos con numeración usada; archívalas o solicita nuevas resoluciones para cada tienda antes de cambiar de modo',
+      );
+      expect(blocker.details.prefixes).toEqual(['FE']);
+      expect(client.invoice_resolutions.findMany.mock.calls[0][0].where).toEqual({
+        organization_id: 1,
+        archived_at: null,
+        establishments: { some: {} },
+      });
+      expect(preview.can_apply).toBe(false);
+    });
+
+    it('de organización a tienda con asignaciones sin numeración usada no bloquea por eso', async () => {
+      const client = downClient([{ prefix: 'TB', current_number: 0, range_from: 1 }]);
+      const preview = await createService(client).proposeChange(1, 'STORE', 10);
+
+      expect(preview.blockers).toEqual([]);
+      expect(preview.can_apply).toBe(true);
+    });
+
+    it('el mes se cuenta en hora de Colombia', () => {
+      // 31-dic 22:00 en Bogotá sigue siendo diciembre.
+      expect(
+        startOfCurrentMonthBogota(new Date('2027-01-01T03:00:00Z')).toISOString(),
+      ).toBe('2026-12-01T05:00:00.000Z');
+      expect(
+        startOfCurrentMonthBogota(new Date('2027-01-01T05:00:00Z')).toISOString(),
+      ).toBe('2027-01-01T05:00:00.000Z');
+    });
   });
 });

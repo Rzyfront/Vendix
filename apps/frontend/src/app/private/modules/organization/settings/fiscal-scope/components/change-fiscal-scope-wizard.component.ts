@@ -212,6 +212,14 @@ export class ChangeFiscalScopeWizardComponent {
         return 'NIT faltante';
       case 'FISCAL_SCOPE_OPEN_INTERCOMPANY':
         return 'Intercompany abierto';
+      case 'FISCAL_SCOPE_NOT_PERIOD_START':
+        return 'Fuera del inicio de periodo';
+      case 'FISCAL_SCOPE_PREVIOUS_PERIODS_OPEN':
+        return 'Meses anteriores sin cerrar';
+      case 'FISCAL_SCOPE_PENDING_ACCOUNTING_ENTRIES':
+        return 'Asientos pendientes en la cola';
+      case 'FISCAL_SCOPE_ASSIGNED_RESOLUTIONS_IN_USE':
+        return 'Resoluciones asignadas con numeración usada';
       default:
         return b.code;
     }
