@@ -69,7 +69,7 @@ describe('M7 — plantilla 1001: cada cuenta en un solo concepto (P1 · TF1.1)',
   it.each([
     ['510506', '5001'], ['520506', '5001'], ['510530', '5001'],
     ['510568', '5011'], ['510569', '5011'], ['510570', '5011'], ['520568', '5011'], ['520570', '5011'],
-    ['510572', '5010'], ['510575', '5010'], ['510578', '5010'], ['520572', '5010'], ['520578', '5010'],
+    ['510572', '5010'], ['510575', '5010'], ['510578', '5010'], ['520572', '5010'],
     ['511005', '5002'], ['521005', '5002'], ['513505', '5004'], ['523595', '5004'],
     ['512010', '5005'], ['522005', '5005'],
     ['530520', '5006'], ['143505', '5007'], ['152805', '5008'],
@@ -125,6 +125,94 @@ describe('M7 — plantilla 1001: cada cuenta en un solo concepto (P1 · TF1.1)',
         expect([r.account_pattern, puc.get(r.account_pattern)]).toEqual([r.account_pattern, conceptName]);
       }
     }
+  });
+});
+
+describe('M7 — todos los formatos usan las cuentas con el nombre del PUC de Vendix (P1 r3 · TF1.1)', () => {
+  type Rule = { column_code: string; account_pattern: string; match_type: string; exclude: boolean; movement: string };
+  const puc = new Map(getColombiaPucAccounts().map((a) => [a.code, a.name]));
+  const leaves = [...puc.keys()].filter((c) => c.length >= 6);
+  const concepts = M7.split('INSERT INTO "exogenous_format_templates"')
+    .slice(1)
+    .flatMap((b) => {
+      const format = b.match(/VALUES \(\d{4}, '(\d{4})'/)![1];
+      return [...b.matchAll(/SELECT t\."id", '(\d{4})', '([^']*)', '[A-Z]+', [^,]+, '(\[.*?\])'::jsonb/g)].map((m) => ({
+        format,
+        code: m[1],
+        name: m[2],
+        rules: JSON.parse(m[3]) as Rule[],
+      }));
+    });
+  const concept = (code: string) => concepts.find((c) => c.code === code)!;
+  /** Subcuentas del PUC sembrado que toma una columna/sentido del concepto. */
+  const takes = (code: string, column: string, movement: string) => {
+    const rules = concept(code).rules.filter((r) => r.column_code === column && r.movement === movement);
+    const hit = (r: Rule, a: string) => (r.match_type === 'EXACT' ? a === r.account_pattern : a.startsWith(r.account_pattern));
+    return leaves.filter((a) => rules.some((r) => !r.exclude && hit(r, a)) && !rules.some((r) => r.exclude && hit(r, a)));
+  };
+
+  it('lee los 38 conceptos de los 10 formatos', () => {
+    expect(concepts).toHaveLength(38);
+    expect(new Set(concepts.map((c) => c.format)).size).toBe(10);
+  });
+
+  it('toda regla que suma apunta a una cuenta que existe en el PUC sembrado', () => {
+    const missing = concepts.flatMap((c) =>
+      c.rules.filter((r) => !r.exclude && !puc.has(r.account_pattern)).map((r) => `${c.code}:${r.account_pattern}`),
+    );
+    expect(missing).toEqual([]);
+  });
+
+  it.each([
+    ['1302', 'Retención por ventas'],
+    ['1120', 'Bonos'],
+  ])('%s «%s» queda sin regla, pendiente del contador', (code, name) => {
+    expect(concept(code).name).toBe(name);
+    expect(concept(code).rules).toEqual([]);
+  });
+
+  it('1003: 1309 toma 135515 «IVA Retenido»; ICA retenido y la retefuente genérica no van a ningún concepto', () => {
+    expect(puc.get('135515')).toBe('IVA Retenido');
+    expect(takes('1309', 'retencion', 'DEBIT')).toEqual(['135515']);
+    const used = concepts.filter((c) => c.format === '1003').flatMap((c) => c.rules.map((r) => r.account_pattern));
+    expect(used).toEqual(['135515']);
+  });
+
+  it('1005 toma solo el IVA descontable y 1006 solo el generado y el impuesto al consumo', () => {
+    expect([puc.get('240804'), puc.get('240802'), puc.get('243605')]).toEqual([
+      'IVA Descontable en Compras',
+      'IVA Generado por Ventas',
+      'Impuesto al Consumo',
+    ]);
+    expect(takes('1005', 'iva_descontable', 'DEBIT')).toEqual(['240804']);
+    expect(takes('1006', 'iva_generado', 'CREDIT')).toEqual(['240802']);
+    expect(takes('1006', 'inc', 'CREDIT')).toEqual(['243605']);
+    // La liquidación (DR 240802 / CR 240804 / CR 240810) y el pago a la DIAN
+    // (DR 240810) no caen en ninguno de los dos.
+    for (const c of [concept('1005'), concept('1006')]) {
+      expect(c.rules.map((r) => r.account_pattern)).not.toContain('2408');
+      expect(c.rules.map((r) => r.account_pattern)).not.toContain('240810');
+    }
+  });
+
+  it('1007: 4003 toma solo intereses y rendimientos; el resto de 4210 va a 4002', () => {
+    expect(takes('4003', 'ingresos', 'CREDIT')).toEqual(['421005', '421010']);
+    expect(takes('4002', 'ingresos', 'CREDIT')).toEqual(expect.arrayContaining(['421020', '421040']));
+    expect(takes('4002', 'ingresos', 'CREDIT')).not.toContain('421005');
+  });
+
+  it('1001: 5006 toma solo 530520 «Intereses» y 5007 no toma los anticipos a empleados', () => {
+    expect(puc.get('530520')).toBe('Intereses');
+    expect(takes('5006', 'pago_deducible', 'DEBIT')).toEqual(['530520']);
+    expect(puc.get('145005')).toBe('Anticipos y Avances a Empleados');
+    expect(takes('5007', 'pago_deducible', 'DEBIT')).not.toContain('145005');
+  });
+
+  it('2276 incluye el personal de ventas (5205) en salarios y prestaciones', () => {
+    expect(takes('2276', 'salarios', 'DEBIT')).toEqual(['510506', '510512', '510515', '520506', '520515']);
+    expect(takes('2276', 'prestaciones', 'DEBIT')).toEqual([
+      '510530', '510533', '510536', '510539', '520530', '520533', '520536', '520539',
+    ]);
   });
 });
 
