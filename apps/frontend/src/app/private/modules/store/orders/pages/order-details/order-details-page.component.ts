@@ -36,6 +36,13 @@ import {
   OrderItemPriceRows,
   OrderItemStateChip,
 } from './order-item-row-summary.util';
+import {
+  isReadyForHandOff,
+  itemDeliveryControl,
+  ItemDeliveryControl,
+  orderItemsCountLabel,
+  pendingDeliveryItems,
+} from './order-delivery-summary.util';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../../../../../environments/environment';
 import {
@@ -454,9 +461,18 @@ interface OrderItemRowView {
   price: OrderItemPriceRows | null;
   total: number;
   unitPrice: number;
+  /** Píldora «Reembolso»: orden cobrada, el plato se reembolsa (no se cancela). */
   refundHint: boolean;
+  /** Píldora «Sin receta»: va a producción sin receta vigente. */
   missingRecipe: boolean;
+  /** Motivo de la cancelación (va en el tooltip de su píldora) o null. */
+  cancelReason: string | null;
+  /** Hay alguna píldora de aviso en la línea. */
   hasNotices: boolean;
+  /** Control compacto de entrega (casilla / marcado). */
+  delivery: ItemDeliveryControl;
+  /** Tooltip del control de entrega. */
+  deliveryHint: string;
 }
 
 type PaymentReceiptPreviewKind = 'image' | 'pdf';
@@ -3212,6 +3228,18 @@ export class OrderDetailsPageComponent {
       variant: 'outline',
       icon: 'package',
     },
+    // Entrega lo que cocina (KDS `ready`) o producción ya terminaron, con
+    // la misma llamada que la acción por ítem. Solo aparece si hay algo.
+    {
+      id: 'deliver-ready',
+      label: `Entregar (${this.readyToDeliverItems().length})`,
+      variant: 'primary',
+      icon: 'check-check',
+      loading: this.deliveringAll(),
+      disabled: this.deliveringAll(),
+      visible: this.readyToDeliverItems().length > 0,
+      title: 'Marca como entregados los platos listos en cocina o terminados en producción',
+    },
   ]);
 
   /**
@@ -5352,6 +5380,8 @@ export class OrderDetailsPageComponent {
       this.openPayModal();
     } else if (actionId === 'print-dispatch-ticket') {
       void this.printDispatchTicket();
+    } else if (actionId === 'deliver-ready') {
+      void this.deliverItems(this.readyToDeliverItems());
     }
   }
 
@@ -7063,25 +7093,47 @@ export class OrderDetailsPageComponent {
       });
   }
 
-  /** Cocina fisica: items con estado de cocina no terminal, entregables a mano. */
-  readonly deliverableKitchenItems = computed<OrderItem[]>(() =>
-    (this.order()?.order_items ?? []).filter((it) => {
-      if (it.cancelled_at != null || it.delivered_at != null) return false;
-      const st = this.kitchenStateFor(it)?.status;
-      return st === 'pending' || st === 'in_preparation' || st === 'ready';
-    }),
+  /** Líneas activas sin entregar de una orden abierta (contador del card). */
+  readonly pendingDeliveryLines = computed<OrderItem[]>(() =>
+    pendingDeliveryItems(this.order()?.order_items ?? [], this.order()?.state),
+  );
+
+  /** «N productos» o «X productos sin entregar». */
+  readonly itemsCountLabel = computed(() =>
+    orderItemsCountLabel(
+      this.order()?.order_items?.length ?? 0,
+      this.pendingDeliveryLines().length,
+    ),
+  );
+
+  /**
+   * Pendientes que el backend deja entregar ya (`available_actions.deliver`,
+   * misma regla que la acción por ítem; incluye la cocina física con platos
+   * `pending`/`in_preparation`). Alimenta «Entregar todo».
+   */
+  readonly deliverableItems = computed<OrderItem[]>(() =>
+    this.pendingDeliveryLines().filter((it) => this.canDeliver(it)),
+  );
+
+  /** Entregables que cocina (KDS) o producción ya terminaron: botón del encabezado. */
+  readonly readyToDeliverItems = computed<OrderItem[]>(() =>
+    this.deliverableItems().filter((it) =>
+      isReadyForHandOff(
+        this.kitchenStateFor(it)?.status,
+        it.fulfillment_destination === 'production' ? it.production_order?.status : null,
+      ),
+    ),
   );
 
   readonly deliveringAll = signal(false);
 
   /**
-   * Cocina fisica: entrega en secuencia cada plato con estado de cocina no
-   * terminal, reutilizando `deliverOrderItem` (misma llamada que `deliverItem`).
-   * Para en el primer error; un solo toast de exito y un solo refreshOrder.
+   * Entrega en secuencia las líneas dadas reutilizando `deliverOrderItem`
+   * (misma llamada que `deliverItem`). Para en el primer error; un solo
+   * toast de éxito y un solo refreshOrder.
    */
-  async deliverAllKitchenItems(): Promise<void> {
+  async deliverItems(items: OrderItem[]): Promise<void> {
     const orderId = this.order()?.id;
-    const items = this.deliverableKitchenItems();
     if (!orderId || items.length === 0 || this.deliveringAll()) return;
     this.deliveringAll.set(true);
     let delivered = 0;
@@ -7093,13 +7145,11 @@ export class OrderDetailsPageComponent {
         delivered++;
       }
       this.toastService.success(
-        delivered === 1
-          ? '1 plato entregado'
-          : `${delivered} platos entregados`,
+        delivered === 1 ? '1 ítem entregado' : `${delivered} ítems entregados`,
       );
     } catch (err: unknown) {
       this.showDeliveryStockError(err, 'No se pudo marcar como entregado');
-      console.error('Deliver all failed', err);
+      console.error('Deliver items failed', err);
     } finally {
       this.deliveringAll.set(false);
       if (delivered > 0) this.refreshOrder();
@@ -7357,6 +7407,14 @@ export class OrderDetailsPageComponent {
       : null;
     const missingRecipe = this.hasMissingProductionRecipe(item);
     const refundHint = this.itemRefundHint(item);
+    const cancelReason =
+      item.cancelled_at && item.cancellation_reason ? item.cancellation_reason : null;
+    const delivery = itemDeliveryControl({
+      cancelled: !!item.cancelled_at,
+      delivered: !!item.delivered_at,
+      canDeliver: this.canDeliver(item),
+      orderState: this.order()?.state,
+    });
     const line = item.line_breakdown ?? null;
     return {
       menu: this.itemMenu(item),
@@ -7402,7 +7460,15 @@ export class OrderDetailsPageComponent {
       unitPrice: Number((item.final_unit_price ?? item.unit_price) || 0),
       refundHint,
       missingRecipe,
-      hasNotices: refundHint || missingRecipe || (!!item.cancelled_at && !!item.cancellation_reason),
+      cancelReason,
+      hasNotices: refundHint || missingRecipe || !!cancelReason,
+      delivery,
+      deliveryHint:
+        delivery === 'delivered'
+          ? 'Entregado'
+          : delivery === 'deliverable'
+            ? 'Marcar como entregado'
+            : 'Aún no está listo para entregar',
     };
   }
 
