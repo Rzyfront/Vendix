@@ -55,6 +55,7 @@ export interface WriteBatchRefusal {
     | 'unknown_tool'
     | 'not_a_write'
     | 'irreversible'
+    | 'not_compensable'
     | 'permission_denied'
     | 'invalid_arguments'
     | 'preview_error'
@@ -256,7 +257,12 @@ export class WriteBatchService {
     const prepared: WriteBatchStepRecord[] = [];
     for (let index = 0; index < input.steps.length; index++) {
       const step = input.steps[index];
-      const refusal = await this.prepareStep(step, index + 1, granted);
+      const refusal = await this.prepareStep(
+        step,
+        index + 1,
+        granted,
+        input.steps.length,
+      );
       if ('refused' in refusal) return refusal;
       prepared.push(refusal.record);
     }
@@ -357,6 +363,7 @@ export class WriteBatchService {
     step: WriteBatchStepInput,
     order: number,
     granted: string[],
+    stepCount: number,
   ): Promise<{ record: WriteBatchStepRecord } | WriteBatchRefusal> {
     const label = String(step?.label ?? step?.tool ?? '').trim();
     const where = fmtStep(order, label);
@@ -407,6 +414,16 @@ export class WriteBatchService {
       return refuse(
         'irreversible',
         `"${label}" no se puede deshacer, así que va sola con su propia tarjeta de confirmación (${where}). No la incluí en el lote.`,
+      );
+    }
+
+    // FV0 · Q21/DT-54: a fiscal or accounting write that Vex cannot undo never
+    // rides in a multi-step batch; it is applied alone, with its own explicit
+    // confirmation. Up to 25 together is only for what can be undone.
+    if (stepCount > 1 && tool.fiscalResponsibility && !tool.compensate) {
+      return refuse(
+        'not_compensable',
+        `"${label}" cambia datos fiscales o contables y Vex no puede deshacerlo, así que va sola con su propia confirmación (${where}). No propuse el lote; en un lote solo van cambios que se pueden deshacer.`,
       );
     }
 

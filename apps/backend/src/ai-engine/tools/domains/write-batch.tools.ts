@@ -60,7 +60,7 @@ export function createWriteBatchTools({
         ],
       },
       description:
-        'Propone VARIOS cambios reversibles para que la persona los apruebe con UN solo clic en una tarjeta. Úsala cuando la persona pide dos o más cambios (subir precios de varios productos, etiquetar clientes, actualizar varios datos). Cada paso es una herramienta de escritura con sus argumentos exactos. No uses esta herramienta para acciones irreversibles (anular, eliminar, enviar campañas, emitir a la DIAN): esas van solas con su propia confirmación. Máximo 25 pasos por tarjeta (si son más, se parten en varias) y 500 registros por lote. Si un paso no está permitido para el rol o no es válido, NO se crea ningún lote: repite la explicación a la persona tal cual. Nunca digas que algo se aplicó: se aplica solo cuando la persona aprueba la tarjeta.',
+        'Propone VARIOS cambios reversibles para que la persona los apruebe con UN solo clic en una tarjeta. Úsala cuando la persona pide dos o más cambios (subir precios de varios productos, etiquetar clientes, actualizar varios datos). Cada paso es una herramienta de escritura con sus argumentos exactos. No uses esta herramienta para acciones irreversibles (anular, eliminar, enviar campañas, emitir a la DIAN) ni para cambios fiscales o contables que Vex no puede deshacer (nómina, obligaciones, declaraciones, validar facturas): esas van solas con su propia confirmación. Máximo 25 pasos por tarjeta (si son más, se parten en varias) y 500 registros por lote. Si un paso no está permitido para el rol o no es válido, NO se crea ningún lote: repite la explicación a la persona tal cual. Nunca digas que algo se aplicó: se aplica solo cuando la persona aprueba la tarjeta.',
       parameters: {
         type: 'object',
         properties: {
@@ -132,7 +132,8 @@ export function createWriteBatchTools({
             buildToolErrorEnvelope(
               PROPOSE_WRITE_BATCH,
               result.explanation,
-              result.reason === 'irreversible'
+              result.reason === 'irreversible' ||
+                result.reason === 'not_compensable'
                 ? 'Repite la explicación a la persona. Propón el lote sin ese paso y deja el paso irreversible para su propia confirmación.'
                 : 'Repite la explicación a la persona tal cual. No digas que se aplicó nada.',
             ),

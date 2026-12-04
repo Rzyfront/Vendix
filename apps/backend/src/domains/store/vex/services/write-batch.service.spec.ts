@@ -263,6 +263,83 @@ describe('WriteBatchService (T34 · propose / read)', () => {
       }
     });
 
+    describe('FV0 · Q21/DT-54: fiscal or accounting writes Vex cannot undo', () => {
+      const fiscalTools = () => ({
+        ...threeTools(),
+        approve_advance: writeTool({ fiscalResponsibility: 'standard' }),
+        generate_fiscal_obligations: writeTool({ fiscalResponsibility: 'strict' }),
+        reversible_fiscal: writeTool({
+          fiscalResponsibility: 'strict',
+          compensate: { label: 'undo', capture: jest.fn(), undo: jest.fn() },
+        }),
+      });
+
+      it.each(['approve_advance', 'generate_fiscal_obligations'])(
+        'refuses a batch that mixes %s with reversible steps, with a clear message, and persists nothing',
+        async (tool) => {
+          const h = build(fiscalTools());
+          const res: any = await run(() =>
+            h.service.propose({
+              conversationId: 1,
+              goal: 'g',
+              steps: [
+                { tool: 'update_product_price', arguments: { id: 1 }, label: 'Precio' },
+                { tool, arguments: {}, label: 'Paso fiscal' },
+              ],
+            }),
+          );
+          expect(res).toMatchObject({ refused: true, reason: 'not_compensable', step_order: 2 });
+          expect(res.explanation).toBe(
+            '"Paso fiscal" cambia datos fiscales o contables y Vex no puede deshacerlo, así que va sola con su propia confirmación (paso 2: Paso fiscal). No propuse el lote; en un lote solo van cambios que se pueden deshacer.',
+          );
+          expect(h.createMany).not.toHaveBeenCalled();
+        },
+      );
+
+      it('refuses 25 non-compensable fiscal steps together', async () => {
+        const h = build(fiscalTools());
+        const steps = Array.from({ length: 25 }, (_, i) => ({
+          tool: 'approve_advance',
+          arguments: { id: i + 1 },
+          label: `Anticipo ${i + 1}`,
+        }));
+        const res: any = await run(() =>
+          h.service.propose({ conversationId: 1, goal: 'g', steps }),
+        );
+        expect(res).toMatchObject({ refused: true, reason: 'not_compensable', step_order: 1 });
+        expect(h.createMany).not.toHaveBeenCalled();
+      });
+
+      it('lets a batch of only reversible steps through, fiscal ones included', async () => {
+        const h = build(fiscalTools());
+        const res: any = await run(() =>
+          h.service.propose({
+            conversationId: 1,
+            goal: 'g',
+            steps: [
+              { tool: 'adjust_stock', arguments: { id: 1 }, label: 'Stock' },
+              { tool: 'reversible_fiscal', arguments: {}, label: 'Fiscal reversible' },
+            ],
+          }),
+        );
+        expect(res.refused).toBeUndefined();
+        expect(h.createMany).toHaveBeenCalledTimes(1);
+      });
+
+      it('a single non-compensable fiscal step is its own explicit confirmation, not a batch', async () => {
+        const h = build(fiscalTools());
+        const res: any = await run(() =>
+          h.service.propose({
+            conversationId: 1,
+            goal: 'g',
+            steps: [{ tool: 'approve_advance', arguments: {}, label: 'Anticipo' }],
+          }),
+        );
+        expect(res.refused).toBeUndefined();
+        expect(h.createMany).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('refuses read-only, no-confirmation, client-side tools and the proposer itself as not_a_write', async () => {
       const tools = {
         ro: writeTool({ readOnly: true }),
