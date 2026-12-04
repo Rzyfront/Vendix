@@ -135,4 +135,17 @@ describe('ExogenousValidationService (TF2.2)', () => {
     expect(codes(checked.blocking)).toEqual(['MISSING_ADDRESS']);
     expect(checked.warnings).toEqual([]);
   });
+
+  it('cuenta que alimenta dos conceptos en la misma columna → bloqueante', async () => {
+    const { checked } = await run({
+      rules: [
+        { concept_code: '5001', column_code: 'pago_deducible', account_pattern: '511025', movement: 'DEBIT' },
+        { concept_code: '5002', column_code: 'pago_deducible', account_pattern: '5110', movement: 'DEBIT' },
+      ],
+    });
+    const issue = checked.blocking.find((i) => i.code === 'DUPLICATED_ACCOUNT');
+    expect(issue!.message).toBe(
+      'La cuenta 511025 alimenta los conceptos 5001 y 5002 en la columna «Pago o abono en cuenta deducible»: su valor se contaría dos veces.',
+    );
+  });
 });

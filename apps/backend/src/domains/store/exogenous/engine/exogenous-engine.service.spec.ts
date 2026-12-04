@@ -2,6 +2,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { ExogenousConfigService } from '../config/exogenous-config.service';
 import { ExogenousEngineService } from './exogenous-engine.service';
+import { computeNitDv } from '@common/utils/nit.util';
 import { computeExogenousFormat, movementAmount } from './exogenous-engine';
 import type { EngineFormat } from './exogenous-engine.types';
 import {
@@ -191,6 +192,77 @@ describe('computeExogenousFormat · tipos de movimiento (RF1.1)', () => {
       trial: [{ account_code: '220505', account_name: 'Proveedores', account_nature: 'credit', opening_debit: 0, opening_credit: 400, debit: 100, credit: 0 }],
     });
     expect(result.rows[0].cells).toEqual({ saldo: 300 });
+    expect(result.mismatches).toEqual([]);
+  });
+
+  // ── Correcciones del verificador independiente ──────────────────────────
+  const format1001 = (rules: EngineFormat['rules']): EngineFormat => ({
+    fiscal_year: 2026,
+    format_code: '1001',
+    name: 'Pagos',
+    format_version: '10',
+    dian_resolution: 'Res',
+    config_version: 1,
+    columns: [{ code: 'pago', name: 'Pago' }],
+    concepts: [
+      { concept_code: '5002', name: 'Honorarios' },
+      { concept_code: '5004', name: 'Servicios' },
+    ],
+    rules,
+    minor_amount_threshold: null,
+    generic_nit: null,
+  });
+  const rule = (concept_code: string, account_pattern: string) => ({
+    concept_code, column_code: 'pago', source: 'ACCOUNTING' as const, account_pattern,
+    match_type: 'PREFIX' as const, exclude: false, movement: 'DEBIT' as const, source_field: null,
+  });
+  const ledgerLine = (line_id: number, tax_id: string, document_type: string | null) => ({
+    line_id, entry_number: `CE-${line_id}`, entry_date: new Date('2026-05-01T00:00:00Z'),
+    entry_description: null, line_description: null, source_document_type: null, source_reference: null,
+    account_code: '511025', account_name: 'Honorarios', account_nature: 'debit' as const,
+    debit: 100, credit: 0, third_party_tax_id: tax_id, third_party_dv: null,
+    third_party_document_type: document_type, third_party_name: 'X SAS', third_party_type: null, third_party_id: null,
+  });
+  const trial = [{ account_code: '511025', account_name: 'Honorarios', account_nature: 'debit' as const, opening_debit: 0, opening_credit: 0, debit: 200, credit: 0 }];
+
+  it('un NIT con guion y sin tipo de documento no se parte en dos renglones', () => {
+    const result = computeExogenousFormat({
+      format: format1001([rule('5002', '5110')]),
+      ledger_lines: [ledgerLine(1, `900.123.456-${computeNitDv('900123456')}`, null), ledgerLine(2, '900123456', '31')],
+      payroll_lines: [],
+      trial,
+    });
+    expect(result.rows.map((r) => [r.third_party.nit, r.third_party.dv, r.cells])).toEqual([
+      ['900123456', computeNitDv('900123456'), { pago: 200 }],
+    ]);
+  });
+
+  it('una cuenta en dos conceptos de la misma columna queda señalada (doble conteo)', () => {
+    const result = computeExogenousFormat({
+      format: format1001([rule('5002', '5110'), rule('5004', '511025')]),
+      ledger_lines: [ledgerLine(1, '900123456', '31')],
+      payroll_lines: [],
+      trial,
+    });
+    expect(result.duplicated_accounts).toEqual([
+      { account_code: '511025', column_code: 'pago', concepts: ['5002', '5004'] },
+    ]);
+  });
+
+  it('nómina y contabilidad en la misma celda no producen un descuadre falso', () => {
+    const result = computeExogenousFormat({
+      format: format1001([
+        rule('5002', '5110'),
+        { ...rule('5002', ''), account_pattern: null, source: 'PAYROLL', movement: null, source_field: 'total_earnings' },
+      ]),
+      ledger_lines: [ledgerLine(1, '900123456', '31'), ledgerLine(2, '900123456', '31')],
+      payroll_lines: [{
+        item_id: 1, payroll_number: 'NOM-1', period_end: new Date('2026-02-28T00:00:00Z'), employee_id: 7,
+        employee_document_type: 'CC', employee_document_number: '1010101010', employee_name: 'Elena',
+        values: { total_earnings: 500 },
+      }],
+      trial,
+    });
     expect(result.mismatches).toEqual([]);
   });
 });

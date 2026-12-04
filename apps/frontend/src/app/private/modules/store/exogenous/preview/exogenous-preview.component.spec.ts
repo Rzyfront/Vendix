@@ -63,6 +63,8 @@ describe('ExogenousPreviewComponent (FF2)', () => {
     lines: [
       {
         origin: 'Contabilidad',
+        third_party_nit: '900123456',
+        third_party_name: 'Asesores Andinos SAS',
         date: '2026-03-01',
         document: 'GA-1001',
         document_type: 'Gasto',

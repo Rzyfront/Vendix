@@ -43,6 +43,8 @@ export interface ExogenousPreview {
 
 export interface ExogenousCellLine {
   origin: string;
+  third_party_nit: string;
+  third_party_name: string;
   date: string;
   document: string | null;
   document_type: string | null;

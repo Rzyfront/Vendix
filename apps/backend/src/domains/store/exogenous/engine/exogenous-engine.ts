@@ -1,4 +1,4 @@
-import { computeNitDv, dianPartyId, onlyDigits } from '@common/utils/nit.util';
+import { normalizeNit, onlyDigits } from '@common/utils/nit.util';
 import type {
   CellLine,
   EngineFormat,
@@ -35,6 +35,28 @@ export const MINOR_AMOUNTS_NAME = 'Cuantías menores';
 export const GENERIC_DOCUMENT_TYPE = '43';
 
 const round2 = (value: number) => Math.round(value * 100) / 100;
+
+/**
+ * Identificación del tercero tal como va a la DIAN: sin puntos, sin guiones y
+ * sin dígito de verificación. Con tipo NIT (31) o con guion (`900.123.456-7`,
+ * aunque falte el tipo) se separa el DV; así el mismo tercero no queda partido
+ * en dos renglones, uno con el DV pegado al número.
+ */
+export function thirdPartyIdentity(
+  raw: string | null | undefined,
+  document_type: string | null | undefined,
+): { nit: string; dv: string | null } {
+  const type = (document_type ?? '').trim().toUpperCase();
+  const is_nit = type === '31' || type === 'NIT';
+  if (is_nit || (raw ?? '').includes('-')) {
+    const parsed = normalizeNit(raw);
+    return {
+      nit: parsed.number,
+      dv: parsed.provided_dv ?? (is_nit && parsed.number ? parsed.dv : null),
+    };
+  }
+  return { nit: onlyDigits(raw), dv: null };
+}
 
 export function matchesAccount(rule: EngineRule, code: string): boolean {
   if (!rule.account_pattern) return false;
@@ -160,9 +182,14 @@ export function computeExogenousFormat(input: {
   ) => {
     row.cells[column_code] = round2((row.cells[column_code] ?? 0) + amount);
     (row.lines[column_code] ??= []).push(line);
-    const key = `${row.concept_code}|${column_code}`;
-    reported.set(key, round2((reported.get(key) ?? 0) + amount));
+    // El cuadre compara solo lo que viene de la contabilidad.
+    if (line.origin === 'ACCOUNTING') {
+      const key = `${row.concept_code}|${column_code}`;
+      reported.set(key, round2((reported.get(key) ?? 0) + amount));
+    }
   };
+  // Línea contable → conceptos que la tomaron en una misma columna.
+  const taken = new Map<string, { account_code: string; column_code: string; concepts: Set<string> }>();
 
   // ── Contabilidad ────────────────────────────────────────────────────────
   const groups = groupAccountingRules(format.rules);
@@ -180,19 +207,29 @@ export function computeExogenousFormat(input: {
       );
       if (amount === 0) continue;
 
-      const nit = dianPartyId(line.third_party_tax_id, line.third_party_document_type);
+      const take_key = `${line.line_id}|${column_code}`;
+      const take = taken.get(take_key) ?? {
+        account_code: line.account_code,
+        column_code,
+        concepts: new Set<string>(),
+      };
+      take.concepts.add(concept_code);
+      taken.set(take_key, take);
+
+      const identity = thirdPartyIdentity(
+        line.third_party_tax_id,
+        line.third_party_document_type,
+      );
+      const nit = identity.nit;
       if (!nit) {
         const set = without_third_party.get(key) ?? new Set<string>();
         set.add(line.account_code);
         without_third_party.set(key, set);
         continue;
       }
-      const is_nit = ['31', 'NIT'].includes(
-        (line.third_party_document_type ?? '').trim().toUpperCase(),
-      );
       const party: EngineThirdParty = {
         nit,
-        dv: line.third_party_dv || (is_nit ? computeNitDv(nit) : null),
+        dv: line.third_party_dv || identity.dv,
         document_type: line.third_party_document_type,
         name: (line.third_party_name ?? '').trim(),
         is_generic: false,
@@ -304,7 +341,24 @@ export function computeExogenousFormat(input: {
     rows: applyMinorAmounts(format, [...rows.values()]),
     mismatches,
     missing_payroll_fields,
+    duplicated_accounts: duplicatedAccounts(taken),
   };
+}
+
+/** Cuentas cuyas líneas entran en más de un concepto en la misma columna. */
+function duplicatedAccounts(
+  taken: Map<string, { account_code: string; column_code: string; concepts: Set<string> }>,
+): EngineResult['duplicated_accounts'] {
+  const found = new Map<string, EngineResult['duplicated_accounts'][number]>();
+  for (const t of taken.values()) {
+    if (t.concepts.size < 2) continue;
+    const concepts = [...t.concepts].sort();
+    const key = `${t.account_code}|${t.column_code}|${concepts.join(',')}`;
+    if (!found.has(key)) {
+      found.set(key, { account_code: t.account_code, column_code: t.column_code, concepts });
+    }
+  }
+  return [...found.values()].sort((a, b) => a.account_code.localeCompare(b.account_code));
 }
 
 /**

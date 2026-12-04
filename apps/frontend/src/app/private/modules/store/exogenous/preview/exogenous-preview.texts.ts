@@ -30,8 +30,10 @@ export const EXOGENOUS_PREVIEW_TEXTS = {
   cellTitle: 'Líneas que componen el valor',
   cellLoading: 'Cargando líneas...',
   minorAmounts: 'Cuantías menores',
+  blockedSuffix: ' (bloqueado)',
   lineColumns: {
     date: 'Fecha',
+    thirdParty: 'Tercero',
     origin: 'Fuente',
     document: 'Documento origen',
     entry: 'Comprobante',

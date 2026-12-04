@@ -134,4 +134,6 @@ export interface EngineResult {
   rows: EngineRow[];
   mismatches: LedgerMismatch[];
   missing_payroll_fields: Array<{ concept_code: string; source_field: string }>;
+  /** Una misma línea tomada por dos conceptos en la misma columna (doble conteo). */
+  duplicated_accounts: Array<{ account_code: string; column_code: string; concepts: string[] }>;
 }

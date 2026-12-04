@@ -95,6 +95,8 @@ describe('ExogenousPreviewService (TF2.3)', () => {
     expect(cell.lines).toEqual([
       {
         origin: 'Contabilidad',
+        third_party_nit: NIT_A,
+        third_party_name: 'Asesores Andinos SAS',
         date: '2026-03-01',
         document: 'GA-1001',
         document_type: 'Gasto',
@@ -114,9 +116,10 @@ describe('ExogenousPreviewService (TF2.3)', () => {
       nit: '222222222',
       column_code: 'pago_deducible',
     });
-    expect(generic.lines.map((l) => [l.amount, l.description])).toEqual([
-      [60_000, 'Asiento 4'],
-      [40_000, 'Asiento 4'],
+    // El renglón de cuantías menores dice de qué tercero es cada línea.
+    expect(generic.lines.map((l) => [l.amount, l.third_party_name, l.third_party_nit])).toEqual([
+      [60_000, 'Carlos Cuervo', '79000001'],
+      [40_000, 'Diana Díaz', '79000002'],
     ]);
   });
 

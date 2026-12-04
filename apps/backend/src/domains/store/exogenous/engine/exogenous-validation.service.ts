@@ -27,6 +27,7 @@ export interface ExogenousIssue {
     | 'DV_MISMATCH'
     | 'MISSING_DOCUMENT_TYPE'
     | 'LEDGER_MISMATCH'
+    | 'DUPLICATED_ACCOUNT'
     | 'PAYROLL_FIELD_UNAVAILABLE';
   severity: ExogenousIssueSeverity;
   message: string;
@@ -84,6 +85,7 @@ export class ExogenousValidationService {
       ...this.emptyConcepts(format),
       ...this.payrollFields(format, result),
       ...this.ledgerMismatches(format, result),
+      ...this.duplicatedAccounts(format, result),
       ...this.thirdPartyIdentity(result.rows),
       ...(await this.missingAddresses(ctx, format, result.rows)),
     ];
@@ -211,6 +213,17 @@ export class ExogenousValidationService {
         },
       };
     });
+  }
+
+  /** Una cuenta que alimenta dos conceptos en la misma columna se cuenta dos veces. */
+  duplicatedAccounts(format: EngineFormat, result: EngineResult): ExogenousIssue[] {
+    const column_name = new Map(format.columns.map((c) => [c.code, c.name]));
+    return result.duplicated_accounts.map((d) => ({
+      code: 'DUPLICATED_ACCOUNT' as const,
+      severity: 'blocking' as const,
+      message: `La cuenta ${d.account_code} alimenta los conceptos ${d.concepts.join(' y ')} en la columna «${column_name.get(d.column_code) ?? d.column_code}»: su valor se contaría dos veces.`,
+      fix: { kind: 'account' as const, ref: d.account_code, label: 'Dejar la cuenta en un solo concepto' },
+    }));
   }
 
   /** DV que no corresponde al NIT (bloquea) y tipo de documento faltante. */

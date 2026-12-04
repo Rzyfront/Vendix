@@ -57,6 +57,9 @@ export interface ExogenousPreview {
 
 export interface PreviewCellLine {
   origin: string;
+  /** Tercero de la línea (útil en el renglón de cuantías menores). */
+  third_party_nit: string;
+  third_party_name: string;
   date: string;
   document: string | null;
   document_type: string | null;
@@ -182,6 +185,9 @@ export class ExogenousPreviewService {
             nit: row.third_party.nit,
             name: row.third_party.name,
             column: column_name.get(column_code) ?? column_code,
+            line_party: row.third_party.is_generic
+              ? `${line.third_party_name} (${line.third_party_nit})`
+              : '',
             origin: line.origin,
             date: line.date,
             document: [line.document_type, line.document].filter(Boolean).join(' '),
@@ -211,6 +217,7 @@ export class ExogenousPreviewService {
           { key: 'nit', header: 'Número de identificación', type: 'text', width: 18 },
           { key: 'name', header: 'Tercero', type: 'text', width: 32 },
           { key: 'column', header: 'Columna', type: 'text', width: 32 },
+          { key: 'line_party', header: 'Tercero de la línea (cuantías menores)', type: 'text', width: 32 },
           { key: 'origin', header: 'Fuente', type: 'text', width: 14 },
           { key: 'date', header: 'Fecha', type: 'text', width: 12 },
           { key: 'document', header: 'Documento origen', type: 'text', width: 22 },
@@ -314,6 +321,8 @@ export class ExogenousPreviewService {
           : null;
     return {
       origin: ORIGIN_LABEL[l.origin],
+      third_party_nit: l.third_party_nit,
+      third_party_name: l.third_party_name,
       date: l.date.toISOString().slice(0, 10),
       document: l.document,
       document_type: type_label,

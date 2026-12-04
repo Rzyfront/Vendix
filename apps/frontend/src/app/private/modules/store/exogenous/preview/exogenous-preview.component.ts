@@ -63,7 +63,7 @@ interface FormatOption {
             class="block w-72 rounded-md border border-border bg-[var(--color-surface)] text-text-primary sm:text-sm px-3 py-2">
             @for (option of formatOptions(); track option.code) {
               <option [value]="option.code" [disabled]="option.blocked">
-                {{ option.code }} - {{ option.name }}{{ option.blocked ? ' (bloqueado)' : '' }}
+                {{ option.code }} - {{ option.name }}{{ option.blocked ? t.blockedSuffix : '' }}
               </option>
             }
           </select>
@@ -195,6 +195,9 @@ interface FormatOption {
               <thead>
                 <tr class="text-left">
                   <th class="px-2 py-1">{{ t.lineColumns.date }}</th>
+                  @if (c.third_party.is_generic) {
+                    <th class="px-2 py-1">{{ t.lineColumns.thirdParty }}</th>
+                  }
                   <th class="px-2 py-1">{{ t.lineColumns.origin }}</th>
                   <th class="px-2 py-1">{{ t.lineColumns.document }}</th>
                   <th class="px-2 py-1">{{ t.lineColumns.entry }}</th>
@@ -207,6 +210,9 @@ interface FormatOption {
                 @for (line of c.lines; track $index) {
                   <tr class="border-t border-border">
                     <td class="px-2 py-1">{{ line.date }}</td>
+                    @if (c.third_party.is_generic) {
+                      <td class="px-2 py-1">{{ line.third_party_name }} ({{ line.third_party_nit }})</td>
+                    }
                     <td class="px-2 py-1">{{ line.origin }}</td>
                     <td class="px-2 py-1">{{ lineDocument(line) }}</td>
                     <td class="px-2 py-1">{{ line.entry_number ?? '-' }}</td>
