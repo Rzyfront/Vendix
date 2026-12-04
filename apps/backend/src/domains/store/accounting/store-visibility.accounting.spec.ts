@@ -100,6 +100,41 @@ describe('Contabilidad de tienda: asientos por tienda (F1 T1.3)', () => {
     });
   });
 
+  describe('JournalEntriesService.create · tienda del contexto (r1 P2-6)', () => {
+    const STOP = new Error('stop after resolving the entity');
+    const scopeStopping = () =>
+      ({
+        getFiscalScope: jest.fn().mockResolvedValue('ORGANIZATION'),
+        resolveAccountingEntityForFiscal: jest.fn().mockRejectedValue(STOP),
+      }) as any;
+
+    it('desde la tienda Norte, store_id de Sur en el body se ignora', async () => {
+      const scope = scopeStopping();
+      const service = new JournalEntriesService(prismaMock(), scope);
+      await expect(
+        run(STORE_CTX, () => service.create({ store_id: 80 } as any)),
+      ).rejects.toBe(STOP);
+      expect(scope.resolveAccountingEntityForFiscal).toHaveBeenCalledWith({
+        organization_id: 1,
+        store_id: 70,
+      });
+    });
+
+    it('desde la organización, store_id del body elige la tienda como hoy', async () => {
+      const scope = scopeStopping();
+      const service = new JournalEntriesService(prismaMock(), scope);
+      await expect(
+        run({ ...STORE_CTX, app_type: 'ORG_ADMIN', store_id: null }, () =>
+          service.create({ store_id: 80 } as any),
+        ),
+      ).rejects.toBe(STOP);
+      expect(scope.resolveAccountingEntityForFiscal).toHaveBeenCalledWith({
+        organization_id: 1,
+        store_id: 80,
+      });
+    });
+  });
+
   describe('JournalEntryFlowService', () => {
     it('ORGANIZATION: publicar un asiento de otra tienda → 404', async () => {
       const prisma = prismaMock();

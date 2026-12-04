@@ -58,6 +58,46 @@ describe('Nómina y retenciones de tienda por tienda (F1 T1.3)', () => {
     });
   });
 
+  describe('PayrollRunsService.create · tienda del contexto (r1 P2-6)', () => {
+    const STOP = new Error('stop after resolving the entity');
+    const build = () => {
+      const prisma: any = {
+        stores: { findFirst: jest.fn().mockResolvedValue({ id: 1 }) },
+      };
+      const fiscal = {
+        getFiscalScope: jest.fn().mockResolvedValue('ORGANIZATION'),
+        resolveAccountingEntityForFiscal: jest.fn().mockRejectedValue(STOP),
+      } as any;
+      return { prisma, fiscal, service: new PayrollRunsService(prisma, fiscal) };
+    };
+
+    it('desde la tienda Norte, store_id de Sur en el body se ignora', async () => {
+      const { prisma, fiscal, service } = build();
+      await expect(
+        run(() => service.create({ store_id: 80 } as any)),
+      ).rejects.toBe(STOP);
+      expect(prisma.stores.findFirst.mock.calls[0][0].where.id).toBe(70);
+      expect(fiscal.resolveAccountingEntityForFiscal).toHaveBeenCalledWith({
+        organization_id: 1,
+        store_id: 70,
+      });
+    });
+
+    it('desde la organización, store_id del body elige la tienda como hoy', async () => {
+      const { fiscal, service } = build();
+      await expect(
+        RequestContextService.run(
+          { ...STORE_CTX, app_type: 'ORG_ADMIN', store_id: null },
+          () => service.create({ store_id: 80 } as any),
+        ),
+      ).rejects.toBe(STOP);
+      expect(fiscal.resolveAccountingEntityForFiscal).toHaveBeenCalledWith({
+        organization_id: 1,
+        store_id: 80,
+      });
+    });
+  });
+
   describe('SettlementsService', () => {
     it('ORGANIZATION: liquidación de otra tienda → 404; lista filtrada', async () => {
       const prisma: any = { payroll_settlements: model() };

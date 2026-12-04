@@ -144,7 +144,12 @@ export class JournalEntriesService {
 
   async create(create_dto: CreateJournalEntryDto) {
     const context = this.getContext();
-    const store_id = create_dto.store_id || context.store_id || null;
+    // F1 r1 P2-6: desde una tienda, la tienda es siempre la del contexto; solo
+    // la organización (ORG_ADMIN) elige la tienda con `store_id`.
+    const store_id =
+      context.app_type !== 'ORG_ADMIN' && context.store_id
+        ? context.store_id
+        : create_dto.store_id || context.store_id || null;
     const accounting_entity =
       await this.fiscalScope.resolveAccountingEntityForFiscal({
         organization_id: context.organization_id!,
