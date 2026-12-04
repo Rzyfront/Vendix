@@ -180,10 +180,14 @@ export class ManufacturingOrdersController {
    * detail (`store/production-orders/:id`), behind this controller's
    * `manufacturing_orders` guard so a manufacturing-only store can read it.
    * Only the sale context is returned, never the production order costs.
+   * `ordersService.findOne` runs first: it is the Planta by-id read, so an
+   * operator assigned to plants gets 403/404 for an order of another plant
+   * (`getDetail` alone only scopes by store).
    */
   @Get(':id/sale-detail')
   @Permissions('store:manufacturing:orders:read')
   async saleDetail(@Param('id', ParseIntPipe) id: number) {
+    await this.ordersService.findOne(id);
     const detail = await this.productionOrders.getDetail(id);
     return this.responseService.success(
       { sale_order: detail.sale_order, order_lines: detail.order_lines },

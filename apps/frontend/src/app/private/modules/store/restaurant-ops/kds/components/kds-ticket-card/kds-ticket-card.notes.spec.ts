@@ -55,6 +55,8 @@ describe('KdsTicketCardComponent — notas siempre visibles', () => {
     const orderNote = el.querySelector('.kds-card__order-note');
     expect(orderNote?.textContent).toContain('Nota de la orden');
     expect(orderNote?.textContent).toContain('Cliente celíaco');
+    // La nota ya se lee en el bloque; un tooltip solo la repetiría.
+    expect(orderNote?.hasAttribute('title')).toBeFalse();
     expect(el.querySelector('.kds-card__notes')?.textContent).toContain('Sin cebolla');
   });
 

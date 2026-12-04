@@ -16,6 +16,7 @@ describe('ManufacturingOrdersController — shared production day and stream', (
   let responses: { success: jest.Mock };
   let sse: ProductionSseService;
   let controller: ManufacturingOrdersController;
+  let orders: { streamFilter: jest.Mock; findOne: jest.Mock };
 
   const req = () => {
     const handlers: Record<string, () => void> = {};
@@ -34,9 +35,14 @@ describe('ManufacturingOrdersController — shared production day and stream', (
     };
     responses = { success: jest.fn((data, message) => ({ success: true, data, message })) };
     sse = new ProductionSseService();
+    // QUI-1013: el stream de Planta filtra por plantas del usuario y las
+    // lecturas por id pasan por `findOne`, que exige acceso a la planta.
+    orders = {
+      streamFilter: jest.fn().mockResolvedValue(() => true),
+      findOne: jest.fn().mockResolvedValue({ id: 5, plant_id: 1 }),
+    };
     controller = new ManufacturingOrdersController(
-      // QUI-1013: el stream de Planta filtra por plantas del usuario.
-      { streamFilter: jest.fn().mockResolvedValue(() => true) } as any,
+      orders as any,
       responses as any,
       production as any,
       sse,
@@ -58,10 +64,12 @@ describe('ManufacturingOrdersController — shared production day and stream', (
     });
   });
 
-  it('GET stream forwards the store production events as JSON data', () => {
+  it('GET stream forwards the store production events as JSON data', async () => {
     const r = req();
     const received: MessageEvent[] = [];
     const sub = controller.stream(r as any).subscribe((e) => received.push(e));
+    // The plant filter resolves asynchronously; events flow once it does.
+    await new Promise((resolve) => setImmediate(resolve));
 
     sse.onProductionOrderUpdated({ type: 'production_order.updated', store_id: 3, id: 9 } as any);
     sse.onProductionOrderUpdated({ type: 'production_order.updated', store_id: 4, id: 10 } as any);
@@ -107,6 +115,7 @@ describe('ManufacturingOrdersController — shared production day and stream', (
 
     const res: any = await controller.saleDetail(5);
 
+    expect(orders.findOne).toHaveBeenCalledWith(5);
     expect((production as any).getDetail).toHaveBeenCalledWith(5);
     // Solo el contexto de la venta: nada del costo de la orden de producción.
     expect(res.data).toEqual({
@@ -116,6 +125,17 @@ describe('ManufacturingOrdersController — shared production day and stream', (
     expect(
       Reflect.getMetadata(PERMISSIONS_KEY, ManufacturingOrdersController.prototype.saleDetail),
     ).toEqual(['store:manufacturing:orders:read']);
+  });
+
+  it('notas siempre visibles: un operador de otra planta recibe 403 en GET :id/sale-detail y no lee la venta', async () => {
+    (production as any).getDetail = jest.fn();
+    orders.findOne.mockRejectedValue(new ForbiddenException());
+
+    await expect(controller.saleDetail(9)).rejects.toBeInstanceOf(ForbiddenException);
+
+    expect(orders.findOne).toHaveBeenCalledWith(9);
+    expect((production as any).getDetail).not.toHaveBeenCalled();
+    expect(responses.success).not.toHaveBeenCalled();
   });
 
   it('day and stream use the Planta read permission under the manufacturing industry guard', () => {
