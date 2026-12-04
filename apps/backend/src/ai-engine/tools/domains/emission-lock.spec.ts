@@ -81,7 +81,7 @@ describe('candado de emisión en preview() · TV0.5', () => {
   beforeAll(() => {
     const { registry } = registryWith(undefined);
     const perms = new Set<string>(ctx.permissions);
-    for (const name of ['send_invoice_dian', 'accept_invoice', 'send_payroll_dian'])
+    for (const name of ['send_invoice_dian', 'accept_invoice', 'send_payroll_dian', 'create_invoice_from_order'])
       for (const p of registry.get(name)?.requiredPermissions ?? []) perms.add(p);
     ctx.permissions = [...perms];
   });
@@ -139,6 +139,26 @@ describe('candado de emisión en preview() · TV0.5', () => {
       expect(preview.errorCode).toBe('PLAN_MODULE_NOT_INCLUDED');
       expect(preview.message).toBe(planEmissionMessage('payroll', 'Emprendedor', ': Pro'));
       expect(confirmations.issue).not.toHaveBeenCalled();
+    }));
+
+  it('FV1 · facturar una orden sin plan: aviso de plan, sin token y sin crear la factura (ni con token)', () =>
+    scope(async () => {
+      const gate = blockingGate();
+      const { registry, confirmations } = registryWith(gate);
+      const { preview } = await proposal(registry, 'create_invoice_from_order', { order_id: 1045 });
+
+      expect(preview.status).toBe('error');
+      expect(preview.errorCode).toBe('PLAN_MODULE_NOT_INCLUDED');
+      expect(preview.message).toBe(planEmissionMessage('invoice', 'Emprendedor', ': Pro'));
+      expect(preview.message).not.toMatch(/1045/);
+      expect(confirmations.issue).not.toHaveBeenCalled();
+
+      const forced = JSON.parse(
+        await registry.executeTool('create_invoice_from_order', { order_id: 1045 }, { confirmationToken: 'tok' }),
+      );
+      // El servicio de prueba no tiene `createFromOrder`: llegar a él daría
+      // otro error. El aviso de plan prueba que no se creó nada.
+      expect(forced.error).toBe(planEmissionMessage('invoice', 'Emprendedor', ': Pro'));
     }));
 
   it('con plan, el candado deja seguir a la vista previa de siempre', () =>

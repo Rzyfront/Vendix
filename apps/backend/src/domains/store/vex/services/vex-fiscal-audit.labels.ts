@@ -65,6 +65,8 @@ export const FISCAL_TOOL_LABELS: Readonly<Record<string, string>> = {
   submit_exogenous_report: 'Marcar exógena como presentada',
   create_tax_category: 'Crear categoría de impuesto',
   update_tax_category: 'Editar categoría de impuesto',
+  configure_withholding_and_ica: 'Configurar retenciones e ICA',
+  record_fiscal_payment_or_evidence: 'Registrar pago o evidencia de una obligación',
   update_fiscal_data: 'Cambiar datos fiscales',
   start_fiscal_wizard: 'Activar áreas fiscales',
 };
