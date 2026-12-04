@@ -56,33 +56,32 @@ export class PayrollRunsService {
   }
 
   /**
-   * Generate a unique payroll number for the organization.
+   * Generate the next payroll number, consecutive per ORGANIZATION.
+   * The DB constraint is `@@unique([organization_id, payroll_number])`, while
+   * the scoped client only sees the current accounting entity: with a STORE
+   * fiscal scope each store has its own entity, so the lookup must be
+   * unscoped and filtered by organization or a second store would restart at
+   * 0001 and collide (N-07).
    */
-  private async generatePayrollNumber(
-    accounting_entity_id: number,
-  ): Promise<string> {
+  private async generatePayrollNumber(organization_id: number): Promise<string> {
     const year = new Date().getFullYear();
     const prefix = `NOM-${year}`;
 
-    const latest = await this.prisma.payroll_runs.findFirst({
-      where: {
-        accounting_entity_id,
-        payroll_number: { startsWith: prefix },
+    const rows = await (this.prisma.withoutScope() as any).payroll_runs.findMany(
+      {
+        where: { organization_id, payroll_number: { startsWith: prefix } },
+        select: { payroll_number: true },
       },
-      orderBy: { payroll_number: 'desc' },
-      select: { payroll_number: true },
-    });
+    );
 
-    let sequence = 1;
-    if (latest?.payroll_number) {
-      const parts = latest.payroll_number.split('-');
-      const last_seq = parseInt(parts[parts.length - 1], 10);
-      if (!isNaN(last_seq)) {
-        sequence = last_seq + 1;
-      }
+    // Compare numerically: lexical order breaks past 9999 runs per year.
+    let sequence = 0;
+    for (const row of rows as Array<{ payroll_number: string }>) {
+      const last_seq = parseInt(row.payroll_number.split('-').pop() ?? '', 10);
+      if (!isNaN(last_seq) && last_seq > sequence) sequence = last_seq;
     }
 
-    return `${prefix}-${String(sequence).padStart(4, '0')}`;
+    return `${prefix}-${String(sequence + 1).padStart(4, '0')}`;
   }
 
   async findAll(query: QueryPayrollRunDto) {
@@ -179,11 +178,14 @@ export class PayrollRunsService {
 
     const payroll_number =
       dto.payroll_number ||
-      (await this.generatePayrollNumber(accounting_entity.id));
+      (await this.generatePayrollNumber(context.organization_id!));
 
-    // Check for duplicate payroll number
-    const existing = await this.prisma.payroll_runs.findFirst({
-      where: { accounting_entity_id: accounting_entity.id, payroll_number },
+    // Check for duplicate payroll number (unique per organization in the DB)
+    const existing = await (
+      this.prisma.withoutScope() as any
+    ).payroll_runs.findFirst({
+      where: { organization_id: context.organization_id!, payroll_number },
+      select: { id: true },
     });
 
     if (existing) {
